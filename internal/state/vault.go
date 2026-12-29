@@ -31,6 +31,18 @@ func init() {
 			{"has_recovery_codes", "INTEGER NOT NULL DEFAULT 0"},
 			{"external_source", "TEXT NOT NULL DEFAULT ''"},
 			{"custom_field_keys_json", "TEXT NOT NULL DEFAULT '[]'"},
+			{"card_brand", "TEXT NOT NULL DEFAULT ''"},
+			{"card_last4", "TEXT NOT NULL DEFAULT ''"},
+			{"card_exp_month", "INTEGER NOT NULL DEFAULT 0"},
+			{"card_exp_year", "INTEGER NOT NULL DEFAULT 0"},
+			{"card_nickname", "TEXT NOT NULL DEFAULT ''"},
+			{"billing_address_id", "TEXT NOT NULL DEFAULT ''"},
+			{"has_cvv", "INTEGER NOT NULL DEFAULT 0"},
+			{"bank_name", "TEXT NOT NULL DEFAULT ''"},
+			{"account_type", "TEXT NOT NULL DEFAULT ''"},
+			{"account_last4", "TEXT NOT NULL DEFAULT ''"},
+			{"addr_label", "TEXT NOT NULL DEFAULT ''"},
+			{"addr_city_summary", "TEXT NOT NULL DEFAULT ''"},
 		},
 		indexes: []string{
 			`CREATE INDEX IF NOT EXISTS idx_vault_items_passkey_rp ON vault_items(passkey_rp_id) WHERE passkey_rp_id != '' AND deleted_at = ''`,
@@ -83,6 +95,8 @@ const vaultColumns = `
 	passkey_rp_id, passkey_rp_name, passkey_credential_id, passkey_user_handle, passkey_user_display_name,
 	passkey_algorithm, passkey_sign_count, passkey_transports_json, passkey_backup_eligible, passkey_backup_state,
 	otp_type, otp_counter, has_recovery_codes, external_source, custom_field_keys_json,
+	card_brand, card_last4, card_exp_month, card_exp_year, card_nickname, billing_address_id, has_cvv,
+	bank_name, account_type, account_last4, addr_label, addr_city_summary,
 	key_id, salt_hex, nonce_hex, ciphertext_b64, origin_host, origin_peer_id, pq_sig_json,
 	last_used_at, last_used_by, usage_count, created_at, updated_at, deleted_at
 `
@@ -95,6 +109,8 @@ const vaultUpsertSQL = `
 		passkey_rp_id, passkey_rp_name, passkey_credential_id, passkey_user_handle, passkey_user_display_name,
 		passkey_algorithm, passkey_sign_count, passkey_transports_json, passkey_backup_eligible, passkey_backup_state,
 		otp_type, otp_counter, has_recovery_codes, external_source, custom_field_keys_json,
+		card_brand, card_last4, card_exp_month, card_exp_year, card_nickname, billing_address_id, has_cvv,
+		bank_name, account_type, account_last4, addr_label, addr_city_summary,
 		key_id, salt_hex, nonce_hex, ciphertext_b64, origin_host, origin_peer_id, pq_sig_json,
 		last_used_at, last_used_by, usage_count, created_at, updated_at, deleted_at
 	) VALUES (
@@ -103,6 +119,8 @@ const vaultUpsertSQL = `
 		?, ?, ?, ?, ?,
 		?, ?, ?, ?, ?,
 		?, ?, ?, ?, ?,
+		?, ?, ?, ?, ?,
+		?, ?, ?, ?, ?, ?, ?,
 		?, ?, ?, ?, ?,
 		?, ?, ?, ?, ?, ?, ?,
 		?, ?, ?, ?, ?, ?
@@ -142,6 +160,18 @@ const vaultUpsertSQL = `
 		has_recovery_codes = excluded.has_recovery_codes,
 		external_source = excluded.external_source,
 		custom_field_keys_json = excluded.custom_field_keys_json,
+		card_brand = excluded.card_brand,
+		card_last4 = excluded.card_last4,
+		card_exp_month = excluded.card_exp_month,
+		card_exp_year = excluded.card_exp_year,
+		card_nickname = excluded.card_nickname,
+		billing_address_id = excluded.billing_address_id,
+		has_cvv = excluded.has_cvv,
+		bank_name = excluded.bank_name,
+		account_type = excluded.account_type,
+		account_last4 = excluded.account_last4,
+		addr_label = excluded.addr_label,
+		addr_city_summary = excluded.addr_city_summary,
 		key_id = excluded.key_id,
 		salt_hex = excluded.salt_hex,
 		nonce_hex = excluded.nonce_hex,
@@ -169,6 +199,8 @@ func vaultRecordExecArgs(r vault.StoredRecord) []any {
 		r.PasskeyRPID, r.PasskeyRPName, r.PasskeyCredentialID, r.PasskeyUserHandle, r.PasskeyUserDisplayName,
 		r.PasskeyAlgorithm, int64(r.PasskeySignCount), marshalStringSlice(r.PasskeyTransports), boolToInt(r.PasskeyBackupEligible), boolToInt(r.PasskeyBackupState),
 		r.OTPType, int64(r.OTPCounter), boolToInt(r.HasRecoveryCodes), r.ExternalSource, marshalStringSlice(r.CustomFieldKeys),
+		r.CardBrand, r.CardLast4, r.CardExpMonth, r.CardExpYear, r.CardNickname, r.BillingAddressID, boolToInt(r.HasCVV),
+		r.BankName, r.AccountType, r.AccountLast4, r.AddrLabel, r.AddrCitySummary,
 		r.KeyID, r.SaltHex, r.NonceHex, r.CiphertextB64, r.OriginHost, r.OriginPeerID, r.PQSigJSON,
 		r.LastUsedAt, r.LastUsedBy, r.UsageCount, r.CreatedAt, r.UpdatedAt, r.DeletedAt,
 	}
@@ -191,6 +223,7 @@ func scanVaultRow(scanner interface{ Scan(dest ...any) error }) (vault.StoredRec
 		pkBackupState   int
 		otpCounter      int64
 		hasRecCodes     int
+		hasCVV          int
 	)
 	if err := scanner.Scan(
 		&r.ID, &r.Kind, &r.Subkind, &r.Title, &r.Subtitle, &r.URL, &hostsRaw, &r.Username, &envKeysRaw,
@@ -199,6 +232,8 @@ func scanVaultRow(scanner interface{ Scan(dest ...any) error }) (vault.StoredRec
 		&r.PasskeyRPID, &r.PasskeyRPName, &r.PasskeyCredentialID, &r.PasskeyUserHandle, &r.PasskeyUserDisplayName,
 		&r.PasskeyAlgorithm, &pkSignCount, &transportsRaw, &pkBackupElig, &pkBackupState,
 		&r.OTPType, &otpCounter, &hasRecCodes, &r.ExternalSource, &customFieldsRaw,
+		&r.CardBrand, &r.CardLast4, &r.CardExpMonth, &r.CardExpYear, &r.CardNickname, &r.BillingAddressID, &hasCVV,
+		&r.BankName, &r.AccountType, &r.AccountLast4, &r.AddrLabel, &r.AddrCitySummary,
 		&r.KeyID, &r.SaltHex, &r.NonceHex, &r.CiphertextB64, &r.OriginHost, &r.OriginPeerID, &r.PQSigJSON,
 		&r.LastUsedAt, &r.LastUsedBy, &r.UsageCount, &r.CreatedAt, &r.UpdatedAt, &r.DeletedAt,
 	); err != nil {
@@ -222,6 +257,7 @@ func scanVaultRow(scanner interface{ Scan(dest ...any) error }) (vault.StoredRec
 		r.OTPCounter = uint64(otpCounter)
 	}
 	r.HasRecoveryCodes = hasRecCodes != 0
+	r.HasCVV = hasCVV != 0
 	return r, nil
 }
 func (s *Store) loadVaultRecordsSnapshot() (vaultRecordsSnapshot, error) {

@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/vault"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -237,7 +238,20 @@ func (s *HTTPServer) handleSecretRespond(w http.ResponseWriter, r *http.Request)
 				return
 			}
 		}
+		var dupErr *hub.VaultDuplicateDetectedError
 		switch {
+		case errors.As(err, &dupErr):
+			cands := dupErr.Candidates
+			if cands == nil {
+				cands = []vault.PreWriteCandidate{}
+			}
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"code":              "vault_duplicate_detected",
+				"error":             dupErr.Error(),
+				"matchStatus":       dupErr.MatchStatus,
+				"recommendedAction": dupErr.RecommendedAction,
+				"candidates":        cands,
+			})
 		case errors.Is(err, hub.ErrSecretNotFound):
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "secret_not_found"})
 		case errors.Is(err, hub.ErrSecretAlreadyResolved):

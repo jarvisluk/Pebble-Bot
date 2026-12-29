@@ -477,6 +477,7 @@ func (h *Hub) RollbackConfigSnapshot(ctx context.Context, rev string, opts Confi
 	if err != nil {
 		return ConfigRollbackResult{}, err
 	}
+	h.rewritePortableBundleVaultRefs(&targetBundle)
 
 	previewTarget := snapBundle
 	if len(opts.BotIDs) > 0 {

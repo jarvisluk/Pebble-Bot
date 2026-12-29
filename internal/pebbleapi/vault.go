@@ -140,6 +140,51 @@ func (c *Client) InstallExternalVaultAgent(ctx context.Context, homeDir, pebbleB
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/install-agent", map[string]any{"homeDir": strings.TrimSpace(homeDir), "pebbleBin": strings.TrimSpace(pebbleBin)})
 }
+func (c *Client) VaultDedupScan(ctx context.Context, body any) ([]byte, error) {
+	if err := c.Check(CapVaultAdmin, "vault dedup scan"); err != nil {
+		return nil, err
+	}
+	if body == nil {
+		body = map[string]any{}
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/vault/dedup/scan", body)
+}
+func (c *Client) VaultDedupPreview(ctx context.Context, body any) ([]byte, error) {
+	if err := c.Check(CapVaultAdmin, "vault dedup preview"); err != nil {
+		return nil, err
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/vault/dedup/preview", body)
+}
+func (c *Client) VaultDedupMerge(ctx context.Context, body any) ([]byte, error) {
+	if err := c.Check(CapVaultAdmin, "vault dedup merge"); err != nil {
+		return nil, err
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/vault/dedup/merge", body)
+}
+func (c *Client) VaultDedupListIgnores(ctx context.Context) ([]byte, error) {
+	if err := c.Check(CapVaultAdmin, "vault dedup ignores"); err != nil {
+		return nil, err
+	}
+	return c.DoJSON(ctx, http.MethodGet, "/api/vault/dedup/ignores", nil)
+}
+func (c *Client) VaultDedupIgnore(ctx context.Context, body any) ([]byte, error) {
+	if err := c.Check(CapVaultAdmin, "vault dedup ignore"); err != nil {
+		return nil, err
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/vault/dedup/ignores", body)
+}
+func (c *Client) VaultDedupUnignore(ctx context.Context, body any) ([]byte, error) {
+	if err := c.Check(CapVaultAdmin, "vault dedup unignore"); err != nil {
+		return nil, err
+	}
+	return c.DoJSON(ctx, http.MethodDelete, "/api/vault/dedup/ignores", body)
+}
+func (c *Client) VaultCheckDuplicate(ctx context.Context, body any) ([]byte, error) {
+	if err := c.Check(CapVaultAdmin, "vault check duplicate"); err != nil {
+		return nil, err
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/vault/items/check-duplicate", body)
+}
 type cachedTokenFile struct {
 	path      string
 	mtimeNano int64

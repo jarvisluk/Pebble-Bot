@@ -79,7 +79,13 @@ func extractAPIKeyFromVaultRecord(rec vault.StoredRecord, sec vault.SecretPayloa
 // or the Vault record is not yet decrypted locally.
 func (h *Hub) ResolveConfigAPIKey(rawKey, vaultRef string) string {
 	if itemID := parseConfigVaultItemID(vaultRef); itemID != "" && h != nil && h.store != nil {
-		if rec, found, err := h.store.GetVaultRecord(itemID, false); err == nil && found {
+		rec, found, err := h.store.GetVaultRecord(itemID, false)
+		if err != nil || !found {
+			if canon := h.ResolveCanonicalVaultID(itemID); canon != "" && canon != itemID {
+				rec, found, err = h.store.GetVaultRecord(canon, false)
+			}
+		}
+		if err == nil && found {
 			if svc, verr := h.EnsureVault(); verr == nil && svc != nil {
 				if sec, derr := svc.DecryptRecord(rec); derr == nil {
 					if key := extractAPIKeyFromVaultRecord(rec, sec); key != "" {
@@ -98,8 +104,14 @@ func (h *Hub) HasVaultAPIKey(vaultRef string) bool {
 	if itemID == "" || h == nil || h.store == nil {
 		return false
 	}
-	_, found, err := h.store.GetVaultRecord(itemID, false)
-	return err == nil && found
+	if _, found, err := h.store.GetVaultRecord(itemID, false); err == nil && found {
+		return true
+	}
+	if canon := h.ResolveCanonicalVaultID(itemID); canon != "" && canon != itemID {
+		_, found, err := h.store.GetVaultRecord(canon, false)
+		return err == nil && found
+	}
+	return false
 }
 
 // ValidateConfigVaultRef validates the format of vaultRef and confirms the

@@ -131,14 +131,29 @@ type SecretRequestResult struct {
 	Note        string              `json:"note,omitempty"`
 }
 type SecretRespondParams struct {
-	Action      string            `json:"action"`
-	Value       string            `json:"value,omitempty"`
-	Values      map[string]string `json:"values,omitempty"`
-	Provider    string            `json:"provider,omitempty"`
-	ItemID      string            `json:"itemId,omitempty"`
-	SaveToVault *bool             `json:"saveToVault,omitempty"`
-	Note        string            `json:"note,omitempty"`
-	OriginHost  string            `json:"originHost,omitempty"`
+	Action                string            `json:"action"`
+	Value                 string            `json:"value,omitempty"`
+	Values                map[string]string `json:"values,omitempty"`
+	Provider              string            `json:"provider,omitempty"`
+	ItemID                string            `json:"itemId,omitempty"`
+	SaveToVault           *bool             `json:"saveToVault,omitempty"`
+	VaultConflictAction   string            `json:"vaultConflictAction,omitempty"`
+	VaultConflictTargetID string            `json:"vaultConflictTargetId,omitempty"`
+	Note                  string            `json:"note,omitempty"`
+	OriginHost            string            `json:"originHost,omitempty"`
+}
+
+// VaultDuplicateDetectedError is returned by RespondSecret when saving a
+// submitted credential hits a high-confidence duplicate (enrichable or conflict)
+// and the caller has not yet selected overwrite / merge_enrich / create_new.
+type VaultDuplicateDetectedError struct {
+	MatchStatus       string                    `json:"matchStatus"`
+	RecommendedAction string                    `json:"recommendedAction"`
+	Candidates        []vault.PreWriteCandidate `json:"candidates"`
+}
+
+func (e *VaultDuplicateDetectedError) Error() string {
+	return "A matching credential already exists in Vault"
 }
 type pendingSecretEntry struct {
 	item                               PendingSecretRequest
@@ -678,7 +693,7 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 						break
 					}
 				}
-				if len(cands) == 1 && (params.ForcePrompt || h.wasVaultItemRecentlyServed(botID, taskID, cands[0].ID)) {
+				if len(cands) == 1 && (params.ForcePrompt || (cands[0].AutoApprove && h.wasVaultItemRecentlyServed(botID, taskID, cands[0].ID))) {
 					updateVaultItemID = cands[0].ID
 					if labelIsVaultID && strings.TrimSpace(cands[0].Title) != "" {
 						label = strings.TrimSpace(cands[0].Title)
@@ -1087,8 +1102,9 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 			return nil, fmt.Errorf("unsupported secret provider %q", params.Provider)
 		}
 	case "submit":
+		var submitVals map[string]string
 		if len(item.Fields) > 0 {
-			vals := make(map[string]string, len(item.Fields))
+			submitVals = make(map[string]string, len(item.Fields))
 			for _, f := range item.Fields {
 				v, present := params.Values[f.Name]
 				if !present && !isSecretFieldSensitive(f.Name, f.Kind, f.Secret) {
@@ -1097,19 +1113,13 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 				if f.Required && strings.TrimSpace(v) == "" {
 					return nil, fmt.Errorf("field %q is required", f.Label)
 				}
-				vals[f.Name] = v
+				submitVals[f.Name] = v
 			}
-			res, err = h.writeSecretToTarget(ctx, id, item.BotID, item.NodeID, item.Delivery, ttl, "", vals)
-		} else {
-			if strings.TrimSpace(params.Value) == "" {
-				return nil, fmt.Errorf("secret value is required")
-			}
-			res, err = h.writeSecretToTarget(ctx, id, item.BotID, item.NodeID, item.Delivery, ttl, params.Value, nil)
+			params.Values = submitVals
+		} else if strings.TrimSpace(params.Value) == "" {
+			return nil, fmt.Errorf("secret value is required")
 		}
-		if err != nil {
-			return nil, err
-		}
-		h.recordSecretTask(id, item.TaskID)
+
 		policy := item.VaultSave
 		if policy == "" {
 			if item.DefaultSaveToVault {
@@ -1125,21 +1135,80 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 				shouldSave = *params.SaveToVault
 			}
 		}
-		if shouldSave {
-			vID, vTitle, vOutcome, vErr := h.saveSubmittedSecretToVault(item, params, updateVaultID)
-			res.Vault = &SecretVaultOutcome{Policy: policy, Toggle: &shouldSave, Outcome: vOutcome, ItemID: vID, Title: vTitle, Error: vErr}
-			if vID != "" {
-				res.VaultItemID = vID
-				h.markVaultItemServed(item.BotID, item.TaskID, vID)
-				if vTitle != "" {
-					resolvedLabel = "Vault · " + vTitle
-				} else {
-					resolvedLabel = "Saved to Vault"
+
+		conflictAction, cActErr := NormalizeVaultConflictAction(params.VaultConflictAction)
+		if cActErr != nil {
+			return nil, cActErr
+		}
+
+		var reusedExisting *vault.ItemSummary
+		if shouldSave && strings.TrimSpace(updateVaultID) == "" && conflictAction == "" {
+			if upsertIn, canSave, _ := h.buildUpsertInputFromSubmittedSecret(item, params, ""); canSave {
+				if svc, vErr := h.EnsureVault(); vErr == nil {
+					if checkRes, cErr := svc.CheckDuplicateBeforeWrite(upsertIn, false); cErr == nil && checkRes.HasDuplicate && len(checkRes.Candidates) > 0 {
+						if checkRes.MatchStatus == vault.MatchStatusIdentical {
+							exCopy := checkRes.Candidates[0].Existing
+							reusedExisting = &exCopy
+						} else {
+							return nil, &VaultDuplicateDetectedError{
+								MatchStatus:       checkRes.MatchStatus,
+								RecommendedAction: checkRes.RecommendedAction,
+								Candidates:        checkRes.Candidates,
+							}
+						}
+					}
 				}
-			} else if vOutcome == VaultOutcomeFailed {
-				resolvedLabel = "Submitted · Vault save failed"
+			}
+		}
+
+		if len(item.Fields) > 0 {
+			res, err = h.writeSecretToTarget(ctx, id, item.BotID, item.NodeID, item.Delivery, ttl, "", submitVals)
+		} else {
+			res, err = h.writeSecretToTarget(ctx, id, item.BotID, item.NodeID, item.Delivery, ttl, params.Value, nil)
+		}
+		if err != nil {
+			return nil, err
+		}
+		h.recordSecretTask(id, item.TaskID)
+		if shouldSave {
+			if reusedExisting != nil {
+				res.VaultItemID = reusedExisting.ID
+				res.Vault = &SecretVaultOutcome{Policy: policy, Toggle: &shouldSave, Outcome: VaultOutcomeReused, ItemID: reusedExisting.ID, Title: reusedExisting.Title}
+				h.markVaultItemServed(item.BotID, item.TaskID, reusedExisting.ID)
+				if reusedExisting.Title != "" {
+					resolvedLabel = "Vault · " + reusedExisting.Title
+				} else {
+					resolvedLabel = "Vault"
+				}
+				reusedID := reusedExisting.ID
+				actorKind, actorID := "bot", item.BotID
+				if item.BotID == ExternalAgentVirtualBotID {
+					actorKind, actorID = "external_agent", item.BotName
+				}
+				h.GoBackground(func() {
+					if svc, vErr := h.EnsureVault(); vErr == nil {
+						if rec, found, gErr := h.store.GetVaultRecord(reusedID, false); gErr == nil && found {
+							svc.RecordUsage(rec, actorKind, actorID, "", "reused_secret")
+							h.BroadcastVaultUpdated()
+						}
+					}
+				})
 			} else {
-				resolvedLabel = "Submitted · Not saved to Vault"
+				vID, vTitle, vOutcome, vErr := h.saveSubmittedSecretToVaultWithAction(item, params, updateVaultID, conflictAction, strings.TrimSpace(params.VaultConflictTargetID))
+				res.Vault = &SecretVaultOutcome{Policy: policy, Toggle: &shouldSave, Outcome: vOutcome, ItemID: vID, Title: vTitle, Error: vErr}
+				if vID != "" {
+					res.VaultItemID = vID
+					h.markVaultItemServed(item.BotID, item.TaskID, vID)
+					if vTitle != "" {
+						resolvedLabel = "Vault · " + vTitle
+					} else {
+						resolvedLabel = "Saved to Vault"
+					}
+				} else if vOutcome == VaultOutcomeFailed {
+					resolvedLabel = "Submitted · Vault save failed"
+				} else {
+					resolvedLabel = "Submitted · Not saved to Vault"
+				}
 			}
 		} else {
 			res.Vault = &SecretVaultOutcome{Policy: policy, Toggle: &shouldSave, Outcome: VaultOutcomeNotSaved}

@@ -190,7 +190,13 @@ func (s *HTTPServer) handleVaultListItems(w http.ResponseWriter, r *http.Request
 	if items == nil {
 		items = []vault.ItemSummary{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	resp := map[string]any{"items": items}
+	if p.Kind != principalScoped && p.Kind != principalExternalAgent {
+		protectedIDs, refCounts := s.hub.VaultListDedupMetadata()
+		resp["protectedItemIds"] = protectedIDs
+		resp["boundRefCounts"] = refCounts
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 func (s *HTTPServer) handleVaultCreateItem(w http.ResponseWriter, r *http.Request) {
 	if !requireVaultOwnerPrincipal(w, r) {
@@ -201,12 +207,53 @@ func (s *HTTPServer) handleVaultCreateItem(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
 		return
 	}
-	var in vault.UpsertInput
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+	var body struct {
+		vault.UpsertInput
+		CheckDuplicate bool   `json:"checkDuplicate,omitempty"`
+		DedupMode      string `json:"dedupMode,omitempty"`
+		DedupTargetID  string `json:"dedupTargetId,omitempty"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
+	in := body.UpsertInput
 	in.ID = ""
+	dedupMode, modeErr := hub.NormalizeVaultConflictAction(body.DedupMode)
+	if modeErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": modeErr.Error()})
+		return
+	}
+	if body.CheckDuplicate && dedupMode == "" {
+		checkRes, cErr := svc.CheckDuplicateBeforeWrite(in, false)
+		if cErr != nil {
+			writeVaultDedupError(w, cErr)
+			return
+		}
+		if checkRes.HasDuplicate && len(checkRes.Candidates) > 0 {
+			if checkRes.MatchStatus == vault.MatchStatusIdentical {
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "reused": true, "item": checkRes.Candidates[0].Existing})
+				return
+			}
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"code":              "vault_duplicate_detected",
+				"error":             "A matching credential already exists in Vault",
+				"matchStatus":       checkRes.MatchStatus,
+				"recommendedAction": checkRes.RecommendedAction,
+				"candidates":        checkRes.Candidates,
+			})
+			return
+		}
+	}
+	if dedupMode == "overwrite" || dedupMode == "merge_enrich" {
+		item, aErr := s.hub.ApplyVaultPreWriteAction(in, dedupMode, body.DedupTargetID, "owner", "owner")
+		if aErr != nil {
+			writeVaultDedupError(w, aErr)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": item, "dedupMode": dedupMode})
+		return
+	}
 	item, err := svc.UpsertItem(in)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -710,8 +757,7 @@ func (s *HTTPServer) handleSyncVaultPost(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if importedKeys > 0 || mergedItems > 0 {
-			s.hub.BroadcastVaultUpdated()
-			s.hub.RefreshMemoryEngineAfterVaultSync()
+			s.onVaultSyncApplied()
 		}
 	}
 	var recPub *vault.HybridKEMPublic
@@ -847,7 +893,7 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 								if len(remoteBundle.Records) > 0 || len(remoteBundle.Grants) > 0 {
 									if kCount, mCount, aErr := svc.ApplySyncBundle(remoteBundle); aErr == nil {
 										if kCount > 0 || mCount > 0 {
-											s.hub.BroadcastVaultUpdated()
+											s.onVaultSyncApplied()
 										}
 										if store != nil {
 											if nextPull := maxVaultRecordUpdatedAt(remoteBundle.Records, pullAfter); nextPull > pullAfter {
@@ -883,7 +929,7 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 								if len(remoteBundle.Records) > 0 || len(remoteBundle.Grants) > 0 {
 									if kCount, mCount, aErr := svc.ApplySyncBundle(remoteBundle); aErr == nil {
 										if kCount > 0 || mCount > 0 {
-											s.hub.BroadcastVaultUpdated()
+											s.onVaultSyncApplied()
 										}
 										if nextPull := maxVaultRecordUpdatedAt(remoteBundle.Records, pullAfter); nextPull > pullAfter {
 											metaUpdates[pullCursorKey] = nextPull
@@ -934,7 +980,7 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 					}
 					if kCount, mCount, aErr := svc.ApplySyncBundle(remoteBundle); aErr == nil {
 						if okAny = true; kCount > 0 || mCount > 0 {
-							s.hub.BroadcastVaultUpdated()
+							s.onVaultSyncApplied()
 						}
 						if store != nil {
 							if nextPull := maxVaultRecordUpdatedAt(remoteBundle.Records, pullAfter); nextPull > pullAfter {
@@ -971,7 +1017,7 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 								remoteBundle := *postReply.Bundle
 								if len(remoteBundle.Records) > 0 || len(remoteBundle.Grants) > 0 {
 									if kCount, mCount, aErr := svc.ApplySyncBundle(remoteBundle); aErr == nil && (kCount > 0 || mCount > 0) {
-										s.hub.BroadcastVaultUpdated()
+										s.onVaultSyncApplied()
 									}
 									if nextPull := maxVaultRecordUpdatedAt(remoteBundle.Records, pullAfter); nextPull > pullAfter {
 										metaUpdates[pullCursorKey] = nextPull
@@ -990,6 +1036,14 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 	}
 	return okAny
 }
+func (s *HTTPServer) onVaultSyncApplied() {
+	if s == nil || s.hub == nil {
+		return
+	}
+	s.hub.BroadcastVaultUpdated()
+	s.hub.RefreshMemoryEngineAfterVaultSync()
+}
+
 func (s *HTTPServer) triggerAsyncVaultSync() {
 	if s == nil {
 		return

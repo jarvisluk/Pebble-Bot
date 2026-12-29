@@ -171,4 +171,34 @@ func TestVaultSQLiteMigrationAndNewFieldsRoundTrip(t *testing.T) {
 	if gotPI.Kind != vault.KindPersonalInfo || len(gotPI.CustomFieldKeys) != 3 || gotPI.CustomFieldKeys[0] != "Birth Date" || gotPI.CustomFieldKeys[2] != "Passport No" {
 		t.Fatalf("personal_info round-trip mismatch: got=%+v", gotPI)
 	}
+
+	// Round-trip a Payment Card record with BillingAddressID (needed for intra-vault merge migration).
+	cardRec := vault.StoredRecord{
+		ID:               "vlt_card_rt",
+		Kind:             vault.KindPaymentCard,
+		Title:            "Corp Visa",
+		CardBrand:        "visa",
+		CardLast4:        "4242",
+		CardExpMonth:     12,
+		CardExpYear:      2029,
+		CardNickname:     "Corp",
+		BillingAddressID: "vlt_addr_1",
+		HasCVV:           true,
+		KeyID:            "vk_1",
+		SaltHex:          "77",
+		NonceHex:         "88",
+		CiphertextB64:    "99",
+		CreatedAt:        "2026-12-29T00:00:00.000000000Z",
+		UpdatedAt:        "2026-12-29T00:00:00.000000000Z",
+	}
+	if err := store.UpsertVaultRecord(cardRec); err != nil {
+		t.Fatalf("UpsertVaultRecord payment_card: %v", err)
+	}
+	gotCard, ok, err := store.GetVaultRecord("vlt_card_rt", false)
+	if err != nil || !ok {
+		t.Fatalf("GetVaultRecord payment_card: ok=%v err=%v", ok, err)
+	}
+	if gotCard.BillingAddressID != "vlt_addr_1" || gotCard.CardLast4 != "4242" || !gotCard.HasCVV {
+		t.Fatalf("payment_card round-trip mismatch: got=%+v", gotCard)
+	}
 }

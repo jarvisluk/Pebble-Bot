@@ -594,14 +594,10 @@ func (h *Hub) mapVaultRecordToFields(rec vault.StoredRecord, sec vault.SecretPay
 	}
 	return "", out, nil
 }
-func (h *Hub) saveSubmittedSecretToVault(item PendingSecretRequest, params SecretRespondParams, updateItemID string) (string, string, string, string) {
-	svc, err := h.EnsureVault()
-	if err != nil {
-		return "", "", VaultOutcomeFailed, err.Error()
-	}
+func (h *Hub) buildUpsertInputFromSubmittedSecret(item PendingSecretRequest, params SecretRespondParams, updateItemID string) (vault.UpsertInput, bool, string) {
 	preset := item.Preset
 	if preset == SecretPresetOTP {
-		return "", "", VaultOutcomeNotSaved, "otp secrets are not saved to vault"
+		return vault.UpsertInput{}, false, "otp secrets are not saved to vault"
 	}
 	in := vault.UpsertInput{ID: strings.TrimSpace(updateItemID), Title: strings.TrimSpace(item.Label), TargetNodeID: ""}
 	if item.NodeID != "" && item.NodeID != "local" {
@@ -642,7 +638,7 @@ func (h *Hub) saveSubmittedSecretToVault(item PendingSecretRequest, params Secre
 			pass = params.Value
 		}
 		if strings.TrimSpace(pass) == "" {
-			return "", "", VaultOutcomeNotSaved, "missing password value"
+			return vault.UpsertInput{}, false, "missing password value"
 		}
 		in.Username, in.Password = user, &pass
 		if otp != "" {
@@ -685,7 +681,7 @@ func (h *Hub) saveSubmittedSecretToVault(item PendingSecretRequest, params Secre
 			fieldsMap[key] = v
 		}
 		if len(fieldsMap) == 0 {
-			return "", "", VaultOutcomeNotSaved, "missing personal info fields"
+			return vault.UpsertInput{}, false, "missing personal info fields"
 		}
 		in.CustomFields = fieldsMap
 	} else {
@@ -697,7 +693,7 @@ func (h *Hub) saveSubmittedSecretToVault(item PendingSecretRequest, params Secre
 				}
 			}
 			if len(envMap) == 0 {
-				return "", "", VaultOutcomeNotSaved, "missing secret fields"
+				return vault.UpsertInput{}, false, "missing secret fields"
 			}
 			in.Subkind, in.Env = vault.SubkindAPIEnv, envMap
 		} else {
@@ -714,21 +710,44 @@ func (h *Hub) saveSubmittedSecretToVault(item PendingSecretRequest, params Secre
 			}
 		}
 	}
-	if in.ID == "" && in.Kind == vault.KindWebsiteLogin && strings.TrimSpace(item.URL) != "" {
-		if existing, fErr := svc.LoadItemForExecution(item.URL, in.Kind, in.TargetNodeID, ""); fErr == nil {
-			for _, ex := range existing {
-				if strings.EqualFold(ex.Username, in.Username) {
-					in.ID = ex.ID
-					break
-				}
-			}
+	return in, true, ""
+}
+
+func (h *Hub) saveSubmittedSecretToVault(item PendingSecretRequest, params SecretRespondParams, updateItemID string) (string, string, string, string) {
+	return h.saveSubmittedSecretToVaultWithAction(item, params, updateItemID, "", "")
+}
+
+func (h *Hub) saveSubmittedSecretToVaultWithAction(item PendingSecretRequest, params SecretRespondParams, updateItemID, conflictAction, conflictTargetID string) (string, string, string, string) {
+	svc, err := h.EnsureVault()
+	if err != nil {
+		return "", "", VaultOutcomeFailed, err.Error()
+	}
+	in, ok, reason := h.buildUpsertInputFromSubmittedSecret(item, params, updateItemID)
+	if !ok {
+		return "", "", VaultOutcomeNotSaved, reason
+	}
+	if in.ID != "" {
+		saved, uErr := svc.UpsertItem(in)
+		if uErr != nil {
+			return "", "", VaultOutcomeFailed, uErr.Error()
 		}
+		h.BroadcastVaultUpdated()
+		h.notifyLocalVaultSync()
+		return saved.ID, saved.Title, VaultOutcomeSaved, ""
+	}
+	if conflictAction == "overwrite" || conflictAction == "merge_enrich" {
+		saved, aErr := h.ApplyVaultPreWriteAction(in, conflictAction, conflictTargetID, "owner", "owner")
+		if aErr != nil {
+			return "", "", VaultOutcomeFailed, aErr.Error()
+		}
+		return saved.ID, saved.Title, VaultOutcomeSaved, ""
 	}
 	saved, err := svc.UpsertItem(in)
 	if err != nil {
 		return "", "", VaultOutcomeFailed, err.Error()
 	}
 	h.BroadcastVaultUpdated()
+	h.notifyLocalVaultSync()
 	return saved.ID, saved.Title, VaultOutcomeSaved, ""
 }
 func sanitizeEnvKeyCandidate(raw string) string {
@@ -834,21 +853,31 @@ func (h *Hub) ResolveExecutionVaultEnvForTarget(bot config.BotConfig, extraRefs 
 		return nil, nil, nil
 	}
 	customRefs := h.customHarnessEnvRefs(bot.Harness)
-	layers := [][]string{customRefs, bot.EnvRefs, extraRefs}
+	rawLayers := [][]string{customRefs, bot.EnvRefs, extraRefs}
+	layers := make([][]string, 0, len(rawLayers))
 	allCombined := make([]string, 0, len(customRefs)+len(bot.EnvRefs)+len(extraRefs))
 	seenAll := make(map[string]struct{}, len(customRefs)+len(bot.EnvRefs)+len(extraRefs))
-	for _, layer := range layers {
-		for _, raw := range layer {
+	for _, rawLayer := range rawLayers {
+		normLayer := make([]string, 0, len(rawLayer))
+		seenLayer := make(map[string]struct{}, len(rawLayer))
+		for _, raw := range rawLayer {
 			r := strings.TrimSpace(raw)
 			if r == "" {
 				continue
 			}
-			if _, dup := seenAll[r]; dup {
-				continue
+			if isVaultItemID(r) {
+				r = h.ResolveCanonicalVaultID(r)
 			}
-			seenAll[r] = struct{}{}
-			allCombined = append(allCombined, r)
+			if _, dup := seenLayer[r]; !dup {
+				seenLayer[r] = struct{}{}
+				normLayer = append(normLayer, r)
+			}
+			if _, dup := seenAll[r]; !dup {
+				seenAll[r] = struct{}{}
+				allCombined = append(allCombined, r)
+			}
 		}
+		layers = append(layers, normLayer)
 	}
 	if len(allCombined) == 0 {
 		return nil, nil, nil

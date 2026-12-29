@@ -444,6 +444,9 @@ type Hub struct {
 	vaultSvc                                                     *vault.Service
 	vaultAutoCache                                               map[string]time.Time
 	vaultSSHSocks                                                map[string]*vault.SSHAgentServer
+	vaultRedirectsLoaded                                         bool
+	vaultRedirects                                               map[string]string
+	sshConfigSyncPathsFn                                         func() (outPath, pubDir, sockPath string, ok bool)
 	onVaultChangedMu                                             sync.RWMutex
 	onVaultChanged                                               func()
 	cardsMu                                                      sync.Mutex

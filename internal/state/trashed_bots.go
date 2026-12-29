@@ -46,6 +46,36 @@ func (s *Store) PutTrashedBot(rec TrashedBotRecord) error {
 	}
 	return err
 }
+
+func (s *Store) UpdateTrashedBotsBatch(recs []TrashedBotRecord) error {
+	if s == nil || s.db == nil || len(recs) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`UPDATE trashed_bots SET bot_json = ? WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, rec := range recs {
+		id := strings.TrimSpace(rec.ID)
+		if id == "" {
+			continue
+		}
+		if _, err := stmt.Exec(rec.BotJSON, id); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.trashedBotsCache.bump()
+	return nil
+}
 func (s *Store) GetTrashedBot(id string) (TrashedBotRecord, bool, error) {
 	if s == nil || s.db == nil {
 		return TrashedBotRecord{}, false, nil
