@@ -288,6 +288,32 @@ export function areMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean {
   if (a.nextSteps && b.nextSteps) {
     if (a.nextSteps.selectedOptionId !== b.nextSteps.selectedOptionId || a.nextSteps.selectedAt !== b.nextSteps.selectedAt || (a.nextSteps.options?.length ?? 0) !== (b.nextSteps.options?.length ?? 0)) { return false; }
   }
+  if (Boolean(a.forwardedFrom) !== Boolean(b.forwardedFrom)) return false;
+  if (a.forwardedFrom && b.forwardedFrom && a.forwardedFrom !== b.forwardedFrom) {
+    const fa = a.forwardedFrom;
+    const fb = b.forwardedFrom;
+    if (
+      fa.hasPayload !== fb.hasPayload ||
+      fa.botId !== fb.botId ||
+      fa.botName !== fb.botName ||
+      fa.messageId !== fb.messageId ||
+      fa.role !== fb.role ||
+      fa.senderName !== fb.senderName ||
+      fa.createdAt !== fb.createdAt ||
+      fa.text !== fb.text ||
+      fa.comment !== fb.comment
+    ) {
+      return false;
+    }
+    if (fa.mediaIds !== fb.mediaIds) {
+      const aLen = fa.mediaIds?.length ?? 0;
+      const bLen = fb.mediaIds?.length ?? 0;
+      if (aLen !== bLen) return false;
+      for (let i = 0; i < aLen; i += 1) {
+        if (fa.mediaIds![i] !== fb.mediaIds![i]) return false;
+      }
+    }
+  }
   return true;
 }
 export function areMessageListsEquivalent(a: ChatMessage[], b: ChatMessage[]): boolean { if (a === b) return true; if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) { if (!areMessagesEquivalent(a[i], b[i])) return false; } return true; }

@@ -31,19 +31,38 @@ export const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement | null>(null);
 
-  const candidates = useMemo(
-    () => bots.filter((b) => b.id !== sourceBotId),
+  const indexedCandidates = useMemo(
+    () =>
+      bots
+        .filter((b) => b.id !== sourceBotId)
+        .map((bot) => ({
+          bot,
+          hay: `${bot.name || ''} ${bot.id} ${bot.tag || ''} ${bot.description || ''}`.toLowerCase(),
+        })),
     [bots, sourceBotId],
+  );
+
+  const candidates = useMemo(
+    () => indexedCandidates.map((entry) => entry.bot),
+    [indexedCandidates],
   );
 
   const filteredCandidates = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return candidates;
-    return candidates.filter((b) => {
-      const hay = `${b.name || ''} ${b.id} ${b.tag || ''} ${b.description || ''}`.toLowerCase();
-      return hay.includes(q);
-    });
-  }, [candidates, query]);
+    const out: BotStatus[] = [];
+    for (let i = 0; i < indexedCandidates.length; i += 1) {
+      if (indexedCandidates[i].hay.includes(q)) {
+        out.push(indexedCandidates[i].bot);
+      }
+    }
+    return out;
+  }, [candidates, indexedCandidates, query]);
+
+  const previewText = useMemo(
+    () => (open ? buildForwardPreviewSnippet(message.text) : ''),
+    [open, message.text],
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -69,7 +88,6 @@ export const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
 
   if (!open) return null;
 
-  const previewText = buildForwardPreviewSnippet(message.text);
   const attachmentCount = message.media?.length ?? 0;
 
   return (
