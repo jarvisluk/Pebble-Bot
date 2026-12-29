@@ -655,7 +655,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			if json.Unmarshal(line, &msg) != nil {
 				continue
 			}
-			if msg.Method != "" && len(msg.ID) > 0 && string(msg.ID) != "null" {
+			if msg.Method != "" && len(msg.ID) > 0 && !bytes.Equal(msg.ID, acpJSONNullBytes) {
 				go p.handleServerRequest(msg)
 				continue
 			}

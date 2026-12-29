@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bot-hub/internal/config"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -401,7 +402,6 @@ func (p *codexAppProc) call(ctx context.Context, method string, params any, onNo
 	if err := p.send(req); err != nil {
 		return nil, err
 	}
-	wantID := strconv.FormatInt(id, 10)
 	for {
 		select {
 		case <-ctx.Done():
@@ -416,7 +416,7 @@ func (p *codexAppProc) call(ctx context.Context, method string, params any, onNo
 			if json.Unmarshal(line, &msg) != nil {
 				continue
 			}
-			if msg.Method != "" && len(msg.ID) > 0 && string(msg.ID) != "null" {
+			if msg.Method != "" && len(msg.ID) > 0 && !bytes.Equal(msg.ID, acpJSONNullBytes) {
 				go p.handleServerRequest(msg)
 				continue
 			}
@@ -426,7 +426,7 @@ func (p *codexAppProc) call(ctx context.Context, method string, params any, onNo
 				}
 				continue
 			}
-			if gotID := strings.TrimSpace(string(msg.ID)); gotID == wantID {
+			if gotID, ok := parseFastRPCID(msg.ID); ok && gotID == id {
 				if msg.Error != nil {
 					return nil, &acpRPCError{prefix: "codex", method: method, code: msg.Error.Code, message: msg.Error.Message}
 				}
@@ -456,7 +456,7 @@ func (p *codexAppProc) drainBrieflyOnInterrupt(onNotify func(rpcMessage), isDone
 			if json.Unmarshal(line, &msg) != nil {
 				continue
 			}
-			if msg.Method != "" && (len(msg.ID) == 0 || string(msg.ID) == "null") {
+			if msg.Method != "" && (len(msg.ID) == 0 || bytes.Equal(msg.ID, acpJSONNullBytes)) {
 				if onNotify != nil {
 					onNotify(msg)
 				}

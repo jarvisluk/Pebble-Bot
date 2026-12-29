@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -322,10 +323,10 @@ type rpcMux struct {
 	mu          sync.Mutex
 	seq         int64
 	pending     map[int64]rpcPendingWaiter
-	initProbe   func([]byte) error
-	onFastDelta func(kind string, isThought bool, messageID, text string) bool
 	closed      bool
 	exitErr     error
+	initProbe   atomic.Pointer[func([]byte) error]
+	onFastDelta atomic.Pointer[func(kind string, isThought bool, messageID, text string) bool]
 }
 
 func newRPCMux(proc *lineProc, logPrefix string, onRequest func(rpcMessage), onNotification func(rpcMessage), onExit func(error)) *rpcMux {
@@ -344,17 +345,23 @@ func newRPCMux(proc *lineProc, logPrefix string, onRequest func(rpcMessage), onN
 // synchronously in readLoop before JSON-RPC parsing. Call before Start() to
 // guarantee race-free first-line detection (e.g. agy legacy stream-json).
 func (m *rpcMux) SetInitProbe(fn func([]byte) error) {
-	m.mu.Lock()
-	m.initProbe = fn
-	m.mu.Unlock()
+	if fn == nil {
+		m.initProbe.Store(nil)
+		return
+	}
+	f := fn
+	m.initProbe.Store(&f)
 }
 
 // SetFastDelta installs (or clears when fn == nil) a fast-path streaming delta
 // handler invoked via decodeACPStreamDelta before full json.Unmarshal.
 func (m *rpcMux) SetFastDelta(fn func(kind string, isThought bool, messageID, text string) bool) {
-	m.mu.Lock()
-	m.onFastDelta = fn
-	m.mu.Unlock()
+	if fn == nil {
+		m.onFastDelta.Store(nil)
+		return
+	}
+	f := fn
+	m.onFastDelta.Store(&f)
 }
 
 // Start launches the background readLoop goroutine at most once.
@@ -478,21 +485,58 @@ func (m *rpcMux) failAll(err error) {
 	}
 }
 
+func parseFastRPCID(raw json.RawMessage) (int64, bool) {
+	b := bytes.TrimSpace(raw)
+	n := len(b)
+	if n == 0 {
+		return 0, false
+	}
+	neg := false
+	i := 0
+	if b[0] == '-' {
+		if n == 1 {
+			return 0, false
+		}
+		neg = true
+		i = 1
+	}
+	// Fast path for non-overflowing decimal int64 values (up to 18 digits).
+	if n-i <= 18 {
+		var val int64
+		for j := i; j < n; j++ {
+			c := b[j]
+			if c < '0' || c > '9' {
+				v, err := strconv.ParseInt(string(b), 10, 64)
+				if err != nil {
+					return 0, false
+				}
+				return v, true
+			}
+			val = val*10 + int64(c-'0')
+		}
+		if neg {
+			return -val, true
+		}
+		return val, true
+	}
+	v, err := strconv.ParseInt(string(b), 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
 func (m *rpcMux) readLoop() {
 	for line := range m.proc.lines {
-		m.mu.Lock()
-		probe := m.initProbe
-		fastFn := m.onFastDelta
-		m.mu.Unlock()
-		if probe != nil {
-			if err := probe(line); err != nil {
+		if p := m.initProbe.Load(); p != nil {
+			if err := (*p)(line); err != nil {
 				m.failAll(err)
 				return
 			}
 		}
-		if fastFn != nil {
+		if p := m.onFastDelta.Load(); p != nil {
 			if kind, isThought, msgID, chunk, fastOK := decodeACPStreamDelta(line); fastOK {
-				if fastFn(kind, isThought, msgID, chunk) {
+				if (*p)(kind, isThought, msgID, chunk) {
 					continue
 				}
 			}
@@ -515,9 +559,8 @@ func (m *rpcMux) readLoop() {
 			}
 			continue
 		}
-		rawID := strings.TrimSpace(string(msg.ID))
-		id, err := strconv.ParseInt(rawID, 10, 64)
-		if err != nil {
+		id, ok := parseFastRPCID(msg.ID)
+		if !ok {
 			continue
 		}
 		m.mu.Lock()
