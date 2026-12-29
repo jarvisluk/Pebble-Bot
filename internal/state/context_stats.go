@@ -491,19 +491,27 @@ func (s *Store) MarkRecentRotationRecalled(botID, sessionID string) error {
 	)
 	return err
 }
-func completeContextRotationByNewSessionTx(tx *sql.Tx, newSessionID string, actualFirstTurnContextTokens int) (*ContextRotationRecord, error) {
+func completeContextRotationByNewSessionExec(q interface {
+	QueryRow(query string, args ...any) *sql.Row
+}, newSessionID string, actualFirstTurnContextTokens int) (*ContextRotationRecord, error) {
 	if newSessionID = strings.TrimSpace(newSessionID); newSessionID == "" || actualFirstTurnContextTokens <= 0 {
 		return nil, nil
 	}
-	row := tx.QueryRow(
+	completedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	row := q.QueryRow(
 		`
-		SELECT `+contextRotationSelectCols+`
-		FROM context_rotations
-		WHERE new_session_id = ? AND completed_at = ''
-		ORDER BY created_at DESC
-		LIMIT 1
-	`,
-		newSessionID,
+		UPDATE context_rotations
+		SET actual_first_turn_context_tokens = ?,
+		    saved_tokens = prev_context_tokens - ?,
+		    completed_at = ?
+		WHERE id = (
+			SELECT id FROM context_rotations
+			WHERE new_session_id = ? AND completed_at = ''
+			ORDER BY created_at DESC
+			LIMIT 1
+		)
+		RETURNING `+contextRotationSelectCols,
+		actualFirstTurnContextTokens, actualFirstTurnContextTokens, completedAt, newSessionID,
 	)
 	rec, err := scanContextRotationRow(row)
 	if err != nil {
@@ -512,37 +520,13 @@ func completeContextRotationByNewSessionTx(tx *sql.Tx, newSessionID string, actu
 		}
 		return nil, err
 	}
-	saved, completedAt := rec.PrevContextTokens-actualFirstTurnContextTokens, time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := tx.Exec(
-		`
-		UPDATE context_rotations
-		SET actual_first_turn_context_tokens = ?, saved_tokens = ?, completed_at = ?
-		WHERE id = ?
-	`,
-		actualFirstTurnContextTokens, saved, completedAt, rec.ID,
-	); err != nil {
-		return nil, err
-	}
-	rec.ActualFirstTurnContextTokens, rec.SavedTokens, rec.CompletedAt = actualFirstTurnContextTokens, saved, completedAt
 	return &rec, nil
 }
+func completeContextRotationByNewSessionTx(tx *sql.Tx, newSessionID string, actualFirstTurnContextTokens int) (*ContextRotationRecord, error) {
+	return completeContextRotationByNewSessionExec(tx, newSessionID, actualFirstTurnContextTokens)
+}
 func (s *Store) CompleteContextRotationByNewSession(newSessionID string, actualFirstTurnContextTokens int) (*ContextRotationRecord, error) {
-	if newSessionID = strings.TrimSpace(newSessionID); newSessionID == "" || actualFirstTurnContextTokens <= 0 {
-		return nil, nil
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	rec, err := completeContextRotationByNewSessionTx(tx, newSessionID, actualFirstTurnContextTokens)
-	if err != nil || rec == nil {
-		return rec, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return rec, nil
+	return completeContextRotationByNewSessionExec(s.db, newSessionID, actualFirstTurnContextTokens)
 }
 func (s *Store) CompleteContextRotationAndDivider(rotationID, dividerMsgUID string, rec ContextRotationRecord) (ChatMessage, bool, error) {
 	rotationID, dividerMsgUID = strings.TrimSpace(rotationID), strings.TrimSpace(dividerMsgUID)
@@ -570,18 +554,7 @@ func (s *Store) CompleteContextRotationAndDivider(rotationID, dividerMsgUID stri
 			return ChatMessage{}, false, err
 		}
 	}
-	res, err := tx.Exec(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ?`, string(b), dividerMsgUID)
-	if err != nil {
-		return ChatMessage{}, false, err
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return ChatMessage{}, false, err
-	}
-	if affected == 0 {
-		return ChatMessage{}, false, nil
-	}
-	row := tx.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, dividerMsgUID)
+	row := tx.QueryRow(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ? RETURNING `+messageSelectCols, string(b), dividerMsgUID)
 	msg, err := scanMessageRow(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -686,21 +659,7 @@ func (s *Store) backfillPendingRotationAndDivider(botID, newSessionID string, ac
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
-	res, err := tx.Exec(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ?`, string(b), dividerUID)
-	if err != nil {
-		return ChatMessage{}, false, err
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return ChatMessage{}, false, err
-	}
-	if affected == 0 {
-		if err := tx.Commit(); err != nil {
-			return ChatMessage{}, false, err
-		}
-		return ChatMessage{}, false, nil
-	}
-	msgRow := tx.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, dividerUID)
+	msgRow := tx.QueryRow(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ? RETURNING `+messageSelectCols, string(b), dividerUID)
 	msg, err := scanMessageRow(msgRow)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

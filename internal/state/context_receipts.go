@@ -369,13 +369,10 @@ func (s *Store) ClaimWakeupForDelivery(id string, leaseDuration time.Duration, t
 	nowStr := formatFixedUTC(now)
 	leaseUntilStr := formatFixedUTC(now.Add(leaseDuration))
 
-	tx, err := s.db.Begin()
-	if err != nil {
-		return DeferredWakeup{}, false, 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	res, err := tx.Exec(`
+	var w DeferredWakeup
+	var waitJSON string
+	var passSummary, attemptCount int
+	err := s.db.QueryRow(`
 		UPDATE deferred_wakeups
 		SET status = ?,
 		    attempt_count = attempt_count + 1,
@@ -385,30 +382,21 @@ func (s *Store) ClaimWakeupForDelivery(id string, leaseDuration time.Duration, t
 		WHERE id = ?
 		  AND status = ?
 		  AND (next_retry_at = '' OR next_retry_at <= ?)
-	`, WakeupStatusDelivering, leaseUntilStr, triggerReason, triggerReason, nowStr, id, WakeupStatusPending, nowStr)
-	if err != nil {
-		return DeferredWakeup{}, false, 0, err
-	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		return DeferredWakeup{}, false, 0, nil
-	}
-	var w DeferredWakeup
-	var waitJSON string
-	var passSummary, attemptCount int
-	if err := tx.QueryRow(`SELECT `+deferredWakeupSelectCols+`, attempt_count FROM deferred_wakeups WHERE id = ?`, id).Scan(
+		RETURNING `+deferredWakeupSelectCols+`, attempt_count
+	`, WakeupStatusDelivering, leaseUntilStr, triggerReason, triggerReason, nowStr, id, WakeupStatusPending, nowStr).Scan(
 		&w.ID, &w.TargetKind, &w.TargetID, &waitJSON, &w.WaitMode,
 		&w.FireAt, &w.TimeoutAt, &w.Prompt, &passSummary, &w.Status, &w.TriggerReason,
 		&w.Hop, &w.CreatedByBotID, &w.CreatedByTaskID, &w.CreatedAt, &w.UpdatedAt,
 		&attemptCount,
-	); err != nil {
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return DeferredWakeup{}, false, 0, nil
+		}
 		return DeferredWakeup{}, false, 0, err
 	}
 	w.WaitTargets = decodeWakeupWaitTargetsJSON(waitJSON)
 	w.PassSummary = passSummary != 0
-	if err := tx.Commit(); err != nil {
-		return DeferredWakeup{}, false, 0, err
-	}
 	s.wakeupIdx.mu.Lock()
 	s.wakeupIdx.removePendingLocked(id)
 	s.wakeupIdx.mu.Unlock()
@@ -489,7 +477,7 @@ func (s *Store) MarkWakeupDeliveryFailed(id, errMsg string, maxAttempts int, now
 		return true, "", nil
 	}
 	nextRetry := formatFixedUTC(now.Add(WakeupRetryBackoff(attemptCount)))
-	if _, err := tx.Exec(`
+	w, wErr := scanDeferredWakeupRow(tx.QueryRow(`
 		UPDATE deferred_wakeups
 		SET status = ?,
 		    lease_until = '',
@@ -497,10 +485,11 @@ func (s *Store) MarkWakeupDeliveryFailed(id, errMsg string, maxAttempts int, now
 		    last_error = ?,
 		    updated_at = ?
 		WHERE id = ? AND status = ?
-	`, WakeupStatusPending, nextRetry, errMsg, nowStr, id, WakeupStatusDelivering); err != nil {
-		return false, "", err
+		RETURNING `+deferredWakeupSelectCols+`
+	`, WakeupStatusPending, nextRetry, errMsg, nowStr, id, WakeupStatusDelivering))
+	if wErr != nil && !errors.Is(wErr, sql.ErrNoRows) {
+		return false, "", wErr
 	}
-	w, wErr := scanDeferredWakeupRow(tx.QueryRow(`SELECT `+deferredWakeupSelectCols+` FROM deferred_wakeups WHERE id = ?`, id))
 	if err := tx.Commit(); err != nil {
 		return false, "", err
 	}
