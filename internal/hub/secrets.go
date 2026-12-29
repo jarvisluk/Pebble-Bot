@@ -27,6 +27,10 @@ const (
 	SecretModeCollect      = "collect"
 	SecretModeVaultApprove = "vault_approve"
 )
+const (
+	CardCodeVaultAutoReused = "vault_auto_reused"
+	CardCodeVaultApproved   = "vault_approved"
+)
 const VaultSavePolicyAuto, VaultSavePolicyDefaultOn, VaultSavePolicyDefaultOff, VaultSavePolicyOff = "auto", "default_on", "default_off", "off"
 const VaultOutcomeSaved, VaultOutcomeReused, VaultOutcomeNotSaved, VaultOutcomeFailed = "saved", "reused", "not_saved", "failed"
 const maxSecretTimeoutSec, minSecretTimeoutSec, maxSecretFields = 3600, 10, 8
@@ -714,7 +718,13 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 							svc.RecordUsage(cands[0], actorKind, actorID, "", "auto_secret")
 							h.BroadcastVaultUpdated()
 							taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
-							h.appendSecretReceiptWithNote(PendingSecretRequest{ID: secID, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, NodeID: nodeID, NodeName: nodeName, Label: label, Preset: preset}, SecretStatusSaved, "Vault · "+cands[0].Title, &autoRes)
+							recTitle := strings.TrimSpace(cands[0].Title)
+							displayTitle := cmp.Or(recTitle, label)
+							resolvedLabel := "Auto-reused Vault · " + displayTitle
+							if displayTitle == "" {
+								resolvedLabel = "Auto-reused Vault"
+							}
+							h.appendSecretReceiptWithMeta(PendingSecretRequest{ID: secID, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, NodeID: nodeID, NodeName: nodeName, Label: displayTitle, Preset: preset}, SecretStatusSaved, resolvedLabel, CardCodeVaultAutoReused, recTitle, &autoRes)
 							return autoRes, nil
 						}
 					}
@@ -1087,7 +1097,7 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 	item, ttl, updateVaultID := entry.item, entry.ttl, entry.updateVaultItemID
 	h.secretsMu.Unlock()
 	var res SecretRequestResult
-	var status, resolvedLabel string
+	var status, resolvedLabel, cardCode, resultSummary string
 	var err error
 	switch action {
 	case "decline":
@@ -1151,6 +1161,7 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 				svc.RecordUsage(recCopy, actorKind, actorID, "", "approved_secret")
 				h.BroadcastVaultUpdated()
 			})
+			cardCode, resultSummary = CardCodeVaultApproved, strings.TrimSpace(rec.Title)
 			status, resolvedLabel = SecretStatusSaved, "Vault · "+rec.Title
 		} else if prov == "onepassword" {
 			mappings := make([]secretstore.FieldMapping, 0, len(item.Fields))
@@ -1255,7 +1266,7 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 	h.secretsMu.Unlock()
 	deliverSecretResult(current, res)
 	h.broadcastSecrets(items)
-	h.appendSecretReceiptWithNote(item, status, resolvedLabel, &res)
+	h.appendSecretReceiptWithMeta(item, status, resolvedLabel, cardCode, resultSummary, &res)
 	return items, nil
 }
 func (h *Hub) RevokeSecret(ctx context.Context, secretID string) (int, error) {
@@ -1406,10 +1417,18 @@ func (h *Hub) appendSecretReceipt(item PendingSecretRequest, status string) {
 	h.appendSecretReceiptWithNote(item, status, "", nil)
 }
 func (h *Hub) appendSecretReceiptWithNote(item PendingSecretRequest, status, customLabel string, res *SecretRequestResult) {
+	h.appendSecretReceiptWithMeta(item, status, customLabel, "", "", res)
+}
+func (h *Hub) appendSecretReceiptWithMeta(item PendingSecretRequest, status, customLabel, code, resultSummary string, res *SecretRequestResult) {
 	if h == nil || h.store == nil || strings.TrimSpace(item.BotID) == "" || item.BotID == ExternalAgentVirtualBotID {
 		return
 	}
-	if item.TaskID != "" {
+	taskID := strings.TrimSpace(item.TaskID)
+	taskAlias, taskTitle, rippleID := strings.TrimSpace(item.TaskAlias), strings.TrimSpace(item.TaskTitle), strings.TrimSpace(item.RippleID)
+	if taskID != "" && taskAlias == "" && taskTitle == "" && rippleID == "" {
+		taskAlias, taskTitle, rippleID = h.lookupTaskAttribution(taskID)
+	}
+	if taskID != "" {
 		ev := map[string]any{"secretId": item.ID, "label": item.Label, "status": status, "nodeId": item.NodeID, "nodeName": item.NodeName}
 		if res != nil {
 			if res.Vault != nil {
@@ -1419,7 +1438,7 @@ func (h *Hub) appendSecretReceiptWithNote(item PendingSecretRequest, status, cus
 				ev["vaultItemId"] = res.VaultItemID
 			}
 		}
-		_, _ = h.store.AppendBotTaskEvent(item.TaskID, item.BotID, state.TaskEventSecret, ev)
+		_, _ = h.store.AppendBotTaskEvent(taskID, item.BotID, state.TaskEventSecret, ev)
 	}
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[item.BotID]
@@ -1445,8 +1464,8 @@ func (h *Hub) appendSecretReceiptWithNote(item PendingSecretRequest, status, cus
 		cardStatus = state.ChatCardStatusConfirmed
 	}
 	badge := ""
-	if item.TaskAlias != "" {
-		badge = "@" + strings.TrimPrefix(item.TaskAlias, "@")
+	if taskAlias != "" {
+		badge = "@" + strings.TrimPrefix(taskAlias, "@")
 	} else if item.NodeName != "" {
 		badge = item.NodeName
 	}
@@ -1454,9 +1473,24 @@ func (h *Hub) appendSecretReceiptWithNote(item PendingSecretRequest, status, cus
 	if fallbackLbl == "" {
 		fallbackLbl = secretReceiptFallbackLabel(status)
 	}
-	card := state.ChatCard{ID: "rcpt_" + item.ID, Kind: "secret_receipt", Badge: badge, Title: item.Label, Status: cardStatus, ResolvedActionID: status, ResolvedLabel: fallbackLbl, ResolvedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	card := state.ChatCard{
+		ID:               "rcpt_" + item.ID,
+		Kind:             "secret_receipt",
+		Code:             strings.TrimSpace(code),
+		Badge:            badge,
+		Title:            item.Label,
+		Status:           cardStatus,
+		ResolvedActionID: status,
+		ResolvedLabel:    fallbackLbl,
+		ResultSummary:    strings.TrimSpace(resultSummary),
+		ResolvedAt:       time.Now().UTC().Format(time.RFC3339Nano),
+		TaskID:           taskID,
+		TaskAlias:        taskAlias,
+		TaskTitle:        taskTitle,
+		RippleID:         rippleID,
+	}
 	h.appendBoundaryMessageAndCheckpoint(item.BotID, state.ChatMessage{ID: card.ID, BotID: item.BotID, SessionID: sessID, Turn: turn, Role: "card", From: "bot:" + item.BotID, Text: fmt.Sprintf("[Secret] %s: %s", item.Label, fallbackLbl), Card: &card})
-	if item.TaskID == "" {
+	if taskID == "" {
 		lane.recordWorkAfterOutbound()
 	}
 }
@@ -1527,6 +1561,9 @@ func buildMainBotSecretResumePrompt(item PendingSecretRequest, res SecretRequest
 
 func buildTaskSecretResumePrompt(task state.BotTask, item PendingSecretRequest, res SecretRequestResult) string {
 	resumeBlock := buildMainBotSecretResumePrompt(item, res)
+	if strings.TrimSpace(task.RuntimeSessionID) != "" {
+		return resumeBlock + "\nYour previous session context and any already-fetched Vault credentials or temp files remain intact — do NOT re-fetch credentials or restart from step 1 unless the current page explicitly rejects them."
+	}
 	if task.Kind == state.TaskKindDesktop {
 		var parts []string
 		if orig := strings.TrimSpace(task.Prompt); orig != "" {

@@ -904,6 +904,11 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 	if termBlock != "" {
 		volatileParts = append(volatileParts, termBlock)
 	}
+	if !pt.isSlashCmd {
+		if takeoverBlock := h.formatActiveTakeoversContextBlock(bot.ID); takeoverBlock != "" {
+			volatileParts = append(volatileParts, takeoverBlock)
+		}
+	}
 	if pt.agentsInstructionsChanged {
 		volatileParts = append(volatileParts, "[Workspace rules updated: re-read changed AGENTS.md/CLAUDE.md before editing]")
 	}

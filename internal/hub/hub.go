@@ -312,6 +312,11 @@ type Hub struct {
 	localDeskProbe                                               *desktop.Engine
 	localDeskClosed                                              bool
 	desktop                                                      *desktop.Coordinator
+	takeoverCardsMu                                              sync.Mutex
+	activeTakeoverCards                                          map[string]*activeTakeoverCard
+	settledTakeoverCards                                         map[string]takeoverCardResolution
+	remoteTakeoverHookMu                                         sync.RWMutex
+	remoteTakeoverHook                                           func(ctx context.Context, originHost, takeoverID string, cancelled bool, note string) error
 	terminalsOnce                                                sync.Once
 	terminals                                                    *terminal.Manager
 	remoteTerminalMu                                             sync.RWMutex
@@ -884,6 +889,7 @@ func (h *Hub) Close() {
 				h.desktop.CancelTakeoversByBot(item.BotID)
 			}
 		}
+		h.reconcileActiveTakeoverCards(nil)
 	}
 	for _, lane := range lanes {
 		lane.waitStopped()

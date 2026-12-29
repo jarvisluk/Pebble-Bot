@@ -67,27 +67,7 @@ func (h *CodexHarness) effectiveBinary() string {
 }
 func (h *CodexHarness) Kind() string  { return "codex" }
 func (h *CodexHarness) Label() string { return "Codex" }
-func (h *CodexHarness) HasRuntimeSession(bot config.BotConfig, sessionID string) bool {
-	if h == nil {
-		return false
-	}
-	sid := strings.TrimSpace(sessionID)
-	if !isSafeSessionFileID(sid) {
-		return false
-	}
-	if h.pool.has(bot.ID, func(p *codexAppProc) bool { return p.threadID == sid }) {
-		return true
-	}
-	home := lookupConfigDirOverride([]string{"CODEX_HOME"}, RunOptions{Bot: bot})
-	if home == "" && strings.TrimSpace(h.stateDir) != "" {
-		home = effectiveHarnessStateDir(h.stateDir, "codex")
-	}
-	if home == "" {
-		home = codexConfigDir()
-	}
-	if home == "" {
-		return true
-	}
+func codexHasSessionInHome(home, sid string) bool {
 	sessRoot := filepath.Join(home, "sessions")
 	info, err := os.Stat(sessRoot)
 	if err != nil || !info.IsDir() {
@@ -143,6 +123,52 @@ func (h *CodexHarness) HasRuntimeSession(bot config.BotConfig, sessionID string)
 		}
 	}
 	return false
+}
+func (h *CodexHarness) HasRuntimeSession(bot config.BotConfig, sessionID string) bool {
+	if h == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if !isSafeSessionFileID(sid) {
+		return false
+	}
+	if h.pool.has(bot.ID, func(p *codexAppProc) bool { return p.threadID == sid }) {
+		return true
+	}
+	home := lookupConfigDirOverride([]string{"CODEX_HOME"}, RunOptions{Bot: bot})
+	if home == "" && strings.TrimSpace(h.stateDir) != "" {
+		home = effectiveHarnessStateDir(h.stateDir, "codex")
+	}
+	if home == "" {
+		home = codexConfigDir()
+	}
+	if home == "" {
+		return true
+	}
+	return codexHasSessionInHome(home, sid)
+}
+func (h *CodexHarness) HasRuntimeSessionWithOpts(opts RunOptions) bool {
+	if h == nil {
+		return false
+	}
+	sid := strings.TrimSpace(opts.SessionID)
+	if !isSafeSessionFileID(sid) {
+		return false
+	}
+	if h.pool.has(opts.Bot.ID, func(p *codexAppProc) bool { return p.threadID == sid }) {
+		return true
+	}
+	if opts.isComputerUseRole() && !opts.Ephemeral {
+		if taskID := taskIDFromOpts(opts); taskID != "" {
+			if cuDir := computerUseTaskIsolatedDir("codex", h.stateDir, taskID); cuDir != "" {
+				if info, err := os.Stat(cuDir); err != nil || !info.IsDir() {
+					return false
+				}
+				return codexHasSessionInHome(cuDir, sid)
+			}
+		}
+	}
+	return h.HasRuntimeSession(opts.Bot, sid)
 }
 func (h *CodexHarness) PermissionCapabilities() PermissionCapabilities {
 	return PermissionCapabilities{Modes: []string{config.PermissionModeAuto, config.PermissionModeAsk, config.PermissionModePlan}, InteractiveApproval: true, SupportsAllowAlways: true, SupportsNativeSandbox: true}

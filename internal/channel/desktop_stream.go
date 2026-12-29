@@ -866,7 +866,7 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(body.TimeoutSec)*time.Second)
 		defer cancel()
 	}
-	handle := s.desktopCoord().StartTakeoverWithMeta(desktop.TakeoverRequest{
+	syncReq := desktop.TakeoverRequest{
 		Target:       coordTarget,
 		TargetName:   targetName,
 		BotID:        body.BotID,
@@ -876,7 +876,13 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 		OriginHostID: selfHostID,
 		Reason:       body.Reason,
 		App:          body.App,
-	})
+	}
+	var handle *desktop.TakeoverHandle
+	if s.hub != nil {
+		handle = s.hub.StartSyncTakeover(syncReq)
+	} else {
+		handle = s.desktopCoord().StartTakeoverWithMeta(syncReq)
+	}
 	if s.hub != nil {
 		if strings.TrimSpace(body.TaskID) == "" && strings.TrimSpace(body.BotID) != "" {
 			s.hub.MarkBotUserOutbound(body.BotID)
@@ -893,13 +899,29 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 	select {
 	case res, ok := <-handle.ResultCh:
 		if !ok {
+			if s.hub != nil {
+				s.hub.MarkTakeoverCardCancelled(handle.ID)
+			}
 			err = context.Canceled
 		} else {
+			if s.hub != nil {
+				switch {
+				case res.Replaced:
+					s.hub.MarkTakeoverCardSuperseded(handle.ID)
+				case res.Revoked:
+					s.hub.MarkTakeoverCardRevoked(handle.ID)
+				default:
+					s.hub.MarkTakeoverCardResolved(handle.ID)
+				}
+			}
 			note = res.Note
 			revoked = res.Revoked
 		}
 	case <-ctx.Done():
 		_, _ = s.desktopCoord().RevokeTakeover(handle.ID, "timed out")
+		if s.hub != nil {
+			s.hub.MarkTakeoverCardCancelled(handle.ID)
+		}
 		err = ctx.Err()
 	}
 	if err != nil {
@@ -1013,9 +1035,17 @@ func (s *HTTPServer) handleDesktopTakeoverResolve(w http.ResponseWriter, r *http
 	cancelled := body.Cancelled || action == "cancel" || action == "dismiss"
 	var ok bool
 	if cancelled {
-		ok = s.cancelLocalTakeover(key)
+		if s.hub != nil {
+			ok = s.hub.CancelLocalTakeover(key)
+		} else {
+			ok = s.cancelLocalTakeover(key)
+		}
 	} else {
-		ok = s.desktopCoord().ResolveTakeover(key, body.Note)
+		if s.hub != nil {
+			ok = s.hub.ResolveLocalTakeover(key, body.Note)
+		} else {
+			ok = s.desktopCoord().ResolveTakeover(key, body.Note)
+		}
 	}
 	if !ok && key != "" && s.hub != nil && r.Header.Get(headerPeerForwarded) == "" {
 		if originHost, found := s.hub.LookupRemoteTakeoverOrigin(key); found {
