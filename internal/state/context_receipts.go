@@ -526,35 +526,32 @@ func (s *Store) SweepExpiredWakeupLeases(now time.Time, maxAttempts int) (int64,
 		return 0, err
 	}
 	n1, _ := res1.RowsAffected()
-	res2, err := s.db.Exec(`
+	rows, err := s.db.Query(`
 		UPDATE deferred_wakeups
 		SET status = ?,
 		    lease_until = '',
 		    next_retry_at = ?,
 		    updated_at = ?
 		WHERE status = ? AND (lease_until = '' OR lease_until <= ?) AND attempt_count < ?
+		RETURNING `+deferredWakeupSelectCols+`
 	`, WakeupStatusPending, nowStr, nowStr, WakeupStatusDelivering, nowStr, maxAttempts)
 	if err != nil {
 		return n1, err
 	}
-	n2, _ := res2.RowsAffected()
-	if n2 > 0 {
-		if rows, qErr := s.db.Query(`SELECT `+deferredWakeupSelectCols+` FROM deferred_wakeups WHERE status = ?`, WakeupStatusPending); qErr == nil {
-			var pending []DeferredWakeup
-			for rows.Next() {
-				if w, sErr := scanDeferredWakeupRow(rows); sErr == nil {
-					pending = append(pending, w)
-				}
-			}
-			_ = rows.Close()
-			if len(pending) > 0 {
-				s.wakeupIdx.mu.Lock()
-				for _, w := range pending {
-					s.wakeupIdx.addPendingLocked(w)
-				}
-				s.wakeupIdx.mu.Unlock()
-			}
+	var pending []DeferredWakeup
+	for rows.Next() {
+		if w, sErr := scanDeferredWakeupRow(rows); sErr == nil {
+			pending = append(pending, w)
 		}
+	}
+	_ = rows.Close()
+	n2 := int64(len(pending))
+	if len(pending) > 0 {
+		s.wakeupIdx.mu.Lock()
+		for _, w := range pending {
+			s.wakeupIdx.addPendingLocked(w)
+		}
+		s.wakeupIdx.mu.Unlock()
 	}
 	return n1 + n2, nil
 }

@@ -120,6 +120,9 @@ const (
 	lazyStmtUpsertInFlightRun
 	lazyStmtDeleteInFlightRun
 	lazyStmtUpsertTurnTelemetry
+	lazyStmtUpdateMessageCardReturning
+	lazyStmtUpdateMessageNextStepsReturning
+	lazyStmtUpdateMessageStageReturning
 	lazyStmtCount
 )
 
@@ -164,7 +167,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 			idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, rotate_decision, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, isRead: false},
-	lazyStmtMarkMessageBotRead: {query: `UPDATE messages SET bot_read_at = ? WHERE msg_uid = ? AND bot_read_at = ''`, isRead: false},
+	lazyStmtMarkMessageBotRead: {query: `UPDATE messages SET bot_read_at = ? WHERE msg_uid = ? AND bot_read_at = '' RETURNING ` + messageSelectCols, isRead: false},
 	lazyStmtUpdateInFlightRunProgress: {query: `
 		UPDATE inflight_runs
 		SET last_seq = CASE WHEN ? > last_seq THEN ? ELSE last_seq END,
@@ -737,7 +740,10 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 			updated_at = excluded.updated_at
 	`},
 	lazyStmtDeleteInFlightRun:   {query: `DELETE FROM inflight_runs WHERE run_id = ?`},
-	lazyStmtUpsertTurnTelemetry: {query: upsertTurnTelemetrySQL},
+	lazyStmtUpsertTurnTelemetry:             {query: upsertTurnTelemetrySQL},
+	lazyStmtUpdateMessageCardReturning:      {query: `UPDATE messages SET card_json = ? WHERE msg_uid = ? RETURNING ` + messageSelectCols, isRead: false},
+	lazyStmtUpdateMessageNextStepsReturning: {query: `UPDATE messages SET next_steps_json = ? WHERE msg_uid = ? RETURNING ` + messageSelectCols, isRead: false},
+	lazyStmtUpdateMessageStageReturning:     {query: `UPDATE messages SET stage_json = ? WHERE msg_uid = ? RETURNING ` + messageSelectCols, isRead: false},
 }
 
 // getCachedLazyStmt returns an already-prepared statement without acquiring

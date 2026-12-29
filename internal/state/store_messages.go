@@ -731,26 +731,26 @@ func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bo
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
-	var res sql.Result
-	if st := s.getLazyStmt(lazyStmtUpdateMessageCard); st != nil {
-		res, err = st.Exec(string(b), msgUID)
-	} else {
-		res, err = s.db.Exec(`UPDATE messages SET card_json = ? WHERE msg_uid = ?`, string(b), msgUID)
-	}
-	if err != nil {
-		return ChatMessage{}, false, err
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return ChatMessage{}, false, err
-	}
-	if affected == 0 {
-		return ChatMessage{}, false, nil
-	}
 	s.interactiveMsgMu.RLock()
 	cached, hit := s.interactiveMsgCache[msgUID]
 	s.interactiveMsgMu.RUnlock()
 	if hit {
+		var res sql.Result
+		if st := s.getLazyStmt(lazyStmtUpdateMessageCard); st != nil {
+			res, err = st.Exec(string(b), msgUID)
+		} else {
+			res, err = s.db.Exec(`UPDATE messages SET card_json = ? WHERE msg_uid = ?`, string(b), msgUID)
+		}
+		if err != nil {
+			return ChatMessage{}, false, err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return ChatMessage{}, false, err
+		}
+		if affected == 0 {
+			return ChatMessage{}, false, nil
+		}
 		msg := cloneInteractiveChatMessage(cached)
 		cardCopy := card
 		msg.Card = &cardCopy
@@ -758,9 +758,18 @@ func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bo
 		s.bumpBotMessageVersion(msg.BotID)
 		return msg, true, nil
 	}
-	msg, ok, err := s.queryMessageByUID(msgUID)
-	if err != nil || !ok {
-		return ChatMessage{}, ok, err
+	var row *sql.Row
+	if st := s.getLazyStmt(lazyStmtUpdateMessageCardReturning); st != nil {
+		row = st.QueryRow(string(b), msgUID)
+	} else {
+		row = s.db.QueryRow(`UPDATE messages SET card_json = ? WHERE msg_uid = ? RETURNING `+messageSelectCols, string(b), msgUID)
+	}
+	msg, err := scanMessageRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ChatMessage{}, false, nil
+		}
+		return ChatMessage{}, false, err
 	}
 	s.recordInteractiveMsgCache(msg)
 	s.bumpBotMessageVersion(msg.BotID)
@@ -813,29 +822,29 @@ func (s *Store) UpdateMessageNextSteps(msgUID string, card *NextStepCard) (ChatM
 		}
 		nextStepsJSON = string(b)
 	}
-	var (
-		res sql.Result
-		err error
-	)
-	if st := s.getLazyStmt(lazyStmtUpdateMessageNextSteps); st != nil {
-		res, err = st.Exec(nextStepsJSON, msgUID)
-	} else {
-		res, err = s.db.Exec(`UPDATE messages SET next_steps_json = ? WHERE msg_uid = ?`, nextStepsJSON, msgUID)
-	}
-	if err != nil {
-		return ChatMessage{}, err
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return ChatMessage{}, err
-	}
-	if affected == 0 {
-		return ChatMessage{}, sql.ErrNoRows
-	}
 	s.interactiveMsgMu.RLock()
 	cached, hit := s.interactiveMsgCache[msgUID]
 	s.interactiveMsgMu.RUnlock()
 	if hit {
+		var (
+			res sql.Result
+			err error
+		)
+		if st := s.getLazyStmt(lazyStmtUpdateMessageNextSteps); st != nil {
+			res, err = st.Exec(nextStepsJSON, msgUID)
+		} else {
+			res, err = s.db.Exec(`UPDATE messages SET next_steps_json = ? WHERE msg_uid = ?`, nextStepsJSON, msgUID)
+		}
+		if err != nil {
+			return ChatMessage{}, err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return ChatMessage{}, err
+		}
+		if affected == 0 {
+			return ChatMessage{}, sql.ErrNoRows
+		}
 		msg := cloneInteractiveChatMessage(cached)
 		if card != nil {
 			cp := *card
@@ -847,12 +856,15 @@ func (s *Store) UpdateMessageNextSteps(msgUID string, card *NextStepCard) (ChatM
 		s.bumpBotMessageVersion(msg.BotID)
 		return msg, nil
 	}
-	msg, ok, err := s.queryMessageByUID(msgUID)
+	var row *sql.Row
+	if st := s.getLazyStmt(lazyStmtUpdateMessageNextStepsReturning); st != nil {
+		row = st.QueryRow(nextStepsJSON, msgUID)
+	} else {
+		row = s.db.QueryRow(`UPDATE messages SET next_steps_json = ? WHERE msg_uid = ? RETURNING `+messageSelectCols, nextStepsJSON, msgUID)
+	}
+	msg, err := scanMessageRow(row)
 	if err != nil {
 		return ChatMessage{}, err
-	}
-	if !ok {
-		return ChatMessage{}, sql.ErrNoRows
 	}
 	s.recordInteractiveMsgCache(msg)
 	s.bumpBotMessageVersion(msg.BotID)
@@ -1047,21 +1059,18 @@ func (s *Store) UpdateTaskStageCard(botID, taskID, subtitle string) (ChatMessage
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
-	var res sql.Result
-	if st := s.getLazyStmt(lazyStmtUpdateMessageStage); st != nil {
-		res, err = st.Exec(string(b), msgUID)
+	var updRow *sql.Row
+	if st := s.getLazyStmt(lazyStmtUpdateMessageStageReturning); st != nil {
+		updRow = st.QueryRow(string(b), msgUID)
 	} else {
-		res, err = s.db.Exec(`UPDATE messages SET stage_json = ? WHERE msg_uid = ?`, string(b), msgUID)
+		updRow = s.db.QueryRow(`UPDATE messages SET stage_json = ? WHERE msg_uid = ? RETURNING `+messageSelectCols, string(b), msgUID)
 	}
+	msg, err := scanMessageRow(updRow)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ChatMessage{}, false, nil
+		}
 		return ChatMessage{}, false, err
-	}
-	if affected, aerr := res.RowsAffected(); aerr != nil || affected == 0 {
-		return ChatMessage{}, false, aerr
-	}
-	msg, ok, err := s.queryMessageByUID(msgUID)
-	if err != nil || !ok {
-		return ChatMessage{}, ok, err
 	}
 	s.recordStageCardCache(msg)
 	s.bumpBotMessageVersion(msg.BotID)
@@ -1092,87 +1101,64 @@ func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMess
 	}
 	if len(ids) == 1 {
 		id := ids[0]
-		var (
-			res sql.Result
-			err error
-		)
+		var row *sql.Row
 		if st := s.getLazyStmt(lazyStmtMarkMessageBotRead); st != nil {
-			res, err = st.Exec(readAt, id)
+			row = st.QueryRow(readAt, id)
 		} else {
-			res, err = s.db.Exec(`UPDATE messages SET bot_read_at = ? WHERE msg_uid = ? AND bot_read_at = ''`, readAt, id)
+			row = s.db.QueryRow(`UPDATE messages SET bot_read_at = ? WHERE msg_uid = ? AND bot_read_at = '' RETURNING `+messageSelectCols, readAt, id)
 		}
+		m, err := scanMessageRow(row)
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return []ChatMessage{}, nil
+			}
 			return nil, err
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			if m, ok, qerr := s.queryMessageByUID(id); qerr == nil && ok {
-				s.bumpBotMessageVersion(m.BotID)
-				return []ChatMessage{m}, nil
-			}
-		}
-		return []ChatMessage{}, nil
+		s.bumpBotMessageVersion(m.BotID)
+		return []ChatMessage{m}, nil
 	}
-	placeholders, inArgs := make([]string, len(ids)), make([]any, len(ids))
+	placeholders, args := make([]string, len(ids)), make([]any, 0, len(ids)+1)
+	args = append(args, readAt)
 	for i, id := range ids {
-		placeholders[i], inArgs[i] = "?", id
+		placeholders[i] = "?"
+		args = append(args, id)
 	}
 	inClause := strings.Join(placeholders, ",")
-	tx, err := s.db.Begin()
+	selRows, err := s.db.Query(`UPDATE messages SET bot_read_at = ? WHERE bot_read_at = '' AND msg_uid IN (`+inClause+`) RETURNING `+messageSelectCols, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
-	pendingRows, err := tx.Query(`SELECT msg_uid FROM messages WHERE bot_read_at = '' AND msg_uid IN (`+inClause+`)`, inArgs...)
-	if err != nil {
-		return nil, err
-	}
-	pendingSet := make(map[string]struct{}, len(ids))
-	for pendingRows.Next() {
-		var uid string
-		if scanErr := pendingRows.Scan(&uid); scanErr == nil && uid != "" {
-			pendingSet[uid] = struct{}{}
-		}
-	}
-	if err := pendingRows.Err(); err != nil {
-		_ = pendingRows.Close()
-		return nil, err
-	}
-	if _ = pendingRows.Close(); len(pendingSet) == 0 {
-		return []ChatMessage{}, nil
-	}
-	updPlaceholders, updArgs := make([]string, 0, len(pendingSet)), make([]any, 0, len(pendingSet)+1)
-	updArgs = append(updArgs, readAt)
-	selArgs := make([]any, 0, len(pendingSet))
-	for _, id := range ids {
-		if _, ok := pendingSet[id]; !ok {
-			continue
-		}
-		updPlaceholders, updArgs, selArgs = append(updPlaceholders, "?"), append(updArgs, id), append(selArgs, id)
-	}
-	updInClause := strings.Join(updPlaceholders, ",")
-	if _, err := tx.Exec(`UPDATE messages SET bot_read_at = ? WHERE bot_read_at = '' AND msg_uid IN (`+updInClause+`)`, updArgs...); err != nil {
-		return nil, err
-	}
-	selRows, err := tx.Query(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid IN (`+updInClause+`)`, selArgs...)
-	if err != nil {
-		return nil, err
-	}
-	byUID := make(map[string]ChatMessage, len(pendingSet))
+	var byUID map[string]ChatMessage
+	var single ChatMessage
+	count := 0
 	for selRows.Next() {
 		m, scanErr := scanMessageRow(selRows)
 		if scanErr != nil {
 			_ = selRows.Close()
 			return nil, scanErr
 		}
-		byUID[m.ID] = m
+		count++
+		if count == 1 {
+			single = m
+		} else {
+			if byUID == nil {
+				byUID = make(map[string]ChatMessage, len(ids))
+				byUID[single.ID] = single
+			}
+			byUID[m.ID] = m
+		}
 	}
 	if err := selRows.Err(); err != nil {
 		_ = selRows.Close()
 		return nil, err
 	}
 	_ = selRows.Close()
-	if err := tx.Commit(); err != nil {
-		return nil, err
+	if count == 0 {
+		return []ChatMessage{}, nil
+	}
+	if count == 1 {
+		s.bumpBotMessageVersion(single.BotID)
+		return []ChatMessage{single}, nil
 	}
 	updated, bumpedBots := make([]ChatMessage, 0, len(byUID)), make(map[string]struct{}, 4)
 	for _, id := range ids {
