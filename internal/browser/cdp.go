@@ -34,10 +34,18 @@ type VersionInfo struct {
 	ProtocolVersion      string `json:"Protocol-Version"`
 	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
 }
+type BrowserVersionInfo struct {
+	ProtocolVersion string `json:"protocolVersion"`
+	Product         string `json:"product"`
+	Revision        string `json:"revision"`
+	UserAgent       string `json:"userAgent"`
+	JSVersion       string `json:"jsVersion"`
+}
 type cdpRequest struct {
-	ID     int64  `json:"id"`
-	Method string `json:"method"`
-	Params any    `json:"params,omitempty"`
+	ID        int64  `json:"id"`
+	SessionID string `json:"sessionId,omitempty"`
+	Method    string `json:"method"`
+	Params    any    `json:"params,omitempty"`
 }
 type cdpError struct {
 	Code    int    `json:"code"`
@@ -53,24 +61,47 @@ func (e *cdpError) Error() string {
 }
 
 type cdpMessage struct {
-	ID     int64           `json:"id,omitempty"`
-	Method string          `json:"method,omitempty"`
-	Params json.RawMessage `json:"params,omitempty"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  *cdpError       `json:"error,omitempty"`
+	ID        int64           `json:"id,omitempty"`
+	SessionID string          `json:"sessionId,omitempty"`
+	Method    string          `json:"method,omitempty"`
+	Params    json.RawMessage `json:"params,omitempty"`
+	Result    json.RawMessage `json:"result,omitempty"`
+	Error     *cdpError       `json:"error,omitempty"`
 }
 type CDPClient struct {
-	conn          *websocket.Conn
-	nextID        atomic.Int64
-	eventSubCount atomic.Int32
-	mu            sync.Mutex
-	pending       map[int64]chan cdpMessage
-	eventSub      map[string][]chan json.RawMessage
-	closed        bool
-	closeErr      error
-	dialogPolicy  string
-	dialogGuardOn bool
-	dialogErr     error
+	conn             *websocket.Conn
+	nextID           atomic.Int64
+	eventSubCount    atomic.Int32
+	mu               sync.Mutex
+	defaultSessionID string
+	pending          map[int64]chan cdpMessage
+	eventSub         map[string][]chan json.RawMessage
+	closed           bool
+	closeErr         error
+	dialogPolicy     string
+	dialogGuardOn    bool
+	dialogErr        error
+}
+
+// SetSessionID configures the default CDP flat-session ID sent on Call requests.
+func (c *CDPClient) SetSessionID(sessionID string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.defaultSessionID = strings.TrimSpace(sessionID)
+	c.mu.Unlock()
+}
+
+// SessionID returns the active flat-session ID configured on the client.
+func (c *CDPClient) SessionID() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	sid := c.defaultSessionID
+	c.mu.Unlock()
+	return sid
 }
 
 // JavaScriptDialogError is returned when a JS alert/confirm/prompt/beforeunload
@@ -137,7 +168,7 @@ func (c *CDPClient) takeDialogError() error {
 	return err
 }
 
-func (c *CDPClient) handleJavaScriptDialogOpening(raw json.RawMessage) {
+func (c *CDPClient) handleJavaScriptDialogOpening(eventSessionID string, raw json.RawMessage) {
 	var d struct {
 		Type          string `json:"type"`
 		Message       string `json:"message"`
@@ -146,6 +177,11 @@ func (c *CDPClient) handleJavaScriptDialogOpening(raw json.RawMessage) {
 	}
 	_ = json.Unmarshal(raw, &d)
 	c.mu.Lock()
+	defaultSID := c.defaultSessionID
+	if eventSessionID != "" && defaultSID != "" && eventSessionID != defaultSID {
+		c.mu.Unlock()
+		return
+	}
 	guardOn := c.dialogGuardOn
 	policy := c.dialogPolicy
 	if guardOn && policy == "error" && c.dialogErr == nil {
@@ -160,6 +196,7 @@ func (c *CDPClient) handleJavaScriptDialogOpening(raw json.RawMessage) {
 		return
 	}
 	accept := policy == "accept"
+	targetSID := cmp.Or(eventSessionID, defaultSID)
 	go func() {
 		dctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -167,7 +204,7 @@ func (c *CDPClient) handleJavaScriptDialogOpening(raw json.RawMessage) {
 		if accept && d.Type == "prompt" && d.DefaultPrompt != "" {
 			params["promptText"] = d.DefaultPrompt
 		}
-		_ = c.Call(dctx, "Page.handleJavaScriptDialog", params, nil)
+		_ = c.callWithSession(dctx, targetSID, "Page.handleJavaScriptDialog", params, nil)
 	}()
 }
 
@@ -325,6 +362,26 @@ func unmarshalCDPMessage(data []byte) (cdpMessage, error) {
 				i++
 			}
 			out.ID = v
+		case "sessionId":
+			if i >= len(data) || data[i] != '"' {
+				var msg cdpMessage
+				return msg, json.Unmarshal(data, &msg)
+			}
+			valStart := i + 1
+			i = valStart
+			for i < len(data) && data[i] != '"' {
+				if data[i] == '\\' || data[i] < 0x20 {
+					var msg cdpMessage
+					return msg, json.Unmarshal(data, &msg)
+				}
+				i++
+			}
+			if i >= len(data) {
+				var msg cdpMessage
+				return msg, json.Unmarshal(data, &msg)
+			}
+			out.SessionID = string(data[valStart:i])
+			i++
 		case "method":
 			if i >= len(data) || data[i] != '"' {
 				var msg cdpMessage
@@ -572,15 +629,24 @@ var cdpReqBufPool = sync.Pool{
 	},
 }
 
-func marshalCDPRequestInto(dst []byte, id int64, method string, params any) ([]byte, error) {
-	if isSafeCDPJSONStringASCII(method) {
+func marshalCDPRequestInto(dst []byte, id int64, sessionID, method string, params any) ([]byte, error) {
+	if isSafeCDPJSONStringASCII(method) && (sessionID == "" || isSafeCDPJSONStringASCII(sessionID)) {
 		if params == nil {
+			need := 32 + len(method)
+			if sessionID != "" {
+				need += 16 + len(sessionID)
+			}
 			buf := dst[:0]
-			if cap(buf) < 32+len(method) {
-				buf = make([]byte, 0, 32+len(method))
+			if cap(buf) < need {
+				buf = make([]byte, 0, need)
 			}
 			buf = append(buf, `{"id":`...)
 			buf = strconv.AppendInt(buf, id, 10)
+			if sessionID != "" {
+				buf = append(buf, `,"sessionId":"`...)
+				buf = append(buf, sessionID...)
+				buf = append(buf, '"')
+			}
 			buf = append(buf, `,"method":"`...)
 			buf = append(buf, method...)
 			buf = append(buf, `"}`...)
@@ -589,15 +655,23 @@ func marshalCDPRequestInto(dst []byte, id int64, method string, params any) ([]b
 		if m, ok := params.(map[string]any); ok {
 			if m == nil {
 				// encoding/json emits "params":null when a typed nil map is wrapped in any with omitempty.
-				return json.Marshal(cdpRequest{ID: id, Method: method, Params: params})
+				return json.Marshal(cdpRequest{ID: id, SessionID: sessionID, Method: method, Params: params})
 			}
 			need := 64 + len(method) + len(m)*24
+			if sessionID != "" {
+				need += 16 + len(sessionID)
+			}
 			buf := dst[:0]
 			if cap(buf) < need {
 				buf = make([]byte, 0, need)
 			}
 			buf = append(buf, `{"id":`...)
 			buf = strconv.AppendInt(buf, id, 10)
+			if sessionID != "" {
+				buf = append(buf, `,"sessionId":"`...)
+				buf = append(buf, sessionID...)
+				buf = append(buf, '"')
+			}
 			buf = append(buf, `,"method":"`...)
 			buf = append(buf, method...)
 			buf = append(buf, `","params":`...)
@@ -606,11 +680,11 @@ func marshalCDPRequestInto(dst []byte, id int64, method string, params any) ([]b
 			}
 		}
 	}
-	return json.Marshal(cdpRequest{ID: id, Method: method, Params: params})
+	return json.Marshal(cdpRequest{ID: id, SessionID: sessionID, Method: method, Params: params})
 }
 
 func marshalCDPRequest(id int64, method string, params any) ([]byte, error) {
-	return marshalCDPRequestInto(nil, id, method, params)
+	return marshalCDPRequestInto(nil, id, "", method, params)
 }
 
 var cdpRespChanPool = sync.Pool{
@@ -641,10 +715,15 @@ func (c *CDPClient) readLoop() {
 			continue
 		}
 		if msg.Method == "Page.javascriptDialogOpening" {
-			c.handleJavaScriptDialogOpening(msg.Params)
+			c.handleJavaScriptDialogOpening(msg.SessionID, msg.Params)
 		}
 		if msg.Method != "" && c.eventSubCount.Load() > 0 {
 			c.mu.Lock()
+			defaultSID := c.defaultSessionID
+			if msg.SessionID != "" && defaultSID != "" && msg.SessionID != defaultSID {
+				c.mu.Unlock()
+				continue
+			}
 			list := c.eventSub[msg.Method]
 			switch len(list) {
 			case 0:
@@ -716,6 +795,22 @@ func (c *CDPClient) Call(ctx context.Context, method string, params any, out any
 	if c == nil {
 		return errors.New("cdp client is nil")
 	}
+	return c.callWithSession(ctx, c.SessionID(), method, params, out)
+}
+
+// CallRoot sends a browser-level CDP command with an empty sessionId even when
+// the client is attached to a flat page session.
+func (c *CDPClient) CallRoot(ctx context.Context, method string, params any, out any) error {
+	if c == nil {
+		return errors.New("cdp client is nil")
+	}
+	return c.callWithSession(ctx, "", method, params, out)
+}
+
+func (c *CDPClient) callWithSession(ctx context.Context, sessionID, method string, params any, out any) error {
+	if c == nil {
+		return errors.New("cdp client is nil")
+	}
 	id := c.nextID.Add(1)
 	ch := cdpRespChanPool.Get().(chan cdpMessage)
 	c.mu.Lock()
@@ -731,7 +826,7 @@ func (c *CDPClient) Call(ctx context.Context, method string, params any, out any
 	c.pending[id] = ch
 	c.mu.Unlock()
 	bp := cdpReqBufPool.Get().(*[]byte)
-	payload, err := marshalCDPRequestInto(*bp, id, method, params)
+	payload, err := marshalCDPRequestInto(*bp, id, sessionID, method, params)
 	if err != nil {
 		if cap(*bp) <= 16<<10 {
 			*bp = (*bp)[:0]
@@ -918,4 +1013,124 @@ func ActivateCDPTab(ctx context.Context, httpBase, targetID string) error {
 		return fmt.Errorf("cdp /json/activate returned %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// GetBrowserVersionOverWS queries Browser.getVersion on an open browser WebSocket client.
+func GetBrowserVersionOverWS(ctx context.Context, cli *CDPClient) (*BrowserVersionInfo, error) {
+	if cli == nil {
+		return nil, errors.New("cdp client is nil")
+	}
+	var info BrowserVersionInfo
+	if err := cli.CallRoot(ctx, "Browser.getVersion", nil, &info); err != nil {
+		return nil, err
+	}
+	return &info, nil
+}
+
+// FetchBrowserVersionOverWS dials a browser WebSocket URL and verifies it via Browser.getVersion.
+func FetchBrowserVersionOverWS(ctx context.Context, wsURL string) (*BrowserVersionInfo, error) {
+	cli, err := DialCDP(ctx, wsURL)
+	if err != nil {
+		return nil, err
+	}
+	defer cli.Close()
+	return GetBrowserVersionOverWS(ctx, cli)
+}
+
+// ListTargetsOverWS lists targets using CDP Target.getTargets over the browser WebSocket.
+func ListTargetsOverWS(ctx context.Context, cli *CDPClient) ([]TargetInfo, error) {
+	if cli == nil {
+		return nil, errors.New("cdp client is nil")
+	}
+	var resp struct {
+		TargetInfos []struct {
+			TargetID string `json:"targetId"`
+			Type     string `json:"type"`
+			Title    string `json:"title"`
+			URL      string `json:"url"`
+		} `json:"targetInfos"`
+	}
+	if err := cli.CallRoot(ctx, "Target.getTargets", nil, &resp); err != nil {
+		return nil, err
+	}
+	targets := make([]TargetInfo, 0, len(resp.TargetInfos))
+	for _, t := range resp.TargetInfos {
+		targets = append(targets, TargetInfo{
+			ID:    t.TargetID,
+			Type:  t.Type,
+			Title: t.Title,
+			URL:   t.URL,
+		})
+	}
+	return targets, nil
+}
+
+// CreateTargetOverWS opens a new page target via CDP Target.createTarget over the browser WebSocket.
+func CreateTargetOverWS(ctx context.Context, cli *CDPClient, targetURL string) (*TargetInfo, error) {
+	if cli == nil {
+		return nil, errors.New("cdp client is nil")
+	}
+	u := cmp.Or(strings.TrimSpace(targetURL), "about:blank")
+	var resp struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := cli.CallRoot(ctx, "Target.createTarget", map[string]any{"url": u}, &resp); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(resp.TargetID) == "" {
+		return nil, errors.New("cdp Target.createTarget returned empty targetId")
+	}
+	return &TargetInfo{
+		ID:   resp.TargetID,
+		Type: "page",
+		URL:  u,
+	}, nil
+}
+
+// ActivateTargetOverWS activates a target via CDP Target.activateTarget over the browser WebSocket.
+func ActivateTargetOverWS(ctx context.Context, cli *CDPClient, targetID string) error {
+	if cli == nil {
+		return errors.New("cdp client is nil")
+	}
+	return cli.CallRoot(ctx, "Target.activateTarget", map[string]any{"targetId": targetID}, nil)
+}
+
+// CloseTargetOverWS closes a target via CDP Target.closeTarget over the browser WebSocket.
+func CloseTargetOverWS(ctx context.Context, cli *CDPClient, targetID string) error {
+	if cli == nil {
+		return errors.New("cdp client is nil")
+	}
+	var resp struct {
+		Success *bool `json:"success"`
+	}
+	if err := cli.CallRoot(ctx, "Target.closeTarget", map[string]any{"targetId": targetID}, &resp); err != nil {
+		return err
+	}
+	if resp.Success != nil && !*resp.Success {
+		return fmt.Errorf("cdp Target.closeTarget returned success=false for %s", targetID)
+	}
+	return nil
+}
+
+// AttachPageTargetOverWS attaches to a page target in flat-session mode and binds
+// the returned sessionId as the client's default session.
+func AttachPageTargetOverWS(ctx context.Context, cli *CDPClient, targetID string) (string, error) {
+	if cli == nil {
+		return "", errors.New("cdp client is nil")
+	}
+	var resp struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := cli.CallRoot(ctx, "Target.attachToTarget", map[string]any{
+		"targetId": targetID,
+		"flatten":  true,
+	}, &resp); err != nil {
+		return "", err
+	}
+	sid := strings.TrimSpace(resp.SessionID)
+	if sid == "" {
+		return "", fmt.Errorf("cdp Target.attachToTarget returned empty sessionId for %s", targetID)
+	}
+	cli.SetSessionID(sid)
+	return sid, nil
 }

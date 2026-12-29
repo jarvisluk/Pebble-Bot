@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bot-hub/internal/browser"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -223,5 +224,79 @@ func TestBrowserCLIDoctorJSONAndTextReadOnly(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("expected doctor to remain read-only, found %d entries in stateDir", len(entries))
+	}
+}
+
+func TestBrowserCLIDoctorReportsRunningCDPAndAutoConnectEnv(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("PEBBLE_BROWSER_STATE_DIR", stateDir)
+	t.Setenv("PEBBLE_BROWSER_AUTO_CONNECT", "1")
+	t.Setenv("PEBBLE_BROWSER_CDP", "ws://127.0.0.1:9222/devtools/browser/test")
+
+	origDiscover := discoverBrowserCDPCandidatesFn
+	t.Cleanup(func() { discoverBrowserCDPCandidatesFn = origDiscover })
+	discoverBrowserCDPCandidatesFn = func(_ context.Context) []browser.DiscoveredCDP {
+		return []browser.DiscoveredCDP{
+			{
+				HTTPBase:     "http://127.0.0.1:9222",
+				BrowserWSURL: "ws://127.0.0.1:9222/devtools/browser/http-id",
+				Port:         9222,
+				Source:       "process-flag",
+				Browser:      "Google Chrome",
+				WSOnly:       false,
+			},
+			{
+				BrowserWSURL: "ws://127.0.0.1:9333/devtools/browser/ws-only-id",
+				Port:         9333,
+				Source:       "devtools-active-port",
+				Browser:      "Chrome/144.0.0.0",
+				WSOnly:       true,
+			},
+		}
+	}
+
+	var out, errBuf bytes.Buffer
+	code := runBrowserMain(context.Background(), []string{"doctor", "--json"}, &out, &errBuf)
+	if code != 0 || errBuf.Len() != 0 {
+		t.Fatalf("doctor --json failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	var report browserDoctorReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("decode doctor --json: %v\nraw=%s", err, out.String())
+	}
+	if len(report.RunningCDP) != 2 {
+		t.Fatalf("expected 2 runningCDP endpoints, got %+v", report.RunningCDP)
+	}
+	if report.RunningCDP[0].HTTPBase != "http://127.0.0.1:9222" || report.RunningCDP[0].WSOnly || report.RunningCDP[0].Source != "process-flag" {
+		t.Fatalf("unexpected runningCDP[0]: %+v", report.RunningCDP[0])
+	}
+	if report.RunningCDP[1].BrowserWSURL != "ws://127.0.0.1:9333/devtools/browser/ws-only-id" || !report.RunningCDP[1].WSOnly || report.RunningCDP[1].Browser != "Chrome/144.0.0.0" {
+		t.Fatalf("unexpected runningCDP[1]: %+v", report.RunningCDP[1])
+	}
+	if report.Env["PEBBLE_BROWSER_AUTO_CONNECT"] != "1" {
+		t.Fatalf("expected PEBBLE_BROWSER_AUTO_CONNECT in env, got %+v", report.Env)
+	}
+	if report.Env["PEBBLE_BROWSER_CDP"] != "ws://127.0.0.1:9222/devtools/browser/test" {
+		t.Fatalf("expected PEBBLE_BROWSER_CDP in env, got %+v", report.Env)
+	}
+
+	var textOut, textErr bytes.Buffer
+	code = runBrowserMain(context.Background(), []string{"doctor"}, &textOut, &textErr)
+	if code != 0 || textErr.Len() != 0 {
+		t.Fatalf("doctor text failed: code=%d out=%q err=%q", code, textOut.String(), textErr.String())
+	}
+	text := textOut.String()
+	for _, want := range []string{
+		"Running CDP:",
+		"http://127.0.0.1:9222",
+		"ws://127.0.0.1:9333/devtools/browser/ws-only-id",
+		"wsOnly=true",
+		"PEBBLE_BROWSER_AUTO_CONNECT=1",
+		"PEBBLE_BROWSER_CDP=ws://127.0.0.1:9222/devtools/browser/test",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("doctor text missing %q:\n%s", want, text)
+		}
 	}
 }

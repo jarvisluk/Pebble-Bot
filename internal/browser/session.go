@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,6 +46,7 @@ type SessionState struct {
 	Owned       bool                `json:"owned,omitempty"`
 	HTTPBase    string              `json:"httpBase,omitempty"`
 	WSURL       string              `json:"wsUrl,omitempty"`
+	WSOnly      bool                `json:"wsOnly,omitempty"`
 	DebugPort   int                 `json:"debugPort,omitempty"`
 	TargetID    string              `json:"targetId,omitempty"`
 	Pinned      bool                `json:"pinned,omitempty"`
@@ -56,8 +59,9 @@ type SessionState struct {
 }
 
 var (
-	launchManagedBrowserFn = launchManagedBrowser
-	discoverRunningCDPFn   = DiscoverRunningCDP
+	launchManagedBrowserFn       = launchManagedBrowser
+	discoverRunningCDPFn         = DiscoverRunningCDP
+	discoverRunningCDPEndpointFn = DiscoverRunningCDPEndpoint
 )
 
 // ResolveIdleTimeout returns the configured idle TTL for owned headless sessions.
@@ -119,6 +123,11 @@ func ResolveOptions(opts Options) Options {
 	if strings.TrimSpace(opts.CDPEndpoint) == "" {
 		if v := strings.TrimSpace(os.Getenv("PEBBLE_BROWSER_CDP")); v != "" {
 			opts.CDPEndpoint = v
+		}
+	}
+	if !opts.AutoConnect {
+		if v := strings.TrimSpace(os.Getenv("PEBBLE_BROWSER_AUTO_CONNECT")); v == "1" || strings.EqualFold(v, "true") {
+			opts.AutoConnect = true
 		}
 	}
 	if strings.TrimSpace(opts.DialogPolicy) == "" {
@@ -670,7 +679,7 @@ func closeOwnedSessionProcess(ctx context.Context, st *SessionState) {
 	}
 }
 func captureSessionActiveURL(ctx context.Context, st *SessionState) string {
-	if st == nil || st.HTTPBase == "" {
+	if st == nil || (st.HTTPBase == "" && st.WSURL == "") {
 		return ""
 	}
 	target, err := resolvePageTarget(ctx, st)
@@ -706,63 +715,287 @@ func CloseAllSessions(ctx context.Context, stateDir string) error {
 	}
 	return nil
 }
+type pinnedTabUnavailableError struct {
+	targetID string
+}
+
+func (e pinnedTabUnavailableError) Error() string {
+	return fmt.Sprintf("pinned tab %s is no longer available", e.targetID)
+}
+
+func isCDPWebSocketURL(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(lower, "ws://") || strings.HasPrefix(lower, "wss://")
+}
+
+func isCDPPageWebSocketURL(raw string) bool {
+	if !isCDPWebSocketURL(raw) {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(u.Path), "/devtools/page/")
+}
+
+func pageTargetIDFromWSURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	const marker = "/devtools/page/"
+	idx := strings.Index(strings.ToLower(u.Path), marker)
+	if idx < 0 {
+		return ""
+	}
+	return strings.Trim(u.Path[idx+len(marker):], "/")
+}
+
+func discoverAutoConnectEndpoint(ctx context.Context) (*DiscoveredCDP, error) {
+	if discoverRunningCDPFn != nil && reflect.ValueOf(discoverRunningCDPFn).Pointer() != reflect.ValueOf(DiscoverRunningCDP).Pointer() {
+		raw, err := discoverRunningCDPFn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		raw = strings.TrimSpace(raw)
+		if isCDPWebSocketURL(raw) {
+			return &DiscoveredCDP{
+				BrowserWSURL: raw,
+				Port:         parseHTTPBasePort(cdpHTTPBase(raw)),
+				WSOnly:       true,
+			}, nil
+		}
+		httpBase := cdpHTTPBase(raw)
+		return &DiscoveredCDP{
+			HTTPBase: httpBase,
+			Port:     parseHTTPBasePort(httpBase),
+		}, nil
+	}
+	return discoverRunningCDPEndpointFn(ctx)
+}
+
+func dialAndVerifyBrowserWS(ctx context.Context, wsURL string) (*CDPClient, error) {
+	cli, err := DialCDP(ctx, wsURL)
+	if err != nil {
+		return nil, err
+	}
+	if !isCDPPageWebSocketURL(wsURL) {
+		if _, err := GetBrowserVersionOverWS(ctx, cli); err != nil {
+			_ = cli.Close()
+			return nil, err
+		}
+	}
+	return cli, nil
+}
+
+func connectExternalCDPEndpoint(ctx context.Context, session string, pinned bool, ep string) (*SessionState, *CDPClient, error) {
+	ep = strings.TrimSpace(ep)
+	httpBase := cdpHTTPBase(ep)
+	port := parseHTTPBasePort(httpBase)
+	if isCDPWebSocketURL(ep) {
+		if !isCDPPageWebSocketURL(ep) && httpBase != "" {
+			if ver, err := FetchCDPVersion(ctx, httpBase); err == nil && ver != nil {
+				return &SessionState{
+					Session:   session,
+					Owned:     false,
+					HTTPBase:  httpBase,
+					WSURL:     ep,
+					DebugPort: port,
+					WSOnly:    false,
+					Pinned:    pinned,
+				}, nil, nil
+			}
+		}
+		cli, err := dialAndVerifyBrowserWS(ctx, ep)
+		if err != nil {
+			return nil, nil, fmt.Errorf("connect to CDP endpoint %s: %w", ep, err)
+		}
+		return &SessionState{
+			Session:   session,
+			Owned:     false,
+			WSURL:     ep,
+			DebugPort: port,
+			WSOnly:    true,
+			Pinned:    pinned,
+		}, cli, nil
+	}
+	ver, err := FetchCDPVersion(ctx, httpBase)
+	if err != nil {
+		return nil, nil, fmt.Errorf("connect to CDP endpoint %s: %w", ep, err)
+	}
+	return &SessionState{
+		Session:   session,
+		Owned:     false,
+		HTTPBase:  httpBase,
+		WSURL:     ver.WebSocketDebuggerURL,
+		DebugPort: port,
+		WSOnly:    false,
+		Pinned:    pinned,
+	}, nil, nil
+}
+
+func buildAutoConnectSessionState(ctx context.Context, session string, pinned bool, ep *DiscoveredCDP) (*SessionState, *CDPClient, error) {
+	if ep == nil {
+		return nil, nil, errNoRunningCDPEndpoint
+	}
+	if !ep.WSOnly && strings.TrimSpace(ep.HTTPBase) != "" {
+		httpBase := strings.TrimSpace(ep.HTTPBase)
+		wsURL := strings.TrimSpace(ep.BrowserWSURL)
+		if wsURL == "" {
+			ver, err := FetchCDPVersion(ctx, httpBase)
+			if err != nil {
+				return nil, nil, err
+			}
+			wsURL = ver.WebSocketDebuggerURL
+		}
+		return &SessionState{
+			Session:   session,
+			Owned:     false,
+			HTTPBase:  httpBase,
+			WSURL:     wsURL,
+			DebugPort: cmp.Or(ep.Port, parseHTTPBasePort(httpBase)),
+			WSOnly:    false,
+			Pinned:    pinned,
+		}, nil, nil
+	}
+	wsURL := strings.TrimSpace(ep.BrowserWSURL)
+	if wsURL == "" {
+		return nil, nil, errNoRunningCDPEndpoint
+	}
+	cli, err := dialAndVerifyBrowserWS(ctx, wsURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &SessionState{
+		Session:   session,
+		Owned:     false,
+		WSURL:     wsURL,
+		DebugPort: cmp.Or(ep.Port, parseHTTPBasePort(cdpHTTPBase(wsURL))),
+		WSOnly:    true,
+		Pinned:    pinned,
+	}, cli, nil
+}
+
+func cleanupUnreachableSession(opts Options, st *SessionState) {
+	if st == nil || !st.Owned {
+		return
+	}
+	if st.PID > 0 {
+		terminateProcess(st.PID)
+	}
+	if st.TempProfile && isSafeTempProfileDir(st.UserDataDir) {
+		_ = os.RemoveAll(st.UserDataDir)
+	}
+	removeSessionState(opts.StateDir, opts.Session)
+}
+
+func waitSessionRetryDelay(ctx context.Context) error {
+	retryTimer := time.NewTimer(150 * time.Millisecond)
+	defer retryTimer.Stop()
+	select {
+	case <-retryTimer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func EnsureSession(ctx context.Context, opts Options, launchIfMissing bool) (*SessionState, *CDPClient, error) {
 	opts = ResolveOptions(opts)
 	ReapStaleSessions(opts.StateDir, ResolveIdleTimeout())
 	st, _ := LoadSessionState(opts.StateDir, opts.Session)
+	var preDialedWS *CDPClient
+	closePreDialed := func() {
+		if preDialedWS != nil {
+			_ = preDialedWS.Close()
+			preDialedWS = nil
+		}
+	}
+
 	if ep := strings.TrimSpace(opts.CDPEndpoint); ep != "" {
-		if httpBase := cdpHTTPBase(ep); st == nil || st.HTTPBase != httpBase {
-			ver, err := FetchCDPVersion(ctx, httpBase)
+		sameEndpoint := false
+		if st != nil {
+			if isCDPWebSocketURL(ep) {
+				sameEndpoint = st.WSURL == ep
+			} else {
+				sameEndpoint = !st.WSOnly && st.HTTPBase == cdpHTTPBase(ep)
+			}
+		}
+		if !sameEndpoint {
+			nextSt, cli, err := connectExternalCDPEndpoint(ctx, opts.Session, opts.PinTab, ep)
 			if err != nil {
-				return nil, nil, fmt.Errorf("connect to CDP endpoint %s: %w", ep, err)
+				return nil, nil, err
 			}
-			st = &SessionState{Session: opts.Session, Owned: false, HTTPBase: httpBase, WSURL: ver.WebSocketDebuggerURL, Pinned: opts.PinTab}
+			st = nextSt
+			preDialedWS = cli
 		}
 	}
-	if st != nil && st.HTTPBase != "" {
-		if _, err := FetchCDPVersion(ctx, st.HTTPBase); err != nil {
-			// Brief single retry to avoid killing a busy or freshly starting browser on transient hiccups.
-			retryTimer := time.NewTimer(150 * time.Millisecond)
-			select {
-			case <-retryTimer.C:
-			case <-ctx.Done():
-				retryTimer.Stop()
-				return nil, nil, ctx.Err()
-			}
-			if _, retryErr := FetchCDPVersion(ctx, st.HTTPBase); retryErr != nil {
-				if st.Owned {
-					if st.PID > 0 {
-						terminateProcess(st.PID)
-					}
-					if st.TempProfile && isSafeTempProfileDir(st.UserDataDir) {
-						_ = os.RemoveAll(st.UserDataDir)
-					}
-					removeSessionState(opts.StateDir, opts.Session)
+
+	if st != nil && preDialedWS == nil {
+		if !st.WSOnly && st.HTTPBase != "" {
+			if _, err := FetchCDPVersion(ctx, st.HTTPBase); err != nil {
+				// Brief single retry to avoid killing a busy or freshly starting browser on transient hiccups.
+				if werr := waitSessionRetryDelay(ctx); werr != nil {
+					return nil, nil, werr
 				}
-				st = nil
+				if _, retryErr := FetchCDPVersion(ctx, st.HTTPBase); retryErr != nil {
+					if st.WSURL != "" {
+						if cli, derr := dialAndVerifyBrowserWS(ctx, st.WSURL); derr == nil {
+							st.WSOnly = true
+							preDialedWS = cli
+						} else {
+							cleanupUnreachableSession(opts, st)
+							st = nil
+						}
+					} else {
+						cleanupUnreachableSession(opts, st)
+						st = nil
+					}
+				}
+			}
+		} else if st.WSURL != "" {
+			if cli, err := dialAndVerifyBrowserWS(ctx, st.WSURL); err == nil {
+				preDialedWS = cli
+			} else {
+				if werr := waitSessionRetryDelay(ctx); werr != nil {
+					return nil, nil, werr
+				}
+				if cli, retryErr := dialAndVerifyBrowserWS(ctx, st.WSURL); retryErr == nil {
+					preDialedWS = cli
+				} else {
+					cleanupUnreachableSession(opts, st)
+					st = nil
+				}
 			}
 		}
 	}
+
 	launchedNow := false
 	var promoteResumeURL string
 	if st != nil && strings.TrimSpace(opts.CDPEndpoint) == "" {
 		if opts.AutoConnect && st.Owned {
-			httpBase, err := discoverRunningCDPFn(ctx)
+			ep, err := discoverAutoConnectEndpoint(ctx)
 			if err != nil {
+				closePreDialed()
 				return nil, nil, err
 			}
-			ver, err := FetchCDPVersion(ctx, httpBase)
+			nextSt, cli, err := buildAutoConnectSessionState(ctx, opts.Session, opts.PinTab, ep)
 			if err != nil {
+				closePreDialed()
 				return nil, nil, err
 			}
+			closePreDialed()
 			closeOwnedSessionProcess(ctx, st)
 			removeSessionState(opts.StateDir, opts.Session)
-			st = &SessionState{Session: opts.Session, Owned: false, HTTPBase: httpBase, WSURL: ver.WebSocketDebuggerURL, Pinned: opts.PinTab}
+			st = nextSt
+			preDialedWS = cli
 		} else if opts.Headed && st.Owned && !st.Headed {
 			promoteResumeURL = captureSessionActiveURL(ctx, st)
 			if strings.TrimSpace(opts.Profile) == "" && !st.TempProfile && strings.TrimSpace(st.UserDataDir) != "" {
 				opts.Profile = st.UserDataDir
 			}
+			closePreDialed()
 			closeOwnedSessionProcess(ctx, st)
 			removeSessionState(opts.StateDir, opts.Session)
 			launched, err := launchManagedBrowserFn(ctx, opts)
@@ -775,18 +1008,20 @@ func EnsureSession(ctx context.Context, opts Options, launchIfMissing bool) (*Se
 	}
 	if st == nil {
 		if !launchIfMissing {
+			closePreDialed()
 			return nil, nil, fmt.Errorf("no active browser session %q (run 'pebble browser open <url>' first)", opts.Session)
 		}
 		if opts.AutoConnect {
-			httpBase, err := discoverRunningCDPFn(ctx)
+			ep, err := discoverAutoConnectEndpoint(ctx)
 			if err != nil {
 				return nil, nil, err
 			}
-			ver, err := FetchCDPVersion(ctx, httpBase)
+			nextSt, cli, err := buildAutoConnectSessionState(ctx, opts.Session, opts.PinTab, ep)
 			if err != nil {
 				return nil, nil, err
 			}
-			st = &SessionState{Session: opts.Session, Owned: false, HTTPBase: httpBase, WSURL: ver.WebSocketDebuggerURL, Pinned: opts.PinTab}
+			st = nextSt
+			preDialedWS = cli
 		} else {
 			launched, err := launchManagedBrowserFn(ctx, opts)
 			if err != nil {
@@ -797,6 +1032,7 @@ func EnsureSession(ctx context.Context, opts Options, launchIfMissing bool) (*Se
 		}
 	}
 	cleanupLaunched := func() {
+		closePreDialed()
 		if !launchedNow || st == nil || !st.Owned {
 			return
 		}
@@ -811,18 +1047,15 @@ func EnsureSession(ctx context.Context, opts Options, launchIfMissing bool) (*Se
 	if opts.PinTab {
 		st.Pinned = true
 	}
-	target, err := resolvePageTarget(ctx, st)
+	target, cli, err := connectSessionPage(ctx, st, preDialedWS)
+	preDialedWS = nil
 	if err != nil {
 		cleanupLaunched()
 		return nil, nil, err
 	}
 	st.TargetID = target.ID
 	if err := SaveSessionState(opts.StateDir, st); err != nil {
-		cleanupLaunched()
-		return nil, nil, err
-	}
-	cli, err := DialCDP(ctx, target.WebSocketDebuggerURL)
-	if err != nil {
+		_ = cli.Close()
 		cleanupLaunched()
 		return nil, nil, err
 	}
@@ -834,7 +1067,27 @@ func EnsureSession(ctx context.Context, opts Options, launchIfMissing bool) (*Se
 	}
 	return st, cli, nil
 }
-func resolvePageTarget(ctx context.Context, st *SessionState) (*TargetInfo, error) {
+
+func selectPageTarget(st *SessionState, targets []TargetInfo, requirePageWS bool) (*TargetInfo, error) {
+	if st.TargetID != "" {
+		for i := range targets {
+			if targets[i].ID == st.TargetID && targets[i].Type == "page" && (!requirePageWS || targets[i].WebSocketDebuggerURL != "") {
+				return &targets[i], nil
+			}
+		}
+		if st.Pinned {
+			return nil, pinnedTabUnavailableError{targetID: st.TargetID}
+		}
+	}
+	for i := range targets {
+		if targets[i].Type == "page" && (!requirePageWS || targets[i].WebSocketDebuggerURL != "") {
+			return &targets[i], nil
+		}
+	}
+	return nil, nil
+}
+
+func resolvePageTargetHTTP(ctx context.Context, st *SessionState) (*TargetInfo, error) {
 	if st == nil || st.HTTPBase == "" {
 		return nil, errors.New("browser session has no CDP HTTP endpoint")
 	}
@@ -842,24 +1095,234 @@ func resolvePageTarget(ctx context.Context, st *SessionState) (*TargetInfo, erro
 	if err != nil {
 		return nil, err
 	}
-	if st.TargetID != "" {
-		for i := range targets {
-			if targets[i].ID == st.TargetID && targets[i].Type == "page" && targets[i].WebSocketDebuggerURL != "" {
-				return &targets[i], nil
-			}
-		}
-		if st.Pinned {
-			return nil, fmt.Errorf("pinned tab %s is no longer available", st.TargetID)
-		}
-	}
-	for i := range targets {
-		if targets[i].Type == "page" && targets[i].WebSocketDebuggerURL != "" {
-			return &targets[i], nil
-		}
-	}
-	created, err := CreateCDPTab(ctx, st.HTTPBase, "about:blank")
+	chosen, err := selectPageTarget(st, targets, true)
 	if err != nil {
 		return nil, err
 	}
-	return created, nil
+	if chosen != nil {
+		return chosen, nil
+	}
+	return CreateCDPTab(ctx, st.HTTPBase, "about:blank")
+}
+
+func resolvePageTargetOverWS(ctx context.Context, st *SessionState, cli *CDPClient) (*TargetInfo, error) {
+	targets, err := ListTargetsOverWS(ctx, cli)
+	if err != nil {
+		return nil, err
+	}
+	chosen, err := selectPageTarget(st, targets, false)
+	if err != nil {
+		return nil, err
+	}
+	if chosen != nil {
+		return chosen, nil
+	}
+	return CreateTargetOverWS(ctx, cli, "about:blank")
+}
+
+func connectSessionPage(ctx context.Context, st *SessionState, preDialedWS *CDPClient) (*TargetInfo, *CDPClient, error) {
+	if st == nil {
+		if preDialedWS != nil {
+			_ = preDialedWS.Close()
+		}
+		return nil, nil, errors.New("browser session is nil")
+	}
+	if isCDPPageWebSocketURL(st.WSURL) {
+		cli := preDialedWS
+		if cli == nil {
+			var err error
+			cli, err = DialCDP(ctx, st.WSURL)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		targetID := cmp.Or(st.TargetID, pageTargetIDFromWSURL(st.WSURL))
+		return &TargetInfo{ID: targetID, Type: "page", WebSocketDebuggerURL: st.WSURL}, cli, nil
+	}
+
+	var httpErr error
+	if !st.WSOnly && st.HTTPBase != "" && preDialedWS == nil {
+		target, err := resolvePageTargetHTTP(ctx, st)
+		if err == nil && target != nil && target.WebSocketDebuggerURL != "" {
+			cli, derr := DialCDP(ctx, target.WebSocketDebuggerURL)
+			if derr == nil {
+				return target, cli, nil
+			}
+			httpErr = derr
+		} else {
+			if errors.As(err, &pinnedTabUnavailableError{}) {
+				return nil, nil, err
+			}
+			httpErr = err
+		}
+		if strings.TrimSpace(st.WSURL) == "" {
+			return nil, nil, httpErr
+		}
+	}
+
+	cli := preDialedWS
+	if cli == nil {
+		if strings.TrimSpace(st.WSURL) == "" {
+			if httpErr != nil {
+				return nil, nil, httpErr
+			}
+			return nil, nil, errors.New("browser session has no CDP WebSocket endpoint")
+		}
+		var derr error
+		cli, derr = DialCDP(ctx, st.WSURL)
+		if derr != nil {
+			return nil, nil, derr
+		}
+	}
+	target, err := resolvePageTargetOverWS(ctx, st, cli)
+	if err != nil {
+		_ = cli.Close()
+		return nil, nil, err
+	}
+	if _, err := AttachPageTargetOverWS(ctx, cli, target.ID); err != nil {
+		_ = cli.Close()
+		return nil, nil, err
+	}
+	if st.HTTPBase == "" || httpErr != nil {
+		st.WSOnly = true
+	}
+	return target, cli, nil
+}
+
+func resolvePageTarget(ctx context.Context, st *SessionState) (*TargetInfo, error) {
+	if st == nil {
+		return nil, errors.New("browser session is nil")
+	}
+	if isCDPPageWebSocketURL(st.WSURL) {
+		return &TargetInfo{
+			ID:                   cmp.Or(st.TargetID, pageTargetIDFromWSURL(st.WSURL)),
+			Type:                 "page",
+			WebSocketDebuggerURL: st.WSURL,
+		}, nil
+	}
+	var httpErr error
+	if !st.WSOnly && st.HTTPBase != "" {
+		target, err := resolvePageTargetHTTP(ctx, st)
+		if err == nil || errors.As(err, &pinnedTabUnavailableError{}) {
+			return target, err
+		}
+		httpErr = err
+	}
+	if strings.TrimSpace(st.WSURL) == "" {
+		if httpErr != nil {
+			return nil, httpErr
+		}
+		return nil, errors.New("browser session has no CDP endpoint")
+	}
+	cli, err := DialCDP(ctx, st.WSURL)
+	if err != nil {
+		return nil, err
+	}
+	defer cli.Close()
+	return resolvePageTargetOverWS(ctx, st, cli)
+}
+
+func withBrowserWSClient(ctx context.Context, st *SessionState, cli *CDPClient, fn func(*CDPClient) error) error {
+	if cli != nil && cli.SessionID() != "" {
+		return fn(cli)
+	}
+	if st == nil || strings.TrimSpace(st.WSURL) == "" || isCDPPageWebSocketURL(st.WSURL) {
+		return errors.New("browser session has no browser-level CDP WebSocket endpoint")
+	}
+	rootCli, err := DialCDP(ctx, st.WSURL)
+	if err != nil {
+		return err
+	}
+	defer rootCli.Close()
+	return fn(rootCli)
+}
+
+func listSessionTargets(ctx context.Context, st *SessionState, cli *CDPClient) ([]TargetInfo, error) {
+	var httpErr error
+	if st != nil && !st.WSOnly && st.HTTPBase != "" {
+		targets, err := ListCDPTargets(ctx, st.HTTPBase)
+		if err == nil {
+			return targets, nil
+		}
+		httpErr = err
+	}
+	var targets []TargetInfo
+	wsErr := withBrowserWSClient(ctx, st, cli, func(c *CDPClient) error {
+		var err error
+		targets, err = ListTargetsOverWS(ctx, c)
+		return err
+	})
+	if wsErr == nil {
+		return targets, nil
+	}
+	if httpErr != nil {
+		return nil, httpErr
+	}
+	return nil, wsErr
+}
+
+func createSessionTab(ctx context.Context, st *SessionState, cli *CDPClient, targetURL string) (*TargetInfo, error) {
+	var httpErr error
+	if st != nil && !st.WSOnly && st.HTTPBase != "" {
+		t, err := CreateCDPTab(ctx, st.HTTPBase, targetURL)
+		if err == nil {
+			return t, nil
+		}
+		httpErr = err
+	}
+	var created *TargetInfo
+	wsErr := withBrowserWSClient(ctx, st, cli, func(c *CDPClient) error {
+		var err error
+		created, err = CreateTargetOverWS(ctx, c, targetURL)
+		return err
+	})
+	if wsErr == nil {
+		return created, nil
+	}
+	if httpErr != nil {
+		return nil, httpErr
+	}
+	return nil, wsErr
+}
+
+func activateSessionTab(ctx context.Context, st *SessionState, cli *CDPClient, targetID string) error {
+	var httpErr error
+	if st != nil && !st.WSOnly && st.HTTPBase != "" {
+		if err := ActivateCDPTab(ctx, st.HTTPBase, targetID); err == nil {
+			return nil
+		} else {
+			httpErr = err
+		}
+	}
+	wsErr := withBrowserWSClient(ctx, st, cli, func(c *CDPClient) error {
+		return ActivateTargetOverWS(ctx, c, targetID)
+	})
+	if wsErr == nil {
+		return nil
+	}
+	if httpErr != nil {
+		return httpErr
+	}
+	return wsErr
+}
+
+func closeSessionTab(ctx context.Context, st *SessionState, cli *CDPClient, targetID string) error {
+	var httpErr error
+	if st != nil && !st.WSOnly && st.HTTPBase != "" {
+		if err := CloseCDPTab(ctx, st.HTTPBase, targetID); err == nil {
+			return nil
+		} else {
+			httpErr = err
+		}
+	}
+	wsErr := withBrowserWSClient(ctx, st, cli, func(c *CDPClient) error {
+		return CloseTargetOverWS(ctx, c, targetID)
+	})
+	if wsErr == nil {
+		return nil
+	}
+	if httpErr != nil {
+		return httpErr
+	}
+	return wsErr
 }

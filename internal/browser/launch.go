@@ -743,46 +743,20 @@ func parseDevToolsListeningHTTPBase(line string) (string, bool) {
 	return base, true
 }
 
+var errNoRunningCDPEndpoint = errors.New("no running Chromium CDP endpoint found (enable remote debugging in Chrome 136+ via chrome://inspect/#remote-debugging, or launch Chrome/Edge with --remote-debugging-port=9222 --user-data-dir=<custom-dir>; do not spawn a blank ephemeral profile on logged-in or anti-bot sites unless explicitly needed)")
+
 func DiscoverRunningCDP(ctx context.Context) (string, error) {
-	home, _ := os.UserHomeDir()
-	var portFiles []string
-	if home != "" {
-		switch runtime.GOOS {
-		case "darwin":
-			portFiles = []string{filepath.Join(home, "Library", "Application Support", "Google", "Chrome", "DevToolsActivePort"), filepath.Join(home, "Library", "Application Support", "Chromium", "DevToolsActivePort"), filepath.Join(home, "Library", "Application Support", "BraveSoftware", "Brave-Browser", "DevToolsActivePort"), filepath.Join(home, "Library", "Application Support", "Microsoft Edge", "DevToolsActivePort")}
-		case "windows":
-			if local := os.Getenv("LOCALAPPDATA"); local != "" {
-				portFiles = []string{filepath.Join(local, "Google", "Chrome", "User Data", "DevToolsActivePort"), filepath.Join(local, "Microsoft", "Edge", "User Data", "DevToolsActivePort"), filepath.Join(local, "BraveSoftware", "Brave-Browser", "User Data", "DevToolsActivePort")}
-			}
-		default:
-			portFiles = []string{filepath.Join(home, ".config", "google-chrome", "DevToolsActivePort"), filepath.Join(home, ".config", "chromium", "DevToolsActivePort"), filepath.Join(home, ".config", "BraveSoftware", "Brave-Browser", "DevToolsActivePort")}
-		}
+	ep, err := DiscoverRunningCDPEndpoint(ctx)
+	if err != nil {
+		return "", err
 	}
-	for _, pf := range portFiles {
-		raw, err := os.ReadFile(pf)
-		if err != nil {
-			continue
-		}
-		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-		if len(lines) == 0 {
-			continue
-		}
-		if port, err := strconv.Atoi(strings.TrimSpace(lines[0])); err == nil && port > 0 {
-			for _, base := range loopbackHTTPBases(port) {
-				if _, err := FetchCDPVersion(ctx, base); err == nil {
-					return base, nil
-				}
-			}
-		}
+	if !ep.WSOnly && ep.HTTPBase != "" {
+		return ep.HTTPBase, nil
 	}
-	for _, port := range []int{9222, 9229} {
-		for _, base := range loopbackHTTPBases(port) {
-			if _, err := FetchCDPVersion(ctx, base); err == nil {
-				return base, nil
-			}
-		}
+	if ep.BrowserWSURL != "" {
+		return ep.BrowserWSURL, nil
 	}
-	return "", errors.New("no running Chromium CDP endpoint found (start Chrome with --remote-debugging-port=9222, or omit --auto-connect to launch a managed --headed browser and use request_secret/request_takeover if login is needed)")
+	return ep.HTTPBase, nil
 }
 
 const (

@@ -1052,7 +1052,7 @@ func ClickWithResult(ctx context.Context, opts Options, target string, copts Cli
 		return nil, err
 	}
 	beforeIDs := make(map[string]struct{})
-	if targets, terr := ListCDPTargets(ctx, st.HTTPBase); terr == nil {
+	if targets, terr := listSessionTargets(ctx, st, cli); terr == nil {
 		for _, t := range targets {
 			if t.Type == "page" {
 				beforeIDs[t.ID] = struct{}{}
@@ -1072,7 +1072,7 @@ func ClickWithResult(ctx context.Context, opts Options, target string, copts Cli
 	}
 	res := &ClickResult{}
 	if len(beforeIDs) > 0 {
-		if targets, terr := ListCDPTargets(ctx, st.HTTPBase); terr == nil {
+		if targets, terr := listSessionTargets(ctx, st, cli); terr == nil {
 			for _, t := range targets {
 				if t.Type == "page" {
 					if _, existed := beforeIDs[t.ID]; !existed {
@@ -1566,7 +1566,7 @@ func ListTabs(ctx context.Context, opts Options) ([]TargetInfo, string, error) {
 		return nil, "", err
 	}
 	defer cli.Close()
-	targets, err := ListCDPTargets(ctx, st.HTTPBase)
+	targets, err := listSessionTargets(ctx, st, cli)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1584,7 +1584,7 @@ func NewTab(ctx context.Context, opts Options, targetURL string) (*TargetInfo, e
 		return nil, err
 	}
 	defer cli.Close()
-	t, err := CreateCDPTab(ctx, st.HTTPBase, targetURL)
+	t, err := createSessionTab(ctx, st, cli, targetURL)
 	if err != nil {
 		return nil, err
 	}
@@ -1602,7 +1602,7 @@ func SwitchTab(ctx context.Context, opts Options, idOrIndex string) (*TargetInfo
 		return nil, err
 	}
 	defer cli.Close()
-	targets, err := ListCDPTargets(ctx, st.HTTPBase)
+	targets, err := listSessionTargets(ctx, st, cli)
 	if err != nil {
 		return nil, err
 	}
@@ -1622,7 +1622,7 @@ func SwitchTab(ctx context.Context, opts Options, idOrIndex string) (*TargetInfo
 	if chosen == nil {
 		return nil, fmt.Errorf("tab %q not found", idOrIndex)
 	}
-	_ = ActivateCDPTab(ctx, st.HTTPBase, chosen.ID)
+	_ = activateSessionTab(ctx, st, cli, chosen.ID)
 	_, _ = UpdateSessionState(opts.StateDir, st.Session, func(s *SessionState) error {
 		s.TargetID = chosen.ID
 		s.Refs = nil
@@ -1641,7 +1641,7 @@ func CloseTab(ctx context.Context, opts Options, targetID string) error {
 	if id == "" {
 		return errors.New("no active tab to close")
 	}
-	if err := CloseCDPTab(ctx, st.HTTPBase, id); err != nil {
+	if err := closeSessionTab(ctx, st, cli, id); err != nil {
 		return err
 	}
 	if st.TargetID == id {

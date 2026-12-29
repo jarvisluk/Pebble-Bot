@@ -13,7 +13,7 @@ func TestR16ParityMarshalCDPRequestInto(t *testing.T) {
 		t.Fatal(err)
 	}
 	bp := cdpReqBufPool.Get().(*[]byte)
-	got, err := marshalCDPRequestInto(*bp, 42, "Runtime.evaluate", params)
+	got, err := marshalCDPRequestInto(*bp, 42, "", "Runtime.evaluate", params)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func BenchmarkR16MarshalCDPRequest(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
 			bp := cdpReqBufPool.Get().(*[]byte)
-			out, _ := marshalCDPRequestInto(*bp, int64(i+1), "Runtime.evaluate", params)
+			out, _ := marshalCDPRequestInto(*bp, int64(i+1), "", "Runtime.evaluate", params)
 			if cap(out) <= 16<<10 {
 				*bp = out[:0]
 				cdpReqBufPool.Put(bp)
