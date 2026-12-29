@@ -1,6 +1,6 @@
 export function createReleaseManager({ getLang, t }) {
   const REPO_SLUG = 'jarvisluk/Pebble-Bot';
-  const FALLBACK_VERSION = '0.3.156';
+  const FALLBACK_VERSION = '0.3.157';
   const RELEASES_PAGE_URL = `https://github.com/${REPO_SLUG}/releases/latest`;
   const IOS_APPSTORE_URL = 'https://apps.apple.com/app/id6847233705';
   const IOS_TESTFLIGHT_URL = 'https://testflight.apple.com/join/kdArxvms';
