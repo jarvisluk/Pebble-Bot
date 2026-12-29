@@ -1879,7 +1879,7 @@ struct VaultSecretPayload: Codable, Hashable {
     var password: String? = nil; var env: [String: String]? = nil; var privateKey: String? = nil; var passphrase: String? = nil; var totpSecret: String? = nil; var customFields: [String: String]? = nil; var note: String? = nil
     var passkeyPrivateKey: String? = nil; var recoveryCodes: [String]? = nil; var otpType: String? = nil; var otpCounter: UInt64? = nil; var otpAlgorithm: String? = nil; var otpDigits: Int? = nil; var otpPeriod: Int? = nil
 }
-struct VaultItemSummary: Codable, Identifiable, Hashable {
+struct VaultItemSummary: Codable, Identifiable, Hashable, Sendable {
     var id: String; var kind: String; var subkind: String?; var title: String; var subtitle: String?; var url: String?; var hosts: [String]?; var username: String?; var envKeys: [String]?; var customFieldKeys: [String]? = nil; var sshPublicKey: String?; var sshFingerprint: String?; var sshAlgorithm: String?; var sshHost: String?; var sshPort: Int?; var targetNodeId: String?; var tags: [String]?; var autoApprove: Bool; var allowedBots: [String]?; var hasTotp: Bool; var hasNote: Bool
     var passkeyRpId: String? = nil; var passkeyRpName: String? = nil; var passkeyCredentialId: String? = nil; var passkeyUserHandle: String? = nil; var passkeyUserDisplayName: String? = nil; var passkeyAlgorithm: Int? = nil; var passkeySignCount: UInt32? = nil; var passkeyTransports: [String]? = nil; var passkeyBackupEligible: Bool? = nil; var passkeyBackupState: Bool? = nil
     var otpType: String? = nil; var otpCounter: UInt64? = nil; var hasRecoveryCodes: Bool? = nil; var externalSource: String? = nil
@@ -2014,14 +2014,238 @@ struct VaultUpsertInput: Encodable {
     var kind: String; var subkind: String? = nil; var title: String; var url: String? = nil; var hosts: [String]? = nil; var username: String? = nil; var password: String? = nil; var env: [String: String]? = nil; var generateSsh: Bool? = nil; var privateKey: String? = nil; var passphrase: String? = nil; var sshHost: String? = nil; var sshPort: Int? = nil; var totpSecret: String? = nil; var otpType: String? = nil; var otpCounter: UInt64? = nil; var otpAlgorithm: String? = nil; var otpDigits: Int? = nil; var otpPeriod: Int? = nil; var recoveryCodes: [String]? = nil
     var generatePasskey: Bool? = nil; var passkeyRpId: String? = nil; var passkeyRpName: String? = nil; var passkeyCredentialId: String? = nil; var passkeyUserHandle: String? = nil; var passkeyUserDisplayName: String? = nil; var passkeyAlgorithm: Int? = nil; var passkeySignCount: UInt32? = nil; var passkeyTransports: [String]? = nil; var passkeyBackupEligible: Bool? = nil; var passkeyBackupState: Bool? = nil; var passkeyPrivateKey: String? = nil; var externalSource: String? = nil
     var customFields: [String: String]? = nil; var note: String? = nil; var targetNodeId: String? = nil; var tags: [String]? = nil; var autoApprove: Bool? = nil; var allowedBots: [String]? = nil
+    var checkDuplicate: Bool? = nil; var dedupMode: String? = nil; var dedupTargetId: String? = nil
 }
 struct VaultImportRequest: Encodable { var format: String? = nil; var source: String? = nil; var content: String; var filename: String? = nil; var passphrase: String? = nil; var keyPassphrase: String? = nil; var title: String? = nil; var targetNodeId: String? = nil; var dotEnvMode: String? = nil; var selectedKeys: [String]? = nil; var onConflict: String? = nil; var autoApprove: Bool? = nil; var dryRun: Bool? = nil }
 struct VaultImportPreviewItem: Codable, Hashable { var title: String; var kind: String; var subkind: String? = nil; var subtitle: String? = nil; var envKeys: [String]? = nil; var conflict: Bool; var existingId: String? = nil; var matchStatus: String? = nil; var conflictReason: String? = nil; var mergedFields: [String]? = nil }
 struct VaultImportResult: Codable, Hashable { var detectedFormat: String; var dryRun: Bool; var total: Int; var added: Int; var updated: Int; var skipped: Int; var conflicts: Int; var identical: Int? = nil; var enriched: Int? = nil; var availableKeys: [String]? = nil; var preview: [VaultImportPreviewItem]? = nil }
 struct VaultExportRequest: Encodable { var format: String; var mode: String? = nil; var passphrase: String? = nil; var itemIds: [String]? = nil }
 struct VaultExportResult: Codable, Hashable { var filename: String; var mimeType: String; var format: String; var mode: String?; var count: Int; var content: String }
-struct VaultItemsListResponse: Decodable { var items: [VaultItemSummary]? }
-struct VaultItemUpsertResponse: Decodable { var ok: Bool?; var item: VaultItemSummary }
+struct VaultItemsListResponse: Decodable {
+    var items: [VaultItemSummary]?
+    var protectedItemIds: [String: String]?
+    var boundRefCounts: [String: Int]?
+}
+struct VaultItemUpsertResponse: Decodable {
+    var ok: Bool?
+    var reused: Bool? = nil
+    var dedupMode: String? = nil
+    var item: VaultItemSummary
+}
+struct VaultSystemConfigRef: Codable, Hashable, Sendable {
+    var slot: String
+    var labelKey: String? = nil
+    var itemId: String? = nil
+    var fromId: String? = nil
+    var toId: String? = nil
+}
+struct VaultBotRef: Codable, Hashable, Sendable {
+    var botId: String
+    var botName: String? = nil
+    var itemId: String? = nil
+    var fromId: String? = nil
+    var toId: String? = nil
+}
+struct VaultRoutineRef: Codable, Hashable, Sendable {
+    var botId: String
+    var botName: String? = nil
+    var routineId: String
+    var routineName: String? = nil
+    var itemId: String? = nil
+    var fromId: String? = nil
+    var toId: String? = nil
+}
+struct VaultCustomHarnessRef: Codable, Hashable, Sendable {
+    var harnessId: String
+    var label: String? = nil
+    var itemId: String? = nil
+    var fromId: String? = nil
+    var toId: String? = nil
+}
+struct VaultRefMigrationSummary: Codable, Hashable, Sendable {
+    var totalRefs: Int = 0
+    var systemConfigs: [VaultSystemConfigRef]? = nil
+    var bots: [VaultBotRef]? = nil
+    var routines: [VaultRoutineRef]? = nil
+    var customHarnesses: [VaultCustomHarnessRef]? = nil
+    var trashedBots: Int? = nil
+    var pendingSecrets: Int? = nil
+    var intraVaultRefs: Int? = nil
+}
+struct VaultFieldDiff: Codable, Hashable, Identifiable, Sendable {
+    var id: String { field }
+    var field: String
+    var sensitive: Bool = false
+    var conflict: Bool = false
+    var valuesByItemId: [String: String]? = nil
+    var mergedPreview: String? = nil
+    var defaultSource: String? = nil
+}
+struct VaultDedupGroup: Codable, Hashable, Identifiable, Sendable {
+    var id: String { groupId }
+    var groupId: String
+    var kind: String
+    var subkind: String? = nil
+    var matchKeyDigest: String
+    var matchReason: String
+    var severity: String
+    var subStatus: String
+    var tier: String
+    var recommendedWinnerId: String
+    var protectedItemIds: [String]? = nil
+    var systemManagedSlot: String? = nil
+    var items: [VaultItemSummary]
+    var conflictFields: [String]? = nil
+    var enrichableFields: [String]? = nil
+    var fieldDiffs: [VaultFieldDiff]? = nil
+    var refUsageByItemId: [String: Int]? = nil
+    var refMigrations: VaultRefMigrationSummary? = nil
+}
+struct VaultDedupIgnorePayload: Codable, Hashable, Identifiable, Sendable {
+    var id: String { "\(itemIdMin):\(itemIdMax)" }
+    var schemaVersion: Int? = nil
+    var itemIdMin: String
+    var itemIdMax: String
+    var kind: String? = nil
+    var matchKeyDigest: String? = nil
+    var createdAt: String? = nil
+}
+struct VaultDedupScanSummary: Codable, Hashable, Sendable {
+    var totalScanned: Int = 0
+    var totalGroups: Int = 0
+    var safeGroups: Int = 0
+    var conflictGroups: Int = 0
+    var ignoredCount: Int = 0
+    var reducibleItems: Int = 0
+}
+struct VaultDedupScanRequest: Encodable, Sendable {
+    var kind: String? = nil
+    var includeIgnored: Bool? = nil
+}
+struct VaultDedupScanResponse: Codable, Hashable, Sendable {
+    var summary: VaultDedupScanSummary
+    var safeGroups: [VaultDedupGroup]? = nil
+    var conflictGroups: [VaultDedupGroup]? = nil
+    var groups: [VaultDedupGroup]? = nil
+    var ignoredPairs: [VaultDedupIgnorePayload]? = nil
+}
+struct VaultDedupMergePlanInput: Encodable, Sendable {
+    var itemIds: [String]? = nil
+    var winnerId: String? = nil
+    var keepId: String? = nil
+    var mergeIds: [String]? = nil
+    var fieldSelections: [String: String]? = nil
+    var fieldChoices: [String: String]? = nil
+    var titleOverride: String? = nil
+    var noteOverride: String? = nil
+}
+struct VaultDedupPreviewRequest: Encodable, Sendable {
+    var mode: String? = nil
+    var groupIds: [String]? = nil
+    var plans: [VaultDedupMergePlanInput]? = nil
+    var itemIds: [String]? = nil
+    var winnerId: String? = nil
+    var keepId: String? = nil
+    var mergeIds: [String]? = nil
+    var fieldSelections: [String: String]? = nil
+    var fieldChoices: [String: String]? = nil
+    var titleOverride: String? = nil
+    var noteOverride: String? = nil
+    var revealSecrets: Bool? = nil
+    var confirmSystemManagedSameSlot: Bool? = nil
+}
+struct VaultMergeWarning: Codable, Hashable, Identifiable, Sendable {
+    var id: String { code }
+    var code: String
+    var message: String
+    var itemIds: [String]? = nil
+}
+struct VaultMergePlanPreview: Codable, Hashable, Sendable {
+    var groupId: String? = nil
+    var kind: String
+    var subkind: String? = nil
+    var winnerId: String
+    var loserIds: [String]? = nil
+    var hasUnresolvedConflict: Bool = false
+    var unresolvedFields: [String]? = nil
+    var fieldDiffs: [VaultFieldDiff]? = nil
+    var resultSummary: VaultItemSummary
+    var refMigrations: VaultRefMigrationSummary? = nil
+    var systemManagedSlot: String? = nil
+}
+struct VaultDedupPreviewResponse: Codable, Hashable, Sendable {
+    var groups: [VaultMergePlanPreview]? = nil
+    var totalMergedGroups: Int = 0
+    var totalRemovedItems: Int = 0
+    var refMigrations: VaultRefMigrationSummary? = nil
+    var warnings: [VaultMergeWarning]? = nil
+}
+struct VaultDedupMergeRequest: Encodable, Sendable {
+    var mode: String? = nil
+    var groupIds: [String]? = nil
+    var plans: [VaultDedupMergePlanInput]? = nil
+    var itemIds: [String]? = nil
+    var winnerId: String? = nil
+    var keepId: String? = nil
+    var mergeIds: [String]? = nil
+    var fieldSelections: [String: String]? = nil
+    var fieldChoices: [String: String]? = nil
+    var titleOverride: String? = nil
+    var noteOverride: String? = nil
+    var confirmSystemManagedSameSlot: Bool? = nil
+}
+struct VaultDedupMergeResponse: Codable, Hashable, Sendable {
+    var ok: Bool? = nil
+    var mergedGroups: Int = 0
+    var eliminatedItems: Int = 0
+    var removedItemIds: [String]? = nil
+    var replacedMap: [String: String]? = nil
+    var winners: [VaultItemSummary]? = nil
+    var skippedGroups: [String]? = nil
+    var internalRefsUpdated: [String]? = nil
+    var refMigrations: VaultRefMigrationSummary? = nil
+    var sshConfigSynced: Bool? = nil
+    var sshConfigSyncAvailable: Bool? = nil
+}
+struct VaultDedupIgnoreRequest: Encodable, Sendable {
+    var itemIds: [String]
+    var matchKeyDigest: String? = nil
+}
+struct VaultDedupIgnoreResponse: Decodable, Sendable {
+    var ok: Bool? = nil
+    var ignoredPairs: Int? = nil
+    var ignores: [VaultDedupIgnorePayload]? = nil
+}
+struct VaultDedupUnignoreRequest: Encodable, Sendable {
+    var itemIdA: String
+    var itemIdB: String
+}
+struct VaultDedupUnignoreResponse: Decodable, Sendable {
+    var ok: Bool? = nil
+    var removed: Int? = nil
+}
+struct VaultPreWriteCandidate: Codable, Hashable, Sendable {
+    var existing: VaultItemSummary
+    var matchStatus: String
+    var matchReason: String
+    var matchKeyDigest: String? = nil
+    var conflictFields: [String]? = nil
+    var enrichableFields: [String]? = nil
+    var fieldDiffs: [VaultFieldDiff]? = nil
+}
+struct VaultPreWriteCheckResult: Codable, Hashable, Sendable {
+    var hasDuplicate: Bool = false
+    var matchStatus: String? = nil
+    var recommendedAction: String? = nil
+    var candidates: [VaultPreWriteCandidate]? = nil
+}
+struct VaultDuplicateDetectedPayload: Codable, Equatable, Hashable, Sendable {
+    var code: String? = nil
+    var error: String? = nil
+    var matchStatus: String
+    var recommendedAction: String
+    var candidates: [VaultPreWriteCandidate]
+}
 struct IntranetSettingsSnapshot: Codable, Equatable, Hashable { var allowPeerAccess: Bool }
 struct IntranetServiceItem: Codable, Identifiable, Equatable, Hashable { var id: String; var target: String; var deviceName: String; var isSelf: Bool? = nil; var port: Int; var title: String? = nil; var process: String? = nil; var scheme: String? = nil; var url: String? = nil }
 struct IntranetForwardView: Codable, Identifiable, Equatable, Hashable { var id: String; var name: String? = nil; var target: String; var deviceName: String? = nil; var remotePort: Int; var localPort: Int; var enabled: Bool; var status: String; var code: String? = nil; var error: String? = nil; var localUrl: String? = nil; var activeConns: Int? = nil }

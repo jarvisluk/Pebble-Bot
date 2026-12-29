@@ -1,5 +1,62 @@
 import Foundation
 extension HubStore {
-    var vaultSupported: Bool { supports("vault") }; @discardableResult func refreshVault(quiet: Bool = false) async -> String? { guard !baseURL.isEmpty else { return nil }; if !quiet { vaultLoading = true }; defer { if !quiet { vaultLoading = false } }; let seq = connSeq; do { async let stTask = performAPI { try await $0.fetchVaultStatus() }; async let listTask = performAPI { try await $0.listVaultItems() }; let (st, list) = try await (stTask, listTask); guard seq == connSeq else { return nil }; vaultStatus = st; vaultItems = list; return nil } catch let err as HubError where err.isUnsupportedCapability { markUnsupported("vault"); return nil } catch { return error.localizedDescription } }; @discardableResult func updateVaultConfig(externalAgentEnabled: Bool? = nil, sshAgentSockEnabled: Bool? = nil) async throws -> VaultStatus { let seq = connSeq; let patch = VaultConfigPatch(externalAgentEnabled: externalAgentEnabled, sshAgentSockEnabled: sshAgentSockEnabled); let st = try await performAPI { try await $0.updateVaultConfig(patch) }; if seq == connSeq { vaultStatus = st }; return st }; func installVaultExternalAgent() async throws -> VaultInstallAgentResult { try await performAPI { try await $0.installVaultExternalAgent() } }
-    @discardableResult func createVaultItem(_ input: VaultUpsertInput) async throws -> VaultItemSummary { let item = try await performAPI { try await $0.createVaultItem(input) }; await refreshVault(quiet: true); return item }; @discardableResult func updateVaultItem(id: String, _ input: VaultUpsertInput) async throws -> VaultItemSummary { let item = try await performAPI { try await $0.updateVaultItem(id: id, input) }; await refreshVault(quiet: true); return item }; func deleteVaultItem(id: String) async throws { try await performAPI { try await $0.deleteVaultItem(id: id) }; vaultItems.removeAll { $0.id == id }; await refreshVault(quiet: true) }; func revealVaultItem(id: String) async throws -> VaultRevealedItem { try await performAPI { try await $0.revealVaultItem(id: id) } }; func fetchVaultOTP(itemId: String, advanceCounter: Bool = false) async throws -> VaultOTPResult { let req = VaultOTPRequest(itemId: itemId, advanceCounter: advanceCounter ? true : nil); return try await performAPI { try await $0.fetchVaultOTP(req) } }; func importVaultItems(_ request: VaultImportRequest) async throws -> VaultImportResult { let res = try await performAPI { try await $0.importVaultItems(request) }; if request.dryRun != true { await refreshVault(quiet: true) }; return res }; func exportVaultItems(_ request: VaultExportRequest) async throws -> VaultExportResult { try await performAPI { try await $0.exportVaultItems(request) } }
+    var vaultSupported: Bool { supports("vault") }
+    @discardableResult
+    func refreshVault(quiet: Bool = false) async -> String? {
+        guard !baseURL.isEmpty else { return nil }
+        if !quiet { vaultLoading = true }
+        defer { if !quiet { vaultLoading = false } }
+        let seq = connSeq
+        do {
+            async let stTask = performAPI { try await $0.fetchVaultStatus() }
+            async let listTask = performAPI { try await $0.listVaultItemsWithMeta() }
+            let (st, listResp) = try await (stTask, listTask)
+            guard seq == connSeq else { return nil }
+            vaultStatus = st
+            vaultItems = listResp.items ?? []
+            vaultProtectedItemIds = listResp.protectedItemIds ?? [:]
+            vaultBoundRefCounts = listResp.boundRefCounts ?? [:]
+            return nil
+        } catch let err as HubError where err.isUnsupportedCapability {
+            markUnsupported("vault")
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+    @discardableResult func updateVaultConfig(externalAgentEnabled: Bool? = nil, sshAgentSockEnabled: Bool? = nil) async throws -> VaultStatus { let seq = connSeq; let patch = VaultConfigPatch(externalAgentEnabled: externalAgentEnabled, sshAgentSockEnabled: sshAgentSockEnabled); let st = try await performAPI { try await $0.updateVaultConfig(patch) }; if seq == connSeq { vaultStatus = st }; return st }
+    func installVaultExternalAgent() async throws -> VaultInstallAgentResult { try await performAPI { try await $0.installVaultExternalAgent() } }
+    @discardableResult func createVaultItemWithDedup(_ input: VaultUpsertInput) async throws -> VaultItemUpsertResponse { let resp = try await performAPI { try await $0.createVaultItemWithDedup(input) }; await refreshVault(quiet: true); return resp }
+    @discardableResult func createVaultItem(_ input: VaultUpsertInput) async throws -> VaultItemSummary { try await createVaultItemWithDedup(input).item }
+    @discardableResult func updateVaultItem(id: String, _ input: VaultUpsertInput) async throws -> VaultItemSummary { let item = try await performAPI { try await $0.updateVaultItem(id: id, input) }; await refreshVault(quiet: true); return item }
+    func deleteVaultItem(id: String) async throws { try await performAPI { try await $0.deleteVaultItem(id: id) }; vaultItems.removeAll { $0.id == id }; await refreshVault(quiet: true) }
+    func revealVaultItem(id: String) async throws -> VaultRevealedItem { try await performAPI { try await $0.revealVaultItem(id: id) } }
+    func fetchVaultOTP(itemId: String, advanceCounter: Bool = false) async throws -> VaultOTPResult { let req = VaultOTPRequest(itemId: itemId, advanceCounter: advanceCounter ? true : nil); return try await performAPI { try await $0.fetchVaultOTP(req) } }
+    func importVaultItems(_ request: VaultImportRequest) async throws -> VaultImportResult { let res = try await performAPI { try await $0.importVaultItems(request) }; if request.dryRun != true { await refreshVault(quiet: true) }; return res }
+    func exportVaultItems(_ request: VaultExportRequest) async throws -> VaultExportResult { try await performAPI { try await $0.exportVaultItems(request) } }
+    func scanVaultDuplicates(_ request: VaultDedupScanRequest = VaultDedupScanRequest()) async throws -> VaultDedupScanResponse { try await performAPI { try await $0.scanVaultDuplicates(request) } }
+    func previewVaultMerge(_ request: VaultDedupPreviewRequest) async throws -> VaultDedupPreviewResponse { try await performAPI { try await $0.previewVaultMerge(request) } }
+    @discardableResult func mergeVaultItems(_ request: VaultDedupMergeRequest) async throws -> VaultDedupMergeResponse { let res = try await performAPI { try await $0.mergeVaultItems(request) }; await refreshVault(quiet: true); return res }
+    @discardableResult func ignoreVaultDuplicateGroup(itemIds: [String], matchKeyDigest: String? = nil) async throws -> VaultDedupIgnoreResponse { try await performAPI { try await $0.ignoreVaultDuplicateGroup(VaultDedupIgnoreRequest(itemIds: itemIds, matchKeyDigest: matchKeyDigest)) } }
+    @discardableResult func unignoreVaultDuplicatePair(itemIdA: String, itemIdB: String) async throws -> VaultDedupUnignoreResponse { try await performAPI { try await $0.unignoreVaultDuplicatePair(VaultDedupUnignoreRequest(itemIdA: itemIdA, itemIdB: itemIdB)) } }
+}
+
+extension VaultDedupHelpers {
+    static func parseDuplicateError(_ error: Error) -> VaultDuplicateDetectedPayload? {
+        guard let hubErr = error as? HubError,
+              hubErr.status == 409,
+              hubErr.code == HubError.codeVaultDuplicateDetected,
+              let dup = hubErr.vaultDuplicate,
+              !dup.candidates.isEmpty else {
+            return nil
+        }
+        return dup
+    }
+
+    static func formatError(_ error: Error, translate t: TranslateFn) -> String {
+        if let hubErr = error as? HubError {
+            return formatErrorCode(hubErr.code, fallbackMessage: hubErr.localizedDescription, translate: t)
+        }
+        return error.localizedDescription
+    }
 }

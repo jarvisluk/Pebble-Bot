@@ -1,6 +1,21 @@
 import SwiftUI; import UniformTypeIdentifiers; private enum VaultFilterKind: String, CaseIterable, Hashable { case all; case personal_info; case system_key; case ssh_key; case website_login; case passkey }; private enum VaultFormCategory: String, CaseIterable, Hashable { case website_login; case personal_info; case passkey; case ssh_key; case api_env; case os_password }; private struct VaultCustomFieldRow: Identifiable, Hashable { let id = UUID(); var key: String; var value: String }
 private enum VaultSheetRoute: Identifiable {
-    case create(VaultFormCategory); case edit(VaultItemSummary); case importItems; case exportItems; var id: String { switch self { case let .create(cat): return "create-\(cat.rawValue)"; case let .edit(item): return "edit-\(item.id)"; case .importItems: return "import"; case .exportItems: return "export" } }
+    case create(VaultFormCategory)
+    case edit(VaultItemSummary)
+    case importItems
+    case exportItems
+    case dedupWizard
+    case manualMerge([VaultItemSummary])
+    var id: String {
+        switch self {
+        case let .create(cat): return "create-\(cat.rawValue)"
+        case let .edit(item): return "edit-\(item.id)"
+        case .importItems: return "import"
+        case .exportItems: return "export"
+        case .dedupWizard: return "dedup-wizard"
+        case let .manualMerge(items): return "manual-merge-\(items.map(\.id).joined(separator: ","))"
+        }
+    }
 }
 private struct VaultTextExportDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.plainText, .json, .commaSeparatedText, .data] }; var text: String; init(text: String) { self.text = text }; init(configuration: ReadConfiguration) throws { if let data = configuration.file.regularFileContents, let decoded = String(data: data, encoding: .utf8) { self.text = decoded } else { self.text = "" } }; func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: Data(text.utf8)) }
@@ -15,6 +30,14 @@ struct SettingsVaultTab: View {
     @State private var vaultGate = PebbleVaultAccessGate()
     @State private var biometricAuthError: String = ""
     @State private var isAppActive: Bool = true
+    @State private var selectMode: Bool = false
+    @State private var selectedIds: [String] = []
+
+    private var selectedItems: [VaultItemSummary] {
+        guard !selectedIds.isEmpty else { return [] }
+        let byId = Dictionary(uniqueKeysWithValues: hub.vaultItems.map { ($0.id, $0) })
+        return selectedIds.compactMap { byId[$0] }
+    }
 
     private var isVaultAccessLocked: Bool {
         hub.vaultBiometricLockEnabled && !vaultGate.isUnlocked
@@ -69,6 +92,16 @@ struct SettingsVaultTab: View {
         }
         .onChange(of: hub.activeServerId) { _, _ in
             clearAllRevealedItems()
+            selectMode = false
+            selectedIds = []
+        }
+        .onChange(of: hub.vaultItems) { _, nextItems in
+            guard !selectedIds.isEmpty else { return }
+            let valid = Set(nextItems.map(\.id))
+            let pruned = selectedIds.filter { valid.contains($0) }
+            if pruned.count != selectedIds.count {
+                selectedIds = pruned
+            }
         }
         .onChange(of: hub.vaultBiometricLockEnabled) { _, _ in
             syncVaultLockState()
@@ -276,6 +309,22 @@ struct SettingsVaultTab: View {
                 FlowLayout(spacing: 8) {
                     Button { let defaultCat: VaultFormCategory = switch filter { case .ssh_key: .ssh_key; case .system_key: .api_env; case .passkey: .passkey; case .personal_info: .personal_info; case .all, .website_login: .website_login }; activeSheet = .create(defaultCat) } label: { Label(hub.t("vaultAdd"), systemImage: "plus").hubProminentForeground() }.buttonStyle(.borderedProminent).tint(p.accent)
                     .controlSize(platformControlSize)
+                    Button { activeSheet = .dedupWizard } label: { Label(hub.t("vaultDedupFindBtn"), systemImage: "wand.and.stars") }.buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .disabled(hub.vaultItems.count < 2)
+                    Button {
+                        if selectMode {
+                            selectMode = false
+                            selectedIds = []
+                        } else {
+                            selectMode = true
+                        }
+                    } label: {
+                        Label(selectMode ? hub.t("vaultDedupSelectDoneBtn") : hub.t("vaultDedupSelectBtn"), systemImage: selectMode ? "checkmark.circle.fill" : "checklist")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .disabled(hub.vaultItems.count < 2 && !selectMode)
                     Button { activeSheet = .importItems } label: { Label(hub.t("vaultImport"), systemImage: "square.and.arrow.down") }.buttonStyle(.bordered)
                     .controlSize(platformControlSize)
                     Button { Task { await openExportWithAuth() } } label: { Label(hub.t("vaultExport"), systemImage: "square.and.arrow.up") }.buttonStyle(.bordered)
@@ -284,6 +333,39 @@ struct SettingsVaultTab: View {
                     Button { Task { await hub.refreshVault(quiet: false) } } label: { HubLoadingLabel(loading: hub.vaultLoading) { Label(hub.t("refresh"), systemImage: "arrow.clockwise") } }.buttonStyle(.bordered)
                     .controlSize(platformControlSize)
                     .disabled(hub.vaultLoading)
+                }
+                if selectMode {
+                    HubAdaptiveBannerRow {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(hub.t("vaultDedupSelectedCount", ["n": selectedIds.count]))
+                                .font(AppFont.font(.secondary, weight: .semibold))
+                                .foregroundStyle(p.text)
+                            Text(hub.t("vaultDedupSelectHint"))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                        }
+                    } actions: {
+                        Button {
+                            guard selectedItems.count >= 2 else { return }
+                            activeSheet = .manualMerge(selectedItems)
+                        } label: {
+                            Text(hub.t("vaultDedupMergeSelectedBtn", ["n": selectedItems.count]))
+                                .hubProminentForeground(disabled: selectedItems.count < 2)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.accent)
+                        .controlSize(platformControlSize)
+                        .disabled(selectedItems.count < 2)
+
+                        Button(hub.t("cancel")) {
+                            selectMode = false
+                            selectedIds = []
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                    }
+                    .padding(10)
+                    .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 HubOptionGrid(
                     selection: $filter,
@@ -366,8 +448,32 @@ struct SettingsVaultTab: View {
         default: return hub.t("vaultBadgeTotp")
         }
     }
+    private func toggleSelectItem(_ item: VaultItemSummary) {
+        if let idx = selectedIds.firstIndex(of: item.id) {
+            selectedIds.remove(at: idx)
+            return
+        }
+        let check = VaultDedupHelpers.canSelectForManualMerge(
+            item: item,
+            selectedItems: selectedItems,
+            protectedItemIds: hub.vaultProtectedItemIds
+        )
+        guard check.allowed else { return }
+        selectedIds.append(item.id)
+    }
+
     private func vaultItemRow(_ item: VaultItemSummary) -> some View {
         let revealed = revealedMap[item.id]
+        let isProtected = !(hub.vaultProtectedItemIds[item.id] ?? "").isEmpty
+        let refCount = hub.vaultBoundRefCounts[item.id] ?? 0
+        let isSelected = selectedIds.contains(item.id)
+        let selCheck = selectMode
+            ? VaultDedupHelpers.canSelectForManualMerge(
+                item: item,
+                selectedItems: selectedItems,
+                protectedItemIds: hub.vaultProtectedItemIds
+            )
+            : VaultManualMergeCheckResult(allowed: true)
         var metaParts: [String] = [categoryLabel(for: item)]
         if item.kind == "passkey" {
             if let rp = item.passkeyRpId, !rp.isEmpty { metaParts.append(rp) }
@@ -380,23 +486,58 @@ struct SettingsVaultTab: View {
         }
         if let srcLabel = externalSourceLabel(item.externalSource) { metaParts.append(srcLabel) }
         if let node = item.targetNodeId, !node.isEmpty { metaParts.append(node) }
+        if refCount > 0 { metaParts.append(hub.t("vaultBoundRefsCount", ["n": refCount])) }
         if let actor = item.lastUsedBy, !actor.isEmpty { metaParts.append(hub.t("vaultLastUsed", ["actor": actor])) }
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 8) { Image(systemName: categoryIcon(for: item)).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text2).padding(.top, 2).accessibilityHidden(true); VStack(alignment: .leading, spacing: 3) { HStack(alignment: .firstTextBaseline, spacing: 8) { Text(item.title).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1); Spacer(minLength: 4); StatusIndicator(text: item.autoApprove ? hub.t("vaultBadgeAuto") : hub.t("vaultBadgeConfirm"), color: item.autoApprove ? p.sageInk : p.mute, showDot: item.autoApprove) }; Text(metaParts.joined(separator: " · ")).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(2) } }
-            FlowLayout(spacing: 8) {
-                if item.kind == "ssh_key", let pub = item.sshPublicKey, !pub.isEmpty {
-                    Button(hub.t("vaultCopyPub")) { copyValue(pub) }.buttonStyle(.bordered)
+            HStack(alignment: .top, spacing: 8) {
+                if selectMode {
+                    Button {
+                        toggleSelectItem(item)
+                    } label: {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(AppFont.font(.body, weight: .semibold))
+                            .foregroundStyle(isSelected ? p.accent : (selCheck.allowed ? p.mute : p.s2))
+                            .hubTouchTarget()
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!selCheck.allowed)
+                    .accessibilityLabel(hub.t("vaultDedupSelectItemAria", ["title": item.title]))
+                    .help(hub.t("vaultDedupSelectItemAria", ["title": item.title]))
+                }
+                Image(systemName: categoryIcon(for: item)).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text2).padding(.top, 2).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(item.title).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
+                        if isProtected {
+                            Tag(text: hub.t("vaultSystemManagedBadge"), bg: p.s1, fg: p.busyInk)
+                        }
+                        Spacer(minLength: 4)
+                        StatusIndicator(text: item.autoApprove ? hub.t("vaultBadgeAuto") : hub.t("vaultBadgeConfirm"), color: item.autoApprove ? p.sageInk : p.mute, showDot: item.autoApprove)
+                    }
+                    Text(metaParts.joined(separator: " · ")).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(2)
+                    if selectMode && !selCheck.allowed, let reason = selCheck.reason {
+                        Text(reason == .protectedConflict ? hub.t("vaultDedupProtectedConflictDisabled") : hub.t("vaultDedupCrossKindDisabled"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.busyInk)
+                    }
+                }
+            }
+            if !selectMode {
+                FlowLayout(spacing: 8) {
+                    if item.kind == "ssh_key", let pub = item.sshPublicKey, !pub.isEmpty {
+                        Button(hub.t("vaultCopyPub")) { copyValue(pub) }.buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                    }
+                    Button { Task { await toggleReveal(item) } } label: { HubLoadingLabel(loading: revealingId == item.id) { Text(revealed != nil ? hub.t("vaultHide") : hub.t("vaultReveal")) } }.buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .disabled(revealingId == item.id)
+                    Button(hub.t("vaultActionEdit")) { activeSheet = .edit(item) }.buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    Button(role: .destructive) { confirm = ConfirmItem(title: hub.t("vaultDeleteConfirmTitle"), message: hub.t("vaultDeleteConfirmBody", ["title": item.title]), destructive: true) { await performDelete(item) } } label: { Text(hub.t("vaultActionDelete")) }.buttonStyle(.bordered)
                     .controlSize(platformControlSize)
                 }
-                Button { Task { await toggleReveal(item) } } label: { HubLoadingLabel(loading: revealingId == item.id) { Text(revealed != nil ? hub.t("vaultHide") : hub.t("vaultReveal")) } }.buttonStyle(.bordered)
-                .controlSize(platformControlSize)
-                .disabled(revealingId == item.id)
-                Button(hub.t("vaultActionEdit")) { activeSheet = .edit(item) }.buttonStyle(.bordered)
-                .controlSize(platformControlSize)
-                Button(role: .destructive) { confirm = ConfirmItem(title: hub.t("vaultDeleteConfirmTitle"), message: hub.t("vaultDeleteConfirmBody", ["title": item.title]), destructive: true) { await performDelete(item) } } label: { Text(hub.t("vaultActionDelete")) }.buttonStyle(.bordered)
-                .controlSize(platformControlSize)
+                if let rev = revealed { revealedDetailBox(rev) }
             }
-            if let rev = revealed { revealedDetailBox(rev) }
         }.padding(.vertical, 4)
     }
     private func revealedDetailBox(_ rev: VaultRevealedItem) -> some View {
@@ -551,10 +692,10 @@ struct SettingsVaultTab: View {
             VaultEditorSheet(
                 initialCategory: cat,
                 editingItem: nil,
-                onSaved: { created in
+                onSaved: { created, toastMessage in
                     activeSheet = nil
                     error = ""
-                    saved = hub.t("vaultSavedToast")
+                    saved = toastMessage
                     if created.kind == "ssh_key", !(created.sshPublicKey ?? "").isEmpty { Task { if let rev = try? await hub.revealVaultItem(id: created.id) { storeRevealedItem(rev) } } }
                 },
                 onClose: { activeSheet = nil }
@@ -564,11 +705,11 @@ struct SettingsVaultTab: View {
             VaultEditorSheet(
                 initialCategory: .website_login,
                 editingItem: item,
-                onSaved: { updated in
+                onSaved: { updated, toastMessage in
                     activeSheet = nil
                     clearRevealedItem(id: updated.id)
                     error = ""
-                    saved = hub.t("vaultSavedToast")
+                    saved = toastMessage
                 },
                 onClose: { activeSheet = nil }
             )
@@ -595,6 +736,31 @@ struct SettingsVaultTab: View {
                 onClose: { activeSheet = nil }
             )
             .hubSheetFrame(width: 480, height: 420)
+        case .dedupWizard:
+            VaultDedupWizardSheet(
+                onClose: { activeSheet = nil },
+                onToast: { msg in
+                    error = ""
+                    saved = msg
+                }
+            )
+            .hubSheetFrame(width: 600, height: 660)
+        case let .manualMerge(items):
+            VaultMergeCompareSheet(
+                items: items,
+                canIgnore: false,
+                protectedItemIds: hub.vaultProtectedItemIds,
+                boundRefCounts: hub.vaultBoundRefCounts,
+                onClose: { activeSheet = nil },
+                onMerged: { res in
+                    activeSheet = nil
+                    selectMode = false
+                    selectedIds = []
+                    error = ""
+                    saved = VaultDedupHelpers.mergeSuccessToast(res, translate: { hub.t($0, $1) })
+                }
+            )
+            .hubSheetFrame(width: 600, height: 660)
         }
     }
     private func openExportWithAuth() async {
@@ -709,10 +875,12 @@ struct SettingsVaultTab: View {
 private struct VaultEditorSheet: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var initialCategory: VaultFormCategory
     var editingItem: VaultItemSummary?
-    var onSaved: (VaultItemSummary) -> Void; var onClose: () -> Void
+    var onSaved: (VaultItemSummary, String) -> Void; var onClose: () -> Void
     @State private var category: VaultFormCategory = .website_login; @State private var title = ""; @State private var url = ""; @State private var username = ""; @State private var password = ""; @State private var totpSecret = ""; @State private var otpType = "totp"; @State private var recoveryCodesText = ""
     @State private var passkeyRpId = ""; @State private var passkeyRpName = ""; @State private var passkeyAlgorithm = -7; @State private var generatePasskey = true; @State private var passkeyPrivateKey = ""
     @State private var envText = ""; @State private var customFieldRows: [VaultCustomFieldRow] = [VaultCustomFieldRow(key: "", value: "")]; @State private var sshGenerate = true; @State private var privateKey = ""; @State private var passphrase = ""; @State private var sshHost = ""; @State private var sshPort = "22"; @State private var targetNodeId = ""; @State private var note = ""; @State private var autoApprove = true; @State private var saving = false; @State private var formError = ""
+    @State private var dupConflict: VaultDuplicateDetectedPayload? = nil
+    @State private var pendingCreateInput: VaultUpsertInput? = nil
     private static let customFieldPresetKeys = [
         "vaultCustomFieldPresetFullName",
         "vaultCustomFieldPresetPhone",
@@ -808,8 +976,85 @@ private struct VaultEditorSheet: View {
                     Toggle(hub.t("vaultAutoApprove"), isOn: $autoApprove).tint(p.sageInk)
                         .controlSize(platformSwitchControlSize)
                 } footer: { Text(hub.t("vaultAutoApproveDesc")) }
+                if let dup = dupConflict, let topCandidate = dup.candidates.first {
+                    preWriteDuplicateSection(dup: dup, candidate: topCandidate)
+                }
             }.hubForm()
         }.task { await populateInitial() }
+    }
+    private func preWriteDuplicateSection(dup: VaultDuplicateDetectedPayload, candidate: VaultPreWriteCandidate) -> some View {
+        let t: VaultDedupHelpers.TranslateFn = { hub.t($0, $1) }
+        let metaParts = [
+            VaultDedupHelpers.formatMatchReason(candidate.matchReason, translate: t),
+            candidate.existing.subtitle ?? "",
+            (candidate.conflictFields ?? []).isEmpty
+                ? ""
+                : (candidate.conflictFields ?? []).map { VaultDedupHelpers.formatFieldLabel($0, translate: t) }.joined(separator: ", "),
+        ].filter { !$0.isEmpty }
+        let preferMergeEnrich = dup.recommendedAction == "merge_enrich"
+
+        return Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(hub.t("vaultPreWriteDupTitle"), systemImage: "exclamationmark.triangle.fill")
+                    .font(AppFont.font(.secondary, weight: .semibold))
+                    .foregroundStyle(p.busyInk)
+                Text(hub.t("vaultPreWriteDupDesc", ["title": candidate.existing.title]))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.text)
+                if !metaParts.isEmpty {
+                    Text(metaParts.joined(separator: " · "))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                }
+                FlowLayout(spacing: 8) {
+                    if !preferMergeEnrich {
+                        Button {
+                            Task { await resolveCreateDuplicate(mode: "overwrite", targetId: candidate.existing.id) }
+                        } label: {
+                            Text(hub.t("vaultPreWriteActionOverwrite"))
+                                .hubProminentForeground(disabled: saving)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.accent)
+                        .controlSize(platformControlSize)
+                        .disabled(saving)
+
+                        Button(hub.t("vaultPreWriteActionMergeEnrich")) {
+                            Task { await resolveCreateDuplicate(mode: "merge_enrich", targetId: candidate.existing.id) }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(saving)
+                    } else {
+                        Button(hub.t("vaultPreWriteActionOverwrite")) {
+                            Task { await resolveCreateDuplicate(mode: "overwrite", targetId: candidate.existing.id) }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(saving)
+
+                        Button {
+                            Task { await resolveCreateDuplicate(mode: "merge_enrich", targetId: candidate.existing.id) }
+                        } label: {
+                            Text(hub.t("vaultPreWriteActionMergeEnrich"))
+                                .hubProminentForeground(disabled: saving)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.accent)
+                        .controlSize(platformControlSize)
+                        .disabled(saving)
+                    }
+
+                    Button(hub.t("vaultPreWriteActionCreateNew")) {
+                        Task { await resolveCreateDuplicate(mode: "create_new", targetId: nil) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .disabled(saving)
+                }
+            }
+            .padding(.vertical, 4)
+        }
     }
     private func addPresetField(_ label: String) {
         if customFieldRows.contains(where: { $0.key.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(label) == .orderedSame }) {
@@ -889,7 +1134,56 @@ private struct VaultEditorSheet: View {
             input.sshPort = Int(sshPort) ?? 22
             if editingItem == nil && sshGenerate { input.generateSsh = true } else { let trimmedKey = privateKey.trimmingCharacters(in: .whitespacesAndNewlines); if !trimmedKey.isEmpty { input.privateKey = privateKey }; input.passphrase = passphrase }
         }
-        do { let savedItem: VaultItemSummary; if let existing = editingItem { savedItem = try await hub.updateVaultItem(id: existing.id, input) } else { savedItem = try await hub.createVaultItem(input) }; onSaved(savedItem) } catch { formError = error.localizedDescription }
+        do {
+            if let existing = editingItem {
+                let savedItem = try await hub.updateVaultItem(id: existing.id, input)
+                onSaved(savedItem, hub.t("vaultSavedToast"))
+            } else {
+                dupConflict = nil
+                pendingCreateInput = input
+                var checkInput = input
+                checkInput.checkDuplicate = true
+                let resp = try await hub.createVaultItemWithDedup(checkInput)
+                let toastMsg = resp.reused == true
+                    ? hub.t("vaultPreWriteReusedToast", ["title": resp.item.title])
+                    : hub.t("vaultSavedToast")
+                dupConflict = nil
+                pendingCreateInput = nil
+                onSaved(resp.item, toastMsg)
+            }
+        } catch {
+            if editingItem == nil, let dup = VaultDedupHelpers.parseDuplicateError(error) {
+                dupConflict = dup
+                formError = ""
+            } else {
+                formError = error.localizedDescription
+            }
+        }
+    }
+    private func resolveCreateDuplicate(mode: String, targetId: String?) async {
+        guard !saving, var input = pendingCreateInput else { return }
+        formError = ""
+        saving = true
+        defer { saving = false }
+        input.checkDuplicate = nil
+        input.dedupMode = mode
+        input.dedupTargetId = targetId
+        do {
+            let resp = try await hub.createVaultItemWithDedup(input)
+            let toastMsg: String = switch mode {
+            case "overwrite":
+                hub.t("vaultPreWriteUpdatedToast", ["title": resp.item.title])
+            case "merge_enrich":
+                hub.t("vaultPreWriteEnrichedToast", ["title": resp.item.title])
+            default:
+                hub.t("vaultSavedToast")
+            }
+            dupConflict = nil
+            pendingCreateInput = nil
+            onSaved(resp.item, toastMsg)
+        } catch {
+            formError = error.localizedDescription
+        }
     }
 }
 private struct VaultImportSheet: View {

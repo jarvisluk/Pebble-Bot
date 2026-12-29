@@ -55,7 +55,7 @@ final class HubStore {
     var modelNames: [String: [String: String]] = [:] { didSet { compactModelDisplayCache.removeAll(keepingCapacity: true) } }
     var modelsGeneration = 0; var nodes: [NodeInfo] = [] { didSet { nodesRevision &+= 1 } }; var terminalsById: [String: TerminalSession] = [:]; var terminalTargets: [TerminalTarget] = []; var activeIntranetForwards: [IntranetForwardView] = []; var pendingIntranetPick: IntranetDevicePickPrompt? = nil; var projects: [ProjectItem] = []; var projectStatuses: [String: ProjectStatus] = [:]; var projectsLoading = false; var projectsSyncingIds: Set<String> = []; var projectsSyncingAll = false
     var vaultStatus: VaultStatus?
-    var vaultItems: [VaultItemSummary] = []; var vaultLoading = false; var vaultRefreshSeq: Int = 0
+    var vaultItems: [VaultItemSummary] = []; var vaultProtectedItemIds: [String: String] = [:]; var vaultBoundRefCounts: [String: Int] = [:]; var vaultLoading = false; var vaultRefreshSeq: Int = 0
     var tailcat: TailcatStatus?; var mobileTailscale: MobileTailscaleStatus?; var hostTailscale: HostTailscaleStatus?
     var tsBinding = false
     var takeovers: [TakeoverRequest] = [] { didSet { attentionRevision &+= 1; if takeovers.count != oldValue.count { syncAppBadge() } } }

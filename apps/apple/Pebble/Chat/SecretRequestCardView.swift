@@ -1,6 +1,6 @@
 import SwiftUI; import UniformTypeIdentifiers
 struct SecretRequestCardView: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var request: PendingSecretRequest; var showTaskOrigin: Bool = false; var inSidebar: Bool = false; @State private var singleValue = ""; @State private var fieldValues: [String: String]; @State private var dirtyFields: Set<String> = []; @State private var revealed: [String: Bool] = [:]; @State private var saveToVault: Bool; @State private var submitting = false; @State private var copiedHost = false; @State private var showFileImporter = false; @State private var localError = ""; @State private var submitFeedbackSeq = 0
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var request: PendingSecretRequest; var showTaskOrigin: Bool = false; var inSidebar: Bool = false; @State private var singleValue = ""; @State private var fieldValues: [String: String]; @State private var dirtyFields: Set<String> = []; @State private var revealed: [String: Bool] = [:]; @State private var saveToVault: Bool; @State private var submitting = false; @State private var copiedHost = false; @State private var showFileImporter = false; @State private var localError = ""; @State private var dupConflict: VaultDuplicateDetectedPayload? = nil; @State private var submitFeedbackSeq = 0
     private static func resolveVaultSave(for request: PendingSecretRequest) -> String { if let v = request.vaultSave, !v.isEmpty { return v }; return (request.preset == "otp" || request.defaultSaveToVault == false) ? "off" : "default_on" }
     init(request: PendingSecretRequest, showTaskOrigin: Bool = false, inSidebar: Bool = false) {
         self.request = request; self.showTaskOrigin = showTaskOrigin; self.inSidebar = inSidebar
@@ -50,6 +50,12 @@ struct SecretRequestCardView: View {
                 Toggle(hub.t("vaultSaveToVault"), isOn: $saveToVault).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).tint(p.sageInk)
                     .controlSize(platformSwitchControlSize)
                     .disabled(submitting)
+                    .onChange(of: saveToVault) { _, _ in
+                        if dupConflict != nil { dupConflict = nil }
+                    }
+            }
+            if let dup = dupConflict, let topCandidate = dup.candidates.first {
+                duplicateConflictBox(dup: dup, candidate: topCandidate)
             }
             if !localError.isEmpty { StatusText(text: localError) }
             ViewThatFits(in: .horizontal) {
@@ -68,7 +74,7 @@ struct SecretRequestCardView: View {
             }.padding(.top, 2)
         }.padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading).background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).onAppear { saveToVault = defaultSaveChecked; mergeIncomingPrefills() }.onChange(of: request.id) { _, _ in resetDraft() }.onChange(of: request.fields) { _, _ in mergeIncomingPrefills() }.onChange(of: request.providerMatches) { _, _ in mergeIncomingPrefills() }.onChange(of: resolvedVaultSave) { _, _ in saveToVault = defaultSaveChecked }.sensoryFeedback(.impact(weight: .medium), trigger: submitFeedbackSeq).fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.data, .plainText, .item]) { result in
             guard case let .success(url) = result else { return }; let scoped = url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            if let text = try? String(contentsOf: url, encoding: .utf8) { singleValue = text; localError = "" }
+            if let text = try? String(contentsOf: url, encoding: .utf8) { singleValue = text; localError = ""; dupConflict = nil }
         }
     }
     private func taskOriginHeader(taskId: String) -> some View {
@@ -91,8 +97,8 @@ struct SecretRequestCardView: View {
             .accessibilityLabel(hub.t("secretCopyHost")).help(hub.t("secretCopyHost"))
         }
     }
-    private var inputSurface: Color { p.s1 }; private func multiFieldRow(_ f: SecretFieldSpec) -> some View { let binding = Binding<String>(get: { fieldValues[f.name] ?? "" }, set: { dirtyFields.insert(f.name); fieldValues[f.name] = $0; if !localError.isEmpty { localError = "" } }); let isShown = revealed[f.name] ?? false; let fieldMasked = f.isMasked; let isMono = f.kind == "token" || f.kind == "otp"; return VStack(alignment: .leading, spacing: 4) { Text(f.label).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2); HStack(spacing: 4) { Group { if fieldMasked && !isShown { SecureField(f.placeholder ?? "", text: binding) } else { TextField(f.placeholder ?? "", text: binding) } }.textFieldStyle(.plain).font(AppFont.font(isMono ? .secondary : .body, design: isMono ? .monospaced : .default)).foregroundStyle(p.text).hubSecretInputSemantics(kind: f.kind, allowAutofill: allowAutofill).disabled(submitting); if fieldMasked { eyeToggleButton(shown: isShown, action: { revealed[f.name] = !isShown }) } }.padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: platformMinHitTarget).background(inputSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous)) } }
-    private var singleFieldRow: some View { let isShown = revealed["_single"] ?? false; let kind: String? = request.preset == "otp" ? "otp" : (allowAutofill ? "password" : nil); return HStack(spacing: 4) { Group { if isShown { TextField(request.placeholder ?? hub.t("secretPlaceholder"), text: $singleValue) } else { SecureField(request.placeholder ?? hub.t("secretPlaceholder"), text: $singleValue) } }.textFieldStyle(.plain).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(p.text).hubSecretInputSemantics(kind: kind, allowAutofill: allowAutofill).disabled(submitting).onChange(of: singleValue) { _, _ in if !localError.isEmpty { localError = "" } }; eyeToggleButton(shown: isShown, action: { revealed["_single"] = !isShown }) }.padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: platformMinHitTarget).background(inputSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous)) }
+    private var inputSurface: Color { p.s1 }; private func multiFieldRow(_ f: SecretFieldSpec) -> some View { let binding = Binding<String>(get: { fieldValues[f.name] ?? "" }, set: { dirtyFields.insert(f.name); fieldValues[f.name] = $0; if !localError.isEmpty { localError = "" }; if dupConflict != nil { dupConflict = nil } }); let isShown = revealed[f.name] ?? false; let fieldMasked = f.isMasked; let isMono = f.kind == "token" || f.kind == "otp"; return VStack(alignment: .leading, spacing: 4) { Text(f.label).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2); HStack(spacing: 4) { Group { if fieldMasked && !isShown { SecureField(f.placeholder ?? "", text: binding) } else { TextField(f.placeholder ?? "", text: binding) } }.textFieldStyle(.plain).font(AppFont.font(isMono ? .secondary : .body, design: isMono ? .monospaced : .default)).foregroundStyle(p.text).hubSecretInputSemantics(kind: f.kind, allowAutofill: allowAutofill).disabled(submitting); if fieldMasked { eyeToggleButton(shown: isShown, action: { revealed[f.name] = !isShown }) } }.padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: platformMinHitTarget).background(inputSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous)) } }
+    private var singleFieldRow: some View { let isShown = revealed["_single"] ?? false; let kind: String? = request.preset == "otp" ? "otp" : (allowAutofill ? "password" : nil); return HStack(spacing: 4) { Group { if isShown { TextField(request.placeholder ?? hub.t("secretPlaceholder"), text: $singleValue) } else { SecureField(request.placeholder ?? hub.t("secretPlaceholder"), text: $singleValue) } }.textFieldStyle(.plain).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(p.text).hubSecretInputSemantics(kind: kind, allowAutofill: allowAutofill).disabled(submitting).onChange(of: singleValue) { _, _ in if !localError.isEmpty { localError = "" }; if dupConflict != nil { dupConflict = nil } }; eyeToggleButton(shown: isShown, action: { revealed["_single"] = !isShown }) }.padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: platformMinHitTarget).background(inputSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous)) }
     private var multilineFieldRow: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -114,6 +120,10 @@ struct SecretRequestCardView: View {
                 secretSemantics: true,
                 disabled: submitting
             )
+            .onChange(of: singleValue) { _, _ in
+                if !localError.isEmpty { localError = "" }
+                if dupConflict != nil { dupConflict = nil }
+            }
         }
     }
     private func eyeToggleButton(shown: Bool, action: @escaping () -> Void) -> some View { Button(action: action) { Image(systemName: shown ? "eye.slash" : "eye").font(AppFont.font(.secondary)).foregroundStyle(p.mute).hubTouchTarget() }.buttonStyle(.borderless).accessibilityLabel(hub.t(shown ? "secretHide" : "secretShow")).help(hub.t(shown ? "secretHide" : "secretShow")) }
@@ -136,7 +146,114 @@ struct SecretRequestCardView: View {
         .controlSize(platformControlSize)
         .disabled(submitting || !canSubmit)
     }
+    private func duplicateConflictBox(dup: VaultDuplicateDetectedPayload, candidate: VaultPreWriteCandidate) -> some View {
+        let t: VaultDedupHelpers.TranslateFn = { hub.t($0, $1) }
+        let metaParts = [
+            VaultDedupHelpers.formatMatchReason(candidate.matchReason, translate: t),
+            candidate.existing.subtitle ?? "",
+            (candidate.conflictFields ?? []).isEmpty
+                ? ""
+                : (candidate.conflictFields ?? []).map { VaultDedupHelpers.formatFieldLabel($0, translate: t) }.joined(separator: ", "),
+        ].filter { !$0.isEmpty }
+        let preferMergeEnrich = dup.recommendedAction == "merge_enrich"
+
+        return VStack(alignment: .leading, spacing: 6) {
+            Label(hub.t("vaultPreWriteDupTitle"), systemImage: "exclamationmark.triangle.fill")
+                .font(AppFont.font(.caption, weight: .semibold))
+                .foregroundStyle(p.busyInk)
+            Text(hub.t("vaultPreWriteDupDesc", ["title": candidate.existing.title]))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.text)
+                .fixedSize(horizontal: false, vertical: true)
+            if !metaParts.isEmpty {
+                Text(metaParts.joined(separator: " · "))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            FlowLayout(spacing: 6) {
+                if !preferMergeEnrich {
+                    Button {
+                        Task { await respondSubmit(vaultConflictAction: "overwrite", vaultConflictTargetId: candidate.existing.id) }
+                    } label: {
+                        Text(hub.t("vaultPreWriteActionOverwrite"))
+                            .hubProminentForeground(disabled: submitting)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.accent)
+                    .controlSize(platformControlSize)
+                    .disabled(submitting)
+
+                    Button(hub.t("vaultPreWriteActionMergeEnrich")) {
+                        Task { await respondSubmit(vaultConflictAction: "merge_enrich", vaultConflictTargetId: candidate.existing.id) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .disabled(submitting)
+                } else {
+                    Button(hub.t("vaultPreWriteActionOverwrite")) {
+                        Task { await respondSubmit(vaultConflictAction: "overwrite", vaultConflictTargetId: candidate.existing.id) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .disabled(submitting)
+
+                    Button {
+                        Task { await respondSubmit(vaultConflictAction: "merge_enrich", vaultConflictTargetId: candidate.existing.id) }
+                    } label: {
+                        Text(hub.t("vaultPreWriteActionMergeEnrich"))
+                            .hubProminentForeground(disabled: submitting)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.accent)
+                    .controlSize(platformControlSize)
+                    .disabled(submitting)
+                }
+
+                Button(hub.t("vaultPreWriteActionCreateNew")) {
+                    Task { await respondSubmit(vaultConflictAction: "create_new", vaultConflictTargetId: nil) }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+                .disabled(submitting)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
     private func mergeIncomingPrefills() { for (k, v) in request.initialFieldValues() where !dirtyFields.contains(k) && (fieldValues[k] ?? "").isEmpty { fieldValues[k] = v } }
-    private func resetDraft() { singleValue = ""; dirtyFields = []; fieldValues = request.initialFieldValues(); revealed = [:]; saveToVault = defaultSaveChecked; submitting = false; copiedHost = false; localError = "" }; private func respondSubmit() async { guard !submitting, canSubmit else { return }; localError = ""; submitting = true; submitFeedbackSeq += 1; let prevSingle = singleValue; let prevFields = fieldValues; singleValue = ""; fieldValues = [:]; let saveOpt: Bool? = showSaveToVaultToggle ? saveToVault : nil; do { if isMultiField { try await hub.respondSecret(id: request.id, action: "submit", values: prevFields, saveToVault: saveOpt) } else { try await hub.respondSecret(id: request.id, action: "submit", value: prevSingle, saveToVault: saveOpt) } } catch { singleValue = prevSingle; fieldValues = prevFields; localError = error.localizedDescription }; submitting = false }
-    private func respondSimple(_ action: String) async { guard !submitting else { return }; localError = ""; submitting = true; submitFeedbackSeq += 1; do { try await hub.respondSecret(id: request.id, action: action) } catch { localError = error.localizedDescription }; submitting = false }; private func respondProvider(_ match: SecretProviderMatch) async { guard !submitting else { return }; localError = ""; submitting = true; submitFeedbackSeq += 1; do { try await hub.respondSecret(id: request.id, action: "provider", provider: match.provider, itemId: match.itemId) } catch { localError = error.localizedDescription }; submitting = false }
+    private func resetDraft() { singleValue = ""; dirtyFields = []; fieldValues = request.initialFieldValues(); revealed = [:]; saveToVault = defaultSaveChecked; submitting = false; copiedHost = false; localError = ""; dupConflict = nil }
+    private func respondSubmit(vaultConflictAction: String? = nil, vaultConflictTargetId: String? = nil) async {
+        guard !submitting, canSubmit else { return }
+        localError = ""
+        submitting = true
+        submitFeedbackSeq += 1
+        let prevSingle = singleValue
+        let prevFields = fieldValues
+        singleValue = ""
+        fieldValues = [:]
+        let saveOpt: Bool? = showSaveToVaultToggle ? saveToVault : nil
+        do {
+            if isMultiField {
+                try await hub.respondSecret(id: request.id, action: "submit", values: prevFields, saveToVault: saveOpt, vaultConflictAction: vaultConflictAction, vaultConflictTargetId: vaultConflictTargetId)
+            } else {
+                try await hub.respondSecret(id: request.id, action: "submit", value: prevSingle, saveToVault: saveOpt, vaultConflictAction: vaultConflictAction, vaultConflictTargetId: vaultConflictTargetId)
+            }
+            dupConflict = nil
+        } catch {
+            singleValue = prevSingle
+            fieldValues = prevFields
+            if let dup = VaultDedupHelpers.parseDuplicateError(error) {
+                dupConflict = dup
+                localError = ""
+            } else {
+                dupConflict = nil
+                localError = error.localizedDescription
+            }
+        }
+        submitting = false
+    }
+    private func respondSimple(_ action: String) async { guard !submitting else { return }; localError = ""; dupConflict = nil; submitting = true; submitFeedbackSeq += 1; do { try await hub.respondSecret(id: request.id, action: action) } catch { localError = error.localizedDescription }; submitting = false }
+    private func respondProvider(_ match: SecretProviderMatch) async { guard !submitting else { return }; localError = ""; dupConflict = nil; submitting = true; submitFeedbackSeq += 1; do { try await hub.respondSecret(id: request.id, action: "provider", provider: match.provider, itemId: match.itemId) } catch { localError = error.localizedDescription }; submitting = false }
 }

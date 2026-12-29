@@ -298,7 +298,7 @@ extension HubStore {
             throw error
         }
     }
-    func respondSecret(id: String, action: String, value: String? = nil, values: [String: String]? = nil, provider: String? = nil, itemId: String? = nil, saveToVault: Bool? = nil) async throws {
+    func respondSecret(id: String, action: String, value: String? = nil, values: [String: String]? = nil, provider: String? = nil, itemId: String? = nil, saveToVault: Bool? = nil, vaultConflictAction: String? = nil, vaultConflictTargetId: String? = nil) async throws {
         let optimistic = action == "decline" || action == "takeover"
         let prev = secrets
         if optimistic { secrets = prev.filter { $0.id != id } }
@@ -308,6 +308,8 @@ extension HubStore {
         if let provider, !provider.isEmpty { body["provider"] = provider }
         if let itemId, !itemId.isEmpty { body["itemId"] = itemId }
         if let saveToVault { body["saveToVault"] = saveToVault }
+        if let vaultConflictAction, !vaultConflictAction.isEmpty { body["vaultConflictAction"] = vaultConflictAction }
+        if let vaultConflictTargetId, !vaultConflictTargetId.isEmpty { body["vaultConflictTargetId"] = vaultConflictTargetId }
         do {
             let r: SecretsResp = try await callAPI("/api/secrets/\(enc(id))/respond", method: "POST", body: body)
             secrets = r.items ?? []

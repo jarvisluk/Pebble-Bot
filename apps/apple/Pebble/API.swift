@@ -14,8 +14,9 @@ struct HubError: LocalizedError, Equatable {
     static let codeDeviceGateAdminRequired = "device_gate_admin_required"
     static let codePeerProxyForbidden = "peer_proxy_forbidden"
     static let codeUnsupportedRemoteGateUpdate = "unsupported_remote_gate_update"
+    static let codeVaultDuplicateDetected = "vault_duplicate_detected"
 
-    var message: String; var unauthorized = false; var status = 0; var code = ""; var peerId: String? = nil; var retryable: Bool? = nil; var conflicts: [String]? = nil; var files: [String]? = nil; var branch: String? = nil; var ownerClientId: String? = nil; var ownerClientName: String? = nil; var missingMediaIds: [String]? = nil
+    var message: String; var unauthorized = false; var status = 0; var code = ""; var peerId: String? = nil; var retryable: Bool? = nil; var conflicts: [String]? = nil; var files: [String]? = nil; var branch: String? = nil; var ownerClientId: String? = nil; var ownerClientName: String? = nil; var missingMediaIds: [String]? = nil; var vaultDuplicate: VaultDuplicateDetectedPayload? = nil
     var isUnsupportedCapability: Bool { status == 404 || status == 405 || status == 501 || code == "capability_unsupported" }; var isUnlandedWorktreeChanges: Bool { code == "worktree_unlanded_changes" }; var isLandConflict: Bool { code == "land_conflict" || (status == 409 && !(conflicts ?? []).isEmpty) }; var isAttachmentExpired: Bool { status == 410 || code == "attachment_expired" }; var isWorkspaceBoundToProject: Bool { code == Self.codeWorkspaceBoundToProject || (status == 409 && message.contains(Self.codeWorkspaceBoundToProject)) }; var errorDescription: String? { message }
     var isPeerTokenMismatch: Bool { code == Self.codePeerTokenMismatch || code == "peer_unauthorized" }
     var isWarmRouteAmbiguous: Bool { code == Self.codeWarmRouteAmbiguous }
@@ -63,7 +64,13 @@ struct HubError: LocalizedError, Equatable {
             return nil
         }()
         let fallbackMsg = (status == 401 && defaultUnauthorizedMessage != nil) ? defaultUnauthorizedMessage! : "HTTP \(status)"
-        return HubError(message: (rawMessage?.isEmpty == false) ? rawMessage! : fallbackMsg, unauthorized: status == 401, status: status, code: effectiveCode, peerId: resolvedPeerId, retryable: resolvedRetryable, conflicts: (conflicts?.isEmpty == false) ? conflicts : nil, files: (files?.isEmpty == false) ? files : nil, branch: branch, ownerClientId: ownerClientId, ownerClientName: ownerClientName, missingMediaIds: (missingMediaIds?.isEmpty == false) ? missingMediaIds : nil)
+        var vaultDuplicate: VaultDuplicateDetectedPayload? = nil
+        if status == 409 && effectiveCode == Self.codeVaultDuplicateDetected {
+            if let decoded = try? SharedJSONCodec.decode(VaultDuplicateDetectedPayload.self, from: data), !decoded.candidates.isEmpty {
+                vaultDuplicate = decoded
+            }
+        }
+        return HubError(message: (rawMessage?.isEmpty == false) ? rawMessage! : fallbackMsg, unauthorized: status == 401, status: status, code: effectiveCode, peerId: resolvedPeerId, retryable: resolvedRetryable, conflicts: (conflicts?.isEmpty == false) ? conflicts : nil, files: (files?.isEmpty == false) ? files : nil, branch: branch, ownerClientId: ownerClientId, ownerClientName: ownerClientName, missingMediaIds: (missingMediaIds?.isEmpty == false) ? missingMediaIds : nil, vaultDuplicate: vaultDuplicate)
     }
 }
 func isIdempotentHTTPRequest(method: String, headers: [String: String]? = nil, body: [String: Any]? = nil) -> Bool {
@@ -663,14 +670,22 @@ struct APIClient {
     func fetchVaultStatus() async throws -> VaultStatus { try await call("/api/vault/status") }
     func updateVaultConfig(_ patch: VaultConfigPatch) async throws -> VaultStatus { try await callEncodable("/api/vault/config", method: "POST", body: patch) }
     func installVaultExternalAgent() async throws -> VaultInstallAgentResult { try await call("/api/vault/install-agent", method: "POST", body: [:]) }
-    func listVaultItems(kind: String? = nil, query: String? = nil) async throws -> [VaultItemSummary] { var items: [URLQueryItem] = []; if let kind, !kind.isEmpty { items.append(URLQueryItem(name: "kind", value: kind)) }; if let query, !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }; var qs = ""; if !items.isEmpty { var comps = URLComponents(); comps.queryItems = items; qs = comps.percentEncodedQuery.map { "?\($0)" } ?? "" }; let resp: VaultItemsListResponse = try await call("/api/vault/items\(qs)"); return resp.items ?? [] }
-    func createVaultItem(_ input: VaultUpsertInput) async throws -> VaultItemSummary { let resp: VaultItemUpsertResponse = try await callEncodable("/api/vault/items", method: "POST", body: input); return resp.item }
+    func listVaultItemsWithMeta(kind: String? = nil, query: String? = nil) async throws -> VaultItemsListResponse { var items: [URLQueryItem] = []; if let kind, !kind.isEmpty { items.append(URLQueryItem(name: "kind", value: kind)) }; if let query, !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }; var qs = ""; if !items.isEmpty { var comps = URLComponents(); comps.queryItems = items; qs = comps.percentEncodedQuery.map { "?\($0)" } ?? "" }; return try await call("/api/vault/items\(qs)") }
+    func listVaultItems(kind: String? = nil, query: String? = nil) async throws -> [VaultItemSummary] { try await listVaultItemsWithMeta(kind: kind, query: query).items ?? [] }
+    func createVaultItemWithDedup(_ input: VaultUpsertInput) async throws -> VaultItemUpsertResponse { try await callEncodable("/api/vault/items", method: "POST", body: input) }
+    func createVaultItem(_ input: VaultUpsertInput) async throws -> VaultItemSummary { try await createVaultItemWithDedup(input).item }
     func updateVaultItem(id: String, _ input: VaultUpsertInput) async throws -> VaultItemSummary { let resp: VaultItemUpsertResponse = try await callEncodable("/api/vault/items/\(enc(id))", method: "PATCH", body: input); return resp.item }
     func deleteVaultItem(id: String) async throws { _ = try await raw("/api/vault/items/\(enc(id))", method: "DELETE") }
     func revealVaultItem(id: String) async throws -> VaultRevealedItem { try await call("/api/vault/items/\(enc(id))/reveal", method: "POST", body: [:]) }
     func fetchVaultOTP(_ req: VaultOTPRequest) async throws -> VaultOTPResult { try await callEncodable("/api/vault/otp", method: "POST", body: req) }
     func importVaultItems(_ req: VaultImportRequest) async throws -> VaultImportResult { try await callEncodable("/api/vault/import", method: "POST", body: req, timeout: 60) }
     func exportVaultItems(_ req: VaultExportRequest) async throws -> VaultExportResult { try await callEncodable("/api/vault/export", method: "POST", body: req, timeout: 60) }
+    func scanVaultDuplicates(_ req: VaultDedupScanRequest = VaultDedupScanRequest()) async throws -> VaultDedupScanResponse { try await callEncodable("/api/vault/dedup/scan", method: "POST", body: req, timeout: 60) }
+    func previewVaultMerge(_ req: VaultDedupPreviewRequest) async throws -> VaultDedupPreviewResponse { try await callEncodable("/api/vault/dedup/preview", method: "POST", body: req, timeout: 60) }
+    func mergeVaultItems(_ req: VaultDedupMergeRequest) async throws -> VaultDedupMergeResponse { try await callEncodable("/api/vault/dedup/merge", method: "POST", body: req, timeout: 60) }
+    func ignoreVaultDuplicateGroup(_ req: VaultDedupIgnoreRequest) async throws -> VaultDedupIgnoreResponse { try await callEncodable("/api/vault/dedup/ignores", method: "POST", body: req) }
+    func unignoreVaultDuplicatePair(_ req: VaultDedupUnignoreRequest) async throws -> VaultDedupUnignoreResponse { try await callEncodable("/api/vault/dedup/ignores", method: "DELETE", body: req) }
+    func checkVaultDuplicate(_ input: VaultUpsertInput) async throws -> VaultPreWriteCheckResult { try await callEncodable("/api/vault/items/check-duplicate", method: "POST", body: input) }
     func fetchIntranetServices(force: Bool = false) async throws -> IntranetServicesResponse { let qs = force ? "?force=1" : ""; return try await call("/api/intranet/services\(qs)") }
     func createIntranetSession(target: String, port: Int, url: String? = nil, path: String? = nil) async throws -> IntranetCreateSessionResponse { var body: [String: Any] = ["target": target, "port": port]; if let url, !url.isEmpty { body["url"] = url }; if let path, !path.isEmpty { body["path"] = path }; return try await call("/api/intranet/sessions", method: "POST", body: body) }
     func upsertIntranetForward(id: String? = nil, name: String? = nil, target: String, remotePort: Int, localPort: Int, enabled: Bool = true) async throws -> IntranetForwardMutationResponse { var body: [String: Any] = ["target": target, "remotePort": remotePort, "localPort": localPort, "enabled": enabled]; if let id, !id.isEmpty { body["id"] = id }; if let name { body["name"] = name }; return try await call("/api/intranet/forwards", method: "POST", body: body) }
