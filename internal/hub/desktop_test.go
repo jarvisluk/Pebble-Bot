@@ -114,7 +114,7 @@ func TestRunDesktopTaskOverrideGuardAndInterrupt(t *testing.T) {
 	deskH.mu.Lock()
 	lastCall := deskH.calls[len(deskH.calls)-1]
 	deskH.mu.Unlock()
-	tbFailIf(t, !lastCall.Ephemeral || lastCall.Bot.Harness != "opencode" || lastCall.Bot.Model != "anthropic/claude-haiku-4-5", "unexpected desktop worker RunOptions: %+v", lastCall)
+	tbFailIf(t, lastCall.Ephemeral || !lastCall.NoPool || lastCall.Bot.Harness != "opencode" || lastCall.Bot.Model != "anthropic/claude-haiku-4-5", "unexpected desktop worker RunOptions: %+v", lastCall)
 	tbFailIf(t, lastCall.ExtraEnv["PEBBLE_MCP_ROLE"] != "computer_use" || lastCall.MCPEnv["PEBBLE_MCP_ROLE"] != "computer_use", "expected PEBBLE_MCP_ROLE=computer_use in env, got extra=%v mcp=%v", lastCall.ExtraEnv, lastCall.MCPEnv)
 	tbFailIf(t, lastCall.PlatformInstructionsPath != "", "expected computer_use worker to skip full PEBBLE.md injection, got %q", lastCall.PlatformInstructionsPath)
 	tbFailIf(t, lastCall.Bot.Workspace == cfg.Bots[0].Workspace || lastCall.Bot.Workspace == "", "expected desktop worker to run in isolated scratch dir, got %q (bot workspace=%q)", lastCall.Bot.Workspace, cfg.Bots[0].Workspace)
