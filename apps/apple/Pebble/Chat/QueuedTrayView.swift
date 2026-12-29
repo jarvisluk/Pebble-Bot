@@ -76,7 +76,7 @@ struct QueuedTrayView: View {
         }.padding(.horizontal, 12).padding(.vertical, 6).background(p.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous) .stroke(queueHeld ? p.busy.opacity(0.55) : p.s3, style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
     }
     @ViewBuilder private func chatBubbleRowView(_ item: QueuedItem) -> some View {
-        let isUser = item.isUserItem; let editable = item.isEditable; let isEditing = editable && editingId == item.id; let isBusy = busyId == item.id; let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"); let statusLabel = item.mode == "queued_front" ? hub.t("queueFrontBadge") : hub.t("queueItemQueued"); let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text; let radius: CGFloat = 20; let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16); let vPad: CGFloat = inSidebar ? 9 : 10
+        let isUser = item.isUserItem; let editable = item.isEditable; let isEditing = editable && editingId == item.id; let isBusy = busyId == item.id; let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"); let statusLabel = item.mode == "queued_front" ? hub.t("msgStatusQueuedFront") : hub.t("queueItemQueued"); let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text; let radius: CGFloat = 20; let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16); let vPad: CGFloat = inSidebar ? 9 : 10
         let resolvedInk = ink ?? accent
         let fill: Color = isUser
             ? (soft ?? accent.opacity(0.14)).opacity(0.72)
@@ -107,7 +107,7 @@ struct QueuedTrayView: View {
         }
     }
     @ViewBuilder private func subBotRowView(_ item: QueuedItem) -> some View {
-        let isUser = item.isUserItem; let editable = item.isEditable; let isEditing = editable && editingId == item.id; let isBusy = busyId == item.id; let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"); let statusLabel = item.mode == "queued_front" ? hub.t("queueFrontBadge") : hub.t("queueItemQueued"); let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text; let resolvedInk = ink ?? accent; let fill: Color = isUser ? (soft ?? accent.opacity(0.14)).opacity(0.65) : p.s1.opacity(0.55); let stroke: Color = isUser ? resolvedInk.opacity(0.60) : p.s3
+        let isUser = item.isUserItem; let editable = item.isEditable; let isEditing = editable && editingId == item.id; let isBusy = busyId == item.id; let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"); let statusLabel = item.mode == "queued_front" ? hub.t("msgStatusQueuedFront") : hub.t("queueItemQueued"); let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text; let resolvedInk = ink ?? accent; let fill: Color = isUser ? (soft ?? accent.opacity(0.14)).opacity(0.65) : p.s1.opacity(0.55); let stroke: Color = isUser ? resolvedInk.opacity(0.60) : p.s3
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 HStack(spacing: 5) {

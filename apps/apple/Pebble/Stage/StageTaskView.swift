@@ -129,15 +129,18 @@ struct StageTaskView: View {
         let clock = fastFormatShortTime(entry.createdAt)
         let isFailed = entry.status == .failed
         let isSending = entry.status == .sending
+        let isAcceptedQueued = entry.status == .acceptedQueued
+        let isAcceptedDurablePending = entry.status == .acceptedDurablePending
         let rawErr = fastTrimWhitespace(entry.error ?? "")
         let showErrDetail = !rawErr.isEmpty && rawErr != hub.t("msgSendFailed") && rawErr != hub.t("msgSendFailedTapRetry")
         let failedCaption = showErrDetail ? "\(hub.t("msgSendFailedTapRetry")) · \(rawErr)" : hub.t("msgSendFailedTapRetry")
+        let rowBg: Color = isAcceptedQueued ? subPal.soft.opacity(0.65) : p.s1
         VStack(alignment: .leading, spacing: 6) {
             if !userImages.isEmpty {
                 UserImageThumbStrip(images: userImages, alignment: .leading, onPreviewMedia: { previewMedia = $0 })
                     .opacity(isSending ? 0.78 : 1.0)
             }
-            if showBox || isFailed || isSending {
+            if showBox || isFailed || isSending || isAcceptedQueued || isAcceptedDurablePending {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         if isFailed {
@@ -164,6 +167,14 @@ struct StageTaskView: View {
                             }
                         } else if isFailed {
                             Text(hub.t("msgSendFailed")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.danger)
+                        } else if isAcceptedQueued {
+                            let queuedKey = entry.appliedMode == "queued_front" ? "msgStatusQueuedFront" : "queueItemQueued"
+                            HStack(spacing: 5) {
+                                Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true)
+                                Text(hub.t(queuedKey)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                            }
+                        } else if isAcceptedDurablePending {
+                            Text(hub.t("msgStatusDelivered")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                         }
                         Spacer(minLength: 8)
                         if !clock.isEmpty { Text(clock).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
@@ -200,7 +211,13 @@ struct StageTaskView: View {
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(rowBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    if isAcceptedQueued {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(subPal.ink.opacity(0.60), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                    }
+                }
                 .opacity(isSending ? 0.78 : 1.0)
                 .contextMenu {
                     if isFailed {
@@ -349,6 +366,16 @@ struct StageTaskView: View {
                                 }
                             )
                             : items.count
+                        let lastAssistantIdx: Int = items.lastIndex(where: { if case .assistant = $0 { return true }; return false }) ?? -1
+                        let lastUnrepliedNonSteeredUserIdx: Int = {
+                            guard running else { return -1 }
+                            for i in stride(from: items.count - 1, through: max(0, lastAssistantIdx + 1), by: -1) {
+                                if case let .user(_, _, _, _, delegated, steered, _) = items[i], !delegated, !steered {
+                                    return i
+                                }
+                            }
+                            return -1
+                        }()
                         let visibleStamps = visibleStampTexts(items: items, startIdx: startIdx)
                         ForEach(Array(visibleItems.enumerated()), id: \.element.id) { offset, item in
                             let idx = startIdx + offset
@@ -357,6 +384,12 @@ struct StageTaskView: View {
                             switch item {
                             case let .user(_, text, media, createdAt, delegated, steered, botReadAt):
                                 let userImages = media.filter(\.isImage); let userFiles = media.filter { !$0.isImage }; let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let showBox = hasText || !userFiles.isEmpty; let linkInk = p.botCollab(botId, max(0, botIndex), custom: bot?.color).ink; let clock = fastFormatShortTime(createdAt); let who = delegated ? hub.t("subBotRoleDelegated") : hub.t("subBotYou"); let isBotRead = !botReadAt.isEmpty
+                                let userDeliveryStatus: UserMessageDeliveryStatus = {
+                                    if lastAssistantIdx > idx { return .replied }
+                                    if isBotRead { return running ? .processing : .replied }
+                                    if running && !steered && idx == lastUnrepliedNonSteeredUserIdx { return .processing }
+                                    return .delivered
+                                }()
                                 VStack(alignment: .leading, spacing: 6) {
                                     if !userImages.isEmpty {
                                         UserImageThumbStrip(images: userImages, alignment: .leading, onPreviewMedia: { previewMedia = $0 })
@@ -366,10 +399,17 @@ struct StageTaskView: View {
                                             HStack(spacing: 6) {
                                                 Text(who).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2)
                                                 if !delegated {
-                                                    let readLabelKey = isBotRead ? "queueSteerRead" : (steered ? "queueSteerUnread" : "msgBotUnread")
-                                                    HStack(spacing: 3) {
-                                                        if isBotRead { Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true) }
-                                                        Text(hub.t(readLabelKey)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                                                    HStack(spacing: 4) {
+                                                        switch userDeliveryStatus {
+                                                        case .replied:
+                                                            Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true)
+                                                            Text(hub.t("msgStatusReplied")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                                                        case .processing:
+                                                            Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true)
+                                                            Text(hub.t("msgStatusProcessing")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                                                        case .delivered:
+                                                            Text(hub.t("msgStatusDelivered")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                                                        }
                                                     }
                                                 }
                                                 Spacer(minLength: 8)
@@ -527,9 +567,14 @@ struct StageTaskView: View {
                             }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.pink, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         } else if let t, t.recoveryState != "device_offline", let e = t.error, !e.isEmpty,
                                   !items.contains(where: { if case let .error(_, txt, _) = $0 { return txt == e } else { return false } }) { StatusText(text: e) }
+                        let rawTaskQueuedItems = t?.queuedItems ?? []
+                        let filteredTaskQueuedItems = filterUnpersistedTaskQueuedItems(rawTaskQueuedItems, events: hub.taskLiveChannel(taskId).events)
+                        let filteredTaskQueuedCount = rawTaskQueuedItems.isEmpty
+                            ? (t?.queued ?? 0)
+                            : visibleUserQueuedItems(filteredTaskQueuedItems).count
                         QueuedTrayView(
-                            items: t?.queuedItems ?? [],
-                            queuedCount: t?.queued ?? 0,
+                            items: filteredTaskQueuedItems,
+                            queuedCount: filteredTaskQueuedCount,
                             queueHeld: t?.queueHeld == true,
                             running: running,
                             supportsSteer: t?.supportsSteer == true,
@@ -783,21 +828,33 @@ struct StageTaskView: View {
         }.sensoryFeedback(.selection, trigger: feedbackCount).sensoryFeedback(.success, trigger: copyFeedbackCount)
     }
     private func takeoverActionCard(_ to: TakeoverRequest) -> some View {
-        let reasonText = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let targetText = StageStateOps.resolveTakeoverTarget(takeover: to, task: task)
+        let reasonText = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTarget = StageStateOps.resolveTakeoverTarget(takeover: to, task: task)
+        let deviceLabel = StageStateOps.resolveTakeoverDeviceName(takeover: to, task: task, desktopTargets: hub.desktopTargets, nodes: hub.nodes, selfDeviceName: hub.selfDeviceDisplayName)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text(hub.t("takeoverWaitingBadge")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk).fixedSize().padding(.horizontal, 8).padding(.vertical, 3).background(p.busy.opacity(0.16), in: Capsule()); if !targetText.isEmpty && targetText != "local" { Text(targetText).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1) }; Spacer(minLength: 4); Image(systemName: "hand.raised.fill").font(AppFont.font(.secondary)).foregroundStyle(p.busyInk).accessibilityHidden(true)
+                Text(hub.t("takeoverWaitingBadge")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk).fixedSize().padding(.horizontal, 8).padding(.vertical, 3).background(p.busy.opacity(0.16), in: Capsule())
+                if !deviceLabel.isEmpty { Text(deviceLabel).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1) }
+                Spacer(minLength: 4)
+                Image(systemName: "hand.raised.fill").font(AppFont.font(.secondary)).foregroundStyle(p.busyInk).accessibilityHidden(true)
             }
             Text(reasonText.isEmpty ? hub.t("taskWaitingTakeoverTitle") : reasonText).font(AppFont.font(.body)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
             FlowLayout(spacing: 8) {
-                Button(hub.t("taskOpenTakeover")) { feedbackCount += 1; let target = StageStateOps.resolveTakeoverTarget(takeover: to, task: task); router.openStage(botId: botId, tab: StageStateOps.desktopTab(target: target, title: hub.t("stageDesktopTab"))) }.buttonStyle(.bordered)
+                Button(hub.t("subBotHandleAction")) {
+                    feedbackCount += 1
+                    router.openDesktop(resolvedTarget, botId: botId)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.busy)
+                .hubProminentForeground(activeForeground: p.onBusy)
                 .controlSize(platformControlSize)
-                Button(hub.t("resumeAI")) {
+                Button(hub.t("resumeShort")) {
                     guard !resolvingTakeover else { return }; feedbackCount += 1; resolvingTakeover = true
                     Task {
                         defer { resolvingTakeover = false }; try? await hub.resolveTakeover(to.id)
                     }
-                }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: resolvingTakeover)
+                }
+                .buttonStyle(.bordered)
                 .controlSize(platformControlSize)
                 .disabled(resolvingTakeover)
                 Button(hub.t("cancel")) {

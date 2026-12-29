@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 struct PendingTurnChunkBatch {
     var turnId: String; var sessionId: String?; var turnNum: Int?; var startedAt: Int64?; var afterMessageId: String?; var chunk: String; var segSeq: Int?; var interimKind: String?; var interimText: String?; var interimOrder: Int64?; var rawSegmentsData: Data?
 }
@@ -771,10 +772,15 @@ extension HubStore {
         case let .takeover(list):
             if takeovers != list {
                 let oldIDs = Set(takeovers.map(\.id))
+                let newIDs = Set(list.map(\.id))
+                let removedIDs = oldIDs.subtracting(newIDs)
                 takeovers = list
+                if !removedIDs.isEmpty, Bundle.main.bundleURL.pathExtension == "app" {
+                    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: removedIDs.map { "takeover-\($0)" })
+                }
                 #if os(macOS)
                 for item in list where !oldIDs.contains(item.id) {
-                    let botIdx = item.botId.flatMap { botIndex(for: $0) } ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId ?? "Pebble"; let reason = (item.reason ?? "").isEmpty ? L.t("remoteDesktop") : (item.reason ?? ""); let tgt = (item.target ?? "").isEmpty ? "local" : (item.target ?? "local"); let bid = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let botIdx = item.botId.flatMap { botIndex(for: $0) } ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId ?? "Pebble"; let reason = (item.reason ?? "").isEmpty ? L.t("remoteDesktop") : (item.reason ?? ""); let matchedTask = item.taskId.flatMap { tid in item.botId.flatMap { task(for: tid, botId: $0) } }; let tgt = StageStateOps.resolveTakeoverTarget(takeover: item, task: matchedTask); let bid = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     let deepLink = bid.isEmpty
                         ? "pebble://desktop?target=\(enc(tgt))"
                         : "pebble://desktop?target=\(enc(tgt))&bot=\(enc(bid))"

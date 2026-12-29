@@ -26,6 +26,7 @@ struct OutboxEntry: Codable, Identifiable, Equatable, Hashable, Sendable {
     var createdAt: String
     var queueItemId: Int64? = nil
     var serverMsgId: String? = nil
+    var appliedMode: String? = nil
 
     var id: String { Self.localMessageId(for: clientMsgId) }
 
@@ -61,10 +62,11 @@ struct OutboxEntry: Codable, Identifiable, Equatable, Hashable, Sendable {
             cacheWriteTokens: nil,
             cacheHitRate: nil,
             rotation: nil,
-            steered: mode == "steer" ? true : nil,
+            steered: status == .acceptedQueued ? nil : (mode == "steer" ? true : nil),
             clientMsgId: clientMsgId,
             sendStatus: status,
-            sendError: status.isAccepted ? nil : error
+            sendError: status.isAccepted ? nil : error,
+            appliedMode: appliedMode
         )
     }
 }
@@ -88,6 +90,7 @@ struct SendResponseClassification: Equatable, Sendable {
     let isInstantCommand: Bool
     let queueItemId: Int64
     let serverMsgId: String
+    var appliedMode: String = ""
 }
 
 enum MessageOutboxLogic {
@@ -112,7 +115,8 @@ enum MessageOutboxLogic {
             isQueued: isQueued,
             isInstantCommand: isInstantCommand,
             queueItemId: qid,
-            serverMsgId: sid
+            serverMsgId: sid,
+            appliedMode: mode
         )
     }
 

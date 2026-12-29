@@ -1277,23 +1277,19 @@ enum SSEEventDecoder {
             }
         case "takeover":
             return decodeFrame(SSEItemsPayload<TakeoverRequest>.self, from: rawData, using: decoder) { env in
-                if let items = env.payload.items { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .takeover(items)) }
-                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .takeover(env.payload.items ?? []))
             }
         case "questions":
             return decodeFrame(SSEItemsPayload<PendingQuestion>.self, from: rawData, using: decoder) { env in
-                if let items = env.payload.items { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .questions(items)) }
-                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .questions(env.payload.items ?? []))
             }
         case "secret_requests":
             return decodeFrame(SSEItemsPayload<PendingSecretRequest>.self, from: rawData, using: decoder) { env in
-                if let items = env.payload.items { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .secretRequests(items)) }
-                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .secretRequests(env.payload.items ?? []))
             }
         case "approvals":
             return decodeFrame(SSEItemsPayload<PendingApproval>.self, from: rawData, using: decoder) { env in
-                if let items = env.payload.items { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .approvals(items)) }
-                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .approvals(env.payload.items ?? []))
             }
         default:
             return nil

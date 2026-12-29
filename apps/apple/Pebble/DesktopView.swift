@@ -10,7 +10,7 @@ struct DesktopView: View {
     var initialTarget: String; var initialBotId: String? = nil; var standalone: Bool = false; var initialGridMode: Bool = false; var onClose: (() -> Void)? = nil; @State private var target: String; @State private var chatBotId: String; @State private var standaloneGridMode: Bool; @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all; @State private var showChatSheet = false; @State private var streaming = true
     @State private var streamMode: StageDesktopCanvas.StreamMode = .wsHEVC; @State private var sessionState: DesktopSessionState = .disconnected; @State private var captureShortcuts = true
     @State private var fallbackImage: PlatformImage?
-    @State private var frameFps = 0; @State private var error = ""; @State private var showText = false; @State private var draft = ""; @State private var pointerMode = DesktopPointerMode.loadPersisted(); @State private var showHiddenFiles = false; @State private var filesRefreshSeq = 0; @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"; @State private var fsState = DesktopFullscreenState(); @State private var fileFullscreen = false; @State private var windowFsCtrl = PlatformWindowFullscreenController(); @State private var draftFocused = false; @State private var stageSafeSize: CGSize = .zero; @State private var stageSafeInsets: EdgeInsets = EdgeInsets(); @State private var detailPaneWidth: CGFloat = 0; @State private var switchingTerminalTabId: String? = nil; @State private var isClosing = false; @State private var stageSplitMotion = HubStageSidebarMotionState.liveForPlatform(); private var streamCtrl: H264StreamController { hub.desktopStream.controller }
+    @State private var frameFps = 0; @State private var error = ""; @State private var showText = false; @State private var draft = ""; @State private var pointerMode = DesktopPointerMode.loadPersisted(); @State private var showHiddenFiles = false; @State private var filesRefreshSeq = 0; @State private var desktopReconnectSeq = 0; @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"; @State private var fsState = DesktopFullscreenState(); @State private var fileFullscreen = false; @State private var windowFsCtrl = PlatformWindowFullscreenController(); @State private var draftFocused = false; @State private var stageSafeSize: CGSize = .zero; @State private var stageSafeInsets: EdgeInsets = EdgeInsets(); @State private var detailPaneWidth: CGFloat = 0; @State private var switchingTerminalTabId: String? = nil; @State private var isClosing = false; @State private var stageSplitMotion = HubStageSidebarMotionState.liveForPlatform(); private var streamCtrl: H264StreamController { hub.desktopStream.controller }
     init(initialTarget: String, initialBotId: String? = nil, standalone: Bool = false, initialGridMode: Bool = false, onClose: (() -> Void)? = nil) { self.initialTarget = initialTarget; self.initialBotId = initialBotId; self.standalone = standalone; self.initialGridMode = initialGridMode; self.onClose = onClose; _target = State(initialValue: initialTarget.isEmpty ? "local" : initialTarget); _chatBotId = State(initialValue: initialBotId ?? ""); _standaloneGridMode = State(initialValue: initialGridMode) }
     private var isPhoneLandscape: Bool {
         #if os(iOS)
@@ -353,6 +353,21 @@ struct DesktopView: View {
         }.onChange(of: router.desktop?.target) { _, nextTarget in
             let cleaned = (nextTarget ?? "").trimmingCharacters(in: .whitespacesAndNewlines); guard !cleaned.isEmpty else { return }
             if standalone { if target != cleaned { target = cleaned }; if router.desktop?.gridMode == false && standaloneGridMode { standaloneGridMode = false } } else if activeTab.kind == .desktop, target != cleaned { target = cleaned }
+        }.onChange(of: router.desktop?.openSeq) { _, _ in
+            guard let pres = router.desktop else { return }
+            let raw = pres.target.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedTarget = raw.isEmpty ? "local" : raw
+            let runningTarget = hub.desktopStream.controlClient.isRunningForTarget
+            let targetChanged = target != resolvedTarget
+            let streamTargetDiffers = !runningTarget.isEmpty && !StageStateOps.matchesTakeoverTarget(runningTarget, resolvedTarget, desktopTargets: hub.desktopTargets, selfHostId: hub.serverInfo?.hostId ?? "")
+            if standalone {
+                if pres.gridMode == false && standaloneGridMode { standaloneGridMode = false }
+                target = resolvedTarget
+                if targetChanged || streamTargetDiffers { desktopReconnectSeq &+= 1 }
+            } else if activeTab.kind == .desktop {
+                target = resolvedTarget
+                if targetChanged || streamTargetDiffers { desktopReconnectSeq &+= 1 }
+            }
         }.onChange(of: activeTab.id) { _, _ in
             hubDismissKeyboard()
             guard !standalone else { return }
@@ -443,12 +458,25 @@ struct DesktopView: View {
                         applyFullscreen(.reset, animated: false)
                         standaloneGridMode = true
                     },
-                    onCloseStandalone: { closeView() }
+                    onCloseStandalone: { closeView() },
+                    reconnectSeq: desktopReconnectSeq
                 )
             }
         } else {
         ZStack {
-            if hasDesktopTab { StageDesktopCanvas(isActive: activeTab.kind == .desktop, resolvedBotId: resolvedBotId, inWideStage: isWide, captureShortcuts: $captureShortcuts, isSelfControl: isSelfControlTarget, otherTargets: otherNonSelfTargets, onSelectTarget: { nextTarget in target = nextTarget }, target: $target, streaming: $streaming, showText: $showText, draft: $draft, pointerMode: $pointerMode, streamMode: $streamMode, sessionState: $sessionState, fallbackImage: $fallbackImage, frameFps: $frameFps, error: $error, streamCtrl: streamCtrl, draftFocused: $draftFocused, fullscreenMode: fsState.mode, fullscreenSafeInsets: isDesktopFullscreen ? stageSafeInsets : EdgeInsets(), onTogglePageFullscreen: { openStandaloneDesktopWindow() }, onToggleDisplayFullscreen: { applyFullscreen(.toggleDisplay) }, allTargets: targets).opacity(activeTab.kind == .desktop ? 1 : 0).allowsHitTesting(activeTab.kind == .desktop) }
+            if hasDesktopTab { StageDesktopCanvas(isActive: activeTab.kind == .desktop, resolvedBotId: resolvedBotId, inWideStage: isWide, captureShortcuts: $captureShortcuts, isSelfControl: isSelfControlTarget, otherTargets: otherNonSelfTargets, onSelectTarget: { nextTarget in
+                let cleaned = nextTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolved = cleaned.isEmpty ? "local" : cleaned
+                target = resolved
+                let label = targets.first(where: { $0.id == resolved }).map { hub.desktopTargetDisplayName($0) } ?? hub.t("stageDesktopTab")
+                let nextTab = StageStateOps.desktopTab(target: resolved, title: label)
+                if activeTab.kind == .desktop {
+                    router.replaceStageTab(botId: resolvedBotId, oldTabId: activeTab.id, with: nextTab)
+                } else {
+                    router.openStage(botId: resolvedBotId, tab: nextTab, replaceNew: false)
+                }
+                if router.desktop?.target != resolved { router.desktop?.target = resolved }
+            }, target: $target, streaming: $streaming, showText: $showText, draft: $draft, pointerMode: $pointerMode, streamMode: $streamMode, sessionState: $sessionState, fallbackImage: $fallbackImage, frameFps: $frameFps, error: $error, streamCtrl: streamCtrl, draftFocused: $draftFocused, fullscreenMode: fsState.mode, fullscreenSafeInsets: isDesktopFullscreen ? stageSafeInsets : EdgeInsets(), onTogglePageFullscreen: { openStandaloneDesktopWindow() }, onToggleDisplayFullscreen: { applyFullscreen(.toggleDisplay) }, allTargets: targets, reconnectSeq: desktopReconnectSeq).opacity(activeTab.kind == .desktop ? 1 : 0).allowsHitTesting(activeTab.kind == .desktop) }
             ForEach(stageState.tabs.filter { $0.kind == .terminal }) { termTab in
                 if let termId = termTab.terminalId ?? (termTab.id.hasPrefix("terminal:") ? String(termTab.id.dropFirst(9)) : nil), !termId.isEmpty {
                     StageTerminalView(

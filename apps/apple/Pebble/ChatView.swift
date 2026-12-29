@@ -278,7 +278,19 @@ struct ChatView: View {
         }
     }
     @ViewBuilder private func takeoverBannerRow(_ to: TakeoverRequest, pal: BotPalette) -> some View {
-        let botLabel = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let showBotSuffix = !botLabel.isEmpty && to.botId != botId; let title = showBotSuffix ? "\(hub.t("takeoverTitle")) · \(botLabel)" : hub.t("takeoverTitle"); let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let isExpanded = takeoverExpanded && expandedTakeoverId == to.id
+        let matchedTask = to.taskId.flatMap { tid in hub.task(for: tid, botId: to.botId ?? botId) }
+        let resolvedTarget = StageStateOps.resolveTakeoverTarget(takeover: to, task: matchedTask)
+        let deviceLabel = StageStateOps.resolveTakeoverDeviceName(takeover: to, task: matchedTask, desktopTargets: hub.desktopTargets, nodes: hub.nodes, selfDeviceName: hub.selfDeviceDisplayName)
+        let botLabel = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let showBotSuffix = !botLabel.isEmpty && to.botId != botId
+        let titleParts = [
+            hub.t("takeoverTitle"),
+            deviceLabel.isEmpty ? nil : deviceLabel,
+            showBotSuffix ? botLabel : nil
+        ].compactMap { $0 }
+        let title = titleParts.joined(separator: " · ")
+        let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isExpanded = takeoverExpanded && expandedTakeoverId == to.id
         VStack(alignment: .leading, spacing: 6) {
             HubAdaptiveBannerRow {
                 Button {
@@ -300,31 +312,19 @@ struct ChatView: View {
                 .buttonStyle(.plain)
                 .help(reason.isEmpty ? title : reason)
             } actions: {
-                if reason.isEmpty {
-                    Button(hub.t("cancel")) { Task { try? await hub.cancelTakeover(to.id) } }.buttonStyle(.bordered).tint(p.text2)
-                }
-                Button(hub.t("handleAction")) { router.openDesktop(StageStateOps.resolveTakeoverTarget(takeover: to), botId: to.botId) }.buttonStyle(.bordered)
-                Button(hub.t("resumeShort")) { Task { try? await hub.resolveTakeover(to.id) } }.buttonStyle(.borderedProminent).tint(pal.accent).hubProminentForeground(activeForeground: pal.text)
+                Button(hub.t("cancel")) {
+                    takeoverExpanded = false
+                    expandedTakeoverId = nil
+                    Task { try? await hub.cancelTakeover(to.id) }
+                }.buttonStyle(.bordered).tint(p.text2)
+                Button(hub.t("resumeShort")) { Task { try? await hub.resolveTakeover(to.id) } }.buttonStyle(.bordered)
+                Button(hub.t("subBotHandleAction")) { router.openDesktop(resolvedTarget, botId: to.botId ?? botId) }.buttonStyle(.borderedProminent).tint(p.busy).hubProminentForeground(activeForeground: p.onBusy)
             }
             .controlSize(platformControlSize)
             if isExpanded, !reason.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                    HStack {
-                        Spacer(minLength: 0)
-                        Button(hub.t("cancel")) {
-                            takeoverExpanded = false
-                            expandedTakeoverId = nil
-                            Task { try? await hub.cancelTakeover(to.id) }
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(p.text2)
-                        .controlSize(platformControlSize)
-                        .frame(minHeight: platformMinHitTarget)
-                    }
-                }
-                .padding(.leading, 22)
-                .padding(.bottom, 2)
+                Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    .padding(.leading, 22)
+                    .padding(.bottom, 2)
             }
         }.padding(.horizontal, 16).padding(.vertical, 6).background((inDesktopSidebar && !compact) ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(p.card))
     }
@@ -339,7 +339,18 @@ struct ChatView: View {
     }
     private func openBotDesktop() {
         let toTarget: String
-        if let target = hub.takeovers.first(where: { $0.botId == botId })?.target { toTarget = target } else if let dt = bot?.desktopTarget, !dt.isEmpty { toTarget = dt } else if let target = hub.takeovers.first?.target { toTarget = target } else { let active = hub.activeDesktopTarget.target; toTarget = active.isEmpty ? "local" : active }
+        if let to = hub.takeovers.first(where: { $0.botId == botId }) {
+            let matchedTask = to.taskId.flatMap { hub.task(for: $0, botId: botId) }
+            toTarget = StageStateOps.resolveTakeoverTarget(takeover: to, task: matchedTask)
+        } else if let dt = bot?.desktopTarget, !dt.isEmpty {
+            toTarget = dt
+        } else if let to = hub.takeovers.first {
+            let matchedTask = to.taskId.flatMap { tid in to.botId.flatMap { hub.task(for: tid, botId: $0) } }
+            toTarget = StageStateOps.resolveTakeoverTarget(takeover: to, task: matchedTask)
+        } else {
+            let active = hub.activeDesktopTarget.target
+            toTarget = active.isEmpty ? "local" : active
+        }
         router.openDesktop(toTarget, botId: botId)
     }
     private func bottomComposerDock(_ pal: BotPalette) -> some View {
@@ -397,7 +408,18 @@ struct ChatView: View {
         }
     }
     private func threadScrollBody(entries: [CachedTimelineEntry], startIdx: Int, splitGlobalIdx: Int, beforeRows: ArraySlice<CachedTimelineRow>, afterRows: ArraySlice<CachedTimelineRow>, totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, pal: BotPalette, composerFade: Color?, proxy: ScrollViewProxy) -> some View {
-        let readUserMsgIds = hub.cachedReadUserMessageIds(for: botId, messages: list, liveTurn: bot?.isCompacting == true ? nil : hub.liveTurns[botId])
+        let userMsgStatuses = hub.cachedUserMessageStatuses(
+            for: botId,
+            messages: list,
+            botBusy: bot?.isBusy == true,
+            botCompacting: bot?.isCompacting == true,
+            liveTurn: bot?.isCompacting == true ? nil : hub.liveTurns[botId]
+        )
+        let rawQueuedItems = bot?.queuedItems ?? []
+        let filteredQueuedItems = filterUnpersistedQueuedItems(rawQueuedItems, durableMessages: list)
+        let filteredQueuedCount = rawQueuedItems.isEmpty
+            ? (bot?.queued ?? 0)
+            : visibleUserQueuedItems(filteredQueuedItems).count
         let standaloneLiveTasks = trailingLiveStandaloneTasks(excluding: suppressedTaskIds)
         let overlayPlan = groupTimelineOverlays(count: entries.count, entryDateAt: { idx in
             guard let ms = fastEpochMs(entries[idx].endCreatedAt ?? entries[idx].createdAt) else { return nil }
@@ -464,7 +486,7 @@ struct ChatView: View {
                     if let anchored = overlayByRowId[row.id], !anchored.isEmpty {
                         ForEach(anchored) { overlay in anchoredOverlayView(overlay, pal: pal) }
                     }
-                    timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, readUserMsgIds: readUserMsgIds, lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
+                    timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, userMsgStatuses: userMsgStatuses, lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
                 }
                 if hasLiveTurnSection {
                     liveTurnSection
@@ -474,10 +496,10 @@ struct ChatView: View {
                     if let anchored = overlayByRowId[row.id], !anchored.isEmpty {
                         ForEach(anchored) { overlay in anchoredOverlayView(overlay, pal: pal) }
                     }
-                    timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, readUserMsgIds: readUserMsgIds, lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
+                    timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, userMsgStatuses: userMsgStatuses, lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
                 }
                 ForEach(overlayPlan.trailing) { overlay in anchoredOverlayView(overlay, pal: pal) }
-                QueuedTrayView(items: bot?.queuedItems ?? [], queuedCount: bot?.queued ?? 0, queueHeld: bot?.queueHeld == true, running: bot?.isBusy == true || bot?.isCompacting == true, supportsSteer: bot?.supportsSteer == true, accent: pal.accent, accentText: pal.text, soft: pal.soft, ink: pal.ink, inSidebar: inDesktopSidebar, wakeups: hub.pendingWakeups(targetKind: "bot", targetId: botId), onResume: { try await hub.resumeBotQueue(botId) }, onSteerItem: { itemId in _ = try await hub.steerBotQueueItem(botId, itemId: itemId) }, onEditItem: { itemId, text in try await hub.updateBotQueueItem(botId, itemId: itemId, text: text) }, onDeleteItem: { itemId in try await hub.deleteBotQueueItem(botId, itemId: itemId) }, onFireWakeup: { id in _ = try await hub.fireWakeupNow(id: id, targetKind: "bot", targetId: botId) }, onCancelWakeup: { id in try await hub.cancelWakeup(id: id, targetKind: "bot", targetId: botId) }, errText: $sendErr)
+                QueuedTrayView(items: filteredQueuedItems, queuedCount: filteredQueuedCount, queueHeld: bot?.queueHeld == true, running: bot?.isBusy == true || bot?.isCompacting == true, supportsSteer: bot?.supportsSteer == true, accent: pal.accent, accentText: pal.text, soft: pal.soft, ink: pal.ink, inSidebar: inDesktopSidebar, wakeups: hub.pendingWakeups(targetKind: "bot", targetId: botId), onResume: { try await hub.resumeBotQueue(botId) }, onSteerItem: { itemId in _ = try await hub.steerBotQueueItem(botId, itemId: itemId) }, onEditItem: { itemId, text in try await hub.updateBotQueueItem(botId, itemId: itemId, text: text) }, onDeleteItem: { itemId in try await hub.deleteBotQueueItem(botId, itemId: itemId) }, onFireWakeup: { id in _ = try await hub.fireWakeupNow(id: id, targetKind: "bot", targetId: botId) }, onCancelWakeup: { id in try await hub.cancelWakeup(id: id, targetKind: "bot", targetId: botId) }, errText: $sendErr)
                 if !sendErr.isEmpty { StatusText(text: sendErr) }
                 Color.clear
                     .frame(height: 1).id("bottom")
@@ -655,15 +677,15 @@ struct ChatView: View {
                 } else if !list.isEmpty { performInitialBottomScroll() }
             }
     }
-    private func timelineRowView(_ row: CachedTimelineRow, pal: BotPalette, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, readUserMsgIds: Set<String>, lang: String, uiMode: ResolvedUIMode, showCtxStats: Bool) -> some View {
+    private func timelineRowView(_ row: CachedTimelineRow, pal: BotPalette, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, userMsgStatuses: [String: UserMessageDeliveryStatus], lang: String, uiMode: ResolvedUIMode, showCtxStats: Bool) -> some View {
         let isFlashing = flashEntryId == row.entry.id
         let isMsgNextSteps: Bool
-        let isRead: Bool
+        let deliveryStatus: UserMessageDeliveryStatus?
         let isExpanded: Bool
         let suppressedFooterTaskId: String?
         if case let .message(m) = row.entry {
             isMsgNextSteps = m.nextSteps != nil
-            isRead = m.role == "user" && readUserMsgIds.contains(m.id)
+            deliveryStatus = (m.role == "user" && m.sendStatus == nil) ? (userMsgStatuses[m.id] ?? .delivered) : nil
             isExpanded = hub.expandedBubbleIds.contains(row.entry.id)
             if m.role == "assistant", let ref = m.stage, ref.resolvedKind == .task, let tid = ref.taskId, suppressedTaskIds.contains(tid) {
                 suppressedFooterTaskId = tid
@@ -672,7 +694,7 @@ struct ChatView: View {
             }
         } else {
             isMsgNextSteps = false
-            isRead = false
+            deliveryStatus = nil
             isExpanded = false
             suppressedFooterTaskId = nil
         }
@@ -689,7 +711,7 @@ struct ChatView: View {
             inSidebar: inDesktopSidebar,
             hasLaterTurn: isMsgNextSteps && row.entry.id != latestTurnMsgId,
             isBotBusy: isMsgNextSteps && hasLiveTurnSection,
-            inferredRead: isRead,
+            deliveryStatus: deliveryStatus,
             isExpanded: isExpanded,
             suppressedFooterTaskId: suppressedFooterTaskId,
             isFlashing: isFlashing,
@@ -1014,7 +1036,8 @@ internal struct ChatComposerDockView: View, Equatable {
                     botId: botId,
                     pal: pal,
                     onSelectTask: { task in router.openTask(botId: botId, task: task) },
-                    onSelectRipple: { ripple in router.openRipple(botId: botId, ripple: ripple) }
+                    onSelectRipple: { ripple in router.openRipple(botId: botId, ripple: ripple) },
+                    onOpenTakeoverDesktop: { task, target in router.openDesktop(target, botId: task.botId.isEmpty ? botId : task.botId) }
                 )
             }
             ChatComposerView(
@@ -1049,7 +1072,7 @@ internal struct EquatableTimelineRow: View, Equatable {
     let inSidebar: Bool
     let hasLaterTurn: Bool
     let isBotBusy: Bool
-    let inferredRead: Bool
+    let deliveryStatus: UserMessageDeliveryStatus?
     let isExpanded: Bool
     let suppressedFooterTaskId: String?
     let isFlashing: Bool
@@ -1073,7 +1096,7 @@ internal struct EquatableTimelineRow: View, Equatable {
             && lhs.inSidebar == rhs.inSidebar
             && lhs.hasLaterTurn == rhs.hasLaterTurn
             && lhs.isBotBusy == rhs.isBotBusy
-            && lhs.inferredRead == rhs.inferredRead
+            && lhs.deliveryStatus == rhs.deliveryStatus
             && lhs.isExpanded == rhs.isExpanded
             && lhs.suppressedFooterTaskId == rhs.suppressedFooterTaskId
             && lhs.isFlashing == rhs.isFlashing
@@ -1112,7 +1135,7 @@ internal struct EquatableTimelineRow: View, Equatable {
                         inSidebar: inSidebar,
                         hasLaterTurn: hasLaterTurn,
                         isBotBusy: isBotBusy,
-                        inferredRead: inferredRead,
+                        deliveryStatus: deliveryStatus,
                         isExpanded: isExpanded,
                         suppressedTaskFooterIds: suppressed,
                         onPreviewMedia: { actions.onPreviewMedia?($0) },

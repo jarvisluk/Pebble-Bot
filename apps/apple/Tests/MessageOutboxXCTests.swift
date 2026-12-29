@@ -729,4 +729,66 @@ final class MessageOutboxXCTests: XCTestCase {
         XCTAssertEqual(hub.msgs["slate"]?.first?.id, "msg_predator_1")
         XCTAssertEqual(hub.msgs["slate"]?.first?.botReadAt, "2026-12-28T05:11:51.000Z")
     }
+
+    func testMutuallyExclusiveUserStatusesAndComposerSlashAndVaultCandidates() {
+        var queuedEntry = makeEntry(clientMsgId: "cmsg_qf", text: "front", status: .acceptedQueued)
+        queuedEntry.mode = "steer"
+        queuedEntry.appliedMode = "queued_front"
+        let queuedMsg = queuedEntry.toChatMessage()
+        XCTAssertNil(queuedMsg.steered)
+        XCTAssertEqual(queuedMsg.appliedMode, "queued_front")
+
+        let durableU1 = makeMessage(id: "m_u1", role: "user", text: "q1", clientMsgId: "c1")
+        let durableA1 = makeMessage(id: "m_a1", role: "assistant", text: "a1")
+        let durableU2 = makeMessage(id: "m_u2", role: "user", text: "q2", clientMsgId: "c2")
+        let statusesBusy = computeUserMessageStatuses(
+            messages: [durableU1, durableA1, durableU2, queuedMsg],
+            botBusy: true,
+            botCompacting: false,
+            liveTurn: nil
+        )
+        XCTAssertEqual(statusesBusy["m_u1"], .replied)
+        XCTAssertEqual(statusesBusy["m_u2"], .processing)
+        XCTAssertNil(statusesBusy[queuedMsg.id])
+
+        let statusesIdle = computeUserMessageStatuses(
+            messages: [durableU1, durableA1, durableU2],
+            botBusy: false,
+            botCompacting: false,
+            liveTurn: nil
+        )
+        XCTAssertEqual(statusesIdle["m_u1"], .replied)
+        XCTAssertEqual(statusesIdle["m_u2"], .delivered)
+
+        let q1 = QueuedItem(id: 10, text: "q2", preview: nil, kind: "user", editable: true, mode: "queue", priority: 0, source: nil, fromBotId: nil, createdAt: nil, mediaCount: nil, clientMsgId: "c2")
+        let q2 = QueuedItem(id: 11, text: "q3", preview: nil, kind: "user", editable: true, mode: "queued_front", priority: 1, source: nil, fromBotId: nil, createdAt: nil, mediaCount: nil, clientMsgId: "c3")
+        XCTAssertEqual(filterUnpersistedQueuedItems([q1, q2], durableMessages: [durableU1, durableU2]).map(\.id), [11])
+
+        let taskEv = BotTaskEvent(seq: 5, taskId: "tsk_x", botId: "alpha", eventType: "message", payload: .object(["role": .string("user"), "clientMsgId": .string("c2")]), createdAt: nil)
+        XCTAssertEqual(filterUnpersistedTaskQueuedItems([q1, q2], events: [taskEv]).map(\.id), [11])
+
+        XCTAssertTrue(ChatComposerView.isImmediateSlashCommandText("/new"))
+        XCTAssertTrue(ChatComposerView.isImmediateSlashCommandText("  /new   "))
+        XCTAssertFalse(ChatComposerView.isImmediateSlashCommandText("/new hello"))
+        XCTAssertFalse(ChatComposerView.isImmediateSlashCommandText("/new\nhello world"))
+        XCTAssertTrue(ChatComposerView.isImmediateSlashCommandText("/status"))
+
+        let reqFallback = PendingSecretRequest(
+            id: "sec_fb",
+            botId: "alpha",
+            label: "Login",
+            delivery: "env",
+            url: "https://example.com",
+            host: "example.com",
+            mode: "vault_approve",
+            vaultCandidates: nil,
+            providerMatches: [
+                SecretProviderMatch(provider: "1password", itemId: "op_1", title: "OP", username: "opuser"),
+                SecretProviderMatch(provider: "vault", itemId: "v_9", title: "Example", username: "alice")
+            ]
+        )
+        let resolved = SecretRequestCardView.resolveVaultCandidates(for: reqFallback)
+        XCTAssertEqual(resolved.map(\.itemId), ["v_9"])
+        XCTAssertEqual(resolved.first?.host, "example.com")
+    }
 }

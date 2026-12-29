@@ -550,6 +550,7 @@ extension HubStore {
             if cls.isQueued {
                 var acceptedEntry = finalEntry
                 acceptedEntry.status = .acceptedQueued
+                acceptedEntry.appliedMode = cls.appliedMode.isEmpty ? nil : cls.appliedMode
                 acceptedEntry.queueItemId = cls.queueItemId > 0 ? cls.queueItemId : acceptedEntry.queueItemId
                 acceptedEntry.error = nil
                 var list = botOutbox[botId] ?? []
@@ -565,6 +566,7 @@ extension HubStore {
 
             var pendingEntry = finalEntry
             pendingEntry.status = .acceptedDurablePending
+            pendingEntry.appliedMode = cls.appliedMode.isEmpty ? nil : cls.appliedMode
             pendingEntry.serverMsgId = cls.serverMsgId.isEmpty ? pendingEntry.serverMsgId : cls.serverMsgId
             pendingEntry.error = nil
             var list = botOutbox[botId] ?? []
@@ -803,6 +805,7 @@ extension HubStore {
             if cls.isQueued {
                 var acceptedEntry = finalEntry
                 acceptedEntry.status = .acceptedQueued
+                acceptedEntry.appliedMode = cls.appliedMode.isEmpty ? nil : cls.appliedMode
                 acceptedEntry.queueItemId = cls.queueItemId > 0 ? cls.queueItemId : acceptedEntry.queueItemId
                 acceptedEntry.error = nil
                 var list = taskOutbox[taskId] ?? []
@@ -817,6 +820,7 @@ extension HubStore {
             }
             var pendingEntry = finalEntry
             pendingEntry.status = .acceptedDurablePending
+            pendingEntry.appliedMode = cls.appliedMode.isEmpty ? nil : cls.appliedMode
             pendingEntry.error = nil
             var list = taskOutbox[taskId] ?? []
             if let idx = list.firstIndex(where: { $0.clientMsgId == cid }) {

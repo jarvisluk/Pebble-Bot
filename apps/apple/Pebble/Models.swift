@@ -314,7 +314,7 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var outputTokens: Int? = nil
     var contextTokens: Int?; var cacheReadTokens: Int?; var cacheWriteTokens: Int?; var cacheHitRate: Double?; var coldReason: String? = nil; var rotation: ContextRotationRecord?
     var steered: Bool? = nil; var botReadAt: String? = nil; var originHost: String? = nil
-    var clientMsgId: String? = nil; var sendStatus: MessageSendStatus? = nil; var sendError: String? = nil
+    var clientMsgId: String? = nil; var sendStatus: MessageSendStatus? = nil; var sendError: String? = nil; var appliedMode: String? = nil
     var body: String { text ?? "" }
     var isLocalOutboxPlaceholder: Bool { sendStatus != nil || id.hasPrefix("local_") }
     var isForwardable: Bool {
@@ -811,7 +811,7 @@ struct NodeInfo: Codable, Identifiable, Hashable {
     var priorityTier: String? = nil; var priorityWeight: Int? = nil; var activeTaskCount: Int? = nil; var onBattery: Bool? = nil; var rttMs: Int? = nil; var isOutdated: Bool { (protocolVersion ?? 1) < ClientProtocol.current }
 }
 struct ScreenState: Codable, Hashable { var target: String?; var owner: String?; var ownerClientId: String?; var ownerClientName: String?; var botId: String?; var botName: String?; var taskId: String?; var originHostId: String?; var since: String? }
-struct TakeoverRequest: Codable, Identifiable, Hashable { var id: String; var target: String?; var botId: String?; var botName: String?; var taskId: String?; var deviceId: String?; var reason: String?; var app: String?; var createdAt: String? }
+struct TakeoverRequest: Codable, Identifiable, Hashable { var id: String; var target: String?; var targetName: String? = nil; var botId: String?; var botName: String?; var taskId: String?; var deviceId: String?; var reason: String?; var app: String?; var createdAt: String? }
 struct DesktopTarget: Codable, Identifiable, Hashable {
     var id: String; var canonicalId: String?; var name: String?; var local: Bool?
     var isSelf: Bool? = nil; var selfControl: Bool? = nil
@@ -1050,12 +1050,25 @@ struct SecretFieldSpec: Codable, Identifiable, Hashable {
         return nil
     }
 }
+struct VaultApprovalCandidate: Codable, Hashable, Identifiable {
+    var itemId: String
+    var title: String
+    var kind: String? = nil
+    var subkind: String? = nil
+    var host: String? = nil
+    var url: String? = nil
+    var username: String? = nil
+    var hasOtp: Bool? = nil
+    var id: String { itemId }
+}
 struct SecretProviderMatch: Codable, Identifiable, Hashable {
     var provider: String; var itemId: String; var title: String; var username: String?; var vault: String?
     var id: String { "\(provider):\(itemId)" }
 }
 struct PendingSecretRequest: Codable, Identifiable, Hashable {
     var id: String; var botId: String; var botName: String?; var taskId: String?; var taskAlias: String?; var taskTitle: String?; var rippleId: String?; var nodeId: String?; var nodeName: String?; var label: String; var reason: String?; var preset: String?; var delivery: String; var url: String?; var host: String?; var placeholder: String?; var multiline: Bool?; var fields: [SecretFieldSpec]?; var canTakeover: Bool?
+    var mode: String? = nil
+    var vaultCandidates: [VaultApprovalCandidate]? = nil
     var providerMatches: [SecretProviderMatch]?
     var vaultSave: String? = nil
     var defaultSaveToVault: Bool? = nil
