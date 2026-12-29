@@ -65,6 +65,7 @@ internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): C
     val useCard = incoming.card == null && existing.card != null
     val useNextSteps = incoming.nextSteps == null && existing.nextSteps != null
     val useReplyTo = incoming.replyTo == null && existing.replyTo != null
+    val useForwardedFrom = incoming.forwardedFrom == null && existing.forwardedFrom != null
     val useCreatedAt = incoming.createdAt.isNullOrEmpty() && !existing.createdAt.isNullOrEmpty()
     val useTools = incoming.tools.isNullOrEmpty() && !existing.tools.isNullOrEmpty()
     val useDurationMs = incoming.durationMs == null && existing.durationMs != null
@@ -82,7 +83,7 @@ internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): C
     val useOriginHost = incoming.originHost.isNullOrEmpty() && !existing.originHost.isNullOrEmpty()
     val useClientMsgId = incoming.clientMsgId.isNullOrEmpty() && !existing.clientMsgId.isNullOrEmpty()
     if (!useBotId && !useSessionId && !useTurn && !useFrom && !useTo && !useText &&
-        !useMedia && !useStage && !useCard && !useNextSteps && !useReplyTo && !useCreatedAt &&
+        !useMedia && !useStage && !useCard && !useNextSteps && !useReplyTo && !useForwardedFrom && !useCreatedAt &&
         !useTools && !useDurationMs && !useGenerationDurationMs && !useCostUsd && !useOutputTokens &&
         !useContextTokens && !useCacheReadTokens && !useCacheWriteTokens && !useCacheHitRate &&
         !useColdReason && !useRotation && !useSteered && !useBotReadAt && !useOriginHost && !useClientMsgId
@@ -101,6 +102,7 @@ internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): C
         card = if (useCard) existing.card else incoming.card,
         nextSteps = if (useNextSteps) existing.nextSteps else incoming.nextSteps,
         replyTo = if (useReplyTo) existing.replyTo else incoming.replyTo,
+        forwardedFrom = if (useForwardedFrom) existing.forwardedFrom else incoming.forwardedFrom,
         createdAt = if (useCreatedAt) existing.createdAt else incoming.createdAt,
         tools = if (useTools) existing.tools else incoming.tools,
         durationMs = if (useDurationMs) existing.durationMs else incoming.durationMs,
@@ -168,8 +170,9 @@ internal fun deduplicateDurableMessagesByClientMsgId(messages: List<ChatMessage>
                     val nextReadAt = if (canon.botReadAt.isNullOrBlank() && !m.botReadAt.isNullOrBlank()) m.botReadAt else canon.botReadAt
                     val nextSteered = if (canon.steered != true && m.steered == true) true else canon.steered
                     val nextReplyTo = canon.replyTo ?: m.replyTo
-                    if (nextReadAt != canon.botReadAt || nextSteered != canon.steered || nextReplyTo != canon.replyTo) {
-                        out[existingPos] = canon.copy(botReadAt = nextReadAt, steered = nextSteered, replyTo = nextReplyTo)
+                    val nextForwardedFrom = canon.forwardedFrom ?: m.forwardedFrom
+                    if (nextReadAt != canon.botReadAt || nextSteered != canon.steered || nextReplyTo != canon.replyTo || nextForwardedFrom != canon.forwardedFrom) {
+                        out[existingPos] = canon.copy(botReadAt = nextReadAt, steered = nextSteered, replyTo = nextReplyTo, forwardedFrom = nextForwardedFrom)
                     }
                     continue
                 }

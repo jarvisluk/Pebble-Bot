@@ -57,6 +57,14 @@ import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 
+internal fun matchesForwardTargetQuery(bot: BotStatus, query: String): Boolean {
+    if (query.isEmpty()) return true
+    return bot.displayName.contains(query, ignoreCase = true) ||
+        bot.id.contains(query, ignoreCase = true) ||
+        bot.tag?.contains(query, ignoreCase = true) == true ||
+        bot.description?.contains(query, ignoreCase = true) == true
+}
+
 internal fun resolveForwardedBotLabel(fwd: MessageForwardedFrom, store: PebbleStore): String {
     val live = store.botById(fwd.botId)?.displayName?.trim().orEmpty()
     if (live.isNotEmpty()) return live
@@ -201,11 +209,9 @@ internal fun MessageForwardSheet(
     var query by remember(message.id, sourceBotId) { mutableStateOf("") }
 
     val filtered = remember(candidates, query) {
-        val q = query.trim().lowercase()
+        val q = query.trim()
         if (q.isEmpty()) candidates
-        else candidates.filter { b ->
-            "${b.displayName} ${b.id} ${b.tag.orEmpty()} ${b.description.orEmpty()}".lowercase().contains(q)
-        }
+        else candidates.filter { b -> matchesForwardTargetQuery(b, q) }
     }
     val preview = remember(message.body) { buildForwardPreviewSnippet(message.body) }
     val attCount = message.media?.size ?: 0
