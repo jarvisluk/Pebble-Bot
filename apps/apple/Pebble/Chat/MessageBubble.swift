@@ -310,24 +310,46 @@ struct MessageBubble: View {
         let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16); let vPad: CGFloat = inSidebar ? 9 : 10; let radius: CGFloat = 20
         switch msg.role {
         case "user":
-            let (userImages, userFiles): ([MessageMedia], [MessageMedia]) = {
-                guard let allMedia = msg.media, !allMedia.isEmpty else { return ([], []) }
+            let fwdParts = MessageForwardLogic.resolveForwardedMessageParts(msg)
+            let isStructuredFwd = fwdParts.isStructured
+            let (fwdImages, fwdFiles): ([MessageMedia], [MessageMedia]) = {
+                guard isStructuredFwd, !fwdParts.forwardedMedia.isEmpty else { return ([], []) }
+                var imgs: [MessageMedia] = []; var files: [MessageMedia] = []
+                for m in fwdParts.forwardedMedia { if m.isImage { imgs.append(m) } else { files.append(m) } }
+                return (imgs, files)
+            }()
+            let (commentImages, commentFiles): ([MessageMedia], [MessageMedia]) = {
+                guard isStructuredFwd, !fwdParts.commentMedia.isEmpty else { return ([], []) }
+                var imgs: [MessageMedia] = []; var files: [MessageMedia] = []
+                for m in fwdParts.commentMedia { if m.isImage { imgs.append(m) } else { files.append(m) } }
+                return (imgs, files)
+            }()
+            let (legacyImages, legacyFiles): ([MessageMedia], [MessageMedia]) = {
+                guard !isStructuredFwd, let allMedia = msg.media, !allMedia.isEmpty else { return ([], []) }
                 var imgs: [MessageMedia] = []; var files: [MessageMedia] = []
                 imgs.reserveCapacity(allMedia.count)
                 for m in allMedia { if m.isImage { imgs.append(m) } else { files.append(m) } }
                 return (imgs, files)
             }()
-            let hasBody = !fastTrimWhitespace(msg.body).isEmpty; let showBubble = hasBody || !userFiles.isEmpty || msg.replyTo != nil; let actions = makeActionCallbacks(hasBody: hasBody); let isSending = msg.sendStatus == .sending; let isFailed = msg.sendStatus == .failed; let isAcceptedQueued = msg.sendStatus == .acceptedQueued; let isAcceptedDurablePending = msg.sendStatus == .acceptedDurablePending
+            let hasFwdText = isStructuredFwd && !fastTrimWhitespace(fwdParts.forwardedText).isEmpty
+            let hasCommentText = isStructuredFwd && !fastTrimWhitespace(fwdParts.commentText).isEmpty
+            let hasStructuredComment = isStructuredFwd && (hasCommentText || !fwdParts.commentMedia.isEmpty)
+            let hasBody = isStructuredFwd ? (hasFwdText || hasCommentText) : !fastTrimWhitespace(msg.body).isEmpty
+            let showBubble = isStructuredFwd
+                ? (hasStructuredComment || hasFwdText || !fwdFiles.isEmpty || msg.replyTo != nil)
+                : (hasBody || !legacyFiles.isEmpty || msg.replyTo != nil)
+            let topImages = isStructuredFwd ? (hasStructuredComment ? commentImages : fwdImages) : legacyImages
+            let actions = makeActionCallbacks(hasBody: hasBody); let isSending = msg.sendStatus == .sending; let isFailed = msg.sendStatus == .failed; let isAcceptedQueued = msg.sendStatus == .acceptedQueued; let isAcceptedDurablePending = msg.sendStatus == .acceptedDurablePending
             VStack(alignment: .trailing, spacing: 6) {
                 if !showBubble, let fwd = msg.forwardedFrom {
                     MessageForwardedTagView(forwardedFrom: fwd, onUserBubble: true)
                         .padding(.trailing, 4)
                 }
-                if !userImages.isEmpty {
+                if !topImages.isEmpty {
                     ChatBubbleRowLayout(alignment: .trailing, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
                         HStack(alignment: .center, spacing: 4) {
                             if isFailed && !showBubble { failedRetryIconButton }
-                            UserImageThumbStrip(images: userImages, alignment: .trailing, inSidebar: inSidebar, compactFit: isFailed && !showBubble, onPreviewMedia: onPreviewMedia)
+                            UserImageThumbStrip(images: topImages, alignment: .trailing, inSidebar: inSidebar, compactFit: isFailed && !showBubble, onPreviewMedia: onPreviewMedia)
                                 .opacity(isSending ? 0.78 : 1.0)
                         }
                     }
@@ -335,38 +357,123 @@ struct MessageBubble: View {
                 }
                 if showBubble {
                     let resolvedUserText = bubbleText ?? (p.dark ? Color.white : p.text)
-                    let canFold = hasBody && ChatBubbleFold.shouldCollapse(role: msg.role, text: msg.body)
+                    let foldTargetText = isStructuredFwd ? (hasStructuredComment ? fwdParts.commentText : fwdParts.forwardedText) : msg.body
+                    let canFold = !fastTrimWhitespace(foldTargetText).isEmpty && ChatBubbleFold.shouldCollapse(role: msg.role, text: foldTargetText)
                     let userToggleColor = p.dark ? resolvedUserText : resolvedUserText.opacity(0.76)
                     let userUnderlineColor = resolvedUserText.opacity(p.dark ? 0.58 : 0.42)
+                    let openMediaAction: (MessageMedia) -> Void = { m in
+                        let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
+                        router.openMediaAttachment(botId: targetBotId, media: m, compact: compact, verticalIsCompact: verticalCompact)
+                    }
                     let bubbleBody = VStack(alignment: .leading, spacing: 6) {
-                        if let fwd = msg.forwardedFrom { MessageForwardedTagView(forwardedFrom: fwd, onUserBubble: true) }
-                        if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: true, onJump: onJumpToMessage) }
-                        if hasBody {
-                            let textBody = Group {
-                                if !userImages.isEmpty {
-                                    let linkIdx = hub.botIndex(for: botId) ?? 0
-                                    let linkBot = hub.bot(for: botId)
-                                    let linkColor = p.dark ? resolvedUserText : p.botCollab(botId, linkIdx, custom: linkBot?.color).ink
-                                    UserMessageInlineText(text: msg.body, images: userImages, linkColor: linkColor, textColor: resolvedUserText, onPreviewMedia: onPreviewMedia)
+                        if isStructuredFwd, hasStructuredComment, let fwd = msg.forwardedFrom {
+                            let onDarkUserBubble = p.dark
+                            let cardFill = onDarkUserBubble ? Color.black.opacity(0.22) : Color.black.opacity(0.06)
+                            let cardBar = onDarkUserBubble ? Color.white.opacity(0.85) : resolvedAccentColor
+                            HStack(alignment: .top, spacing: 8) {
+                                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                    .fill(cardBar)
+                                    .frame(width: 2.5)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    MessageForwardedTagView(forwardedFrom: fwd, onUserBubble: true)
+                                    if hasFwdText {
+                                        HubSelectablePlainText(text: fwdParts.forwardedText, color: resolvedUserText)
+                                    }
+                                    if !fwdImages.isEmpty {
+                                        UserImageThumbStrip(images: fwdImages, alignment: .leading, inSidebar: inSidebar, onPreviewMedia: onPreviewMedia)
+                                    }
+                                    if !fwdFiles.isEmpty {
+                                        MessageMediaGrid(media: fwdFiles, hideImages: true, onUserBubble: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: openMediaAction)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(cardFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .accessibilityIdentifier("chat.message.forwardedCard")
+                            if hasCommentText {
+                                let commentBody = Group {
+                                    if !commentImages.isEmpty {
+                                        let linkIdx = hub.botIndex(for: botId) ?? 0
+                                        let linkBot = hub.bot(for: botId)
+                                        let linkColor = p.dark ? resolvedUserText : p.botCollab(botId, linkIdx, custom: linkBot?.color).ink
+                                        UserMessageInlineText(text: fwdParts.commentText, images: commentImages, linkColor: linkColor, textColor: resolvedUserText, onPreviewMedia: onPreviewMedia)
+                                    } else {
+                                        HubSelectablePlainText(text: fwdParts.commentText, color: resolvedUserText)
+                                    }
+                                }
+                                .accessibilityIdentifier("chat.message.forwardedComment")
+                                if canFold {
+                                    CollapsibleBubbleBody(
+                                        isExpanded: isExpanded,
+                                        fadeColor: soft,
+                                        toggleColor: userToggleColor,
+                                        underlineColor: userUnderlineColor,
+                                        onToggle: onToggleExpand
+                                    ) {
+                                        commentBody
+                                    }
                                 } else {
-                                    HubSelectablePlainText(text: msg.body, color: resolvedUserText)
+                                    commentBody
                                 }
                             }
-                            if canFold {
-                                CollapsibleBubbleBody(
-                                    isExpanded: isExpanded,
-                                    fadeColor: soft,
-                                    toggleColor: userToggleColor,
-                                    underlineColor: userUnderlineColor,
-                                    onToggle: onToggleExpand
-                                ) {
+                            if !commentFiles.isEmpty {
+                                MessageMediaGrid(media: commentFiles, hideImages: true, onUserBubble: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: openMediaAction)
+                            }
+                        } else if isStructuredFwd {
+                            if let fwd = msg.forwardedFrom { MessageForwardedTagView(forwardedFrom: fwd, onUserBubble: true) }
+                            if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: true, onJump: onJumpToMessage) }
+                            if hasFwdText {
+                                let fwdBody = HubSelectablePlainText(text: fwdParts.forwardedText, color: resolvedUserText)
+                                if canFold {
+                                    CollapsibleBubbleBody(
+                                        isExpanded: isExpanded,
+                                        fadeColor: soft,
+                                        toggleColor: userToggleColor,
+                                        underlineColor: userUnderlineColor,
+                                        onToggle: onToggleExpand
+                                    ) {
+                                        fwdBody
+                                    }
+                                } else {
+                                    fwdBody
+                                }
+                            }
+                            if !fwdFiles.isEmpty {
+                                MessageMediaGrid(media: fwdFiles, hideImages: true, onUserBubble: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: openMediaAction)
+                            }
+                        } else {
+                            if let fwd = msg.forwardedFrom { MessageForwardedTagView(forwardedFrom: fwd, onUserBubble: true) }
+                            if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: true, onJump: onJumpToMessage) }
+                            if hasBody {
+                                let textBody = Group {
+                                    if !legacyImages.isEmpty {
+                                        let linkIdx = hub.botIndex(for: botId) ?? 0
+                                        let linkBot = hub.bot(for: botId)
+                                        let linkColor = p.dark ? resolvedUserText : p.botCollab(botId, linkIdx, custom: linkBot?.color).ink
+                                        UserMessageInlineText(text: msg.body, images: legacyImages, linkColor: linkColor, textColor: resolvedUserText, onPreviewMedia: onPreviewMedia)
+                                    } else {
+                                        HubSelectablePlainText(text: msg.body, color: resolvedUserText)
+                                    }
+                                }
+                                if canFold {
+                                    CollapsibleBubbleBody(
+                                        isExpanded: isExpanded,
+                                        fadeColor: soft,
+                                        toggleColor: userToggleColor,
+                                        underlineColor: userUnderlineColor,
+                                        onToggle: onToggleExpand
+                                    ) {
+                                        textBody
+                                    }
+                                } else {
                                     textBody
                                 }
-                            } else {
-                                textBody
                             }
+                            if !legacyFiles.isEmpty { MessageMediaGrid(media: legacyFiles, hideImages: true, onUserBubble: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: openMediaAction) }
                         }
-                        if !userFiles.isEmpty { MessageMediaGrid(media: userFiles, hideImages: true, onUserBubble: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; router.openMediaAttachment(botId: targetBotId, media: m, compact: compact, verticalIsCompact: verticalCompact) }) }
                     }.environment(\.messageActionCallbacks, actions)
                     if isFailed {
                         ChatBubbleRowLayout(alignment: .trailing, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {

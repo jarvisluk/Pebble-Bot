@@ -6,12 +6,12 @@ extension HubStore {
     }
     private var draftStorageKey: String { Self.draftStoragePrefix + activeDraftScope }
     func ensureChatDraftsLoaded() {
-        let scope = activeDraftScope; guard chatDraftLoadedScope != scope else { return }; chatDraftLoadedScope = scope; chatDraftPersistTask?.cancel(); chatDraftPersistTask = nil; chatDraftAttachments = [:]
+        let scope = activeDraftScope; guard chatDraftLoadedScope != scope else { return }; chatDraftLoadedScope = scope; chatDraftPersistTask?.cancel(); chatDraftPersistTask = nil; chatDraftAttachments = [:]; chatDraftPendingForwards = [:]
         if !ephemeralPrefs, let dict = UserDefaults.standard.dictionary(forKey: draftStorageKey) as? [String: String] {
             chatDrafts = dict.filter { !$0.key.isEmpty && !$0.value.isEmpty }
         } else { chatDrafts = [:] }
         for (key, ch) in draftChannels {
-            let next = chatDrafts[key] ?? ""; if ch.rippleText != next { ch.rippleText = next }; ch.externalRevision += 1
+            let next = chatDrafts[key] ?? ""; if ch.rippleText != next { ch.rippleText = next }; if ch.pendingForward != nil { ch.pendingForward = nil }; ch.externalRevision += 1
         }
     }
     func chatDraft(for key: String) -> String {
@@ -38,10 +38,24 @@ extension HubStore {
     func setChatDraftAttachments(_ items: [PendingAttachment], for key: String) {
         guard !key.isEmpty else { return }; ensureChatDraftsLoaded(); if items.isEmpty { chatDraftAttachments.removeValue(forKey: key) } else { chatDraftAttachments[key] = items }
     }
+    func chatDraftPendingForward(for key: String) -> PendingForward? {
+        guard !key.isEmpty else { return nil }; ensureChatDraftsLoaded(); return chatDraftPendingForwards[key]
+    }
+    func setChatDraftPendingForward(_ forward: PendingForward?, for key: String) {
+        guard !key.isEmpty else { return }; ensureChatDraftsLoaded()
+        if let forward {
+            chatDraftPendingForwards[key] = forward
+        } else {
+            chatDraftPendingForwards.removeValue(forKey: key)
+        }
+        if let ch = draftChannels[key], ch.pendingForward != forward {
+            ch.pendingForward = forward
+        }
+    }
     func clearChatDraft(for key: String) {
-        guard !key.isEmpty else { return }; ensureChatDraftsLoaded(); let removedText = chatDrafts.removeValue(forKey: key) != nil; chatDraftAttachments.removeValue(forKey: key)
+        guard !key.isEmpty else { return }; ensureChatDraftsLoaded(); let removedText = chatDrafts.removeValue(forKey: key) != nil; chatDraftAttachments.removeValue(forKey: key); chatDraftPendingForwards.removeValue(forKey: key)
         if let ch = draftChannels[key] {
-            if !ch.rippleText.isEmpty { ch.rippleText = "" }; ch.externalRevision += 1
+            if !ch.rippleText.isEmpty { ch.rippleText = "" }; if ch.pendingForward != nil { ch.pendingForward = nil }; ch.externalRevision += 1
         }
         if removedText { scheduleChatDraftPersist() }
     }

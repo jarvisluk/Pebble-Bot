@@ -84,6 +84,7 @@ final class HubStore {
     @ObservationIgnored var toastAction: (() -> Void)? = nil
     @ObservationIgnored var chatDrafts: [String: String] = [:]
     @ObservationIgnored var chatDraftAttachments: [String: [PendingAttachment]] = [:]
+    @ObservationIgnored var chatDraftPendingForwards: [String: PendingForward] = [:]
     @ObservationIgnored var botLiveChannels: [String: BotLiveChannel] = [:]
     @ObservationIgnored var taskLiveChannels: [String: TaskLiveChannel] = [:]
     @ObservationIgnored var botTaskSummaryChannels: [String: BotTaskSummaryChannel] = [:]

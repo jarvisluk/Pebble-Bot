@@ -20,6 +20,12 @@ struct MessageForwardedTagView: View {
 
     var body: some View {
         let botLabel = resolveForwardedBotLabel(forwardedFrom, hub: hub)
+        let fgColor: Color = {
+            if onUserBubble {
+                return p.dark ? Color.white.opacity(0.85) : p.text2
+            }
+            return p.mute
+        }()
         HStack(spacing: 4) {
             Image(systemName: "arrowshape.turn.up.right")
                 .font(AppFont.font(.caption, weight: .medium))
@@ -29,8 +35,70 @@ struct MessageForwardedTagView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
-        .foregroundStyle(onUserBubble ? p.text2 : p.mute)
+        .foregroundStyle(fgColor)
         .accessibilityIdentifier("chat.message.forwardedTag")
+    }
+}
+
+struct ComposerForwardPreviewBar: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    var forward: PendingForward
+    var accentColor: Color
+    var onCancel: () -> Void
+
+    var body: some View {
+        let rawSnippet = MessageForwardLogic.previewSnippet(forward.text, maxLen: 180)
+        let snippet = rawSnippet.isEmpty ? hub.t("msgForwardAttachmentOnly") : rawSnippet
+        let attCount = forward.media?.count ?? 0
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(accentColor)
+                .frame(width: 2.5)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrowshape.turn.up.right")
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                        .accessibilityHidden(true)
+                    Text(hub.t("msgForwardingFrom", ["bot": forward.sourceBotName]))
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if attCount > 0 {
+                        Text("· \(hub.t("msgForwardAttachments", ["count": "\(attCount)"]))")
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+                Text(snippet)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.text2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                onCancel()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(p.mute)
+                    .hubTouchTarget()
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(hub.t("msgForwardCancel"))
+            .help(hub.t("msgForwardCancel"))
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityIdentifier("chat.composer.forwardPreview")
     }
 }
 
@@ -41,13 +109,9 @@ struct MessageForwardSheet: View {
     var sourceBotId: String
     var message: ChatMessage
     var onDismiss: () -> Void
-    var onForwarded: (_ targetBotId: String, _ targetBotName: String) -> Void
+    var onSelectTarget: (_ targetBot: BotStatus) -> Void
 
     @State private var searchText = ""
-    @State private var selectedBotId = ""
-    @State private var note = ""
-    @State private var submitting = false
-    @State private var errorText = ""
 
     private var candidates: [BotStatus] {
         hub.bots.filter { $0.id != sourceBotId }
@@ -62,68 +126,40 @@ struct MessageForwardSheet: View {
         }
     }
 
-    private var selectedBot: BotStatus? {
-        candidates.first(where: { $0.id == selectedBotId })
-    }
-
-    private func submitForward() {
-        guard let target = selectedBot, !submitting else { return }
-        submitting = true
-        errorText = ""
-        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        Task { @MainActor in
-            do {
-                _ = try await hub.forwardMessage(
-                    sourceBotId: sourceBotId,
-                    messageId: message.id,
-                    targetBotId: target.id,
-                    note: trimmedNote.isEmpty ? nil : trimmedNote
-                )
-                submitting = false
-                onForwarded(target.id, target.displayName)
-            } catch {
-                submitting = false
-                errorText = hub.t("msgForwardFailed", ["err": errText(error, hub.t("opFailed"))])
-            }
-        }
-    }
-
     var body: some View {
-        let preview = makeReplyExcerpt(message.body, maxChars: 220)
+        let preview = MessageForwardLogic.previewSnippet(message.body, maxLen: 220)
         let attCount = message.media?.count ?? 0
 
         HubSheetScaffold(
-            title: hub.t("msgForwardTitle"),
+            title: hub.t("msgForwardTargetLabel"),
             closeTitle: hub.t("cancel"),
-            onClose: { if !submitting { onDismiss() } },
-            actionTitle: submitting ? hub.t("msgForwardSending") : hub.t("msgForwardConfirm"),
-            actionDisabled: selectedBot == nil,
-            loading: submitting,
-            onAction: submitForward,
-            actionIdentifier: "chat.forward.confirmBtn"
+            onClose: onDismiss
         ) {
             Form {
-                Section(hub.t("msgForwardPreviewLabel")) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if !preview.isEmpty {
-                            Text(preview)
-                                .font(AppFont.font(.secondary))
-                                .foregroundStyle(p.text)
-                                .lineLimit(3)
-                                .multilineTextAlignment(.leading)
-                        }
-                        if attCount > 0 {
-                            HStack(spacing: 5) {
-                                Image(systemName: "paperclip")
-                                    .font(AppFont.font(.caption))
-                                    .accessibilityHidden(true)
-                                Text(hub.t("msgForwardAttachments", ["count": "\(attCount)"]))
-                                    .font(AppFont.font(.caption, weight: .medium))
+                if !preview.isEmpty || attCount > 0 {
+                    Section(hub.t("msgForwardPreviewLabel")) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if !preview.isEmpty {
+                                Text(preview)
+                                    .font(AppFont.font(.secondary))
+                                    .foregroundStyle(p.text)
+                                    .lineLimit(3)
+                                    .multilineTextAlignment(.leading)
                             }
-                            .foregroundStyle(p.text2)
+                            if attCount > 0 {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "paperclip")
+                                        .font(AppFont.font(.caption))
+                                        .accessibilityHidden(true)
+                                    Text(hub.t("msgForwardAttachments", ["count": "\(attCount)"]))
+                                        .font(AppFont.font(.caption, weight: .medium))
+                                }
+                                .foregroundStyle(p.text2)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("chat.forward.preview")
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 Section(hub.t("msgForwardTargetLabel")) {
@@ -143,10 +179,9 @@ struct MessageForwardSheet: View {
                                 .foregroundStyle(p.mute)
                         } else {
                             ForEach(filteredCandidates) { b in
-                                let isSelected = b.id == selectedBotId
                                 let idx = hub.botIndex(for: b.id) ?? 0
                                 Button {
-                                    selectedBotId = b.id
+                                    onSelectTarget(b)
                                 } label: {
                                     HStack(spacing: 10) {
                                         BotAvatar(id: b.id, size: 28, index: idx, avatar: b.avatar, color: b.color)
@@ -157,55 +192,28 @@ struct MessageForwardSheet: View {
                                                 .lineLimit(1)
                                                 .truncationMode(.tail)
                                             if let tag = b.tag, !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                                BotTagBadge(tag: tag, onSelected: isSelected)
+                                                BotTagBadge(tag: tag, onSelected: false)
                                             }
                                         }
                                         Spacer(minLength: 4)
-                                        if isSelected {
-                                            Image(systemName: "checkmark")
-                                                .font(AppFont.font(.secondary, weight: .semibold))
-                                                .foregroundStyle(p.accent)
-                                                .accessibilityHidden(true)
-                                        }
+                                        Image(systemName: "chevron.right")
+                                            .font(AppFont.font(.caption, weight: .semibold))
+                                            .foregroundStyle(p.mute)
+                                            .accessibilityHidden(true)
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 6)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .contentShape(Rectangle())
                                 }
-                                .buttonStyle(HubListRowButtonStyle(selected: isSelected, cornerRadius: 10))
-                                .disabled(submitting)
-                                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                                .buttonStyle(HubListRowButtonStyle(selected: false, cornerRadius: 10))
                                 .accessibilityIdentifier("chat.forward.target.\(b.id)")
                             }
                         }
                     }
                 }
-
-                Section(hub.t("msgForwardNoteLabel")) {
-                    HubMultilineTextEditor(
-                        text: $note,
-                        placeholder: hub.t("msgForwardNotePh"),
-                        accessibilityLabel: hub.t("msgForwardNoteLabel"),
-                        fontRole: .secondary,
-                        minHeight: 72,
-                        maxHeight: 140,
-                        disabled: submitting
-                    )
-                    .accessibilityIdentifier("chat.forward.note")
-                    if !errorText.isEmpty {
-                        Text(errorText)
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.danger)
-                    }
-                }
             }
             .hubForm()
-        }
-        .onAppear {
-            if selectedBotId.isEmpty, candidates.count == 1 {
-                selectedBotId = candidates[0].id
-            }
         }
     }
 }

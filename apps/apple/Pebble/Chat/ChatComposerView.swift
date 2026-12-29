@@ -27,9 +27,21 @@ struct ChatComposerView: View {
         if let override = draftKeyOverride, !override.isEmpty { return override }
         return HubStore.botDraftKey(botId)
     }
+    private var supportsPendingForward: Bool {
+        onCustomSend == nil && onCustomSendAttachments == nil
+    }
+    private var pendingForward: PendingForward? {
+        guard supportsPendingForward, !resolvedDraftKey.isEmpty else { return nil }
+        return hub.draftChannel(resolvedDraftKey).pendingForward
+    }
+    private func clearPendingForward() {
+        guard !resolvedDraftKey.isEmpty else { return }
+        hub.setChatDraftPendingForward(nil, for: resolvedDraftKey)
+    }
     private var effectiveSupportsSteer: Bool { supportsSteerOverride ?? (currentBot?.supportsSteer == true) }; private var effectiveQueuedItems: [QueuedItem] { queuedItemsOverride ?? (currentBot?.queuedItems ?? []) }; private var effectiveQueuedCount: Int { queuedCountOverride ?? (currentBot?.queued ?? effectiveQueuedItems.count) }; private var effectiveQueueHeld: Bool { queueHeldOverride ?? (currentBot?.queueHeld == true) }; private var defaultRunningSendMode: String { hub.settings?.defaultRunningSendMode == "queue" ? "queue" : "steer" }
     private static let immediateHubSlashCommands: Set<String> = ["status", "new", "reset", "clear", "bots", "mode", "project", "ripple"]
     private var isSlashDraft: Bool {
+        guard pendingForward == nil else { return false }
         let u = input.utf8
         for b in u {
             if b == 0x20 || b == 0x09 { continue }
@@ -50,7 +62,8 @@ struct ChatComposerView: View {
         return true
     }
     private var isImmediateSlashDraft: Bool {
-        Self.isImmediateSlashCommandText(input)
+        guard pendingForward == nil else { return false }
+        return Self.isImmediateSlashCommandText(input)
     }
     private var hasNonWhitespaceInput: Bool {
         for b in input.utf8 {
@@ -63,7 +76,7 @@ struct ChatComposerView: View {
         if commandModifierHeld { return defaultRunningSendMode == "steer" ? "queue" : "steer" }
         return defaultRunningSendMode
     }
-    private var showResume: Bool { !isBusy && effectiveQueueHeld && !hasNonWhitespaceInput && pendingAttachments.isEmpty && (effectiveQueuedCount > 0 || !effectiveQueuedItems.isEmpty) }
+    private var showResume: Bool { !isBusy && effectiveQueueHeld && !hasNonWhitespaceInput && pendingAttachments.isEmpty && pendingForward == nil && (effectiveQueuedCount > 0 || !effectiveQueuedItems.isEmpty) }
     private var currentBot: BotStatus? {
         hub.bot(for: botId)
     }
@@ -97,7 +110,7 @@ struct ChatComposerView: View {
         let window = currentBot?.session?.contextWindowTokens.flatMap { $0 > 0 ? $0 : nil } ?? (fallbackWindow > 0 ? fallbackWindow : defaultContextWindowTokens)
         return ContextFillState(usedTokens: 0, windowTokens: window, pct: 0, fillRatio: 0, level: .normal)
     }
-    private var showStop: Bool { isBusy && !hasNonWhitespaceInput && pendingAttachments.isEmpty }
+    private var showStop: Bool { isBusy && !hasNonWhitespaceInput && pendingAttachments.isEmpty && pendingForward == nil }
     private var slashQuery: String? {
         guard !acDismissed, input.hasPrefix("/"), input.utf8.count <= 128 else { return nil }; let rest = String(input.dropFirst())
         if rest.contains(where: { $0.isWhitespace }) { return nil }
@@ -117,7 +130,7 @@ struct ChatComposerView: View {
         activeMentionRange(slashQuery: slashQuery)
     }
     var body: some View {
-        let uploadSnapshots = pendingAttachments.map(attachmentUploadSnapshot); let hasBlockingLoad = HubComposerAttachmentUploadGate.hasBlockingLoad(uploadSnapshots); let sendableCount = HubComposerAttachmentUploadGate.sendableAttachmentCount(uploadSnapshots); let hasText = hasNonWhitespaceInput; let hasContent = hasText || sendableCount > 0; let currentSlashQuery = slashQuery; let matchedCommands = filteredCommands(for: currentSlashQuery); let currentMentionRange = activeMentionRange(slashQuery: currentSlashQuery); let showSlashAC = currentSlashQuery != nil && !matchedCommands.isEmpty; let showMentionAC = currentMentionRange != nil && !mentions.isEmpty
+        let uploadSnapshots = pendingAttachments.map(attachmentUploadSnapshot); let hasBlockingLoad = HubComposerAttachmentUploadGate.hasBlockingLoad(uploadSnapshots); let sendableCount = HubComposerAttachmentUploadGate.sendableAttachmentCount(uploadSnapshots); let hasText = hasNonWhitespaceInput; let activePendingForward = pendingForward; let hasContent = hasText || sendableCount > 0 || activePendingForward != nil; let currentSlashQuery = slashQuery; let matchedCommands = filteredCommands(for: currentSlashQuery); let currentMentionRange = activeMentionRange(slashQuery: currentSlashQuery); let showSlashAC = currentSlashQuery != nil && !matchedCommands.isEmpty; let showMentionAC = currentMentionRange != nil && !mentions.isEmpty
         VStack(spacing: 8) {
             if showSlashAC || showMentionAC {
                 ScrollView {
@@ -275,7 +288,15 @@ struct ChatComposerView: View {
                     }
                 }.transition(.opacity)
             }
-            if let reply = replyTo {
+            if let fwd = activePendingForward {
+                ComposerForwardPreviewBar(
+                    forward: fwd,
+                    accentColor: pal.ink,
+                    onCancel: {
+                        withAnimation(.easeOut(duration: 0.14)) { clearPendingForward() }
+                    }
+                ).transition(.opacity)
+            } else if let reply = replyTo {
                 ComposerReplyPreviewBar(
                     reply: reply,
                     botName: name,
@@ -297,9 +318,12 @@ struct ChatComposerView: View {
             composerInputBar(hasContent: hasContent, hasUploading: hasBlockingLoad)
         }.onChange(of: replyTo) { _, next in
             if next != nil { focusRequestSeq += 1 }
+        }.onChange(of: activePendingForward) { _, next in
+            if next != nil { focusRequestSeq += 1 }
         }
         .onKeyPress(.escape) {
             if voiceController.isBusy { Task { await voiceController.cancel() }; return .handled }
+            if pendingForward != nil { clearPendingForward(); return .handled }
             if replyTo != nil { replyTo = nil; return .handled }
             return .ignored
         }.frame(maxWidth: ChatThreadMetrics.maxContentWidth).padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)).padding(.top, inDesktopSidebar ? 8 : 6).padding(.bottom, inDesktopSidebar ? 10 : 8).frame(maxWidth: .infinity)
@@ -314,6 +338,7 @@ struct ChatComposerView: View {
             }
             cancelAllUploadTasks()
             let key = resolvedDraftKey; hydratedDraftKey = ""; let nextInput = hub.chatDraft(for: key); if input != nextInput { input = nextInput }; let nextAttachments = hub.chatDraftAttachments(for: key); if !pendingAttachments.isEmpty || !nextAttachments.isEmpty { pendingAttachments = nextAttachments }; hydratedDraftKey = key; reconcileRestoredPendingAttachments(); if !mentions.isEmpty { mentions = [] }; if acDismissed { acDismissed = false }
+            if supportsPendingForward && hub.chatDraftPendingForward(for: key) != nil { focusRequestSeq += 1 }
             if showChatSettings { showChatSettings = false }
             if previewingPendingAttachment != nil { previewingPendingAttachment = nil }
         }.onChange(of: input) { _, next in
@@ -391,7 +416,7 @@ struct ChatComposerView: View {
         }
     }
     private var activeGhostPrediction: String {
-        guard onCustomSend == nil, onCustomSendAttachments == nil, runtimeOverride == nil else { return "" }
+        guard onCustomSend == nil, onCustomSendAttachments == nil, runtimeOverride == nil, pendingForward == nil else { return "" }
         let enabled = hub.settings?.composerPredictionsEnabled ?? true
         let latest = ComposerPredictionLogic.findLatestVisibleMessage(hub.msgs[botId])
         return ComposerPredictionLogic.resolve(
@@ -425,7 +450,7 @@ struct ChatComposerView: View {
         VStack(spacing: 4) {
             HubComposerTextView(
                 text: $input,
-                placeholder: placeholderOverride ?? hub.t("msgBotPh", ["name": name]),
+                placeholder: pendingForward != nil ? hub.t("msgForwardCommentPh") : (placeholderOverride ?? hub.t("msgBotPh", ["name": name])),
                 focusTrigger: focusRequestSeq,
                 pendingCursorOffset: $pendingCursorOffset,
                 ghostPrediction: ghost,
@@ -1048,15 +1073,17 @@ struct ChatComposerView: View {
         }
         let readyMediaIds = sentAttachments.compactMap { $0.media?.id }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !sentAttachments.isEmpty else { return }
+        let sentForward = pendingForward
+        guard !trimmed.isEmpty || !sentAttachments.isEmpty || sentForward != nil else { return }
         let resolvedMode: String? = isBusy ? (mode ?? effectiveRunningMode) : nil
-        let sentReply = replyTo
+        let sentReply = sentForward != nil ? nil : replyTo
         draftSyncTask?.cancel()
         draftSyncTask = nil
         input = ""
         pendingAttachments.removeAll { sentIds.contains($0.id) }
         if let cur = previewingPendingAttachment, sentIds.contains(cur.id) { previewingPendingAttachment = nil }
-        replyTo = nil
+        if sentReply != nil { replyTo = nil }
+        if sentForward != nil { clearPendingForward() }
         sendErr = ""
         if !resolvedDraftKey.isEmpty { hub.setChatDraft("", for: resolvedDraftKey) }
         syncDraftAttachments()
@@ -1075,7 +1102,8 @@ struct ChatComposerView: View {
             text: trimmed,
             attachments: sentAttachments,
             mode: resolvedMode,
-            replyTo: sentReply
+            replyTo: sentReply,
+            forward: sentForward
         )
     }
     private func sendCustom(_ raw: String, trimmed: String, mediaIds: [String] = [], mode: String? = nil, restoreAttachments: [PendingAttachment] = [], handler: @escaping (String, [String], String?) async throws -> Void) {

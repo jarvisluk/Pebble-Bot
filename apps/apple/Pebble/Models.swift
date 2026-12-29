@@ -242,7 +242,7 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var routineErrorCount: Int?
     var displayName: String { (name ?? "").isEmpty ? id : name! }; var trimmedTag: String { guard let tag, !tag.isEmpty else { return "" }; let u = tag.utf8; if let f = u.first, let l = u.last, f > 0x20 && f < 0x80 && l > 0x20 && l < 0x80 { return tag }; return tag.trimmingCharacters(in: .whitespacesAndNewlines) }; var isPrimaryBot: Bool { isPrimary == true }; var isBusy: Bool { busy ?? false }; var isCompacting: Bool { compacting == true }; var isWorkspaceSandboxEnabled: Bool { workspaceSandbox == true }; var failingRoutineCount: Int { routineErrorCount ?? 0 }
 }
-struct MessageMedia: Codable, Identifiable, Hashable {
+struct MessageMedia: Codable, Identifiable, Hashable, Sendable {
     var id: String; var kind: String?; var url: String; var mimeType: String?; var name: String?; var alt: String?; var size: Int64?
     var isImage: Bool { if kind == "image" { return true }; if kind == "file" { return false }; return mimeType?.hasPrefix("image/") ?? false }
     var isHTMLAttachment: Bool {
@@ -283,16 +283,110 @@ struct ChatCard: Codable, Identifiable, Hashable {
     var continuePrompt: String?
     var taskId: String? = nil; var taskAlias: String? = nil; var taskTitle: String? = nil; var rippleId: String? = nil
 }
-struct MessageReplyTo: Codable, Hashable {
+struct MessageReplyTo: Codable, Hashable, Sendable {
     var messageId: String; var role: String?; var senderName: String?; var excerpt: String?; var quote: String?
     var displayExcerpt: String { let q = (quote ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !q.isEmpty { return q }; return (excerpt ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     var jsonDictionary: [String: Any] { var d: [String: Any] = ["messageId": messageId]; if let role, !role.isEmpty { d["role"] = role }; if let senderName, !senderName.isEmpty { d["senderName"] = senderName }; if let excerpt, !excerpt.isEmpty { d["excerpt"] = excerpt }; if let quote, !quote.isEmpty { d["quote"] = quote }; return d }
 }
-struct MessageForwardedFrom: Codable, Hashable {
-    var botId: String; var botName: String?; var messageId: String; var role: String?; var senderName: String?; var createdAt: String?
+struct MessageForwardedFrom: Codable, Hashable, Sendable {
+    var botId: String; var botName: String? = nil; var messageId: String; var role: String? = nil; var senderName: String? = nil; var createdAt: String? = nil
+    var text: String? = nil; var mediaIds: [String]? = nil; var comment: String? = nil; var hasPayload: Bool? = nil
+}
+struct PendingForward: Codable, Equatable, Hashable, Sendable {
+    var sourceBotId: String
+    var sourceBotName: String
+    var messageId: String
+    var role: String
+    var senderName: String? = nil
+    var createdAt: String? = nil
+    var text: String
+    var media: [MessageMedia]? = nil
+}
+struct ForwardedMessageParts: Equatable, Sendable {
+    var isStructured: Bool
+    var forwardedText: String
+    var forwardedMedia: [MessageMedia]
+    var commentText: String
+    var commentMedia: [MessageMedia]
+}
+enum MessageForwardLogic {
+    static func previewSnippet(_ text: String, maxLen: Int = 220) -> String {
+        guard !text.isEmpty, maxLen > 0 else { return "" }
+        let singleLine = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        if singleLine.count > maxLen {
+            return String(singleLine.prefix(maxLen)) + "…"
+        }
+        return singleLine
+    }
+
+    static func buildPendingForward(
+        sourceBotId: String,
+        sourceBotName: String,
+        message: ChatMessage
+    ) -> PendingForward {
+        let cleanBotId = sourceBotId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBotName = sourceBotName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedBotName = cleanBotName.isEmpty ? cleanBotId : cleanBotName
+        let cleanRole = message.role.trimmingCharacters(in: .whitespacesAndNewlines)
+        let role = cleanRole.isEmpty ? "assistant" : cleanRole
+        let senderName = role.lowercased() == "user" ? "user" : normalizedBotName
+        let trimmedText = message.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        let media = (message.media?.isEmpty == false) ? message.media : nil
+        return PendingForward(
+            sourceBotId: cleanBotId,
+            sourceBotName: normalizedBotName,
+            messageId: message.id,
+            role: role,
+            senderName: senderName,
+            createdAt: message.createdAt,
+            text: trimmedText,
+            media: media
+        )
+    }
+
+    static func resolveForwardedMessageParts(_ msg: ChatMessage) -> ForwardedMessageParts {
+        guard let fwd = msg.forwardedFrom, fwd.hasPayload == true else {
+            return ForwardedMessageParts(
+                isStructured: false,
+                forwardedText: "",
+                forwardedMedia: [],
+                commentText: "",
+                commentMedia: []
+            )
+        }
+        let forwardedText = (fwd.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let commentText = (fwd.comment ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let fwdIdSet = Set(
+            (fwd.mediaIds ?? [])
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
+        var forwardedMedia: [MessageMedia] = []
+        var commentMedia: [MessageMedia] = []
+        for item in msg.media ?? [] {
+            if fwdIdSet.contains(item.id) {
+                forwardedMedia.append(item)
+            } else {
+                commentMedia.append(item)
+            }
+        }
+        return ForwardedMessageParts(
+            isStructured: true,
+            forwardedText: forwardedText,
+            forwardedMedia: forwardedMedia,
+            commentText: commentText,
+            commentMedia: commentMedia
+        )
+    }
 }
 struct ForwardMessageResp: Codable {
-    var ok: Bool?; var async: Bool?; var accepted: Bool?; var targetBotId: String?; var messageId: String?; var clientMsgId: String?; var appliedMode: String?; var queueItemId: Int64?; var mediaCount: Int?; var forwardedFrom: MessageForwardedFrom?
+    var ok: Bool?; var async: Bool?; var accepted: Bool?; var targetBotId: String?; var messageId: String?; var clientMsgId: String?; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil; var mediaCount: Int?; var forwardedFrom: MessageForwardedFrom?
 }
 struct NextStepOption: Codable, Hashable, Identifiable {
     var id: String; var label: String; var description: String?; var prompt: String; var style: String?

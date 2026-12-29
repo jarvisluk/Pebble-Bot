@@ -21,6 +21,7 @@ struct OutboxEntry: Codable, Identifiable, Equatable, Hashable, Sendable {
     var attachments: [OutboxAttachmentRef]
     var mode: String?
     var replyTo: MessageReplyTo?
+    var forward: PendingForward? = nil
     var status: MessageSendStatus
     var error: String?
     var createdAt: String
@@ -41,6 +42,7 @@ struct OutboxEntry: Codable, Identifiable, Equatable, Hashable, Sendable {
         attachments: [OutboxAttachmentRef],
         mode: String?,
         replyTo: MessageReplyTo?,
+        forward: PendingForward? = nil,
         status: MessageSendStatus,
         error: String?,
         createdAt: String,
@@ -60,6 +62,7 @@ struct OutboxEntry: Codable, Identifiable, Equatable, Hashable, Sendable {
         self.attachments = attachments
         self.mode = mode
         self.replyTo = replyTo
+        self.forward = forward
         self.status = status
         self.error = error
         self.createdAt = createdAt
@@ -82,6 +85,7 @@ struct OutboxEntry: Codable, Identifiable, Equatable, Hashable, Sendable {
         attachments = try c.decode([OutboxAttachmentRef].self, forKey: .attachments)
         mode = try c.decodeIfPresent(String.self, forKey: .mode)
         replyTo = try c.decodeIfPresent(MessageReplyTo.self, forKey: .replyTo)
+        forward = try c.decodeIfPresent(PendingForward.self, forKey: .forward)
         status = try c.decode(MessageSendStatus.self, forKey: .status)
         error = try c.decodeIfPresent(String.self, forKey: .error)
         createdAt = try c.decode(String.self, forKey: .createdAt)
@@ -104,6 +108,37 @@ struct OutboxEntry: Codable, Identifiable, Equatable, Hashable, Sendable {
             }
             return id
         }()
+        let resolvedText: String
+        let resolvedMedia: [MessageMedia]?
+        let resolvedForwardedFrom: MessageForwardedFrom?
+        if let fwd = forward {
+            let fwdText = fwd.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let commentText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !commentText.isEmpty && !fwdText.isEmpty {
+                resolvedText = "\(commentText)\n\n\(fwdText)"
+            } else {
+                resolvedText = !commentText.isEmpty ? commentText : fwdText
+            }
+            let fwdMedia = fwd.media ?? []
+            let mergedMedia = fwdMedia + media
+            resolvedMedia = mergedMedia.isEmpty ? nil : mergedMedia
+            resolvedForwardedFrom = MessageForwardedFrom(
+                botId: fwd.sourceBotId,
+                botName: fwd.sourceBotName,
+                messageId: fwd.messageId,
+                role: fwd.role,
+                senderName: fwd.senderName,
+                createdAt: fwd.createdAt,
+                text: fwdText,
+                mediaIds: fwdMedia.map(\.id).filter { !$0.isEmpty },
+                comment: commentText,
+                hasPayload: true
+            )
+        } else {
+            resolvedText = text
+            resolvedMedia = media.isEmpty ? nil : media
+            resolvedForwardedFrom = nil
+        }
         return ChatMessage(
             id: resolvedId,
             botId: botId,
@@ -112,10 +147,11 @@ struct OutboxEntry: Codable, Identifiable, Equatable, Hashable, Sendable {
             role: "user",
             from: nil,
             to: nil,
-            text: text,
-            media: media.isEmpty ? nil : media,
+            text: resolvedText,
+            media: resolvedMedia,
             stage: nil,
-            replyTo: replyTo,
+            replyTo: forward != nil ? nil : replyTo,
+            forwardedFrom: resolvedForwardedFrom,
             createdAt: createdAt,
             tools: nil,
             durationMs: nil,

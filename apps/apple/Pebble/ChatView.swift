@@ -181,22 +181,23 @@ struct ChatView: View {
                     sourceBotId: botId,
                     message: msg,
                     onDismiss: { forwardMessage = nil },
-                    onForwarded: { targetId, targetName in
-                        forwardMessage = nil
-                        hub.showToast(
-                            hub.t("msgForwardSuccess", ["bot": targetName]),
-                            actionLabel: hub.t("msgForwardOpenTarget"),
-                            action: {
-                                if let onSelectBot {
-                                    onSelectBot(targetId)
-                                } else {
-                                    router.openBot(targetId)
-                                }
-                            }
+                    onSelectTarget: { targetBot in
+                        let pending = MessageForwardLogic.buildPendingForward(
+                            sourceBotId: botId,
+                            sourceBotName: name,
+                            message: msg
                         )
+                        forwardMessage = nil
+                        let targetDraftKey = HubStore.botDraftKey(targetBot.id)
+                        hub.setChatDraftPendingForward(pending, for: targetDraftKey)
+                        if let onSelectBot {
+                            onSelectBot(targetBot.id)
+                        } else {
+                            router.openBot(targetBot.id)
+                        }
                     }
                 )
-                .hubSheetFrame(width: 460, height: 520)
+                .hubSheetFrame(width: 440, height: 460)
             }
             .onDisappear { hub.clearActiveChat(ifMatching: botId, owner: ObjectIdentifier(activeChatOwner)) }.onChange(of: !hub.bots.isEmpty && hub.botIndex(for: botId) == nil) { _, missing in
                 if !inDesktopSidebar, missing { router.closeBot() }

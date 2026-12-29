@@ -432,12 +432,13 @@ extension HubStore {
         text: String,
         attachments: [PendingAttachment] = [],
         mode: String? = nil,
-        replyTo: MessageReplyTo? = nil
+        replyTo: MessageReplyTo? = nil,
+        forward: PendingForward? = nil
     ) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let clientMsgId = MessageOutboxLogic.makeClientMsgId()
         let persisted = persistOutboxAttachments(attachments, clientMsgId: clientMsgId)
-        guard !trimmed.isEmpty || !persisted.mediaIds.isEmpty else { return }
+        guard !trimmed.isEmpty || !persisted.mediaIds.isEmpty || forward != nil else { return }
 
         let entry = OutboxEntry(
             clientMsgId: clientMsgId,
@@ -450,7 +451,8 @@ extension HubStore {
             media: persisted.media,
             attachments: persisted.refs,
             mode: mode,
-            replyTo: replyTo,
+            replyTo: forward != nil ? nil : replyTo,
+            forward: forward,
             status: .sending,
             error: nil,
             createdAt: formatISO(Date())
@@ -520,6 +522,14 @@ extension HubStore {
         removeLocalBotBubble(botId: botId, clientMsgId: clientMsgId)
     }
 
+    private struct BotOutboxSendAck {
+        var accepted: Bool?
+        var appliedMode: String?
+        var queueItemId: Int64?
+        var messageId: String?
+        var deduplicated: Bool?
+    }
+
     private func executeBotOutboxSend(entry initialEntry: OutboxEntry) async {
         let cid = initialEntry.clientMsgId
         let botId = initialEntry.botId
@@ -529,14 +539,39 @@ extension HubStore {
 
         let result = await MessageOutboxLogic.executeSendWithAttachmentRecovery(
             entry: initialEntry,
-            send: { cur in
-                try await self.sendMessage(
+            send: { cur -> BotOutboxSendAck in
+                if let fwd = cur.forward {
+                    let resp = try await self.forwardMessage(
+                        sourceBotId: fwd.sourceBotId,
+                        messageId: fwd.messageId,
+                        targetBotId: cur.botId,
+                        note: cur.text.isEmpty ? nil : cur.text,
+                        mediaIds: cur.mediaIds,
+                        mode: cur.mode,
+                        clientMsgId: cur.clientMsgId
+                    )
+                    return BotOutboxSendAck(
+                        accepted: resp.accepted,
+                        appliedMode: resp.appliedMode,
+                        queueItemId: resp.queueItemId,
+                        messageId: resp.messageId,
+                        deduplicated: resp.deduplicated
+                    )
+                }
+                let resp = try await self.sendMessage(
                     cur.botId,
                     cur.text,
                     mediaIds: cur.mediaIds,
                     mode: cur.mode,
                     replyTo: cur.replyTo,
                     clientMsgId: cur.clientMsgId
+                )
+                return BotOutboxSendAck(
+                    accepted: resp.accepted,
+                    appliedMode: resp.appliedMode,
+                    queueItemId: resp.queueItemId,
+                    messageId: resp.messageId,
+                    deduplicated: resp.deduplicated
                 )
             },
             loadAttachmentData: { ref in

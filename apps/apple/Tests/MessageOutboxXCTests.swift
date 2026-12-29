@@ -1111,4 +1111,93 @@ final class MessageOutboxXCTests: XCTestCase {
         XCTAssertEqual(computeUserMessageStatuses(messages: [durableLife], botBusy: true)[durableLife.id], .processing)
         XCTAssertEqual(computeUserMessageStatuses(messages: [durableLife, replyLife], botBusy: false)[durableLife.id], .replied)
     }
+
+    func testMessageForwardV2PayloadDecodingAndPartsResolution() throws {
+        let v2JSON = Data(#"{"id":"m_fwd_v2","botId":"beta","role":"user","text":"Please review\n\nOriginal spec","media":[{"id":"med_fwd_img","kind":"image","url":"/api/media/med_fwd_img","name":"chart.png"},{"id":"med_fwd_doc","kind":"file","url":"/api/media/med_fwd_doc","name":"spec.pdf"},{"id":"med_comment_txt","kind":"file","url":"/api/media/med_comment_txt","name":"notes.txt"}],"forwardedFrom":{"botId":"alpha","botName":"Alpha","messageId":"msg_1","role":"assistant","text":"Original spec","mediaIds":["med_fwd_img","med_fwd_doc"],"comment":"Please review","hasPayload":true},"createdAt":"2026-12-29T10:00:00Z"}"#.utf8)
+        let v2Msg = try JSONDecoder().decode(ChatMessage.self, from: v2JSON)
+        XCTAssertEqual(v2Msg.forwardedFrom?.hasPayload, true)
+        XCTAssertEqual(v2Msg.forwardedFrom?.text, "Original spec")
+        XCTAssertEqual(v2Msg.forwardedFrom?.comment, "Please review")
+        XCTAssertEqual(v2Msg.forwardedFrom?.mediaIds, ["med_fwd_img", "med_fwd_doc"])
+
+        let v2Parts = MessageForwardLogic.resolveForwardedMessageParts(v2Msg)
+        XCTAssertTrue(v2Parts.isStructured)
+        XCTAssertEqual(v2Parts.forwardedText, "Original spec")
+        XCTAssertEqual(v2Parts.commentText, "Please review")
+        XCTAssertEqual(v2Parts.forwardedMedia.map(\.id), ["med_fwd_img", "med_fwd_doc"])
+        XCTAssertEqual(v2Parts.commentMedia.map(\.id), ["med_comment_txt"])
+
+        let v1JSON = Data(#"{"id":"m_fwd_v1","botId":"beta","role":"user","text":"Legacy forwarded body","media":[{"id":"med_legacy","kind":"file","url":"/api/media/med_legacy","name":"a.txt"}],"forwardedFrom":{"botId":"alpha","botName":"Alpha","messageId":"msg_legacy","role":"assistant"},"createdAt":"2026-12-29T10:00:00Z"}"#.utf8)
+        let v1Msg = try JSONDecoder().decode(ChatMessage.self, from: v1JSON)
+        XCTAssertNil(v1Msg.forwardedFrom?.hasPayload)
+        let v1Parts = MessageForwardLogic.resolveForwardedMessageParts(v1Msg)
+        XCTAssertFalse(v1Parts.isStructured)
+        XCTAssertEqual(v1Parts.forwardedText, "")
+        XCTAssertEqual(v1Parts.commentText, "")
+        XCTAssertTrue(v1Parts.forwardedMedia.isEmpty)
+        XCTAssertTrue(v1Parts.commentMedia.isEmpty)
+    }
+
+    func testBuildPendingForwardAndOutboxStructuredProjection() throws {
+        let srcMedia = [MessageMedia(id: "med_src_1", kind: "file", url: "/api/media/med_src_1", name: "spec.md")]
+        var srcMsg = makeMessage(id: "msg_src", role: "assistant", text: "  Line 1\n\n  Line 2  ", createdAt: "2026-12-29T10:00:00Z")
+        srcMsg.media = srcMedia
+
+        let pending = MessageForwardLogic.buildPendingForward(sourceBotId: "alpha", sourceBotName: "Alpha Bot", message: srcMsg)
+        XCTAssertEqual(pending.sourceBotId, "alpha")
+        XCTAssertEqual(pending.sourceBotName, "Alpha Bot")
+        XCTAssertEqual(pending.messageId, "msg_src")
+        XCTAssertEqual(pending.role, "assistant")
+        XCTAssertEqual(pending.senderName, "Alpha Bot")
+        XCTAssertEqual(pending.text, "Line 1\n\n  Line 2")
+        XCTAssertEqual(pending.media?.map(\.id), ["med_src_1"])
+        XCTAssertEqual(MessageForwardLogic.previewSnippet(pending.text, maxLen: 20), "Line 1 Line 2")
+        XCTAssertEqual(MessageForwardLogic.previewSnippet("0123456789", maxLen: 5), "01234…")
+
+        let userPending = MessageForwardLogic.buildPendingForward(
+            sourceBotId: "alpha",
+            sourceBotName: "Alpha Bot",
+            message: makeMessage(id: "msg_u1", role: "user", text: "User note")
+        )
+        XCTAssertEqual(userPending.senderName, "user")
+
+        let commentMedia = [MessageMedia(id: "med_comment_1", kind: "file", url: "/api/media/med_comment_1", name: "extra.txt")]
+        let entry = OutboxEntry(
+            clientMsgId: "cli_fwd_1",
+            scope: "profile:s1",
+            targetKind: "bot",
+            targetId: "beta",
+            botId: "beta",
+            text: "Check section 2",
+            mediaIds: ["med_comment_1"],
+            media: commentMedia,
+            attachments: [OutboxAttachmentRef(mediaId: "med_comment_1", filename: "extra.txt", mimeType: "text/plain", isImage: false, size: 10, localFileName: nil)],
+            mode: nil,
+            replyTo: MessageReplyTo(messageId: "ignored_reply", role: "assistant", senderName: "Beta", excerpt: "ignored", quote: nil),
+            forward: pending,
+            status: .failed,
+            error: "Network error",
+            createdAt: "2026-12-29T10:05:00Z"
+        )
+
+        let encoded = try JSONEncoder().encode(entry)
+        let decoded = try JSONDecoder().decode(OutboxEntry.self, from: encoded)
+        XCTAssertEqual(decoded.forward, pending)
+
+        let projected = decoded.toChatMessage()
+        XCTAssertEqual(projected.text, "Check section 2\n\nLine 1\n\n  Line 2")
+        XCTAssertNil(projected.replyTo)
+        XCTAssertEqual(projected.forwardedFrom?.hasPayload, true)
+        XCTAssertEqual(projected.forwardedFrom?.botId, "alpha")
+        XCTAssertEqual(projected.forwardedFrom?.comment, "Check section 2")
+        XCTAssertEqual(projected.forwardedFrom?.mediaIds, ["med_src_1"])
+        XCTAssertEqual(projected.media?.map(\.id), ["med_src_1", "med_comment_1"])
+
+        let parts = MessageForwardLogic.resolveForwardedMessageParts(projected)
+        XCTAssertTrue(parts.isStructured)
+        XCTAssertEqual(parts.forwardedText, "Line 1\n\n  Line 2")
+        XCTAssertEqual(parts.commentText, "Check section 2")
+        XCTAssertEqual(parts.forwardedMedia.map(\.id), ["med_src_1"])
+        XCTAssertEqual(parts.commentMedia.map(\.id), ["med_comment_1"])
+    }
 }
