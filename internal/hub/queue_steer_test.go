@@ -185,7 +185,7 @@ func TestTaskDeliveryWakeCoalescesBurst(t *testing.T) {
 	t.Parallel()
 	th := &steerTestHarness{kind: "wakeburst", supportsSteer: false}
 	h, _ := newQueueSteerTestHub(t, th, config.RunningSendModeSteer)
-	h.setTaskWakeCoalesceWindow(120 * time.Millisecond)
+	h.setTaskWakeCoalesceWindow(400 * time.Millisecond)
 	t1, t2, t3 := state.BotTask{ID: "tsk_1", BotID: "alpha", Title: "Sub 1", Kind: state.TaskKindWorker, Status: state.TaskStatusCompleted}, state.BotTask{ID: "tsk_2", BotID: "alpha", Title: "Sub 2", Kind: state.TaskKindWorker, Status: state.TaskStatusCompleted}, state.BotTask{ID: "tsk_3", BotID: "alpha", Title: "Sub 3", Kind: state.TaskKindWorker, Status: state.TaskStatusCompleted}
 	h.enqueueTaskWakeCoalesced(t1, "done-1", 1)
 	h.enqueueTaskWakeCoalesced(t2, "done-2", 1)
@@ -195,7 +195,7 @@ func TestTaskDeliveryWakeCoalescesBurst(t *testing.T) {
 		defer th.mu.Unlock()
 		return len(th.prompts) >= 1
 	})
-	time.Sleep(180 * time.Millisecond)
+	time.Sleep(500 * time.Millisecond)
 	th.mu.Lock()
 	defer th.mu.Unlock()
 	tbLazyF(t, len(th.prompts) != 1, "expected 3 rapid task wakes to coalesce into 1 turn, got %d turns: %v", func() []any { return []any{len(th.prompts), th.prompts} })

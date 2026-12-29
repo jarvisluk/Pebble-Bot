@@ -551,11 +551,27 @@ enum DeviceGatesPolicy {
             if code == HubError.codeUnsupportedRemoteGateUpdate {
                 return translate("deviceGateUnsupportedNode")
             }
+            if code == "upload_timeout" || code == "tunnel_timeout" {
+                return translate("netTimeout")
+            }
+            if code == "upload_interrupted" || code == "tunnel_bad_gateway" {
+                return translate("netUnreachable")
+            }
             if !e.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return e.message
             }
         }
-        return errText(error, translate("saveFailed"))
+        if let u = error as? URLError {
+            switch u.code {
+            case .timedOut:
+                return translate("netTimeout")
+            case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+                return translate("netUnreachable")
+            default:
+                break
+            }
+        }
+        return translate("saveFailed")
     }
 }
 func resolveTaskPermissionClamp(task: BotTask?, events: [BotTaskEvent]? = nil) -> PermissionClampInfo? {
