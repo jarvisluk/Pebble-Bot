@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.156] - 2026-12-29
+
+### Features
+- **android**: align global engine defaults, device gates, clamp hints, and coordinator approval (`14c50f167`)
+- **apple**: align global defaults, device gates, clamp hints, and approval switches (`d27f3f027`)
+- **web**: align global defaults, device gates, clamp hints, and 9-locale i18n (`fa1a015dd`)
+- **backend**: link global harness/model defaults, expose device gates & clamp events, and align coordinatorCanApprove (`d5c9ad537`)
+- **remote**: align remote env/vault/setup and enable isolated worktree follow-up resume (`5a8abdbcc`)
+- **site**: enable PostHog US Cloud analytics and sync site version to v0.3.154 (`fbc0d5ba8`)
+- **site**: add bilingual comparison pages for Happy Coder, Conductor, and OpenClaw (`3bda20edf`)
+- **site**: unify GEO messaging, split privacy policy, and add PostHog analytics module (`5e0b5ca18`)
+- **harness**: add Kimi K3.2 Flash & K3.1 Pro, GLM-5.4, fix GPT-6 Sol cache rate, and sync ACP defaults (`8b30f2b6e`)
+- **hub**: auto-deliver non-NO_REPLY wake turns with outbound deduplication (`e25654155`)
+- **android**: link global permission mode, follow-global bot setting, and peer directory restriction toggle (`20cbe2f19`)
+- **apple**: link global permission mode, follow-global bot setting, and peer directory restriction toggle (`d932dce42`)
+- **web**: link global permission mode, follow-global bot setting, and peer directory restriction toggle (`0a4a3c6cd`)
+- **backend**: link global permission mode and remote workspace policy matrix (`ee6663e0a`)
+- **android**: add peer authorized folders UI and workspace_auth approval card (`ed8df4798`)
+- **apple**: add peer authorized folders UI and workspace_auth approval card (`b473eaf46`)
+- **web**: add peer authorized folders UI, workspace_auth approval card, and 9-locale i18n (`214f10a2d`)
+- **backend**: add remote workspace authorization, approval unblock retry, and device discovery (`cb2eb1a85`)
+
+### Bug Fixes
+- **hub**: snapshot pending task wakes synchronously during startup recovery (`77ab30088`)
+- **hub**: reset cross-bot hop counter per turn and strip PEBBLE_HOP from pooled processes (`ebd64bcc7`)
+- **hub**: apply pricing cliff cap to context-limit fallback and include sysPromptAppend in fresh prefix_hash (`663592dac`)
+- **hub**: preserve shared USER.md fallback for workspace-less agy turns (`a7603ee1a`)
+- **memory**: pass projectID to ScopeProject IsDismissed and drop unused dream params (`f140bd7b4`)
+- **mesh**: harden QUIC idle timeout, turn/SSH keepalives, and WAN degradation reporting (`00576d073`)
+- **channel**: confirm idempotent cross-node forwards after uncertain outcomes (`256cb4023`)
+
+### Performance
+- **test**: parallelize 19 isolated slow unit tests across 6 packages (`5dc754a4e`)
+- **android**: keep streaming prewarm trigger stable and match full streamCache (`08c7189e6`)
+- **apple**: bound unclosed '<' scan and single-pass bare HTTP prefix check in MarkdownInline (`d784dd201`)
+- **web**: incremental markup fence lexer & reuse confirmedIds in chatOutbox (20261229f) (`72317261b`)
+- **network**: run 20261229f pool fixed-length sync reads and trim adaptive transport lock/parse overhead (`d379c7528`)
+- **state**: coalesce wakeup/rotation updates via RETURNING and fix failed-wakeup reindex bug (20261229f) (`968ad2495`)
+- **mcp**: zero-alloc aggregator cache/policy/SSE fast paths and lock-free read-only catalog cache (20261229f) (`b9c5ce668`)
+
+### Refactoring
+- **hub**: unify user-facing turn delivery and post-outbound tool rule (`c485d239c`)
+
+### Documentation
+- **rules**: add product config and cross-node consistency iron laws (`3a5c6b262`)
+
+### Maintenance
+- bump version to 0.3.153 (build 546) (`03f9768fd`)
+- allow bounded poll sleep in tunnel bench and resolve symlinks in mesh security test (`17d71cf1d`)
+- **deps**: bump pebble-kit to 0fbc378 (`1de431b93`)
+- **mcp**: isolate HOME in TestMain to avoid host MCP config leakage (`e123c3cda`)
+- **hub**: fix reconnect orphan race in remote receipt test and relax wake poll ceiling (`78ef59eaa`)
+
 ## [v0.3.148] - 2026-12-29
 
 ### Features
