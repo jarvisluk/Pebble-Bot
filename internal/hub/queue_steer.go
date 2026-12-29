@@ -156,9 +156,10 @@ type botQueuePayload struct {
 	ClientMsgID string                `json:"clientMsgId,omitempty"`
 	Media       []state.MessageMedia  `json:"media,omitempty"`
 	Attachments []harness.Attachment  `json:"attachments,omitempty"`
-	Stage         *state.StageRef             `json:"stage,omitempty"`
-	ReplyTo       *state.MessageReplyTo       `json:"replyTo,omitempty"`
-	ForwardedFrom *state.MessageForwardedFrom `json:"forwardedFrom,omitempty"`
+	Stage            *state.StageRef             `json:"stage,omitempty"`
+	ReplyTo          *state.MessageReplyTo       `json:"replyTo,omitempty"`
+	ForwardedFrom    *state.MessageForwardedFrom `json:"forwardedFrom,omitempty"`
+	RotateBeforeTurn bool                        `json:"rotateBeforeTurn,omitempty"`
 }
 
 func encodeBotQueuePayload(p botQueuePayload) string {
@@ -322,7 +323,7 @@ func (h *Hub) hydrateLanePendingFromStore(lane *botLane) {
 		if strings.TrimSpace(p.Prompt) == "" && len(p.Attachments) == 0 {
 			continue
 		}
-		opts, mode := SendOptions{Source: p.Source, FromBotID: p.FromBotID, Hop: p.Hop, NotifyUser: p.NotifyUser, ClientMsgID: p.ClientMsgID, Stage: p.Stage, ReplyTo: cloneReplyTo(p.ReplyTo), ForwardedFrom: cloneForwardedFrom(p.ForwardedFrom), displayText: p.DisplayText}, d.Mode
+		opts, mode := SendOptions{Source: p.Source, FromBotID: p.FromBotID, Hop: p.Hop, NotifyUser: p.NotifyUser, ClientMsgID: p.ClientMsgID, Stage: p.Stage, ReplyTo: cloneReplyTo(p.ReplyTo), ForwardedFrom: cloneForwardedFrom(p.ForwardedFrom), displayText: p.DisplayText, rotateBeforeTurn: p.RotateBeforeTurn}, d.Mode
 		mode = cmp.Or(mode, state.DeliveryModeQueue)
 		prio := d.Priority
 		if prio <= 0 {
@@ -335,7 +336,7 @@ func (h *Hub) hydrateLanePendingFromStore(lane *botLane) {
 	}
 	lane.queueMu.Unlock()
 }
-func (h *Hub) persistUserMessageForTurn(botID string, bot config.BotConfig, prompt string, media []state.MessageMedia, opts SendOptions, sessionOverride string, turnOverride int) (state.ChatMessage, string, bool) {
+func (h *Hub) persistUserMessageForTurn(botID string, bot config.BotConfig, prompt string, media []state.MessageMedia, opts SendOptions, sessionOverride string, turnOverride int, minCreatedAt time.Time) (state.ChatMessage, string, bool) {
 	role, from, to := "user", opts.Source, ""
 	if from = cmp.Or(from, "user"); opts.FromBotID != "" {
 		role, from, to = "bot_in", "bot:"+opts.FromBotID, "bot:"+botID
@@ -351,12 +352,21 @@ func (h *Hub) persistUserMessageForTurn(botID string, bot config.BotConfig, prom
 	if strings.TrimSpace(opts.displayText) != "" {
 		persistedText = opts.displayText
 	}
+	var createdAt string
+	if !minCreatedAt.IsZero() {
+		minTS := minCreatedAt.UTC().Add(time.Millisecond)
+		now := h.now().UTC()
+		if now.Before(minTS) {
+			now = minTS
+		}
+		createdAt = now.Format(state.FixedWidthUTCFormat)
+	}
 	internalWakeup := isInternalSystemWakeupSource(opts)
 	var userMsg state.ChatMessage
 	if internalWakeup {
-		userMsg = h.appendInternalMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turnNum, From: from, To: to, Text: persistedText, Media: media})
+		userMsg = h.appendInternalMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turnNum, From: from, To: to, Text: persistedText, Media: media, CreatedAt: createdAt})
 	} else {
-		userMsg = h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turnNum, Role: role, From: from, To: to, Text: persistedText, Media: media, ReplyTo: cloneReplyTo(opts.ReplyTo), ForwardedFrom: cloneForwardedFrom(opts.ForwardedFrom), ClientMsgID: opts.ClientMsgID, Steered: opts.steered})
+		userMsg = h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turnNum, Role: role, From: from, To: to, Text: persistedText, Media: media, ReplyTo: cloneReplyTo(opts.ReplyTo), ForwardedFrom: cloneForwardedFrom(opts.ForwardedFrom), ClientMsgID: opts.ClientMsgID, Steered: opts.steered, CreatedAt: createdAt})
 	}
 	if len(opts.MediaIDs) > 0 {
 		h.commitInboundAttachments(opts.MediaIDs, sessID, userMsg.ID)
@@ -452,6 +462,24 @@ func (h *Hub) findExistingBotClientMsg(botID, clientMsgID string) (SendReceipt, 
 	return h.findExistingBotClientMsgInLaneLocked(botID, lane, clientMsgID)
 }
 
+func (h *Hub) updateBotHopOnSteer(botID string, opts SendOptions) {
+	if botID = strings.TrimSpace(botID); botID == "" {
+		return
+	}
+	h.hopsMu.Lock()
+	defer h.hopsMu.Unlock()
+	cur, ok := h.hops[botID]
+	if !ok {
+		return
+	}
+	if isUserDirectSource(opts) {
+		h.hops[botID] = 0
+		return
+	}
+	if opts.Hop > cur {
+		h.hops[botID] = opts.Hop
+	}
+}
 func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts SendOptions, withResp, blocking bool) (*botLane, *queuedBotJob, SendReceipt, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -518,8 +546,11 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 		h.cancelIdleCompactTimer(lane, "new_user_turn")
 		h.ClearComposerPrediction(botID)
 	}
+	if opts.rotateBeforeTurn {
+		reqMode = DeliveryModeQueue
+	}
 	slash := isSlashPrompt(prompt)
-	if wantsSteer := !withResp && !isSyntheticCompactSource(opts) && !slash && reqMode == DeliveryModeSteer; wantsSteer && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() && !lane.isStreamingFinalProse() {
+	if wantsSteer := !withResp && !isSyntheticCompactSource(opts) && !slash && !opts.rotateBeforeTurn && reqMode == DeliveryModeSteer; wantsSteer && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() && !lane.isStreamingFinalProse() {
 		if h.botSupportsSteer(laneBot) {
 			steerAtts := atts
 			if len(atts) > 0 {
@@ -534,8 +565,9 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 			if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, steerAtts); steered {
 				steeredOpts := opts
 				steeredOpts.steered = true
+				h.updateBotHopOnSteer(botID, steeredOpts)
 				checkpointed := h.checkpointLiveTurnForSteer(lane, botID, sessID, turnNum, h.now())
-				userMsg, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, steeredOpts, sessID, turnNum)
+				userMsg, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, steeredOpts, sessID, turnNum, time.Time{})
 				if !internalWakeup && userMsg.ID != "" {
 					lane.addPendingSteerRead(userMsg.ID)
 				}
@@ -543,9 +575,6 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 				if isUserDirectSource(steeredOpts) {
 					lane.resetOutboundOnUserSteer()
 					ensured = h.ensureLiveTurn(lane, sessID, turnNum, h.now())
-					h.setActiveBotHop(botID, 0)
-				} else if steeredOpts.Hop > 0 {
-					h.raiseActiveBotHop(botID, steeredOpts.Hop)
 				}
 				anchored := false
 				if !internalWakeup && userMsg.ID != "" {
@@ -627,7 +656,16 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 		msgPersisted bool
 	)
 	if fastStart {
-		userMsg, sessID, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, opts, "", 0)
+		var minCreatedAt time.Time
+		if opts.rotateBeforeTurn {
+			if divMsg, rErr := h.rotateSessionBeforeUserTurn(botID, lane); rErr == nil && divMsg.CreatedAt != "" {
+				if ts, ok := parseTimestamp(divMsg.CreatedAt); ok {
+					minCreatedAt = ts
+				}
+			}
+			opts.rotateBeforeTurn = false
+		}
+		userMsg, sessID, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, opts, "", 0, minCreatedAt)
 		if queuedSessID = sessID; !internalWakeup {
 			userMsgID = userMsg.ID
 		}
@@ -641,7 +679,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	var itemID int64
 	persisted := false
 	if !fastStart && h.store != nil && !isSyntheticCompactSource(opts) {
-		d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetBot, TargetID: botID, Source: opts.Source, Priority: priority, Mode: deliveryMode, PayloadJSON: encodeBotQueuePayload(botQueuePayload{Prompt: prompt, DisplayText: opts.displayText, Source: opts.Source, FromBotID: opts.FromBotID, Hop: opts.Hop, NotifyUser: opts.NotifyUser, ClientMsgID: opts.ClientMsgID, Media: media, Attachments: atts, Stage: opts.Stage, ReplyTo: cloneReplyTo(opts.ReplyTo), ForwardedFrom: cloneForwardedFrom(opts.ForwardedFrom)})})
+		d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetBot, TargetID: botID, Source: opts.Source, Priority: priority, Mode: deliveryMode, PayloadJSON: encodeBotQueuePayload(botQueuePayload{Prompt: prompt, DisplayText: opts.displayText, Source: opts.Source, FromBotID: opts.FromBotID, Hop: opts.Hop, NotifyUser: opts.NotifyUser, ClientMsgID: opts.ClientMsgID, Media: media, Attachments: atts, Stage: opts.Stage, ReplyTo: cloneReplyTo(opts.ReplyTo), ForwardedFrom: cloneForwardedFrom(opts.ForwardedFrom), RotateBeforeTurn: opts.rotateBeforeTurn})})
 		if enqErr != nil {
 			lane.queueMu.Unlock()
 			lane.enqueueMu.Unlock()
@@ -745,7 +783,7 @@ func (h *Hub) UpdateBotQueueItem(botID string, itemID int64, text string) (state
 	if target.job.prompt = text; strings.TrimSpace(target.job.opts.displayText) != "" {
 		target.job.opts.displayText = text
 	}
-	persisted, payload, item := target.persisted, encodeBotQueuePayload(botQueuePayload{Prompt: target.job.prompt, DisplayText: target.job.opts.displayText, Source: target.job.opts.Source, FromBotID: target.job.opts.FromBotID, Hop: target.job.opts.Hop, NotifyUser: target.job.opts.NotifyUser, ClientMsgID: target.job.opts.ClientMsgID, Media: target.media, Attachments: target.job.attachments, Stage: target.job.opts.Stage, ReplyTo: cloneReplyTo(target.job.opts.ReplyTo), ForwardedFrom: cloneForwardedFrom(target.job.opts.ForwardedFrom)}), target.toQueuedItem()
+	persisted, payload, item := target.persisted, encodeBotQueuePayload(botQueuePayload{Prompt: target.job.prompt, DisplayText: target.job.opts.displayText, Source: target.job.opts.Source, FromBotID: target.job.opts.FromBotID, Hop: target.job.opts.Hop, NotifyUser: target.job.opts.NotifyUser, ClientMsgID: target.job.opts.ClientMsgID, Media: target.media, Attachments: target.job.attachments, Stage: target.job.opts.Stage, ReplyTo: cloneReplyTo(target.job.opts.ReplyTo), ForwardedFrom: cloneForwardedFrom(target.job.opts.ForwardedFrom), RotateBeforeTurn: target.job.opts.rotateBeforeTurn}), target.toQueuedItem()
 	lane.queueMu.Unlock()
 	if persisted && h.store != nil {
 		if _, _, err := h.store.UpdatePendingDeliveryPayload(state.DeliveryTargetBot, botID, itemID, payload); err != nil {
@@ -780,7 +818,7 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 		return SendReceipt{}, ErrQueueItemNotFound
 	}
 	slash := isSlashPrompt(target.job.prompt)
-	if canTrySteer := !slash && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() && !lane.isStreamingFinalProse() && h.botSupportsSteer(laneBot); !canTrySteer {
+	if canTrySteer := !slash && !target.job.opts.rotateBeforeTurn && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() && !lane.isStreamingFinalProse() && h.botSupportsSteer(laneBot); !canTrySteer {
 		target.priority, target.mode = state.DeliveryPriorityFront, state.DeliveryModeQueuedFront
 		sort.SliceStable(
 			lane.pendingJobs,
@@ -820,6 +858,9 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 	steerPrompt := h.formatPromptWithReplyTo(botID, steerBase, target.job.opts.ReplyTo)
 	steerPrompt = formatPromptWithForwardedFrom(steerPrompt, target.job.opts.ForwardedFrom)
 	if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, steerAtts); steered {
+		steeredOpts := target.job.opts
+		steeredOpts.steered = true
+		h.updateBotHopOnSteer(botID, steeredOpts)
 		if !isSyntheticCompactSource(target.job.opts) && lane.slots != nil {
 			select {
 			case <-lane.slots:
@@ -829,10 +870,8 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 		if target.persisted && h.store != nil {
 			_ = h.store.AckDeliveryByID(target.id)
 		}
-		steeredOpts := target.job.opts
-		steeredOpts.steered = true
 		_ = h.checkpointLiveTurnForSteer(lane, botID, sessID, turnNum, h.now())
-		userMsg, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, target.job.prompt, target.media, steeredOpts, sessID, turnNum)
+		userMsg, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, target.job.prompt, target.media, steeredOpts, sessID, turnNum, time.Time{})
 		if !internalWakeup && userMsg.ID != "" {
 			lane.addPendingSteerRead(userMsg.ID)
 		}

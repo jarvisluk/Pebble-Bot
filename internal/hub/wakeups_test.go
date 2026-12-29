@@ -336,6 +336,7 @@ func TestWakeupCycleDetectionHopLimitAndCancel(t *testing.T) {
 	h, store := newWakeupTestHub(t, fh,
 		config.BotConfig{ID: "a", Name: "Bot A"},
 		config.BotConfig{ID: "b", Name: "Bot B"},
+		config.BotConfig{ID: "c", Name: "Bot C"},
 	)
 
 	// Block both bots so wakeups stay pending.
@@ -371,10 +372,10 @@ func TestWakeupCycleDetectionHopLimitAndCancel(t *testing.T) {
 		t.Fatalf("expected cycle detection error, got: %v", err)
 	}
 
-	// Hop limit exceeded -> rejected!
-	if _, err := h.ScheduleWakeup(context.Background(), "a", ScheduleWakeupRequest{
+	// Hop limit exceeded -> rejected (both when idle with supplied Hop=MaxBotHopDepth and when active at MaxBotHopDepth)!
+	if _, err := h.ScheduleWakeup(context.Background(), "c", ScheduleWakeupRequest{
 		TargetKind: state.WakeupTargetBot,
-		TargetID:   "a",
+		TargetID:   "c",
 		DelaySec:   60,
 		Hop:        MaxBotHopDepth,
 		Prompt:     "too deep",

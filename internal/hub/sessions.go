@@ -107,11 +107,29 @@ func (h *Hub) RotateSession(botID, handoffNote string, deferUntilTurnEnd bool) (
 	if !ok {
 		return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 	}
+	res, _, err := h.rotateSessionInternal(botID, lane, handoffNote, deferUntilTurnEnd, true)
+	return res, err
+}
+
+func (h *Hub) rotateSessionBeforeUserTurn(botID string, lane *botLane) (state.ChatMessage, error) {
+	if lane == nil {
+		h.lanesMu.RLock()
+		lane = h.lanes[botID]
+		h.lanesMu.RUnlock()
+		if lane == nil {
+			return state.ChatMessage{}, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
+		}
+	}
+	_, dividerMsg, err := h.rotateSessionInternal(botID, lane, "", false, false)
+	return dividerMsg, err
+}
+
+func (h *Hub) rotateSessionInternal(botID string, lane *botLane, handoffNote string, deferUntilTurnEnd, emitStatus bool) (*RotateResult, state.ChatMessage, error) {
 	note := strings.TrimSpace(handoffNote)
 	if deferUntilTurnEnd && lane.busy.Load() {
 		lane.compact.setPendingRotate(note, "reset", 0)
 		rec, _ := h.store.Get(botID)
-		return &RotateResult{Deferred: true, SessionID: rec.ID}, nil
+		return &RotateResult{Deferred: true, SessionID: rec.ID}, state.ChatMessage{}, nil
 	}
 	h.cancelIdleCompactTimer(lane, "session_rotated")
 	h.ClearComposerPrediction(botID)
@@ -126,10 +144,11 @@ func (h *Hub) RotateSession(botID, handoffNote string, deferUntilTurnEnd bool) (
 	}
 	prev, existed, err := h.store.ArchiveActive(botID, "reset", "", note)
 	if err != nil {
-		return nil, err
+		return nil, state.ChatMessage{}, err
 	}
 	h.InvalidateBotStatusCache(botID)
 	zzIf(h.store != nil, func() { _ = h.store.DismissPendingReceipts(botID) })
+	var dividerMsg state.ChatMessage
 	if existed {
 		now := h.now().UTC()
 		nowStr := now.Format(time.RFC3339Nano)
@@ -155,11 +174,13 @@ func (h *Hub) RotateSession(botID, handoffNote string, deferUntilTurnEnd bool) (
 			PrevContextTokens: prev.LastContextTokens,
 			CreatedAt:         nowStr,
 		}
-		h.rotationLedger().RecordImmediateRotation(rotRec, prev.ID, prev.TurnCount)
-		h.emitStatus(lane)
+		_, dividerMsg = h.rotationLedger().RecordImmediateRotation(rotRec, prev.ID, prev.TurnCount)
+		if emitStatus {
+			h.emitStatus(lane)
+		}
 		zzIf(note == "" && prev.TurnCount >= 3, func() { h.triggerSessionFlushAsync(botID, prev.ID, "session_rotate") })
 	}
-	return &RotateResult{Rotated: existed, SessionID: prev.ID}, nil
+	return &RotateResult{Rotated: existed, SessionID: prev.ID}, dividerMsg, nil
 }
 func (h *Hub) privateBotIDsExcept(callerBotID string) []string {
 	if callerBotID == "" {

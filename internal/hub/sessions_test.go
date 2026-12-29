@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/state"
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -378,4 +379,353 @@ func TestListBotCommandsFiltersConflictsAndStatusShowsEffectiveModel(t *testing.
 	clearRes, err := h.HandleInput(context.Background(), "a", "/clear", SendOptions{})
 	tbMust(t, err)
 	tbFailIf(t, clearRes == nil || clearRes.Text == "", "expected direct /clear compatibility to keep working")
+}
+
+func TestParseNewSessionCmd(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		input   string
+		body    string
+		hasBody bool
+		ok      bool
+	}{
+		{input: "/new", body: "", hasBody: false, ok: true},
+		{input: "/NEW", body: "", hasBody: false, ok: true},
+		{input: "/new   ", body: "", hasBody: false, ok: true},
+		{input: "  /New\t\n ", body: "", hasBody: false, ok: true},
+		{input: "/new hello", body: "hello", hasBody: true, ok: true},
+		{input: "/NEW   hello world", body: "hello world", hasBody: true, ok: true},
+		{input: "/new\nline1\nline2", body: "line1\nline2", hasBody: true, ok: true},
+		{input: "/new\u3000hello", body: "hello", hasBody: true, ok: true},
+		{input: "/news foo", body: "", hasBody: false, ok: false},
+		{input: "/new_session", body: "", hasBody: false, ok: false},
+		{input: "hello /new", body: "", hasBody: false, ok: false},
+	}
+	for _, tc := range cases {
+		body, hasBody, ok := parseNewSessionCmd(tc.input)
+		if body != tc.body || hasBody != tc.hasBody || ok != tc.ok {
+			t.Errorf("parseNewSessionCmd(%q) = (%q, %v, %v), want (%q, %v, %v)", tc.input, body, hasBody, ok, tc.body, tc.hasBody, tc.ok)
+		}
+	}
+}
+
+type slashNewTestHarness struct {
+	kind          string
+	supportsSteer bool
+	mu            sync.Mutex
+	calls         int
+	prompts       []string
+	sessIDs       []string
+	steered       []string
+	blockTurn     int
+	startedCh     chan struct{}
+	releaseCh     chan struct{}
+}
+
+func (s *slashNewTestHarness) Kind() string                             { return s.kind }
+func (s *slashNewTestHarness) Label() string                            { return s.kind }
+func (s *slashNewTestHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (s *slashNewTestHarness) Close()                                   {}
+func (s *slashNewTestHarness) SupportsSteer() bool                      { return s.supportsSteer }
+func (s *slashNewTestHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	s.mu.Lock()
+	s.calls++
+	idx := s.calls
+	s.prompts = append(s.prompts, opts.Prompt)
+	s.sessIDs = append(s.sessIDs, opts.SessionID)
+	blockThis := s.blockTurn == idx && s.releaseCh != nil
+	startedCh := s.startedCh
+	releaseCh := s.releaseCh
+	s.mu.Unlock()
+
+	if blockThis {
+		if startedCh != nil {
+			select {
+			case startedCh <- struct{}{}:
+			default:
+			}
+		}
+	waitLoop:
+		for {
+			select {
+			case req, ok := <-opts.SteerCh:
+				if !ok {
+					opts.SteerCh = nil
+					continue
+				}
+				s.mu.Lock()
+				s.steered = append(s.steered, req.Prompt)
+				s.mu.Unlock()
+				if req.ResultCh != nil {
+					req.ResultCh <- nil
+				}
+			case <-releaseCh:
+				break waitLoop
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+	}
+	return &harness.TurnResult{
+		BotID:     opts.Bot.ID,
+		SessionID: fmt.Sprintf("rt_slashnew_%d", idx),
+		Text:      fmt.Sprintf("reply-%d", idx),
+		Usage:     harness.Usage{InputTokens: 1500, OutputTokens: 100},
+	}, nil
+}
+
+func newSlashNewTestHub(t *testing.T, th *slashNewTestHarness) (*Hub, *state.Store) {
+	t.Helper()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "pebble.db"))
+	tbMust(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	reg := harness.NewRegistry()
+	reg.Register(th)
+	cfg := &config.HubConfig{
+		ProjectRoot:            tmp,
+		SharedDir:              filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:              filepath.Join(tmp, "pebble.db"),
+		DefaultHarness:         th.Kind(),
+		DefaultRunningSendMode: config.RunningSendModeSteer,
+		Bots: []config.BotConfig{{
+			ID:        "a",
+			Name:      "Bot A",
+			Workspace: filepath.Join(tmp, "workspaces", "a"),
+			Harness:   th.Kind(),
+		}},
+	}
+	h := New(cfg, store, nil, reg)
+	t.Cleanup(h.Close)
+	return h, store
+}
+
+func assertStrictMSOrdering(t *testing.T, earlier, later state.ChatMessage, label string) {
+	t.Helper()
+	t1, ok1 := parseTimestamp(earlier.CreatedAt)
+	t2, ok2 := parseTimestamp(later.CreatedAt)
+	tbFailIf(t, !ok1 || !ok2, "%s: invalid timestamps earlier=%q later=%q", label, earlier.CreatedAt, later.CreatedAt)
+	tbFailIf(t, !(earlier.CreatedAt < later.CreatedAt), "%s: expected %q < %q", label, earlier.CreatedAt, later.CreatedAt)
+	tbFailIf(t, t2.Sub(t1) < time.Millisecond, "%s: expected >=1ms gap between divider (%q) and user (%q), got %v", label, earlier.CreatedAt, later.CreatedAt, t2.Sub(t1))
+}
+
+func TestSlashNewWithBodyRotatesAndInsertsDividerBeforeUserMsg(t *testing.T) {
+	t.Parallel()
+	for _, asyncMode := range []bool{false, true} {
+		name := "sync"
+		if asyncMode {
+			name = "async"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			th := &slashNewTestHarness{kind: "slashnew_" + name}
+			h, store := newSlashNewTestHub(t, th)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			// Turn 1 establishes an active session.
+			_, err := h.HandleInput(ctx, "a", "initial topic", SendOptions{Source: "web"})
+			tbMust(t, err)
+			oldSess, ok := store.Get("a")
+			tbFailIf(t, !ok, "expected active session after turn 1")
+
+			// Turn 2 via `/new <body multiline>` must rotate, insert divider before user msg, strip `/new`, and backfill NewSessionID.
+			rawInput := "/NEW  fresh topic\nsecond line"
+			if asyncMode {
+				_, receipt, accepted, err := h.HandleInputAsyncWithReceipt("a", rawInput, SendOptions{Source: "web"})
+				tbMust(t, err)
+				tbFailIf(t, !accepted || receipt.AppliedMode != AppliedDeliveryStarted, "unexpected async receipt: accepted=%v receipt=%+v", accepted, receipt)
+				waitForCondition(t, 5*time.Second, func() bool {
+					th.mu.Lock()
+					done := th.calls >= 2
+					th.mu.Unlock()
+					if !done {
+						return false
+					}
+					st, _ := h.Status("a")
+					return len(st) == 1 && !st[0].Busy
+				}, "async /new turn completed")
+			} else {
+				res, err := h.HandleInput(ctx, "a", rawInput, SendOptions{Source: "web"})
+				tbMust(t, err)
+				tbFailIf(t, res == nil || res.Text != "reply-2", "unexpected sync reply: %+v", res)
+			}
+
+			// Verify old session archived and new session active.
+			archived, ok := store.GetSessionByID(oldSess.ID)
+			tbFailIf(t, !ok || archived.Status != "reset", "expected old session archived with status=reset, got ok=%v %+v", ok, archived)
+			newSess, ok := store.Get("a")
+			tbFailIf(t, !ok || newSess.ID == oldSess.ID, "expected new active session distinct from %q, got %+v", oldSess.ID, newSess)
+
+			// Verify prompt was stripped of `/new ` and harness started a fresh runtime session.
+			th.mu.Lock()
+			tbFailIf(t, len(th.prompts) != 2, "expected 2 harness calls, got %d", len(th.prompts))
+			tbFailIf(t, th.sessIDs[1] != "", "expected empty runtime sessionId on rotated turn, got %q", th.sessIDs[1])
+			tbFailIf(t, strings.HasPrefix(strings.ToLower(strings.TrimSpace(th.prompts[1])), "/new"), "prompt still contained /new prefix: %q", th.prompts[1])
+			tbFailIf(t, !strings.Contains(th.prompts[1], "fresh topic\nsecond line"), "expected stripped multiline body in prompt, got %q", th.prompts[1])
+			th.mu.Unlock()
+
+			// Verify strict message ordering and BackfillOnTurn metadata on divider.
+			msgs, err := h.Messages("a", 50)
+			tbMust(t, err)
+			tbFailIf(t, len(msgs) != 5, "expected 5 messages (old_u, old_a, divider, new_u, new_a), got %d: %+v", len(msgs), msgs)
+			roles := []string{msgs[0].Role, msgs[1].Role, msgs[2].Role, msgs[3].Role, msgs[4].Role}
+			wantRoles := []string{"user", "assistant", "context_rotation", "user", "assistant"}
+			for i := range wantRoles {
+				tbFailIf(t, roles[i] != wantRoles[i], "msg[%d].Role = %q, want %q (all roles=%v)", i, roles[i], wantRoles[i], roles)
+			}
+			dividerMsg, newUserMsg := msgs[2], msgs[3]
+			tbFailIf(t, newUserMsg.Text != "fresh topic\nsecond line", "expected persisted user text stripped of /new, got %q", newUserMsg.Text)
+			tbFailIf(t, newUserMsg.SessionID != newSess.ID, "new user msg sessionId=%q, want %q", newUserMsg.SessionID, newSess.ID)
+			assertStrictMSOrdering(t, dividerMsg, newUserMsg, name+" divider<new_user")
+			tbFailIf(t, dividerMsg.Rotation == nil || dividerMsg.Rotation.Reason != "manual", "expected manual rotation payload, got %+v", dividerMsg.Rotation)
+			tbFailIf(t, dividerMsg.Rotation.OldSessionID != oldSess.ID, "divider OldSessionID=%q, want %q", dividerMsg.Rotation.OldSessionID, oldSess.ID)
+			tbFailIf(t, dividerMsg.Rotation.NewSessionID != newSess.ID, "expected BackfillOnTurn to populate NewSessionID=%q, got %+v", newSess.ID, dividerMsg.Rotation)
+			tbFailIf(t, dividerMsg.Rotation.ActualFirstTurnContextTokens <= 0, "expected BackfillOnTurn to populate ActualFirstTurnContextTokens, got %+v", dividerMsg.Rotation)
+		})
+	}
+}
+
+func TestSlashNewWithBodyWhileBusyDefersRotationUntilDequeue(t *testing.T) {
+	t.Parallel()
+	startedCh := make(chan struct{}, 1)
+	releaseCh := make(chan struct{})
+	th := &slashNewTestHarness{
+		kind:          "slashnewbusy",
+		supportsSteer: true,
+		blockTurn:     1,
+		startedCh:     startedCh,
+		releaseCh:     releaseCh,
+	}
+	h, store := newSlashNewTestHub(t, th)
+
+	// Start turn 1 and block inside harness.
+	_, r1, accepted1, err := h.HandleInputAsyncWithReceipt("a", "old turn work", SendOptions{Source: "web"})
+	tbMust(t, err)
+	tbFailIf(t, !accepted1 || r1.AppliedMode != AppliedDeliveryStarted, "unexpected r1: %+v", r1)
+	select {
+	case <-startedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn 1 to start")
+	}
+	oldSess, ok := store.Get("a")
+	tbFailIf(t, !ok, "expected active session while turn 1 is in-flight")
+
+	// Send `/new <msg>` while busy (even with explicit DeliveryModeSteer) -> must NOT steer, must queue.
+	_, r2, accepted2, err := h.HandleInputAsyncWithReceipt("a", "/new fresh queued prompt", SendOptions{Source: "web", DeliveryMode: DeliveryModeSteer})
+	tbMust(t, err)
+	tbFailIf(t, !accepted2 || r2.AppliedMode != AppliedDeliveryQueued, "expected /new <msg> while busy to be queued (no steer), got accepted=%v receipt=%+v", accepted2, r2)
+
+	// Verify persisted delivery preserves RotateBeforeTurn=true for restart durability.
+	pending, err := store.ListPendingDeliveries(state.DeliveryTargetBot, "a", 10)
+	tbMust(t, err)
+	tbFailIf(t, len(pending) != 1, "expected 1 persisted delivery, got %d", len(pending))
+	decoded := decodeBotQueuePayload(pending[0].PayloadJSON)
+	tbFailIf(t, !decoded.RotateBeforeTurn || decoded.Prompt != "fresh queued prompt", "unexpected persisted payload: %+v", decoded)
+
+	// While turn 1 is still running, old session must still be active and no divider should exist yet.
+	curSess, ok := store.Get("a")
+	tbFailIf(t, !ok || curSess.ID != oldSess.ID, "session rotated prematurely while busy: cur=%+v old=%+v", curSess, oldSess)
+	midMsgs, err := h.Messages("a", 20)
+	tbMust(t, err)
+	for _, m := range midMsgs {
+		tbFailIf(t, m.Role == "context_rotation", "divider appeared prematurely before turn 1 finished: %+v", midMsgs)
+	}
+
+	// Release turn 1 and wait for turn 2 to complete.
+	close(releaseCh)
+	waitForCondition(t, 5*time.Second, func() bool {
+		th.mu.Lock()
+		done := th.calls >= 2
+		th.mu.Unlock()
+		if !done {
+			return false
+		}
+		st, _ := h.Status("a")
+		return len(st) == 1 && !st[0].Busy && st[0].Queued == 0
+	}, "turn 2 after deferred /new rotation finished")
+
+	// Verify zero steers happened.
+	th.mu.Lock()
+	tbFailIf(t, len(th.steered) != 0, "expected /new <msg> not to steer into old turn, got steered=%v", th.steered)
+	tbFailIf(t, th.sessIDs[1] != "", "expected fresh runtime session for turn 2, got %q", th.sessIDs[1])
+	th.mu.Unlock()
+
+	newSess, ok := store.Get("a")
+	tbFailIf(t, !ok || newSess.ID == oldSess.ID, "expected new active session after dequeue rotation, got %+v", newSess)
+
+	// Verify strict timeline order: old_user -> old_assistant -> context_rotation -> new_user -> new_assistant.
+	msgs, err := h.Messages("a", 50)
+	tbMust(t, err)
+	tbFailIf(t, len(msgs) != 5, "expected 5 messages, got %d: %+v", len(msgs), msgs)
+	wantRoles := []string{"user", "assistant", "context_rotation", "user", "assistant"}
+	for i, want := range wantRoles {
+		tbFailIf(t, msgs[i].Role != want, "msg[%d].Role = %q, want %q (msgs=%+v)", i, msgs[i].Role, want, msgs)
+	}
+	tbFailIf(t, msgs[0].Text != "old turn work" || msgs[1].Text != "reply-1" || msgs[3].Text != "fresh queued prompt" || msgs[4].Text != "reply-2", "unexpected message texts: %+v", msgs)
+	tbFailIf(t, msgs[0].SessionID != oldSess.ID || msgs[1].SessionID != oldSess.ID, "old messages should belong to %q", oldSess.ID)
+	tbFailIf(t, msgs[3].SessionID != newSess.ID || msgs[4].SessionID != newSess.ID, "new messages should belong to %q", newSess.ID)
+	assertStrictMSOrdering(t, msgs[2], msgs[3], "busy deferred divider<new_user")
+	tbFailIf(t, msgs[2].Rotation == nil || msgs[2].Rotation.OldSessionID != oldSess.ID || msgs[2].Rotation.NewSessionID != newSess.ID, "unexpected rotation metadata: %+v", msgs[2].Rotation)
+}
+
+func TestSlashNewConsecutiveAndIdempotentClientMsgID(t *testing.T) {
+	t.Parallel()
+	th := &slashNewTestHarness{kind: "slashnewidem"}
+	h, store := newSlashNewTestHub(t, th)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Seed initial session.
+	_, err := h.HandleInput(ctx, "a", "seed turn", SendOptions{Source: "web"})
+	tbMust(t, err)
+
+	// 1. Consecutive `/new msg1` + `/new msg2` -> 2 dividers.
+	_, err = h.HandleInput(ctx, "a", "/new msg1", SendOptions{Source: "web"})
+	tbMust(t, err)
+	_, err = h.HandleInput(ctx, "a", "/new msg2", SendOptions{Source: "web"})
+	tbMust(t, err)
+
+	countDividers := func() int {
+		msgs, gErr := h.Messages("a", 100)
+		tbMust(t, gErr)
+		n := 0
+		for i, m := range msgs {
+			if m.Role == "context_rotation" {
+				n++
+				if i+1 < len(msgs) && msgs[i+1].Role == "user" {
+					assertStrictMSOrdering(t, m, msgs[i+1], fmt.Sprintf("divider[%d]<user", n))
+				}
+			}
+		}
+		return n
+	}
+	tbFailIf(t, countDividers() != 2, "expected 2 dividers after consecutive /new msg1 + /new msg2, got %d", countDividers())
+
+	// 2. Bare `/new` followed by `/new msg3` -> only 1 additional divider (total 3, not 4).
+	_, err = h.HandleInput(ctx, "a", "/new", SendOptions{Source: "web"})
+	tbMust(t, err)
+	tbFailIf(t, countDividers() != 3, "expected 3 dividers after bare /new, got %d", countDividers())
+	_, err = h.HandleInput(ctx, "a", "/new msg3", SendOptions{Source: "web"})
+	tbMust(t, err)
+	tbFailIf(t, countDividers() != 3, "expected still 3 dividers after bare /new + /new msg3, got %d", countDividers())
+
+	// 3. Duplicate ClientMsgID on `/new msg4` must NOT rotate or add a duplicate divider.
+	_, err = h.HandleInput(ctx, "a", "/new msg4", SendOptions{Source: "web", ClientMsgID: "cid-new-4"})
+	tbMust(t, err)
+	tbFailIf(t, countDividers() != 4, "expected 4 dividers after /new msg4, got %d", countDividers())
+	sessAfter4, ok := store.Get("a")
+	tbFailIf(t, !ok, "expected active session after /new msg4")
+
+	// Repeat via HandleInput (sync) with same ClientMsgID.
+	_, err = h.HandleInput(ctx, "a", "/new msg4", SendOptions{Source: "web", ClientMsgID: "cid-new-4"})
+	tbMust(t, err)
+	// Repeat via HandleInputAsyncWithReceipt (async) with same ClientMsgID.
+	_, dupReceipt, accepted, err := h.HandleInputAsyncWithReceipt("a", "/new msg4", SendOptions{Source: "web", ClientMsgID: "cid-new-4"})
+	tbMust(t, err)
+	tbFailIf(t, !accepted || !dupReceipt.Deduplicated, "expected deduplicated receipt, got accepted=%v receipt=%+v", accepted, dupReceipt)
+
+	tbFailIf(t, countDividers() != 4, "duplicate clientMsgId must not create extra divider, got %d", countDividers())
+	sessAfterDup, ok := store.Get("a")
+	tbFailIf(t, !ok || sessAfterDup.ID != sessAfter4.ID, "duplicate clientMsgId must not rotate session: before=%q after=%q", sessAfter4.ID, sessAfterDup.ID)
 }

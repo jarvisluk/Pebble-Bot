@@ -71,6 +71,7 @@ type TaskSpawnRequest struct {
 	ExtraEnv                                map[string]string     `json:"-"`
 	Attachments                             []harness.Attachment  `json:"-"`
 	Hop                                     int                   `json:"hop,omitempty"`
+	hopResolved                             bool
 	ManagedDelivery                         bool                  `json:"-"`
 	OnFinished                              func(state.BotTask)   `json:"-"`
 	OnToolUse                               func(toolName string) `json:"-"`
@@ -1174,7 +1175,17 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	}
 	hopBotID := callerBotID
 	zzSet(hopBotID == "", &hopBotID, botID)
-	hop := h.effectiveCallerHop(hopBotID, parentID, req.Hop)
+	var hop int
+	if req.hopResolved {
+		hop = req.Hop
+	} else if callerBotID == "" && parentID == "" && req.Hop > 0 {
+		hop = req.Hop
+		if active := h.effectiveCallerHop(botID, "", 0); active > hop {
+			hop = active
+		}
+	} else {
+		hop = h.effectiveCallerHop(hopBotID, parentID, req.Hop)
+	}
 	if parentID != "" {
 		parentHop, hasParentHop := h.activeTaskHop(parentID)
 		if !hasParentHop {
