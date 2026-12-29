@@ -82,8 +82,11 @@ fun MarkdownText(
     val langTag = L.lang
     val blocks = remember(text, langTag, useCache) { MarkdownParser.parse(text, useCache = useCache) }
     val closedCount = if (isStreaming) (blocks.size - 1).coerceAtLeast(0) else blocks.size
-    LaunchedEffect(blocks, p, fg, langTag, closedCount) {
-        if (closedCount > 0) {
+    val prewarmTrigger = remember(blocks, isStreaming, closedCount) {
+        markdownPrewarmTrigger(blocks = blocks, isStreaming = isStreaming, closedCount = closedCount)
+    }
+    LaunchedEffect(prewarmTrigger, p, fg, langTag) {
+        if (closedCount > 0 && prewarmTrigger != null) {
             MarkdownBlockCache.prewarmBlocksAsync(
                 blocks = blocks,
                 palette = p,

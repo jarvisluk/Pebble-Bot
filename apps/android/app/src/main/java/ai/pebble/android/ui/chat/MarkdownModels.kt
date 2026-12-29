@@ -193,25 +193,38 @@ object MarkdownParser {
             synchronized(parseCache) { parseCache[src] = parsed }
             return parsed
         }
-        // Streaming fast path: exact match returns cached blocks in O(1); prefix match skips full-doc CRLF/HTML scan.
-        val fastMatch = if (src.isNotEmpty()) {
+        // Streaming fast path: exact match returns cached blocks in O(1); longest clean prefix match
+        // across streamCache skips full-doc CRLF/HTML scans even when multiple streams interleave.
+        var fastMatchIdx = -1
+        var fastMatch: StreamParseEntry? = null
+        if (src.isNotEmpty()) {
+            val c0 = src[0]
             synchronized(streamCache) {
                 if (src.length == lastStreamFullRaw.length && src == lastStreamFullRaw) {
                     return lastStreamFullBlocks
                 }
-                val head = streamCache.firstOrNull()
-                if (head != null && !head.hasCrLf && !head.hasUnsafeTag &&
-                    src.length >= head.prefix.length &&
-                    src[0] == head.firstChar &&
-                    src[head.prefix.length - 1] == head.lastChar &&
-                    src.startsWith(head.prefix)
-                ) head else null
+                var bestLen = -1
+                for (i in streamCache.indices) {
+                    val e = streamCache[i]
+                    val pLen = e.prefix.length
+                    if (pLen > bestLen && !e.hasCrLf && !e.hasUnsafeTag &&
+                        src.length >= pLen &&
+                        e.firstChar == c0 &&
+                        src[pLen - 1] == e.lastChar &&
+                        src.startsWith(e.prefix)
+                    ) {
+                        fastMatchIdx = i
+                        fastMatch = e
+                        bestLen = pLen
+                    }
+                }
             }
-        } else null
-        if (fastMatch != null) {
-            val baseOffset = fastMatch.prefix.length
+        }
+        val matched = fastMatch
+        if (matched != null) {
+            val baseOffset = matched.prefix.length
             if (!hasCrLfFrom(src, baseOffset) && !hasUnsafeTagFrom(src, baseOffset)) {
-                val res = parseStreamingWithMatch(src, 0, fastMatch)
+                val res = parseStreamingWithMatch(src, fastMatchIdx, matched)
                 synchronized(streamCache) { lastStreamFullRaw = src; lastStreamFullBlocks = res }
                 return res
             }

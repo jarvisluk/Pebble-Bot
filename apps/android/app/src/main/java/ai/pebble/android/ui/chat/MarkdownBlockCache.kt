@@ -145,6 +145,32 @@ internal fun fingerprintBlock(block: MarkdownBlock): BlockFingerprint = when (bl
     }
 }
 
+internal data class StreamingPrewarmTrigger(
+    val closedCount: Int,
+    val firstBlock: MarkdownBlock,
+    val lastClosedBlock: MarkdownBlock,
+)
+
+/**
+ * Returns a stable Compose `LaunchedEffect` key for closed-block prewarming.
+ * During streaming, incremental updates to the trailing unclosed block keep the same trigger
+ * so `prewarmBlocksAsync` is not cancelled and relaunched on every drip frame.
+ */
+internal fun markdownPrewarmTrigger(
+    blocks: List<MarkdownBlock>,
+    isStreaming: Boolean,
+    closedCount: Int,
+): Any? {
+    val limit = closedCount.coerceIn(0, blocks.size)
+    if (limit == 0) return null
+    if (!isStreaming) return blocks
+    return StreamingPrewarmTrigger(
+        closedCount = limit,
+        firstBlock = blocks[0],
+        lastClosedBlock = blocks[limit - 1],
+    )
+}
+
 internal data class PrecomputedMathDisplay(
     val lines: List<List<MathSeg>>,
 )
