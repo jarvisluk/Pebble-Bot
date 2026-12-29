@@ -532,7 +532,16 @@ func (h *Hub) runLane(lane *botLane) {
 			_, _, _ = h.store.ClaimDeliveryByID(state.DeliveryTargetBot, bot.ID, qJob.id, 1)
 		}
 		if needsPersist {
-			userMsg, sessID, internalWakeup := h.persistUserMessageForTurn(bot.ID, bot, job.prompt, qJob.media, job.opts, "", 0)
+			var minCreatedAt time.Time
+			if job.opts.rotateBeforeTurn {
+				if divMsg, rErr := h.rotateSessionBeforeUserTurn(bot.ID, lane); rErr == nil && divMsg.CreatedAt != "" {
+					if ts, ok := parseTimestamp(divMsg.CreatedAt); ok {
+						minCreatedAt = ts
+					}
+				}
+				job.opts.rotateBeforeTurn = false
+			}
+			userMsg, sessID, internalWakeup := h.persistUserMessageForTurn(bot.ID, bot, job.prompt, qJob.media, job.opts, "", 0, minCreatedAt)
 			if job.queuedSessionID == "" {
 				job.queuedSessionID = sessID
 			}
@@ -545,24 +554,25 @@ func (h *Hub) runLane(lane *botLane) {
 			lane.removeQueuedLocked(qJob)
 			lane.queueMu.Unlock()
 		}
+		lane.stopRequested.Store(false)
+		if isSynthCompact {
+			lane.compacting.Store(true)
+		}
+		lane.busy.Store(true)
+		h.emitStatus(lane)
 		if !isSynthCompact && lane.slots != nil {
 			select {
 			case <-lane.slots:
 			default:
 			}
 		}
-		lane.stopRequested.Store(false)
-		if isSynthCompact {
-			lane.compacting.Store(true)
-		} else {
+		if !isSynthCompact {
 			h.ClearComposerPrediction(bot.ID)
 		}
 		h.ClearRemoteLiveBot(bot.ID)
-		lane.busy.Store(true)
 		if job.opts.onTurnStart != nil {
 			job.opts.onTurnStart()
 		}
-		h.emitStatus(lane)
 		h.notifyDrainState()
 		var (
 			res *harness.TurnResult

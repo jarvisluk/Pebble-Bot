@@ -211,7 +211,18 @@ func (s *Store) prepareMessageInsert(msg ChatMessage) preparedMessageInsert {
 	}
 	msg.ClientMsgID = strings.TrimSpace(msg.ClientMsgID)
 	if strings.TrimSpace(msg.CreatedAt) == "" {
-		msg.CreatedAt = formatFixedUTC(time.Now())
+		now := time.Now().UTC()
+		if msg.Role != "internal" && strings.TrimSpace(msg.BotID) != "" {
+			s.msgVerMu.RLock()
+			prevMax := s.msgMaxCreatedAt[strings.TrimSpace(msg.BotID)]
+			s.msgVerMu.RUnlock()
+			if prevMax != "" {
+				if prevT, err := time.Parse(FixedWidthUTCFormat, prevMax); err == nil && !now.After(prevT) {
+					now = prevT.Add(time.Microsecond)
+				}
+			}
+		}
+		msg.CreatedAt = formatFixedUTC(now)
 	} else {
 		msg.CreatedAt = NormalizeTimestampUTC(msg.CreatedAt)
 	}
@@ -382,15 +393,15 @@ func (s *Store) appendMessageTx(tx *sql.Tx, msg ChatMessage) (ChatMessage, int64
 }
 
 func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
+	if msg.Role != "internal" {
+		s.ensureBotMaxCreatedAt(msg.BotID)
+	}
 	p := s.prepareMessageInsert(msg)
 	msg = p.msg
 	if msg.ClientMsgID != "" {
 		if existing, ok, err := s.queryMessageByClientMsgID(msg.BotID, msg.ClientMsgID); err == nil && ok {
 			return existing, nil
 		}
-	}
-	if msg.Role != "internal" {
-		s.ensureBotMaxCreatedAt(msg.BotID)
 	}
 	var rowID int64
 	var insertStmt *sql.Stmt
