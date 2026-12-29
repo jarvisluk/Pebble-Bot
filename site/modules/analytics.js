@@ -8,7 +8,7 @@
   // =========================================================================
   // PostHog Cloud Free-Tier Configuration (Single-line enable via POSTHOG_KEY)
   // =========================================================================
-  var POSTHOG_KEY = ''; // Paste PostHog project key ('phc_...') here to activate
+  var POSTHOG_KEY = 'phc_waJE4HtYVmdsGxEB9VFnDvVQd4A9ijZ9TPMjd99yba9o'; // PostHog US Cloud public project key (Project: Pebble Website, ID: 854216)
   var POSTHOG_API_HOST = 'https://us.i.posthog.com';
   var POSTHOG_PROXY_HOST = ''; // Optional first-party reverse proxy (e.g. 'https://pebble.example.com/ingest') for anti-AdBlocker collection
   var POSTHOG_UI_HOST = 'https://us.posthog.com';
