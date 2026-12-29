@@ -1,7 +1,7 @@
 package ai.pebble.android.ui.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.Icon; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.CANONICAL_PERMISSION_MODES
-import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.errText; import ai.pebble.android.data.normalizePermissionMode; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionFooter; import ai.pebble.android.ui.theme.SectionHeader; import kotlinx.coroutines.launch
+import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.buildGlobalDefaultModelPatch; import ai.pebble.android.data.errText; import ai.pebble.android.data.isBotCustomHarness; import ai.pebble.android.data.isBotOverridingGlobalEngineOrModel; import ai.pebble.android.data.normalizePermissionMode; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionFooter; import ai.pebble.android.ui.theme.SectionHeader; import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -32,6 +32,8 @@ fun ModelsSettingsTab(
     fun currentBaseDefaultPermMode(): String =
         normalizePermissionMode(store.settings?.defaultPermissionMode).takeIf { it in CANONICAL_PERMISSION_MODES } ?: "auto"
 
+    fun currentBaseCoordCanApprove(): Boolean = store.settings?.coordinatorCanApprove == true
+
     fun currentBaseBgDraft(): BackgroundModelDraft {
         val bg = store.settings?.backgroundModel
         return BackgroundModelDraft(
@@ -49,18 +51,21 @@ fun ModelsSettingsTab(
 
     var defaultHarness by remember { mutableStateOf(currentBaseDefaultHarness()) }
     var defaultPermMode by remember { mutableStateOf(currentBaseDefaultPermMode()) }
+    var coordCanApprove by remember { mutableStateOf(currentBaseCoordCanApprove()) }
     var defaultModel by remember { mutableStateOf(currentBaseDefaultModel()) }
     var subagentHarness by remember { mutableStateOf(currentBaseSubagentHarness()) }
     var subagentModel by remember { mutableStateOf(currentBaseSubagentModel()) }
     var bgDraft by remember { mutableStateOf(currentBaseBgDraft()) }
     var bgTouched by remember { mutableStateOf(false) }
     var bgSaving by remember { mutableStateOf(false) }
+    var resettingBotId by remember { mutableStateOf("") }
     var loadingModelsFor by remember { mutableStateOf(setOf<String>()) }
 
     fun sync() {
         store.settings ?: return
         defaultHarness = currentBaseDefaultHarness()
         defaultPermMode = currentBaseDefaultPermMode()
+        coordCanApprove = currentBaseCoordCanApprove()
         defaultModel = currentBaseDefaultModel()
         subagentHarness = currentBaseSubagentHarness()
         subagentModel = currentBaseSubagentModel()
@@ -103,14 +108,12 @@ fun ModelsSettingsTab(
         onError("")
         onSaved("")
         try {
-            val trimmed = model.trim()
-            val hasLegacyOverride = !store.settings?.defaultModels?.get(harness)?.trim().isNullOrEmpty()
-            val patch = if (hasLegacyOverride) mapOf(harness to "") else null
+            val patch = buildGlobalDefaultModelPatch(harness, model)
             store.saveModelsSettings(
                 changed = true,
-                defaultHarness = harness,
-                defaultModel = trimmed,
-                defaultModelsPatch = patch,
+                defaultHarness = patch.defaultHarness,
+                defaultModel = patch.defaultModel,
+                defaultModelsPatch = patch.defaultModelsPatch.takeIf { it.isNotEmpty() },
                 botUpdates = emptyList(),
             )
             sync()
@@ -131,6 +134,38 @@ fun ModelsSettingsTab(
             sync()
         } catch (e: Throwable) {
             onError(errText(e, store.t("saveFailed")))
+        }
+    }
+
+    suspend fun saveCoordCanApproveInstant(enabled: Boolean) {
+        onError("")
+        onSaved("")
+        try {
+            store.saveModelsSettings(
+                changed = true,
+                coordinatorCanApprove = enabled,
+                botUpdates = emptyList(),
+            )
+            sync()
+        } catch (e: Throwable) {
+            sync()
+            onError(errText(e, store.t("saveFailed")))
+        }
+    }
+
+    suspend fun resetBotToGlobal(botId: String) {
+        if (resettingBotId.isNotEmpty()) return
+        resettingBotId = botId
+        onError("")
+        onSaved("")
+        try {
+            store.updateBot(botId, mapOf("harness" to "", "model" to ""))
+            store.refreshBots()
+            onSaved(store.t("settingsSaved"))
+        } catch (e: Throwable) {
+            onError(errText(e, store.t("saveFailed")))
+        } finally {
+            resettingBotId = ""
         }
     }
 
@@ -314,6 +349,33 @@ fun ModelsSettingsTab(
                     }
                 }
             }
+            CardDivider()
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = store.t("coordCanApproveLabel"),
+                        color = p.text,
+                        fontSize = PebbleFont.body,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PebbleSwitch(
+                        checked = coordCanApprove,
+                        onCheckedChange = { next ->
+                            coordCanApprove = next
+                            scope.launch { saveCoordCanApproveInstant(next) }
+                        },
+                    )
+                }
+                Text(
+                    text = store.t("coordCanApproveDesc"),
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                )
+            }
         }
     }
     SectionFooter(store.t("permGlobalModeDesc"))
@@ -372,10 +434,12 @@ fun ModelsSettingsTab(
         },
     )
 
-    val overriddenBots = remember(store.bots) {
+    val harnessTitles = remember(store.settings?.harnesses) {
+        store.settings?.harnesses.orEmpty().associate { h -> h.id to h.title }
+    }
+    val overriddenBots = remember(store.bots, store.settings) {
         store.bots.mapIndexedNotNull { idx, b ->
-            val raw = b.model.orEmpty().trim()
-            if (b.modelInherited != true && raw.isNotEmpty()) idx to b else null
+            if (isBotOverridingGlobalEngineOrModel(b, store.settings)) idx to b else null
         }
     }
 
@@ -387,17 +451,23 @@ fun ModelsSettingsTab(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = if (overriddenBots.isEmpty()) {
-                        store.t("botModelOverridesNone")
-                    } else {
-                        store.t("botModelOverridesCount", mapOf("n" to overriddenBots.size))
-                    },
-                    color = if (overriddenBots.isEmpty()) p.text2 else p.text,
-                    fontSize = PebbleFont.body,
-                    fontWeight = if (overriddenBots.isEmpty()) FontWeight.Normal else FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (overriddenBots.isEmpty()) {
+                            store.t("botModelOverridesNone")
+                        } else {
+                            store.t("botModelOverridesCount", mapOf("n" to overriddenBots.size))
+                        },
+                        color = if (overriddenBots.isEmpty()) p.text2 else p.text,
+                        fontSize = PebbleFont.body,
+                        fontWeight = if (overriddenBots.isEmpty()) FontWeight.Normal else FontWeight.Medium,
+                    )
+                    Text(
+                        text = store.t("botOverridesSectionDesc"),
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                    )
+                }
                 OutlinedButton(
                     onClick = {
                         router.botsSubTab = BotsSubTab.ACTIVE
@@ -409,41 +479,67 @@ fun ModelsSettingsTab(
                 }
             }
 
-            overriddenBots.take(6).forEach { (origIdx, bot) ->
+            overriddenBots.take(8).forEach { (origIdx, bot) ->
+                val customH = isBotCustomHarness(bot, store.settings)
+                val customM = bot.modelInherited != true && bot.model.orEmpty().trim().isNotEmpty()
+                val hLabel = bot.harness.orEmpty().trim().let { id ->
+                    if (id.isEmpty()) "" else (harnessTitles[id] ?: id)
+                }
+                val summary = listOf(
+                    if (customH) hLabel.ifEmpty { store.t("botCustomHarnessOverride") } else "",
+                    if (customM) bot.model.orEmpty().trim() else "",
+                ).filter { it.isNotEmpty() }.joinToString(" · ")
                 CardDivider()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clip(PebbleDimens.rowShape)
-                        .clickable { router.requestOpenBotInfo(bot.id) }
-                        .padding(vertical = 6.dp),
+                        .heightIn(min = 48.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    BotAvatar(id = bot.id, size = 24.dp, index = origIdx, avatar = bot.avatar, color = bot.color)
-                    Text(
-                        text = bot.displayName,
-                        color = p.text,
-                        fontSize = PebbleFont.body,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = bot.model.orEmpty().trim(),
-                        color = p.text2,
-                        fontSize = PebbleFont.caption,
-                        fontFamily = MonoFont,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(
-                        painter = painterResource(PebbleIcons.ChevronRight),
-                        contentDescription = null,
-                        tint = p.mute,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(PebbleDimens.rowShape)
+                            .clickable { router.requestOpenBotInfo(bot.id) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        BotAvatar(id = bot.id, size = 24.dp, index = origIdx, avatar = bot.avatar, color = bot.color)
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = bot.displayName,
+                                color = p.text,
+                                fontSize = PebbleFont.body,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (summary.isNotEmpty()) {
+                                Text(
+                                    text = summary,
+                                    color = p.text2,
+                                    fontSize = PebbleFont.caption,
+                                    fontFamily = MonoFont,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    TextButton(
+                        enabled = resettingBotId.isEmpty(),
+                        onClick = { scope.launch { resetBotToGlobal(bot.id) } },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            text = store.t("botResetToGlobal"),
+                            color = if (resettingBotId == bot.id) p.mute else p.accent,
+                            fontSize = PebbleFont.caption,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
             }
         }

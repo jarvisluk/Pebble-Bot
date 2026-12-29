@@ -2,6 +2,7 @@ package ai.pebble.android.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -25,6 +27,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -53,13 +57,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ai.pebble.android.data.ALL_DEVICE_PERMISSIONS
+import ai.pebble.android.data.DEVICE_MAX_PERM_OPTIONS
+import ai.pebble.android.data.DEVICE_ROLE_TIERS
 import ai.pebble.android.data.MeshPeerItem
 import ai.pebble.android.data.NodeAuthorizedWorkspace
 import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.data.PeerGatesPatch
+import ai.pebble.android.data.canEditPeerGates
 import ai.pebble.android.data.canEditPeerWorkspaces
+import ai.pebble.android.data.effectivePeerPermissions
 import ai.pebble.android.data.errText
 import ai.pebble.android.data.fallbackAuthorizedWorkspaces
+import ai.pebble.android.data.formatDeviceGateError
 import ai.pebble.android.data.isWorkspaceBoundToProjectError
+import ai.pebble.android.data.normalizeDeviceMaxPermMode
+import ai.pebble.android.data.resolvePeerRoleTier
+import ai.pebble.android.data.toggleDevicePermission
+import ai.pebble.android.data.wouldLeaveNoExecutableHost
 import ai.pebble.android.ui.theme.CardDivider
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
@@ -85,6 +100,7 @@ internal fun PeerDetailSheet(
     peer: MeshPeerItem,
     autoIndex: Int,
     autoTotal: Int,
+    onlineExecutableHostCount: Int = 1,
     selfVersion: String,
     selfCanUpdate: Boolean,
     minPeerVersion: String?,
@@ -103,27 +119,40 @@ internal fun PeerDetailSheet(
     val scope = rememberCoroutineScope()
     val isHostDevice = peer.scheduleMode != "client_only"
     val canEditWorkspaces = canEditPeerWorkspaces(peer)
+    val canEditGates = canEditPeerGates(peer)
     val targetPeerId = if (peer.isSelf) null else peer.id
+    val isThinNode = peer.sourceKind == "node"
+    val currentRoleTier = resolvePeerRoleTier(peer)
+    val currentMaxPermMode = normalizeDeviceMaxPermMode(peer.maxPermissionMode)
+    val currentPerms = effectivePeerPermissions(peer)
 
     var fetchedWorkspaces by remember(peer.id) { mutableStateOf<List<NodeAuthorizedWorkspace>?>(null) }
     var fetchedRestrictWorkspaces by remember(peer.id) { mutableStateOf<Boolean?>(null) }
     var wsLoading by remember(peer.id) { mutableStateOf(false) }
     var wsBusy by remember(peer.id) { mutableStateOf(false) }
     var policyBusy by remember(peer.id) { mutableStateOf(false) }
+    var gateBusy by remember(peer.id) { mutableStateOf(false) }
+    var gateError by remember(peer.id) { mutableStateOf("") }
     var wsError by remember(peer.id) { mutableStateOf("") }
     var policyError by remember(peer.id) { mutableStateOf("") }
     var newPath by remember(peer.id) { mutableStateOf("") }
     var pendingRemoveWorkspace by remember(peer.id) { mutableStateOf<NodeAuthorizedWorkspace?>(null) }
+    var pendingGateConfirm by remember(peer.id) { mutableStateOf<PeerGatesPatch?>(null) }
+    var roleMenuOpen by remember(peer.id) { mutableStateOf(false) }
+    var maxPermMenuOpen by remember(peer.id) { mutableStateOf(false) }
 
     LaunchedEffect(peer.id, peer.isSelf, peer.online, canEditWorkspaces) {
         fetchedWorkspaces = null
         fetchedRestrictWorkspaces = null
         wsError = ""
         policyError = ""
+        gateError = ""
         newPath = ""
         wsBusy = false
         policyBusy = false
+        gateBusy = false
         pendingRemoveWorkspace = null
+        pendingGateConfirm = null
         if (!canEditWorkspaces) {
             wsLoading = false
             return@LaunchedEffect
@@ -142,6 +171,49 @@ internal fun PeerDetailSheet(
         } finally {
             wsLoading = false
         }
+    }
+
+    fun roleTierLabel(tier: String): String = when (tier) {
+        "primary" -> store.t("nodePriorityPrimary")
+        "standard" -> store.t("nodePriorityStandard")
+        "on_demand" -> store.t("nodePriorityOnDemand")
+        "client_only" -> store.t("nodePriorityClientOnly")
+        else -> tier
+    }
+
+    fun permLabelKey(perm: String): String = when (perm) {
+        "agent" -> "devicePermAgent"
+        "exec" -> "devicePermExec"
+        "files" -> "devicePermFiles"
+        "desktop" -> "devicePermDesktop"
+        else -> perm
+    }
+
+    fun executeGatePatch(patch: PeerGatesPatch) {
+        if (busy || gateBusy || !canEditGates) return
+        gateBusy = true
+        gateError = ""
+        scope.launch {
+            try {
+                store.updatePeerGates(peer, patch)
+                onSaved(store.t("settingsSaved"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                gateError = formatDeviceGateError(e, store::t)
+            } finally {
+                gateBusy = false
+            }
+        }
+    }
+
+    fun applyGatePatchWithSafeguard(patch: PeerGatesPatch) {
+        if (busy || gateBusy || !canEditGates) return
+        if (wouldLeaveNoExecutableHost(peer, patch, onlineExecutableHostCount)) {
+            pendingGateConfirm = patch
+            return
+        }
+        executeGatePatch(patch)
     }
 
     val fallbackList = remember(peer.workspaces) { fallbackAuthorizedWorkspaces(peer.workspaces) }
@@ -316,8 +388,89 @@ internal fun PeerDetailSheet(
                     fontSize = PebbleFont.caption,
                     fontWeight = FontWeight.SemiBold,
                 )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(PebbleDimens.rowShape)
+                            .clickable(enabled = canEditGates && !busy && !gateBusy) { roleMenuOpen = true }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = store.t("deviceRoleLabel"),
+                            color = p.text,
+                            fontSize = PebbleFont.body,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = roleTierLabel(currentRoleTier),
+                            color = if (canEditGates) p.text2 else p.mute,
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 180.dp),
+                        )
+                        Icon(
+                            painter = painterResource(PebbleIcons.ArrowDropDown),
+                            contentDescription = null,
+                            tint = p.mute,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = roleMenuOpen,
+                        onDismissRequest = { roleMenuOpen = false },
+                        containerColor = p.card,
+                    ) {
+                        DEVICE_ROLE_TIERS.forEach { tier ->
+                            DropdownMenuItem(
+                                text = { Text(roleTierLabel(tier), color = p.text, fontSize = PebbleFont.body) },
+                                trailingIcon = if (tier == currentRoleTier) {
+                                    {
+                                        Icon(
+                                            painter = painterResource(PebbleIcons.Check),
+                                            contentDescription = null,
+                                            tint = p.accent,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    roleMenuOpen = false
+                                    if (tier != currentRoleTier) {
+                                        applyGatePatchWithSafeguard(PeerGatesPatch(priorityTier = tier))
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
                 if (peer.scheduleMode == "client_only") {
-                    TagPill(store.t("meshScheduleClientOnly"), p.s1, p.mute)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        TagPill(store.t("meshScheduleClientOnly"), p.s1, p.mute)
+                        if (canEditGates) {
+                            FilledTonalButton(
+                                enabled = !busy && !gateBusy,
+                                onClick = { executeGatePatch(PeerGatesPatch(priorityTier = "standard")) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = store.t("deviceRoleRestoreHost"),
+                                    fontSize = PebbleFont.secondary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
                     Text(text = store.t("nodePriorityClientOnlyDesc"), color = p.mute, fontSize = PebbleFont.caption)
                 } else {
                     val chipColors = FilterChipDefaults.filterChipColors(
@@ -337,7 +490,7 @@ internal fun PeerDetailSheet(
                         }
                         FilterChip(
                             selected = peer.scheduleMode == "auto",
-                            enabled = !busy,
+                            enabled = !busy && !gateBusy,
                             onClick = { if (peer.scheduleMode != "auto") onChangeScheduleMode(peer.id, "auto") },
                             modifier = Modifier.heightIn(min = 48.dp),
                             label = { Text(autoLabel, fontSize = PebbleFont.secondary) },
@@ -346,7 +499,7 @@ internal fun PeerDetailSheet(
                         )
                         FilterChip(
                             selected = peer.scheduleMode == "on_demand",
-                            enabled = !busy,
+                            enabled = !busy && !gateBusy,
                             onClick = { if (peer.scheduleMode != "on_demand") onChangeScheduleMode(peer.id, "on_demand") },
                             modifier = Modifier.heightIn(min = 48.dp),
                             label = { Text(store.t("meshScheduleOnDemand"), fontSize = PebbleFont.secondary) },
@@ -361,7 +514,7 @@ internal fun PeerDetailSheet(
                         ) {
                             OutlinedButton(
                                 onClick = { onMoveAutoPeer(peer.id, -1) },
-                                enabled = !busy && autoIndex > 0,
+                                enabled = !busy && !gateBusy && autoIndex > 0,
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp),
@@ -370,19 +523,19 @@ internal fun PeerDetailSheet(
                                 Icon(
                                     painter = painterResource(PebbleIcons.ArrowUpward),
                                     contentDescription = null,
-                                    tint = if (!busy && autoIndex > 0) p.text else p.mute,
+                                    tint = if (!busy && !gateBusy && autoIndex > 0) p.text else p.mute,
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Text(
                                     text = store.t("meshMoveUp"),
-                                    color = if (!busy && autoIndex > 0) p.text else p.mute,
+                                    color = if (!busy && !gateBusy && autoIndex > 0) p.text else p.mute,
                                     fontSize = PebbleFont.secondary,
                                     modifier = Modifier.padding(start = 6.dp),
                                 )
                             }
                             OutlinedButton(
                                 onClick = { onMoveAutoPeer(peer.id, 1) },
-                                enabled = !busy && autoIndex in 0 until autoTotal - 1,
+                                enabled = !busy && !gateBusy && autoIndex in 0 until autoTotal - 1,
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp),
@@ -391,12 +544,12 @@ internal fun PeerDetailSheet(
                                 Icon(
                                     painter = painterResource(PebbleIcons.ArrowDownward),
                                     contentDescription = null,
-                                    tint = if (!busy && autoIndex in 0 until autoTotal - 1) p.text else p.mute,
+                                    tint = if (!busy && !gateBusy && autoIndex in 0 until autoTotal - 1) p.text else p.mute,
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Text(
                                     text = store.t("meshMoveDown"),
-                                    color = if (!busy && autoIndex in 0 until autoTotal - 1) p.text else p.mute,
+                                    color = if (!busy && !gateBusy && autoIndex in 0 until autoTotal - 1) p.text else p.mute,
                                     fontSize = PebbleFont.secondary,
                                     modifier = Modifier.padding(start = 6.dp),
                                 )
@@ -410,63 +563,201 @@ internal fun PeerDetailSheet(
             CardDivider()
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = store.t("desktopSharingTitle"),
+                    text = store.t("deviceGatesSection"),
                     color = p.mute,
                     fontSize = PebbleFont.caption,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        val maxPermLabel = if (currentMaxPermMode.isEmpty()) {
+                            store.t("deviceMaxPermModeUnlimited")
+                        } else {
+                            store.t("permMode_$currentMaxPermMode")
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(PebbleDimens.rowShape)
+                                .clickable(enabled = canEditGates && !busy && !gateBusy) { maxPermMenuOpen = true }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = store.t("deviceMaxPermModeLabel"),
+                                color = p.text,
+                                fontSize = PebbleFont.body,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = maxPermLabel,
+                                color = if (canEditGates) p.text2 else p.mute,
+                                fontSize = PebbleFont.secondary,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 180.dp),
+                            )
+                            Icon(
+                                painter = painterResource(PebbleIcons.ArrowDropDown),
+                                contentDescription = null,
+                                tint = p.mute,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = maxPermMenuOpen,
+                            onDismissRequest = { maxPermMenuOpen = false },
+                            containerColor = p.card,
+                        ) {
+                            DEVICE_MAX_PERM_OPTIONS.forEach { opt ->
+                                val optLabel = if (opt.isEmpty()) {
+                                    store.t("deviceMaxPermModeUnlimited")
+                                } else {
+                                    store.t("permMode_$opt")
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(optLabel, color = p.text, fontSize = PebbleFont.body) },
+                                    trailingIcon = if (opt == currentMaxPermMode) {
+                                        {
+                                            Icon(
+                                                painter = painterResource(PebbleIcons.Check),
+                                                contentDescription = null,
+                                                tint = p.accent,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        maxPermMenuOpen = false
+                                        if (opt != currentMaxPermMode) {
+                                            applyGatePatchWithSafeguard(PeerGatesPatch(maxPermissionMode = opt))
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        text = store.t("desktopAllowPeerView"),
-                        color = p.text,
-                        fontSize = PebbleFont.body,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TagPill(
-                        text = store.t(if (peer.allowPeerView) "desktopSharingAllowed" else "desktopSharingBlocked"),
-                        bg = if (peer.allowPeerView) p.sage else p.s1,
-                        fg = if (peer.allowPeerView) p.sageInk else p.mute,
+                        text = store.t("deviceMaxPermModeHint"),
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = store.t("desktopAllowPeerControl"),
-                        color = p.text,
-                        fontSize = PebbleFont.body,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TagPill(
-                        text = store.t(if (peer.allowPeerControl) "desktopSharingAllowed" else "desktopSharingBlocked"),
-                        bg = if (peer.allowPeerControl) p.sage else p.s1,
-                        fg = if (peer.allowPeerControl) p.sageInk else p.mute,
-                    )
-                }
-                if (peer.scheduleMode != "client_only") {
+                Text(
+                    text = store.t("deviceCapabilitiesLabel"),
+                    color = p.text2,
+                    fontSize = PebbleFont.caption,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                ALL_DEVICE_PERMISSIONS.forEach { perm ->
+                    val enabled = perm in currentPerms
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = store.t("intranetAllowPeerAccessShort"),
+                            text = store.t(permLabelKey(perm)),
                             color = p.text,
                             fontSize = PebbleFont.body,
                             modifier = Modifier.weight(1f),
                         )
-                        TagPill(
-                            text = store.t(if (peer.allowPeerIntranet) "desktopSharingAllowed" else "desktopSharingBlocked"),
-                            bg = if (peer.allowPeerIntranet) p.sage else p.s1,
-                            fg = if (peer.allowPeerIntranet) p.sageInk else p.mute,
+                        PebbleSwitch(
+                            checked = enabled,
+                            enabled = canEditGates && !busy && !gateBusy,
+                            onCheckedChange = { next ->
+                                val nextPerms = toggleDevicePermission(currentPerms, perm, next)
+                                applyGatePatchWithSafeguard(PeerGatesPatch(permissions = nextPerms))
+                            },
                         )
                     }
+                }
+                if (!isThinNode) {
+                    CardDivider()
+                    Text(
+                        text = store.t("desktopSharingTitle"),
+                        color = p.text2,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = store.t("desktopAllowPeerView"),
+                            color = p.text,
+                            fontSize = PebbleFont.body,
+                            modifier = Modifier.weight(1f),
+                        )
+                        PebbleSwitch(
+                            checked = peer.allowPeerView,
+                            enabled = canEditGates && !busy && !gateBusy,
+                            onCheckedChange = { next ->
+                                executeGatePatch(PeerGatesPatch(allowPeerView = next))
+                            },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = store.t("desktopAllowPeerControl"),
+                            color = p.text,
+                            fontSize = PebbleFont.body,
+                            modifier = Modifier.weight(1f),
+                        )
+                        PebbleSwitch(
+                            checked = peer.allowPeerControl,
+                            enabled = canEditGates && !busy && !gateBusy,
+                            onCheckedChange = { next ->
+                                executeGatePatch(PeerGatesPatch(allowPeerControl = next))
+                            },
+                        )
+                    }
+                    if (peer.scheduleMode != "client_only") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = store.t("intranetAllowPeerAccessShort"),
+                                color = p.text,
+                                fontSize = PebbleFont.body,
+                                modifier = Modifier.weight(1f),
+                            )
+                            PebbleSwitch(
+                                checked = peer.allowPeerIntranet,
+                                enabled = canEditGates && !busy && !gateBusy,
+                                onCheckedChange = { next ->
+                                    executeGatePatch(PeerGatesPatch(allowPeerIntranet = next))
+                                },
+                            )
+                        }
+                    }
+                }
+                if (gateError.isNotEmpty()) {
+                    Text(
+                        text = gateError,
+                        color = p.danger,
+                        fontSize = PebbleFont.caption,
+                    )
                 }
             }
             val harnesses = peer.harnesses.orEmpty()
@@ -845,6 +1136,48 @@ internal fun PeerDetailSheet(
             }
             Spacer(Modifier.height(16.dp))
         }
+    }
+
+    val confirmGate = pendingGateConfirm
+    if (confirmGate != null) {
+        AlertDialog(
+            onDismissRequest = { pendingGateConfirm = null },
+            containerColor = p.card,
+            titleContentColor = p.text,
+            textContentColor = p.text2,
+            title = {
+                Text(
+                    text = store.t("deviceRoleLastHostWarnTitle"),
+                    fontSize = PebbleFont.title,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = store.t("deviceRoleLastHostWarnDesc"),
+                    fontSize = PebbleFont.body,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingGateConfirm = null
+                        executeGatePatch(confirmGate)
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
+                ) {
+                    Text(
+                        text = store.t("confirm"),
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingGateConfirm = null }) {
+                    Text(text = store.t("cancel"), color = p.text2)
+                }
+            },
+        )
     }
 
     val confirmWs = pendingRemoveWorkspace

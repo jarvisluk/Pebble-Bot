@@ -33,7 +33,11 @@ private fun PebbleStore.scheduleSettingsRefresh(seq: Int) {
         settingsRefreshJob?.cancel()
         settingsRefreshJob = null
         lastSettingsRefreshMs = now
-        scope.launch { if (seq == connSeq) runCatching { loadSettings() } }
+        scope.launch {
+            if (seq != connSeq) return@launch
+            launch { runCatching { loadSettings() } }
+            launch { runCatching { refreshBots() } }
+        }
         return
     }
     if (settingsRefreshJob?.isActive == true) return
@@ -43,7 +47,8 @@ private fun PebbleStore.scheduleSettingsRefresh(seq: Int) {
         settingsRefreshJob = null
         if (seq == connSeq) {
             lastSettingsRefreshMs = android.os.SystemClock.elapsedRealtime()
-            runCatching { loadSettings() }
+            launch { runCatching { loadSettings() } }
+            launch { runCatching { refreshBots() } }
         }
     }
 }
