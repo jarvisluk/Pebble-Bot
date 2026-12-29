@@ -4,9 +4,11 @@ import './styles/app.css';
 import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { diagLogger } from './lib/diagnosticsLogger';
-import { ensureLocaleLoaded, resolveLang } from './lib/i18n';
+import { ensureI18nNamespaces, ensureLocaleLoaded, resolveLang } from './lib/i18n';
 
-const DesktopSetup = lazy(() => import('./components/DesktopSetup'));
+const DesktopSetup = lazy(() =>
+  Promise.all([import('./components/DesktopSetup'), ensureI18nNamespaces(['desktop', 'cluster'])]).then(([m]) => m),
+);
 const WinWindowControls = lazy(() =>
   import('./components/WinWindowControls').then((m) => ({ default: m.WinWindowControls })),
 );

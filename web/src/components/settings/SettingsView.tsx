@@ -16,7 +16,7 @@ import type {
 } from '../../types';
 import { api } from '../../lib/api';
 import { isHarnessAvailableInMesh } from '../../lib/harnesses';
-import { translate } from '../../lib/i18n';
+import { ensureI18nNamespaces, translate } from '../../lib/i18n';
 import { shallowPropsEqual } from '../../lib/reactMemo';
 import { resolveClientUIMode } from '../../lib/uiMode';
 import type { ViewDir, ViewState } from '../../lib/useViewTransition';
@@ -29,19 +29,19 @@ import type { ModelsSubTab } from './ModelsTab';
 import type { RemoteSubTab } from './NetworkTab';
 import type { QuotaSubTab } from './QuotaTab';
 
-const BotsTab = lazy(() => import('./BotsTab').then((m) => ({ default: m.BotsTab })));
-const ContextTab = lazy(() => import('./ContextTab').then((m) => ({ default: m.ContextTab })));
-const DesktopTab = lazy(() => import('./DesktopTab').then((m) => ({ default: m.DesktopTab })));
-const GeneralTab = lazy(() => import('./GeneralTab').then((m) => ({ default: m.GeneralTab })));
-const MemoryTab = lazy(() => import('./MemoryTab').then((m) => ({ default: m.MemoryTab })));
-const ModelsTab = lazy(() => import('./ModelsTab').then((m) => ({ default: m.ModelsTab })));
-const NetworkTab = lazy(() => import('./NetworkTab').then((m) => ({ default: m.NetworkTab })));
-const ProjectsTab = lazy(() => import('./ProjectsTab').then((m) => ({ default: m.ProjectsTab })));
-const QuotaTab = lazy(() => import('./QuotaTab').then((m) => ({ default: m.QuotaTab })));
-const RoutinesTab = lazy(() => import('./RoutinesTab').then((m) => ({ default: m.RoutinesTab })));
-const SystemTab = lazy(() => import('./SystemTab').then((m) => ({ default: m.SystemTab })));
-const VaultTab = lazy(() => import('./VaultTab').then((m) => ({ default: m.VaultTab })));
-const VoiceTab = lazy(() => import('./VoiceTab').then((m) => ({ default: m.VoiceTab })));
+const BotsTab = lazy(() => Promise.all([import('./BotsTab'), ensureI18nNamespaces(['bot', 'settings'])]).then(([m]) => ({ default: m.BotsTab })));
+const ContextTab = lazy(() => Promise.all([import('./ContextTab'), ensureI18nNamespaces(['context', 'settings'])]).then(([m]) => ({ default: m.ContextTab })));
+const DesktopTab = lazy(() => Promise.all([import('./DesktopTab'), ensureI18nNamespaces(['desktop', 'cluster', 'routines'])]).then(([m]) => ({ default: m.DesktopTab })));
+const GeneralTab = lazy(() => Promise.all([import('./GeneralTab'), ensureI18nNamespaces(['settings'])]).then(([m]) => ({ default: m.GeneralTab })));
+const MemoryTab = lazy(() => Promise.all([import('./MemoryTab'), ensureI18nNamespaces(['memory', 'settings'])]).then(([m]) => ({ default: m.MemoryTab })));
+const ModelsTab = lazy(() => Promise.all([import('./ModelsTab'), ensureI18nNamespaces(['settings', 'bot', 'context', 'routines', 'unbox'])]).then(([m]) => ({ default: m.ModelsTab })));
+const NetworkTab = lazy(() => Promise.all([import('./NetworkTab'), ensureI18nNamespaces(['cluster', 'desktop', 'settings', 'stage'])]).then(([m]) => ({ default: m.NetworkTab })));
+const ProjectsTab = lazy(() => Promise.all([import('./ProjectsTab'), ensureI18nNamespaces(['projects'])]).then(([m]) => ({ default: m.ProjectsTab })));
+const QuotaTab = lazy(() => Promise.all([import('./QuotaTab'), ensureI18nNamespaces(['settings', 'context'])]).then(([m]) => ({ default: m.QuotaTab })));
+const RoutinesTab = lazy(() => Promise.all([import('./RoutinesTab'), ensureI18nNamespaces(['routines', 'tasks'])]).then(([m]) => ({ default: m.RoutinesTab })));
+const SystemTab = lazy(() => Promise.all([import('./SystemTab'), ensureI18nNamespaces(['settings', 'unbox'])]).then(([m]) => ({ default: m.SystemTab })));
+const VaultTab = lazy(() => Promise.all([import('./VaultTab'), ensureI18nNamespaces(['vault'])]).then(([m]) => ({ default: m.VaultTab })));
+const VoiceTab = lazy(() => Promise.all([import('./VoiceTab'), ensureI18nNamespaces(['settings'])]).then(([m]) => ({ default: m.VoiceTab })));
 
 interface SettingsViewProps {
   hidden: boolean;

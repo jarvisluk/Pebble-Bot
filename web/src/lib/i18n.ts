@@ -72,8 +72,40 @@ export function normalizeLangTag(raw: string | null | undefined): ResolvedLang |
   }
 }
 
+import {
+  I18N_LAZY_NAMESPACES,
+  I18N_NAMESPACES,
+  type I18nLazyNamespace,
+  type I18nNamespace,
+} from './i18nNamespaces.ts';
+
+export { I18N_LAZY_NAMESPACES, I18N_NAMESPACES, type I18nLazyNamespace, type I18nNamespace };
+
 export function ensureLocaleLoaded(_lang: ResolvedLang): Promise<void> {
   return Promise.resolve();
+}
+
+export function ensureI18nNamespace(_ns: I18nNamespace, _lang?: ResolvedLang): Promise<void> {
+  return Promise.resolve();
+}
+
+export function ensureI18nNamespaces(
+  _namespaces: readonly I18nNamespace[],
+  _lang?: ResolvedLang,
+): Promise<void> {
+  return Promise.resolve();
+}
+
+export function isI18nNamespaceLoaded(_ns: I18nNamespace, _lang?: ResolvedLang): boolean {
+  return true;
+}
+
+export function getI18nVersion(): number {
+  return 0;
+}
+
+export function subscribeI18n(_listener: () => void): () => void {
+  return () => {};
 }
 
 export function getLangPref(): LangPref {

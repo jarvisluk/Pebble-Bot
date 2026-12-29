@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { defineConfig, type Plugin, type PluginOption } from 'vite';
 import react from '@vitejs/plugin-react';
+import { I18N_NAMESPACES, classifyI18nKey, type I18nNamespace } from './src/lib/i18nNamespaces';
 
 const WEB_ROOT = dirname(fileURLToPath(import.meta.url));
 const REACT_COMPILER_CACHE_DIR = join(WEB_ROOT, 'node_modules/.cache/pebble-react-compiler');
@@ -164,9 +166,85 @@ function browserSyntaxHighlightAliasPlugin(): Plugin {
   };
 }
 
+function browserI18nNamespacesPlugin(): Plugin {
+  const PREFIX = 'virtual:pebble-i18n/';
+  const RESOLVED_PREFIX = '\0pebble-i18n:';
+  const i18nDir = join(WEB_ROOT, 'src/lib/i18n');
+  const localeCache = new Map<string, Record<I18nNamespace, Record<string, string>>>();
+
+  function loadSplitLocale(lang: string): Record<I18nNamespace, Record<string, string>> {
+    const cached = localeCache.get(lang);
+    if (cached) return cached;
+
+    const filePath = join(i18nDir, `${lang}.ts`);
+    const raw = readFileSync(filePath, 'utf8');
+    const objStart = raw.indexOf('{');
+    const objEnd = raw.lastIndexOf('};');
+    if (objStart < 0 || objEnd <= objStart) {
+      throw new Error(`pebble-i18n-namespaces: failed to locate dictionary object in ${filePath}`);
+    }
+    const objLiteral = raw.slice(objStart, objEnd + 1);
+    const fullDict = runInNewContext(`(${objLiteral})`, Object.create(null), {
+      filename: filePath,
+    }) as Record<string, string>;
+
+    const buckets = {} as Record<I18nNamespace, Record<string, string>>;
+    for (const ns of I18N_NAMESPACES) {
+      buckets[ns] = {};
+    }
+    const seen = new Set<string>();
+    for (const [key, value] of Object.entries(fullDict)) {
+      if (seen.has(key)) {
+        throw new Error(`pebble-i18n-namespaces: duplicate key "${key}" in ${lang}`);
+      }
+      seen.add(key);
+      const ns = classifyI18nKey(key);
+      buckets[ns][key] = value;
+    }
+
+    const totalSplit = I18N_NAMESPACES.reduce((sum, ns) => sum + Object.keys(buckets[ns]).length, 0);
+    if (totalSplit !== seen.size) {
+      throw new Error(`pebble-i18n-namespaces: key count mismatch for ${lang}: ${totalSplit} vs ${seen.size}`);
+    }
+
+    localeCache.set(lang, buckets);
+    return buckets;
+  }
+
+  return {
+    name: 'pebble-i18n-namespaces',
+    enforce: 'pre',
+    buildStart() {
+      localeCache.clear();
+    },
+    resolveId(source) {
+      if (source.startsWith(PREFIX)) {
+        return RESOLVED_PREFIX + source.slice(PREFIX.length);
+      }
+      return null;
+    },
+    load(id) {
+      if (!id.startsWith(RESOLVED_PREFIX)) return null;
+      const spec = id.slice(RESOLVED_PREFIX.length);
+      const slash = spec.indexOf('/');
+      if (slash <= 0 || slash >= spec.length - 1) {
+        throw new Error(`pebble-i18n-namespaces: invalid virtual module id "${spec}"`);
+      }
+      const lang = spec.slice(0, slash);
+      const ns = spec.slice(slash + 1) as I18nNamespace;
+      if (!(I18N_NAMESPACES as readonly string[]).includes(ns)) {
+        throw new Error(`pebble-i18n-namespaces: unknown namespace "${ns}"`);
+      }
+      const buckets = loadSplitLocale(lang);
+      return `export default ${JSON.stringify(buckets[ns])};\n`;
+    },
+  };
+}
+
 export default defineConfig({
   cacheDir: process.env.VITE_CACHE_DIR || 'node_modules/.vite',
   plugins: [
+    browserI18nNamespacesPlugin(),
     browserI18nAliasPlugin(),
     browserSyntaxHighlightAliasPlugin(),
     ...withPersistentReactBabelCache(

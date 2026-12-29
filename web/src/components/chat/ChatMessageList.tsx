@@ -16,7 +16,7 @@ import type {
   SettingsData,
   StageRef,
 } from '../../types';
-import { translate } from '../../lib/i18n';
+import { ensureI18nNamespaces, translate } from '../../lib/i18n';
 import type { LiveTurnState } from '../../lib/liveTurn';
 import { useLiveTurn, useLiveTurnMeta, type LiveTurnMeta } from '../../lib/liveTurnStore';
 import { prefersReducedMotion } from '../../lib/reducedMotion';
@@ -50,7 +50,7 @@ const QuestionCard = lazy(() =>
   import('../QuestionCard').then((m) => ({ default: m.QuestionCard }))
 );
 const SecretRequestCard = lazy(() =>
-  import('../SecretRequestCard').then((m) => ({ default: m.SecretRequestCard }))
+  Promise.all([import('../SecretRequestCard'), ensureI18nNamespaces(['vault'])]).then(([m]) => ({ default: m.SecretRequestCard }))
 );
 import { isSubBotLive, isSubBotRunning } from '../../lib/tasks';
 const loadLiveTurnCard = () => import('./LiveTurnCard').then((m) => ({ default: m.LiveTurnCard }));
@@ -61,10 +61,10 @@ const MessageContextMenu = lazy(() =>
 );
 import { CollabRow, MessageRow } from './MessageRow';
 const QueuedTray = lazy(() =>
-  import('./QueuedTray').then((m) => ({ default: m.QueuedTray }))
+  Promise.all([import('./QueuedTray'), ensureI18nNamespaces(['settings'])]).then(([m]) => ({ default: m.QueuedTray }))
 );
 const SubBotCard = lazy(() =>
-  import('./SubBotCard').then((m) => ({ default: m.SubBotCard }))
+  Promise.all([import('./SubBotCard'), ensureI18nNamespaces(['tasks'])]).then(([m]) => ({ default: m.SubBotCard }))
 );
 import { useSearchHighlight } from './useSearchHighlight';
 

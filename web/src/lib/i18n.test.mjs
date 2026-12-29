@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
-import { I18N, SUPPORTED_LANGS, getLangPref, resolveLang, setLangPref, translate } from './i18n.ts';
+import { fileURLToPath } from 'node:url';
+import {
+  I18N,
+  I18N_LAZY_NAMESPACES,
+  I18N_NAMESPACES,
+  SUPPORTED_LANGS,
+  ensureI18nNamespace,
+  ensureI18nNamespaces,
+  getI18nVersion,
+  getLangPref,
+  isI18nNamespaceLoaded,
+  resolveLang,
+  setLangPref,
+  subscribeI18n,
+  translate,
+} from './i18n.ts';
+import { classifyI18nKey } from './i18nNamespaces.ts';
 
 function stubGlobal(t, key, value) {
   const original = Object.getOwnPropertyDescriptor(globalThis, key);
@@ -121,6 +139,190 @@ test('getLangPref reads valid values and falls back to system on invalid or thro
   assert.equal(getLangPref(), 'system');
   stubGlobal(t, 'localStorage', { getItem() { throw new Error('storage disabled'); } });
   assert.equal(getLangPref(), 'system');
+});
+
+test('i18n namespaces exhaustively partition all 9 locales with zero omissions or duplicates', async () => {
+  const validSet = new Set(I18N_NAMESPACES);
+  const enCounts = new Map();
+
+  for (const loc of SUPPORTED_LANGS) {
+    const dict = I18N[loc];
+    const keys = Object.keys(dict);
+    const seen = new Set();
+    const counts = new Map();
+    for (const k of keys) {
+      assert.ok(!seen.has(k), `duplicate key ${k} in ${loc}`);
+      seen.add(k);
+      const ns = classifyI18nKey(k);
+      assert.ok(validSet.has(ns), `invalid namespace ${ns} for key ${k}`);
+      counts.set(ns, (counts.get(ns) || 0) + 1);
+    }
+    const total = [...counts.values()].reduce((a, b) => a + b, 0);
+    assert.equal(total, keys.length, `key count mismatch in ${loc}`);
+    if (loc === 'en') {
+      for (const [ns, c] of counts) enCounts.set(ns, c);
+      assert.ok(counts.get('core') > 0, 'core namespace must be non-empty');
+      for (const ns of I18N_LAZY_NAMESPACES) {
+        assert.ok((counts.get(ns) || 0) > 0, `lazy namespace ${ns} must be non-empty`);
+      }
+      assert.ok(counts.get('core') < keys.length * 0.4, `core should stay slim (${counts.get('core')}/${keys.length})`);
+    } else {
+      for (const ns of I18N_NAMESPACES) {
+        assert.equal(counts.get(ns) || 0, enCounts.get(ns) || 0, `namespace ${ns} mismatch between en and ${loc}`);
+      }
+    }
+  }
+
+  // Verify sync-mode runtime API compatibility
+  assert.equal(isI18nNamespaceLoaded('core', 'en'), true);
+  assert.equal(isI18nNamespaceLoaded('settings', 'en'), true);
+  await ensureI18nNamespace('settings', 'en');
+  await ensureI18nNamespaces(['vault', 'desktop'], 'zh-CN');
+  assert.equal(typeof getI18nVersion(), 'number');
+  const unsub = subscribeI18n(() => {});
+  unsub();
+});
+
+test('lan prefix boundary does not misclassify language keys into cluster', () => {
+  assert.equal(classifyI18nKey('language'), 'core');
+  assert.equal(classifyI18nKey('languageDesc'), 'core');
+  assert.equal(classifyI18nKey('lanJoinTitle'), 'cluster');
+  assert.equal(classifyI18nKey('lanApproveBtn'), 'cluster');
+});
+
+test('static cross-scan: entry and React.lazy loaders cover 100% of referenced i18n keys', () => {
+  const srcRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const enKeys = new Set(Object.keys(I18N.en));
+
+  function resolveLocalImport(fromFile, spec) {
+    if (!spec.startsWith('.')) return null;
+    const base = resolve(dirname(fromFile), spec.split('?')[0]);
+    const candidates = [
+      base,
+      `${base}.ts`,
+      `${base}.tsx`,
+      `${base}.js`,
+      `${base}.jsx`,
+      join(base, 'index.ts'),
+      join(base, 'index.tsx'),
+    ];
+    for (const c of candidates) {
+      if (existsSync(c) && statSync(c).isFile() && /\.(?:tsx?|jsx?)$/.test(c)) {
+        return c;
+      }
+    }
+    return null;
+  }
+
+  function extractStaticImports(code) {
+    const specs = [];
+    // Static ES imports & re-exports (skip type-only imports)
+    for (const m of code.matchAll(/\b(?:import|export)\s+(?!type\b)(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/g)) {
+      specs.push(m[1]);
+    }
+    return specs;
+  }
+
+  function extractKeyRefs(code) {
+    const keys = new Set();
+    // Direct calls: t('key') or translate(lang, 'key')
+    for (const m of code.matchAll(/\b(?:t|translate)\(\s*(?:[^,'"\n()]+,\s*)?['"]([A-Za-z0-9_]+)['"]/g)) {
+      if (enKeys.has(m[1])) keys.add(m[1]);
+    }
+    return keys;
+  }
+
+  function collectGraph(startFile, visited = new Set()) {
+    if (!startFile || visited.has(startFile)) return visited;
+    visited.add(startFile);
+    const code = readFileSync(startFile, 'utf8');
+    // Skip dynamic import targets (those are separate lazy boundaries)
+    for (const spec of extractStaticImports(code)) {
+      const target = resolveLocalImport(startFile, spec);
+      if (target && !target.includes('/lib/i18n/') && !target.endsWith('/lib/i18n.ts') && !target.endsWith('/lib/i18n.browser.ts')) {
+        collectGraph(target, visited);
+      }
+    }
+    return visited;
+  }
+
+  function collectAllSrcFiles(dir, out = []) {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (ent.name === 'i18n') continue;
+        collectAllSrcFiles(p, out);
+      } else if (/\.(?:tsx?|jsx?)$/.test(ent.name) && !ent.name.includes('.test.') && !ent.name.endsWith('.d.ts')) {
+        out.push(p);
+      }
+    }
+    return out;
+  }
+
+  // 1. Discover every lazy() loader across web/src that references ensureI18nNamespaces or bare import()
+  const lazyViolations = [];
+  const allFiles = collectAllSrcFiles(srcRoot);
+  const lazyWithNsRe = /lazy\(\s*\(\)\s*=>\s*Promise\.all\(\s*\[\s*import\(\s*['"]([^'"]+)['"]\s*\)\s*,\s*ensureI18nNamespaces\(\s*\[([^\]]*)\]\s*\)\s*\]\s*\)/g;
+  const bareLazyRe = /lazy\(\s*\(\)\s*=>\s*import\(\s*['"]([^'"]+)['"]\s*\)/g;
+
+  const checkedLazyTargets = new Map();
+  for (const file of allFiles) {
+    const code = readFileSync(file, 'utf8');
+    for (const m of code.matchAll(lazyWithNsRe)) {
+      const target = resolveLocalImport(file, m[1]);
+      if (!target) continue;
+      const declared = [...m[2].matchAll(/['"]([a-z]+)['"]/g)].map((x) => x[1]);
+      checkedLazyTargets.set(`${file} -> ${m[1]}`, { target, declared: new Set(['core', ...declared]) });
+    }
+    for (const m of code.matchAll(bareLazyRe)) {
+      const target = resolveLocalImport(file, m[1]);
+      if (!target) continue;
+      checkedLazyTargets.set(`${file} -> ${m[1]}`, { target, declared: new Set(['core']) });
+    }
+  }
+
+  for (const [label, { target, declared }] of checkedLazyTargets.entries()) {
+    const graph = collectGraph(target);
+    const missing = new Map();
+    for (const f of graph) {
+      const refs = extractKeyRefs(readFileSync(f, 'utf8'));
+      for (const k of refs) {
+        const ns = classifyI18nKey(k);
+        if (!declared.has(ns)) {
+          if (!missing.has(ns)) missing.set(ns, new Set());
+          missing.get(ns).add(k);
+        }
+      }
+    }
+    if (missing.size > 0) {
+      const relLabel = label.replace(`${srcRoot}/`, '');
+      const detail = [...missing.entries()]
+        .sort()
+        .map(([ns, ks]) => `${ns}=[${[...ks].sort().slice(0, 5).join(', ')}${ks.size > 5 ? ', ...' : ''}]`)
+        .join('; ');
+      lazyViolations.push(`${relLabel}: missing ${detail}`);
+    }
+  }
+
+  // 2. Check static entry graph starting from main.tsx
+  const entryGraph = collectGraph(join(srcRoot, 'main.tsx'));
+  const entryViolations = [];
+  for (const f of entryGraph) {
+    const refs = extractKeyRefs(readFileSync(f, 'utf8'));
+    const bad = [...refs].filter((k) => classifyI18nKey(k) !== 'core').sort();
+    if (bad.length > 0) {
+      entryViolations.push(`${f.replace(`${srcRoot}/`, '')}: ${bad.map((k) => `${k}(${classifyI18nKey(k)})`).join(', ')}`);
+    }
+  }
+
+  const errors = [];
+  if (entryViolations.length > 0) {
+    errors.push(`Entry chunk references non-core i18n keys:\n  - ${entryViolations.join('\n  - ')}`);
+  }
+  if (lazyViolations.length > 0) {
+    errors.push(`React.lazy loaders missing i18n namespaces:\n  - ${lazyViolations.join('\n  - ')}`);
+  }
+  assert.equal(errors.length, 0, errors.join('\n\n'));
 });
 
 test('setLangPref updates storage and document lang for explicit and system preferences', (t) => {
