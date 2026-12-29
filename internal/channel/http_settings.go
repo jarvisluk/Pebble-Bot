@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"cmp"
 	"context"
@@ -45,9 +46,11 @@ func (p *settingsSessionContextPatch) UnmarshalJSON(data []byte) error {
 }
 
 type settingsNodePatch struct {
-	Name           *string `json:"name,omitempty"`
-	PriorityTier   *string `json:"priorityTier,omitempty"`
-	PriorityWeight *int    `json:"priorityWeight,omitempty"`
+	Name              *string   `json:"name,omitempty"`
+	PriorityTier      *string   `json:"priorityTier,omitempty"`
+	PriorityWeight    *int      `json:"priorityWeight,omitempty"`
+	Permissions       *[]string `json:"permissions,omitempty"`
+	MaxPermissionMode *string   `json:"maxPermissionMode,omitempty"`
 }
 type settingsDesktopPatch struct {
 	AllowPeerView    *bool `json:"allowPeerView,omitempty"`
@@ -61,8 +64,9 @@ type settingsBody struct {
 	PinnedBots             *[]string                       `json:"pinnedBots,omitempty"`
 	DefaultHarness         *string                         `json:"defaultHarness,omitempty"`
 	CustomHarnesses        *[]config.CustomHarnessConfig   `json:"customHarnesses,omitempty"`
-	DefaultPermissionMode  *string                         `json:"defaultPermissionMode,omitempty"`
-	DefaultRunningSendMode *string                         `json:"defaultRunningSendMode,omitempty"`
+	DefaultPermissionMode      *string                         `json:"defaultPermissionMode,omitempty"`
+	DefaultRunningSendMode     *string                         `json:"defaultRunningSendMode,omitempty"`
+	CoordinatorCanApprove      *bool                           `json:"coordinatorCanApprove,omitempty"`
 	DefaultTimezone            *string                         `json:"defaultTimezone,omitempty"`
 	MigrateFromTimezone        *string                         `json:"migrateFromTimezone,omitempty"`
 	SyncPinnedRoutines         *string                         `json:"syncPinnedRoutines,omitempty"`
@@ -444,8 +448,9 @@ type settingsResponseDTO struct {
 	VoiceASR               hub.RedactedVoiceASRConfig        `json:"voiceAsr"`
 	DefaultHarness         string                            `json:"defaultHarness"`
 	CustomHarnesses        []config.CustomHarnessConfig      `json:"customHarnesses"`
-	DefaultPermissionMode  string                            `json:"defaultPermissionMode"`
-	DefaultRunningSendMode string                            `json:"defaultRunningSendMode"`
+	DefaultPermissionMode      string                            `json:"defaultPermissionMode"`
+	DefaultRunningSendMode     string                            `json:"defaultRunningSendMode"`
+	CoordinatorCanApprove      bool                              `json:"coordinatorCanApprove"`
 	DefaultTimezone            string                            `json:"defaultTimezone"`
 	DefaultTimezoneUpdatedAt   string                            `json:"defaultTimezoneUpdatedAt,omitempty"`
 	RoutineTimezones           hub.RoutineTimezoneSummary        `json:"routineTimezones"`
@@ -554,8 +559,9 @@ func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Re
 		VoiceASR:               s.hub.VoiceASRConfig(),
 		DefaultHarness:         s.hub.DefaultHarness(),
 		CustomHarnesses:        s.hub.CustomHarnesses(),
-		DefaultPermissionMode:  s.hub.DefaultPermissionMode(),
-		DefaultRunningSendMode: s.hub.DefaultRunningSendMode(),
+		DefaultPermissionMode:      s.hub.DefaultPermissionMode(),
+		DefaultRunningSendMode:     s.hub.DefaultRunningSendMode(),
+		CoordinatorCanApprove:      s.hub.CoordinatorCanApprove(),
 		DefaultTimezone:            s.hub.DefaultTimezone(),
 		DefaultTimezoneUpdatedAt:   s.hub.DefaultTimezoneUpdatedAt(),
 		RoutineTimezones:           s.hub.RoutineTimezoneSummary(),
@@ -618,6 +624,9 @@ func settingsPatchFields(body settingsBody) []string {
 	}
 	if body.DefaultRunningSendMode != nil {
 		fields = append(fields, "defaultRunningSendMode")
+	}
+	if body.CoordinatorCanApprove != nil {
+		fields = append(fields, "coordinatorCanApprove")
 	}
 	if body.DefaultTimezone != nil {
 		fields = append(fields, "defaultTimezone")
@@ -725,6 +734,15 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		writeForbidden(w, "primary_bot_reassign_forbidden", "only Chief (Primary Bot) or an admin/owner token can reassign primaryBotId")
 		return
 	}
+	if body.CoordinatorCanApprove != nil && !canPrincipalProxyPeer(p) {
+		writeForbidden(w, "approval_permission_required", "only an administrator or full-access device can change global coordinatorCanApprove")
+		return
+	}
+	hasDeviceGatePatch := body.Desktop != nil || body.Intranet != nil || (body.Node != nil && (body.Node.PriorityTier != nil || body.Node.PriorityWeight != nil || body.Node.Permissions != nil || body.Node.MaxPermissionMode != nil))
+	if hasDeviceGatePatch && !canPrincipalProxyPeer(p) {
+		writeForbidden(w, "device_gate_admin_required", "only an administrator or full-access device can change device gates")
+		return
+	}
 	if body.CustomHarnesses != nil {
 		if _, err := config.NormalizeCustomHarnesses(*body.CustomHarnesses, harness.BuiltinHarnessIDs()); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -753,7 +771,7 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			nextDefaultHarness = trimmed
 		} else {
-			nextDefaultHarness = "opencode"
+			nextDefaultHarness = s.hub.EffectiveDetectedDefaultHarness()
 		}
 	}
 	curDefaultModel, curPerHarness := s.hub.DefaultModelsSnapshot()
@@ -769,6 +787,7 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	for k, v := range curPerHarness {
 		nextPerHarness[k] = v
 	}
+	syncModelsOnHarnessSwitch := false
 	if body.DefaultModels != nil {
 		nextPerHarness = make(map[string]string, len(body.DefaultModels))
 		for _, k := range sortedMapKeys(body.DefaultModels) {
@@ -802,6 +821,32 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 				delete(nextPerHarness, k)
 			} else {
 				nextPerHarness[k] = v
+			}
+		}
+		if body.DefaultModel == nil {
+			if rawCur, patched := body.DefaultModelsPatch[nextDefaultHarness]; patched {
+				nextDefaultModel = strings.TrimSpace(rawCur)
+			} else if body.DefaultHarness != nil && !strings.EqualFold(curDefaultHarness, nextDefaultHarness) {
+				nextDefaultModel = nextPerHarness[nextDefaultHarness]
+			}
+		}
+	} else if body.DefaultHarness != nil && body.DefaultModel == nil {
+		if curDefaultHarness != "" && !strings.EqualFold(curDefaultHarness, nextDefaultHarness) {
+			if nextPerHarness[curDefaultHarness] == "" && curDefaultModel != "" {
+				oldCfg := &config.HubConfig{DefaultHarness: curDefaultHarness, DefaultModel: curDefaultModel}
+				if oldCfg.DefaultModelFor(curDefaultHarness) != "" {
+					nextPerHarness[curDefaultHarness] = curDefaultModel
+				}
+			}
+			nextDefaultModel = nextPerHarness[nextDefaultHarness]
+			syncModelsOnHarnessSwitch = true
+		}
+	} else if body.DefaultModel != nil && body.DefaultModels == nil && body.DefaultModelsPatch == nil {
+		if nextDefaultHarness != "" {
+			if nextDefaultModel == "" {
+				delete(nextPerHarness, nextDefaultHarness)
+			} else {
+				nextPerHarness[nextDefaultHarness] = nextDefaultModel
 			}
 		}
 	}
@@ -893,6 +938,18 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if body.Node.Permissions != nil {
+			if _, err := node.ValidatePermissionsList(*body.Node.Permissions); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		if body.Node.MaxPermissionMode != nil {
+			if _, err := config.NormalizePermissionMode(*body.Node.MaxPermissionMode); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
 	}
 	if queryBool(r, "validate") {
 		vctx, vcancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -969,7 +1026,7 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if queryBool(r, "dryRun") {
-		writeJSON(w, http.StatusOK, map[string]any{"dryRun": true, "valid": true, "primaryBotId": nextPrimaryBotID, "defaultHarness": nextDefaultHarness, "defaultModel": nextDefaultModel, "defaultModels": nextPerHarness, "desktopHarness": nextDeskHarness, "desktopModel": nextDeskModel, "subagentHarness": nextSubHarness, "subagentModel": nextSubModel, "affectedBots": s.hub.PreviewDefaultModelsImpact(nextDefaultModel, nextPerHarness)})
+		writeJSON(w, http.StatusOK, map[string]any{"dryRun": true, "valid": true, "primaryBotId": nextPrimaryBotID, "defaultHarness": nextDefaultHarness, "defaultModel": nextDefaultModel, "defaultModels": nextPerHarness, "desktopHarness": nextDeskHarness, "desktopModel": nextDeskModel, "subagentHarness": nextSubHarness, "subagentModel": nextSubModel, "affectedBots": s.hub.PreviewDefaultModelsImpactForHarness(nextDefaultHarness, nextDefaultModel, nextPerHarness)})
 		return
 	}
 	if p.Kind == principalScoped && !p.IsChief {
@@ -1030,7 +1087,14 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if body.DefaultHarness != nil {
+	updateModels := body.DefaultModel != nil || body.DefaultModels != nil || body.DefaultModelsPatch != nil || syncModelsOnHarnessSwitch
+	if body.DefaultHarness != nil && updateModels {
+		if err := s.hub.SetDefaultHarnessAndModels(*body.DefaultHarness, nextDefaultModel, nextPerHarness); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		updateModels = false
+	} else if body.DefaultHarness != nil {
 		if err := s.hub.SetDefaultHarness(*body.DefaultHarness); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -1044,6 +1108,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.DefaultRunningSendMode != nil {
 		if err := s.hub.SetDefaultRunningSendMode(*body.DefaultRunningSendMode); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if body.CoordinatorCanApprove != nil {
+		if err := s.hub.SetCoordinatorCanApprove(*body.CoordinatorCanApprove); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -1114,7 +1184,7 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if body.DefaultModel != nil || body.DefaultModels != nil || body.DefaultModelsPatch != nil {
+	if updateModels {
 		if err := s.hub.SetDefaultModels(nextDefaultModel, nextPerHarness); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -1161,6 +1231,20 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
+		if body.Node.Permissions != nil {
+			if err := s.hub.SetNodePermissions(*body.Node.Permissions); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		if body.Node.MaxPermissionMode != nil {
+			if err := s.hub.SetNodeMaxPermissionMode(*body.Node.MaxPermissionMode); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		s.hub.BroadcastEvent("settings_changed", "", map[string]any{"section": "node"})
+		s.wakeFleetHeartbeat()
 	}
 	if body.Desktop != nil {
 		if _, err := s.hub.SetDesktopSharing(body.Desktop.AllowPeerView, body.Desktop.AllowPeerControl); err != nil {

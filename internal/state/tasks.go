@@ -12,7 +12,7 @@ import (
 const TaskKindWorker, TaskKindRoutine, TaskKindDesktop, TaskIsolationCurrent, TaskIsolationWorktree, TaskIsolationTempDir, TaskStatusQueued, TaskStatusRunning, TaskStatusWaiting, TaskStatusPausedQuota, TaskStatusWaitingApproval, TaskStatusWaitingQuestion = "worker", "routine", "desktop", "current", "worktree", "temp_dir", "queued", "running", "waiting", "paused_quota", "waiting_approval", "waiting_question"
 const TaskStatusWaitingSecret, TaskStatusWaitingTakeover, TaskStatusWaitingConfirm, TaskStatusCompleted, TaskStatusFailed, TaskStatusCancelled, TaskRoleWorker, TaskRoleVerifier, TaskRoleReviewer, TaskDeliveryWake, TaskDeliveryReceipt, TaskDeliverySilent, TaskReplyDeliveryRecord = "waiting_secret", "waiting_takeover", "waiting_confirm", "completed", "failed", "cancelled", "worker", "verifier", "reviewer", "wake", "receipt", "silent", "record"
 const TaskRecoveryAutoResumed, TaskRecoveryNeedsConfirm, TaskRecoveryDeviceOffline = "auto_resumed", "needs_confirm", "device_offline"
-const TaskReplyDeliveryWake, TaskEventStatus, TaskEventChunk, TaskEventToolUse, TaskEventMessage, TaskEventApproval, TaskEventQuestion, TaskEventSecret, TaskEventTakeover, TaskEventError, TaskEventNotice = "wake", "status", "chunk", "tool_use", "message", "approval", "question", "secret", "takeover", "error", "notice"
+const TaskReplyDeliveryWake, TaskEventStatus, TaskEventChunk, TaskEventToolUse, TaskEventMessage, TaskEventApproval, TaskEventQuestion, TaskEventSecret, TaskEventTakeover, TaskEventError, TaskEventNotice, TaskEventPermissionClamped = "wake", "status", "chunk", "tool_use", "message", "approval", "question", "secret", "takeover", "error", "notice", "permission_clamped"
 
 var ErrTaskNotFound = errors.New("task not found")
 
@@ -24,18 +24,27 @@ type TaskPlacementView struct {
 	TargetDeviceName string `json:"targetDeviceName,omitempty"`
 	Reason           string `json:"reason,omitempty"`
 }
+type PermissionClampInfo struct {
+	RequestedMode string `json:"requestedMode"`
+	EffectiveMode string `json:"effectiveMode"`
+	CeilingMode   string `json:"ceilingMode"`
+	DeviceID      string `json:"deviceId,omitempty"`
+	DeviceName    string `json:"deviceName,omitempty"`
+	Reason        string `json:"reason"`
+}
 type BotTask struct {
-	ID                      string             `json:"id"`
-	BotID                   string             `json:"botId"`
-	Kind                    string             `json:"kind"`
-	Title                   string             `json:"title,omitempty"`
-	Prompt                  string             `json:"prompt"`
-	Status                  string             `json:"status"`
-	DeviceID                string             `json:"deviceId"`
-	Placement               *TaskPlacementView `json:"placement,omitempty"`
-	Harness                 string             `json:"harness,omitempty"`
-	Model                   string             `json:"model,omitempty"`
-	PermissionMode          string             `json:"permissionMode,omitempty"`
+	ID                      string               `json:"id"`
+	BotID                   string               `json:"botId"`
+	Kind                    string               `json:"kind"`
+	Title                   string               `json:"title,omitempty"`
+	Prompt                  string               `json:"prompt"`
+	Status                  string               `json:"status"`
+	DeviceID                string               `json:"deviceId"`
+	Placement               *TaskPlacementView   `json:"placement,omitempty"`
+	Harness                 string               `json:"harness,omitempty"`
+	Model                   string               `json:"model,omitempty"`
+	PermissionMode          string               `json:"permissionMode,omitempty"`
+	PermissionClamp         *PermissionClampInfo `json:"permissionClamp,omitempty"`
 	Workdir                 string             `json:"workdir,omitempty"`
 	WorkspaceID             string             `json:"workspaceId,omitempty"`
 	ProjectID               string             `json:"projectId,omitempty"`
@@ -165,6 +174,10 @@ func cloneBotTask(t BotTask) BotTask {
 		cp := *t.Placement
 		t.Placement = &cp
 	}
+	if t.PermissionClamp != nil {
+		cp := *t.PermissionClamp
+		t.PermissionClamp = &cp
+	}
 	return t
 }
 func cloneBotTasks(in []BotTask) []BotTask {
@@ -173,15 +186,18 @@ func cloneBotTasks(in []BotTask) []BotTask {
 	}
 	out := make([]BotTask, len(in))
 	copy(out, in)
-	var strCount, queuedCount, placementCount int
+	var strCount, queuedCount, placementCount, clampCount int
 	for i := range out {
 		strCount += len(out[i].DependsOn) + len(out[i].Tools)
 		queuedCount += len(out[i].QueuedItems)
 		if out[i].Placement != nil {
 			placementCount++
 		}
+		if out[i].PermissionClamp != nil {
+			clampCount++
+		}
 	}
-	if strCount == 0 && queuedCount == 0 && placementCount == 0 {
+	if strCount == 0 && queuedCount == 0 && placementCount == 0 && clampCount == 0 {
 		return out
 	}
 	var strSlab []string
@@ -196,7 +212,11 @@ func cloneBotTasks(in []BotTask) []BotTask {
 	if placementCount > 0 {
 		placementSlab = make([]TaskPlacementView, placementCount)
 	}
-	strOff, queuedOff, placementOff := 0, 0, 0
+	var clampSlab []PermissionClampInfo
+	if clampCount > 0 {
+		clampSlab = make([]PermissionClampInfo, clampCount)
+	}
+	strOff, queuedOff, placementOff, clampOff := 0, 0, 0, 0
 	for i := range out {
 		if n := len(out[i].DependsOn); n > 0 {
 			cp := strSlab[strOff : strOff+n : strOff+n]
@@ -221,6 +241,11 @@ func cloneBotTasks(in []BotTask) []BotTask {
 			out[i].Placement = &placementSlab[placementOff]
 			placementOff++
 		}
+		if out[i].PermissionClamp != nil {
+			clampSlab[clampOff] = *out[i].PermissionClamp
+			out[i].PermissionClamp = &clampSlab[clampOff]
+			clampOff++
+		}
 	}
 	return out
 }
@@ -233,7 +258,7 @@ const botTaskSelectCols = `
   slot_key, runtime_session_id, output, error, tools_json, duration_ms, cost_usd,
   input_tokens, output_tokens, last_context_tokens, last_context_window_tokens,
   created_at, started_at, finished_at, injected_at,
-  last_progress_at, current_action, stalled_at, stall_alert_card_id, recovery_state, recovery_summary
+  last_progress_at, current_action, stalled_at, stall_alert_card_id, recovery_state, recovery_summary, permission_clamp_json
 `
 const botTaskUpdateSetSQL = `
 	title = ?, prompt = ?, status = ?, device_id = ?, harness = ?, model = ?,
@@ -244,11 +269,31 @@ const botTaskUpdateSetSQL = `
 	output = ?, error = ?, tools_json = ?, duration_ms = ?, cost_usd = ?,
 	input_tokens = ?, output_tokens = ?, last_context_tokens = ?, last_context_window_tokens = ?,
 	started_at = ?, finished_at = ?, injected_at = ?,
-	last_progress_at = ?, current_action = ?, stalled_at = ?, stall_alert_card_id = ?, recovery_state = ?, recovery_summary = ?
+	last_progress_at = ?, current_action = ?, stalled_at = ?, stall_alert_card_id = ?, recovery_state = ?, recovery_summary = ?, permission_clamp_json = ?
 `
 
+func encodePermissionClampJSON(c *PermissionClampInfo) string {
+	if c == nil {
+		return ""
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+func decodePermissionClampJSON(raw string) *PermissionClampInfo {
+	if raw == "" || raw == "null" || raw == "{}" {
+		return nil
+	}
+	var out PermissionClampInfo
+	if json.Unmarshal([]byte(raw), &out) != nil || (out.EffectiveMode == "" && out.RequestedMode == "") {
+		return nil
+	}
+	return &out
+}
 func botTaskUpdateArgs(t BotTask) []any {
-	return []any{t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, t.RuntimeSessionID, t.Output, t.Error, encodeStringSliceJSON(t.Tools), t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.StartedAt, t.FinishedAt, t.InjectedAt, t.LastProgressAt, t.CurrentAction, t.StalledAt, t.StallAlertCardID, t.RecoveryState, t.RecoverySummary}
+	return []any{t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, t.RuntimeSessionID, t.Output, t.Error, encodeStringSliceJSON(t.Tools), t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.StartedAt, t.FinishedAt, t.InjectedAt, t.LastProgressAt, t.CurrentAction, t.StalledAt, t.StallAlertCardID, t.RecoveryState, t.RecoverySummary, encodePermissionClampJSON(t.PermissionClamp)}
 }
 func IsTaskTerminalStatus(status string) bool {
 	switch status {
@@ -280,12 +325,13 @@ func decodeStringSliceJSON(raw string) []string {
 }
 func scanBotTaskRow(scanner rowScanner) (BotTask, error) {
 	var t BotTask
-	var depsJSON, toolsJSON string
-	if err := scanner.Scan(&t.ID, &t.BotID, &t.Kind, &t.Title, &t.Prompt, &t.Status, &t.DeviceID, &t.Harness, &t.Model, &t.PermissionMode, &t.Workdir, &t.WorkspaceID, &t.ProjectID, &t.Isolation, &t.WorktreeBranch, &t.WorktreePath, &t.CheckpointRef, &t.BaseRef, &t.RippleID, &t.Alias, &t.Role, &t.GroupName, &t.LastReadSeq, &t.ForkedFrom, &t.DispatchSeq, &t.Delivery, &t.ReplyToBotID, &t.ReplyDelivery, &depsJSON, &t.ParentTaskID, &t.RoutineID, &t.RoutineName, &t.Trigger, &t.SlotKey, &t.RuntimeSessionID, &t.Output, &t.Error, &toolsJSON, &t.DurationMs, &t.CostUSD, &t.InputTokens, &t.OutputTokens, &t.LastContextTokens, &t.LastContextWindowTokens, &t.CreatedAt, &t.StartedAt, &t.FinishedAt, &t.InjectedAt, &t.LastProgressAt, &t.CurrentAction, &t.StalledAt, &t.StallAlertCardID, &t.RecoveryState, &t.RecoverySummary); err != nil {
+	var depsJSON, toolsJSON, clampJSON string
+	if err := scanner.Scan(&t.ID, &t.BotID, &t.Kind, &t.Title, &t.Prompt, &t.Status, &t.DeviceID, &t.Harness, &t.Model, &t.PermissionMode, &t.Workdir, &t.WorkspaceID, &t.ProjectID, &t.Isolation, &t.WorktreeBranch, &t.WorktreePath, &t.CheckpointRef, &t.BaseRef, &t.RippleID, &t.Alias, &t.Role, &t.GroupName, &t.LastReadSeq, &t.ForkedFrom, &t.DispatchSeq, &t.Delivery, &t.ReplyToBotID, &t.ReplyDelivery, &depsJSON, &t.ParentTaskID, &t.RoutineID, &t.RoutineName, &t.Trigger, &t.SlotKey, &t.RuntimeSessionID, &t.Output, &t.Error, &toolsJSON, &t.DurationMs, &t.CostUSD, &t.InputTokens, &t.OutputTokens, &t.LastContextTokens, &t.LastContextWindowTokens, &t.CreatedAt, &t.StartedAt, &t.FinishedAt, &t.InjectedAt, &t.LastProgressAt, &t.CurrentAction, &t.StalledAt, &t.StallAlertCardID, &t.RecoveryState, &t.RecoverySummary, &clampJSON); err != nil {
 		return BotTask{}, err
 	}
 	t.DependsOn = decodeStringSliceJSON(depsJSON)
 	t.Tools = decodeStringSliceJSON(toolsJSON)
+	t.PermissionClamp = decodePermissionClampJSON(clampJSON)
 	return t, nil
 }
 func (s *Store) CreateBotTask(t BotTask) (BotTask, error) {
@@ -305,22 +351,23 @@ func (s *Store) CreateBotTask(t BotTask) (BotTask, error) {
 		t.CreatedAt = NormalizeTimestampUTC(t.CreatedAt)
 	}
 	t.CostUSD = roundCost(t.CostUSD)
+	clampJSON := encodePermissionClampJSON(t.PermissionClamp)
 	var err error
 	if st := s.getLazyStmt(lazyStmtCreateBotTask); st != nil {
 		_, err = st.Exec(
 			t.ID, t.BotID, t.Kind, t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.DispatchSeq, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, encodeStringSliceJSON(t.DependsOn), t.ParentTaskID, t.RoutineID, t.RoutineName, t.Trigger, t.SlotKey, t.RuntimeSessionID, t.Output, t.Error, encodeStringSliceJSON(t.Tools), t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.CreatedAt,
 			t.StartedAt, t.FinishedAt, t.InjectedAt,
-			t.LastProgressAt, t.CurrentAction, t.StalledAt, t.StallAlertCardID, t.RecoveryState, t.RecoverySummary,
+			t.LastProgressAt, t.CurrentAction, t.StalledAt, t.StallAlertCardID, t.RecoveryState, t.RecoverySummary, clampJSON,
 		)
 	} else {
 		_, err = s.db.Exec(
 			`
 			INSERT INTO bot_tasks(`+botTaskSelectCols+`)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`,
 			t.ID, t.BotID, t.Kind, t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.DispatchSeq, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, encodeStringSliceJSON(t.DependsOn), t.ParentTaskID, t.RoutineID, t.RoutineName, t.Trigger, t.SlotKey, t.RuntimeSessionID, t.Output, t.Error, encodeStringSliceJSON(t.Tools), t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.CreatedAt,
 			t.StartedAt, t.FinishedAt, t.InjectedAt,
-			t.LastProgressAt, t.CurrentAction, t.StalledAt, t.StallAlertCardID, t.RecoveryState, t.RecoverySummary,
+			t.LastProgressAt, t.CurrentAction, t.StalledAt, t.StallAlertCardID, t.RecoveryState, t.RecoverySummary, clampJSON,
 		)
 	}
 	zzIf(err == nil, func() { s.bumpTaskVersion() })
@@ -367,7 +414,7 @@ func (s *Store) UpdateBotTask(t BotTask) error {
 	)
 	if st := s.getLazyStmt(lazyStmtUpdateBotTask); st != nil {
 		res, err = st.Exec(
-			t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, t.RuntimeSessionID, t.Output, t.Error, toolsJSON, t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.StartedAt, t.FinishedAt, t.InjectedAt, t.LastProgressAt, t.CurrentAction, t.StalledAt, t.StallAlertCardID, t.RecoveryState, t.RecoverySummary, t.ID,
+			t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, t.RuntimeSessionID, t.Output, t.Error, toolsJSON, t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.StartedAt, t.FinishedAt, t.InjectedAt, t.LastProgressAt, t.CurrentAction, t.StalledAt, t.StallAlertCardID, t.RecoveryState, t.RecoverySummary, encodePermissionClampJSON(t.PermissionClamp), t.ID,
 		)
 	} else {
 		args := append(botTaskUpdateArgs(t), t.ID)
@@ -643,7 +690,7 @@ func (s *Store) UpdateBotTaskFenced(t BotTask, expectedDispatchSeq int64) (bool,
 	)
 	if st := s.getLazyStmt(lazyStmtUpdateBotTaskFenced); st != nil {
 		res, err = st.Exec(
-			t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, t.RuntimeSessionID, t.Output, t.Error, toolsJSON, t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.StartedAt, t.FinishedAt, t.InjectedAt, t.LastProgressAt, t.CurrentAction, t.StalledAt, t.StallAlertCardID, t.RecoveryState, t.RecoverySummary, t.ID, expectedDispatchSeq,
+			t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, t.RuntimeSessionID, t.Output, t.Error, toolsJSON, t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.StartedAt, t.FinishedAt, t.InjectedAt, t.LastProgressAt, t.CurrentAction, t.StalledAt, t.StallAlertCardID, t.RecoveryState, t.RecoverySummary, encodePermissionClampJSON(t.PermissionClamp), t.ID, expectedDispatchSeq,
 		)
 	} else {
 		args := append(botTaskUpdateArgs(t), t.ID, expectedDispatchSeq)

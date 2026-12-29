@@ -677,10 +677,9 @@ func TestFix8_PreExpiryWarmAndAutoRotateFallbackToBinding(t *testing.T) {
 			},
 		}
 		sc := &config.SessionContextConfig{
-			AutoRotate:           boolPtrAC(true),
-			PreExpiryWarmCompact: boolPtrAC(true),
-			MinRotateTokens:      24000,
-			FallbackTTLSec:       300,
+			AutoRotate:      boolPtrAC(true),
+			MinRotateTokens: 24000,
+			FallbackTTLSec:  300,
 		}
 		h, clock, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
 

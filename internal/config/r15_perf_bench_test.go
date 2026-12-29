@@ -27,7 +27,6 @@ func makeR15BenchConfigAndBundle(numBots, numProjects int) (*HubConfig, Portable
 		SessionContext: &SessionContextConfig{
 			AutoRotate:           boolPtrR15(true),
 			HarnessAutoRotate:    map[string]bool{"codex": true, "claude": false},
-			PreExpiryWarmCompact: boolPtrR15(true),
 			RecentMessages:       intPtrR15(12),
 			HarnessDefaultTTLSec: map[string]int{"codex": 300, "claude": 300},
 			UpdatedAt:            "2026-12-18T01:00:00Z",

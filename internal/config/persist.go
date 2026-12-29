@@ -839,3 +839,86 @@ func MigrateGlobalPermissionMode(cfg *HubConfig) (bool, error) {
 	}
 	return true, nil
 }
+
+// MigrateGlobalModelHarness performs the idempotent one-time migration that
+// converts legacy bots whose raw harness matches the current global default
+// harness (and whose model is empty or matches that harness's global default
+// model) into inherited bots (harness: "", HarnessInherited: true), and
+// converts bots whose raw model matches their effective harness's global
+// default model into model-inherited bots (model: "", ModelInherited: true).
+// Bots with an explicit custom model differing from defM keep their explicit
+// harness so future global harness switches cannot break them.
+func MigrateGlobalModelHarness(cfg *HubConfig, effDefaultHarness string) (bool, error) {
+	if cfg == nil || cfg.GlobalModelHarnessMigrated {
+		return false, nil
+	}
+	defH := strings.TrimSpace(effDefaultHarness)
+	if defH == "" {
+		defH = cfg.EffectiveDefaultHarness()
+	}
+	tmpCfg := *cfg
+	tmpCfg.DefaultHarness = defH
+	defM := strings.TrimSpace(tmpCfg.DefaultModelFor(defH))
+	for i := range cfg.Bots {
+		b := &cfg.Bots[i]
+		rawH := strings.TrimSpace(b.Harness)
+		rawM := strings.TrimSpace(b.Model)
+		if b.HarnessInherited || rawH == "" {
+			b.Harness = ""
+			b.HarnessInherited = true
+		} else if strings.EqualFold(rawH, defH) && (b.ModelInherited || rawM == "" || strings.EqualFold(rawM, defM)) {
+			b.Harness = ""
+			b.HarnessInherited = true
+		}
+		effBotH := rawH
+		if b.HarnessInherited || effBotH == "" {
+			effBotH = defH
+		}
+		defBotM := strings.TrimSpace(tmpCfg.DefaultModelFor(effBotH))
+		if b.ModelInherited || rawM == "" {
+			b.Model = ""
+			b.ModelInherited = true
+		} else if defBotM != "" && strings.EqualFold(rawM, defBotM) {
+			b.Model = ""
+			b.ModelInherited = true
+		}
+	}
+	cfg.GlobalModelHarnessMigrated = true
+	if cfgPath := strings.TrimSpace(cfg.ConfigPath); cfgPath != "" && !strings.HasSuffix(cfgPath, "bots.example.json") {
+		if err := UpdateRaw(cfg, func(raw *HubConfig) error {
+			if raw.GlobalModelHarnessMigrated {
+				return nil
+			}
+			rawDefH := strings.TrimSpace(effDefaultHarness)
+			if rawDefH == "" {
+				rawDefH = raw.EffectiveDefaultHarness()
+			}
+			rawTmp := *raw
+			rawTmp.DefaultHarness = rawDefH
+			rawDefM := strings.TrimSpace(rawTmp.DefaultModelFor(rawDefH))
+			for i := range raw.Bots {
+				rb := &raw.Bots[i]
+				rawH := strings.TrimSpace(rb.Harness)
+				rawM := strings.TrimSpace(rb.Model)
+				inheritedH := rawH == ""
+				if !inheritedH && strings.EqualFold(rawH, rawDefH) && (rawM == "" || strings.EqualFold(rawM, rawDefM)) {
+					rb.Harness = ""
+					inheritedH = true
+				}
+				effBotH := rawH
+				if inheritedH || effBotH == "" {
+					effBotH = rawDefH
+				}
+				rawDefBotM := strings.TrimSpace(rawTmp.DefaultModelFor(effBotH))
+				if rawM != "" && rawDefBotM != "" && strings.EqualFold(rawM, rawDefBotM) {
+					rb.Model = ""
+				}
+			}
+			raw.GlobalModelHarnessMigrated = true
+			return nil
+		}); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
+}

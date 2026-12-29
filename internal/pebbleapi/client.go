@@ -171,10 +171,16 @@ func (c *Client) LiveCoordinatorCanApprove(ctx context.Context) bool {
 		return fallback
 	}
 	var doc struct {
-		CoordinatorCanApprove *bool `json:"coordinatorCanApprove"`
+		CoordinatorCanApprove          *bool `json:"coordinatorCanApprove"`
+		EffectiveCoordinatorCanApprove *bool `json:"effectiveCoordinatorCanApprove"`
 	}
-	if json.Unmarshal(body, &doc) == nil && doc.CoordinatorCanApprove != nil {
-		return *doc.CoordinatorCanApprove
+	if json.Unmarshal(body, &doc) == nil {
+		if doc.EffectiveCoordinatorCanApprove != nil {
+			return *doc.EffectiveCoordinatorCanApprove
+		}
+		if doc.CoordinatorCanApprove != nil {
+			return *doc.CoordinatorCanApprove
+		}
 	}
 	return fallback
 }

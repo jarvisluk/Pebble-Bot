@@ -80,7 +80,7 @@ func (s *HTTPServer) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped || p.IsChief {
 		if !p.CanManageBots || p.TaskID != "" {
 			writeForbidden(w, "chief_or_admin_required", "creating bots requires Chief (Primary Bot) or admin/owner privileges")
 			return
@@ -918,7 +918,7 @@ func (s *HTTPServer) handleValidateBot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, preview)
 }
 func summarizeBotUpdateFields(upd hub.BotUpdate) []string {
-	var buf [24]string
+	var buf [28]string
 	n := 0
 	if upd.AllowedProjects != nil {
 		buf[n] = "allowedProjects"
@@ -930,6 +930,10 @@ func summarizeBotUpdateFields(upd hub.BotUpdate) []string {
 	}
 	if upd.BrowserMode != nil {
 		buf[n] = "browserMode"
+		n++
+	}
+	if upd.ClearCoordinatorCanApprove {
+		buf[n] = "clearCoordinatorCanApprove"
 		n++
 	}
 	if upd.ClearSessionContext {
@@ -1031,16 +1035,18 @@ func (s *HTTPServer) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 	}
 	botID := r.PathValue("id")
 	p := authPrincipalFromRequest(r)
-	if p.Kind == principalScoped {
+	if p.Kind == principalScoped || p.IsChief {
 		if p.TaskID != "" || p.BotID == "" {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "updating bots is restricted to coordinator sessions"})
 			return
 		}
-		if targetBot, ok := s.hub.GetBot(botID); ok && targetBot.PrivateSessions && botID != p.BotID {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot modify a private bot"})
-			return
+		if !p.IsChief {
+			if targetBot, ok := s.hub.GetBot(botID); ok && targetBot.PrivateSessions && botID != p.BotID {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot modify a private bot"})
+				return
+			}
 		}
-		if upd.CoordinatorCanApprove != nil && *upd.CoordinatorCanApprove && !p.CanApprove {
+		if (upd.CoordinatorCanApprove != nil && *upd.CoordinatorCanApprove && !p.CanApprove) || (upd.ClearCoordinatorCanApprove && s.hub.CoordinatorCanApprove() && !p.CanApprove) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot grant coordinatorCanApprove without coordinator approval permission"})
 			return
 		}

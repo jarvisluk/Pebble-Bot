@@ -669,9 +669,22 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 				log.Printf("[hub] WARN: global permission mode migration persist failed: %v", merr)
 			}
 		}
+		defH := h.DefaultHarness()
+		if strings.TrimSpace(cfg.ConfigPath) != "" && !cfg.GlobalModelHarnessMigrated {
+			if _, merr := config.MigrateGlobalModelHarness(cfg, defH); merr != nil {
+				log.Printf("[hub] WARN: global model/harness migration persist failed: %v", merr)
+			}
+		}
 		effDefaultPM := cfg.EffectiveDefaultPermissionMode()
 		for i := range cfg.Bots {
 			b := &cfg.Bots[i]
+			if b.HarnessInherited || strings.TrimSpace(b.Harness) == "" {
+				b.HarnessInherited = true
+				b.Harness = defH
+			}
+			if b.ModelInherited {
+				b.Model = cfg.DefaultModelFor(b.Harness)
+			}
 			if b.PermissionMode == "" && b.AutoApprove == nil {
 				b.PermissionModeInherited = true
 			}

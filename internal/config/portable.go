@@ -332,7 +332,6 @@ func sessionContextEqual(a, b *SessionContextConfig) bool {
 	}
 	if !boolPtrEqual(a.AutoRotate, b.AutoRotate) ||
 		a.ClearHarnessAutoRotate != b.ClearHarnessAutoRotate ||
-		!boolPtrEqual(a.PreExpiryWarmCompact, b.PreExpiryWarmCompact) ||
 		!intPtrEqual(a.RecentMessages, b.RecentMessages) ||
 		a.MinRotateTokens != b.MinRotateTokens ||
 		a.SeedMaxChars != b.SeedMaxChars ||
@@ -347,9 +346,6 @@ func sessionContextEqual(a, b *SessionContextConfig) bool {
 		a.SoftCompactThresholdPct != b.SoftCompactThresholdPct ||
 		a.IdleCompactGraceSec != b.IdleCompactGraceSec ||
 		a.UpdatedAt != b.UpdatedAt {
-		return false
-	}
-	if !slices.Equal(a.PreExpiryWarmHarnesses, b.PreExpiryWarmHarnesses) {
 		return false
 	}
 	if (a.HarnessAutoRotate == nil) != (b.HarnessAutoRotate == nil) || !maps.Equal(a.HarnessAutoRotate, b.HarnessAutoRotate) {
@@ -497,7 +493,6 @@ func ExportPortableSessionContext(s *SessionContextConfig) *SessionContextConfig
 	}
 	out := &SessionContextConfig{
 		AutoRotate:              cloneBoolPtr(s.AutoRotate),
-		PreExpiryWarmCompact:    cloneBoolPtr(s.PreExpiryWarmCompact),
 		MinRotateTokens:         s.MinRotateTokens,
 		SeedMaxChars:            s.SeedMaxChars,
 		FallbackTTLSec:          s.FallbackTTLSec,
@@ -536,7 +531,7 @@ func ExportPortableSessionContext(s *SessionContextConfig) *SessionContextConfig
 			out.HarnessDefaultTTLSec = cloned
 		}
 	}
-	if out.AutoRotate == nil && len(out.HarnessAutoRotate) == 0 && out.PreExpiryWarmCompact == nil && out.RecentMessages == nil && out.ShowContextStats == nil && out.MinRotateTokens == 0 && out.SeedMaxChars == 0 && out.FallbackTTLSec == 0 && len(out.HarnessDefaultTTLSec) == 0 && out.ContextWindowTokens == 0 && out.AutoCompactThresholdPct == 0 && out.CompactionMode == "" && out.MinCompactGrowthTokens == 0 && out.SoftCompactThresholdPct == 0 && out.IdleCompactGraceSec == 0 && out.UpdatedAt == "" {
+	if out.AutoRotate == nil && len(out.HarnessAutoRotate) == 0 && out.RecentMessages == nil && out.ShowContextStats == nil && out.MinRotateTokens == 0 && out.SeedMaxChars == 0 && out.FallbackTTLSec == 0 && len(out.HarnessDefaultTTLSec) == 0 && out.ContextWindowTokens == 0 && out.AutoCompactThresholdPct == 0 && out.CompactionMode == "" && out.MinCompactGrowthTokens == 0 && out.SoftCompactThresholdPct == 0 && out.IdleCompactGraceSec == 0 && out.UpdatedAt == "" {
 		return nil
 	}
 	return out

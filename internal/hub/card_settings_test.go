@@ -150,21 +150,14 @@ func TestCardSettingAvatarShuffleGeneratesStone(t *testing.T) {
 	}
 }
 
-func TestCardSettingsPreExpiryWarmCompact(t *testing.T) {
+func TestCardSettingsPreExpiryWarmCompactRetiredRejected(t *testing.T) {
 	h, _ := newCardTestHub(t, []string{"gemini-flash"})
-	msg, err := h.CreateChatCard("slate", ChatCardCreateRequest{
+	_, err := h.CreateChatCard("slate", ChatCardCreateRequest{
 		Title: "Pre-expiry warm compact settings",
 		Settings: []state.ChatCardSetting{
 			{Key: "sessionContext.preExpiryWarmCompact", Value: false},
-			{Key: "bot.sessionContext.preExpiryWarmCompact", Value: true},
 		},
 		WakeOnResolve: boolPtr(false),
 	})
-	tbFailIf(t, err != nil, "CreateChatCard preExpiryWarmCompact failed: %v", err)
-	res, err := h.RespondChatCard(context.Background(), msg.Card.ID, ChatCardRespondRequest{ActionID: "apply"})
-	tbFailIf(t, err != nil || res.Message.Card.Status != state.ChatCardStatusConfirmed, "RespondChatCard failed: err=%v card=%+v", err, res.Message.Card)
-	sc := h.SessionContextConfig()
-	tbFailIf(t, sc == nil || sc.IsPreExpiryWarmCompact(), "expected global preExpiryWarmCompact=false, got %+v", sc)
-	bot, ok := h.GetBot("slate")
-	tbFailIf(t, !ok || bot.SessionContext == nil || !bot.SessionContext.IsPreExpiryWarmCompact(), "expected bot.SessionContext.preExpiryWarmCompact=true, got %+v", bot.SessionContext)
+	tbFailIf(t, err == nil, "expected retired sessionContext.preExpiryWarmCompact card setting to be rejected")
 }

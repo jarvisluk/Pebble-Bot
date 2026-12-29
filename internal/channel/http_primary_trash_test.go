@@ -112,7 +112,11 @@ func TestPrimaryBotScopedManagementAndTrashRoutes(t *testing.T) {
 	if rec := doReq(http.MethodPatch, "/api/settings", chiefTok, `{"defaultRunningSendMode":"queue"}`); rec.Code != http.StatusOK {
 		t.Fatalf("chief PATCH /api/settings = %d %s, want 200", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(http.MethodPost, "/api/bots", chiefTok, `{"id":"forge","name":"Forge","tag":"Dev","harness":"opencode","coordinatorCanApprove":true}`); rec.Code != http.StatusCreated {
+	// Chief cannot grant coordinatorCanApprove=true when coordinatorCanApprove is disabled for Chief itself (no privilege escalation).
+	if rec := doReq(http.MethodPost, "/api/bots", chiefTok, `{"id":"forge-blocked","name":"Forge","tag":"Dev","harness":"opencode","coordinatorCanApprove":true}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("chief POST /api/bots with coordinatorCanApprove=true while CanApprove=false = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/bots", chiefTok, `{"id":"forge","name":"Forge","tag":"Dev","harness":"opencode"}`); rec.Code != http.StatusCreated {
 		t.Fatalf("chief POST /api/bots = %d %s, want 201", rec.Code, rec.Body.String())
 	}
 	// Chief can update bots directly without cross-bot approval card.

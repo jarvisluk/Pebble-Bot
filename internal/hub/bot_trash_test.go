@@ -137,8 +137,8 @@ func TestPrimaryBotScopedChiefPermissionsAndSubtaskIsolation(t *testing.T) {
 	h := New(cfg, store, msgStore, reg)
 	defer h.Close()
 	primaryTok, workerTok := h.GetOrIssueBotToken("assistant"), h.GetOrIssueBotToken("worker")
-	if claims, ok := h.LookupScopedToken(primaryTok); !ok || !claims.IsChief || !claims.CanManageBots || !claims.CanApprove {
-		t.Fatalf("expected Chief/primary bot token to have IsChief=true, CanManageBots=true, CanApprove=true even when idle, got ok=%v claims=%+v", ok, claims)
+	if claims, ok := h.LookupScopedToken(primaryTok); !ok || !claims.IsChief || !claims.CanManageBots || claims.CanApprove {
+		t.Fatalf("expected Chief/primary bot token to have IsChief=true, CanManageBots=true, CanApprove=false by default, got ok=%v claims=%+v", ok, claims)
 	}
 	if claims, ok := h.LookupScopedToken(workerTok); !ok || claims.IsChief || claims.CanManageBots {
 		t.Fatalf("expected non-primary bot to have IsChief=false, CanManageBots=false, got ok=%v claims=%+v", ok, claims)
@@ -159,8 +159,8 @@ func TestPrimaryBotScopedChiefPermissionsAndSubtaskIsolation(t *testing.T) {
 	if claims, ok := h.LookupScopedToken(primaryTok); !ok || claims.IsChief || claims.CanManageBots {
 		t.Fatalf("expected former primary bot to lose Chief permissions immediately, got ok=%v claims=%+v", ok, claims)
 	}
-	if claims, ok := h.LookupScopedToken(workerTok); !ok || !claims.IsChief || !claims.CanManageBots || !claims.CanApprove {
-		t.Fatalf("expected new primary bot worker to gain Chief permissions immediately, got ok=%v claims=%+v", ok, claims)
+	if claims, ok := h.LookupScopedToken(workerTok); !ok || !claims.IsChief || !claims.CanManageBots || claims.CanApprove {
+		t.Fatalf("expected new primary bot worker to gain Chief permissions (without implicit CanApprove), got ok=%v claims=%+v", ok, claims)
 	}
 }
 func containsSubstr(s, sub string) bool {

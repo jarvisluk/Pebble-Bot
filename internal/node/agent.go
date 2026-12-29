@@ -40,6 +40,7 @@ type AgentOptions struct {
 	HTTPClient                                                                 *http.Client
 	OnState                                                                    func()
 	OnWorkspacesChanged                                                        func([]NodeWorkspace)
+	OnConfigChanged                                                            func(tier string, weight int, perms []string, maxPermissionMode string)
 	Workspaces                                                                 []NodeWorkspace
 	RestrictWorkspaces                                                         bool
 	StateDir, MaxPermissionMode                                                string
@@ -115,6 +116,7 @@ type Agent struct {
 	client                                                *http.Client
 	onState                                               func()
 	onWorkspacesChanged                                   func([]NodeWorkspace)
+	onConfigChanged                                       func(tier string, weight int, perms []string, maxPermissionMode string)
 	disableWS                                             bool
 	probeHarnesses                                        func(context.Context, *harness.Registry) []NodeHarnessInfo
 	projPollInterval, projDebounce, projReconcileInterval time.Duration
@@ -189,7 +191,7 @@ func NewAgent(opts AgentOptions) *Agent {
 	perms, prioTier := ValidPerms(opts.Permissions), protocol.EffectivePriorityTier(opts.PriorityTier)
 	prioWeight := protocol.EffectivePriorityWeight(prioTier, opts.PriorityWeight)
 	taskCtx, taskCancel := context.WithCancel(context.Background())
-	a := &Agent{nodeID: id, baseURL: strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"), hostname: host, homeDir: home, stateDir: strings.TrimSpace(opts.StateDir), wtLocker: worktree.NewLocker(), client: client, onState: opts.OnState, onWorkspacesChanged: opts.OnWorkspacesChanged, disableWS: opts.DisableWS, probeHarnesses: opts.ProbeHarnesses, projPollInterval: opts.ProjectSyncPollInterval, projDebounce: opts.ProjectSyncDebounce, projReconcileInterval: opts.ProjectSyncReconcileInterval, autoUpdate: opts.AutoUpdate, updateStateDir: strings.TrimSpace(opts.UpdateStateDir), updateTargetPath: strings.TrimSpace(opts.UpdateTargetPath), updateIdleSeconds: opts.UpdateIdleSeconds, updateIdleWait: opts.UpdateIdleWait, updateNoRestart: opts.UpdateNoRestart, skipCodesignVerify: opts.SkipCodesignVerify, versionOverride: strings.TrimSpace(opts.VersionOverride), onUpdateRestart: opts.OnUpdateRestart, enabled: opts.Enabled, name: name, embedProvider: opts.EmbedProvider, priorityTier: prioTier, priorityWeight: prioWeight, onBatteryFunc: opts.OnBatteryFunc, perms: perms, token: strings.TrimSpace(opts.Token), status: "disabled", workspaces: NormalizeWorkspaces(opts.Workspaces, home), restrictWorkspaces: opts.RestrictWorkspaces, maxPermissionMode: normalizeCeilingMode(opts.MaxPermissionMode), harnessRegistry: opts.HarnessRegistry, meshPeerID: strings.TrimSpace(opts.MeshPeerID), meshListenAddrs: append([]string(nil), opts.MeshListenAddrs...), taskBaseCtx: taskCtx, taskBaseCancel: taskCancel, wakeCh: make(chan struct{}, 1), tasks: make(map[string]*remoteAgentTask), pendingApprovals: make(map[string]chan AgentApprovalResponse), pendingQuestions: make(map[string]chan AgentQuestionResponse), projRelays: make(map[string]nodeProjectRelayMeta), projStates: make(map[string]*nodeWorkspaceSyncState), projSyncWake: make(chan struct{}, 1)}
+	a := &Agent{nodeID: id, baseURL: strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"), hostname: host, homeDir: home, stateDir: strings.TrimSpace(opts.StateDir), wtLocker: worktree.NewLocker(), client: client, onState: opts.OnState, onWorkspacesChanged: opts.OnWorkspacesChanged, onConfigChanged: opts.OnConfigChanged, disableWS: opts.DisableWS, probeHarnesses: opts.ProbeHarnesses, projPollInterval: opts.ProjectSyncPollInterval, projDebounce: opts.ProjectSyncDebounce, projReconcileInterval: opts.ProjectSyncReconcileInterval, autoUpdate: opts.AutoUpdate, updateStateDir: strings.TrimSpace(opts.UpdateStateDir), updateTargetPath: strings.TrimSpace(opts.UpdateTargetPath), updateIdleSeconds: opts.UpdateIdleSeconds, updateIdleWait: opts.UpdateIdleWait, updateNoRestart: opts.UpdateNoRestart, skipCodesignVerify: opts.SkipCodesignVerify, versionOverride: strings.TrimSpace(opts.VersionOverride), onUpdateRestart: opts.OnUpdateRestart, enabled: opts.Enabled, name: name, embedProvider: opts.EmbedProvider, priorityTier: prioTier, priorityWeight: prioWeight, onBatteryFunc: opts.OnBatteryFunc, perms: perms, token: strings.TrimSpace(opts.Token), status: "disabled", workspaces: NormalizeWorkspaces(opts.Workspaces, home), restrictWorkspaces: opts.RestrictWorkspaces, maxPermissionMode: normalizeCeilingMode(opts.MaxPermissionMode), harnessRegistry: opts.HarnessRegistry, meshPeerID: strings.TrimSpace(opts.MeshPeerID), meshListenAddrs: append([]string(nil), opts.MeshListenAddrs...), taskBaseCtx: taskCtx, taskBaseCancel: taskCancel, wakeCh: make(chan struct{}, 1), tasks: make(map[string]*remoteAgentTask), pendingApprovals: make(map[string]chan AgentApprovalResponse), pendingQuestions: make(map[string]chan AgentQuestionResponse), projRelays: make(map[string]nodeProjectRelayMeta), projStates: make(map[string]*nodeWorkspaceSyncState), projSyncWake: make(chan struct{}, 1)}
 	if opts.Enabled {
 		a.Configure(true, name, perms)
 	}
@@ -262,6 +264,57 @@ func (a *Agent) SetMaxPermissionMode(mode string) {
 	a.maxPermissionMode, a.helloDirty = norm, true
 	a.mu.Unlock()
 	a.pushLiveHello()
+}
+func (a *Agent) SetPermissions(perms []string) {
+	valid := ValidPerms(perms)
+	if valid == nil {
+		valid = []string{}
+	}
+	a.mu.Lock()
+	a.perms, a.helloDirty = valid, true
+	a.mu.Unlock()
+	a.pushLiveHello()
+}
+func (a *Agent) applyRemoteConfigUpdate(upd NodeConfigUpdatePayload) {
+	a.mu.Lock()
+	nextTier := protocol.EffectivePriorityTier(a.priorityTier)
+	nextWeight := protocol.EffectivePriorityWeight(nextTier, a.priorityWeight)
+	if upd.PriorityTier != nil {
+		if norm, err := protocol.NormalizePriorityTier(*upd.PriorityTier); err == nil {
+			nextTier = cmp.Or(norm, protocol.PeerPriorityStandard)
+			if upd.PriorityWeight == nil {
+				nextWeight = protocol.DefaultPriorityWeight(nextTier)
+			}
+		}
+	}
+	if upd.PriorityWeight != nil {
+		if err := protocol.ValidatePriorityWeight(*upd.PriorityWeight); err == nil {
+			nextWeight = protocol.EffectivePriorityWeight(nextTier, *upd.PriorityWeight)
+		}
+	}
+	if nextTier == protocol.PeerPriorityClientOnly {
+		nextWeight = 0
+	}
+	a.priorityTier, a.priorityWeight = nextTier, nextWeight
+	if upd.Permissions != nil {
+		valid := ValidPerms(*upd.Permissions)
+		if valid == nil {
+			valid = []string{}
+		}
+		a.perms = valid
+	}
+	if upd.MaxPermissionMode != nil {
+		a.maxPermissionMode = normalizeCeilingMode(*upd.MaxPermissionMode)
+	}
+	a.helloDirty = true
+	permsCopy := append([]string(nil), a.perms...)
+	maxPerm := a.maxPermissionMode
+	onCfg := a.onConfigChanged
+	a.mu.Unlock()
+	a.pushLiveHello()
+	if onCfg != nil {
+		go onCfg(nextTier, nextWeight, permsCopy, maxPerm)
+	}
 }
 func (a *Agent) pushLiveHello() {
 	a.wsMu.Lock()
@@ -722,6 +775,11 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 			if req, uerr := unmarshalDesktopFastInputFrame(frame.Payload); uerr == nil {
 				a.handleFastDesktopInput(connCtx, req)
 			}
+		case FrameNodeConfigUpdate:
+			var upd NodeConfigUpdatePayload
+			if json.Unmarshal(frame.Payload, &upd) == nil {
+				a.applyRemoteConfigUpdate(upd)
+			}
 		}
 	}
 }
@@ -815,7 +873,7 @@ func (a *Agent) runWSCommand(parentCtx context.Context, wsc *wsConn, cmd Command
 	_ = wsc.writeFrame(parentCtx, FrameRPCResult, res)
 }
 func (a *Agent) capabilities() []string {
-	caps := []string{protocol.CapNodeExecEnv, protocol.CapNodeExecPlane, protocol.CapNodeBrowserProfile, protocol.CapNodeDesktopPermissions, protocol.CapNodeDesktopPower}
+	caps := []string{protocol.CapNodeExecEnv, protocol.CapNodeExecPlane, protocol.CapNodeBrowserProfile, protocol.CapNodeDesktopPermissions, protocol.CapNodeDesktopPower, protocol.CapNodeConfigUpdate}
 	if !a.disableWS {
 		if caps = append(caps, protocol.CapNodeWS); a.hasPerm(PermDesktop) {
 			caps = append(caps, protocol.CapNodeDesktopV2Video)

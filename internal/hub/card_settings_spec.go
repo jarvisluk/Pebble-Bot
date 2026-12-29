@@ -42,8 +42,6 @@ func sessionContextFieldSpec(field string, botScoped bool) (cardSettingSpec, boo
 	switch field {
 	case "autoRotate":
 		return cardSettingSpec{control: "bool", labelKey: "cardSettingAutoRotate", isBotScoped: botScoped}, true
-	case "preExpiryWarmCompact":
-		return cardSettingSpec{control: "bool", labelKey: "cardSettingPreExpiryWarmCompact", isBotScoped: botScoped}, true
 	case "showContextStats":
 		return cardSettingSpec{control: "bool", labelKey: "cardSettingShowContextStats", isBotScoped: botScoped}, true
 	case "recentMessages":
@@ -107,10 +105,12 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 		return cardSettingSpec{control: "enum", labelKey: "permDefaultMode", choices: permModeChoices}, nil
 	case "defaults.runningSendMode":
 		return cardSettingSpec{control: "enum", labelKey: "runningSendModeLabel", choices: runningSendModeChoices}, nil
+	case "defaults.coordinatorCanApprove":
+		return cardSettingSpec{control: "bool", labelKey: "cardSettingCoordinatorCanApprove"}, nil
 	case "defaults.composerPredictionsEnabled":
 		return cardSettingSpec{control: "bool", labelKey: "composerPredictionsLabel"}, nil
 	case "bot.harness":
-		return cardSettingSpec{control: "harness", labelKey: "cardSettingBotHarness", allowEmpty: false, isBotScoped: true}, nil
+		return cardSettingSpec{control: "harness", labelKey: "cardSettingBotHarness", allowEmpty: true, isBotScoped: true}, nil
 	case "bot.model":
 		return cardSettingSpec{control: "model", labelKey: "cardSettingBotModel", harnessKey: "bot.harness", allowEmpty: true, isBotScoped: true}, nil
 	case "bot.subagentHarness":

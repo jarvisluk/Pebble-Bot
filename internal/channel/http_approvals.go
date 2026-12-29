@@ -144,7 +144,7 @@ func (s *HTTPServer) handleApprovalReply(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var items []hub.PendingApproval
-	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped || p.IsChief {
 		if !p.CanApprove || p.TaskID != "" || strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "coordinator approval is not permitted for this token"})
 			return

@@ -53,7 +53,8 @@ type TaskSpawnRequest struct {
 	ForkedFrom                              string                `json:"forkedFrom,omitempty"`
 	Harness                                 string                `json:"harness,omitempty"`
 	Model                                   string                `json:"model,omitempty"`
-	PermissionMode                          string                `json:"permissionMode,omitempty"`
+	PermissionMode                          string                     `json:"permissionMode,omitempty"`
+	PermissionClamp                         *state.PermissionClampInfo `json:"-"`
 	Workdir                                 string                `json:"workdir,omitempty"`
 	Delivery                                string                `json:"delivery,omitempty"`
 	ReplyToBotID                            string                `json:"replyToBotId,omitempty"`
@@ -1191,7 +1192,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		return nil, ErrHubClosed
 	}
 	h.tasksMu.Lock()
-	task, err := h.store.CreateBotTask(state.BotTask{BotID: botID, Kind: kind, Title: title, Prompt: prompt, Status: state.TaskStatusQueued, DeviceID: deviceID, Harness: targetHarness, Model: targetModel, PermissionMode: permMode, Workdir: workdir, WorkspaceID: strings.TrimSpace(req.WorkspaceID), ProjectID: resolvedProjectID, Isolation: isolation, BaseRef: splitBaseRef, RippleID: strings.TrimSpace(req.RippleID), Alias: strings.TrimSpace(req.Alias), Role: strings.TrimSpace(req.Role), GroupName: strings.TrimSpace(req.GroupName), LastReadSeq: req.LastReadSeq, ForkedFrom: strings.TrimSpace(req.ForkedFrom), Delivery: delivery, ReplyToBotID: replyToBotID, ReplyDelivery: replyDelivery, DependsOn: deps, ParentTaskID: parentID, RoutineID: strings.TrimSpace(req.RoutineID), RoutineName: strings.TrimSpace(req.RoutineName), Trigger: strings.TrimSpace(req.Trigger), SlotKey: strings.TrimSpace(req.SlotKey)})
+	task, err := h.store.CreateBotTask(state.BotTask{BotID: botID, Kind: kind, Title: title, Prompt: prompt, Status: state.TaskStatusQueued, DeviceID: deviceID, Harness: targetHarness, Model: targetModel, PermissionMode: permMode, PermissionClamp: req.PermissionClamp, Workdir: workdir, WorkspaceID: strings.TrimSpace(req.WorkspaceID), ProjectID: resolvedProjectID, Isolation: isolation, BaseRef: splitBaseRef, RippleID: strings.TrimSpace(req.RippleID), Alias: strings.TrimSpace(req.Alias), Role: strings.TrimSpace(req.Role), GroupName: strings.TrimSpace(req.GroupName), LastReadSeq: req.LastReadSeq, ForkedFrom: strings.TrimSpace(req.ForkedFrom), Delivery: delivery, ReplyToBotID: replyToBotID, ReplyDelivery: replyDelivery, DependsOn: deps, ParentTaskID: parentID, RoutineID: strings.TrimSpace(req.RoutineID), RoutineName: strings.TrimSpace(req.RoutineName), Trigger: strings.TrimSpace(req.Trigger), SlotKey: strings.TrimSpace(req.SlotKey)})
 	if err != nil {
 		h.tasksMu.Unlock()
 		cleanupSplitSnapshot()
@@ -1291,6 +1292,11 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		})
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, queuedPayload)
+	if task.PermissionClamp != nil {
+		if ev, evErr := h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventPermissionClamped, task.PermissionClamp); evErr == nil {
+			h.broadcast(Event{Type: "task_event", BotID: task.BotID, Payload: ev})
+		}
+	}
 	h.hydrateTaskLiveState(&task)
 	if run.isCancelled() {
 		h.tasksMu.Lock()

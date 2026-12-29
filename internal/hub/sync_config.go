@@ -106,8 +106,6 @@ func sessionContextEqualHub(a, b *config.SessionContextConfig) bool {
 	return boolPtrEqualHub(a.AutoRotate, b.AutoRotate) &&
 		mapStringBoolStrictEqualHub(a.HarnessAutoRotate, b.HarnessAutoRotate) &&
 		a.ClearHarnessAutoRotate == b.ClearHarnessAutoRotate &&
-		boolPtrEqualHub(a.PreExpiryWarmCompact, b.PreExpiryWarmCompact) &&
-		stringSliceStrictEqualHub(a.PreExpiryWarmHarnesses, b.PreExpiryWarmHarnesses) &&
 		intPtrEqualHub(a.RecentMessages, b.RecentMessages) &&
 		a.MinRotateTokens == b.MinRotateTokens &&
 		a.SeedMaxChars == b.SeedMaxChars &&
@@ -964,9 +962,12 @@ func (h *Hub) ConfigSnapshotForJoin() *config.HubConfig {
 		PinnedBots:                      append([]string(nil), h.cfg.PinnedBots...),
 		PinnedBotsUpdatedAt:             h.cfg.PinnedBotsUpdatedAt,
 		DefaultHarness:                  h.cfg.DefaultHarness,
+		DefaultHarnessUpdatedAt:         h.cfg.DefaultHarnessUpdatedAt,
 		CustomHarnesses:                 config.CloneCustomHarnesses(h.cfg.CustomHarnesses),
 		CustomHarnessesUpdatedAt:        h.cfg.CustomHarnessesUpdatedAt,
 		DefaultModel:                    h.cfg.DefaultModel,
+		DefaultModels:                   maps.Clone(h.cfg.DefaultModels),
+		DefaultModelsUpdatedAt:          h.cfg.DefaultModelsUpdatedAt,
 		DefaultPermissionMode:           h.cfg.DefaultPermissionMode,
 		DefaultPermissionModeUpdatedAt:  h.cfg.DefaultPermissionModeUpdatedAt,
 		DefaultRunningSendMode:          h.cfg.DefaultRunningSendMode,
@@ -1410,7 +1411,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		cfgByID                  map[string]config.BotConfig
 	)
 	if settingsOnlyFast {
-		if sessionCtxChanged || primaryChanged || defHarnessChanged || defModelsChanged || defPermChanged {
+		if sessionCtxChanged || primaryChanged || defHarnessChanged || defModelsChanged || defPermChanged || coordApproveChanged {
 			effDefaultPM := h.cfg.EffectiveDefaultPermissionMode()
 			cfgBotIdxByID := make(map[string]int, len(h.cfg.Bots))
 			if defHarnessChanged || defModelsChanged || defPermChanged {
@@ -1454,6 +1455,8 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 					}
 				}
 				if sessionCtxChanged {
+					needSnap = true
+				} else if coordApproveChanged && lane.bot.CoordinatorCanApprove == nil {
 					needSnap = true
 				} else if primaryChanged && (id == prevPrimary || id == h.cfg.PrimaryBotID) {
 					needSnap = true
@@ -1516,7 +1519,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 						}
 					}
 				}
-				needStatus := updatedSet[b.ID] || inheritedRuntimeChanged || sessionCtxChanged || (primaryChanged && (b.ID == prevPrimary || b.ID == h.cfg.PrimaryBotID))
+				needStatus := updatedSet[b.ID] || inheritedRuntimeChanged || sessionCtxChanged || (coordApproveChanged && b.CoordinatorCanApprove == nil) || (primaryChanged && (b.ID == prevPrimary || b.ID == h.cfg.PrimaryBotID))
 				if needStatus {
 					updatedSnaps = append(updatedSnaps, h.snapshotLaneLocked(lane))
 				}

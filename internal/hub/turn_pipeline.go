@@ -211,7 +211,7 @@ func (h *Hub) buildTurnRuntimeEnv(ctx context.Context, lane *botLane, bot config
 	if scopedTok != "" {
 		mcpEnv = map[string]string{"PEBBLE_API_TOKEN": scopedTok}
 	}
-	if h.IsPrimaryBot(bot.ID) || h.canCoordinatorApprove(bot.ID) {
+	if h.canCoordinatorApprove(bot.ID) {
 		extraEnv["PEBBLE_COORDINATOR_CAN_APPROVE"] = "1"
 		if mcpEnv == nil {
 			mcpEnv = make(map[string]string, 1)

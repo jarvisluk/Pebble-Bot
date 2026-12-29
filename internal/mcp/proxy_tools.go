@@ -82,7 +82,7 @@ func proxyToolDefinitions() []map[string]any {
 func (s *Server) callProxyTool(ctx context.Context, name string, rawArgs json.RawMessage) (string, bool, bool) {
 	switch name {
 	case "discover_tools":
-		text, isErr := s.handleDiscoverTools(rawArgs)
+		text, isErr := s.handleDiscoverTools(ctx, rawArgs)
 		return text, isErr, true
 	case "call_tool":
 		text, isErr := s.handleCallToolProxy(ctx, rawArgs)
@@ -92,7 +92,7 @@ func (s *Server) callProxyTool(ctx context.Context, name string, rawArgs json.Ra
 	}
 }
 
-func (s *Server) isToolAllowedForDiscovery(name string) bool {
+func (s *Server) isToolAllowedForDiscovery(ctx context.Context, name string) bool {
 	if s.client != nil && s.client.Policy().IsComputerUse() {
 		return isComputerUseTool(name)
 	}
@@ -106,7 +106,7 @@ func (s *Server) isToolAllowedForDiscovery(name string) bool {
 		if s.client.TaskID() != "" && isCoordinatorOnlyTool(name) {
 			return false
 		}
-		if name == "task_approve" && (s.client.TaskID() != "" || !s.client.Policy().CoordinatorCanApprove) {
+		if name == "task_approve" && (s.client.TaskID() != "" || !s.client.LiveCoordinatorCanApprove(ctx)) {
 			return false
 		}
 	} else if name == "task_approve" {
@@ -132,7 +132,7 @@ type discoveredToolInfo struct {
 	SchemaHash     string         `json:"schemaHash,omitempty"`
 }
 
-func (s *Server) handleDiscoverTools(rawArgs json.RawMessage) (string, bool) {
+func (s *Server) handleDiscoverTools(ctx context.Context, rawArgs json.RawMessage) (string, bool) {
 	var args struct {
 		Query         string `json:"query"`
 		DeferredOnly  bool   `json:"deferredOnly"`
@@ -167,7 +167,7 @@ func (s *Server) handleDiscoverTools(rawArgs json.RawMessage) (string, bool) {
 	}
 	var matches []scoredTool
 	for name, def := range byName {
-		if !s.isToolAllowedForDiscovery(name) {
+		if !s.isToolAllowedForDiscovery(ctx, name) {
 			continue
 		}
 		scope := "deferred"

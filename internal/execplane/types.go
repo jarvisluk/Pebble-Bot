@@ -58,6 +58,19 @@ type WorkspaceCap struct {
 	IsGit       bool   `json:"isGit,omitempty"`
 	SyncEnabled bool   `json:"syncEnabled,omitempty"`
 }
+const (
+	PermissionClampReasonDeviceCeiling = "device_max_permission_mode"
+	PermissionClampReasonParentCeiling = "parent_task_ceiling"
+)
+
+type PermissionClampInfo struct {
+	RequestedMode string `json:"requestedMode" cbor:"1,keyasint"`
+	EffectiveMode string `json:"effectiveMode" cbor:"2,keyasint"`
+	CeilingMode   string `json:"ceilingMode" cbor:"3,keyasint"`
+	DeviceID      string `json:"deviceId,omitempty" cbor:"4,keyasint,omitempty"`
+	DeviceName    string `json:"deviceName,omitempty" cbor:"5,keyasint,omitempty"`
+	Reason        string `json:"reason" cbor:"6,keyasint"`
+}
 type PeerCapability struct {
 	PeerID              string         `json:"peerId"`
 	Name                string         `json:"name,omitempty"`
@@ -85,8 +98,9 @@ type PeerCapability struct {
 	EmbeddingModels []string       `json:"embeddingModels,omitempty"`
 	EmbeddingWarm   bool           `json:"embeddingWarm,omitempty"`
 	InstalledBins   []string       `json:"installedBins,omitempty"`
-	Permissions     []string       `json:"permissions,omitempty"`
-	PermsKnown      bool           `json:"permsKnown,omitempty"`
+	Permissions       []string       `json:"permissions,omitempty"`
+	PermsKnown        bool           `json:"permsKnown,omitempty"`
+	MaxPermissionMode string         `json:"maxPermissionMode,omitempty"`
 }
 
 func (p PeerCapability) EffectiveTier() string { return protocol.EffectivePriorityTier(p.PriorityTier) }

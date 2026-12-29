@@ -352,7 +352,7 @@ func (s *HTTPServer) authenticateRequestDetailed(r *http.Request, tunneled bool)
 							Kind:          principalAdmin,
 							BotID:         claims.BotID,
 							IsChief:       true,
-							CanApprove:    true,
+							CanApprove:    claims.CanApprove,
 							CanManageBots: true,
 						}, authDenial{}, true
 					}

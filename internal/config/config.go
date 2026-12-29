@@ -538,7 +538,7 @@ type NodeConfig struct {
 	Name               string                `json:"name,omitempty"`
 	PriorityTier       string                `json:"priorityTier,omitempty"`
 	PriorityWeight     int                   `json:"priorityWeight,omitempty"`
-	Permissions        []string              `json:"permissions,omitempty"`
+	Permissions        []string              `json:"permissions,omitzero"`
 	Workspaces         []NodeWorkspaceConfig `json:"workspaces,omitempty"`
 	RestrictWorkspaces bool                  `json:"restrictWorkspaces,omitempty"`
 	MaxPermissionMode  string                `json:"maxPermissionMode,omitempty"`
@@ -1104,27 +1104,24 @@ func (m *MemoryConfig) EffectiveEmbedding() MemoryEmbedConfig {
 }
 
 type SessionContextConfig struct {
-	AutoRotate             *bool           `json:"autoRotate,omitempty"`
-	HarnessAutoRotate      map[string]bool `json:"harnessAutoRotate,omitempty"`
-	ClearHarnessAutoRotate bool            `json:"-"`
-	// Deprecated: preExpiryWarmCompact runtime timers were removed; kept for JSON config compatibility.
-	PreExpiryWarmCompact    *bool          `json:"preExpiryWarmCompact,omitempty"`
-	PreExpiryWarmHarnesses  []string       `json:"preExpiryWarmHarnesses,omitempty"`
-	RecentMessages          *int           `json:"recentMessages,omitempty"`
-	MinRotateTokens         int            `json:"minRotateTokens,omitempty"`
-	SeedMaxChars            int            `json:"seedMaxChars,omitempty"`
-	FallbackTTLSec          int            `json:"fallbackTtlSec,omitempty"`
-	HarnessDefaultTTLSec    map[string]int `json:"harnessDefaultTtlSec,omitempty"`
-	ClearHarnessDefaultTTL  bool           `json:"-"`
-	ShowContextStats        *bool          `json:"showContextStats,omitempty"`
-	ContextWindowTokens     int            `json:"contextWindowTokens,omitempty"`
-	ClearContextWindow      bool           `json:"-"`
-	AutoCompactThresholdPct int            `json:"autoCompactThresholdPct,omitempty"`
-	CompactionMode          string         `json:"compactionMode,omitempty"`
-	MinCompactGrowthTokens  int            `json:"minCompactGrowthTokens,omitempty"`
-	SoftCompactThresholdPct int            `json:"softCompactThresholdPct,omitempty"`
-	IdleCompactGraceSec     int            `json:"idleCompactGraceSec,omitempty"`
-	UpdatedAt               string         `json:"updatedAt,omitempty"`
+	AutoRotate              *bool           `json:"autoRotate,omitempty"`
+	HarnessAutoRotate       map[string]bool `json:"harnessAutoRotate,omitempty"`
+	ClearHarnessAutoRotate  bool            `json:"-"`
+	RecentMessages          *int            `json:"recentMessages,omitempty"`
+	MinRotateTokens         int             `json:"minRotateTokens,omitempty"`
+	SeedMaxChars            int             `json:"seedMaxChars,omitempty"`
+	FallbackTTLSec          int             `json:"fallbackTtlSec,omitempty"`
+	HarnessDefaultTTLSec    map[string]int  `json:"harnessDefaultTtlSec,omitempty"`
+	ClearHarnessDefaultTTL  bool            `json:"-"`
+	ShowContextStats        *bool           `json:"showContextStats,omitempty"`
+	ContextWindowTokens     int             `json:"contextWindowTokens,omitempty"`
+	ClearContextWindow      bool            `json:"-"`
+	AutoCompactThresholdPct int             `json:"autoCompactThresholdPct,omitempty"`
+	CompactionMode          string          `json:"compactionMode,omitempty"`
+	MinCompactGrowthTokens  int             `json:"minCompactGrowthTokens,omitempty"`
+	SoftCompactThresholdPct int             `json:"softCompactThresholdPct,omitempty"`
+	IdleCompactGraceSec     int             `json:"idleCompactGraceSec,omitempty"`
+	UpdatedAt               string          `json:"updatedAt,omitempty"`
 }
 
 func (s *SessionContextConfig) IsAutoRotate() bool {
@@ -1132,12 +1129,6 @@ func (s *SessionContextConfig) IsAutoRotate() bool {
 		return false
 	}
 	return *s.AutoRotate
-}
-func (s *SessionContextConfig) IsPreExpiryWarmCompact() bool {
-	if s == nil || s.PreExpiryWarmCompact == nil {
-		return false
-	}
-	return *s.PreExpiryWarmCompact
 }
 func (s *SessionContextConfig) IsAutoRotateForHarness(harnessKind string) bool {
 	if s != nil && len(s.HarnessAutoRotate) > 0 {
@@ -1278,11 +1269,6 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 			v := *s.AutoRotate
 			out.AutoRotate = &v
 		}
-		if s.PreExpiryWarmCompact != nil {
-			v := *s.PreExpiryWarmCompact
-			out.PreExpiryWarmCompact = &v
-		}
-		out.PreExpiryWarmHarnesses = nil
 		if s.RecentMessages != nil {
 			v := *s.RecentMessages
 			out.RecentMessages = &v
@@ -1367,11 +1353,6 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 			v := *override.AutoRotate
 			out.AutoRotate = &v
 		}
-		if override.PreExpiryWarmCompact != nil {
-			v := *override.PreExpiryWarmCompact
-			out.PreExpiryWarmCompact = &v
-		}
-		out.PreExpiryWarmHarnesses = nil
 		out.ClearHarnessAutoRotate = false
 		if override.RecentMessages != nil {
 			v := *override.RecentMessages
@@ -1733,6 +1714,7 @@ type HubConfig struct {
 	DefaultPermissionMode           string                  `json:"defaultPermissionMode,omitempty"`
 	DefaultPermissionModeUpdatedAt  string                  `json:"defaultPermissionModeUpdatedAt,omitempty"`
 	GlobalPermissionModeMigrated    bool                    `json:"globalPermissionModeMigrated,omitempty"`
+	GlobalModelHarnessMigrated      bool                    `json:"globalModelHarnessMigrated,omitempty"`
 	DefaultRunningSendMode          string                  `json:"defaultRunningSendMode,omitempty"`
 	DefaultRunningSendModeUpdatedAt string                  `json:"defaultRunningSendModeUpdatedAt,omitempty"`
 	DefaultTimezone                 string                  `json:"defaultTimezone,omitempty"`

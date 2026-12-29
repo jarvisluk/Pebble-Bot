@@ -95,6 +95,7 @@ const (
 	CapNodeSelfUpdate         = "node.self_update"
 	CapNodeRemoteEnv          = "node.remote_env"
 	CapNodeRemoteSetup        = "node.remote_setup"
+	CapNodeConfigUpdate       = "node.config_update"
 )
 
 const (

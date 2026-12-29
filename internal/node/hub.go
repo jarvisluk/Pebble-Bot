@@ -639,6 +639,138 @@ func (r *Registry) ResolveConnected(target string) (NodeInfo, bool) {
 }
 
 var ErrNodeNotFound = errors.New("node not found")
+var ErrUnsupportedRemoteGateUpdate = errors.New("node does not support remote gate updates")
+
+func ValidatePermissionsList(in []string) ([]string, error) {
+	seen := make(map[string]bool, len(in))
+	for _, raw := range in {
+		p := strings.ToLower(strings.TrimSpace(raw))
+		switch p {
+		case PermAgent, PermExec, PermFiles, PermDesktop:
+			seen[p] = true
+		default:
+			return nil, fmt.Errorf("invalid node permission %q (expected agent, exec, files, or desktop)", raw)
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for _, p := range []string{PermAgent, PermExec, PermFiles, PermDesktop} {
+		if seen[p] {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+func (r *Registry) UpdateNodeConfig(ctx context.Context, nodeID string, upd NodeConfigUpdatePayload) (NodeInfo, error) {
+	id := strings.TrimSpace(nodeID)
+	if id == "" {
+		return NodeInfo{}, ErrNodeNotFound
+	}
+	var normTier string
+	if upd.PriorityTier != nil {
+		var err error
+		if normTier, err = protocol.NormalizePriorityTier(*upd.PriorityTier); err != nil {
+			return NodeInfo{}, err
+		}
+		normTier = cmp.Or(normTier, protocol.PeerPriorityStandard)
+	}
+	if upd.PriorityWeight != nil {
+		if err := protocol.ValidatePriorityWeight(*upd.PriorityWeight); err != nil {
+			return NodeInfo{}, err
+		}
+	}
+	var normPerms []string
+	if upd.Permissions != nil {
+		var err error
+		normPerms, err = ValidatePermissionsList(*upd.Permissions)
+		if err != nil {
+			return NodeInfo{}, err
+		}
+	}
+	var normMaxPerm string
+	if upd.MaxPermissionMode != nil {
+		norm, err := config.NormalizePermissionMode(*upd.MaxPermissionMode)
+		if err != nil {
+			return NodeInfo{}, err
+		}
+		if norm == config.PermissionModeAuto {
+			norm = ""
+		}
+		normMaxPerm = norm
+	}
+	wantsGates := upd.Permissions != nil || upd.MaxPermissionMode != nil
+	r.mu.Lock()
+	e, ok := r.nodes[id]
+	if !ok {
+		r.mu.Unlock()
+		return NodeInfo{}, fmt.Errorf("node %q not found: %w", id, ErrNodeNotFound)
+	}
+	hasCap := slices.Contains(e.info.Capabilities, protocol.CapNodeConfigUpdate)
+	wsc := e.ws
+	r.mu.Unlock()
+	if !hasCap || wsc == nil {
+		if wantsGates {
+			return NodeInfo{}, ErrUnsupportedRemoteGateUpdate
+		}
+		return r.SetPriority(id, upd.PriorityTier, upd.PriorityWeight)
+	}
+	wireUpd := NodeConfigUpdatePayload{}
+	if upd.PriorityTier != nil {
+		t := normTier
+		wireUpd.PriorityTier = &t
+	}
+	if upd.PriorityWeight != nil {
+		w := *upd.PriorityWeight
+		wireUpd.PriorityWeight = &w
+	}
+	if upd.Permissions != nil {
+		p := append([]string{}, normPerms...)
+		wireUpd.Permissions = &p
+	}
+	if upd.MaxPermissionMode != nil {
+		m := normMaxPerm
+		wireUpd.MaxPermissionMode = &m
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	wctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
+	defer cancel()
+	if err := wsc.writeFrame(wctx, FrameNodeConfigUpdate, wireUpd); err != nil {
+		return NodeInfo{}, fmt.Errorf("send node config update: %w", err)
+	}
+	r.mu.Lock()
+	e, ok = r.nodes[id]
+	if !ok {
+		r.mu.Unlock()
+		return NodeInfo{}, fmt.Errorf("node %q not found: %w", id, ErrNodeNotFound)
+	}
+	nextTier, nextWeight := protocol.EffectivePriorityTier(e.info.PriorityTier), e.info.PriorityWeight
+	if upd.PriorityTier != nil {
+		if nextTier = normTier; upd.PriorityWeight == nil {
+			nextWeight = protocol.DefaultPriorityWeight(nextTier)
+		}
+	}
+	if upd.PriorityWeight != nil {
+		nextWeight = protocol.EffectivePriorityWeight(nextTier, *upd.PriorityWeight)
+	}
+	if nextTier == protocol.PeerPriorityClientOnly {
+		nextWeight = 0
+	}
+	e.info.PriorityTier, e.info.PriorityWeight = nextTier, nextWeight
+	if upd.PriorityTier != nil || upd.PriorityWeight != nil {
+		e.priorityOverride = false
+	}
+	if upd.Permissions != nil {
+		e.info.Permissions = append([]string{}, normPerms...)
+	}
+	if upd.MaxPermissionMode != nil {
+		e.info.MaxPermissionMode = normMaxPerm
+	}
+	snap := snapshotInfoLocked(e, time.Now())
+	r.mu.Unlock()
+	r.notify()
+	return snap, nil
+}
 
 func (r *Registry) SetPriority(nodeID string, tier *string, weight *int) (NodeInfo, error) {
 	id := strings.TrimSpace(nodeID)
