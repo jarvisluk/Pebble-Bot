@@ -180,12 +180,15 @@ func (s *HTTPServer) isPeerKnownOffline(hostID string) bool {
 	return false
 }
 
-func (s *HTTPServer) forwardAttachmentsToPeer(ctx context.Context, peer config.SyncPeerConfig, botID string, mediaIDs []string) ([]string, map[string]string, error) {
+func (s *HTTPServer) forwardAttachmentsToPeer(ctx context.Context, peer config.SyncPeerConfig, botID string, mediaIDs []string, needIDMap bool) ([]string, map[string]string, error) {
 	if len(mediaIDs) == 0 {
 		return nil, nil, nil
 	}
 	out := make([]string, 0, len(mediaIDs))
-	idMap := make(map[string]string, len(mediaIDs))
+	var idMap map[string]string
+	if needIDMap {
+		idMap = make(map[string]string, len(mediaIDs))
+	}
 	for _, rawID := range mediaIDs {
 		id := strings.TrimSpace(rawID)
 		if id == "" {
@@ -287,7 +290,9 @@ func (s *HTTPServer) forwardAttachmentsToPeer(ctx context.Context, peer config.S
 			return nil, nil, lastErr
 		}
 		out = append(out, remoteID)
-		idMap[id] = remoteID
+		if idMap != nil {
+			idMap[id] = remoteID
+		}
 	}
 	return out, idMap, nil
 }
@@ -296,13 +301,14 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 	fwdReq := req
 	fwdReq.TargetHostID = ""
 	if len(req.MediaIDs) > 0 {
-		remoteIDs, idMap, err := s.forwardAttachmentsToPeer(r.Context(), peer, botID, req.MediaIDs)
+		needIDMap := req.ForwardedFrom != nil && len(req.ForwardedFrom.MediaIDs) > 0
+		remoteIDs, idMap, err := s.forwardAttachmentsToPeer(r.Context(), peer, botID, req.MediaIDs, needIDMap)
 		if err != nil {
 			log.Printf("[warm-route] attachment forward failed for bot=%s target=%s: %v", botID, peer.ID, err)
 			return warmForwardNotSent
 		}
 		fwdReq.MediaIDs = remoteIDs
-		if req.ForwardedFrom != nil && len(req.ForwardedFrom.MediaIDs) > 0 {
+		if needIDMap {
 			cp := *req.ForwardedFrom
 			remapped := make([]string, 0, len(cp.MediaIDs))
 			for _, rawID := range cp.MediaIDs {
@@ -656,6 +662,64 @@ func (s *HTTPServer) forwardWarmJSONToPeer(w http.ResponseWriter, r *http.Reques
 	return writeSuccess(status, raw)
 }
 
+func collectWarmRouteCandidates(route hub.WarmCacheRoute, selfHost string) ([]string, bool) {
+	total := 2 + len(route.FallbackHostIDs)
+	stickyOfflineProbe := false
+	raw := make([]string, 0, total)
+	// Avoid silently breaking session stickiness on a stale fleetPeerObs offline flap:
+	// attempt a quick liveness probe/dial to the sticky host inside its TTL first.
+	if route.Reason == "sticky_offline_priority" && strings.TrimSpace(route.StickyHostID) != "" &&
+		!strings.EqualFold(strings.TrimSpace(route.StickyHostID), strings.TrimSpace(selfHost)) {
+		raw = append(raw, strings.TrimSpace(route.StickyHostID))
+		stickyOfflineProbe = true
+	}
+	if route.TargetHostID != "" {
+		raw = append(raw, route.TargetHostID)
+	}
+	raw = append(raw, route.FallbackHostIDs...)
+	if len(raw) == 0 {
+		return nil, stickyOfflineProbe
+	}
+	if len(raw) <= 8 {
+		var dedup []string
+		for _, hostID := range raw {
+			id := strings.TrimSpace(hostID)
+			if id == "" {
+				continue
+			}
+			dup := false
+			for _, prev := range dedup {
+				if strings.EqualFold(prev, id) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				if dedup == nil {
+					dedup = make([]string, 0, len(raw))
+				}
+				dedup = append(dedup, id)
+			}
+		}
+		return dedup, stickyOfflineProbe
+	}
+	seen := make(map[string]struct{}, len(raw))
+	dedup := make([]string, 0, len(raw))
+	for _, hostID := range raw {
+		id := strings.TrimSpace(hostID)
+		if id == "" {
+			continue
+		}
+		key := strings.ToLower(id)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		dedup = append(dedup, id)
+	}
+	return dedup, stickyOfflineProbe
+}
+
 func (s *HTTPServer) tryForwardWarmBotRequest(w http.ResponseWriter, r *http.Request, botID, method, endpointPath string, body any, targetHostOverride string, async, idempotent bool) bool {
 	if s == nil || s.hub == nil {
 		return false
@@ -668,31 +732,13 @@ func (s *HTTPServer) tryForwardWarmBotRequest(w http.ResponseWriter, r *http.Req
 		TargetHostOverride: targetHostOverride,
 		IsHostOffline:      s.isPeerKnownOffline,
 	})
-	candidates := make([]string, 0, 2+len(route.FallbackHostIDs))
-	stickyOfflineProbe := false
-	// Avoid silently breaking session stickiness on a stale fleetPeerObs offline flap:
-	// attempt a quick liveness probe/dial to the sticky host inside its TTL first.
-	if route.Reason == "sticky_offline_priority" && strings.TrimSpace(route.StickyHostID) != "" &&
-		!strings.EqualFold(strings.TrimSpace(route.StickyHostID), strings.TrimSpace(s.hub.HostID())) {
-		candidates = append(candidates, strings.TrimSpace(route.StickyHostID))
-		stickyOfflineProbe = true
-	}
-	if route.TargetHostID != "" {
-		candidates = append(candidates, route.TargetHostID)
-	}
-	candidates = append(candidates, route.FallbackHostIDs...)
+	candidates, stickyOfflineProbe := collectWarmRouteCandidates(route, s.hub.HostID())
 	if len(candidates) == 0 {
 		log.Printf("[warm-route] local exec bot=%s (reason=no_candidates routeReason=%s stickyHost=%s idle=%ds stickyTtl=%ds)", botID, route.Reason, route.StickyHostID, route.IdleSec, route.StickyTTLSec)
 		return false
 	}
-	seen := make(map[string]bool, len(candidates))
 	missedPeers := 0
 	for i, hostID := range candidates {
-		key := strings.ToLower(strings.TrimSpace(hostID))
-		if key == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
 		peer, ok := s.findPeerHost(hostID)
 		if !ok {
 			missedPeers++
@@ -733,31 +779,13 @@ func (s *HTTPServer) tryForwardWarmBotMessage(w http.ResponseWriter, r *http.Req
 		TargetHostOverride: req.TargetHostID,
 		IsHostOffline:      s.isPeerKnownOffline,
 	})
-	candidates := make([]string, 0, 2+len(route.FallbackHostIDs))
-	stickyOfflineProbe := false
-	// Avoid silently breaking session stickiness on a stale fleetPeerObs offline flap:
-	// attempt a quick liveness probe/dial to the sticky host inside its TTL first.
-	if route.Reason == "sticky_offline_priority" && strings.TrimSpace(route.StickyHostID) != "" &&
-		!strings.EqualFold(strings.TrimSpace(route.StickyHostID), strings.TrimSpace(s.hub.HostID())) {
-		candidates = append(candidates, strings.TrimSpace(route.StickyHostID))
-		stickyOfflineProbe = true
-	}
-	if route.TargetHostID != "" {
-		candidates = append(candidates, route.TargetHostID)
-	}
-	candidates = append(candidates, route.FallbackHostIDs...)
+	candidates, stickyOfflineProbe := collectWarmRouteCandidates(route, s.hub.HostID())
 	if len(candidates) == 0 {
 		log.Printf("[warm-route] local exec bot=%s (reason=no_candidates routeReason=%s stickyHost=%s idle=%ds stickyTtl=%ds)", botID, route.Reason, route.StickyHostID, route.IdleSec, route.StickyTTLSec)
 		return false
 	}
-	seen := make(map[string]bool, len(candidates))
 	missedPeers := 0
 	for i, hostID := range candidates {
-		key := strings.ToLower(strings.TrimSpace(hostID))
-		if key == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
 		peer, ok := s.findPeerHost(hostID)
 		if !ok {
 			missedPeers++

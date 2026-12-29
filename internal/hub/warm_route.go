@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bot-hub/internal/cachewindow"
+	"bot-hub/internal/config"
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/state"
 	"context"
@@ -246,7 +247,12 @@ func (h *Hub) BotExecutionHostSnapshot(botID string) (state.BotHostAffinity, boo
 	if botID == "" {
 		return state.BotHostAffinity{}, false
 	}
+	sess, hasSess := h.store.Get(botID)
+	bot, hasBot := h.GetBot(botID)
+	return h.botExecutionHostSnapshotWithContext(botID, bot, hasBot, sess, hasSess)
+}
 
+func (h *Hub) botExecutionHostSnapshotWithContext(botID string, bot config.BotConfig, hasBot bool, sess state.SessionRecord, hasSess bool) (state.BotHostAffinity, bool) {
 	var best state.BotHostAffinity
 	found := false
 	if dbRec, ok, err := h.store.GetBotHostAffinity(botID); err == nil && ok {
@@ -259,7 +265,6 @@ func (h *Hub) BotExecutionHostSnapshot(botID string) (state.BotHostAffinity, boo
 		}
 	}
 
-	sess, hasSess := h.store.Get(botID)
 	msgHost, msgAt := "", ""
 	if hasSess && sess.ID != "" && sess.TurnCount > 0 {
 		if lh, la, ok := h.store.LatestSessionWarmHost(sess.ID); ok {
@@ -284,7 +289,7 @@ func (h *Hub) BotExecutionHostSnapshot(botID string) (state.BotHostAffinity, boo
 		}
 	}
 
-	if bot, exists := h.GetBot(botID); exists && hasSess && sess.ID != "" {
+	if hasBot && hasSess && sess.ID != "" {
 		selfHost := strings.TrimSpace(h.HostID())
 		if ownerHost := strings.TrimSpace(sess.OwnerHost); ownerHost != "" {
 			ownerTouch := state.NormalizeTimestampUTC(sess.LastActiveAt)
@@ -356,41 +361,81 @@ func (h *Hub) BotExecutionHostSnapshot(botID string) (state.BotHostAffinity, boo
 	return best, true
 }
 
+func sliceContainsFoldTrimmed(list []string, target string) bool {
+	for _, raw := range list {
+		if k := strings.TrimSpace(raw); k != "" && strings.EqualFold(k, target) {
+			return true
+		}
+	}
+	return false
+}
+
 func priorityRemoteHostsBeforeSelf(sched MeshDeviceSchedule, selfHost, excludeHost string, isClientOnly bool, isHostOffline func(string) bool) []string {
 	if len(sched.DeviceOrder) == 0 {
 		return nil
 	}
-	onDemand := make(map[string]bool, len(sched.OnDemandDevices))
-	for _, raw := range sched.OnDemandDevices {
-		if k := strings.ToLower(strings.TrimSpace(raw)); k != "" {
-			onDemand[k] = true
+	selfKey := strings.TrimSpace(selfHost)
+	excludeKey := strings.TrimSpace(excludeHost)
+	useOnDemandMap := len(sched.OnDemandDevices) > 8
+	var onDemand map[string]struct{}
+	if useOnDemandMap {
+		onDemand = make(map[string]struct{}, len(sched.OnDemandDevices))
+		for _, raw := range sched.OnDemandDevices {
+			if k := strings.ToLower(strings.TrimSpace(raw)); k != "" {
+				onDemand[k] = struct{}{}
+			}
 		}
 	}
-	selfKey := strings.ToLower(strings.TrimSpace(selfHost))
-	excludeKey := strings.ToLower(strings.TrimSpace(excludeHost))
-	seen := make(map[string]bool, len(sched.DeviceOrder))
-	out := make([]string, 0, len(sched.DeviceOrder))
+	useSeenMap := len(sched.DeviceOrder) > 8
+	var seen map[string]struct{}
+	if useSeenMap {
+		seen = make(map[string]struct{}, len(sched.DeviceOrder))
+	}
+	var out []string
 	for _, raw := range sched.DeviceOrder {
 		id := strings.TrimSpace(raw)
 		if id == "" {
 			continue
 		}
-		key := strings.ToLower(id)
-		if seen[key] || onDemand[key] {
-			continue
+		if useSeenMap {
+			k := strings.ToLower(id)
+			if _, dup := seen[k]; dup {
+				continue
+			}
+			seen[k] = struct{}{}
+			if useOnDemandMap {
+				if _, skip := onDemand[k]; skip {
+					continue
+				}
+			} else if sliceContainsFoldTrimmed(sched.OnDemandDevices, id) {
+				continue
+			}
+		} else {
+			if sliceContainsFoldTrimmed(out, id) {
+				continue
+			}
+			if useOnDemandMap {
+				if _, skip := onDemand[strings.ToLower(id)]; skip {
+					continue
+				}
+			} else if sliceContainsFoldTrimmed(sched.OnDemandDevices, id) {
+				continue
+			}
 		}
-		seen[key] = true
-		if selfKey != "" && key == selfKey {
+		if selfKey != "" && strings.EqualFold(id, selfKey) {
 			if !isClientOnly {
 				break
 			}
 			continue
 		}
-		if excludeKey != "" && key == excludeKey {
+		if excludeKey != "" && strings.EqualFold(id, excludeKey) {
 			continue
 		}
 		if isHostOffline != nil && isHostOffline(id) {
 			continue
+		}
+		if out == nil {
+			out = make([]string, 0, len(sched.DeviceOrder))
 		}
 		out = append(out, id)
 	}
@@ -423,9 +468,19 @@ func (h *Hub) resolveBotHostView(botID string, opts ExecutionRouteOptions, inclu
 	var (
 		affinity  state.BotHostAffinity
 		hasSticky bool
+		sess      state.SessionRecord
+		hasSess   bool
+		sessLoaded bool
 	)
+	loadSess := func() {
+		if !sessLoaded {
+			sess, hasSess = h.store.Get(botID)
+			sessLoaded = true
+		}
+	}
 	if includeAffinity {
-		affinity, hasSticky = h.BotExecutionHostSnapshot(botID)
+		loadSess()
+		affinity, hasSticky = h.botExecutionHostSnapshotWithContext(botID, bot, true, sess, hasSess)
 	}
 	sched := h.MeshDeviceScheduleSnapshot()
 	if h.isLocalBotActive(botID) {
@@ -442,7 +497,7 @@ func (h *Hub) resolveBotHostView(botID string, opts ExecutionRouteOptions, inclu
 	selfHost := strings.TrimSpace(h.HostID())
 	isClientOnly := h.IsLocalPeerClientOnly()
 	stickyTTLSec := DefaultBotStickyHostTTLSec
-	sess, hasSess := h.store.Get(botID)
+	loadSess()
 	sessID := ""
 	if hasSess {
 		sessID = sess.ID
@@ -497,7 +552,7 @@ func (h *Hub) resolveBotHostView(botID string, opts ExecutionRouteOptions, inclu
 	}
 
 	if !includeAffinity {
-		affinity, hasSticky = h.BotExecutionHostSnapshot(botID)
+		affinity, hasSticky = h.botExecutionHostSnapshotWithContext(botID, bot, true, sess, hasSess)
 	}
 	if !hasSticky || strings.TrimSpace(affinity.HostID) == "" {
 		return affinity, hasSticky, allocateByPriority("device_order_priority", "", 0), sched

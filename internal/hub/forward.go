@@ -68,8 +68,39 @@ func (p *PreparedForwardMessage) CleanupStaged(h *Hub) {
 }
 
 func normalizeDistinctMediaIDs(raw []string) []string {
-	if len(raw) == 0 {
+	switch len(raw) {
+	case 0:
 		return nil
+	case 1:
+		id := strings.TrimSpace(raw[0])
+		if id == "" {
+			return nil
+		}
+		return []string{id}
+	}
+	if len(raw) <= 8 {
+		var out []string
+		for _, item := range raw {
+			id := strings.TrimSpace(item)
+			if id == "" {
+				continue
+			}
+			dup := false
+			for _, prev := range out {
+				if prev == id {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			if out == nil {
+				out = make([]string, 0, len(raw))
+			}
+			out = append(out, id)
+		}
+		return out
 	}
 	out := make([]string, 0, len(raw))
 	seen := make(map[string]struct{}, len(raw))
@@ -131,20 +162,26 @@ func sanitizeForwardedFrom(raw *state.MessageForwardedFrom) *state.MessageForwar
 }
 
 func formatPromptWithForwardedFrom(prompt string, fwd *state.MessageForwardedFrom) string {
-	if fwd == nil || (strings.TrimSpace(fwd.BotID) == "" && strings.TrimSpace(fwd.MessageID) == "") {
+	if fwd == nil {
+		return prompt
+	}
+	bid := strings.TrimSpace(fwd.BotID)
+	mid := strings.TrimSpace(fwd.MessageID)
+	if bid == "" && mid == "" {
 		return prompt
 	}
 	botLabel := strings.TrimSpace(fwd.BotName)
 	if botLabel == "" {
-		botLabel = strings.TrimSpace(fwd.BotID)
+		botLabel = bid
 	}
 	roleLabel := cmp.Or(strings.TrimSpace(fwd.Role), "chat")
+	ts := strings.TrimSpace(fwd.CreatedAt)
 	var b strings.Builder
 	b.Grow(len(prompt) + len(fwd.Text) + len(fwd.Comment) + 192)
 	b.WriteString("[Forwarded from bot \"")
 	b.WriteString(botLabel)
 	b.WriteByte('"')
-	if bid := strings.TrimSpace(fwd.BotID); bid != "" && bid != botLabel {
+	if bid != "" && bid != botLabel {
 		b.WriteString(" (id: ")
 		b.WriteString(bid)
 		b.WriteByte(')')
@@ -152,11 +189,11 @@ func formatPromptWithForwardedFrom(prompt string, fwd *state.MessageForwardedFro
 	b.WriteString(", original ")
 	b.WriteString(roleLabel)
 	b.WriteString(" message")
-	if mid := strings.TrimSpace(fwd.MessageID); mid != "" {
+	if mid != "" {
 		b.WriteByte(' ')
 		b.WriteString(mid)
 	}
-	if ts := strings.TrimSpace(fwd.CreatedAt); ts != "" {
+	if ts != "" {
 		b.WriteString(", at ")
 		b.WriteString(ts)
 	}
@@ -389,18 +426,38 @@ func (h *Hub) PrepareForwardMessage(ctx context.Context, req ForwardMessageReque
 	if err != nil {
 		return nil, err
 	}
-	allMediaIDs := make([]string, 0, len(forwardedMediaIDs)+len(commentMediaIDs))
-	seenMedia := make(map[string]struct{}, len(forwardedMediaIDs)+len(commentMediaIDs))
-	for _, id := range forwardedMediaIDs {
-		seenMedia[id] = struct{}{}
-		allMediaIDs = append(allMediaIDs, id)
-	}
-	for _, id := range commentMediaIDs {
-		if _, dup := seenMedia[id]; dup {
-			continue
+	totalMedia := len(forwardedMediaIDs) + len(commentMediaIDs)
+	var allMediaIDs []string
+	if totalMedia > 0 {
+		allMediaIDs = make([]string, 0, totalMedia)
+		allMediaIDs = append(allMediaIDs, forwardedMediaIDs...)
+		if len(commentMediaIDs) > 0 {
+			if totalMedia <= 8 {
+				for _, id := range commentMediaIDs {
+					dup := false
+					for _, prev := range forwardedMediaIDs {
+						if prev == id {
+							dup = true
+							break
+						}
+					}
+					if !dup {
+						allMediaIDs = append(allMediaIDs, id)
+					}
+				}
+			} else {
+				seenMedia := make(map[string]struct{}, len(forwardedMediaIDs))
+				for _, id := range forwardedMediaIDs {
+					seenMedia[id] = struct{}{}
+				}
+				for _, id := range commentMediaIDs {
+					if _, dup := seenMedia[id]; dup {
+						continue
+					}
+					allMediaIDs = append(allMediaIDs, id)
+				}
+			}
 		}
-		seenMedia[id] = struct{}{}
-		allMediaIDs = append(allMediaIDs, id)
 	}
 	botName := cmp.Or(strings.TrimSpace(sourceBot.Name), sourceBotID)
 	senderName := botName
@@ -415,10 +472,12 @@ func (h *Hub) PrepareForwardMessage(ctx context.Context, req ForwardMessageReque
 		SenderName: senderName,
 		CreatedAt:  srcMsg.CreatedAt,
 		Text:       sourceText,
-		MediaIDs:   forwardedMediaIDs,
 		Comment:    note,
 		HasPayload: true,
 	})
+	if fwdMeta != nil && len(forwardedMediaIDs) > 0 {
+		fwdMeta.MediaIDs = append([]string(nil), forwardedMediaIDs...)
+	}
 	var displayText string
 	switch {
 	case note != "" && sourceText != "":
