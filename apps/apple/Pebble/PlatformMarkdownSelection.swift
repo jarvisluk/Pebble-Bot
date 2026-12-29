@@ -4,7 +4,7 @@ import AppKit
 #elseif canImport(UIKit)
 import UIKit
 #endif
-struct MessageActionCallbacks { var messageId: String; var onReply: (() -> Void)?; var onQuoteSelection: ((String) -> Void)?; var onForward: (() -> Void)? = nil; var onCopy: (() -> Void)?; var onSelectText: (() -> Void)?; var onRetry: (() -> Void)? = nil; var onDeleteFailed: (() -> Void)? = nil }
+struct MessageActionCallbacks { var messageId: String; var onReply: (() -> Void)?; var onQuoteSelection: ((String) -> Void)?; var onForward: (() -> Void)? = nil; var onCopy: (() -> Void)?; var onSelectText: (() -> Void)?; var onRetry: (() -> Void)? = nil; var onDeleteFailed: (() -> Void)? = nil; var onSteerQueued: (() -> Void)? = nil; var steerQueuedLabel: String? = nil; var onDeleteQueued: (() -> Void)? = nil }
 private struct MessageActionCallbacksKey: EnvironmentKey { static let defaultValue: MessageActionCallbacks? = nil }
 private struct BubbleBodyPlainClickActionKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
 extension EnvironmentValues {
@@ -232,17 +232,22 @@ extension View {
         onCopy: (() -> Void)?,
         onSelectText: (() -> Void)?,
         onRetry: (() -> Void)? = nil,
-        onDeleteFailed: (() -> Void)? = nil
+        onDeleteFailed: (() -> Void)? = nil,
+        onSteerQueued: (() -> Void)? = nil,
+        steerQueuedLabel: String? = nil,
+        onDeleteQueued: (() -> Void)? = nil
     ) -> some View {
-        if onRetry != nil || onReply != nil || onForward != nil || onCopy != nil || onSelectText != nil || onDeleteFailed != nil {
+        if onRetry != nil || onReply != nil || onForward != nil || onCopy != nil || onSelectText != nil || onDeleteFailed != nil || onSteerQueued != nil || onDeleteQueued != nil {
             self.contextMenu {
                 if let onRetry { Button { onRetry() } label: { Label(L.t("msgRetrySend"), systemImage: "arrow.clockwise") } }
+                if let onSteerQueued { Button { onSteerQueued() } label: { Label(steerQueuedLabel ?? L.t("queueSteerNow"), systemImage: "arrow.up") } }
                 if let onReply { Button { onReply() } label: { Label(L.t("msgReply"), systemImage: "arrowshape.turn.up.left") } }
                 if let onForward { Button { onForward() } label: { Label(L.t("msgForward"), systemImage: "arrowshape.turn.up.right") } }
                 if let onCopy { Button { onCopy() } label: { Label(L.t("copy"), systemImage: "doc.on.doc") } }
                 #if !os(macOS)
                 if let onSelectText { Button { onSelectText() } label: { Label(L.t("msgSelectText"), systemImage: "text.cursor") } }
                 #endif
+                if let onDeleteQueued { Button(role: .destructive) { onDeleteQueued() } label: { Label(L.t("queueDelete"), systemImage: "trash") } }
                 if let onDeleteFailed { Button(role: .destructive) { onDeleteFailed() } label: { Label(L.t("msgDeleteFailed"), systemImage: "trash") } }
             }
         } else { self }
@@ -895,10 +900,12 @@ internal final class HubSelectableNSTextView: NSTextView {
         let selected = currentSelectedSubstring()
         var customItems: [NSMenuItem] = []
         if actions.onRetry != nil { let item = NSMenuItem(title: L.t("msgRetrySend"), action: #selector(handleRetryAction), keyEquivalent: ""); item.target = self; customItems.append(item) }
+        if actions.onSteerQueued != nil { let item = NSMenuItem(title: actions.steerQueuedLabel ?? L.t("queueSteerNow"), action: #selector(handleSteerQueuedAction), keyEquivalent: ""); item.target = self; customItems.append(item) }
         if !selected.isEmpty, actions.onQuoteSelection != nil { let item = NSMenuItem(title: L.t("msgQuoteSelection"), action: #selector(handleQuoteSelection), keyEquivalent: ""); item.target = self; customItems.append(item) }
         if actions.onReply != nil { let item = NSMenuItem(title: L.t("msgReply"), action: #selector(handleReplyAction), keyEquivalent: ""); item.target = self; customItems.append(item) }
         if actions.onForward != nil { let item = NSMenuItem(title: L.t("msgForward"), action: #selector(handleForwardAction), keyEquivalent: ""); item.target = self; customItems.append(item) }
         if selected.isEmpty, actions.onCopy != nil { let item = NSMenuItem(title: L.t("copy"), action: #selector(handleCopyAllAction), keyEquivalent: ""); item.target = self; customItems.append(item) }
+        if actions.onDeleteQueued != nil { let item = NSMenuItem(title: L.t("queueDelete"), action: #selector(handleDeleteQueuedAction), keyEquivalent: ""); item.target = self; customItems.append(item) }
         if actions.onDeleteFailed != nil { let item = NSMenuItem(title: L.t("msgDeleteFailed"), action: #selector(handleDeleteFailedAction), keyEquivalent: ""); item.target = self; customItems.append(item) }
         if !customItems.isEmpty {
             if !baseMenu.items.isEmpty { baseMenu.insertItem(.separator(), at: 0) }
@@ -918,6 +925,8 @@ internal final class HubSelectableNSTextView: NSTextView {
     @objc private func handleCopyAllAction() { messageActions?.onCopy?() }
     @objc private func handleRetryAction() { messageActions?.onRetry?() }
     @objc private func handleDeleteFailedAction() { messageActions?.onDeleteFailed?() }
+    @objc private func handleSteerQueuedAction() { messageActions?.onSteerQueued?() }
+    @objc private func handleDeleteQueuedAction() { messageActions?.onDeleteQueued?() }
 }
 private struct HubMacSelectableTextView: NSViewRepresentable {
     var attributedText: NSAttributedString; var renderKey: MacSelectableRenderKey; var quoteBarColor: NSColor; var cacheMeasure: Bool = true; var actions: MessageActionCallbacks?; var onPlainClick: (() -> Void)? = nil; var onOpenURL: (URL) -> Void

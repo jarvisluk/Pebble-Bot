@@ -230,9 +230,37 @@ struct StageTaskView: View {
                             Label(hub.t("msgRetrySend"), systemImage: "arrow.clockwise")
                         }
                     }
+                    if isAcceptedQueued, let qid = entry.queueItemId, qid > 0 {
+                        let steerLbl = (task.map { isSubBotRunning($0.status) } == true && task?.supportsSteer != true)
+                            ? hub.t("sendSteerQueuedFront")
+                            : hub.t("queueSteerNow")
+                        Button {
+                            Task {
+                                do {
+                                    let updated = try await hub.steerTaskQueueItem(taskId, itemId: qid)
+                                    fallbackTask = updated
+                                    await refreshEventsIncremental()
+                                } catch { err = errText(error, hub.t("opFailed")) }
+                            }
+                        } label: {
+                            Label(steerLbl, systemImage: "arrow.up")
+                        }
+                    }
                     if hasText {
                         Button { copyToClipboard(entry.text) } label: {
                             Label(hub.t("copy"), systemImage: "doc.on.doc")
+                        }
+                    }
+                    if isAcceptedQueued, let qid = entry.queueItemId, qid > 0 {
+                        Button(role: .destructive) {
+                            Task {
+                                do {
+                                    let updated = try await hub.deleteTaskQueueItem(taskId, itemId: qid)
+                                    fallbackTask = updated
+                                } catch { err = errText(error, hub.t("opFailed")) }
+                            }
+                        } label: {
+                            Label(hub.t("queueDelete"), systemImage: "trash")
                         }
                     }
                     if isFailed {
@@ -585,6 +613,7 @@ struct StageTaskView: View {
                             inSidebar: inWideStage,
                             subBotStyle: true,
                             wakeups: hub.pendingWakeups(targetKind: "task", targetId: taskId),
+                            outboxEntries: hub.taskOutbox[taskId] ?? [],
                             onResume: {
                                 let updated = try await hub.resumeTaskQueue(taskId)
                                 fallbackTask = updated
@@ -594,6 +623,11 @@ struct StageTaskView: View {
                                 let updated = try await hub.steerTaskQueueItem(taskId, itemId: itemId)
                                 fallbackTask = updated
                                 await refreshEventsIncremental()
+                                if let mode = updated.appliedMode, !mode.isEmpty { return mode }
+                                if let remaining = updated.queuedItems?.first(where: { $0.id == itemId }) {
+                                    return remaining.mode
+                                }
+                                return nil
                             },
                             onEditItem: { itemId, text in
                                 let updated = try await hub.updateTaskQueueItem(taskId, itemId: itemId, text: text)

@@ -379,7 +379,7 @@ struct ChatView: View {
         .equatable()
     }
     @ViewBuilder private func thread(_ pal: BotPalette) -> some View {
-        let snapshot = timelineSnapshot; let allEntries = snapshot.entries; let composerFade: Color? = (inDesktopSidebar && !compact) ? nil : p.page; let hasQueued = effectiveUserQueuedCount(items: bot?.queuedItems ?? [], rawQueuedCount: bot?.queued ?? 0) > 0 || bot?.queueHeld == true || !hub.pendingWakeups(targetKind: "bot", targetId: botId).isEmpty
+        let snapshot = timelineSnapshot; let allEntries = snapshot.entries; let composerFade: Color? = (inDesktopSidebar && !compact) ? nil : p.page; let rawQueued = bot?.queuedItems ?? []; let filteredQueued = filterUnpersistedQueuedItems(rawQueued, durableMessages: list); let effectiveQueuedCount = rawQueued.isEmpty ? (bot?.queued ?? 0) : visibleUserQueuedItems(filteredQueued).count; let hasQueued = effectiveQueuedCount > 0 || bot?.queueHeld == true || !hub.pendingWakeups(targetKind: "bot", targetId: botId).isEmpty
         if allEntries.isEmpty && bot?.isBusy != true && bot?.isCompacting != true && !hasQueued && botApprovals.isEmpty && botQuestions.isEmpty && botSecrets.isEmpty && trailingLiveStandaloneTasks(excluding: snapshot.stageTaskIds).isEmpty && sendErr.isEmpty {
             GeometryReader { geo in
                 let viewportWidth = geo.size.width
@@ -448,6 +448,14 @@ struct ChatView: View {
         rowActions.onDeleteFailed = { target in
             hub.deleteFailedBotMessage(botId: botId, msg: target)
         }
+        rowActions.onSteerQueued = { target in
+            guard let qid = target.queueItemId, qid > 0 else { return }
+            Task { do { _ = try await hub.steerBotQueueItem(botId, itemId: qid) } catch { sendErr = errText(error, hub.t("opFailed")) } }
+        }
+        rowActions.onDeleteQueued = { target in
+            guard let qid = target.queueItemId, qid > 0 else { return }
+            Task { do { try await hub.deleteBotQueueItem(botId, itemId: qid) } catch { sendErr = errText(error, hub.t("opFailed")) } }
+        }
         let runCodeAction: RunCodeBlockHandler? = hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "chat:\(botId)", targets: hub.terminalTargets) { code, target in
             Task {
                 do {
@@ -499,7 +507,7 @@ struct ChatView: View {
                     timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, userMsgStatuses: userMsgStatuses, lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
                 }
                 ForEach(overlayPlan.trailing) { overlay in anchoredOverlayView(overlay, pal: pal) }
-                QueuedTrayView(items: filteredQueuedItems, queuedCount: filteredQueuedCount, queueHeld: bot?.queueHeld == true, running: bot?.isBusy == true || bot?.isCompacting == true, supportsSteer: bot?.supportsSteer == true, accent: pal.accent, accentText: pal.text, soft: pal.soft, ink: pal.ink, inSidebar: inDesktopSidebar, wakeups: hub.pendingWakeups(targetKind: "bot", targetId: botId), onResume: { try await hub.resumeBotQueue(botId) }, onSteerItem: { itemId in _ = try await hub.steerBotQueueItem(botId, itemId: itemId) }, onEditItem: { itemId, text in try await hub.updateBotQueueItem(botId, itemId: itemId, text: text) }, onDeleteItem: { itemId in try await hub.deleteBotQueueItem(botId, itemId: itemId) }, onFireWakeup: { id in _ = try await hub.fireWakeupNow(id: id, targetKind: "bot", targetId: botId) }, onCancelWakeup: { id in try await hub.cancelWakeup(id: id, targetKind: "bot", targetId: botId) }, errText: $sendErr)
+                QueuedTrayView(items: filteredQueuedItems, queuedCount: filteredQueuedCount, queueHeld: bot?.queueHeld == true, running: bot?.isBusy == true || bot?.isCompacting == true, supportsSteer: bot?.supportsSteer == true, accent: pal.accent, accentText: pal.text, soft: pal.soft, ink: pal.ink, inSidebar: inDesktopSidebar, wakeups: hub.pendingWakeups(targetKind: "bot", targetId: botId), outboxEntries: hub.botOutbox[botId] ?? [], onResume: { try await hub.resumeBotQueue(botId) }, onSteerItem: { itemId in try await hub.steerBotQueueItem(botId, itemId: itemId) }, onEditItem: { itemId, text in try await hub.updateBotQueueItem(botId, itemId: itemId, text: text) }, onDeleteItem: { itemId in try await hub.deleteBotQueueItem(botId, itemId: itemId) }, onFireWakeup: { id in _ = try await hub.fireWakeupNow(id: id, targetKind: "bot", targetId: botId) }, onCancelWakeup: { id in try await hub.cancelWakeup(id: id, targetKind: "bot", targetId: botId) }, errText: $sendErr)
                 if !sendErr.isEmpty { StatusText(text: sendErr) }
                 Color.clear
                     .frame(height: 1).id("bottom")
@@ -998,6 +1006,8 @@ internal final class ChatRowActions {
     var onToggleExpand: ((String) -> Void)?
     var onRetryFailed: ((ChatMessage) -> Void)?
     var onDeleteFailed: ((ChatMessage) -> Void)?
+    var onSteerQueued: ((ChatMessage) -> Void)?
+    var onDeleteQueued: ((ChatMessage) -> Void)?
     var onWillSend: (() -> Void)?
 }
 
@@ -1145,7 +1155,9 @@ internal struct EquatableTimelineRow: View, Equatable {
                         onJumpToMessage: { targetId in actions.onJumpToMessage?(targetId) },
                         onToggleExpand: { actions.onToggleExpand?(row.entry.id) },
                         onRetryFailed: { target in actions.onRetryFailed?(target) },
-                        onDeleteFailed: { target in actions.onDeleteFailed?(target) }
+                        onDeleteFailed: { target in actions.onDeleteFailed?(target) },
+                        onSteerQueued: { target in actions.onSteerQueued?(target) },
+                        onDeleteQueued: { target in actions.onDeleteQueued?(target) }
                     )
                 }
             }

@@ -650,7 +650,7 @@ extension HubStore {
             flushPendingTurnChunks(for: st.id)
             let prevQueued = bot(for: st.id)?.queuedItems
             upsertBot(st)
-            if prevQueued != st.queuedItems {
+            if prevQueued != st.queuedItems || !(botOutbox[st.id] ?? []).isEmpty {
                 reconcileBotOutboxFromQueuedItems(botId: st.id, queuedItems: st.queuedItems)
             }
             if let pw = st.pendingWakeups { wakeupsByTarget[wakeupKey(targetKind: "bot", targetId: st.id)] = pw }

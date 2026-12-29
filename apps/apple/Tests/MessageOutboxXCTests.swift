@@ -791,4 +791,324 @@ final class MessageOutboxXCTests: XCTestCase {
         XCTAssertEqual(resolved.map(\.itemId), ["v_9"])
         XCTAssertEqual(resolved.first?.host, "example.com")
     }
+
+    func testQueuedLocalDeleteCrossDeviceDeleteEditWritebackHandoffAndContextMenuAlignment() throws {
+        // 0. Backward-compatible JSON decoding when legacy persisted OutboxEntry omits seenInServerQueue
+        let legacyOutboxJSON = Data("""
+        {
+          "clientMsgId": "cmsg_legacy_seen",
+          "scope": "profile:s1",
+          "targetKind": "bot",
+          "targetId": "alpha",
+          "botId": "alpha",
+          "text": "legacy",
+          "mediaIds": [],
+          "media": [],
+          "attachments": [],
+          "status": "failed",
+          "createdAt": "2026-12-29T10:00:00Z"
+        }
+        """.utf8)
+        let decodedLegacy = try JSONDecoder().decode(OutboxEntry.self, from: legacyOutboxJSON)
+        XCTAssertFalse(decodedLegacy.seenInServerQueue)
+
+        // 1. Local delete immediately retires matching bot & task outbox entries with zero ghost bubbles
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialLangPref: "en")
+        let localDelEntry = OutboxEntry(
+            clientMsgId: "cmsg_local_del",
+            scope: "default",
+            targetKind: "bot",
+            targetId: "alpha",
+            botId: "alpha",
+            text: "to delete locally",
+            mediaIds: [],
+            media: [],
+            attachments: [],
+            mode: "queue",
+            replyTo: nil,
+            status: .acceptedQueued,
+            error: nil,
+            createdAt: "2026-12-29T10:00:00Z",
+            queueItemId: 101,
+            appliedMode: "queued",
+            seenInServerQueue: false
+        )
+        hub.botOutbox["alpha"] = [localDelEntry]
+        hub.msgs["alpha"] = []
+        XCTAssertEqual(hub.projectedMessages(for: "alpha").count, 1)
+        hub.retireBotOutboxByQueueId(botId: "alpha", itemId: 101, clientMsgId: "cmsg_local_del")
+        XCTAssertNil(hub.botOutbox["alpha"])
+        XCTAssertEqual(hub.projectedMessages(for: "alpha").count, 0)
+
+        let taskLocalDelEntry = OutboxEntry(
+            clientMsgId: "cmsg_task_local_del",
+            scope: "default",
+            targetKind: "task",
+            targetId: "tsk_del",
+            botId: "alpha",
+            text: "task delete locally",
+            mediaIds: [],
+            media: [],
+            attachments: [],
+            mode: "queue",
+            replyTo: nil,
+            status: .acceptedQueued,
+            error: nil,
+            createdAt: "2026-12-29T10:00:00Z",
+            queueItemId: 201,
+            appliedMode: "queued",
+            seenInServerQueue: false
+        )
+        hub.taskOutbox["tsk_del"] = [taskLocalDelEntry]
+        hub.retireTaskOutboxByQueueId(taskId: "tsk_del", itemId: 201, clientMsgId: "cmsg_task_local_del")
+        XCTAssertNil(hub.taskOutbox["tsk_del"])
+        XCTAssertTrue(MessageOutboxLogic.projectTaskOutboxEntries(events: [], queuedItems: [], outbox: hub.taskOutbox["tsk_del"] ?? [], serverSupportsClientMsgIDEcho: true).isEmpty)
+
+        // 2. Cross-device delete via seenInServerQueue (bot & task):
+        //    pre-observation projects -> observed sets seenInServerQueue=true -> absent in next snapshot retires with zero ghost bubble!
+        let crossEntry = OutboxEntry(
+            clientMsgId: "cmsg_xdev_1",
+            scope: "default",
+            targetKind: "bot",
+            targetId: "alpha",
+            botId: "alpha",
+            text: "queued from mac",
+            mediaIds: [],
+            media: [],
+            attachments: [],
+            mode: "queue",
+            replyTo: nil,
+            status: .acceptedQueued,
+            error: nil,
+            createdAt: "2026-12-29T10:01:00Z",
+            queueItemId: 301,
+            appliedMode: "queued",
+            seenInServerQueue: false
+        )
+        let crossQueuedItem = QueuedItem(
+            id: 301,
+            text: "queued from mac",
+            preview: nil,
+            kind: "user",
+            editable: true,
+            mode: "queue",
+            priority: 0,
+            source: nil,
+            fromBotId: nil,
+            createdAt: "2026-12-29T10:01:00Z",
+            mediaCount: nil,
+            replyTo: nil,
+            clientMsgId: "cmsg_xdev_1"
+        )
+        hub.botOutbox["alpha"] = [crossEntry]
+        // Before first server observation: still projects as dashed queued bubble (no flicker)
+        XCTAssertEqual(hub.projectedMessages(for: "alpha").map(\.sendStatus), [.acceptedQueued])
+
+        // First authoritative server snapshot includes it -> marks seenInServerQueue = true
+        hub.reconcileBotOutboxFromQueuedItems(botId: "alpha", queuedItems: [crossQueuedItem])
+        XCTAssertEqual(hub.botOutbox["alpha"]?.first?.seenInServerQueue, true)
+        // Belt-and-suspenders: even pure projection with seenInServerQueue == true and empty queuedItems must NOT resurrect ghost bubble
+        XCTAssertTrue(
+            MessageOutboxLogic.projectBotMessages(
+                durable: [],
+                queuedItems: [],
+                outbox: hub.botOutbox["alpha"] ?? [],
+                serverSupportsClientMsgIDEcho: true
+            ).isEmpty
+        )
+
+        // Subsequent authoritative snapshot drops it (deleted on another device, no durable message arrived) -> immediately retired!
+        hub.reconcileBotOutboxFromQueuedItems(botId: "alpha", queuedItems: [])
+        XCTAssertNil(hub.botOutbox["alpha"])
+        XCTAssertTrue(hub.projectedMessages(for: "alpha").isEmpty)
+
+        // Same cross-device delete flow for task outbox
+        let taskCrossEntry = OutboxEntry(
+            clientMsgId: "cmsg_task_xdev",
+            scope: "default",
+            targetKind: "task",
+            targetId: "tsk_xdev",
+            botId: "alpha",
+            text: "task queued",
+            mediaIds: [],
+            media: [],
+            attachments: [],
+            mode: "queue",
+            replyTo: nil,
+            status: .acceptedQueued,
+            error: nil,
+            createdAt: "2026-12-29T10:02:00Z",
+            queueItemId: 401,
+            appliedMode: "queued",
+            seenInServerQueue: false
+        )
+        let taskCrossItem = QueuedItem(
+            id: 401,
+            text: "task queued",
+            preview: nil,
+            kind: "user",
+            editable: true,
+            mode: "queue",
+            priority: 0,
+            source: nil,
+            fromBotId: nil,
+            createdAt: "2026-12-29T10:02:00Z",
+            mediaCount: nil,
+            replyTo: nil,
+            clientMsgId: "cmsg_task_xdev"
+        )
+        hub.taskOutbox["tsk_xdev"] = [taskCrossEntry]
+        hub.reconcileTaskOutboxFromQueuedItems(taskId: "tsk_xdev", queuedItems: [taskCrossItem])
+        XCTAssertEqual(hub.taskOutbox["tsk_xdev"]?.first?.seenInServerQueue, true)
+        XCTAssertTrue(
+            MessageOutboxLogic.projectTaskOutboxEntries(
+                events: [],
+                queuedItems: [],
+                outbox: hub.taskOutbox["tsk_xdev"] ?? [],
+                serverSupportsClientMsgIDEcho: true
+            ).isEmpty
+        )
+        hub.reconcileTaskOutboxFromQueuedItems(taskId: "tsk_xdev", queuedItems: [])
+        XCTAssertNil(hub.taskOutbox["tsk_xdev"])
+
+        // 3. Queue edit writeback (local & cross-device) prevents stale text flashback
+        var editEntry = crossEntry
+        editEntry.clientMsgId = "cmsg_edit_1"
+        editEntry.queueItemId = 501
+        editEntry.text = "original typo"
+        hub.botOutbox["alpha"] = [editEntry]
+        hub.updateBotOutboxTextByQueueId(botId: "alpha", itemId: 501, clientMsgId: nil, text: "edited text")
+        XCTAssertEqual(hub.botOutbox["alpha"]?.first?.text, "edited text")
+
+        // Cross-device edit observed via serverQueuedItems also syncs text and appliedMode
+        let editedOnOtherDevice = QueuedItem(
+            id: 501,
+            text: "edited on iphone",
+            preview: nil,
+            kind: "user",
+            editable: true,
+            mode: "queued_front",
+            priority: 10,
+            source: nil,
+            fromBotId: nil,
+            createdAt: "2026-12-29T10:03:00Z",
+            mediaCount: nil,
+            replyTo: nil,
+            clientMsgId: "cmsg_edit_1"
+        )
+        hub.reconcileBotOutboxFromQueuedItems(botId: "alpha", queuedItems: [editedOnOtherDevice])
+        XCTAssertEqual(hub.botOutbox["alpha"]?.first?.text, "edited on iphone")
+        XCTAssertEqual(hub.botOutbox["alpha"]?.first?.appliedMode, "queued_front")
+
+        var taskEditEntry = taskCrossEntry
+        taskEditEntry.clientMsgId = "cmsg_task_edit_1"
+        taskEditEntry.queueItemId = 601
+        taskEditEntry.text = "old task text"
+        hub.taskOutbox["tsk_edit"] = [taskEditEntry]
+        hub.updateTaskOutboxTextByQueueId(taskId: "tsk_edit", itemId: 601, clientMsgId: "cmsg_task_edit_1", text: "new task text")
+        XCTAssertEqual(hub.taskOutbox["tsk_edit"]?.first?.text, "new task text")
+
+        // 4. QueuedTrayView handoff action state immediately disables & hides edit/delete/promote buttons
+        let idleState = QueuedTrayLogic.resolveActionState(
+            item: editedOnOtherDevice,
+            inFlightIds: [],
+            handoffIds: [],
+            outboxEntries: hub.botOutbox["alpha"] ?? [],
+            hasSteerHandler: true,
+            hasEditHandler: true,
+            hasDeleteHandler: true
+        )
+        XCTAssertFalse(idleState.isInHandoff)
+        XCTAssertTrue(idleState.showActions)
+        XCTAssertTrue(idleState.canSteer && idleState.canEdit && idleState.canDelete)
+
+        let localHandoffState = QueuedTrayLogic.resolveActionState(
+            item: editedOnOtherDevice,
+            inFlightIds: [501],
+            handoffIds: [501],
+            outboxEntries: hub.botOutbox["alpha"] ?? [],
+            hasSteerHandler: true,
+            hasEditHandler: true,
+            hasDeleteHandler: true
+        )
+        XCTAssertTrue(localHandoffState.isInHandoff)
+        XCTAssertFalse(localHandoffState.showActions)
+        XCTAssertFalse(localHandoffState.canSteer || localHandoffState.canEdit || localHandoffState.canDelete)
+
+        var pendingDurableOutbox = editEntry
+        pendingDurableOutbox.status = .acceptedDurablePending
+        let outboxHandoffState = QueuedTrayLogic.resolveActionState(
+            item: editedOnOtherDevice,
+            inFlightIds: [],
+            handoffIds: [],
+            outboxEntries: [pendingDurableOutbox],
+            hasSteerHandler: true,
+            hasEditHandler: true,
+            hasDeleteHandler: true
+        )
+        XCTAssertTrue(outboxHandoffState.isInHandoff)
+        XCTAssertFalse(outboxHandoffState.showActions)
+        XCTAssertFalse(outboxHandoffState.canSteer || outboxHandoffState.canEdit || outboxHandoffState.canDelete)
+
+        // 5. MessageBubble context menu alignment: .acceptedQueued NEVER exposes reply/quote/forward/selectText, ONLY queue actions
+        let queuedChatMsg = editEntry.toChatMessage()
+        XCTAssertEqual(queuedChatMsg.sendStatus, .acceptedQueued)
+        XCTAssertEqual(queuedChatMsg.queueItemId, 501)
+        let queuedMenu = MessageBubble.buildActionCallbacks(
+            msg: queuedChatMsg,
+            onReply: { _, _ in },
+            onForward: { _ in },
+            onSelectText: { _ in },
+            onRetryFailed: { _ in },
+            onDeleteFailed: { _ in },
+            onSteerQueued: { _ in },
+            steerQueuedLabel: "Send now",
+            onDeleteQueued: { _ in },
+            copyAction: { _ in }
+        )
+        XCTAssertNotNil(queuedMenu)
+        XCTAssertNil(queuedMenu?.onReply)
+        XCTAssertNil(queuedMenu?.onQuoteSelection)
+        XCTAssertNil(queuedMenu?.onForward)
+        XCTAssertNil(queuedMenu?.onSelectText)
+        XCTAssertNil(queuedMenu?.onRetry)
+        XCTAssertNil(queuedMenu?.onDeleteFailed)
+        XCTAssertNotNil(queuedMenu?.onCopy)
+        XCTAssertNotNil(queuedMenu?.onSteerQueued)
+        XCTAssertNotNil(queuedMenu?.onDeleteQueued)
+
+        // Durable message exposes normal message actions and NO queue actions
+        let durableChatMsg = makeMessage(id: "m_dur_menu", role: "user", text: "durable", clientMsgId: "cmsg_dur_menu")
+        let durableMenu = MessageBubble.buildActionCallbacks(
+            msg: durableChatMsg,
+            onReply: { _, _ in },
+            onForward: { _ in },
+            onSelectText: { _ in },
+            onRetryFailed: { _ in },
+            onDeleteFailed: { _ in },
+            onSteerQueued: { _ in },
+            onDeleteQueued: { _ in },
+            copyAction: { _ in }
+        )
+        XCTAssertNotNil(durableMenu?.onReply)
+        XCTAssertNotNil(durableMenu?.onQuoteSelection)
+        XCTAssertNotNil(durableMenu?.onForward)
+        XCTAssertNotNil(durableMenu?.onSelectText)
+        XCTAssertNil(durableMenu?.onSteerQueued)
+        XCTAssertNil(durableMenu?.onDeleteQueued)
+
+        // 6. Status transitions across sending -> acceptedQueued -> durable delivered -> processing -> replied
+        let sendingMsg = makeEntry(clientMsgId: "cmsg_life", text: "lifecycle", status: .sending).toChatMessage()
+        var acceptedQEntry = makeEntry(clientMsgId: "cmsg_life", text: "lifecycle", status: .acceptedQueued)
+        acceptedQEntry.appliedMode = "queued"
+        let acceptedQMsg = acceptedQEntry.toChatMessage()
+        let durableLife = makeMessage(id: "m_life_1", role: "user", text: "lifecycle", clientMsgId: "cmsg_life")
+        let replyLife = makeMessage(id: "m_life_reply", role: "assistant", text: "done")
+
+        XCTAssertNil(computeUserMessageStatuses(messages: [sendingMsg], botBusy: true)[sendingMsg.id])
+        XCTAssertNil(computeUserMessageStatuses(messages: [acceptedQMsg], botBusy: true)[acceptedQMsg.id])
+        XCTAssertEqual(computeUserMessageStatuses(messages: [durableLife], botBusy: false)[durableLife.id], .delivered)
+        XCTAssertEqual(computeUserMessageStatuses(messages: [durableLife], botBusy: true)[durableLife.id], .processing)
+        XCTAssertEqual(computeUserMessageStatuses(messages: [durableLife, replyLife], botBusy: false)[durableLife.id], .replied)
+    }
 }
