@@ -7,6 +7,7 @@ class HubException(override val message: String, val unauthorized: Boolean = fal
         const val CODE_PEER_TOKEN_MISMATCH = "peer_token_mismatch"
         const val CODE_TUNNEL_TRANSIENT = "tunnel_transient"
         const val CODE_WARM_ROUTE_AMBIGUOUS = "warm_route_ambiguous"
+        const val CODE_WORKSPACE_BOUND_TO_PROJECT = "workspace_bound_to_project"
         fun normalizeCode(raw: String): String {
             val trimmed = raw.trim()
             return if (trimmed == "peer_unauthorized") CODE_PEER_TOKEN_MISMATCH else trimmed
@@ -16,6 +17,9 @@ class HubException(override val message: String, val unauthorized: Boolean = fal
         get() = status == 404 || status == 405 || status == 501 || code == "capability_unsupported"
     val isAttachmentExpired: Boolean
         get() = status == 410 || code == "attachment_expired"
+    val isWorkspaceBoundToProject: Boolean
+        get() = code == CODE_WORKSPACE_BOUND_TO_PROJECT ||
+            (status == 409 && message.contains(CODE_WORKSPACE_BOUND_TO_PROJECT))
     val isPeerTokenMismatch: Boolean
         get() = code == CODE_PEER_TOKEN_MISMATCH || code == "peer_unauthorized"
     val isWarmRouteAmbiguous: Boolean
@@ -108,6 +112,17 @@ fun isDefinitelyPreExecutionError(error: Throwable): Boolean {
         return error.isPeerTokenMismatch
     }
     return error is ConnectException || error is UnknownHostException || error is java.net.NoRouteToHostException
+}
+fun isWorkspaceBoundToProjectError(error: Throwable): Boolean =
+    (error as? HubException)?.isWorkspaceBoundToProject == true
+internal fun buildNodeWorkspacesPath(id: String? = null, peerId: String? = null): String {
+    val base = if (id.isNullOrEmpty()) {
+        "/api/node/workspaces"
+    } else {
+        "/api/node/workspaces/${encodeURIComponent(id)}"
+    }
+    val cleanPeer = peerId?.trim().orEmpty()
+    return if (cleanPeer.isEmpty()) base else "$base?peerId=${encodeURIComponent(cleanPeer)}"
 }
 fun errText(error: Throwable, fallback: String): String { if (error is HubException) { if (error.isKey) return L.t(error.message); if (error.code == "upload_timeout" || error.code == "tunnel_timeout") return L.t("netTimeout"); if (error.code == "upload_interrupted" || error.code == "tunnel_bad_gateway") return L.t("netUnreachable"); return error.message.ifEmpty { fallback } }; return when (error) { is SocketTimeoutException -> L.t("netTimeout"); is UnknownHostException, is ConnectException -> L.t("netUnreachable"); is IOException -> { val msg = error.message.orEmpty(); if (msg.contains("timed out", ignoreCase = true) || msg.contains("timeout", ignoreCase = true)) L.t("netTimeout") else fallback } else -> fallback } }
 private val HEX_UPPER = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F')
@@ -996,6 +1011,17 @@ class ApiClient(
     suspend fun updateDesktopSharing(allowPeerView: Boolean? = null, allowPeerControl: Boolean? = null): SettingsData { val desktopBody = buildMap<String, Any?> { allowPeerView?.let { put("allowPeerView", it) }; allowPeerControl?.let { put("allowPeerControl", it) } }; return call("/api/settings", method = "PUT", body = mapOf("desktop" to desktopBody)) }
     suspend fun reorderMeshDevices(deviceOrder: List<String>, onDemandDevices: List<String>? = null): MeshDeviceScheduleResp { val body = buildMap<String, Any?> { put("deviceOrder", deviceOrder); onDemandDevices?.let { put("onDemandDevices", it) } }; return call("/api/mesh/devices/order", method = "POST", body = body) }
     suspend fun setPeerScheduleMode(peerId: String, scheduleMode: String): MeshDeviceScheduleResp = call("/api/mesh/devices/${encodeURIComponent(peerId)}/schedule", method = "POST", body = mapOf("scheduleMode" to scheduleMode))
+    suspend fun fetchNodeWorkspaces(peerId: String? = null): NodeWorkspacesResponse =
+        call(buildNodeWorkspacesPath(peerId = peerId))
+    suspend fun addNodeWorkspace(path: String, name: String? = null, peerId: String? = null): AddNodeWorkspaceResponse {
+        val body = buildMap<String, Any?> {
+            put("path", path.trim())
+            name?.trim()?.takeIf { it.isNotEmpty() }?.let { put("name", it) }
+        }
+        return call(buildNodeWorkspacesPath(peerId = peerId), method = "POST", body = body)
+    }
+    suspend fun removeNodeWorkspace(id: String, peerId: String? = null): RemoveNodeWorkspaceResponse =
+        call(buildNodeWorkspacesPath(id = id, peerId = peerId), method = "DELETE")
     suspend fun listTerminalTargets(): List<TerminalTarget> { val resp: TerminalTargetsResponse = call("/api/terminals/targets"); return resp.targets.orEmpty() }
     suspend fun listTerminals(botId: String): List<TerminalSession> { val resp: TerminalListResponse = call("/api/bots/${encodeURIComponent(botId)}/terminals"); return resp.terminals.orEmpty() }
     suspend fun createTerminal(botId: String, taskId: String? = null, command: String? = null, target: String? = null): TerminalSession { val body = buildMap<String, Any?> { if (!taskId.isNullOrBlank()) put("taskId", taskId); if (!command.isNullOrBlank()) put("command", command); if (!target.isNullOrBlank()) put("target", target) }; val resp: TerminalSessionEnvelope = call("/api/bots/${encodeURIComponent(botId)}/terminals", method = "POST", body = body); return resp.terminal }

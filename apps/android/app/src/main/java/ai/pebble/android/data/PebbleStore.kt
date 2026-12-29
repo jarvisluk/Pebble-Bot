@@ -906,6 +906,12 @@ suspend fun rollbackMemoryImport(snapshotId: String): MemoryImportRollbackResp =
     suspend fun refreshNodes() = refreshNodesImpl()
     suspend fun updateNodePriority(nodeId: String, priorityTier: String, priorityWeight: Int? = null): NodeInfo? =
         updateNodePriorityImpl(nodeId, priorityTier, priorityWeight)
+    suspend fun fetchNodeWorkspaces(peerId: String? = null): NodeWorkspacesResponse =
+        fetchNodeWorkspacesImpl(peerId = peerId)
+    suspend fun addNodeWorkspace(path: String, name: String? = null, peerId: String? = null): AddNodeWorkspaceResponse =
+        addNodeWorkspaceImpl(path = path, name = name, peerId = peerId)
+    suspend fun removeNodeWorkspace(id: String, peerId: String? = null): RemoveNodeWorkspaceResponse =
+        removeNodeWorkspaceImpl(id = id, peerId = peerId)
     suspend fun refreshMeshStatus(): MeshStatus? = refreshMeshStatusImpl(); suspend fun refreshProjects(): List<ProjectView> = refreshProjectsImpl(); suspend fun refreshProject(id: String): ProjectView = refreshProjectImpl(id); suspend fun createProject(req: CreateProjectRequest): ProjectView = createProjectImpl(req); suspend fun updateProject(id: String, req: UpdateProjectRequest): ProjectView = updateProjectImpl(id, req); suspend fun deleteProject(id: String, deleteMirror: Boolean = false) = deleteProjectImpl(id, deleteMirror); suspend fun attachProject(id: String, req: AttachProjectRequest): ProjectAttachResult = attachProjectImpl(id, req); suspend fun checkoutProject(id: String, req: CheckoutProjectRequest): ProjectCheckoutResult = checkoutProjectImpl(id, req); suspend fun syncProject(id: String, req: SyncProjectRequest = SyncProjectRequest()): ProjectSyncResult = syncProjectImpl(id, req); suspend fun syncAllProjects(): Pair<Int, Int> = syncAllProjectsImpl(); suspend fun fetchProjectStatus(id: String): ProjectStatus = fetchProjectStatusImpl(id); suspend fun fetchProjectLog(id: String, ref: String, limit: Int = 20): ProjectLogResp = fetchProjectLogImpl(id, ref, limit); suspend fun fetchProjectDiff(id: String, fromRef: String, toRef: String, maxBytes: Int? = null): ProjectDiffResult = fetchProjectDiffImpl(id, fromRef, toRef, maxBytes)
     fun projectErrorText(error: Throwable, fallbackKey: String = "projectErrGeneric"): String =
         projectErrorTextImpl(error, fallbackKey)

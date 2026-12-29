@@ -156,6 +156,7 @@ fun DevicesMatrixCard(store: PebbleStore, onOpenDesktop: (String) -> Unit, onErr
                 val hostLabel = targetPeer.name.ifBlank { targetPeer.id }
                 onConfirm(ConfirmItem(title = store.t("devicesRemoveHostConfirmTitle", mapOf("name" to hostLabel)), message = store.t("devicesRemoveHostConfirmDesc")) { requireLocalAuthThen(store.t("devicesRemoveAuthReason")) { scope.launch { runCatching { store.removeClusterHost(hid, confirmLocalAuth = true); store.refreshClusterStatus(); selectedPeerId = null; onSaved(store.t("devicesRemoved")) }.onFailure { onError(errText(it, store.t("opFailed"))) } } } })
             },
+            onSaved = onSaved,
         )
     }
     if (showConflicts) {

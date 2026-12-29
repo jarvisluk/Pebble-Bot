@@ -367,7 +367,50 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Immutable @Serializable data class MobileTailscaleStatus(val state: String, val authUrl: String? = null, val hostname: String? = null, val dnsName: String? = null, val ip: String? = null, val tailnet: String? = null, val link: String? = null, val error: String? = null, val peers: List<TailscalePeer>? = null)
 @Immutable @Serializable data class HostTailscaleStatus(val enabled: Boolean? = null, val state: String? = null, val authUrl: String? = null, val hostname: String? = null, val dnsName: String? = null, val ip: String? = null, val tailnet: String? = null, val link: String? = null, val controlUrl: String? = null, val error: String? = null, val hasToken: Boolean? = null, val tokenEnvRef: String? = null, val apiToken: String? = null, val authKeyEnvRef: String? = null)
 @Immutable @Serializable data class NodeHarnessInfo(val kind: String, val label: String? = null, val installed: Boolean? = null, val authStatus: String? = null, val authDetail: String? = null, val permissionCapabilities: PermissionCapabilities? = null) { val title: String get() = if (label.isNullOrEmpty()) kind else label }
-@Immutable @Serializable data class NodeWorkspace(val id: String, val name: String = "", val path: String = "", val isGit: Boolean? = null, val defaultBranch: String? = null, val projectId: String? = null, val syncEnabled: Boolean? = null, val autoFastForward: String? = null, val shadowWip: Boolean? = null, val rootCommit: String? = null, val canonicalOrigin: String? = null)
+@Immutable @Serializable data class NodeWorkspace(val id: String, val name: String = "", val path: String = "", val displayPath: String? = null, val isGit: Boolean? = null, val defaultBranch: String? = null, val projectId: String? = null, val exists: Boolean? = null, val syncEnabled: Boolean? = null, val autoFastForward: String? = null, val shadowWip: Boolean? = null, val rootCommit: String? = null, val canonicalOrigin: String? = null)
+@Immutable @Serializable data class NodeAuthorizedWorkspace(
+    val id: String = "",
+    val name: String = "",
+    val path: String = "",
+    val displayPath: String? = null,
+    val projectId: String? = null,
+    val exists: Boolean? = null,
+) {
+    val displayLabel: String
+        get() = displayPath?.trim()?.takeIf { it.isNotEmpty() } ?: path
+    val isSyncedProject: Boolean
+        get() = !projectId.isNullOrBlank()
+    val isMissing: Boolean
+        get() = exists == false
+}
+@Immutable @Serializable data class NodeWorkspacesResponse(
+    val homeDir: String = "",
+    val workspaces: List<NodeAuthorizedWorkspace> = emptyList(),
+)
+@Immutable @Serializable data class AddNodeWorkspaceResponse(
+    val workspace: NodeAuthorizedWorkspace? = null,
+    val workspaces: List<NodeAuthorizedWorkspace> = emptyList(),
+)
+@Immutable @Serializable data class RemoveNodeWorkspaceResponse(
+    val ok: Boolean = false,
+    val workspaces: List<NodeAuthorizedWorkspace> = emptyList(),
+)
+fun fallbackAuthorizedWorkspaces(workspaces: List<NodeWorkspace>?): List<NodeAuthorizedWorkspace> =
+    workspaces.orEmpty().map { ws ->
+        NodeAuthorizedWorkspace(
+            id = ws.id,
+            name = ws.name,
+            path = ws.path,
+            displayPath = ws.displayPath,
+            projectId = ws.projectId,
+            exists = ws.exists,
+        )
+    }
+fun canEditPeerWorkspaces(peer: MeshPeerItem?): Boolean {
+    if (peer == null) return false
+    if (peer.scheduleMode == "client_only") return false
+    return peer.isSelf || peer.online
+}
 @Immutable @Serializable data class NodeInfo(val id: String, val name: String? = null, val os: String? = null, val arch: String? = null, val hostname: String? = null, val homeDir: String? = null, val permissions: List<String>? = null, val protocolVersion: Int? = null, val capabilities: List<String>? = null, val version: String? = null, val installKind: String? = null, val selfUpdateSupported: Boolean? = null, val updateState: String? = null, val compatStatus: String? = null, val compatReason: String? = null, val requiredVersion: String? = null, val connected: Boolean? = null, val reconnecting: Boolean? = null, val transport: String? = null, val lastSeenAt: String? = null, val harnesses: List<NodeHarnessInfo>? = null, val workspaces: List<NodeWorkspace>? = null, val maxPermissionMode: String? = null, val activeTaskIds: List<String>? = null, val priorityTier: String? = null, val priorityWeight: Int? = null, val activeTaskCount: Int? = null, val onBattery: Boolean? = null, val rttMs: Int? = null) {
     val isOutdated: Boolean get() = (protocolVersion ?: 1) < CLIENT_PROTOCOL
     val effectiveActiveTaskCount: Int
@@ -487,8 +530,8 @@ data class PendingAttachment(val id: String, val name: String, val isImage: Bool
 @Serializable data class DesktopPermissionItem(val id: String, val name: String, val description: String, val status: String, val canPrompt: Boolean? = null, val canOpenSettings: Boolean? = null, val needsRestart: Boolean? = null)
 @Serializable data class DesktopPermissionsResp(val target: String? = null, val platform: String? = null, val items: List<DesktopPermissionItem>? = null, val needsRestart: Boolean? = null, val translocated: Boolean? = null, val bundlePath: String? = null)
 @Serializable data class DesktopPermissionRequestResp(val ok: Boolean? = null, val prompted: Boolean? = null, val openedSettings: Boolean? = null, val reset: Boolean? = null, val needsRestart: Boolean? = null, val item: DesktopPermissionItem? = null, val items: List<DesktopPermissionItem>? = null)
-@Immutable @Serializable data class PermissionOption(val id: String, val kind: String, val label: String, val description: String? = null)
-@Immutable @Serializable data class PendingApproval(val id: String, val botId: String, val botName: String? = null, val taskId: String? = null, val taskAlias: String? = null, val taskTitle: String? = null, val rippleId: String? = null, val deviceId: String? = null, val toolName: String, val kind: String? = null, val title: String? = null, val summary: String? = null, val rawInput: JsonObject? = null, val options: List<PermissionOption>? = null, val mode: String? = null, val createdAt: String? = null)
+@Immutable @Serializable data class PermissionOption(val id: String, val kind: String, val label: String = "", val description: String? = null)
+@Immutable @Serializable data class PendingApproval(val id: String, val botId: String, val botName: String? = null, val taskId: String? = null, val taskAlias: String? = null, val taskTitle: String? = null, val rippleId: String? = null, val deviceId: String? = null, val toolName: String, val kind: String? = null, val title: String? = null, val summary: String? = null, val rawInput: JsonElement? = null, val options: List<PermissionOption>? = null, val mode: String? = null, val createdAt: String? = null)
 @Immutable @Serializable data class TaskPlacementView(val mode: String = "", val agentHostId: String? = null, val agentHostName: String? = null, val targetDeviceId: String? = null, val targetDeviceName: String? = null, val reason: String? = null)
 private val TASK_WRAPPER_BRACKET_PREFIXES = listOf(
     "[message from ", "[message from bot", "[user-facing handoff from ", "[user-facing handoff note:",
