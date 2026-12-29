@@ -300,20 +300,24 @@ fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, 
             ).joinToString(" · ")
             val reasonText = to.reason.orEmpty().trim()
             item(key = "takeover_${to.id}", contentType = "banner") {
-                Surface(color = p.s1, shape = PebbleDimens.rowShape, modifier = Modifier .fillMaxWidth() .padding(bottom = 4.dp)) { Unit;
+                Surface(color = p.s1, shape = PebbleDimens.rowShape, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
                     AdaptiveBannerRow(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalSpacing = 6.dp,
-                        verticalSpacing = 4.dp,
+                        verticalSpacing = 6.dp,
                         content = {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.busyInk, modifier = Modifier.size(scaledIconDp(16.dp)))
-                                Text(text = titleText, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                                if (reasonText.isNotEmpty()) {
-                                    Text(text = "·", color = p.mute, fontSize = PebbleFont.secondary)
-                                    Text(text = reasonText, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                }
-                            }
+                            ai.pebble.android.ui.theme.TakeoverBannerContent(
+                                takeoverId = to.id,
+                                titleText = titleText,
+                                reasonText = reasonText,
+                                expandLabel = store.t("expand"),
+                                collapseLabel = store.t("collapse"),
+                                iconTint = p.busyInk,
+                                titleColor = p.text,
+                                reasonColor = p.text2,
+                                toggleColor = p.mute,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         },
                         actions = {
                             TextButton(onClick = { scope.launch { runCatching { store.cancelTakeover(to.id) } } }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(store.t("cancel"), color = p.text2, fontSize = PebbleFont.caption, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }

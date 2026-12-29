@@ -145,7 +145,7 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
     val slotKey: String
         get() { val t = target?.trim().orEmpty(); val k = key.trim(); return if (t.isEmpty()) k else "$t::$k" }
 }
-@Immutable @Serializable data class ChatCardAction(val id: String, val label: String, val style: String? = null, val kind: String? = null)
+@Immutable @Serializable data class ChatCardAction(val id: String, val label: String, val style: String? = null, val kind: String? = null, val payload: JsonObject? = null)
 @Immutable @Serializable data class ChatCard(val id: String, val kind: String? = null, val code: String? = null, val badge: String? = null, val title: String, val description: String? = null, val fields: List<ChatCardField>? = null, val settings: List<ChatCardSetting>? = null, val options: List<ChatCardOption>? = null, val selectedOption: String? = null, val actions: List<ChatCardAction>? = null, val status: String, val resolvedActionId: String? = null, val resolvedLabel: String? = null, val resultSummary: String? = null, val errorText: String? = null, val resolvedAt: String? = null, val wakeOnResolve: Boolean? = null, val continuePrompt: String? = null, val taskId: String? = null, val taskAlias: String? = null, val taskTitle: String? = null, val rippleId: String? = null)
 @Immutable @Serializable data class NextStepOption(val id: String = "", val label: String = "", val description: String = "", val prompt: String = "", val style: String = "")
 @Immutable @Serializable data class NextStepCard(val title: String = "", val options: List<NextStepOption> = emptyList(), val selectedOptionId: String = "", val selectedLabel: String = "", val selectedAt: String = "")

@@ -144,7 +144,6 @@ internal fun ChatTopBar(store: PebbleStore, botId: String, bot: ai.pebble.androi
     }
     val to = store.takeovers.firstOrNull { it.botId == botId } ?: store.takeovers.firstOrNull()
     if (to != null) {
-        var expanded by remember(to.id) { mutableStateOf(false) }
         val matchedTask = to.taskId?.takeIf { it.isNotBlank() }?.let { tid ->
             to.botId?.let { bid -> store.tasks[bid]?.firstOrNull { it.id == tid } }
                 ?: store.tasks.values.firstNotNullOfOrNull { list -> list.firstOrNull { it.id == tid } }
@@ -165,19 +164,24 @@ internal fun ChatTopBar(store: PebbleStore, botId: String, bot: ai.pebble.androi
             if (showBotSuffix) botLabel else null,
         ).joinToString(" · ")
         val reasonText = to.reason.orEmpty().trim()
-        Column(modifier = Modifier .fillMaxWidth() .background(p.card)) { Unit;
+        Column(modifier = Modifier.fillMaxWidth().background(p.card)) {
             ai.pebble.android.ui.theme.AdaptiveBannerRow(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalSpacing = 8.dp,
-                verticalSpacing = 4.dp,
+                verticalSpacing = 6.dp,
                 content = {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = reasonText.isNotEmpty()) { expanded = !expanded }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) { Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.busyInk, modifier = Modifier.size(16.dp)); Text(text = titleText, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis); if (!expanded && reasonText.isNotEmpty()) { Text(text = "·", color = p.mute, fontSize = PebbleFont.secondary); Text(text = reasonText, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) }; if (reasonText.isNotEmpty()) { Icon(painter = painterResource(if (expanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute, modifier = Modifier.size(16.dp)) } }
+                    ai.pebble.android.ui.theme.TakeoverBannerContent(
+                        takeoverId = to.id,
+                        titleText = titleText,
+                        reasonText = reasonText,
+                        expandLabel = store.t("expand"),
+                        collapseLabel = store.t("collapse"),
+                        iconTint = p.busyInk,
+                        titleColor = p.text,
+                        reasonColor = p.text2,
+                        toggleColor = p.mute,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 },
                 actions = {
                     TextButton(onClick = { scope.launch { runCatching { store.cancelTakeover(to.id) } } }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp)) { Text(store.t("cancel"), fontSize = PebbleFont.secondary, color = p.text2, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
@@ -185,9 +189,7 @@ internal fun ChatTopBar(store: PebbleStore, botId: String, bot: ai.pebble.androi
                     Button(onClick = { onOpenDesktop(takeoverTarget, to.botId) }, colors = ButtonDefaults.buttonColors(containerColor = p.busy, contentColor = p.onBusy), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text(store.t("subBotHandleAction"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                 },
             )
-            if (expanded && reasonText.isNotEmpty()) {
-                Text(text = reasonText, color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.fillMaxWidth().padding(start = 38.dp, end = 16.dp, bottom = 8.dp))
-            }; HorizontalDivider(thickness = 0.5.dp, color = p.s2)
+            HorizontalDivider(thickness = 0.5.dp, color = p.s2)
         }
     }
 }

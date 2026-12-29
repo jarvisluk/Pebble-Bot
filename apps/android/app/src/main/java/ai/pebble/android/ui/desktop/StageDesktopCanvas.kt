@@ -450,7 +450,6 @@ internal fun StageDesktopCanvas(
             }
         }
         if (activeTakeover != null) {
-            var takeoverExpanded by remember(activeTakeover.id) { mutableStateOf(false) }
             val matchedTask = activeTakeover.taskId?.takeIf { it.isNotBlank() }?.let { tid ->
                 activeTakeover.botId?.let { bid -> store.tasks[bid]?.firstOrNull { it.id == tid } }
                     ?: store.tasks.values.firstNotNullOfOrNull { list -> list.firstOrNull { it.id == tid } }
@@ -469,74 +468,35 @@ internal fun StageDesktopCanvas(
                 botLabel.takeIf { it.isNotEmpty() },
             ).joinToString(" · ")
             val reasonText = activeTakeover.reason.orEmpty().trim()
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(fullscreenCutoutModifier)
                     .padding(horizontal = 12.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(pillBg)
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ai.pebble.android.ui.theme.TakeoverBannerContent(
+                    takeoverId = activeTakeover.id,
+                    titleText = titleText,
+                    reasonText = reasonText,
+                    expandLabel = store.t("expand"),
+                    collapseLabel = store.t("collapse"),
+                    iconTint = p.busy,
+                    titleColor = pillText,
+                    reasonColor = pillMute,
+                    toggleColor = pillMute,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = { onResolveTakeover(activeTakeover.id) },
+                    colors = ButtonDefaults.buttonColors(containerColor = pillText, contentColor = stageBg),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = reasonText.isNotEmpty()) { takeoverExpanded = !takeoverExpanded }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.busy, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = titleText,
-                            color = pillText,
-                            fontSize = PebbleFont.secondary,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (!takeoverExpanded && reasonText.isNotEmpty()) {
-                            Text(text = "·", color = pillMute, fontSize = PebbleFont.secondary)
-                            Text(
-                                text = reasonText,
-                                color = pillMute,
-                                fontSize = PebbleFont.secondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        if (reasonText.isNotEmpty()) {
-                            Icon(
-                                painter = painterResource(if (takeoverExpanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore),
-                                contentDescription = null,
-                                tint = pillMute,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                    Button(
-                        onClick = { onResolveTakeover(activeTakeover.id) },
-                        colors = ButtonDefaults.buttonColors(containerColor = pillText, contentColor = stageBg),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Text(store.t("doneResumeAI"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                if (takeoverExpanded && reasonText.isNotEmpty()) {
-                    Text(
-                        text = reasonText,
-                        color = pillText,
-                        fontSize = PebbleFont.secondary,
-                        modifier = Modifier.fillMaxWidth().padding(start = 22.dp, bottom = 6.dp),
-                    )
+                    Text(store.t("doneResumeAI"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

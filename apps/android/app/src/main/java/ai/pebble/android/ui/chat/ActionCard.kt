@@ -1,72 +1,682 @@
 package ai.pebble.android.ui.chat
-import androidx.compose.foundation.background; import androidx.compose.foundation.border; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.defaultMinSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.ChatCard; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.errText; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleFont; import kotlinx.coroutines.launch; private val CardShape = RoundedCornerShape(16.dp); private val OptionShape = RoundedCornerShape(10.dp)
-@OptIn(ExperimentalLayoutApi::class) @Composable
-fun ActionCardView(store: PebbleStore, card: ChatCard, botId: String, inSidebar: Boolean = false, modifier: Modifier = Modifier) { Unit;
-    val p = LocalPalette.current; val scope = rememberCoroutineScope(); val haptic = LocalHapticFeedback.current; val options = card.options.orEmpty(); val fields = card.fields.orEmpty(); val settingsItems = card.settings.orEmpty(); val actions = card.actions.orEmpty(); val isSettingsCard = card.kind == "settings" || settingsItems.isNotEmpty(); val initialOption = card.selectedOption?.takeIf { it.isNotBlank() } ?: options.firstOrNull()?.id.orEmpty(); var selectedOpt by remember(card.id, card.selectedOption, card.status) { mutableStateOf(initialOption) }; var draftValues by remember(card.id, card.status) { mutableStateOf(buildInitialCardSettingValues(settingsItems)) }; var submittingActionId by remember(card.id) { mutableStateOf<String?>(null) }; var localError by remember(card.id, card.errorText, card.status) { mutableStateOf("") }; val botIdx = store.botIndexOf(botId).coerceAtLeast(0); val botObj = store.botById(botId); val pal = p.bot(botId, botIdx, botObj?.color); val cardBg = p.card; val isTerminal = card.status == "confirmed" || card.status == "dismissed"; val effectiveError = localError.ifEmpty { if (card.status == "failed") card.errorText.orEmpty() else "" }
-    val isWarnCard = card.code == "task_stalled" || card.code == "task_recovery_confirm" || card.code == "task_recovery_offline"
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import ai.pebble.android.data.BotTask
+import ai.pebble.android.data.ChatCard
+import ai.pebble.android.data.ChatCardAction
+import ai.pebble.android.data.DesktopTarget
+import ai.pebble.android.data.NodeInfo
+import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.data.TakeoverRequest
+import ai.pebble.android.data.errText
+import ai.pebble.android.ui.desktop.StageStateOps
+import ai.pebble.android.ui.theme.LocalPalette
+import ai.pebble.android.ui.theme.MonoFont
+import ai.pebble.android.ui.theme.PebbleFont
+import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.scaledIconDp
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+
+private val CardShape = RoundedCornerShape(16.dp)
+private val OptionShape = RoundedCornerShape(10.dp)
+private val CompactReceiptShape = RoundedCornerShape(12.dp)
+
+internal fun payloadString(payload: JsonObject?, key: String): String =
+    (payload?.get(key) as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+
+internal fun resolveTakeoverProgressTerminalKey(status: String, resolvedActionId: String?): String? {
+    val action = resolvedActionId?.trim()?.lowercase().orEmpty()
+    val st = status.trim().lowercase()
+    return when (action) {
+        "resolved", "resolve", "resumed", "done" -> "cardTakeoverResolved"
+        "revoked", "revoke", "redirected" -> "cardTakeoverRevoked"
+        "superseded", "supersede" -> "cardTakeoverSuperseded"
+        "cancelled", "canceled", "cancel" -> "cardTakeoverCancelled"
+        else -> when (st) {
+            "resolved", "confirmed" -> "cardTakeoverResolved"
+            "revoked" -> "cardTakeoverRevoked"
+            "superseded" -> "cardTakeoverSuperseded"
+            "cancelled", "canceled", "dismissed" -> "cardTakeoverCancelled"
+            else -> null
+        }
+    }
+}
+
+internal fun resolveTakeoverActionDesktopTarget(
+    payload: JsonObject?,
+    fallbackTakeover: TakeoverRequest? = null,
+    fallbackTask: BotTask? = null,
+    messageOriginHost: String? = null,
+    desktopTargets: List<DesktopTarget> = emptyList(),
+    selfHostId: String? = null,
+): String {
+    val rawTarget = payloadString(payload, "target")
+    val rawDeviceId = payloadString(payload, "deviceId")
+    val rawOriginHost = payloadString(payload, "originHostId").ifEmpty { messageOriginHost?.trim().orEmpty() }
+    val cleanSelf = selfHostId?.trim().orEmpty()
+
+    fun resolveHostId(hostId: String): String {
+        val stripped = hostId.removePrefix("host:").removePrefix("node:")
+        if (cleanSelf.isNotEmpty() && (hostId == cleanSelf || stripped == cleanSelf)) {
+            return "local"
+        }
+        val matched = desktopTargets.firstOrNull { dt ->
+            dt.id == hostId ||
+                dt.id == "host:$stripped" ||
+                dt.canonicalId == hostId ||
+                dt.canonicalId == stripped ||
+                dt.hostId == stripped
+        }
+        if (matched != null) {
+            return if (matched.local == true || matched.isSelf == true) "local" else matched.id
+        }
+        return if (hostId.startsWith("host:") || hostId.startsWith("node:")) hostId else "host:$hostId"
+    }
+
+    if (rawTarget.isNotEmpty() && !rawTarget.equals("local", ignoreCase = true)) {
+        if (rawTarget.startsWith("local:virtual:", ignoreCase = true) && rawOriginHost.isNotEmpty() && !rawOriginHost.equals("local", ignoreCase = true)) {
+            val resolvedHost = resolveHostId(rawOriginHost)
+            if (resolvedHost != "local") {
+                val suffix = rawTarget.substring("local:".length)
+                return "$resolvedHost:$suffix"
+            }
+        }
+        return rawTarget
+    }
+    if (rawDeviceId.isNotEmpty() && !rawDeviceId.equals("local", ignoreCase = true)) {
+        return rawDeviceId
+    }
+    if (rawOriginHost.isNotEmpty() && !rawOriginHost.equals("local", ignoreCase = true)) {
+        return resolveHostId(rawOriginHost)
+    }
+    if (fallbackTakeover != null || fallbackTask != null) {
+        return StageStateOps.resolveTakeoverTarget(fallbackTakeover, fallbackTask)
+    }
+    return "local"
+}
+
+internal fun resolveTakeoverActionBotId(
+    payload: JsonObject?,
+    fallbackTakeover: TakeoverRequest? = null,
+    fallbackBotId: String = "",
+): String =
+    payloadString(payload, "botId")
+        .ifEmpty { fallbackTakeover?.botId?.trim().orEmpty() }
+        .ifEmpty { fallbackBotId }
+
+internal fun resolveTakeoverCardDeviceName(
+    card: ChatCard,
+    fallbackTakeover: TakeoverRequest? = null,
+    fallbackTask: BotTask? = null,
+    messageOriginHost: String? = null,
+    desktopTargets: List<DesktopTarget> = emptyList(),
+    nodes: List<NodeInfo> = emptyList(),
+    selfHostId: String? = null,
+    selfDeviceName: String? = null,
+    localizedBadge: String = "",
+): String {
+    card.fields.orEmpty()
+        .firstOrNull { it.label.trim().equals("Device", ignoreCase = true) }
+        ?.value?.trim()
+        ?.takeIf { it.isNotEmpty() && it != "This Device" }
+        ?.let { return it }
+
+    val openAct = card.actions.orEmpty().firstOrNull { it.kind == "takeover_open_desktop" }
+    val payload = openAct?.payload
+    val explicitName = payloadString(payload, "targetName").ifEmpty { payloadString(payload, "deviceName") }
+    if (explicitName.isNotEmpty() && explicitName != "This Device") {
+        return explicitName
+    }
+    if (payload != null || fallbackTakeover != null || fallbackTask != null) {
+        val resolvedTarget = resolveTakeoverActionDesktopTarget(
+            payload = payload,
+            fallbackTakeover = fallbackTakeover,
+            fallbackTask = fallbackTask,
+            messageOriginHost = messageOriginHost,
+            desktopTargets = desktopTargets,
+            selfHostId = selfHostId,
+        )
+        val syntheticTakeover = TakeoverRequest(
+            id = payloadString(payload, "takeoverId").ifEmpty { fallbackTakeover?.id.orEmpty() },
+            target = resolvedTarget,
+            targetName = fallbackTakeover?.targetName,
+            deviceId = payloadString(payload, "deviceId").ifEmpty { fallbackTakeover?.deviceId.orEmpty() }.ifEmpty { null },
+        )
+        val resolvedName = StageStateOps.resolveTakeoverDeviceName(
+            takeover = syntheticTakeover,
+            task = fallbackTask,
+            desktopTargets = desktopTargets,
+            nodes = nodes,
+            selfDeviceName = selfDeviceName,
+        )
+        if (resolvedName.isNotEmpty()) {
+            return resolvedName
+        }
+    }
+
+    val rawBadge = card.badge?.trim().orEmpty()
+    if (rawBadge.isNotEmpty() &&
+        !rawBadge.equals("Takeover", ignoreCase = true) &&
+        !rawBadge.equals("Human takeover", ignoreCase = true) &&
+        (localizedBadge.isEmpty() || !rawBadge.equals(localizedBadge, ignoreCase = true))
+    ) {
+        return rawBadge
+    }
+    return ""
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ActionCardView(
+    store: PebbleStore,
+    card: ChatCard,
+    botId: String,
+    inSidebar: Boolean = false,
+    messageOriginHost: String? = null,
+    onOpenDesktop: ((String, String?) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalPalette.current
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val options = card.options.orEmpty()
+    val fields = card.fields.orEmpty()
+    val settingsItems = card.settings.orEmpty()
+    val actions = card.actions.orEmpty()
+    val isSettingsCard = card.kind == "settings" || settingsItems.isNotEmpty()
+    val isTakeoverProgress = card.code == "takeover_progress"
+    val initialOption = card.selectedOption?.takeIf { it.isNotBlank() } ?: options.firstOrNull()?.id.orEmpty()
+    var selectedOpt by remember(card.id, card.selectedOption, card.status) { mutableStateOf(initialOption) }
+    var draftValues by remember(card.id, card.status) { mutableStateOf(buildInitialCardSettingValues(settingsItems)) }
+    var submittingActionId by remember(card.id) { mutableStateOf<String?>(null) }
+    var localError by remember(card.id, card.errorText, card.status) { mutableStateOf("") }
+    val botIdx = store.botIndexOf(botId).coerceAtLeast(0)
+    val botObj = store.botById(botId)
+    val pal = p.bot(botId, botIdx, botObj?.color)
+    val cardBg = p.card
+    val takeoverTerminalKey = if (isTakeoverProgress) {
+        resolveTakeoverProgressTerminalKey(card.status, card.resolvedActionId)
+    } else {
+        null
+    }
+    val isTerminal = card.status == "confirmed" || card.status == "dismissed" || takeoverTerminalKey != null
+    val effectiveError = localError.ifEmpty { if (card.status == "failed") card.errorText.orEmpty() else "" }
+    val isWarnCard = isTakeoverProgress || card.code == "task_stalled" || card.code == "task_recovery_confirm" || card.code == "task_recovery_offline"
+    val openDesktopAction = if (isTakeoverProgress) actions.firstOrNull { it.kind == "takeover_open_desktop" } else null
+    val takeoverPayload = openDesktopAction?.payload
+    val lookupTakeoverId = payloadString(takeoverPayload, "takeoverId")
+    val lookupTaskId = payloadString(takeoverPayload, "taskId").ifEmpty { card.taskId?.trim().orEmpty() }
+    val matchedTakeover = if (isTakeoverProgress) {
+        store.takeovers.firstOrNull { it.id == lookupTakeoverId && lookupTakeoverId.isNotEmpty() }
+            ?: store.takeovers.firstOrNull { lookupTaskId.isNotEmpty() && it.taskId == lookupTaskId }
+    } else {
+        null
+    }
+    val matchedTask = if (isTakeoverProgress && lookupTaskId.isNotEmpty()) {
+        store.tasks[botId]?.firstOrNull { it.id == lookupTaskId }
+            ?: store.tasks.values.firstNotNullOfOrNull { list -> list.firstOrNull { it.id == lookupTaskId } }
+    } else {
+        null
+    }
+    val takeoverBadgeLabel = if (isTakeoverProgress) store.t("cardTakeoverBadge") else ""
+    val takeoverDeviceName = if (isTakeoverProgress) {
+        resolveTakeoverCardDeviceName(
+            card = card,
+            fallbackTakeover = matchedTakeover,
+            fallbackTask = matchedTask,
+            messageOriginHost = messageOriginHost,
+            desktopTargets = store.desktopTargets,
+            nodes = store.nodes,
+            selfHostId = store.effectiveSelfHostId,
+            selfDeviceName = store.effectiveSelfDeviceName,
+            localizedBadge = takeoverBadgeLabel,
+        )
+    } else {
+        ""
+    }
     val displayTitle = when (card.code) {
+        "takeover_progress" -> store.t("cardTakeoverTitle")
         "task_stalled" -> store.t("cardTaskStalledTitle")
         "task_recovery_confirm" -> store.t("cardTaskRecoveryConfirmTitle")
         "task_recovery_offline" -> store.t("cardTaskRecoveryOfflineTitle")
         else -> card.title
     }
     val displayDescription = when (card.code) {
+        "takeover_progress" -> card.description
         "task_stalled" -> store.t("cardTaskStalledDesc")
         "task_recovery_confirm" -> store.t("cardTaskRecoveryConfirmDesc")
         "task_recovery_offline" -> store.t("cardTaskRecoveryOfflineDesc")
         else -> card.description
     }
     val explicitBadge = when (card.code) {
+        "takeover_progress" -> listOfNotNull(
+            takeoverBadgeLabel.takeIf { it.isNotEmpty() },
+            takeoverDeviceName.takeIf { it.isNotEmpty() },
+        ).joinToString(" · ").takeIf { it.isNotEmpty() }
         "task_stalled" -> store.t("cardTaskStalledBadge")
         "task_recovery_confirm" -> store.t("cardTaskRecoveryConfirmBadge")
         "task_recovery_offline" -> store.t("cardTaskRecoveryOfflineBadge")
         else -> card.badge?.trim().takeIf { !it.isNullOrEmpty() }
     }
-    val taskOrigin = card.taskAlias?.trim()?.takeIf { it.isNotEmpty() }?.let { "@$it" } ?: card.taskTitle?.trim()?.takeIf { it.isNotEmpty() }; val eyebrowText = listOfNotNull(taskOrigin, explicitBadge).joinToString(" · ").takeIf { it.isNotEmpty() }
+    val taskOrigin = card.taskAlias?.trim()?.takeIf { it.isNotEmpty() }?.let { "@$it" }
+        ?: card.taskTitle?.trim()?.takeIf { it.isNotEmpty() }
+    val eyebrowText = listOfNotNull(taskOrigin, explicitBadge).joinToString(" · ").takeIf { it.isNotEmpty() }
+
+    if (card.kind == "secret_receipt" && card.code == "vault_auto_reused") {
+        val itemName = card.resultSummary?.trim()?.takeIf { it.isNotEmpty() } ?: card.title.trim()
+        val receiptText = store.t("secretReceiptVaultAuto", mapOf("name" to itemName))
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = CompactReceiptShape,
+            modifier = modifier.then(if (inSidebar) Modifier.fillMaxWidth() else Modifier.widthIn(max = 400.dp)),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    painter = painterResource(PebbleIcons.VpnKey),
+                    contentDescription = null,
+                    tint = p.mute,
+                    modifier = Modifier.size(scaledIconDp(14.dp)),
+                )
+                Text(
+                    text = receiptText,
+                    color = p.text2,
+                    fontSize = PebbleFont.caption,
+                    lineHeight = PebbleFont.caption * 1.4f,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (taskOrigin != null) {
+                    Text(
+                        text = taskOrigin,
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        return
+    }
+
     if (card.kind == "secret_receipt") {
         val saved = card.resolvedActionId == "saved"
         val receiptKey = when (card.resolvedActionId) {
-            "saved" -> "secretReceiptSaved"; "declined" -> "secretReceiptDeclined"; "takeover_requested" -> "secretReceiptTakeover"
+            "saved" -> "secretReceiptSaved"
+            "declined" -> "secretReceiptDeclined"
+            "takeover_requested" -> "secretReceiptTakeover"
             "timed_out" -> "secretReceiptTimedOut"
             else -> "secretReceiptCancelled"
         }
-        Surface(color = cardBg, shape = CardShape, modifier = modifier.then(if (inSidebar) Modifier.fillMaxWidth() else Modifier.widthIn(max = 400.dp))) { Unit; Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Box(modifier = Modifier .size(6.dp) .clip(CircleShape) .background(if (saved) p.sageInk else p.mute)); Text(text = card.title, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium, lineHeight = PebbleFont.secondary * 1.4f, modifier = Modifier.weight(1f, fill = false)); if (explicitBadge != null) { Surface(color = p.s1, shape = CircleShape) { Text(text = explicitBadge, color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)) } }; Text(text = store.t(receiptKey), color = if (saved) p.sageInk else p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 4.dp)) } }
-        return
-    }
-    if (isTerminal) {
-        val confirmed = card.status == "confirmed"; val detail = if (confirmed) { val settingsDetail = if (settingsItems.isNotEmpty()) { formatAppliedCardSettingsSummary(settingsItems, store) } else { "" }; (settingsDetail.takeIf { it.isNotBlank() } ?: card.resultSummary?.takeIf { it.isNotBlank() } ?: card.resolvedLabel.orEmpty()).trim() } else { "" }
-        Surface(color = cardBg, shape = CardShape, modifier = modifier.then(if (inSidebar) Modifier.fillMaxWidth() else Modifier.widthIn(max = 400.dp))) { Unit;
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Box(modifier = Modifier .size(6.dp) .clip(CircleShape) .background(if (confirmed) p.sageInk else p.mute)); Text(text = displayTitle, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium, lineHeight = PebbleFont.secondary * 1.4f, modifier = Modifier.weight(1f, fill = false)); Text(text = store.t(if (confirmed) { if (isSettingsCard) "cardStatusApplied" else "cardStatusConfirmed" } else { "cardStatusDismissed" }), color = if (confirmed) p.sageInk else p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 4.dp)) }; if (detail.isNotEmpty()) { Text(text = detail, color = p.text2, fontSize = PebbleFont.caption, lineHeight = PebbleFont.caption * 1.4f, modifier = Modifier.padding(start = 14.dp)) } }
+        Surface(
+            color = cardBg,
+            shape = CardShape,
+            modifier = modifier.then(if (inSidebar) Modifier.fillMaxWidth() else Modifier.widthIn(max = 400.dp)),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (saved) p.sageInk else p.mute))
+                Text(
+                    text = card.title,
+                    color = p.text,
+                    fontSize = PebbleFont.secondary,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = PebbleFont.secondary * 1.4f,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (explicitBadge != null) {
+                    Surface(color = p.s1, shape = CircleShape) {
+                        Text(
+                            text = explicitBadge,
+                            color = p.text2,
+                            fontSize = PebbleFont.caption,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = store.t(receiptKey),
+                    color = if (saved) p.sageInk else p.mute,
+                    fontSize = PebbleFont.caption,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+            }
         }
         return
     }
-    Surface(color = cardBg, shape = CardShape, modifier = modifier.then(if (inSidebar) Modifier.fillMaxWidth() else Modifier.widthIn(max = 420.dp).fillMaxWidth()).then(if (isWarnCard) Modifier.border(1.dp, p.busy.copy(alpha = 0.5f), CardShape) else Modifier)) { Unit;
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
-            eyebrowText?.let { eyebrow -> Text(text = eyebrow, color = if (isWarnCard) p.busyInk else p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium) }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { Text(text = displayTitle, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, lineHeight = PebbleFont.body * 1.35f, modifier = Modifier.weight(1f)); if (card.status == "failed") { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) { Box(modifier = Modifier .size(6.dp) .clip(CircleShape) .background(p.danger)); Text(text = store.t("cardStatusFailed"), color = p.pinkInk, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium) } } }
-            displayDescription?.takeIf { it.isNotBlank() }?.let { desc -> Text(text = desc, color = p.text2, fontSize = PebbleFont.secondary, lineHeight = PebbleFont.secondary * 1.45f) }
-            if (fields.isNotEmpty()) { Column(modifier = Modifier.fillMaxWidth().padding(top = 2.dp)) { HorizontalDivider(thickness = 0.5.dp, color = p.s2); Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { fields.forEach { field -> val fieldLbl = if (!card.code.isNullOrBlank()) when (field.label.trim()) { "Task" -> store.t("cardFieldTask"); "Silent" -> store.t("cardFieldSilent"); "Last action" -> store.t("cardFieldLastAction"); "Reason" -> store.t("cardFieldReason"); "Progress", "Summary" -> store.t("cardFieldProgress"); "Device" -> store.t("cardFieldDevice"); else -> field.label } else field.label; Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) { Text(text = fieldLbl, color = p.mute, fontSize = PebbleFont.caption); Text(text = field.value, color = if (field.mono == true) p.text else p.text2, fontSize = PebbleFont.caption, fontFamily = if (field.mono == true) MonoFont else null, textAlign = TextAlign.End, modifier = Modifier.weight(1f)) } } }; HorizontalDivider(thickness = 0.5.dp, color = p.s2) } }; if (settingsItems.isNotEmpty()) { ActionCardSettingsSection(store = store, items = settingsItems, values = draftValues, disabled = submittingActionId != null, inSidebar = inSidebar, accentColor = pal.accent, onAccentColor = pal.onAccent, onChange = { slot, nextVal -> draftValues = draftValues + (slot to nextVal); if (localError.isNotEmpty()) localError = "" }) }
-            if (options.isNotEmpty()) {
-                Column(modifier = Modifier.fillMaxWidth() .selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit;
-                    options.forEach { opt -> val selected = selectedOpt == opt.id
-                        Row(
-                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).clip(OptionShape).background(if (selected) pal.soft else Color.Transparent)
-                                .selectable(selected = selected, enabled = submittingActionId == null, role = Role.RadioButton, onClick = { selectedOpt = opt.id; if (localError.isNotEmpty()) localError = "" }).padding(horizontal = 10.dp, vertical = 7.dp),
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) { Box(contentAlignment = Alignment.Center, modifier = Modifier .padding(top = 3.dp) .size(14.dp) .border(1.5.dp, if (selected) pal.collabInk else p.mute, CircleShape)) { if (selected) { Box(modifier = Modifier .size(7.dp) .clip(CircleShape) .background(pal.collabInk)) } }; Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Text(text = opt.label, color = p.text, fontSize = PebbleFont.secondary, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium); opt.badge?.takeIf { it.isNotBlank() }?.let { badge -> Text(text = badge, color = p.sageInk, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium) } }; opt.description?.takeIf { it.isNotBlank() }?.let { desc -> Text(text = desc, color = p.mute, fontSize = PebbleFont.caption, lineHeight = PebbleFont.caption * 1.4f) } } }
+
+    if (isTerminal) {
+        val isPositive = if (takeoverTerminalKey != null) {
+            takeoverTerminalKey == "cardTakeoverResolved"
+        } else {
+            card.status == "confirmed"
+        }
+        val statusText = when {
+            takeoverTerminalKey != null -> store.t(takeoverTerminalKey)
+            card.status == "confirmed" -> store.t(if (isSettingsCard) "cardStatusApplied" else "cardStatusConfirmed")
+            else -> store.t("cardStatusDismissed")
+        }
+        val detail = if (takeoverTerminalKey != null) {
+            card.resultSummary?.trim().orEmpty()
+        } else if (card.status == "confirmed") {
+            val settingsDetail = if (settingsItems.isNotEmpty()) {
+                formatAppliedCardSettingsSummary(settingsItems, store)
+            } else {
+                ""
+            }
+            (settingsDetail.takeIf { it.isNotBlank() } ?: card.resultSummary?.takeIf { it.isNotBlank() } ?: card.resolvedLabel.orEmpty()).trim()
+        } else {
+            ""
+        }
+        Surface(
+            color = cardBg,
+            shape = CardShape,
+            modifier = modifier.then(if (inSidebar) Modifier.fillMaxWidth() else Modifier.widthIn(max = 400.dp)),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (isPositive) p.sageInk else p.mute))
+                    Text(
+                        text = displayTitle,
+                        color = p.text,
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = PebbleFont.secondary * 1.4f,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isTakeoverProgress && takeoverDeviceName.isNotEmpty()) {
+                        Text(
+                            text = takeoverDeviceName,
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = statusText,
+                        color = if (isPositive) p.sageInk else p.mute,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+                if (detail.isNotEmpty()) {
+                    Text(
+                        text = detail,
+                        color = p.text2,
+                        fontSize = PebbleFont.caption,
+                        lineHeight = PebbleFont.caption * 1.4f,
+                        modifier = Modifier.padding(start = 14.dp),
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    Surface(
+        color = cardBg,
+        shape = CardShape,
+        modifier = modifier
+            .then(if (inSidebar) Modifier.fillMaxWidth() else Modifier.widthIn(max = 420.dp).fillMaxWidth())
+            .then(if (isWarnCard) Modifier.border(1.dp, p.busy.copy(alpha = 0.5f), CardShape) else Modifier),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            eyebrowText?.let { eyebrow ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (isTakeoverProgress) {
+                        Icon(
+                            painter = painterResource(PebbleIcons.PanTool),
+                            contentDescription = null,
+                            tint = p.busyInk,
+                            modifier = Modifier.size(scaledIconDp(14.dp)),
+                        )
+                    }
+                    Text(
+                        text = eyebrow,
+                        color = if (isWarnCard) p.busyInk else p.mute,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = displayTitle,
+                    color = p.text,
+                    fontSize = PebbleFont.body,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = PebbleFont.body * 1.35f,
+                    modifier = Modifier.weight(1f),
+                )
+                if (card.status == "failed") {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(p.danger))
+                        Text(
+                            text = store.t("cardStatusFailed"),
+                            color = p.pinkInk,
+                            fontSize = PebbleFont.caption,
+                            fontWeight = FontWeight.Medium,
+                        )
                     }
                 }
             }
-            if (effectiveError.isNotEmpty()) { Surface(color = p.pink, shape = OptionShape, modifier = Modifier.fillMaxWidth()) { Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) { Text(text = store.t("cardFailedPrefix") + effectiveError, color = p.pinkInk, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold); Text(text = store.t("cardRetryHint"), color = p.pinkInk, fontSize = PebbleFont.caption) } } }
+            displayDescription?.takeIf { it.isNotBlank() }?.let { desc ->
+                Text(
+                    text = desc,
+                    color = p.text2,
+                    fontSize = PebbleFont.secondary,
+                    lineHeight = PebbleFont.secondary * 1.45f,
+                )
+            }
+            if (fields.isNotEmpty()) {
+                Column(modifier = Modifier.fillMaxWidth().padding(top = 2.dp)) {
+                    HorizontalDivider(thickness = 0.5.dp, color = p.s2)
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        fields.forEach { field ->
+                            val fieldLbl = if (!card.code.isNullOrBlank()) {
+                                when (field.label.trim()) {
+                                    "Task" -> store.t("cardFieldTask")
+                                    "Silent" -> store.t("cardFieldSilent")
+                                    "Last action" -> store.t("cardFieldLastAction")
+                                    "Reason" -> store.t("cardFieldReason")
+                                    "Progress", "Summary" -> store.t("cardFieldProgress")
+                                    "Device" -> store.t("cardFieldDevice")
+                                    "App" -> store.t("cardFieldApp")
+                                    else -> field.label
+                                }
+                            } else {
+                                field.label
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(text = fieldLbl, color = p.mute, fontSize = PebbleFont.caption)
+                                Text(
+                                    text = field.value,
+                                    color = if (field.mono == true) p.text else p.text2,
+                                    fontSize = PebbleFont.caption,
+                                    fontFamily = if (field.mono == true) MonoFont else null,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = p.s2)
+                }
+            }
+            if (settingsItems.isNotEmpty()) {
+                ActionCardSettingsSection(
+                    store = store,
+                    items = settingsItems,
+                    values = draftValues,
+                    disabled = submittingActionId != null,
+                    inSidebar = inSidebar,
+                    accentColor = pal.accent,
+                    onAccentColor = pal.onAccent,
+                    onChange = { slot, nextVal ->
+                        draftValues = draftValues + (slot to nextVal)
+                        if (localError.isNotEmpty()) localError = ""
+                    },
+                )
+            }
+            if (options.isNotEmpty()) {
+                Column(modifier = Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    options.forEach { opt ->
+                        val selected = selectedOpt == opt.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(OptionShape)
+                                .background(if (selected) pal.soft else Color.Transparent)
+                                .selectable(
+                                    selected = selected,
+                                    enabled = submittingActionId == null,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        selectedOpt = opt.id
+                                        if (localError.isNotEmpty()) localError = ""
+                                    },
+                                )
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .padding(top = 3.dp)
+                                    .size(14.dp)
+                                    .border(1.5.dp, if (selected) pal.collabInk else p.mute, CircleShape),
+                            ) {
+                                if (selected) {
+                                    Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(pal.collabInk))
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = opt.label,
+                                        color = p.text,
+                                        fontSize = PebbleFont.secondary,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    )
+                                    opt.badge?.takeIf { it.isNotBlank() }?.let { badge ->
+                                        Text(
+                                            text = badge,
+                                            color = p.sageInk,
+                                            fontSize = PebbleFont.caption,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                                opt.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                                    Text(
+                                        text = desc,
+                                        color = p.mute,
+                                        fontSize = PebbleFont.caption,
+                                        lineHeight = PebbleFont.caption * 1.4f,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (effectiveError.isNotEmpty()) {
+                Surface(color = p.pink, shape = OptionShape, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = store.t("cardFailedPrefix") + effectiveError,
+                            color = p.pinkInk,
+                            fontSize = PebbleFont.caption,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(text = store.t("cardRetryHint"), color = p.pinkInk, fontSize = PebbleFont.caption)
+                    }
+                }
+            }
             if (actions.isNotEmpty()) {
                 val busy = submittingActionId != null
-                FlowRow(modifier = Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(6.dp)) { Unit;
-                    actions.forEach { act -> val isThisBusy = submittingActionId == act.id
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    actions.forEach { act: ChatCardAction ->
+                        val isOpenDesktopAct = act.kind == "takeover_open_desktop"
+                        val isThisBusy = !isOpenDesktopAct && submittingActionId == act.id
                         val resolvedLabel = when {
+                            isOpenDesktopAct -> store.t("cardTakeoverOpenAction")
+                            act.kind == "takeover_resolve" -> store.t("resumeShort")
+                            act.kind == "takeover_cancel" -> store.t("cancel")
                             act.kind == "apply_settings" && act.label.trim() == "Apply" -> store.t("cardApplyAction")
                             act.kind == "dismiss" && act.label.trim() == "Dismiss" -> store.t("cardDismissAction")
                             act.kind == "task_keep_waiting" -> store.t("taskActionKeepWaiting")
@@ -75,8 +685,100 @@ fun ActionCardView(store: PebbleStore, card: ChatCard, botId: String, inSidebar:
                             act.kind == "task_resume" -> store.t("taskActionResume")
                             else -> act.label
                         }
-                        val btnLabel = if (isThisBusy) store.t("cardSubmitting") else resolvedLabel; val onTrigger: () -> Unit = { if (!busy) { localError = ""; submittingActionId = act.id; if (act.kind != "dismiss") { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }; val chosen = if (options.isEmpty()) null else selectedOpt.ifBlank { null }; val sendValues = if (act.kind == "apply_settings" && settingsItems.isNotEmpty()) draftValues else null; scope.launch { try { store.respondCard(card.id, act.id, chosen, sendValues) } catch (t: Throwable) { localError = errText(t, store.t("cardStatusFailed")) } finally { submittingActionId = null } } } }
-                        when (act.style) { "primary" -> { Button(onClick = onTrigger, enabled = !busy, colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), modifier = Modifier.defaultMinSize(minHeight = 48.dp)) { Text(text = btnLabel, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold) } }; "danger" -> { TextButton(onClick = onTrigger, enabled = !busy, colors = ButtonDefaults.textButtonColors(contentColor = p.danger), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), modifier = Modifier.defaultMinSize(minHeight = 48.dp)) { Text(text = btnLabel, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium) } } else -> { TextButton(onClick = onTrigger, enabled = !busy, colors = ButtonDefaults.textButtonColors(contentColor = p.text2), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), modifier = Modifier.defaultMinSize(minHeight = 48.dp)) { Text(text = btnLabel, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium) } } }
+                        val btnLabel = if (isThisBusy) store.t("cardSubmitting") else resolvedLabel
+                        val onTrigger: () -> Unit = {
+                            if (isOpenDesktopAct) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val actTakeoverId = payloadString(act.payload, "takeoverId")
+                                val actTaskId = payloadString(act.payload, "taskId").ifEmpty { card.taskId?.trim().orEmpty() }
+                                val actTakeover = store.takeovers.firstOrNull { actTakeoverId.isNotEmpty() && it.id == actTakeoverId }
+                                    ?: store.takeovers.firstOrNull { actTaskId.isNotEmpty() && it.taskId == actTaskId }
+                                    ?: matchedTakeover
+                                val actTask = if (actTaskId.isNotEmpty()) {
+                                    store.tasks[botId]?.firstOrNull { it.id == actTaskId }
+                                        ?: store.tasks.values.firstNotNullOfOrNull { list -> list.firstOrNull { it.id == actTaskId } }
+                                } else {
+                                    matchedTask
+                                }
+                                val target = resolveTakeoverActionDesktopTarget(
+                                    payload = act.payload,
+                                    fallbackTakeover = actTakeover,
+                                    fallbackTask = actTask,
+                                    messageOriginHost = messageOriginHost,
+                                    desktopTargets = store.desktopTargets,
+                                    selfHostId = store.effectiveSelfHostId,
+                                )
+                                val targetBot = resolveTakeoverActionBotId(
+                                    payload = act.payload,
+                                    fallbackTakeover = actTakeover,
+                                    fallbackBotId = botId,
+                                )
+                                onOpenDesktop?.invoke(target, targetBot.ifEmpty { null })
+                            } else if (!busy) {
+                                localError = ""
+                                submittingActionId = act.id
+                                if (act.kind != "dismiss") {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                val chosen = if (options.isEmpty()) null else selectedOpt.ifBlank { null }
+                                val sendValues = if (act.kind == "apply_settings" && settingsItems.isNotEmpty()) draftValues else null
+                                scope.launch {
+                                    try {
+                                        store.respondCard(card.id, act.id, chosen, sendValues)
+                                    } catch (t: Throwable) {
+                                        localError = errText(t, store.t("cardStatusFailed"))
+                                    } finally {
+                                        submittingActionId = null
+                                    }
+                                }
+                            }
+                        }
+                        when {
+                            isOpenDesktopAct -> {
+                                Button(
+                                    onClick = onTrigger,
+                                    enabled = !busy && onOpenDesktop != null,
+                                    colors = ButtonDefaults.buttonColors(containerColor = p.busy, contentColor = p.onBusy),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                ) {
+                                    Text(text = btnLabel, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            act.style == "primary" -> {
+                                Button(
+                                    onClick = onTrigger,
+                                    enabled = !busy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                ) {
+                                    Text(text = btnLabel, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            act.style == "danger" -> {
+                                TextButton(
+                                    onClick = onTrigger,
+                                    enabled = !busy,
+                                    colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                ) {
+                                    Text(text = btnLabel, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                            else -> {
+                                TextButton(
+                                    onClick = onTrigger,
+                                    enabled = !busy,
+                                    colors = ButtonDefaults.textButtonColors(contentColor = p.text2),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                ) {
+                                    Text(text = btnLabel, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
                     }
                 }
             }
