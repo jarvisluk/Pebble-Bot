@@ -40,10 +40,10 @@
 <body>
 <main class="policy-wrap">
   <div class="policy-nav">
-    <a class="icon-btn" href="./">&larr; 返回 Pebble 主页</a>
+    <a class="icon-btn" href="./" data-lang-switch="zh">&larr; 返回 Pebble 主页</a>
     <div class="policy-nav-actions">
       <button id="policy-theme-toggle" class="icon-btn" type="button" aria-label="切换浅色/深色主题">深色</button>
-      <a class="icon-btn" href="../privacy.html" hreflang="en" data-track-event="language_switch" data-track-from="zh" data-track-to="en">English</a>
+      <a class="icon-btn" href="../privacy.html" hreflang="en" data-lang-switch="en" data-track-event="language_switch" data-track-from="zh" data-track-to="en">English</a>
     </div>
   </div>
 
@@ -114,6 +114,11 @@
       });
     }
   }
+  document.querySelectorAll('[data-lang-switch]').forEach(function (el) {
+    el.addEventListener('click', function () {
+      try { localStorage.setItem('pebble-site-lang', el.getAttribute('data-lang-switch')); } catch (e) {}
+    });
+  });
 })();
 </script>
 <script defer src="../modules/analytics.js"></script>

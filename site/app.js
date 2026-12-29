@@ -329,6 +329,14 @@ function init() {
       applyLang(nextLang, { persist: true });
     });
   }
+  document.querySelectorAll('[data-lang-switch]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const nextLang = normalizeSiteLang(el.getAttribute('data-lang-switch'));
+      if (nextLang) {
+        try { localStorage.setItem('pebble-site-lang', nextLang); } catch {}
+      }
+    });
+  });
   document.getElementById('theme-toggle')?.addEventListener('click', () => {
     applyTheme(currentTheme === 'dark' ? 'light' : 'dark');
   });

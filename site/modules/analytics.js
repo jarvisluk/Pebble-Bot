@@ -475,6 +475,10 @@
         // 1. Declarative data-track-event delegation
         var tracked = target.closest('[data-track-event]');
         if (tracked) {
+          // FAQ <details> expansion is tracked exclusively via the capture-phase 'toggle' listener
+          if (tracked.tagName === 'DETAILS' && tracked.getAttribute('data-track-interaction') === 'faq_expand') {
+            return;
+          }
           handleDeclarativeClick(tracked);
           return;
         }

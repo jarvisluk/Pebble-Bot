@@ -46,10 +46,19 @@ a:hover { opacity: 0.85; }
 <h1>This pebble wandered off the mesh.</h1>
 <p>The page you requested doesn't exist or has moved. Return to the Pebble Bot homepage in English or Simplified Chinese, or browse the latest GitHub releases.</p>
 <div class="actions">
-<a class="primary" href="/Pebble-Bot/">English Home</a>
-<a href="/Pebble-Bot/zh/" hreflang="zh-Hans">简体中文首页</a>
+<a class="primary" href="/Pebble-Bot/" data-lang-switch="en">English Home</a>
+<a href="/Pebble-Bot/zh/" hreflang="zh-Hans" data-lang-switch="zh">简体中文首页</a>
 <a href="https://github.com/jarvisluk/Pebble-Bot/releases" rel="noopener noreferrer">Releases</a>
 </div>
 </main>
+<script>
+(function () {
+  document.querySelectorAll('[data-lang-switch]').forEach(function (el) {
+    el.addEventListener('click', function () {
+      try { localStorage.setItem('pebble-site-lang', el.getAttribute('data-lang-switch')); } catch (e) {}
+    });
+  });
+})();
+</script>
 </body>
 </html>

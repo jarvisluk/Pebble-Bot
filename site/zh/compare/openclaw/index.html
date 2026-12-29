@@ -351,27 +351,27 @@
       <h2>高频直答 FAQ</h2>
     </div>
     <div class="faq-list">
-      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="openclaw-faq-1">
+      <details class="faq-item" data-track-item="openclaw-faq-1">
         <summary class="faq-q">为什么 Pebble 要做原生全端，而不是像 OpenClaw 那样寄生在 Telegram / WhatsApp 里？</summary>
         <div class="faq-a"><p>重度工程协作需要实时审多文件 Diff、调度多分支 Git Worktree、看终端日志、安全注入凭据并在遇到 2FA 时一键接管 4K60 屏幕——这些能力在普通聊天软件的单列气泡里体验会迅速崩塌。</p></div>
       </details>
-      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="openclaw-faq-2">
+      <details class="faq-item" data-track-item="openclaw-faq-2">
         <summary class="faq-q">Pebble 能像 OpenClaw 那样做每日定时巡检和主动提醒吗？</summary>
         <div class="faq-a"><p>可以。Pebble 内置 <strong>定时 Routine</strong>（间隔、每日、Cron、单次与 Webhook），并支持零 Token 本地探测（条件命中才唤醒大模型），同时具备每晚 Dream 自动记忆整理与分类推送开关。</p></div>
       </details>
-      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="openclaw-faq-3">
+      <details class="faq-item" data-track-item="openclaw-faq-3">
         <summary class="faq-q">OpenClaw 和 Pebble 可以在同一台机器上互补使用吗？</summary>
         <div class="faq-a"><p>完全可以。很多开发者用 OpenClaw 在日常聊天软件里处理生活事务，把 Pebble 当作主力多端研发工作台；宿主机上的外部 Agent 也可以通过 <code>pebble mcp</code> 安全调用 Pebble Vault 托管的凭据。</p></div>
       </details>
-      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="openclaw-faq-4">
+      <details class="faq-item" data-track-item="openclaw-faq-4">
         <summary class="faq-q">Pebble 支持接入本地开源模型或自定义 Agent 吗？</summary>
         <div class="faq-a"><p>支持。除了 14 款内置编程 Harness，你可以通过 OpenCode、Pi 或 <strong>Custom ACP</strong> 接入本地模型与自研编程工具。</p></div>
       </details>
-      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="openclaw-faq-5">
+      <details class="faq-item" data-track-item="openclaw-faq-5">
         <summary class="faq-q">Pebble Vault 相比直接把密钥写在 <code>.env</code> 里安全在哪里？</summary>
         <div class="faq-a"><p>Pebble Vault 对每条凭据独立加密，依托系统钥匙串或面容/指纹无主密码解锁，通过后量子混合加密在私有内网设备间同步，并在大模型提示词上下文之外按最小权限注入，杜绝密钥泄露进聊天历史。</p></div>
       </details>
-      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="openclaw-faq-6">
+      <details class="faq-item" data-track-item="openclaw-faq-6">
         <summary class="faq-q">Pebble 和 OpenClaw 在开源协议上有什么核心差别？</summary>
         <div class="faq-a"><p>OpenClaw 采用宽松的 MIT 协议，可直接商用；Pebble 采用 <code>MIT-NC + No Claude</code> 协议，个人及非商业用途完全免费，商业用途需提前获得作者书面许可，且排除 Anthropic/Claude 相关实体。</p></div>
       </details>

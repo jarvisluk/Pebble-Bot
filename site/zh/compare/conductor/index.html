@@ -338,23 +338,23 @@
       <h2>高频直答 FAQ</h2>
     </div>
     <div class="faq-list">
-      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="conductor-faq-1">
+      <details class="faq-item" data-track-item="conductor-faq-1">
         <summary class="faq-q">Pebble 的 Ripples 和 Conductor 的 Git Worktree 并行机制有什么区别？</summary>
         <div class="faq-a"><p>两者都用独立 Git Worktree 隔离并发任务避免分支冲突。不同之处在于 Pebble 将并发操控、实时 Diff、中途软插话与一键合入/回滚打通到了 macOS、Windows、Linux、iPad、iPhone 和 Android 全端，且走纯私有内网直连。</p></div>
       </details>
-      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="conductor-faq-2">
+      <details class="faq-item" data-track-item="conductor-faq-2">
         <summary class="faq-q">没有买云端微虚拟机，Pebble 怎么把重编译任务放到我的 Linux 显卡机上跑？</summary>
         <div class="faq-a"><p>把主力机与 Linux 显卡机扫码加入同一个 Pebble 私有内网即可。CLI 登录态留在主力机，重活通过免端口 <code>pebble ssh</code> 与跨机 Git 同步在 Linux 节点执行，零云主机额外开销。</p></div>
       </details>
-      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="conductor-faq-3">
+      <details class="faq-item" data-track-item="conductor-faq-3">
         <summary class="faq-q">Pebble 支持 Windows 吗？</summary>
         <div class="faq-a"><p>支持。Pebble 提供免安装单文件 Windows 桌面版 <code>Pebble.exe</code>（支持 x64 / ARM64，带系统托盘与完整工作台）及 CLI，不再局限于 macOS 单一平台。</p></div>
       </details>
-      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="conductor-faq-4">
+      <details class="faq-item" data-track-item="conductor-faq-4">
         <summary class="faq-q">Pebble 原生兼容 <code>AGENTS.md</code> 吗？</summary>
         <div class="faq-a"><p>原生兼容。每个 Bot 独占一个工作区，统一读取 <code>AGENTS.md</code> 规范，并配套文件优先的 <code>MEMORY.md</code> 长期记忆与每日 Dream 自动整理。</p></div>
       </details>
-      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="conductor-faq-5">
+      <details class="faq-item" data-track-item="conductor-faq-5">
         <summary class="faq-q">我们公司团队可以直接把 Pebble 当作日常商用协作平台吗？</summary>
         <div class="faq-a"><p>不可以未经授权直接商用。Pebble 仅对个人及非商业用途免费，商业用途需提前联系作者获得书面授权；若寻找开箱即用的商业团队云工作台，建议直接考虑 Conductor。</p></div>
       </details>
