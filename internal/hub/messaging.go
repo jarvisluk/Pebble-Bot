@@ -240,29 +240,36 @@ func (h *Hub) clearTaskHop(botID, taskID string) {
 	}
 	h.hopsMu.Unlock()
 }
+func (h *Hub) clearBotHop(botID string) {
+	if botID = strings.TrimSpace(botID); botID == "" {
+		return
+	}
+	h.hopsMu.Lock()
+	delete(h.hops, botID)
+	h.hopsMu.Unlock()
+}
 func (h *Hub) effectiveCallerHop(fromBotID, callerTaskID string, suppliedHop int) int {
-	hop := suppliedHop
 	fromBotID, callerTaskID = strings.TrimSpace(fromBotID), strings.TrimSpace(callerTaskID)
 	h.hopsMu.Lock()
 	defer h.hopsMu.Unlock()
 	if callerTaskID != "" {
-		if th, ok := h.taskHops[callerTaskID]; ok && th > hop {
-			hop = th
+		if th, ok := h.taskHops[callerTaskID]; ok {
+			return th
 		}
-	}
-	if fromBotID != "" {
-		if active, ok := h.hops[fromBotID]; ok && active > hop {
-			hop = active
-		}
-		if callerTaskID == "" {
-			for _, th := range h.botTaskHops[fromBotID] {
-				if th > hop {
-					hop = th
-				}
+		hop := suppliedHop
+		if fromBotID != "" {
+			if active, ok := h.hops[fromBotID]; ok && active > hop {
+				hop = active
 			}
 		}
+		return hop
 	}
-	return hop
+	if fromBotID != "" {
+		if active, ok := h.hops[fromBotID]; ok {
+			return active
+		}
+	}
+	return suppliedHop
 }
 func (h *Hub) enterSyncCall(fromBotID, toBotID string) error {
 	fromBotID, toBotID = strings.TrimSpace(fromBotID), strings.TrimSpace(toBotID)
@@ -1514,7 +1521,7 @@ func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID
 	if notifyUser {
 		delivery = state.TaskDeliveryReceipt
 	}
-	return h.SpawnTask(ctx, TaskSpawnRequest{BotID: toBotID, CallerBotID: fromBotID, Kind: state.TaskKindWorker, Title: title, Prompt: wrappedPrompt, Delivery: delivery, ReplyToBotID: strings.TrimSpace(fromBotID), ReplyDelivery: replyMode, Hop: hop + 1})
+	return h.SpawnTask(ctx, TaskSpawnRequest{BotID: toBotID, CallerBotID: fromBotID, Kind: state.TaskKindWorker, Title: title, Prompt: wrappedPrompt, Delivery: delivery, ReplyToBotID: strings.TrimSpace(fromBotID), ReplyDelivery: replyMode, Hop: hop + 1, hopResolved: true})
 }
 func (h *Hub) Send(ctx context.Context, botID, prompt string, opts SendOptions) (*harness.TurnResult, error) {
 	lane, qJob, _, err := h.enqueueOrSteerBot(ctx, botID, prompt, opts, true, true)

@@ -452,6 +452,24 @@ func (h *Hub) findExistingBotClientMsg(botID, clientMsgID string) (SendReceipt, 
 	return h.findExistingBotClientMsgInLaneLocked(botID, lane, clientMsgID)
 }
 
+func (h *Hub) updateBotHopOnSteer(botID string, opts SendOptions) {
+	if botID = strings.TrimSpace(botID); botID == "" {
+		return
+	}
+	h.hopsMu.Lock()
+	defer h.hopsMu.Unlock()
+	cur, ok := h.hops[botID]
+	if !ok {
+		return
+	}
+	if isUserDirectSource(opts) && opts.Hop == 0 {
+		h.hops[botID] = 0
+		return
+	}
+	if opts.Hop > cur {
+		h.hops[botID] = opts.Hop
+	}
+}
 func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts SendOptions, withResp, blocking bool) (*botLane, *queuedBotJob, SendReceipt, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -534,6 +552,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 			if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, steerAtts); steered {
 				steeredOpts := opts
 				steeredOpts.steered = true
+				h.updateBotHopOnSteer(botID, steeredOpts)
 				checkpointed := h.checkpointLiveTurnForSteer(lane, botID, sessID, turnNum, h.now())
 				userMsg, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, steeredOpts, sessID, turnNum)
 				if !internalWakeup && userMsg.ID != "" {
@@ -817,6 +836,9 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 	steerPrompt := h.formatPromptWithReplyTo(botID, steerBase, target.job.opts.ReplyTo)
 	steerPrompt = formatPromptWithForwardedFrom(steerPrompt, target.job.opts.ForwardedFrom)
 	if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, steerAtts); steered {
+		steeredOpts := target.job.opts
+		steeredOpts.steered = true
+		h.updateBotHopOnSteer(botID, steeredOpts)
 		if !isSyntheticCompactSource(target.job.opts) && lane.slots != nil {
 			select {
 			case <-lane.slots:
@@ -826,8 +848,6 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 		if target.persisted && h.store != nil {
 			_ = h.store.AckDeliveryByID(target.id)
 		}
-		steeredOpts := target.job.opts
-		steeredOpts.steered = true
 		_ = h.checkpointLiveTurnForSteer(lane, botID, sessID, turnNum, h.now())
 		userMsg, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, target.job.prompt, target.media, steeredOpts, sessID, turnNum)
 		if !internalWakeup && userMsg.ID != "" {

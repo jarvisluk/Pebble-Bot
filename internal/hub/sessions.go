@@ -43,6 +43,7 @@ func (h *Hub) ResetSession(botID string) (state.SessionRecord, bool, error) {
 	zzIf(h.cancelIsolatedByBot(botID) > 0, func() { h.desktop.CancelTakeoversByBot(botID) })
 	h.CancelApprovalsByBot(botID)
 	h.clearSessionAllow(botID)
+	h.clearBotHop(botID)
 	prev, existed, err := h.store.ArchiveActive(botID, "reset", "", "")
 	if err == nil {
 		h.InvalidateBotStatusCache(botID)
@@ -83,6 +84,7 @@ func (h *Hub) ClearSession(botID string) (state.SessionRecord, bool, error) {
 	zzIf(h.cancelIsolatedByBot(botID) > 0, func() { h.desktop.CancelTakeoversByBot(botID) })
 	h.CancelApprovalsByBot(botID)
 	h.clearSessionAllow(botID)
+	h.clearBotHop(botID)
 	prev, existed, err := h.store.ArchiveActive(botID, "cleared", "", "")
 	if err == nil {
 		h.InvalidateBotStatusCache(botID)
@@ -115,6 +117,9 @@ func (h *Hub) RotateSession(botID, handoffNote string, deferUntilTurnEnd bool) (
 	lane.clearInFlightSeedContext()
 	h.CancelApprovalsByBot(botID)
 	h.clearSessionAllow(botID)
+	if !lane.busy.Load() {
+		h.clearBotHop(botID)
+	}
 	prev, existed, err := h.store.ArchiveActive(botID, "reset", "", note)
 	if err != nil {
 		return nil, err
