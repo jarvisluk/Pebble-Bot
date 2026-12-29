@@ -23,6 +23,10 @@ import (
 )
 
 const SecretPresetWebsiteLogin, SecretPresetTerminal, SecretPresetOTP, SecretPresetAPIToken, SecretPresetPersonalInfo, SecretDeliveryFile, SecretDeliveryRef, SecretStatusPending, SecretStatusSaved, SecretStatusDeclined, SecretStatusCancelled, SecretStatusTimedOut, SecretStatusTakeoverRequested = "website_login", "terminal_secret", "otp", "api_token", "personal_info", "file", "secretRef", "pending", "saved", "declined", "cancelled", "timed_out", "takeover_requested"
+const (
+	SecretModeCollect      = "collect"
+	SecretModeVaultApprove = "vault_approve"
+)
 const VaultSavePolicyAuto, VaultSavePolicyDefaultOn, VaultSavePolicyDefaultOff, VaultSavePolicyOff = "auto", "default_on", "default_off", "off"
 const VaultOutcomeSaved, VaultOutcomeReused, VaultOutcomeNotSaved, VaultOutcomeFailed = "saved", "reused", "not_saved", "failed"
 const maxSecretTimeoutSec, minSecretTimeoutSec, maxSecretFields = 3600, 10, 8
@@ -52,6 +56,16 @@ type SecretFieldInput struct {
 	DefaultValue string `json:"defaultValue,omitempty"`
 	Required     *bool  `json:"required,omitempty"`
 }
+type VaultApprovalCandidate struct {
+	ItemID   string `json:"itemId"`
+	Title    string `json:"title"`
+	Kind     string `json:"kind,omitempty"`
+	Subkind  string `json:"subkind,omitempty"`
+	Host     string `json:"host,omitempty"`
+	URL      string `json:"url,omitempty"`
+	Username string `json:"username,omitempty"`
+	HasOTP   bool   `json:"hasOtp,omitempty"`
+}
 type PendingSecretRequest struct {
 	ID                 string                      `json:"id"`
 	BotID              string                      `json:"botId"`
@@ -66,6 +80,7 @@ type PendingSecretRequest struct {
 	Label              string                      `json:"label"`
 	Reason             string                      `json:"reason,omitempty"`
 	Preset             string                      `json:"preset,omitempty"`
+	Mode               string                      `json:"mode,omitempty"`
 	Delivery           string                      `json:"delivery"`
 	URL                string                      `json:"url,omitempty"`
 	Host               string                      `json:"host,omitempty"`
@@ -75,6 +90,7 @@ type PendingSecretRequest struct {
 	CanTakeover        bool                        `json:"canTakeover,omitempty"`
 	VaultSave          string                      `json:"vaultSave,omitempty"`
 	DefaultSaveToVault bool                        `json:"defaultSaveToVault,omitempty"`
+	VaultCandidates    []VaultApprovalCandidate    `json:"vaultCandidates,omitempty"`
 	ProviderMatches    []secretstore.ProviderMatch `json:"providerMatches,omitempty"`
 	TTLSec             int                         `json:"ttlSec,omitempty"`
 	TimeoutSec         int                         `json:"timeoutSec,omitempty"`
@@ -100,13 +116,14 @@ type SecretRequestParams struct {
 	ClientRequestID string             `json:"clientRequestId,omitempty"`
 	ParentSecretID  string             `json:"parentSecretId,omitempty"`
 	AllowTakeover   *bool              `json:"allowTakeover,omitempty"`
-	VaultSave        string                                                      `json:"vaultSave,omitempty"`
-	VaultItemID      string                                                      `json:"vaultItemId,omitempty"`
-	ForcePrompt      bool                                                        `json:"forcePrompt,omitempty"`
-	Async            bool                                                        `json:"async,omitempty"`
-	CallerLabel      string                                                      `json:"callerLabel,omitempty"`
-	ForceFileOnly    bool                                                        `json:"-"`
-	AsyncPostProcess func(context.Context, SecretRequestResult) SecretRequestResult `json:"-"`
+	VaultSave            string                                                      `json:"vaultSave,omitempty"`
+	VaultItemID          string                                                      `json:"vaultItemId,omitempty"`
+	ForcePrompt          bool                                                        `json:"forcePrompt,omitempty"`
+	Async                bool                                                        `json:"async,omitempty"`
+	CallerLabel          string                                                      `json:"callerLabel,omitempty"`
+	ForceFileOnly        bool                                                        `json:"-"`
+	VaultMatchCandidates []vault.StoredRecord                                        `json:"-"`
+	AsyncPostProcess     func(context.Context, SecretRequestResult) SecretRequestResult `json:"-"`
 }
 type SecretVaultOutcome struct {
 	Policy  string `json:"policy,omitempty"`
@@ -212,8 +229,14 @@ func inferSecretFieldKindByName(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "email":
 		return "email"
-	case "username", "user", "account", "login":
+	case "username", "user", "account", "login", "login_id", "phone", "mobile", "handle", "userid", "user_id":
 		return "username"
+	case "password", "passwd", "passphrase", "pwd":
+		return "password"
+	case "otp", "totp":
+		return "otp"
+	case "token", "api_key", "apikey", "access_token", "refresh_token":
+		return "token"
 	default:
 		return ""
 	}
@@ -242,7 +265,7 @@ func isAccountSecretFieldSpec(f SecretFieldSpec) bool {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(f.Name)) {
-	case "username", "user", "account", "email", "login":
+	case "username", "user", "account", "email", "login", "login_id", "phone", "mobile", "handle", "userid", "user_id":
 		return true
 	}
 	return false
@@ -304,8 +327,20 @@ func normalizeSecretFields(inputs []SecretFieldInput) ([]SecretFieldSpec, error)
 		}
 		seen[name] = true
 		effectiveKind := strings.TrimSpace(in.Kind)
-		if effectiveKind == "" && in.Secret == nil {
-			effectiveKind = inferSecretFieldKindByName(name)
+		if effectiveKind == "" {
+			inferred := inferSecretFieldKindByName(name)
+			switch {
+			case in.Secret == nil:
+				effectiveKind = inferred
+			case !*in.Secret:
+				if inferred == "username" || inferred == "email" {
+					effectiveKind = inferred
+				}
+			default:
+				if inferred == "password" || inferred == "otp" || inferred == "token" {
+					effectiveKind = inferred
+				}
+			}
 		}
 		label, isSecret := cmp.Or(strings.TrimSpace(in.Label), name), defaultSecretForFieldKind(effectiveKind)
 		if in.Secret != nil {
@@ -625,7 +660,9 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		return SecretRequestResult{}, err
 	}
 	var vaultMatches []secretstore.ProviderMatch
+	var vaultCandidates []VaultApprovalCandidate
 	var updateVaultItemID, vaultPrefillUser string
+	mode := SecretModeCollect
 	explicitVaultID := strings.TrimSpace(params.VaultItemID)
 	labelIsVaultID := false
 	if explicitVaultID == "" && isVaultItemID(label) {
@@ -633,70 +670,103 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		labelIsVaultID = true
 	}
 	if svc, vErr := h.EnsureVault(); vErr == nil {
-		vaultQuery, vaultKind := explicitVaultID, ""
-		if vaultQuery == "" {
-			if normURL != "" {
-				vaultQuery, vaultKind = normURL, vault.KindWebsiteLogin
-			} else if preset == SecretPresetAPIToken {
-				vaultQuery, vaultKind = label, vault.SubkindAPIEnv
-			} else if preset == SecretPresetPersonalInfo {
-				vaultQuery, vaultKind = label, vault.KindPersonalInfo
-			} else if preset != SecretPresetOTP {
-				vaultQuery = label
+		var cands []vault.StoredRecord
+		var lErr error
+		if len(params.VaultMatchCandidates) > 0 && !params.ForcePrompt {
+			cands = params.VaultMatchCandidates
+		} else {
+			vaultQuery, vaultKind := explicitVaultID, ""
+			if vaultQuery == "" {
+				if normURL != "" {
+					vaultQuery, vaultKind = normURL, vault.KindWebsiteLogin
+				} else if preset == SecretPresetAPIToken {
+					vaultQuery, vaultKind = label, vault.SubkindAPIEnv
+				} else if preset == SecretPresetPersonalInfo {
+					vaultQuery, vaultKind = label, vault.KindPersonalInfo
+				} else if preset != SecretPresetOTP {
+					vaultQuery = label
+				}
+			}
+			callerBot := botID
+			zzSet(callerBot == ExternalAgentVirtualBotID, &callerBot, "")
+			if vaultQuery != "" {
+				cands, lErr = svc.LoadItemForExecution(vaultQuery, vaultKind, nodeID, callerBot)
 			}
 		}
-		callerBot := botID
-		zzSet(callerBot == ExternalAgentVirtualBotID, &callerBot, "")
-		if vaultQuery != "" {
-			cands, lErr := svc.LoadItemForExecution(vaultQuery, vaultKind, nodeID, callerBot)
-			if lErr == nil && len(cands) > 0 {
-				if len(cands) == 1 && !params.ForcePrompt && cands[0].AutoApprove && !h.wasVaultItemRecentlyServed(botID, taskID, cands[0].ID) {
-					if sec, dErr := svc.DecryptRecord(cands[0]); dErr == nil {
-						if single, multi, mErr := h.mapVaultRecordToFields(cands[0], sec, fields); mErr == nil {
-							secID := newSecretID()
-							if autoRes, wErr := h.writeSecretToTarget(ctx, secID, botID, nodeID, delivery, ttl, single, multi); wErr == nil {
-								h.recordSecretTask(secID, taskID)
-								autoRes.VaultItemID = cands[0].ID
-								autoRes.Vault = &SecretVaultOutcome{Policy: vaultSave, Outcome: VaultOutcomeReused, ItemID: cands[0].ID, Title: cands[0].Title}
-								h.markVaultItemServed(botID, taskID, cands[0].ID)
-								actorKind, actorID := "bot", botCfg.ID
-								if botID == ExternalAgentVirtualBotID {
-									actorKind, actorID = "external_agent", botCfg.Name
-								}
-								svc.RecordUsage(cands[0], actorKind, actorID, "", "auto_secret")
-								h.BroadcastVaultUpdated()
-								taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
-								h.appendSecretReceiptWithNote(PendingSecretRequest{ID: secID, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, NodeID: nodeID, NodeName: nodeName, Label: label, Preset: preset}, SecretStatusSaved, "Vault · "+cands[0].Title, &autoRes)
-								return autoRes, nil
+		if lErr == nil && len(cands) > 0 {
+			if len(cands) == 1 && !params.ForcePrompt && cands[0].AutoApprove && !h.wasVaultItemRecentlyServed(botID, taskID, cands[0].ID) {
+				if sec, dErr := svc.DecryptRecord(cands[0]); dErr == nil {
+					if single, multi, mErr := h.mapVaultRecordToFields(cands[0], sec, fields); mErr == nil {
+						secID := newSecretID()
+						effectiveDelivery := delivery
+						if len(multi) > 0 {
+							effectiveDelivery = SecretDeliveryFile
+						}
+						if autoRes, wErr := h.writeSecretToTarget(ctx, secID, botID, nodeID, effectiveDelivery, ttl, single, multi); wErr == nil {
+							h.recordSecretTask(secID, taskID)
+							autoRes.VaultItemID = cands[0].ID
+							autoRes.Vault = &SecretVaultOutcome{Policy: vaultSave, Outcome: VaultOutcomeReused, ItemID: cands[0].ID, Title: cands[0].Title}
+							h.markVaultItemServed(botID, taskID, cands[0].ID)
+							actorKind, actorID := "bot", botCfg.ID
+							if botID == ExternalAgentVirtualBotID {
+								actorKind, actorID = "external_agent", botCfg.Name
 							}
+							svc.RecordUsage(cands[0], actorKind, actorID, "", "auto_secret")
+							h.BroadcastVaultUpdated()
+							taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
+							h.appendSecretReceiptWithNote(PendingSecretRequest{ID: secID, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, NodeID: nodeID, NodeName: nodeName, Label: label, Preset: preset}, SecretStatusSaved, "Vault · "+cands[0].Title, &autoRes)
+							return autoRes, nil
 						}
 					}
 				}
-				for _, c := range cands {
-					if u := strings.TrimSpace(c.Username); u != "" {
-						vaultPrefillUser = u
-						break
-					}
-				}
-				if len(cands) == 1 && (params.ForcePrompt || h.wasVaultItemRecentlyServed(botID, taskID, cands[0].ID)) {
-					updateVaultItemID = cands[0].ID
-					if labelIsVaultID && strings.TrimSpace(cands[0].Title) != "" {
-						label = strings.TrimSpace(cands[0].Title)
-					}
-				} else {
-					for _, c := range cands {
-						vaultMatches = append(vaultMatches, secretstore.ProviderMatch{Provider: "vault", ItemID: c.ID, Title: c.Title, Username: c.Username, Vault: "Vault"})
-					}
-					if labelIsVaultID && len(cands) == 1 && strings.TrimSpace(cands[0].Title) != "" {
-						label = strings.TrimSpace(cands[0].Title)
-					}
-				}
-			} else if explicitVaultID != "" {
-				return SecretRequestResult{}, fmt.Errorf("vault item %q was not found on this host (Vault is host-local; it may exist on another Mesh host or have been deleted): %w", explicitVaultID, vault.ErrItemNotFound)
 			}
+			for _, c := range cands {
+				if u := strings.TrimSpace(c.Username); u != "" {
+					vaultPrefillUser = u
+					break
+				}
+			}
+			if normURL == "" {
+				if rawCandURL := strings.TrimSpace(cands[0].URL); rawCandURL != "" {
+					if u, uHost, uErr := normalizeSecretURL(rawCandURL); uErr == nil {
+						normURL = u
+						host = cmp.Or(host, uHost)
+					} else {
+						normURL = rawCandURL
+					}
+				}
+			}
+			if host == "" {
+				host = vaultRecordHost(cands[0])
+			}
+			if labelIsVaultID && len(cands) == 1 && strings.TrimSpace(cands[0].Title) != "" {
+				label = strings.TrimSpace(cands[0].Title)
+			}
+			if params.ForcePrompt {
+				mode = SecretModeCollect
+				if len(cands) == 1 {
+					updateVaultItemID = cands[0].ID
+				}
+			} else {
+				mode = SecretModeVaultApprove
+				vaultSave = VaultSavePolicyOff
+				for _, c := range cands {
+					vaultCandidates = append(vaultCandidates, vaultRecordToApprovalCandidate(c))
+					vaultMatches = append(vaultMatches, secretstore.ProviderMatch{Provider: "vault", ItemID: c.ID, Title: c.Title, Username: c.Username, Vault: "Vault"})
+				}
+			}
+		} else if explicitVaultID != "" {
+			return SecretRequestResult{}, fmt.Errorf("vault item %q was not found on this host (Vault is host-local; it may exist on another Mesh host or have been deleted): %w", explicitVaultID, vault.ErrItemNotFound)
 		}
 	} else if explicitVaultID != "" {
 		return SecretRequestResult{}, fmt.Errorf("vault item %q could not be loaded on this host: %w", explicitVaultID, vErr)
+	}
+	if mode != SecretModeVaultApprove && preset == SecretPresetWebsiteLogin && len(fields) == 0 {
+		fields = []SecretFieldSpec{
+			{Name: "username", Label: "Username", Kind: "username", Secret: false, Required: true},
+			{Name: "password", Label: "Password", Kind: "password", Secret: true, Required: true},
+		}
+		delivery = SecretDeliveryFile
 	}
 	if vaultPrefillUser != "" && len(fields) > 0 {
 		fields, _ = applyDefaultUsernamePrefill(fields, vaultPrefillUser)
@@ -780,7 +850,7 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 	if timeoutSec > 0 {
 		expiresAt = now.Add(time.Duration(timeoutSec) * time.Second).Format(time.RFC3339)
 	}
-	item := PendingSecretRequest{ID: id, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, ParentSecretID: parentSecretID, NodeID: nodeID, NodeName: nodeName, Label: label, Reason: strings.TrimSpace(params.Reason), Preset: preset, Delivery: delivery, URL: normURL, Host: host, Placeholder: strings.TrimSpace(params.Placeholder), Multiline: params.Multiline && len(fields) == 0, Fields: fields, CanTakeover: canTakeover, VaultSave: vaultSave, DefaultSaveToVault: vaultSave == VaultSavePolicyDefaultOn, ProviderMatches: vaultMatches, TTLSec: int(ttl.Seconds()), TimeoutSec: timeoutSec, ExpiresAt: expiresAt, CreatedAt: now.Format(time.RFC3339Nano), OriginHost: strings.TrimSpace(h.HostID())}
+	item := PendingSecretRequest{ID: id, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, ParentSecretID: parentSecretID, NodeID: nodeID, NodeName: nodeName, Label: label, Reason: strings.TrimSpace(params.Reason), Preset: preset, Mode: mode, Delivery: delivery, URL: normURL, Host: host, Placeholder: strings.TrimSpace(params.Placeholder), Multiline: params.Multiline && len(fields) == 0, Fields: fields, CanTakeover: canTakeover, VaultSave: vaultSave, DefaultSaveToVault: vaultSave == VaultSavePolicyDefaultOn, VaultCandidates: vaultCandidates, ProviderMatches: vaultMatches, TTLSec: int(ttl.Seconds()), TimeoutSec: timeoutSec, ExpiresAt: expiresAt, CreatedAt: now.Format(time.RFC3339Nano), OriginHost: strings.TrimSpace(h.HostID())}
 	if taskID == "" {
 		h.MarkBotUserOutbound(botCfg.ID)
 	}
@@ -1042,10 +1112,30 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 				return nil, dErr
 			}
 			single, multi, mErr := h.mapVaultRecordToFields(rec, sec, item.Fields)
+			if mErr != nil && item.Mode == SecretModeVaultApprove && len(item.Fields) > 0 {
+				single, multi, mErr = h.mapVaultRecordToFields(rec, sec, nil)
+			}
 			if mErr != nil {
 				return nil, mErr
 			}
-			if res, err = h.writeSecretToTarget(ctx, id, item.BotID, item.NodeID, item.Delivery, ttl, single, multi); err != nil {
+			if item.Mode == SecretModeVaultApprove && rec.Kind == vault.KindWebsiteLogin && len(item.Fields) > 0 {
+				if _, fullMulti, fErr := h.mapVaultRecordToFields(rec, sec, nil); fErr == nil && len(fullMulti) > 0 {
+					if multi == nil {
+						multi = make(map[string]string, len(fullMulti))
+					}
+					for k, v := range fullMulti {
+						if _, exists := multi[k]; !exists {
+							multi[k] = v
+						}
+					}
+					single = ""
+				}
+			}
+			effectiveDelivery := item.Delivery
+			if len(multi) > 0 {
+				effectiveDelivery = SecretDeliveryFile
+			}
+			if res, err = h.writeSecretToTarget(ctx, id, item.BotID, item.NodeID, effectiveDelivery, ttl, single, multi); err != nil {
 				return nil, err
 			}
 			h.recordSecretTask(id, item.TaskID)
@@ -1087,6 +1177,7 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 			return nil, fmt.Errorf("unsupported secret provider %q", params.Provider)
 		}
 	case "submit":
+		saveParams := params
 		if len(item.Fields) > 0 {
 			vals := make(map[string]string, len(item.Fields))
 			for _, f := range item.Fields {
@@ -1099,6 +1190,7 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 				}
 				vals[f.Name] = v
 			}
+			saveParams.Values = vals
 			res, err = h.writeSecretToTarget(ctx, id, item.BotID, item.NodeID, item.Delivery, ttl, "", vals)
 		} else {
 			if strings.TrimSpace(params.Value) == "" {
@@ -1126,7 +1218,7 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 			}
 		}
 		if shouldSave {
-			vID, vTitle, vOutcome, vErr := h.saveSubmittedSecretToVault(item, params, updateVaultID)
+			vID, vTitle, vOutcome, vErr := h.saveSubmittedSecretToVault(item, saveParams, updateVaultID)
 			res.Vault = &SecretVaultOutcome{Policy: policy, Toggle: &shouldSave, Outcome: vOutcome, ItemID: vID, Title: vTitle, Error: vErr}
 			if vID != "" {
 				res.VaultItemID = vID
