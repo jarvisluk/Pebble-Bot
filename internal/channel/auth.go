@@ -971,6 +971,9 @@ func isCoordinatorOnlyScopedRoute(method, cp string) bool {
 			}
 		}
 	}
+	if cp == "/api/desktop/takeover/revoke" && method == http.MethodPost {
+		return true
+	}
 	return cp == "/api/worktrees" || cp == "/api/worktrees/prune" || strings.HasPrefix(cp, "/api/worktrees/")
 }
 func isPrimaryBotManageRoute(method, cp string) bool {
@@ -1283,8 +1286,12 @@ func scopedTokenAllowsRequestForHost(p authPrincipal, method, reqPath, selfHostI
 	switch cp {
 	case "/api/desktop/viewer", "/api/desktop/targets", "/api/desktop/state", "/api/desktop/windows", "/api/desktop/window/borrowed", "/api/terminals/targets", "/api/questions", "/api/secrets", "/api/models", "/api/harnesses/quota", "/api/cache-windows", "/api/context-stats", "/api/meta", "/api/health", "/api/info", "/api/mesh/peers", "/api/mesh/status", "/api/mesh/upgrade-status":
 		return method == http.MethodGet
+	case "/api/desktop/takeovers":
+		return method == http.MethodGet && p.TaskID == "" && !isWatchProbe
 	case "/api/desktop/task", "/api/desktop/takeover/request", "/api/desktop/window/borrow", "/api/desktop/window/return":
 		return method == http.MethodPost
+	case "/api/desktop/takeover/revoke":
+		return method == http.MethodPost && p.TaskID == "" && !isWatchProbe
 	case "/api/update/apply":
 		return method == http.MethodPost && p.TaskID == "" && !isWatchProbe && p.BotID != ""
 	}

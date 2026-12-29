@@ -1305,3 +1305,91 @@ func TestMCPSlimToolsetDefaultAndDiscovery(t *testing.T) {
 		t.Fatalf("compact_context must not be deferred in slim mode, got: %s", byID["4"])
 	}
 }
+
+func TestMCPRevokeTakeoverCoordinatorOnlyGuardrail(t *testing.T) {
+	var mu sync.Mutex
+	var gotBody map[string]any
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/desktop/takeover/revoke" {
+			var b map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&b)
+			mu.Lock()
+			gotBody = b
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"revoked":true,"redirected":true,"taskId":"tsk_1","items":[]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer api.Close()
+
+	// 1. Main-bot coordinator sees revoke_takeover in Core and Full, and can invoke it.
+	t.Setenv("PEBBLE_TASK_ID", "")
+	t.Setenv("PEBBLE_MCP_ROLE", "")
+	mainSrv := NewServerWithOptions(ServerOptions{HubURL: api.URL, SelfBotID: "ops", Toolset: ToolsetCore})
+	var mainOut bytes.Buffer
+	mainReqs := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"revoke_takeover","arguments":{"taskId":"tsk_1","instruction":"Use Vault login instead"}}}`,
+		"",
+	}, "\n")
+	tbMustf(t, mainSrv.ServeStdio(context.Background(), strings.NewReader(mainReqs), &mainOut), "ServeStdio(main): %v")
+	mainByID, _ := responsesByID(t, mainOut.String())
+	if !strings.Contains(mainByID["1"], `"revoke_takeover"`) {
+		t.Fatalf("expected revoke_takeover in main core tools/list, got: %s", mainByID["1"])
+	}
+	if strings.Contains(mainByID["2"], `"isError":true`) || !strings.Contains(mainByID["2"], `\"revoked\": true`) {
+		t.Fatalf("expected main revoke_takeover call to succeed, got: %s", mainByID["2"])
+	}
+	mu.Lock()
+	if gotBody["taskId"] != "tsk_1" || gotBody["instruction"] != "Use Vault login instead" {
+		mu.Unlock()
+		t.Fatalf("unexpected revoke payload forwarded to hub: %#v", gotBody)
+	}
+	mu.Unlock()
+
+	// 2. Sub-task (PEBBLE_TASK_ID set) must NOT see revoke_takeover in Core, Full, or discover_tools, and direct call must fail.
+	t.Setenv("PEBBLE_TASK_ID", "tsk_child_1")
+	t.Setenv("PEBBLE_MCP_ROLE", "")
+	for _, ts := range []string{ToolsetCore, ToolsetFull} {
+		subSrv := NewServerWithOptions(ServerOptions{HubURL: api.URL, SelfBotID: "ops", Toolset: ts})
+		var subOut bytes.Buffer
+		subReqs := strings.Join([]string{
+			`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
+			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"discover_tools","arguments":{"query":"revoke_takeover"}}}`,
+			`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"revoke_takeover","arguments":{"taskId":"tsk_child_1","instruction":"self-revoke"}}}`,
+			"",
+		}, "\n")
+		tbMustf(t, subSrv.ServeStdio(context.Background(), strings.NewReader(subReqs), &subOut), "ServeStdio(sub %s): %v", ts)
+		subByID, _ := responsesByID(t, subOut.String())
+		if strings.Contains(subByID["1"], `"revoke_takeover"`) {
+			t.Fatalf("sub-task (%s) must not see revoke_takeover in tools/list", ts)
+		}
+		if strings.Contains(subByID["2"], `"revoke_takeover"`) {
+			t.Fatalf("sub-task (%s) must not discover revoke_takeover: %s", ts, subByID["2"])
+		}
+		if !strings.Contains(subByID["3"], `"isError":true`) || !strings.Contains(subByID["3"], "coordinator scope") {
+			t.Fatalf("sub-task (%s) direct revoke_takeover call must fail: %s", ts, subByID["3"])
+		}
+	}
+
+	// 3. computer_use worker must NOT see or invoke revoke_takeover.
+	t.Setenv("PEBBLE_TASK_ID", "tsk_cu_1")
+	t.Setenv("PEBBLE_MCP_ROLE", "computer_use")
+	cuSrv := NewServerWithOptions(ServerOptions{HubURL: api.URL, SelfBotID: "ops", Toolset: ToolsetCore})
+	var cuOut bytes.Buffer
+	cuReqs := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"revoke_takeover","arguments":{"instruction":"escape"}}}`,
+		"",
+	}, "\n")
+	tbMustf(t, cuSrv.ServeStdio(context.Background(), strings.NewReader(cuReqs), &cuOut), "ServeStdio(cu): %v")
+	cuByID, _ := responsesByID(t, cuOut.String())
+	if strings.Contains(cuByID["1"], `"revoke_takeover"`) {
+		t.Fatalf("computer_use must not see revoke_takeover in tools/list")
+	}
+	if !strings.Contains(cuByID["2"], `"isError":true`) {
+		t.Fatalf("computer_use direct revoke_takeover call must fail: %s", cuByID["2"])
+	}
+}

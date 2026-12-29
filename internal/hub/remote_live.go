@@ -3,6 +3,7 @@ package hub
 import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/state"
+	"cmp"
 	"encoding/json"
 	"log"
 	"sort"
@@ -442,19 +443,67 @@ var (
 		createdAt: func(it PendingApproval) string { return it.CreatedAt },
 	}
 	takeoverPendingSpec = remotePendingSpec[desktop.TakeoverRequest]{
-		normalize: func(_ string, it desktop.TakeoverRequest) (desktop.TakeoverRequest, bool) {
-			return it, strings.TrimSpace(it.ID) != "" || strings.TrimSpace(it.BotID) != ""
+		normalize: func(origin string, it desktop.TakeoverRequest) (desktop.TakeoverRequest, bool) {
+			return normalizeRemoteTakeoverItem(nil, origin, it)
 		},
 		itemEqual: func(a, b desktop.TakeoverRequest) bool {
 			return a.ID == b.ID && a.BotID == b.BotID && a.Target == b.Target &&
+				a.TargetName == b.TargetName && a.DeviceID == b.DeviceID &&
+				a.OriginHostID == b.OriginHostID &&
 				a.Reason == b.Reason && a.TaskID == b.TaskID
 		},
-		matchKey:  func(it desktop.TakeoverRequest, key string) bool { return it.ID == key || (it.BotID != "" && it.BotID == key) },
-		itemID:    func(it desktop.TakeoverRequest) string { return it.ID },
-		createdAt: func(it desktop.TakeoverRequest) string { return it.CreatedAt },
-		removeAll: true,
+		matchKey: func(it desktop.TakeoverRequest, key string) bool {
+			return it.ID == key || (it.TaskID != "" && it.TaskID == key) || (it.BotID != "" && it.BotID == key)
+		},
+		itemOrigin: func(it desktop.TakeoverRequest) string { return it.OriginHostID },
+		itemID:     func(it desktop.TakeoverRequest) string { return it.ID },
+		createdAt:  func(it desktop.TakeoverRequest) string { return it.CreatedAt },
+		removeAll:  true,
 	}
 )
+
+func normalizeRemoteTakeoverItem(h *Hub, origin string, it desktop.TakeoverRequest) (desktop.TakeoverRequest, bool) {
+	if strings.TrimSpace(it.ID) == "" && strings.TrimSpace(it.BotID) == "" {
+		return it, false
+	}
+	origin = strings.TrimSpace(origin)
+	it.OriginHostID = cmp.Or(strings.TrimSpace(it.OriginHostID), origin)
+	rawTarget := strings.TrimSpace(it.Target)
+	if origin != "" {
+		spec := desktop.ParseTarget(rawTarget)
+		if rawTarget == "" || strings.EqualFold(rawTarget, "local") {
+			it.Target = "host:" + origin
+		} else if spec.Kind == desktop.TargetKindLocal && spec.IsVirtualSlot() {
+			it.Target = "host:" + origin + ":virtual:" + spec.VirtualSlot
+		}
+	}
+	rawDev := strings.TrimSpace(it.DeviceID)
+	if rawDev == "" || strings.EqualFold(rawDev, "local") || desktop.ParseTarget(rawDev).Kind == desktop.TargetKindLocal {
+		if strings.TrimSpace(it.Target) != "" {
+			it.DeviceID = it.Target
+		} else if origin != "" {
+			it.DeviceID = "host:" + origin
+		}
+	}
+	tn := strings.TrimSpace(it.TargetName)
+	if tn == "" || strings.EqualFold(tn, "local") {
+		if h != nil {
+			it.TargetName = h.ResolveDesktopTargetDisplayName(it.Target, it.DeviceID)
+		} else if origin != "" {
+			spec := desktop.ParseTarget(it.Target)
+			it.TargetName = formatVirtualTargetName(origin, spec.VirtualSlot)
+		}
+	}
+	return it, true
+}
+
+func (h *Hub) takeoverPendingSpecForHub() remotePendingSpec[desktop.TakeoverRequest] {
+	spec := takeoverPendingSpec
+	spec.normalize = func(origin string, it desktop.TakeoverRequest) (desktop.TakeoverRequest, bool) {
+		return normalizeRemoteTakeoverItem(h, origin, it)
+	}
+	return spec
+}
 
 func IsCrossNodeLiveEvent(eventType string) bool {
 	switch eventType {
@@ -1214,24 +1263,27 @@ func (h *Hub) broadcastTakeovers(items []desktop.TakeoverRequest) {
 	}
 	h.notifyLocalLiveEvent(Event{Type: "takeover", Payload: TakeoverPayload{Items: items}})
 	merged := h.mergeRemoteTakeovers(items)
+	if merged == nil {
+		merged = []desktop.TakeoverRequest{}
+	}
 	h.BroadcastLocalSSE("takeover", "", TakeoverPayload{Items: merged})
 	h.notifyDrainState()
 }
 
 func (h *Hub) ApplyRemoteTakeovers(originHost string, items []desktop.TakeoverRequest) {
-	applyRemotePending(h, &h.remoteLiveTakeovers, takeoverPendingSpec, originHost, items, h.broadcastMergedTakeoversLocal)
+	applyRemotePending(h, &h.remoteLiveTakeovers, h.takeoverPendingSpecForHub(), originHost, items, h.broadcastMergedTakeoversLocal)
 }
 
 func (h *Hub) LookupRemoteTakeoverOrigin(key string) (string, bool) {
-	return lookupRemotePendingOrigin(h, &h.remoteLiveTakeovers, takeoverPendingSpec, key)
+	return lookupRemotePendingOrigin(h, &h.remoteLiveTakeovers, h.takeoverPendingSpecForHub(), key)
 }
 
 func (h *Hub) RemoveRemoteTakeover(key string) bool {
-	return removeRemotePending(h, &h.remoteLiveTakeovers, takeoverPendingSpec, key, h.broadcastMergedTakeoversLocal)
+	return removeRemotePending(h, &h.remoteLiveTakeovers, h.takeoverPendingSpecForHub(), key, h.broadcastMergedTakeoversLocal)
 }
 
 func (h *Hub) mergeRemoteTakeovers(localItems []desktop.TakeoverRequest) []desktop.TakeoverRequest {
-	return mergeRemotePending(h, &h.remoteLiveTakeovers, takeoverPendingSpec, localItems, "")
+	return mergeRemotePending(h, &h.remoteLiveTakeovers, h.takeoverPendingSpecForHub(), localItems, "")
 }
 
 func (h *Hub) broadcastMergedTakeoversLocal() {
@@ -1243,6 +1295,9 @@ func (h *Hub) broadcastMergedTakeoversLocal() {
 		localItems = h.desktop.ListTakeovers()
 	}
 	merged := h.mergeRemoteTakeovers(localItems)
+	if merged == nil {
+		merged = []desktop.TakeoverRequest{}
+	}
 	h.BroadcastLocalSSE("takeover", "", TakeoverPayload{Items: merged})
 }
 

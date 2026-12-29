@@ -18,25 +18,25 @@ func vaultToolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "list_vault_items",
-			"description": "List available credentials stored in Pebble Vault (returns redacted metadata only with no plaintext secrets: itemId, title, kind, subkind, hosts, username, envKeys, customFieldKeys, sshHost, targetNodeId, passkeyRpId, passkeyCredentialId, otpType, hasRecoveryCodes). If no matching item is found, call request_secret to collect it from the user.",
+			"description": "Tier 1 login: check Pebble Vault first on logged-out sites/apps (redacted metadata only, no plaintext secrets: itemId, title, kind, hosts, username, envKeys, sshHost, passkeyRpId, otpType). If unmatched, call request_secret.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"kind": map[string]any{
 						"type":        "string",
 						"enum":        []string{"all", "system_key", "ssh_key", "website_login", "passkey", "personal_info"},
-						"description": "Optional credential kind filter.",
+						"description": "Credential kind filter.",
 					},
 					"query": map[string]any{
 						"type":        "string",
-						"description": "Optional search keyword (domain, title, env key name, SSH host, passkey RP ID, or node ID).",
+						"description": "Search keyword (domain, title, env key, host, RP ID).",
 					},
 				},
 			},
 		},
 		{
 			"name":        "use_vault_item",
-			"description": "Check out an authorized Pebble Vault credential into ephemeral 0600 files (or an ephemeral SSH_AUTH_SOCK for SSH keys) without exposing plaintext in LLM context. Returns live OTP metadata and matching passkey summaries for website logins. Revoke the returned secretId when finished. If no matching item is found or checkout is unavailable, call request_secret (or use forcePrompt=true for stale credentials).",
+			"description": "Tier 1 login checkout: fetch an authorized Pebble Vault credential into ephemeral 0600 files (or an ephemeral SSH_AUTH_SOCK for SSH keys) without exposing plaintext in LLM context and sign in automatically on the user's behalf. Returns live OTP metadata and matching passkey summaries for website logins. Revoke the returned secretId when finished. If no matching item is found or checkout is unavailable, call request_secret (or use forcePrompt=true for stale credentials).",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

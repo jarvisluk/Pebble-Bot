@@ -4,12 +4,33 @@ import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 )
+
+var (
+	ErrTakeoverNotFound            = errors.New("pending takeover not found")
+	ErrTakeoverAmbiguous           = errors.New("multiple pending takeovers found; specify taskId or takeoverId")
+	ErrTakeoverForbidden           = errors.New("cannot revoke takeover belonging to another bot")
+	ErrTakeoverInstructionRequired = errors.New("instruction is required when redirecting a waiting task")
+)
+
+type TakeoverRevokeResult struct {
+	OK         bool                      `json:"ok"`
+	Revoked    bool                      `json:"revoked"`
+	TakeoverID string                    `json:"takeoverId"`
+	TaskID     string                    `json:"taskId,omitempty"`
+	BotID      string                    `json:"botId,omitempty"`
+	Target     string                    `json:"target,omitempty"`
+	TargetName string                    `json:"targetName,omitempty"`
+	Redirected bool                      `json:"redirected"`
+	Items      []desktop.TakeoverRequest `json:"items"`
+}
 
 func (r *activeTaskRun) setActivePauseGroup(g *harness.TurnTimeoutPauseGroup) {
 	if r == nil {
@@ -176,6 +197,23 @@ func (h *Hub) PauseTurnTimeoutForTakeover(taskID, botID string) func() {
 		})
 	}
 }
+func (h *Hub) normalizeTakeoverMeta(coordTarget, deviceID string) (string, string) {
+	coordTarget = desktop.NormalizeTarget(coordTarget)
+	devID := strings.TrimSpace(deviceID)
+	selfHostID := strings.TrimSpace(h.HostID())
+	spec := desktop.ParseTarget(coordTarget)
+	if !spec.IsLocalFor(selfHostID) {
+		devID = coordTarget
+	} else if devID == "" || strings.EqualFold(devID, "local") {
+		if selfHostID != "" {
+			devID = selfHostID
+		} else {
+			devID = "local"
+		}
+	}
+	targetName := h.ResolveDesktopTargetDisplayName(coordTarget, devID)
+	return devID, targetName
+}
 func (h *Hub) BeginTaskTakeover(taskID, coordTarget, botID, botName, reason, app, deviceID string) (*desktop.TakeoverHandle, bool) {
 	if h == nil || h.desktop == nil {
 		return nil, false
@@ -188,12 +226,23 @@ func (h *Hub) BeginTaskTakeover(taskID, coordTarget, botID, botName, reason, app
 	if run == nil {
 		return nil, false
 	}
+	resolvedDeviceID, targetName := h.normalizeTakeoverMeta(coordTarget, deviceID)
 	run.mu.Lock()
 	if run.cancelled || run.finishing || (run.kind != state.TaskKindDesktop && run.kind != state.TaskKindWorker && run.kind != state.TaskKindRoutine) {
 		run.mu.Unlock()
 		return nil, false
 	}
-	handle := h.desktop.StartTakeover(coordTarget, botID, botName, reason, app, tid, deviceID, h.HostID())
+	handle := h.desktop.StartTakeoverWithMeta(desktop.TakeoverRequest{
+		Target:       coordTarget,
+		TargetName:   targetName,
+		BotID:        botID,
+		BotName:      botName,
+		TaskID:       tid,
+		DeviceID:     resolvedDeviceID,
+		OriginHostID: h.HostID(),
+		Reason:       reason,
+		App:          app,
+	})
 	run.pendingTakeover = handle
 	run.mu.Unlock()
 	h.NotifyTaskTakeoverStarted(tid, coordTarget)
@@ -210,7 +259,17 @@ func (h *Hub) BeginBotTakeover(botID, coordTarget, botName, reason, app, deviceI
 	if _, ok := h.GetBot(bid); !ok {
 		return nil, false
 	}
-	handle := h.desktop.StartTakeover(coordTarget, bid, botName, reason, app, "", deviceID, h.HostID())
+	resolvedDeviceID, targetName := h.normalizeTakeoverMeta(coordTarget, deviceID)
+	handle := h.desktop.StartTakeoverWithMeta(desktop.TakeoverRequest{
+		Target:       coordTarget,
+		TargetName:   targetName,
+		BotID:        bid,
+		BotName:      botName,
+		DeviceID:     resolvedDeviceID,
+		OriginHostID: h.HostID(),
+		Reason:       reason,
+		App:          app,
+	})
 	if watched := func() {
 		baseCtx := h.bgCtx
 		if baseCtx == nil {
@@ -218,7 +277,7 @@ func (h *Hub) BeginBotTakeover(botID, coordTarget, botName, reason, app, deviceI
 		}
 		select {
 		case res, ok := <-handle.ResultCh:
-			if !ok || res.Replaced {
+			if !ok || res.Replaced || res.Revoked {
 				return
 			}
 			prompt := buildMainBotTakeoverResumePrompt(handle.Req.Target, handle.Req.Reason, res.Note)
@@ -231,6 +290,134 @@ func (h *Hub) BeginBotTakeover(botID, coordTarget, botName, reason, app, deviceI
 	}
 	h.MarkBotUserOutbound(bid)
 	return handle, true
+}
+func (h *Hub) matchTakeoverCandidate(items []desktop.TakeoverRequest, callerBotID, takeoverID, taskID string, allowAnyBot bool) (desktop.TakeoverRequest, error) {
+	takeoverID = strings.TrimSpace(takeoverID)
+	taskID = strings.TrimSpace(taskID)
+	callerBotID = strings.TrimSpace(callerBotID)
+	var matched []desktop.TakeoverRequest
+	switch {
+	case takeoverID != "":
+		for _, it := range items {
+			if it.ID == takeoverID {
+				matched = append(matched, it)
+			}
+		}
+	case taskID != "":
+		for _, it := range items {
+			if it.TaskID == taskID {
+				matched = append(matched, it)
+			}
+		}
+	default:
+		if callerBotID != "" {
+			for _, it := range items {
+				if it.BotID == callerBotID {
+					matched = append(matched, it)
+				}
+			}
+			if len(matched) == 0 && allowAnyBot {
+				matched = append(matched, items...)
+			}
+		} else {
+			matched = append(matched, items...)
+		}
+	}
+	if len(matched) == 0 {
+		return desktop.TakeoverRequest{}, ErrTakeoverNotFound
+	}
+	if len(matched) > 1 {
+		return desktop.TakeoverRequest{}, ErrTakeoverAmbiguous
+	}
+	cand := matched[0]
+	if !allowAnyBot && callerBotID != "" && cand.BotID != "" && cand.BotID != callerBotID {
+		return desktop.TakeoverRequest{}, ErrTakeoverForbidden
+	}
+	return cand, nil
+}
+func (h *Hub) MatchRemoteTakeoverForRevoke(callerBotID, takeoverID, taskID string, allowAnyBot bool) (desktop.TakeoverRequest, string, error) {
+	if h == nil {
+		return desktop.TakeoverRequest{}, "", ErrTakeoverNotFound
+	}
+	if !allowAnyBot && callerBotID != "" && h.IsPrimaryBot(callerBotID) {
+		allowAnyBot = true
+	}
+	all := h.ListTakeovers()
+	localIDs := map[string]bool{}
+	if h.desktop != nil {
+		for _, it := range h.desktop.ListTakeovers() {
+			localIDs[it.ID] = true
+		}
+	}
+	var remoteOnly []desktop.TakeoverRequest
+	for _, it := range all {
+		if !localIDs[it.ID] {
+			remoteOnly = append(remoteOnly, it)
+		}
+	}
+	cand, err := h.matchTakeoverCandidate(remoteOnly, callerBotID, takeoverID, taskID, allowAnyBot)
+	if err != nil {
+		return desktop.TakeoverRequest{}, "", err
+	}
+	origin := strings.TrimSpace(cand.OriginHostID)
+	if origin == "" {
+		if foundOrigin, ok := h.LookupRemoteTakeoverOrigin(cmp.Or(cand.ID, cand.TaskID, cand.BotID)); ok {
+			origin = foundOrigin
+		}
+	}
+	if origin == "" {
+		return desktop.TakeoverRequest{}, "", ErrTakeoverNotFound
+	}
+	return cand, origin, nil
+}
+func (h *Hub) RevokeTakeoverAndRedirect(_ context.Context, callerBotID, takeoverID, taskID, instruction string) (TakeoverRevokeResult, error) {
+	if h == nil || h.desktop == nil {
+		return TakeoverRevokeResult{}, ErrTakeoverNotFound
+	}
+	callerBotID = strings.TrimSpace(callerBotID)
+	takeoverID = strings.TrimSpace(takeoverID)
+	taskID = strings.TrimSpace(taskID)
+	instruction = strings.TrimSpace(instruction)
+	allowAnyBot := callerBotID == "" || h.IsPrimaryBot(callerBotID)
+	if taskID != "" && instruction == "" {
+		return TakeoverRevokeResult{}, ErrTakeoverInstructionRequired
+	}
+	cand, err := h.matchTakeoverCandidate(h.desktop.ListTakeovers(), callerBotID, takeoverID, taskID, allowAnyBot)
+	if err != nil {
+		return TakeoverRevokeResult{}, err
+	}
+	if cand.TaskID != "" && instruction == "" {
+		return TakeoverRevokeResult{}, ErrTakeoverInstructionRequired
+	}
+	var revoked desktop.TakeoverRequest
+	var ok bool
+	if cand.TaskID != "" {
+		revoked, ok = h.desktop.RevokeTakeoverByTask(cand.TaskID, instruction)
+	} else {
+		var list []desktop.TakeoverRequest
+		list, ok = h.desktop.RevokeTakeover(cand.ID, instruction)
+		if ok && len(list) > 0 {
+			revoked = list[0]
+		}
+	}
+	if !ok {
+		return TakeoverRevokeResult{}, ErrTakeoverNotFound
+	}
+	items := h.ListTakeovers()
+	if items == nil {
+		items = []desktop.TakeoverRequest{}
+	}
+	return TakeoverRevokeResult{
+		OK:         true,
+		Revoked:    true,
+		TakeoverID: revoked.ID,
+		TaskID:     revoked.TaskID,
+		BotID:      revoked.BotID,
+		Target:     revoked.Target,
+		TargetName: revoked.TargetName,
+		Redirected: revoked.TaskID != "",
+		Items:      items,
+	}, nil
 }
 func buildMainBotTakeoverResumePrompt(target, reason, note string) string {
 	var lines []string
@@ -282,6 +469,32 @@ func buildTaskTakeoverResumePrompt(task state.BotTask, target, reason, note stri
 	lines = append(lines, "The human user has completed the requested manual step and clicked 'Done & Resume AI'. Inspect the current state and continue.")
 	return strings.Join(lines, "\n")
 }
+func buildTaskTakeoverRevokedRedirectPrompt(task state.BotTask, target, reason, instruction string) string {
+	var redirectLines []string
+	redirectLines = append(redirectLines, "[Manual Takeover Revoked — Redirect Instruction]")
+	if strings.TrimSpace(target) != "" {
+		redirectLines = append(redirectLines, fmt.Sprintf("Target desktop: %s", strings.TrimSpace(target)))
+	}
+	if strings.TrimSpace(reason) != "" {
+		redirectLines = append(redirectLines, fmt.Sprintf("Previous takeover reason: %s", strings.TrimSpace(reason)))
+	}
+	if strings.TrimSpace(instruction) != "" {
+		redirectLines = append(redirectLines, fmt.Sprintf("New instruction: %s", strings.TrimSpace(instruction)))
+	}
+	redirectLines = append(redirectLines, "Manual takeover was revoked by the user/coordinator. Do NOT restart or close the current browser/app session; inspect the current page/state and continue directly following the new instruction above.")
+	if task.Kind == state.TaskKindDesktop {
+		var parts []string
+		if orig := strings.TrimSpace(task.Prompt); orig != "" {
+			parts = append(parts, orig)
+		}
+		if prevOut := strings.TrimSpace(task.Output); prevOut != "" {
+			parts = append(parts, "[Progress Before Takeover Revoked]\n"+truncateRunes(prevOut, 2000))
+		}
+		parts = append(parts, strings.Join(redirectLines, "\n"))
+		return strings.Join(parts, "\n\n")
+	}
+	return strings.Join(redirectLines, "\n")
+}
 func buildDesktopFollowUpPrompt(task state.BotTask, userFollowUp string, hasAttachments bool) string {
 	var parts []string
 	if orig := strings.TrimSpace(task.Prompt); orig != "" {
@@ -301,9 +514,9 @@ func buildDesktopFollowUpPrompt(task state.BotTask, userFollowUp string, hasAtta
 	parts = append(parts, strings.Join(followLines, "\n"))
 	return strings.Join(parts, "\n\n")
 }
-func (h *Hub) waitTaskTakeoverResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pending *desktop.TakeoverHandle) (string, string, string, bool) {
+func (h *Hub) waitTaskTakeoverResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pending *desktop.TakeoverHandle) (string, string, string, bool, bool) {
 	if h == nil || pending == nil || task == nil {
-		return "", "", "", false
+		return "", "", "", false, false
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -326,26 +539,30 @@ func (h *Hub) waitTaskTakeoverResume(ctx context.Context, run *activeTaskRun, ta
 				if h.store != nil {
 					_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventTakeover, map[string]any{"target": cur.Req.Target, "state": "cancelled"})
 				}
-				return "", "", "", false
+				return "", "", "", false, false
 			}
 			if res.Replaced {
 				next := run.takePendingTakeover()
 				if next == nil {
-					return "", "", "", false
+					return "", "", "", false, false
 				}
 				cur = next
 				continue
 			}
+			eventState := "resolved"
+			if res.Revoked {
+				eventState = "revoked"
+			}
 			if h.store != nil {
-				_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventTakeover, map[string]any{"target": cur.Req.Target, "state": "resolved", "note": res.Note})
+				_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventTakeover, map[string]any{"target": cur.Req.Target, "state": eventState, "note": res.Note})
 			}
 			h.NotifyTaskTakeoverEnded(task.ID)
-			return res.Note, cur.Req.Target, cur.Req.Reason, true
+			return res.Note, cur.Req.Target, cur.Req.Reason, res.Revoked, true
 		case <-ctx.Done():
 			if h.desktop != nil {
 				h.desktop.CancelTakeoversByTask(task.ID)
 			}
-			return "", "", "", false
+			return "", "", "", false, false
 		}
 	}
 }

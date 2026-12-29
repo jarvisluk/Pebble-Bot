@@ -86,6 +86,25 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		}
 		return writeJSONOut(stdout, body)
 	case "takeover":
+		if len(rest) > 0 && rest[0] == "revoke" {
+			fs := newSubFlagSet("desktop takeover revoke", stderr, &co)
+			instruction, taskID, takeoverID := fs.String("instruction", "", "new instruction to redirect the resumed task"), fs.String("task-id", "", "optional waiting_takeover task ID"), fs.String("takeover-id", "", "optional pending takeover ID")
+			if err := fs.Parse(rest[1:]); err != nil {
+				return err
+			}
+			if strings.TrimSpace(*instruction) == "" && fs.NArg() > 0 {
+				*instruction = strings.Join(fs.Args(), " ")
+			}
+			if strings.TrimSpace(*instruction) == "" {
+				return errors.New("--instruction is required")
+			}
+			c := resolveClient(co, cwd)
+			body, err := c.DesktopTakeoverRevoke(ctx, pebbleapi.DesktopTakeoverRevokeRequest{Instruction: *instruction, TaskID: *taskID, TakeoverID: *takeoverID})
+			if err != nil {
+				return err
+			}
+			return writeJSONOut(stdout, body)
+		}
 		fs := newSubFlagSet("desktop takeover", stderr, &co)
 		reason, nodeID, app, timeout := fs.String("reason", "", "explanation shown to the user"), fs.String("node", "", "target desktop ('local' or node ID)"), fs.String("app", "", "optional application name"), fs.Int("timeout", 0, "optional timeout in seconds")
 		if err := fs.Parse(rest); err != nil {

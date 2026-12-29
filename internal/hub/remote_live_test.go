@@ -449,3 +449,115 @@ func TestRemoteLiveTakeoversOverlayLookupAndExpiry(t *testing.T) {
 		t.Fatalf("expected empty ListTakeovers after expiry, got %+v", got)
 	}
 }
+
+func TestRemoteLiveTakeoverNormalizesTargetsDeviceIDAndTargetName(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "state.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		StateFile:   filepath.Join(tmp, "state.json"),
+		Sync: &config.SyncConfig{
+			Peers: []config.SyncPeerConfig{{ID: "node-a", Label: "Mac mini"}},
+		},
+		Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: tmp, Harness: "opencode"}},
+	}
+	h := New(cfg, store, nil, harness.NewRegistry())
+	t.Cleanup(func() { h.Close() })
+
+	subID, ch := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	h.ApplyRemoteTakeovers("node-a", []desktop.TakeoverRequest{
+		{
+			ID:        "tk_local_on_a",
+			Target:    "local",
+			BotID:     "alpha",
+			TaskID:    "tsk_remote_local",
+			DeviceID:  "local",
+			Reason:    "Scan QR",
+			CreatedAt: now,
+		},
+		{
+			ID:        "tk_virt_on_a",
+			Target:    "virtual:work",
+			BotID:     "alpha",
+			TaskID:    "tsk_remote_virt",
+			DeviceID:  "",
+			Reason:    "Passkey prompt",
+			CreatedAt: now,
+		},
+	})
+
+	select {
+	case ev := <-ch:
+		if ev.Type != "takeover" {
+			t.Fatalf("expected takeover event, got %q", ev.Type)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for takeover SSE broadcast")
+	}
+
+	got := h.ListTakeovers()
+	if len(got) != 2 {
+		t.Fatalf("expected 2 remote takeovers, got %+v", got)
+	}
+	byID := map[string]desktop.TakeoverRequest{}
+	for _, it := range got {
+		byID[it.ID] = it
+	}
+	loc := byID["tk_local_on_a"]
+	if loc.Target != "host:node-a" || loc.OriginHostID != "node-a" || loc.DeviceID != "host:node-a" || loc.TargetName != "Mac mini" {
+		t.Fatalf("unexpected normalized local remote takeover: %+v", loc)
+	}
+	virt := byID["tk_virt_on_a"]
+	if virt.Target != "host:node-a:virtual:work" || virt.OriginHostID != "node-a" || virt.DeviceID != "host:node-a:virtual:work" || virt.TargetName != "Mac mini · Virtual Screen work" {
+		t.Fatalf("unexpected normalized virtual remote takeover: %+v", virt)
+	}
+
+	// LookupRemoteTakeoverOrigin must also resolve by TaskID for cross-host revoke forwarding.
+	if origin, ok := h.LookupRemoteTakeoverOrigin("tsk_remote_local"); !ok || origin != "node-a" {
+		t.Fatalf("LookupRemoteTakeoverOrigin(taskId) = (%q, %v), want (node-a, true)", origin, ok)
+	}
+
+	// Updating TargetName must be detected as a change by itemEqual and broadcast SSE.
+	h.ApplyRemoteTakeovers("node-a", []desktop.TakeoverRequest{
+		{
+			ID:         "tk_local_on_a",
+			Target:     "local",
+			TargetName: "Mac mini Office",
+			BotID:      "alpha",
+			TaskID:     "tsk_remote_local",
+			DeviceID:   "local",
+			Reason:     "Scan QR",
+			CreatedAt:  now,
+		},
+		{
+			ID:        "tk_virt_on_a",
+			Target:    "virtual:work",
+			BotID:     "alpha",
+			TaskID:    "tsk_remote_virt",
+			DeviceID:  "",
+			Reason:    "Passkey prompt",
+			CreatedAt: now,
+		},
+	})
+	select {
+	case ev := <-ch:
+		if ev.Type != "takeover" {
+			t.Fatalf("expected takeover event on TargetName update, got %q", ev.Type)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for takeover SSE broadcast after TargetName update")
+	}
+	for _, it := range h.ListTakeovers() {
+		if it.ID == "tk_local_on_a" && it.TargetName != "Mac mini Office" {
+			t.Fatalf("expected updated TargetName='Mac mini Office', got %+v", it)
+		}
+	}
+}
