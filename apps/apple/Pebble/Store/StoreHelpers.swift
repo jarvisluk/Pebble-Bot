@@ -1682,7 +1682,14 @@ func fastBoundedSuffixAppendInPlace(_ existing: inout String, chunk: String, max
         guard let base = buf.baseAddress else { return false }
         if memchr(base, 0x0D, buf.count) != nil { return false }
         var i = 0
-        while i < buf.count {
+        let n = buf.count
+        while i &+ 8 <= n {
+            var w: UInt64 = 0
+            memcpy(&w, base.advanced(by: i), 8)
+            if (w & 0x8080_8080_8080_8080) != 0 { return false }
+            i &+= 8
+        }
+        while i < n {
             if base[i] >= 0x80 { return false }
             i &+= 1
         }
@@ -2892,7 +2899,12 @@ private func isThoughtKind(_ raw: String) -> Bool {
 }
 func mergeLiveTurnSteps(existing: [LiveTurnStep], incoming: [LiveTurnStep], maxSteps: Int = 200) -> [LiveTurnStep] {
     guard !incoming.isEmpty else {
-        return existing.count > maxSteps ? Array(existing.suffix(maxSteps)) : existing
+        if existing.count > maxSteps {
+            var trimmed = existing
+            trimmed.removeFirst(trimmed.count - maxSteps)
+            return trimmed
+        }
+        return existing
     }
     var steps = existing
     if incoming.count == 1 {
@@ -2913,17 +2925,17 @@ func mergeLiveTurnSteps(existing: [LiveTurnStep], incoming: [LiveTurnStep], maxS
             if s.seq <= 0 {
                 s.seq = maxSeq + 1
                 steps.append(s)
-                if steps.count > maxSteps { steps = Array(steps.suffix(maxSteps)) }
+                if steps.count > maxSteps { steps.removeFirst(steps.count - maxSteps) }
                 return steps
             }
             if let last = steps.last {
                 if s.seq > last.seq {
                     steps.append(s)
-                    if steps.count > maxSteps { steps = Array(steps.suffix(maxSteps)) }
+                    if steps.count > maxSteps { steps.removeFirst(steps.count - maxSteps) }
                     return steps
                 } else if s.seq == last.seq {
                     if (last.order ?? 0) <= 0, let inOrder = s.order, inOrder > 0 { steps[steps.count - 1].order = inOrder }
-                    if steps.count > maxSteps { steps = Array(steps.suffix(maxSteps)) }
+                    if steps.count > maxSteps { steps.removeFirst(steps.count - maxSteps) }
                     return steps
                 }
             }
@@ -2952,28 +2964,34 @@ func mergeLiveTurnSteps(existing: [LiveTurnStep], incoming: [LiveTurnStep], maxS
     if needsSort {
         steps.sort { $0.seq < $1.seq }
     }
-    if steps.count > maxSteps { steps = Array(steps.suffix(maxSteps)) }
+    if steps.count > maxSteps { steps.removeFirst(steps.count - maxSteps) }
     return steps
 }
 func mergeLiveTurnSegments(existing: [LiveTurnSegment], incoming: [LiveTurnSegment], maxSegments: Int = 40) -> [LiveTurnSegment] {
     guard !incoming.isEmpty else {
-        return existing.count > maxSegments ? Array(existing.suffix(maxSegments)) : existing
+        if existing.count > maxSegments {
+            var trimmed = existing
+            trimmed.removeFirst(trimmed.count - maxSegments)
+            return trimmed
+        }
+        return existing
     }
     var out = existing
     if incoming.count == 1 {
         var seg = incoming[0]
         guard !fastTrimWhitespace(seg.text).isEmpty else {
-            return out.count > maxSegments ? Array(out.suffix(maxSegments)) : out
+            if out.count > maxSegments { out.removeFirst(out.count - maxSegments) }
+            return out
         }
         if let last = out.last {
             if seg.seq > last.seq {
                 out.append(seg)
-                if out.count > maxSegments { out = Array(out.suffix(maxSegments)) }
+                if out.count > maxSegments { out.removeFirst(out.count - maxSegments) }
                 return out
             } else if seg.seq == last.seq {
                 if (seg.order ?? 0) <= 0, let existingOrder = last.order, existingOrder > 0 { seg.order = existingOrder }
                 out[out.count - 1] = seg
-                if out.count > maxSegments { out = Array(out.suffix(maxSegments)) }
+                if out.count > maxSegments { out.removeFirst(out.count - maxSegments) }
                 return out
             }
         } else {
@@ -2996,7 +3014,7 @@ func mergeLiveTurnSegments(existing: [LiveTurnSegment], incoming: [LiveTurnSegme
         }
     }
     if needsSort { out.sort { $0.seq < $1.seq } }
-    if out.count > maxSegments { out = Array(out.suffix(maxSegments)) }
+    if out.count > maxSegments { out.removeFirst(out.count - maxSegments) }
     return out
 }
 private let noReplyUpperBytes: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (
