@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/protocol"
 	"bytes"
 	"context"
@@ -24,6 +25,7 @@ func (a *Agent) execShell(ctx context.Context, raw json.RawMessage) Result {
 		Command             string            `json:"command"`
 		Cwd                 string            `json:"cwd"`
 		Workdir             string            `json:"workdir"`
+		PermissionMode      string            `json:"permissionMode"`
 		Env                 map[string]string `json:"env"`
 		DesktopSlot         string            `json:"desktopSlot"`
 		BrowserProfileBotID string            `json:"browserProfileBotId"`
@@ -37,13 +39,22 @@ func (a *Agent) execShell(ctx context.Context, raw json.RawMessage) Result {
 	}
 	var resolvedCwd string
 	if rawCwd != "" {
-		validCwd, err := a.validateWorkspacePath(rawCwd)
+		validCwd, err := a.validateWorkspacePathWithMode(rawCwd, args.PermissionMode)
 		if err != nil {
 			return nodeErrorResult(err)
 		}
 		resolvedCwd = validCwd
 	} else {
 		resolvedCwd = a.defaultAuthorizedExecDir()
+		if resolvedCwd == "" {
+			if _, enforce := a.shouldEnforceWorkspaceWhitelist(args.PermissionMode); !enforce {
+				if home := strings.TrimSpace(a.homeDir); home != "" && !protocol.IsFilesystemRoot(home) {
+					if info, err := os.Stat(home); err == nil && info.IsDir() {
+						resolvedCwd = home
+					}
+				}
+			}
+		}
 	}
 	var c *exec.Cmd
 	if runtime.GOOS == "windows" {
@@ -131,13 +142,14 @@ func (a *Agent) execShell(ctx context.Context, raw json.RawMessage) Result {
 }
 func (a *Agent) fileRead(raw json.RawMessage) Result {
 	var args struct {
-		Path     string `json:"path"`
-		MaxBytes int    `json:"maxBytes"`
+		Path           string `json:"path"`
+		MaxBytes       int    `json:"maxBytes"`
+		PermissionMode string `json:"permissionMode"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Path) == "" {
 		return Result{OK: false, Error: "path is required"}
 	}
-	p, err := a.validateWorkspacePath(args.Path)
+	p, err := a.validateWorkspacePathWithMode(args.Path, args.PermissionMode)
 	if err != nil {
 		return nodeErrorResult(err)
 	}
@@ -167,14 +179,19 @@ func (a *Agent) fileRead(raw json.RawMessage) Result {
 }
 func (a *Agent) fileWrite(raw json.RawMessage) Result {
 	var args struct {
-		Path    string `json:"path"`
-		Content string `json:"content"`
-		Append  bool   `json:"append"`
+		Path           string `json:"path"`
+		Content        string `json:"content"`
+		Append         bool   `json:"append"`
+		PermissionMode string `json:"permissionMode"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Path) == "" {
 		return Result{OK: false, Error: "path is required"}
 	}
-	p, err := a.validateWorkspacePath(args.Path)
+	effMode, _ := a.shouldEnforceWorkspaceWhitelist(args.PermissionMode)
+	if effMode == config.PermissionModePlan {
+		return Result{OK: false, Error: "file_write is not allowed in plan (read-only) permission mode"}
+	}
+	p, err := a.validateWorkspacePathWithMode(args.Path, args.PermissionMode)
 	if err != nil {
 		return nodeErrorResult(err)
 	}
@@ -203,12 +220,13 @@ func (a *Agent) fileWrite(raw json.RawMessage) Result {
 }
 func (a *Agent) fileList(raw json.RawMessage) Result {
 	var args struct {
-		Path string `json:"path"`
+		Path           string `json:"path"`
+		PermissionMode string `json:"permissionMode"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Path) == "" {
 		return Result{OK: false, Error: "path is required"}
 	}
-	p, err := a.validateWorkspacePath(args.Path)
+	p, err := a.validateWorkspacePathWithMode(args.Path, args.PermissionMode)
 	if err != nil {
 		return nodeErrorResult(err)
 	}
@@ -297,6 +315,9 @@ func nodeErrorResult(err error) Result {
 	return res
 }
 func (a *Agent) validateWorkspacePath(rawPath string) (string, error) {
+	return a.validateWorkspacePathWithMode(rawPath, "")
+}
+func (a *Agent) validateWorkspacePathWithMode(rawPath, permMode string) (string, error) {
 	if protocol.HasDotDotSegment(rawPath) {
 		return "", fmt.Errorf("path %q contains invalid path traversal segment outside authorized workspaces", rawPath)
 	}
@@ -304,18 +325,20 @@ func (a *Agent) validateWorkspacePath(rawPath string) (string, error) {
 	if p == "" {
 		return "", errors.New("path is required")
 	}
+	if !filepath.IsAbs(p) {
+		return "", fmt.Errorf("path %q must be an absolute path", rawPath)
+	}
 	workspaces := a.snapshotWorkspaces()
 	cleaned := filepath.Clean(p)
-	if !filepath.IsAbs(cleaned) {
-		abs, err := filepath.Abs(cleaned)
-		if err != nil {
-			return "", fmt.Errorf("invalid path %q: %w", rawPath, err)
-		}
-		cleaned = filepath.Clean(abs)
+	if protocol.IsFilesystemRoot(cleaned) {
+		return "", fmt.Errorf("path %q cannot be a filesystem root", rawPath)
 	}
 	realCand, rerr := protocol.ResolvePathFollowingSymlinks(cleaned)
 	if rerr != nil {
 		return "", fmt.Errorf("path %q cannot be resolved outside authorized workspaces: %w", rawPath, rerr)
+	}
+	if protocol.IsFilesystemRoot(realCand) {
+		return "", fmt.Errorf("path %q resolves to a filesystem root", rawPath)
 	}
 	symlinkEscape := false
 	for _, ws := range workspaces {
@@ -343,6 +366,10 @@ func (a *Agent) validateWorkspacePath(rawPath string) (string, error) {
 				symlinkEscape = true
 			}
 		}
+	}
+	_, enforceWhitelist := a.shouldEnforceWorkspaceWhitelist(permMode)
+	if !enforceWhitelist {
+		return cleaned, nil
 	}
 	if symlinkEscape {
 		return "", fmt.Errorf("path %q resolves outside authorized workspaces via symlink", rawPath)

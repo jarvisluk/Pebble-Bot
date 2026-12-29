@@ -153,7 +153,7 @@ func TestHubMeshSSHFailClosedAndAuthorizedWorkspace(t *testing.T) {
 	enabled := true
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
 	tbMust(t, err)
-	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "shared"), StateFile: filepath.Join(tmp, "sessions.json"), Mesh: &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}, Node: &config.NodeConfig{ID: "host-ssh", Name: "Host SSH", PriorityTier: protocol.PeerPriorityStandard, Permissions: []string{node.PermExec, node.PermFiles}}}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "shared"), StateFile: filepath.Join(tmp, "sessions.json"), Mesh: &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}, Node: &config.NodeConfig{ID: "host-ssh", Name: "Host SSH", PriorityTier: protocol.PeerPriorityStandard, Permissions: []string{node.PermExec, node.PermFiles}, RestrictWorkspaces: true}}
 	h := New(cfg, store, nil, harness.NewRegistry())
 	defer h.Close()
 	clientID, err := mesh.GenerateIdentity()

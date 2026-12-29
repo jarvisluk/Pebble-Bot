@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
@@ -230,9 +231,11 @@ func (s *meshProjectRPCServer) handleStream(ctx context.Context, peer mesh.PeerI
 
 func (s *meshProjectRPCServer) rpcWorkspaceCheck(peer mesh.PeerID, raw json.RawMessage) node.Result {
 	var args struct {
-		Path   string `json:"path"`
-		Perm   string `json:"perm,omitempty"`
-		TaskID string `json:"taskId,omitempty"`
+		Path           string `json:"path"`
+		Perm           string `json:"perm,omitempty"`
+		TaskID         string `json:"taskId,omitempty"`
+		PermissionMode string `json:"permissionMode,omitempty"`
+		Consume        bool   `json:"consume,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return node.Result{OK: false, Error: "invalid workspace_check args"}
@@ -242,7 +245,9 @@ func (s *meshProjectRPCServer) rpcWorkspaceCheck(peer mesh.PeerID, raw json.RawM
 			return node.Result{OK: false, Error: err.Error()}
 		}
 	}
-	_, _, _, _, err := s.hub.authorizeMeshWorkspaceForTask(peer, args.Path, args.TaskID)
+	sshEnforces := s.hub.RestrictWorkspaces() || node.IntersectPermissionMode("", s.hub.localNodeMaxPermissionMode()) == config.PermissionModeAsk
+	consumeGrant := args.Consume && !sshEnforces
+	_, _, _, _, err := s.hub.authorizeMeshWorkspaceWithMode(peer, args.Path, args.TaskID, args.PermissionMode, consumeGrant)
 	if err != nil {
 		return meshProjectErrorResult(err)
 	}

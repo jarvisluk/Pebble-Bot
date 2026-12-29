@@ -204,7 +204,7 @@ func TestNodeExecAndFileWorkspaceJailing(t *testing.T) {
 	tbMust(t, os.Symlink(outsideDir, symDir))
 	danglingTarget, symDangling := filepath.Join(outsideDir, "dangling-write.txt"), filepath.Join(wsDir, "link-dangling.txt")
 	tbMust(t, os.Symlink(danglingTarget, symDangling))
-	jailed := NewAgent(AgentOptions{NodeID: "jailed-node", Permissions: []string{PermFiles, PermExec}, Workspaces: []NodeWorkspace{{ID: "main", Name: "Main", Path: wsDir}}, Enabled: false})
+	jailed := NewAgent(AgentOptions{NodeID: "jailed-node", Permissions: []string{PermFiles, PermExec}, Workspaces: []NodeWorkspace{{ID: "main", Name: "Main", Path: wsDir}}, RestrictWorkspaces: true, Enabled: false})
 	defer jailed.Close()
 	insideFile := filepath.Join(wsDir, "sub", "ok.txt")
 	if res := jailed.fileWrite(mustMarshalJSON(map[string]any{"path": insideFile, "content": "hello"})); !res.OK {
@@ -262,7 +262,7 @@ func TestNodeExecAndFileWorkspaceJailing(t *testing.T) {
 		res := jailed.execShell(context.Background(), mustMarshalJSON(map[string]any{"command": "pwd", "cwd": badCwd}))
 		tbFailIf(t, res.OK || !strings.Contains(res.Error, "outside authorized workspaces"), "execShell(cwd=%q) expected workspace jail rejection, got %+v", badCwd, res)
 	}
-	unconfigured := NewAgent(AgentOptions{NodeID: "unconfigured-node", Permissions: []string{PermFiles, PermExec}, Enabled: false})
+	unconfigured := NewAgent(AgentOptions{NodeID: "unconfigured-node", Permissions: []string{PermFiles, PermExec}, RestrictWorkspaces: true, Enabled: false})
 	defer unconfigured.Close()
 	if res := unconfigured.fileRead(mustMarshalJSON(map[string]any{"path": outsideSecret})); res.OK || !strings.Contains(res.Error, "no authorized workspaces configured") {
 		t.Fatalf("unconfigured node fileRead expected fail-closed rejection, got %+v", res)
@@ -305,7 +305,7 @@ func (f *fakeCustomDetectHarness) DetectBinary() (bool, string) {
 func TestResolveTaskWorkdirFailClosedAndProbeCustomACP(t *testing.T) {
 	t.Parallel()
 	outside := t.TempDir()
-	agent := NewAgent(AgentOptions{NodeID: "no-ws-agent", Permissions: []string{PermAgent}, Enabled: false})
+	agent := NewAgent(AgentOptions{NodeID: "no-ws-agent", Permissions: []string{PermAgent}, RestrictWorkspaces: true, Enabled: false})
 	defer agent.Close()
 	if _, _, err := agent.resolveTaskWorkdir("", outside, "tsk-1"); err == nil || !strings.Contains(err.Error(), "no authorized workspaces configured") {
 		t.Fatalf("expected resolveTaskWorkdir to fail closed when no workspaces configured, got %v", err)

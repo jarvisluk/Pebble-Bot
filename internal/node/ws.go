@@ -91,6 +91,7 @@ type WSHelloPayload struct {
 	Harnesses           []NodeHarnessInfo `json:"harnesses,omitempty"`
 	HarnessesProbed     bool              `json:"harnessesProbed,omitempty"`
 	Workspaces          []NodeWorkspace   `json:"workspaces,omitempty"`
+	RestrictWorkspaces  bool              `json:"restrictWorkspaces,omitempty"`
 	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
 	ActiveTaskIDs       []string          `json:"activeTaskIds,omitempty"`
 	MeshPeerID          string            `json:"meshPeerId,omitempty"`
@@ -119,8 +120,9 @@ type WSPingPayload struct {
 	OnBattery       *bool             `json:"onBattery,omitempty"`
 	Harnesses       []NodeHarnessInfo `json:"harnesses,omitempty"`
 	HarnessesProbed *bool             `json:"harnessesProbed,omitempty"`
-	EmbeddingModels []string          `json:"embeddingModels,omitempty"`
-	EmbeddingWarm   *bool             `json:"embeddingWarm,omitempty"`
+	EmbeddingModels    []string          `json:"embeddingModels,omitempty"`
+	EmbeddingWarm      *bool             `json:"embeddingWarm,omitempty"`
+	RestrictWorkspaces *bool             `json:"restrictWorkspaces,omitempty"`
 }
 type ProjectSyncNotifyPayload struct {
 	ProjectID       string   `json:"projectId"`
@@ -381,6 +383,11 @@ func appendWSPingPayloadJSON(dst []byte, p WSPingPayload) ([]byte, bool) {
 		addComma()
 		dst = append(dst, `"embeddingWarm":`...)
 		dst = strconv.AppendBool(dst, *p.EmbeddingWarm)
+	}
+	if p.RestrictWorkspaces != nil {
+		addComma()
+		dst = append(dst, `"restrictWorkspaces":`...)
+		dst = strconv.AppendBool(dst, *p.RestrictWorkspaces)
 	}
 	return append(dst, '}'), true
 }
@@ -1196,6 +1203,13 @@ func unmarshalWSPingPayload(data []byte) (WSPingPayload, error) {
 				return dst, json.Unmarshal(data, &dst)
 			}
 			out.EmbeddingWarm, i = &b, ni
+		case "restrictWorkspaces":
+			b, ni, ok := parseWSJSONBool(data, i)
+			if !ok {
+				var dst WSPingPayload
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.RestrictWorkspaces, i = &b, ni
 		case "harnesses", "embeddingModels":
 			var dst WSPingPayload
 			return dst, json.Unmarshal(data, &dst)
@@ -2436,12 +2450,13 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		!slices.Equal(e.info.Permissions, perms) ||
 		!equalNodeHarnesses(e.info.Harnesses, hello.Harnesses) ||
 		!equalNodeWorkspaces(e.info.Workspaces, hello.Workspaces) ||
+		e.info.RestrictWorkspaces != hello.RestrictWorkspaces ||
 		e.info.MeshPeerID != strings.TrimSpace(hello.MeshPeerID) ||
 		!slices.Equal(e.info.MeshListenAddrs, hello.MeshListenAddrs) ||
 		!slices.Equal(e.info.EmbeddingModels, hello.EmbeddingModels) ||
 		e.info.EmbeddingWarm != hello.EmbeddingWarm
 	e.reportedActiveTasks = reportedActive
-	e.info = NodeInfo{ID: id, Name: name, OS: hello.OS, Arch: hello.Arch, Hostname: hello.Hostname, HomeDir: hello.HomeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: reportedActive, OnBattery: hello.OnBattery, Permissions: perms, ProtocolVersion: proto, Capabilities: caps, Version: ver, InstallKind: installKind, SelfUpdateSupported: hello.SelfUpdateSupported, UpdateState: updateState, CompatStatus: compat.Status, CompatReason: compat.Reason, RequiredVersion: compat.RequiredVersion, Harnesses: append([]NodeHarnessInfo(nil), hello.Harnesses...), HarnessesProbed: hello.HarnessesProbed, Workspaces: cloneNodeWorkspaces(hello.Workspaces), MaxPermissionMode: maxPerm, ActiveTaskIDs: append([]string(nil), hello.ActiveTaskIDs...), MeshPeerID: strings.TrimSpace(hello.MeshPeerID), MeshListenAddrs: append([]string(nil), hello.MeshListenAddrs...), EmbeddingModels: append([]string(nil), hello.EmbeddingModels...), EmbeddingWarm: hello.EmbeddingWarm}
+	e.info = NodeInfo{ID: id, Name: name, OS: hello.OS, Arch: hello.Arch, Hostname: hello.Hostname, HomeDir: hello.HomeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: reportedActive, OnBattery: hello.OnBattery, Permissions: perms, ProtocolVersion: proto, Capabilities: caps, Version: ver, InstallKind: installKind, SelfUpdateSupported: hello.SelfUpdateSupported, UpdateState: updateState, CompatStatus: compat.Status, CompatReason: compat.Reason, RequiredVersion: compat.RequiredVersion, Harnesses: append([]NodeHarnessInfo(nil), hello.Harnesses...), HarnessesProbed: hello.HarnessesProbed, Workspaces: cloneNodeWorkspaces(hello.Workspaces), RestrictWorkspaces: hello.RestrictWorkspaces, MaxPermissionMode: maxPerm, ActiveTaskIDs: append([]string(nil), hello.ActiveTaskIDs...), MeshPeerID: strings.TrimSpace(hello.MeshPeerID), MeshListenAddrs: append([]string(nil), hello.MeshListenAddrs...), EmbeddingModels: append([]string(nil), hello.EmbeddingModels...), EmbeddingWarm: hello.EmbeddingWarm}
 	e.connected = true
 	e.setLastSeen(now)
 	r.refreshMeshPeerCountLocked()
@@ -2551,6 +2566,9 @@ func (r *Registry) applyWSHeartbeat(nodeID string, wsc *wsConn, p WSPingPayload,
 			needsWrite = true
 		}
 	}
+	if !needsWrite && p.RestrictWorkspaces != nil && e.info.RestrictWorkspaces != *p.RestrictWorkspaces {
+		needsWrite = true
+	}
 	r.mu.RUnlock()
 	if !needsWrite {
 		return false
@@ -2605,6 +2623,9 @@ func (r *Registry) applyWSHeartbeat(nodeID string, wsc *wsConn, p WSPingPayload,
 		}
 	} else if len(p.EmbeddingModels) > 0 && !slices.Equal(e.info.EmbeddingModels, p.EmbeddingModels) {
 		e.info.EmbeddingModels, changed = append([]string(nil), p.EmbeddingModels...), true
+	}
+	if p.RestrictWorkspaces != nil && e.info.RestrictWorkspaces != *p.RestrictWorkspaces {
+		e.info.RestrictWorkspaces, changed = *p.RestrictWorkspaces, true
 	}
 	return changed
 }

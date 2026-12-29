@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/diaglog"
 	"bot-hub/internal/execplane"
@@ -433,6 +434,21 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	effPermMode := s.resolveNodeCallPermissionMode(p, req.BotID)
+	if action == "exec" || action == "file_read" || action == "file_write" || action == "file_list" {
+		var m map[string]any
+		if len(callArgs) == 0 || json.Unmarshal(callArgs, &m) == nil {
+			zzIf(m == nil, func() { m = make(map[string]any) })
+			if existing, _ := m["permissionMode"].(string); isScoped || strings.TrimSpace(existing) == "" {
+				m["permissionMode"] = effPermMode
+				if b, merr := json.Marshal(m); merr == nil {
+					callArgs = b
+				}
+			} else if norm, err := config.NormalizePermissionMode(existing); err == nil && norm != "" {
+				effPermMode = norm
+			}
+		}
+	}
 	if action == "exec" && s.hub != nil && s.hub.MeshNode() != nil {
 		var execArgs struct {
 			Command             string            `json:"command"`
@@ -452,7 +468,7 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 			if effNodeID != "" && s.hub.HasRemoteMeshPeer(effNodeID) {
 				cwd := strings.TrimSpace(execArgs.Cwd)
 				zzIf(cwd == "", func() { cwd = strings.TrimSpace(execArgs.Workdir) })
-				shellReq := execplane.ShellRequest{Command: execArgs.Command, Cwd: cwd, Env: execArgs.Env, TimeoutSec: req.TimeoutSec}
+				shellReq := execplane.ShellRequest{Command: execArgs.Command, Cwd: cwd, PermissionMode: effPermMode, Env: execArgs.Env, TimeoutSec: req.TimeoutSec}
 				sr, shellErr := s.hub.RunRemoteShell(r.Context(), effNodeID, shellReq)
 				if werr, isWSUnauth := protocol.AsWorkspaceNotAuthorized(shellErr); isWSUnauth {
 					targetPath := strings.TrimSpace(werr.Path)
@@ -513,6 +529,27 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *HTTPServer) resolveNodeCallPermissionMode(p authPrincipal, reqBotID string) string {
+	if s != nil && s.hub != nil {
+		if tid := strings.TrimSpace(p.TaskID); tid != "" {
+			if pm, ok := s.hub.LookupTaskPermissionMode(tid); ok && pm != "" {
+				return pm
+			}
+		}
+		botID := strings.TrimSpace(reqBotID)
+		if p.Kind == principalScoped && p.BotID != "" {
+			botID = p.BotID
+		}
+		if botID != "" {
+			if bot, ok := s.hub.GetBot(botID); ok {
+				return bot.EffectivePermissionMode()
+			}
+		}
+		return s.hub.DefaultPermissionMode()
+	}
+	return config.PermissionModeAuto
 }
 
 func (s *HTTPServer) buildNodeCallWorkspaceAuthReq(p authPrincipal, reqBotID, deviceID, targetPath, action string) hub.WorkspaceAuthPromptRequest {

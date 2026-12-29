@@ -1029,10 +1029,11 @@ func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
 	if pm, err := NormalizePermissionMode(b.PermissionMode); err == nil {
 		b.PermissionMode = pm
 	}
-	if b.PermissionMode == "" && b.AutoApprove == nil && cfg != nil {
-		if defPM := cfg.EffectiveDefaultPermissionMode(); defPM != PermissionModeAuto {
-			b.PermissionMode = defPM
-		}
+	if b.PermissionMode == "" && b.AutoApprove == nil {
+		b.PermissionModeInherited = true
+		b.PermissionMode = cfg.EffectiveDefaultPermissionMode()
+	} else {
+		b.PermissionModeInherited = false
 	}
 	b.Harness = strings.TrimSpace(b.Harness)
 	if b.HarnessInherited = b.Harness == ""; b.HarnessInherited {

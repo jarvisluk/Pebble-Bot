@@ -232,6 +232,57 @@ func TestNodeWorkspacesAPILocalProxyBoundConflictAndDevicesBroadcast(t *testing.
 		t.Fatalf("expected 0 local workspaces after delete, got %+v", hubA.ListNodeWorkspaces())
 	}
 
+	// 8. PUT /api/node/workspaces/policy: local, proxied Mesh peer, scoped 403, and GET /api/devices visibility.
+	recScopedPol := httptest.NewRecorder()
+	srvA.srv.Handler.ServeHTTP(recScopedPol, newPeerProxyReq(http.MethodPut, "/api/node/workspaces/policy", `{"restrictWorkspaces":true}`, scopedTok))
+	if recScopedPol.Code != http.StatusForbidden {
+		t.Fatalf("scoped PUT /api/node/workspaces/policy expected 403, got %d: %s", recScopedPol.Code, recScopedPol.Body.String())
+	}
+
+	recLocalPol := httptest.NewRecorder()
+	srvA.srv.Handler.ServeHTTP(recLocalPol, newPeerProxyReq(http.MethodPut, "/api/node/workspaces/policy", `{"restrictWorkspaces":true}`, "tok-a"))
+	if recLocalPol.Code != http.StatusOK {
+		t.Fatalf("local PUT /api/node/workspaces/policy = %d: %s", recLocalPol.Code, recLocalPol.Body.String())
+	}
+	var localPolSnap hub.NodeWorkspacesSnapshot
+	if err := json.Unmarshal(recLocalPol.Body.Bytes(), &localPolSnap); err != nil || !localPolSnap.RestrictWorkspaces {
+		t.Fatalf("unexpected local policy snap: err=%v snap=%+v", err, localPolSnap)
+	}
+	if !hubA.RestrictWorkspaces() {
+		t.Fatal("expected hubA.RestrictWorkspaces() == true")
+	}
+
+	recProxyPol := httptest.NewRecorder()
+	srvA.srv.Handler.ServeHTTP(recProxyPol, newPeerProxyReq(http.MethodPut, "/api/node/workspaces/policy?peerId=mac-studio", `{"restrictWorkspaces":true}`, "tok-a"))
+	if recProxyPol.Code != http.StatusOK {
+		t.Fatalf("proxied PUT /api/node/workspaces/policy = %d: %s", recProxyPol.Code, recProxyPol.Body.String())
+	}
+	var proxyPolSnap hub.NodeWorkspacesSnapshot
+	if err := json.Unmarshal(recProxyPol.Body.Bytes(), &proxyPolSnap); err != nil || !proxyPolSnap.RestrictWorkspaces {
+		t.Fatalf("unexpected proxied policy snap: err=%v snap=%+v", err, proxyPolSnap)
+	}
+	if !hubB.RestrictWorkspaces() {
+		t.Fatal("expected hubB.RestrictWorkspaces() == true after proxy PUT")
+	}
+
+	// Verify GET /api/devices reflects restrictWorkspaces=true for both self and proxied peer.
+	recDevsAfter := httptest.NewRecorder()
+	srvA.srv.Handler.ServeHTTP(recDevsAfter, newPeerProxyReq(http.MethodGet, "/api/devices", "", scopedTok))
+	if recDevsAfter.Code != http.StatusOK {
+		t.Fatalf("GET /api/devices after policy update = %d", recDevsAfter.Code)
+	}
+	var devsAfter struct {
+		Devices []DeviceViewDTO `json:"devices"`
+	}
+	if err := json.Unmarshal(recDevsAfter.Body.Bytes(), &devsAfter); err != nil {
+		t.Fatalf("decode /api/devices: %v", err)
+	}
+	for _, d := range devsAfter.Devices {
+		if (d.ID == "predator" || d.ID == "mac-studio") && !d.RestrictWorkspaces {
+			t.Fatalf("expected device %q to report restrictWorkspaces=true, got %+v", d.ID, d)
+		}
+	}
+
 	// Avoid unused import warnings if time isn't referenced above.
 	_ = time.Second
 }
@@ -291,7 +342,33 @@ func TestHandleNodeCallWorkspaceAuthApprovalAndRetryWS(t *testing.T) {
 
 	scopedTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "assistant"})
 
-	// 1. Interactive file_read on unauthorized dir -> approval card -> allow_once -> retries and succeeds!
+	// 0. By default (restrictWorkspaces=false, bot permissionMode=auto), file_read on any valid dir succeeds directly without approval!
+	{
+		recOpen := httptest.NewRecorder()
+		body := `{"action":"file_read","args":{"path":"` + secretFile + `"}}`
+		srv.srv.Handler.ServeHTTP(recOpen, newPeerProxyReq(http.MethodPost, "/api/nodes/ws-laptop/call", body, scopedTok))
+		if recOpen.Code != http.StatusOK || !strings.Contains(recOpen.Body.String(), "from-remote-ws") {
+			t.Fatalf("expected unrestricted auto file_read to succeed directly, got status=%d body=%s", recOpen.Code, recOpen.Body.String())
+		}
+	}
+
+	// Toggle restrictWorkspaces=true via PUT /api/node/workspaces/policy?peerId=ws-laptop (legacy WS RPC).
+	{
+		recPol := httptest.NewRecorder()
+		srv.srv.Handler.ServeHTTP(recPol, newPeerProxyReq(http.MethodPut, "/api/node/workspaces/policy?peerId=ws-laptop", `{"restrictWorkspaces":true}`, "tok-main"))
+		if recPol.Code != http.StatusOK {
+			t.Fatalf("PUT /api/node/workspaces/policy?peerId=ws-laptop = %d: %s", recPol.Code, recPol.Body.String())
+		}
+		var snap hub.NodeWorkspacesSnapshot
+		if err := json.Unmarshal(recPol.Body.Bytes(), &snap); err != nil || !snap.RestrictWorkspaces {
+			t.Fatalf("expected RestrictWorkspaces=true in WS policy snap, got err=%v snap=%+v", err, snap)
+		}
+		if !agent.RestrictWorkspaces() {
+			t.Fatal("expected WS agent RestrictWorkspaces() == true")
+		}
+	}
+
+	// 1. With restrictWorkspaces=true, interactive file_read on unauthorized dir -> approval card -> allow_once -> retries and succeeds!
 	type callResult struct {
 		code int
 		body string

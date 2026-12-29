@@ -466,7 +466,7 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 		rippleID = generateRippleID()
 		slugSrc := title
 		zzSet(slugSrc == "" || slugSrc == "Ripple", &slugSrc, goal)
-		ensured, wtErr := h.ensureRemoteRippleTargetWorktree(ctx, deviceID, workspaceID, workdir, rippleID, targetBranch, slugSrc, targetBranch == "", setupCmd)
+		ensured, wtErr := h.ensureRemoteRippleTargetWorktree(ctx, deviceID, workspaceID, workdir, bot.EffectivePermissionMode(), rippleID, targetBranch, slugSrc, targetBranch == "", setupCmd)
 		if wtErr != nil {
 			return nil, wtErr
 		}

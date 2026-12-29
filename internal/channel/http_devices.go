@@ -25,9 +25,10 @@ type DeviceViewDTO struct {
 	OS           string               `json:"os,omitempty"`
 	Arch         string               `json:"arch,omitempty"`
 	ScheduleMode string               `json:"scheduleMode"`
-	Permissions  []string             `json:"permissions"`
-	Harnesses    []string             `json:"harnesses"`
-	Workspaces   []DeviceWorkspaceDTO `json:"workspaces"`
+	Permissions        []string             `json:"permissions"`
+	Harnesses          []string             `json:"harnesses"`
+	RestrictWorkspaces bool                 `json:"restrictWorkspaces"`
+	Workspaces         []DeviceWorkspaceDTO `json:"workspaces"`
 }
 
 func projectDeviceWorkspaces(raw []any) []DeviceWorkspaceDTO {
@@ -84,9 +85,10 @@ func (s *HTTPServer) handleListDevices(w http.ResponseWriter, r *http.Request) {
 			OS:           strings.TrimSpace(p.OS),
 			Arch:         strings.TrimSpace(p.Arch),
 			ScheduleMode: strings.TrimSpace(p.ScheduleMode),
-			Permissions:  perms,
-			Harnesses:    harnesses,
-			Workspaces:   projectDeviceWorkspaces(p.Workspaces),
+			Permissions:        perms,
+			Harnesses:          harnesses,
+			RestrictWorkspaces: p.RestrictWorkspaces,
+			Workspaces:         projectDeviceWorkspaces(p.Workspaces),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": devices})

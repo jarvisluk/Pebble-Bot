@@ -51,10 +51,11 @@ type TurnRequest struct {
 	SteerCh                                                                                                                                                <-chan harness.SteerRequest
 }
 type ShellRequest struct {
-	Command    string            `json:"command"`
-	Cwd        string            `json:"cwd,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	TimeoutSec int               `json:"timeoutSec,omitempty"`
+	Command        string            `json:"command"`
+	Cwd            string            `json:"cwd,omitempty"`
+	PermissionMode string            `json:"permissionMode,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+	TimeoutSec     int               `json:"timeoutSec,omitempty"`
 }
 type ShellResult struct {
 	OK       bool   `json:"ok"`

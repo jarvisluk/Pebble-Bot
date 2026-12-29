@@ -94,7 +94,7 @@ func RequiredPerm(action string) (string, error) {
 		return PermDesktop, nil
 	case "agent_start", "agent_send", "agent_cancel", "worktree_prepare", "worktree_checkpoint", "worktree_diff", "worktree_land", "worktree_rollback", "worktree_remove", "worktree_ensure_target", "worktree_cleanup_target", "worktree_list", "worktree_prune":
 		return PermAgent, nil
-	case "embed", "workspace_add", "workspace_remove", "workspace_grant_once", "workspace_revoke_task":
+	case "embed", "workspace_add", "workspace_remove", "workspace_grant_once", "workspace_revoke_task", "workspace_set_policy":
 		return "", nil
 	default:
 		return "", fmt.Errorf("unsupported node action %q", action)
@@ -268,6 +268,7 @@ type NodeInfo struct {
 	Harnesses           []NodeHarnessInfo `json:"harnesses,omitempty"`
 	HarnessesProbed     bool              `json:"harnessesProbed,omitempty"`
 	Workspaces          []NodeWorkspace   `json:"workspaces,omitempty"`
+	RestrictWorkspaces  bool              `json:"restrictWorkspaces"`
 	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
 	ActiveTaskIDs       []string          `json:"activeTaskIds,omitempty"`
 	MeshPeerID          string            `json:"meshPeerId,omitempty"`
@@ -305,6 +306,7 @@ type PollRequest struct {
 	Harnesses           []NodeHarnessInfo `json:"harnesses,omitempty"`
 	HarnessesProbed     bool              `json:"harnessesProbed,omitempty"`
 	Workspaces          []NodeWorkspace   `json:"workspaces,omitempty"`
+	RestrictWorkspaces  bool              `json:"restrictWorkspaces,omitempty"`
 	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
 	MeshPeerID          string            `json:"meshPeerId,omitempty"`
 	MeshListenAddrs     []string          `json:"meshListenAddrs,omitempty"`
@@ -738,7 +740,7 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		e.graceTimer = nil
 	}
 	e.inGrace, e.transport, e.reportedActiveTasks = false, "poll", reportedActive
-	e.info = NodeInfo{ID: id, Name: name, OS: req.OS, Arch: req.Arch, Hostname: req.Hostname, HomeDir: req.HomeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: reportedActive, OnBattery: req.OnBattery, Permissions: perms, ProtocolVersion: proto, Capabilities: caps, Version: ver, InstallKind: strings.TrimSpace(req.InstallKind), SelfUpdateSupported: req.SelfUpdateSupported, UpdateState: strings.TrimSpace(req.UpdateState), CompatStatus: compat.Status, CompatReason: compat.Reason, RequiredVersion: compat.RequiredVersion, Harnesses: append([]NodeHarnessInfo(nil), req.Harnesses...), HarnessesProbed: req.HarnessesProbed, Workspaces: cloneNodeWorkspaces(req.Workspaces), MaxPermissionMode: maxPerm, MeshPeerID: strings.TrimSpace(req.MeshPeerID), MeshListenAddrs: append([]string(nil), req.MeshListenAddrs...), EmbeddingModels: append([]string(nil), req.EmbeddingModels...), EmbeddingWarm: req.EmbeddingWarm}
+	e.info = NodeInfo{ID: id, Name: name, OS: req.OS, Arch: req.Arch, Hostname: req.Hostname, HomeDir: req.HomeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: reportedActive, OnBattery: req.OnBattery, Permissions: perms, ProtocolVersion: proto, Capabilities: caps, Version: ver, InstallKind: strings.TrimSpace(req.InstallKind), SelfUpdateSupported: req.SelfUpdateSupported, UpdateState: strings.TrimSpace(req.UpdateState), CompatStatus: compat.Status, CompatReason: compat.Reason, RequiredVersion: compat.RequiredVersion, Harnesses: append([]NodeHarnessInfo(nil), req.Harnesses...), HarnessesProbed: req.HarnessesProbed, Workspaces: cloneNodeWorkspaces(req.Workspaces), RestrictWorkspaces: req.RestrictWorkspaces, MaxPermissionMode: maxPerm, MeshPeerID: strings.TrimSpace(req.MeshPeerID), MeshListenAddrs: append([]string(nil), req.MeshListenAddrs...), EmbeddingModels: append([]string(nil), req.EmbeddingModels...), EmbeddingWarm: req.EmbeddingWarm}
 	e.connected = true
 	e.setLastSeen(now)
 	e.activePolls++

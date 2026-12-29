@@ -663,6 +663,23 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		}
 	}
 	h.migrateLegacyQuotaAndPushConfig()
+	if cfg != nil {
+		if !cfg.GlobalPermissionModeMigrated {
+			if _, merr := config.MigrateGlobalPermissionMode(cfg); merr != nil {
+				log.Printf("[hub] WARN: global permission mode migration persist failed: %v", merr)
+			}
+		}
+		effDefaultPM := cfg.EffectiveDefaultPermissionMode()
+		for i := range cfg.Bots {
+			b := &cfg.Bots[i]
+			if b.PermissionMode == "" && b.AutoApprove == nil {
+				b.PermissionModeInherited = true
+			}
+			if b.PermissionModeInherited {
+				b.PermissionMode = h.clampPermissionModeForHarness(b.Harness, effDefaultPM)
+			}
+		}
+	}
 	var startupRecoveryPlan startupRecoveryPlan
 	if store != nil {
 		h.loadPersistedBotTokens()

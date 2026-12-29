@@ -142,7 +142,7 @@ type BotConfig struct {
 	ModelOptions                     map[string]string     `json:"modelOptions,omitempty"`
 	SubagentHarness                  string                `json:"subagentHarness,omitempty"`
 	SubagentModel                    string                `json:"subagentModel,omitempty"`
-	HarnessInherited, ModelInherited bool                  `json:"-"`
+	HarnessInherited, ModelInherited, PermissionModeInherited bool `json:"-"`
 	Agent                            string                `json:"agent,omitempty"`
 	AutoApprove                      *bool                 `json:"autoApprove,omitempty"`
 	PermissionMode                   string                `json:"permissionMode,omitempty"`
@@ -533,14 +533,15 @@ func CloneProjects(in []project.ProjectConfig) []project.ProjectConfig {
 }
 
 type NodeConfig struct {
-	Enabled           bool                  `json:"enabled,omitempty"`
-	ID                string                `json:"id,omitempty"`
-	Name              string                `json:"name,omitempty"`
-	PriorityTier      string                `json:"priorityTier,omitempty"`
-	PriorityWeight    int                   `json:"priorityWeight,omitempty"`
-	Permissions       []string              `json:"permissions,omitempty"`
-	Workspaces        []NodeWorkspaceConfig `json:"workspaces,omitempty"`
-	MaxPermissionMode string                `json:"maxPermissionMode,omitempty"`
+	Enabled            bool                  `json:"enabled,omitempty"`
+	ID                 string                `json:"id,omitempty"`
+	Name               string                `json:"name,omitempty"`
+	PriorityTier       string                `json:"priorityTier,omitempty"`
+	PriorityWeight     int                   `json:"priorityWeight,omitempty"`
+	Permissions        []string              `json:"permissions,omitempty"`
+	Workspaces         []NodeWorkspaceConfig `json:"workspaces,omitempty"`
+	RestrictWorkspaces bool                  `json:"restrictWorkspaces,omitempty"`
+	MaxPermissionMode  string                `json:"maxPermissionMode,omitempty"`
 }
 
 func (n *NodeConfig) EffectivePriorityTier() string {
@@ -1731,6 +1732,7 @@ type HubConfig struct {
 	CustomHarnessesUpdatedAt        string                  `json:"customHarnessesUpdatedAt,omitempty"`
 	DefaultPermissionMode           string                  `json:"defaultPermissionMode,omitempty"`
 	DefaultPermissionModeUpdatedAt  string                  `json:"defaultPermissionModeUpdatedAt,omitempty"`
+	GlobalPermissionModeMigrated    bool                    `json:"globalPermissionModeMigrated,omitempty"`
 	DefaultRunningSendMode          string                  `json:"defaultRunningSendMode,omitempty"`
 	DefaultRunningSendModeUpdatedAt string                  `json:"defaultRunningSendModeUpdatedAt,omitempty"`
 	DefaultTimezone                 string                  `json:"defaultTimezone,omitempty"`

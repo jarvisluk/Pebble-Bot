@@ -218,12 +218,24 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 		plan.Result.Changed = true
 	}
 
+	nextDefPerm, nextDefPermAt, defPermChanged := applyPortableDefaultPermissionMode(
+		cfg.DefaultPermissionMode, cfg.DefaultPermissionModeUpdatedAt,
+		bundle.DefaultPermissionMode, bundle.DefaultPermissionModeUpdatedAt,
+		remoteHost, localHost,
+	)
+	if defPermChanged {
+		plan.Changes.DefaultPermissionMode = true
+		plan.nextDefPerm, plan.nextDefPermAt = nextDefPerm, nextDefPermAt
+		plan.Result.Changed = true
+	}
+
 	// Build a read-only view of effective defaults for bot inheritance calculations.
 	effCfg := HubConfig{
-		ProjectRoot:    cfg.ProjectRoot,
-		DefaultHarness: cfg.DefaultHarness,
-		DefaultModel:   cfg.DefaultModel,
-		DefaultModels:  cfg.DefaultModels,
+		ProjectRoot:           cfg.ProjectRoot,
+		DefaultHarness:        cfg.DefaultHarness,
+		DefaultModel:          cfg.DefaultModel,
+		DefaultModels:         cfg.DefaultModels,
+		DefaultPermissionMode: cfg.DefaultPermissionMode,
 	}
 	if defHarnessChanged {
 		effCfg.DefaultHarness = nextDefHarness
@@ -232,20 +244,27 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 		effCfg.DefaultModel = nextDefModel
 		effCfg.DefaultModels = nextDefModels
 	}
+	if defPermChanged {
+		effCfg.DefaultPermissionMode = nextDefPerm
+	}
 
-	needBotWorkingCopy := defHarnessChanged || defModelsChanged || (!bundle.SettingsOnly && len(bundle.Bots) > 0)
+	needBotWorkingCopy := defHarnessChanged || defModelsChanged || defPermChanged || (!bundle.SettingsOnly && len(bundle.Bots) > 0)
 	var workBots []BotConfig
 	if needBotWorkingCopy {
 		workBots = make([]BotConfig, len(cfg.Bots))
 		copy(workBots, cfg.Bots)
-		if defHarnessChanged || defModelsChanged {
+		if defHarnessChanged || defModelsChanged || defPermChanged {
 			effHarness := effCfg.EffectiveDefaultHarness()
+			effPerm := effCfg.EffectiveDefaultPermissionMode()
 			for i := range workBots {
 				if workBots[i].HarnessInherited {
 					workBots[i].Harness = effHarness
 				}
 				if workBots[i].ModelInherited {
 					workBots[i].Model = effCfg.DefaultModelFor(workBots[i].Harness)
+				}
+				if workBots[i].PermissionModeInherited {
+					workBots[i].PermissionMode = effPerm
 				}
 			}
 			plan.botsSliceChanged = true
@@ -366,7 +385,7 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 				curBins := SanitizePortableBins(cur.RequiresBins)
 				curSetupCmd := strings.TrimSpace(cur.SetupCommand)
 				nextName := name
-				curPermMode := sanitizePortablePermissionMode(cur.PermissionMode)
+				curPermMode := portableBotPermissionMode(cur)
 				curTimeoutSec := portableBotTimeoutSec(cur)
 				curBrowserMode := sanitizePortableBrowserMode(cur.BrowserMode)
 				curSessionCtx := ExportPortableSessionContext(cur.SessionContext)
@@ -471,6 +490,11 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 						nextSessionCtx = curSessionCtx
 					}
 				}
+				nextPermInherited := nextPermMode == "" && nextAutoApprove == nil
+				resolvedPermMode := nextPermMode
+				if nextPermInherited {
+					resolvedPermMode = effCfg.EffectiveDefaultPermissionMode()
+				}
 				runtimeChanged := curRawHarness != nextRawHarness || cur.Harness != nextHarness || cur.HarnessInherited != nextHarnessInherited || curRawModel != nextRawModel || cur.Model != nextModel || cur.ModelInherited != nextModelInherited || !maps.Equal(curModelOpts, nextModelOpts) || curSubHarness != nextSubHarness || curSubModel != nextSubModel || curDeskTarget != nextDeskTarget
 				if runtimeChanged || cur.Name != nextName || cur.Tag != nextTag || cur.Description != nextDesc || cur.Avatar != nextAvatar || cur.Color != nextColor || cur.PrivateSessions != nextPrivate || cur.WorkspaceSandbox != nextWorkspaceSandbox || cur.ProjectTarget != nextProjTarget || !slices.Equal(curAllowed, nextAllowed) || !slices.Equal(curEnvRefs, nextEnvRefs) || !slices.Equal(curMCPAllow, nextMCPAllow) || !slices.Equal(curMCPDeny, nextMCPDeny) || !slices.Equal(curBins, nextBins) || curSetupCmd != nextSetupCmd || !boolPtrEqual(cur.AutoApprove, nextAutoApprove) || curPermMode != nextPermMode || curTimeoutSec != nextTimeoutSec || curBrowserMode != nextBrowserMode || !boolPtrEqual(cur.CoordinatorCanApprove, nextCoordApprove) || !sessionContextEqual(curSessionCtx, nextSessionCtx) || !schedulesEqual(cur.Schedules, mergedScheds) {
 					if cur.Harness != nextHarness {
@@ -488,7 +512,8 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 					cur.RequiresBins = CloneStringSlice(nextBins)
 					cur.SetupCommand = nextSetupCmd
 					cur.AutoApprove = cloneBoolPtr(nextAutoApprove)
-					cur.PermissionMode = nextPermMode
+					cur.PermissionMode = resolvedPermMode
+					cur.PermissionModeInherited = nextPermInherited
 					if nextTimeoutSec > 0 {
 						cur.TimeoutSec, cur.TimeoutInherited = nextTimeoutSec, false
 					} else {
@@ -581,33 +606,39 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 					nbSubModel = rm
 				}
 			}
+			nbPermInherited := remotePermMode == "" && remoteAutoApprove == nil
+			nbPermMode := remotePermMode
+			if nbPermInherited {
+				nbPermMode = effCfg.EffectiveDefaultPermissionMode()
+			}
 			nb := BotConfig{
-				ID:                    id,
-				Name:                  name,
-				Tag:                   nbTag,
-				Description:           pb.Description,
-				Avatar:                pb.Avatar,
-				Color:                 pb.Color,
-				Workspace:             ws,
-				Harness:               nbHarness,
-				HarnessInherited:      nbHarnessInherited,
-				Model:                 nbModel,
-				ModelInherited:        nbModelInherited,
-				ModelOptions:          nbModelOpts,
-				SubagentHarness:       nbSubHarness,
-				SubagentModel:         nbSubModel,
-				PrivateSessions:       pb.PrivateSessions,
-				WorkspaceSandbox:      pb.WorkspaceSandbox,
-				DesktopTarget:         nbDeskTarget,
-				ProjectTarget:         projTarget,
-				AllowedProjects:       CloneAllowedProjects(remoteAllowed),
-				EnvRefs:               CloneEnvRefs(remoteEnvRefs),
-				MCPAllow:              CloneStringSlice(remoteMCPAllow),
-				MCPDeny:               CloneStringSlice(remoteMCPDeny),
-				RequiresBins:          CloneStringSlice(remoteBins),
-				SetupCommand:          remoteSetupCmd,
-				AutoApprove:           cloneBoolPtr(remoteAutoApprove),
-				PermissionMode:        remotePermMode,
+				ID:                      id,
+				Name:                    name,
+				Tag:                     nbTag,
+				Description:             pb.Description,
+				Avatar:                  pb.Avatar,
+				Color:                   pb.Color,
+				Workspace:               ws,
+				Harness:                 nbHarness,
+				HarnessInherited:        nbHarnessInherited,
+				Model:                   nbModel,
+				ModelInherited:          nbModelInherited,
+				ModelOptions:            nbModelOpts,
+				SubagentHarness:         nbSubHarness,
+				SubagentModel:           nbSubModel,
+				PrivateSessions:         pb.PrivateSessions,
+				WorkspaceSandbox:        pb.WorkspaceSandbox,
+				DesktopTarget:           nbDeskTarget,
+				ProjectTarget:           projTarget,
+				AllowedProjects:         CloneAllowedProjects(remoteAllowed),
+				EnvRefs:                 CloneEnvRefs(remoteEnvRefs),
+				MCPAllow:                CloneStringSlice(remoteMCPAllow),
+				MCPDeny:                 CloneStringSlice(remoteMCPDeny),
+				RequiresBins:            CloneStringSlice(remoteBins),
+				SetupCommand:            remoteSetupCmd,
+				AutoApprove:             cloneBoolPtr(remoteAutoApprove),
+				PermissionMode:          nbPermMode,
+				PermissionModeInherited: nbPermInherited,
 				TimeoutSec:            nbTimeout,
 				TimeoutInherited:      nbTimeoutInherited,
 				BrowserMode:           remoteBrowserMode,
@@ -659,17 +690,6 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 			plan.nextSessionCtx = nextSC
 			plan.Result.Changed = true
 		}
-	}
-
-	nextDefPerm, nextDefPermAt, defPermChanged := applyPortableDefaultPermissionMode(
-		cfg.DefaultPermissionMode, cfg.DefaultPermissionModeUpdatedAt,
-		bundle.DefaultPermissionMode, bundle.DefaultPermissionModeUpdatedAt,
-		remoteHost, localHost,
-	)
-	if defPermChanged {
-		plan.Changes.DefaultPermissionMode = true
-		plan.nextDefPerm, plan.nextDefPermAt = nextDefPerm, nextDefPermAt
-		plan.Result.Changed = true
 	}
 
 	nextDefRunSend, nextDefRunSendAt, defRunSendChanged := applyPortableDefaultRunningSendMode(
@@ -1158,7 +1178,7 @@ func (p *PortableMergePlan) ApplyToRaw(raw *HubConfig) error {
 				cur.RequiresBins = CloneStringSlice(resolved.RequiresBins)
 				cur.SetupCommand = strings.TrimSpace(resolved.SetupCommand)
 				cur.AutoApprove = cloneBoolPtr(resolved.AutoApprove)
-				cur.PermissionMode = resolved.PermissionMode
+				cur.PermissionMode = portableBotPermissionMode(resolved)
 				cur.TimeoutSec = portableBotTimeoutSec(resolved)
 				cur.BrowserMode = resolved.BrowserMode
 				cur.CoordinatorCanApprove = cloneBoolPtr(resolved.CoordinatorCanApprove)
@@ -1191,7 +1211,7 @@ func (p *PortableMergePlan) ApplyToRaw(raw *HubConfig) error {
 					RequiresBins:          CloneStringSlice(resolved.RequiresBins),
 					SetupCommand:          strings.TrimSpace(resolved.SetupCommand),
 					AutoApprove:           cloneBoolPtr(resolved.AutoApprove),
-					PermissionMode:        resolved.PermissionMode,
+					PermissionMode:        portableBotPermissionMode(resolved),
 					TimeoutSec:            portableBotTimeoutSec(resolved),
 					BrowserMode:           resolved.BrowserMode,
 					CoordinatorCanApprove: cloneBoolPtr(resolved.CoordinatorCanApprove),

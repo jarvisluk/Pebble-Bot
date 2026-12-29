@@ -47,6 +47,7 @@ type meshPeerView struct {
 	SourceKind          string            `json:"sourceKind,omitempty"`
 	CanRemove           bool              `json:"canRemove,omitempty"`
 	Workspaces          []any             `json:"workspaces,omitempty"`
+	RestrictWorkspaces  bool              `json:"restrictWorkspaces"`
 	Harnesses           []string          `json:"harnesses,omitempty"`
 	InstalledBins       []string          `json:"installedBins,omitempty"`
 	EmbeddingModels     []string          `json:"embeddingModels,omitempty"`
@@ -167,13 +168,14 @@ func (s *HTTPServer) buildMeshPeersViewWithSchedule(selfHostID string, hosts []c
 		if h.Priority > 0 {
 			hostSyncPriority[key] = h.Priority
 		}
-		view := meshPeerView{ID: id, Name: strings.TrimSpace(h.Name), IsSelf: h.IsSelf, Online: h.Online, OS: h.OS, Arch: h.Arch, Version: h.Version, Commit: h.Commit, InstallKind: h.InstallKind, MinPeerVersion: h.MinPeerVersion, UpdateState: h.UpdateState, SelfBundleSupported: h.SelfBundleSupported, CompatStatus: h.CompatStatus, CompatReason: h.CompatReason, RequiredVersion: h.RequiredVersion, PriorityTier: h.PriorityTier, PriorityWeight: h.PriorityWeight, OnBattery: h.OnBattery, ActiveTaskCount: h.ActiveTaskCount, AllowPeerView: h.AllowPeerView, AllowPeerControl: h.AllowPeerControl, AllowPeerIntranet: h.AllowPeerIntranet, SourceKind: "host", CanRemove: !h.IsSelf, Harnesses: append([]string(nil), h.Harnesses...), ActiveBots: h.ActiveBots, LastSyncAt: h.LastSyncAt}
+		view := meshPeerView{ID: id, Name: strings.TrimSpace(h.Name), IsSelf: h.IsSelf, Online: h.Online, OS: h.OS, Arch: h.Arch, Version: h.Version, Commit: h.Commit, InstallKind: h.InstallKind, MinPeerVersion: h.MinPeerVersion, UpdateState: h.UpdateState, SelfBundleSupported: h.SelfBundleSupported, CompatStatus: h.CompatStatus, CompatReason: h.CompatReason, RequiredVersion: h.RequiredVersion, PriorityTier: h.PriorityTier, PriorityWeight: h.PriorityWeight, OnBattery: h.OnBattery, ActiveTaskCount: h.ActiveTaskCount, AllowPeerView: h.AllowPeerView, AllowPeerControl: h.AllowPeerControl, AllowPeerIntranet: h.AllowPeerIntranet, SourceKind: "host", CanRemove: !h.IsSelf, RestrictWorkspaces: h.RestrictWorkspaces, Harnesses: append([]string(nil), h.Harnesses...), ActiveBots: h.ActiveBots, LastSyncAt: h.LastSyncAt}
 		if view.Name = cmp.Or(view.Name, id); h.IsSelf {
 			view.DesktopTarget = "host:" + id
 			view.Workspaces = workspaceCapsToAny(localCap.Workspaces)
 			if len(view.Workspaces) == 0 && len(h.Workspaces) > 0 {
 				view.Workspaces = peerWorkspacesToAny(h.Workspaces)
 			}
+			view.RestrictWorkspaces = h.RestrictWorkspaces || localCap.RestrictWorkspaces
 			if view.Permissions = permissionsForCap(localCap); len(view.Harnesses) == 0 {
 				view.Harnesses = localCap.ReadyHarnesses()
 			}
@@ -206,6 +208,9 @@ func (s *HTTPServer) buildMeshPeersViewWithSchedule(selfHostID string, hosts []c
 				if len(view.Permissions) == 0 && h.Permissions == nil {
 					view.Permissions = permissionsForCap(cap)
 				}
+				if cap.RestrictWorkspaces {
+					view.RestrictWorkspaces = true
+				}
 				if view.RTTMs == 0 {
 					view.RTTMs = cap.RTTMs
 				}
@@ -229,7 +234,7 @@ func (s *HTTPServer) buildMeshPeersViewWithSchedule(selfHostID string, hosts []c
 		if cap, ok := capsByPeerID[key]; ok {
 			embedModels, embedWarm = append([]string(nil), cap.EmbeddingModels...), cap.EmbeddingWarm
 		}
-		peers = append(peers, meshPeerView{ID: id, Name: name, IsSelf: false, Online: n.Online, OS: n.OS, Arch: n.Arch, Version: n.Version, InstallKind: n.InstallKind, UpdateState: n.UpdateState, CompatStatus: n.CompatStatus, CompatReason: n.CompatReason, RequiredVersion: n.RequiredVersion, PriorityTier: n.PriorityTier, PriorityWeight: n.PriorityWeight, OnBattery: n.OnBattery, ActiveTaskCount: n.ActiveTaskCount, RTTMs: n.RTTMs, AllowPeerView: hasDesk, AllowPeerControl: hasDesk, AllowPeerIntranet: true, DesktopTarget: id, SourceKind: "node", CanRemove: false, Workspaces: n.Workspaces, Harnesses: nodeHarnesses[n.ID], EmbeddingModels: embedModels, EmbeddingWarm: embedWarm, Permissions: n.Permissions, MaxPermissionMode: n.MaxPermissionMode, ActiveBots: n.ActiveBots})
+		peers = append(peers, meshPeerView{ID: id, Name: name, IsSelf: false, Online: n.Online, OS: n.OS, Arch: n.Arch, Version: n.Version, InstallKind: n.InstallKind, UpdateState: n.UpdateState, CompatStatus: n.CompatStatus, CompatReason: n.CompatReason, RequiredVersion: n.RequiredVersion, PriorityTier: n.PriorityTier, PriorityWeight: n.PriorityWeight, OnBattery: n.OnBattery, ActiveTaskCount: n.ActiveTaskCount, RTTMs: n.RTTMs, AllowPeerView: hasDesk, AllowPeerControl: hasDesk, AllowPeerIntranet: true, DesktopTarget: id, SourceKind: "node", CanRemove: false, Workspaces: n.Workspaces, RestrictWorkspaces: n.RestrictWorkspaces, Harnesses: nodeHarnesses[n.ID], EmbeddingModels: embedModels, EmbeddingWarm: embedWarm, Permissions: n.Permissions, MaxPermissionMode: n.MaxPermissionMode, ActiveBots: n.ActiveBots})
 	}
 	for _, c := range extraMeshCaps {
 		id := strings.TrimSpace(c.PeerID)
@@ -241,7 +246,7 @@ func (s *HTTPServer) buildMeshPeersViewWithSchedule(selfHostID string, hosts []c
 			continue
 		}
 		seenKeys[key] = true
-		peers = append(peers, meshPeerView{ID: id, Name: c.DisplayName(), IsSelf: false, Online: c.Online, PriorityTier: c.PriorityTier, PriorityWeight: c.PriorityWeight, OnBattery: c.OnBattery, ActiveTaskCount: c.ActiveTasks, RTTMs: c.RTTMs, AllowPeerView: c.HasDesktop, AllowPeerControl: c.HasDesktop, AllowPeerIntranet: true, DesktopTarget: id, SourceKind: "mesh", CanRemove: false, Workspaces: workspaceCapsToAny(c.Workspaces), Harnesses: c.ReadyHarnesses(), InstalledBins: append([]string(nil), c.InstalledBins...), EmbeddingModels: append([]string(nil), c.EmbeddingModels...), EmbeddingWarm: c.EmbeddingWarm, Permissions: permissionsForCap(c), ActiveBots: botsByDevice[id]})
+		peers = append(peers, meshPeerView{ID: id, Name: c.DisplayName(), IsSelf: false, Online: c.Online, PriorityTier: c.PriorityTier, PriorityWeight: c.PriorityWeight, OnBattery: c.OnBattery, ActiveTaskCount: c.ActiveTasks, RTTMs: c.RTTMs, AllowPeerView: c.HasDesktop, AllowPeerControl: c.HasDesktop, AllowPeerIntranet: true, DesktopTarget: id, SourceKind: "mesh", CanRemove: false, Workspaces: workspaceCapsToAny(c.Workspaces), RestrictWorkspaces: c.RestrictWorkspaces, Harnesses: c.ReadyHarnesses(), InstalledBins: append([]string(nil), c.InstalledBins...), EmbeddingModels: append([]string(nil), c.EmbeddingModels...), EmbeddingWarm: c.EmbeddingWarm, Permissions: permissionsForCap(c), ActiveBots: botsByDevice[id]})
 	}
 	appendOfflineScheduled := func(ids []string) {
 		for _, raw := range ids {
@@ -417,11 +422,12 @@ func (s *HTTPServer) currentMeshPeersSnapshotWithAllCaps(ctx context.Context) ([
 	}
 	var selfTier string
 	var selfWeight int
+	var selfRestrictWS bool
 	if s.hub != nil {
 		ns := s.hub.NodeSettings()
-		selfTier, selfWeight = ns.PriorityTier, ns.PriorityWeight
+		selfTier, selfWeight, selfRestrictWS = ns.PriorityTier, ns.PriorityWeight, ns.RestrictWorkspaces
 	}
-	hosts := []clusterHostView{{HostID: selfHostID, Name: hostDisplay, OS: runtime.GOOS, Arch: runtime.GOARCH, IsSelf: true, Online: true, Version: selfVersion, AllowPeerView: s.peerDesktopViewAllowed(), AllowPeerControl: s.peerDesktopControlAllowed(), PriorityTier: selfTier, PriorityWeight: selfWeight}}
+	hosts := []clusterHostView{{HostID: selfHostID, Name: hostDisplay, OS: runtime.GOOS, Arch: runtime.GOARCH, IsSelf: true, Online: true, Version: selfVersion, AllowPeerView: s.peerDesktopViewAllowed(), AllowPeerControl: s.peerDesktopControlAllowed(), PriorityTier: selfTier, PriorityWeight: selfWeight, RestrictWorkspaces: selfRestrictWS}}
 	s.fleetObsMu.Lock()
 	peerObsSnap := make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
 	for k, v := range s.fleetPeerObs {
@@ -440,7 +446,7 @@ func (s *HTTPServer) currentMeshPeersSnapshotWithAllCaps(ctx context.Context) ([
 			cp := append([]string{}, obs.Permissions...)
 			peerPermsPtr = &cp
 		}
-		hosts = append(hosts, clusterHostView{HostID: p.ID, Name: p.Label, OS: obs.OS, Arch: obs.Arch, Online: obs.Online, PriorityTier: obs.PriorityTier, PriorityWeight: obs.PriorityWeight, Harnesses: append([]string(nil), obs.Harnesses...), Workspaces: append([]cluster.PeerWorkspace(nil), obs.Workspaces...), Permissions: peerPermsPtr})
+		hosts = append(hosts, clusterHostView{HostID: p.ID, Name: p.Label, OS: obs.OS, Arch: obs.Arch, Online: obs.Online, PriorityTier: obs.PriorityTier, PriorityWeight: obs.PriorityWeight, Harnesses: append([]string(nil), obs.Harnesses...), Workspaces: append([]cluster.PeerWorkspace(nil), obs.Workspaces...), RestrictWorkspaces: obs.RestrictWorkspaces, Permissions: peerPermsPtr})
 	}
 	nodesOut := make([]clusterNodeView, 0)
 	for _, n := range s.nodes().List() {
@@ -451,7 +457,7 @@ func (s *HTTPServer) currentMeshPeersSnapshotWithAllCaps(ctx context.Context) ([
 		for _, ws := range n.Workspaces {
 			wsList = append(wsList, ws)
 		}
-		nodesOut = append(nodesOut, clusterNodeView{ID: n.ID, Name: n.Name, OS: n.OS, Arch: n.Arch, Online: n.Connected, PriorityTier: n.PriorityTier, PriorityWeight: n.PriorityWeight, Permissions: n.Permissions, Workspaces: wsList})
+		nodesOut = append(nodesOut, clusterNodeView{ID: n.ID, Name: n.Name, OS: n.OS, Arch: n.Arch, Online: n.Connected, PriorityTier: n.PriorityTier, PriorityWeight: n.PriorityWeight, Permissions: n.Permissions, Workspaces: wsList, RestrictWorkspaces: n.RestrictWorkspaces})
 	}
 	localCap, capsByPeerID, extraMeshCaps := s.collectPeerCapsForStatus(ctx)
 	peers, _ := s.buildMeshPeersView(selfHostID, hosts, nodesOut, localCap, capsByPeerID, extraMeshCaps, nil)

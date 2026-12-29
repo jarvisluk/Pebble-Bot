@@ -33,9 +33,10 @@ func TestNodeWorkspaceAuthParentUncreatedTraversalAndSymlink(t *testing.T) {
 	tbMust(t, os.Symlink(loopA, loopB))
 
 	agent := NewAgent(AgentOptions{
-		NodeID:      "ws-auth-node",
-		Permissions: []string{PermAgent, PermExec, PermFiles},
-		Workspaces:  []NodeWorkspace{{ID: "codespace", Name: "Codespace", Path: parentWS}},
+		NodeID:             "ws-auth-node",
+		Permissions:        []string{PermAgent, PermExec, PermFiles},
+		Workspaces:         []NodeWorkspace{{ID: "codespace", Name: "Codespace", Path: parentWS}},
+		RestrictWorkspaces: true,
 	})
 	defer agent.Close()
 
@@ -124,8 +125,8 @@ func TestNodeWorkspaceAuthParentUncreatedTraversalAndSymlink(t *testing.T) {
 		t.Fatalf("expired temp grant must be rejected, got %v", err)
 	}
 
-	// 5. Unconfigured workspaces fail closed WITH ErrCodeWorkspaceNotAuthorized.
-	emptyAgent := NewAgent(AgentOptions{NodeID: "empty-ws-node", Permissions: []string{PermAgent, PermFiles}})
+	// 5. Unconfigured workspaces fail closed WITH ErrCodeWorkspaceNotAuthorized when restricted or in ask mode.
+	emptyAgent := NewAgent(AgentOptions{NodeID: "empty-ws-node", Permissions: []string{PermAgent, PermFiles}, RestrictWorkspaces: true})
 	defer emptyAgent.Close()
 	if _, _, err := emptyAgent.resolveTaskWorkdir("", outsideDir, "tsk-e"); !protocol.IsWorkspaceNotAuthorized(err) {
 		t.Fatalf("empty workspaces resolveTaskWorkdir expected ErrCodeWorkspaceNotAuthorized, got %v", err)
@@ -133,6 +134,98 @@ func TestNodeWorkspaceAuthParentUncreatedTraversalAndSymlink(t *testing.T) {
 	if _, err := emptyAgent.validateWorkspacePath(outsideDir); !protocol.IsWorkspaceNotAuthorized(err) {
 		t.Fatalf("empty workspaces validateWorkspacePath expected ErrCodeWorkspaceNotAuthorized, got %v", err)
 	}
+}
+
+func TestNodeWorkspaceAuthPolicyPermissionMatrixAndPlanReadOnly(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	realBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		realBase = base
+	}
+	allowedWS := filepath.Join(realBase, "allowed")
+	otherDir := filepath.Join(realBase, "other-repo")
+	tbMust(t, os.MkdirAll(allowedWS, 0o755))
+	tbMust(t, os.MkdirAll(otherDir, 0o755))
+	otherFile := filepath.Join(otherDir, "notes.txt")
+	tbMust(t, os.WriteFile(otherFile, []byte("hello-other"), 0o644))
+
+	agent := NewAgent(AgentOptions{
+		NodeID:      "matrix-node",
+		Permissions: []string{PermAgent, PermExec, PermFiles},
+		Workspaces:  []NodeWorkspace{{ID: "ws-1", Name: "Allowed", Path: allowedWS}},
+	})
+	defer agent.Close()
+	tbFailIf(t, agent.RestrictWorkspaces(), "RestrictWorkspaces must default to false")
+
+	// 1. restrictWorkspaces=false: auto and plan allow arbitrary valid dirs; ask enforces whitelist.
+	if got, _, err := agent.resolveTaskWorkdirWithMode("", otherDir, "tsk-auto", "auto"); err != nil || got != otherDir {
+		t.Fatalf("unrestricted auto expected allow, got (%q, %v)", got, err)
+	}
+	if got, _, err := agent.resolveTaskWorkdirWithMode("", otherDir, "tsk-plan", "plan"); err != nil || got != otherDir {
+		t.Fatalf("unrestricted plan expected allow, got (%q, %v)", got, err)
+	}
+	if _, _, err := agent.resolveTaskWorkdirWithMode("", otherDir, "tsk-ask", "ask"); !protocol.IsWorkspaceNotAuthorized(err) {
+		t.Fatalf("unrestricted ask expected workspace_not_authorized, got %v", err)
+	}
+	// Security invariants still apply when unrestricted + auto: "..", relative path, and "/" are rejected without workspace_not_authorized.
+	for _, bad := range []string{"/", "relative/dir", otherDir + "/../escape"} {
+		if _, _, err := agent.resolveTaskWorkdirWithMode("", bad, "tsk-inv", "auto"); err == nil || protocol.IsWorkspaceNotAuthorized(err) {
+			t.Fatalf("unrestricted auto must hard-reject %q without workspace_not_authorized, got %v", bad, err)
+		}
+		if _, err := agent.validateWorkspacePathWithMode(bad, "auto"); err == nil || protocol.IsWorkspaceNotAuthorized(err) {
+			t.Fatalf("validateWorkspacePathWithMode(%q, auto) must hard-reject, got %v", bad, err)
+		}
+	}
+
+	// 2. file_read/file_write/execShell under unrestricted auto/plan/ask:
+	if res := agent.fileRead(mustMarshalJSON(map[string]any{"path": otherFile, "permissionMode": "auto"})); !res.OK || res.Output != "hello-other" {
+		t.Fatalf("unrestricted auto fileRead failed: %+v", res)
+	}
+	if res := agent.fileRead(mustMarshalJSON(map[string]any{"path": otherFile, "permissionMode": "plan"})); !res.OK || res.Output != "hello-other" {
+		t.Fatalf("unrestricted plan fileRead failed: %+v", res)
+	}
+	if res := agent.fileWrite(mustMarshalJSON(map[string]any{"path": filepath.Join(otherDir, "plan.txt"), "content": "nope", "permissionMode": "plan"})); res.OK || !strings.Contains(res.Error, "plan") {
+		t.Fatalf("plan mode must block file_write, got %+v", res)
+	}
+	if res := agent.fileWrite(mustMarshalJSON(map[string]any{"path": filepath.Join(otherDir, "auto.txt"), "content": "ok", "permissionMode": "auto"})); !res.OK {
+		t.Fatalf("unrestricted auto file_write failed: %+v", res)
+	}
+	if res := agent.fileRead(mustMarshalJSON(map[string]any{"path": otherFile, "permissionMode": "ask"})); res.OK || res.ErrorCode != protocol.ErrCodeWorkspaceNotAuthorized {
+		t.Fatalf("unrestricted ask fileRead must require auth, got %+v", res)
+	}
+
+	// 3. maxPermissionMode clamps requested mode: auto + ceiling=ask => ask (enforces whitelist); auto + ceiling=plan => plan (read-only).
+	agent.SetMaxPermissionMode("ask")
+	if _, _, err := agent.resolveTaskWorkdirWithMode("", otherDir, "tsk-clamp-ask", "auto"); !protocol.IsWorkspaceNotAuthorized(err) {
+		t.Fatalf("auto clamped by maxPermissionMode=ask must enforce whitelist, got %v", err)
+	}
+	agent.SetMaxPermissionMode("plan")
+	if _, _, err := agent.resolveTaskWorkdirWithMode("", otherDir, "tsk-clamp-plan", "auto"); err != nil {
+		t.Fatalf("auto clamped by maxPermissionMode=plan (unrestricted) should allow read dir, got %v", err)
+	}
+	if res := agent.fileWrite(mustMarshalJSON(map[string]any{"path": filepath.Join(otherDir, "clamped.txt"), "content": "no", "permissionMode": "auto"})); res.OK || !strings.Contains(res.Error, "plan") {
+		t.Fatalf("auto clamped by maxPermissionMode=plan must block file_write, got %+v", res)
+	}
+	agent.SetMaxPermissionMode("")
+
+	// 4. workspace_set_policy toggles RestrictWorkspaces=true: auto, ask, and plan all enforce whitelist (and plan still blocks writes).
+	polRes := agent.rpcWorkspaceSetPolicy(mustMarshalJSON(WorkspaceSetPolicyArgs{RestrictWorkspaces: true}))
+	tbFailIf(t, !polRes.OK || !agent.RestrictWorkspaces(), "workspace_set_policy(true) failed: %+v", polRes)
+	for _, mode := range []string{"auto", "ask", "plan"} {
+		if _, _, err := agent.resolveTaskWorkdirWithMode("", otherDir, "tsk-r-"+mode, mode); !protocol.IsWorkspaceNotAuthorized(err) {
+			t.Fatalf("restricted mode=%q expected workspace_not_authorized, got %v", mode, err)
+		}
+	}
+	if res := agent.fileWrite(mustMarshalJSON(map[string]any{"path": filepath.Join(allowedWS, "plan-in-ws.txt"), "content": "no", "permissionMode": "plan"})); res.OK || !strings.Contains(res.Error, "plan") {
+		t.Fatalf("restricted plan mode must still block file_write even inside authorized ws, got %+v", res)
+	}
+
+	// 5. Adding/removing workspace via RPC must NOT flip RestrictWorkspaces from false to true.
+	polOff := agent.rpcWorkspaceSetPolicy(mustMarshalJSON(WorkspaceSetPolicyArgs{RestrictWorkspaces: false}))
+	tbFailIf(t, !polOff.OK || agent.RestrictWorkspaces(), "workspace_set_policy(false) failed: %+v", polOff)
+	addRes := agent.rpcWorkspaceAdd(mustMarshalJSON(WorkspaceAddArgs{Path: otherDir, Name: "Other"}))
+	tbFailIf(t, !addRes.OK || agent.RestrictWorkspaces(), "workspace_add must not enable RestrictWorkspaces")
 }
 
 func TestNodeWorkspaceRPCAddRemoveAndBoundProtection(t *testing.T) {

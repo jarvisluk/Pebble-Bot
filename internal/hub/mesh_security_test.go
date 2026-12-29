@@ -202,9 +202,18 @@ func TestHubMeshAgentTurnWorkdirAuthorization(t *testing.T) {
 		t.Fatalf("expected unmanaged worktreePath %q to be rejected", wsOutside)
 	}
 
-	// 4. Unauthorized workdir must be rejected.
+	// 4. Unauthorized workdir: allowed in unrestricted auto mode, rejected when RestrictWorkspaces=true or mode=ask.
+	if polOpen, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{Workdir: wsOutside, PermissionMode: config.PermissionModeAuto}); err != nil || polOpen.AllowedWorkdir != wsOutside {
+		t.Fatalf("expected unrestricted auto workdir %q to be allowed, got pol=%+v err=%v", wsOutside, polOpen, err)
+	}
+	if _, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{Workdir: wsOutside, PermissionMode: config.PermissionModeAsk}); err == nil {
+		t.Fatalf("expected unauthorized workdir %q to be rejected in ask mode", wsOutside)
+	}
+	h.lanesMu.Lock()
+	h.cfg.Node.RestrictWorkspaces = true
+	h.lanesMu.Unlock()
 	if _, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{Workdir: wsOutside}); err == nil {
-		t.Fatalf("expected unauthorized workdir %q to be rejected", wsOutside)
+		t.Fatalf("expected unauthorized workdir %q to be rejected when RestrictWorkspaces=true", wsOutside)
 	}
 
 	// 5. When no authorized workspaces are configured, empty request still uses isolated scratch dir (never leaks host paths), while explicit workdir fails closed.

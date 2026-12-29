@@ -64,6 +64,21 @@ func (h *Hub) LookupTaskAuthMeta(taskID string) (TaskAuthMeta, bool) {
 	}, true
 }
 
+func (h *Hub) LookupTaskPermissionMode(taskID string) (string, bool) {
+	if h == nil || h.store == nil {
+		return "", false
+	}
+	tid := strings.TrimSpace(taskID)
+	if tid == "" {
+		return "", false
+	}
+	t, ok, err := h.store.GetBotTask(tid)
+	if err != nil || !ok {
+		return "", false
+	}
+	return h.effectiveTaskPermissionMode(t), true
+}
+
 func (h *Hub) resolveRemoteDeviceDisplayName(deviceID string) string {
 	id := strings.TrimSpace(deviceID)
 	if id == "" || h == nil {
@@ -139,7 +154,7 @@ func formatWorkspaceNotAuthorizedGuidance(deviceID, deviceName, targetPath, reas
 	if r := strings.TrimSpace(reason); r != "" {
 		fmt.Fprintf(&b, " (%s)", r)
 	}
-	fmt.Fprintf(&b, ". Add it in Settings -> Devices -> %s -> Authorized Folders.", devLabel)
+	fmt.Fprintf(&b, ". Folder restrictions apply when the device enables Restrict to authorized folders or the effective permission mode is \"ask\". Add this folder (or disable folder restriction) in Settings -> Devices -> %s -> Authorized Folders, or switch permission mode to \"auto\".", devLabel)
 	return b.String()
 }
 

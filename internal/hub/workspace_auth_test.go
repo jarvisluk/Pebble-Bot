@@ -50,10 +50,11 @@ func TestHubMeshWorkspaceAuthParentUncreatedTraversalSymlinkAndSecurity(t *testi
 	}
 	h, _ := newTaskTestHub(t, dummy, func(cfg *config.HubConfig) {
 		cfg.Node = &config.NodeConfig{
-			ID:          "hub-sec",
-			Name:        "Hub Sec",
-			Permissions: []string{node.PermAgent, node.PermExec, node.PermFiles},
-			Workspaces:  []config.NodeWorkspaceConfig{{ID: "codespace", Name: "Codespace", Path: parentWS}},
+			ID:                 "hub-sec",
+			Name:               "Hub Sec",
+			Permissions:        []string{node.PermAgent, node.PermExec, node.PermFiles},
+			Workspaces:         []config.NodeWorkspaceConfig{{ID: "codespace", Name: "Codespace", Path: parentWS}},
+			RestrictWorkspaces: true,
 		}
 	})
 	trustedID, err := mesh.GenerateIdentity()
@@ -214,7 +215,7 @@ func TestHubTempWorkspaceGrantExpirationAndPathBoundary(t *testing.T) {
 		return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
 	}}
 	h, _ := newTaskTestHub(t, dummy, func(cfg *config.HubConfig) {
-		cfg.Node = &config.NodeConfig{ID: "grant-hub", Name: "Grant Hub", Permissions: []string{node.PermAgent, node.PermExec, node.PermFiles}}
+		cfg.Node = &config.NodeConfig{ID: "grant-hub", Name: "Grant Hub", Permissions: []string{node.PermAgent, node.PermExec, node.PermFiles}, RestrictWorkspaces: true}
 	})
 	peer1, err := mesh.GenerateIdentity()
 	tbMust(t, err)
@@ -335,9 +336,10 @@ func TestHubWorkspaceAuthApprovalLifecycleMeshE2E(t *testing.T) {
 		cfg.ProjectRoot = hubBDir
 		cfg.Mesh = &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}
 		cfg.Node = &config.NodeConfig{
-			ID:          "mac-studio",
-			Name:        "Mac Studio",
-			Permissions: []string{node.PermAgent, node.PermExec, node.PermFiles},
+			ID:                 "mac-studio",
+			Name:               "Mac Studio",
+			Permissions:        []string{node.PermAgent, node.PermExec, node.PermFiles},
+			RestrictWorkspaces: true,
 		}
 	})
 	coordApprove := true
@@ -464,4 +466,168 @@ func TestHubWorkspaceAuthApprovalLifecycleMeshE2E(t *testing.T) {
 	for _, want := range []string{"Mac Studio", routineDir, "Settings -> Devices -> Mac Studio -> Authorized Folders"} {
 		tbFailIf(t, !strings.Contains(doneRoutine.Error, want), "routine error missing %q: %q", want, doneRoutine.Error)
 	}
+}
+
+func TestHubRemoteWorkspaceAuthPolicyMatrixAndSyncedProjectNonLocking(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	enabled := true
+	base := t.TempDir()
+	realBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		realBase = base
+	}
+	allowedDir := filepath.Join(realBase, "allowed")
+	otherDir := filepath.Join(realBase, "other-repo")
+	tbMust(t, os.MkdirAll(allowedDir, 0o755))
+	tbMust(t, os.MkdirAll(otherDir, 0o755))
+
+	dummy := &taskTestHarness{
+		kind: "codex",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
+		},
+	}
+
+	hubBDir := t.TempDir()
+	hubBCfgPath := filepath.Join(hubBDir, "config", "bots.json")
+	tbMust(t, os.MkdirAll(filepath.Dir(hubBCfgPath), 0o700))
+	tbMust(t, os.WriteFile(hubBCfgPath, []byte(`{"bots":[{"id":"ops","name":"Ops"}]}`+"\n"), 0o600))
+
+	hubB, _ := newTaskTestHub(t, dummy, func(cfg *config.HubConfig) {
+		cfg.ConfigPath = hubBCfgPath
+		cfg.ProjectRoot = hubBDir
+		cfg.Mesh = &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}
+		cfg.Node = &config.NodeConfig{
+			ID:          "mac-open",
+			Name:        "Mac Open",
+			Permissions: []string{node.PermAgent, node.PermExec, node.PermFiles},
+			Workspaces:  []config.NodeWorkspaceConfig{{ID: "allowed", Name: "Allowed", Path: allowedDir}},
+		}
+	})
+	hubA, _ := newTaskTestHub(t, dummy, func(cfg *config.HubConfig) {
+		cfg.Mesh = &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}
+		cfg.Node = &config.NodeConfig{ID: "predator-a", Name: "Predator A"}
+	})
+	hubA.RegisterDeviceMeshPeer("mac-open", hubB.MeshNode().PeerID(), hubB.MeshNode().LocalAddr().String())
+	hubB.RegisterDeviceMeshPeer("predator-a", hubA.MeshNode().PeerID(), hubA.MeshNode().LocalAddr().String())
+
+	// 1. Default RestrictWorkspaces=false; AddNodeWorkspace and RemoveNodeWorkspace MUST NOT enable it.
+	tbFailIf(t, hubB.RestrictWorkspaces(), "RestrictWorkspaces must default to false")
+	addedWS, _, err := hubB.AddNodeWorkspace(filepath.Join(realBase, "extra-ws"), "Extra")
+	tbMust(t, err)
+	tbFailIf(t, hubB.RestrictWorkspaces(), "AddNodeWorkspace must never set RestrictWorkspaces=true")
+	_, err = hubB.RemoveNodeWorkspace(addedWS.ID)
+	tbMust(t, err)
+	tbFailIf(t, hubB.RestrictWorkspaces(), "RemoveNodeWorkspace must never set RestrictWorkspaces=true")
+
+	// 2. Matrix on Mesh Turn (restrictWorkspaces=false): auto/plan allow otherDir; ask rejects with workspace_not_authorized.
+	peerA := hubA.MeshNode().PeerID()
+	for _, tc := range []struct {
+		name     string
+		restrict bool
+		reqMode  string
+		maxMode  string
+		wantOK   bool
+	}{
+		{"unrestricted_auto", false, config.PermissionModeAuto, "", true},
+		{"unrestricted_plan", false, config.PermissionModePlan, "", true},
+		{"unrestricted_ask", false, config.PermissionModeAsk, "", false},
+		{"unrestricted_auto_clamped_ask", false, config.PermissionModeAuto, config.PermissionModeAsk, false},
+		{"unrestricted_auto_clamped_plan", false, config.PermissionModeAuto, config.PermissionModePlan, true},
+		{"restricted_auto", true, config.PermissionModeAuto, "", false},
+		{"restricted_ask", true, config.PermissionModeAsk, "", false},
+		{"restricted_plan", true, config.PermissionModePlan, "", false},
+	} {
+		_, err := hubB.SetNodeWorkspaceRestriction(tc.restrict)
+		tbMust(t, err)
+		hubB.lanesMu.Lock()
+		hubB.cfg.Node.MaxPermissionMode = tc.maxMode
+		hubB.lanesMu.Unlock()
+		pol, err := hubB.authorizeMeshAgentTurn(peerA, &execplane.MeshTurnStartReq{
+			TaskID:         "tsk-" + tc.name,
+			Workdir:        otherDir,
+			PermissionMode: tc.reqMode,
+		})
+		if tc.wantOK {
+			tbFailIf(t, err != nil || pol.AllowedWorkdir != otherDir, "%s: expected allow %q, got pol=%+v err=%v", tc.name, otherDir, pol, err)
+		} else {
+			tbFailIf(t, !protocol.IsWorkspaceNotAuthorized(err), "%s: expected WorkspaceNotAuthorizedError, got %v", tc.name, err)
+		}
+	}
+
+	// Reset to unrestricted auto.
+	_, err = hubB.SetNodeWorkspaceRestriction(false)
+	tbMust(t, err)
+	hubB.lanesMu.Lock()
+	hubB.cfg.Node.MaxPermissionMode = ""
+	hubB.lanesMu.Unlock()
+
+	// 3. Security invariants when unrestricted + auto: "/", relative path, and ".." are STILL hard-rejected without workspace_not_authorized.
+	for _, bad := range []string{"/", "rel/path", otherDir + "/../escape"} {
+		if _, err := hubB.authorizeMeshAgentTurn(peerA, &execplane.MeshTurnStartReq{
+			TaskID:         "tsk-bad",
+			Workdir:        bad,
+			PermissionMode: config.PermissionModeAuto,
+		}); err == nil || protocol.IsWorkspaceNotAuthorized(err) {
+			t.Fatalf("unrestricted auto must hard-reject %q without workspace_not_authorized, got %v", bad, err)
+		}
+	}
+
+	// 4. Empty requested workspace with 0 configured workspaces and !enforceWhitelist falls back to usable default dir instead of no_authorized_workspaces.
+	hubB.lanesMu.Lock()
+	hubB.cfg.Node.Workspaces = nil
+	hubB.lanesMu.Unlock()
+	if root, wd, _, _, err := hubB.authorizeMeshWorkspaceWithMode(peerA, "", "", config.PermissionModeAuto, true); err != nil || root == "" || wd == "" {
+		t.Fatalf("expected unrestricted empty workspace with 0 workspaces to fall back to default dir, got (%q, %q, %v)", root, wd, err)
+	}
+	if _, _, _, _, err := hubB.authorizeMeshWorkspaceWithMode(peerA, "", "", config.PermissionModeAsk, true); !protocol.IsWorkspaceNotAuthorized(err) {
+		t.Fatalf("expected ask mode empty workspace with 0 workspaces to fail with workspace_not_authorized, got %v", err)
+	}
+
+	// 5. RunRemoteShell over Mesh SSH: unrestricted auto succeeds on otherDir; ask mode triggers workspace_check preflight -> WorkspaceNotAuthorizedError!
+	resAuto, err := hubA.RunRemoteShell(ctx, "mac-open", execplane.ShellRequest{
+		Command:        "pwd",
+		Cwd:            otherDir,
+		PermissionMode: config.PermissionModeAuto,
+	})
+	tbFailIf(t, err != nil || resAuto == nil || !resAuto.OK || strings.TrimSpace(resAuto.Output) != otherDir,
+		"unrestricted auto RunRemoteShell expected %q, got res=%+v err=%v", otherDir, resAuto, err)
+
+	_, errAsk := hubA.RunRemoteShell(ctx, "mac-open", execplane.ShellRequest{
+		Command:        "pwd",
+		Cwd:            otherDir,
+		PermissionMode: config.PermissionModeAsk,
+	})
+	tbFailIf(t, !protocol.IsWorkspaceNotAuthorized(errAsk), "ask mode RunRemoteShell on unauthorized dir expected WorkspaceNotAuthorizedError, got %v", errAsk)
+
+	// One-shot grant on hubB unblocks exactly one ask-mode RunRemoteShell call, then subsequent call fails again!
+	_, err = hubB.GrantTempWorkspaceOnce(TempWorkspaceGrantRequest{
+		Path:       otherDir,
+		PeerID:     peerA.String(),
+		TTLSeconds: 60,
+	})
+	tbMust(t, err)
+	resAskOnce, err := hubA.RunRemoteShell(ctx, "mac-open", execplane.ShellRequest{
+		Command:        "pwd",
+		Cwd:            otherDir,
+		PermissionMode: config.PermissionModeAsk,
+	})
+	tbFailIf(t, err != nil || resAskOnce == nil || !resAskOnce.OK, "ask mode RunRemoteShell after one-shot grant failed: res=%+v err=%v", resAskOnce, err)
+	_, errAskAgain := hubA.RunRemoteShell(ctx, "mac-open", execplane.ShellRequest{
+		Command:        "pwd",
+		Cwd:            otherDir,
+		PermissionMode: config.PermissionModeAsk,
+	})
+	tbFailIf(t, !protocol.IsWorkspaceNotAuthorized(errAskAgain), "one-shot grant should be consumed after ask-mode RunRemoteShell, got %v", errAskAgain)
+
+	// 6. SetNodeWorkspaceRestriction persists to bots.json and reflects in NodeSettings + ListNodeWorkspaces.
+	snapOn, err := hubB.SetNodeWorkspaceRestriction(true)
+	tbMust(t, err)
+	tbFailIf(t, !snapOn.RestrictWorkspaces || !hubB.NodeSettings().RestrictWorkspaces, "expected RestrictWorkspaces=true in snapshots")
+	diskBytes, err := os.ReadFile(hubBCfgPath)
+	tbMust(t, err)
+	tbFailIf(t, !strings.Contains(string(diskBytes), `"restrictWorkspaces": true`), "expected restrictWorkspaces=true persisted to bots.json: %s", string(diskBytes))
 }

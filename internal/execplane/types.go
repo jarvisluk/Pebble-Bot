@@ -73,8 +73,9 @@ type PeerCapability struct {
 	OnBattery       bool           `json:"onBattery,omitempty"`
 	ActiveTasks     int            `json:"activeTasks,omitempty"`
 	RTTMs           int            `json:"rttMs,omitempty"`
-	Harnesses       []HarnessCap   `json:"harnesses,omitempty"`
-	Workspaces      []WorkspaceCap `json:"workspaces,omitempty"`
+	Harnesses          []HarnessCap   `json:"harnesses,omitempty"`
+	Workspaces         []WorkspaceCap `json:"workspaces,omitempty"`
+	RestrictWorkspaces bool           `json:"restrictWorkspaces,omitempty"`
 	HasDesktop       bool           `json:"hasDesktop,omitempty"`
 	AllowPeerView    *bool          `json:"allowPeerView,omitempty"`
 	AllowPeerControl *bool          `json:"allowPeerControl,omitempty"`

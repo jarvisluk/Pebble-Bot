@@ -126,7 +126,7 @@ func TestHubMeshRemoteShellE2E(t *testing.T) {
 		},
 	}
 	hubB, _ := newTaskTestHub(t, dummy, func(cfg *config.HubConfig) {
-		cfg.Mesh, cfg.Node = &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}, &config.NodeConfig{ID: "hub-b", Name: "Hub B", Permissions: []string{"files", "exec", "agent"}, Workspaces: []config.NodeWorkspaceConfig{{ID: "ws-b", Name: "Workspace B", Path: realWSB}}}
+		cfg.Mesh, cfg.Node = &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}, &config.NodeConfig{ID: "hub-b", Name: "Hub B", Permissions: []string{"files", "exec", "agent"}, Workspaces: []config.NodeWorkspaceConfig{{ID: "ws-b", Name: "Workspace B", Path: realWSB}}, RestrictWorkspaces: true}
 	})
 	hubA, _ := newTaskTestHub(t, dummy, func(cfg *config.HubConfig) {
 		cfg.Mesh, cfg.Node = &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}, &config.NodeConfig{ID: "hub-a", Name: "Hub A"}

@@ -444,13 +444,19 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 			}
 			b.Schedules[j].PermissionMode = rpm
 		}
+	}
+	if len(cfg.Bots) == 0 {
+		return nil, cfgPath, errors.New("config has no bots")
+	}
+	if _, merr := MigrateGlobalPermissionMode(&cfg); merr != nil {
+		log.Printf("[config] WARN: failed to persist global permission mode migration (%s): %v", cfgPath, merr)
+	}
+	for i := range cfg.Bots {
+		b := &cfg.Bots[i]
 		normalizeBot(b, &cfg, true)
 		if err := EnsureWorkspace(b, &cfg, ""); err != nil {
 			return nil, cfgPath, fmt.Errorf("init workspace for bot %q: %w", b.ID, err)
 		}
-	}
-	if len(cfg.Bots) == 0 {
-		return nil, cfgPath, errors.New("config has no bots")
 	}
 	cfg.PinnedBots = FilterPinnedBots(cfg.PinnedBots, cfg.Bots)
 	cfg.PinnedBotsUpdatedAt = strings.TrimSpace(cfg.PinnedBotsUpdatedAt)
@@ -636,6 +642,7 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 				}
 				zzSet(b.HarnessInherited, &b.Harness, "")
 				zzSet(b.ModelInherited, &b.Model, "")
+				zzSet(b.PermissionModeInherited, &b.PermissionMode, "")
 				zzSet(b.TimeoutInherited, &b.TimeoutSec, 0)
 				onDisk.Bots = append(onDisk.Bots, b)
 			}
@@ -651,6 +658,7 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 		}
 		zzSet(bc.HarnessInherited, &bc.Harness, "")
 		zzSet(bc.ModelInherited, &bc.Model, "")
+		zzSet(bc.PermissionModeInherited, &bc.PermissionMode, "")
 		zzSet(bc.TimeoutInherited, &bc.TimeoutSec, 0)
 		toSave.Bots[i] = bc
 	}
@@ -778,4 +786,56 @@ func writeConfigLockedWithPrev(cfg *HubConfig, target string, toSave HubConfig, 
 		cfg.ConfigPath = target
 	}
 	return target, nil
+}
+
+// MigrateGlobalPermissionMode performs the idempotent one-time migration that
+// converts existing bots whose raw permissionMode is empty or matches the
+// current global defaultPermissionMode (and have no legacy autoApprove) into
+// inherited bots (permissionMode: "", PermissionModeInherited: true).
+func MigrateGlobalPermissionMode(cfg *HubConfig) (bool, error) {
+	if cfg == nil || cfg.GlobalPermissionModeMigrated {
+		return false, nil
+	}
+	defPM := cfg.EffectiveDefaultPermissionMode()
+	for i := range cfg.Bots {
+		b := &cfg.Bots[i]
+		if b.AutoApprove != nil {
+			continue
+		}
+		normPM, err := NormalizePermissionMode(b.PermissionMode)
+		if err != nil {
+			continue
+		}
+		if normPM == "" || normPM == defPM {
+			b.PermissionMode = ""
+			b.PermissionModeInherited = true
+		}
+	}
+	cfg.GlobalPermissionModeMigrated = true
+	if cfgPath := strings.TrimSpace(cfg.ConfigPath); cfgPath != "" && !strings.HasSuffix(cfgPath, "bots.example.json") {
+		if err := UpdateRaw(cfg, func(raw *HubConfig) error {
+			if raw.GlobalPermissionModeMigrated {
+				return nil
+			}
+			rawDefPM := raw.EffectiveDefaultPermissionMode()
+			for i := range raw.Bots {
+				rb := &raw.Bots[i]
+				if rb.AutoApprove != nil {
+					continue
+				}
+				normPM, err := NormalizePermissionMode(rb.PermissionMode)
+				if err != nil {
+					continue
+				}
+				if normPM == "" || normPM == rawDefPM {
+					rb.PermissionMode = ""
+				}
+			}
+			raw.GlobalPermissionModeMigrated = true
+			return nil
+		}); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
 }

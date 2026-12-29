@@ -118,7 +118,7 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 	case "bot.subagentModel":
 		return cardSettingSpec{control: "model", labelKey: "cardSettingBotSubagentModel", harnessKey: "bot.subagentHarness", allowEmpty: true, isBotScoped: true}, nil
 	case "bot.permissionMode":
-		return cardSettingSpec{control: "enum", labelKey: "permMode", harnessKey: "bot.harness", choices: permModeChoices, isBotScoped: true}, nil
+		return cardSettingSpec{control: "enum", labelKey: "permMode", harnessKey: "bot.harness", choices: permModeChoices, allowEmpty: true, isBotScoped: true}, nil
 	case "bot.browserMode":
 		return cardSettingSpec{control: "enum", labelKey: "botBrowserMode", choices: browserModeChoices, isBotScoped: true}, nil
 	case "bot.desktopTarget":
@@ -345,6 +345,9 @@ func (h *Hub) coerceAndValidateSettingValue(key string, spec cardSettingSpec, ra
 		}
 		if key == "bot.browserMode" && s == "" {
 			return "auto", nil
+		}
+		if s == "" && spec.allowEmpty {
+			return "", nil
 		}
 		if key == "bot.avatar" {
 			if strings.EqualFold(strings.TrimSpace(s), "shuffle") {

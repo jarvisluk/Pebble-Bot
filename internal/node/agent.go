@@ -40,6 +40,7 @@ type AgentOptions struct {
 	OnState                                                                    func()
 	OnWorkspacesChanged                                                        func([]NodeWorkspace)
 	Workspaces                                                                 []NodeWorkspace
+	RestrictWorkspaces                                                         bool
 	StateDir, MaxPermissionMode                                                string
 	HarnessRegistry                                                            *harness.Registry
 	DisableWS                                                                  bool
@@ -74,8 +75,9 @@ type AgentStatus struct {
 	OnBattery         bool              `json:"onBattery,omitempty"`
 	Permissions       []string          `json:"permissions"`
 	Harnesses         []NodeHarnessInfo `json:"harnesses,omitempty"`
-	Workspaces        []NodeWorkspace   `json:"workspaces,omitempty"`
-	MaxPermissionMode string            `json:"maxPermissionMode,omitempty"`
+	Workspaces         []NodeWorkspace   `json:"workspaces,omitempty"`
+	RestrictWorkspaces bool              `json:"restrictWorkspaces"`
+	MaxPermissionMode  string            `json:"maxPermissionMode,omitempty"`
 }
 
 func DefaultIdentity() (id, name string) {
@@ -135,6 +137,7 @@ type Agent struct {
 	connected                                             bool
 	updateState                                           string
 	workspaces                                            []NodeWorkspace
+	restrictWorkspaces                                    bool
 	tempGrantsMu                                          sync.RWMutex
 	tempGrants                                            []*tempWorkspaceGrant
 	maxPermissionMode                                     string
@@ -183,7 +186,7 @@ func NewAgent(opts AgentOptions) *Agent {
 	perms, prioTier := ValidPerms(opts.Permissions), protocol.EffectivePriorityTier(opts.PriorityTier)
 	prioWeight := protocol.EffectivePriorityWeight(prioTier, opts.PriorityWeight)
 	taskCtx, taskCancel := context.WithCancel(context.Background())
-	a := &Agent{nodeID: id, baseURL: strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"), hostname: host, homeDir: home, stateDir: strings.TrimSpace(opts.StateDir), wtLocker: worktree.NewLocker(), client: client, onState: opts.OnState, onWorkspacesChanged: opts.OnWorkspacesChanged, disableWS: opts.DisableWS, probeHarnesses: opts.ProbeHarnesses, projPollInterval: opts.ProjectSyncPollInterval, projDebounce: opts.ProjectSyncDebounce, projReconcileInterval: opts.ProjectSyncReconcileInterval, autoUpdate: opts.AutoUpdate, updateStateDir: strings.TrimSpace(opts.UpdateStateDir), updateTargetPath: strings.TrimSpace(opts.UpdateTargetPath), updateIdleSeconds: opts.UpdateIdleSeconds, updateIdleWait: opts.UpdateIdleWait, updateNoRestart: opts.UpdateNoRestart, skipCodesignVerify: opts.SkipCodesignVerify, versionOverride: strings.TrimSpace(opts.VersionOverride), onUpdateRestart: opts.OnUpdateRestart, enabled: opts.Enabled, name: name, embedProvider: opts.EmbedProvider, priorityTier: prioTier, priorityWeight: prioWeight, onBatteryFunc: opts.OnBatteryFunc, perms: perms, token: strings.TrimSpace(opts.Token), status: "disabled", workspaces: NormalizeWorkspaces(opts.Workspaces, home), maxPermissionMode: normalizeCeilingMode(opts.MaxPermissionMode), harnessRegistry: opts.HarnessRegistry, meshPeerID: strings.TrimSpace(opts.MeshPeerID), meshListenAddrs: append([]string(nil), opts.MeshListenAddrs...), taskBaseCtx: taskCtx, taskBaseCancel: taskCancel, wakeCh: make(chan struct{}, 1), tasks: make(map[string]*remoteAgentTask), pendingApprovals: make(map[string]chan AgentApprovalResponse), pendingQuestions: make(map[string]chan AgentQuestionResponse), projRelays: make(map[string]nodeProjectRelayMeta), projStates: make(map[string]*nodeWorkspaceSyncState), projSyncWake: make(chan struct{}, 1)}
+	a := &Agent{nodeID: id, baseURL: strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"), hostname: host, homeDir: home, stateDir: strings.TrimSpace(opts.StateDir), wtLocker: worktree.NewLocker(), client: client, onState: opts.OnState, onWorkspacesChanged: opts.OnWorkspacesChanged, disableWS: opts.DisableWS, probeHarnesses: opts.ProbeHarnesses, projPollInterval: opts.ProjectSyncPollInterval, projDebounce: opts.ProjectSyncDebounce, projReconcileInterval: opts.ProjectSyncReconcileInterval, autoUpdate: opts.AutoUpdate, updateStateDir: strings.TrimSpace(opts.UpdateStateDir), updateTargetPath: strings.TrimSpace(opts.UpdateTargetPath), updateIdleSeconds: opts.UpdateIdleSeconds, updateIdleWait: opts.UpdateIdleWait, updateNoRestart: opts.UpdateNoRestart, skipCodesignVerify: opts.SkipCodesignVerify, versionOverride: strings.TrimSpace(opts.VersionOverride), onUpdateRestart: opts.OnUpdateRestart, enabled: opts.Enabled, name: name, embedProvider: opts.EmbedProvider, priorityTier: prioTier, priorityWeight: prioWeight, onBatteryFunc: opts.OnBatteryFunc, perms: perms, token: strings.TrimSpace(opts.Token), status: "disabled", workspaces: NormalizeWorkspaces(opts.Workspaces, home), restrictWorkspaces: opts.RestrictWorkspaces, maxPermissionMode: normalizeCeilingMode(opts.MaxPermissionMode), harnessRegistry: opts.HarnessRegistry, meshPeerID: strings.TrimSpace(opts.MeshPeerID), meshListenAddrs: append([]string(nil), opts.MeshListenAddrs...), taskBaseCtx: taskCtx, taskBaseCancel: taskCancel, wakeCh: make(chan struct{}, 1), tasks: make(map[string]*remoteAgentTask), pendingApprovals: make(map[string]chan AgentApprovalResponse), pendingQuestions: make(map[string]chan AgentQuestionResponse), projRelays: make(map[string]nodeProjectRelayMeta), projStates: make(map[string]*nodeWorkspaceSyncState), projSyncWake: make(chan struct{}, 1)}
 	if opts.Enabled {
 		a.Configure(true, name, perms)
 	}
@@ -198,7 +201,7 @@ func (a *Agent) Status() AgentStatus {
 	activeCnt, onBatt := len(a.activeTaskIDs()), a.isOnBattery()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return AgentStatus{Enabled: a.enabled, Connected: a.connected, Status: a.status, Transport: a.transport, Error: a.errMsg, NodeID: a.nodeID, Name: a.name, PriorityTier: a.priorityTier, PriorityWeight: a.priorityWeight, ActiveTaskCount: activeCnt, OnBattery: onBatt, Permissions: append([]string(nil), a.perms...), Harnesses: append([]NodeHarnessInfo(nil), a.harnesses...), Workspaces: cloneNodeWorkspaces(a.workspaces), MaxPermissionMode: a.maxPermissionMode}
+	return AgentStatus{Enabled: a.enabled, Connected: a.connected, Status: a.status, Transport: a.transport, Error: a.errMsg, NodeID: a.nodeID, Name: a.name, PriorityTier: a.priorityTier, PriorityWeight: a.priorityWeight, ActiveTaskCount: activeCnt, OnBattery: onBatt, Permissions: append([]string(nil), a.perms...), Harnesses: append([]NodeHarnessInfo(nil), a.harnesses...), Workspaces: cloneNodeWorkspaces(a.workspaces), RestrictWorkspaces: a.restrictWorkspaces, MaxPermissionMode: a.maxPermissionMode}
 }
 func (a *Agent) SetPriority(tier string, weight int) {
 	effTier := protocol.EffectivePriorityTier(tier)
@@ -238,6 +241,17 @@ func (a *Agent) SetWorkspaces(ws []NodeWorkspace) {
 	if a.onWorkspacesChanged != nil {
 		go a.onWorkspacesChanged(cloneNodeWorkspaces(norm))
 	}
+}
+func (a *Agent) RestrictWorkspaces() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.restrictWorkspaces
+}
+func (a *Agent) SetRestrictWorkspaces(enabled bool) {
+	a.mu.Lock()
+	a.restrictWorkspaces, a.helloDirty = enabled, true
+	a.mu.Unlock()
+	a.pushLiveHello()
 }
 func (a *Agent) SetMaxPermissionMode(mode string) {
 	norm := normalizeCeilingMode(mode)
@@ -967,6 +981,8 @@ func (a *Agent) execute(ctx context.Context, cmd Command) Result {
 		return a.rpcWorkspaceGrantOnce(cmd.Args)
 	case "workspace_revoke_task":
 		return a.rpcWorkspaceRevokeTask(cmd.Args)
+	case "workspace_set_policy":
+		return a.rpcWorkspaceSetPolicy(cmd.Args)
 	case "project_probe":
 		return a.rpcProjectProbe(ctx, cmd.Args)
 	case "project_context":

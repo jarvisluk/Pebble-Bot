@@ -23,8 +23,9 @@ type WorkspaceAddArgs struct {
 }
 
 type WorkspaceAddResult struct {
-	Workspace  NodeWorkspace   `json:"workspace"`
-	Workspaces []NodeWorkspace `json:"workspaces"`
+	Workspace          NodeWorkspace   `json:"workspace"`
+	Workspaces         []NodeWorkspace `json:"workspaces"`
+	RestrictWorkspaces bool            `json:"restrictWorkspaces"`
 }
 
 type WorkspaceRemoveArgs struct {
@@ -32,8 +33,19 @@ type WorkspaceRemoveArgs struct {
 }
 
 type WorkspaceRemoveResult struct {
-	Removed    bool            `json:"removed"`
-	Workspaces []NodeWorkspace `json:"workspaces"`
+	Removed            bool            `json:"removed"`
+	Workspaces         []NodeWorkspace `json:"workspaces"`
+	RestrictWorkspaces bool            `json:"restrictWorkspaces"`
+}
+
+type WorkspaceSetPolicyArgs struct {
+	RestrictWorkspaces bool `json:"restrictWorkspaces"`
+}
+
+type WorkspaceSetPolicyResult struct {
+	HomeDir            string          `json:"homeDir"`
+	RestrictWorkspaces bool            `json:"restrictWorkspaces"`
+	Workspaces         []NodeWorkspace `json:"workspaces"`
 }
 
 type WorkspaceGrantOnceArgs struct {
@@ -243,7 +255,7 @@ func (a *Agent) rpcWorkspaceAdd(raw json.RawMessage) Result {
 			break
 		}
 	}
-	return jsonRPCResult(WorkspaceAddResult{Workspace: saved, Workspaces: finalList})
+	return jsonRPCResult(WorkspaceAddResult{Workspace: saved, Workspaces: finalList, RestrictWorkspaces: a.RestrictWorkspaces()})
 }
 
 func (a *Agent) rpcWorkspaceRemove(raw json.RawMessage) Result {
@@ -275,7 +287,7 @@ func (a *Agent) rpcWorkspaceRemove(raw json.RawMessage) Result {
 	}
 	next := append(current[:idx], current[idx+1:]...)
 	a.SetWorkspaces(next)
-	return jsonRPCResult(WorkspaceRemoveResult{Removed: true, Workspaces: a.snapshotWorkspaces()})
+	return jsonRPCResult(WorkspaceRemoveResult{Removed: true, Workspaces: a.snapshotWorkspaces(), RestrictWorkspaces: a.RestrictWorkspaces()})
 }
 
 func (a *Agent) rpcWorkspaceGrantOnce(raw json.RawMessage) Result {
@@ -297,4 +309,17 @@ func (a *Agent) rpcWorkspaceRevokeTask(raw json.RawMessage) Result {
 	}
 	removed := a.RevokeTempWorkspaceGrantsByTask(args.TaskID)
 	return jsonRPCResult(map[string]any{"removed": removed})
+}
+
+func (a *Agent) rpcWorkspaceSetPolicy(raw json.RawMessage) Result {
+	var args WorkspaceSetPolicyArgs
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return Result{OK: false, Error: "invalid workspace_set_policy args"}
+	}
+	a.SetRestrictWorkspaces(args.RestrictWorkspaces)
+	return jsonRPCResult(WorkspaceSetPolicyResult{
+		HomeDir:            a.homeDir,
+		RestrictWorkspaces: a.RestrictWorkspaces(),
+		Workspaces:         a.snapshotWorkspaces(),
+	})
 }

@@ -37,10 +37,19 @@ func TestNodeWorktreeRPCLifecycleAndSecurity(t *testing.T) {
 	if res := callAgentRPC(t, noPermAgent, "worktree_prepare", WorktreePrepareArgs{TaskID: "tsk_1", WorkspaceID: "ws-demo", AutoWorktree: true}); res.OK || !strings.Contains(res.Error, "not enabled") {
 		t.Fatalf("expected permission denial without PermAgent, got %+v", res)
 	}
-	agent := NewAgent(AgentOptions{NodeID: "macbook-pro", Permissions: []string{PermAgent, PermFiles}, StateDir: stateDir, Workspaces: []NodeWorkspace{{ID: "ws-demo", Name: "Demo", Path: repoDir}}})
+	agent := NewAgent(AgentOptions{NodeID: "macbook-pro", Permissions: []string{PermAgent, PermFiles}, StateDir: stateDir, Workspaces: []NodeWorkspace{{ID: "ws-demo", Name: "Demo", Path: repoDir}}, RestrictWorkspaces: true})
 	defer agent.Close()
 	if res := callAgentRPC(t, agent, "worktree_prepare", WorktreePrepareArgs{TaskID: "tsk_outside", Workdir: outsideRepo, AutoWorktree: true}); res.OK || !strings.Contains(res.Error, "outside authorized workspaces") {
 		t.Fatalf("expected workspace allowlist rejection, got %+v", res)
+	}
+	// When RestrictWorkspaces is false: ask mode still rejects outside repo, auto mode allows it.
+	unrestricted := NewAgent(AgentOptions{NodeID: "macbook-open", Permissions: []string{PermAgent, PermFiles}, StateDir: stateDir, Workspaces: []NodeWorkspace{{ID: "ws-demo", Name: "Demo", Path: repoDir}}, RestrictWorkspaces: false})
+	defer unrestricted.Close()
+	if res := callAgentRPC(t, unrestricted, "worktree_prepare", WorktreePrepareArgs{TaskID: "tsk_outside_ask", Workdir: outsideRepo, PermissionMode: "ask", AutoWorktree: true}); res.OK || !strings.Contains(res.Error, "outside authorized workspaces") {
+		t.Fatalf("expected ask mode workspace allowlist rejection, got %+v", res)
+	}
+	if res := callAgentRPC(t, unrestricted, "worktree_prepare", WorktreePrepareArgs{TaskID: "tsk_outside_auto", Workdir: outsideRepo, PermissionMode: "auto", AutoWorktree: true}); !res.OK {
+		t.Fatalf("expected unrestricted auto worktree_prepare to succeed, got %+v", res)
 	}
 	if res := callAgentRPC(t, agent, "worktree_remove", WorktreeRemoveArgs{TaskID: "tsk_evil", Isolation: worktree.IsolationWorktree, WorktreePath: outsideRepo}); res.OK || !strings.Contains(res.Error, "outside node managed worktree directory") {
 		t.Fatalf("expected managed path rejection, got %+v", res)

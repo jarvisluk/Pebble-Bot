@@ -1488,10 +1488,26 @@ func (h *Hub) localMeshNodePermissions() (tier string, perms []string, explicitP
 	copy(out, h.cfg.Node.Permissions)
 	return tier, out, true
 }
+func resolveDefaultUnrestrictedMeshDir() (string, error) {
+	if home := userHomeDirBestEffort(); home != "" && !protocol.IsFilesystemRoot(home) {
+		if dir, err := resolveExistingDir(home); err == nil && !protocol.IsFilesystemRoot(dir) {
+			return dir, nil
+		}
+	}
+	if tmp := strings.TrimSpace(os.TempDir()); tmp != "" {
+		if dir, err := resolveExistingDir(tmp); err == nil && !protocol.IsFilesystemRoot(dir) {
+			return dir, nil
+		}
+	}
+	return "", errors.New("no accessible default directory available")
+}
 func (h *Hub) authorizeMeshWorkspace(peer mesh.PeerID, requested string) (string, string, []string, bool, error) {
-	return h.authorizeMeshWorkspaceForTask(peer, requested, "")
+	return h.authorizeMeshWorkspaceWithMode(peer, requested, "", "", true)
 }
 func (h *Hub) authorizeMeshWorkspaceForTask(peer mesh.PeerID, requested, taskID string) (string, string, []string, bool, error) {
+	return h.authorizeMeshWorkspaceWithMode(peer, requested, taskID, "", true)
+}
+func (h *Hub) authorizeMeshWorkspaceWithMode(peer mesh.PeerID, requested, taskID, requestedPermMode string, consumeTempGrant bool) (string, string, []string, bool, error) {
 	if peer.IsZero() {
 		return "", "", nil, false, errors.New("missing authenticated mesh peer identity")
 	}
@@ -1505,10 +1521,19 @@ func (h *Hub) authorizeMeshWorkspaceForTask(peer mesh.PeerID, requested, taskID 
 	if tier == protocol.PeerPriorityClientOnly {
 		return "", "", nil, false, errors.New("client_only peer does not permit workspace execution or access")
 	}
+	effectiveMode := node.IntersectPermissionMode(requestedPermMode, h.localNodeMaxPermissionMode())
+	enforceWhitelist := h.RestrictWorkspaces() || effectiveMode == config.PermissionModeAsk
 	workspaces := h.snapshotLocalWorkspaces()
 	reqWS := strings.TrimSpace(requested)
 	if reqWS == "" {
 		if len(workspaces) == 0 {
+			if !enforceWhitelist {
+				dir, derr := resolveDefaultUnrestrictedMeshDir()
+				if derr != nil {
+					return "", "", nil, false, derr
+				}
+				return dir, dir, perms, explicitPerms, nil
+			}
 			return "", "", nil, false, &protocol.WorkspaceNotAuthorizedError{
 				Reason:  "no_authorized_workspaces",
 				Message: "no authorized workspaces configured",
@@ -1533,7 +1558,7 @@ func (h *Hub) authorizeMeshWorkspaceForTask(peer mesh.PeerID, requested, taskID 
 			}
 		}
 	}
-	// 2. Path-based authorization: reject ".." traversal and relative paths strictly.
+	// 2. Path-based authorization: reject ".." traversal, relative paths, and filesystem root strictly.
 	if protocol.HasDotDotSegment(reqWS) {
 		return "", "", nil, false, fmt.Errorf("workspace path %q contains invalid path traversal segment", reqWS)
 	}
@@ -1542,9 +1567,15 @@ func (h *Hub) authorizeMeshWorkspaceForTask(peer mesh.PeerID, requested, taskID 
 		return "", "", nil, false, fmt.Errorf("workspace path %q must be an absolute path or authorized workspace id", reqWS)
 	}
 	cleanCand := filepath.Clean(expanded)
+	if protocol.IsFilesystemRoot(cleanCand) {
+		return "", "", nil, false, fmt.Errorf("workspace path %q cannot be a filesystem root", reqWS)
+	}
 	reqReal, err := protocol.ResolvePathFollowingSymlinks(cleanCand)
 	if err != nil {
 		return "", "", nil, false, fmt.Errorf("workspace path %q cannot be resolved: %w", reqWS, err)
+	}
+	if protocol.IsFilesystemRoot(reqReal) {
+		return "", "", nil, false, fmt.Errorf("workspace path %q resolves to a filesystem root", reqWS)
 	}
 	bestRoot := ""
 	symlinkEscape := false
@@ -1571,10 +1602,13 @@ func (h *Hub) authorizeMeshWorkspaceForTask(peer mesh.PeerID, requested, taskID 
 	if bestRoot != "" {
 		return bestRoot, reqReal, perms, explicitPerms, nil
 	}
+	if !enforceWhitelist {
+		return reqReal, reqReal, perms, explicitPerms, nil
+	}
 	if symlinkEscape {
 		return "", "", nil, false, fmt.Errorf("workspace path %q resolves outside authorized workspaces via symlink", reqWS)
 	}
-	if grantRoot, ok, grantEscape := h.matchTempWorkspaceGrant(peer.String(), reqReal, cleanCand, taskID); ok {
+	if grantRoot, ok, grantEscape := h.matchTempWorkspaceGrant(peer.String(), reqReal, cleanCand, taskID, consumeTempGrant); ok {
 		return grantRoot, reqReal, perms, explicitPerms, nil
 	} else if grantEscape {
 		return "", "", nil, false, fmt.Errorf("workspace path %q resolves outside authorized workspaces via symlink", reqWS)
@@ -1740,23 +1774,23 @@ func (h *Hub) authorizeMeshAgentTurn(peer mesh.PeerID, req *execplane.MeshTurnSt
 	if !meshPermAllows(perms, explicitPerms, node.PermAgent) {
 		return execplane.MeshTurnAuthPolicy{}, errors.New("node permissions do not permit agent execution")
 	}
-	var maxPerm string
-	h.lanesMu.RLock()
-	if h.cfg != nil && h.cfg.Node != nil {
-		maxPerm = strings.TrimSpace(h.cfg.Node.MaxPermissionMode)
-	}
-	h.lanesMu.RUnlock()
-	var taskID, wsID, wd, wtPath string
+	maxPerm := h.localNodeMaxPermissionMode()
+	var taskID, wsID, wd, wtPath, reqPerm string
 	if req != nil {
 		taskID = strings.TrimSpace(req.TaskID)
 		wsID = strings.TrimSpace(req.WorkspaceID)
 		wd = strings.TrimSpace(req.Workdir)
 		wtPath = strings.TrimSpace(req.WorktreePath)
+		reqPerm = strings.TrimSpace(req.PermissionMode)
+		if reqPerm == "" {
+			reqPerm = strings.TrimSpace(req.Bot.PermissionMode)
+		}
 	}
+	effPerm := node.IntersectPermissionMode(reqPerm, maxPerm)
 	var allowedWorkdir string
 	switch {
 	case wsID != "":
-		allowedRoot, workDir, _, _, err := h.authorizeMeshWorkspaceForTask(peer, wsID, taskID)
+		allowedRoot, workDir, _, _, err := h.authorizeMeshWorkspaceWithMode(peer, wsID, taskID, effPerm, true)
 		if err != nil {
 			return execplane.MeshTurnAuthPolicy{}, err
 		}
@@ -1787,7 +1821,7 @@ func (h *Hub) authorizeMeshAgentTurn(peer mesh.PeerID, req *execplane.MeshTurnSt
 			allowedWorkdir = realWT
 		}
 	case wd != "":
-		allowedRoot, workDir, _, _, err := h.authorizeMeshWorkspaceForTask(peer, wd, taskID)
+		allowedRoot, workDir, _, _, err := h.authorizeMeshWorkspaceWithMode(peer, wd, taskID, effPerm, true)
 		if err != nil {
 			return execplane.MeshTurnAuthPolicy{}, err
 		}

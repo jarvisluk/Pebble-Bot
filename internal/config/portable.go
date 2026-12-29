@@ -470,6 +470,12 @@ func portableBotTimeoutSec(b BotConfig) int {
 	}
 	return b.TimeoutSec
 }
+func portableBotPermissionMode(b BotConfig) string {
+	if b.PermissionModeInherited {
+		return ""
+	}
+	return sanitizePortablePermissionMode(b.PermissionMode)
+}
 func sanitizePortablePermissionMode(raw string) string {
 	pm, err := NormalizePermissionMode(raw)
 	if err != nil {
@@ -788,7 +794,7 @@ func exportPortableBotSnapshotWithSchedules(b BotConfig, scheds []ScheduleConfig
 		RequiresBins:          SanitizePortableBins(b.RequiresBins),
 		SetupCommand:          strings.TrimSpace(b.SetupCommand),
 		AutoApprove:           cloneBoolPtr(b.AutoApprove),
-		PermissionMode:        sanitizePortablePermissionMode(b.PermissionMode),
+		PermissionMode:        portableBotPermissionMode(b),
 		TimeoutSec:            portableBotTimeoutSec(b),
 		BrowserMode:           sanitizePortableBrowserMode(b.BrowserMode),
 		CoordinatorCanApprove: cloneBoolPtr(b.CoordinatorCanApprove),

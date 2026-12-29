@@ -14,7 +14,7 @@ func TestMCPListDevicesSlimCoreFullAndComputerUse(t *testing.T) {
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet && r.URL.Path == "/api/devices" {
-			_, _ = w.Write([]byte(`{"devices":[{"id":"mac-studio","name":"Mac Studio","isSelf":false,"online":true,"os":"darwin","arch":"arm64","scheduleMode":"auto","permissions":["files","exec","agent"],"harnesses":["claude"],"workspaces":[{"id":"codespace","name":"Codespace","path":"/Users/dev/codespace","isGit":false}]}]}`))
+			_, _ = w.Write([]byte(`{"devices":[{"id":"mac-studio","name":"Mac Studio","isSelf":false,"online":true,"os":"darwin","arch":"arm64","scheduleMode":"auto","permissions":["files","exec","agent"],"harnesses":["claude"],"restrictWorkspaces":true,"workspaces":[{"id":"codespace","name":"Codespace","path":"/Users/dev/codespace","isGit":false}]}]}`))
 			return
 		}
 		http.NotFound(w, r)
@@ -34,7 +34,7 @@ func TestMCPListDevicesSlimCoreFullAndComputerUse(t *testing.T) {
 		byID, _ := responsesByID(t, out.String())
 		listed := parseListedToolNames(t, byID["1"])
 		tbFailIf(t, !slices.Contains(listed, "list_devices"), "core toolset must include list_devices, got %v", listed)
-		tbFailIf(t, strings.Contains(byID["2"], `"isError":true`) || !strings.Contains(byID["2"], "Mac Studio") || !strings.Contains(byID["2"], "/Users/dev/codespace"),
+		tbFailIf(t, strings.Contains(byID["2"], `"isError":true`) || !strings.Contains(byID["2"], "Mac Studio") || !strings.Contains(byID["2"], "/Users/dev/codespace") || !strings.Contains(byID["2"], "restrictWorkspaces"),
 			"core list_devices call failed: %s", byID["2"])
 	}
 

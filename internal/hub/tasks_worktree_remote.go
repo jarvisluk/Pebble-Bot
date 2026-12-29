@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
@@ -48,6 +49,18 @@ func (h *Hub) callNodeWorktreeRPC(ctx context.Context, deviceID, action string, 
 	}
 	return nil
 }
+func (h *Hub) effectiveTaskPermissionMode(task state.BotTask) string {
+	if norm, err := config.NormalizePermissionMode(task.PermissionMode); err == nil && norm != "" {
+		return norm
+	}
+	if bid := strings.TrimSpace(task.BotID); bid != "" {
+		if bot, ok := h.GetBot(bid); ok {
+			return bot.EffectivePermissionMode()
+		}
+	}
+	return h.DefaultPermissionMode()
+}
+
 func (h *Hub) prepareRemoteTaskIsolation(ctx context.Context, task *state.BotTask, autoWorktree, includeDirty bool, setupCmd, projectID, fromRef, explicitBranch string) error {
 	if task == nil {
 		return nil
@@ -70,7 +83,7 @@ func (h *Hub) prepareRemoteTaskIsolation(ctx context.Context, task *state.BotTas
 	timeout := 60 * time.Second
 	zzIf(strings.TrimSpace(setupCmd) != "", func() { timeout = taskWorktreeSetupTimeout + 30*time.Second })
 	var out node.WorktreePrepareResult
-	prepArgs := node.WorktreePrepareArgs{TaskID: task.ID, WorkspaceID: task.WorkspaceID, Workdir: task.Workdir, Isolation: iso, AutoWorktree: autoWorktree, ExplicitBranch: strings.TrimSpace(explicitBranch), Title: task.Title, RippleID: task.RippleID, Alias: task.Alias, IncludeDirty: includeDirty, FromRef: strings.TrimSpace(fromRef), RefNamespace: h.ProjectRefNamespace(projectID), SetupCmd: strings.TrimSpace(setupCmd)}
+	prepArgs := node.WorktreePrepareArgs{TaskID: task.ID, WorkspaceID: task.WorkspaceID, Workdir: task.Workdir, PermissionMode: h.effectiveTaskPermissionMode(*task), Isolation: iso, AutoWorktree: autoWorktree, ExplicitBranch: strings.TrimSpace(explicitBranch), Title: task.Title, RippleID: task.RippleID, Alias: task.Alias, IncludeDirty: includeDirty, FromRef: strings.TrimSpace(fromRef), RefNamespace: h.ProjectRefNamespace(projectID), SetupCmd: strings.TrimSpace(setupCmd)}
 	if err := h.callNodeWorktreeRPC(ctx, task.DeviceID, "worktree_prepare", prepArgs, &out, timeout); err != nil {
 		if werr, isWSUnauth := protocol.AsWorkspaceNotAuthorized(err); isWSUnauth {
 			targetPath := strings.TrimSpace(werr.Path)
@@ -114,7 +127,7 @@ func (h *Hub) cleanupRemoteTaskIsolation(ctx context.Context, task state.BotTask
 	if !supported {
 		return nil
 	}
-	return h.callNodeWorktreeRPC(cleanCtx, task.DeviceID, "worktree_remove", node.WorktreeRemoveArgs{TaskID: task.ID, Isolation: task.Isolation, WorkspaceID: task.WorkspaceID, Workdir: task.Workdir, WorktreePath: task.WorktreePath, Branch: task.WorktreeBranch, BaseRef: task.BaseRef, CheckpointRef: task.CheckpointRef, KeepBranch: keepBranch}, nil, taskCleanupTimeout)
+	return h.callNodeWorktreeRPC(cleanCtx, task.DeviceID, "worktree_remove", node.WorktreeRemoveArgs{TaskID: task.ID, Isolation: task.Isolation, WorkspaceID: task.WorkspaceID, Workdir: task.Workdir, PermissionMode: h.effectiveTaskPermissionMode(task), WorktreePath: task.WorktreePath, Branch: task.WorktreeBranch, BaseRef: task.BaseRef, CheckpointRef: task.CheckpointRef, KeepBranch: keepBranch}, nil, taskCleanupTimeout)
 }
 func (h *Hub) captureRemoteTaskCheckpoint(ctx context.Context, task *state.BotTask) error {
 	if task == nil || task.Isolation != state.TaskIsolationWorktree && task.Isolation != state.TaskIsolationCurrent {
@@ -128,7 +141,7 @@ func (h *Hub) captureRemoteTaskCheckpoint(ctx context.Context, task *state.BotTa
 		return nil
 	}
 	var out node.WorktreeCheckpointResult
-	if err := h.callNodeWorktreeRPC(ctx, task.DeviceID, "worktree_checkpoint", node.WorktreeCheckpointArgs{TaskID: task.ID, Isolation: task.Isolation, WorkspaceID: task.WorkspaceID, Workdir: task.Workdir, WorktreePath: task.WorktreePath, BaseRef: task.BaseRef}, &out, 30*time.Second); err != nil {
+	if err := h.callNodeWorktreeRPC(ctx, task.DeviceID, "worktree_checkpoint", node.WorktreeCheckpointArgs{TaskID: task.ID, Isolation: task.Isolation, WorkspaceID: task.WorkspaceID, Workdir: task.Workdir, PermissionMode: h.effectiveTaskPermissionMode(*task), WorktreePath: task.WorktreePath, BaseRef: task.BaseRef}, &out, 30*time.Second); err != nil {
 		return err
 	}
 	if out.CheckpointRef != "" {
@@ -150,7 +163,7 @@ func (h *Hub) getRemoteTaskDiff(ctx context.Context, task state.BotTask) (*TaskD
 		return nil, &protocol.UpgradeError{Code: protocol.ErrCodeNodeUpgradeRequired, RequiredCapability: protocol.CapNodeWorktrees, Message: fmt.Sprintf("remote node %q is outdated and does not support worktree diff", task.DeviceID)}
 	}
 	var wtDiff worktree.DiffResult
-	if err := h.callNodeWorktreeRPC(ctx, task.DeviceID, "worktree_diff", node.WorktreeDiffArgs{TaskID: task.ID, Isolation: task.Isolation, WorkspaceID: task.WorkspaceID, Workdir: task.Workdir, WorktreePath: task.WorktreePath, Branch: task.WorktreeBranch, BaseRef: task.BaseRef, CheckpointRef: task.CheckpointRef}, &wtDiff, taskDiffTimeout); err != nil {
+	if err := h.callNodeWorktreeRPC(ctx, task.DeviceID, "worktree_diff", node.WorktreeDiffArgs{TaskID: task.ID, Isolation: task.Isolation, WorkspaceID: task.WorkspaceID, Workdir: task.Workdir, PermissionMode: h.effectiveTaskPermissionMode(task), WorktreePath: task.WorktreePath, Branch: task.WorktreeBranch, BaseRef: task.BaseRef, CheckpointRef: task.CheckpointRef}, &wtDiff, taskDiffTimeout); err != nil {
 		return nil, err
 	}
 	files := make([]TaskDiffFile, 0, len(wtDiff.Files))
@@ -175,7 +188,7 @@ func (h *Hub) landRemoteTask(ctx context.Context, task state.BotTask, removeWork
 		return nil, upd, &protocol.UpgradeError{Code: protocol.ErrCodeNodeUpgradeRequired, RequiredCapability: protocol.CapNodeWorktrees, Message: fmt.Sprintf("remote node %q is outdated and does not support worktree landing", task.DeviceID)}
 	}
 	var rpcRes node.WorktreeLandRPCResult
-	if err := h.callNodeWorktreeRPC(ctx, task.DeviceID, "worktree_land", node.WorktreeLandArgs{TaskID: task.ID, Isolation: task.Isolation, WorkspaceID: task.WorkspaceID, Workdir: task.Workdir, WorktreePath: task.WorktreePath, Branch: task.WorktreeBranch, BaseRef: task.BaseRef, CheckpointRef: task.CheckpointRef, TargetDir: strings.TrimSpace(targetDir), CommitMessage: strings.TrimSpace(commitMessage), RemoveWorktree: removeWorktree, LandToMain: landToMain}, &rpcRes, 90*time.Second); err != nil {
+	if err := h.callNodeWorktreeRPC(ctx, task.DeviceID, "worktree_land", node.WorktreeLandArgs{TaskID: task.ID, Isolation: task.Isolation, WorkspaceID: task.WorkspaceID, Workdir: task.Workdir, PermissionMode: h.effectiveTaskPermissionMode(task), WorktreePath: task.WorktreePath, Branch: task.WorktreeBranch, BaseRef: task.BaseRef, CheckpointRef: task.CheckpointRef, TargetDir: strings.TrimSpace(targetDir), CommitMessage: strings.TrimSpace(commitMessage), RemoveWorktree: removeWorktree, LandToMain: landToMain}, &rpcRes, 90*time.Second); err != nil {
 		return nil, upd, err
 	}
 	res := convertWorktreeLandResult(rpcRes.Result)
@@ -202,7 +215,7 @@ func (h *Hub) rollbackRemoteTask(ctx context.Context, task state.BotTask, remove
 		return nil, upd, &protocol.UpgradeError{Code: protocol.ErrCodeNodeUpgradeRequired, RequiredCapability: protocol.CapNodeWorktrees, Message: fmt.Sprintf("remote node %q is outdated and does not support worktree rollback", task.DeviceID)}
 	}
 	var rpcRes node.WorktreeRollbackRPCResult
-	if err := h.callNodeWorktreeRPC(ctx, task.DeviceID, "worktree_rollback", node.WorktreeRollbackArgs{TaskID: task.ID, Isolation: task.Isolation, WorkspaceID: task.WorkspaceID, Workdir: task.Workdir, WorktreePath: task.WorktreePath, Branch: task.WorktreeBranch, BaseRef: task.BaseRef, CheckpointRef: task.CheckpointRef, RemoveWorktree: removeWorktree}, &rpcRes, 60*time.Second); err != nil {
+	if err := h.callNodeWorktreeRPC(ctx, task.DeviceID, "worktree_rollback", node.WorktreeRollbackArgs{TaskID: task.ID, Isolation: task.Isolation, WorkspaceID: task.WorkspaceID, Workdir: task.Workdir, PermissionMode: h.effectiveTaskPermissionMode(task), WorktreePath: task.WorktreePath, Branch: task.WorktreeBranch, BaseRef: task.BaseRef, CheckpointRef: task.CheckpointRef, RemoveWorktree: removeWorktree}, &rpcRes, 60*time.Second); err != nil {
 		return nil, upd, err
 	}
 	var res *TaskRollbackResult
@@ -213,7 +226,7 @@ func (h *Hub) rollbackRemoteTask(ctx context.Context, task state.BotTask, remove
 	}
 	return res, rpcRes.State, nil
 }
-func (h *Hub) ensureRemoteRippleTargetWorktree(ctx context.Context, deviceID, workspaceID, workdir, rippleID, targetBranch, titleOrGoal string, autoBranch bool, setupCmd string) (*worktree.EnsureTargetResult, error) {
+func (h *Hub) ensureRemoteRippleTargetWorktree(ctx context.Context, deviceID, workspaceID, workdir, permMode, rippleID, targetBranch, titleOrGoal string, autoBranch bool, setupCmd string) (*worktree.EnsureTargetResult, error) {
 	_, supported, err := h.remoteNodeSupportsWorktrees(deviceID)
 	if err != nil {
 		return nil, err
@@ -227,7 +240,7 @@ func (h *Hub) ensureRemoteRippleTargetWorktree(ctx context.Context, deviceID, wo
 	timeout := 60 * time.Second
 	zzIf(strings.TrimSpace(setupCmd) != "", func() { timeout = taskWorktreeSetupTimeout + 30*time.Second })
 	var out worktree.EnsureTargetResult
-	if err := h.callNodeWorktreeRPC(ctx, deviceID, "worktree_ensure_target", node.WorktreeEnsureTargetArgs{RippleID: rippleID, WorkspaceID: workspaceID, Workdir: workdir, TargetBranch: strings.TrimSpace(targetBranch), TitleOrGoal: strings.TrimSpace(titleOrGoal), AutoBranch: autoBranch, SetupCmd: strings.TrimSpace(setupCmd)}, &out, timeout); err != nil {
+	if err := h.callNodeWorktreeRPC(ctx, deviceID, "worktree_ensure_target", node.WorktreeEnsureTargetArgs{RippleID: rippleID, WorkspaceID: workspaceID, Workdir: workdir, PermissionMode: strings.TrimSpace(permMode), TargetBranch: strings.TrimSpace(targetBranch), TitleOrGoal: strings.TrimSpace(titleOrGoal), AutoBranch: autoBranch, SetupCmd: strings.TrimSpace(setupCmd)}, &out, timeout); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -242,7 +255,7 @@ func (h *Hub) cleanupRemoteRippleTargetWorktree(ctx context.Context, deviceID, w
 	if !supported {
 		return nil
 	}
-	return h.callNodeWorktreeRPC(cleanCtx, deviceID, "worktree_cleanup_target", node.WorktreeCleanupTargetArgs{WorkspaceID: workspaceID, Workdir: workdir, TargetWorktreePath: strings.TrimSpace(wtPath), TargetBranch: strings.TrimSpace(targetBranch), DeleteBranch: deleteBranch}, nil, taskCleanupTimeout)
+	return h.callNodeWorktreeRPC(cleanCtx, deviceID, "worktree_cleanup_target", node.WorktreeCleanupTargetArgs{WorkspaceID: workspaceID, Workdir: workdir, PermissionMode: h.DefaultPermissionMode(), TargetWorktreePath: strings.TrimSpace(wtPath), TargetBranch: strings.TrimSpace(targetBranch), DeleteBranch: deleteBranch}, nil, taskCleanupTimeout)
 }
 func (h *Hub) listRemoteWorktrees(ctx context.Context, deviceID string, items []node.WorktreeInspectSpec, protectedPaths []string) (*node.WorktreeListRPCResult, error) {
 	_, supported, err := h.remoteNodeSupportsWorktrees(deviceID)

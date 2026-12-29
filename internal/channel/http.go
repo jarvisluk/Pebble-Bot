@@ -681,6 +681,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/node/workspaces", s.handleListNodeWorkspaces)
 	mux.HandleFunc("POST /api/node/workspaces", s.handleAddNodeWorkspace)
 	mux.HandleFunc("DELETE /api/node/workspaces/{id}", s.handleDeleteNodeWorkspace)
+	mux.HandleFunc("PUT /api/node/workspaces/policy", s.handleSetNodeWorkspacePolicy)
 	mux.HandleFunc("POST /api/node/workspaces/grant-once", s.handleGrantNodeWorkspaceOnce)
 	mux.HandleFunc("PATCH /api/nodes/{id}", s.handlePatchNode)
 	mux.HandleFunc("GET /api/local-node", s.handleLocalNodeStub)

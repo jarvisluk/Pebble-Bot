@@ -33,8 +33,9 @@ type NodeWorkspaceView struct {
 }
 
 type NodeWorkspacesSnapshot struct {
-	HomeDir    string              `json:"homeDir"`
-	Workspaces []NodeWorkspaceView `json:"workspaces"`
+	HomeDir            string              `json:"homeDir"`
+	RestrictWorkspaces bool                `json:"restrictWorkspaces"`
+	Workspaces         []NodeWorkspaceView `json:"workspaces"`
 }
 
 type TempWorkspaceGrantRequest struct {
@@ -143,6 +144,70 @@ func workspaceToView(ws config.NodeWorkspaceConfig, homeDir string) NodeWorkspac
 	}
 }
 
+func (h *Hub) RestrictWorkspaces() bool {
+	if h == nil {
+		return false
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	return h.cfg != nil && h.cfg.Node != nil && h.cfg.Node.RestrictWorkspaces
+}
+
+func (h *Hub) localNodeMaxPermissionMode() string {
+	if h == nil {
+		return ""
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	if h.cfg == nil || h.cfg.Node == nil {
+		return ""
+	}
+	return strings.TrimSpace(h.cfg.Node.MaxPermissionMode)
+}
+
+func (h *Hub) SetNodeWorkspaceRestriction(enabled bool) (NodeWorkspacesSnapshot, error) {
+	if h == nil {
+		return NodeWorkspacesSnapshot{}, errors.New("hub unavailable")
+	}
+	h.lanesMu.Lock()
+	if h.cfg == nil {
+		h.lanesMu.Unlock()
+		return NodeWorkspacesSnapshot{}, errors.New("hub config unavailable")
+	}
+	prevNode := h.cfg.Node
+	var nextNode config.NodeConfig
+	if prevNode != nil {
+		nextNode = *prevNode
+		if prevNode.Workspaces != nil {
+			nextNode.Workspaces = make([]config.NodeWorkspaceConfig, len(prevNode.Workspaces))
+			for i, ws := range prevNode.Workspaces {
+				cp := ws
+				cp.SyncEnabled = cloneBoolPtrHub(ws.SyncEnabled)
+				cp.ShadowWIP = cloneBoolPtrHub(ws.ShadowWIP)
+				nextNode.Workspaces[i] = cp
+			}
+		}
+	}
+	nextNode.RestrictWorkspaces = enabled
+	if h.cfg.ConfigPath != "" {
+		if err := h.cfgPersist.updateRawSync(h.cfg, func(raw *config.HubConfig) error {
+			if raw.Node == nil {
+				raw.Node = &config.NodeConfig{}
+			}
+			raw.Node.RestrictWorkspaces = enabled
+			return nil
+		}); err != nil {
+			h.lanesMu.Unlock()
+			return NodeWorkspacesSnapshot{}, fmt.Errorf("save config: %w", err)
+		}
+	}
+	h.cfg.Node = &nextNode
+	h.lanesMu.Unlock()
+
+	h.broadcast(Event{Type: "settings_changed", Payload: SettingsChangedPayload{Section: "node"}})
+	return h.ListNodeWorkspaces(), nil
+}
+
 func (h *Hub) ListNodeWorkspaces() NodeWorkspacesSnapshot {
 	home := userHomeDirBestEffort()
 	raw := h.snapshotLocalWorkspaces()
@@ -154,8 +219,9 @@ func (h *Hub) ListNodeWorkspaces() NodeWorkspacesSnapshot {
 		items = append(items, workspaceToView(ws, home))
 	}
 	return NodeWorkspacesSnapshot{
-		HomeDir:    home,
-		Workspaces: items,
+		HomeDir:            home,
+		RestrictWorkspaces: h.RestrictWorkspaces(),
+		Workspaces:         items,
 	}
 }
 
@@ -410,7 +476,7 @@ func (h *Hub) pruneTempWorkspaceGrantsLocked(now time.Time) {
 	h.tempWorkspaceGrants = kept
 }
 
-func (h *Hub) matchTempWorkspaceGrant(callerPeerID, realCand, cleanCand, taskID string) (grantRoot string, matched bool, symlinkEscape bool) {
+func (h *Hub) matchTempWorkspaceGrant(callerPeerID, realCand, cleanCand, taskID string, consume bool) (grantRoot string, matched bool, symlinkEscape bool) {
 	if h == nil {
 		return "", false, false
 	}
@@ -439,7 +505,7 @@ func (h *Hub) matchTempWorkspaceGrant(callerPeerID, realCand, cleanCand, taskID 
 			continue
 		}
 		if protocol.IsSubpath(g.path, realCand) {
-			if g.taskID == "" {
+			if g.taskID == "" && consume {
 				g.consumed = true
 			}
 			return g.path, true, false

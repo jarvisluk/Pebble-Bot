@@ -34,9 +34,10 @@ type BotStatus struct {
 	PrivateSessions       bool                         `json:"privateSessions,omitempty"`
 	DesktopTarget         string                       `json:"desktopTarget,omitempty"`
 	ProjectTarget         string                       `json:"projectTarget,omitempty"`
-	BrowserMode           string                       `json:"browserMode,omitempty"`
-	PermissionMode        string                       `json:"permissionMode,omitempty"`
-	WorkspaceSandbox      bool                         `json:"workspaceSandbox,omitempty"`
+	BrowserMode             string                       `json:"browserMode,omitempty"`
+	PermissionMode          string                       `json:"permissionMode,omitempty"`
+	PermissionModeInherited bool                         `json:"permissionModeInherited"`
+	WorkspaceSandbox        bool                         `json:"workspaceSandbox,omitempty"`
 	CoordinatorCanApprove *bool                        `json:"coordinatorCanApprove,omitempty"`
 	AllowedProjects       []string                     `json:"allowedProjects,omitempty"`
 	EnvRefs               []string                     `json:"envRefs,omitempty"`
@@ -733,7 +734,7 @@ func (h *Hub) buildBotStatusFromSnapPtr(snap *botLaneSnapshot, activeTaskCount i
 		}
 		composerPred = h.getBotComposerPrediction(snap.bot.ID, activeSessID, lastMsgID)
 	}
-	st := BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, ModelOptions: config.CloneModelOptions(snap.bot.ModelOptions), SubagentHarness: snap.bot.SubagentHarness, SubagentModel: snap.bot.SubagentModel, IsPrimary: snap.isPrimary, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, AllowedProjects: snap.bot.AllowedProjects, EnvRefs: snap.bot.EnvRefs, RequiresBins: snap.bot.RequiresBins, SetupCommand: strings.TrimSpace(snap.bot.SetupCommand), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, ActiveTaskCount: activeTaskCount, Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, PendingWakeups: pendingWakeups, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, ComposerPrediction: composerPred, RoutineErrorCount: routineErrorCount}
+	st := BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, ModelOptions: config.CloneModelOptions(snap.bot.ModelOptions), SubagentHarness: snap.bot.SubagentHarness, SubagentModel: snap.bot.SubagentModel, IsPrimary: snap.isPrimary, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), PermissionModeInherited: snap.bot.PermissionModeInherited, WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, AllowedProjects: snap.bot.AllowedProjects, EnvRefs: snap.bot.EnvRefs, RequiresBins: snap.bot.RequiresBins, SetupCommand: strings.TrimSpace(snap.bot.SetupCommand), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, ActiveTaskCount: activeTaskCount, Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, PendingWakeups: pendingWakeups, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, ComposerPrediction: composerPred, RoutineErrorCount: routineErrorCount}
 	if !st.Busy && !st.Compacting && st.LiveTurn == nil && st.Queued == 0 && !st.QueueHeld {
 		if remote, ok := h.lookupRemoteBotLive(snap.bot.ID); ok {
 			st.Busy = remote.Busy
@@ -1395,9 +1396,16 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	if upd.PermissionMode != nil {
 		pm := *upd.PermissionMode
 		if pm == "" {
-			pm = h.cfg.EffectiveDefaultPermissionMode()
+			bot.PermissionModeInherited = true
+			bot.PermissionMode = h.cfg.EffectiveDefaultPermissionMode()
+			bot.AutoApprove = nil
+		} else {
+			bot.PermissionModeInherited = false
+			bot.PermissionMode = pm
+			bot.AutoApprove = nil
 		}
-		bot.PermissionMode, bot.AutoApprove = pm, nil
+	} else if harnessChanged && bot.PermissionModeInherited {
+		bot.PermissionMode = h.cfg.EffectiveDefaultPermissionMode()
 	}
 	if upd.WorkspaceSandbox != nil {
 		bot.WorkspaceSandbox = *upd.WorkspaceSandbox
@@ -1409,7 +1417,10 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 				h.lanesMu.Unlock()
 				return nil, fmt.Errorf("harness %q does not support permission mode %q", bot.Harness, effPM)
 			}
-			bot.PermissionMode, bot.AutoApprove = config.PermissionModeAuto, nil
+			bot.PermissionMode = config.PermissionModeAuto
+			if !bot.PermissionModeInherited {
+				bot.AutoApprove = nil
+			}
 		}
 		if bot.WorkspaceSandbox && !caps.SupportsNativeSandbox {
 			if upd.WorkspaceSandbox != nil && *upd.WorkspaceSandbox {
@@ -1511,7 +1522,10 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 					rb.SessionContext = cloneSessionContextConfig(botCopy.SessionContext)
 				}
 				if updPerm || harnessChanged {
-					if rb.PermissionMode = botCopy.PermissionMode; updPerm || rb.PermissionMode != "" {
+					if botCopy.PermissionModeInherited {
+						rb.PermissionMode = ""
+						rb.AutoApprove = nil
+					} else if rb.PermissionMode = botCopy.PermissionMode; updPerm || rb.PermissionMode != "" {
 						rb.AutoApprove = nil
 					}
 				}

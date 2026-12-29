@@ -1410,11 +1410,12 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		cfgByID                  map[string]config.BotConfig
 	)
 	if settingsOnlyFast {
-		if sessionCtxChanged || primaryChanged || defHarnessChanged || defModelsChanged {
-			cfgBotByID := make(map[string]config.BotConfig, len(h.cfg.Bots))
-			if defHarnessChanged || defModelsChanged {
-				for _, cb := range h.cfg.Bots {
-					cfgBotByID[cb.ID] = cb
+		if sessionCtxChanged || primaryChanged || defHarnessChanged || defModelsChanged || defPermChanged {
+			effDefaultPM := h.cfg.EffectiveDefaultPermissionMode()
+			cfgBotIdxByID := make(map[string]int, len(h.cfg.Bots))
+			if defHarnessChanged || defModelsChanged || defPermChanged {
+				for i, cb := range h.cfg.Bots {
+					cfgBotIdxByID[cb.ID] = i
 				}
 			}
 			for _, id := range h.order {
@@ -1423,12 +1424,26 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 					continue
 				}
 				needSnap := false
-				if defHarnessChanged || defModelsChanged {
-					if cb, ok := cfgBotByID[id]; ok {
-						prevH, prevM := lane.bot.Harness, lane.bot.Model
-						lane.bot.Harness, lane.bot.Model = cb.Harness, cb.Model
+				if defHarnessChanged || defModelsChanged || defPermChanged {
+					if idx, ok := cfgBotIdxByID[id]; ok {
+						cb := &h.cfg.Bots[idx]
+						prevH, prevM, prevP := lane.bot.Harness, lane.bot.Model, lane.bot.EffectivePermissionMode()
+						if defHarnessChanged || defModelsChanged {
+							lane.bot.Harness, lane.bot.Model = cb.Harness, cb.Model
+						}
+						if cb.PermissionModeInherited {
+							clamped := h.clampPermissionModeForHarness(cb.Harness, effDefaultPM)
+							cb.PermissionMode = clamped
+							lane.bot.PermissionMode = clamped
+							lane.bot.PermissionModeInherited = true
+						}
 						harnessSwitched := strings.TrimSpace(prevH) != strings.TrimSpace(cb.Harness)
 						modelSwitched := !harnessSwitched && !sameConfiguredModelIdentity(cb.Harness, prevM, cb.Model, cb.Env)
+						permSwitched := prevP != lane.bot.EffectivePermissionMode()
+						if permSwitched {
+							permChangedBots = append(permChangedBots, id)
+							needSnap = true
+						}
 						if harnessSwitched || modelSwitched {
 							lane.sessionGen.Add(1)
 							modelChangedBots = append(modelChangedBots, id)
@@ -1453,9 +1468,13 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		for _, id := range res.Updated {
 			updatedSet[id] = true
 		}
+		effDefaultPM := h.cfg.EffectiveDefaultPermissionMode()
 		cfgByID = make(map[string]config.BotConfig, len(h.cfg.Bots))
-		for _, b := range h.cfg.Bots {
-			cfgByID[b.ID] = b
+		for i := range h.cfg.Bots {
+			if h.cfg.Bots[i].PermissionModeInherited {
+				h.cfg.Bots[i].PermissionMode = h.clampPermissionModeForHarness(h.cfg.Bots[i].Harness, effDefaultPM)
+			}
+			cfgByID[h.cfg.Bots[i].ID] = h.cfg.Bots[i]
 		}
 		for id, lane := range h.lanes {
 			if _, exists := cfgByID[id]; !exists {
@@ -1472,15 +1491,18 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 				lane.bot = b
 				lane.enabledRoutines = buildEnabledRoutines(b.Schedules)
 				inheritedRuntimeChanged := false
-				if updatedSet[b.ID] || defHarnessChanged || defModelsChanged {
+				if updatedSet[b.ID] || defHarnessChanged || defModelsChanged || defPermChanged {
 					if prevBot, hadPrev := prevBotsByID[b.ID]; hadPrev {
 						if updatedSet[b.ID] {
 							if !scheduleConfigsEqualHub(prevBot.Schedules, b.Schedules) {
 								schedulesChangedBots = append(schedulesChangedBots, b.ID)
 							}
-							if prevBot.PermissionMode != b.PermissionMode || !boolPtrEqualHub(prevBot.AutoApprove, b.AutoApprove) {
-								permChangedBots = append(permChangedBots, b.ID)
-							}
+						}
+						if prevBot.EffectivePermissionMode() != b.EffectivePermissionMode() || !boolPtrEqualHub(prevBot.AutoApprove, b.AutoApprove) {
+							permChangedBots = append(permChangedBots, b.ID)
+							inheritedRuntimeChanged = true
+						} else if prevBot.PermissionModeInherited != b.PermissionModeInherited {
+							inheritedRuntimeChanged = true
 						}
 						harnessSwitched := strings.TrimSpace(prevBot.Harness) != strings.TrimSpace(b.Harness)
 						modelSwitched := !harnessSwitched && !sameConfiguredModelIdentity(b.Harness, prevBot.Model, b.Model, b.Env)
@@ -1501,6 +1523,9 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 				continue
 			}
 			config.NormalizeBot(&b, h.cfg)
+			if b.PermissionModeInherited {
+				b.PermissionMode = h.clampPermissionModeForHarness(b.Harness, effDefaultPM)
+			}
 			h.cfg.Bots[i] = b
 			cfgByID[b.ID] = b
 			h.startLaneLocked(b)

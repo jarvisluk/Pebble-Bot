@@ -241,13 +241,14 @@ func (a *Agent) buildHelloPayload(ctx context.Context) WSHelloPayload {
 	a.mu.Unlock()
 	target, ver := a.nodeInstallTarget(), cmp.Or(strings.TrimSpace(a.versionOverride), protocol.AppVersion)
 	embedModels, embedWarm := a.snapshotEmbedding()
-	return WSHelloPayload{ID: a.nodeID, Name: name, OS: runtime.GOOS, Arch: runtime.GOARCH, Hostname: a.hostname, HomeDir: a.homeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: len(activeIDs), OnBattery: a.isOnBattery(), Permissions: perms, ProtocolVersion: protocol.CurrentProtocol, Capabilities: a.capabilities(), Version: ver, InstallKind: target.Kind, SelfUpdateSupported: target.Supported, UpdateState: updSt, Harnesses: harnesses, HarnessesProbed: harnessesProbed, Workspaces: workspaces, MaxPermissionMode: a.snapshotMaxPermissionMode(), ActiveTaskIDs: activeIDs, MeshPeerID: meshPeerID, MeshListenAddrs: meshListenAddrs, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm}
+	return WSHelloPayload{ID: a.nodeID, Name: name, OS: runtime.GOOS, Arch: runtime.GOARCH, Hostname: a.hostname, HomeDir: a.homeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: len(activeIDs), OnBattery: a.isOnBattery(), Permissions: perms, ProtocolVersion: protocol.CurrentProtocol, Capabilities: a.capabilities(), Version: ver, InstallKind: target.Kind, SelfUpdateSupported: target.Supported, UpdateState: updSt, Harnesses: harnesses, HarnessesProbed: harnessesProbed, Workspaces: workspaces, RestrictWorkspaces: a.RestrictWorkspaces(), MaxPermissionMode: a.snapshotMaxPermissionMode(), ActiveTaskIDs: activeIDs, MeshPeerID: meshPeerID, MeshListenAddrs: meshListenAddrs, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm}
 }
 func (a *Agent) buildHeartbeatPayload(ctx context.Context, ts int64) WSPingPayload {
 	prioTier, prioWeight := a.snapshotPriority()
 	activeCnt, onBatt := len(a.activeTaskIDs()), a.isOnBattery()
 	embedModels, embedWarm := a.snapshotEmbedding()
-	p := WSPingPayload{Timestamp: ts, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: &activeCnt, OnBattery: &onBatt, EmbeddingModels: embedModels, EmbeddingWarm: &embedWarm}
+	restrictWS := a.RestrictWorkspaces()
+	p := WSPingPayload{Timestamp: ts, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: &activeCnt, OnBattery: &onBatt, EmbeddingModels: embedModels, EmbeddingWarm: &embedWarm, RestrictWorkspaces: &restrictWS}
 	if a.hasPerm(PermAgent) {
 		probed := true
 		p.Harnesses = a.probeLocalHarnesses(ctx)
@@ -593,7 +594,14 @@ func nodeScratchParentDir(sub string) (string, error) {
 	_ = os.Chmod(dir, 0o700)
 	return dir, nil
 }
+func (a *Agent) shouldEnforceWorkspaceWhitelist(requestedPermMode string) (effectiveMode string, enforce bool) {
+	effectiveMode = IntersectPermissionMode(requestedPermMode, a.snapshotMaxPermissionMode())
+	return effectiveMode, a.RestrictWorkspaces() || effectiveMode == config.PermissionModeAsk
+}
 func (a *Agent) resolveTaskWorkdir(workspaceID, workdir, taskID string) (dir string, scratchDir string, err error) {
+	return a.resolveTaskWorkdirWithMode(workspaceID, workdir, taskID, "")
+}
+func (a *Agent) resolveTaskWorkdirWithMode(workspaceID, workdir, taskID, permMode string) (dir string, scratchDir string, err error) {
 	workspaces, wsID, rawDir := a.snapshotWorkspaces(), strings.TrimSpace(workspaceID), strings.TrimSpace(workdir)
 	if wsID != "" {
 		var matched *NodeWorkspace
@@ -639,9 +647,15 @@ func (a *Agent) resolveTaskWorkdir(workspaceID, workdir, taskID string) (dir str
 			return "", "", fmt.Errorf("workdir %q must be an absolute path when workspaceId is omitted", workdir)
 		}
 		cand = filepath.Clean(cand)
+		if protocol.IsFilesystemRoot(cand) {
+			return "", "", fmt.Errorf("workdir %q cannot be a filesystem root", workdir)
+		}
 		realCand, rerr := protocol.ResolvePathFollowingSymlinks(cand)
 		if rerr != nil {
 			return "", "", fmt.Errorf("workdir %q cannot be resolved: %w", workdir, rerr)
+		}
+		if protocol.IsFilesystemRoot(realCand) {
+			return "", "", fmt.Errorf("workdir %q resolves to a filesystem root", workdir)
 		}
 		symlinkEscape := false
 		for _, ws := range workspaces {
@@ -669,6 +683,10 @@ func (a *Agent) resolveTaskWorkdir(workspaceID, workdir, taskID string) (dir str
 					symlinkEscape = true
 				}
 			}
+		}
+		_, enforceWhitelist := a.shouldEnforceWorkspaceWhitelist(permMode)
+		if !enforceWhitelist {
+			return cand, "", nil
 		}
 		if symlinkEscape {
 			return "", "", fmt.Errorf("workdir %q resolves outside authorized workspaces via symlink", workdir)
@@ -815,13 +833,14 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 		a.sendAgentError(taskID, req.DispatchSeq, fmt.Sprintf("%q permission is not enabled on this host", PermLabel(PermAgent)))
 		return
 	}
+	effectiveMode := IntersectPermissionMode(req.PermissionMode, a.snapshotMaxPermissionMode())
 	var baseWorkdir, scratchDir string
 	var err error
 	isolation, wtPath := strings.ToLower(strings.TrimSpace(req.Isolation)), strings.TrimSpace(req.WorktreePath)
 	if wtPath != "" && strings.TrimSpace(req.WorkspaceID) == "" && strings.TrimSpace(req.Workdir) == "" {
 		baseWorkdir = ""
 	} else {
-		if baseWorkdir, scratchDir, err = a.resolveTaskWorkdir(req.WorkspaceID, req.Workdir, taskID); err != nil {
+		if baseWorkdir, scratchDir, err = a.resolveTaskWorkdirWithMode(req.WorkspaceID, req.Workdir, taskID, effectiveMode); err != nil {
 			a.sendAgentErrorWithErr(taskID, req.DispatchSeq, err)
 			return
 		}
@@ -868,7 +887,7 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 	if contextDir != "" {
 		defer func() { _ = os.RemoveAll(contextDir) }()
 	}
-	effectiveMode, mcpHubURL := IntersectPermissionMode(req.PermissionMode, a.snapshotMaxPermissionMode()), resolveMCPHubURL(req.MCPHubURL, req.TunnelProxy, a.baseURL)
+	mcpHubURL := resolveMCPHubURL(req.MCPHubURL, req.TunnelProxy, a.baseURL)
 	bot := config.BotConfig{ID: strings.TrimSpace(req.BotID), Name: strings.TrimSpace(req.BotName), Workspace: workdir, Harness: runner.Kind(), Model: strings.TrimSpace(req.Model), Agent: strings.TrimSpace(req.Agent), PermissionMode: effectiveMode, WorkspaceSandbox: req.WorkspaceSandbox, TimeoutSec: req.TimeoutSec}
 	bot.ID = cmp.Or(bot.ID, "remote-task")
 	bot.Name = cmp.Or(bot.Name, bot.ID)

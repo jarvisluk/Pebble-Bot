@@ -80,6 +80,10 @@ func nodeWorkspacesToViews(list []node.NodeWorkspace, homeDir string) []hub.Node
 }
 
 func (s *HTTPServer) invalidatePeerWorkspacesCache(peerID string, updated []hub.NodeWorkspaceView) {
+	s.invalidatePeerWorkspacePolicyCache(peerID, nil, updated)
+}
+
+func (s *HTTPServer) invalidatePeerWorkspacePolicyCache(peerID string, restrictWorkspaces *bool, updated []hub.NodeWorkspaceView) {
 	if s == nil {
 		return
 	}
@@ -87,6 +91,9 @@ func (s *HTTPServer) invalidatePeerWorkspacesCache(peerID string, updated []hub.
 	if id != "" {
 		s.fleetObsMu.Lock()
 		if obs, ok := s.fleetPeerObs[id]; ok {
+			if restrictWorkspaces != nil {
+				obs.RestrictWorkspaces = *restrictWorkspaces
+			}
 			if updated != nil {
 				existingByID := make(map[string]cluster.PeerWorkspace, len(obs.Workspaces))
 				for _, existing := range obs.Workspaces {
@@ -108,7 +115,6 @@ func (s *HTTPServer) invalidatePeerWorkspacesCache(peerID string, updated []hub.
 					}
 				}
 				obs.Workspaces = nextWS
-				s.fleetPeerObs[id] = obs
 				if s.hub != nil {
 					capWS := make([]execplane.WorkspaceCap, 0, len(nextWS))
 					for _, ws := range nextWS {
@@ -126,8 +132,12 @@ func (s *HTTPServer) invalidatePeerWorkspacesCache(peerID string, updated []hub.
 					s.hub.UpdateDeviceMeshCapabilityWorkspaces(id, capWS)
 				}
 			}
+			s.fleetPeerObs[id] = obs
 		}
 		s.fleetObsMu.Unlock()
+		if restrictWorkspaces != nil && s.hub != nil {
+			s.hub.UpdateDeviceMeshCapabilityRestriction(id, *restrictWorkspaces)
+		}
 	}
 	s.invalidateSettingsTopoCache()
 	s.fleetRuntime().InvalidateStatus()
@@ -157,8 +167,9 @@ func (s *HTTPServer) tryHandleLegacyWSNodeWorkspaces(w http.ResponseWriter, r *h
 	switch op {
 	case "list":
 		writeJSON(w, http.StatusOK, hub.NodeWorkspacesSnapshot{
-			HomeDir:    info.HomeDir,
-			Workspaces: nodeWorkspacesToViews(info.Workspaces, info.HomeDir),
+			HomeDir:            info.HomeDir,
+			RestrictWorkspaces: info.RestrictWorkspaces,
+			Workspaces:         nodeWorkspacesToViews(info.Workspaces, info.HomeDir),
 		})
 		return true
 	case "add":
@@ -195,7 +206,11 @@ func (s *HTTPServer) tryHandleLegacyWSNodeWorkspaces(w http.ResponseWriter, r *h
 			Exists:      true,
 		}
 		s.invalidateSettingsTopoCache()
-		writeJSON(w, http.StatusOK, map[string]any{"workspace": addedView, "workspaces": wsViews})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"workspace":          addedView,
+			"workspaces":         wsViews,
+			"restrictWorkspaces": rpcOut.RestrictWorkspaces,
+		})
 		return true
 	case "remove":
 		wsID := strings.TrimSpace(r.PathValue("id"))
@@ -227,8 +242,9 @@ func (s *HTTPServer) tryHandleLegacyWSNodeWorkspaces(w http.ResponseWriter, r *h
 		_ = json.Unmarshal([]byte(res.Output), &rpcOut)
 		s.invalidateSettingsTopoCache()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"removed":    true,
-			"workspaces": nodeWorkspacesToViews(rpcOut.Workspaces, info.HomeDir),
+			"removed":            true,
+			"workspaces":         nodeWorkspacesToViews(rpcOut.Workspaces, info.HomeDir),
+			"restrictWorkspaces": rpcOut.RestrictWorkspaces,
 		})
 		return true
 	case "grant_once":
@@ -258,6 +274,39 @@ func (s *HTTPServer) tryHandleLegacyWSNodeWorkspaces(w http.ResponseWriter, r *h
 		var rpcOut node.WorkspaceGrantOnceResult
 		_ = json.Unmarshal([]byte(res.Output), &rpcOut)
 		writeJSON(w, http.StatusOK, rpcOut)
+		return true
+	case "set_policy":
+		var body struct {
+			RestrictWorkspaces bool `json:"restrictWorkspaces"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+			return true
+		}
+		res, _, err := s.nodes().Call(r.Context(), info.ID, "workspace_set_policy", node.WorkspaceSetPolicyArgs{
+			RestrictWorkspaces: body.RestrictWorkspaces,
+		}, 15*time.Second)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return true
+		}
+		if res == nil || !res.OK {
+			msg := "failed to update workspace policy on remote node"
+			if res != nil && strings.TrimSpace(res.Error) != "" {
+				msg = strings.TrimSpace(res.Error)
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": msg})
+			return true
+		}
+		var rpcOut node.WorkspaceSetPolicyResult
+		_ = json.Unmarshal([]byte(res.Output), &rpcOut)
+		home := cmp.Or(strings.TrimSpace(rpcOut.HomeDir), info.HomeDir)
+		s.invalidateSettingsTopoCache()
+		writeJSON(w, http.StatusOK, hub.NodeWorkspacesSnapshot{
+			HomeDir:            home,
+			RestrictWorkspaces: rpcOut.RestrictWorkspaces,
+			Workspaces:         nodeWorkspacesToViews(rpcOut.Workspaces, home),
+		})
 		return true
 	}
 	return false
@@ -322,8 +371,9 @@ func (s *HTTPServer) handleAddNodeWorkspace(w http.ResponseWriter, r *http.Reque
 	s.invalidateSettingsTopoCache()
 	s.fleetRuntime().InvalidateStatus()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"workspace":  ws,
-		"workspaces": all,
+		"workspace":          ws,
+		"workspaces":         all,
+		"restrictWorkspaces": s.hub.RestrictWorkspaces(),
 	})
 }
 
@@ -380,9 +430,56 @@ func (s *HTTPServer) handleDeleteNodeWorkspace(w http.ResponseWriter, r *http.Re
 	s.invalidateSettingsTopoCache()
 	s.fleetRuntime().InvalidateStatus()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"removed":    true,
-		"workspaces": all,
+		"removed":            true,
+		"workspaces":         all,
+		"restrictWorkspaces": s.hub.RestrictWorkspaces(),
 	})
+}
+
+func (s *HTTPServer) handleSetNodeWorkspacePolicy(w http.ResponseWriter, r *http.Request) {
+	if !canPrincipalProxyPeer(authPrincipalFromRequest(r)) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "managing authorized workspaces requires admin privileges",
+			"code":  "forbidden",
+		})
+		return
+	}
+	if s.tryHandleLegacyWSNodeWorkspaces(w, r, "set_policy") {
+		return
+	}
+	rawPeerID := s.extractTargetPeerID(r)
+	if !s.isSelfPeerTarget(rawPeerID) {
+		cw := &workspaceProxyCaptureWriter{ResponseWriter: w}
+		if s.tryProxyPeerRequest(cw, r, PeerProxyOptions{}) {
+			if cw.status >= 200 && cw.status < 300 {
+				var parsed hub.NodeWorkspacesSnapshot
+				if json.Unmarshal(cw.body.Bytes(), &parsed) == nil {
+					restrict := parsed.RestrictWorkspaces
+					s.invalidatePeerWorkspacePolicyCache(normalizePeerTargetID(rawPeerID), &restrict, parsed.Workspaces)
+				}
+			}
+			return
+		}
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	var body struct {
+		RestrictWorkspaces bool `json:"restrictWorkspaces"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	snap, err := s.hub.SetNodeWorkspaceRestriction(body.RestrictWorkspaces)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.invalidateSettingsTopoCache()
+	s.fleetRuntime().InvalidateStatus()
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (s *HTTPServer) handleGrantNodeWorkspaceOnce(w http.ResponseWriter, r *http.Request) {

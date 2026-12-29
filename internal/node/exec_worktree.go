@@ -16,6 +16,7 @@ type WorktreePrepareArgs struct {
 	TaskID         string `json:"taskId"`
 	WorkspaceID    string `json:"workspaceId,omitempty"`
 	Workdir        string `json:"workdir,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
 	Isolation      string `json:"isolation,omitempty"`
 	AutoWorktree   bool   `json:"autoWorktree,omitempty"`
 	ExplicitBranch string `json:"branch,omitempty"`
@@ -32,31 +33,34 @@ type WorktreePrepareResult struct {
 	BaseDir string `json:"baseDir,omitempty"`
 }
 type WorktreeCheckpointArgs struct {
-	TaskID       string `json:"taskId"`
-	Isolation    string `json:"isolation"`
-	WorkspaceID  string `json:"workspaceId,omitempty"`
-	Workdir      string `json:"workdir,omitempty"`
-	WorktreePath string `json:"worktreePath,omitempty"`
-	BaseRef      string `json:"baseRef,omitempty"`
+	TaskID         string `json:"taskId"`
+	Isolation      string `json:"isolation"`
+	WorkspaceID    string `json:"workspaceId,omitempty"`
+	Workdir        string `json:"workdir,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
+	WorktreePath   string `json:"worktreePath,omitempty"`
+	BaseRef        string `json:"baseRef,omitempty"`
 }
 type WorktreeCheckpointResult struct {
 	CheckpointRef string `json:"checkpointRef,omitempty"`
 }
 type WorktreeDiffArgs struct {
-	TaskID        string `json:"taskId"`
-	Isolation     string `json:"isolation"`
-	WorkspaceID   string `json:"workspaceId,omitempty"`
-	Workdir       string `json:"workdir,omitempty"`
-	WorktreePath  string `json:"worktreePath,omitempty"`
-	Branch        string `json:"branch,omitempty"`
-	BaseRef       string `json:"baseRef,omitempty"`
-	CheckpointRef string `json:"checkpointRef,omitempty"`
+	TaskID         string `json:"taskId"`
+	Isolation      string `json:"isolation"`
+	WorkspaceID    string `json:"workspaceId,omitempty"`
+	Workdir        string `json:"workdir,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
+	WorktreePath   string `json:"worktreePath,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	BaseRef        string `json:"baseRef,omitempty"`
+	CheckpointRef  string `json:"checkpointRef,omitempty"`
 }
 type WorktreeLandArgs struct {
 	TaskID         string `json:"taskId"`
 	Isolation      string `json:"isolation"`
 	WorkspaceID    string `json:"workspaceId,omitempty"`
 	Workdir        string `json:"workdir,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
 	WorktreePath   string `json:"worktreePath,omitempty"`
 	Branch         string `json:"branch,omitempty"`
 	BaseRef        string `json:"baseRef,omitempty"`
@@ -77,6 +81,7 @@ type WorktreeRollbackArgs struct {
 	Isolation      string `json:"isolation"`
 	WorkspaceID    string `json:"workspaceId,omitempty"`
 	Workdir        string `json:"workdir,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
 	WorktreePath   string `json:"worktreePath,omitempty"`
 	Branch         string `json:"branch,omitempty"`
 	BaseRef        string `json:"baseRef,omitempty"`
@@ -88,41 +93,45 @@ type WorktreeRollbackRPCResult struct {
 	State  worktree.LandStateUpdate `json:"state"`
 }
 type WorktreeRemoveArgs struct {
-	TaskID        string `json:"taskId,omitempty"`
-	Isolation     string `json:"isolation,omitempty"`
-	WorkspaceID   string `json:"workspaceId,omitempty"`
-	Workdir       string `json:"workdir,omitempty"`
-	WorktreePath  string `json:"worktreePath,omitempty"`
-	Branch        string `json:"branch,omitempty"`
-	BaseRef       string `json:"baseRef,omitempty"`
-	CheckpointRef string `json:"checkpointRef,omitempty"`
-	KeepBranch    bool   `json:"keepBranch,omitempty"`
+	TaskID         string `json:"taskId,omitempty"`
+	Isolation      string `json:"isolation,omitempty"`
+	WorkspaceID    string `json:"workspaceId,omitempty"`
+	Workdir        string `json:"workdir,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
+	WorktreePath   string `json:"worktreePath,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	BaseRef        string `json:"baseRef,omitempty"`
+	CheckpointRef  string `json:"checkpointRef,omitempty"`
+	KeepBranch     bool   `json:"keepBranch,omitempty"`
 }
 type WorktreeEnsureTargetArgs struct {
-	RippleID     string `json:"rippleId"`
-	WorkspaceID  string `json:"workspaceId,omitempty"`
-	Workdir      string `json:"workdir,omitempty"`
-	TargetBranch string `json:"targetBranch,omitempty"`
-	TitleOrGoal  string `json:"titleOrGoal,omitempty"`
-	AutoBranch   bool   `json:"autoBranch,omitempty"`
-	SetupCmd     string `json:"setupCmd,omitempty"`
+	RippleID       string `json:"rippleId"`
+	WorkspaceID    string `json:"workspaceId,omitempty"`
+	Workdir        string `json:"workdir,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
+	TargetBranch   string `json:"targetBranch,omitempty"`
+	TitleOrGoal    string `json:"titleOrGoal,omitempty"`
+	AutoBranch     bool   `json:"autoBranch,omitempty"`
+	SetupCmd       string `json:"setupCmd,omitempty"`
 }
 type WorktreeCleanupTargetArgs struct {
 	WorkspaceID        string `json:"workspaceId,omitempty"`
 	Workdir            string `json:"workdir,omitempty"`
+	PermissionMode     string `json:"permissionMode,omitempty"`
 	TargetWorktreePath string `json:"targetWorktreePath"`
 	TargetBranch       string `json:"targetBranch,omitempty"`
 	DeleteBranch       bool   `json:"deleteBranch,omitempty"`
 }
 type WorktreeInspectSpec struct {
-	TaskID        string `json:"taskId,omitempty"`
-	Isolation     string `json:"isolation,omitempty"`
-	WorkspaceID   string `json:"workspaceId,omitempty"`
-	Workdir       string `json:"workdir,omitempty"`
-	WorktreePath  string `json:"worktreePath,omitempty"`
-	Branch        string `json:"branch,omitempty"`
-	BaseRef       string `json:"baseRef,omitempty"`
-	CheckpointRef string `json:"checkpointRef,omitempty"`
+	TaskID         string `json:"taskId,omitempty"`
+	Isolation      string `json:"isolation,omitempty"`
+	WorkspaceID    string `json:"workspaceId,omitempty"`
+	Workdir        string `json:"workdir,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
+	WorktreePath   string `json:"worktreePath,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	BaseRef        string `json:"baseRef,omitempty"`
+	CheckpointRef  string `json:"checkpointRef,omitempty"`
 }
 type WorktreeListArgs struct {
 	Items          []WorktreeInspectSpec `json:"items,omitempty"`
@@ -171,7 +180,7 @@ func (a *Agent) worktreeStateDir() (string, error) {
 	}
 	return nodeScratchParentDir(filepath.Join("state", sanitizeTaskSegment(a.nodeID)))
 }
-func (a *Agent) resolveWorktreeBaseDir(workspaceID, workdir, taskID string, required bool) (string, error) {
+func (a *Agent) resolveWorktreeBaseDir(workspaceID, workdir, taskID, permMode string, required bool) (string, error) {
 	wsID, rawDir := strings.TrimSpace(workspaceID), strings.TrimSpace(workdir)
 	if wsID == "" && rawDir == "" {
 		if required {
@@ -179,7 +188,7 @@ func (a *Agent) resolveWorktreeBaseDir(workspaceID, workdir, taskID string, requ
 		}
 		return "", nil
 	}
-	dir, _, err := a.resolveTaskWorkdir(wsID, rawDir, taskID)
+	dir, _, err := a.resolveTaskWorkdirWithMode(wsID, rawDir, taskID, permMode)
 	if err != nil {
 		return "", err
 	}
@@ -221,7 +230,7 @@ func (a *Agent) rpcWorktreePrepare(ctx context.Context, raw json.RawMessage) Res
 	}
 	iso := strings.ToLower(strings.TrimSpace(args.Isolation))
 	requireBase := iso == worktree.IsolationWorktree || (iso == "" && args.AutoWorktree)
-	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, requireBase)
+	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, args.PermissionMode, requireBase)
 	if err != nil {
 		return nodeErrorResult(err)
 	}
@@ -243,7 +252,7 @@ func (a *Agent) rpcWorktreeCheckpoint(ctx context.Context, raw json.RawMessage) 
 	if err := a.validateManagedDirPath(stateDir, args.WorktreePath); err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
-	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, false)
+	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, args.PermissionMode, false)
 	if err != nil {
 		return nodeErrorResult(err)
 	}
@@ -265,7 +274,7 @@ func (a *Agent) rpcWorktreeDiff(ctx context.Context, raw json.RawMessage) Result
 	if err := a.validateManagedDirPath(stateDir, args.WorktreePath); err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
-	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, false)
+	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, args.PermissionMode, false)
 	if err != nil {
 		return nodeErrorResult(err)
 	}
@@ -292,7 +301,7 @@ func (a *Agent) rpcWorktreeLand(ctx context.Context, raw json.RawMessage) Result
 			return Result{OK: false, Error: fmt.Sprintf("targetDir %q is outside node managed worktree directory", args.TargetDir)}
 		}
 	}
-	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, false)
+	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, args.PermissionMode, false)
 	if err != nil {
 		return nodeErrorResult(err)
 	}
@@ -317,7 +326,7 @@ func (a *Agent) rpcWorktreeRollback(ctx context.Context, raw json.RawMessage) Re
 	if err := a.validateManagedDirPath(stateDir, args.WorktreePath); err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
-	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, false)
+	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, args.PermissionMode, false)
 	if err != nil {
 		return nodeErrorResult(err)
 	}
@@ -339,7 +348,7 @@ func (a *Agent) rpcWorktreeRemove(ctx context.Context, raw json.RawMessage) Resu
 	if err := a.validateManagedDirPath(stateDir, args.WorktreePath); err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
-	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, false)
+	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, args.PermissionMode, false)
 	if err != nil {
 		return nodeErrorResult(err)
 	}
@@ -365,7 +374,7 @@ func (a *Agent) rpcWorktreeEnsureTarget(ctx context.Context, raw json.RawMessage
 	if err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
-	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, "", true)
+	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, "", args.PermissionMode, true)
 	if err != nil {
 		return nodeErrorResult(err)
 	}
@@ -390,7 +399,7 @@ func (a *Agent) rpcWorktreeCleanupTarget(ctx context.Context, raw json.RawMessag
 	if !worktree.IsManagedWorktreePath(stateDir, args.TargetWorktreePath) {
 		return Result{OK: false, Error: fmt.Sprintf("targetWorktreePath %q is outside node managed worktree directory", args.TargetWorktreePath)}
 	}
-	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, "", false)
+	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, "", args.PermissionMode, false)
 	if err != nil {
 		return nodeErrorResult(err)
 	}
@@ -425,7 +434,7 @@ func (a *Agent) rpcWorktreeList(ctx context.Context, raw json.RawMessage) Result
 			}
 			knownPaths[worktree.EvalCleanPath(wtPath)] = true
 		}
-		baseDir, _ := a.resolveWorktreeBaseDir(spec.WorkspaceID, spec.Workdir, spec.TaskID, false)
+		baseDir, _ := a.resolveWorktreeBaseDir(spec.WorkspaceID, spec.Workdir, spec.TaskID, spec.PermissionMode, false)
 		st := WorktreeStatusItem{TaskID: spec.TaskID, Path: wtPath, Branch: strings.TrimSpace(spec.Branch), Kind: strings.ToLower(strings.TrimSpace(spec.Isolation))}
 		if wtPath != "" {
 			if info, statErr := os.Stat(wtPath); statErr == nil && info.IsDir() {

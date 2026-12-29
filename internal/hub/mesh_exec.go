@@ -1,8 +1,10 @@
 package hub
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/execplane"
+	"cmp"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
@@ -62,6 +64,22 @@ func (h *Hub) UpdateDeviceMeshCapabilityWorkspaces(deviceID string, workspaces [
 	st.mu.Lock()
 	if cur, ok := st.meshDeviceCaps[id]; ok {
 		cur.Workspaces = append([]execplane.WorkspaceCap(nil), workspaces...)
+		st.meshDeviceCaps[id] = cur
+	}
+	st.mu.Unlock()
+}
+func (h *Hub) UpdateDeviceMeshCapabilityRestriction(deviceID string, restrictWorkspaces bool) {
+	if h == nil {
+		return
+	}
+	id := strings.ToLower(strings.TrimSpace(deviceID))
+	if id == "" {
+		return
+	}
+	st := h.execPlaneState()
+	st.mu.Lock()
+	if cur, ok := st.meshDeviceCaps[id]; ok {
+		cur.RestrictWorkspaces = restrictWorkspaces
 		st.meshDeviceCaps[id] = cur
 	}
 	st.mu.Unlock()
@@ -183,6 +201,26 @@ func (h *Hub) RunRemoteShell(ctx context.Context, deviceID string, req execplane
 					}
 				}
 			}
+			if cwd := strings.TrimSpace(req.Cwd); cwd != "" && strings.EqualFold(strings.TrimSpace(req.PermissionMode), config.PermissionModeAsk) {
+				chkRes, chkErr := CallMeshProjectRPC(ctx, mn, peerID, "workspace_check", map[string]any{
+					"path":           cwd,
+					"perm":           node.PermExec,
+					"permissionMode": config.PermissionModeAsk,
+					"consume":        true,
+				}, 5*time.Second)
+				if chkErr == nil && chkRes != nil && !chkRes.OK {
+					if strings.TrimSpace(chkRes.ErrorCode) == protocol.ErrCodeWorkspaceNotAuthorized {
+						wsErr := &protocol.WorkspaceNotAuthorizedError{
+							Path:    cmp.Or(strings.TrimSpace(chkRes.ErrorPath), cwd),
+							Message: strings.TrimSpace(chkRes.Error),
+						}
+						return nil, fmt.Errorf("%w: %w", ErrMeshPolicyDenied, wsErr)
+					}
+					if msg := strings.TrimSpace(chkRes.Error); msg != "" {
+						return nil, fmt.Errorf("%w: %s", ErrMeshPolicyDenied, msg)
+					}
+				}
+			}
 			mx := execplane.NewMeshRemoteExecutor(id, peerID, mn, nil)
 			res, err := mx.RunShell(ctx, req)
 			if err != nil {
@@ -191,7 +229,11 @@ func (h *Hub) RunRemoteShell(ctx context.Context, deviceID string, req execplane
 					// over StreamProjectRPC to distinguish workspace_not_authorized
 					// from revocation / client_only / missing PermExec / symlink escape.
 					if cwd := strings.TrimSpace(req.Cwd); cwd != "" && (strings.Contains(lower, "mesh ssh handshake") || strings.Contains(lower, "unable to authenticate") || errors.Is(err, mesh.ErrSSHUnauthorized)) {
-						chkRes, chkErr := CallMeshProjectRPC(ctx, mn, peerID, "workspace_check", map[string]any{"path": cwd, "perm": node.PermExec}, 5*time.Second)
+						chkArgs := map[string]any{"path": cwd, "perm": node.PermExec}
+						if pm := strings.TrimSpace(req.PermissionMode); pm != "" {
+							chkArgs["permissionMode"] = pm
+						}
+						chkRes, chkErr := CallMeshProjectRPC(ctx, mn, peerID, "workspace_check", chkArgs, 5*time.Second)
 						if chkErr == nil && chkRes != nil && !chkRes.OK && strings.TrimSpace(chkRes.ErrorCode) == protocol.ErrCodeWorkspaceNotAuthorized {
 							wsErr := &protocol.WorkspaceNotAuthorizedError{
 								Path:    strings.TrimSpace(chkRes.ErrorPath),
