@@ -481,7 +481,30 @@ private fun CollabEntryPill(
 }
 @Composable internal fun ChatMessageList(store: PebbleStore, botId: String, bot: ai.pebble.android.data.BotStatus?, index: Int, botName: String, pal: ai.pebble.android.ui.theme.BotAccent, inDesktopSidebar: Boolean, compact: Boolean, listState: androidx.compose.foundation.lazy.LazyListState, timelineEntries: List<TimelineEntry>, botApprovals: List<ai.pebble.android.data.PendingApproval>, botQuestions: List<ai.pebble.android.data.PendingQuestion>, botSecrets: List<ai.pebble.android.data.PendingSecretRequest> = emptyList(), sendErr: String, isEmptyMessages: Boolean, isSyncingMessages: Boolean = false, showSyncIndicator: Boolean = false, onCollabClick: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onOpenStageRef: (ai.pebble.android.data.StageRef) -> Unit = {}, onOpenDesktop: ((String, String?) -> Unit)? = null, onReplyMessage: ((ChatMessage, String?) -> Unit)? = null, onForwardMessage: ((ChatMessage) -> Unit)? = null, onSelectTextMessage: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, onRetryFailedMessage: ((ChatMessage) -> Unit)? = null, onDeleteFailedMessage: ((ChatMessage) -> Unit)? = null, onDismissKeyboard: (() -> Unit)? = null, highlightEntryId: String? = null, highlightAlpha: () -> Float = { 0f }, bottomContentPadding: androidx.compose.ui.unit.Dp = 128.dp, onLayoutSettled: () -> Unit = {}, onQueueError: (String) -> Unit = {}) {
     val p = LocalPalette.current
+    val scope = rememberCoroutineScope()
     val expandedBubbleIds = store.expandedBubbleIds
+    val onSteerQueuedMessage: (ChatMessage) -> Unit = remember(store, botId, scope, onQueueError) {
+        { target ->
+            val qid = target.queueItemId ?: 0L
+            if (qid > 0L) {
+                scope.launch {
+                    runCatching { store.steerBotQueueItem(botId, qid) }
+                        .onFailure { onQueueError(it.message ?: store.t("sendFailed")) }
+                }
+            }
+        }
+    }
+    val onDeleteQueuedMessage: (ChatMessage) -> Unit = remember(store, botId, scope, onQueueError) {
+        { target ->
+            val qid = target.queueItemId ?: 0L
+            if (qid > 0L) {
+                scope.launch {
+                    runCatching { store.deleteBotQueueItem(botId, qid) }
+                        .onFailure { onQueueError(it.message ?: store.t("sendFailed")) }
+                }
+            }
+        }
+    }
     val stageTaskIds = remember(timelineEntries) {
         var set: HashSet<String>? = null
         for (i in timelineEntries.indices) {
@@ -568,7 +591,7 @@ private fun CollabEntryPill(
                 if (entry.showStamp) { Text(text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) }, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = Modifier .fillMaxWidth() .padding(top = 6.dp, bottom = 2.dp)) }
                 when (entry) {
                     is TimelineEntry.Collab -> { CollabEntryPill(store = store, entry = entry, onCollabClick = onCollabClick) }
-                    is TimelineEntry.Message -> { val msgId = entry.msg.id; val expandKey = entry.id; val toggleExpanded: () -> Unit = remember(expandedBubbleIds, expandKey) { { if (expandedBubbleIds[expandKey] == true) expandedBubbleIds.remove(expandKey) else expandedBubbleIds[expandKey] = true } }; MessageBubble(store = store, msg = entry.msg, soft = pal.bubbleBg, bubbleText = pal.bubbleText, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.collabInk, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, hasLaterTurn = lastTurnIndex > idx, isBotBusy = isBotBusy, userStatus = if (entry.msg.role == "user") userMsgStatuses[msgId] else null, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop, onReply = onReplyMessage, onForward = onForwardMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage, onRetryFailed = onRetryFailedMessage, onDeleteFailed = onDeleteFailedMessage, collabInk = pal.collabInk, isBodyExpanded = expandedBubbleIds[expandKey] == true, onToggleBodyExpanded = toggleExpanded) }
+                    is TimelineEntry.Message -> { val msgId = entry.msg.id; val expandKey = entry.id; val toggleExpanded: () -> Unit = remember(expandedBubbleIds, expandKey) { { if (expandedBubbleIds[expandKey] == true) expandedBubbleIds.remove(expandKey) else expandedBubbleIds[expandKey] = true } }; MessageBubble(store = store, msg = entry.msg, soft = pal.bubbleBg, bubbleText = pal.bubbleText, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.collabInk, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, hasLaterTurn = lastTurnIndex > idx, isBotBusy = isBotBusy, supportsSteer = bot?.supportsSteer == true, userStatus = if (entry.msg.role == "user") userMsgStatuses[msgId] else null, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop, onReply = onReplyMessage, onForward = onForwardMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage, onRetryFailed = onRetryFailedMessage, onDeleteFailed = onDeleteFailedMessage, onSteerQueued = onSteerQueuedMessage, onDeleteQueued = onDeleteQueuedMessage, collabInk = pal.collabInk, isBodyExpanded = expandedBubbleIds[expandKey] == true, onToggleBodyExpanded = toggleExpanded) }
                 }
             }
         }
@@ -581,7 +604,7 @@ private fun CollabEntryPill(
                     if (entry.showStamp) { Text(text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) }, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = Modifier .fillMaxWidth() .padding(top = 6.dp, bottom = 2.dp)) }
                     when (entry) {
                         is TimelineEntry.Collab -> { CollabEntryPill(store = store, entry = entry, onCollabClick = onCollabClick) }
-                        is TimelineEntry.Message -> { val msgId = entry.msg.id; val expandKey = entry.id; val toggleExpanded: () -> Unit = remember(expandedBubbleIds, expandKey) { { if (expandedBubbleIds[expandKey] == true) expandedBubbleIds.remove(expandKey) else expandedBubbleIds[expandKey] = true } }; MessageBubble(store = store, msg = entry.msg, soft = pal.bubbleBg, bubbleText = pal.bubbleText, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.collabInk, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, hasLaterTurn = lastTurnIndex > globalIdx, isBotBusy = isBotBusy, userStatus = if (entry.msg.role == "user") userMsgStatuses[msgId] else null, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop, onReply = onReplyMessage, onForward = onForwardMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage, onRetryFailed = onRetryFailedMessage, onDeleteFailed = onDeleteFailedMessage, collabInk = pal.collabInk, isBodyExpanded = expandedBubbleIds[expandKey] == true, onToggleBodyExpanded = toggleExpanded) }
+                        is TimelineEntry.Message -> { val msgId = entry.msg.id; val expandKey = entry.id; val toggleExpanded: () -> Unit = remember(expandedBubbleIds, expandKey) { { if (expandedBubbleIds[expandKey] == true) expandedBubbleIds.remove(expandKey) else expandedBubbleIds[expandKey] = true } }; MessageBubble(store = store, msg = entry.msg, soft = pal.bubbleBg, bubbleText = pal.bubbleText, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.collabInk, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, hasLaterTurn = lastTurnIndex > globalIdx, isBotBusy = isBotBusy, supportsSteer = bot?.supportsSteer == true, userStatus = if (entry.msg.role == "user") userMsgStatuses[msgId] else null, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop, onReply = onReplyMessage, onForward = onForwardMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage, onRetryFailed = onRetryFailedMessage, onDeleteFailed = onDeleteFailedMessage, onSteerQueued = onSteerQueuedMessage, onDeleteQueued = onDeleteQueuedMessage, collabInk = pal.collabInk, isBodyExpanded = expandedBubbleIds[expandKey] == true, onToggleBodyExpanded = toggleExpanded) }
                     }
                 }
             }

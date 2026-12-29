@@ -307,6 +307,7 @@ data class OutboxBotEntry(
     val queueItemId: Long? = null,
     val serverMsgId: String? = null,
     val appliedMode: String? = null,
+    val seenInServerQueue: Boolean = false,
 ) {
     val localMessageId: String get() = localMessageIdFor(clientMsgId)
 
@@ -323,6 +324,7 @@ data class OutboxBotEntry(
         sendStatus = status,
         sendError = if (status.isAccepted) null else error,
         appliedMode = appliedMode,
+        queueItemId = if (status == MessageSendStatus.ACCEPTED_QUEUED) queueItemId else null,
     )
 }
 
@@ -341,6 +343,7 @@ data class OutboxTaskEntry(
     val error: String? = null,
     val queueItemId: Long? = null,
     val appliedMode: String? = null,
+    val seenInServerQueue: Boolean = false,
 ) {
     val localMessageId: String get() = localMessageIdFor(clientMsgId)
 }
@@ -503,6 +506,302 @@ internal fun filterUnpersistedTaskQueuedItems(
     }
 }
 
+internal data class BotQueueSyncResult(
+    val updatedOutbox: List<OutboxBotEntry>,
+    val retiredEntries: List<OutboxBotEntry>,
+    val changed: Boolean,
+)
+
+internal fun syncBotOutboxWithServerQueue(
+    outboxEntries: List<OutboxBotEntry>,
+    queuedItems: List<QueuedItem>,
+): BotQueueSyncResult {
+    if (outboxEntries.isEmpty()) return BotQueueSyncResult(emptyList(), emptyList(), false)
+    val queueClientIds = HashSet<String>(queuedItems.size * 2)
+    val queueItemIds = HashSet<Long>(queuedItems.size * 2)
+    val queueTextByCid = HashMap<String, String>(queuedItems.size * 2)
+    val queueTextById = HashMap<Long, String>(queuedItems.size * 2)
+    val queueModeByCid = HashMap<String, String>(queuedItems.size * 2)
+    val queueModeById = HashMap<Long, String>(queuedItems.size * 2)
+    for (q in queuedItems) {
+        if (!q.isUserItem) continue
+        val cid = q.clientMsgId?.trim().orEmpty()
+        if (cid.isNotEmpty()) {
+            queueClientIds.add(cid)
+            if (q.text.isNotEmpty()) queueTextByCid[cid] = q.text
+            if (q.mode.isNotBlank()) queueModeByCid[cid] = q.mode
+        }
+        if (q.id > 0L) {
+            queueItemIds.add(q.id)
+            if (q.text.isNotEmpty()) queueTextById[q.id] = q.text
+            if (q.mode.isNotBlank()) queueModeById[q.id] = q.mode
+        }
+    }
+    val kept = ArrayList<OutboxBotEntry>(outboxEntries.size)
+    val retired = ArrayList<OutboxBotEntry>()
+    var changed = false
+    for (entry in outboxEntries) {
+        val qid = entry.queueItemId
+        val inQueueByCid = entry.clientMsgId in queueClientIds
+        val inQueueById = qid != null && qid > 0L && qid in queueItemIds
+        val inServerQueue = inQueueByCid || inQueueById
+        if (entry.status == MessageSendStatus.SENDING) {
+            if (inServerQueue && !entry.seenInServerQueue) {
+                kept.add(entry.copy(seenInServerQueue = true))
+                changed = true
+            } else {
+                kept.add(entry)
+            }
+            continue
+        }
+        if (entry.status != MessageSendStatus.ACCEPTED_QUEUED) {
+            kept.add(entry)
+            continue
+        }
+        if (inServerQueue) {
+            val serverText = queueTextByCid[entry.clientMsgId] ?: qid?.let { queueTextById[it] }
+            val serverMode = queueModeByCid[entry.clientMsgId] ?: qid?.let { queueModeById[it] }
+            val resolvedMode = when (serverMode?.trim()?.lowercase()) {
+                "queued_front" -> "queued_front"
+                "queue", "queued" -> "queued"
+                else -> entry.appliedMode
+            }
+            val nextEntry = entry.copy(
+                seenInServerQueue = true,
+                text = serverText ?: entry.text,
+                appliedMode = resolvedMode,
+            )
+            if (nextEntry != entry) changed = true
+            kept.add(nextEntry)
+        } else if (entry.seenInServerQueue) {
+            retired.add(entry)
+            changed = true
+        } else {
+            kept.add(entry)
+        }
+    }
+    return BotQueueSyncResult(
+        updatedOutbox = if (changed) kept else outboxEntries,
+        retiredEntries = retired,
+        changed = changed,
+    )
+}
+
+internal data class TaskQueueSyncResult(
+    val updatedOutbox: List<OutboxTaskEntry>,
+    val retiredEntries: List<OutboxTaskEntry>,
+    val changed: Boolean,
+)
+
+internal fun syncTaskOutboxWithServerQueue(
+    outboxEntries: List<OutboxTaskEntry>,
+    queuedItems: List<QueuedItem>,
+): TaskQueueSyncResult {
+    if (outboxEntries.isEmpty()) return TaskQueueSyncResult(emptyList(), emptyList(), false)
+    val queueClientIds = HashSet<String>(queuedItems.size * 2)
+    val queueItemIds = HashSet<Long>(queuedItems.size * 2)
+    val queueTextByCid = HashMap<String, String>(queuedItems.size * 2)
+    val queueTextById = HashMap<Long, String>(queuedItems.size * 2)
+    val queueModeByCid = HashMap<String, String>(queuedItems.size * 2)
+    val queueModeById = HashMap<Long, String>(queuedItems.size * 2)
+    for (q in queuedItems) {
+        if (!q.isUserItem) continue
+        val cid = q.clientMsgId?.trim().orEmpty()
+        if (cid.isNotEmpty()) {
+            queueClientIds.add(cid)
+            if (q.text.isNotEmpty()) queueTextByCid[cid] = q.text
+            if (q.mode.isNotBlank()) queueModeByCid[cid] = q.mode
+        }
+        if (q.id > 0L) {
+            queueItemIds.add(q.id)
+            if (q.text.isNotEmpty()) queueTextById[q.id] = q.text
+            if (q.mode.isNotBlank()) queueModeById[q.id] = q.mode
+        }
+    }
+    val kept = ArrayList<OutboxTaskEntry>(outboxEntries.size)
+    val retired = ArrayList<OutboxTaskEntry>()
+    var changed = false
+    for (entry in outboxEntries) {
+        val qid = entry.queueItemId
+        val inQueueByCid = entry.clientMsgId in queueClientIds
+        val inQueueById = qid != null && qid > 0L && qid in queueItemIds
+        val inServerQueue = inQueueByCid || inQueueById
+        if (entry.status == MessageSendStatus.SENDING) {
+            if (inServerQueue && !entry.seenInServerQueue) {
+                kept.add(entry.copy(seenInServerQueue = true))
+                changed = true
+            } else {
+                kept.add(entry)
+            }
+            continue
+        }
+        if (entry.status != MessageSendStatus.ACCEPTED_QUEUED) {
+            kept.add(entry)
+            continue
+        }
+        if (inServerQueue) {
+            val serverText = queueTextByCid[entry.clientMsgId] ?: qid?.let { queueTextById[it] }
+            val serverMode = queueModeByCid[entry.clientMsgId] ?: qid?.let { queueModeById[it] }
+            val resolvedMode = when (serverMode?.trim()?.lowercase()) {
+                "queued_front" -> "queued_front"
+                "queue", "queued" -> "queued"
+                else -> entry.appliedMode
+            }
+            val nextEntry = entry.copy(
+                seenInServerQueue = true,
+                text = serverText ?: entry.text,
+                appliedMode = resolvedMode,
+            )
+            if (nextEntry != entry) changed = true
+            kept.add(nextEntry)
+        } else if (entry.seenInServerQueue) {
+            retired.add(entry)
+            changed = true
+        } else {
+            kept.add(entry)
+        }
+    }
+    return TaskQueueSyncResult(
+        updatedOutbox = if (changed) kept else outboxEntries,
+        retiredEntries = retired,
+        changed = changed,
+    )
+}
+
+internal fun updateBotOutboxTextByQueueId(
+    entries: List<OutboxBotEntry>,
+    scope: String,
+    botId: String,
+    itemId: Long,
+    clientMsgId: String? = null,
+    newText: String,
+): List<OutboxBotEntry> {
+    if (entries.isEmpty() || botId.isBlank()) return entries
+    val cid = clientMsgId?.trim().orEmpty()
+    var changed = false
+    val out = entries.map { e ->
+        val matches = e.scope == scope && e.botId == botId &&
+            ((itemId > 0L && e.queueItemId == itemId) || (cid.isNotEmpty() && e.clientMsgId == cid))
+        if (matches && e.text != newText) {
+            changed = true
+            e.copy(text = newText)
+        } else {
+            e
+        }
+    }
+    return if (changed) out else entries
+}
+
+internal fun updateTaskOutboxTextByQueueId(
+    entries: List<OutboxTaskEntry>,
+    scope: String,
+    taskId: String,
+    itemId: Long,
+    clientMsgId: String? = null,
+    newText: String,
+): List<OutboxTaskEntry> {
+    if (entries.isEmpty() || taskId.isBlank()) return entries
+    val cid = clientMsgId?.trim().orEmpty()
+    var changed = false
+    val out = entries.map { e ->
+        val matches = e.scope == scope && e.taskId == taskId &&
+            ((itemId > 0L && e.queueItemId == itemId) || (cid.isNotEmpty() && e.clientMsgId == cid))
+        if (matches && e.text != newText) {
+            changed = true
+            e.copy(text = newText)
+        } else {
+            e
+        }
+    }
+    return if (changed) out else entries
+}
+
+internal fun updateBotOutboxAppliedModeByQueueId(
+    entries: List<OutboxBotEntry>,
+    scope: String,
+    botId: String,
+    itemId: Long,
+    clientMsgId: String? = null,
+    appliedMode: String,
+): List<OutboxBotEntry> {
+    if (entries.isEmpty() || botId.isBlank()) return entries
+    val cid = clientMsgId?.trim().orEmpty()
+    var changed = false
+    val out = entries.map { e ->
+        val matches = e.scope == scope && e.botId == botId &&
+            ((itemId > 0L && e.queueItemId == itemId) || (cid.isNotEmpty() && e.clientMsgId == cid))
+        if (matches && e.appliedMode != appliedMode) {
+            changed = true
+            e.copy(appliedMode = appliedMode)
+        } else {
+            e
+        }
+    }
+    return if (changed) out else entries
+}
+
+internal fun updateTaskOutboxAppliedModeByQueueId(
+    entries: List<OutboxTaskEntry>,
+    scope: String,
+    taskId: String,
+    itemId: Long,
+    clientMsgId: String? = null,
+    appliedMode: String,
+): List<OutboxTaskEntry> {
+    if (entries.isEmpty() || taskId.isBlank()) return entries
+    val cid = clientMsgId?.trim().orEmpty()
+    var changed = false
+    val out = entries.map { e ->
+        val matches = e.scope == scope && e.taskId == taskId &&
+            ((itemId > 0L && e.queueItemId == itemId) || (cid.isNotEmpty() && e.clientMsgId == cid))
+        if (matches && e.appliedMode != appliedMode) {
+            changed = true
+            e.copy(appliedMode = appliedMode)
+        } else {
+            e
+        }
+    }
+    return if (changed) out else entries
+}
+
+internal fun retireBotOutboxEntriesByQueueId(
+    entries: List<OutboxBotEntry>,
+    scope: String,
+    botId: String,
+    itemId: Long,
+    clientMsgId: String? = null,
+): Pair<List<OutboxBotEntry>, List<OutboxBotEntry>> {
+    if (entries.isEmpty() || botId.isBlank()) return entries to emptyList()
+    val cid = clientMsgId?.trim().orEmpty()
+    val kept = ArrayList<OutboxBotEntry>(entries.size)
+    val removed = ArrayList<OutboxBotEntry>()
+    for (e in entries) {
+        val matches = e.scope == scope && e.botId == botId &&
+            ((itemId > 0L && e.queueItemId == itemId) || (cid.isNotEmpty() && e.clientMsgId == cid))
+        if (matches) removed.add(e) else kept.add(e)
+    }
+    return (if (removed.isEmpty()) entries else kept) to removed
+}
+
+internal fun retireTaskOutboxEntriesByQueueId(
+    entries: List<OutboxTaskEntry>,
+    scope: String,
+    taskId: String,
+    itemId: Long,
+    clientMsgId: String? = null,
+): Pair<List<OutboxTaskEntry>, List<OutboxTaskEntry>> {
+    if (entries.isEmpty() || taskId.isBlank()) return entries to emptyList()
+    val cid = clientMsgId?.trim().orEmpty()
+    val kept = ArrayList<OutboxTaskEntry>(entries.size)
+    val removed = ArrayList<OutboxTaskEntry>()
+    for (e in entries) {
+        val matches = e.scope == scope && e.taskId == taskId &&
+            ((itemId > 0L && e.queueItemId == itemId) || (cid.isNotEmpty() && e.clientMsgId == cid))
+        if (matches) removed.add(e) else kept.add(e)
+    }
+    return (if (removed.isEmpty()) entries else kept) to removed
+}
+
 internal fun projectBotMessages(
     durable: List<ChatMessage>,
     queuedItems: List<QueuedItem>,
@@ -530,6 +829,7 @@ internal fun projectBotMessages(
         if (entry.clientMsgId in trayClientIds) return@filter false
         val qid = entry.queueItemId
         if (qid != null && qid > 0L && qid in trayQueueIds) return@filter false
+        if (entry.status == MessageSendStatus.ACCEPTED_QUEUED && entry.seenInServerQueue) return@filter false
         true
     }
     if (visibleOutbox.isEmpty()) return durable
@@ -569,6 +869,7 @@ internal fun projectTaskOutboxEntries(
         if (entry.clientMsgId in trayClientIds) return@filter false
         val qid = entry.queueItemId
         if (qid != null && qid > 0L && qid in trayQueueIds) return@filter false
+        if (entry.status == MessageSendStatus.ACCEPTED_QUEUED && entry.seenInServerQueue) return@filter false
         true
     }
 }

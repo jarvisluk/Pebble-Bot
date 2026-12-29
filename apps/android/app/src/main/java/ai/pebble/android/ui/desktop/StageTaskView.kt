@@ -307,7 +307,14 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                             onFireWakeupNow = { id -> store.fireWakeupNow(id, "task", task.id) },
                             onCancelWakeup = { id -> store.cancelWakeup(id, "task", task.id) },
                             onResume = { val updated = store.resumeTaskQueue(task.id); fallbackTask = updated; refreshEventsIncremental() },
-                            onSteerItem = { itemId -> val updated = store.steerTaskQueueItem(task.id, itemId); fallbackTask = updated; refreshEventsIncremental() },
+                            onSteerItem = { itemId ->
+                                val updated = store.steerTaskQueueItem(task.id, itemId)
+                                fallbackTask = updated
+                                refreshEventsIncremental()
+                                val stayedQueuedFront = updated.appliedMode?.trim()?.lowercase() == "queued_front" ||
+                                    updated.queuedItems.orEmpty().any { it.id == itemId && it.mode == "queued_front" }
+                                if (stayedQueuedFront) "queued_front" else updated.appliedMode
+                            },
                             onEditItem = { itemId, text -> val updated = store.updateTaskQueueItem(task.id, itemId, text); fallbackTask = updated },
                             onDeleteItem = { itemId -> val updated = store.deleteTaskQueueItem(task.id, itemId); fallbackTask = updated },
                             onError = { err = it },

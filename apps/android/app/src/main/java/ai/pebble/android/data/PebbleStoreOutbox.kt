@@ -146,17 +146,10 @@ internal fun PebbleStore.acceptedPendingIds(botId: String): Pair<Set<String>, Se
 internal fun PebbleStore.retireBotOutboxByQueueId(botId: String, itemId: Long, clientMsgId: String? = null) {
     if (botId.isBlank()) return
     val scopeKey = currentOutboxScope()
-    val cid = clientMsgId?.trim().orEmpty()
-    val removed = ArrayList<OutboxBotEntry>()
-    val it = outboxBotEntries.iterator()
-    while (it.hasNext()) {
-        val e = it.next()
-        if (e.scope == scopeKey && e.botId == botId && ((itemId > 0L && e.queueItemId == itemId) || (cid.isNotEmpty() && e.clientMsgId == cid))) {
-            removed.add(e)
-            it.remove()
-        }
-    }
+    val (kept, removed) = retireBotOutboxEntriesByQueueId(outboxBotEntries, scopeKey, botId, itemId, clientMsgId)
     if (removed.isNotEmpty()) {
+        outboxBotEntries.clear()
+        outboxBotEntries.addAll(kept)
         removed.forEach { cleanupOutboxAttachmentsAsync(it.attachments) }
         projectBotOutboxForActiveScope()
         persistOutboxAsync()
@@ -166,18 +159,59 @@ internal fun PebbleStore.retireBotOutboxByQueueId(botId: String, itemId: Long, c
 internal fun PebbleStore.retireTaskOutboxByQueueId(taskId: String, itemId: Long, clientMsgId: String? = null) {
     if (taskId.isBlank()) return
     val scopeKey = currentOutboxScope()
-    val cid = clientMsgId?.trim().orEmpty()
-    val removed = ArrayList<OutboxTaskEntry>()
-    val it = outboxTaskEntries.iterator()
-    while (it.hasNext()) {
-        val e = it.next()
-        if (e.scope == scopeKey && e.taskId == taskId && ((itemId > 0L && e.queueItemId == itemId) || (cid.isNotEmpty() && e.clientMsgId == cid))) {
-            removed.add(e)
-            it.remove()
-        }
-    }
+    val (kept, removed) = retireTaskOutboxEntriesByQueueId(outboxTaskEntries, scopeKey, taskId, itemId, clientMsgId)
     if (removed.isNotEmpty()) {
+        outboxTaskEntries.clear()
+        outboxTaskEntries.addAll(kept)
         removed.forEach { cleanupOutboxAttachmentsAsync(it.attachments) }
+        projectTaskOutboxForActiveScope()
+        persistOutboxAsync()
+    }
+}
+
+internal fun PebbleStore.updateBotOutboxTextByQueueId(botId: String, itemId: Long, clientMsgId: String? = null, newText: String) {
+    if (botId.isBlank()) return
+    val scopeKey = currentOutboxScope()
+    val updated = updateBotOutboxTextByQueueId(outboxBotEntries, scopeKey, botId, itemId, clientMsgId, newText)
+    if (updated !== outboxBotEntries) {
+        outboxBotEntries.clear()
+        outboxBotEntries.addAll(updated)
+        projectBotOutboxForActiveScope()
+        persistOutboxAsync()
+    }
+}
+
+internal fun PebbleStore.updateTaskOutboxTextByQueueId(taskId: String, itemId: Long, clientMsgId: String? = null, newText: String) {
+    if (taskId.isBlank()) return
+    val scopeKey = currentOutboxScope()
+    val updated = updateTaskOutboxTextByQueueId(outboxTaskEntries, scopeKey, taskId, itemId, clientMsgId, newText)
+    if (updated !== outboxTaskEntries) {
+        outboxTaskEntries.clear()
+        outboxTaskEntries.addAll(updated)
+        projectTaskOutboxForActiveScope()
+        persistOutboxAsync()
+    }
+}
+
+internal fun PebbleStore.updateBotOutboxAppliedModeByQueueId(botId: String, itemId: Long, clientMsgId: String? = null, appliedMode: String) {
+    if (botId.isBlank()) return
+    val scopeKey = currentOutboxScope()
+    val updated = updateBotOutboxAppliedModeByQueueId(outboxBotEntries, scopeKey, botId, itemId, clientMsgId, appliedMode)
+    if (updated !== outboxBotEntries) {
+        outboxBotEntries.clear()
+        outboxBotEntries.addAll(updated)
+        projectBotOutboxForActiveScope()
+        persistOutboxAsync()
+    }
+}
+
+internal fun PebbleStore.updateTaskOutboxAppliedModeByQueueId(taskId: String, itemId: Long, clientMsgId: String? = null, appliedMode: String) {
+    if (taskId.isBlank()) return
+    val scopeKey = currentOutboxScope()
+    val updated = updateTaskOutboxAppliedModeByQueueId(outboxTaskEntries, scopeKey, taskId, itemId, clientMsgId, appliedMode)
+    if (updated !== outboxTaskEntries) {
+        outboxTaskEntries.clear()
+        outboxTaskEntries.addAll(updated)
         projectTaskOutboxForActiveScope()
         persistOutboxAsync()
     }
@@ -281,8 +315,57 @@ internal fun PebbleStore.resolveBotOutboxByClientMsgId(
 }
 
 internal fun PebbleStore.resolveBotOutboxFromQueuedItems(botId: String, queuedItems: List<QueuedItem>?) {
-    // Durable-only retirement: bot_status.queuedItems NEVER destroys in-memory outbox entries.
-    // Pure view projection reads (msgs[botId], queuedItems, botOutbox[botId]) directly.
+    if (botId.isBlank()) return
+    val scopeKey = currentOutboxScope()
+    val matching = outboxBotEntries.filter { it.scope == scopeKey && it.botId == botId }
+    if (matching.isEmpty()) return
+    val res = syncBotOutboxWithServerQueue(matching, queuedItems.orEmpty())
+    if (!res.changed) return
+    val updatedByCid = res.updatedOutbox.associateBy { it.clientMsgId }
+    val retiredIds = res.retiredEntries.mapTo(HashSet()) { it.clientMsgId }
+    val nextAll = ArrayList<OutboxBotEntry>(outboxBotEntries.size)
+    for (e in outboxBotEntries) {
+        if (e.scope == scopeKey && e.botId == botId) {
+            if (e.clientMsgId in retiredIds) continue
+            nextAll.add(updatedByCid[e.clientMsgId] ?: e)
+        } else {
+            nextAll.add(e)
+        }
+    }
+    outboxBotEntries.clear()
+    outboxBotEntries.addAll(nextAll)
+    res.retiredEntries.forEach { cleanupOutboxAttachmentsAsync(it.attachments) }
+    projectBotOutboxForActiveScope()
+    if (res.retiredEntries.isNotEmpty()) {
+        persistOutboxAsync()
+    }
+}
+
+internal fun PebbleStore.syncTaskOutboxFromServerQueue(taskId: String, queuedItems: List<QueuedItem>?) {
+    if (taskId.isBlank()) return
+    val scopeKey = currentOutboxScope()
+    val matching = outboxTaskEntries.filter { it.scope == scopeKey && it.taskId == taskId }
+    if (matching.isEmpty()) return
+    val res = syncTaskOutboxWithServerQueue(matching, queuedItems.orEmpty())
+    if (!res.changed) return
+    val updatedByCid = res.updatedOutbox.associateBy { it.clientMsgId }
+    val retiredIds = res.retiredEntries.mapTo(HashSet()) { it.clientMsgId }
+    val nextAll = ArrayList<OutboxTaskEntry>(outboxTaskEntries.size)
+    for (e in outboxTaskEntries) {
+        if (e.scope == scopeKey && e.taskId == taskId) {
+            if (e.clientMsgId in retiredIds) continue
+            nextAll.add(updatedByCid[e.clientMsgId] ?: e)
+        } else {
+            nextAll.add(e)
+        }
+    }
+    outboxTaskEntries.clear()
+    outboxTaskEntries.addAll(nextAll)
+    res.retiredEntries.forEach { cleanupOutboxAttachmentsAsync(it.attachments) }
+    projectTaskOutboxForActiveScope()
+    if (res.retiredEntries.isNotEmpty()) {
+        persistOutboxAsync()
+    }
 }
 
 internal fun PebbleStore.removeBotOutboxForBot(botId: String) {
@@ -631,6 +714,11 @@ private suspend fun PebbleStore.executeBotOutboxSend(
                     error = null,
                 )
             }
+            if (currentOutboxScope() == scopeKey) {
+                botById(botId)?.let { curBot ->
+                    resolveBotOutboxFromQueuedItems(botId, curBot.queuedItems)
+                }
+            }
             projectBotOutboxForActiveScope()
             persistOutboxAsync()
             return
@@ -895,6 +983,9 @@ private suspend fun PebbleStore.executeTaskOutboxSend(
                     appliedMode = taskAppliedMode ?: "queued",
                     error = null,
                 )
+            }
+            if (currentOutboxScope() == scopeKey) {
+                syncTaskOutboxFromServerQueue(taskId, updatedTask.queuedItems)
             }
             projectTaskOutboxForActiveScope()
             persistOutboxAsync()

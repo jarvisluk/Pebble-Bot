@@ -72,8 +72,30 @@ private fun wakeupStatusLabel(store: PebbleStore, wakeup: DeferredWakeup, nowMs:
     }
     return store.t("wakeupReadyQueued")
 }
-@Composable internal fun QueuedTray(store: PebbleStore, items: List<QueuedItem>, queuedCount: Int, queueHeld: Boolean, running: Boolean, supportsSteer: Boolean, pal: BotAccent, inSidebar: Boolean = false, compact: Boolean = false, subBotStyle: Boolean = false, wakeups: List<DeferredWakeup> = emptyList(), onFireWakeupNow: (suspend (String) -> Unit)? = null, onCancelWakeup: (suspend (String) -> Unit)? = null, onResume: (suspend () -> Unit)?, onSteerItem: (suspend (Long) -> Unit)?, onEditItem: (suspend (Long, String) -> Unit)?, onDeleteItem: (suspend (Long) -> Unit)?, onError: (String) -> Unit, revealedOverride: RevealedQueueState? = null) {
-    val p = LocalPalette.current; val scope = rememberCoroutineScope(); var expanded by remember { mutableStateOf(false) }; var editingId by remember { mutableStateOf<Long?>(null) }; var editDraft by remember { mutableStateOf("") }; var busyId by remember { mutableStateOf<Long?>(null) }; var busyWakeupId by remember { mutableStateOf<String?>(null) }; var resuming by remember { mutableStateOf(false) }; val revealed = revealedOverride ?: rememberRevealedQueueState(items = items, queuedCount = queuedCount, queueHeld = queueHeld); if (!revealed.hasVisible && wakeups.isEmpty()) return; val shownItems = revealed.items; val count = if (shownItems.isNotEmpty()) shownItems.size else revealed.queuedCount; val visible = if (expanded) shownItems else shownItems.take(MAX_COLLAPSED_QUEUE); val hiddenCount = (shownItems.size - visible.size).coerceAtLeast(0)
+internal fun isQueuedItemInHandoff(
+    item: QueuedItem,
+    handoffIds: Set<Long>,
+    resuming: Boolean = false,
+): Boolean = item.isInHandoff || item.id in handoffIds || resuming
+
+@Composable internal fun QueuedTray(store: PebbleStore, items: List<QueuedItem>, queuedCount: Int, queueHeld: Boolean, running: Boolean, supportsSteer: Boolean, pal: BotAccent, inSidebar: Boolean = false, compact: Boolean = false, subBotStyle: Boolean = false, wakeups: List<DeferredWakeup> = emptyList(), onFireWakeupNow: (suspend (String) -> Unit)? = null, onCancelWakeup: (suspend (String) -> Unit)? = null, onResume: (suspend () -> Unit)?, onSteerItem: (suspend (Long) -> String?)?, onEditItem: (suspend (Long, String) -> Unit)?, onDeleteItem: (suspend (Long) -> Unit)?, onError: (String) -> Unit, revealedOverride: RevealedQueueState? = null) {
+    val p = LocalPalette.current; val scope = rememberCoroutineScope(); var expanded by remember { mutableStateOf(false) }; var editingId by remember { mutableStateOf<Long?>(null) }; var editDraft by remember { mutableStateOf("") }; var handoffIds by remember { mutableStateOf<Set<Long>>(emptySet()) }; var savingEditIds by remember { mutableStateOf<Set<Long>>(emptySet()) }; var busyWakeupId by remember { mutableStateOf<String?>(null) }; var resuming by remember { mutableStateOf(false) }; val revealed = revealedOverride ?: rememberRevealedQueueState(items = items, queuedCount = queuedCount, queueHeld = queueHeld); if (!revealed.hasVisible && wakeups.isEmpty()) return; val shownItems = revealed.items; val count = if (shownItems.isNotEmpty()) shownItems.size else revealed.queuedCount; val visible = if (expanded) shownItems else shownItems.take(MAX_COLLAPSED_QUEUE); val hiddenCount = (shownItems.size - visible.size).coerceAtLeast(0)
+    val shownItemIds = remember(shownItems) { shownItems.map { it.id } }
+    LaunchedEffect(shownItemIds, shownItems) {
+        val activeIds = shownItemIds.toSet()
+        val nextHandoff = handoffIds.filterTo(mutableSetOf()) { it in activeIds }
+        if (nextHandoff != handoffIds) handoffIds = nextHandoff
+        val nextSaving = savingEditIds.filterTo(mutableSetOf()) { it in activeIds }
+        if (nextSaving != savingEditIds) savingEditIds = nextSaving
+        val editTarget = editingId
+        if (editTarget != null) {
+            val cur = shownItems.firstOrNull { it.id == editTarget }
+            if (cur == null || isQueuedItemInHandoff(cur, nextHandoff, resuming)) {
+                editingId = null
+                editDraft = ""
+            }
+        }
+    }
     val hasTimedWakeup = wakeups.any { it.fireAt.isNotBlank() || it.timeoutAt.isNotBlank() }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(hasTimedWakeup) {
@@ -102,42 +124,57 @@ private fun wakeupStatusLabel(store: PebbleStore, wakeup: DeferredWakeup, nowMs:
             }
         }
         visible.forEach { item -> val isUser = item.isUserItem
-            val editable = item.isEditable; val isEditing = editable && editingId == item.id; val isBusy = busyId == item.id; val steerLabel = if (running && !supportsSteer) { store.t("sendSteerQueuedFront") } else { store.t("queueSteerNow") }; val statusLabel = if (item.mode == "queued_front") { store.t("msgStatusQueuedFront") } else { store.t("queueItemQueued") }; val displayText = item.text.ifBlank { "[${item.mediaCount.coerceAtLeast(1)}]" }
+            val isInHandoff = isQueuedItemInHandoff(item = item, handoffIds = handoffIds, resuming = resuming)
+            val isEditSaving = item.id in savingEditIds
+            val editable = item.isEditable && !isInHandoff; val isEditing = editable && editingId == item.id; val isBusy = isInHandoff || isEditSaving; val steerLabel = if (running && !supportsSteer) { store.t("sendSteerQueuedFront") } else { store.t("queueSteerNow") }; val statusLabel = if (item.mode == "queued_front") { store.t("msgStatusQueuedFront") } else { store.t("queueItemQueued") }; val displayText = item.text.ifBlank { "[${item.mediaCount.coerceAtLeast(1)}]" }
             val actionRow: @Composable () -> Unit = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-                    if (onSteerItem != null) {
-                        IconButton(
-                            onClick = {
-                                if (isBusy) return@IconButton
-                                busyId = item.id
-                                scope.launch {
-                                    runCatching { onSteerItem(item.id) }
-                                        .onFailure { onError(it.message ?: store.t("sendFailed")) }
-                                    busyId = null
-                                }
-                            },
-                            enabled = !isBusy,
-                        ) { Icon(painter = painterResource(PebbleIcons.ArrowUpward), contentDescription = steerLabel, tint = p.text2, modifier = Modifier.size(16.dp)) }
-                    }
-                    if (editable && onEditItem != null) {
-                        IconButton(
-                            onClick = { editingId = item.id; editDraft = item.text },
-                            enabled = !isBusy,
-                        ) { Icon(painter = painterResource(PebbleIcons.Tune), contentDescription = store.t("queueEdit"), tint = p.text2, modifier = Modifier.size(16.dp)) }
-                    }
-                    if (onDeleteItem != null) {
-                        IconButton(
-                            onClick = {
-                                if (isBusy) return@IconButton
-                                busyId = item.id
-                                scope.launch {
-                                    runCatching { onDeleteItem(item.id) }
-                                        .onFailure { onError(it.message ?: store.t("sendFailed")) }
-                                    busyId = null
-                                }
-                            },
-                            enabled = !isBusy,
-                        ) { Icon(painter = painterResource(PebbleIcons.Close), contentDescription = store.t("queueDelete"), tint = p.text2, modifier = Modifier.size(16.dp)) }
+                if (!isInHandoff) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                        if (onSteerItem != null) {
+                            IconButton(
+                                onClick = {
+                                    if (isBusy) return@IconButton
+                                    if (editingId == item.id) { editingId = null; editDraft = "" }
+                                    handoffIds = handoffIds + item.id
+                                    scope.launch {
+                                        runCatching { onSteerItem(item.id) }
+                                            .onSuccess { appliedMode ->
+                                                if (appliedMode?.trim()?.lowercase() == "queued_front") {
+                                                    handoffIds = handoffIds - item.id
+                                                }
+                                            }
+                                            .onFailure {
+                                                handoffIds = handoffIds - item.id
+                                                onError(it.message ?: store.t("sendFailed"))
+                                            }
+                                    }
+                                },
+                                enabled = !isBusy,
+                            ) { Icon(painter = painterResource(PebbleIcons.ArrowUpward), contentDescription = steerLabel, tint = p.text2, modifier = Modifier.size(16.dp)) }
+                        }
+                        if (editable && onEditItem != null) {
+                            IconButton(
+                                onClick = { if (!isBusy) { editingId = item.id; editDraft = item.text } },
+                                enabled = !isBusy,
+                            ) { Icon(painter = painterResource(PebbleIcons.Tune), contentDescription = store.t("queueEdit"), tint = p.text2, modifier = Modifier.size(16.dp)) }
+                        }
+                        if (onDeleteItem != null) {
+                            IconButton(
+                                onClick = {
+                                    if (isBusy) return@IconButton
+                                    if (editingId == item.id) { editingId = null; editDraft = "" }
+                                    handoffIds = handoffIds + item.id
+                                    scope.launch {
+                                        runCatching { onDeleteItem(item.id) }
+                                            .onFailure {
+                                                handoffIds = handoffIds - item.id
+                                                onError(it.message ?: store.t("sendFailed"))
+                                            }
+                                    }
+                                },
+                                enabled = !isBusy,
+                            ) { Icon(painter = painterResource(PebbleIcons.Close), contentDescription = store.t("queueDelete"), tint = p.text2, modifier = Modifier.size(16.dp)) }
+                        }
                     }
                 }
             }
@@ -153,12 +190,12 @@ private fun wakeupStatusLabel(store: PebbleStore, wakeup: DeferredWakeup, nowMs:
                             onClick = {
                                 val trimmed = editDraft.trim()
                                 if (trimmed.isEmpty() || onEditItem == null || isBusy) return@Button
-                                busyId = item.id
+                                savingEditIds = savingEditIds + item.id
                                 scope.launch {
                                     runCatching { onEditItem(item.id, trimmed) }
                                         .onSuccess { editingId = null; editDraft = "" }
                                         .onFailure { onError(it.message ?: store.t("sendFailed")) }
-                                    busyId = null
+                                    savingEditIds = savingEditIds - item.id
                                 }
                             },
                             enabled = !isBusy && editDraft.trim().isNotEmpty(),

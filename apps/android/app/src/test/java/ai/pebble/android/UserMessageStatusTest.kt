@@ -7,7 +7,9 @@ import ai.pebble.android.data.HubJson
 import ai.pebble.android.data.LiveTurn
 import ai.pebble.android.data.MessageSendStatus
 import ai.pebble.android.data.NodeInfo
+import ai.pebble.android.data.OutboxBotEntry
 import ai.pebble.android.data.PendingSecretRequest
+import ai.pebble.android.data.QueuedItem
 import ai.pebble.android.data.SecretProviderMatch
 import ai.pebble.android.data.TakeoverRequest
 import ai.pebble.android.data.TaskPlacementView
@@ -16,7 +18,9 @@ import ai.pebble.android.data.decodeTakeoverEventItems
 import ai.pebble.android.ui.chat.UserMessageDeliveryStatus
 import ai.pebble.android.ui.chat.computeUserMessageStatuses
 import ai.pebble.android.ui.chat.isImmediateSlashDraft
+import ai.pebble.android.ui.chat.isQueuedItemInHandoff
 import ai.pebble.android.ui.chat.isVaultApproveCardActive
+import ai.pebble.android.ui.chat.resolveUserMessageMenuPolicy
 import ai.pebble.android.ui.chat.resolveVaultApprovalCandidates
 import ai.pebble.android.ui.desktop.StageStateOps
 import ai.pebble.android.ui.desktop.SubBotStreamItem
@@ -262,5 +266,131 @@ class UserMessageStatusTest {
         assertTrue(isImmediateSlashDraft("/status"))
         assertTrue(isImmediateSlashDraft("/mode plan"))
         assertFalse(isImmediateSlashDraft("hello /new"))
+    }
+
+    @Test
+    fun queuedMessageMenuPolicyNeverExposesNormalActionsAndHandoffLocksQueueControls() {
+        val queuedWithId = OutboxBotEntry(
+            scope = "profile:s1",
+            botId = "alpha",
+            clientMsgId = "cid_q",
+            text = "queued prompt",
+            mode = "queue",
+            createdAt = "2026-12-29T12:10:00Z",
+            status = MessageSendStatus.ACCEPTED_QUEUED,
+            queueItemId = 55L,
+            appliedMode = "queued",
+        ).toChatMessage()
+        val queuedPolicy = resolveUserMessageMenuPolicy(
+            msg = queuedWithId,
+            hasReply = true,
+            hasForward = true,
+            hasSelectText = true,
+            hasRetryFailed = true,
+            hasDeleteFailed = true,
+            hasSteerQueued = true,
+            hasDeleteQueued = true,
+        )
+        assertFalse(queuedPolicy.allowReply)
+        assertFalse(queuedPolicy.allowForward)
+        assertFalse(queuedPolicy.allowSelectText)
+        assertFalse(queuedPolicy.allowCopy)
+        assertFalse(queuedPolicy.allowRetryFailed)
+        assertFalse(queuedPolicy.allowDeleteFailed)
+        assertTrue(queuedPolicy.allowSteerQueued)
+        assertTrue(queuedPolicy.allowDeleteQueued)
+        assertTrue(queuedPolicy.hasAnyAction)
+
+        // Queued message without valid queueItemId exposes zero menu actions
+        val queuedWithoutId = queuedWithId.copy(queueItemId = null)
+        val noIdPolicy = resolveUserMessageMenuPolicy(
+            msg = queuedWithoutId,
+            hasReply = true,
+            hasForward = true,
+            hasSelectText = true,
+            hasRetryFailed = true,
+            hasDeleteFailed = true,
+            hasSteerQueued = true,
+            hasDeleteQueued = true,
+        )
+        assertFalse(noIdPolicy.hasAnyAction)
+
+        // Pending / Sending never expose reply, quote, or forward
+        val durablePending = queuedWithId.copy(sendStatus = MessageSendStatus.ACCEPTED_DURABLE_PENDING)
+        val pendingPolicy = resolveUserMessageMenuPolicy(
+            msg = durablePending,
+            hasReply = true,
+            hasForward = true,
+            hasSelectText = true,
+            hasRetryFailed = true,
+            hasDeleteFailed = true,
+            hasSteerQueued = true,
+            hasDeleteQueued = true,
+        )
+        assertFalse(pendingPolicy.allowReply)
+        assertFalse(pendingPolicy.allowForward)
+        assertFalse(pendingPolicy.allowSelectText)
+        assertTrue(pendingPolicy.allowCopy)
+        assertFalse(pendingPolicy.allowSteerQueued)
+        assertFalse(pendingPolicy.allowDeleteQueued)
+
+        // Durable message exposes standard actions and never queue/failed actions
+        val durableMsg = ChatMessage(id = "srv_10", botId = "alpha", role = "user", text = "hello durable")
+        val durablePolicy = resolveUserMessageMenuPolicy(
+            msg = durableMsg,
+            hasReply = true,
+            hasForward = true,
+            hasSelectText = true,
+            hasRetryFailed = true,
+            hasDeleteFailed = true,
+            hasSteerQueued = true,
+            hasDeleteQueued = true,
+        )
+        assertTrue(durablePolicy.allowReply)
+        assertTrue(durablePolicy.allowForward)
+        assertTrue(durablePolicy.allowSelectText)
+        assertTrue(durablePolicy.allowCopy)
+        assertFalse(durablePolicy.allowSteerQueued)
+        assertFalse(durablePolicy.allowDeleteQueued)
+        assertFalse(durablePolicy.allowRetryFailed)
+        assertFalse(durablePolicy.allowDeleteFailed)
+
+        // QueuedTray handoff state locks/hides edit, delete, promote buttons immediately
+        val normalItem = QueuedItem(id = 10L, text = "wait", mode = "queue", kind = "user")
+        val promotingItem = normalItem.copy(status = "promoting")
+        val inFlightItem = normalItem.copy(status = "in_flight")
+        assertFalse(isQueuedItemInHandoff(normalItem, handoffIds = emptySet(), resuming = false))
+        assertTrue(isQueuedItemInHandoff(normalItem, handoffIds = setOf(10L), resuming = false))
+        assertTrue(isQueuedItemInHandoff(normalItem, handoffIds = emptySet(), resuming = true))
+        assertTrue(isQueuedItemInHandoff(promotingItem, handoffIds = emptySet(), resuming = false))
+        assertTrue(isQueuedItemInHandoff(inFlightItem, handoffIds = emptySet(), resuming = false))
+    }
+
+    @Test
+    fun fullUserMessageStatusTransitionLifecycle() {
+        val sending = ChatMessage(id = "local_c1", role = "user", text = "hi", clientMsgId = "c1", sendStatus = MessageSendStatus.SENDING)
+        val queued = ChatMessage(id = "local_c1", role = "user", text = "hi", clientMsgId = "c1", sendStatus = MessageSendStatus.ACCEPTED_QUEUED, appliedMode = "queued")
+        val durable = ChatMessage(id = "srv_1", role = "user", sessionId = "s1", turn = 1, text = "hi", clientMsgId = "c1")
+        val reply = ChatMessage(id = "srv_2", role = "assistant", sessionId = "s1", turn = 1, text = "hello")
+
+        // Sending & AcceptedQueued are skipped (never masquerade as Delivered/Replied)
+        assertTrue(computeUserMessageStatuses(listOf(sending), botBusy = true, botCompacting = false, liveTurn = null).isEmpty())
+        assertTrue(computeUserMessageStatuses(listOf(queued), botBusy = true, botCompacting = false, liveTurn = null).isEmpty())
+
+        // Durable while bot idle -> DELIVERED
+        assertEquals(
+            UserMessageDeliveryStatus.DELIVERED,
+            computeUserMessageStatuses(listOf(durable), botBusy = false, botCompacting = false, liveTurn = null)["srv_1"],
+        )
+        // Durable while bot busy -> PROCESSING
+        assertEquals(
+            UserMessageDeliveryStatus.PROCESSING,
+            computeUserMessageStatuses(listOf(durable), botBusy = true, botCompacting = false, liveTurn = LiveTurn(turnId = "s1:1", sessionId = "s1", turn = 1))["srv_1"],
+        )
+        // After assistant reply arrives -> REPLIED
+        assertEquals(
+            UserMessageDeliveryStatus.REPLIED,
+            computeUserMessageStatuses(listOf(durable, reply), botBusy = false, botCompacting = false, liveTurn = null)["srv_1"],
+        )
     }
 }

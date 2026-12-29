@@ -374,7 +374,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             }
         }
         "bot_status" -> {
-            val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; val wasBusy = botById(st.id)?.isBusy == true; upsertBot(st); val wk = wakeupKey("bot", st.id); val nextWakeups = filterPendingWakeups(st.pendingWakeups); if (wakeups[wk] != nextWakeups) wakeups[wk] = nextWakeups
+            val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; val wasBusy = botById(st.id)?.isBusy == true; resolveBotOutboxFromQueuedItems(st.id, st.queuedItems); upsertBot(st); val wk = wakeupKey("bot", st.id); val nextWakeups = filterPendingWakeups(st.pendingWakeups); if (wakeups[wk] != nextWakeups) wakeups[wk] = nextWakeups
             if (st.isBusy && !st.compacting) {
                 liveTurnHandoffJobs.remove(st.id)?.cancel()
                 activeBusyBots.add(st.id); cloneActivity.setMainBusy(st.id, true)

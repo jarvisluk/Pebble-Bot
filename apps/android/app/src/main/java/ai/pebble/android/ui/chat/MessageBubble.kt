@@ -228,8 +228,84 @@ internal fun chatBubbleMaxWidthCap(inSidebar: Boolean): Dp = if (inSidebar) Dp.U
         }
     }
 }
+internal data class UserMessageMenuPolicy(
+    val allowReply: Boolean,
+    val allowForward: Boolean,
+    val allowSelectText: Boolean,
+    val allowCopy: Boolean,
+    val allowRetryFailed: Boolean,
+    val allowDeleteFailed: Boolean,
+    val allowSteerQueued: Boolean,
+    val allowDeleteQueued: Boolean,
+) {
+    val hasAnyAction: Boolean
+        get() = allowReply || allowForward || allowSelectText || allowCopy ||
+            allowRetryFailed || allowDeleteFailed || allowSteerQueued || allowDeleteQueued
+}
+
+internal fun resolveUserMessageMenuPolicy(
+    msg: ChatMessage,
+    hasReply: Boolean,
+    hasForward: Boolean,
+    hasSelectText: Boolean,
+    hasRetryFailed: Boolean,
+    hasDeleteFailed: Boolean,
+    hasSteerQueued: Boolean,
+    hasDeleteQueued: Boolean,
+): UserMessageMenuPolicy {
+    val hasCopyableText = msg.body.isNotBlank()
+    val hasValidQueueId = (msg.queueItemId ?: 0L) > 0L
+    return when (msg.sendStatus) {
+        ai.pebble.android.data.MessageSendStatus.ACCEPTED_QUEUED -> UserMessageMenuPolicy(
+            allowReply = false,
+            allowForward = false,
+            allowSelectText = false,
+            allowCopy = false,
+            allowRetryFailed = false,
+            allowDeleteFailed = false,
+            allowSteerQueued = hasValidQueueId && hasSteerQueued,
+            allowDeleteQueued = hasValidQueueId && hasDeleteQueued,
+        )
+        ai.pebble.android.data.MessageSendStatus.FAILED -> UserMessageMenuPolicy(
+            allowReply = false,
+            allowForward = false,
+            allowSelectText = false,
+            allowCopy = hasCopyableText,
+            allowRetryFailed = hasRetryFailed,
+            allowDeleteFailed = hasDeleteFailed,
+            allowSteerQueued = false,
+            allowDeleteQueued = false,
+        )
+        ai.pebble.android.data.MessageSendStatus.SENDING,
+        ai.pebble.android.data.MessageSendStatus.ACCEPTED_DURABLE_PENDING -> UserMessageMenuPolicy(
+            allowReply = false,
+            allowForward = false,
+            allowSelectText = false,
+            allowCopy = hasCopyableText,
+            allowRetryFailed = false,
+            allowDeleteFailed = false,
+            allowSteerQueued = false,
+            allowDeleteQueued = false,
+        )
+        null -> {
+            val canForward = hasForward && msg.isForwardable
+            val hasStandard = hasReply || canForward || hasSelectText
+            UserMessageMenuPolicy(
+                allowReply = hasReply,
+                allowForward = canForward,
+                allowSelectText = hasSelectText && hasCopyableText,
+                allowCopy = hasCopyableText && hasStandard,
+                allowRetryFailed = false,
+                allowDeleteFailed = false,
+                allowSteerQueued = false,
+                allowDeleteQueued = false,
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class) @Composable
-fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMedia: (MessageMedia) -> Unit, modifier: Modifier = Modifier, showCollabHeader: Boolean = true, bubbleColor: Color? = null, bubbleText: Color? = null, botId: String = "", botName: String = "", accentColor: Color? = null, inSidebar: Boolean = false, compact: Boolean = false, suppressedTaskFooterIds: Set<String> = emptySet(), hasLaterTurn: Boolean = false, isBotBusy: Boolean = false, inferredRead: Boolean = false, userStatus: UserMessageDeliveryStatus? = null, onOpenStageRef: ((StageRef) -> Unit)? = null, onOpenDesktop: ((String, String?) -> Unit)? = null, onReply: ((ChatMessage, String?) -> Unit)? = null, onForward: ((ChatMessage) -> Unit)? = null, onSelectText: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, onRetryFailed: ((ChatMessage) -> Unit)? = null, onDeleteFailed: ((ChatMessage) -> Unit)? = null, collabInk: Color? = null, isBodyExpanded: Boolean? = null, onToggleBodyExpanded: (() -> Unit)? = null) {
+fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMedia: (MessageMedia) -> Unit, modifier: Modifier = Modifier, showCollabHeader: Boolean = true, bubbleColor: Color? = null, bubbleText: Color? = null, botId: String = "", botName: String = "", accentColor: Color? = null, inSidebar: Boolean = false, compact: Boolean = false, suppressedTaskFooterIds: Set<String> = emptySet(), hasLaterTurn: Boolean = false, isBotBusy: Boolean = false, supportsSteer: Boolean = false, inferredRead: Boolean = false, userStatus: UserMessageDeliveryStatus? = null, onOpenStageRef: ((StageRef) -> Unit)? = null, onOpenDesktop: ((String, String?) -> Unit)? = null, onReply: ((ChatMessage, String?) -> Unit)? = null, onForward: ((ChatMessage) -> Unit)? = null, onSelectText: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, onRetryFailed: ((ChatMessage) -> Unit)? = null, onDeleteFailed: ((ChatMessage) -> Unit)? = null, onSteerQueued: ((ChatMessage) -> Unit)? = null, onDeleteQueued: ((ChatMessage) -> Unit)? = null, collabInk: Color? = null, isBodyExpanded: Boolean? = null, onToggleBodyExpanded: (() -> Unit)? = null) {
     val p = LocalPalette.current; val context = LocalContext.current; val haptic = LocalHapticFeedback.current; val bubbleShape = PebbleDimens.bubbleShape; val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp; val vPad = if (inSidebar) 9.dp else 10.dp; val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false); val userMaxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = true); val maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar); val resolvedBotName = botName.ifEmpty { store.botById(botId)?.displayName ?: botId }; val resolvedAccent = accentColor ?: p.accent; val canForward = onForward != null && msg.isForwardable; val hasActionMenu = onReply != null || canForward || onSelectText != null; val hasCopyableText = msg.body.isNotBlank(); var menuOpen by remember(msg.id) { mutableStateOf(false) }
     when (msg.role) {
         "user" -> {
@@ -237,11 +313,18 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
             val isSending = msg.sendStatus == ai.pebble.android.data.MessageSendStatus.SENDING
             val isFailed = msg.sendStatus == ai.pebble.android.data.MessageSendStatus.FAILED
             val isQueuedOutbox = msg.sendStatus == ai.pebble.android.data.MessageSendStatus.ACCEPTED_QUEUED
-            val userActionMenuEnabled = when {
-                isFailed -> onRetryFailed != null || onDeleteFailed != null || hasCopyableText
-                isSending -> hasCopyableText
-                else -> hasActionMenu
-            }
+            val menuPolicy = resolveUserMessageMenuPolicy(
+                msg = msg,
+                hasReply = onReply != null,
+                hasForward = onForward != null,
+                hasSelectText = onSelectText != null,
+                hasRetryFailed = onRetryFailed != null,
+                hasDeleteFailed = onDeleteFailed != null,
+                hasSteerQueued = onSteerQueued != null,
+                hasDeleteQueued = onDeleteQueued != null,
+            )
+            val userActionMenuEnabled = menuPolicy.hasAnyAction
+            val steerQueuedLabel = if (isBotBusy && !supportsSteer) store.t("sendSteerQueuedFront") else store.t("queueSteerNow")
             val failedRetryLeading: (@Composable () -> Unit)? = if (isFailed && onRetryFailed != null) {
                 {
                     IconButton(
@@ -284,12 +367,15 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                     onDismiss = { menuOpen = false },
                                     store = store,
                                     hasText = hasCopyableText,
-                                    onReply = if (isFailed || isSending) null else onReply?.let { cb -> { cb(msg, null) } },
-                                    onForward = if (canForward) onForward?.let { cb -> { cb(msg) } } else null,
-                                    onCopy = { copyToClipboard(context, msg.body); store.showToast(store.t("copied")) },
-                                    onSelectText = if (isFailed || isSending) null else onSelectText?.let { cb -> { cb(msg) } },
-                                    onRetryFailed = if (isFailed) onRetryFailed?.let { cb -> { cb(msg) } } else null,
-                                    onDeleteFailed = if (isFailed) onDeleteFailed?.let { cb -> { cb(msg) } } else null,
+                                    onReply = if (menuPolicy.allowReply) onReply?.let { cb -> { cb(msg, null) } } else null,
+                                    onForward = if (menuPolicy.allowForward) onForward?.let { cb -> { cb(msg) } } else null,
+                                    onCopy = if (menuPolicy.allowCopy) ({ copyToClipboard(context, msg.body); store.showToast(store.t("copied")) }) else null,
+                                    onSelectText = if (menuPolicy.allowSelectText) onSelectText?.let { cb -> { cb(msg) } } else null,
+                                    onRetryFailed = if (menuPolicy.allowRetryFailed) onRetryFailed?.let { cb -> { cb(msg) } } else null,
+                                    onDeleteFailed = if (menuPolicy.allowDeleteFailed) onDeleteFailed?.let { cb -> { cb(msg) } } else null,
+                                    onSteerQueued = if (menuPolicy.allowSteerQueued) onSteerQueued?.let { cb -> { cb(msg) } } else null,
+                                    steerQueuedLabel = steerQueuedLabel,
+                                    onDeleteQueued = if (menuPolicy.allowDeleteQueued) onDeleteQueued?.let { cb -> { cb(msg) } } else null,
                                 )
                             }
                         }
@@ -372,12 +458,15 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                     onDismiss = { menuOpen = false },
                                     store = store,
                                     hasText = hasCopyableText,
-                                    onReply = if (isFailed || isSending) null else onReply?.let { cb -> { cb(msg, null) } },
-                                    onForward = if (canForward) onForward?.let { cb -> { cb(msg) } } else null,
-                                    onCopy = { copyToClipboard(context, msg.body); store.showToast(store.t("copied")) },
-                                    onSelectText = if (isFailed || isSending) null else onSelectText?.let { cb -> { cb(msg) } },
-                                    onRetryFailed = if (isFailed) onRetryFailed?.let { cb -> { cb(msg) } } else null,
-                                    onDeleteFailed = if (isFailed) onDeleteFailed?.let { cb -> { cb(msg) } } else null,
+                                    onReply = if (menuPolicy.allowReply) onReply?.let { cb -> { cb(msg, null) } } else null,
+                                    onForward = if (menuPolicy.allowForward) onForward?.let { cb -> { cb(msg) } } else null,
+                                    onCopy = if (menuPolicy.allowCopy) ({ copyToClipboard(context, msg.body); store.showToast(store.t("copied")) }) else null,
+                                    onSelectText = if (menuPolicy.allowSelectText) onSelectText?.let { cb -> { cb(msg) } } else null,
+                                    onRetryFailed = if (menuPolicy.allowRetryFailed) onRetryFailed?.let { cb -> { cb(msg) } } else null,
+                                    onDeleteFailed = if (menuPolicy.allowDeleteFailed) onDeleteFailed?.let { cb -> { cb(msg) } } else null,
+                                    onSteerQueued = if (menuPolicy.allowSteerQueued) onSteerQueued?.let { cb -> { cb(msg) } } else null,
+                                    steerQueuedLabel = steerQueuedLabel,
+                                    onDeleteQueued = if (menuPolicy.allowDeleteQueued) onDeleteQueued?.let { cb -> { cb(msg) } } else null,
                                 )
                             }
                         }
