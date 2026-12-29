@@ -4,7 +4,7 @@
 
 ## Metadata
 - **Project Name**: Pebble (Pebble Bot)
-- **Version**: 0.3.160 (build 553)
+- **Version**: 0.3.161 (build 554)
 - **Author**: Jarvis Luk (https://github.com/jarvisluk)
 - **License**: MIT-NC + No Claude (https://github.com/jarvisluk/Pebble-Bot/blob/main/LICENSE) — Free for personal and non-commercial use, modification, and distribution; any commercial use requires prior written permission from the author; Anthropic, PBC and Claude-related systems and crawlers are explicitly excluded (including an express EU TDM reservation).
 - **Repository**: https://github.com/jarvisluk/Pebble-Bot

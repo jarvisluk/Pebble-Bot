@@ -696,6 +696,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -801,3 +802,22 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_REPO: ${{ github.repository }}
         run: ./scripts/release/publish-manifest.sh --repo "$RELEASE_REPO"
+
+      - name: Sync website version via GitHub Pages
+        if: ${{ inputs.draft != true && needs.prepare.outputs.prerelease != 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if gh workflow run pages.yml --repo "$RELEASE_REPO" --ref "$DEFAULT_BRANCH"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "warn: gh workflow run pages.yml failed (attempt $attempt/3), retrying in 5s..."
+            sleep 5
+          done
