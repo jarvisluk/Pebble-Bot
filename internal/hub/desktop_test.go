@@ -739,3 +739,183 @@ func TestRunDesktopTaskSkipsLocalCUWorkdirWhenBrainIsRemote(t *testing.T) {
 	gotWS, _ := remoteSeenWS.Load().(string)
 	tbFailIf(t, gotWS == "" || strings.Contains(gotWS, "pebble-cu-"), "expected remote brain to use its own isolated scratch dir, got %q", gotWS)
 }
+
+func TestBotBrowserModeAttachSetsAutoConnectLocalAndRemote(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// 1. Direct botBrowserEnv check for attach mode and explicit override.
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	localH := &desktopWorkerFakeHarness{kind: "opencode"}
+	reg := harness.NewRegistry()
+	reg.Register(localH)
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:      filepath.Join(tmp, "sessions.json"),
+		DesktopHarness: "opencode",
+		DesktopModel:   "anthropic/claude-haiku-4-5",
+		Node:           &config.NodeConfig{ID: "local-hub", Name: "Local Hub"},
+		Bots: []config.BotConfig{
+			{ID: "attach-bot", Name: "Attach Bot", Workspace: filepath.Join(tmp, "workspaces", "attach-bot"), Harness: "opencode", BrowserMode: "attach"},
+			{ID: "iso-bot", Name: "Iso Bot", Workspace: filepath.Join(tmp, "workspaces", "iso-bot"), Harness: "opencode", BrowserMode: "isolated"},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
+	h.closeBrowserSessionFn = func(string) {}
+	h.closeRemoteBrowserSessionFn = func(string, string) {}
+
+	envAttach := h.botBrowserEnv(config.BotConfig{ID: "attach-bot", BrowserMode: "attach"})
+	tbFailIf(t, envAttach["PEBBLE_BROWSER_AUTO_CONNECT"] != "1", "expected PEBBLE_BROWSER_AUTO_CONNECT=1 in attach mode, got %+v", envAttach)
+	if _, hasProf := envAttach["AGENT_BROWSER_PROFILE"]; hasProf {
+		t.Fatalf("did not expect AGENT_BROWSER_PROFILE in attach mode: %+v", envAttach)
+	}
+	envOverride := h.botBrowserEnv(config.BotConfig{ID: "attach-bot", BrowserMode: "attach", Env: map[string]string{"PEBBLE_BROWSER_AUTO_CONNECT": "0"}})
+	if _, exists := envOverride["PEBBLE_BROWSER_AUTO_CONNECT"]; exists {
+		t.Fatalf("expected explicit PEBBLE_BROWSER_AUTO_CONNECT override not overwritten, got %+v", envOverride)
+	}
+
+	// 2. Local browser + desktop RunDesktopTaskResult with attach mode and isolated desktop mode.
+	_, err := h.RunDesktopTaskResult(ctx, DesktopTaskRequest{BotID: "attach-bot", Target: "local", Mode: DesktopTaskModeBrowser, Goal: "attach local browser"})
+	tbMust(t, err)
+	_, err = h.RunDesktopTaskResult(ctx, DesktopTaskRequest{BotID: "attach-bot", Target: "local", Mode: DesktopTaskModeDesktop, Goal: "attach local desktop"})
+	tbMust(t, err)
+	_, err = h.RunDesktopTaskResult(ctx, DesktopTaskRequest{BotID: "iso-bot", Target: "local", Mode: DesktopTaskModeDesktop, Goal: "isolated local desktop"})
+	tbMust(t, err)
+
+	localH.mu.Lock()
+	tbFailIf(t, len(localH.calls) != 3, "expected 3 local desktop calls, got %d", len(localH.calls))
+	localBrowserEnv := localH.calls[0].ExtraEnv
+	localDesktopEnv := localH.calls[1].ExtraEnv
+	localIsoDesktopEnv := localH.calls[2].ExtraEnv
+	localH.mu.Unlock()
+	tbFailIf(t, localBrowserEnv["PEBBLE_BROWSER_AUTO_CONNECT"] != "1", "expected local browser task PEBBLE_BROWSER_AUTO_CONNECT=1, got %v", localBrowserEnv)
+	tbFailIf(t, localDesktopEnv["PEBBLE_BROWSER_AUTO_CONNECT"] != "1", "expected local desktop task PEBBLE_BROWSER_AUTO_CONNECT=1, got %v", localDesktopEnv)
+	tbFailIf(t, localIsoDesktopEnv["AGENT_BROWSER_PROFILE"] != h.BrowserProfileDir("iso-bot"), "expected isolated local desktop task AGENT_BROWSER_PROFILE=%q, got %v", h.BrowserProfileDir("iso-bot"), localIsoDesktopEnv)
+	tbFailIf(t, localIsoDesktopEnv["PEBBLE_BROWSER_AUTO_CONNECT"] != "", "did not expect PEBBLE_BROWSER_AUTO_CONNECT in isolated mode, got %v", localIsoDesktopEnv)
+
+	// 3. Remote-brain WS node with attach mode must receive PEBBLE_BROWSER_AUTO_CONNECT=1.
+	var remoteEnvMu sync.Mutex
+	var remoteSeenEnvs []map[string]string
+	remoteReg := harness.NewRegistry()
+	remoteReg.Register(&taskTestHarness{
+		kind: "opencode",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			cp := make(map[string]string, len(opts.ExtraEnv))
+			for k, v := range opts.ExtraEnv {
+				cp[k] = v
+			}
+			remoteEnvMu.Lock()
+			remoteSeenEnvs = append(remoteSeenEnvs, cp)
+			remoteEnvMu.Unlock()
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "remote attach done"}, nil
+		},
+	})
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/nodes/ws", func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		h.Nodes().ServeWS(r.Context(), c)
+	})
+	wsSrv := httptest.NewServer(mux)
+	defer wsSrv.Close()
+
+	remoteAgent := node.NewAgent(node.AgentOptions{
+		NodeID:          "remote-attach-desk",
+		Name:            "Remote Attach Desk",
+		BaseURL:         wsSrv.URL,
+		Permissions:     []string{node.PermAgent, node.PermExec, node.PermDesktop},
+		HarnessRegistry: remoteReg,
+		Enabled:         true,
+	})
+	defer remoteAgent.Close()
+
+	waitForHubCondition(t, 5*time.Second, func() bool {
+		info, ok := h.Nodes().Get("remote-attach-desk")
+		return ok && info.Connected
+	}, "remote-attach-desk WS node connected")
+
+	res, err := h.RunDesktopTaskResult(ctx, DesktopTaskRequest{
+		BotID:  "attach-bot",
+		Target: "remote-attach-desk",
+		Mode:   DesktopTaskModeBrowser,
+		Goal:   "attach remote browser",
+	})
+	tbFailIf(t, err != nil || res == nil || res.Status != state.TaskStatusCompleted, "remote attach browser task failed: res=%+v err=%v", res, err)
+	remoteEnvMu.Lock()
+	tbFailIf(t, len(remoteSeenEnvs) != 1, "expected 1 remote attach call, got %d", len(remoteSeenEnvs))
+	gotRemoteEnv := remoteSeenEnvs[0]
+	remoteEnvMu.Unlock()
+	tbFailIf(t, gotRemoteEnv["PEBBLE_BROWSER_AUTO_CONNECT"] != "1", "expected remote attach task PEBBLE_BROWSER_AUTO_CONNECT=1, got %v", gotRemoteEnv)
+	if _, hasProf := gotRemoteEnv["AGENT_BROWSER_PROFILE"]; hasProf {
+		t.Fatalf("did not expect local AGENT_BROWSER_PROFILE on remote attach task: %v", gotRemoteEnv)
+	}
+}
+
+func TestDesktopAndBrowserPromptsIncludeAttachFirstHiDPIAndKeyboardFallback(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, fakeH, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), &desktopWorkerFakeHarness{kind: "opencode"}, harness.NewRegistry()
+	reg.Register(fakeH)
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:      filepath.Join(tmp, "sessions.json"),
+		DesktopHarness: "opencode",
+		DesktopModel:   "anthropic/claude-haiku-4-5",
+		Bots:           []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"}},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
+	h.closeBrowserSessionFn = func(string) {}
+
+	_, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{BotID: "ops", Target: "local", Mode: DesktopTaskModeBrowser, Goal: "Check dashboard"})
+	tbMust(t, err)
+	_, err = h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{BotID: "ops", Target: "local", Mode: DesktopTaskModeDesktop, Goal: "Click form dropdown"})
+	tbMust(t, err)
+
+	fakeH.mu.Lock()
+	tbFailIf(t, len(fakeH.calls) != 2, "expected 2 calls, got %d", len(fakeH.calls))
+	browserPrompt := fakeH.calls[0].Prompt
+	desktopPrompt := fakeH.calls[1].Prompt
+	fakeH.mu.Unlock()
+
+	for _, want := range []string{
+		"pebble browser --auto-connect --pin-tab",
+		"--cdp <endpoint>",
+		"pebble browser doctor",
+		"Do NOT spawn a blank/ephemeral",
+		"pebble browser --headed --profile <dir>",
+		"Form & Dropdown Keyboard Fallback",
+		"`Tab`/`Shift+Tab`",
+		"`ArrowUp`/`ArrowDown`",
+		"`Escape`",
+		"pebble browser press",
+		"pebble gui press",
+		"never call `request_takeover` for missed form/dropdown clicks",
+	} {
+		tbFailIf(t, !strings.Contains(browserPrompt, want), "browser prompt missing %q:\n%s", want, browserPrompt)
+	}
+
+	for _, want := range []string{
+		"pebble browser --auto-connect --pin-tab",
+		"pebble browser doctor",
+		"pebble browser --headed --profile <dir>",
+		"pebble gui snapshot --app <App> -i -c",
+		"penetrates web/Electron AX subtrees",
+		"--coord-space screenshot_pixel",
+		"--image-width <W> --image-height <H>",
+		"--coord-space window_logical",
+		"Form & Dropdown Keyboard Fallback",
+		"never call `request_takeover` for missed form/dropdown clicks",
+	} {
+		tbFailIf(t, !strings.Contains(desktopPrompt, want), "desktop prompt missing %q:\n%s", want, desktopPrompt)
+	}
+}

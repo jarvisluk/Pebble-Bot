@@ -662,6 +662,18 @@ func appendDesktopFastInputFrameJSON(dst []byte, f DesktopFastInputFrame) ([]byt
 		dst = append(dst, `,"app":`...)
 		dst = appendWSJSONString(dst, ev.App)
 	}
+	if ev.CoordSpace != "" {
+		dst = append(dst, `,"coordSpace":`...)
+		dst = appendWSJSONString(dst, ev.CoordSpace)
+	}
+	if ev.ImageWidth != 0 {
+		dst = append(dst, `,"imageWidth":`...)
+		dst = strconv.AppendInt(dst, int64(ev.ImageWidth), 10)
+	}
+	if ev.ImageHeight != 0 {
+		dst = append(dst, `,"imageHeight":`...)
+		dst = strconv.AppendInt(dst, int64(ev.ImageHeight), 10)
+	}
 	return append(dst, "}}"...), true
 }
 
@@ -1579,6 +1591,34 @@ func parseWSDesktopUnifiedInput(data []byte, i int) (desktop.UnifiedInput, int, 
 				return ev, i, false
 			}
 			ev.App, i = string(val), ni
+		case "coordSpace":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			switch string(val) {
+			case "logical":
+				ev.CoordSpace = "logical"
+			case "window_logical":
+				ev.CoordSpace = "window_logical"
+			case "screenshot_pixel":
+				ev.CoordSpace = "screenshot_pixel"
+			default:
+				ev.CoordSpace = string(val)
+			}
+			i = ni
+		case "imageWidth":
+			v, ni, ok := parseWSJSONInt64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.ImageWidth, i = int(v), ni
+		case "imageHeight":
+			v, ni, ok := parseWSJSONInt64(data, i)
+			if !ok {
+				return ev, i, false
+			}
+			ev.ImageHeight, i = int(v), ni
 		case "modifiers":
 			return ev, i, false
 		default:

@@ -68,6 +68,7 @@ const (
 
 type (
 	AXAppInfo                = kitdesktop.AXAppInfo
+	AXClickOptions           = kitdesktop.AXClickOptions
 	AXNode                   = kitdesktop.AXNode
 	AXRefEntry               = kitdesktop.AXRefEntry
 	AXScreenshotResult       = kitdesktop.AXScreenshotResult
@@ -152,7 +153,9 @@ var (
 	ErrWindowBorrowUnsupported = kitdesktop.ErrWindowBorrowUnsupported
 
 	AXClick                            = kitdesktop.AXClick
+	AXClickWithOptions                 = kitdesktop.AXClickWithOptions
 	AXCloseApp                         = kitdesktop.AXCloseApp
+	AXFocusWindow                      = kitdesktop.AXFocusWindow
 	AXLaunchApp                        = kitdesktop.AXLaunchApp
 	AXListApps                         = kitdesktop.AXListApps
 	AXListWindows                      = kitdesktop.AXListWindows
@@ -192,6 +195,7 @@ var (
 	IsScreenRecordingDeniedError       = kitdesktop.IsScreenRecordingDeniedError
 	ListPermissions                    = kitdesktop.ListPermissions
 	LoadAXState                        = kitdesktop.LoadAXState
+	MapScreenshotPointToLogical        = kitdesktop.MapScreenshotPointToLogical
 	MinTransportClass                  = kitdesktop.MinTransportClass
 	NativeClipboardChangeCount         = kitdesktop.NativeClipboardChangeCount
 	NativeClipboardGetPNG              = kitdesktop.NativeClipboardGetPNG

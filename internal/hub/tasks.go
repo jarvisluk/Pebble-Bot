@@ -4148,6 +4148,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		if session, _, _, _ := h.GetBotBrowserInfo(bot.ID); session != "" {
 			remoteEnv["AGENT_BROWSER_SESSION"] = session
 		}
+		if bot.EffectiveBrowserMode() == "attach" && strings.TrimSpace(bot.Env["PEBBLE_BROWSER_AUTO_CONNECT"]) == "" {
+			remoteEnv["PEBBLE_BROWSER_AUTO_CONNECT"] = "1"
+		}
 		for k, v := range req.ExtraEnv {
 			if k != "" && v != "" {
 				remoteEnv[k] = v

@@ -187,7 +187,8 @@ func EncodeMeshHIDBinaryTo(dst []byte, clientID string, ev desktop.UnifiedInput)
 		return 0, false
 	}
 	if ev.Pressure != 0 || ev.TiltX != 0 || ev.TiltY != 0 || ev.PointerType != "" ||
-		ev.App != "" || ev.WindowID != "" || ev.Key != "" || ev.Code != "" ||
+		ev.App != "" || ev.WindowID != "" || ev.CoordSpace != "" || ev.ImageWidth != 0 || ev.ImageHeight != 0 ||
+		ev.Key != "" || ev.Code != "" ||
 		ev.Text != "" || ev.Gesture != "" || ev.Scale != 0 || ev.Rotation != 0 || ev.Phase != "" ||
 		ev.FromX != nil || ev.FromY != nil || ev.FromNX != nil || ev.FromNY != nil ||
 		ev.ToX != nil || ev.ToY != nil || ev.ToNX != nil || ev.ToNY != nil {

@@ -158,6 +158,42 @@ func TestMeshHIDBinaryCodecRoundtripAndJSONFallback(t *testing.T) {
 	if _, ok := EncodeMeshHIDBinaryTo(buf[:], "c1", desktop.UnifiedInput{Kind: "move", X: f64Ptr(1), Y: f64Ptr(2), Pressure: 0.7}); ok {
 		t.Fatalf("expected stylus pressure move to fall back to JSON")
 	}
+	if _, ok := EncodeMeshHIDBinaryTo(buf[:], "c1", desktop.UnifiedInput{Kind: "down", Button: "left", X: f64Ptr(400), Y: f64Ptr(300), CoordSpace: "screenshot_pixel"}); ok {
+		t.Fatalf("expected coordSpace event to fall back to JSON")
+	}
+	if _, ok := EncodeMeshHIDBinaryTo(buf[:], "c1", desktop.UnifiedInput{Kind: "down", Button: "left", X: f64Ptr(400), Y: f64Ptr(300), ImageWidth: 2560}); ok {
+		t.Fatalf("expected imageWidth event to fall back to JSON")
+	}
+	if _, ok := EncodeMeshHIDBinaryTo(buf[:], "c1", desktop.UnifiedInput{Kind: "down", Button: "left", X: f64Ptr(400), Y: f64Ptr(300), ImageHeight: 1600}); ok {
+		t.Fatalf("expected imageHeight event to fall back to JSON")
+	}
+	// JSON fallback round-trip must preserve coordSpace, imageWidth, and imageHeight.
+	hidpiWant := MeshDesktopInputEnvelope{
+		ClientID: "viewer-hidpi",
+		Unified: &desktop.UnifiedInput{
+			Kind:        "down",
+			Button:      "left",
+			X:           f64Ptr(840),
+			Y:           f64Ptr(520),
+			CoordSpace:  "screenshot_pixel",
+			ImageWidth:  2560,
+			ImageHeight: 1600,
+		},
+	}
+	hidpiRaw, err := json.Marshal(hidpiWant)
+	if err != nil {
+		t.Fatalf("marshal HiDPI MeshDesktopInputEnvelope: %v", err)
+	}
+	if IsMeshHIDBinaryFrame(hidpiRaw) {
+		t.Fatalf("HiDPI JSON payload falsely detected as binary HID frame")
+	}
+	var hidpiGot MeshDesktopInputEnvelope
+	if err := json.Unmarshal(hidpiRaw, &hidpiGot); err != nil {
+		t.Fatalf("unmarshal HiDPI MeshDesktopInputEnvelope: %v", err)
+	}
+	if hidpiGot.Unified == nil || hidpiGot.Unified.CoordSpace != "screenshot_pixel" || hidpiGot.Unified.ImageWidth != 2560 || hidpiGot.Unified.ImageHeight != 1600 {
+		t.Fatalf("HiDPI JSON round-trip lost fields: got %+v", hidpiGot.Unified)
+	}
 	// JSON payloads must never be mistaken for binary frames.
 	jsonRaw, _ := json.Marshal(MeshDesktopInputEnvelope{ClientID: "legacy", Unified: &desktop.UnifiedInput{Kind: "move", X: f64Ptr(10), Y: f64Ptr(20)}})
 	if IsMeshHIDBinaryFrame(jsonRaw) {

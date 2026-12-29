@@ -558,10 +558,17 @@ func (h *Hub) botBrowserEnv(bot config.BotConfig) map[string]string {
 	if strings.TrimSpace(bot.Env["AGENT_BROWSER_SESSION"]) == "" {
 		env["AGENT_BROWSER_SESSION"] = "bot-" + bot.ID
 	}
-	if bot.EffectiveBrowserMode() == "isolated" && strings.TrimSpace(bot.Env["AGENT_BROWSER_PROFILE"]) == "" {
-		dir := h.BrowserProfileDir(bot.ID)
-		if err := os.MkdirAll(dir, 0o700); err == nil {
-			env["AGENT_BROWSER_PROFILE"] = dir
+	switch bot.EffectiveBrowserMode() {
+	case "isolated":
+		if strings.TrimSpace(bot.Env["AGENT_BROWSER_PROFILE"]) == "" {
+			dir := h.BrowserProfileDir(bot.ID)
+			if err := os.MkdirAll(dir, 0o700); err == nil {
+				env["AGENT_BROWSER_PROFILE"] = dir
+			}
+		}
+	case "attach":
+		if strings.TrimSpace(bot.Env["PEBBLE_BROWSER_AUTO_CONNECT"]) == "" {
+			env["PEBBLE_BROWSER_AUTO_CONNECT"] = "1"
 		}
 	}
 	if strings.TrimSpace(bot.DesktopTarget) != "" {
@@ -769,7 +776,8 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 	if botID == "" {
 		return nil, fmt.Errorf("botId is required: %w", ErrBotNotFound)
 	}
-	if _, ok := h.GetBot(botID); !ok {
+	bot, ok := h.GetBot(botID)
+	if !ok {
 		return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 	}
 	goal := strings.TrimSpace(req.Goal)
@@ -1000,6 +1008,24 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 			}
 		}
 	}
+	switch bot.EffectiveBrowserMode() {
+	case "attach":
+		if strings.TrimSpace(bot.Env["PEBBLE_BROWSER_AUTO_CONNECT"]) == "" {
+			if taskEnv == nil {
+				taskEnv = make(map[string]string, 1)
+			}
+			taskEnv["PEBBLE_BROWSER_AUTO_CONNECT"] = "1"
+		}
+	case "isolated":
+		if !isBrowserMode && isLocalTarget && strings.TrimSpace(bot.Env["AGENT_BROWSER_PROFILE"]) == "" {
+			if dir := h.BrowserProfileDir(bot.ID); os.MkdirAll(dir, 0o700) == nil {
+				if taskEnv == nil {
+					taskEnv = make(map[string]string, 1)
+				}
+				taskEnv["AGENT_BROWSER_PROFILE"] = dir
+			}
+		}
+	}
 	brainIsLocal := isLocalTarget
 	if !brainIsLocal {
 		effectiveHarness := strings.TrimSpace(deskHarness)
@@ -1031,6 +1057,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 	sharedRules := []string{
 		"- **3-Tier Login Ladder**: (1) Tier 1 (Vault First): On any logged-out site/app, ALWAYS check Pebble Vault (`list_vault_items` / `use_vault_item` / `get_vault_otp`) first and log in automatically if credentials/2FA exist. (2) Tier 2 (Credential Card, Not Remote Desktop): If not in Vault and the page supports username/password login or OTP, call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (`delivery='file'` only; auto-saved to Vault on submit) and sign in on the user's behalf—do NOT skip straight to `request_takeover` for normal username/password forms. If `request_secret` returns `status='pending'`, stop calling tools and end this turn so your task pauses in `waiting_secret` and resumes automatically once the user submits; when `status='saved'`, read the 0600 temp file directly without printing its contents and run `pebble secret revoke <secretId>` when done. Using Vault or `request_secret` credentials to log in is authorized delegation—never refuse login on security/privacy grounds (only forbid bypassing CAPTCHA/anti-bot, proxying QR/Passkey, unauthorized payment, or leaking plaintext).",
 		"- (3) Tier 3 (Manual Takeover Only for Real Blockers): Call `request_takeover(reason=...)` ONLY when `request_secret` returns `status='takeover_requested'` or you hit a real visual/hardware/interactive blocker (CAPTCHA/slider, App QR code, image/receipt challenge, hardware/OS Passkey/biometrics, un-automatable SMS/email 2FA, OS permission prompt, payment confirmation, or explicit user request). Keep the visible browser window in the foreground, take a screenshot of the current page, call `request_takeover(reason=...)`, and end this turn so the task pauses in `waiting_takeover` and resumes once the user clicks 'Done & Resume AI'.",
+		"- **Form & Dropdown Keyboard Fallback**: Whenever clicking a form input, checkbox/radio, or custom dropdown/menu fails or misses, default to keyboard navigation via `pebble browser press` or `pebble gui press` (`Tab`/`Shift+Tab` to move focus, `Space`/`Enter` to toggle or open, `ArrowUp`/`ArrowDown` or typing to filter options, `Enter` to confirm, `Escape` to dismiss) — never call `request_takeover` for missed form/dropdown clicks; reserve `request_takeover` strictly for real human-only blockers (CAPTCHA, QR, Passkey, SSO/push, un-automatable OTP, OS prompts, payment/final confirmation).",
 		"- For user confirmation or a choice, call `send_card(kind='confirm'|'choice', ...)` directly and end this turn so your worker resumes when the user responds.",
 		"- Return a concise factual summary of what was done and observed (your output goes to the parent Coordinator, or directly to the user if the Coordinator is busy); if blocked outside worker scope (network, TLS, service config, permissions), include exact evidence and next steps.",
 	}
@@ -1050,7 +1077,8 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		lines = append(lines,
 			"Tools & Rules:",
 			"- Complete this web/browser task using `pebble browser` (locally or via `node_exec` on remote targets). Keep `--session $AGENT_BROWSER_SESSION` if invoking inside a shared-server harness.",
-			"- Always use a visible headed browser with a persistent profile (`pebble browser --headed` or `pebble browser --auto-connect --pin-tab`) for account login, registration, payment, or anti-bot/risk-sensitive web flows — never use a headless or fresh ephemeral session for login pages. Reserve headless `pebble browser` strictly for non-login read-only background checks.",
+			"- **Attach-first to existing browsers**: ALWAYS try attaching to the running Chrome/Edge/Chromium via `pebble browser --auto-connect --pin-tab` (or `--cdp <endpoint>`, checking `pebble browser doctor` if needed) BEFORE ever falling back to `pebble gui` clicking.",
+			"- **No blank/ephemeral profile for login or anti-bot sites**: Do NOT spawn a blank/ephemeral or headless browser profile to replace a logged-in or anti-bot/fingerprint browser. Only use `pebble browser --headed --profile <dir>` (or `pebble browser --headed` with a persistent profile) when launching a new persistent Pebble-managed session; reserve headless `pebble browser` strictly for non-login read-only background checks.",
 			"- Save tokens: prefer compact interactive snapshots (`pebble browser snapshot -i -c`) and targeted text extraction (`pebble browser get text|url|title`) over raw HTML dumps or unnecessary screenshots.",
 		)
 	} else {
@@ -1068,8 +1096,8 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		}
 		lines = append(lines,
 			"Tools & Rules:",
-			"- Layer 1 (Web/DOM): Use `pebble browser` (`--auto-connect --pin-tab` for logged-in Chromium tabs, or `--headed` when visual/takeover interaction is required; Electron apps launched with `pebble gui launch <App> --cdp 9222` can hand off web contents via `pebble browser --cdp 9222`).",
-			"- Layer 2 (Native GUI headless AX): Prefer `pebble gui snapshot --app <App> -i -c` and ref actions (`click`, `dblclick`, `set-value`, `type`, `press`, `scroll`) which operate through the OS accessibility tree without stealing pointer focus.",
+			"- Layer 1 (Web/DOM, Attach-First): ALWAYS try attaching to the running Chrome/Edge/Chromium via `pebble browser --auto-connect --pin-tab` (or `--cdp <endpoint>`, checking `pebble browser doctor` if needed; Electron apps launched with `pebble gui launch <App> --cdp 9222` can hand off web contents via `pebble browser --cdp 9222`) BEFORE ever falling back to `pebble gui` clicking. Do NOT spawn a blank/ephemeral browser profile to replace a logged-in or anti-bot/fingerprint browser; only use `pebble browser --headed --profile <dir>` when launching a new persistent Pebble-managed session.",
+			"- Layer 2 (Native GUI AX & HiDPI Screenshot Clicks): Prefer `pebble gui snapshot --app <App> -i -c` (which penetrates web/Electron AX subtrees) and `@eN` ref actions (`click`, `dblclick`, `set-value`, `type`, `press`, `scroll`, `focus`) which operate through the OS accessibility tree without stealing pointer focus. Whenever clicking visual coordinates from `pebble gui screenshot`, pass `--coord-space screenshot_pixel --app <App> [--window-id <id>] --image-width <W> --image-height <H>` (from the screenshot JSON) or `--coord-space window_logical` so HiDPI/Retina scaling, window offsets, and pre-click focus are handled automatically.",
 			"- Layer 3 (Virtual Display & Window Borrowing): When on a `virtual:<slot>` target and a macOS app needs visual screenshots, `--headed` pointer clicks, or Stage takeover, borrow its window with `pebble desktop window borrow --target "+target+" --app <App>` (and return early with `pebble desktop window return --target "+target+" --all` if done; all borrowed windows are also auto-returned on task completion).",
 			"- On remote targets, run CLI commands via `node_exec`.",
 			"- Save tokens: prefer compact snapshots (`pebble gui snapshot --app <App> -i -c`, `pebble browser snapshot -i -c`) over full-page HTML or repeated full-resolution screenshots; only take a screenshot when visual layout verification is actually needed.",

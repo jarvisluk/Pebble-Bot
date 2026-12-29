@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bot-hub/internal/desktop"
 	"encoding/json"
 	"reflect"
 	"testing"
@@ -69,6 +70,8 @@ func TestR16ParityDesktopFastInputAndCommand(t *testing.T) {
 		`{"event":{"kind":"scroll","dx":0,"dy":-12.5,"deltaX":0,"deltaY":-120,"scrollUnit":"pixel","relative":true}}`,
 		`{"slot":"s1","event":{"kind":"key_down","key":"a","code":"KeyA","shift":true,"meta":true}}`,
 		`{"slot":"s1","event":{"kind":"key_down","key":"a","modifiers":["shift","meta"]}}`,
+		`{"slot":"main","event":{"kind":"click","x":640,"y":360,"app":"Google Chrome","windowId":"42","coordSpace":"screenshot_pixel","imageWidth":2560,"imageHeight":1600}}`,
+		`{"slot":"main","event":{"kind":"click","x":120,"y":80,"app":"Safari","coordSpace":"window_logical"}}`,
 		`{}`,
 	}
 	for _, raw := range inputCases {
@@ -82,6 +85,48 @@ func TestR16ParityDesktopFastInputAndCommand(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("unmarshalDesktopFastInputFrame(%s) = %+v, want %+v", raw, got, want)
+		}
+	}
+
+	xVal, yVal := 640.5, 360.25
+	roundTripFrames := []DesktopFastInputFrame{
+		{
+			Slot: "main",
+			Event: desktop.UnifiedInput{
+				Kind:        "click",
+				X:           &xVal,
+				Y:           &yVal,
+				Button:      "left",
+				ClickCount:  1,
+				App:         "Google Chrome",
+				WindowID:    "42",
+				CoordSpace:  "screenshot_pixel",
+				ImageWidth:  2560,
+				ImageHeight: 1600,
+			},
+		},
+		{
+			Slot: "s1",
+			Event: desktop.UnifiedInput{
+				Kind:       "click",
+				X:          &xVal,
+				Y:          &yVal,
+				App:        "Safari",
+				CoordSpace: "window_logical",
+			},
+		},
+	}
+	for _, frame := range roundTripFrames {
+		encoded, ok := appendDesktopFastInputFrameJSON(nil, frame)
+		if !ok {
+			t.Fatalf("appendDesktopFastInputFrameJSON(%+v) returned ok=false", frame)
+		}
+		got, err := unmarshalDesktopFastInputFrame(encoded)
+		if err != nil {
+			t.Fatalf("unmarshalDesktopFastInputFrame(%s): %v", encoded, err)
+		}
+		if !reflect.DeepEqual(got, frame) {
+			t.Fatalf("fast input round-trip mismatch:\nencoded=%s\ngot  %+v\nwant %+v", encoded, got, frame)
 		}
 	}
 
