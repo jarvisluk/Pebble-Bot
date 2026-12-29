@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.148] - 2026-12-29
+
+### Features
+- **composer**: auto-convert long pasted text to .txt/.md attachments across all clients (`3c59c667e`)
+- **settings**: fix mesh sync breaks, add peerId host proxy, and snapshot impact metadata (`65ed110a0`)
+- **rules**: unify full single-injection global rules across all harnesses and add over-length reminders (`f6f781efa`)
+- **ui**: strip redundant vendor prefixes for compact model labels with logos (`1f921d3d7`)
+
+### Bug Fixes
+- **a11y**: expand macOS Tab ghost-accept button hit target to platformMinHitTarget (`afa3d00e6`)
+- **execplane**: preserve active turn stream on EvictTask (`94194dfcd`)
+- **hub**: clean cross-bot task titles across clients and harden user-handoff routing guardrails (`7701bd279`)
+- **push**: retry transient APNs failures, release failed dedup claims, and deliver explicit/synced outbound alerts (`f0a4f0442`)
+- **hub**: strip system wrapper prefixes from titles and fix cross-bot user delivery (`9c0bc0983`)
+
+### Performance
+- **buildtest**: cache pebble test binary in regression tools and deflake health probe timeout (`ab5a72320`)
+- **android**: keep streaming markdown block keys stable and drop duplicate inline cache (`058a297e7`)
+- **apple**: SIMD-style ASCII scan and in-place live turn trimming (20261229e) (`90f4d7da6`)
+- **web**: split 11 lazy-only CSS chunks out of eager chat.css (20261229e) (`415c1da03`)
+- **network**: run 20261229e cut sha256 hex and multiprotocol candidate allocs (`954eef4b0`)
+- **storage**: coalesce message updates via RETURNING, shorten wakeupIdx lock scope, avoid double raw-to-string copy (20261229e) (`2bcfe851d`)
+- **harness**: lock-free rpcMux readLoop callbacks and zero-alloc RPC ID parsing (20261229e) (`412287ed2`)
+- **web**: speed up countTextLines via indexOf and short-circuit markdown regex scans in detectPastedTextFormat (`0e7308d1b`)
+- **execplane**: trim hot-path allocations and redundant tier/harness checks (`d54b3f98e`)
+- **web**: split i18n dictionaries into lazy-loaded namespace chunks (`4ac3a35ce`)
+- **storage**: add leader-follower group commit and zero-readdir memory hygiene (`1c3744d84`)
+- **android**: trim SSE write amplification, wakeup/HID allocations, and ChatScreen lambda churn (`bbb769e34`)
+- **apple**: optimize read-receipt scan, bot search, live timeline, and SSE escape bounds (20261229c) (`f4c926de9`)
+- **web**: split lazy tasks/desktop-stage CSS and trim snapshot/row hot paths (20261229c) (`3e340236a`)
+- **test**: eliminate dead deadline waits in channel and deploy idle tests (`60968efda`)
+- **network**: run 20261229c cut gzip/proxy allocs, fix live-sync overflow, trim Registry.Call lock (`b573d9e42`)
+- **state**: fingerprint schema init and lazy-prepare Store statements (20261229c) (`742363acb`)
+- **core**: trim durable/execplane/hub hot-path allocs and lock contention (20261229c) (`b4ca06d11`)
+- **android**: fix code split edge cases and trim SSE/UI/control allocations (`44a2843d6`)
+- **apple**: optimize client hot paths with fast whitespace trim, epoch ms compare, and tail outbox lookup (`148a61644`)
+- **web**: split lazy-only API modules and eliminate O(n) forwardedBotName lookup (20261229b) (`b9b2ed605`)
+- **test**: cache committed git fixture HEAD SHA to skip redundant git rev-parse (`f25cbb41e`)
+- **network**: run 20261229b avoid node List clone, pool DERP probe client, and cut channel allocs (`3bb71e760`)
+- **eventlog**: stream filtered projection rebuilds, skip non-entity cache invalidation, and lock-free ensureOpen (`deb798720`)
+- **hub**: nil-payload SSE fast path & zero-sprintf seed/handoff formatting (20261229b) (`5a5c178bf`)
+
+### Refactoring
+- **events**: strongly-type hub/channel/push hot event payloads (`f6c906fb7`)
+
+### Documentation
+- **prompt**: sync global USER.md 4k limit, cluster defaultTimezone, composer predictions, and message_bot audience/roster options (`0fdd42767`)
+
+### Maintenance
+- **apple**: mark UTF-8 bench fixture with i18n:allow-cjk (`f04389752`)
+- **deps**: bump pebble-kit to ee8974c (`ea4b09f2c`)
+- **push**: freeze clock in live activity trailing flush tests (`c07807bb1`)
+- **deps**: bump pebble-kit to 0ac9173 (`640ec7eaa`)
+- **push**: widen live activity tool throttle window under race (`06cbd63de`)
+- **deps**: bump pebble-kit to 4521a71 (`131a2ea3d`)
+- **deps**: bump pebble-kit to 599ac08 (`66b4b6053`)
+
 ## [v0.3.137] - 2026-12-28
 
 ### Features
