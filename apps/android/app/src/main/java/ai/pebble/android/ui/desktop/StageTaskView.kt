@@ -6,11 +6,13 @@ import androidx.compose.material3.OutlinedButton; import androidx.compose.materi
 import ai.pebble.android.data.setChatDraft; import ai.pebble.android.data.setChatDraftAttachments; import ai.pebble.android.data.taskDraftKey; import ai.pebble.android.data.HubException; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SessionRecord; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.TaskDiffResult; import ai.pebble.android.data.TaskLandResult; import ai.pebble.android.data.asDisplayString; import ai.pebble.android.data.encodeURIComponent; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatClockTime; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.data.formatStamp; import ai.pebble.android.data.parseIsoInstant; import ai.pebble.android.ui.chat.ApprovalCardView; import ai.pebble.android.ui.chat.ChatComposer; import ai.pebble.android.ui.chat.QueuedTray; import ai.pebble.android.ui.chat.ChatDropOverlay; import ai.pebble.android.ui.chat.LiveTurnCard; import ai.pebble.android.ui.chat.MarkdownText; import ai.pebble.android.ui.chat.MediaGrid; import ai.pebble.android.ui.chat.MediaPreviewDialog; import ai.pebble.android.ui.chat.QuestionCardView; import ai.pebble.android.ui.chat.SecretRequestCardView; import ai.pebble.android.ui.chat.UserImageThumbStrip; import ai.pebble.android.ui.chat.UserMessageInlineText; import ai.pebble.android.ui.chat.cancelAndCleanupPendingAttachment
 import ai.pebble.android.ui.chat.enqueueAttachmentUris; import ai.pebble.android.ui.chat.enqueuePastedTextAttachment; import ai.pebble.android.ui.chat.extractSlashQueryBounded; import ai.pebble.android.ui.chat.findActiveMentionRange; import ai.pebble.android.ui.chat.mergeRevertedTextIntoDraft; import ai.pebble.android.ui.chat.shouldConvertPastedText; import ai.pebble.android.ui.chat.TextAttachmentPreviewSheet; import ai.pebble.android.ui.chat.TextAttachmentPreviewSource; import ai.pebble.android.ui.chat.retryPendingAttachmentUpload; import ai.pebble.android.ui.chat.findActivity; import ai.pebble.android.ui.chat.insertTextAtCursor; import ai.pebble.android.ui.chat.isSubBotRunning; import ai.pebble.android.ui.chat.parentBotColorHex; import ai.pebble.android.ui.chat.rememberChatDropTarget; import ai.pebble.android.ui.chat.removeImageTokenFromDraft; import ai.pebble.android.data.LiveTurnStep; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.ui.chat.CompactRoutingBadge; import ai.pebble.android.ui.chat.formatTaskCurrentAction; import ai.pebble.android.ui.chat.formatTaskProgressAgo; import ai.pebble.android.ui.chat.formatTaskRouting; import ai.pebble.android.ui.chat.subBotAvatarSeed; import ai.pebble.android.ui.chat.subBotComposerPlaceholder; import ai.pebble.android.ui.chat.subBotComposerTargetName; import ai.pebble.android.ui.chat.subBotLabel; import ai.pebble.android.ui.chat.taskDeviceLabel; import ai.pebble.android.ui.chat.taskKindText; import ai.pebble.android.ui.chat.taskStatusColors; import ai.pebble.android.ui.chat.taskStatusText; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.jsonPrimitive; import kotlinx.serialization.json.longOrNull; import java.util.Locale
+import ai.pebble.android.ui.chat.UserMessageDeliveryStatus
+import ai.pebble.android.ui.chat.dashedBorder
 @Immutable internal data class SubBotStepEntry(val seq: Long, val toolName: String?, val text: String, val createdAt: String?)
 @Immutable internal sealed interface SubBotStreamItem {
     val id: String
     val createdAt: String?
-    @Immutable data class UserMsg(override val id: String, val text: String, val media: List<MessageMedia>, override val createdAt: String?, val delegated: Boolean, val steered: Boolean = false, val botReadAt: String = "", val clientMsgId: String? = null, val sendStatus: ai.pebble.android.data.MessageSendStatus? = null, val sendError: String? = null) : SubBotStreamItem
+    @Immutable data class UserMsg(override val id: String, val text: String, val media: List<MessageMedia>, override val createdAt: String?, val delegated: Boolean, val steered: Boolean = false, val botReadAt: String = "", val clientMsgId: String? = null, val sendStatus: ai.pebble.android.data.MessageSendStatus? = null, val sendError: String? = null, val appliedMode: String? = null) : SubBotStreamItem
     @Immutable data class AssistantMsg(override val id: String, val text: String, val media: List<MessageMedia>, override val createdAt: String?) : SubBotStreamItem
     @Immutable data class StepsGroup(override val id: String, val tools: List<String>, val entries: List<SubBotStepEntry>, override val createdAt: String?) : SubBotStreamItem
     @Immutable data class ErrorItem(override val id: String, val text: String, override val createdAt: String?) : SubBotStreamItem
@@ -143,6 +145,7 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
             Column(modifier = Modifier.fillMaxSize()) {
                 Box(modifier = Modifier .weight(1f) .fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                     val subBotLiveIdx = remember(running, streamItems) { if (running) findSubBotLiveInsertIndex(streamItems) else streamItems.size }
+                    val subBotUserStatuses = remember(streamItems, running) { computeSubBotUserMessageStatuses(streamItems, running) }
                     val renderSubBotLive: @Composable () -> Unit = { val liveSteps = remember(events, task?.tools, liveToolSeq) { buildLiveTaskSteps(events, task?.tools) }; val activeLastTool = liveTool.ifEmpty { liveSteps.lastOrNull()?.tool.orEmpty() }; LiveTurnCard(store = store, liveTurn = LiveTurn(turnId = "task_$taskId", startedAt = liveStartedAt, steps = liveSteps, toolCount = liveSteps.size, lastTool = activeLastTool.ifEmpty { null }, text = liveStream.ifEmpty { null }), inSidebar = false, expandKey = "task_live_$taskId", botId = avatarSeed, avatarColor = parentColorHex, subBot = true) }
                     val bottomPad = if (floatComposer) { with(density) { composerHeightPx.toDp() }.coerceAtLeast(112.dp) + 8.dp } else { 20.dp }
                     LazyColumn(state = listState, modifier = Modifier .widthIn(max = 760.dp) .fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = bottomPad), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -170,6 +173,7 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                                 store = store,
                                 item = item,
                                 collabInk = subPal.collabInk,
+                                userStatus = if (item is SubBotStreamItem.UserMsg) subBotUserStatuses[item.id] else null,
                                 isStepExpanded = item.id in expandedSteps,
                                 isCopied = copiedId == item.id,
                                 onToggleSteps = { expandedSteps = if (item.id in expandedSteps) expandedSteps - item.id else expandedSteps + item.id },
@@ -187,17 +191,27 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                     if (matchingSecret != null) { item(key = "subbot_secret_${matchingSecret.id}") { SecretRequestCardView(store = store, request = matchingSecret, showTaskOrigin = false) } }
                     if (matchingTakeover != null) {
                         item(key = "subbot_takeover_${matchingTakeover.id}") {
-                        val reasonText = matchingTakeover.reason.orEmpty().trim(); val targetText = StageStateOps.resolveTakeoverTarget(matchingTakeover, task); val cardShape = RoundedCornerShape(16.dp)
+                        val reasonText = matchingTakeover.reason.orEmpty().trim(); val targetText = StageStateOps.resolveTakeoverTarget(matchingTakeover, task)
+                        val deviceName = StageStateOps.resolveTakeoverDeviceName(
+                            takeover = matchingTakeover,
+                            task = task,
+                            desktopTargets = store.desktopTargets,
+                            nodes = store.nodes,
+                            selfDeviceName = store.effectiveSelfDeviceName,
+                        )
+                        val cardShape = RoundedCornerShape(16.dp)
                         Column(modifier = Modifier .fillMaxWidth() .clip(cardShape) .background(p.card) .border(0.5.dp, p.s2, cardShape) .padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = store.t("takeoverWaitingBadge"), color = p.busyInk, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, modifier = Modifier .clip(CircleShape) .background(p.busy.copy(alpha = 0.16f)) .padding(horizontal = 8.dp, vertical = 3.dp)); if (targetText.isNotEmpty() && targetText != "local") { Text(text = targetText, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }; Spacer(modifier = Modifier.weight(1f)); Icon(painter = painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.busyInk, modifier = Modifier.size(16.dp)) }
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = store.t("takeoverWaitingBadge"), color = p.busyInk, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, modifier = Modifier .clip(CircleShape) .background(p.busy.copy(alpha = 0.16f)) .padding(horizontal = 8.dp, vertical = 3.dp)); if (deviceName.isNotEmpty()) { Text(text = deviceName, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }; Spacer(modifier = Modifier.weight(1f)); Icon(painter = painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.busyInk, modifier = Modifier.size(16.dp)) }
                             Text(text = reasonText.ifEmpty { store.t("taskWaitingTakeoverTitle") }, color = p.text, fontSize = PebbleFont.body)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { onOpenDesktop(StageStateOps.resolveTakeoverTarget(matchingTakeover, task)) }) { Text(store.t("taskOpenTakeover"), color = p.text, fontSize = PebbleFont.secondary) }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Button(
+                                    onClick = { onOpenDesktop(targetText) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = p.busy, contentColor = p.onBusy),
+                                ) { Text(store.t("taskOpenTakeover"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold) }
+                                OutlinedButton(
                                     onClick = { if (!resolvingTakeover) { resolvingTakeover = true; scope.launch { runCatching { store.resolveTakeover(matchingTakeover.id) }; resolvingTakeover = false } } },
                                     enabled = !resolvingTakeover,
-                                    colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                                ) { Text(store.t("resumeAI"), fontSize = PebbleFont.secondary) }
+                                ) { Text(store.t("resumeShort"), color = p.text, fontSize = PebbleFont.secondary) }
                                 TextButton(
                                     onClick = { if (!resolvingTakeover) { resolvingTakeover = true; scope.launch { runCatching { store.cancelTakeover(matchingTakeover.id) }; resolvingTakeover = false } } },
                                     enabled = !resolvingTakeover,
@@ -269,6 +283,11 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                     if (task != null) {
                         val taskWakeups = store.pendingWakeupsFor("task", task.id)
                         item(key = "subbot_queued_tray") {
+                        val rawTaskQueued = task.queuedItems.orEmpty()
+                        val filteredTaskQueued = remember(rawTaskQueued, events) {
+                            ai.pebble.android.data.filterUnpersistedTaskQueuedItems(rawTaskQueued, events)
+                        }
+                        val effectiveTaskQueuedCount = if (rawTaskQueued.isNotEmpty()) filteredTaskQueued.size else (task.queued ?: 0)
                         LaunchedEffect(task.id, store.isConnected) {
                             if (store.isConnected && task.id.isNotBlank()) {
                                 runCatching { store.loadWakeups("task", task.id) }
@@ -276,8 +295,8 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                         }
                         QueuedTray(
                             store = store,
-                            items = task.queuedItems.orEmpty(),
-                            queuedCount = task.queued ?: 0,
+                            items = filteredTaskQueued,
+                            queuedCount = effectiveTaskQueuedCount,
                             queueHeld = task.queueHeld == true,
                             running = running,
                             supportsSteer = task.supportsSteer == true,
@@ -288,7 +307,14 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                             onFireWakeupNow = { id -> store.fireWakeupNow(id, "task", task.id) },
                             onCancelWakeup = { id -> store.cancelWakeup(id, "task", task.id) },
                             onResume = { val updated = store.resumeTaskQueue(task.id); fallbackTask = updated; refreshEventsIncremental() },
-                            onSteerItem = { itemId -> val updated = store.steerTaskQueueItem(task.id, itemId); fallbackTask = updated; refreshEventsIncremental() },
+                            onSteerItem = { itemId ->
+                                val updated = store.steerTaskQueueItem(task.id, itemId)
+                                fallbackTask = updated
+                                refreshEventsIncremental()
+                                val stayedQueuedFront = updated.appliedMode?.trim()?.lowercase() == "queued_front" ||
+                                    updated.queuedItems.orEmpty().any { it.id == itemId && it.mode == "queued_front" }
+                                if (stayedQueuedFront) "queued_front" else updated.appliedMode
+                            },
                             onEditItem = { itemId, text -> val updated = store.updateTaskQueueItem(task.id, itemId, text); fallbackTask = updated },
                             onDeleteItem = { itemId -> val updated = store.deleteTaskQueueItem(task.id, itemId); fallbackTask = updated },
                             onError = { err = it },
@@ -548,7 +574,32 @@ internal fun buildLiveTaskSteps(events: List<BotTaskEvent>, fallbackTools: List<
     return steps
 }
 private fun parseEventMedia(payload: JsonElement?): List<MessageMedia> { val arr = (payload as? JsonObject)?.get("media") as? JsonArray ?: return emptyList(); return arr.mapNotNull { elem -> val obj = elem as? JsonObject ?: return@mapNotNull null; val id = obj["id"]?.asDisplayString().orEmpty(); val url = obj["url"]?.asDisplayString().orEmpty(); if (id.isEmpty() && url.isEmpty()) return@mapNotNull null; MessageMedia(id = id.ifEmpty { url }, kind = obj["kind"]?.asDisplayString()?.takeIf { it.isNotEmpty() }, url = url.ifEmpty { "/api/media/$id" }, mimeType = obj["mimeType"]?.asDisplayString()?.takeIf { it.isNotEmpty() }, name = obj["name"]?.asDisplayString()?.takeIf { it.isNotEmpty() }, alt = obj["alt"]?.asDisplayString()?.takeIf { it.isNotEmpty() }, size = obj["size"]?.jsonPrimitive?.longOrNull) } }
-@Composable private fun SubBotStreamItemRow(store: PebbleStore, item: SubBotStreamItem, collabInk: androidx.compose.ui.graphics.Color, isStepExpanded: Boolean, isCopied: Boolean, onToggleSteps: () -> Unit, onCopyAssistant: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onOpenMediaInStage: ((MessageMedia) -> Unit)? = null, onRetryFailed: ((String) -> Unit)? = null, onDeleteFailed: ((String) -> Unit)? = null) {
+internal fun computeSubBotUserMessageStatuses(
+    items: List<SubBotStreamItem>,
+    running: Boolean,
+): Map<String, UserMessageDeliveryStatus> {
+    if (items.isEmpty()) return emptyMap()
+    val out = HashMap<String, UserMessageDeliveryStatus>()
+    var seenAssistant = false
+    for (i in items.lastIndex downTo 0) {
+        when (val it = items[i]) {
+            is SubBotStreamItem.AssistantMsg -> seenAssistant = true
+            is SubBotStreamItem.UserMsg -> {
+                if (it.delegated || it.sendStatus != null) continue
+                val hasBotRead = it.botReadAt.isNotBlank()
+                out[it.id] = when {
+                    seenAssistant -> UserMessageDeliveryStatus.REPLIED
+                    running && (!it.steered || hasBotRead) -> UserMessageDeliveryStatus.PROCESSING
+                    hasBotRead -> UserMessageDeliveryStatus.REPLIED
+                    else -> UserMessageDeliveryStatus.DELIVERED
+                }
+            }
+            else -> Unit
+        }
+    }
+    return out
+}
+@Composable private fun SubBotStreamItemRow(store: PebbleStore, item: SubBotStreamItem, collabInk: androidx.compose.ui.graphics.Color, userStatus: UserMessageDeliveryStatus? = null, isStepExpanded: Boolean, isCopied: Boolean, onToggleSteps: () -> Unit, onCopyAssistant: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onOpenMediaInStage: ((MessageMedia) -> Unit)? = null, onRetryFailed: ((String) -> Unit)? = null, onDeleteFailed: ((String) -> Unit)? = null) {
     val p = LocalPalette.current
     when (item) {
         is SubBotStreamItem.UserMsg -> {
@@ -559,38 +610,70 @@ private fun parseEventMedia(payload: JsonElement?): List<MessageMedia> { val arr
             val hasText = item.text.trim().isNotEmpty(); val showBox = hasText || userFiles.isNotEmpty(); val who = store.t(if (item.delegated) "subBotRoleDelegated" else "subBotYou"); val ts = formatShortTime(item.createdAt)
             val isFailed = item.sendStatus == ai.pebble.android.data.MessageSendStatus.FAILED
             val isSending = item.sendStatus == ai.pebble.android.data.MessageSendStatus.SENDING
+            val isQueuedOutbox = item.sendStatus == ai.pebble.android.data.MessageSendStatus.ACCEPTED_QUEUED
             val cid = item.clientMsgId?.takeIf { it.isNotBlank() }
+            val renderStatusSlot: @Composable () -> Unit = {
+                when (item.sendStatus) {
+                    ai.pebble.android.data.MessageSendStatus.SENDING -> {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.5.dp, color = p.mute)
+                            Text(text = store.t("msgSending"), color = p.mute, fontSize = PebbleFont.caption)
+                        }
+                    }
+                    ai.pebble.android.data.MessageSendStatus.FAILED -> {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(painter = painterResource(PebbleIcons.Warning), contentDescription = null, tint = p.danger, modifier = Modifier.size(14.dp))
+                            Text(text = store.t("msgSendFailed"), color = p.danger, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    ai.pebble.android.data.MessageSendStatus.ACCEPTED_QUEUED -> {
+                        val queuedKey = if (item.appliedMode == "queued_front") "msgStatusQueuedFront" else "queueItemQueued"
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(modifier = Modifier.size(6.dp).background(p.busy, CircleShape))
+                            Text(text = store.t(queuedKey), color = p.mute, fontSize = PebbleFont.caption)
+                        }
+                    }
+                    ai.pebble.android.data.MessageSendStatus.ACCEPTED_DURABLE_PENDING -> {
+                        Text(text = store.t("msgStatusDelivered"), color = p.mute, fontSize = PebbleFont.caption)
+                    }
+                    null -> {
+                        val resolvedStatus = userStatus
+                            ?: if (item.botReadAt.isNotBlank()) UserMessageDeliveryStatus.REPLIED else UserMessageDeliveryStatus.DELIVERED
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            when (resolvedStatus) {
+                                UserMessageDeliveryStatus.REPLIED -> {
+                                    Icon(painter = painterResource(PebbleIcons.Check), contentDescription = null, tint = p.mute, modifier = Modifier.size(12.dp))
+                                    Text(text = store.t("msgStatusReplied"), color = p.mute, fontSize = PebbleFont.caption)
+                                }
+                                UserMessageDeliveryStatus.PROCESSING -> {
+                                    Box(modifier = Modifier.size(6.dp).background(p.mute, CircleShape))
+                                    Text(text = store.t("msgStatusProcessing"), color = p.mute, fontSize = PebbleFont.caption)
+                                }
+                                UserMessageDeliveryStatus.DELIVERED -> {
+                                    Text(text = store.t("msgStatusDelivered"), color = p.mute, fontSize = PebbleFont.caption)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (userImages.isNotEmpty()) { UserImageThumbStrip(store = store, images = userImages, alignEnd = false, onPreviewMedia = onPreviewMedia, modifier = Modifier.graphicsLayer { alpha = if (isSending) 0.78f else 1f }) }
                 if (showBox) {
-                    Column(modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = if (isSending) 0.78f else 1f }.clip(RoundedCornerShape(12.dp)).background(p.s1).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth()
+                            .graphicsLayer { alpha = if (isSending) 0.78f else 1f }
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isQueuedOutbox) p.s1.copy(alpha = 0.65f) else p.s1)
+                            .then(if (isQueuedOutbox) Modifier.dashedBorder(color = collabInk.copy(alpha = 0.60f), cornerRadius = 12.dp) else Modifier)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(text = who, color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
                                 if (!item.delegated) {
-                                    when {
-                                        isSending -> {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.5.dp, color = p.mute)
-                                                Text(text = store.t("msgSending"), color = p.mute, fontSize = PebbleFont.caption)
-                                            }
-                                        }
-                                        isFailed -> {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Icon(painter = painterResource(PebbleIcons.Warning), contentDescription = null, tint = p.danger, modifier = Modifier.size(14.dp))
-                                                Text(text = store.t("msgSendFailed"), color = p.danger, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
-                                            }
-                                        }
-                                        else -> {
-                                            val isRead = item.botReadAt.isNotBlank()
-                                            val readLabelKey = when {
-                                                isRead -> "queueSteerRead"
-                                                item.steered -> "queueSteerUnread"
-                                                else -> "msgBotUnread"
-                                            }
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) { if (isRead) { Icon(painter = painterResource(PebbleIcons.Check), contentDescription = null, tint = p.mute, modifier = Modifier.size(12.dp)) }; Text(text = store.t(readLabelKey), color = p.mute, fontSize = PebbleFont.caption) }
-                                        }
-                                    }
+                                    renderStatusSlot()
                                 }
                             }
                             if (ts.isNotEmpty()) { Text(text = ts, color = p.mute, fontSize = PebbleFont.caption) }
@@ -601,13 +684,8 @@ private fun parseEventMedia(payload: JsonElement?): List<MessageMedia> { val arr
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(text = if (ts.isEmpty()) who else "$who · $ts", color = p.mute, fontSize = PebbleFont.caption)
-                        if (isSending) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.5.dp, color = p.mute)
-                                Text(text = store.t("msgSending"), color = p.mute, fontSize = PebbleFont.caption)
-                            }
-                        } else if (isFailed) {
-                            Text(text = store.t("msgSendFailed"), color = p.danger, fontSize = PebbleFont.caption)
+                        if (!item.delegated) {
+                            renderStatusSlot()
                         }
                     }
                 }
@@ -704,10 +782,11 @@ private fun buildSubBotStream(store: PebbleStore, task: BotTask?, events: List<B
                 media = entry.attachments.map { it.toMessageMedia() },
                 createdAt = entry.createdAt,
                 delegated = false,
-                steered = entry.mode == "steer",
+                steered = if (entry.status == ai.pebble.android.data.MessageSendStatus.ACCEPTED_QUEUED) false else entry.mode == "steer",
                 clientMsgId = entry.clientMsgId,
                 sendStatus = entry.status,
                 sendError = if (entry.status.isAccepted) null else entry.error,
+                appliedMode = entry.appliedMode,
             ),
         )
     }

@@ -451,8 +451,23 @@ internal fun StageDesktopCanvas(
         }
         if (activeTakeover != null) {
             var takeoverExpanded by remember(activeTakeover.id) { mutableStateOf(false) }
+            val matchedTask = activeTakeover.taskId?.takeIf { it.isNotBlank() }?.let { tid ->
+                activeTakeover.botId?.let { bid -> store.tasks[bid]?.firstOrNull { it.id == tid } }
+                    ?: store.tasks.values.firstNotNullOfOrNull { list -> list.firstOrNull { it.id == tid } }
+            }
+            val deviceName = StageStateOps.resolveTakeoverDeviceName(
+                takeover = activeTakeover,
+                task = matchedTask,
+                desktopTargets = store.desktopTargets,
+                nodes = store.nodes,
+                selfDeviceName = store.effectiveSelfDeviceName,
+            )
             val botLabel = activeTakeover.botName.orEmpty().trim()
-            val titleText = if (botLabel.isEmpty()) store.t("takeoverTitle") else "${store.t("takeoverTitle")} · $botLabel"
+            val titleText = listOfNotNull(
+                store.t("takeoverTitle"),
+                deviceName.takeIf { it.isNotEmpty() },
+                botLabel.takeIf { it.isNotEmpty() },
+            ).joinToString(" · ")
             val reasonText = activeTakeover.reason.orEmpty().trim()
             Column(
                 modifier = Modifier

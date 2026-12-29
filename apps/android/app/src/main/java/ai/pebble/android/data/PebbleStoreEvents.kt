@@ -258,6 +258,10 @@ internal fun PebbleStore.syncBotActivityNotification(botId: String, preferredClo
         BotActivityNotificationPlan.None -> Unit
     }
 }
+internal fun decodeTakeoverEventItems(payload: JsonObject): List<TakeoverRequest> {
+    val arr = payload["items"] as? JsonArray ?: return emptyList()
+    return runCatching { HubJson.decodeFromJsonElement<List<TakeoverRequest>>(arr) }.getOrDefault(emptyList())
+}
 internal fun filterPendingWakeups(items: List<DeferredWakeup>): List<DeferredWakeup> {
     if (items.isEmpty()) return emptyList()
     var allPending = true
@@ -370,7 +374,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             }
         }
         "bot_status" -> {
-            val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; val wasBusy = botById(st.id)?.isBusy == true; upsertBot(st); val wk = wakeupKey("bot", st.id); val nextWakeups = filterPendingWakeups(st.pendingWakeups); if (wakeups[wk] != nextWakeups) wakeups[wk] = nextWakeups
+            val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; val wasBusy = botById(st.id)?.isBusy == true; resolveBotOutboxFromQueuedItems(st.id, st.queuedItems); upsertBot(st); val wk = wakeupKey("bot", st.id); val nextWakeups = filterPendingWakeups(st.pendingWakeups); if (wakeups[wk] != nextWakeups) wakeups[wk] = nextWakeups
             if (st.isBusy && !st.compacting) {
                 liveTurnHandoffJobs.remove(st.id)?.cancel()
                 activeBusyBots.add(st.id); cloneActivity.setMainBusy(st.id, true)
@@ -431,7 +435,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
         "vault_updated" -> { vaultRefreshSeq += 1; if (vaultStatus != null || vaultItems.isNotEmpty()) { scope.launch { if (seq != connSeq || !supports("vault")) return@launch; runCatching { refreshVault(quiet = true) } } } }
         "desktop_target" -> { val at = runCatching { HubJson.decodeFromJsonElement<ActiveDesktopTarget>(p) }.getOrNull() ?: return; activeDesktopTarget = at }
         "stage_open" -> { val ev = runCatching { HubJson.decodeFromJsonElement<StageOpenEvent>(p) }.getOrNull() ?: return; pendingStageOpen = ev }
-        "takeover" -> { val arr = p["items"] as? JsonArray ?: return; val list = runCatching { HubJson.decodeFromJsonElement<List<TakeoverRequest>>(arr) }.getOrDefault(emptyList()); if (takeovers != list) takeovers = list; val nextIds = if (list.isEmpty()) emptySet() else HashSet<String>(list.size * 2).apply { for (i in list.indices) add(list[i].id) }; if (activeTakeoverIds.isNotEmpty()) { for (oldId in activeTakeoverIds) { if (oldId !in nextIds) NotificationHelper.cancelTakeoverAlert(appContext, oldId) } }; for (item in list) { if (item.id !in activeTakeoverIds && !inForeground) { val botIdx = item.botId?.let { bid -> botIndexOf(bid) } ?: -1; val botObj = if (botIdx >= 0) bots[botIdx] else null; NotificationHelper.showTakeoverAlert(context = appContext, id = item.id, reason = item.reason.orEmpty(), target = item.target ?: "local", botId = item.botId, botAvatar = botObj?.avatar, botColor = botObj?.color, botIndex = botIdx) } }; activeTakeoverIds.clear(); activeTakeoverIds.addAll(nextIds) }
+        "takeover" -> { val list = decodeTakeoverEventItems(p); if (takeovers != list) takeovers = list; val nextIds = if (list.isEmpty()) emptySet() else HashSet<String>(list.size * 2).apply { for (i in list.indices) add(list[i].id) }; if (activeTakeoverIds.isNotEmpty()) { for (oldId in activeTakeoverIds) { if (oldId !in nextIds) NotificationHelper.cancelTakeoverAlert(appContext, oldId) } }; for (item in list) { if (item.id !in activeTakeoverIds && !inForeground) { val botIdx = item.botId?.let { bid -> botIndexOf(bid) } ?: -1; val botObj = if (botIdx >= 0) bots[botIdx] else null; NotificationHelper.showTakeoverAlert(context = appContext, id = item.id, reason = item.reason.orEmpty(), target = item.target ?: "local", botId = item.botId, botAvatar = botObj?.avatar, botColor = botObj?.color, botIndex = botIdx) } }; activeTakeoverIds.clear(); activeTakeoverIds.addAll(nextIds) }
         "questions" -> { val arr = p["items"] as? JsonArray ?: return; val list = runCatching { HubJson.decodeFromJsonElement<List<PendingQuestion>>(arr) }.getOrDefault(emptyList()); if (questions != list) questions = list }
         "secret_requests" -> { val arr = p["items"] as? JsonArray ?: return; val list = runCatching { HubJson.decodeFromJsonElement<List<PendingSecretRequest>>(arr) }.getOrDefault(emptyList()); if (secrets != list) secrets = list }
         "approvals" -> {

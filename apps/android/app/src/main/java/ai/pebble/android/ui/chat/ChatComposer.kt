@@ -9,6 +9,18 @@ import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.layou
 import androidx.compose.ui.input.key.Key; import androidx.compose.ui.input.key.KeyEventType; import androidx.compose.ui.input.key.isCtrlPressed; import androidx.compose.ui.input.key.isMetaPressed; import androidx.compose.ui.input.key.isShiftPressed; import androidx.compose.ui.input.key.key; import androidx.compose.ui.input.key.onPreviewKeyEvent; import androidx.compose.ui.input.key.type; import androidx.compose.ui.input.pointer.PointerEventPass; import androidx.compose.ui.input.pointer.pointerInput; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import ai.pebble.android.data.QueuedItem; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.bottomFadeScrim
 
 private val IMMEDIATE_SLASH_COMMANDS = setOf("status", "bots", "reset", "new", "compact", "clear", "cost", "context")
+private val IMMEDIATE_SLASH_DRAFT_COMMANDS = setOf("status", "reset", "clear", "bots", "mode", "project", "ripple")
+
+internal fun isImmediateSlashDraft(raw: CharSequence): Boolean {
+    val trimmed = raw.toString().trimStart()
+    if (!trimmed.startsWith("/")) return false
+    val rest = trimmed.drop(1)
+    val cmd = rest.takeWhile { !it.isWhitespace() }.lowercase()
+    if (cmd == "new") {
+        return rest.drop(cmd.length).isBlank()
+    }
+    return cmd in IMMEDIATE_SLASH_DRAFT_COMMANDS
+}
 private val THINKING_OPTION_KEYS = arrayOf("effort", "thought_level", "reasoning_effort", "thinking_level", "thinking")
 private val KNOWN_THINKING_LEVELS = setOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
 
@@ -50,12 +62,7 @@ internal fun BoxScope.ChatComposer(
     val hasText by remember(textFieldState) { derivedStateOf { textFieldState.text.isNotBlank() } }
     val isSlashDraft by remember(textFieldState) { derivedStateOf { textFieldState.text.trimStart().startsWith("/") } }
     val isImmediateSlashDraft by remember(textFieldState) {
-        derivedStateOf {
-            val trimmed = textFieldState.text.toString().trimStart()
-            if (!trimmed.startsWith("/")) return@derivedStateOf false
-            val cmd = trimmed.drop(1).takeWhile { !it.isWhitespace() }.lowercase()
-            cmd in setOf("status", "new", "reset", "clear", "bots", "mode", "project", "ripple")
-        }
+        derivedStateOf { isImmediateSlashDraft(textFieldState.text) }
     }
     val sendableAtts = ai.pebble.android.data.sendableAttachments(pendingAttachments); val hasContent = hasText || sendableAtts.isNotEmpty(); val hasUploading = ai.pebble.android.data.hasBlockingAttachmentLoad(pendingAttachments); val effectiveHarness = bot?.harness.orEmpty().trim().ifEmpty { store.settings?.defaultHarness.orEmpty().trim() }; val activePermMode = store.resolveEffectiveBotPermissionMode(bot, effectiveHarness); val rawEffectiveModel = resolveEffectiveBotModel(bot, store.settings); val fallbackModelLabel = store.harnessInfo(bot?.harness)?.title?.takeIf { it.isNotBlank() } ?: bot?.harness?.trim()?.takeIf { it.isNotEmpty() } ?: store.t("defaultModelLabel"); val activeCatalog = store.models[effectiveHarness]; val activeModelNames = store.modelNames[effectiveHarness]; val compactDisplay = remember(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) { splitCompactModelDisplay(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) }
     LaunchedEffect(effectiveHarness, rawEffectiveModel, store.isConnected, store.modelsGeneration) { if (effectiveHarness.isNotEmpty() && store.isConnected && rawEffectiveModel.isNotEmpty() && store.models[effectiveHarness].isNullOrEmpty()) { runCatching { store.loadModels(effectiveHarness) } } }

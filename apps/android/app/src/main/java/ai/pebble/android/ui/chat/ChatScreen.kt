@@ -223,7 +223,7 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
             val currentJumpToMessage by rememberUpdatedState<(String) -> Unit>(::jumpToMessageById)
             val onJumpToMessageMemo = remember(botId) { { targetId: String -> currentJumpToMessage(targetId) } }
             androidx.compose.runtime.CompositionLocalProvider(LocalRunCodeBlock provides runCodeBlockHandler) {
-                ChatMessageList(store = store, botId = botId, bot = bot, index = index, botName = botName, pal = pal, inDesktopSidebar = inDesktopSidebar, compact = compact, listState = listState, timelineEntries = timelineEntries, botApprovals = botApprovals, botQuestions = botQuestions, botSecrets = botSecrets, sendErr = sendErr, isEmptyMessages = timelineEntries.isEmpty(), isSyncingMessages = isSyncingMessages, showSyncIndicator = showSyncIndicator, onCollabClick = onCollabClickMemo, onPreviewMedia = onPreviewMediaMemo, onOpenStageRef = onOpenStageRefMemo, onReplyMessage = onReplyMessageMemo, onForwardMessage = onForwardMessageMemo, onSelectTextMessage = onSelectTextMessageMemo, onJumpToMessage = onJumpToMessageMemo, onRetryFailedMessage = onRetryFailedMessageMemo, onDeleteFailedMessage = onDeleteFailedMessageMemo, onDismissKeyboard = onDismissKeyboardMemo, highlightEntryId = flashEntryId, highlightAlpha = highlightAlphaMemo, bottomContentPadding = bottomPad, onLayoutSettled = onLayoutSettledMemo, onQueueError = onQueueErrorMemo)
+                ChatMessageList(store = store, botId = botId, bot = bot, index = index, botName = botName, pal = pal, inDesktopSidebar = inDesktopSidebar, compact = compact, listState = listState, timelineEntries = timelineEntries, botApprovals = botApprovals, botQuestions = botQuestions, botSecrets = botSecrets, sendErr = sendErr, isEmptyMessages = timelineEntries.isEmpty(), isSyncingMessages = isSyncingMessages, showSyncIndicator = showSyncIndicator, onCollabClick = onCollabClickMemo, onPreviewMedia = onPreviewMediaMemo, onOpenStageRef = onOpenStageRefMemo, onOpenDesktop = onOpenDesktop, onReplyMessage = onReplyMessageMemo, onForwardMessage = onForwardMessageMemo, onSelectTextMessage = onSelectTextMessageMemo, onJumpToMessage = onJumpToMessageMemo, onRetryFailedMessage = onRetryFailedMessageMemo, onDeleteFailedMessage = onDeleteFailedMessageMemo, onDismissKeyboard = onDismissKeyboardMemo, highlightEntryId = flashEntryId, highlightAlpha = highlightAlphaMemo, bottomContentPadding = bottomPad, onLayoutSettled = onLayoutSettledMemo, onQueueError = onQueueErrorMemo)
             }
             ChatComposer(
                 store = store,
@@ -258,6 +258,7 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
                             pal = pal,
                             onSelectTask = { task -> onOpenStageRef(botId, StageRef(id = "task:${task.id}", kind = "task", taskId = task.id, title = task.displayTitle)) },
                             onSelectRipple = { ripple -> onOpenStageRef(botId, StageRef(id = "ripple:${ripple.id}", kind = "ripple", rippleId = ripple.id, title = ripple.displayTitle)) },
+                            onOpenDesktop = onOpenDesktop,
                         )
                     }
                 } else null,
