@@ -13,7 +13,6 @@ import (
 )
 
 func TestLineProcExitDetailIncludesExitStatusAndRedactsSecrets(t *testing.T) {
-	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix shell test")
 	}
@@ -35,7 +34,6 @@ func TestLineProcExitDetailIncludesExitStatusAndRedactsSecrets(t *testing.T) {
 	})
 }
 func TestReadOnlyMCPToolAllowedInPlanAndUnattendedAsk(t *testing.T) {
-	t.Parallel()
 	tbFailNowIf(t, !IsReadOnlyTool(NormalizeToolKind("execute", "mcp__pebble__recall_memory"), "mcp__pebble__recall_memory"), "expected mcp__pebble__recall_memory to be classified as read-only even when rawKind=execute")
 	tbFailNowIf(t, !IsReadOnlyTool("shell", "pebble.task_read"), "expected pebble.task_read to be classified as read-only")
 	tbFailNowIf(t, IsReadOnlyTool("shell", "mcp__pebble__node_exec"), "expected mcp__pebble__node_exec NOT to be classified as read-only")

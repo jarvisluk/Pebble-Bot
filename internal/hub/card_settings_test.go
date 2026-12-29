@@ -21,7 +21,6 @@ func (c *cardTestCompactHarness) PermissionCapabilities() harness.PermissionCapa
 	return harness.PermissionCapabilities{Modes: []string{config.PermissionModeAuto, config.PermissionModeAsk, config.PermissionModePlan}, SupportsNativeSandbox: true}
 }
 func TestChatCardSettingsDesktopOverrideAndUnblock(t *testing.T) {
-	t.Parallel()
 	h, _ := newCardTestHub(t, []string{"gemini-pro", "gemini-flash", "gemini-lite"})
 	if _, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{BotID: "slate", Mode: DesktopTaskModeBrowser, Goal: "open example.com"}); !errors.Is(err, ErrDesktopModelNotConfigured) {
 		t.Fatalf("expected ErrDesktopModelNotConfigured before settings card, got %v", err)
@@ -44,7 +43,6 @@ func TestChatCardSettingsDesktopOverrideAndUnblock(t *testing.T) {
 	tbMustf(t, tbDrop1(h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{BotID: "slate", Mode: DesktopTaskModeBrowser, Goal: "open example.com"})), "expected desktop task unblocked after settings card apply, got %v")
 }
 func TestChatCardSettingsRejectsSecretsAndUnsupportedKeys(t *testing.T) {
-	t.Parallel()
 	h, _ := newCardTestHub(t, []string{"gemini-pro", "gemini-flash"})
 	rejected := []string{"memory.embedding.apiKey", "http.apiToken", "bot.apiKey", "routine.webhookSecret", "node.authKey", "unknown.setting"}
 	for _, key := range rejected {
@@ -123,7 +121,6 @@ func TestChatCardSettingsAllDomainsAndRetryOnValidationError(t *testing.T) {
 	tbFailIf(t, capturedUpdate.AutoCheck == nil || *capturedUpdate.AutoCheck != false || capturedUpdate.AutoFollowPeers == nil || *capturedUpdate.AutoFollowPeers != false || capturedUpdate.Interval == nil || *capturedUpdate.Interval != "6h" || capturedUpdate.Channel == nil || *capturedUpdate.Channel != "prerelease" || capturedUpdate.Proxy == nil || *capturedUpdate.Proxy != "http://127.0.0.1:7890", "unexpected update patch forwarded to hook: %+v", capturedUpdate)
 }
 func TestCardSettingCatalogSyncAndRunningSendMode(t *testing.T) {
-	t.Parallel()
 	h, _ := newCardTestHub(t, []string{"gemini-flash"})
 	for _, rawKey := range protocol.CardSettingKeys() {
 		key := strings.ReplaceAll(rawKey, "<harness>", "agy")
@@ -139,7 +136,6 @@ func TestCardSettingCatalogSyncAndRunningSendMode(t *testing.T) {
 	}
 }
 func TestCardSettingAvatarShuffleGeneratesStone(t *testing.T) {
-	t.Parallel()
 	h := &Hub{}
 	spec, err := h.resolveCardSettingSpec("bot.avatar")
 	tbMust(t, err)
@@ -155,7 +151,6 @@ func TestCardSettingAvatarShuffleGeneratesStone(t *testing.T) {
 }
 
 func TestCardSettingsPreExpiryWarmCompactRetiredRejected(t *testing.T) {
-	t.Parallel()
 	h, _ := newCardTestHub(t, []string{"gemini-flash"})
 	_, err := h.CreateChatCard("slate", ChatCardCreateRequest{
 		Title: "Pre-expiry warm compact settings",

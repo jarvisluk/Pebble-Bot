@@ -37,7 +37,6 @@ func newAuditTestNode(t *testing.T, hostID string, peers []config.SyncPeerConfig
 }
 
 func TestTryForwardRemoteLiveBotControlReturns502WhenPeerMissing(t *testing.T) {
-	t.Parallel()
 	h, srv := newAuditTestNode(t, "host-a", nil)
 	h.ApplyRemoteLiveBotState(hub.RemoteBotLiveState{
 		OriginHost: "host-missing",
@@ -59,7 +58,6 @@ func TestTryForwardRemoteLiveBotControlReturns502WhenPeerMissing(t *testing.T) {
 }
 
 func TestHandleSecretRevokeForwardsToPeerWhenLocalRemovedZero(t *testing.T) {
-	t.Parallel()
 	var forwarded atomic.Bool
 	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete && r.URL.Path == "/api/secrets/sec_remote_1" && r.Header.Get(headerPeerForwarded) == "1" {
@@ -95,7 +93,6 @@ func TestHandleSecretRevokeForwardsToPeerWhenLocalRemovedZero(t *testing.T) {
 }
 
 func TestHandleCancelTaskForwardsToRemoteOriginHost(t *testing.T) {
-	t.Parallel()
 	var hit atomic.Bool
 	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/tasks/tsk_rem_1/cancel" && r.Header.Get(headerPeerForwarded) == "1" {
@@ -128,7 +125,6 @@ func TestHandleCancelTaskForwardsToRemoteOriginHost(t *testing.T) {
 }
 
 func TestDeliverLivePeerPayloadSetsBackoffOnUnauthorized(t *testing.T) {
-	t.Parallel()
 	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
