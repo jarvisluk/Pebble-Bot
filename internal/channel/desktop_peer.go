@@ -606,6 +606,37 @@ func (p *peerTunnelPool) evict(entry *peerTunnelEntry) {
 	p.mu.Unlock()
 	zzIf(shouldClose, func() { entry.closeNow() })
 }
+func (p *peerTunnelPool) evictPeer(peer config.SyncPeerConfig) {
+	if p == nil {
+		return
+	}
+	key, _, _, _, _, _, err := normalizePeerTarget(peer)
+	if err != nil || key == "" {
+		return
+	}
+	var (
+		shouldClose bool
+		entry       *peerTunnelEntry
+	)
+	p.mu.Lock()
+	if e := p.entries[key]; e != nil {
+		delete(p.entries, key)
+		e.evicted = true
+		if e.active == 0 && !e.closed {
+			e.closed = true
+			shouldClose = true
+			entry = e
+		}
+	}
+	if len(p.entries) == 0 && p.sweepTimer != nil {
+		p.sweepTimer.Stop()
+		p.sweepTimer = nil
+	}
+	p.mu.Unlock()
+	if shouldClose && entry != nil {
+		entry.closeNow()
+	}
+}
 func (p *peerTunnelPool) evictMeshPeer(pid mesh.PeerID) {
 	if p == nil || pid.IsZero() {
 		return
@@ -777,6 +808,12 @@ func (s *HTTPServer) dialPeerHTTP(ctx context.Context, peer config.SyncPeerConfi
 	var releaseOnce sync.Once
 	cleanup := func() { releaseOnce.Do(func() { pool.release(entry) }) }
 	return cli, entry.baseURL, peerToken, cleanup, nil
+}
+func (s *HTTPServer) evictPeerHTTP(peer config.SyncPeerConfig) {
+	if s == nil {
+		return
+	}
+	s.peerPool().evictPeer(peer)
 }
 func (s *HTTPServer) dialPeerWebSocket(ctx context.Context, hostID, endpointPath string, extraHeaders http.Header) (*websocket.Conn, *http.Response, func(), error) {
 	peer, ok := s.findPeerHost(hostID)

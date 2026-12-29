@@ -22,16 +22,84 @@ import (
 )
 
 const (
-	headerWarmRoutedHost         = "X-Pebble-Routed-Host"
-	errCodeWarmRouteAmbiguous    = "warm_route_ambiguous"
-	warmRouteAsyncTimeout        = 12 * time.Second
-	warmRouteAsyncConfirmTimeout = 5 * time.Second
-	warmRouteControlTimeout      = 4 * time.Second
-	warmRouteAttachTimeout       = 60 * time.Second
-	warmRouteAttachMaxAttempt    = 3
-	warmRouteSyncDialTimeout     = 10 * time.Minute
-	warmRouteMaxRespBodyBytes    = 8 << 20
+	headerWarmRoutedHost             = "X-Pebble-Routed-Host"
+	errCodeWarmRouteAmbiguous        = "warm_route_ambiguous"
+	warmRouteAsyncTimeout            = 10 * time.Second
+	warmRouteAsyncConfirmTimeout     = 4 * time.Second
+	warmRouteAsyncConfirmBackoff     = 250 * time.Millisecond
+	warmRouteAsyncConfirmMaxAttempts = 2
+	warmRouteControlTimeout          = 4 * time.Second
+	warmRouteAttachTimeout           = 60 * time.Second
+	warmRouteAttachMaxAttempt        = 3
+	warmRouteSyncDialTimeout         = 10 * time.Minute
+	warmRouteMaxRespBodyBytes        = 8 << 20
 )
+
+func (s *HTTPServer) warmAsyncTimeout() time.Duration {
+	if s != nil && s.warmAsyncTimeoutOverride > 0 {
+		return s.warmAsyncTimeoutOverride
+	}
+	return warmRouteAsyncTimeout
+}
+
+func (s *HTTPServer) warmConfirmTimeout() time.Duration {
+	if s != nil && s.warmConfirmTimeoutOverride > 0 {
+		return s.warmConfirmTimeoutOverride
+	}
+	return warmRouteAsyncConfirmTimeout
+}
+
+func (s *HTTPServer) warmConfirmBackoff() time.Duration {
+	if s != nil && s.warmConfirmBackoffOverride > 0 {
+		return s.warmConfirmBackoffOverride
+	}
+	return warmRouteAsyncConfirmBackoff
+}
+
+func (s *HTTPServer) warmControlTimeout() time.Duration {
+	if s != nil && s.warmControlTimeoutOverride > 0 {
+		return s.warmControlTimeoutOverride
+	}
+	return warmRouteControlTimeout
+}
+
+func isNaturallyIdempotentHTTPMethod(method string) bool {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete, http.MethodOptions:
+		return true
+	default:
+		return false
+	}
+}
+
+func requestIdempotencyKey(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	return strings.TrimSpace(r.Header.Get(HeaderIdempotencyKey))
+}
+
+func isIdempotentRemoteControlEndpoint(method, endpointPath string, r *http.Request) bool {
+	if isNaturallyIdempotentHTTPMethod(method) || requestIdempotencyKey(r) != "" {
+		return true
+	}
+	upper := strings.ToUpper(strings.TrimSpace(method))
+	if upper == http.MethodPatch && strings.Contains(endpointPath, "/queue/") {
+		return true
+	}
+	if upper == http.MethodPost {
+		switch {
+		case strings.HasSuffix(endpointPath, "/interrupt"),
+			strings.HasSuffix(endpointPath, "/steer"),
+			strings.HasSuffix(endpointPath, "/queue/resume"):
+			return true
+		case strings.HasPrefix(endpointPath, "/api/cards/") && strings.HasSuffix(endpointPath, "/respond"),
+			strings.HasPrefix(endpointPath, "/api/messages/") && strings.HasSuffix(endpointPath, "/next-step"):
+			return true
+		}
+	}
+	return false
+}
 
 type warmForwardOutcome int
 
@@ -255,6 +323,9 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set(headerPeerForwarded, "1")
+		if cid := strings.TrimSpace(fwdReq.ClientMsgID); cid != "" {
+			httpReq.Header.Set(HeaderIdempotencyKey, cid)
+		}
 		if tok != "" {
 			httpReq.Header.Set("Authorization", "Bearer "+tok)
 		}
@@ -281,6 +352,9 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 	}
 
 	trySyncedClientMsgReceipt := func() bool {
+		if !fwdReq.Async {
+			return false
+		}
 		cid := strings.TrimSpace(fwdReq.ClientMsgID)
 		if cid == "" || s.hub == nil || s.hub.Store() == nil {
 			return false
@@ -289,6 +363,7 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 		if !ok || msgUID == "" {
 			return false
 		}
+		log.Printf("[warm-route] confirmed synced receipt bot=%s target=%s clientMsgId=%s messageId=%s", botID, peer.ID, cid, msgUID)
 		w.Header().Set(headerWarmRoutedHost, peer.ID)
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"async":        true,
@@ -301,9 +376,59 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 		return true
 	}
 
+	// confirmSamePeer performs bounded idempotent confirmation retries against
+	// the SAME peer when an async message with clientMsgId has an uncertain
+	// post-transmit outcome (timeout, stream reset, or transient 5xx). It evicts
+	// any stale/half-open pooled peer transport first and NEVER falls back to
+	// another host or local execution.
+	confirmSamePeer := func(timedOut *bool) (warmForwardOutcome, bool) {
+		cid := strings.TrimSpace(fwdReq.ClientMsgID)
+		if !fwdReq.Async || cid == "" || r.Context().Err() != nil {
+			return warmForwardAmbiguous, false
+		}
+		for attempt := 0; attempt < warmRouteAsyncConfirmMaxAttempts; attempt++ {
+			s.evictPeerHTTP(peer)
+			if attempt > 0 {
+				backoff := s.warmConfirmBackoff()
+				select {
+				case <-r.Context().Done():
+					return warmForwardAmbiguous, false
+				case <-time.After(backoff):
+				}
+			}
+			if trySyncedClientMsgReceipt() {
+				return warmForwardSuccess, true
+			}
+			if r.Context().Err() != nil {
+				return warmForwardAmbiguous, false
+			}
+			rStatus, rRaw, _, rErr := doAttempt(r.Context(), s.warmConfirmTimeout(), true)
+			if rErr == nil && rStatus < 500 && rStatus != http.StatusNotFound && !isUpstreamAuthStatus(rStatus) {
+				log.Printf("[warm-route] idempotent confirm succeeded bot=%s target=%s clientMsgId=%s attempt=%d status=%d", botID, peer.ID, cid, attempt+1, rStatus)
+				return writeSuccess(rStatus, rRaw), true
+			}
+			if trySyncedClientMsgReceipt() {
+				return warmForwardSuccess, true
+			}
+			if rErr != nil {
+				if isTransientPeerTimeoutErr(rErr) {
+					*timedOut = true
+				}
+				continue
+			}
+			if rStatus == http.StatusGatewayTimeout {
+				*timedOut = true
+			}
+			if rStatus == http.StatusNotFound || isUpstreamAuthStatus(rStatus) || isPeerDrainingResponse(rStatus, rRaw) {
+				break
+			}
+		}
+		return warmForwardAmbiguous, false
+	}
+
 	timeout := warmRouteSyncDialTimeout
 	if fwdReq.Async {
-		timeout = warmRouteAsyncTimeout
+		timeout = s.warmAsyncTimeout()
 	}
 	status, raw, sent, err := doAttempt(r.Context(), timeout, fwdReq.Async)
 	if err != nil {
@@ -315,20 +440,9 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 		if trySyncedClientMsgReceipt() {
 			return warmForwardSuccess
 		}
-		timedOut := errors.Is(err, context.DeadlineExceeded)
-		// If the peer dropped/reset the stream mid-flight (not a full timeout),
-		// perform one idempotent confirmation retry against the SAME peer.
-		if fwdReq.Async && strings.TrimSpace(fwdReq.ClientMsgID) != "" && r.Context().Err() == nil && !timedOut {
-			rStatus, rRaw, _, rErr := doAttempt(r.Context(), warmRouteAsyncConfirmTimeout, true)
-			if rErr == nil && rStatus < 500 && rStatus != http.StatusNotFound && !isUpstreamAuthStatus(rStatus) {
-				return writeSuccess(rStatus, rRaw)
-			}
-			if trySyncedClientMsgReceipt() {
-				return warmForwardSuccess
-			}
-			if errors.Is(rErr, context.DeadlineExceeded) {
-				timedOut = true
-			}
+		timedOut := isTransientPeerTimeoutErr(err)
+		if outcome, ok := confirmSamePeer(&timedOut); ok {
+			return outcome
 		}
 		writeWarmRouteAmbiguousError(w, peer.ID, timedOut)
 		return warmForwardAmbiguous
@@ -343,100 +457,170 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 		if trySyncedClientMsgReceipt() {
 			return warmForwardSuccess
 		}
-		writeWarmRouteAmbiguousError(w, peer.ID, status == http.StatusGatewayTimeout)
+		timedOut := status == http.StatusGatewayTimeout
+		if outcome, ok := confirmSamePeer(&timedOut); ok {
+			return outcome
+		}
+		writeWarmRouteAmbiguousError(w, peer.ID, timedOut)
 		return warmForwardAmbiguous
 	}
 
 	return writeSuccess(status, raw)
 }
 
-func (s *HTTPServer) forwardWarmJSONToPeer(w http.ResponseWriter, r *http.Request, botID, method, endpointPath string, body any, peer config.SyncPeerConfig, route hub.WarmCacheRoute, reason string, async bool) warmForwardOutcome {
-	var (
-		callCtx context.Context
-		cancel  context.CancelFunc
-		timeout time.Duration
-	)
-	if async {
-		timeout = warmRouteAsyncTimeout
-		callCtx, cancel = context.WithTimeout(r.Context(), timeout)
-	} else {
-		timeout = warmRouteSyncDialTimeout
-		callCtx, cancel = context.WithCancel(r.Context())
-	}
-	defer cancel()
-
-	cli, base, tok, cleanup, err := s.dialPeerHTTP(callCtx, peer, timeout)
-	if err != nil {
-		log.Printf("[warm-route] dial failed for bot=%s target=%s %s %s reason=%s: %v", botID, peer.ID, method, endpointPath, reason, err)
-		return warmForwardNotSent
-	}
-	defer cleanup()
-
-	var reader io.Reader
+func (s *HTTPServer) forwardWarmJSONToPeer(w http.ResponseWriter, r *http.Request, botID, method, endpointPath string, body any, peer config.SyncPeerConfig, route hub.WarmCacheRoute, reason string, async, idempotent bool) warmForwardOutcome {
+	var bodyBytes []byte
 	if body != nil {
-		bodyBytes, merr := json.Marshal(body)
+		var merr error
+		bodyBytes, merr = json.Marshal(body)
 		if merr != nil {
 			return warmForwardNotSent
 		}
-		reader = bytes.NewReader(bodyBytes)
 	}
-	var wroteReq atomic.Bool
-	trace := &httptrace.ClientTrace{
-		WroteRequest: func(info httptrace.WroteRequestInfo) {
-			if info.Err == nil {
-				wroteReq.Store(true)
-			}
-		},
-	}
-	httpReq, err := http.NewRequestWithContext(httptrace.WithClientTrace(callCtx, trace), method, base+endpointPath, reader)
-	if err != nil {
-		return warmForwardNotSent
-	}
-	if body != nil {
-		httpReq.Header.Set("Content-Type", "application/json")
-	}
-	httpReq.Header.Set(headerPeerForwarded, "1")
-	if tok != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+tok)
+	idemKey := requestIdempotencyKey(r)
+	canConfirm := idempotent || idemKey != "" || isNaturallyIdempotentHTTPMethod(method)
+
+	doAttempt := func(parentCtx context.Context, timeout time.Duration, bounded bool) (status int, raw []byte, sent bool, callErr error) {
+		var (
+			callCtx context.Context
+			cancel  context.CancelFunc
+		)
+		if bounded {
+			callCtx, cancel = context.WithTimeout(parentCtx, timeout)
+		} else {
+			callCtx, cancel = context.WithCancel(parentCtx)
+		}
+		defer cancel()
+
+		cli, base, tok, cleanup, derr := s.dialPeerHTTP(callCtx, peer, timeout)
+		if derr != nil {
+			return 0, nil, false, derr
+		}
+		defer cleanup()
+
+		var reader io.Reader
+		if bodyBytes != nil {
+			reader = bytes.NewReader(bodyBytes)
+		}
+		var wroteReq atomic.Bool
+		trace := &httptrace.ClientTrace{
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if info.Err == nil {
+					wroteReq.Store(true)
+				}
+			},
+		}
+		httpReq, rerr := http.NewRequestWithContext(httptrace.WithClientTrace(callCtx, trace), method, base+endpointPath, reader)
+		if rerr != nil {
+			return 0, nil, false, rerr
+		}
+		if bodyBytes != nil {
+			httpReq.Header.Set("Content-Type", "application/json")
+		}
+		httpReq.Header.Set(headerPeerForwarded, "1")
+		if idemKey != "" {
+			httpReq.Header.Set(HeaderIdempotencyKey, idemKey)
+		}
+		if tok != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+tok)
+		}
+
+		resp, herr := cli.Do(httpReq)
+		if herr != nil {
+			return 0, nil, wroteReq.Load(), herr
+		}
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, warmRouteMaxRespBodyBytes))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return resp.StatusCode, nil, true, readErr
+		}
+		return resp.StatusCode, respBody, true, nil
 	}
 
-	resp, err := cli.Do(httpReq)
+	writeSuccess := func(status int, raw []byte) warmForwardOutcome {
+		log.Printf("[warm-route] routed bot=%s -> %s %s %s (reason=%s idle=%ds warmTtl=%ds stickyTtl=%ds status=%d)", botID, peer.ID, method, endpointPath, reason, route.IdleSec, route.WarmTTLSec, route.StickyTTLSec, status)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(headerWarmRoutedHost, peer.ID)
+		w.WriteHeader(mapUpstreamStatusForClient(status))
+		_, _ = w.Write(raw)
+		return warmForwardSuccess
+	}
+
+	confirmSamePeer := func(timedOut *bool) (warmForwardOutcome, bool) {
+		if !canConfirm || r.Context().Err() != nil {
+			return warmForwardAmbiguous, false
+		}
+		for attempt := 0; attempt < warmRouteAsyncConfirmMaxAttempts; attempt++ {
+			s.evictPeerHTTP(peer)
+			if attempt > 0 {
+				backoff := s.warmConfirmBackoff()
+				select {
+				case <-r.Context().Done():
+					return warmForwardAmbiguous, false
+				case <-time.After(backoff):
+				}
+			}
+			if r.Context().Err() != nil {
+				return warmForwardAmbiguous, false
+			}
+			rStatus, rRaw, _, rErr := doAttempt(r.Context(), s.warmConfirmTimeout(), true)
+			if rErr == nil && rStatus < 500 && rStatus != http.StatusNotFound && !isUpstreamAuthStatus(rStatus) {
+				log.Printf("[warm-route] idempotent confirm succeeded bot=%s target=%s %s %s attempt=%d status=%d", botID, peer.ID, method, endpointPath, attempt+1, rStatus)
+				return writeSuccess(rStatus, rRaw), true
+			}
+			if rErr != nil {
+				if isTransientPeerTimeoutErr(rErr) {
+					*timedOut = true
+				}
+				continue
+			}
+			if rStatus == http.StatusGatewayTimeout {
+				*timedOut = true
+			}
+			if rStatus == http.StatusNotFound || isUpstreamAuthStatus(rStatus) || isPeerDrainingResponse(rStatus, rRaw) {
+				break
+			}
+		}
+		return warmForwardAmbiguous, false
+	}
+
+	timeout := warmRouteSyncDialTimeout
+	if async {
+		timeout = s.warmAsyncTimeout()
+	}
+	status, raw, sent, err := doAttempt(r.Context(), timeout, async)
 	if err != nil {
-		if !wroteReq.Load() {
+		if !sent {
 			log.Printf("[warm-route] forward failed before transmit for bot=%s target=%s %s %s reason=%s: %v", botID, peer.ID, method, endpointPath, reason, err)
 			return warmForwardNotSent
 		}
 		log.Printf("[warm-route] ambiguous post-transmit failure for bot=%s target=%s %s %s reason=%s: %v", botID, peer.ID, method, endpointPath, reason, err)
-		writeWarmRouteAmbiguousError(w, peer.ID, errors.Is(err, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded))
-		return warmForwardAmbiguous
-	}
-	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, warmRouteMaxRespBodyBytes))
-	_ = resp.Body.Close()
-	if rerr != nil {
-		log.Printf("[warm-route] read response failed for bot=%s target=%s %s %s: %v", botID, peer.ID, method, endpointPath, rerr)
-		writeWarmRouteAmbiguousError(w, peer.ID, errors.Is(rerr, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded))
+		timedOut := isTransientPeerTimeoutErr(err)
+		if outcome, ok := confirmSamePeer(&timedOut); ok {
+			return outcome
+		}
+		writeWarmRouteAmbiguousError(w, peer.ID, timedOut)
 		return warmForwardAmbiguous
 	}
 
-	if resp.StatusCode == http.StatusNotFound || isUpstreamAuthStatus(resp.StatusCode) || isPeerDrainingResponse(resp.StatusCode, raw) {
-		log.Printf("[warm-route] target rejected pre-exec bot=%s target=%s %s %s status=%d", botID, peer.ID, method, endpointPath, resp.StatusCode)
+	if status == http.StatusNotFound || isUpstreamAuthStatus(status) || isPeerDrainingResponse(status, raw) {
+		log.Printf("[warm-route] target rejected pre-exec bot=%s target=%s %s %s status=%d", botID, peer.ID, method, endpointPath, status)
 		return warmForwardNotSent
 	}
-	if resp.StatusCode >= 500 {
-		log.Printf("[warm-route] target returned 5xx post-exec bot=%s target=%s %s %s status=%d", botID, peer.ID, method, endpointPath, resp.StatusCode)
-		writeWarmRouteAmbiguousError(w, peer.ID, resp.StatusCode == http.StatusGatewayTimeout)
+	if status >= 500 {
+		log.Printf("[warm-route] target returned 5xx post-exec bot=%s target=%s %s %s status=%d", botID, peer.ID, method, endpointPath, status)
+		timedOut := status == http.StatusGatewayTimeout
+		if outcome, ok := confirmSamePeer(&timedOut); ok {
+			return outcome
+		}
+		writeWarmRouteAmbiguousError(w, peer.ID, timedOut)
 		return warmForwardAmbiguous
 	}
 
-	log.Printf("[warm-route] routed bot=%s -> %s %s %s (reason=%s idle=%ds warmTtl=%ds stickyTtl=%ds status=%d)", botID, peer.ID, method, endpointPath, reason, route.IdleSec, route.WarmTTLSec, route.StickyTTLSec, resp.StatusCode)
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set(headerWarmRoutedHost, peer.ID)
-	w.WriteHeader(mapUpstreamStatusForClient(resp.StatusCode))
-	_, _ = w.Write(raw)
-	return warmForwardSuccess
+	return writeSuccess(status, raw)
 }
 
-func (s *HTTPServer) tryForwardWarmBotRequest(w http.ResponseWriter, r *http.Request, botID, method, endpointPath string, body any, targetHostOverride string, async bool) bool {
+func (s *HTTPServer) tryForwardWarmBotRequest(w http.ResponseWriter, r *http.Request, botID, method, endpointPath string, body any, targetHostOverride string, async, idempotent bool) bool {
 	if s == nil || s.hub == nil {
 		return false
 	}
@@ -485,7 +669,7 @@ func (s *HTTPServer) tryForwardWarmBotRequest(w http.ResponseWriter, r *http.Req
 		} else if i > 0 {
 			reason = "device_order_fallback"
 		}
-		if outcome := s.forwardWarmJSONToPeer(w, r, botID, method, endpointPath, body, peer, route, reason, async); outcome != warmForwardNotSent {
+		if outcome := s.forwardWarmJSONToPeer(w, r, botID, method, endpointPath, body, peer, route, reason, async, idempotent); outcome != warmForwardNotSent {
 			return true
 		}
 	}
@@ -640,57 +824,127 @@ func (s *HTTPServer) tryForwardRemoteLiveBotControl(w http.ResponseWriter, r *ht
 		return writeUnavailable(fmt.Sprintf("remote host %q for bot %q is unavailable", remoteHost, botID))
 	}
 
-	callCtx, cancel := context.WithTimeout(r.Context(), warmRouteControlTimeout)
-	defer cancel()
-
-	cli, base, tok, cleanup, err := s.dialPeerHTTP(callCtx, peer, warmRouteControlTimeout)
-	if err != nil {
-		log.Printf("[warm-route] control dial failed bot=%s target=%s %s %s: %v", botID, peer.ID, method, endpointPath, err)
-		return writeUnavailable(fmt.Sprintf("failed to connect to remote host %q", peer.ID))
-	}
-	defer cleanup()
-
-	var reader io.Reader
+	var bodyBytes []byte
 	if body != nil {
 		b, merr := json.Marshal(body)
 		if merr != nil {
 			log.Printf("[warm-route] control marshal failed bot=%s target=%s %s %s: %v", botID, peer.ID, method, endpointPath, merr)
 			return writeUnavailable("failed to encode remote control request")
 		}
-		reader = bytes.NewReader(b)
+		bodyBytes = b
 	}
-	httpReq, err := http.NewRequestWithContext(callCtx, method, base+endpointPath, reader)
-	if err != nil {
-		log.Printf("[warm-route] control build request failed bot=%s target=%s %s %s: %v", botID, peer.ID, method, endpointPath, err)
-		return writeUnavailable("failed to build remote control request")
-	}
-	httpReq.Header.Set(headerPeerForwarded, "1")
-	if body != nil {
-		httpReq.Header.Set("Content-Type", "application/json")
-	}
-	if tok != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+tok)
+	idemKey := requestIdempotencyKey(r)
+	canConfirm := isIdempotentRemoteControlEndpoint(method, endpointPath, r)
+
+	doAttempt := func(timeout time.Duration) (status int, raw []byte, sent bool, callErr error) {
+		callCtx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+
+		cli, base, tok, cleanup, derr := s.dialPeerHTTP(callCtx, peer, timeout)
+		if derr != nil {
+			return 0, nil, false, derr
+		}
+		defer cleanup()
+
+		var reader io.Reader
+		if bodyBytes != nil {
+			reader = bytes.NewReader(bodyBytes)
+		}
+		var wroteReq atomic.Bool
+		trace := &httptrace.ClientTrace{
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if info.Err == nil {
+					wroteReq.Store(true)
+				}
+			},
+		}
+		httpReq, rerr := http.NewRequestWithContext(httptrace.WithClientTrace(callCtx, trace), method, base+endpointPath, reader)
+		if rerr != nil {
+			return 0, nil, false, rerr
+		}
+		httpReq.Header.Set(headerPeerForwarded, "1")
+		if bodyBytes != nil {
+			httpReq.Header.Set("Content-Type", "application/json")
+		}
+		if idemKey != "" {
+			httpReq.Header.Set(HeaderIdempotencyKey, idemKey)
+		}
+		if tok != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+tok)
+		}
+
+		resp, herr := cli.Do(httpReq)
+		if herr != nil {
+			return 0, nil, wroteReq.Load(), herr
+		}
+		respBody, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
+		if rerr != nil {
+			return resp.StatusCode, nil, true, rerr
+		}
+		return resp.StatusCode, respBody, true, nil
 	}
 
-	resp, err := cli.Do(httpReq)
+	writeSuccess := func(status int, raw []byte) bool {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(headerWarmRoutedHost, peer.ID)
+		w.WriteHeader(mapUpstreamStatusForClient(status))
+		_, _ = w.Write(raw)
+		return true
+	}
+
+	retrySamePeer := func(maxAttempts int) bool {
+		if r.Context().Err() != nil {
+			return false
+		}
+		for attempt := 0; attempt < maxAttempts; attempt++ {
+			s.evictPeerHTTP(peer)
+			if attempt > 0 {
+				backoff := s.warmConfirmBackoff()
+				select {
+				case <-r.Context().Done():
+					return false
+				case <-time.After(backoff):
+				}
+			}
+			if r.Context().Err() != nil {
+				return false
+			}
+			rStatus, rRaw, _, rErr := doAttempt(s.warmConfirmTimeout())
+			if rErr == nil && rStatus < 500 && !isUpstreamAuthStatus(rStatus) {
+				log.Printf("[warm-route] control idempotent confirm succeeded bot=%s target=%s %s %s attempt=%d status=%d", botID, peer.ID, method, endpointPath, attempt+1, rStatus)
+				return writeSuccess(rStatus, rRaw)
+			}
+			if rErr == nil && isUpstreamAuthStatus(rStatus) {
+				break
+			}
+		}
+		return false
+	}
+
+	status, raw, sent, err := doAttempt(s.warmControlTimeout())
 	if err != nil {
-		log.Printf("[warm-route] control request failed bot=%s target=%s %s %s: %v", botID, peer.ID, method, endpointPath, err)
+		log.Printf("[warm-route] control request failed bot=%s target=%s %s %s sent=%v: %v", botID, peer.ID, method, endpointPath, sent, err)
+		if !sent {
+			if retrySamePeer(1) {
+				return true
+			}
+		} else if canConfirm {
+			if retrySamePeer(warmRouteAsyncConfirmMaxAttempts) {
+				return true
+			}
+		}
 		return writeUnavailable(fmt.Sprintf("remote host %q unreachable for %s", peer.ID, endpointPath))
 	}
-	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	_ = resp.Body.Close()
-	if rerr != nil {
-		log.Printf("[warm-route] control read failed bot=%s target=%s %s %s: %v", botID, peer.ID, method, endpointPath, rerr)
-		return writeUnavailable(fmt.Sprintf("failed reading response from remote host %q", peer.ID))
-	}
-	if resp.StatusCode >= 500 || isUpstreamAuthStatus(resp.StatusCode) {
-		log.Printf("[warm-route] control target rejected bot=%s target=%s %s %s status=%d", botID, peer.ID, method, endpointPath, resp.StatusCode)
-		return writeUnavailable(fmt.Sprintf("remote host %q rejected control request (status %d)", peer.ID, resp.StatusCode))
+	if status >= 500 || isUpstreamAuthStatus(status) {
+		log.Printf("[warm-route] control target rejected bot=%s target=%s %s %s status=%d", botID, peer.ID, method, endpointPath, status)
+		if status >= 500 && canConfirm {
+			if retrySamePeer(warmRouteAsyncConfirmMaxAttempts) {
+				return true
+			}
+		}
+		return writeUnavailable(fmt.Sprintf("remote host %q rejected control request (status %d)", peer.ID, status))
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set(headerWarmRoutedHost, peer.ID)
-	w.WriteHeader(mapUpstreamStatusForClient(resp.StatusCode))
-	_, _ = w.Write(raw)
-	return true
+	return writeSuccess(status, raw)
 }

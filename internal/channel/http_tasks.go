@@ -14,12 +14,48 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
+type remoteTaskForwardOptions struct {
+	timeout        time.Duration
+	idempotent     bool
+	idempotencyKey string
+}
+
+func isIdempotentRemoteTaskEndpoint(method, endpointPath string, r *http.Request) bool {
+	if isNaturallyIdempotentHTTPMethod(method) || requestIdempotencyKey(r) != "" {
+		return true
+	}
+	upper := strings.ToUpper(strings.TrimSpace(method))
+	if upper == http.MethodPatch {
+		return true
+	}
+	if upper == http.MethodPost {
+		switch {
+		case strings.HasSuffix(endpointPath, "/steer"),
+			strings.HasSuffix(endpointPath, "/queue/resume"),
+			strings.HasSuffix(endpointPath, "/cancel"),
+			strings.HasSuffix(endpointPath, "/keep-waiting"):
+			return true
+		}
+	}
+	return false
+}
+
 func (s *HTTPServer) tryForwardRemoteTaskRequest(w http.ResponseWriter, r *http.Request, taskID, method, endpointPath string, body any) bool {
+	return s.tryForwardRemoteTaskRequestWithOptions(w, r, taskID, method, endpointPath, body, remoteTaskForwardOptions{
+		idempotent:     isIdempotentRemoteTaskEndpoint(method, endpointPath, r),
+		idempotencyKey: requestIdempotencyKey(r),
+	})
+}
+
+func (s *HTTPServer) tryForwardRemoteTaskRequestWithOptions(w http.ResponseWriter, r *http.Request, taskID, method, endpointPath string, body any, opts remoteTaskForwardOptions) bool {
 	if s == nil || s.hub == nil || isPeerForwardedRequest(r) {
 		return false
 	}
@@ -40,55 +76,132 @@ func (s *HTTPServer) tryForwardRemoteTaskRequest(w http.ResponseWriter, r *http.
 		log.Printf("[task-route] forward failed task=%s target=%s %s %s: peer host not found", taskID, originHost, method, endpointPath)
 		return writeUnavailable(fmt.Sprintf("remote host %q for task %q is unavailable", originHost, taskID))
 	}
-	callCtx, cancel := context.WithTimeout(r.Context(), warmRouteControlTimeout)
-	defer cancel()
-	cli, base, tok, cleanup, err := s.dialPeerHTTP(callCtx, peer, warmRouteControlTimeout)
-	if err != nil {
-		log.Printf("[task-route] dial failed task=%s target=%s %s %s: %v", taskID, peer.ID, method, endpointPath, err)
-		return writeUnavailable(fmt.Sprintf("failed to connect to remote host %q", peer.ID))
-	}
-	defer cleanup()
-	var reader io.Reader
+	var bodyBytes []byte
 	if body != nil {
 		b, merr := json.Marshal(body)
 		if merr != nil {
 			log.Printf("[task-route] marshal failed task=%s target=%s %s %s: %v", taskID, peer.ID, method, endpointPath, merr)
 			return writeUnavailable("failed to encode remote task request")
 		}
-		reader = bytes.NewReader(b)
+		bodyBytes = b
 	}
-	httpReq, err := http.NewRequestWithContext(callCtx, method, base+endpointPath, reader)
+	idemKey := strings.TrimSpace(opts.idempotencyKey)
+	if idemKey == "" {
+		idemKey = requestIdempotencyKey(r)
+	}
+	canConfirm := opts.idempotent || idemKey != "" || isNaturallyIdempotentHTTPMethod(method)
+	timeout := opts.timeout
+	if timeout <= 0 {
+		timeout = s.warmControlTimeout()
+	}
+
+	doAttempt := func(attemptTimeout time.Duration) (status int, raw []byte, sent bool, callErr error) {
+		callCtx, cancel := context.WithTimeout(r.Context(), attemptTimeout)
+		defer cancel()
+		cli, base, tok, cleanup, derr := s.dialPeerHTTP(callCtx, peer, attemptTimeout)
+		if derr != nil {
+			return 0, nil, false, derr
+		}
+		defer cleanup()
+		var reader io.Reader
+		if bodyBytes != nil {
+			reader = bytes.NewReader(bodyBytes)
+		}
+		var wroteReq atomic.Bool
+		trace := &httptrace.ClientTrace{
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if info.Err == nil {
+					wroteReq.Store(true)
+				}
+			},
+		}
+		httpReq, rerr := http.NewRequestWithContext(httptrace.WithClientTrace(callCtx, trace), method, base+endpointPath, reader)
+		if rerr != nil {
+			return 0, nil, false, rerr
+		}
+		httpReq.Header.Set(headerPeerForwarded, "1")
+		if bodyBytes != nil {
+			httpReq.Header.Set("Content-Type", "application/json")
+		}
+		if idemKey != "" {
+			httpReq.Header.Set(HeaderIdempotencyKey, idemKey)
+		}
+		if tok != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+tok)
+		}
+		resp, herr := cli.Do(httpReq)
+		if herr != nil {
+			return 0, nil, wroteReq.Load(), herr
+		}
+		respBody, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		_ = resp.Body.Close()
+		if rerr != nil {
+			return resp.StatusCode, nil, true, rerr
+		}
+		return resp.StatusCode, respBody, true, nil
+	}
+
+	writeSuccess := func(status int, raw []byte) bool {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(headerWarmRoutedHost, peer.ID)
+		w.WriteHeader(mapUpstreamStatusForClient(status))
+		_, _ = w.Write(raw)
+		return true
+	}
+
+	retrySamePeer := func(maxAttempts int) bool {
+		if r.Context().Err() != nil {
+			return false
+		}
+		for attempt := 0; attempt < maxAttempts; attempt++ {
+			s.evictPeerHTTP(peer)
+			if attempt > 0 {
+				backoff := s.warmConfirmBackoff()
+				select {
+				case <-r.Context().Done():
+					return false
+				case <-time.After(backoff):
+				}
+			}
+			if r.Context().Err() != nil {
+				return false
+			}
+			rStatus, rRaw, _, rErr := doAttempt(s.warmConfirmTimeout())
+			if rErr == nil && rStatus < 500 && !isUpstreamAuthStatus(rStatus) {
+				log.Printf("[task-route] idempotent confirm succeeded task=%s target=%s %s %s attempt=%d status=%d", taskID, peer.ID, method, endpointPath, attempt+1, rStatus)
+				return writeSuccess(rStatus, rRaw)
+			}
+			if rErr == nil && isUpstreamAuthStatus(rStatus) {
+				break
+			}
+		}
+		return false
+	}
+
+	status, raw, sent, err := doAttempt(timeout)
 	if err != nil {
-		log.Printf("[task-route] build request failed task=%s target=%s %s %s: %v", taskID, peer.ID, method, endpointPath, err)
-		return writeUnavailable("failed to build remote task request")
-	}
-	httpReq.Header.Set(headerPeerForwarded, "1")
-	if body != nil {
-		httpReq.Header.Set("Content-Type", "application/json")
-	}
-	if tok != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+tok)
-	}
-	resp, err := cli.Do(httpReq)
-	if err != nil {
-		log.Printf("[task-route] request failed task=%s target=%s %s %s: %v", taskID, peer.ID, method, endpointPath, err)
+		log.Printf("[task-route] request failed task=%s target=%s %s %s sent=%v: %v", taskID, peer.ID, method, endpointPath, sent, err)
+		if !sent {
+			if retrySamePeer(1) {
+				return true
+			}
+		} else if canConfirm {
+			if retrySamePeer(warmRouteAsyncConfirmMaxAttempts) {
+				return true
+			}
+		}
 		return writeUnavailable(fmt.Sprintf("remote host %q unreachable for task %q", peer.ID, taskID))
 	}
-	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	_ = resp.Body.Close()
-	if rerr != nil {
-		log.Printf("[task-route] read failed task=%s target=%s %s %s: %v", taskID, peer.ID, method, endpointPath, rerr)
-		return writeUnavailable(fmt.Sprintf("failed reading response from remote host %q", peer.ID))
+	if status >= 500 || isUpstreamAuthStatus(status) {
+		log.Printf("[task-route] target rejected task=%s target=%s %s %s status=%d", taskID, peer.ID, method, endpointPath, status)
+		if status >= 500 && canConfirm {
+			if retrySamePeer(warmRouteAsyncConfirmMaxAttempts) {
+				return true
+			}
+		}
+		return writeUnavailable(fmt.Sprintf("remote host %q rejected task request (status %d)", peer.ID, status))
 	}
-	if resp.StatusCode >= 500 || isUpstreamAuthStatus(resp.StatusCode) {
-		log.Printf("[task-route] target rejected task=%s target=%s %s %s status=%d", taskID, peer.ID, method, endpointPath, resp.StatusCode)
-		return writeUnavailable(fmt.Sprintf("remote host %q rejected task request (status %d)", peer.ID, resp.StatusCode))
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set(headerWarmRoutedHost, peer.ID)
-	w.WriteHeader(mapUpstreamStatusForClient(resp.StatusCode))
-	_, _ = w.Write(raw)
-	return true
+	return writeSuccess(status, raw)
 }
 
 func (s *HTTPServer) handleListBotTasks(w http.ResponseWriter, r *http.Request) {
@@ -294,6 +407,11 @@ func (s *HTTPServer) handleSendToTask(w http.ResponseWriter, r *http.Request) {
 		writeDecodeMessageBodyErr(w, err)
 		return
 	}
+	if strings.TrimSpace(body.ClientMsgID) == "" {
+		if idemKey := requestIdempotencyKey(r); idemKey != "" {
+			body.ClientMsgID = idemKey
+		}
+	}
 	clientMsgID, err := hub.NormalizeClientMsgID(body.ClientMsgID)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -309,7 +427,11 @@ func (s *HTTPServer) handleSendToTask(w http.ResponseWriter, r *http.Request) {
 			ctx = hub.WithCallerTaskID(ctx, p.TaskID)
 		}
 	}
-	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/send", body) {
+	if s.tryForwardRemoteTaskRequestWithOptions(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/send", body, remoteTaskForwardOptions{
+		timeout:        s.warmAsyncTimeout(),
+		idempotent:     body.ClientMsgID != "",
+		idempotencyKey: body.ClientMsgID,
+	}) {
 		return
 	}
 	task, receipt, err := s.hub.SendToTaskWithReceipt(ctx, taskID, body.Message, hub.TaskSendOptions{MediaIDs: body.MediaIDs, Mode: body.Mode, ClientMsgID: body.ClientMsgID})

@@ -172,6 +172,9 @@ func (s *HTTPServer) tryProxyPeerRequest(w http.ResponseWriter, r *http.Request,
 	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" {
 		upReq.Header.Set("If-None-Match", inm)
 	}
+	if idem := strings.TrimSpace(r.Header.Get(HeaderIdempotencyKey)); idem != "" {
+		upReq.Header.Set(HeaderIdempotencyKey, idem)
+	}
 	if opts.ForwardOwnerPIN {
 		if pin := pairing.OwnerPINFromRequest(r); pin != "" {
 			upReq.Header.Set(pairing.HeaderOwnerPIN, pin)

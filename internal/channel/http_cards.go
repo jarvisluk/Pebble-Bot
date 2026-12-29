@@ -73,7 +73,7 @@ func (s *HTTPServer) handleCardRespond(w http.ResponseWriter, r *http.Request) {
 		if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPost, endpointPath, req) {
 			return
 		}
-		if s.tryForwardWarmBotRequest(w, r, botID, http.MethodPost, endpointPath, req, "", true) {
+		if s.tryForwardWarmBotRequest(w, r, botID, http.MethodPost, endpointPath, req, "", true, true) {
 			return
 		}
 	}
@@ -112,7 +112,7 @@ func (s *HTTPServer) handleMessageNextStep(w http.ResponseWriter, r *http.Reques
 		if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPost, endpointPath, req) {
 			return
 		}
-		if s.tryForwardWarmBotRequest(w, r, botID, http.MethodPost, endpointPath, req, "", true) {
+		if s.tryForwardWarmBotRequest(w, r, botID, http.MethodPost, endpointPath, req, "", true, true) {
 			return
 		}
 	}

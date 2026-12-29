@@ -108,6 +108,10 @@ type HTTPServer struct {
 	autoSyncRunning                                     bool
 	autoSyncInFlight                                    atomic.Bool
 	autoSyncIntervalOverride                            time.Duration
+	warmAsyncTimeoutOverride                            time.Duration
+	warmConfirmTimeoutOverride                          time.Duration
+	warmConfirmBackoffOverride                          time.Duration
+	warmControlTimeoutOverride                          time.Duration
 	fastSyncMu                                                                                         sync.Mutex
 	fastSyncTimer                                                                                      *time.Timer
 	fastSyncRunning, fastSyncPortable, fastSyncSettingsOnly, fastSyncMessages, fastSyncEventLog, fastSyncFiles bool
