@@ -1,6 +1,6 @@
 # Pebble (Pebble Bot)
 
-> Private-mesh persistent bots & multi-agent orchestrator (v0.3.155) unifying 14+ local coding harnesses (14 built-in + Custom ACP) across macOS, Windows, Linux, iOS, iPadOS, Android, and Web—with parallel Git worktree Ripples, open-standard `AGENTS.md` + `MEMORY.md`, Focus/Developer modes, Scheduled Routines, post-quantum Pebble Vault, federated MCP aggregator gateway, signed auto-updates, and non-intrusive 4K60 native remote desktop.
+> Private-mesh persistent bots & multi-agent orchestrator (v0.3.156) unifying 14+ local coding harnesses (14 built-in + Custom ACP) across macOS, Windows, Linux, iOS, iPadOS, Android, and Web—with parallel Git worktree Ripples, open-standard `AGENTS.md` + `MEMORY.md`, Focus/Developer modes, Scheduled Routines, post-quantum Pebble Vault, federated MCP aggregator gateway, signed auto-updates, and non-intrusive 4K60 native remote desktop.
 
 - **Official Site (EN)**: https://jarvisluk.github.io/Pebble-Bot/
 - **Official Site (简体中文)**: https://jarvisluk.github.io/Pebble-Bot/zh/
