@@ -96,7 +96,7 @@ func TestPerf20261229f_PostCloseProbeDoesNotRecordBackoff(t *testing.T) {
 		if probing == "" {
 			break
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond) // archcheck:allow
 	}
 	tr.mu.Lock()
 	defer tr.mu.Unlock()

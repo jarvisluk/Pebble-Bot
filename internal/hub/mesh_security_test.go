@@ -203,8 +203,10 @@ func TestHubMeshAgentTurnWorkdirAuthorization(t *testing.T) {
 	}
 
 	// 4. Unauthorized workdir: allowed in unrestricted auto mode, rejected when RestrictWorkspaces=true or mode=ask.
-	if polOpen, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{Workdir: wsOutside, PermissionMode: config.PermissionModeAuto}); err != nil || polOpen.AllowedWorkdir != wsOutside {
-		t.Fatalf("expected unrestricted auto workdir %q to be allowed, got pol=%+v err=%v", wsOutside, polOpen, err)
+	realOutside, err := filepath.EvalSymlinks(wsOutside)
+	tbMust(t, err)
+	if polOpen, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{Workdir: wsOutside, PermissionMode: config.PermissionModeAuto}); err != nil || polOpen.AllowedWorkdir != realOutside {
+		t.Fatalf("expected unrestricted auto workdir %q to be allowed, got pol=%+v err=%v", realOutside, polOpen, err)
 	}
 	if _, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{Workdir: wsOutside, PermissionMode: config.PermissionModeAsk}); err == nil {
 		t.Fatalf("expected unauthorized workdir %q to be rejected in ask mode", wsOutside)
