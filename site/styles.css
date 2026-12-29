@@ -746,3 +746,132 @@ html[data-theme="dark"] .showcase-card .shot-dark {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* GEO & Multi-Platform Download Enhancements */
+.hero-license-note {
+  font-size: 12px;
+  color: var(--mute);
+  margin: -8px auto 14px;
+  animation: heroFadeUp 560ms var(--ease-out) 310ms both;
+}
+
+.clients-license-note {
+  font-size: 13px;
+  color: var(--mute);
+  margin: -10px 0 18px;
+}
+
+.platform-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.platform-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.platform-actions .platform-dl-link {
+  flex: 1 1 132px;
+}
+
+.platform-dl-sub {
+  background: var(--s1);
+  border-color: transparent;
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.platform-dl-sub:hover {
+  background: var(--s2);
+  border-color: transparent;
+  color: var(--text);
+}
+
+.platform-card.is-current .platform-dl-sub {
+  background: var(--s1);
+  color: var(--text);
+  border-color: var(--s2);
+}
+
+.platform-card.is-current .platform-dl-sub:hover {
+  background: var(--s2);
+  opacity: 1;
+}
+
+.faq-compare-links {
+  margin-top: 10px !important;
+  font-size: 13px;
+  color: var(--mute);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.faq-compare-links a {
+  color: var(--text-2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.faq-compare-links a:hover {
+  color: var(--text);
+}
+
+.footer {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 18px;
+}
+
+.footer-compare {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--s2);
+}
+
+.footer-compare-label {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.footer-compare a {
+  color: var(--mute);
+  transition: color var(--dur-fast) var(--ease-out);
+}
+
+.footer-compare a:hover {
+  color: var(--text);
+}
+
+.footer-bottom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 20px;
+}
+
+.footer-links {
+  flex-wrap: wrap;
+  gap: 12px 18px;
+}
+
+@media (max-width: 980px) {
+  .platform-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 700px) {
+  .platform-grid {
+    grid-template-columns: 1fr;
+  }
+}

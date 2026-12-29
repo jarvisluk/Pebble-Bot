@@ -19,7 +19,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="site/assets/showcase/en/dark/combo/01_ecosystem_mesh.webp">
     <source media="(prefers-color-scheme: light)" srcset="site/assets/showcase/en/light/combo/01_ecosystem_mesh.webp">
-    <img alt="Pebble native macOS, iPad, and iPhone clients over private QUIC mesh" src="site/assets/showcase/en/light/combo/01_ecosystem_mesh.webp" width="100%">
+    <img alt="Pebble native macOS, iPad, and iPhone clients over Multi-Protocol Private Mesh" src="site/assets/showcase/en/light/combo/01_ecosystem_mesh.webp" width="100%">
   </picture>
 </p>
 
@@ -105,14 +105,20 @@ flowchart LR
 
 ## <img src="docs/assets/bots/moss.svg" height="24" align="absmiddle" alt=""> Quick Start
 
-Download the latest signed macOS `.dmg`, Android `.apk`, or CLI archive from [**Releases**](https://github.com/jarvisluk/Pebble-Bot/releases), or build from source (**Go 1.24+**, **Node.js 22+**, and at least one supported agent CLI on `PATH`):
+Download prebuilt packages from [**Releases**](https://github.com/jarvisluk/Pebble-Bot/releases):
+- **macOS**: Apple Developer ID notarized `.dmg` for Apple Silicon (M-series); Intel Mac (`darwin_amd64`) ships as a CLI + embedded Web UI archive.
+- **Windows**: Single-file portable native desktop app `Pebble.exe` (x64 / ARM64, system tray + embedded workspace, no installer required) or CLI archive.
+- **iOS &amp; iPadOS**: [**App Store**](https://apps.apple.com/app/id6847233705) (174 regions, excl. Mainland China) · [**TestFlight**](https://testflight.apple.com/join/kdArxvms) (public beta, available in Mainland China).
+- **Android &amp; Linux**: Native Material 3 `.apk` and single-binary Linux CLI + embedded Web UI (`.tar.gz`).
+
+Or build from source (**Go 1.24+**, **Node.js 22+**, and at least one supported agent CLI on `PATH`):
 
 ```bash
 make web && make build                     # Build embedded Web UI + bin/pebble
-./bin/pebble serve                         # Start Web UI (127.0.0.1:3789), API & Peer Mesh
+./bin/pebble serve                         # Start Web UI (127.0.0.1:3789), API & Multi-Protocol Private Mesh
 ./bin/pebble chat assistant                # Interactive terminal chat
 
-./bin/pebble mesh init                     # Generate short-lived QUIC mesh invite
+./bin/pebble mesh init                     # Generate short-lived Multi-Protocol Private Mesh invite
 ./bin/pebble mesh join '<invite-link>'     # Join from a second machine
 ./bin/pebble ssh <peer-name-or-id>         # Portless authenticated remote shell
 ```
@@ -149,9 +155,9 @@ Managed runtime state is isolated under `state/harnesses/<kind>/` while reusing 
 
 | Platform / Module | Highlights |
 | --- | --- |
-| **macOS** (`make app`) | Native SwiftUI (`apps/apple`) + Go daemon, `NSStatusItem` menu bar launcher, Liquid Glass toolbars, fullscreen split Stage, ScreenCaptureKit 4K60 capture. |
-| **Windows** (`make release-windows`) | Wails v3 (`cmd/bot-hub-desktop`) single-file `Pebble.exe` (`-H=windowsgui`, no console window) with system tray, embedded Web UI, and built-in local Peer Mesh daemon. |
-| **iOS &amp; iPadOS** | Native SwiftUI (`apps/apple`) + `libbothub`, unified multi-bot Dynamic Island &amp; Lock Screen Live Activities, APNs badges, touch/trackpad Remote Desktop v2. |
+| **macOS** (`make app`) | Apple Silicon (M-series) notarized native SwiftUI `.dmg` (`apps/apple`) + Go daemon, `NSStatusItem` menu bar launcher, Liquid Glass toolbars, fullscreen split Stage, ScreenCaptureKit 4K60 capture; Intel Mac (`darwin_amd64`) via CLI + embedded Web UI archive. |
+| **Windows** (`make release-windows`) | Portable single-file native desktop `Pebble.exe` (x64 / ARM64, Wails v3 `-H=windowsgui`, no console window) with system tray, embedded Web UI, and built-in local Peer Mesh daemon. |
+| **iOS &amp; iPadOS** | Native SwiftUI (`apps/apple`) + `libbothub`, unified multi-bot Dynamic Island &amp; Lock Screen Live Activities, APNs badges, touch/trackpad Remote Desktop v2. Available on [**App Store**](https://apps.apple.com/app/id6847233705) (174 regions, excl. Mainland China) and [**TestFlight**](https://testflight.apple.com/join/kdArxvms) (incl. Mainland China). |
 | **Android** (`make android-native`) | Kotlin + Jetpack Compose Material 3 (`apps/android`), ongoing tool-trail progress notifications, MediaCodec hardware Remote Desktop v2. |
 | **Web &amp; CLI** | Zero-CDN embedded Vite + React UI (`127.0.0.1:3789`), WebCodecs Remote Desktop v2, single-binary headless daemon (`pebble serve`), standalone Chromium `--app=` window launcher (`pebble open`), full JSON CLI. |
 | **File-First Memory &amp; Dream** | Plain Markdown in `workspaces/` (`global`, `bot`, `project` scopes) indexed by SQLite FTS5 + local GGUF or Mesh embeddings, with daily Dream consolidation. |
@@ -202,11 +208,14 @@ pebble/
 
 ## Ecosystem
 
+- [**Pebble Desktop**](https://jarvisluk.github.io/pebble-remote-desktop/) — Standalone 120Hz ultra-low-latency remote desktop sister app built on the same multi-protocol private mesh &amp; QUIC Datagram engine (while Pebble's built-in 4K60 remote desktop focuses on non-intrusive agent collaboration and 2FA takeover).
 - [**Gemini Desktop Swarm**](https://github.com/jarvisluk/gemini-desktop-swarm) — Multi-agent swarm orchestration and live Swarm Board skill for Gemini Desktop, built alongside Pebble Bot.
 
 ## License
 
 MIT-NC + No Claude (Non-Commercial, Anthropic/Claude Excluded) — see [LICENSE](LICENSE).
+
+Free for personal and non-commercial use, modification, and distribution; any commercial use requires prior written permission from the author (Jarvis Luk).
 
 All rights are reserved against excluded parties, including an express EU TDM reservation (see [`.well-known/tdmrep.json`](.well-known/tdmrep.json)); Anthropic, PBC and Claude crawlers and systems are excluded.
 

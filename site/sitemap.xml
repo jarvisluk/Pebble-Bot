@@ -6,7 +6,7 @@
     <xhtml:link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/" />
     <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/Pebble-Bot/" />
-    <lastmod>2026-12-23</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
   </url>
@@ -15,15 +15,70 @@
     <xhtml:link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/" />
     <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/Pebble-Bot/" />
-    <lastmod>2026-12-23</lastmod>
+    <lastmod>2026-12-29</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://jarvisluk.github.io/Pebble-Bot/compare/happy-coder/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/compare/happy-coder/" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/compare/happy-coder/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/Pebble-Bot/compare/happy-coder/" />
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://jarvisluk.github.io/Pebble-Bot/zh/compare/happy-coder/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/compare/happy-coder/" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/compare/happy-coder/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/Pebble-Bot/compare/happy-coder/" />
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://jarvisluk.github.io/Pebble-Bot/compare/conductor/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/compare/conductor/" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/compare/conductor/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/Pebble-Bot/compare/conductor/" />
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://jarvisluk.github.io/Pebble-Bot/zh/compare/conductor/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/compare/conductor/" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/compare/conductor/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/Pebble-Bot/compare/conductor/" />
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://jarvisluk.github.io/Pebble-Bot/compare/openclaw/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/compare/openclaw/" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/compare/openclaw/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/Pebble-Bot/compare/openclaw/" />
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://jarvisluk.github.io/Pebble-Bot/zh/compare/openclaw/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/compare/openclaw/" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/compare/openclaw/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/Pebble-Bot/compare/openclaw/" />
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://jarvisluk.github.io/Pebble-Bot/privacy.html</loc>
     <xhtml:link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/privacy.html" />
     <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/privacy.html" />
-    <lastmod>2026-12-21</lastmod>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/Pebble-Bot/privacy.html" />
+    <lastmod>2026-12-29</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.5</priority>
   </url>
@@ -31,7 +86,8 @@
     <loc>https://jarvisluk.github.io/Pebble-Bot/zh/privacy.html</loc>
     <xhtml:link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/privacy.html" />
     <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/privacy.html" />
-    <lastmod>2026-12-21</lastmod>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/Pebble-Bot/privacy.html" />
+    <lastmod>2026-12-29</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.5</priority>
   </url>

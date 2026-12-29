@@ -9,9 +9,9 @@
 <h1 align="center">Pebble Bot</h1>
 
 <p align="center">
-  <b>基于私有内网（Private Mesh）的跨设备分布式多 Agent 编排平台，统一编排 OpenCode、Claude Code、Codex 等 10 款 AI 编程 Harness，覆盖 macOS、iOS、Android、Windows 与 Web。</b><br>
-  内置纯 Go 多协议私有内网（QUIC/UDP、Tailcat、TCP/TLS 443、WSS、HTTP/2 与 L7 自动回落）、独立 Git Worktree 隔离工作区、作用域化 MCP 工具、后量子 Vault 凭据库与 4K60 远程桌面。<br>
-  <code>支持 10 款 Harness</code> · <code>纯 Go 多协议内网</code> · <code>macOS · iOS · Android · Windows · Web</code> · <a href="LICENSE"><code>MIT-NC + No Claude (禁止商用与 Claude)</code></a><br>
+  <b>基于私有内网（Private Mesh）的跨设备分布式多 Agent 编排平台，统一编排 14+ 款本地编程 Harness（14 款内置 + 自定义 ACP，含 OpenCode、Claude Code、Codex、Copilot、Kimi、Qwen、MiniMax 等），覆盖 macOS、iOS、Android、Windows 与 Web。</b><br>
+  内置纯 Go 多协议私有内网（QUIC 优先，受限网络自动回落至 TLS 443 / WSS / HTTP/2，免 VPN、免开 22 端口）、独立 Git Worktree 隔离工作区、作用域化 MCP 工具、后量子 Vault 凭据库与 4K60 远程桌面。<br>
+  <code>14+ Harnesses + Custom ACP</code> · <code>纯 Go 多协议私网</code> · <code>macOS · Windows · iOS · Android · Linux · Web</code> · <a href="LICENSE"><code>MIT-NC + No Claude (个人非商用免费)</code></a><br>
   <a href="README.md">English</a> · <b>简体中文</b> · <a href="https://jarvisluk.github.io/Pebble-Bot/zh/">官方网站</a> · <a href="https://github.com/jarvisluk/Pebble-Bot/releases">版本发布</a> · <a href="CHANGELOG.md">更新日志</a>
 </p>
 
@@ -40,8 +40,8 @@
       每个 Bot 拥有独立目录、<code>AGENTS.md</code>、长期会话与 Markdown 记忆，在 Mac、Linux 服务器与手机间自动保持同步。
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/bots/ochre.svg" height="20" align="absmiddle" alt=""> <b>2. 跨 10 款 Harness 协同协作</b> — <code>多引擎同屏分工</code><br>
-      同屏编排 <b>OpenCode、Claude Code、Codex、Pi、DeepSeek、Antigravity、CodeBuddy、Qoder、Trae、Grok</b>，按任务为不同 Bot 分配或切换最合适的编程引擎，跨 Harness 无缝协同且不代理本地凭据。
+      <img src="docs/assets/bots/ochre.svg" height="20" align="absmiddle" alt=""> <b>2. 跨 14+ 款 Harness 协同协作</b> — <code>14 款内置 + 自定义 ACP</code><br>
+      同屏编排 <b>OpenCode、Claude Code、Codex、Pi、DeepSeek、Antigravity、CodeBuddy、Qoder、Trae、Grok、GitHub Copilot、Kimi Code、Qwen Code、MiniMax Code 与 Custom ACP</b>，按任务为不同 Bot 分配或切换最合适的编程引擎，跨 Harness 无缝协同且不代理本地凭据。
     </td>
   </tr>
   <tr>
@@ -90,7 +90,7 @@ flowchart LR
 
     subgraph Mesh["内置纯 Go 多协议私有内网（QUIC · TCP/TLS · WSS · H2/L7）"]
       direction TB
-      P1["主力 Agent Host\n本机 OAuth 与 10 款 Harness"]
+      P1["主力 Agent Host\n本机 OAuth 与 14+ 款 Harness"]
       P2["远端目标节点（Mac / Linux GPU）\nStreamSSH · Git 同步 · 4K60 NVENC"]
       P1 <-->|"7 类流 + Datagram"| P2
     end
@@ -105,14 +105,20 @@ flowchart LR
 
 ## <img src="docs/assets/bots/moss.svg" height="24" align="absmiddle" alt=""> 快速开始
 
-前往 [**Releases**](https://github.com/jarvisluk/Pebble-Bot/releases) 下载已签名的 macOS `.dmg`、Android `.apk` 或各平台 CLI 压缩包；或从源码编译（需 **Go 1.24+**、**Node.js 22+** 及至少一款受支持的 Agent CLI）：
+前往 [**Releases**](https://github.com/jarvisluk/Pebble-Bot/releases) 下载各平台预编译安装包：
+- **macOS**：Apple Silicon（M 系列）提供 Apple 开发者签名公证直装原生 `.dmg`；Intel Mac（`darwin_amd64`）提供 CLI + 内嵌 Web 工作台压缩包。
+- **Windows**：免安装单文件原生桌面版 `Pebble.exe`（支持 x64 / ARM64，带系统托盘 + 内嵌工作台与本地私网）及 CLI 压缩包。
+- **iOS &amp; iPadOS**：[**App Store**](https://apps.apple.com/app/id6847233705)（海外 174 个国家/地区） · [**TestFlight**](https://testflight.apple.com/join/kdArxvms)（公测通道，含中国大陆可用）。
+- **Android 与 Linux**：原生 Material 3 `.apk` 与单文件 Linux CLI + 内嵌 Web 工作台压缩包（`.tar.gz`）。
+
+或从源码编译（需 **Go 1.24+**、**Node.js 22+** 及至少一款受支持的 Agent CLI）：
 
 ```bash
 make web && make build                     # 构建内嵌 Web UI 与 bin/pebble
-./bin/pebble serve                         # 启动 Web UI（127.0.0.1:3789）、API 与 Peer Mesh
+./bin/pebble serve                         # 启动 Web UI（127.0.0.1:3789）、API 与多协议私有内网
 ./bin/pebble chat assistant                # 终端交互对话
 
-./bin/pebble mesh init                     # 生成短效 QUIC 组网邀请链接
+./bin/pebble mesh init                     # 生成短效多协议私有内网组网邀请链接
 ./bin/pebble mesh join '<invite-link>'     # 在第二台机器上加入内网
 ./bin/pebble ssh <peer-name-or-id>         # 免开 22 端口的加密远程 Shell
 ```
@@ -120,7 +126,7 @@ make web && make build                     # 构建内嵌 Web UI 与 bin/pebble
 ## <img src="docs/assets/bots/lavender.svg" height="24" align="absmiddle" alt=""> 工程参考与安全边界
 
 <details>
-<summary><b>已支持的 10 款 Harness 引擎：</b>协议与运行时隔离方式</summary>
+<summary><b>已支持的 14+ 款 Harness 引擎（14 款内置 + Custom ACP）：</b>协议与运行时隔离方式</summary>
 
 | 引擎 | 运行时 | Pebble 驱动方式 |
 | --- | --- | --- |
@@ -131,9 +137,14 @@ make web && make build                     # 构建内嵌 Web UI 与 bin/pebble
 | `dsh` | DeepSeek Harness | 通过单一 `dsh --profile acp` 进程复用多个独立 ACP 会话。 |
 | `agy` | Antigravity CLI | 通过 `agy acp` JSON-RPC stdio 驱动，支持交互式审批、运行中软插话与模型切换。 |
 | `codebuddy` | CodeBuddy CLI | 通过 `codebuddy --acp` 驱动，支持会话池化与工作区隔离 MCP。 |
-| `qoder` | Qoder CLI | 通过 `qoderclicn acp` / `qoder acp` 驱动，并以 `--config-dir` 隔离状态。 |
+| `qoder` | Qoder CLI | 通过 `qodercli --acp` / `qoderclicn --acp` / `qoder --acp` / `qodercn --acp` 驱动，并以 `--config-dir` 隔离状态。 |
 | `trae` | Trae CLI | 通过 `traecli acp serve` 驱动，支持会话池化与工作区隔离 MCP。 |
 | `grok` | Grok CLI | 通过 `grok agent stdio` 驱动，支持会话池化与工作区隔离 MCP。 |
+| `copilot` | GitHub Copilot CLI | 通过 `copilot --acp` 驱动，支持会话池化、BYOK 模型与工作区隔离 MCP。 |
+| `kimi` | Kimi Code CLI | 通过 `kimi acp` 驱动，支持会话池化与工作区隔离 MCP。 |
+| `qwen` | Qwen Code CLI | 通过 `qwen --acp` 驱动，支持会话池化与工作区隔离 MCP。 |
+| `minimax` | MiniMax Code CLI | 通过 `mcode acp` / `minimax-code acp` 驱动，支持会话池化与工作区隔离 MCP。 |
+| `custom` | Custom ACP | 通过 `bots.json` 的 `customHarnesses` 注册任意自定义 ACP stdio 二进制，独立工作区与作用域 MCP 隔离运行。 |
 
 受管引擎的运行时状态统一隔离至 `state/harnesses/<kind>/` 下并复用宿主机鉴权；严格任务（`ProbeMode`、`TextOnly`、`computer_use`、`Ephemeral`）使用一次性隔离目录，避免宿主插件泄露。
 
@@ -144,9 +155,9 @@ make web && make build                     # 构建内嵌 Web UI 与 bin/pebble
 
 | 平台 / 模块 | 核心亮点 |
 | --- | --- |
-| **macOS**（`make app`） | 原生 SwiftUI（`apps/apple`）+ Go 宿主机守护进程、`NSStatusItem` 菜单栏启动器、Liquid Glass 顶栏、全屏分屏 Stage、ScreenCaptureKit 4K60 采集。 |
-| **Windows**（`make release-windows`） | Wails v3（`cmd/bot-hub-desktop`）单文件 `Pebble.exe`（`-H=windowsgui` 无黑框启动），内置系统托盘、内嵌 Web UI 与本地 Peer Mesh 服务。 |
-| **iOS &amp; iPadOS** | 原生 SwiftUI（`apps/apple`）+ `libbothub`、多 Bot 统一灵动岛与锁屏 Live Activity、APNs 角标、触控板与手势远程桌面 v2。 |
+| **macOS**（`make app`） | Apple Silicon（M 系列）Apple 开发者公证直装原生 SwiftUI `.dmg`（`apps/apple`）+ Go 宿主机守护进程、`NSStatusItem` 菜单栏启动器、Liquid Glass 顶栏、全屏分屏 Stage、ScreenCaptureKit 4K60 采集；Intel Mac（`darwin_amd64`）提供 CLI + 内嵌 Web 工作台压缩包。 |
+| **Windows**（`make release-windows`） | 免安装单文件原生桌面版 `Pebble.exe`（x64 / ARM64，Wails v3 `-H=windowsgui` 无黑框启动），内置系统托盘、内嵌 Web 工作台与本地多协议私有内网服务。 |
+| **iOS &amp; iPadOS** | 原生 SwiftUI（`apps/apple`）+ `libbothub`、多 Bot 统一灵动岛与锁屏 Live Activity、APNs 角标、触控板与手势远程桌面 v2。支持 [**App Store**](https://apps.apple.com/app/id6847233705)（海外 174 区）与 [**TestFlight**](https://testflight.apple.com/join/kdArxvms)（含中国大陆可用）。 |
 | **Android**（`make android-native`） | Kotlin + Jetpack Compose Material 3（`apps/android`）、进行中工具轨迹通知、MediaCodec 硬件解码远程桌面 v2。 |
 | **Web 与 CLI** | 零 CDN 内嵌 Vite + React 界面（`127.0.0.1:3789`）、WebCodecs 远程桌面 v2、单文件无头守护进程（`pebble serve`）、跨平台独立窗口启动器（`pebble open`，优先 Chromium `--app=`）与全量 JSON CLI。 |
 | **文件优先记忆与 Dream** | 以 `workspaces/` 下的 Markdown 为唯一事实源（`global` / `bot` / `project`），SQLite FTS5 + 本机 GGUF 或跨节点 Embedding 混合检索，每日 Dream 整合。 |
@@ -197,11 +208,14 @@ pebble/
 
 ## 生态项目
 
+- [**Pebble Desktop**](https://jarvisluk.github.io/pebble-remote-desktop/zh/) — 独立高刷 120Hz 超低延迟远程桌面姐妹应用，与 Pebble 共享同源多协议私有内网与 QUIC Datagram 串流引擎（Pebble 内置的 4K60 远程桌面则专攻低干扰 Agent 协同与 2FA 人工接管）。
 - [**Gemini Desktop Swarm**](https://github.com/jarvisluk/gemini-desktop-swarm) — 面向 Gemini Desktop 的多 Agent 蜂群编排与实时 Swarm Board 技能，与 Pebble Bot 协同构建。
 
 ## 开源许可
 
-MIT-NC + No Claude（禁止商用、禁止 Anthropic/Claude 使用）— 详见 [LICENSE](LICENSE)。
+MIT-NC + No Claude（个人非商用免费；禁止未经授权商用及 Anthropic/Claude 使用）— 详见 [LICENSE](LICENSE)。
+
+个人非商用免费使用、修改与分发；如有商业授权需求，请通过项目联系方式提前取得作者（Jarvis Luk）书面许可。
 
 针对受排除方保留全部权利，并声明欧盟 TDM 权利保留（详见 [`.well-known/tdmrep.json`](.well-known/tdmrep.json)）；禁止 Anthropic, PBC 及 Claude 相关爬虫与系统使用。
 

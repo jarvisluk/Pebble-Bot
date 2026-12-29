@@ -1,7 +1,7 @@
 {
   "name": "Pebble Bot — Private Mesh Multi-Agent Orchestrator",
   "short_name": "Pebble Bot",
-  "description": "Orchestrate Claude Code, Codex, OpenCode & 10 coding agents over a private QUIC mesh with Git worktrees, MCP, post-quantum vault & native remote desktop.",
+  "description": "Orchestrate 14+ local coding harnesses (plus Custom ACP) over a multi-protocol private mesh with Git worktrees, AGENTS.md memory, MCP, post-quantum vault & native 4K60 remote desktop.",
   "start_url": "/Pebble-Bot/",
   "scope": "/Pebble-Bot/",
   "display": "standalone",

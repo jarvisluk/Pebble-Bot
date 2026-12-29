@@ -3,13 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Privacy Policy — Pebble Bot Hub</title>
-<meta name="description" content="Privacy Policy for Pebble Bot Hub (Pebble) across iOS, iPadOS, macOS, Android, Windows, Linux, and Web.">
+<title>Privacy Policy — Pebble (Pebble Bot)</title>
+<meta name="description" content="Privacy Policy for Pebble (Pebble Bot) across iOS, iPadOS, macOS, Android, Windows, Linux, Web, and the official website.">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="https://jarvisluk.github.io/Pebble-Bot/privacy.html">
 <link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/privacy.html">
 <link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/privacy.html">
+<link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/Pebble-Bot/privacy.html">
 <script>
 (function () {
   var r = document.documentElement;
@@ -42,30 +43,37 @@
     <a class="icon-btn" href="./">&larr; Back to Pebble</a>
     <div class="policy-nav-actions">
       <button id="policy-theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme">Dark</button>
-      <a class="icon-btn" href="zh/privacy.html" hreflang="zh-Hans">简体中文</a>
+      <a class="icon-btn" href="zh/privacy.html" hreflang="zh-Hans" data-track-event="language_switch" data-track-from="en" data-track-to="zh">简体中文</a>
     </div>
   </div>
 
   <h1>Privacy Policy</h1>
-  <p class="policy-meta">Effective Date: December 21, 2026 &middot; Pebble Bot Hub (com.jarvislu.pebble)</p>
+  <p class="policy-meta">Effective Date: December 29, 2026 &middot; Pebble (Pebble Bot, Bundle ID: <code>com.jarvislu.pebble</code>)</p>
 
-  <p>Pebble Bot Hub (&ldquo;Pebble&rdquo;) is a local-first, self-hosted multi-agent and multi-device workspace application developed by Jarvis Lu. We do not collect, store, sell, or share your personal data on any developer-operated server.</p>
+  <p>Pebble (&ldquo;Pebble Bot&rdquo;) is a local-first, self-hosted multi-agent and multi-device workspace application developed by Jarvis Luk. We respect developer privacy by design: <strong>the Pebble client applications collect zero telemetry and require no cloud account</strong>, while our marketing website uses privacy-first, anonymous aggregate analytics solely to improve documentation and download experience. The two are strictly separated, and we never sell or share your personal data.</p>
 
-  <h2>1. No Data Collection or Cloud Accounts</h2>
+  <h2>1. Pebble Applications: Zero Telemetry &amp; No Cloud Accounts</h2>
   <ul>
-    <li>Pebble does not require a developer cloud account, central login, or third-party registration.</li>
-    <li>We do not collect analytics, usage telemetry, crash logs, advertising identifiers (IDFA), or personal information on any developer-operated server.</li>
-    <li>All workspace conversations, Git worktrees, Markdown memory files, remote desktop streams, and Vault secrets stay strictly on your own paired hosts and devices.</li>
+    <li>Using Pebble across macOS, Windows, Linux, iOS, iPadOS, Android, and the local self-hosted Web UI requires no developer cloud account, central login, or third-party registration.</li>
+    <li><strong>Pebble client applications collect zero usage telemetry, analytics, crash logs, advertising identifiers (IDFA), or personal information</strong> on any developer-operated server.</li>
+    <li>All workspace conversations, Git worktrees, <code>AGENTS.md</code> profiles, Markdown memory files, remote desktop streams, and Vault secrets remain strictly on your own paired hosts and devices.</li>
     <li>When you run coding agent CLIs or configure model providers on your own host machine, traffic flows directly between your host and your chosen provider without passing through developer servers.</li>
   </ul>
 
-  <h2>2. End-to-End Encryption &amp; Local Storage</h2>
+  <h2>2. Official Website: Anonymous Aggregate Analytics &amp; Masked UX Diagnostics</h2>
+  <ul>
+    <li>On our public project website (landing pages, comparison pages, and documentation pages), we use privacy-first, anonymous aggregate analytics and masked anonymous session diagnostics solely to understand referral sources, language preferences, platform download demand, and page usability so we can improve site content and onboarding.</li>
+    <li>Website analytics <strong>do not track you across sites, do not collect advertising IDs, do not identify or profile individuals, and mask input fields by default</strong>. Only anonymous, aggregated metrics (such as page views, referrers, download clicks, and masked layout interactions) are measured.</li>
+    <li>Website analytics are completely separate from the Pebble applications and are never linked to your local bots, workspaces, devices, or credentials.</li>
+  </ul>
+
+  <h2>3. End-to-End Encryption &amp; Local Storage</h2>
   <ul>
     <li>Device-to-device Mesh connections and Vault sync are encrypted using hybrid post-quantum cryptography (X25519 + ML-KEM-1024, Ed25519 + ML-DSA-65, HKDF-SHA512, and XChaCha20-Poly1305) over QUIC/TLS.</li>
     <li>Pairing keys, host addresses, and Vault credentials are stored locally in your device's Keychain / encrypted keyring and are not transmitted to the developer.</li>
   </ul>
 
-  <h2>3. Device Permissions</h2>
+  <h2>4. Device Permissions</h2>
   <ul>
     <li><strong>Local Network</strong>: Used solely to discover and connect directly to your own Pebble hosts on your LAN.</li>
     <li><strong>Camera &amp; Photos</strong>: Used solely when you scan a pairing QR code or explicitly attach an image to your self-hosted workspace.</li>
@@ -73,11 +81,11 @@
     <li><strong>Notifications &amp; Live Activities</strong>: Optional push notifications and Live Activities are triggered solely by your own paired Pebble host for task progress and approval alerts.</li>
   </ul>
 
-  <h2>4. Third-Party Services</h2>
-  <p>Pebble contains no third-party advertising SDKs, analytics trackers, or data brokers. If you optionally configure your own relay or Tailcat endpoint, traffic passes only through infrastructure you explicitly choose.</p>
+  <h2>5. Third-Party Services</h2>
+  <p>Pebble client applications contain no third-party advertising SDKs, analytics trackers, or data brokers. If you optionally configure your own relay or Tailcat endpoint, traffic passes only through infrastructure you explicitly choose. Our public website uses only privacy-first anonymous analytics and never uses data for advertising or behavioral profiling.</p>
 
-  <h2>5. Contact</h2>
-  <p>If you have questions about this Privacy Policy, please contact <a class="inline-link" href="mailto:lu_junrong@icloud.com">lu_junrong@icloud.com</a> or open an issue on <a class="inline-link" href="https://github.com/jarvisluk/Pebble-Bot/issues" target="_blank" rel="noopener noreferrer">GitHub</a>.</p>
+  <h2>6. Contact</h2>
+  <p>If you have questions about this Privacy Policy, please contact <a class="inline-link" href="mailto:lu_junrong@icloud.com">lu_junrong@icloud.com</a> or open an issue on <a class="inline-link" href="https://github.com/jarvisluk/Pebble-Bot/issues" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="issues" data-track-placement="privacy">GitHub</a>.</p>
 </main>
 <script>
 (function () {
@@ -108,5 +116,6 @@
   }
 })();
 </script>
+<script defer src="modules/analytics.js"></script>
 </body>
 </html>

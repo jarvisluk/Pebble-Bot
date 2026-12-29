@@ -3,13 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>隐私政策 — Pebble Bot Hub</title>
-<meta name="description" content="Pebble Bot Hub（Pebble）隐私政策，适用于 iOS、iPadOS、macOS、Android、Windows、Linux 及 Web 端。">
+<title>隐私政策 — Pebble（Pebble Bot）</title>
+<meta name="description" content="Pebble（Pebble Bot）隐私政策，清晰区分客户端本体零遥测与官方网站匿名聚合统计，适用于 iOS、iPadOS、macOS、Android、Windows、Linux 及 Web 端。">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="https://jarvisluk.github.io/Pebble-Bot/zh/privacy.html">
 <link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/privacy.html">
 <link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/privacy.html">
+<link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/Pebble-Bot/privacy.html">
 <script>
 (function () {
   var r = document.documentElement;
@@ -42,30 +43,37 @@
     <a class="icon-btn" href="./">&larr; 返回 Pebble 主页</a>
     <div class="policy-nav-actions">
       <button id="policy-theme-toggle" class="icon-btn" type="button" aria-label="切换浅色/深色主题">深色</button>
-      <a class="icon-btn" href="../privacy.html" hreflang="en">English</a>
+      <a class="icon-btn" href="../privacy.html" hreflang="en" data-track-event="language_switch" data-track-from="zh" data-track-to="en">English</a>
     </div>
   </div>
 
   <h1>隐私政策</h1>
-  <p class="policy-meta">生效日期：2026 年 12 月 21 日 &middot; Pebble Bot Hub (com.jarvislu.pebble)</p>
+  <p class="policy-meta">生效日期：2026 年 12 月 29 日 &middot; Pebble（Pebble Bot，应用包名：<code>com.jarvislu.pebble</code>）</p>
 
-  <p>Pebble Bot Hub（简称「Pebble」）是由 Jarvis Lu 开发的本地优先、自托管多智能体与多设备协同工作台应用。我们不收集、不存储、不出售，也不在任何开发者运营的服务器上留存您的个人数据。</p>
+  <p>Pebble（全称 Pebble Bot）是由 Jarvis Luk 开发的本地优先、自托管多智能体与多设备协同工作台应用。我们高度尊重开发者隐私：<strong>Pebble 客户端本体坚持零遥测、零云端账号、零数据收集</strong>；仅在本项目官方网站上使用无 Cookie 的匿名聚合访问统计，用于改进文档内容与下载体验。两者完全隔离，我们绝不出售或共享您的个人数据。</p>
 
-  <h2>1. 零数据收集与无云端账号</h2>
+  <h2>1. Pebble 客户端本体：零遥测与无云端账号</h2>
   <ul>
-    <li>使用 Pebble 无需注册云端账号或登录开发者中心化服务。</li>
-    <li>我们不收集任何分析统计、使用遥测、崩溃日志、广告标识符（IDFA）或个人身份信息，也不在开发者服务器上留存您的数据。</li>
-    <li>所有工作区会话、Git Worktree、Markdown 记忆库、远程桌面画面与凭据库（Vault）内容仅保存在您自己配对的主机与客户端设备上。</li>
-    <li>当您在自有主机上运行编程 Agent CLI 或配置模型服务商时，请求仅在您的主机与您自行配置的服务商之间直连，不经过开发者服务器中转。</li>
+    <li>使用 Pebble 各平台客户端（macOS、Windows、Linux、iOS、iPadOS、Android 及本地自托管 Web 界面）无需注册云端账号或登录开发者中心化服务。</li>
+    <li><strong>Pebble 客户端本体完全不收集任何使用遥测、分析统计、崩溃日志、广告标识符（IDFA）或个人身份信息</strong>，也不向开发者服务器上传您的任何业务数据。</li>
+    <li>所有工作区会话、Git Worktree、<code>AGENTS.md</code> 与 Markdown 记忆库、远程桌面画面及凭据库（Vault）内容均仅保存在您自己配对的设备与主机上。</li>
+    <li>当您在自有主机上运行编程 Agent CLI 或配置模型服务商时，流量仅在您的主机与您自行配置的服务商之间直连，不经过开发者服务器中转。</li>
   </ul>
 
-  <h2>2. 端到端加密与本地存储</h2>
+  <h2>2. 官方网站：匿名聚合访问统计与脱敏体验诊断</h2>
+  <ul>
+    <li>为优化官网文档质量、了解各平台客户端下载需求并改进多语言与页面阅读体验，我们在项目官方网站（宣传页、对比页与文档页）上启用了隐私优先的匿名聚合访问统计及脱敏的匿名页面交互回放。</li>
+    <li>官网统计<strong>不设置跨站追踪 Cookie、不收集广告标识符、不识别或关联个人身份信息，并对输入内容默认屏蔽脱敏</strong>，仅用于汇总页面浏览量、来源渠道、语言选择、下载按钮点击次数以及改进页面排版与交互体验。</li>
+    <li>官网访问统计与 Pebble 客户端应用完全隔离，不会与您本地运行的任何 Bot、工作区、设备或账号产生关联。</li>
+  </ul>
+
+  <h2>3. 端到端加密与本地存储</h2>
   <ul>
     <li>设备间的 Mesh 连接及凭据库同步采用混合后量子密码学（X25519 + ML-KEM-1024、Ed25519 + ML-DSA-65、HKDF-SHA512、XChaCha20-Poly1305）及 QUIC/TLS 端到端加密。</li>
     <li>配对密钥、主机地址和凭据库条目均加密保存在您设备的系统钥匙串（Keychain）或本地加密密钥环中，不会发送给开发者。</li>
   </ul>
 
-  <h2>3. 系统权限说明</h2>
+  <h2>4. 系统权限说明</h2>
   <ul>
     <li><strong>本地网络（Local Network）</strong>：仅用于在同一局域网内自动发现并直连您自己的 Pebble 主机。</li>
     <li><strong>相机与照片（Camera &amp; Photos）</strong>：仅在您主动扫描配对二维码，或主动选择图片附件发送至自有工作区时使用。</li>
@@ -73,11 +81,11 @@
     <li><strong>通知与实时活动（Notifications &amp; Live Activities）</strong>：可选通知与实时活动仅由您自行配对的 Pebble 主机触发，用于推送任务进度或确认提醒。</li>
   </ul>
 
-  <h2>4. 第三方服务</h2>
-  <p>本应用不包含任何第三方广告 SDK、统计追踪器或数据经纪商组件。若您自行配置中继节点或 Tailcat 入口，流量仅经过您明确指定的自有基础设施。</p>
+  <h2>5. 第三方服务</h2>
+  <p>Pebble 客户端本体不包含任何第三方广告 SDK、统计追踪器或数据经纪商组件。若您自行配置中继节点或 Tailcat 入口，流量仅经过您明确指定的自有基础设施。官方网站仅使用隐私优先的匿名聚合统计服务（不用于广告投放或个人画像）。</p>
 
-  <h2>5. 联系方式</h2>
-  <p>如对本隐私政策有任何疑问，请发送邮件至 <a class="inline-link" href="mailto:lu_junrong@icloud.com">lu_junrong@icloud.com</a>，或在 <a class="inline-link" href="https://github.com/jarvisluk/Pebble-Bot/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a> 中反馈。</p>
+  <h2>6. 联系方式</h2>
+  <p>如对本隐私政策有任何疑问，请发送邮件至 <a class="inline-link" href="mailto:lu_junrong@icloud.com">lu_junrong@icloud.com</a>，或在 <a class="inline-link" href="https://github.com/jarvisluk/Pebble-Bot/issues" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="issues" data-track-placement="privacy">GitHub Issues</a> 中反馈。</p>
 </main>
 <script>
 (function () {
@@ -108,5 +116,6 @@
   }
 })();
 </script>
+<script defer src="../modules/analytics.js"></script>
 </body>
 </html>

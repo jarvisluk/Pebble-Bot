@@ -1,29 +1,30 @@
-# Pebble Bot — Complete Technical Reference for LLMs
+# Pebble (Pebble Bot) — Complete Technical Reference for LLMs
 
-> Pebble Bot is a private-mesh, MIT-NC + No Claude-licensed distributed multi-agent orchestrator written in Go, Swift, Kotlin, and TypeScript. It unifies 10 open- and closed-source AI coding harnesses across macOS, Linux, Windows, iOS, iPadOS, Android, and Web over a self-contained pure-Go QUIC private mesh.
+> Pebble (full name: Pebble Bot) is a private-mesh, MIT-NC + No Claude-licensed distributed multi-agent orchestrator written in Go, Swift, Kotlin, and TypeScript. It unifies 14 built-in open- and closed-source AI coding harnesses plus Custom ACP across macOS, Windows, Linux, iOS, iPadOS, Android, and Web over a self-contained pure-Go Multi-Protocol Private Mesh.
 
 ## Metadata
-- **Project Name**: Pebble Bot (Pebble)
-- **Version**: 0.3.28 (build 366)
+- **Project Name**: Pebble (Pebble Bot)
+- **Version**: 0.3.150 (build 543)
 - **Author**: Jarvis Luk (https://github.com/jarvisluk)
-- **License**: MIT-NC + No Claude (https://github.com/jarvisluk/Pebble-Bot/blob/main/LICENSE)
+- **License**: MIT-NC + No Claude (https://github.com/jarvisluk/Pebble-Bot/blob/main/LICENSE) — Free for personal and non-commercial use, modification, and distribution; any commercial use requires prior written permission from the author; Anthropic, PBC and Claude-related systems and crawlers are explicitly excluded (including an express EU TDM reservation).
 - **Repository**: https://github.com/jarvisluk/Pebble-Bot
 - **Website (EN)**: https://jarvisluk.github.io/Pebble-Bot/
 - **Website (ZH)**: https://jarvisluk.github.io/Pebble-Bot/zh/
 - **Latest Releases**: https://github.com/jarvisluk/Pebble-Bot/releases/latest
-- **iOS / iPadOS App Store (174 regions, excl. CN)**: https://apps.apple.com/app/id6847233705
-- **iOS / iPadOS Beta**: https://testflight.apple.com/join/kdArxvms
-- **Tech Stack**: Go (hub, QUIC mesh, CLI, vault, MCP), SwiftUI (macOS/iOS/iPadOS), Kotlin + Jetpack Compose Material 3 (Android), Vite + React + TypeScript (zero-CDN embedded Web UI)
+- **iOS / iPadOS App Store (174 regions, excl. Mainland China)**: https://apps.apple.com/app/id6847233705
+- **iOS / iPadOS TestFlight (public beta, incl. Mainland China)**: https://testflight.apple.com/join/kdArxvms
+- **Sister App (Pebble Desktop — 120Hz standalone remote desktop)**: https://jarvisluk.github.io/pebble-remote-desktop/
+- **Tech Stack**: Go (hub, multi-protocol private mesh, CLI, vault, MCP), SwiftUI (macOS/iOS/iPadOS), Kotlin + Jetpack Compose Material 3 (Android), Wails v3 (Windows `Pebble.exe`), Vite + React + TypeScript (zero-CDN embedded Web UI)
 
 ---
 
 ## 1. Core Architectural Model
 
 ### 1 Bot = 1 Workspace = 1 Session
-Each Pebble Bot owns an isolated directory under `workspaces/`, its own `AGENTS.md` instruction profile, persistent conversation session, and plain Markdown long-term memory (`MEMORY.md`). Bot definitions, actions, Markdown memory, and registered Git projects (`AllowedProjects`) synchronize across all paired devices automatically.
+Each Pebble Bot owns an isolated directory under `workspaces/`, an open-standard `AGENTS.md` instruction profile, a persistent conversation session, and file-first plain Markdown long-term memory (`MEMORY.md`). Bot definitions, actions, Markdown memory, and registered Git projects (`AllowedProjects`) synchronize across all paired devices automatically.
 
-### 10 Supported Coding Harnesses
-Pebble coordinates 10 open- and closed-source coding harnesses side by side within a single workflow—allowing users to assign or switch the best harness per bot without proxying credentials:
+### 14+ Supported Coding Harnesses (14 Built-in + Custom ACP)
+Pebble coordinates 14 built-in open- and closed-source coding harnesses plus Custom ACP side by side within a single workflow—allowing users to assign or switch the best harness per bot without proxying credentials:
 1. OpenCode (`opencode`)
 2. Claude Code (`claude`)
 3. Codex (`codex`)
@@ -34,12 +35,18 @@ Pebble coordinates 10 open- and closed-source coding harnesses side by side with
 8. Qoder (`qoder`)
 9. Trae (`trae`)
 10. Grok (`grok`)
+11. GitHub Copilot (`copilot`)
+12. Kimi Code (`kimi`)
+13. Qwen Code (`qwen`)
+14. MiniMax Code (`minimax`)
+15. Custom ACP (`custom` — user-defined ACP stdio binaries via `customHarnesses` in `bots.json`)
 
 ---
 
-## 2. Built-in Pure-Go QUIC Private Mesh (`internal/mesh`)
+## 2. Built-in Pure-Go Multi-Protocol Private Mesh (`internal/mesh`)
 
-Pebble eliminates external VPN or Tailnet dependencies and OS-level TUN drivers by embedding a pure-Go userland QUIC mesh:
+Pebble eliminates external VPN or Tailnet dependencies and OS-level TUN drivers by embedding a pure-Go userland Multi-Protocol Private Mesh (QUIC-first, with automatic fallback to TLS 443 / WSS / HTTP/2 on restricted networks, zero VPN, zero open port 22):
+- **5-Stage Happy Eyeballs Transport**: Races LAN/USB direct, WAN QUIC/UDP, Tailcat, T2 TCP/TLS 443 + Yamux, T3 WSS + Yamux, and T4 HTTP/2 & L7 streaming fallback with dual-lane `LaneBulk`/`LaneMedia` separation.
 - **Authentication & Encryption**: Ed25519 PeerID mutual TLS 1.3 with post-quantum key exchange (`X25519MLKEM768` + `ML-DSA-65` attestation) and live `ClusterManifest` revocation.
 - **Discovery & Pairing**: Automatic LAN discovery via mDNS, short-lived QR code / Short Authentication String (SAS) invite pairing (`pebble mesh init` / `pebble mesh join`), and cross-version compatibility (`minPeerVersion`/`minNodeVersion`/`minClientVersion` `>= 0.2.0`) with a degraded read/write sync split (older peers can safely pull updates over `GET`/`HEAD` while blocking stale `POST`/`PUT` writes to prevent zero-value overwrites).
 - **Offline Sync & Failover**: Hybrid Logical Clocks (HLC) with Negentropy set reconciliation merge offline edits cleanly (`internal/eventlog`), while `LeaseEpoch` failover (`internal/durable`) automatically keeps bots running if a primary Mac sleeps.
@@ -50,7 +57,7 @@ Pebble eliminates external VPN or Tailnet dependencies and OS-level TUN drivers 
 
 ## 3. Post-Quantum Pebble Vault & MCP (`internal/vault`, `internal/mcp`)
 
-Pebble Vault is a local-first, passwordless auto-unlocking, post-quantum hardened credential vault synchronized across the Mesh for both humans and AI agents:
+Pebble Vault is a local-first, passwordless auto-unlocking, post-quantum hardened credential vault synchronized across the Multi-Protocol Private Mesh for both humans and AI agents:
 - **Credential Categories**: Host/Sudo Passwords (`os_password`), API / `.env` Bundles (`api_env`), SSH Keys (`ssh_key`, with in-memory `SSH_AUTH_SOCK` agent bridge), and Website Logins (`website_login`, including live RFC 6238 6-digit TOTP codes).
 - **Cryptography**: Built on Go standard library post-quantum primitives (`crypto/mlkem`, `crypto/mldsa`, `crypto/ecdh`, `crypto/hkdf`, `crypto/sha512`) and `XChaCha20-Poly1305`:
   - Per-item 32-byte `DEK` derived via `HKDF-SHA512` with random 32-byte salt and 24-byte nonce.
@@ -66,44 +73,56 @@ Pebble Vault is a local-first, passwordless auto-unlocking, post-quantum hardene
 - **Git Worktree Ripples**: Spawn parallel sub-bots in isolated Git worktrees to execute independent subtasks concurrently without branch conflicts. Inspect live per-task diffs and test results, then land all clean changes onto the target branch or roll back in one click.
 - **Mid-Turn Soft Steer & Dashed Queue**: Redirect a running bot mid-turn with soft steering, or queue follow-up prompts into a dashed queue bubble alongside native slash commands and live context-cache telemetry.
 - **Fullscreen Split Stage & All Screens**: Expand any conversation into a split-screen Stage pairing chat with Ripples, Remote Desktop v2, and workspace files, or monitor every connected machine at once in a 16:9 All Screens wall.
-- **File-First Markdown Memory & Dream**: Plain Markdown files in `workspaces/` are the source of truth, indexed with SQLite FTS5 + local GGUF or Mesh embeddings, with automated daily Dream consolidation.
+- **Open-Standard `AGENTS.md` + File-First Markdown Memory & Dream**: Plain Markdown files (`AGENTS.md` and `MEMORY.md`) in `workspaces/` are the source of truth, indexed with SQLite FTS5 + local GGUF or Mesh embeddings, with automated daily Dream consolidation.
 - **Quota Alerts, Push Categories & Project Sync Alerts**: Per-account quota alerts (low-quota, reset-soon, fast burn-rate `%/h` threshold, and daily alert cap) with 5 granular push notification category toggles (Bot replies & routines, Approvals & remote takeover, Repo sync divergence & failures, Quota & rate limits, Mesh & system alerts) across Web, Apple, and Android, plus 24-hour fingerprint-deduplicated Git project repo sync divergence alerts.
 
 ---
 
-## 5. Non-Intrusive 4K60 Native Remote Desktop v2 & Computer Use
+## 5. Non-Intrusive 4K60 Remote Desktop vs. Pebble Desktop (120Hz Sister App)
 
-- **Transport**: Hardware-accelerated capture (macOS `ScreenCaptureKit`, Linux/Windows `NVENC`) streamed over QUIC RFC 9221 Datagrams with hardware decoding on macOS, iOS, and Android (`MediaCodec`).
-- **Non-Intrusive Boundaries**: Bots prefer isolated browsers and virtual displays, respect HID idle-yield leases (immediately yielding to user mouse/keyboard movement), enforce a 4-tool computer-use worker allowlist, and pause cleanly with a human takeover card (`request_takeover`) whenever 2FA or manual input is required.
+- **Pebble Built-in 4K60 Remote Desktop**: Built for agent collaboration and low-friction human takeover. Hardware-accelerated capture (macOS `ScreenCaptureKit`, Linux/Windows `NVENC`) streamed over QUIC RFC 9221 Datagrams (with multi-protocol fallback) and hardware decoding on macOS, iOS, and Android (`MediaCodec`). Bots prefer isolated browsers and virtual displays, respect HID idle-yield leases (immediately yielding to user mouse/keyboard movement), enforce a 4-tool computer-use worker allowlist, and pause cleanly with a human takeover card (`request_takeover`) whenever 2FA or manual input is required.
+- **Pebble Desktop (120Hz Standalone Sister App)**: Available at https://jarvisluk.github.io/pebble-remote-desktop/ for dedicated ultra-low-latency up-to-120Hz remote screen control without the multi-agent workspace, sharing the same multi-protocol private mesh and post-quantum Vault autofill foundation.
 
 ---
 
 ## 6. Native Clients & Quick Start
 
-- **macOS**: Native SwiftUI app (`.dmg`, arm64) with `NSStatusItem` menu bar launcher, Liquid Glass toolbars, Split Stage, and 4K60 ScreenCaptureKit capture.
-- **iOS & iPadOS**: Native SwiftUI client on the App Store (174 regions, excl. Mainland China) and TestFlight with unified multi-bot Dynamic Island & Lock Screen Live Activities, APNs badges, and trackpad Remote Desktop v2.
+- **macOS**: Apple Silicon (M-series) ships as an Apple Developer ID notarized native SwiftUI `.dmg` with `NSStatusItem` menu bar launcher, Liquid Glass toolbars, Split Stage, and 4K60 ScreenCaptureKit capture. Intel Mac ships as a CLI + embedded Web UI archive (`darwin_amd64`).
+- **Windows**: Portable single-file native desktop app `Pebble.exe` (x64 / ARM64, Wails v3, no installer required, system tray + embedded workspace + local Multi-Protocol Private Mesh daemon), plus CLI archive.
+- **iOS & iPadOS**: Universal native SwiftUI client on the App Store (174 regions, excl. Mainland China: https://apps.apple.com/app/id6847233705) and TestFlight (public beta, incl. Mainland China: https://testflight.apple.com/join/kdArxvms) with unified multi-bot Dynamic Island & Lock Screen Live Activities, APNs badges, and trackpad Remote Desktop v2.
 - **Android**: Native Kotlin & Jetpack Compose Material 3 `.apk` with ongoing tool-trail notifications and hardware-decoded Remote Desktop v2.
-- **Linux / Windows / Web**: Single Go binary with embedded zero-CDN Vite/React Web UI, headless daemon, interactive terminal chat, and `pebble ssh`.
+- **Linux & Web**: Single Go binary with embedded zero-CDN Vite/React Web UI, headless daemon, interactive terminal chat, and `pebble ssh`.
 
 ### Build & Run from Source
 ```bash
 make web && make build                     # Build embedded Web UI + bin/pebble
-./bin/pebble serve                         # Start Web UI (127.0.0.1:3789), API & QUIC Mesh
+./bin/pebble serve                         # Start Web UI (127.0.0.1:3789), API & Multi-Protocol Private Mesh
 ./bin/pebble chat assistant                # Interactive terminal chat
-./bin/pebble mesh init                     # Generate short-lived QUIC mesh invite
+./bin/pebble mesh init                     # Generate short-lived Multi-Protocol Private Mesh invite
 ./bin/pebble mesh join '<invite-link>'     # Join from a second machine
 ./bin/pebble ssh <peer-name-or-id>         # Portless authenticated remote shell
 ```
 
 ---
 
-## 7. Frequently Asked Questions
+## 7. Comparisons
 
-**Q: Which AI coding agents and harnesses does Pebble Bot support?**
-A: Pebble Bot orchestrates 10 open- and closed-source coding harnesses side by side: OpenCode, Claude Code, Codex, Pi, DeepSeek, Antigravity, CodeBuddy, Qoder, Trae, and Grok.
+- **Pebble vs. Happy Coder / Happier** — EN: https://jarvisluk.github.io/Pebble-Bot/compare/happy-coder/ · ZH: https://jarvisluk.github.io/Pebble-Bot/zh/compare/happy-coder/ — Happy Coder is a lightweight cloud-relayed mobile terminal wrapper for quick approvals; Pebble is a zero-relay multi-protocol private-mesh workspace unifying 14+ harnesses, parallel Git worktree Ripples, persistent `AGENTS.md` + `MEMORY.md`, post-quantum Vault, and non-intrusive 4K60 remote desktop.
+- **Pebble vs. Conductor** — EN: https://jarvisluk.github.io/Pebble-Bot/compare/conductor/ · ZH: https://jarvisluk.github.io/Pebble-Bot/zh/compare/conductor/ — Conductor is a macOS-first parallel worktree workspace with team sharing and managed cloud micro-VMs; Pebble brings self-hosted Git worktree orchestration across macOS, Windows, Linux GPU, iPad, iPhone, and Android over your own private mesh with 14+ harnesses and no cloud account.
+- **Pebble vs. OpenClaw** — EN: https://jarvisluk.github.io/Pebble-Bot/compare/openclaw/ · ZH: https://jarvisluk.github.io/Pebble-Bot/zh/compare/openclaw/ — OpenClaw is an MIT-licensed personal assistant gateway embedded in WhatsApp/Telegram/Slack; Pebble is a native multi-device software engineering workspace built for live multi-file diffs, parallel Git worktrees, 14+ local coding CLIs, Vault, and 4K60 remote desktop.
 
-**Q: How does Pebble's built-in QUIC mesh compare to Tailscale, VPNs, or SSH?**
-A: Pebble embeds a pure-Go userland QUIC private mesh with Ed25519 and post-quantum mTLS 1.3, LAN mDNS auto-discovery, and short-lived QR/SAS pairing. It requires no OS TUN driver, no third-party VPN daemon, and no exposed SSH port 22.
+---
+
+## 8. Frequently Asked Questions
+
+**Q: Which AI coding agents and harnesses does Pebble support?**
+A: Pebble orchestrates 14 built-in coding harnesses plus Custom ACP side by side: OpenCode, Claude Code, Codex, Pi, DeepSeek, Antigravity, CodeBuddy, Qoder, Trae, Grok, GitHub Copilot, Kimi Code, Qwen Code, MiniMax Code, and Custom ACP.
+
+**Q: Is Pebble free? Can it be used commercially?**
+A: Pebble is free for personal and non-commercial use, modification, and distribution under `MIT-NC + No Claude`. Any commercial use requires prior written permission from the author (Jarvis Luk), and Anthropic, PBC and Claude-related systems and crawlers are explicitly excluded.
+
+**Q: How does Pebble's built-in Multi-Protocol Private Mesh compare to Tailscale, VPNs, or SSH?**
+A: Pebble embeds a pure-Go userland Multi-Protocol Private Mesh—QUIC-first with automatic fallback to TLS 443, WSS, and HTTP/2 on restricted networks—backed by Ed25519 + post-quantum mTLS 1.3, LAN mDNS auto-discovery, and short-lived QR/SAS pairing. It requires no OS TUN driver, no third-party VPN daemon, and no exposed SSH port 22.
 
 **Q: Do my Claude Code, Codex, or OpenCode OAuth sessions and API keys ever leave my machine?**
 A: No. CLI OAuth sessions and API keys stay strictly on the Agent Host where you authenticated, and config updates preserve `${VAR}` references on disk.
@@ -111,8 +130,8 @@ A: No. CLI OAuth sessions and API keys stay strictly on the Agent Host where you
 **Q: How does Pebble Vault protect secrets from LLM context?**
 A: Pebble Vault encrypts items with per-item HKDF-SHA512 + XChaCha20-Poly1305, syncs keyrings via X25519 + ML-KEM-1024, and injects secrets via `pebble mcp` or `0600` TTL files so plaintext never enters chat history or LLM context.
 
-**Q: How does non-intrusive 4K60 remote desktop avoid interrupting my work?**
-A: Bots prefer isolated browsers and virtual displays, yield immediately to your mouse and keyboard via HID idle-yield leases, and pause cleanly for 2FA takeover.
+**Q: How does Pebble's built-in 4K60 remote desktop differ from Pebble Desktop (120Hz)?**
+A: Pebble includes non-intrusive up-to-4K60 remote desktop tailored for agent collaboration—preferring isolated browsers and virtual displays, yielding immediately to your mouse and keyboard via HID idle-yield leases, and pausing cleanly for 2FA takeover. Pebble Desktop is the dedicated standalone remote-screen sister app delivering up to 120Hz ultra-low-latency streaming when you only need screen control.
 
-**Q: How do Git worktree Ripples and MCP work together?**
-A: Ripples run parallel sub-bots in isolated Git worktrees with live per-task diffs and one-click Land All or Rollback, while `pebble mcp` exposes safe vault and workspace tools to external host agents.
+**Q: How do Git worktree Ripples, `AGENTS.md`, and MCP work together?**
+A: Every persistent bot owns a workspace (`1 Bot = 1 Workspace = 1 Session`) guided by open-standard `AGENTS.md` and `MEMORY.md`. Ripples run parallel sub-bots in isolated Git worktrees with live per-task diffs and one-click Land All or Rollback, while `pebble mcp` exposes safe vault and workspace tools to external host agents.
