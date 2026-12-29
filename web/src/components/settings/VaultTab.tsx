@@ -5,6 +5,9 @@ import type {
   ConfirmOptions,
   NodeInfo,
   ResolvedLang,
+  VaultConflictAction,
+  VaultDedupMergeResponse,
+  VaultDuplicateDetectedPayload,
   VaultExportFormat,
   VaultImportConflictPolicy,
   VaultImportFormat,
@@ -19,9 +22,12 @@ import type {
   VaultUpsertInput,
 } from '../../types';
 import { APIError } from '../../lib/api';
-import { createVaultItem, deleteVaultItem, exportVaultItems, fetchVaultItems, fetchVaultOTP, fetchVaultStatus, importVaultItems, installVaultExternalAgent, revealVaultItem, updateVaultConfig, updateVaultItem } from '../../lib/apiVault';
+import { createVaultItemWithDedup, deleteVaultItem, exportVaultItems, fetchVaultItemsWithMeta, fetchVaultOTP, fetchVaultStatus, importVaultItems, installVaultExternalAgent, revealVaultItem, updateVaultConfig, updateVaultItem } from '../../lib/apiVault';
 import { translate } from '../../lib/i18n';
+import { canSelectForManualMerge, formatVaultFieldLabel, formatVaultMatchReason, parseVaultDuplicateError } from '../../lib/vaultDedup';
 import { buildVaultSearchIndex, filterVaultSearchEntries, type VaultFilterKind } from '../../lib/vaultSearch';
+import { VaultDedupWizardModal } from './VaultDedupWizardModal';
+import { VaultMergeCompareDialog } from './VaultMergeCompareDialog';
 
 export interface VaultTabProps {
   active: boolean;
@@ -157,7 +163,15 @@ export const VaultTab: React.FC<VaultTabProps> = ({
   });
   const [status, setStatus] = useState<VaultStatus | null>(null);
   const [items, setItems] = useState<VaultItemSummary[]>([]);
+  const [protectedItemIds, setProtectedItemIds] = useState<Record<string, string>>({});
+  const [boundRefCounts, setBoundRefCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(false);
+  const [dedupWizardOpen, setDedupWizardOpen] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [manualMergeOpen, setManualMergeOpen] = useState(false);
+  const [createDupConflict, setCreateDupConflict] = useState<VaultDuplicateDetectedPayload | null>(null);
+  const [pendingCreateInput, setPendingCreateInput] = useState<VaultUpsertInput | null>(null);
   const [filter, setFilter] = useState<FilterKind>('all');
   const [query, setQuery] = useState('');
   const [revealedMap, setRevealedMap] = useState<Record<string, VaultRevealedItem>>({});
@@ -233,9 +247,17 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const [st, list] = await Promise.all([fetchVaultStatus(), fetchVaultItems()]);
+        const [st, listRes] = await Promise.all([fetchVaultStatus(), fetchVaultItemsWithMeta()]);
         setStatus(st);
-        setItems(list);
+        setItems(listRes.items);
+        setProtectedItemIds(listRes.protectedItemIds);
+        setBoundRefCounts(listRes.boundRefCounts);
+        setSelectedIds((prev) => {
+          if (prev.length === 0) return prev;
+          const valid = new Set(listRes.items.map((it) => it.id));
+          const next = prev.filter((id) => valid.has(id));
+          return next.length === prev.length ? prev : next;
+        });
       } catch (e) {
         if (!silent && e instanceof Error && e.message !== 'unauthorized') {
           onToast(e.message);
@@ -290,6 +312,41 @@ export const VaultTab: React.FC<VaultTabProps> = ({
   const filteredItems = useMemo(
     () => filterVaultSearchEntries(searchIndex, filter, query),
     [searchIndex, filter, query]
+  );
+  const selectedItems = useMemo(() => {
+    if (selectedIds.length === 0) return [];
+    const byId = new Map(items.map((it) => [it.id, it]));
+    return selectedIds.map((id) => byId.get(id)).filter((it): it is VaultItemSummary => Boolean(it));
+  }, [items, selectedIds]);
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const toggleSelectItem = (item: VaultItemSummary) => {
+    setSelectedIds((prev) => {
+      if (prev.includes(item.id)) {
+        return prev.filter((id) => id !== item.id);
+      }
+      const curSelected = prev
+        .map((id) => items.find((it) => it.id === id))
+        .filter((it): it is VaultItemSummary => Boolean(it));
+      const check = canSelectForManualMerge(item, curSelected, protectedItemIds);
+      if (!check.allowed) return prev;
+      return [...prev, item.id];
+    });
+  };
+
+  const notifyMergeToast = useCallback(
+    (res: VaultDedupMergeResponse) => {
+      const refs = res.refMigrations?.totalRefs || 0;
+      const key = res.sshConfigSynced ? 'vaultDedupMergeSuccessSshToast' : 'vaultDedupMergeSuccessToast';
+      onToast(
+        t(key, {
+          groups: res.mergedGroups,
+          removed: res.eliminatedItems,
+          refs,
+        })
+      );
+    },
+    [onToast, t]
   );
 
   const deviceOptions = useMemo(() => {
@@ -418,6 +475,8 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     setFormNote('');
     setFormAutoApprove(true);
     setFormErr('');
+    setCreateDupConflict(null);
+    setPendingCreateInput(null);
     setEditorOpen(true);
   };
 
@@ -459,6 +518,8 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     setFormNote('');
     setFormAutoApprove(item.autoApprove);
     setFormErr('');
+    setCreateDupConflict(null);
+    setPendingCreateInput(null);
     setEditorOpen(true);
     try {
       const rev = await revealVaultItem(item.id);
@@ -543,12 +604,53 @@ export const VaultTab: React.FC<VaultTabProps> = ({
           return next;
         });
       } else {
-        const created = await createVaultItem(input);
-        if (created.kind === 'ssh_key' && created.sshPublicKey) {
-          const rev = await revealVaultItem(created.id).catch(() => null);
-          if (rev) setRevealedMap((prev) => ({ ...prev, [created.id]: rev }));
+        setCreateDupConflict(null);
+        setPendingCreateInput(input);
+        const res = await createVaultItemWithDedup({ ...input, checkDuplicate: true });
+        if (res.reused) {
+          onToast(t('vaultPreWriteReusedToast', { title: res.item.title }));
+        } else if (res.item.kind === 'ssh_key' && res.item.sshPublicKey) {
+          const rev = await revealVaultItem(res.item.id).catch(() => null);
+          if (rev) setRevealedMap((prev) => ({ ...prev, [res.item.id]: rev }));
         }
       }
+      setCreateDupConflict(null);
+      setPendingCreateInput(null);
+      setEditorOpen(false);
+      await reloadVault(true);
+    } catch (err) {
+      const dup = parseVaultDuplicateError(err);
+      if (dup && !editingItem) {
+        setCreateDupConflict(dup);
+        setFormErr('');
+      } else {
+        setFormErr(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setFormSaving(false);
+    }
+  };
+
+  const handleResolveCreateDuplicate = async (mode: VaultConflictAction, targetId?: string) => {
+    if (formSaving || !pendingCreateInput) return;
+    setFormErr('');
+    setFormSaving(true);
+    try {
+      const res = await createVaultItemWithDedup({
+        ...pendingCreateInput,
+        dedupMode: mode,
+        dedupTargetId: targetId,
+      });
+      if (mode === 'overwrite') {
+        onToast(t('vaultPreWriteUpdatedToast', { title: res.item.title }));
+      } else if (mode === 'merge_enrich') {
+        onToast(t('vaultPreWriteEnrichedToast', { title: res.item.title }));
+      } else if (res.item.kind === 'ssh_key' && res.item.sshPublicKey) {
+        const rev = await revealVaultItem(res.item.id).catch(() => null);
+        if (rev) setRevealedMap((prev) => ({ ...prev, [res.item.id]: rev }));
+      }
+      setCreateDupConflict(null);
+      setPendingCreateInput(null);
       setEditorOpen(false);
       await reloadVault(true);
     } catch (err) {
@@ -754,6 +856,27 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                 <button
                   type="button"
                   className="mp"
+                  disabled={items.length < 2}
+                  onClick={() => setDedupWizardOpen(true)}
+                >
+                  {t('vaultDedupFindBtn')}
+                </button>
+                <button
+                  type="button"
+                  className={`mp${selectMode ? ' on' : ''}`}
+                  disabled={items.length < 2 && !selectMode}
+                  onClick={() => {
+                    setSelectMode((v) => {
+                      if (v) setSelectedIds([]);
+                      return !v;
+                    });
+                  }}
+                >
+                  {selectMode ? t('vaultDedupSelectDoneBtn') : t('vaultDedupSelectBtn')}
+                </button>
+                <button
+                  type="button"
+                  className="mp"
                   onClick={() => {
                     setImportFormat('auto');
                     setImportSource('auto');
@@ -787,6 +910,35 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                 </button>
               </div>
             </div>
+
+            {selectMode ? (
+              <div className="vlt-select-bar">
+                <div className="vlt-select-bar-main">
+                  <span className="vlt-secret-k">{t('vaultDedupSelectedCount', { n: selectedIds.length })}</span>
+                  <span className="vlt-meta">{t('vaultDedupSelectHint')}</span>
+                </div>
+                <div className="mem-acts">
+                  <button
+                    type="button"
+                    className="mp go"
+                    disabled={selectedItems.length < 2}
+                    onClick={() => setManualMergeOpen(true)}
+                  >
+                    {t('vaultDedupMergeSelectedBtn', { n: selectedItems.length })}
+                  </button>
+                  <button
+                    type="button"
+                    className="mp"
+                    onClick={() => {
+                      setSelectMode(false);
+                      setSelectedIds([]);
+                    }}
+                  >
+                    {t('cancel')}
+                  </button>
+                </div>
+              </div>
+            ) : null}
 
             <div className="mem-scope-seg self-start" role="tablist" aria-label={t('vaultKindLabel')}>
               {(
@@ -843,6 +995,18 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                 {filteredItems.map((item) => {
                   const rev = revealedMap[item.id];
                   const otpBadge = renderOtpBadge(item);
+                  const isProtected = Boolean(protectedItemIds[item.id]);
+                  const refCount = boundRefCounts[item.id] || 0;
+                  const isChecked = selectedIdSet.has(item.id);
+                  const selCheck = selectMode
+                    ? canSelectForManualMerge(item, selectedItems, protectedItemIds)
+                    : { allowed: true };
+                  const selDisabledTitle =
+                    !selCheck.allowed && selCheck.reason === 'protected_conflict'
+                      ? t('vaultDedupProtectedConflictDisabled')
+                      : !selCheck.allowed
+                        ? t('vaultDedupCrossKindDisabled')
+                        : undefined;
                   const metaParts =
                     item.kind === 'passkey'
                       ? [
@@ -850,6 +1014,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                           item.passkeyRpId || '',
                           item.username || '',
                           t('vaultPasskeySignCount', { count: item.passkeySignCount || 0 }),
+                          refCount > 0 ? t('vaultBoundRefsCount', { n: refCount }) : '',
                           item.externalSource ? t('vaultSourceBadge', { source: item.externalSource }) : '',
                           item.lastUsedBy ? t('vaultLastUsed', { actor: item.lastUsedBy }) : '',
                         ].filter(Boolean)
@@ -858,18 +1023,33 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                           otpBadge,
                           item.hasRecoveryCodes ? t('vaultBadgeRecovery') : '',
                           item.subtitle || '',
+                          refCount > 0 ? t('vaultBoundRefsCount', { n: refCount }) : '',
                           item.externalSource ? t('vaultSourceBadge', { source: item.externalSource }) : '',
                           item.targetNodeId ? item.targetNodeId : '',
                           item.lastUsedBy ? t('vaultLastUsed', { actor: item.lastUsedBy }) : '',
                         ].filter(Boolean);
                   const revOtpType = rev ? rev.otpType || rev.item.otpType || 'totp' : 'totp';
                   return (
-                    <div key={item.id} className="vlt-row">
+                    <div key={item.id} className={`vlt-row${isChecked ? ' is-selected' : ''}`}>
                       <div className="vlt-row-top">
+                        {selectMode ? (
+                          <label className="vlt-row-check" title={selDisabledTitle}>
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              disabled={!isChecked && !selCheck.allowed}
+                              aria-label={t('vaultDedupSelectItemAria', { title: item.title })}
+                              onChange={() => toggleSelectItem(item)}
+                            />
+                          </label>
+                        ) : null}
                         <div className="vlt-row-main">
                           <div className="vlt-title-line">
                             <span className="prj-list-name">{item.title}</span>
                             <div className="vlt-badges">
+                              {isProtected ? (
+                                <span className="vlt-badge warn">{t('vaultSystemManagedBadge')}</span>
+                              ) : null}
                               {item.externalSource ? <span className="vlt-badge">{item.externalSource}</span> : null}
                               {otpBadge ? <span className="vlt-badge">{otpBadge}</span> : null}
                               {item.hasRecoveryCodes ? (
@@ -1211,7 +1391,13 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                 if (e.target === e.currentTarget && !formSaving) setEditorOpen(false);
               }}
             >
-              <form className="dlg" onSubmit={(e) => void handleSaveItem(e)}>
+              <form
+                className="dlg"
+                onChange={() => {
+                  if (createDupConflict) setCreateDupConflict(null);
+                }}
+                onSubmit={(e) => void handleSaveItem(e)}
+              >
                 <div className="dlg-h">
                   <h3 id="vaultEditorTitle">{editingItem ? t('vaultEdit') : t('vaultAdd')}</h3>
                 </div>
@@ -1654,10 +1840,78 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                     />
                   </div>
 
+                  {createDupConflict && createDupConflict.candidates.length > 0 ? (
+                    <div className="vlt-prewrite-dup" role="alert">
+                      <div className="vlt-secret-k">{t('vaultPreWriteDupTitle')}</div>
+                      <div className="vlt-meta">
+                        {t('vaultPreWriteDupDesc', { title: createDupConflict.candidates[0].existing.title })}
+                      </div>
+                      <div className="vlt-meta">
+                        {[
+                          formatVaultMatchReason(createDupConflict.candidates[0].matchReason, t),
+                          createDupConflict.candidates[0].existing.subtitle || '',
+                          createDupConflict.candidates[0].conflictFields &&
+                          createDupConflict.candidates[0].conflictFields.length > 0
+                            ? createDupConflict.candidates[0].conflictFields
+                                .map((f) => formatVaultFieldLabel(f, t))
+                                .join(', ')
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                      <div className="vlt-prewrite-acts">
+                        <button
+                          type="button"
+                          className={`mp${createDupConflict.recommendedAction !== 'merge_enrich' ? ' go' : ''}`}
+                          disabled={formSaving}
+                          onClick={() =>
+                            void handleResolveCreateDuplicate(
+                              'overwrite',
+                              createDupConflict.candidates[0].existing.id
+                            )
+                          }
+                        >
+                          {t('vaultPreWriteActionOverwrite')}
+                        </button>
+                        <button
+                          type="button"
+                          className={`mp${createDupConflict.recommendedAction === 'merge_enrich' ? ' go' : ''}`}
+                          disabled={formSaving}
+                          onClick={() =>
+                            void handleResolveCreateDuplicate(
+                              'merge_enrich',
+                              createDupConflict.candidates[0].existing.id
+                            )
+                          }
+                        >
+                          {t('vaultPreWriteActionMergeEnrich')}
+                        </button>
+                        <button
+                          type="button"
+                          className="mp"
+                          disabled={formSaving}
+                          onClick={() => void handleResolveCreateDuplicate('create_new')}
+                        >
+                          {t('vaultPreWriteActionCreateNew')}
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+
                   {formErr ? <div className="msg-err">{formErr}</div> : null}
                 </div>
                 <div className="dlg-f">
-                  <button type="button" className="btn" disabled={formSaving} onClick={() => setEditorOpen(false)}>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={formSaving}
+                    onClick={() => {
+                      setCreateDupConflict(null);
+                      setPendingCreateInput(null);
+                      setEditorOpen(false);
+                    }}
+                  >
                     {t('cancel')}
                   </button>
                   <button type="submit" className="btn go" disabled={formSaving}>
@@ -1976,6 +2230,35 @@ export const VaultTab: React.FC<VaultTabProps> = ({
             document.body
           )
         : null}
+      {dedupWizardOpen ? (
+        <VaultDedupWizardModal
+          items={items}
+          protectedItemIds={protectedItemIds}
+          boundRefCounts={boundRefCounts}
+          lang={lang}
+          onClose={() => setDedupWizardOpen(false)}
+          onToast={onToast}
+          onConfirm={onConfirm}
+          onMutated={() => reloadVault(true)}
+        />
+      ) : null}
+
+      {manualMergeOpen && selectedItems.length >= 2 ? (
+        <VaultMergeCompareDialog
+          items={selectedItems}
+          protectedItemIds={protectedItemIds}
+          boundRefCounts={boundRefCounts}
+          lang={lang}
+          onClose={() => setManualMergeOpen(false)}
+          onMerged={async (res) => {
+            setManualMergeOpen(false);
+            setSelectMode(false);
+            setSelectedIds([]);
+            notifyMergeToast(res);
+            await reloadVault(true);
+          }}
+        />
+      ) : null}
     </div>
   );
 };
