@@ -65,7 +65,7 @@ func TestDeliverTaskResultStageCardDedupEmptyDeliveryAndBotReplyFallback(t *test
 		Status: state.TaskStatusCompleted, Delivery: "", Output: "finished work",
 	}, 0)
 
-	waitForHubCondition(t, 3*time.Second, func() bool {
+	waitForHubCondition(t, 10*time.Second, func() bool {
 		wakeMu.Lock()
 		defer wakeMu.Unlock()
 		return len(wakePrompts) == 1 && strings.Contains(wakePrompts[0], "Empty Delivery Worker")

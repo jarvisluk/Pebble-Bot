@@ -97,19 +97,33 @@ func TestRemoteTaskContextReceiptStandardAndComputerUse(t *testing.T) {
 				Status:      state.TaskStatusRunning,
 				DispatchSeq: 1,
 			}
+			spawnReq := TaskSpawnRequest{
+				BotID:     "ops",
+				DeviceID:  tc.nodeID,
+				ProjectID: tc.projectID,
+				MCPRole:   tc.mcpRole,
+				Delivery:  state.TaskDeliverySilent,
+			}
+			h.tasksMu.Lock()
 			if _, err := store.CreateBotTask(*task); err != nil {
+				h.tasksMu.Unlock()
 				t.Fatalf("CreateBotTask: %v", err)
 			}
+			run := h.registerTaskRunLocked(*task, 1, spawnReq)
+			h.tasksMu.Unlock()
+			defer func() {
+				run.cancel()
+				h.tasksMu.Lock()
+				if st := h.tasks[task.ID]; st != nil && st.run == run {
+					st.run = nil
+					h.gcTaskStateLocked(task.ID)
+				}
+				h.tasksMu.Unlock()
+			}()
 
 			turnErrCh := make(chan error, 1)
 			go func() {
-				_, err := h.executeBotTaskTurn(context.Background(), task, "verify remote receipt", nil, TaskSpawnRequest{
-					BotID:     "ops",
-					DeviceID:  tc.nodeID,
-					ProjectID: tc.projectID,
-					MCPRole:   tc.mcpRole,
-					Delivery:  state.TaskDeliverySilent,
-				}, 1, false, 1, nil)
+				_, err := h.executeBotTaskTurn(context.Background(), task, "verify remote receipt", nil, spawnReq, 1, false, 1, nil)
 				turnErrCh <- err
 			}()
 
@@ -228,19 +242,33 @@ func TestRemoteTaskContextReceiptSkipsShutdownRecoverable(t *testing.T) {
 		Status:      state.TaskStatusRunning,
 		DispatchSeq: 1,
 	}
+	spawnReq := TaskSpawnRequest{
+		BotID:     "ops",
+		DeviceID:  nodeID,
+		ProjectID: "proj_shut",
+		Delivery:  state.TaskDeliverySilent,
+	}
+	h.tasksMu.Lock()
 	if _, err := store.CreateBotTask(*task); err != nil {
+		h.tasksMu.Unlock()
 		t.Fatalf("CreateBotTask: %v", err)
 	}
+	run := h.registerTaskRunLocked(*task, 1, spawnReq)
+	h.tasksMu.Unlock()
+	defer func() {
+		run.cancel()
+		h.tasksMu.Lock()
+		if st := h.tasks[task.ID]; st != nil && st.run == run {
+			st.run = nil
+			h.gcTaskStateLocked(task.ID)
+		}
+		h.tasksMu.Unlock()
+	}()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := h.executeBotTaskTurn(ctx, task, "wait forever", nil, TaskSpawnRequest{
-			BotID:     "ops",
-			DeviceID:  nodeID,
-			ProjectID: "proj_shut",
-			Delivery:  state.TaskDeliverySilent,
-		}, 1, false, 1, nil)
+		_, err := h.executeBotTaskTurn(ctx, task, "wait forever", nil, spawnReq, 1, false, 1, nil)
 		errCh <- err
 	}()
 
