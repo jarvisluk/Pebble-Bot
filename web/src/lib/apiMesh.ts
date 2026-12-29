@@ -7,6 +7,8 @@ import type {
   IntranetCreateSessionResponse,
   IntranetForwardView,
   MeshStatus,
+  NodeAuthorizedWorkspace,
+  NodeWorkspacesResponse,
   SettingsData,
 } from '../types';
 
@@ -33,3 +35,39 @@ export async function leaveMeshNetwork(): Promise<{ ok: boolean; roleState: stri
 export async function previewClusterJoin(req: ClusterJoinPreviewRequest): Promise<ClusterJoinPreviewResponse> { return api<ClusterJoinPreviewResponse>('/api/cluster/join/preview', { method: 'POST', body: req }); }
 
 export async function executeClusterJoin(req: ClusterJoinRequest): Promise<ClusterJoinResponse> { return api<ClusterJoinResponse>('/api/cluster/join', { method: 'POST', body: req }); }
+
+function buildPeerQuery(peerId?: string): string {
+  const clean = (peerId || '').trim();
+  return clean ? `?peerId=${encodeURIComponent(clean)}` : '';
+}
+
+export async function fetchNodeWorkspaces(
+  peerId?: string,
+  opts?: { signal?: AbortSignal },
+): Promise<NodeWorkspacesResponse> {
+  return api<NodeWorkspacesResponse>(`/api/node/workspaces${buildPeerQuery(peerId)}`, {
+    signal: opts?.signal,
+  });
+}
+
+export async function addNodeWorkspace(
+  path: string,
+  opts?: { peerId?: string; name?: string },
+): Promise<{ workspace: NodeAuthorizedWorkspace; workspaces: NodeAuthorizedWorkspace[] }> {
+  const trimmedName = opts?.name?.trim();
+  const body = trimmedName ? { path, name: trimmedName } : { path };
+  return api<{ workspace: NodeAuthorizedWorkspace; workspaces: NodeAuthorizedWorkspace[] }>(
+    `/api/node/workspaces${buildPeerQuery(opts?.peerId)}`,
+    { method: 'POST', body },
+  );
+}
+
+export async function removeNodeWorkspace(
+  id: string,
+  peerId?: string,
+): Promise<{ ok: boolean; workspaces: NodeAuthorizedWorkspace[] }> {
+  return api<{ ok: boolean; workspaces: NodeAuthorizedWorkspace[] }>(
+    `/api/node/workspaces/${encodeURIComponent(id)}${buildPeerQuery(peerId)}`,
+    { method: 'DELETE' },
+  );
+}
