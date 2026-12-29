@@ -27,6 +27,18 @@
 - **禁止仅测 Tailscale（必补非 Tailscale 对照路径）**：凡跨端测试、压测、连通性/eval 脚本走了 Tailscale（`100.64.0.0/10`、`*.ts.net`、Tailscale IP/Serve/Funnel），**必须同步补跑一次非 Tailscale 对照路径**（真实局域网直连 `lan_direct` 或 Pebble 原生 Mesh 路径 `pebble_mesh`），报告中分开标注两类结果；若两机确实无非 Tailscale 直连路由，必须显式输出 `non_tailscale: unavailable (reason)`，严禁静默拿 Tailscale 数据充当真实直连性能。
 - **模拟器并发与常驻策略**：允许多台模拟器同时在线以支持跨端并行与多会话并发开发；**每个平台最多保留 1 台常驻标准机型**（iPhone `iPhone Air`、iPad `iPad Pro 11-inch (M5)`，可用 `PEBBLE_IOS_SIM_NAME` / `PEBBLE_IPAD_SIM_NAME` 覆盖，Android 1 台）。优先复用对应平台的常驻标准机型；若标准机型被其他并发会话占用（如 `DEVICE_IN_USE`），允许从 `device_list` 新开同平台备用机型并发跑任务。**收尾规则**：凡本次任务或并发新开的模拟器（包括所有备用机型）用完必须立即关闭（T3 `device_close(shutdown=true)` 或 `xcrun simctl shutdown`），原本已在运行的常驻标准机型不误关，确保空闲时每平台最多 1 台常驻（或全关）。`scripts/ui-regress.sh` 支持各平台并行运行并自动关闭本运行新拉起的模拟器。
 
+## 产品配置与跨机体验一致性铁律
+
+1. **全局即真联动**：凡命名为「全局」的配置项，默认对所有未单独覆写的已有 Bot 与新建 Bot 实时生效（单 Bot 保留「跟随全局 / 独立覆写」切换能力）；若某配置仅作为新建初始模板而不联动已有对象，必须明文标注「仅用于新建默认值」，严禁冒充全局。
+2. **远端默认对齐本机**：新能力与配置（权限、密钥/环境变量、隔离任务续跑等）上线时，默认本机与远端节点体验一致；若远端因安全边界确有约束，必须给用户明文提示或弹出审批卡放行，严禁静默丢弃或暗中降级。
+3. **凡拦截必有入口，下线即删开关**：任何后台真实生效且可能拦截用户的门禁/上限，三端设置页必须可见且可调整；后台已下线或废弃的功能开关必须同步从三端界面移除，不留空开关。
+
+### 改动设置项或执行链路时的默认验收必检项
+
+- **全局联动检查**：修改任一全局配置后，验证未单独覆写的已有 Bot 是否立即生效，以及单独覆写的 Bot 是否不受影响。
+- **本机 vs 远端一致性检查**：同一场景分别在本机与远端节点各验证一次，确认无静默丢弃、暗中降级或能力断层。
+- **门禁与开关巡检**：确认新增的后端拦截都有对应界面入口，废弃开关已同步清理。
+
 ## 改动范围与验证矩阵
 
 > 本地 `pre-push`（`scripts/pre-push-check.sh`）已瘦身为 **30–60s 内的 diff-aware 快门禁**：默认仅跑快速静态守卫（`archcheck`/`i18ncheck`/`nativecheck`/`webcheck`）、改动 Go 包的 `go vet` + `go test -short`（剔除 `internal/stress`）以及轻量单测；跨平台交叉编译、`-race` 全量测试、无签名 `xcodebuild`、Android Gradle 单测与 Web 浏览器布局/FPS 审计统一交由 GitHub Actions CI（`ci.yml`）覆盖，`internal/stress` 拆至独立定时工作流 `stress.yml`。如需在本地显式执行全量，运行 `PEBBLE_FULL_PREPUSH=1 git push`（兼容别名 `PRE_PUSH_FULL=1`）。
@@ -34,6 +46,7 @@
 | 改动范围 | 必做验证 | 明确免除项 | 需阅读的 Reference |
 |---|---|---|---|
 | **纯文档 / 规则**（`*.md`） | 核对引用路径、链接与命令准确性 | 不编包、不跑单测、不做视觉回归 | — |
+| **设置项 / 配置项 / 执行链路改动**（叠加于对应端验证） | 执行上述「改动设置项或执行链路时的默认验收必检项」：**全局联动检查** + **本机 vs 远端一致性检查** + **门禁与开关巡检** | 按实际触及端决定是否做视觉回归或重编移动端 | 对应改动面的 Reference 文档 |
 | **Go 后端 / 协议 / 性能优化 / 构建脚本**（`cmd/`、`internal/`、`Makefile`、`scripts/`） | 受影响模块的 `make build && make test`、`make check-arch`、`make check-i18n`、benchmark 或隔离性能对比（避开 `3789`） | **不做视觉回归、不截屏、不启模拟器** | `docs/rules/local-dev-and-release.md`；按命中包按需加读 `docs/rules/orchestration-and-context.md`、`docs/rules/distributed-and-desktop.md` |
 | **Web 前端 UI / 交互**（`web/`） | `make check-web && make check-i18n && make check-icons && make web && make check-web-layout && make build`；仅对改动涉及的页面/状态做浅/深色 + 双语（`zh-CN,en`）+ 宽/窄屏（涉及壳层/顶栏加 `--win-app`）截图并输出画廊报告（仅改 legacy Wails 壳层时加测 Wails 窗口） | 未改动页面不截屏；不强制启动 Android / iOS 模拟器 | `docs/rules/visual-regression.md`、`docs/rules/local-dev-and-release.md` |
 | **原生客户端非 UI 底层改动**（`apps/apple`、`apps/android` 纯网络/隧道/存储/性能/编译优化，零布局与样式变动） | 仅跑受影响端的编译、单测与对应能力验证 | **不做视觉回归、不截屏、不强绑另一端同步** | `docs/rules/local-dev-and-release.md` |
