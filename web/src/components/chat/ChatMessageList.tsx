@@ -4,7 +4,9 @@ import type {
   BotTask,
   ChatMessage,
   DeferredWakeup,
+  DesktopTarget,
   HarnessInfo,
+  NodeInfo,
   PendingApproval,
   PendingQuestion,
   PendingSecretRequest,
@@ -15,6 +17,7 @@ import type {
   SecretRespondPayload,
   SettingsData,
   StageRef,
+  TakeoverRequest,
 } from '../../types';
 import { ensureI18nNamespaces, translate } from '../../lib/i18n';
 import type { LiveTurnState } from '../../lib/liveTurn';
@@ -23,7 +26,8 @@ import { prefersReducedMotion } from '../../lib/reducedMotion';
 import { botColor, parseIsoMs } from '../../lib/theme';
 import {
   computeDisplayableAgentReplyFlags,
-  computeReadUserMessageIdsFromEntries,
+  computeUserMessageStatusesFromEntries,
+  filterUnpersistedQueuedItems,
   filterUserQueuedItems,
   findLiveTurnInsertIndex,
   groupTimelineOverlays,
@@ -97,6 +101,10 @@ interface ChatMessageListProps {
   tasks?: BotTask[];
   ripples?: Ripple[];
   taskToolMap?: Record<string, string>;
+  takeovers?: TakeoverRequest[];
+  desktopTargets?: DesktopTarget[];
+  nodes?: NodeInfo[];
+  selfDeviceName?: string;
   timelineItems: TimelineEntry[];
   seenIds: Set<string>;
   approvals: PendingApproval[];
@@ -110,6 +118,7 @@ interface ChatMessageListProps {
   onOpenCreate: () => void;
   onOpenCollab?: (peerId: string) => void;
   onOpenStageRef?: (ref: StageRef) => void;
+  onOpenDesktopTarget?: (target: string, botId?: string) => void;
   onInspectTask?: (taskId: string) => void;
   onInspectRipple?: (rippleId: string) => void;
   onCloseRipple?: (rippleId: string) => void | Promise<void>;
@@ -146,7 +155,7 @@ interface ChatMessageListProps {
   queuedCount?: number;
   queueHeld?: boolean;
   onResumeQueue?: () => Promise<void>;
-  onSteerQueueItem?: (itemId: number) => Promise<void>;
+  onSteerQueueItem?: (itemId: number) => Promise<{ appliedMode?: string } | void>;
   onEditQueueItem?: (itemId: number, text: string) => Promise<void>;
   onDeleteQueueItem?: (itemId: number) => Promise<void>;
   wakeups?: DeferredWakeup[];
@@ -230,6 +239,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   tasks = EMPTY_TASKS,
   ripples = EMPTY_RIPPLES,
   taskToolMap = EMPTY_TASK_TOOL_MAP,
+  takeovers,
+  desktopTargets,
+  nodes,
+  selfDeviceName,
   timelineItems,
   seenIds,
   approvals,
@@ -243,6 +256,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onOpenCreate,
   onOpenCollab,
   onOpenStageRef,
+  onOpenDesktopTarget,
   onInspectTask,
   onInspectRipple,
   onCloseRipple,
@@ -431,7 +445,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     () => tasks.filter((tk) => !tk.rippleId && isSubBotLive(tk.status) && !stageTaskIds.has(tk.id)),
     [tasks, stageTaskIds]
   );
-  const userQueuedItems = useMemo(() => filterUserQueuedItems(queuedItems), [queuedItems]);
+  const userQueuedItems = useMemo(
+    () => filterUnpersistedQueuedItems(filterUserQueuedItems(queuedItems), messages),
+    [queuedItems, messages]
+  );
   const effectiveQueuedCount =
     queuedItems.length === 0
       ? Math.max(0, Math.floor((queuedCount || activeBot?.queued || 0) || 0))
@@ -1007,15 +1024,21 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     }
     return null;
   }, [botBusy, timelineItems]);
-  const liveHasOutputForRead = !activeBot?.compacting && Boolean(liveMeta?.hasOutput);
-  const liveSessionForRead = liveHasOutputForRead ? (liveMeta?.sessionId || '').trim() : '';
-  const liveTurnNumForRead = liveHasOutputForRead ? (liveMeta?.turn ?? 0) : 0;
-  const readUserMsgIds = useMemo(() => {
-    const liveReadArg = liveHasOutputForRead
-      ? { sessionId: liveSessionForRead, turn: liveTurnNumForRead, toolCount: 1 }
-      : null;
-    return computeReadUserMessageIdsFromEntries(timelineItems, liveReadArg);
-  }, [timelineItems, liveHasOutputForRead, liveSessionForRead, liveTurnNumForRead]);
+  const liveStatusSession = (liveMeta?.sessionId || '').trim();
+  const liveStatusTurn = liveMeta?.turn ?? 0;
+  const liveStatusAfterId = (liveMeta?.afterMessageId || '').trim();
+  const hasLiveStatusMeta = Boolean(liveMeta && !activeBot?.compacting);
+  const userMessageStatuses = useMemo(
+    () =>
+      computeUserMessageStatusesFromEntries(timelineItems, {
+        botBusy: Boolean(activeBot?.busy || liveMeta),
+        botCompacting: Boolean(activeBot?.compacting),
+        liveTurn: hasLiveStatusMeta
+          ? { sessionId: liveStatusSession, turn: liveStatusTurn, afterMessageId: liveStatusAfterId }
+          : null,
+      }),
+    [timelineItems, activeBot?.busy, activeBot?.compacting, liveMeta, hasLiveStatusMeta, liveStatusSession, liveStatusTurn, liveStatusAfterId]
+  );
 
   const overlayPlan = useMemo(() => {
     const minIdx = virtualWindow.startIndex;
@@ -1059,8 +1082,13 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               bots={bots}
               task={p.task}
               tasks={EMPTY_TASKS}
+              takeovers={takeovers}
+              desktopTargets={desktopTargets}
+              nodes={nodes}
+              selfDeviceName={selfDeviceName}
               liveTool={taskToolMap[p.task.id] || ''}
               lang={lang}
+              onOpenDesktopTarget={onOpenDesktopTarget}
               onInspectTask={onInspectTask}
               onInspectRipple={onInspectRipple}
             />
@@ -1162,7 +1190,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           selectedText = sel.toString().trim();
         }
       }
-      if (msg.sendStatus === 'sending' && !(selectedText || msg.text || '').trim()) return;
+      if ((msg.sendStatus === 'sending' || msg.sendStatus === 'accepted_queued') && !(selectedText || msg.text || '').trim()) return;
       e.preventDefault();
       setCtxMenu({ msg, x: e.clientX, y: e.clientY, selectedText });
     },
@@ -1345,7 +1373,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       isBubbleExpanded={m.role === 'assistant' || m.role === 'user' ? Boolean(expandedLongBubbles[item.key]) : false}
                       onToggleBubbleExpand={handleToggleLongBubble}
                       hasStageTask={hasStageTask}
-                      inferredRead={m.role === 'user' ? readUserMsgIds.has(m.id) : false}
+                      userStatus={m.role === 'user' ? userMessageStatuses.get(m.id) : undefined}
                       onToggleReply={handleToggleReply}
                       onPreviewImage={onPreviewImage}
                       onPreviewTextAttachment={onPreviewTextAttachment}
@@ -1354,11 +1382,16 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       onRetryFailedMessage={onRetryFailedMessage}
                       onJumpToMessage={onJumpToMessage}
                       onOpenStageRef={onOpenStageRef}
+                      onOpenDesktopTarget={isSubStageRow ? onOpenDesktopTarget : undefined}
                       bots={isSubStageRow ? bots : undefined}
                       forwardedBotName={forwardedBotName}
                       stageTask={stageTask}
                       stageRipple={isSubStageRow && m.stage?.rippleId ? rippleById.get(m.stage.rippleId) : undefined}
                       tasks={isRippleStageRow ? tasks : undefined}
+                      takeovers={isSubStageRow ? takeovers : undefined}
+                      desktopTargets={isSubStageRow ? desktopTargets : undefined}
+                      nodes={isSubStageRow ? nodes : undefined}
+                      selfDeviceName={isSubStageRow ? selfDeviceName : undefined}
                       taskToolMap={isRippleStageRow ? taskToolMap : undefined}
                       stageLiveTool={stageLiveTool}
                       onInspectTask={isSubStageRow ? onInspectTask : undefined}

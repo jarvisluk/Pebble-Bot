@@ -440,6 +440,63 @@ export function filterUserQueuedItems(items: QueuedItem[]): QueuedItem[] {
   return items.filter(isUserQueuedItem);
 }
 
+/**
+ * Returns true when a queued item is actively in dequeue, promote/steer, or delete handoff
+ * and must immediately hide/disable queue edit, delete, and promote controls.
+ */
+export function isQueuedItemInHandoff(
+  item: Pick<QueuedItem, 'id' | 'dequeuing' | 'mode' | 'kind' | 'editable' | 'source' | 'fromBotId'>,
+  handoffItemIds?: ReadonlySet<number>,
+): boolean {
+  if (handoffItemIds?.has(item.id)) return true;
+  if (item.dequeuing) return true;
+  const mode = (item.mode || '').trim().toLowerCase();
+  if (mode === 'dequeuing' || mode === 'promoting' || mode === 'handoff') return true;
+  if (isUserQueuedItem(item) && item.editable === false) return true;
+  return false;
+}
+
+export interface PersistedMessageIdentity {
+  role?: string;
+  kind?: string;
+  clientMsgId?: string;
+  sendStatus?: string;
+}
+
+/**
+ * Removes any queued items whose `clientMsgId` is already persisted in `durableMessages`
+ * (ignoring synthetic local outbox messages with `sendStatus != null`), ensuring a message
+ * never renders simultaneously in both `QueuedTray` and the main stream.
+ */
+export function filterUnpersistedQueuedItems(
+  queuedItems: QueuedItem[],
+  durableMessages: ReadonlyArray<PersistedMessageIdentity>,
+): QueuedItem[] {
+  if (queuedItems.length === 0 || durableMessages.length === 0) return queuedItems;
+  const persistedClientIds = new Set<string>();
+  for (let i = 0; i < durableMessages.length; i += 1) {
+    const m = durableMessages[i];
+    if (!m || m.sendStatus != null) continue;
+    const isUser = m.role ? m.role === 'user' : m.kind ? m.kind === 'user' : true;
+    if (!isUser) continue;
+    const cid = typeof m.clientMsgId === 'string' ? m.clientMsgId.trim() : '';
+    if (cid) persistedClientIds.add(cid);
+  }
+  if (persistedClientIds.size === 0) return queuedItems;
+  let changed = false;
+  const out: QueuedItem[] = [];
+  for (let i = 0; i < queuedItems.length; i += 1) {
+    const q = queuedItems[i];
+    const cid = typeof q.clientMsgId === 'string' ? q.clientMsgId.trim() : '';
+    if (cid && persistedClientIds.has(cid)) {
+      changed = true;
+      continue;
+    }
+    out.push(q);
+  }
+  return changed ? out : queuedItems;
+}
+
 export function effectiveUserQueuedCount(items: QueuedItem[], rawQueuedCount: number): number {
   if (items.length === 0) return Math.max(0, Math.floor(rawQueuedCount || 0));
   return filterUserQueuedItems(items).length;
@@ -640,91 +697,152 @@ export function liveTurnHasOutput(liveTurn?: { text?: string; interimText?: stri
   if (liveTurn.segments && liveTurn.segments.length > 0) return true;
   return false;
 }
-export function computeReadUserMessageIds(
-  messages: ChatMessage[],
-  liveTurn?: { sessionId?: string; turn?: number; text?: string; interimText?: string; toolCount?: number; tools?: string[]; steps?: unknown[]; segments?: unknown[]; } | null
-): Set<string> {
-  const readIds = new Set<string>();
+export type DurableUserMessageStatus = 'delivered' | 'processing' | 'replied';
+
+export interface ComputeUserMessageStatusesOpts {
+  botBusy?: boolean;
+  botCompacting?: boolean;
+  liveTurn?: {
+    sessionId?: string;
+    turn?: number;
+    afterMessageId?: string;
+  } | null;
+}
+
+function isReplyRole(role: string): boolean {
+  return role === 'assistant' || role === 'agent_reply' || role === 'card' || role === 'stage';
+}
+
+function classifyDurableUserMessage(
+  m: ChatMessage,
+  seenReplySessions: Set<string>,
+  seenReplyAnySession: boolean,
+  isActivelyBusy: boolean,
+  hasLiveMatcher: boolean,
+  liveAfterId: string,
+  liveSession: string,
+  liveTurnNum: number,
+  state: { claimedFallbackProcessing: boolean },
+): DurableUserMessageStatus {
+  const sid = (m.sessionId || '').trim();
+  const hasLaterReply = seenReplyAnySession || (sid ? seenReplySessions.has(sid) : seenReplySessions.size > 0);
+  if (hasLaterReply) {
+    return 'replied';
+  }
+  if (isActivelyBusy) {
+    if (m.steered) {
+      if (m.botReadAt && m.botReadAt.trim().length > 0) {
+        return 'processing';
+      }
+      return 'delivered';
+    }
+    if (hasLiveMatcher) {
+      if (liveAfterId && liveAfterId === m.id) {
+        return 'processing';
+      }
+      const sessionMatches = !liveSession || !sid || liveSession === sid;
+      const mTurn = m.turn ?? 0;
+      const turnMatches =
+        liveTurnNum <= 0
+          ? Boolean(liveSession && sessionMatches && !liveAfterId)
+          : (mTurn > 0 ? mTurn === liveTurnNum : !liveAfterId);
+      if (sessionMatches && turnMatches) {
+        return 'processing';
+      }
+    } else if (!state.claimedFallbackProcessing) {
+      state.claimedFallbackProcessing = true;
+      return 'processing';
+    }
+  }
+  return 'delivered';
+}
+
+export function computeUserMessageStatuses(
+  messages: readonly ChatMessage[],
+  opts?: ComputeUserMessageStatusesOpts,
+): Map<string, DurableUserMessageStatus> {
+  const statuses = new Map<string, DurableUserMessageStatus>();
   const len = messages.length;
-  if (len === 0) return readIds;
-  const liveHasOutput = liveTurnHasOutput(liveTurn);
-  const liveSession = (liveTurn?.sessionId || '').trim();
-  const liveTurnNum = liveTurn?.turn ?? 0;
+  if (len === 0) return statuses;
+  const isActivelyBusy = Boolean(opts?.botBusy && !opts?.botCompacting);
+  const lt = opts?.liveTurn ?? null;
+  const liveAfterId = (lt?.afterMessageId || '').trim();
+  const liveSession = (lt?.sessionId || '').trim();
+  const liveTurnNum = lt?.turn ?? 0;
+  const hasLiveMatcher = Boolean(lt && (liveAfterId || liveSession || liveTurnNum > 0));
   const seenReplySessions = new Set<string>();
   let seenReplyAnySession = false;
+  const state = { claimedFallbackProcessing: false };
   for (let i = len - 1; i >= 0; i -= 1) {
     const m = messages[i];
-    if (m.role === 'assistant' || m.role === 'agent_reply') {
+    if (isReplyRole(m.role)) {
       const sid = (m.sessionId || '').trim();
       if (sid) seenReplySessions.add(sid);
       else seenReplyAnySession = true;
       continue;
     }
     if (m.role !== 'user' || !m.id) continue;
-    if (m.sendStatus === 'sending' || m.sendStatus === 'failed') continue;
-    if (m.botReadAt && m.botReadAt.trim().length > 0) {
-      readIds.add(m.id);
-      continue;
-    }
-    const sid = (m.sessionId || '').trim();
-    const hasLaterReply = seenReplyAnySession || (sid ? seenReplySessions.has(sid) : seenReplySessions.size > 0);
-    if (hasLaterReply) {
-      readIds.add(m.id);
-      continue;
-    }
-    if (!m.steered && liveHasOutput) {
-      const sessionMatches = !liveSession || !sid || liveSession === sid;
-      const mTurn = m.turn ?? 0;
-      const turnMatches = liveTurnNum <= 0 || mTurn <= 0 || mTurn === liveTurnNum;
-      if (sessionMatches && turnMatches) {
-        readIds.add(m.id);
-      }
-    }
+    if (m.sendStatus != null) continue;
+    statuses.set(
+      m.id,
+      classifyDurableUserMessage(
+        m,
+        seenReplySessions,
+        seenReplyAnySession,
+        isActivelyBusy,
+        hasLiveMatcher,
+        liveAfterId,
+        liveSession,
+        liveTurnNum,
+        state,
+      ),
+    );
   }
-  return readIds;
+  return statuses;
 }
-export function computeReadUserMessageIdsFromEntries(
-  entries: Array<{ kind: string; msg?: ChatMessage }>,
-  liveTurn?: { sessionId?: string; turn?: number; text?: string; interimText?: string; toolCount?: number; tools?: string[]; steps?: unknown[]; segments?: unknown[]; } | null
-): Set<string> {
-  const readIds = new Set<string>();
+
+export function computeUserMessageStatusesFromEntries(
+  entries: ReadonlyArray<{ kind: string; msg?: ChatMessage }>,
+  opts?: ComputeUserMessageStatusesOpts,
+): Map<string, DurableUserMessageStatus> {
+  const statuses = new Map<string, DurableUserMessageStatus>();
   const len = entries.length;
-  if (len === 0) return readIds;
-  const liveHasOutput = liveTurnHasOutput(liveTurn);
-  const liveSession = (liveTurn?.sessionId || '').trim();
-  const liveTurnNum = liveTurn?.turn ?? 0;
+  if (len === 0) return statuses;
+  const isActivelyBusy = Boolean(opts?.botBusy && !opts?.botCompacting);
+  const lt = opts?.liveTurn ?? null;
+  const liveAfterId = (lt?.afterMessageId || '').trim();
+  const liveSession = (lt?.sessionId || '').trim();
+  const liveTurnNum = lt?.turn ?? 0;
+  const hasLiveMatcher = Boolean(lt && (liveAfterId || liveSession || liveTurnNum > 0));
   const seenReplySessions = new Set<string>();
   let seenReplyAnySession = false;
+  const state = { claimedFallbackProcessing: false };
   for (let i = len - 1; i >= 0; i -= 1) {
     const entry = entries[i];
     if (!entry || entry.kind !== 'msg' || !entry.msg) continue;
     const m = entry.msg;
-    if (m.role === 'assistant' || m.role === 'agent_reply') {
+    if (isReplyRole(m.role)) {
       const sid = (m.sessionId || '').trim();
       if (sid) seenReplySessions.add(sid);
       else seenReplyAnySession = true;
       continue;
     }
     if (m.role !== 'user' || !m.id) continue;
-    if (m.sendStatus === 'sending' || m.sendStatus === 'failed') continue;
-    if (m.botReadAt && m.botReadAt.trim().length > 0) {
-      readIds.add(m.id);
-      continue;
-    }
-    const sid = (m.sessionId || '').trim();
-    const hasLaterReply = seenReplyAnySession || (sid ? seenReplySessions.has(sid) : seenReplySessions.size > 0);
-    if (hasLaterReply) {
-      readIds.add(m.id);
-      continue;
-    }
-    if (!m.steered && liveHasOutput) {
-      const sessionMatches = !liveSession || !sid || liveSession === sid;
-      const mTurn = m.turn ?? 0;
-      const turnMatches = liveTurnNum <= 0 || mTurn <= 0 || mTurn === liveTurnNum;
-      if (sessionMatches && turnMatches) {
-        readIds.add(m.id);
-      }
-    }
+    if (m.sendStatus != null) continue;
+    statuses.set(
+      m.id,
+      classifyDurableUserMessage(
+        m,
+        seenReplySessions,
+        seenReplyAnySession,
+        isActivelyBusy,
+        hasLiveMatcher,
+        liveAfterId,
+        liveSession,
+        liveTurnNum,
+        state,
+      ),
+    );
   }
-  return readIds;
+  return statuses;
 }

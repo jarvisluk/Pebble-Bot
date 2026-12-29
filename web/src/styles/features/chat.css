@@ -331,7 +331,7 @@
 .queued-held-bar.is-held { border-color: color-mix(in srgb, var(--busy) 55%, var(--s2)); }
 .queued-held-title { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); min-width: 0; }
 .msg.queued-msg { gap: 4px; }
-.bubble.is-queued-user { background: color-mix(in srgb, var(--bot-accent-soft) 72%, var(--page)); border: 1.5px dashed color-mix(in srgb, var(--bot-collab-ink) 55%, var(--s3)); color: var(--text); }
+.bubble.is-queued-user, .msg.me .bubble.is-queued-user { background: color-mix(in srgb, var(--bot-accent-soft) 72%, var(--page)); border: 1.5px dashed color-mix(in srgb, var(--bot-collab-ink) 55%, var(--s3)); color: var(--text); }
 .bubble.is-queued-sys { background: color-mix(in srgb, var(--card) 60%, var(--page)); border: 1.5px dashed var(--s3); color: var(--text); }
 .queued-sys-hd { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); margin-bottom: 4px; }
 .queued-bubble-text { font-size: var(--fs-base); line-height: 1.5; color: var(--text); white-space: pre-wrap; word-break: break-word; }
@@ -343,8 +343,10 @@
 .queued-sub-card { padding: 10px 12px; border-radius: var(--r-row); border: 1.5px dashed var(--s3); background: color-mix(in srgb, var(--s1) 50%, var(--page)); display: flex; flex-direction: column; gap: 6px; }
 .queued-sub-card.is-user { border-color: color-mix(in srgb, var(--bot-collab-ink) 55%, var(--s3)); background: color-mix(in srgb, var(--bot-accent-soft) 65%, var(--page)); }
 .queued-sub-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.msg-steer-status { display: inline-flex; align-items: center; gap: 3px; font-size: var(--fs-xs); color: var(--mute); padding: 2px 4px 0; align-self: flex-end; }
+.msg-steer-status { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); color: var(--mute); padding: 2px 4px 0; align-self: flex-end; }
 .msg-steer-status.is-inline { padding: 0; align-self: center; }
+.msg-steer-status.is-queued { gap: 5px; }
+.msg-queued-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--busy); flex: none; }
 .msg-steer-status svg { width: 12px; height: 12px; flex: none; }
 .bubble.is-sending, .msg.me.is-sending .user-img-thumbs { opacity: .72; }
 .user-img-placeholder { display: block; width: 100%; height: 100%; background: var(--s2); }

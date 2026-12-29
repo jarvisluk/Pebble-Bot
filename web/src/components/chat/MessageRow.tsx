@@ -1,5 +1,6 @@
-import React, { Suspense, lazy, useMemo, useState, useSyncExternalStore } from 'react'; import type { BotStatus, BotTask, ChatMessage, HarnessInfo, MessageMedia, ResolvedLang, ResolvedUIMode, Ripple, SettingsData, StageRef } from '../../types'; import { bubbleExpandKey, getSelectionTextInContainer, shouldCollapseMessage, shouldToggleBubbleOnBodyClick } from '../../lib/chatBubbleCollapse';
+import React, { Suspense, lazy, useMemo, useState, useSyncExternalStore } from 'react'; import type { BotStatus, BotTask, ChatMessage, DesktopTarget, HarnessInfo, MessageMedia, NodeInfo, ResolvedLang, ResolvedUIMode, Ripple, SettingsData, StageRef, TakeoverRequest } from '../../types'; import { bubbleExpandKey, getSelectionTextInContainer, shouldCollapseMessage, shouldToggleBubbleOnBodyClick } from '../../lib/chatBubbleCollapse';
 import { isForwardableChatMessage, resolveUserSendStatusView } from '../../lib/chatOutbox';
+import type { DurableUserMessageStatus } from '../../lib/chatTimeline';
 import { localizeRoutineReceiptText } from '../../lib/chatError';
 import { clampPercent, coldReasonKey, formatDurationSec, formatRotationDisplay, formatTokenCount, rotationReasonKey } from '../../lib/contextStats'; import { ensureI18nNamespaces, translate } from '../../lib/i18n'; import { renderMarkdownHtml } from '../../lib/markdown'; import { getSyntaxHighlighterVersion, subscribeSyntaxHighlighter } from '../../lib/syntaxHighlightLoader'; import { botThemeVars, countToolCalls, formatClockTime, formatDurationMs, formatStamp, formatTokenSpeed } from '../../lib/theme'; import { formatToolChipLabel, formatToolSummary, normalizeToolLabel } from '../../lib/toolSummary'; import { taskStatusTone } from '../../lib/tasks'; import { BotAvatar } from '../BotAvatar'; import { isImageMedia, MessageAttachments, UserImageThumbs, UserMessageText } from './MessageAttachments'; import { MessageReplyReference } from './MessageReplyUi'; const ActionCard = lazy(() => Promise.all([import('../ActionCard'), ensureI18nNamespaces(['bot', 'desktop', 'routines', 'tasks'])]).then(([m]) => ({ default: m.ActionCard }))); const ChatErrorCard = lazy(() => Promise.all([import('./ChatErrorCard'), ensureI18nNamespaces(['routines'])]).then(([m]) => ({ default: m.ChatErrorCard }))); const NextStepCard = lazy(() => import('./NextStepCard').then((m) => ({ default: m.NextStepCard }))); const StageJumpCard = lazy(() => Promise.all([import('../stage/StageJumpCard'), ensureI18nNamespaces(['stage'])]).then(([m]) => ({ default: m.StageJumpCard }))); const SubBotCard = lazy(() => Promise.all([import('./SubBotCard'), ensureI18nNamespaces(['tasks'])]).then(([m]) => ({ default: m.SubBotCard }))); const EMPTY_BOTS: BotStatus[] = [];
 const EMPTY_MEDIA: MessageMedia[] = [];
@@ -33,7 +34,7 @@ interface MessageRowProps {
   isBubbleExpanded?: boolean;
   onToggleBubbleExpand?: (id: string) => void;
   hasStageTask: boolean;
-  inferredRead?: boolean;
+  userStatus?: DurableUserMessageStatus;
   onToggleReply: (id: string) => void;
   onPreviewImage: (media: MessageMedia) => void;
   onPreviewTextAttachment?: (media: MessageMedia) => void;
@@ -42,10 +43,15 @@ interface MessageRowProps {
   onRetryFailedMessage?: (msg: ChatMessage) => void;
   onJumpToMessage?: (messageId: string) => void;
   onOpenStageRef?: (ref: StageRef) => void;
+  onOpenDesktopTarget?: (target: string, botId?: string) => void;
   bots?: BotStatus[];
   stageTask?: BotTask;
   stageRipple?: Ripple;
   tasks?: BotTask[];
+  takeovers?: TakeoverRequest[];
+  desktopTargets?: DesktopTarget[];
+  nodes?: NodeInfo[];
+  selfDeviceName?: string;
   taskToolMap?: Record<string, string>;
   stageLiveTool?: string;
   onInspectTask?: (taskId: string) => void;
@@ -66,7 +72,7 @@ interface MessageRowProps {
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
   forwardedBotName?: string;
 }
-const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshClass, activeBotId, activeBotName, activeBotColor, showContextStats, resolvedUiMode, canUseTerminal, lang, isReplyOpen, isBubbleExpanded, onToggleBubbleExpand, hasStageTask, inferredRead, onToggleReply, onPreviewImage, onPreviewTextAttachment, onReplyMessage, onForwardMessage, onRetryFailedMessage, onJumpToMessage, onOpenStageRef, bots, stageTask, stageRipple, tasks, taskToolMap, stageLiveTool, onInspectTask, onInspectRipple, onCloseRipple, onRespondCard, isLatestActiveAssistant, onSelectNextStep, settings, harnesses, models, modelNames, onLoadModels, forwardedBotName }) => {
+const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshClass, activeBotId, activeBotName, activeBotColor, showContextStats, resolvedUiMode, canUseTerminal, lang, isReplyOpen, isBubbleExpanded, onToggleBubbleExpand, hasStageTask, userStatus, onToggleReply, onPreviewImage, onPreviewTextAttachment, onReplyMessage, onForwardMessage, onRetryFailedMessage, onJumpToMessage, onOpenStageRef, onOpenDesktopTarget, bots, stageTask, stageRipple, tasks, takeovers, desktopTargets, nodes, selfDeviceName, taskToolMap, stageLiveTool, onInspectTask, onInspectRipple, onCloseRipple, onRespondCard, isLatestActiveAssistant, onSelectNextStep, settings, harnesses, models, modelNames, onLoadModels, forwardedBotName }) => {
   const showUsageMetrics = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.usageMetrics ?? resolvedUiMode.categories.usageCost);
   const showContextCache = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.contextCache ?? resolvedUiMode.categories.usageCost);
   const [expandedToolIdx, setExpandedToolIdx] = useState<number | null>(null);
@@ -183,6 +189,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
     const sendView = resolveUserSendStatusView(m);
     const isSending = sendView.kind === 'sending';
     const isFailed = sendView.kind === 'failed';
+    const isQueued = sendView.kind === 'queued';
     const canForward = Boolean(onForwardMessage && isForwardableChatMessage(m));
     const fwdBotName = m.forwardedFrom
       ? (forwardedBotName ?? (bots?.find((b) => b.id === m.forwardedFrom?.botId)?.name || m.forwardedFrom.botName || m.forwardedFrom.botId))
@@ -242,7 +249,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
                   )}
                 </div>
               )}
-              <div className={`bubble${isSending ? ' is-sending' : ''}${isFailed ? ' is-failed' : ''}`}>
+              <div className={`bubble${isSending ? ' is-sending' : ''}${isFailed ? ' is-failed' : ''}${isQueued ? ' is-queued-user' : ''}`}>
                 {fwdTag}
                 {m.replyTo && (<MessageReplyReference reply={m.replyTo} botName={activeBotName || activeBotId} lang={lang} onUserBubble onJump={onJumpToMessage} />)}
                 {hasText ? (
@@ -285,7 +292,31 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
                 <span>{t('msgSendFailedTapRetry')}</span>
               </button>
             </div>
-          ) : (() => { const isRead = Boolean((m.botReadAt && m.botReadAt.trim()) || inferredRead); return (<div className={`msg-steer-status${isRead ? ' is-read' : ''}`}>{isRead && (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 13l4.5 4.5L19 8" /></svg>)}<span>{isRead ? t('queueSteerRead') : m.steered ? t('queueSteerUnread') : t('msgBotUnread')}</span></div>); })()}
+          ) : isQueued ? (
+            <div className="msg-steer-status is-queued">
+              <span className="msg-queued-dot" aria-hidden="true" />
+              <span>{t(sendView.statusLabelKey || 'queueItemQueued')}</span>
+            </div>
+          ) : m.sendStatus === 'accepted_durable_pending' ? (
+            <div className="msg-steer-status is-delivered">
+              <span>{t('msgStatusDelivered')}</span>
+            </div>
+          ) : userStatus === 'replied' ? (
+            <div className="msg-steer-status is-replied">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M5 13l4.5 4.5L19 8" />
+              </svg>
+              <span>{t('msgStatusReplied')}</span>
+            </div>
+          ) : userStatus === 'processing' ? (
+            <div className="msg-steer-status is-processing">
+              <span>{t('msgStatusProcessing')}</span>
+            </div>
+          ) : (
+            <div className="msg-steer-status is-delivered">
+              <span>{t('msgStatusDelivered')}</span>
+            </div>
+          )}
         </div>
       </>
     );
@@ -364,7 +395,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
       </>
     );
   }
-  if (m.role === 'stage' && m.stage) { const isSubCard = (m.stage.kind === 'task' && Boolean(m.stage.taskId)) || (m.stage.kind === 'ripple' && Boolean(m.stage.rippleId)); if (isSubCard && !showSubagents) return null; return (<>{stampEl}<div className={`msg bot stage-jump-row${freshClass}`} data-mid={m.id}><Suspense fallback={null}>{isSubCard ? (<SubBotCard botId={activeBotId} bots={bots ?? EMPTY_BOTS} stageRef={m.stage} task={stageTask} ripple={stageRipple} tasks={tasks ?? EMPTY_TASKS} taskToolMap={taskToolMap ?? EMPTY_TASK_TOOL_MAP} liveTool={stageLiveTool} lang={lang} onOpenStageRef={onOpenStageRef} onInspectTask={onInspectTask} onInspectRipple={onInspectRipple} onCloseRipple={onCloseRipple} />) : (<StageJumpCard stageRef={m.stage} lang={lang} onOpen={(ref) => onOpenStageRef?.(ref)} />)}</Suspense></div></>); } if (m.role === 'card' && m.card) { return (<>{stampEl}<div className={`msg bot ac-card-row${freshClass}`} data-mid={m.id}><Suspense fallback={null}><ActionCard card={m.card} lang={lang} onRespond={onRespondCard} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} onLoadModels={onLoadModels} /></Suspense></div></>); }
+  if (m.role === 'stage' && m.stage) { const isSubCard = (m.stage.kind === 'task' && Boolean(m.stage.taskId)) || (m.stage.kind === 'ripple' && Boolean(m.stage.rippleId)); if (isSubCard && !showSubagents) return null; return (<>{stampEl}<div className={`msg bot stage-jump-row${freshClass}`} data-mid={m.id}><Suspense fallback={null}>{isSubCard ? (<SubBotCard botId={activeBotId} bots={bots ?? EMPTY_BOTS} stageRef={m.stage} task={stageTask} ripple={stageRipple} tasks={tasks ?? EMPTY_TASKS} takeovers={takeovers} desktopTargets={desktopTargets} nodes={nodes} selfDeviceName={selfDeviceName} taskToolMap={taskToolMap ?? EMPTY_TASK_TOOL_MAP} liveTool={stageLiveTool} lang={lang} onOpenStageRef={onOpenStageRef} onOpenDesktopTarget={onOpenDesktopTarget} onInspectTask={onInspectTask} onInspectRipple={onInspectRipple} onCloseRipple={onCloseRipple} />) : (<StageJumpCard stageRef={m.stage} lang={lang} onOpen={(ref) => onOpenStageRef?.(ref)} />)}</Suspense></div></>); } if (m.role === 'card' && m.card) { return (<>{stampEl}<div className={`msg bot ac-card-row${freshClass}`} data-mid={m.id}><Suspense fallback={null}><ActionCard card={m.card} lang={lang} onRespond={onRespondCard} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} onLoadModels={onLoadModels} /></Suspense></div></>); }
   if (m.from === 'error') { const errTaskId = m.stage?.taskId; return (<>{stampEl}<div className={`msg sys err-row${freshClass}`} data-mid={m.id}><Suspense fallback={null}><ChatErrorCard text={m.text} lang={lang} taskId={errTaskId} onOpenTask={ errTaskId ? (tid) => { if (onInspectTask) onInspectTask(tid); else if (m.stage) onOpenStageRef?.(m.stage); } : undefined } /></Suspense></div></>); } const cls = m.from === 'command' ? 'cmd' : ''; return (<>{stampEl}<div className={`msg sys ${cls}${freshClass}`} data-mid={m.id}>{cls === 'cmd' ? (<div className="bubble">{m.text}</div>) : (<div className="sys-t">{m.text}</div>)}</div></>);
 };
 export const MessageRow = React.memo(MessageRowInner);
