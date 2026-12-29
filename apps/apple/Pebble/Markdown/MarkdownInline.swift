@@ -606,6 +606,8 @@ extension MarkdownText {
         var exhaustedHtmlTags: UInt16 = 0
         // Index up to which no closing ']' exists on the current line (avoids O(N^2) rescan on unclosed '[' runs).
         var noCloseBracketBefore: String.Index? = nil
+        // Index up to which no closing '>' exists in the remainder of `src` (avoids O(N*512) rescan on unclosed '<' runs).
+        var noCloseAngleBefore: String.Index? = nil
         // Index up to which no closing ')' exists on the current line (avoids O(N^2) rescan on unmatched '(' runs).
         var noCloseParenBefore: String.Index? = nil
         // Lazily computed per-line '(' -> ')' match map when a line contains ')' yet has unmatched '(' opens.
@@ -732,7 +734,7 @@ extension MarkdownText {
             }
             if b == 0x3C /* < */ {
                 let i1 = u.index(after: i)
-                if i1 < end && isASCIILetterByte(u[i1]) {
+                if i1 < end && isASCIILetterByte(u[i1]) && (noCloseAngleBefore == nil || i1 >= noCloseAngleBefore!) {
                     var gtIdx: String.Index? = nil
                     var j = u.index(after: i1)
                     var steps = 0
@@ -740,6 +742,9 @@ extension MarkdownText {
                         if u[j] == 0x3E /* > */ { gtIdx = j; break }
                         j = u.index(after: j)
                         steps += 1
+                    }
+                    if gtIdx == nil && j == end {
+                        noCloseAngleBefore = end
                     }
                     if let gtIdx {
                         if isBrTagUTF8(src, u, start: i, gtIdx: gtIdx) {
@@ -1033,8 +1038,7 @@ extension MarkdownText {
                 }
             }
             if b == 0x68 /* h */ {
-                if (matchASCIIPrefixExactUTF8(u, from: i, bytes: httpsPrefixBytes) ||
-                    matchASCIIPrefixExactUTF8(u, from: i, bytes: httpPrefixBytes)),
+                if hasHTTPPrefixUTF8(u, from: i),
                    isBareURLPreceding(src, u, before: i) {
                     var urlEnd = i
                     while urlEnd < end && u[urlEnd] != 0x3C /* < */ && !isWhitespaceAt(src, u, urlEnd) {
@@ -1064,14 +1068,25 @@ extension MarkdownText {
         }
         return result
     }
-    private static func matchASCIIPrefixExactUTF8(_ u: String.UTF8View, from start: String.Index, bytes: [UInt8]) -> Bool {
+    private static func hasHTTPPrefixUTF8(_ u: String.UTF8View, from start: String.Index) -> Bool {
         let end = u.endIndex
-        var p = start
-        for target in bytes {
-            guard p < end, u[p] == target else { return false }
+        var p = u.index(after: start) // caller already verified u[start] == 0x68 ('h')
+        guard p < end, u[p] == 0x74 /* t */ else { return false }
+        p = u.index(after: p)
+        guard p < end, u[p] == 0x74 /* t */ else { return false }
+        p = u.index(after: p)
+        guard p < end, u[p] == 0x70 /* p */ else { return false }
+        p = u.index(after: p)
+        guard p < end else { return false }
+        if u[p] == 0x73 /* s */ {
             p = u.index(after: p)
+            guard p < end else { return false }
         }
-        return true
+        guard u[p] == 0x3A /* : */ else { return false }
+        p = u.index(after: p)
+        guard p < end, u[p] == 0x2F /* / */ else { return false }
+        p = u.index(after: p)
+        return p < end && u[p] == 0x2F /* / */
     }
     private static func findByteRunUTF8(_ u: String.UTF8View, from start: String.Index, byte: UInt8, count: Int) -> String.Index? {
         let end = u.endIndex
