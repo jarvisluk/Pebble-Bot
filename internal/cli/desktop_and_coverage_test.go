@@ -195,3 +195,45 @@ func TestTaskApproveLiveToggleAndCLICoveragePaths(t *testing.T) {
 	wrapped := wrapVaultCheckoutError(errors.New("credential not found"))
 	tbFailIf(t, wrapped == nil || !strings.Contains(wrapped.Error(), "pebble secret request") || !strings.Contains(wrapped.Error(), "--force-prompt"), "unexpected wrapped vault checkout error: %v", wrapped)
 }
+
+func TestCLIDesktopTakeoverRevokeCommand(t *testing.T) {
+	var gotBody map[string]any
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/desktop/takeover/revoke" {
+			gotBody = map[string]any{}
+			_ = json.NewDecoder(r.Body).Decode(&gotBody)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"revoked":true,"redirected":true,"taskId":"tsk_cli_1","items":[]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer api.Close()
+
+	dir := t.TempDir()
+	t.Setenv("PEBBLE_URL", api.URL)
+	t.Setenv("PEBBLE_BOT_ID", "ops")
+	t.Setenv("PEBBLE_TASK_ID", "")
+	t.Setenv("PEBBLE_MCP_ROLE", "")
+	run := func(args ...string) (string, string, int) {
+		var out, errBuf bytes.Buffer
+		code := runCommand(context.Background(), args, dir, &out, &errBuf)
+		return out.String(), errBuf.String(), code
+	}
+
+	if _, _, code := run("desktop", "takeover", "revoke"); code == 0 {
+		t.Fatal("expected error when --instruction is missing")
+	}
+	out, errOut, code := run("desktop", "takeover", "revoke", "--instruction", "Use Vault credentials", "--task-id", "tsk_cli_1", "--takeover-id", "tk_cli_1")
+	if code != 0 || !strings.Contains(out, `"revoked": true`) {
+		t.Fatalf("desktop takeover revoke failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if gotBody["instruction"] != "Use Vault credentials" || gotBody["taskId"] != "tsk_cli_1" || gotBody["takeoverId"] != "tk_cli_1" {
+		t.Fatalf("unexpected CLI revoke payload: %#v", gotBody)
+	}
+
+	t.Setenv("PEBBLE_TASK_ID", "tsk_sub_blocked")
+	if _, errOut2, code2 := run("desktop", "takeover", "revoke", "--instruction", "self-revoke"); code2 == 0 || !strings.Contains(errOut2, "main bot coordinator") {
+		t.Fatalf("expected sub-task CLI revoke to be blocked, code=%d err=%q", code2, errOut2)
+	}
+}

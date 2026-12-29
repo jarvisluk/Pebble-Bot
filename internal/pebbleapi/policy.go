@@ -2,6 +2,7 @@ package pebbleapi
 
 import (
 	"bot-hub/internal/config"
+	"cmp"
 	"fmt"
 	"strings"
 )
@@ -12,7 +13,7 @@ type Capability string
 
 const CapBotRead, CapBotMutate, CapBotMessage, CapBotSend, CapSettingsRead, CapSettingsMutate, CapSessionRead, CapSessionMutate, CapCacheRead, CapCacheMutate, CapRoutineRead, CapRoutineMutate Capability = "bot.read", "bot.mutate", "bot.message", "bot.send", "settings.read", "settings.mutate", "session.read", "session.mutate", "cache.read", "cache.mutate", "routine.read", "routine.mutate"
 const CapTaskRead, CapTaskMutate, CapTaskApprove, CapRippleRead, CapRippleMutate, CapWorktreeRead, CapWorktreeMutate, CapMemoryRead, CapMemoryMutate, CapNodeList, CapNodeExec, CapNodeFile Capability = "task.read", "task.mutate", "task.approve", "ripple.read", "ripple.mutate", "worktree.read", "worktree.mutate", "memory.read", "memory.mutate", "node.list", "node.exec", "node.file"
-const CapProjectRead, CapProjectFocus, CapProjectSync, CapProjectRegister, CapProjectAdmin, CapDesktopRead, CapDesktopTask, CapDesktopTakeover, CapDesktopAdmin, CapIntranetRead, CapStageOpen, CapCardSend Capability = "project.read", "project.focus", "project.sync", "project.register", "project.admin", "desktop.read", "desktop.task", "desktop.takeover", "desktop.admin", "intranet.read", "stage.open", "card.send"
+const CapProjectRead, CapProjectFocus, CapProjectSync, CapProjectRegister, CapProjectAdmin, CapDesktopRead, CapDesktopTask, CapDesktopTakeover, CapDesktopTakeoverRevoke, CapDesktopAdmin, CapIntranetRead, CapStageOpen, CapCardSend Capability = "project.read", "project.focus", "project.sync", "project.register", "project.admin", "desktop.read", "desktop.task", "desktop.takeover", "desktop.takeover.revoke", "desktop.admin", "intranet.read", "stage.open", "card.send"
 const CapSecretRequest, CapUpdate, CapVaultList, CapVaultUse, CapVaultPasskey, CapVaultOTP, CapVaultAdmin Capability = "secret.request", "update", "vault.list", "vault.use", "vault.passkey", "vault.otp", "vault.admin"
 
 func ComputerUseCapabilities() []Capability {
@@ -25,12 +26,13 @@ type Policy struct {
 	Role                  string
 	CoordinatorCanApprove bool
 	SelfBotID             string
+	TaskID                string
 	ScopedToken           bool
 }
 
 func PolicyFromEnv(selfBotID string) Policy {
 	tok, taskID := strings.TrimSpace(config.LookupEnv("PEBBLE_API_TOKEN", "BOT_HUB_API_TOKEN")), strings.TrimSpace(config.LookupEnv("PEBBLE_TASK_ID", ""))
-	return Policy{Role: strings.TrimSpace(config.LookupEnv("PEBBLE_MCP_ROLE", "BOT_HUB_MCP_ROLE")), CoordinatorCanApprove: config.LookupEnv("PEBBLE_COORDINATOR_CAN_APPROVE", "") == "1", SelfBotID: strings.TrimSpace(selfBotID), ScopedToken: strings.HasPrefix(tok, ScopedTokenPrefix) || taskID != ""}
+	return Policy{Role: strings.TrimSpace(config.LookupEnv("PEBBLE_MCP_ROLE", "BOT_HUB_MCP_ROLE")), CoordinatorCanApprove: config.LookupEnv("PEBBLE_COORDINATOR_CAN_APPROVE", "") == "1", SelfBotID: strings.TrimSpace(selfBotID), TaskID: taskID, ScopedToken: strings.HasPrefix(tok, ScopedTokenPrefix) || taskID != ""}
 }
 func (p Policy) IsComputerUse() bool {
 	return strings.EqualFold(strings.TrimSpace(p.Role), RoleComputerUse)
@@ -57,6 +59,12 @@ func (p Policy) Check(cap Capability, actionLabel string) error {
 			return nil
 		default:
 			return fmt.Errorf("%s cannot be called from inside a computer-use worker", label)
+		}
+	}
+	if cap == CapDesktopTakeoverRevoke {
+		role := strings.ToLower(strings.TrimSpace(p.Role))
+		if strings.TrimSpace(p.TaskID) != "" || role == "watch_probe" {
+			return fmt.Errorf("%s is restricted to the main bot coordinator and cannot be called from inside a %s", label, cmp.Or(role, "sub-task"))
 		}
 	}
 	if cap == CapTaskApprove && !p.CanApproveTasks() {

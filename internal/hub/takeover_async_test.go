@@ -708,7 +708,202 @@ func TestSimultaneousPendingTakeoverAndCardAndErrorCleanup(t *testing.T) {
 func TestSubtaskPlatformInstructionsWorkerTakeoverParity(t *testing.T) {
 	t.Parallel()
 	got := subtaskPlatformInstructions(state.BotTask{Kind: state.TaskKindWorker})
-	for _, want := range []string{"request_takeover", "request_secret", "send_card"} {
+	for _, want := range []string{"list_vault_items", "use_vault_item", "request_secret", "request_takeover", "send_card", "3-tier login ladder"} {
 		tbFailIf(t, !strings.Contains(got, want), "worker platform instructions missing %q:\n%s", want, got)
 	}
+	rippleGot := subtaskPlatformInstructions(state.BotTask{Kind: state.TaskKindWorker, RippleID: "rpl_1"})
+	for _, want := range []string{"list_vault_items", "request_secret", "request_takeover", "3-tier login ladder"} {
+		tbFailIf(t, !strings.Contains(rippleGot, want), "ripple platform instructions missing %q:\n%s", want, rippleGot)
+	}
+}
+
+func TestRevokeTakeoverAndRedirectResumesSameTaskAndPreservesSession(t *testing.T) {
+	t.Parallel()
+	var h *Hub
+	var turnNum atomic.Int32
+	var mu sync.Mutex
+	var prompts []string
+	var browserSessions []string
+	var taskIDs []string
+	turn1Entered, releaseTurn1 := make(chan struct{}), make(chan struct{})
+	th := &taskTestHarness{
+		kind: "deskrevoke",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			n := turnNum.Add(1)
+			mu.Lock()
+			prompts = append(prompts, opts.Prompt)
+			browserSessions = append(browserSessions, opts.ExtraEnv["AGENT_BROWSER_SESSION"])
+			taskIDs = append(taskIDs, opts.ExtraEnv["PEBBLE_TASK_ID"])
+			mu.Unlock()
+			if n == 1 {
+				taskID := opts.ExtraEnv["PEBBLE_TASK_ID"]
+				if _, ok := h.BeginTaskTakeover(taskID, "local", opts.Bot.ID, opts.Bot.Name, "Scan QR code", "Chrome", "local"); !ok {
+					return nil, errors.New("BeginTaskTakeover failed")
+				}
+				close(turn1Entered)
+				select {
+				case <-releaseTurn1:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_sess_1", Text: "Opened login page and paused"}, nil
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_sess_1", Text: "Continued with API login on same page"}, nil
+		},
+	}
+	h, store := newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+		cfg.DesktopHarness, cfg.DesktopModel = "deskrevoke", "cheap-desktop"
+		cfg.Node = &config.NodeConfig{Name: "Studio Mac"}
+		cfg.Bots = append(cfg.Bots, config.BotConfig{ID: "other", Name: "Other", Workspace: filepath.Join(cfg.ProjectRoot, "other"), Harness: "deskrevoke"})
+	})
+	res, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{BotID: "ops", Target: "local", Mode: DesktopTaskModeBrowser, Goal: "Sign in to portal", Async: true, Delivery: state.TaskDeliverySilent})
+	tbFailIf(t, err != nil, "RunDesktopTaskResult async failed: %v", err)
+	<-turn1Entered
+	close(releaseTurn1)
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		tk, gErr := h.GetTask(res.TaskID)
+		return gErr == nil && tk.Status == state.TaskStatusWaitingTakeover && len(h.Desktop().ListTakeovers()) == 1
+	}, "task parked in waiting_takeover")
+
+	// Verify BeginTaskTakeover populated TargetName and DeviceID, and requested event included them.
+	activeTK := h.Desktop().ListTakeovers()[0]
+	tbFailIf(t, activeTK.TargetName != "Studio Mac", "expected TargetName='Studio Mac', got %q", activeTK.TargetName)
+	tbFailIf(t, activeTK.DeviceID == "", "expected non-empty DeviceID on takeover, got %+v", activeTK)
+	events, evErr := store.ListBotTaskEvents(res.TaskID, 0, 50)
+	tbMust(t, evErr)
+	var sawRequestedMeta bool
+	for _, ev := range events {
+		if ev.EventType == state.TaskEventTakeover {
+			if m, ok := ev.Payload.(map[string]any); ok && m["state"] == "requested" && m["targetName"] == "Studio Mac" && m["deviceId"] != "" {
+				sawRequestedMeta = true
+			}
+		}
+	}
+	tbFailIf(t, !sawRequestedMeta, "expected TaskEventTakeover requested payload to carry deviceId and targetName, events=%+v", events)
+
+	// Guardrail checks: empty instruction -> ErrTakeoverInstructionRequired; wrong bot -> ErrTakeoverForbidden.
+	_, emptyErr := h.RevokeTakeoverAndRedirect(context.Background(), "ops", "", res.TaskID, "   ")
+	tbFailIf(t, !errors.Is(emptyErr, ErrTakeoverInstructionRequired), "expected ErrTakeoverInstructionRequired, got %v", emptyErr)
+	_, forbidErr := h.RevokeTakeoverAndRedirect(context.Background(), "other", "", res.TaskID, "steal task")
+	tbFailIf(t, !errors.Is(forbidErr, ErrTakeoverForbidden), "expected ErrTakeoverForbidden for non-owner bot, got %v", forbidErr)
+
+	// Revoke & redirect via owning main bot.
+	revRes, revErr := h.RevokeTakeoverAndRedirect(context.Background(), "ops", "", res.TaskID, "Skip QR login and use Vault password instead")
+	tbFailIf(t, revErr != nil, "RevokeTakeoverAndRedirect failed: %v", revErr)
+	tbFailIf(t, !revRes.OK || !revRes.Revoked || !revRes.Redirected || revRes.TaskID != res.TaskID || revRes.Items == nil || len(revRes.Items) != 0, "unexpected revoke result: %+v", revRes)
+	tbFailIf(t, len(h.Desktop().ListTakeovers()) != 0, "expected takeovers cleared after revoke, got %+v", h.Desktop().ListTakeovers())
+
+	finished, wErr := h.WaitTask(context.Background(), res.TaskID)
+	tbFailIf(t, wErr != nil || finished.Status != state.TaskStatusCompleted || finished.Output != "Continued with API login on same page", "unexpected completion after revoke: done=%+v err=%v", finished, wErr)
+
+	mu.Lock()
+	defer mu.Unlock()
+	tbFailIf(t, len(prompts) != 2, "expected 2 turns, got %d", len(prompts))
+	tbFailIf(t, browserSessions[0] == "" || browserSessions[0] != browserSessions[1], "expected same browser session across revoke redirect, got %v", browserSessions)
+	tbFailIf(t, taskIDs[0] != taskIDs[1], "expected same taskId across revoke redirect, got %v", taskIDs)
+	// Verify Turn 1 prompt follows 3-tier login ladder and removed "or visible login".
+	tbFailIf(t, strings.Contains(prompts[0], "or visible login"), "desktop worker prompt must not list 'or visible login' as takeover trigger:\n%s", prompts[0])
+	for _, want := range []string{"list_vault_items", "use_vault_item", "website_login", "authorized delegation"} {
+		tbFailIf(t, !strings.Contains(prompts[0], want), "desktop worker prompt missing %q:\n%s", want, prompts[0])
+	}
+	for _, want := range []string{"[Manual Takeover Revoked", "Skip QR login and use Vault password instead", "Do NOT restart or close the current browser/app session", "Opened login page and paused"} {
+		tbFailIf(t, !strings.Contains(prompts[1], want), "turn 2 redirect prompt missing %q:\n%s", want, prompts[1])
+	}
+	eventsAfter, _ := store.ListBotTaskEvents(res.TaskID, 0, 100)
+	var sawRevokedEvent bool
+	for _, ev := range eventsAfter {
+		if ev.EventType == state.TaskEventTakeover {
+			if m, ok := ev.Payload.(map[string]any); ok && m["state"] == "revoked" && m["note"] == "Skip QR login and use Vault password instead" {
+				sawRevokedEvent = true
+			}
+		}
+	}
+	tbFailIf(t, !sawRevokedEvent, "expected TaskEventTakeover state=revoked recorded, events=%+v", eventsAfter)
+}
+
+func TestWaitTaskInteractiveResumeHandlesRevokedTakeover(t *testing.T) {
+	t.Parallel()
+	var h *Hub
+	var turnNum atomic.Int32
+	var mu sync.Mutex
+	var secondPrompt string
+	th := &taskTestHarness{
+		kind: "interactiverevoke",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if turnNum.Add(1) == 1 {
+				tid := opts.ExtraEnv["PEBBLE_TASK_ID"]
+				if _, ok := h.BeginTaskTakeover(tid, "local", opts.Bot.ID, opts.Bot.Name, "Scan QR", "", "local"); !ok {
+					return nil, errors.New("BeginTaskTakeover failed")
+				}
+				h.lookupTaskRun(tid).setPendingCard(newTaskCardHandle("card-revoke-1"))
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "paused on both"}, nil
+			}
+			mu.Lock()
+			secondPrompt = opts.Prompt
+			mu.Unlock()
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "redirected cleanly"}, nil
+		},
+	}
+	h, store := newTaskTestHub(t, th, nil)
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Title: "Interactive revoke", Prompt: "work", Delivery: state.TaskDeliverySilent})
+	tbMust(t, err)
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		cur, gErr := h.GetTask(tk.ID)
+		return gErr == nil && cur.Status == state.TaskStatusWaitingTakeover && h.hasPendingCardForTask(tk.ID)
+	}, "task waiting on takeover and card")
+
+	revRes, revErr := h.RevokeTakeoverAndRedirect(context.Background(), "ops", "", tk.ID, "Try fallback endpoint")
+	tbFailIf(t, revErr != nil || !revRes.Revoked, "RevokeTakeoverAndRedirect failed: res=%+v err=%v", revRes, revErr)
+
+	done, wErr := h.WaitTask(context.Background(), tk.ID)
+	tbFailIf(t, wErr != nil || done.Status != state.TaskStatusCompleted || done.Output != "redirected cleanly", "unexpected completion: done=%+v err=%v", done, wErr)
+	mu.Lock()
+	gotPrompt := secondPrompt
+	mu.Unlock()
+	tbFailIf(t, !strings.Contains(gotPrompt, "[Manual Takeover Revoked") || !strings.Contains(gotPrompt, "Try fallback endpoint"), "expected revoked redirect prompt, got %q", gotPrompt)
+	events, _ := store.ListBotTaskEvents(tk.ID, 0, 50)
+	var sawRevoked bool
+	for _, ev := range events {
+		if ev.EventType == state.TaskEventTakeover {
+			if m, ok := ev.Payload.(map[string]any); ok && m["state"] == "revoked" {
+				sawRevoked = true
+			}
+		}
+	}
+	tbFailIf(t, !sawRevoked, "expected state=revoked event in interactive resume")
+}
+
+func TestRevokeTakeoverAmbiguousAndMainBotNoFakeCompletedWake(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	wokeCh := make(chan struct{}, 1)
+	th := &taskTestHarness{
+		kind: "revokeambig",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			calls.Add(1)
+			select {
+			case wokeCh <- struct{}{}:
+			default:
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
+		},
+	}
+	h, _ := newTaskTestHub(t, th, nil)
+	h1, ok := h.BeginBotTakeover("ops", "local", "Ops", "Main QR", "App", "local")
+	tbFailNowIf(t, !ok, "BeginBotTakeover failed")
+	// Add a second takeover for same bot (tagged with a task) to trigger ambiguity when neither taskId nor takeoverId is provided.
+	h.Desktop().StartTakeoverWithMeta(desktop.TakeoverRequest{Target: "local", BotID: "ops", BotName: "Ops", TaskID: "tsk_ambig_1", Reason: "Task QR"})
+	_, ambErr := h.RevokeTakeoverAndRedirect(context.Background(), "ops", "", "", "do something")
+	tbFailIf(t, !errors.Is(ambErr, ErrTakeoverAmbiguous), "expected ErrTakeoverAmbiguous, got %v", ambErr)
+
+	// Revoking main-bot takeover by takeoverID clears it without waking main bot with "[Human Takeover Completed]".
+	res, err := h.RevokeTakeoverAndRedirect(context.Background(), "ops", h1.ID, "", "never mind")
+	tbFailIf(t, err != nil || !res.Revoked || res.Redirected, "unexpected main takeover revoke: res=%+v err=%v", res, err)
+	select {
+	case <-wokeCh:
+		t.Fatalf("revoking main-bot takeover must not trigger a fake completed wakeup, got calls=%d", calls.Load())
+	case <-time.After(80 * time.Millisecond):
+	}
+	tbFailIf(t, calls.Load() != 0, "revoking main-bot takeover must not trigger a fake completed wakeup, got calls=%d", calls.Load())
+	h.Desktop().CancelTakeoversByTask("tsk_ambig_1")
 }

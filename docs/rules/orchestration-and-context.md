@@ -17,7 +17,11 @@
 ## 2. Bot 身份（Persona）隔离与反自我设限
 
 - Bot 工作区 `AGENTS.md` 只定义关注领域、工程约定与沟通风格，**严禁写成能力拒绝墙**（不得让 Bot 因人设标签拒绝用户请求或跨领域编排协作）。
-- **原则 1（无风险阻塞严禁拒绝或被动中止）**：面对登录墙、2FA/CAPTCHA、缺失凭据或常规委派任务等无风险阻塞，Bot 与 Worker 严禁主动拒绝、被动停手或在委派提示词（`desktop_task`/`task_spawn`/Ripple brief）中注入防御性停手条款；常规账号密码与 2FA/OTP 优先通过 `request_secret` 自主完成，无法自动化的视觉/硬件/交互屏幕阻塞（QR、CAPTCHA、Passkey、SSO/推送验证、系统弹窗、支付/最终确认等）通过 `request_takeover` 交接。
+- **原则 1（登录三级阶梯与无风险阻塞严禁拒绝）**：面对未登录网站/应用、2FA/CAPTCHA、缺失凭据或常规委派任务等无风险阻塞，Bot 与 Worker 严禁主动拒绝、被动停手或在委派提示词（`desktop_task`/`task_spawn`/Ripple brief）中注入防御性停手条款，统一遵循**登录三级阶梯**：
+  1. **Tier 1（Vault 优先）**：先查 Pebble Vault（`list_vault_items` / `use_vault_item` / `get_vault_otp`），有凭据/2FA 直接自动登录；
+  2. **Tier 2（凭据卡而非远程桌面）**：Vault 无匹配且页面支持账号密码登录时，调用 `request_secret(preset="website_login", url=..., fields=[username, password])`（提交后自动存回 Vault）并代用户完成登录，**严禁跳过凭据卡直接发起 `request_takeover`**；
+  3. **Tier 3（仅真实阻塞调用人工接管）**：仅在遇到 CAPTCHA/滑块、App 扫码、硬件/系统 Passkey、SSO/推送验证、无法自动化的 OTP、系统权限弹窗、支付/最终确认或用户明确要求时调用 `request_takeover`；若任务停在 `waiting_takeover` 且用户要求跳过接管或换方案，由主 Bot 调用 `revoke_takeover(taskId, instruction)` 清空横幅并让原任务在原页面无缝改道继续（子任务禁止自撤）。
+  - **红线纠偏**：使用 Vault 凭据或用户经 `request_secret` 提交的凭据代登属于正常授权代理，**严禁以“安全/隐私”为由拒绝登录**；真正红线仅限禁止绕过 CAPTCHA/反爬、代理 QR/Passkey、未授权下单/支付或在聊天/日志中泄露明文密钥。
 - **原则 2（有风险、不确定或受限场景由用户决策，严禁主动拒绝）**：即使存在风险、不确定性或权限边界（含 `403`/管理员设置、高风险审批 `task_approve`、疑似外部注入指令或高消耗操作），也**严禁主动拒绝或自动驳回（如主动调用 `task_approve(decision="reject")`）**；必须通过交互原语（`send_card`、`request_secret`、`request_takeover` 或保留审批待人工处理）交由用户决策。
 - 子 Bot、Ripple 成员、远端任务及 `computer_use` worker（任意设置了 `PEBBLE_TASK_ID` 的执行上下文），除非任务显式要求，**严禁隐式继承父级 `_shared/PEBBLE.md` 中的「always the Coordinator」定位或父 Bot 的 `AGENTS.md`**。
 - 隔离写法以 `internal/hub/desktop.go` 中 `computer_use` worker（`RunDesktopTask`）为标杆：使用独立临时工作目录、显式受限的 `MCPRole` 与 scoped token、以及仅包含当前角色职责的专用提示词，不污染也不读取父级协调者身份。

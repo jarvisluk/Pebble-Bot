@@ -316,3 +316,50 @@ func TestClientTokenFileCachingAnd401Rotation(t *testing.T) {
 	tbFailIf(t, taskOpts.TokenFile != "", "task worker must not inherit workspace TokenFile, got %q", taskOpts.TokenFile)
 }
 
+func TestDesktopTakeoverRevokePolicyAndClient(t *testing.T) {
+	t.Parallel()
+	var gotBody map[string]any
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/desktop/takeover/revoke" {
+			gotBody = map[string]any{}
+			_ = json.NewDecoder(r.Body).Decode(&gotBody)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"revoked":true,"items":[]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer api.Close()
+
+	// Denied for sub-task, computer_use, and watch_probe.
+	for _, tc := range []struct {
+		name string
+		opts Options
+	}{
+		{"sub_task", Options{HubURL: api.URL, BotID: "ops", TaskID: "tsk_1"}},
+		{"computer_use", Options{HubURL: api.URL, BotID: "ops", Role: RoleComputerUse}},
+		{"watch_probe", Options{HubURL: api.URL, BotID: "ops", Role: "watch_probe"}},
+	} {
+		cli := NewClient(tc.opts)
+		if _, err := cli.DesktopTakeoverRevoke(context.Background(), DesktopTakeoverRevokeRequest{Instruction: "skip", TaskID: "tsk_1"}); err == nil {
+			t.Fatalf("%s: expected DesktopTakeoverRevoke to be denied", tc.name)
+		}
+	}
+	if err := (Policy{TaskID: "tsk_1"}).Check(CapDesktopTakeoverRevoke, "revoke_takeover"); err == nil {
+		t.Fatal("expected Policy{TaskID}.Check(CapDesktopTakeoverRevoke) to fail")
+	}
+	if err := (Policy{Role: "watch_probe"}).Check(CapDesktopTakeoverRevoke, "revoke_takeover"); err == nil {
+		t.Fatal("expected Policy{Role:watch_probe}.Check(CapDesktopTakeoverRevoke) to fail")
+	}
+
+	// Allowed for main bot coordinator.
+	mainCli := NewClient(Options{HubURL: api.URL, BotID: "ops"})
+	if _, err := mainCli.DesktopTakeoverRevoke(context.Background(), DesktopTakeoverRevokeRequest{Instruction: "  "}); err == nil {
+		t.Fatal("expected empty instruction error")
+	}
+	raw, err := mainCli.DesktopTakeoverRevoke(context.Background(), DesktopTakeoverRevokeRequest{Instruction: "Use password card", TaskID: "tsk_1", TakeoverID: "tk_1"})
+	tbMustf(t, err, "main DesktopTakeoverRevoke failed: %v")
+	tbFailIf(t, !strings.Contains(string(raw), `"revoked":true`), "unexpected response: %s", string(raw))
+	tbFailIf(t, gotBody["instruction"] != "Use password card" || gotBody["taskId"] != "tsk_1" || gotBody["takeoverId"] != "tk_1", "unexpected payload: %#v", gotBody)
+}
+

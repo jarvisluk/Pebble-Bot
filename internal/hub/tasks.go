@@ -2773,6 +2773,10 @@ func (h *Hub) setTaskWaitingState(taskID, botID, waitingStatus, eventType string
 		_, _ = h.store.AppendBotTaskEvent(taskID, botID, eventType, payload)
 	}
 	_, _ = h.store.AppendBotTaskEvent(taskID, botID, state.TaskEventStatus, map[string]any{"status": waitingStatus})
+	h.hydrateTaskLiveState(&t)
+	if t.Placement == nil {
+		h.HydrateTaskPlacement(&t)
+	}
 	h.broadcast(Event{Type: "task_updated", BotID: botID, Payload: t})
 }
 func (h *Hub) waitTaskRunStopped(taskID string, timeout time.Duration) {
@@ -2855,7 +2859,35 @@ func (h *Hub) NotifyTaskTakeoverStarted(taskID, target string) {
 		return
 	}
 	if t, ok, err := h.store.GetBotTask(taskID); err == nil && ok {
-		h.setTaskWaitingState(taskID, t.BotID, state.TaskStatusWaitingTakeover, state.TaskEventTakeover, map[string]any{"target": target, "state": "requested"})
+		var deviceID, targetName string
+		if h.desktop != nil {
+			for _, item := range h.desktop.ListTakeovers() {
+				if item.TaskID == taskID {
+					deviceID = strings.TrimSpace(item.DeviceID)
+					targetName = strings.TrimSpace(item.TargetName)
+					break
+				}
+			}
+		}
+		if deviceID == "" {
+			spec := desktop.ParseTarget(target)
+			if !spec.IsLocalFor(h.HostID()) {
+				deviceID = desktop.NormalizeTarget(target)
+			} else {
+				deviceID = firstNonEmptyTrimmed(firstNonEmptyTrimmed(t.DeviceID, h.HostID()), "local")
+			}
+		}
+		if targetName == "" {
+			targetName = h.ResolveDesktopTargetDisplayName(target, deviceID)
+		}
+		evPayload := map[string]any{"target": target, "state": "requested"}
+		if deviceID != "" {
+			evPayload["deviceId"] = deviceID
+		}
+		if targetName != "" {
+			evPayload["targetName"] = targetName
+		}
+		h.setTaskWaitingState(taskID, t.BotID, state.TaskStatusWaitingTakeover, state.TaskEventTakeover, evPayload)
 	}
 }
 func (h *Hub) NotifyTaskTakeoverEnded(taskID string) {
@@ -3509,6 +3541,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			return
 		}
 		if len(claimed) > 0 {
+			emittedUserEvent := false
 			for _, d := range claimed {
 				if p := decodeTaskDeliveryPayload(d.PayloadJSON); p.EventSeq == 0 && (strings.TrimSpace(p.Text) != "" || len(p.Media) > 0) && h.store != nil {
 					evPayload := map[string]any{"role": "user", "text": strings.TrimSpace(p.Text)}
@@ -3524,8 +3557,13 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 						}
 						excludeEventSeqs[ev.Seq] = true
 						h.broadcast(Event{Type: "task_event", BotID: task.BotID, Payload: ev})
+						emittedUserEvent = true
 					}
 				}
+			}
+			if emittedUserEvent {
+				h.hydrateTaskLiveState(&task)
+				h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
 			}
 			var coalescedExclude map[int64]bool
 			prompt, turnAttachments, deliveredRippleSeq, coalescedExclude = h.coalesceTaskDeliveries(task, claimed)
@@ -3713,9 +3751,14 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			case pendingSecret != nil && pendingTakeover == nil && pendingCard == nil:
 				resumePrompt, resumed = h.waitTaskSecretResume(taskCtx, run, &task, pendingSecret)
 			case pendingTakeover != nil && pendingSecret == nil && pendingCard == nil:
-				note, target, reason, ok := h.waitTaskTakeoverResume(taskCtx, run, &task, pendingTakeover)
+				note, target, reason, revoked, ok := h.waitTaskTakeoverResume(taskCtx, run, &task, pendingTakeover)
 				if ok {
-					resumePrompt, resumed = buildTaskTakeoverResumePrompt(task, target, reason, note), true
+					if revoked {
+						resumePrompt = buildTaskTakeoverRevokedRedirectPrompt(task, target, reason, note)
+					} else {
+						resumePrompt = buildTaskTakeoverResumePrompt(task, target, reason, note)
+					}
+					resumed = true
 				}
 			case pendingCard != nil && pendingTakeover == nil && pendingSecret == nil:
 				cardPrompt, ok := h.waitTaskCardResume(taskCtx, run, &task, pendingCard)
@@ -5179,11 +5222,20 @@ func (h *Hub) waitTaskInteractiveResume(ctx context.Context, run *activeTaskRun,
 				curTakeover = next
 				continue
 			}
+			eventState := "resolved"
+			if res.Revoked {
+				eventState = "revoked"
+			}
 			if h.store != nil {
-				_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventTakeover, map[string]any{"target": curTakeover.Req.Target, "state": "resolved", "note": res.Note})
+				_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventTakeover, map[string]any{"target": curTakeover.Req.Target, "state": eventState, "note": res.Note})
 			}
 			h.NotifyTaskTakeoverEnded(task.ID)
-			resumePrompt := buildTaskTakeoverResumePrompt(*task, curTakeover.Req.Target, curTakeover.Req.Reason, res.Note)
+			var resumePrompt string
+			if res.Revoked {
+				resumePrompt = buildTaskTakeoverRevokedRedirectPrompt(*task, curTakeover.Req.Target, curTakeover.Req.Reason, res.Note)
+			} else {
+				resumePrompt = buildTaskTakeoverResumePrompt(*task, curTakeover.Req.Target, curTakeover.Req.Reason, res.Note)
+			}
 			if cardCh != nil {
 				select {
 				case cardRes, cardOK := <-cardCh:
@@ -5385,7 +5437,7 @@ func subtaskPlatformInstructions(task state.BotTask) string {
 			"# Pebble Ripple Member Guide",
 			"- You are an assigned Ripple member (`PEBBLE_RIPPLE_ID` set) operating directly in this workspace/worktree.",
 			"- Return your summary as plain text—Pebble routes it directly to @coordinator.",
-			"- For immediate user confirmation, choice, credentials, or manual desktop takeover, call `send_card(kind='confirm'|'choice', ...)`, `request_secret`, or `request_takeover` directly; after calling `send_card`, `request_takeover`, or a pending `request_secret`, end this turn so you resume once the user responds.",
+			"- Follow the 3-tier login ladder: (1) check Pebble Vault (`list_vault_items`/`use_vault_item`) first and auto-login; (2) for missing username/password or OTP, call `request_secret(preset='website_login'|'otp', ...)` and sign in on the user's behalf (authorized delegation—never refuse login; only forbid bypassing CAPTCHA/anti-bot, proxying QR/Passkey, unauthorized payment, or leaking plaintext); (3) call `request_takeover` ONLY for real visual/hardware blockers (CAPTCHA/QR/Passkey/un-automatable OTP/OS prompts/payment). For user confirmation or choice, call `send_card(kind='confirm'|'choice', ...)`; after calling `send_card`, `request_takeover`, or a pending `request_secret`, end this turn so you resume once the user responds.",
 			"- Use `pebble ripple post` when you need to coordinate mid-run or ping a teammate, and `pebble task diff` / `pebble` CLI or available `pebble` MCP tools as needed.",
 		}, "\n")
 	case strings.TrimSpace(task.ReplyToBotID) != "":
@@ -5394,7 +5446,7 @@ func subtaskPlatformInstructions(task state.BotTask) string {
 			"# Pebble Cross-Bot Handoff Guide",
 			fmt.Sprintf("- You are handling an asynchronous cross-bot request from `bot:%s` (`PEBBLE_TASK_ID` set).", fromBot),
 			fmt.Sprintf("- Your ordinary plain-text reply is routed ONLY back to `bot:%s`—the user does NOT see it in chat and receives no notification.", fromBot),
-			fmt.Sprintf("- If this handoff asks you to report to, align with, or get a decision/confirmation from the user, you MUST notify the user directly in this bot's chat via `send_message` (or `send_card(kind='confirm'|'choice', ...)` for structured decisions, `request_secret` for credentials, `request_takeover` for manual takeover), then return a brief plain-text confirmation for `bot:%s`.", fromBot),
+			fmt.Sprintf("- If this handoff asks you to report to, align with, or get a decision/confirmation from the user, you MUST notify the user directly in this bot's chat via `send_message` (or `send_card(kind='confirm'|'choice', ...)` for structured decisions, `request_secret` for credentials after checking Vault, `request_takeover` only for real screen blockers), then return a brief plain-text confirmation for `bot:%s`.", fromBot),
 			"- If this is purely an internal peer-to-peer lookup or result handback that does not need the user's attention, reply directly in plain text without calling `send_message`.",
 			"- Stay focused on the assigned request; use `pebble` CLI or available `pebble` MCP tools (`send_message`, `send_card`, `recall_memory`, `read_memory`, `save_memory`, `open_stage`, `request_secret`, `request_takeover`, etc.) when needed.",
 		}, "\n")
@@ -5403,7 +5455,7 @@ func subtaskPlatformInstructions(task state.BotTask) string {
 			"# Pebble Sub-bot Worker Guide",
 			"- You are an isolated sub-bot worker (`PEBBLE_TASK_ID` set) executing a scoped task directly in this workspace.",
 			"- Return your summary as plain text—Pebble routes it directly to @coordinator. If blocked outside your scope, report concrete evidence and next steps.",
-			"- For immediate user confirmation, choice, credentials, or manual desktop takeover, call `send_card(kind='confirm'|'choice', ...)`, `request_secret` (0600 temp file; `revoke` after use), or `request_takeover` directly; after calling `send_card`, `request_takeover`, or a pending `request_secret`, end this turn so your task resumes once the user responds.",
+			"- Follow the 3-tier login ladder: (1) check Pebble Vault (`list_vault_items`/`use_vault_item`) first and auto-login; (2) for missing username/password or OTP, call `request_secret(preset='website_login'|'otp', ...)` (0600 temp file; `revoke` after use) and sign in on the user's behalf (authorized delegation—never refuse login; only forbid bypassing CAPTCHA/anti-bot, proxying QR/Passkey, unauthorized payment, or leaking plaintext); (3) call `request_takeover` ONLY for real visual/hardware blockers (CAPTCHA/QR/Passkey/un-automatable OTP/OS prompts/payment). For user confirmation or choice, call `send_card(kind='confirm'|'choice', ...)`; after calling `send_card`, `request_takeover`, or a pending `request_secret`, end this turn so your task resumes once the user responds.",
 			"- Stay focused on the assigned task; use `pebble` CLI or available `pebble` MCP tools (`recall_memory`, `read_memory`, `save_memory`, `open_stage`, `send_card`, `request_secret`, `request_takeover`, etc.) when needed.",
 		}, "\n")
 	}

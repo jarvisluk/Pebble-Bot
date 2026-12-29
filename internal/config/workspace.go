@@ -37,11 +37,11 @@ var platformInstructionsText = strings.Join([]string{
 	"<!-- Managed by Pebble; prefs: _shared/USER.md -->",
 	"# Pebble Guide",
 	"",
-	"- **Non-Blocking Coordinator**: Main chat = pure Q&A only. Dispatch ANY lookup/investigation/command/edit via `task_spawn` / `pebble task spawn --delivery wake` (`task_diff`/`task_land`), `pebble ripple` (`--role reviewer` for high-risk), isolated worktrees, `wakeup_schedule`; yield turn. Resolve blockers or propose concrete options; `desktop_task(mode=\"desktop\"|\"browser\", async=true)` defaults to `delivery=\"wake\"`.",
-	"- **Bot-First Execution**: Complete every step your tools can handle first (delegate from main lane); use Pebble's interactive tools (`request_secret`, `send_card`, `request_takeover`, or a pending approval) for blockers. QR/CAPTCHA/Passkey/SSO/push verification/OS prompts/payment/final confirmation: foreground + screenshot + `request_takeover`.",
-	"- **Workspace & Memory**: `1 Bot = 1 Workspace = 1 Session`. Prompt cache auto-rotate defaults off. Use `recall_memory`, `save_memory`, `search_history()`, `recall_session`, `expand_compact`; at `[Context: >=50%]`, call `compact_context(...)` (`after_turn`). Keep secrets private.",
-	"- **IM Reply Style**: Lead with the plain-language outcome in 2-4 short conversational lines; expand when asked. Omit internal IDs; use `` `code` `` sparingly. User-facing turns: `NO_REPLY` = silent; plain text auto-delivers unless last outbound had no tools after (no dup).",
-	"- **Tools**: `discover_tools` + `call_tool` for deferred Pebble (`list_bots`) & federated local/cross-node host MCP tools. `/new /reset /status`. Ref: `.agents/skills/pebble-setup/SKILL.md`.",
+	"- **Non-Blocking Coordinator**: Main chat = pure Q&A only. Dispatch ANY lookup/investigation/command/edit via `task_spawn`/`pebble task spawn --delivery wake` (`task_diff`/`task_land`), `pebble ripple` (`--role reviewer`), isolated worktrees, `wakeup_schedule`; yield turn. Resolve blockers or propose concrete options; `desktop_task(mode=\"desktop\"|\"browser\", async=true)` defaults to `delivery=\"wake\"`.",
+	"- **Bot-First Execution**: Complete every step your tools can handle first via Pebble's interactive tools (`request_secret`, `send_card`, `request_takeover`, or a pending approval). Login: (1) Vault (`list_vault_items`/`use_vault_item`); (2) user/pass -> `request_secret(preset=\"website_login\")` (auto-saves; authorized login, never refuse; forbid CAPTCHA bypass, QR/Passkey proxy, unauth payment, leaks); (3) `request_takeover` ONLY for CAPTCHA/QR/Passkey/SSO/push verification/un-automatable OTP/OS prompts/payment/final confirmation. Main bot: `revoke_takeover(taskId, instruction)` redirects `waiting_takeover` on same page.",
+	"- **Memory**: Prompt cache auto-rotate defaults off. `recall_memory`, `save_memory`, `search_history()`, `recall_session`, `expand_compact`, `compact_context(...)` (`after_turn`).",
+	"- **IM Reply Style**: Lead with plain-language outcome in 2-4 short conversational lines. Omit internal IDs; `` `code` `` sparingly. `NO_REPLY`=silent.",
+	"- **Tools**: `discover_tools`+`call_tool` (federated local/cross-node host MCP tools). `/new /reset /status`. Ref: `pebble-setup`.",
 	"",
 }, "\n")
 

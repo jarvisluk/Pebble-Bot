@@ -1,13 +1,18 @@
 package channel
 
 import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/desktop"
+	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/state"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -307,4 +312,110 @@ func TestComputerUseHTTPNodeCallMeshHostBinding(t *testing.T) {
 	defer h.RevokeScopedToken(cuLocalTok)
 	rLocalCrossSec := doCall(cuLocalTok, "/api/bots/alpha/secrets", `{"label":"API Key","nodeId":"host:`+remoteHost+`"}`)
 	tbFailIf(t, rLocalCrossSec.Code != http.StatusForbidden, "local computer_use remote secret request status=%d body=%s, want 403", rLocalCrossSec.Code, rLocalCrossSec.Body.String())
+}
+
+func TestTakeoverRevokeAndListAuthGuardrails(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	reg := harness.NewRegistry()
+	reg.Register(&stubHTTPTestHarness{})
+	cfg := &config.HubConfig{
+		ProjectRoot:  tmp,
+		SharedDir:    filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:    filepath.Join(tmp, "sessions.json"),
+		PrimaryBotID: "chief",
+		Bots: []config.BotConfig{
+			{ID: "chief", Name: "Chief", Workspace: filepath.Join(tmp, "workspaces", "chief"), Harness: "stub"},
+			{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "stub"},
+			{ID: "beta", Name: "Beta", Workspace: filepath.Join(tmp, "workspaces", "beta"), Harness: "stub"},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", Port: 3789, APIToken: "admin-tok"})
+	defer s.Shutdown(t.Context())
+	mux := s.srv.Handler
+
+	// Seed one takeover for alpha and one for beta.
+	tkAlpha := s.desktopCoord().StartTakeoverWithMeta(desktop.TakeoverRequest{Target: "local", BotID: "alpha", BotName: "Alpha", TaskID: "tsk_a1", Reason: "QR A"})
+	tkBeta := s.desktopCoord().StartTakeoverWithMeta(desktop.TakeoverRequest{Target: "local", BotID: "beta", BotName: "Beta", TaskID: "tsk_b1", Reason: "QR B"})
+	defer s.desktopCoord().CancelTakeoversByBot("alpha")
+	defer s.desktopCoord().CancelTakeoversByBot("beta")
+
+	mainAlphaTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha"})
+	subAlphaTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: "tsk_a1"})
+	cuAlphaTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: "tsk_a1", Role: "computer_use", DeviceID: "local"})
+	probeAlphaTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", Role: "watch_probe"})
+	chiefTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "chief"})
+	defer func() {
+		h.RevokeScopedToken(mainAlphaTok)
+		h.RevokeScopedToken(subAlphaTok)
+		h.RevokeScopedToken(cuAlphaTok)
+		h.RevokeScopedToken(probeAlphaTok)
+		h.RevokeScopedToken(chiefTok)
+	}()
+
+	doReq := func(method, path, tok, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Sub-task, computer_use, and watch_probe tokens are forbidden from revoking takeovers (403) and listing takeovers (403).
+	for _, tc := range []struct {
+		name, tok string
+	}{
+		{"sub_task", subAlphaTok},
+		{"computer_use", cuAlphaTok},
+		{"watch_probe", probeAlphaTok},
+	} {
+		rRev := doReq(http.MethodPost, "/api/desktop/takeover/revoke", tc.tok, `{"taskId":"tsk_a1","instruction":"skip"}`)
+		tbFailIf(t, rRev.Code != http.StatusForbidden, "%s POST /api/desktop/takeover/revoke = %d (%s), want 403", tc.name, rRev.Code, rRev.Body.String())
+		rList := doReq(http.MethodGet, "/api/desktop/takeovers", tc.tok, "")
+		tbFailIf(t, rList.Code != http.StatusForbidden, "%s GET /api/desktop/takeovers = %d (%s), want 403", tc.name, rList.Code, rList.Body.String())
+	}
+
+	// 2. Main bot scoped token can list GET /api/desktop/takeovers, filtered strictly to its own botId.
+	rAlphaList := doReq(http.MethodGet, "/api/desktop/takeovers", mainAlphaTok, "")
+	tbFailIf(t, rAlphaList.Code != http.StatusOK, "main alpha GET /api/desktop/takeovers = %d (%s)", rAlphaList.Code, rAlphaList.Body.String())
+	var listResp struct {
+		Items []desktop.TakeoverRequest `json:"items"`
+	}
+	tbMust(t, json.Unmarshal(rAlphaList.Body.Bytes(), &listResp))
+	tbFailIf(t, len(listResp.Items) != 1 || listResp.Items[0].ID != tkAlpha.ID, "expected main alpha to see only its own takeover, got %+v", listResp.Items)
+
+	// 3. Main bot scoped token cannot revoke another bot's takeover (403).
+	rCross := doReq(http.MethodPost, "/api/desktop/takeover/revoke", mainAlphaTok, `{"taskId":"tsk_b1","instruction":"hijack"}`)
+	tbFailIf(t, rCross.Code != http.StatusForbidden, "cross-bot revoke = %d (%s), want 403", rCross.Code, rCross.Body.String())
+
+	// 4. Empty instruction for a task takeover is rejected (400).
+	rEmpty := doReq(http.MethodPost, "/api/desktop/takeover/revoke", mainAlphaTok, `{"taskId":"tsk_a1","instruction":"  "}`)
+	tbFailIf(t, rEmpty.Code != http.StatusBadRequest, "empty instruction revoke = %d (%s), want 400", rEmpty.Code, rEmpty.Body.String())
+
+	// 5. Main bot revokes its own task takeover -> 200, non-nil items, ResultCh receives Revoked=true.
+	rOK := doReq(http.MethodPost, "/api/desktop/takeover/revoke", mainAlphaTok, `{"taskId":"tsk_a1","instruction":"Use password card instead"}`)
+	tbFailIf(t, rOK.Code != http.StatusOK, "main alpha revoke = %d (%s)", rOK.Code, rOK.Body.String())
+	select {
+	case res, ok := <-tkAlpha.ResultCh:
+		tbFailIf(t, !ok || !res.Revoked || res.Note != "Use password card instead", "unexpected alpha takeover result: ok=%v res=%+v", ok, res)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for alpha takeover ResultCh")
+	}
+
+	// 6. Chief token can revoke beta's takeover across bots -> 200 and JSON items is [] (non-null).
+	rChief := doReq(http.MethodPost, "/api/desktop/takeover/revoke", chiefTok, `{"takeoverId":"`+tkBeta.ID+`","instruction":"Switch strategy"}`)
+	tbFailIf(t, rChief.Code != http.StatusOK, "chief revoke beta = %d (%s)", rChief.Code, rChief.Body.String())
+	tbFailIf(t, !strings.Contains(rChief.Body.String(), `"items":[]`), "expected non-null empty items array in response, got %s", rChief.Body.String())
+	select {
+	case res, ok := <-tkBeta.ResultCh:
+		tbFailIf(t, !ok || !res.Revoked || res.Note != "Switch strategy", "unexpected beta takeover result: ok=%v res=%+v", ok, res)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for beta takeover ResultCh")
+	}
 }

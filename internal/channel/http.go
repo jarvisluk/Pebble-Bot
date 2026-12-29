@@ -648,6 +648,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/desktop/takeovers", s.handleDesktopTakeovers)
 	mux.HandleFunc("POST /api/desktop/takeover/request", s.handleDesktopTakeoverRequest)
 	mux.HandleFunc("POST /api/desktop/takeover/resolve", s.handleDesktopTakeoverResolve)
+	mux.HandleFunc("POST /api/desktop/takeover/revoke", s.handleDesktopTakeoverRevoke)
 	mux.HandleFunc("POST /api/desktop/task", s.handleDesktopTask)
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("GET /api/tailcat", s.handleTailcat)
