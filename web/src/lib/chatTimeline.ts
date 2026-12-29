@@ -440,6 +440,22 @@ export function filterUserQueuedItems(items: QueuedItem[]): QueuedItem[] {
   return items.filter(isUserQueuedItem);
 }
 
+/**
+ * Returns true when a queued item is actively in dequeue, promote/steer, or delete handoff
+ * and must immediately hide/disable queue edit, delete, and promote controls.
+ */
+export function isQueuedItemInHandoff(
+  item: Pick<QueuedItem, 'id' | 'dequeuing' | 'mode' | 'kind' | 'editable' | 'source' | 'fromBotId'>,
+  handoffItemIds?: ReadonlySet<number>,
+): boolean {
+  if (handoffItemIds?.has(item.id)) return true;
+  if (item.dequeuing) return true;
+  const mode = (item.mode || '').trim().toLowerCase();
+  if (mode === 'dequeuing' || mode === 'promoting' || mode === 'handoff') return true;
+  if (isUserQueuedItem(item) && item.editable === false) return true;
+  return false;
+}
+
 export interface PersistedMessageIdentity {
   role?: string;
   kind?: string;

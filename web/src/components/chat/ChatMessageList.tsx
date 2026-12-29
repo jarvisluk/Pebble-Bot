@@ -155,7 +155,7 @@ interface ChatMessageListProps {
   queuedCount?: number;
   queueHeld?: boolean;
   onResumeQueue?: () => Promise<void>;
-  onSteerQueueItem?: (itemId: number) => Promise<void>;
+  onSteerQueueItem?: (itemId: number) => Promise<{ appliedMode?: string } | void>;
   onEditQueueItem?: (itemId: number, text: string) => Promise<void>;
   onDeleteQueueItem?: (itemId: number) => Promise<void>;
   wakeups?: DeferredWakeup[];
@@ -1190,7 +1190,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           selectedText = sel.toString().trim();
         }
       }
-      if (msg.sendStatus === 'sending' && !(selectedText || msg.text || '').trim()) return;
+      if ((msg.sendStatus === 'sending' || msg.sendStatus === 'accepted_queued') && !(selectedText || msg.text || '').trim()) return;
       e.preventDefault();
       setCtxMenu({ msg, x: e.clientX, y: e.clientY, selectedText });
     },

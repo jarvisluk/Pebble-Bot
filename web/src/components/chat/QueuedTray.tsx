@@ -4,7 +4,7 @@ import '../../styles/features/chat-wakeup.css';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { DeferredWakeup, QueuedItem, QueuedItemKind, ResolvedLang } from '../../types';
 import { translate } from '../../lib/i18n';
-import { filterUserQueuedItems } from '../../lib/chatTimeline';
+import { filterUserQueuedItems, isQueuedItemInHandoff } from '../../lib/chatTimeline';
 import { parseIsoMs } from '../../lib/theme';
 import { MessageReplyReference } from './MessageReplyUi';
 
@@ -19,7 +19,7 @@ interface QueuedTrayProps {
   variant?: 'chat' | 'subbot';
   wakeups?: DeferredWakeup[];
   onResume?: () => Promise<void>;
-  onSteerItem?: (itemId: number) => Promise<void>;
+  onSteerItem?: (itemId: number) => Promise<{ appliedMode?: string } | void>;
   onEditItem?: (itemId: number, text: string) => Promise<void>;
   onDeleteItem?: (itemId: number) => Promise<void>;
   onFireWakeup?: (id: string) => Promise<void>;
@@ -126,6 +126,7 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editText, setEditText] = useState('');
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [handoffIds, setHandoffIds] = useState<Set<number>>(() => new Set());
   const [busyWakeupId, setBusyWakeupId] = useState<string | null>(null);
   const [resuming, setResuming] = useState(false);
   const [revealedIds, setRevealedIds] = useState<Set<number>>(() => new Set());
@@ -183,7 +184,24 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
       revealedIdsRef.current = activeIds;
       setRevealedIds(activeIds);
     }
-  }, [userItems, queueHeld]);
+    setHandoffIds((prev) => {
+      if (prev.size === 0) return prev;
+      let removed = false;
+      const next = new Set<number>();
+      for (const id of prev) {
+        if (activeIds.has(id)) next.add(id);
+        else removed = true;
+      }
+      return removed ? next : prev;
+    });
+    if (editingId !== null) {
+      const editingItem = userItems.find((it) => it.id === editingId);
+      if (!editingItem || isQueuedItemInHandoff(editingItem, handoffIds)) {
+        setEditingId(null);
+        setEditText('');
+      }
+    }
+  }, [userItems, queueHeld, editingId, handoffIds]);
 
   useEffect(() => {
     return () => {
@@ -217,6 +235,7 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
   const hiddenCount = Math.max(0, shownItems.length - visible.length);
 
   const startEdit = (item: QueuedItem) => {
+    if (isQueuedItemInHandoff(item, handoffIds)) return;
     setEditingId(item.id);
     setEditText(item.text);
   };
@@ -226,7 +245,7 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
   };
   const commitEdit = async (itemId: number) => {
     const trimmed = editText.trim();
-    if (!trimmed || !onEditItem) return;
+    if (!trimmed || !onEditItem || handoffIds.has(itemId)) return;
     setBusyId(itemId);
     try {
       await onEditItem(itemId, trimmed);
@@ -236,13 +255,54 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
       setBusyId(null);
     }
   };
-  const runAction = async (itemId: number, fn?: (id: number) => Promise<void>) => {
-    if (!fn || busyId === itemId) return;
-    setBusyId(itemId);
+  const markHandoff = (itemId: number) => {
+    setHandoffIds((prev) => {
+      if (prev.has(itemId)) return prev;
+      const next = new Set(prev);
+      next.add(itemId);
+      return next;
+    });
+    setEditingId((cur) => {
+      if (cur === itemId) {
+        setEditText('');
+        return null;
+      }
+      return cur;
+    });
+  };
+  const clearHandoff = (itemId: number) => {
+    setHandoffIds((prev) => {
+      if (!prev.has(itemId)) return prev;
+      const next = new Set(prev);
+      next.delete(itemId);
+      return next;
+    });
+  };
+  const runSteerAction = async (item: QueuedItem) => {
+    if (!onSteerItem || busyId === item.id || isQueuedItemInHandoff(item, handoffIds)) return;
+    markHandoff(item.id);
+    setBusyId(item.id);
     try {
-      await fn(itemId);
+      const res = await onSteerItem(item.id);
+      if (res && res.appliedMode === 'queued_front') {
+        clearHandoff(item.id);
+      }
+    } catch {
+      clearHandoff(item.id);
     } finally {
-      setBusyId(null);
+      setBusyId((cur) => (cur === item.id ? null : cur));
+    }
+  };
+  const runDeleteAction = async (item: QueuedItem) => {
+    if (!onDeleteItem || busyId === item.id || isQueuedItemInHandoff(item, handoffIds)) return;
+    markHandoff(item.id);
+    setBusyId(item.id);
+    try {
+      await onDeleteItem(item.id);
+    } catch {
+      clearHandoff(item.id);
+    } finally {
+      setBusyId((cur) => (cur === item.id ? null : cur));
     }
   };
   const runWakeupAction = async (wakeupId: string, fn?: (id: string) => Promise<void>) => {
@@ -268,54 +328,58 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
     item: QueuedItem,
     editable: boolean,
     isBusy: boolean,
+    isHandoff: boolean,
     steerLabel: string
-  ) => (
-    <div className="queued-msg-actions">
-      {onSteerItem && (
-        <button
-          type="button"
-          className="queue-tray-act"
-          disabled={isBusy}
-          aria-label={steerLabel}
-          title={steerLabel}
-          onClick={() => void runAction(item.id, onSteerItem)}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M12 19V5M5 12l7-7 7 7" />
-          </svg>
-        </button>
-      )}
-      {editable && onEditItem && (
-        <button
-          type="button"
-          className="queue-tray-act"
-          disabled={isBusy}
-          aria-label={t('queueEdit')}
-          title={t('queueEdit')}
-          onClick={() => startEdit(item)}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M12 20h9" />
-            <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-          </svg>
-        </button>
-      )}
-      {onDeleteItem && (
-        <button
-          type="button"
-          className="queue-tray-act danger"
-          disabled={isBusy}
-          aria-label={t('queueDelete')}
-          title={t('queueDelete')}
-          onClick={() => void runAction(item.id, onDeleteItem)}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M18 6L6 18M6 6l12 12" />
-          </svg>
-        </button>
-      )}
-    </div>
-  );
+  ) => {
+    if (isHandoff) return null;
+    return (
+      <div className="queued-msg-actions">
+        {onSteerItem && (
+          <button
+            type="button"
+            className="queue-tray-act"
+            disabled={isBusy || isHandoff}
+            aria-label={steerLabel}
+            title={steerLabel}
+            onClick={() => void runSteerAction(item)}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 19V5M5 12l7-7 7 7" />
+            </svg>
+          </button>
+        )}
+        {editable && onEditItem && (
+          <button
+            type="button"
+            className="queue-tray-act"
+            disabled={isBusy || isHandoff}
+            aria-label={t('queueEdit')}
+            title={t('queueEdit')}
+            onClick={() => startEdit(item)}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 20h9" />
+              <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+            </svg>
+          </button>
+        )}
+        {onDeleteItem && (
+          <button
+            type="button"
+            className="queue-tray-act danger"
+            disabled={isBusy || isHandoff}
+            aria-label={t('queueDelete')}
+            title={t('queueDelete')}
+            onClick={() => void runDeleteAction(item)}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M18 6L6 18M6 6l12 12" />
+            </svg>
+          </button>
+        )}
+      </div>
+    );
+  };
 
   const renderWakeupActions = (w: DeferredWakeup, isBusy: boolean) => (
     <div className="queued-msg-actions">
@@ -499,7 +563,8 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
 
       {visible.map((item) => {
         const meta = resolveQueuedItemMeta(item, t);
-        const isEditing = meta.editable && editingId === item.id;
+        const isHandoff = isQueuedItemInHandoff(item, handoffIds);
+        const isEditing = !isHandoff && meta.editable && editingId === item.id;
         const isBusy = busyId === item.id;
         const steerLabel = running && !supportsSteer ? t('sendSteerQueuedFront') : t('queueSteerNow');
         const displayText = item.text || (item.mediaCount ? `[${item.mediaCount}]` : '');
@@ -514,7 +579,7 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
                   <span className="queued-meta-sep">·</span>
                   <span>{statusLabel}</span>
                 </span>
-                {!isEditing && renderActions(item, meta.editable, isBusy, steerLabel)}
+                {!isEditing && renderActions(item, meta.editable, isBusy, isHandoff, steerLabel)}
               </div>
               {isEditing ? (
                 <div className="queue-tray-edit">
@@ -597,7 +662,7 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
                   {meta.isUser && <span className="queue-tray-dot" aria-hidden="true" />}
                   <span>{statusLabel}</span>
                 </span>
-                {renderActions(item, meta.editable, isBusy, steerLabel)}
+                {renderActions(item, meta.editable, isBusy, isHandoff, steerLabel)}
               </div>
             )}
           </div>

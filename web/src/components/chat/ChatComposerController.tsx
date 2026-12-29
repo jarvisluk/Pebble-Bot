@@ -56,7 +56,7 @@ export interface ChatComposerControllerProps {
   queuedItems?: QueuedItem[];
   defaultRunningSendMode?: RunningSendMode;
   onResumeQueue?: () => Promise<void>;
-  onSteerQueueItem?: (itemId: number) => Promise<void>;
+  onSteerQueueItem?: (itemId: number) => Promise<{ appliedMode?: string } | void>;
   onEditQueueItem?: (itemId: number, text: string) => Promise<void>;
   onDeleteQueueItem?: (itemId: number) => Promise<void>;
   onOpenWakeup?: (initialPrompt: string, initialMode?: 'dep' | 'timer') => void;

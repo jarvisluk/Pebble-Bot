@@ -16,6 +16,7 @@ import {
   extractConfirmedClientMsgIds,
   extractConfirmedTaskClientMsgIds,
   getMessageContextMenuActions,
+  isAuthoritativeQueueSnapshot,
   isForwardableChatMessage,
   isAcceptedOutboxStatus,
   isPendingOutboxMediaId,
@@ -521,10 +522,20 @@ test('MessageRow and MessageContextMenu expose failed/sending states, block Repl
     getMessageContextMenuActions({ role: 'user', sendStatus: 'failed', text: 'oops' }, '', { canForward: true }),
     ['retry', 'copy', 'delete_failed'],
   );
+  // Criterion 4: accepted_queued NEVER exposes normal message actions (reply / quote / forward)
+  assert.deepEqual(
+    getMessageContextMenuActions({ role: 'user', sendStatus: 'accepted_queued', text: 'queued msg' }, 'queued', { canForward: true }),
+    ['copy'],
+  );
+  assert.deepEqual(
+    getMessageContextMenuActions({ role: 'user', sendStatus: 'accepted_queued', text: '' }, '', { canForward: true }),
+    [],
+  );
   assert.equal(isForwardableChatMessage({ role: 'user', text: 'hi' }), true);
   assert.equal(isForwardableChatMessage({ role: 'assistant', text: '', media: [{ id: 'm1', url: '/api/media/m1' }] }), true);
   assert.equal(isForwardableChatMessage({ role: 'system', text: 'sys' }), false);
   assert.equal(isForwardableChatMessage({ role: 'user', sendStatus: 'sending', text: 'hi' }), false);
+  assert.equal(isForwardableChatMessage({ role: 'user', sendStatus: 'accepted_queued', text: 'queued' }), false);
 
   // 2. MessageRow send-state view model
   assert.deepEqual(resolveUserSendStatusView({ sendStatus: 'sending' }), {
@@ -1072,4 +1083,169 @@ test('monotonic outbox state machine & pure view projection guarantee zero-bubbl
   // QueuedTray 0ms reveal contract check
   const traySrc = readFileSync(new URL('../components/chat/QueuedTray.tsx', import.meta.url), 'utf8');
   assert.ok(traySrc.includes('const QUEUE_REVEAL_DELAY_MS = 0;'), 'QueuedTray must use 0ms reveal delay for user queued items');
+});
+
+test('Item 6 addendum: local delete, cross-device delete via seenInServerQueue, queue edit writeback, promote handoff, and context menu exclusion', () => {
+  const storage = createMemoryStorage();
+  const blobStore = createMemoryBlobStore();
+  const store = new ChatOutboxStore({ scope: 'hub:item6-addendum', storage, blobStore });
+
+  // 1. Authoritative queue snapshot check (non-authoritative legacy count-only payloads must not retire items)
+  assert.equal(isAuthoritativeQueueSnapshot([], 0), true);
+  assert.equal(isAuthoritativeQueueSnapshot(undefined, 0), true);
+  assert.equal(isAuthoritativeQueueSnapshot(undefined, undefined), true);
+  assert.equal(isAuthoritativeQueueSnapshot([], 2), false);
+  assert.equal(isAuthoritativeQueueSnapshot(undefined, 2), false);
+  assert.equal(isAuthoritativeQueueSnapshot([{ id: 1, text: 'a', mode: 'queue', priority: 0 }], 1), true);
+
+  // 2. Cross-device delete via seenInServerQueue (Bot):
+  //    sending -> accepted_queued (not yet seen in serverQueue -> stays visible in stream)
+  //    -> observed in serverQueue (seenInServerQueue=true -> hidden from stream, rendered in QueuedTray)
+  //    -> removed from subsequent authoritative serverQueue without durable message -> retired immediately, ZERO ghost bubble!
+  store.upsertBotItem({
+    clientMsgId: 'cid-xdel',
+    id: localOutboxMessageId('cid-xdel'),
+    botId: 'bot-1',
+    text: 'original text',
+    mode: 'steer',
+    createdAt: '2026-12-29T12:00:00.000Z',
+    sendStatus: 'sending',
+  });
+  store.markBotItemAcceptedQueued('bot-1', 'cid-xdel', 101, 'queued');
+  assert.equal(store.getBotItem('bot-1', 'cid-xdel')?.seenInServerQueue, undefined);
+
+  // Before bot_status observes item, empty serverQueuedItems must NOT retire it
+  assert.equal(store.reconcileBotServerQueue('bot-1', [], { queuedCount: 0 }), false);
+  assert.ok(store.getBotItem('bot-1', 'cid-xdel'));
+  let projected = projectChatMessages([], [], store.getBotItems('bot-1'), { serverSupportsClientMsgIDEcho: true });
+  assert.equal(projected.length, 1);
+  assert.equal(projected[0].sendStatus, 'accepted_queued');
+  assert.equal(projected[0].steered, undefined);
+  assert.equal(resolveUserSendStatusView(projected[0]).kind, 'queued');
+
+  // bot_status arrives with item 101 -> marks seenInServerQueue=true
+  const q101 = [{ id: 101, clientMsgId: 'cid-xdel', text: 'original text', mode: 'queue', kind: 'user', priority: 20 }];
+  assert.equal(store.reconcileBotServerQueue('bot-1', q101, { queuedCount: 1 }), true);
+  assert.equal(store.getBotItem('bot-1', 'cid-xdel')?.seenInServerQueue, true);
+  projected = projectChatMessages([], q101, store.getBotItems('bot-1'), { serverSupportsClientMsgIDEcho: true });
+  assert.equal(projected.length, 0);
+
+  // Defense-in-depth: even before reconcileBotServerQueue runs, projectChatMessages refuses to project
+  // a seenInServerQueue=true accepted_queued item as a ghost bubble once absent from serverQueuedItems
+  projected = projectChatMessages([], [], store.getBotItems('bot-1'), { serverSupportsClientMsgIDEcho: true });
+  assert.equal(projected.length, 0);
+
+  // Non-authoritative count-only snapshot does NOT retire seenInServerQueue item
+  assert.equal(store.reconcileBotServerQueue('bot-1', undefined, { queuedCount: 1 }), false);
+  assert.ok(store.getBotItem('bot-1', 'cid-xdel'));
+
+  // Authoritative empty snapshot (cross-device delete) immediately retires outbox item
+  assert.equal(store.reconcileBotServerQueue('bot-1', [], { queuedCount: 0 }), true);
+  assert.equal(store.getBotItem('bot-1', 'cid-xdel'), undefined);
+  projected = projectChatMessages([], [], store.getBotItems('bot-1'), { serverSupportsClientMsgIDEcho: true });
+  assert.equal(projected.length, 0);
+
+  // 3. Queue edit writeback (Bot): local edit updates outbox text by clientMsgId or queueItemId so stale text never flashes back
+  store.upsertBotItem({
+    clientMsgId: 'cid-edit',
+    id: localOutboxMessageId('cid-edit'),
+    botId: 'bot-1',
+    text: 'draft v1',
+    createdAt: '2026-12-29T12:01:00.000Z',
+    sendStatus: 'sending',
+  });
+  store.markBotItemAcceptedQueued('bot-1', 'cid-edit', 102, 'queued');
+  // Writeback by clientMsgId
+  store.updateBotItemByQueueId('bot-1', 102, { text: 'draft v2' }, 'cid-edit');
+  assert.equal(store.getBotItem('bot-1', 'cid-edit')?.text, 'draft v2');
+  // Writeback by queueItemId fallback (no clientMsgId passed)
+  store.updateBotItemByQueueId('bot-1', 102, { text: 'draft v3', appliedMode: 'queued_front' });
+  assert.equal(store.getBotItem('bot-1', 'cid-edit')?.text, 'draft v3');
+  assert.equal(store.getBotItem('bot-1', 'cid-edit')?.appliedMode, 'queued_front');
+  // Cross-device server queue edit syncs updated text too
+  store.reconcileBotServerQueue(
+    'bot-1',
+    [{ id: 102, clientMsgId: 'cid-edit', text: 'draft v4 remote', mode: 'queued_front', kind: 'user', priority: 10 }],
+    { queuedCount: 1 },
+  );
+  assert.equal(store.getBotItem('bot-1', 'cid-edit')?.text, 'draft v4 remote');
+  // Local promote transitions to accepted_durable_pending with updated text and survives queue removal until durable arrives
+  store.markBotItemAcceptedDurablePendingByQueueId('bot-1', 102, 'srv_promoted_102', 'cid-edit');
+  assert.equal(store.getBotItem('bot-1', 'cid-edit')?.sendStatus, 'accepted_durable_pending');
+  assert.equal(store.reconcileBotServerQueue('bot-1', [], { queuedCount: 0 }), false);
+  projected = projectChatMessages([], [], store.getBotItems('bot-1'), { serverSupportsClientMsgIDEcho: true });
+  assert.equal(projected.length, 1);
+  assert.equal(projected[0].id, 'srv_promoted_102');
+  assert.equal(projected[0].text, 'draft v4 remote');
+  // Compute user statuses skips accepted_durable_pending and accepted_queued
+  assert.equal(computeUserMessageStatuses(projected, { botBusy: true }).size, 0);
+  // Durable message arrives -> retires
+  store.reconcileBotDurableMessages('bot-1', [{ id: 'srv_promoted_102', botId: 'bot-1', role: 'user', text: 'draft v4 remote', clientMsgId: 'cid-edit', createdAt: '2026-12-29T12:01:05.000Z' }], { serverSupportsClientMsgIDEcho: true });
+  assert.equal(store.getBotItems('bot-1').length, 0);
+
+  // 4. Local delete (Bot): removes outbox entry immediately even if seenInServerQueue was not yet true
+  store.upsertBotItem({
+    clientMsgId: 'cid-ldel',
+    id: localOutboxMessageId('cid-ldel'),
+    botId: 'bot-1',
+    text: 'delete me locally',
+    createdAt: '2026-12-29T12:02:00.000Z',
+    sendStatus: 'sending',
+  });
+  store.markBotItemAcceptedQueued('bot-1', 'cid-ldel', 103, 'queued');
+  assert.equal(store.removeBotItemByQueueId('bot-1', 103, 'cid-ldel'), true);
+  assert.equal(store.getBotItems('bot-1').length, 0);
+  assert.equal(projectChatMessages([], [], store.getBotItems('bot-1'), { serverSupportsClientMsgIDEcho: true }).length, 0);
+
+  // 5. Sub-bot Task Outbox: cross-device delete via seenInServerQueue + edit writeback + local delete
+  store.upsertTaskItem({
+    clientMsgId: 'tc-xdel',
+    id: localOutboxMessageId('tc-xdel'),
+    taskId: 'task-9',
+    botId: 'bot-1',
+    text: 'task original',
+    createdAt: '2026-12-29T12:03:00.000Z',
+    sendStatus: 'sending',
+  });
+  store.markTaskItemAcceptedQueued('task-9', 'tc-xdel', 201, 'queued');
+  // Edit writeback on task outbox
+  store.updateTaskItemByQueueId('task-9', 201, { text: 'task edited' }, 'tc-xdel');
+  assert.equal(store.getTaskItem('task-9', 'tc-xdel')?.text, 'task edited');
+  // Observe in task server queue -> seenInServerQueue=true
+  const tq201 = [{ id: 201, clientMsgId: 'tc-xdel', text: 'task edited', mode: 'queue', kind: 'user', priority: 20 }];
+  assert.equal(store.reconcileTaskServerQueue('task-9', tq201, { queuedCount: 1 }), true);
+  assert.equal(store.getTaskItem('task-9', 'tc-xdel')?.seenInServerQueue, true);
+  // Defense-in-depth projection check before reconcile removes it
+  assert.equal(projectTaskOutboxItems([], [], store.getTaskItems('task-9')).length, 0);
+  // Cross-device delete retires task outbox item immediately
+  assert.equal(store.reconcileTaskServerQueue('task-9', [], { queuedCount: 0 }), true);
+  assert.equal(store.getTaskItems('task-9').length, 0);
+
+  // Local delete on task outbox
+  store.upsertTaskItem({
+    clientMsgId: 'tc-ldel',
+    id: localOutboxMessageId('tc-ldel'),
+    taskId: 'task-9',
+    botId: 'bot-1',
+    text: 'task local delete',
+    createdAt: '2026-12-29T12:04:00.000Z',
+    sendStatus: 'sending',
+  });
+  store.markTaskItemAcceptedQueued('task-9', 'tc-ldel', 202, 'queued');
+  assert.equal(store.removeTaskItemByQueueId('task-9', 202, 'tc-ldel'), true);
+  assert.equal(store.getTaskItems('task-9').length, 0);
+
+  // 6. Wiring contracts across QueuedTray, ChatView, StageTaskPane, useHubEvents, useHubData
+  const traySrc = readFileSync(new URL('../components/chat/QueuedTray.tsx', import.meta.url), 'utf8');
+  assert.ok(traySrc.includes('isQueuedItemInHandoff'), 'QueuedTray must check isQueuedItemInHandoff');
+  assert.ok(traySrc.includes('if (isHandoff) return null;'), 'QueuedTray must hide actions immediately during dequeue/promote/delete handoff');
+  const chatViewSrc = readFileSync(new URL('../components/ChatView.tsx', import.meta.url), 'utf8');
+  assert.ok(chatViewSrc.includes('chatOutboxStore.updateBotItemByQueueId'), 'ChatView must write edited queue text back to outbox');
+  assert.ok(chatViewSrc.includes('chatOutboxStore.reconcileBotServerQueue'), 'ChatView must sync server queue for seenInServerQueue');
+  const taskPaneSrc = readFileSync(new URL('../components/stage/StageTaskPane.tsx', import.meta.url), 'utf8');
+  assert.ok(taskPaneSrc.includes('chatOutboxStore.updateTaskItemByQueueId'), 'StageTaskPane must write edited queue text back to task outbox');
+  assert.ok(taskPaneSrc.includes('chatOutboxStore.reconcileTaskServerQueue'), 'StageTaskPane must sync task server queue for seenInServerQueue');
+  const eventsSrc = readFileSync(new URL('../hooks/useHubEvents.ts', import.meta.url), 'utf8');
+  assert.ok(eventsSrc.includes('chatOutboxStore.reconcileBotServerQueue'), 'useHubEvents bot_status must reconcile server queue');
+  assert.ok(eventsSrc.includes('chatOutboxStore.reconcileTaskServerQueue'), 'useHubEvents task events must reconcile task server queue');
 });

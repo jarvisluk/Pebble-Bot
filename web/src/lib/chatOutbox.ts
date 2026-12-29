@@ -46,6 +46,7 @@ export interface BotOutboxItem {
   sendError?: string;
   appliedMode?: string;
   queueItemId?: number;
+  seenInServerQueue?: boolean;
   serverMsgId?: string;
 }
 
@@ -63,6 +64,7 @@ export interface TaskOutboxItem {
   sendError?: string;
   appliedMode?: string;
   queueItemId?: number;
+  seenInServerQueue?: boolean;
 }
 
 export function isAcceptedOutboxStatus(status?: MessageSendStatus): boolean {
@@ -364,32 +366,54 @@ export function extractConfirmedTaskClientMsgIds(
   return confirmed;
 }
 
-function isRenderedInQueuedTray(
+export function isAuthoritativeQueueSnapshot(
+  queuedItems: QueuedItem[] | undefined,
+  queuedCount?: number,
+): boolean {
+  if (Array.isArray(queuedItems)) {
+    if (queuedItems.length === 0 && typeof queuedCount === 'number' && queuedCount > 0) {
+      return false;
+    }
+    return true;
+  }
+  return !(typeof queuedCount === 'number' && queuedCount > 0);
+}
+
+function findMatchingServerQueuedItem(
   item: { clientMsgId: string; queueItemId?: number },
   serverQueuedItems?: QueuedItem[],
-): boolean {
-  if (!Array.isArray(serverQueuedItems) || serverQueuedItems.length === 0) return false;
+): QueuedItem | null {
+  if (!Array.isArray(serverQueuedItems) || serverQueuedItems.length === 0) return null;
   for (let i = 0; i < serverQueuedItems.length; i += 1) {
     const q = serverQueuedItems[i];
     if (!q) continue;
     const qKind = (q.kind || '').trim().toLowerCase();
     if (qKind && qKind !== 'user') continue;
-    if (q.clientMsgId && q.clientMsgId.trim() === item.clientMsgId) return true;
-    if (item.queueItemId && item.queueItemId > 0 && q.id === item.queueItemId) return true;
+    if (q.clientMsgId && q.clientMsgId.trim() === item.clientMsgId) return q;
+    if (item.queueItemId && item.queueItemId > 0 && q.id === item.queueItemId) return q;
   }
-  return false;
+  return null;
+}
+
+function isRenderedInQueuedTray(
+  item: { clientMsgId: string; queueItemId?: number },
+  serverQueuedItems?: QueuedItem[],
+): boolean {
+  return findMatchingServerQueuedItem(item, serverQueuedItems) !== null;
 }
 
 /**
  * Pure view projection: (durableMsgs, serverQueuedItems, outboxEntries) -> rendered chat messages.
  *
- * Hard invariant ("send never disappears"):
+ * Hard invariants:
  * 1. If durableMsgs already contains this clientMsgId / serverMsgId (or legacy match on old servers),
  *    the outbox entry is retired and only the durable message renders.
  * 2. Else if serverQueuedItems currently holds this item (rendered immediately at 0ms in QueuedTray),
- *    omit it from the message stream; the instant it dequeues before durable arrives, it falls back
- *    to the message stream with zero 0-bubble gap.
- * 3. Else (sending / failed / accepted_queued awaiting bot_status or post-dequeue / accepted_durable_pending),
+ *    omit it from the message stream.
+ * 3. Else if an accepted_queued item was already observed in serverQueuedItems (`seenInServerQueue`)
+ *    and is now absent from an authoritative serverQueuedItems snapshot without a durable message
+ *    (e.g. deleted locally or from another device), suppress it so no ghost bubble resurrects.
+ * 4. Else (sending / failed / accepted_queued awaiting first bot_status / accepted_durable_pending),
  *    project it into the message stream in timestamp order.
  */
 export function projectChatMessages(
@@ -407,6 +431,9 @@ export function projectChatMessages(
     const item = outboxItems[i];
     if (!item.clientMsgId || durableConfirmed.has(item.clientMsgId)) continue;
     if (isRenderedInQueuedTray(item, serverQueuedItems)) continue;
+    if (item.sendStatus === 'accepted_queued' && item.seenInServerQueue && Array.isArray(serverQueuedItems)) {
+      continue;
+    }
     visibleOutbox.push(item);
   }
   if (visibleOutbox.length === 0) {
@@ -417,7 +444,8 @@ export function projectChatMessages(
 
 /**
  * Pure view projection for Sub-bot task outbox items.
- * Retires only when durable task user message event exists; suppresses only while QueuedTray renders it.
+ * Retires when durable task user message event exists; suppresses while QueuedTray renders it
+ * or once an already-seen queued item disappears from an authoritative server queue snapshot.
  */
 export function projectTaskOutboxItems(
   events: BotTaskEvent[],
@@ -432,6 +460,9 @@ export function projectTaskOutboxItems(
     const item = outboxItems[i];
     if (!item.clientMsgId || durableConfirmed.has(item.clientMsgId)) continue;
     if (isRenderedInQueuedTray(item, serverQueuedItems)) continue;
+    if (item.sendStatus === 'accepted_queued' && item.seenInServerQueue && Array.isArray(serverQueuedItems)) {
+      continue;
+    }
     visible.push(item);
   }
   return visible;
@@ -1139,7 +1170,7 @@ export class ChatOutboxStore {
   updateBotItem(
     botId: string,
     clientMsgId: string,
-    patch: Partial<Pick<BotOutboxItem, 'sendStatus' | 'sendError' | 'appliedMode' | 'mediaIds' | 'attachments' | 'queueItemId' | 'serverMsgId'>>,
+    patch: Partial<Pick<BotOutboxItem, 'text' | 'sendStatus' | 'sendError' | 'appliedMode' | 'mediaIds' | 'attachments' | 'queueItemId' | 'seenInServerQueue' | 'serverMsgId'>>,
     scope = this.activeScope,
   ): BotOutboxItem | null {
     if (!botId || !clientMsgId) return null;
@@ -1203,6 +1234,105 @@ export class ChatOutboxStore {
       },
       scope,
     );
+  }
+
+  updateBotItemByQueueId(
+    botId: string,
+    queueItemId: number,
+    patch: Partial<Pick<BotOutboxItem, 'text' | 'appliedMode'>>,
+    clientMsgId?: string,
+    scope = this.activeScope,
+  ): BotOutboxItem | null {
+    if (!botId) return null;
+    if (clientMsgId) {
+      const updated = this.updateBotItem(botId, clientMsgId, patch, scope);
+      if (updated) return updated;
+    }
+    if (!queueItemId || queueItemId <= 0) return null;
+    const match = this.getBotItems(botId, scope).find((it) => it.queueItemId === queueItemId);
+    if (!match) return null;
+    return this.updateBotItem(botId, match.clientMsgId, patch, scope);
+  }
+
+  markBotItemAcceptedDurablePendingByQueueId(
+    botId: string,
+    queueItemId: number,
+    serverMsgId?: string,
+    clientMsgId?: string,
+    scope = this.activeScope,
+  ): BotOutboxItem | null {
+    if (!botId) return null;
+    if (clientMsgId) {
+      const updated = this.markBotItemAcceptedDurablePending(botId, clientMsgId, serverMsgId, scope);
+      if (updated) return updated;
+    }
+    if (!queueItemId || queueItemId <= 0) return null;
+    const match = this.getBotItems(botId, scope).find((it) => it.queueItemId === queueItemId);
+    if (!match) return null;
+    return this.markBotItemAcceptedDurablePending(botId, match.clientMsgId, serverMsgId, scope);
+  }
+
+  reconcileBotServerQueue(
+    botId: string,
+    serverQueuedItems: QueuedItem[] | undefined,
+    opts?: { queuedCount?: number; scope?: string },
+  ): boolean {
+    if (!botId) return false;
+    if (!isAuthoritativeQueueSnapshot(serverQueuedItems, opts?.queuedCount)) return false;
+    const scope = opts?.scope ?? this.activeScope;
+    const data = this.ensureScopeLoaded(scope);
+    const prev = data.bots[botId];
+    if (!prev || prev.length === 0) return false;
+    const queueList = Array.isArray(serverQueuedItems) ? serverQueuedItems : [];
+    let changed = false;
+    const kept: BotOutboxItem[] = [];
+    const removedBlobKeys: string[] = [];
+    for (let i = 0; i < prev.length; i += 1) {
+      const it = prev[i];
+      const matched = findMatchingServerQueuedItem(it, queueList);
+      if (matched) {
+        const nextQueueItemId = matched.id > 0 ? matched.id : it.queueItemId;
+        const nextText = typeof matched.text === 'string' && matched.text.length > 0 ? matched.text : it.text;
+        const nextAppliedMode =
+          matched.mode === 'queued_front' || matched.mode === 'queued' || matched.mode === 'queue'
+            ? (matched.mode === 'queue' ? 'queued' : matched.mode)
+            : it.appliedMode;
+        if (
+          !it.seenInServerQueue ||
+          it.queueItemId !== nextQueueItemId ||
+          it.text !== nextText ||
+          (it.sendStatus === 'accepted_queued' && it.appliedMode !== nextAppliedMode)
+        ) {
+          changed = true;
+          kept.push({
+            ...it,
+            seenInServerQueue: true,
+            queueItemId: nextQueueItemId,
+            text: nextText,
+            appliedMode: it.sendStatus === 'accepted_queued' ? nextAppliedMode : it.appliedMode,
+          });
+        } else {
+          kept.push(it);
+        }
+        continue;
+      }
+      if (it.sendStatus === 'accepted_queued' && it.seenInServerQueue) {
+        changed = true;
+        removedBlobKeys.push(...collectBlobKeysFromAttachments(it.attachments));
+        continue;
+      }
+      kept.push(it);
+    }
+    if (!changed) return false;
+    if (kept.length === 0) delete data.bots[botId];
+    else data.bots[botId] = kept;
+    if (removedBlobKeys.length > 0) {
+      this.scheduleRevokePreviewUrls(removedBlobKeys);
+      void this.blobStore.deleteMany(removedBlobKeys);
+    }
+    this.persistScope(scope);
+    this.notify(`bot:${botId}`);
+    return true;
   }
 
   removeBotItemByQueueId(
@@ -1399,7 +1529,7 @@ export class ChatOutboxStore {
   updateTaskItem(
     taskId: string,
     clientMsgId: string,
-    patch: Partial<Pick<TaskOutboxItem, 'sendStatus' | 'sendError' | 'appliedMode' | 'mediaIds' | 'attachments' | 'queueItemId'>>,
+    patch: Partial<Pick<TaskOutboxItem, 'text' | 'sendStatus' | 'sendError' | 'appliedMode' | 'mediaIds' | 'attachments' | 'queueItemId' | 'seenInServerQueue'>>,
     scope = this.activeScope,
   ): TaskOutboxItem | null {
     if (!taskId || !clientMsgId) return null;
@@ -1459,6 +1589,104 @@ export class ChatOutboxStore {
       },
       scope,
     );
+  }
+
+  updateTaskItemByQueueId(
+    taskId: string,
+    queueItemId: number,
+    patch: Partial<Pick<TaskOutboxItem, 'text' | 'appliedMode'>>,
+    clientMsgId?: string,
+    scope = this.activeScope,
+  ): TaskOutboxItem | null {
+    if (!taskId) return null;
+    if (clientMsgId) {
+      const updated = this.updateTaskItem(taskId, clientMsgId, patch, scope);
+      if (updated) return updated;
+    }
+    if (!queueItemId || queueItemId <= 0) return null;
+    const match = this.getTaskItems(taskId, scope).find((it) => it.queueItemId === queueItemId);
+    if (!match) return null;
+    return this.updateTaskItem(taskId, match.clientMsgId, patch, scope);
+  }
+
+  markTaskItemAcceptedDurablePendingByQueueId(
+    taskId: string,
+    queueItemId: number,
+    clientMsgId?: string,
+    scope = this.activeScope,
+  ): TaskOutboxItem | null {
+    if (!taskId) return null;
+    if (clientMsgId) {
+      const updated = this.markTaskItemAcceptedDurablePending(taskId, clientMsgId, scope);
+      if (updated) return updated;
+    }
+    if (!queueItemId || queueItemId <= 0) return null;
+    const match = this.getTaskItems(taskId, scope).find((it) => it.queueItemId === queueItemId);
+    if (!match) return null;
+    return this.markTaskItemAcceptedDurablePending(taskId, match.clientMsgId, scope);
+  }
+
+  reconcileTaskServerQueue(
+    taskId: string,
+    serverQueuedItems: QueuedItem[] | undefined,
+    opts?: { queuedCount?: number; scope?: string },
+  ): boolean {
+    if (!taskId) return false;
+    if (!isAuthoritativeQueueSnapshot(serverQueuedItems, opts?.queuedCount)) return false;
+    const scope = opts?.scope ?? this.activeScope;
+    const data = this.ensureScopeLoaded(scope);
+    const prev = data.tasks[taskId];
+    if (!prev || prev.length === 0) return false;
+    const queueList = Array.isArray(serverQueuedItems) ? serverQueuedItems : [];
+    let changed = false;
+    const kept: TaskOutboxItem[] = [];
+    const removedBlobKeys: string[] = [];
+    for (let i = 0; i < prev.length; i += 1) {
+      const it = prev[i];
+      const matched = findMatchingServerQueuedItem(it, queueList);
+      if (matched) {
+        const nextQueueItemId = matched.id > 0 ? matched.id : it.queueItemId;
+        const nextText = typeof matched.text === 'string' && matched.text.length > 0 ? matched.text : it.text;
+        const nextAppliedMode =
+          matched.mode === 'queued_front' || matched.mode === 'queued' || matched.mode === 'queue'
+            ? (matched.mode === 'queue' ? 'queued' : matched.mode)
+            : it.appliedMode;
+        if (
+          !it.seenInServerQueue ||
+          it.queueItemId !== nextQueueItemId ||
+          it.text !== nextText ||
+          (it.sendStatus === 'accepted_queued' && it.appliedMode !== nextAppliedMode)
+        ) {
+          changed = true;
+          kept.push({
+            ...it,
+            seenInServerQueue: true,
+            queueItemId: nextQueueItemId,
+            text: nextText,
+            appliedMode: it.sendStatus === 'accepted_queued' ? nextAppliedMode : it.appliedMode,
+          });
+        } else {
+          kept.push(it);
+        }
+        continue;
+      }
+      if (it.sendStatus === 'accepted_queued' && it.seenInServerQueue) {
+        changed = true;
+        removedBlobKeys.push(...collectBlobKeysFromAttachments(it.attachments));
+        continue;
+      }
+      kept.push(it);
+    }
+    if (!changed) return false;
+    if (kept.length === 0) delete data.tasks[taskId];
+    else data.tasks[taskId] = kept;
+    if (removedBlobKeys.length > 0) {
+      this.scheduleRevokePreviewUrls(removedBlobKeys);
+      void this.blobStore.deleteMany(removedBlobKeys);
+    }
+    this.persistScope(scope);
+    this.notify(`task:${taskId}`);
+    return true;
   }
 
   removeTaskItemByQueueId(
@@ -1797,7 +2025,7 @@ export function getMessageContextMenuActions(
     actions.push('delete_failed');
     return actions;
   }
-  if (msg.sendStatus === 'sending') {
+  if (msg.sendStatus === 'sending' || msg.sendStatus === 'accepted_queued') {
     return hasCopy ? ['copy'] : [];
   }
   const actions: MessageContextMenuActionId[] = [];
