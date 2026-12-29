@@ -1026,13 +1026,7 @@ func (h *Hub) invokeHarness(ctx context.Context, lane *botLane, bot config.BotCo
 		}
 	}
 
-	lane.turnSentCount.Store(0)
-	lane.turnCardCount.Store(0)
-	lane.turnSteeredByUser.Store(false)
-	lane.turnSentAfterUserSteer.Store(0)
-	lane.turnWorkAfterSend.Store(false)
-	lane.turnUserOutbound.Store(false)
-	lane.turnCrossBotUserHandled.Store(false)
+	lane.resetTurnDeliveryState()
 	lane.turnMu.Lock()
 	lane.activeSessionID, lane.activeTurn, lane.turnLastMsgID, lane.turnSentTexts = pt.sess.ID, pt.turnNum, "", nil
 	lane.turnMu.Unlock()
@@ -1129,8 +1123,8 @@ func (h *Hub) invokeHarness(ctx context.Context, lane *botLane, bot config.BotCo
 			totalToolCalls++
 			toolMu.Unlock()
 			h.emitLiveToolStep(lane, bot.ID, toolName)
-			if !isSendMessageToolName(toolName) && lane.turnSentCount.Load() > 0 {
-				lane.turnWorkAfterSend.Store(true)
+			if !isUserOutboundToolName(toolName) {
+				lane.recordWorkAfterOutbound()
 			}
 			if opts.OnToolUse != nil {
 				opts.OnToolUse(toolName)
@@ -1842,71 +1836,49 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 		appendMsgs              []state.ChatMessage
 		forceAssistantPushAlert bool
 	)
-	if opts.FromBotID != "" {
-		trimmedText := strings.TrimSpace(res.Text)
-		quietMarker := isNoReplyMarker(trimmedText)
+	sentCount, steeredByUser := lane.turnSentCount.Load(), lane.turnSteeredByUser.Load()
+	isCrossBot := opts.FromBotID != ""
+	directUserTurn := !isCrossBot && (isUserDirectSource(opts) || steeredByUser)
+	userFacing := isUserFacingTurn(opts, steeredByUser)
+	lane.turnMu.Lock()
+	lastMsgID, sentTexts := lane.turnLastMsgID, append([]string(nil), lane.turnSentTexts...)
+	lane.turnMu.Unlock()
+	trimmedText := strings.TrimSpace(res.Text)
+	quietMarker := isNoReplyMarker(trimmedText)
+	agentReplyTools, agentReplyDurMs := tools, res.DurationMs
+	if inv.liveSnap != nil && inv.liveSnap.hadSteerCheckpoint {
+		agentReplyTools = append([]string(nil), inv.liveSnap.Tools...)
+		agentReplyDurMs = max(int64(0), h.now().UnixMilli()-inv.liveSnap.StartedAt)
+	}
+	if isCrossBot {
 		if trimmedText != "" && !quietMarker {
 			appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "bot_out", From: "bot:" + bot.ID, To: "bot:" + opts.FromBotID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
-			if opts.NotifyUser && lane.turnSentCount.Load() == 0 && lane.turnCardCount.Load() == 0 && !lane.turnUserOutbound.Load() && !lane.turnCrossBotUserHandled.Load() && !hasUserHandoffOrDelegationTool(tools) && !IsLeakedControlTagFragment(trimmedText) {
-				finalText := trimmedText
-				if inv.liveSnap != nil {
-					if finalized, _ := inv.liveSnap.finalizeTurnTexts(res.Text); strings.TrimSpace(finalized) != "" {
-						finalText = strings.TrimSpace(finalized)
-					}
-				}
-				if finalText != "" && !isNoReplyMarker(finalText) && !IsLeakedControlTagFragment(finalText) {
-					var nextSteps *state.NextStepCard
-					if !pt.isSlashCmd {
-						finalText, nextSteps = extractNextStepCard(finalText)
-					}
-					appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "assistant", From: "bot:" + bot.ID, Text: finalText, NextSteps: nextSteps, Stage: opts.Stage, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
-					forceAssistantPushAlert = true
-				}
-			}
 		} else if quietMarker && trimmedText != "" {
 			appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason})
 		}
-	} else {
-		sentCount, steeredByUser := lane.turnSentCount.Load(), lane.turnSteeredByUser.Load()
-		userVisibleTurn, sentForReply := isUserDirectSource(opts) || steeredByUser, sentCount
-		wakeAutoDeliver := !userVisibleTurn && isWakeAutoDeliverSource(opts)
-		alreadySentUserOutbound := sentCount > 0 || lane.turnCardCount.Load() > 0 || lane.turnUserOutbound.Load()
-		if steeredByUser {
-			sentForReply = lane.turnSentAfterUserSteer.Load()
+	}
+	if userFacing {
+		dec := decideUserFacingDelivery(userFacingDeliveryInput{
+			RawText:               res.Text,
+			LiveSnap:              inv.liveSnap,
+			DirectUserTurn:        directUserTurn,
+			IsCrossBot:            isCrossBot,
+			IsSlashCmd:            pt.isSlashCmd,
+			HasSentMessage:        sentCount > 0,
+			HasUserOutbound:       lane.turnUserOutbound.Load(),
+			HasWorkAfterOutbound:  lane.turnWorkAfterOutbound.Load(),
+			SentTexts:             sentTexts,
+			AgentReplyTools:       agentReplyTools,
+			DelegatedToAsyncChild: isCrossBot && (lane.turnCrossBotUserHandled.Load() || hasCrossBotDelegationTool(tools)),
+		})
+		if dec.SuppressedLeakedTag {
+			h.LogDiag("warn", "turn", "Suppressed leaked internal control tag fragment from user-facing delivery", map[string]string{
+				"botId":     bot.ID,
+				"sessionId": pt.sess.ID,
+				"source":    strings.TrimSpace(opts.Source),
+			})
 		}
-		lane.turnMu.Lock()
-		lastMsgID, sentTexts := lane.turnLastMsgID, append([]string(nil), lane.turnSentTexts...)
-		lane.turnMu.Unlock()
-		trimmedText := strings.TrimSpace(res.Text)
-		quietMarker := isNoReplyMarker(trimmedText)
-		dupOfOutbound := false
-		if trimmedText != "" && !quietMarker {
-			for _, st := range sentTexts {
-				if st == trimmedText {
-					dupOfOutbound = true
-					break
-				}
-			}
-		}
-		promotePostSendReply := false
-		if userVisibleTurn && sentForReply > 0 && lane.turnWorkAfterSend.Load() && trimmedText != "" && !quietMarker && !dupOfOutbound {
-			if previewFinal, _ := inv.liveSnap.finalizeTurnTexts(res.Text); strings.TrimSpace(previewFinal) != "" && !isNoReplyMarker(previewFinal) {
-				previewDup := false
-				for _, st := range sentTexts {
-					if st == strings.TrimSpace(previewFinal) {
-						previewDup = true
-						break
-					}
-				}
-				promotePostSendReply = !previewDup
-			}
-		}
-		agentReplyTools, agentReplyDurMs := tools, res.DurationMs
-		if inv.liveSnap != nil && inv.liveSnap.hadSteerCheckpoint {
-			agentReplyTools = append([]string(nil), inv.liveSnap.Tools...)
-			agentReplyDurMs = max(int64(0), h.now().UnixMilli()-inv.liveSnap.StartedAt)
-		}
-		if !promotePostSendReply && sentCount > 0 && (sentForReply > 0 || !userVisibleTurn || trimmedText == "" || quietMarker) {
+		if !isCrossBot && dec.BackfillTurnMetaOnLast && sentCount > 0 {
 			updateTurnMetaID = lastMsgID
 			updateTurnMeta = &state.MessageTurnMeta{Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, Stage: opts.Stage, ColdReason: coldReason}
 		}
@@ -1926,94 +1898,55 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 			}
 			return msg
 		}
-		if trimmedText != "" {
-			if userVisibleTurn {
-				if sentForReply > 0 && !promotePostSendReply {
-					if quietMarker {
-						appendMsgs = append(appendMsgs, newInternalAuditMsg())
-					} else if !dupOfOutbound {
-						msg := newInternalAuditMsg()
-						msg.Tools = agentReplyTools
-						msg.DurationMs = agentReplyDurMs
-						msg.OriginHost = pt.localHost
-						appendMsgs = append(appendMsgs, msg)
-					}
-				} else {
-					if finalText, processTrace := inv.liveSnap.finalizeTurnTexts(res.Text); isNoReplyMarker(finalText) {
-						appendMsgs = append(appendMsgs, newInternalAuditMsg())
-						if (len(agentReplyTools) > 0 || processTrace != "") && !pt.isSlashCmd {
-							appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "internal", From: "bot:" + bot.ID, Text: processTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs, OriginHost: pt.localHost})
-							appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
-						}
-					} else {
-						var nextSteps *state.NextStepCard
-						if !pt.isSlashCmd {
-							finalText, nextSteps = extractNextStepCard(finalText)
-							if processTrace != "" {
-								processTrace, _ = extractNextStepCard(processTrace)
-							}
-						}
-						if quietMarker || nextSteps != nil {
-							res.Text = finalText
-						}
-						if len(agentReplyTools) > 0 || processTrace != "" {
-							appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "internal", From: "bot:" + bot.ID, Text: processTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs, OriginHost: pt.localHost})
-						}
-						appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "assistant", From: "bot:" + bot.ID, Text: finalText, NextSteps: nextSteps, Stage: opts.Stage, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
-					}
-				}
-			} else if wakeAutoDeliver {
-				if alreadySentUserOutbound {
-					if quietMarker {
-						appendMsgs = append(appendMsgs, newInternalAuditMsg())
-					} else if !dupOfOutbound {
-						appendMsgs = append(appendMsgs, newInternalAuditMsg())
-					}
-				} else if quietMarker {
-					appendMsgs = append(appendMsgs, newInternalAuditMsg())
-				} else if IsLeakedControlTagFragment(trimmedText) {
-					h.LogDiag("warn", "turn", "Suppressed leaked internal control tag fragment from wake auto-delivery", map[string]string{
-						"botId":     bot.ID,
-						"sessionId": pt.sess.ID,
-						"source":    strings.TrimSpace(opts.Source),
-					})
-					appendMsgs = append(appendMsgs, newInternalAuditMsg())
-				} else {
-					finalText, processTrace := inv.liveSnap.finalizeTurnTexts(res.Text)
-					finalText = strings.TrimSpace(finalText)
-					if finalText == "" || isNoReplyMarker(finalText) || IsLeakedControlTagFragment(finalText) {
-						appendMsgs = append(appendMsgs, newInternalAuditMsg())
-					} else {
-						var nextSteps *state.NextStepCard
-						if !pt.isSlashCmd {
-							finalText, nextSteps = extractNextStepCard(finalText)
-							if processTrace != "" {
-								processTrace, _ = extractNextStepCard(processTrace)
-							}
-						}
-						if strings.TrimSpace(finalText) == "" && nextSteps == nil {
-							appendMsgs = append(appendMsgs, newInternalAuditMsg())
-						} else {
-							if nextSteps != nil {
-								res.Text = finalText
-							}
-							if len(agentReplyTools) > 0 || processTrace != "" {
-								appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "internal", From: "bot:" + bot.ID, Text: processTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs, OriginHost: pt.localHost})
-							}
-							appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "assistant", From: "bot:" + bot.ID, Text: finalText, NextSteps: nextSteps, Stage: opts.Stage, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
-							forceAssistantPushAlert = true
-						}
-					}
-				}
-			} else {
-				if quietMarker {
-					appendMsgs = append(appendMsgs, newInternalAuditMsg())
-				} else {
-					appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason})
-				}
+		switch dec.Action {
+		case deliveryActionDeliverAssistant:
+			if dec.NormalizedResText != "" && !isCrossBot {
+				res.Text = dec.NormalizedResText
 			}
-		} else if sentForReply == 0 && userVisibleTurn && !pt.isSlashCmd {
+			if !isCrossBot && (len(agentReplyTools) > 0 || dec.ProcessTrace != "") {
+				appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "internal", From: "bot:" + bot.ID, Text: dec.ProcessTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs, OriginHost: pt.localHost})
+			}
+			appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "assistant", From: "bot:" + bot.ID, Text: dec.FinalText, NextSteps: dec.NextSteps, Stage: opts.Stage, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
+			forceAssistantPushAlert = dec.ForcePushAlert
+		case deliveryActionEmptyNoResponseNotice:
+			if dec.RecordInternalAudit {
+				appendMsgs = append(appendMsgs, newInternalAuditMsg())
+			}
+			if len(agentReplyTools) > 0 || dec.ProcessTrace != "" {
+				appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "internal", From: "bot:" + bot.ID, Text: dec.ProcessTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs, OriginHost: pt.localHost})
+			}
 			appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
+		case deliveryActionSilent:
+			if dec.RecordInternalAudit {
+				msg := newInternalAuditMsg()
+				if directUserTurn && !quietMarker {
+					msg.Tools = agentReplyTools
+					msg.DurationMs = agentReplyDurMs
+					msg.OriginHost = pt.localHost
+				}
+				appendMsgs = append(appendMsgs, msg)
+			}
+		}
+	} else if !isCrossBot {
+		if sentCount > 0 {
+			updateTurnMetaID = lastMsgID
+			updateTurnMeta = &state.MessageTurnMeta{Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, Stage: opts.Stage, ColdReason: coldReason}
+		}
+		if trimmedText != "" {
+			msg := state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs}
+			if updateTurnMeta == nil {
+				msg.GenerationDurationMs = genDurMs
+				msg.CostUSD = res.Usage.CostUSD
+				msg.InputTokens = res.Usage.InputTokens
+				msg.OutputTokens = res.Usage.OutputTokens
+				msg.CacheReadTokens = res.Usage.CacheReadTokens
+				msg.CacheWriteTokens = res.Usage.CacheWriteTokens
+				msg.ContextTokens = actualContextTokens
+				msg.FirstStepContextTokens = firstStepContextTokens
+				msg.CacheHitRate = cacheHitRate
+				msg.ColdReason = coldReason
+			}
+			appendMsgs = append(appendMsgs, msg)
 		}
 	}
 	if res.DurationMs > 0 {

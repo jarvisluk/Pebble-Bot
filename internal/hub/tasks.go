@@ -5238,7 +5238,7 @@ func (h *Hub) appendTaskDirectReceipt(task state.BotTask, label string) bool {
 	h.appendBoundaryMessageAndCheckpoint(task.BotID, state.ChatMessage{BotID: task.BotID, SessionID: sessID, Turn: 0, Role: role, From: from, Text: text, Stage: TaskStageRef(task), Tools: task.Tools, DurationMs: task.DurationMs, CostUSD: task.CostUSD, InputTokens: task.InputTokens, OutputTokens: task.OutputTokens})
 	return true
 }
-const taskWakeCoordinatorActionSuffix = "\n\n[Coordinator action: review this worker result, resolve blockers within your tools or escalate via `send_card`, `request_secret`, or `request_takeover`, and deliver a concise reply focusing on plain-language outcomes and next steps. Reply with ONLY `NO_REPLY` to stay silent (e.g. waiting on parallel tasks or no user update needed); if you reply with plain text without calling `send_message`/`send_card`/`request_secret`/`request_takeover`, Pebble delivers it to the user automatically; if you already used those tools in this turn, no duplicate will be sent.]"
+const taskWakeCoordinatorActionSuffix = "\n\n[Coordinator action: review this worker result, resolve blockers within your tools or escalate via `send_card`, `request_secret`, or `request_takeover`, and deliver a concise reply focusing on plain-language outcomes and next steps. Reply with ONLY `NO_REPLY` to stay silent (e.g. waiting on parallel tasks or no user update needed). Plain text is delivered to the user automatically unless your last outbound call (`send_message`/`send_card`/`request_secret`/`request_takeover`) had no subsequent tool calls; if you ran more tools after a mid-turn outbound update, your final non-`NO_REPLY` reply is delivered.]"
 
 func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 	label := strings.TrimSpace(task.Title)
@@ -5280,7 +5280,7 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 			if body := boundWakeOutput(task.Output, task.ID); body != "" {
 				summary += "\nLast output before cancellation:\n" + body
 			}
-			summary += "\n\n[Coordinator action: this background task was cancelled before completing — do not assume it is still running or completed. Acknowledge the cancellation to the user or confirm whether to retry or adjust (plain text without calling `send_message`/`send_card`/`request_secret`/`request_takeover` is delivered to the user automatically; reply with ONLY `NO_REPLY` to stay silent; if you already used those tools in this turn, no duplicate will be sent).]"
+			summary += "\n\n[Coordinator action: this background task was cancelled before completing — do not assume it is still running or completed. Acknowledge the cancellation to the user or confirm whether to retry or adjust. Reply with ONLY `NO_REPLY` to stay silent; plain text is delivered automatically unless your last outbound call (`send_message`/`send_card`/`request_secret`/`request_takeover`) had no subsequent tool calls (if you ran more tools after a mid-turn update, your final non-`NO_REPLY` reply is delivered).]"
 		default:
 			summary = fmt.Sprintf("[Task failed: %s (id=%s, kind=%s)]\nError: %s", label, task.ID, task.Kind, boundWakeOutput(task.Error, task.ID))
 			if body := boundWakeOutput(task.Output, task.ID); body != "" {

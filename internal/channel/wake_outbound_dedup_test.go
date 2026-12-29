@@ -75,21 +75,72 @@ func TestWakeTurnMCPCallToolAndDirectOutboundDedup(t *testing.T) {
 			mu.Unlock()
 			switch sc {
 			case "direct_send_message":
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("mcp__pebble__send_message")
+				}
 				if err := runMCPCall(ctx, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{"text":"MCP direct update"}}}`); err != nil {
 					return nil, err
 				}
 				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_mcp", Text: "Closing internal note"}, nil
+			case "direct_send_message_then_tool_then_final":
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("mcp__pebble__send_message")
+				}
+				if err := runMCPCall(ctx, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{"text":"Checking service via MCP..."}}}`); err != nil {
+					return nil, err
+				}
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("bash")
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_mcp", Text: "MCP final finding: disk 92% full."}, nil
 			case "proxy_send_card":
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("mcp__pebble__call_tool")
+				}
 				if err := runMCPCall(ctx, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"send_card","arguments":{"kind":"confirm","title":"Approve prod rollout?"}}}}`); err != nil {
 					return nil, err
 				}
 				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_mcp", Text: "Card sent via call_tool"}, nil
+			case "proxy_send_card_then_tool_then_final":
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("mcp__pebble__call_tool")
+				}
+				if err := runMCPCall(ctx, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"send_card","arguments":{"kind":"confirm","title":"Approve secondary check?"}}}}`); err != nil {
+					return nil, err
+				}
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("read_file")
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_mcp", Text: "Post-card audit: logs clean."}, nil
+			case "send_message_then_tool_then_proxy_send_card_no_dup":
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("mcp__pebble__send_message")
+				}
+				if err := runMCPCall(ctx, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{"text":"Inspecting rollout..."}}}`); err != nil {
+					return nil, err
+				}
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("read_file")
+				}
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("mcp__pebble__call_tool")
+				}
+				if err := runMCPCall(ctx, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"send_card","arguments":{"kind":"confirm","title":"Confirm final step?"}}}}`); err != nil {
+					return nil, err
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_mcp", Text: "Card dispatched, ending turn."}, nil
 			case "proxy_request_secret":
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("mcp__pebble__call_tool")
+				}
 				if err := runMCPCall(ctx, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"request_secret","arguments":{"label":"Deploy Token","preset":"api_token"}}}}`); err != nil {
 					return nil, err
 				}
 				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_mcp", Text: "Secret requested via call_tool"}, nil
 			case "proxy_request_takeover":
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("mcp__pebble__call_tool")
+				}
 				if err := runMCPCall(ctx, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"request_takeover","arguments":{"reason":"Complete 2FA on screen"}}}}`); err != nil {
 					return nil, err
 				}
@@ -168,4 +219,22 @@ func TestWakeTurnMCPCallToolAndDirectOutboundDedup(t *testing.T) {
 	run("plain_fallback", "task:tsk_m3")
 	asst = countAssistants()
 	tbFailIf(t, len(asst) != 2 || asst[1].Text != "Auto-delivered plain reply", "expected auto-delivered fallback message: %+v", asst)
+
+	// 6. Direct MCP send_message + subsequent tool -> final plain text delivered!
+	run("direct_send_message_then_tool_then_final", "task:tsk_m4")
+	asst = countAssistants()
+	tbFailIf(t, len(asst) != 4 || asst[2].Text != "Checking service via MCP..." || asst[3].Text != "MCP final finding: disk 92% full.",
+		"expected mid-turn MCP send_message + final finding after tool call: %+v", asst)
+
+	// 7. Deferred call_tool(send_card) + subsequent tool -> final plain text delivered!
+	run("proxy_send_card_then_tool_then_final", "system:wakeup")
+	asst = countAssistants()
+	tbFailIf(t, len(asst) != 5 || asst[4].Text != "Post-card audit: logs clean.",
+		"expected final text after call_tool(send_card) + subsequent tool: %+v", asst)
+
+	// 8. Mid-turn send_message + tool + call_tool(send_card) (no tool after card) -> trailing text suppressed!
+	run("send_message_then_tool_then_proxy_send_card_no_dup", "ripple:rpl_m2")
+	asst = countAssistants()
+	tbFailIf(t, len(asst) != 6 || asst[5].Text != "Inspecting rollout...",
+		"expected trailing text suppressed when call_tool(send_card) is the last outbound: %+v", asst)
 }

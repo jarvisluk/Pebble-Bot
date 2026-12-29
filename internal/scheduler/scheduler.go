@@ -1039,7 +1039,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	}
 	effectiveDelivery := delivery
 	if outboundSent == 0 && delivery == config.RoutineDeliveryNotify {
-		msg := fmt.Sprintf("[Routine notification: %s]\n%s\n\n[Coordinator note: this is a background routine notification. Reply with ONLY `NO_REPLY` to stay silent; plain text without calling `send_message`/`send_card`/`request_secret`/`request_takeover` is delivered to the user automatically; if you already used those tools in this turn, no duplicate will be sent.]", sched.Name, run.Output)
+		msg := fmt.Sprintf("[Routine notification: %s]\n%s\n\n[Coordinator note: background routine notification. Reply with ONLY `NO_REPLY` to stay silent. Plain text is delivered to the user automatically unless your last outbound call (`send_message`/`send_card`/`request_secret`/`request_takeover`) had no subsequent tool calls; if you ran more tools after a mid-turn update, your final non-`NO_REPLY` reply is delivered.]", sched.Name, run.Output)
 		if _, sendErr := s.hub.Send(ctx, botID, msg, hub.SendOptions{Source: "routine:" + sched.Name, Stage: taskStage}); sendErr != nil {
 			log.Printf("[scheduler] main notify failed %s/%s, falling back to receipt: %v", botID, rid, sendErr)
 			effectiveDelivery, run.Delivery, run.InjectedAt = config.RoutineDeliveryReceipt, config.RoutineDeliveryReceipt, ""

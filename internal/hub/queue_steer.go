@@ -541,8 +541,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 				}
 				ensured := false
 				if isUserDirectSource(steeredOpts) {
-					lane.turnSteeredByUser.Store(true)
-					lane.turnSentAfterUserSteer.Store(0)
+					lane.resetOutboundOnUserSteer()
 					ensured = h.ensureLiveTurn(lane, sessID, turnNum, h.now())
 				}
 				anchored := false
@@ -835,8 +834,7 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 			lane.addPendingSteerRead(userMsg.ID)
 		}
 		if isUserDirectSource(steeredOpts) {
-			lane.turnSteeredByUser.Store(true)
-			lane.turnSentAfterUserSteer.Store(0)
+			lane.resetOutboundOnUserSteer()
 			h.ensureLiveTurn(lane, sessID, turnNum, h.now())
 		}
 		if !internalWakeup && userMsg.ID != "" {

@@ -90,11 +90,9 @@ type botLane struct {
 	stopOnce                                                                                                                         sync.Once
 	sessionGen                                                                                                                       atomic.Uint64
 	turnSentCount                                                                                                                    atomic.Int64
-	turnCardCount                                                                                                                    atomic.Int64
 	turnSteeredByUser                                                                                                                atomic.Bool
-	turnSentAfterUserSteer                                                                                                           atomic.Int64
-	turnWorkAfterSend                                                                                                                atomic.Bool
 	turnUserOutbound                                                                                                                 atomic.Bool
+	turnWorkAfterOutbound                                                                                                            atomic.Bool
 	turnCrossBotUserHandled                                                                                                          atomic.Bool
 	lastTurnDurationSec                                                                                                              atomic.Int64
 	turnMu                                                                                                                           sync.Mutex
@@ -205,6 +203,39 @@ func workspaceInstructionsDigest(workspace string) string {
 	return digest
 }
 
+func (l *botLane) resetTurnDeliveryState() {
+	if l == nil {
+		return
+	}
+	l.turnSentCount.Store(0)
+	l.turnSteeredByUser.Store(false)
+	l.turnUserOutbound.Store(false)
+	l.turnWorkAfterOutbound.Store(false)
+	l.turnCrossBotUserHandled.Store(false)
+}
+func (l *botLane) recordUserOutbound() {
+	if l == nil {
+		return
+	}
+	l.turnUserOutbound.Store(true)
+	l.turnWorkAfterOutbound.Store(false)
+}
+func (l *botLane) recordWorkAfterOutbound() {
+	if l == nil {
+		return
+	}
+	if l.turnUserOutbound.Load() {
+		l.turnWorkAfterOutbound.Store(true)
+	}
+}
+func (l *botLane) resetOutboundOnUserSteer() {
+	if l == nil {
+		return
+	}
+	l.turnSteeredByUser.Store(true)
+	l.turnUserOutbound.Store(false)
+	l.turnWorkAfterOutbound.Store(false)
+}
 func (l *botLane) clearInjectedProjectContext() {
 	l.projCtxMu.Lock()
 	l.lastProjSessID, l.lastProjHarness, l.lastProjTarget, l.lastProjDigest = "", "", "", ""

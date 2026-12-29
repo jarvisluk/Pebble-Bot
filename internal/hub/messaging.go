@@ -83,10 +83,6 @@ func isInternalSystemWakeupSource(opts SendOptions) bool {
 	return src == "ripple" || strings.HasPrefix(src, "ripple:") || src == "task" || strings.HasPrefix(src, "task:") || src == "routine" || strings.HasPrefix(src, "routine:") || src == "system" || strings.HasPrefix(src, "system:") || src == "card" || strings.HasPrefix(src, "card:") || src == "terminal" || strings.HasPrefix(src, "terminal:")
 }
 
-func isSendMessageToolName(toolName string) bool {
-	return matchesToolBaseName(toolName, "send_message")
-}
-
 func matchesToolBaseName(toolName, base string) bool {
 	s := strings.ToLower(strings.TrimSpace(toolName))
 	if s == "" {
@@ -98,17 +94,6 @@ func matchesToolBaseName(toolName, base string) bool {
 		strings.HasSuffix(s, "__"+base) ||
 		strings.HasSuffix(s, "/"+base) ||
 		strings.HasSuffix(s, "."+base)
-}
-
-func hasUserHandoffOrDelegationTool(tools []string) bool {
-	for _, t := range tools {
-		for _, base := range []string{"send_message", "send_card", "request_secret", "request_takeover", "task_spawn", "desktop_task", "ripple_start"} {
-			if matchesToolBaseName(t, base) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func isASCIIWhitespace(c byte) bool {
@@ -879,12 +864,7 @@ func (h *Hub) sendOutboundMessage(botID, taskID, text string, images []OutboundI
 		}
 		lane.turnMu.Unlock()
 		lane.turnSentCount.Add(1)
-		lane.turnUserOutbound.Store(true)
-		lane.turnCrossBotUserHandled.Store(true)
-		lane.turnWorkAfterSend.Store(false)
-		if lane.turnSteeredByUser.Load() {
-			lane.turnSentAfterUserSteer.Add(1)
-		}
+		lane.recordUserOutbound()
 	}
 	h.markLaneInitialRead(lane)
 	return saved, nil
@@ -1348,8 +1328,22 @@ func (h *Hub) MarkBotUserOutbound(botID string) {
 	lane := h.lanes[botID]
 	h.lanesMu.RUnlock()
 	if lane != nil {
-		lane.turnUserOutbound.Store(true)
-		lane.turnCrossBotUserHandled.Store(true)
+		lane.recordUserOutbound()
+	}
+}
+
+func (h *Hub) MarkBotWorkAfterOutbound(botID string) {
+	if h == nil {
+		return
+	}
+	if botID = strings.TrimSpace(botID); botID == "" {
+		return
+	}
+	h.lanesMu.RLock()
+	lane := h.lanes[botID]
+	h.lanesMu.RUnlock()
+	if lane != nil {
+		lane.recordWorkAfterOutbound()
 	}
 }
 
@@ -1379,7 +1373,7 @@ func resolveCrossBotNotifyUser(opts MessageBotOptions) (bool, error) {
 func buildCrossBotPrompt(fromBotID, message string, notifyUser bool) string {
 	from := strings.TrimSpace(fromBotID)
 	if notifyUser {
-		return fmt.Sprintf("[User-facing handoff from bot:%s]\n%s\n\n[User-facing handoff note: bot:%s marked this handoff as requiring user visibility or decision. Call `send_message` (or `send_card` for structured choices/confirmations) to reach the user directly in your chat, then return a brief plain-text confirmation to bot:%s. If you finish with plain text only without calling `send_message` or `send_card`, Pebble will also deliver your reply to the user's chat automatically.]", from, message, from, from)
+		return fmt.Sprintf("[User-facing handoff from bot:%s]\n%s\n\n[User-facing handoff note: bot:%s marked this handoff as requiring user visibility or decision. Call `send_message` (or `send_card` for structured choices/confirmations) to reach the user directly in your chat, then return a brief plain-text confirmation to bot:%s. If you finish with non-`NO_REPLY` plain text without a final outbound call (or after running more tools following a mid-turn outbound update), Pebble delivers your reply to the user automatically; if your last outbound call had no subsequent tools, no duplicate is sent.]", from, message, from, from)
 	}
 	return fmt.Sprintf("[Message from bot:%s]\n%s\n\n[Cross-bot routing note: your ordinary plain-text reply is sent ONLY back to bot:%s (it is not posted as a user chat reply and triggers no user notification). If this handoff asks you to report to, align with, or get a decision from the user, you MUST call `send_message` (or `send_card` for structured choices/confirmations) to notify the user directly in your chat, then return a brief plain-text confirmation to bot:%s. If this is purely an internal peer-to-peer exchange that does not need the user's attention, reply in plain text without calling `send_message`.]", from, message, from, from)
 }

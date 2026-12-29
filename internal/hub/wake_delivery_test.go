@@ -529,3 +529,313 @@ func TestWakeTurnEndToEndEntryPointsAndPeerIsolation(t *testing.T) {
 		"async peer reply wake must not leak internal peer ack to flint user chat: %+v", countVisibleAssistantMsgs(t, h, "flint"))
 	assertNoBotMessagePushAlert(t, sender, 150*time.Millisecond)
 }
+
+func TestUnifiedDeliveryPolicyDecisionTable(t *testing.T) {
+	t.Parallel()
+
+	// 1. isUserFacingTurn classification across all trigger sources.
+	facingCases := []struct {
+		name    string
+		opts    SendOptions
+		steered bool
+		want    bool
+	}{
+		{name: "direct_web", opts: SendOptions{Source: "web"}, want: true},
+		{name: "direct_mobile", opts: SendOptions{Source: "mobile"}, want: true},
+		{name: "direct_empty", opts: SendOptions{}, want: true},
+		{name: "desktop_task", opts: SendOptions{Source: "desktop_task"}, want: true},
+		{name: "card_resume", opts: SendOptions{Source: "card:card_1"}, want: true},
+		{name: "secret_resume", opts: SendOptions{Source: "system:secret"}, want: true},
+		{name: "takeover_resume", opts: SendOptions{Source: "system:takeover"}, want: true},
+		{name: "task_wake", opts: SendOptions{Source: "task:tsk_1"}, want: true},
+		{name: "ripple_wake", opts: SendOptions{Source: "ripple:rpl_1"}, want: true},
+		{name: "routine_wake", opts: SendOptions{Source: "routine:Daily"}, want: true},
+		{name: "schedule_wake", opts: SendOptions{Source: "schedule:hourly"}, want: true},
+		{name: "scheduled_wakeup", opts: SendOptions{Source: "system:wakeup"}, want: true},
+		{name: "cross_bot_notify_user", opts: SendOptions{Source: "bot:flint", FromBotID: "flint", NotifyUser: true}, want: true},
+		{name: "user_steered_webhook", opts: SendOptions{Source: "webhook"}, steered: true, want: true},
+		{name: "cross_bot_peer_only", opts: SendOptions{Source: "bot:flint", FromBotID: "flint", NotifyUser: false}, want: false},
+		{name: "cross_bot_async_reply_peer", opts: SendOptions{Source: "bot_reply:tsk_1", FromBotID: "prism", NotifyUser: false}, want: false},
+		{name: "http_webhook", opts: SendOptions{Source: "webhook"}, want: false},
+		{name: "auto_compact", opts: SendOptions{Source: "auto_compact", autoCompact: true}, want: false},
+		{name: "pebble_compact", opts: SendOptions{Source: "pebble_compact", pebbleCompact: true}, want: false},
+	}
+	for _, tc := range facingCases {
+		if got := isUserFacingTurn(tc.opts, tc.steered); got != tc.want {
+			t.Fatalf("isUserFacingTurn(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	// 2. isUserOutboundToolName matches all 4 outbound tools across MCP/harness prefixes.
+	for _, name := range []string{
+		"send_message", "mcp__pebble__send_message", "MCP Tool send_message",
+		"send_card", "pebble:send_card",
+		"request_secret", "pebble/request_secret",
+		"request_takeover", "pebble.request_takeover",
+	} {
+		tbFailIf(t, !isUserOutboundToolName(name), "expected %q to match isUserOutboundToolName", name)
+	}
+	for _, name := range []string{"read_file", "bash", "call_tool", "task_spawn", "pebble secret revoke"} {
+		tbFailIf(t, isUserOutboundToolName(name), "expected %q NOT to match isUserOutboundToolName", name)
+	}
+
+	// 3. decideUserFacingDelivery unified rules across direct, wake, and cross-bot NotifyUser turns.
+	for _, mode := range []struct {
+		name       string
+		directUser bool
+		isCrossBot bool
+		wantPush   bool
+	}{
+		{name: "direct_chat", directUser: true, isCrossBot: false, wantPush: false},
+		{name: "background_wake", directUser: false, isCrossBot: false, wantPush: true},
+		{name: "cross_bot_notify", directUser: false, isCrossBot: true, wantPush: true},
+	} {
+		// Rule 1: NO_REPLY always silent.
+		d := decideUserFacingDelivery(userFacingDeliveryInput{
+			RawText: "NO_REPLY", DirectUserTurn: mode.directUser, IsCrossBot: mode.isCrossBot,
+		})
+		tbFailIf(t, d.Action != deliveryActionSilent, "%s NO_REPLY: got action %v", mode.name, d.Action)
+
+		// Rule 1b: NO_REPLY after mid-turn outbound + subsequent tool -> still silent.
+		d = decideUserFacingDelivery(userFacingDeliveryInput{
+			RawText: "NO_REPLY", DirectUserTurn: mode.directUser, IsCrossBot: mode.isCrossBot,
+			HasSentMessage: true, HasUserOutbound: true, HasWorkAfterOutbound: true,
+		})
+		tbFailIf(t, d.Action != deliveryActionSilent || !d.BackfillTurnMetaOnLast, "%s outbound+tool+NO_REPLY: got %+v", mode.name, d)
+
+		// Rule 2: Outbound with NO subsequent tool -> trailing text suppressed (no duplicate).
+		d = decideUserFacingDelivery(userFacingDeliveryInput{
+			RawText: "Done sending above.", DirectUserTurn: mode.directUser, IsCrossBot: mode.isCrossBot,
+			HasSentMessage: true, HasUserOutbound: true, HasWorkAfterOutbound: false,
+		})
+		tbFailIf(t, d.Action != deliveryActionSilent || !d.BackfillTurnMetaOnLast, "%s outbound_no_work: got %+v", mode.name, d)
+
+		// Rule 3a: No outbound + substantive text -> delivered.
+		d = decideUserFacingDelivery(userFacingDeliveryInput{
+			RawText: "Final conclusion.", DirectUserTurn: mode.directUser, IsCrossBot: mode.isCrossBot,
+		})
+		tbFailIf(t, d.Action != deliveryActionDeliverAssistant || d.FinalText != "Final conclusion." || d.ForcePushAlert != mode.wantPush,
+			"%s plain_deliver: got %+v", mode.name, d)
+
+		// Rule 3b: Mid-turn outbound + subsequent tool + new substantive text -> delivered!
+		d = decideUserFacingDelivery(userFacingDeliveryInput{
+			RawText: "Checked logs: root cause is OOM.", DirectUserTurn: mode.directUser, IsCrossBot: mode.isCrossBot,
+			HasSentMessage: true, HasUserOutbound: true, HasWorkAfterOutbound: true,
+			SentTexts: []string{"Checking logs now..."},
+		})
+		tbFailIf(t, d.Action != deliveryActionDeliverAssistant || d.FinalText != "Checked logs: root cause is OOM." || d.ForcePushAlert != mode.wantPush || d.BackfillTurnMetaOnLast,
+			"%s outbound+tool+final: got %+v", mode.name, d)
+	}
+}
+
+func TestUnifiedUserFacingDeliveryMidTurnOutboundAndSubsequentTools(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var (
+		mu       sync.Mutex
+		hRef     *Hub
+		scenario string
+	)
+	th := &taskTestHarness{
+		kind: "unifieddeliveryfake",
+		fn: func(runCtx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			mu.Lock()
+			sc := scenario
+			hInst := hRef
+			mu.Unlock()
+			switch sc {
+			case "send_msg_then_tool_then_final":
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("mcp__pebble__send_message") })
+				if _, err := hInst.SendOutboundMessage(opts.Bot.ID, "Checking logs now...", nil); err != nil {
+					return nil, err
+				}
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("read_file") })
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_uni", Text: "Found root cause: worker OOM.", DurationMs: 25, Usage: harness.Usage{CostUSD: 0.011}}, nil
+
+			case "send_card_then_tool_then_final":
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("call_tool") })
+				if _, err := hInst.CreateChatCard(opts.Bot.ID, ChatCardCreateRequest{Kind: "confirm", Title: "Approve fix?"}); err != nil {
+					return nil, err
+				}
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("bash") })
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_uni", Text: "Dry-run verified clean while awaiting approval.", DurationMs: 25}, nil
+
+			case "request_secret_then_tool_then_final":
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("call_tool") })
+				if _, err := hInst.RequestSecret(runCtx, opts.Bot.ID, SecretRequestParams{Label: "API Key", Preset: SecretPresetAPIToken, Async: true}); err != nil {
+					return nil, err
+				}
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("read_file") })
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_uni", Text: "Pre-check completed; ready once token is submitted.", DurationMs: 25}, nil
+
+			case "request_takeover_then_tool_then_final":
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("call_tool") })
+				if _, ok := hInst.BeginBotTakeover(opts.Bot.ID, "local", "Ops", "Scan QR", "Browser", "local"); !ok {
+					return nil, errors.New("BeginBotTakeover returned false")
+				}
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("bash") })
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_uni", Text: "Saved snapshot while waiting for takeover.", DurationMs: 25}, nil
+
+			case "send_msg_then_tool_then_second_send_no_dup":
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("send_message") })
+				if _, err := hInst.SendOutboundMessage(opts.Bot.ID, "Step 1 progress", nil); err != nil {
+					return nil, err
+				}
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("bash") })
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("send_message") })
+				if _, err := hInst.SendOutboundMessage(opts.Bot.ID, "Step 2 final report", nil); err != nil {
+					return nil, err
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_uni", Text: "Already sent final report above.", DurationMs: 25}, nil
+
+			case "send_msg_then_tool_then_send_card_no_dup":
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("send_message") })
+				if _, err := hInst.SendOutboundMessage(opts.Bot.ID, "Checking options...", nil); err != nil {
+					return nil, err
+				}
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("read_file") })
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("call_tool") })
+				if _, err := hInst.CreateChatCard(opts.Bot.ID, ChatCardCreateRequest{Kind: "confirm", Title: "Pick option A?"}); err != nil {
+					return nil, err
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_uni", Text: "Card sent above, waiting.", DurationMs: 25}, nil
+
+			case "send_msg_then_tool_then_no_reply":
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("send_message") })
+				if _, err := hInst.SendOutboundMessage(opts.Bot.ID, "Final update already sent", nil); err != nil {
+					return nil, err
+				}
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("pebble secret revoke") })
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_uni", Text: "NO_REPLY", DurationMs: 25}, nil
+
+			case "send_card_only_no_dup":
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("send_card") })
+				if _, err := hInst.CreateChatCard(opts.Bot.ID, ChatCardCreateRequest{Kind: "confirm", Title: "Direct chat confirm"}); err != nil {
+					return nil, err
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_uni", Text: "Sent the confirmation card above.", DurationMs: 25}, nil
+
+			default:
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_uni", Text: "NO_REPLY"}, nil
+			}
+		},
+	}
+
+	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+		tmp := cfg.ProjectRoot
+		cfg.Bots = []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: th.Kind()},
+			{ID: "flint", Name: "Flint", Workspace: filepath.Join(tmp, "workspaces", "flint"), Harness: th.Kind()},
+		}
+	})
+	mu.Lock()
+	hRef = h
+	mu.Unlock()
+	sender := attachTestPushSender(t, h)
+
+	runWake := func(sc, source string) {
+		t.Helper()
+		mu.Lock()
+		scenario = sc
+		mu.Unlock()
+		_, err := h.Send(ctx, "ops", "trigger:"+sc, SendOptions{Source: source})
+		tbMustf(t, err, "%s (%s) failed: %v", sc, source)
+	}
+
+	// 1. Mid-turn send_message -> subsequent tool -> final non-NO_REPLY text delivered across ALL user-facing wake sources + direct chat!
+	wakeSources := []string{"web", "task:tsk_u1", "system:wakeup", "ripple:rpl_u1", "routine:Hourly"}
+	for _, src := range wakeSources {
+		before := len(countVisibleAssistantMsgs(t, h, "ops"))
+		runWake("send_msg_then_tool_then_final", src)
+		asst := countVisibleAssistantMsgs(t, h, "ops")
+		tbFailIf(t, len(asst) != before+2, "source=%s: expected 2 assistant messages (mid-turn + final), got %d -> %d: %+v", src, before, len(asst), asst[before:])
+		tbFailIf(t, asst[before].Text != "Checking logs now..." || asst[before+1].Text != "Found root cause: worker OOM.",
+			"source=%s: unexpected assistant messages: %+v", src, asst[before:])
+		if src != "web" {
+			// Wait for both push alerts (mid-turn send_message + auto-delivered final answer).
+			waitBotMessagePushAlert(t, sender, "ops", "Checking logs now...")
+			waitBotMessagePushAlert(t, sender, "ops", "Found root cause: worker OOM.")
+		} else {
+			waitBotMessagePushAlert(t, sender, "ops", "Checking logs now...")
+		}
+	}
+
+	// 2. Mid-turn send_card / request_secret / request_takeover -> subsequent tool -> final text delivered + pushed!
+	for _, tc := range []struct {
+		sc       string
+		source   string
+		wantText string
+	}{
+		{sc: "send_card_then_tool_then_final", source: "task:tsk_u2", wantText: "Dry-run verified clean while awaiting approval."},
+		{sc: "request_secret_then_tool_then_final", source: "system:wakeup", wantText: "Pre-check completed; ready once token is submitted."},
+		{sc: "request_takeover_then_tool_then_final", source: "ripple:rpl_u2", wantText: "Saved snapshot while waiting for takeover."},
+	} {
+		before := len(countVisibleAssistantMsgs(t, h, "ops"))
+		runWake(tc.sc, tc.source)
+		asst := countVisibleAssistantMsgs(t, h, "ops")
+		tbFailIf(t, len(asst) != before+1 || asst[before].Text != tc.wantText,
+			"%s: expected final reply %q delivered after post-outbound tool work, got %+v", tc.sc, tc.wantText, asst[before:])
+		waitBotMessagePushAlert(t, sender, "ops", tc.wantText)
+	}
+
+	// 3. Mid-turn send_message -> tool -> 2nd send_message (no tool after 2nd) -> trailing chatter NOT duplicated!
+	before := len(countVisibleAssistantMsgs(t, h, "ops"))
+	runWake("send_msg_then_tool_then_second_send_no_dup", "task:tsk_u3")
+	asst := countVisibleAssistantMsgs(t, h, "ops")
+	tbFailIf(t, len(asst) != before+2 || asst[before].Text != "Step 1 progress" || asst[before+1].Text != "Step 2 final report",
+		"2nd send_message without subsequent tool must suppress trailing chatter: %+v", asst[before:])
+	waitBotMessagePushAlert(t, sender, "ops", "Step 1 progress")
+	waitBotMessagePushAlert(t, sender, "ops", "Step 2 final report")
+	assertNoBotMessagePushAlert(t, sender, 120*time.Millisecond)
+
+	// 4. Mid-turn send_message -> tool -> send_card (no tool after send_card) -> trailing chatter NOT duplicated!
+	before = len(countVisibleAssistantMsgs(t, h, "ops"))
+	runWake("send_msg_then_tool_then_send_card_no_dup", "system:wakeup")
+	asst = countVisibleAssistantMsgs(t, h, "ops")
+	tbFailIf(t, len(asst) != before+1 || asst[before].Text != "Checking options...",
+		"send_card as last outbound must suppress trailing chatter: %+v", asst[before:])
+	waitBotMessagePushAlert(t, sender, "ops", "Checking options...")
+	assertNoBotMessagePushAlert(t, sender, 120*time.Millisecond)
+
+	// 5. Mid-turn send_message -> tool -> NO_REPLY -> stays silent (only the send_message bubble).
+	before = len(countVisibleAssistantMsgs(t, h, "ops"))
+	runWake("send_msg_then_tool_then_no_reply", "task:tsk_u4")
+	asst = countVisibleAssistantMsgs(t, h, "ops")
+	tbFailIf(t, len(asst) != before+1 || asst[before].Text != "Final update already sent",
+		"NO_REPLY after post-send tool must stay silent: %+v", asst[before:])
+	waitBotMessagePushAlert(t, sender, "ops", "Final update already sent")
+	assertNoBotMessagePushAlert(t, sender, 120*time.Millisecond)
+
+	// 6. Direct user chat (web) with send_card and NO subsequent tool -> trailing chatter NOT duplicated (unified rule!).
+	before = len(countVisibleAssistantMsgs(t, h, "ops"))
+	runWake("send_card_only_no_dup", "web")
+	asst = countVisibleAssistantMsgs(t, h, "ops")
+	tbFailIf(t, len(asst) != before, "direct chat send_card without subsequent tool must not emit duplicate assistant bubble: %+v", asst[before:])
+
+	// 7. User-facing cross-bot handoff (NotifyUser=true): mid-turn send_message -> tool -> final reply delivered + pushed!
+	before = len(countVisibleAssistantMsgs(t, h, "ops"))
+	mu.Lock()
+	scenario = "send_msg_then_tool_then_final"
+	mu.Unlock()
+	_, err := h.MessageBotWithOptions(ctx, "flint", "ops", "Please check logs and report to user", 0, MessageBotOptions{NotifyUser: true})
+	tbMust(t, err)
+	asst = countVisibleAssistantMsgs(t, h, "ops")
+	tbFailIf(t, len(asst) != before+2 || asst[before].Text != "Checking logs now..." || asst[before+1].Text != "Found root cause: worker OOM.",
+		"cross-bot NotifyUser mid-turn send_message + tool must deliver final reply: %+v", asst[before:])
+	waitBotMessagePushAlert(t, sender, "ops", "Checking logs now...")
+	waitBotMessagePushAlert(t, sender, "ops", "Found root cause: worker OOM.")
+
+	// 8. Pure internal peer-to-peer cross-bot (NotifyUser=false): mid-turn send_message -> tool -> peer reply stays internal (bot_out ONLY, NOT leaked to user chat!).
+	before = len(countVisibleAssistantMsgs(t, h, "ops"))
+	mu.Lock()
+	scenario = "send_msg_then_tool_then_final"
+	mu.Unlock()
+	resPeer, err := h.MessageBotWithOptions(ctx, "flint", "ops", "Internal peer check", 0, MessageBotOptions{NotifyUser: false})
+	tbMust(t, err)
+	tbFailIf(t, resPeer.Text != "Found root cause: worker OOM.", "unexpected peer return: %+v", resPeer)
+	asst = countVisibleAssistantMsgs(t, h, "ops")
+	tbFailIf(t, len(asst) != before+1 || asst[before].Text != "Checking logs now...",
+		"pure internal peer-to-peer turn must NOT auto-deliver final peer text to user chat: %+v", asst[before:])
+	waitBotMessagePushAlert(t, sender, "ops", "Checking logs now...")
+	assertNoBotMessagePushAlert(t, sender, 120*time.Millisecond)
+}

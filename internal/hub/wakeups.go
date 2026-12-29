@@ -936,7 +936,7 @@ func (h *Hub) buildWakeupDeliveryPrompt(w state.DeferredWakeup) string {
 		}
 	}
 	if w.TargetKind == state.WakeupTargetBot {
-		b.WriteString("\n\n[Coordinator note: reply with ONLY `NO_REPLY` to stay silent; plain text without calling `send_message`/`send_card`/`request_secret`/`request_takeover` is delivered to the user automatically; if you already used those tools in this turn, no duplicate will be sent.]")
+		b.WriteString("\n\n[Coordinator note: reply with ONLY `NO_REPLY` to stay silent. Plain text is delivered to the user automatically unless your last outbound call (`send_message`/`send_card`/`request_secret`/`request_takeover`) had no subsequent tool calls; if you ran more tools after a mid-turn update, your final non-`NO_REPLY` reply is delivered.]")
 	}
 	return b.String()
 }

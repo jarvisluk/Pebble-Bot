@@ -489,9 +489,33 @@ func TestSchedulerNotifyWakeAutoDeliverAndDedup(t *testing.T) {
 			mode := mainMode
 			hInst := hRef
 			mu.Unlock()
-			if mode == "send_message_then_note" {
+			switch mode {
+			case "send_message_then_note":
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("send_message")
+				}
 				if _, err := hInst.SendOutboundMessage(opts.Bot.ID, "Explicit routine alert", nil); err != nil {
 					t.Errorf("SendOutboundMessage failed: %v", err)
+				}
+			case "send_message_then_tool_then_final":
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("send_message")
+				}
+				if _, err := hInst.SendOutboundMessage(opts.Bot.ID, "Investigating routine warnings...", nil); err != nil {
+					t.Errorf("SendOutboundMessage failed: %v", err)
+				}
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("read_file")
+				}
+			case "send_message_then_tool_then_no_reply":
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("send_message")
+				}
+				if _, err := hInst.SendOutboundMessage(opts.Bot.ID, "Routine alert dispatched", nil); err != nil {
+					t.Errorf("SendOutboundMessage failed: %v", err)
+				}
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("read_file")
 				}
 			}
 		},
@@ -543,7 +567,7 @@ func TestSchedulerNotifyWakeAutoDeliverAndDedup(t *testing.T) {
 	msgs = tbVal(h.Messages("ops", 20))(t)
 	tbFailIf(t, len(msgs) != 1, "NO_REPLY on routine notify wake must stay silent, got %+v", msgs)
 
-	// 3. Main bot calls send_message and also returns closing text -> only 1 new message (no duplicate).
+	// 3. Main bot calls send_message (no subsequent tool) and returns closing text -> only 1 new message (no duplicate).
 	fh.mu.Lock()
 	fh.mainReply = "Already sent alert to user."
 	fh.mu.Unlock()
@@ -555,4 +579,30 @@ func TestSchedulerNotifyWakeAutoDeliverAndDedup(t *testing.T) {
 	msgs = tbVal(h.Messages("ops", 20))(t)
 	tbFailIf(t, len(msgs) != 2 || msgs[1].Text != "Explicit routine alert",
 		"send_message + closing text on routine notify wake must not duplicate, got %+v", msgs)
+
+	// 4. Main bot calls send_message -> subsequent tool -> final non-NO_REPLY reply -> BOTH delivered!
+	fh.mu.Lock()
+	fh.mainReply = "Confirmed false positive after checking logs."
+	fh.mu.Unlock()
+	mu.Lock()
+	mainMode = "send_message_then_tool_then_final"
+	mu.Unlock()
+	run4, err := s.RunNow(ctx, "ops", "notify-auto")
+	tbFailIf(t, err != nil || run4.Status != "ok", "RunNow send_message_then_tool_then_final = %+v err=%v", run4, err)
+	msgs = tbVal(h.Messages("ops", 20))(t)
+	tbFailIf(t, len(msgs) != 4 || msgs[2].Text != "Investigating routine warnings..." || msgs[3].Text != "Confirmed false positive after checking logs.",
+		"mid-turn send_message + subsequent tool on routine notify wake must deliver final reply, got %+v", msgs)
+
+	// 5. Main bot calls send_message -> subsequent tool -> NO_REPLY -> stays silent (only the send_message bubble).
+	fh.mu.Lock()
+	fh.mainReply = "NO_REPLY"
+	fh.mu.Unlock()
+	mu.Lock()
+	mainMode = "send_message_then_tool_then_no_reply"
+	mu.Unlock()
+	run5, err := s.RunNow(ctx, "ops", "notify-auto")
+	tbFailIf(t, err != nil || run5.Status != "ok", "RunNow send_message_then_tool_then_no_reply = %+v err=%v", run5, err)
+	msgs = tbVal(h.Messages("ops", 20))(t)
+	tbFailIf(t, len(msgs) != 5 || msgs[4].Text != "Routine alert dispatched",
+		"NO_REPLY after mid-turn send_message + tool on routine notify wake must stay silent, got %+v", msgs)
 }

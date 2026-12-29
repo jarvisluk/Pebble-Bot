@@ -846,6 +846,9 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 		writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": err.Error()})
 		return
 	}
+	if s.hub != nil && strings.TrimSpace(body.TaskID) == "" && strings.TrimSpace(body.BotID) != "" {
+		s.hub.MarkBotWorkAfterOutbound(body.BotID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "note": note})
 }
 func (s *HTTPServer) handleDesktopTakeoverResolve(w http.ResponseWriter, r *http.Request) {

@@ -253,10 +253,29 @@ func TestPermissionModeApprovalLifecycleAndSessionAllow(t *testing.T) {
 func TestBackgroundSourceConsistencyTaskAndRipple(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name                        string
-		opts                        SendOptions
-		wantDirect, wantInteractive bool
-	}{{name: "empty_user_source", opts: SendOptions{}, wantDirect: true, wantInteractive: true}, {name: "web_user_source", opts: SendOptions{Source: "web"}, wantDirect: true, wantInteractive: true}, {name: "cli_source", opts: SendOptions{Source: "cli"}, wantDirect: true, wantInteractive: true}, {name: "desktop_task", opts: SendOptions{Source: "desktop_task"}, wantDirect: true, wantInteractive: true}, {name: "webhook", opts: SendOptions{Source: "webhook"}, wantDirect: false, wantInteractive: true}, {name: "routine_prefixed", opts: SendOptions{Source: "routine:morning"}, wantDirect: false, wantInteractive: true}, {name: "routine_bare", opts: SendOptions{Source: "routine"}, wantDirect: false, wantInteractive: true}, {name: "schedule_prefixed", opts: SendOptions{Source: "schedule:daily"}, wantDirect: false, wantInteractive: true}, {name: "bot_prefixed", opts: SendOptions{Source: "bot:alice"}, wantDirect: false, wantInteractive: true}, {name: "bot_reply_prefixed", opts: SendOptions{Source: "bot_reply:tsk_1"}, wantDirect: false, wantInteractive: true}, {name: "from_bot_id", opts: SendOptions{Source: "web", FromBotID: "alice"}, wantDirect: false, wantInteractive: true}, {name: "task_wakeup", opts: SendOptions{Source: "task:tsk_123"}, wantDirect: false, wantInteractive: true}, {name: "ripple_wakeup", opts: SendOptions{Source: "ripple:rpl_456"}, wantDirect: false, wantInteractive: true}, {name: "system_wakeup", opts: SendOptions{Source: "system:wakeup"}, wantDirect: false, wantInteractive: true}, {name: "auto_compact_both", opts: SendOptions{Source: "auto_compact", autoCompact: true}, wantDirect: false, wantInteractive: false}, {name: "auto_compact_source_only", opts: SendOptions{Source: "auto_compact"}, wantDirect: false, wantInteractive: false}, {name: "auto_compact_flag_only", opts: SendOptions{autoCompact: true}, wantDirect: false, wantInteractive: false}}
+		name                                        string
+		opts                                        SendOptions
+		wantDirect, wantInteractive, wantUserFacing bool
+	}{
+		{name: "empty_user_source", opts: SendOptions{}, wantDirect: true, wantInteractive: true, wantUserFacing: true},
+		{name: "web_user_source", opts: SendOptions{Source: "web"}, wantDirect: true, wantInteractive: true, wantUserFacing: true},
+		{name: "cli_source", opts: SendOptions{Source: "cli"}, wantDirect: true, wantInteractive: true, wantUserFacing: true},
+		{name: "desktop_task", opts: SendOptions{Source: "desktop_task"}, wantDirect: true, wantInteractive: true, wantUserFacing: true},
+		{name: "webhook", opts: SendOptions{Source: "webhook"}, wantDirect: false, wantInteractive: true, wantUserFacing: false},
+		{name: "routine_prefixed", opts: SendOptions{Source: "routine:morning"}, wantDirect: false, wantInteractive: true, wantUserFacing: true},
+		{name: "routine_bare", opts: SendOptions{Source: "routine"}, wantDirect: false, wantInteractive: true, wantUserFacing: true},
+		{name: "schedule_prefixed", opts: SendOptions{Source: "schedule:daily"}, wantDirect: false, wantInteractive: true, wantUserFacing: true},
+		{name: "bot_prefixed", opts: SendOptions{Source: "bot:alice"}, wantDirect: false, wantInteractive: true, wantUserFacing: false},
+		{name: "bot_reply_prefixed", opts: SendOptions{Source: "bot_reply:tsk_1"}, wantDirect: false, wantInteractive: true, wantUserFacing: false},
+		{name: "from_bot_id_peer", opts: SendOptions{Source: "web", FromBotID: "alice"}, wantDirect: false, wantInteractive: true, wantUserFacing: false},
+		{name: "from_bot_id_notify_user", opts: SendOptions{Source: "bot:alice", FromBotID: "alice", NotifyUser: true}, wantDirect: false, wantInteractive: true, wantUserFacing: true},
+		{name: "task_wakeup", opts: SendOptions{Source: "task:tsk_123"}, wantDirect: false, wantInteractive: true, wantUserFacing: true},
+		{name: "ripple_wakeup", opts: SendOptions{Source: "ripple:rpl_456"}, wantDirect: false, wantInteractive: true, wantUserFacing: true},
+		{name: "system_wakeup", opts: SendOptions{Source: "system:wakeup"}, wantDirect: false, wantInteractive: true, wantUserFacing: true},
+		{name: "auto_compact_both", opts: SendOptions{Source: "auto_compact", autoCompact: true}, wantDirect: false, wantInteractive: false, wantUserFacing: false},
+		{name: "auto_compact_source_only", opts: SendOptions{Source: "auto_compact"}, wantDirect: false, wantInteractive: false, wantUserFacing: false},
+		{name: "auto_compact_flag_only", opts: SendOptions{autoCompact: true}, wantDirect: false, wantInteractive: false, wantUserFacing: false},
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := isUserDirectSource(tc.opts); got != tc.wantDirect {
@@ -264,6 +283,9 @@ func TestBackgroundSourceConsistencyTaskAndRipple(t *testing.T) {
 			}
 			if got := isInteractiveQuestionSource(tc.opts); got != tc.wantInteractive {
 				t.Fatalf("isInteractiveQuestionSource(%+v) = %v, want %v", tc.opts, got, tc.wantInteractive)
+			}
+			if got := isUserFacingTurn(tc.opts, false); got != tc.wantUserFacing {
+				t.Fatalf("isUserFacingTurn(%+v, false) = %v, want %v", tc.opts, got, tc.wantUserFacing)
 			}
 		})
 	}
