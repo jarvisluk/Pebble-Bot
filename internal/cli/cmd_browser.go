@@ -27,8 +27,8 @@ Global flags (accepted before or after subcommand):
   --session <name>       Session name (default: PEBBLE_BROWSER_SESSION / AGENT_BROWSER_SESSION / "default")
   --profile <dir>        Persistent browser user-data-dir (default: PEBBLE_BROWSER_PROFILE)
   --headed               Launch visible browser window instead of headless
-  --auto-connect         Attach to an already-running Chromium/Chrome/Edge with remote debugging
-  --cdp <port-or-url>    Connect to an explicit CDP port or endpoint
+  --auto-connect         Attach to an already-running Chromium/Chrome/Edge with remote debugging (PEBBLE_BROWSER_AUTO_CONNECT)
+  --cdp <port-or-url>    Connect to an explicit CDP port, HTTP base, or ws:// URL (PEBBLE_BROWSER_CDP)
   --pin-tab              Pin session to a single tab
   --dialog <policy>      JS dialog policy: error (default), accept, or dismiss
   --json                 Emit structured JSON output
@@ -54,7 +54,7 @@ Subcommands:
   close [--all]                                 Close active browser session (or all sessions)
   sessions                                      List persisted browser sessions
   install [--force]                             Download and cache chrome-headless-shell
-  doctor                                        Inspect browser executables, env overrides, and sessions`
+  doctor                                        Inspect browser executables, running CDP endpoints, env overrides, and sessions`
 }
 func parseBrowserCLI(args []string) (*browserCLIConfig, bool, error) {
 	cfg := &browserCLIConfig{}
@@ -556,7 +556,7 @@ func runBrowserMain(ctx context.Context, args []string, stdout, stderr io.Writer
 			}
 			return fail(fmt.Errorf("unexpected argument %q (usage: pebble browser doctor)", a))
 		}
-		report := buildBrowserDoctorReport(opts.StateDir)
+		report := buildBrowserDoctorReport(ctx, opts.StateDir)
 		if cfg.jsonOut {
 			return writeJSON(report)
 		}
@@ -576,21 +576,26 @@ type browserDoctorExecutable struct {
 type browserDoctorReport struct {
 	Headless    browserDoctorExecutable    `json:"headless"`
 	Headed      browserDoctorExecutable    `json:"headed"`
+	RunningCDP  []browser.DiscoveredCDP    `json:"runningCDP"`
 	Env         map[string]string          `json:"env"`
 	Warnings    []string                   `json:"warnings,omitempty"`
 	IdleTimeout string                     `json:"idleTimeout"`
 	Sessions    browser.SessionDiagnostics `json:"sessions"`
 }
 
+var discoverBrowserCDPCandidatesFn = browser.DiscoverRunningCDPCandidates
+
 var browserDoctorEnvKeys = []string{
 	"PEBBLE_BROWSER_EXECUTABLE_PATH",
 	"CHROME_PATH",
 	"AGENT_BROWSER_EXECUTABLE_PATH",
+	"PEBBLE_BROWSER_AUTO_CONNECT",
+	"PEBBLE_BROWSER_CDP",
 	"PEBBLE_BROWSER_IDLE_TIMEOUT",
 	"AGENT_BROWSER_IDLE_TIMEOUT_MS",
 }
 
-func buildBrowserDoctorReport(stateDir string) browserDoctorReport {
+func buildBrowserDoctorReport(ctx context.Context, stateDir string) browserDoctorReport {
 	headlessPath, headlessErr := browser.FindBrowserExecutableForMode(false)
 	headless := browserDoctorExecutable{Found: headlessErr == nil, Path: headlessPath}
 	if headlessErr != nil {
@@ -601,6 +606,13 @@ func buildBrowserDoctorReport(stateDir string) browserDoctorReport {
 	headed := browserDoctorExecutable{Found: headedErr == nil, Path: headedPath}
 	if headedErr != nil {
 		headed.Error = headedErr.Error()
+	}
+
+	discoverCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	runningCDP := discoverBrowserCDPCandidatesFn(discoverCtx)
+	cancel()
+	if runningCDP == nil {
+		runningCDP = []browser.DiscoveredCDP{}
 	}
 
 	envMap := make(map[string]string)
@@ -627,6 +639,7 @@ func buildBrowserDoctorReport(stateDir string) browserDoctorReport {
 	return browserDoctorReport{
 		Headless:    headless,
 		Headed:      headed,
+		RunningCDP:  runningCDP,
 		Env:         envMap,
 		Warnings:    warnings,
 		IdleTimeout: idleStr,
@@ -645,6 +658,26 @@ func writeBrowserDoctorText(w io.Writer, r browserDoctorReport) {
 		fmt.Fprintf(w, "  Headed executable:   %s\n", r.Headed.Path)
 	} else {
 		fmt.Fprintf(w, "  Headed executable:   not found (%s)\n", r.Headed.Error)
+	}
+	if len(r.RunningCDP) == 0 {
+		fmt.Fprintln(w, "  Running CDP:         none found")
+	} else {
+		fmt.Fprintln(w, "  Running CDP:")
+		for _, ep := range r.RunningCDP {
+			target := ep.HTTPBase
+			if ep.WSOnly || target == "" {
+				target = ep.BrowserWSURL
+			}
+			browserName := ep.Browser
+			if browserName == "" {
+				browserName = "unknown"
+			}
+			source := ep.Source
+			if source == "" {
+				source = "unknown"
+			}
+			fmt.Fprintf(w, "    - %s (browser=%s, source=%s, wsOnly=%t)\n", target, browserName, source, ep.WSOnly)
+		}
 	}
 	fmt.Fprintf(w, "  Idle timeout:        %s\n", r.IdleTimeout)
 	fmt.Fprintf(w, "  State directory:     %s\n", r.Sessions.StateDir)
