@@ -2376,15 +2376,19 @@ func newDefaultSyncHTTPClient() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
 }
 
+const (
+	syncerBodyBufMaxCap = 256 << 10
+)
+
 func putSyncerBodyBuf(pb *bytes.Buffer) {
-	if pb != nil && pb.Cap() <= 256<<10 {
+	if pb != nil && pb.Cap() <= syncerBodyBufMaxCap {
 		pb.Reset()
 		syncerBodyBufPool.Put(pb)
 	}
 }
 
 func readBoundedBody(r io.Reader, contentLength, maxBytes int64) ([]byte, bool, error) {
-	data, pb, tooLarge, err := readBoundedBodyPooled(r, contentLength, maxBytes)
+	data, pb, tooLarge, err := readBoundedBodyWithPool(r, contentLength, maxBytes, false)
 	if pb != nil {
 		var out []byte
 		if !tooLarge {
@@ -2402,6 +2406,10 @@ func readBoundedBody(r io.Reader, contentLength, maxBytes int64) ([]byte, bool, 
 // avoid a full-body allocation and copy. Callers must invoke putSyncerBodyBuf(pb)
 // once they are done reading data.
 func readBoundedBodyPooled(r io.Reader, contentLength, maxBytes int64) ([]byte, *bytes.Buffer, bool, error) {
+	return readBoundedBodyWithPool(r, contentLength, maxBytes, true)
+}
+
+func readBoundedBodyWithPool(r io.Reader, contentLength, maxBytes int64, poolFixed bool) ([]byte, *bytes.Buffer, bool, error) {
 	if contentLength > maxBytes {
 		return nil, nil, true, nil
 	}
@@ -2435,6 +2443,41 @@ func readBoundedBodyPooled(r io.Reader, contentLength, maxBytes int64) ([]byte, 
 		return pb.Bytes(), pb, false, readErr
 	}
 	if contentLength > 0 {
+		if poolFixed && contentLength <= syncerBodyBufMaxCap {
+			pb := syncerBodyBufPool.Get().(*bytes.Buffer)
+			pb.Reset()
+			pb.Grow(int(contentLength) + 1)
+			buf := pb.AvailableBuffer()[:contentLength]
+			n, err := io.ReadFull(r, buf)
+			pb.Write(buf[:n])
+			if err != nil {
+				return pb.Bytes(), pb, false, err
+			}
+			extra := pb.AvailableBuffer()[:1]
+			en, perr := r.Read(extra)
+			if en == 0 {
+				if perr == nil || errors.Is(perr, io.EOF) {
+					return pb.Bytes(), pb, false, nil
+				}
+				return pb.Bytes(), pb, false, perr
+			}
+			if contentLength == maxBytes {
+				return nil, pb, true, nil
+			}
+			pb.Write(extra[:en])
+			if perr != nil {
+				if errors.Is(perr, io.EOF) {
+					return pb.Bytes(), pb, false, nil
+				}
+				return pb.Bytes(), pb, false, perr
+			}
+			_, readErr := pb.ReadFrom(io.LimitReader(r, maxBytes+1-contentLength-int64(en)))
+			tooLarge := int64(pb.Len()) > maxBytes
+			if tooLarge {
+				return nil, pb, true, readErr
+			}
+			return pb.Bytes(), pb, false, readErr
+		}
 		buf := make([]byte, contentLength)
 		n, err := io.ReadFull(r, buf)
 		if err != nil {

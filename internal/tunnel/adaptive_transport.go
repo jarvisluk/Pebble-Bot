@@ -92,9 +92,10 @@ type AdaptiveTransport struct {
 	h2cState        atomic.Int32
 	directUpgraded  atomic.Bool
 	directRawHeader atomic.Pointer[string]
-	closedFlag      atomic.Bool
-	foreground      atomic.Bool
-	directState     atomic.Pointer[adaptiveDirectState]
+	closedFlag         atomic.Bool
+	foreground         atomic.Bool
+	directHasFailState atomic.Bool
+	directState        atomic.Pointer[adaptiveDirectState]
 
 	mu                  sync.Mutex
 	closed              bool
@@ -298,7 +299,7 @@ func (t *AdaptiveTransport) RecordDirectSuccess() {
 }
 
 func (t *AdaptiveTransport) recordDirectSuccess(link string) {
-	if link == "" {
+	if link == "" || !t.directHasFailState.Load() {
 		return
 	}
 	var clearNode bool
@@ -306,6 +307,7 @@ func (t *AdaptiveTransport) recordDirectSuccess(link string) {
 	if t.directLink == link && (t.directFailCount != 0 || t.directBackoffLevel != 0) {
 		t.directFailCount = 0
 		t.directBackoffLevel = 0
+		t.directHasFailState.Store(false)
 		clearNode = true
 	}
 	t.mu.Unlock()
@@ -532,6 +534,7 @@ func (t *AdaptiveTransport) OnNetworkChanged() {
 	t.lastFailUntil = time.Time{}
 	t.directFailCount = 0
 	t.directBackoffLevel = 0
+	t.directHasFailState.Store(false)
 	clear(t.directDemotedLinks)
 	t.stopRecoveryTimerLocked()
 	t.mu.Unlock()
@@ -602,6 +605,7 @@ func (t *AdaptiveTransport) recordDirectFailureWithForce(link string, err error,
 	if t.directDial != nil && t.directLink == link {
 		matchedActive = true
 		t.directFailCount++
+		t.directHasFailState.Store(true)
 		fails = t.directFailCount
 		if forceDemote || t.directFailCount >= t.directFailThreshold {
 			cooldown = t.nextCooldown(t.directBackoffLevel)
@@ -761,6 +765,7 @@ func (t *AdaptiveTransport) demoteDirectWithCooldown(failedLink, reason string) 
 			t.directBackoffLevel++
 		}
 		t.directFailCount = 0
+		t.directHasFailState.Store(true)
 		if prevRaw := t.directRawHeader.Load(); prevRaw != nil && *prevRaw != "" {
 			t.lastDirectRawHeader = *prevRaw
 		} else if t.lastDirectRawHeader == "" && target != "" {
@@ -805,6 +810,8 @@ func (t *AdaptiveTransport) demoteDirectWithCooldown(failedLink, reason string) 
 				}
 			}
 		}
+		t.h1Tr.CloseIdleConnections()
+		t.h2Tr.CloseIdleConnections()
 		log.Printf("[adaptive-transport] demoted direct mesh QUIC (reason=%s, cooldown=%s)", reason, cooldown)
 	}
 	if closeFn != nil {
@@ -821,11 +828,21 @@ func (t *AdaptiveTransport) maybeUpgradeDirectMesh(rawHeader string) {
 			return
 		}
 	}
+	now := t.now()
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return
+	}
+	if t.lastDirectRawHeader == rawHeader && t.lastFailLink != "" && now.Before(t.lastFailUntil) {
+		t.mu.Unlock()
+		return
+	}
+	t.mu.Unlock()
 	directLink := sanitizeDirectMeshLink(rawHeader)
 	if directLink == "" {
 		return
 	}
-	now := t.now()
 	t.mu.Lock()
 	if t.closed || t.probingLink == directLink {
 		t.mu.Unlock()
@@ -901,10 +918,15 @@ func (t *AdaptiveTransport) maybeUpgradeDirectMesh(rawHeader string) {
 			if t.probingLink == directLink {
 				t.probingLink = ""
 			}
+			if t.closed {
+				t.mu.Unlock()
+				return
+			}
 			cd := t.nextCooldown(t.directBackoffLevel)
 			if t.directBackoffLevel < maxDirectBackoffShift {
 				t.directBackoffLevel++
 			}
+			t.directHasFailState.Store(true)
 			t.lastFailLink = directLink
 			t.lastFailUntil = t.now().Add(cd)
 			t.scheduleRecoveryTimerLocked(cd)
@@ -936,6 +958,7 @@ func (t *AdaptiveTransport) maybeUpgradeDirectMesh(rawHeader string) {
 		t.lastFailLink = ""
 		t.lastFailUntil = time.Time{}
 		t.directFailCount = 0
+		t.directHasFailState.Store(t.directBackoffLevel != 0)
 		delete(t.directDemotedLinks, directLink)
 		t.stopRecoveryTimerLocked()
 		t.ensureHealthMonitorLocked()
@@ -1016,8 +1039,6 @@ func (t *AdaptiveTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	}
 	if usedDirect {
 		t.demoteDirectWithCooldown(usedLink, err.Error())
-		t.h1Tr.CloseIdleConnections()
-		t.h2Tr.CloseIdleConnections()
 		if isIdempotentRetryable(req) {
 			retryTr := t.h1Tr
 			if !t.disableH2C && !t.IsDirectUpgraded() && t.h2cState.Load() == h2cStateEnabled {

@@ -47,7 +47,7 @@ func TestReadBoundedBodyPooled(t *testing.T) {
 		want := []byte("hello world")
 		data, pb, tooLarge, err := readBoundedBodyPooled(bytes.NewReader(want), int64(len(want)), 100)
 		defer putSyncerBodyBuf(pb)
-		if err != nil || tooLarge || pb != nil || !bytes.Equal(data, want) {
+		if err != nil || tooLarge || pb == nil || !bytes.Equal(data, want) {
 			t.Fatalf("got data=%q pb=%v tooLarge=%v err=%v", data, pb, tooLarge, err)
 		}
 	})
