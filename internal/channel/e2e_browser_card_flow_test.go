@@ -329,13 +329,13 @@ func TestE2ETakeoverSecretCanaryAndScopeEnforcement(t *testing.T) {
 	}
 
 	// computer_use token cannot respond to secret requests
-	forbCode, _ := httpDoJSON(t, http.MethodPost, ts.URL+"/api/secrets/"+secID+"/respond", cuTok, `{"action":"submit","value":"injected"}`)
+	forbCode, _ := httpDoJSON(t, http.MethodPost, ts.URL+"/api/secrets/"+secID+"/respond", cuTok, `{"action":"submit","values":{"username":"alice","password":"injected"}}`)
 	if forbCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for scoped token secret respond, got %d", forbCode)
 	}
 
 	// Admin submits canary secret
-	okCode, okBody := httpDoJSON(t, http.MethodPost, ts.URL+"/api/secrets/"+secID+"/respond", adminTok, `{"action":"submit","value":"`+canary+`"}`)
+	okCode, okBody := httpDoJSON(t, http.MethodPost, ts.URL+"/api/secrets/"+secID+"/respond", adminTok, `{"action":"submit","values":{"username":"alice","password":"`+canary+`"}}`)
 	if okCode != http.StatusOK {
 		t.Fatalf("admin secret respond status=%d body=%s", okCode, string(okBody))
 	}

@@ -205,7 +205,7 @@ func TestHubSecretWaitPausesMainSessionTurnTimeout(t *testing.T) {
 	_, hasDL = turnCtx.Deadline()
 	tbFailNowIf(t, hasDL, "expected main-session turn timeout to be paused while waiting on secret card")
 	tbMustf(t, turnCtx.Err(), "expected main-session turn timeout to stay paused while waiting on secret card, got %v")
-	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), secretID, SecretRespondParams{Action: "submit", Value: "pw-ok"})), "RespondSecret: %v")
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), secretID, SecretRespondParams{Action: "submit", Values: map[string]string{"username": "alice", "password": "pw-ok"}})), "RespondSecret: %v")
 	res := <-done
 	tbFailIf(t, res.Status != SecretStatusSaved, "expected saved status, got %+v", res)
 	_, hasDL = turnCtx.Deadline()
@@ -469,7 +469,7 @@ func TestHubSecretVaultItemIDFallbackForcePromptAndMissing(t *testing.T) {
 		t.Fatalf("expected vlt_ item ID, got %q", item.ID)
 	}
 
-	// 1. Explicit VaultItemID auto-reuses the item without prompting.
+	// 1. Explicit VaultItemID auto-reuses the item without prompting and returns paired username+password files.
 	r1, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
 		Label:       "Naver Login",
 		VaultItemID: item.ID,
@@ -478,10 +478,12 @@ func TestHubSecretVaultItemIDFallbackForcePromptAndMissing(t *testing.T) {
 	})
 	tbMustf(t, err, "RequestSecret explicit VaultItemID: %v")
 	tbFailIf(t, r1.Status != SecretStatusSaved || r1.VaultItemID != item.ID || r1.Vault == nil || r1.Vault.Outcome != VaultOutcomeReused, "expected auto-reused item %q, got %+v", item.ID, r1)
-	if raw, err := os.ReadFile(r1.File); err != nil || string(raw) != "old-pass-1" {
-		// Multi/single file mapping varies; verify at least no pending prompt remained.
-		tbFailIf(t, len(h.ListSecrets("ops")) != 0, "expected no pending secret on auto-reuse")
-	}
+	rawUser1, err := os.ReadFile(r1.Files["username"])
+	tbMustf(t, err, "read auto-reused username file: %v")
+	rawPass1, err := os.ReadFile(r1.Files["password"])
+	tbMustf(t, err, "read auto-reused password file: %v")
+	tbFailIf(t, string(rawUser1) != "alice" || string(rawPass1) != "old-pass-1", "expected paired username/password files, got user=%q pass=%q", string(rawUser1), string(rawPass1))
+	tbFailIf(t, len(h.ListSecrets("ops")) != 0, "expected no pending secret on auto-reuse")
 
 	// 2. Passing vlt_... in Label (with VaultItemID empty) resolves as VaultItemID and auto-reuses (fresh taskID avoids 90s cache).
 	r2, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
@@ -516,11 +518,16 @@ func TestHubSecretVaultItemIDFallbackForcePromptAndMissing(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	tbFailNowIf(t, pending.ID == "", "expected pending secret with ForcePrompt=true")
+	tbFailIf(t, pending.Mode != SecretModeCollect, "expected ForcePrompt mode=collect, got %q", pending.Mode)
 	tbFailIf(t, pending.Label != "Naver Login", "expected raw vlt_ label replaced with item title %q, got %q", "Naver Login", pending.Label)
-	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), pending.ID, SecretRespondParams{Action: "submit", Value: "new-pass-2", SaveToVault: &trueVal})), "RespondSecret update: %v")
+	tbFailIf(t, len(pending.Fields) != 2 || pending.Fields[0].Value != "alice" || pending.Fields[1].Value != "", "expected auto-populated paired fields with prefilled username, got %+v", pending.Fields)
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), pending.ID, SecretRespondParams{Action: "submit", Values: map[string]string{"password": "new-pass-2"}, SaveToVault: &trueVal})), "RespondSecret update: %v")
 	r3 := <-done
 	tbMustf(t, <-errCh, "RequestSecret ForcePrompt err: %v")
 	tbFailIf(t, r3.Status != SecretStatusSaved || r3.VaultItemID != item.ID || r3.Vault == nil || r3.Vault.Outcome != VaultOutcomeSaved, "expected ForcePrompt submit to update existing item %q, got %+v", item.ID, r3)
+	rev3, err := svc.RevealItem(item.ID)
+	tbMustf(t, err, "RevealItem after ForcePrompt update: %v")
+	tbFailIf(t, rev3.Item.Username != "alice" || rev3.Secret.Password != "new-pass-2", "expected ForcePrompt update to preserve username and update password, got user=%q pass=%q", rev3.Item.Username, rev3.Secret.Password)
 
 	// 4. Missing local vlt_... item returns clear ErrItemNotFound error instead of spawning a raw-ID prompt card.
 	missingID := "vlt_c6fcde1feb4b9d88ceaf"
@@ -662,7 +669,8 @@ func TestRequestSecretDedupeAndParentChain(t *testing.T) {
 	if len(h.ListSecrets("ops")) != 1 {
 		t.Fatalf("expected identical pending request to coalesce into 1 pending item, got %d", len(h.ListSecrets("ops")))
 	}
-	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p1.ID, SecretRespondParams{Action: "submit", Value: "pw-step-1"})), "respond p1: %v")
+	falseSave := false
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p1.ID, SecretRespondParams{Action: "submit", Values: map[string]string{"username": "alice", "password": "pw-step-1"}, SaveToVault: &falseSave})), "respond p1: %v")
 	r1 := <-done1
 	tbMustf(t, <-err1, "r1 err: %v")
 	r2 := <-done2
@@ -684,7 +692,7 @@ func TestRequestSecretDedupeAndParentChain(t *testing.T) {
 		err3 <- err
 	}()
 	p3 := waitPendingSecretForTest(t, h, "ops", "Portal Password Retry")
-	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p3.ID, SecretRespondParams{Action: "submit", Value: "pw-step-1-retry"})), "respond p3: %v")
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p3.ID, SecretRespondParams{Action: "submit", Values: map[string]string{"username": "alice", "password": "pw-step-1-retry"}, SaveToVault: &falseSave})), "respond p3: %v")
 	r3 := <-done3
 	tbMustf(t, <-err3, "r3 err: %v")
 	if !strings.Contains(r3.Note, "recent identical secret request") {
@@ -717,7 +725,7 @@ func TestRequestSecretDedupeAndParentChain(t *testing.T) {
 
 	// Cleanup issued task secrets on task cancellation.
 	h.CancelSecretsByTask(tk.ID)
-	for _, f := range []string{r1.File, r3.File, rOTP.File} {
+	for _, f := range []string{r1.Files["username"], r1.Files["password"], r3.Files["username"], r3.Files["password"], rOTP.File} {
 		if _, err := os.Stat(f); !os.IsNotExist(err) {
 			t.Fatalf("expected chained secret file %q removed, err=%v", f, err)
 		}
@@ -1009,7 +1017,7 @@ func TestHubSecretAsyncVaultCheckoutAutoApproveAndPrompt(t *testing.T) {
 	tbMustf(t, err, "CheckoutVault auto: %v")
 	tbFailIf(t, autoRes.Status != SecretStatusSaved || autoRes.Async || len(autoRes.Files) == 0, "expected immediate saved checkout for auto-approve item, got %+v", autoRes)
 
-	// Non-auto-approved vault item with Async=true returns pending without blocking.
+	// Non-auto-approved vault item with Async=true returns pending in vault_approve mode without forcing blank password inputs.
 	reqCtx, cancelReq := context.WithCancel(context.Background())
 	promptRes, err := h.CheckoutVault(reqCtx, "bot", VaultCheckoutParams{ItemID: promptItem.ID, BotID: "ops", Async: true, TimeoutSec: 15})
 	cancelReq()
@@ -1017,7 +1025,9 @@ func TestHubSecretAsyncVaultCheckoutAutoApproveAndPrompt(t *testing.T) {
 	tbFailIf(t, promptRes.Status != SecretStatusPending || !promptRes.Async || promptRes.SecretID == "", "expected async pending vault checkout, got %+v", promptRes)
 	items := h.ListSecrets("ops")
 	tbFailIf(t, len(items) != 1 || items[0].ID != promptRes.SecretID || items[0].TimeoutSec != 0, "expected persistent pending vault secret with no timeout, got %+v", items)
-	tbFailIf(t, len(items[0].Fields) < 2 || items[0].Fields[0].Value != "u2" || items[0].Fields[1].Value != "", "expected CheckoutVault fallback prompt to prefill username %q and keep password blank, got %+v", "u2", items[0].Fields)
+	tbFailIf(t, items[0].Mode != SecretModeVaultApprove || items[0].VaultSave != VaultSavePolicyOff, "expected vault_approve mode with vaultSave=off, got mode=%q vaultSave=%q", items[0].Mode, items[0].VaultSave)
+	tbFailIf(t, len(items[0].Fields) != 0, "expected no forced blank password inputs in vault_approve mode, got %+v", items[0].Fields)
+	tbFailIf(t, len(items[0].VaultCandidates) != 1 || items[0].VaultCandidates[0].ItemID != promptItem.ID || items[0].VaultCandidates[0].Username != "u2" || items[0].VaultCandidates[0].Host != "prompt.example.com", "expected vaultCandidates populated with host/username, got %+v", items[0].VaultCandidates)
 }
 
 func TestSecretFieldPrefillPassthroughAndSensitiveStripping(t *testing.T) {
@@ -1198,4 +1208,288 @@ func TestHubPersonalInfoSecretSaveAndCheckout(t *testing.T) {
 	raw, err := os.ReadFile(passportFile)
 	tbMustf(t, err, "read checked out personal_info file: %v")
 	tbFailIf(t, string(raw) != "E12345678", "expected E12345678, got %q", string(raw))
+}
+
+func TestVaultPairedLoginAutoFieldsInferenceAndSaveRead(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newSecretTestHub(t)
+	svc, err := h.EnsureVault()
+	tbMustf(t, err, "EnsureVault: %v")
+	trueVal, falseVal := true, false
+
+	// 1. normalizeSecretFields infers account and secret kinds even when Secret != nil.
+	inferred, err := normalizeSecretFields([]SecretFieldInput{
+		{Name: "username", Secret: &falseVal},
+		{Name: "email", Secret: &falseVal},
+		{Name: "login_id", Secret: &falseVal},
+		{Name: "phone", Secret: &falseVal},
+		{Name: "mobile", Secret: &falseVal},
+		{Name: "handle", Secret: &falseVal},
+		{Name: "userid", Secret: &falseVal},
+		{Name: "password", Secret: &trueVal},
+	})
+	tbMustf(t, err, "normalizeSecretFields with explicit Secret (1): %v")
+	inferredSec, err := normalizeSecretFields([]SecretFieldInput{
+		{Name: "otp", Secret: &trueVal},
+		{Name: "token", Secret: &trueVal},
+		{Name: "note", Secret: &falseVal},
+		{Name: "username", Secret: &trueVal},
+	})
+	tbMustf(t, err, "normalizeSecretFields with explicit Secret (2): %v")
+	byName := make(map[string]SecretFieldSpec, len(inferred))
+	for _, f := range inferred {
+		byName[f.Name] = f
+	}
+	for _, acctName := range []string{"username", "login_id", "phone", "mobile", "handle", "userid"} {
+		tbFailIf(t, byName[acctName].Kind != "username" || byName[acctName].Secret, "expected %q inferred as username/non-secret, got %+v", acctName, byName[acctName])
+	}
+	tbFailIf(t, byName["email"].Kind != "email" || byName["email"].Secret, "expected email inferred as email/non-secret, got %+v", byName["email"])
+	tbFailIf(t, byName["password"].Kind != "password" || !byName["password"].Secret, "expected password inferred as password/secret, got %+v", byName["password"])
+	tbFailIf(t, inferredSec[0].Kind != "otp" || !inferredSec[0].Secret, "expected otp inferred as otp/secret, got %+v", inferredSec[0])
+	tbFailIf(t, inferredSec[1].Kind != "token" || !inferredSec[1].Secret, "expected token inferred as token/secret, got %+v", inferredSec[1])
+	tbFailIf(t, inferredSec[2].Kind != "text" || inferredSec[2].Secret, "expected note inferred as text/non-secret, got %+v", inferredSec[2])
+	tbFailIf(t, inferredSec[3].Kind != "password" || !inferredSec[3].Secret, "expected secret=true username not inferred as username, got %+v", inferredSec[3])
+
+	// 2. website_login without fields auto-populates [username, password] in collect mode.
+	done1, err1 := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		res, reqErr := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+			Label:  "Portal One",
+			Preset: SecretPresetWebsiteLogin,
+			URL:    "https://one.example.test/login",
+		})
+		done1 <- res
+		err1 <- reqErr
+	}()
+	p1 := waitPendingSecretForTest(t, h, "ops", "Portal One")
+	tbFailIf(t, p1.Mode != SecretModeCollect, "expected mode=collect, got %q", p1.Mode)
+	tbFailIf(t, len(p1.Fields) != 2 || p1.Fields[0].Name != "username" || p1.Fields[0].Kind != "username" || p1.Fields[0].Secret || !p1.Fields[0].Required, "expected default username field, got %+v", p1.Fields)
+	tbFailIf(t, p1.Fields[1].Name != "password" || p1.Fields[1].Kind != "password" || !p1.Fields[1].Secret || !p1.Fields[1].Required, "expected default password field, got %+v", p1.Fields)
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p1.ID, SecretRespondParams{
+		Action:      "submit",
+		Values:      map[string]string{"username": "alice@one.test", "password": "pw-one-123"},
+		SaveToVault: &trueVal,
+	})), "respond p1: %v")
+	r1 := <-done1
+	tbMustf(t, <-err1, "r1 err: %v")
+	tbFailIf(t, r1.VaultItemID == "", "expected vault item saved, got %+v", r1)
+	rev1, err := svc.RevealItem(r1.VaultItemID)
+	tbMustf(t, err, "RevealItem r1: %v")
+	tbFailIf(t, rev1.Item.Username != "alice@one.test" || rev1.Secret.Password != "pw-one-123", "expected paired username/password in Vault, got user=%q pass=%q custom=%+v", rev1.Item.Username, rev1.Secret.Password, rev1.Secret.CustomFields)
+	tbFailIf(t, len(rev1.Secret.CustomFields) != 0, "expected username not dropped into CustomFields, got %+v", rev1.Secret.CustomFields)
+
+	// 3. Field with secret:false and omitted kind (name="username") saves Username properly (not in CustomFields).
+	done2, err2 := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		res, reqErr := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+			Label:  "Portal Two",
+			Preset: SecretPresetWebsiteLogin,
+			URL:    "https://two.example.test/login",
+			Fields: []SecretFieldInput{
+				{Name: "username", Label: "Account", Secret: &falseVal},
+				{Name: "password", Label: "Password", Secret: &trueVal},
+			},
+		})
+		done2 <- res
+		err2 <- reqErr
+	}()
+	p2 := waitPendingSecretForTest(t, h, "ops", "Portal Two")
+	tbFailIf(t, p2.Fields[0].Kind != "username" || p2.Fields[1].Kind != "password", "expected kinds inferred, got %+v", p2.Fields)
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p2.ID, SecretRespondParams{
+		Action:      "submit",
+		Values:      map[string]string{"username": "bob@two.test", "password": "pw-two-456"},
+		SaveToVault: &trueVal,
+	})), "respond p2: %v")
+	r2 := <-done2
+	tbMustf(t, <-err2, "r2 err: %v")
+	rev2, err := svc.RevealItem(r2.VaultItemID)
+	tbMustf(t, err, "RevealItem r2: %v")
+	tbFailIf(t, rev2.Item.Username != "bob@two.test" || rev2.Secret.Password != "pw-two-456" || len(rev2.Secret.CustomFields) != 0, "expected username saved on item and not CustomFields, got user=%q pass=%q custom=%+v", rev2.Item.Username, rev2.Secret.Password, rev2.Secret.CustomFields)
+
+	// 4. Prefilled non-secret username is preserved when saving to Vault via RespondSecret even if client omits username key.
+	done3, err3 := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		res, reqErr := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+			Label:  "Portal Three",
+			Preset: SecretPresetWebsiteLogin,
+			URL:    "https://three.example.test/login",
+			Fields: []SecretFieldInput{
+				{Name: "username", Label: "Username", Secret: &falseVal, Value: "prefilled@three.test"},
+				{Name: "password", Label: "Password", Secret: &trueVal},
+			},
+		})
+		done3 <- res
+		err3 <- reqErr
+	}()
+	p3 := waitPendingSecretForTest(t, h, "ops", "Portal Three")
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p3.ID, SecretRespondParams{
+		Action:      "submit",
+		Values:      map[string]string{"password": "pw-three-789"},
+		SaveToVault: &trueVal,
+	})), "respond p3: %v")
+	r3 := <-done3
+	tbMustf(t, <-err3, "r3 err: %v")
+	rev3, err := svc.RevealItem(r3.VaultItemID)
+	tbMustf(t, err, "RevealItem r3: %v")
+	tbFailIf(t, rev3.Item.Username != "prefilled@three.test" || rev3.Secret.Password != "pw-three-789", "expected prefilled username preserved in Vault, got user=%q pass=%q", rev3.Item.Username, rev3.Secret.Password)
+
+	// 5. mapVaultRecordToFields with len(specs)==0 returns paired {username, password} and falls back to CustomFields["email"] if rec.Username is empty.
+	legacyPW := "legacy-pw"
+	legacyItem, err := svc.UpsertItem(vault.UpsertInput{
+		Kind:         vault.KindWebsiteLogin,
+		Title:        "Legacy Login",
+		URL:          "https://legacy.example.test/login",
+		Password:     &legacyPW,
+		CustomFields: map[string]string{"email": "legacy@example.test", "region": "us-east"},
+	})
+	tbMustf(t, err, "upsert legacy item: %v")
+	rec, ok, err := h.store.GetVaultRecord(legacyItem.ID, false)
+	tbMustf(t, err, "GetVaultRecord legacy: %v")
+	tbFailNowIf(t, !ok, "expected legacy record")
+	dec, err := svc.DecryptRecord(rec)
+	tbMustf(t, err, "DecryptRecord legacy: %v")
+	single, multi, err := h.mapVaultRecordToFields(rec, dec, nil)
+	tbMustf(t, err, "mapVaultRecordToFields legacy: %v")
+	tbFailIf(t, single != "" || multi["username"] != "legacy@example.test" || multi["password"] != "legacy-pw" || multi["region"] != "us-east", "unexpected legacy mapVaultRecordToFields result: single=%q multi=%+v", single, multi)
+
+	// 6. Password-only save when in.ID == "" and in.Username == "" and single existing item matches URL preserves existing Username.
+	idUpdated, _, outcome, vErr := h.saveSubmittedSecretToVault(
+		PendingSecretRequest{Label: "Portal One", Preset: SecretPresetWebsiteLogin, URL: "https://one.example.test/login", Host: "one.example.test"},
+		SecretRespondParams{Action: "submit", Value: "pw-one-rotated"},
+		"",
+	)
+	tbFailIf(t, outcome != VaultOutcomeSaved || vErr != "" || idUpdated != r1.VaultItemID, "expected single URL match reused, got id=%q want=%q outcome=%q err=%q", idUpdated, r1.VaultItemID, outcome, vErr)
+	rev1After, err := svc.RevealItem(r1.VaultItemID)
+	tbMustf(t, err, "RevealItem r1 after rotation: %v")
+	tbFailIf(t, rev1After.Item.Username != "alice@one.test" || rev1After.Secret.Password != "pw-one-rotated", "expected existing username preserved on password-only save, got user=%q pass=%q", rev1After.Item.Username, rev1After.Secret.Password)
+}
+
+func TestVaultOneClickApprovalCardAndForcePromptContract(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newSecretTestHub(t)
+	svc, err := h.EnsureVault()
+	tbMustf(t, err, "EnsureVault: %v")
+	trueVal, falseVal := true, false
+	const rawPass = "vault-super-secret-pass-999"
+	const rawTOTP = "JBSWY3DPEHPK3PXP"
+	passCopy, totpCopy := rawPass, rawTOTP
+
+	item, err := svc.UpsertItem(vault.UpsertInput{
+		Kind:        vault.KindWebsiteLogin,
+		Title:       "Prod Console",
+		URL:         "https://console.prod.test/login",
+		Username:    "ops@prod.test",
+		Password:    &passCopy,
+		TOTPSecret:  &totpCopy,
+		AutoApprove: &falseVal,
+	})
+	tbMustf(t, err, "UpsertItem Prod Console: %v")
+
+	// 1. CheckoutVault with AutoApprove=false returns mode="vault_approve" + vaultCandidates (no plaintext password),
+	//    and approving via action="provider", provider="vault", itemId=... returns complete {username, password, otp}.
+	runApprovalRound := func(tag string) {
+		t.Helper()
+		done, errCh := make(chan VaultCheckoutResult, 1), make(chan error, 1)
+		go func() {
+			res, cErr := h.CheckoutVault(context.Background(), "bot", VaultCheckoutParams{
+				ItemID: item.ID,
+				BotID:  "ops",
+				TaskID: "tsk_approve_round",
+			})
+			done <- res
+			errCh <- cErr
+		}()
+		pending := waitPendingSecretForTest(t, h, "ops", "Prod Console")
+		tbFailIf(t, pending.Mode != SecretModeVaultApprove, "%s: expected mode=vault_approve, got %q", tag, pending.Mode)
+		tbFailIf(t, pending.VaultSave != VaultSavePolicyOff || pending.DefaultSaveToVault, "%s: expected vaultSave=off, got %q default=%v", tag, pending.VaultSave, pending.DefaultSaveToVault)
+		tbFailIf(t, len(pending.Fields) != 0, "%s: expected no forced blank form fields in vault_approve mode, got %+v", tag, pending.Fields)
+		tbFailIf(t, pending.URL != "https://console.prod.test/login" || pending.Host != "console.prod.test", "%s: expected backfilled url/host, got url=%q host=%q", tag, pending.URL, pending.Host)
+		if len(pending.VaultCandidates) != 1 {
+			t.Fatalf("%s: expected 1 vaultCandidate, got %+v", tag, pending.VaultCandidates)
+		}
+		cand := pending.VaultCandidates[0]
+		tbFailIf(t, cand.ItemID != item.ID || cand.Title != "Prod Console" || cand.Kind != vault.KindWebsiteLogin || cand.Host != "console.prod.test" || cand.URL != "https://console.prod.test/login" || cand.Username != "ops@prod.test" || !cand.HasOTP, "%s: unexpected vaultCandidate: %+v", tag, cand)
+		tbFailIf(t, len(pending.ProviderMatches) != 1 || pending.ProviderMatches[0].ItemID != item.ID, "%s: expected backward-compatible providerMatches, got %+v", tag, pending.ProviderMatches)
+
+		tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), pending.ID, SecretRespondParams{
+			Action:   "provider",
+			Provider: "vault",
+			ItemID:   item.ID,
+		})), "%s: RespondSecret provider=vault: %v", tag)
+		res := <-done
+		tbMustf(t, <-errCh, "%s: CheckoutVault err: %v", tag)
+		tbFailIf(t, res.Status != SecretStatusSaved || res.VaultItemID != item.ID, "%s: unexpected checkout result: %+v", tag, res)
+		uBytes, err := os.ReadFile(res.Files["username"])
+		tbMustf(t, err, "%s: read username file: %v", tag)
+		pBytes, err := os.ReadFile(res.Files["password"])
+		tbMustf(t, err, "%s: read password file: %v", tag)
+		oBytes, err := os.ReadFile(res.Files["otp"])
+		tbMustf(t, err, "%s: read otp file: %v", tag)
+		tbFailIf(t, string(uBytes) != "ops@prod.test" || string(pBytes) != rawPass || len(strings.TrimSpace(string(oBytes))) != 6, "%s: expected complete {username,password,otp}, got user=%q pass=%q otp=%q", tag, string(uBytes), string(pBytes), string(oBytes))
+	}
+
+	runApprovalRound("first_checkout")
+	// 2. Second checkout immediately within the 90s recently-served window MUST still show vault_approve + vaultCandidates (not blank out matches).
+	runApprovalRound("within_90s_window")
+
+	// 3. AutoApprove=true item requested twice within 90s: first auto-serves paired files, second shows vault_approve (NOT blank update form).
+	autoPW := "auto-pw-123"
+	autoItem, err := svc.UpsertItem(vault.UpsertInput{
+		Kind:        vault.KindWebsiteLogin,
+		Title:       "Fast Site",
+		URL:         "https://fast.prod.test/login",
+		Username:    "fast@prod.test",
+		Password:    &autoPW,
+		AutoApprove: &trueVal,
+	})
+	tbMustf(t, err, "UpsertItem Fast Site: %v")
+	firstAuto, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+		TaskID: "tsk_fast_90s",
+		Label:  "Fast Site",
+		Preset: SecretPresetWebsiteLogin,
+		URL:    "https://fast.prod.test/login",
+	})
+	tbMustf(t, err, "first auto RequestSecret: %v")
+	tbFailIf(t, firstAuto.Status != SecretStatusSaved || firstAuto.Files["username"] == "" || firstAuto.Files["password"] == "", "expected immediate auto-served paired files, got %+v", firstAuto)
+	secondAuto, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+		TaskID:          "tsk_fast_90s",
+		Label:           "Fast Site",
+		Preset:          SecretPresetWebsiteLogin,
+		URL:             "https://fast.prod.test/login",
+		ClientRequestID: "fast-second-within-90s",
+		Async:           true,
+	})
+	tbMustf(t, err, "second RequestSecret within 90s: %v")
+	tbFailIf(t, secondAuto.Status != SecretStatusPending, "expected pending on 90s repeat, got %+v", secondAuto)
+	pFast := waitPendingSecretForTest(t, h, "ops", "Fast Site")
+	tbFailIf(t, pFast.Mode != SecretModeVaultApprove || len(pFast.VaultCandidates) != 1 || pFast.VaultCandidates[0].ItemID != autoItem.ID, "expected 90s repeat to stay in vault_approve with candidate, got mode=%q cands=%+v", pFast.Mode, pFast.VaultCandidates)
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), pFast.ID, SecretRespondParams{Action: "decline"})), "decline pFast: %v")
+
+	// 4. ForcePrompt=true returns mode="collect" for manual credential update and updates the existing Vault item.
+	doneForce, errForce := make(chan VaultCheckoutResult, 1), make(chan error, 1)
+	go func() {
+		res, cErr := h.CheckoutVault(context.Background(), "bot", VaultCheckoutParams{
+			ItemID:      item.ID,
+			BotID:       "ops",
+			ForcePrompt: true,
+		})
+		doneForce <- res
+		errForce <- cErr
+	}()
+	pForce := waitPendingSecretForTest(t, h, "ops", "Prod Console")
+	tbFailIf(t, pForce.Mode != SecretModeCollect, "expected ForcePrompt mode=collect, got %q", pForce.Mode)
+	tbFailIf(t, len(pForce.VaultCandidates) != 0, "expected no vaultCandidates in ForcePrompt collect mode, got %+v", pForce.VaultCandidates)
+	tbFailIf(t, pForce.VaultSave != VaultSavePolicyDefaultOn, "expected ForcePrompt vaultSave=default_on, got %q", pForce.VaultSave)
+	tbFailIf(t, len(pForce.Fields) != 2 || pForce.Fields[0].Value != "ops@prod.test" || pForce.Fields[1].Value != "", "expected ForcePrompt paired fields with prefilled username and blank password, got %+v", pForce.Fields)
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), pForce.ID, SecretRespondParams{
+		Action:      "submit",
+		Values:      map[string]string{"password": "rotated-pass-2026"},
+		SaveToVault: &trueVal,
+	})), "respond ForcePrompt: %v")
+	rForce := <-doneForce
+	tbMustf(t, <-errForce, "CheckoutVault ForcePrompt err: %v")
+	tbFailIf(t, rForce.Status != SecretStatusSaved || rForce.VaultItemID != item.ID, "expected ForcePrompt checkout to update item %q, got %+v", item.ID, rForce)
+	revUpdated, err := svc.RevealItem(item.ID)
+	tbMustf(t, err, "RevealItem updated: %v")
+	tbFailIf(t, revUpdated.Item.Username != "ops@prod.test" || revUpdated.Secret.Password != "rotated-pass-2026", "expected ForcePrompt update to preserve username and save new password, got user=%q pass=%q", revUpdated.Item.Username, revUpdated.Secret.Password)
 }
