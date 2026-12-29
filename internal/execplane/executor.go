@@ -353,7 +353,6 @@ func (e *RemoteNodeExecutor) EvictTask(taskID string) {
 	tid := strings.TrimSpace(taskID)
 	e.mu.Lock()
 	delete(e.started, tid)
-	delete(e.streams, tid)
 	e.mu.Unlock()
 }
 func (e *RemoteNodeExecutor) HasStartedTask(taskID string) bool {

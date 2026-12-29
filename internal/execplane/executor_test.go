@@ -191,3 +191,37 @@ func TestLocalExecutorRunShellValidatesCwd(t *testing.T) {
 		t.Fatalf("expected RunShell to reject regular file cwd, got res=%+v err=%v", res, err)
 	}
 }
+
+func TestRemoteNodeExecutorEvictTaskPreservesActiveStream(t *testing.T) {
+	t.Parallel()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	bridge := &fakeRemoteBridge{
+		peers: map[string]PeerCapability{"remote-a": {PeerID: "remote-a", Online: true, HasAgent: true}},
+		onStart: func(_ context.Context, _ string, req TurnRequest, emit func(RemoteTurnEvent)) {
+			close(started)
+			<-release
+			emit(RemoteTurnEvent{TaskID: req.TaskID, DispatchSeq: req.DispatchSeq, Type: RemoteEventDone, SessionID: "rs-evict", Text: "done-after-evict"})
+		},
+	}
+	remoteExec := NewRemoteNodeExecutor("remote-a", bridge)
+	type runOut struct {
+		res *harness.TurnResult
+		err error
+	}
+	doneCh := make(chan runOut, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() {
+		res, err := remoteExec.RunTurn(ctx, TurnRequest{TaskID: "tk-evict-race", DispatchSeq: 1, Bot: config.BotConfig{ID: "ops", Harness: "codex"}, Prompt: "hello"})
+		doneCh <- runOut{res: res, err: err}
+	}()
+	<-started
+	remoteExec.EvictTask("tk-evict-race")
+	close(release)
+	out := <-doneCh
+	tbFailIf(t, out.err != nil || out.res == nil || out.res.Text != "done-after-evict", "expected active RunTurn to finish after concurrent EvictTask, got res=%+v err=%v", out.res, out.err)
+	tbFailIf(t, !remoteExec.HasStartedTask("tk-evict-race"), "expected completed turn to mark task started")
+	remoteExec.EvictTask("tk-evict-race")
+	tbFailIf(t, remoteExec.HasStartedTask("tk-evict-race"), "expected idle EvictTask to clear started state")
+}
