@@ -291,43 +291,53 @@ struct ChatView: View {
         ].compactMap { $0 }
         let title = titleParts.joined(separator: " · ")
         let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isLongReason = StageStateOps.isLongTakeoverReason(reason)
         let isExpanded = takeoverExpanded && expandedTakeoverId == to.id
-        VStack(alignment: .leading, spacing: 6) {
-            HubAdaptiveBannerRow {
+        let headerAndReason = VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 6) {
+                Image(systemName: "hand.raised.fill").font(AppFont.font(.secondary)).foregroundStyle(p.busyInk).accessibilityHidden(true)
+                Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).minimumScaleFactor(0.85).layoutPriority(1)
+                if isLongReason {
+                    Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).rotationEffect(.degrees(isExpanded ? 180 : 0)).accessibilityHidden(true)
+                }
+            }
+            if !reason.isEmpty {
+                Text(reason)
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.text2)
+                    .lineLimit(isLongReason && !isExpanded ? 4 : nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        HubAdaptiveBannerRow {
+            if isLongReason {
                 Button {
-                    guard !reason.isEmpty else { return }
                     withAnimation(.easeOut(duration: 0.18)) {
                         if expandedTakeoverId == to.id { takeoverExpanded.toggle() } else { expandedTakeoverId = to.id; takeoverExpanded = true }
                     }
                 } label: {
-                    HStack(alignment: .center, spacing: 6) {
-                        Image(systemName: "hand.raised.fill").font(AppFont.font(.secondary)).foregroundStyle(p.busyInk).accessibilityHidden(true)
-                        Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).minimumScaleFactor(0.85).layoutPriority(1)
-                        if !isExpanded, !reason.isEmpty {
-                            Text("·").font(AppFont.font(.secondary)).foregroundStyle(p.mute).accessibilityHidden(true)
-                            Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail)
-                        }
-                        if !reason.isEmpty { Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).rotationEffect(.degrees(isExpanded ? 180 : 0)).accessibilityHidden(true) }
-                    }.frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
+                    headerAndReason.frame(minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(reason.isEmpty ? title : reason)
-            } actions: {
-                Button(hub.t("cancel")) {
-                    takeoverExpanded = false
-                    expandedTakeoverId = nil
-                    Task { try? await hub.cancelTakeover(to.id) }
-                }.buttonStyle(.bordered).tint(p.text2)
-                Button(hub.t("resumeShort")) { Task { try? await hub.resolveTakeover(to.id) } }.buttonStyle(.bordered)
-                Button(hub.t("subBotHandleAction")) { router.openDesktop(resolvedTarget, botId: to.botId ?? botId) }.buttonStyle(.borderedProminent).tint(p.busy).hubProminentForeground(activeForeground: p.onBusy)
+                .help(reason)
+            } else {
+                headerAndReason
+                    .textSelection(.enabled)
+                    .help(reason.isEmpty ? title : reason)
             }
-            .controlSize(platformControlSize)
-            if isExpanded, !reason.isEmpty {
-                Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                    .padding(.leading, 22)
-                    .padding(.bottom, 2)
-            }
-        }.padding(.horizontal, 16).padding(.vertical, 6).background((inDesktopSidebar && !compact) ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(p.card))
+        } actions: {
+            Button(hub.t("cancel")) {
+                takeoverExpanded = false
+                expandedTakeoverId = nil
+                Task { try? await hub.cancelTakeover(to.id) }
+            }.buttonStyle(.bordered).tint(p.text2)
+            Button(hub.t("resumeShort")) { Task { try? await hub.resolveTakeover(to.id) } }.buttonStyle(.bordered)
+            Button(hub.t("subBotHandleAction")) { router.openDesktop(resolvedTarget, botId: to.botId ?? botId) }.buttonStyle(.borderedProminent).tint(p.busy).hubProminentForeground(activeForeground: p.onBusy)
+        }
+        .controlSize(platformControlSize)
+        .padding(.horizontal, 16).padding(.vertical, 8).background((inDesktopSidebar && !compact) ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(p.card))
     }
     private func bannerRow<L: View, A: View>(label: L, @ViewBuilder actions: () -> A) -> some View {
         HubAdaptiveBannerRow {

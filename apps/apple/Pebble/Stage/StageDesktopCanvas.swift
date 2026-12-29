@@ -434,7 +434,9 @@ struct StageDesktopCanvas: View {
                         let deviceLabel = StageStateOps.resolveTakeoverDeviceName(takeover: to, task: matchedTask, desktopTargets: hub.desktopTargets, nodes: hub.nodes, selfDeviceName: hub.selfDeviceDisplayName)
                         let titleParts = [hub.t("takeoverTitle"), deviceLabel.isEmpty ? nil : deviceLabel, botLabel.isEmpty ? nil : botLabel].compactMap { $0 }
                         let title = titleParts.joined(separator: " · ")
-                        let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let isExpanded = takeoverExpanded && expandedTakeoverId == to.id
+                        let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let isLongReason = StageStateOps.isLongTakeoverReason(reason)
+                        let isExpanded = takeoverExpanded && expandedTakeoverId == to.id
                         let resumeBtn = Button {
                             guard !resolvingTakeover else { return }; resolvingTakeover = true; feedbackCount += 1
                             Task { defer { resolvingTakeover = false }; try? await hub.resolveTakeover(to.id) }
@@ -443,27 +445,43 @@ struct StageDesktopCanvas: View {
                         }.buttonStyle(.borderedProminent)
                         .controlSize(platformControlSize)
                         .tint(p.stageText).hubProminentForeground(disabled: resolvingTakeover, activeForeground: p.stage).disabled(resolvingTakeover)
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(alignment: .center, spacing: 10) {
+                        let headerAndReason = VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .center, spacing: 6) {
+                                Image(systemName: "hand.raised.fill").font(AppFont.font(.secondary)).foregroundStyle(p.busy).accessibilityHidden(true)
+                                Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.stageText).lineLimit(1).minimumScaleFactor(0.85).layoutPriority(1)
+                                if isLongReason {
+                                    Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.stageMute).rotationEffect(.degrees(isExpanded ? 180 : 0)).accessibilityHidden(true)
+                                }
+                            }
+                            if !reason.isEmpty {
+                                Text(reason)
+                                    .font(AppFont.font(.secondary))
+                                    .foregroundStyle(p.stageText)
+                                    .lineLimit(isLongReason && !isExpanded ? 4 : nil)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .multilineTextAlignment(.leading)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        HubAdaptiveBannerRow(spacing: 10) {
+                            if isLongReason {
                                 Button {
-                                    guard !reason.isEmpty else { return }
-                                    withAnimation(.easeOut(duration: 0.18)) { if expandedTakeoverId == to.id { takeoverExpanded.toggle() } else { expandedTakeoverId = to.id; takeoverExpanded = true } }
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        if expandedTakeoverId == to.id { takeoverExpanded.toggle() } else { expandedTakeoverId = to.id; takeoverExpanded = true }
+                                    }
                                 } label: {
-                                    HStack(alignment: .center, spacing: 6) {
-                                        Image(systemName: "hand.raised.fill").font(AppFont.font(.secondary)).foregroundStyle(p.busy).accessibilityHidden(true)
-                                        Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.stageText).lineLimit(1).layoutPriority(1)
-                                        if !isExpanded, !reason.isEmpty { Text("·").font(AppFont.font(.secondary)).foregroundStyle(p.stageMute).accessibilityHidden(true); Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.stageMute).lineLimit(1).truncationMode(.tail) }
-                                        if !reason.isEmpty { Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.stageMute).rotationEffect(.degrees(isExpanded ? 180 : 0)).accessibilityHidden(true) }
-                                    }.frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
+                                    headerAndReason.frame(minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .help(reason.isEmpty ? title : reason)
-                                resumeBtn
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
+                                .help(reason)
+                            } else {
+                                headerAndReason
+                                    .textSelection(.enabled)
+                                    .help(reason.isEmpty ? title : reason)
                             }
-                            if isExpanded, !reason.isEmpty { Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.stageText).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(.leading, 22) }
-                        }.padding(.horizontal, 12).padding(.vertical, 6).background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).environment(\.colorScheme, .dark).padding(.horizontal, 12).padding(.top, 8)
+                        } actions: {
+                            resumeBtn
+                        }.padding(.horizontal, 12).padding(.vertical, 8).background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).environment(\.colorScheme, .dark).padding(.horizontal, 12).padding(.top, 8)
                     }
                     if showAccessibilityBanner { accessibilityBanner.padding(.horizontal, 12).padding(.top, 8) }
                 }.padding(.top, fullscreenSafeInsets.top).padding(.leading, fullscreenSafeInsets.leading).padding(.trailing, fullscreenSafeInsets.trailing)

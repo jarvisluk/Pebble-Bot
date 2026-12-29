@@ -59,6 +59,53 @@ enum DesktopFullscreenTests {
         expectEqual(pres.id, "forge:med_1798431373886_a8c99891.html", "fullscreen preview id")
         expectEqual(pres.title, "pebble-chat-motion-preview.html", "fullscreen preview title")
         expectEqual(pres.url, "/api/media/med_1798431373886_a8c99891.html", "fullscreen preview url")
+        // ChatCardAction payload Codable/Hashable + takeover_open_desktop target normalization
+        let cardActionJSON = Data("""
+        {"id":"open_desktop","label":"Take over","style":"primary","kind":"takeover_open_desktop","payload":{"target":"local","originHostId":"predator-a0c1","botId":"ops","takeoverId":"to_99","taskId":"tsk_split"}}
+        """.utf8)
+        let decodedAction = try! JSONDecoder().decode(ChatCardAction.self, from: cardActionJSON)
+        expectEqual(decodedAction.kind, "takeover_open_desktop", "action kind decoded")
+        expectEqual(decodedAction.payload?["target"]?.stringValue, "local", "payload target decoded")
+        expectEqual(decodedAction.payload?["originHostId"]?.stringValue, "predator-a0c1", "payload originHostId decoded")
+        expectEqual(decodedAction.payload?["botId"]?.stringValue, "ops", "payload botId decoded")
+        expectEqual(decodedAction.payload?["takeoverId"]?.stringValue, "to_99", "payload takeoverId decoded")
+        expectEqual(decodedAction.payload?["taskId"]?.stringValue, "tsk_split", "payload taskId decoded")
+        let legacyAction = try! JSONDecoder().decode(ChatCardAction.self, from: Data(#"{"id":"ok","label":"OK"}"#.utf8))
+        expectEqual(legacyAction.payload == nil, true, "legacy action without payload decodes cleanly")
+        expectEqual(Set([decodedAction, legacyAction]).count, 2, "ChatCardAction remains Hashable")
+        expectEqual(
+            StageStateOps.resolveTakeoverActionTarget(payload: decodedAction.payload, desktopTargets: desktopTargets, selfHostId: "mac-mini"),
+            "host:predator-a0c1",
+            "local target with remote originHostId resolves to matched remote desktopTarget id"
+        )
+        expectEqual(
+            StageStateOps.resolveTakeoverActionTarget(payload: decodedAction.payload, desktopTargets: [], selfHostId: "mac-mini"),
+            "host:predator-a0c1",
+            "local target with remote originHostId falls back to host:<originHostId>"
+        )
+        expectEqual(
+            StageStateOps.resolveTakeoverActionTarget(payload: ["target": .string("local"), "originHostId": .string("mac-mini")], desktopTargets: [], selfHostId: "mac-mini"),
+            "local",
+            "local target with self originHostId stays local"
+        )
+        expectEqual(
+            StageStateOps.resolveTakeoverActionTarget(payload: ["target": .string("local"), "deviceId": .string("luks-macbook-pro"), "originHostId": .string("mac-mini")], desktopTargets: desktopTargets, selfHostId: "mac-mini"),
+            "luks-macbook-pro",
+            "non-local deviceId takes precedence over local target and originHostId"
+        )
+        expectEqual(
+            StageStateOps.resolveTakeoverActionTarget(payload: ["target": .string("local:virtual:1"), "originHostId": .string("predator-a0c1")], desktopTargets: desktopTargets, selfHostId: "mac-mini"),
+            "host:predator-a0c1:virtual:1",
+            "remote local:virtual target rewrites host prefix using originHostId"
+        )
+        expectEqual(
+            StageStateOps.resolveTakeoverPayloadDeviceName(payload: decodedAction.payload, desktopTargets: desktopTargets, nodes: nodes, selfDeviceName: "Mac mini", selfHostId: "mac-mini"),
+            "Predator",
+            "payload device name resolves through desktopTargets"
+        )
+        expectEqual(StageStateOps.isLongTakeoverReason("Complete 2FA verification in Chrome and click Resume."), false, "typical 1-3 line takeover reason is not collapsed")
+        expectEqual(StageStateOps.isLongTakeoverReason(String(repeating: "a", count: 161)), true, "essay >160 chars enables expand toggle")
+        expectEqual(StageStateOps.isLongTakeoverReason("line1\nline2\nline3\nline4"), true, "multi-paragraph >=3 newlines enables expand toggle")
         if failed > 0 { fputs("DesktopFullscreenTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }; print("DesktopFullscreenTests: \(passed) passed, 0 failed")
     }
 }

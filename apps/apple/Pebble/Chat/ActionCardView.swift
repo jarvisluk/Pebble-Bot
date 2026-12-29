@@ -1,7 +1,68 @@
 import SwiftUI
 struct ActionCardView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var card: ChatCard; var botId: String = ""; var inSidebar: Bool = false; @State private var selectedOpt: String = ""; @State private var draftValues: [String: JSONValue] = [:]; @State private var submittingActionID: String? = nil; @State private var localError: String = ""; @State private var selectSeq: Int = 0; @State private var confirmSeq: Int = 0; @State private var errorSeq: Int = 0; private var options: [ChatCardOption] { card.options ?? [] }; private var fields: [ChatCardField] { card.fields ?? [] }; private var settingsItems: [ChatCardSetting] { card.settings ?? [] }; private var actions: [ChatCardAction] { card.actions ?? [] }; private var isSettingsCard: Bool { card.kind == "settings" || !settingsItems.isEmpty }
-    private var effectiveSelectedOpt: String { if !selectedOpt.isEmpty { return selectedOpt }; if let explicit = card.selectedOption, !explicit.isEmpty { return explicit }; return options.first?.id ?? "" }; private var isTerminal: Bool { card.status == "confirmed" || card.status == "dismissed" }; private var effectiveError: String { if !localError.isEmpty { return localError }; if card.status == "failed" { return card.errorText ?? "" }; return "" }
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var card: ChatCard; var botId: String = ""; var inSidebar: Bool = false; @State private var selectedOpt: String = ""; @State private var draftValues: [String: JSONValue] = [:]; @State private var submittingActionID: String? = nil; @State private var localError: String = ""; @State private var selectSeq: Int = 0; @State private var confirmSeq: Int = 0; @State private var errorSeq: Int = 0; private var options: [ChatCardOption] { card.options ?? [] }; private var fields: [ChatCardField] { card.fields ?? [] }; private var settingsItems: [ChatCardSetting] { card.settings ?? [] }; private var actions: [ChatCardAction] { card.actions ?? [] }; private var isSettingsCard: Bool { card.kind == "settings" || !settingsItems.isEmpty }
+    private var isVaultAutoReused: Bool { card.kind == "secret_receipt" && card.code == "vault_auto_reused" }
+    private var isTakeoverProgress: Bool { card.code == "takeover_progress" }
+    private var takeoverOpenAction: ChatCardAction? { actions.first(where: { $0.kind == "takeover_open_desktop" }) }
+    private var effectiveSelectedOpt: String { if !selectedOpt.isEmpty { return selectedOpt }; if let explicit = card.selectedOption, !explicit.isEmpty { return explicit }; return options.first?.id ?? "" }
+    private var isTerminal: Bool {
+        if card.status == "confirmed" || card.status == "dismissed" { return true }
+        if isTakeoverProgress {
+            switch card.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "resolved", "revoked", "superseded", "cancelled", "canceled": return true
+            default: return false
+            }
+        }
+        return false
+    }
+    private var effectiveError: String { if !localError.isEmpty { return localError }; if card.status == "failed" { return card.errorText ?? "" }; return "" }
+    private func matchedTakeoverContext(for act: ChatCardAction) -> (takeover: TakeoverRequest?, task: BotTask?, effectiveBotId: String?) {
+        let payload = act.payload
+        let takeoverId = payload?["takeoverId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let payloadTaskId = payload?["taskId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let taskId = !payloadTaskId.isEmpty ? payloadTaskId : (card.taskId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let payloadBotId = payload?["botId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let effectiveBotId = !payloadBotId.isEmpty ? payloadBotId : (botId.isEmpty ? nil : botId)
+        let matchedTakeover: TakeoverRequest? = {
+            if !takeoverId.isEmpty, let byId = hub.takeovers.first(where: { $0.id == takeoverId }) { return byId }
+            if !taskId.isEmpty, let byTask = hub.takeovers.first(where: { $0.taskId == taskId }) { return byTask }
+            return nil
+        }()
+        let matchedTask: BotTask? = {
+            guard !taskId.isEmpty else { return nil }
+            if let bid = effectiveBotId, let tk = hub.task(for: taskId, botId: bid) { return tk }
+            return hub.tasks.values.joined().first(where: { $0.id == taskId })
+        }()
+        return (matchedTakeover, matchedTask, effectiveBotId)
+    }
+    private var takeoverDeviceLabel: String {
+        if let fieldDev = fields.first(where: { $0.label.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("Device") == .orderedSame })?.value.trimmingCharacters(in: .whitespacesAndNewlines), !fieldDev.isEmpty {
+            return fieldDev
+        }
+        if let rawBadge = card.badge?.trimmingCharacters(in: .whitespacesAndNewlines), !rawBadge.isEmpty {
+            let localizedBadge = hub.t("cardTakeoverBadge")
+            if rawBadge.caseInsensitiveCompare("Takeover") != .orderedSame && rawBadge != localizedBadge {
+                if rawBadge.lowercased().hasPrefix("takeover · ") {
+                    let rest = String(rawBadge.dropFirst("takeover · ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !rest.isEmpty { return rest }
+                }
+                return rawBadge
+            }
+        }
+        if let openAct = takeoverOpenAction {
+            let ctx = matchedTakeoverContext(for: openAct)
+            return StageStateOps.resolveTakeoverPayloadDeviceName(
+                payload: openAct.payload,
+                takeover: ctx.takeover,
+                task: ctx.task,
+                desktopTargets: hub.desktopTargets,
+                nodes: hub.nodes,
+                selfDeviceName: hub.selfDeviceDisplayName,
+                selfHostId: hub.serverInfo?.hostId ?? ""
+            )
+        }
+        return ""
+    }
     private var sysCardCopy: (badge: String?, title: String, description: String?, isWarn: Bool) {
         switch card.code {
         case "task_stalled":
@@ -10,6 +71,10 @@ struct ActionCardView: View {
             return (hub.t("cardTaskRecoveryConfirmBadge"), hub.t("cardTaskRecoveryConfirmTitle"), hub.t("cardTaskRecoveryConfirmDesc"), true)
         case "task_recovery_offline":
             return (hub.t("cardTaskRecoveryOfflineBadge"), hub.t("cardTaskRecoveryOfflineTitle"), hub.t("cardTaskRecoveryOfflineDesc"), true)
+        case "takeover_progress":
+            let dev = takeoverDeviceLabel
+            let badge = dev.isEmpty ? hub.t("cardTakeoverBadge") : "\(hub.t("cardTakeoverBadge")) · \(dev)"
+            return (badge, hub.t("cardTakeoverTitle"), card.description, true)
         default:
             let rawBadge = card.badge?.trimmingCharacters(in: .whitespacesAndNewlines)
             return ((rawBadge?.isEmpty == false) ? rawBadge : nil, card.title, card.description, false)
@@ -18,12 +83,91 @@ struct ActionCardView: View {
     private var explicitBadge: String? { sysCardCopy.badge }
     private var displayTitle: String { sysCardCopy.title }
     private var displayDescription: String? { sysCardCopy.description }
+    private var vaultAutoReceiptText: String {
+        let summary = (card.resultSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let vaultName = summary.isEmpty ? card.title.trimmingCharacters(in: .whitespacesAndNewlines) : summary
+        return hub.t("secretReceiptVaultAuto", ["name": vaultName])
+    }
+    private var accessibilityCardLabel: String {
+        if isVaultAutoReused { return vaultAutoReceiptText }
+        if isTakeoverProgress { return displayTitle }
+        return card.title
+    }
+    private var takeoverTerminalStatus: (key: String, positive: Bool) {
+        let actionId = (card.resolvedActionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let status = card.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for candidate in [actionId, status] where !candidate.isEmpty {
+            switch candidate {
+            case "resolved", "resume", "resumed":
+                return ("cardTakeoverResolved", true)
+            case "revoked":
+                return ("cardTakeoverRevoked", false)
+            case "superseded":
+                return ("cardTakeoverSuperseded", false)
+            case "cancelled", "canceled", "cancel":
+                return ("cardTakeoverCancelled", false)
+            default:
+                continue
+            }
+        }
+        return status == "confirmed" ? ("cardTakeoverResolved", true) : ("cardTakeoverCancelled", false)
+    }
     private var eyebrowText: String? { let alias = (card.taskAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let origin = !alias.isEmpty ? "@\(alias)" : (card.taskTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let parts = [origin.isEmpty ? nil : origin, explicitBadge].compactMap { $0 }; return parts.isEmpty ? nil : parts.joined(separator: " · ") }; private var botPalette: BotPalette { let idx = hub.botIndex(for: botId) ?? 0; let botObj = hub.bot(for: botId); return p.bot(botId, idx, custom: botObj?.color) }
-    private var terminalDetail: String? { guard card.status == "confirmed" else { return nil }; if !settingsItems.isEmpty { let formatted = formatAppliedCardSettingsSummary(settingsItems, hub: hub); if !formatted.isEmpty { return formatted } }; let raw = (card.resultSummary ?? card.resolvedLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return raw.isEmpty ? nil : raw }; private func resolvedActionLabel(_ act: ChatCardAction) -> String { let lbl = act.label.trimmingCharacters(in: .whitespacesAndNewlines); if act.kind == "apply_settings" && lbl == "Apply" { return hub.t("cardApplyAction") }; if act.kind == "dismiss" && lbl == "Dismiss" { return hub.t("cardDismissAction") }; if act.kind == "task_keep_waiting" { return hub.t("taskActionKeepWaiting") }; if act.kind == "task_cancel" { return hub.t("taskActionStop") }; if act.kind == "task_redispatch" { return hub.t("taskActionRedispatch") }; if act.kind == "task_resume" { return hub.t("taskActionResume") }; return lbl }; private func resolvedFieldLabel(_ raw: String) -> String { guard let code = card.code, !code.isEmpty else { return raw }; switch raw.trimmingCharacters(in: .whitespacesAndNewlines) { case "Task": return hub.t("cardFieldTask"); case "Silent": return hub.t("cardFieldSilent"); case "Last action": return hub.t("cardFieldLastAction"); case "Reason": return hub.t("cardFieldReason"); case "Progress", "Summary": return hub.t("cardFieldProgress"); case "Device": return hub.t("cardFieldDevice"); default: return raw } }
+    private var terminalDetail: String? {
+        if isTakeoverProgress {
+            let summary = (card.resultSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !summary.isEmpty { return summary }
+            let desc = (card.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return desc.isEmpty ? nil : desc
+        }
+        guard card.status == "confirmed" else { return nil }
+        if !settingsItems.isEmpty { let formatted = formatAppliedCardSettingsSummary(settingsItems, hub: hub); if !formatted.isEmpty { return formatted } }
+        let raw = (card.resultSummary ?? card.resolvedLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? nil : raw
+    }
+    private func resolvedActionLabel(_ act: ChatCardAction) -> String {
+        let lbl = act.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if act.kind == "takeover_open_desktop" { return hub.t("cardTakeoverOpenAction") }
+        if act.kind == "apply_settings" && lbl == "Apply" { return hub.t("cardApplyAction") }
+        if act.kind == "dismiss" && lbl == "Dismiss" { return hub.t("cardDismissAction") }
+        if act.kind == "task_keep_waiting" { return hub.t("taskActionKeepWaiting") }
+        if act.kind == "task_cancel" { return hub.t("taskActionStop") }
+        if act.kind == "task_redispatch" { return hub.t("taskActionRedispatch") }
+        if act.kind == "task_resume" { return hub.t("taskActionResume") }
+        return lbl
+    }
+    private func resolvedFieldLabel(_ raw: String) -> String {
+        guard let code = card.code, !code.isEmpty else { return raw }
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "Task": return hub.t("cardFieldTask")
+        case "Silent": return hub.t("cardFieldSilent")
+        case "Last action": return hub.t("cardFieldLastAction")
+        case "Reason": return hub.t("cardFieldReason")
+        case "Progress", "Summary": return hub.t("cardFieldProgress")
+        case "Device": return hub.t("cardFieldDevice")
+        case "App": return hub.t("cardFieldApp")
+        default: return raw
+        }
+    }
     var body: some View {
         let pal = botPalette; let cardSurface = p.card
         Group {
-            if card.kind == "secret_receipt" {
+            if isVaultAutoReused {
+                let alias = (card.taskAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let origin = !alias.isEmpty ? "@\(alias)" : (card.taskTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "key.fill").font(AppFont.font(.caption)).foregroundStyle(p.mute).accessibilityHidden(true)
+                    Text(vaultAutoReceiptText).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true)
+                    if !origin.isEmpty {
+                        Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute).accessibilityHidden(true)
+                        Text(origin).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading)
+            } else if card.kind == "secret_receipt" {
                 let saved = card.resolvedActionId == "saved"
                 let receiptKey: String = {
                     switch card.resolvedActionId { case "saved": return "secretReceiptSaved"; case "declined": return "secretReceiptDeclined"; case "takeover_requested": return "secretReceiptTakeover"; case "timed_out": return "secretReceiptTimedOut"; default: return "secretReceiptCancelled" }
@@ -36,22 +180,36 @@ struct ActionCardView: View {
                     Text(hub.t(receiptKey)).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(saved ? p.sageInk : p.mute).fixedSize()
                 }.padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading).background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             } else if isTerminal {
-                let confirmed = card.status == "confirmed"
-                let statusKey = confirmed
-                    ? (isSettingsCard ? "cardStatusApplied" : "cardStatusConfirmed")
-                    : "cardStatusDismissed"
-                VStack(alignment: .leading, spacing: 3) {
+                let resolvedStatus: (key: String, positive: Bool) = isTakeoverProgress
+                    ? takeoverTerminalStatus
+                    : (key: card.status == "confirmed"
+                        ? (isSettingsCard ? "cardStatusApplied" : "cardStatusConfirmed")
+                        : "cardStatusDismissed",
+                       positive: card.status == "confirmed")
+                VStack(alignment: .leading, spacing: 4) {
+                    if isTakeoverProgress, let eyebrow = eyebrowText {
+                        Text(eyebrow).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute)
+                    }
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Circle().fill(confirmed ? p.sageInk : p.mute).frame(width: 6, height: 6).accessibilityHidden(true)
+                        Circle().fill(resolvedStatus.positive ? p.sageInk : p.mute).frame(width: 6, height: 6).accessibilityHidden(true)
                         Text(displayTitle).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
-                        Text(hub.t(statusKey)).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(confirmed ? p.sageInk : p.mute).fixedSize().padding(.leading, 4)
+                        if isTakeoverProgress { Spacer(minLength: 4) }
+                        Text(hub.t(resolvedStatus.key)).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(resolvedStatus.positive ? p.sageInk : p.mute).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true).padding(.leading, isTakeoverProgress ? 0 : 4)
                     }
                     if let detail = terminalDetail { Text(detail).font(AppFont.font(.caption)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).padding(.leading, 14) }
                 }.padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading).background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             } else {
                 let isWarn = sysCardCopy.isWarn
+                let cardFill = (isWarn && !isTakeoverProgress) ? p.busy.opacity(p.dark ? 0.14 : 0.08) : cardSurface
                 VStack(alignment: .leading, spacing: 8) {
-                    if let eyebrow = eyebrowText { Text(eyebrow).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(isWarn ? p.busyInk : p.mute) }
+                    if let eyebrow = eyebrowText {
+                        HStack(alignment: .center, spacing: 5) {
+                            if isTakeoverProgress {
+                                Image(systemName: "hand.raised.fill").font(AppFont.font(.caption)).foregroundStyle(p.busyInk).accessibilityHidden(true)
+                            }
+                            Text(eyebrow).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(isWarn ? p.busyInk : p.mute)
+                        }
+                    }
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(displayTitle).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
                         if card.status == "failed" {
@@ -62,7 +220,9 @@ struct ActionCardView: View {
                             }
                         }
                     }
-                    if let desc = displayDescription, !desc.isEmpty { Text(desc).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true) }
+                    if let desc = displayDescription, !desc.isEmpty {
+                        Text(desc).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
                     if !fields.isEmpty {
                         VStack(spacing: 0) {
                             Rectangle().fill(p.s2).frame(height: 0.5)
@@ -72,7 +232,7 @@ struct ActionCardView: View {
                                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                                         Text(resolvedFieldLabel(field.label)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                                         Spacer(minLength: 8)
-                                        Text(field.value).font(field.mono == true ? AppFont.font(.caption, design: .monospaced) : AppFont.font(.caption)).foregroundStyle(field.mono == true ? p.text : p.text2).multilineTextAlignment(.trailing)
+                                        Text(field.value).font(field.mono == true ? AppFont.font(.caption, design: .monospaced) : AppFont.font(.caption)).foregroundStyle(field.mono == true ? p.text : p.text2).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
                                     }
                                 }
                             }.padding(.vertical, 6)
@@ -134,23 +294,53 @@ struct ActionCardView: View {
                             FlowLayout(spacing: 6) { actionButtons(pal: pal) }
                         }.padding(.top, 2)
                     }
-                }.padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: inSidebar ? .infinity : 420, alignment: .leading).background(isWarn ? p.busy.opacity(p.dark ? 0.14 : 0.08) : cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(isWarn ? p.busy.opacity(0.45) : Color.clear, lineWidth: 0.75))
+                }.padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: inSidebar ? .infinity : 420, alignment: .leading).background(cardFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(isWarn ? p.busy.opacity(0.45) : Color.clear, lineWidth: 0.75))
             }
-        }.onAppear { if selectedOpt.isEmpty { selectedOpt = card.selectedOption ?? options.first?.id ?? "" }; if draftValues.isEmpty && !settingsItems.isEmpty { draftValues = buildInitialCardSettingValues(settingsItems) } }.onChange(of: card.id) { _, _ in selectedOpt = card.selectedOption ?? options.first?.id ?? ""; draftValues = buildInitialCardSettingValues(settingsItems); localError = "" }.onChange(of: card.selectedOption) { _, next in if let next, !next.isEmpty { selectedOpt = next } }.onChange(of: card.status) { _, _ in localError = "" }.sensoryFeedback(.selection, trigger: selectSeq).sensoryFeedback(.impact(weight: .light), trigger: confirmSeq).sensoryFeedback(.error, trigger: errorSeq).accessibilityElement(children: .contain).accessibilityLabel(card.title)
+        }.onAppear { if selectedOpt.isEmpty { selectedOpt = card.selectedOption ?? options.first?.id ?? "" }; if draftValues.isEmpty && !settingsItems.isEmpty { draftValues = buildInitialCardSettingValues(settingsItems) } }.onChange(of: card.id) { _, _ in selectedOpt = card.selectedOption ?? options.first?.id ?? ""; draftValues = buildInitialCardSettingValues(settingsItems); localError = "" }.onChange(of: card.selectedOption) { _, next in if let next, !next.isEmpty { selectedOpt = next } }.onChange(of: card.status) { _, _ in localError = "" }.sensoryFeedback(.selection, trigger: selectSeq).sensoryFeedback(.impact(weight: .light), trigger: confirmSeq).sensoryFeedback(.error, trigger: errorSeq).accessibilityElement(children: .contain).accessibilityLabel(accessibilityCardLabel)
     }
     @ViewBuilder private func actionButtons(pal: BotPalette) -> some View {
         let busy = submittingActionID != nil
         ForEach(actions) { act in
             let isThisBusy = submittingActionID == act.id; let label = isThisBusy ? hub.t("cardSubmitting") : resolvedActionLabel(act)
-            switch act.style {
-            case "primary":
+            if act.kind == "takeover_open_desktop" {
                 Button(label) { triggerAction(act) }
-                .buttonStyle(.borderedProminent).tint(pal.accent).hubProminentForeground(disabled: busy, activeForeground: pal.text).controlSize(platformControlSize)
+                .buttonStyle(.borderedProminent).tint(p.busy).hubProminentForeground(disabled: busy, activeForeground: p.onBusy).controlSize(platformControlSize)
                 .disabled(busy)
-            case "danger": Button { triggerAction(act) } label: { Text(label).font(AppFont.font(.secondary, weight: .medium)).padding(.horizontal, 6).frame(minHeight: platformIsTouch ? platformMinHitTarget : 0) }.buttonStyle(.borderless).foregroundStyle(p.danger).disabled(busy)
-            default: Button { triggerAction(act) } label: { Text(label).font(AppFont.font(.secondary, weight: .medium)).padding(.horizontal, 6).frame(minHeight: platformIsTouch ? platformMinHitTarget : 0) }.buttonStyle(.borderless).foregroundStyle(p.text2).disabled(busy)
+            } else {
+                switch act.style {
+                case "primary":
+                    Button(label) { triggerAction(act) }
+                    .buttonStyle(.borderedProminent).tint(pal.accent).hubProminentForeground(disabled: busy, activeForeground: pal.text).controlSize(platformControlSize)
+                    .disabled(busy)
+                case "danger": Button { triggerAction(act) } label: { Text(label).font(AppFont.font(.secondary, weight: .medium)).padding(.horizontal, 6).frame(minHeight: platformIsTouch ? platformMinHitTarget : 0) }.buttonStyle(.borderless).foregroundStyle(p.danger).disabled(busy)
+                default: Button { triggerAction(act) } label: { Text(label).font(AppFont.font(.secondary, weight: .medium)).padding(.horizontal, 6).frame(minHeight: platformIsTouch ? platformMinHitTarget : 0) }.buttonStyle(.borderless).foregroundStyle(p.text2).disabled(busy)
+                }
             }
         }
     }
-    private func triggerAction(_ act: ChatCardAction) { guard submittingActionID == nil else { return }; localError = ""; submittingActionID = act.id; if act.kind != "dismiss" { confirmSeq += 1 }; let chosenOpt = options.isEmpty ? nil : effectiveSelectedOpt; let payloadValues: [String: JSONValue]? = (act.kind == "apply_settings" && !settingsItems.isEmpty) ? draftValues : nil; Task { defer { submittingActionID = nil }; do { try await hub.respondCard(cardID: card.id, actionID: act.id, selectedOption: chosenOpt, values: payloadValues) } catch { localError = error.localizedDescription; errorSeq += 1 } } }
+    private func openTakeoverDesktop(for act: ChatCardAction) {
+        let ctx = matchedTakeoverContext(for: act)
+        let resolvedTarget = StageStateOps.resolveTakeoverActionTarget(
+            payload: act.payload,
+            takeover: ctx.takeover,
+            task: ctx.task,
+            desktopTargets: hub.desktopTargets,
+            selfHostId: hub.serverInfo?.hostId ?? ""
+        )
+        router.openDesktop(resolvedTarget, botId: ctx.effectiveBotId)
+    }
+    private func triggerAction(_ act: ChatCardAction) {
+        if act.kind == "takeover_open_desktop" {
+            confirmSeq += 1
+            openTakeoverDesktop(for: act)
+            return
+        }
+        guard submittingActionID == nil else { return }
+        localError = ""
+        submittingActionID = act.id
+        if act.kind != "dismiss" { confirmSeq += 1 }
+        let chosenOpt = options.isEmpty ? nil : effectiveSelectedOpt
+        let payloadValues: [String: JSONValue]? = (act.kind == "apply_settings" && !settingsItems.isEmpty) ? draftValues : nil
+        Task { defer { submittingActionID = nil }; do { try await hub.respondCard(cardID: card.id, actionID: act.id, selectedOption: chosenOpt, values: payloadValues) } catch { localError = error.localizedDescription; errorSeq += 1 } }
+    }
 }
