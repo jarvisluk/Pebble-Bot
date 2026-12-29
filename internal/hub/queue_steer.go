@@ -549,7 +549,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	if opts.rotateBeforeTurn {
 		reqMode = DeliveryModeQueue
 	}
-	slash := isSlashPrompt(prompt)
+	slash := opts.ForwardedFrom == nil && isSlashPrompt(prompt)
 	if wantsSteer := !withResp && !isSyntheticCompactSource(opts) && !slash && !opts.rotateBeforeTurn && reqMode == DeliveryModeSteer; wantsSteer && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() && !lane.isStreamingFinalProse() {
 		if h.botSupportsSteer(laneBot) {
 			steerAtts := atts
@@ -783,6 +783,13 @@ func (h *Hub) UpdateBotQueueItem(botID string, itemID int64, text string) (state
 	if target.job.prompt = text; strings.TrimSpace(target.job.opts.displayText) != "" {
 		target.job.opts.displayText = text
 	}
+	if target.job.opts.ForwardedFrom != nil && target.job.opts.ForwardedFrom.HasPayload {
+		cp := cloneForwardedFrom(target.job.opts.ForwardedFrom)
+		cp.HasPayload = false
+		cp.Text = ""
+		cp.Comment = ""
+		target.job.opts.ForwardedFrom = cp
+	}
 	persisted, payload, item := target.persisted, encodeBotQueuePayload(botQueuePayload{Prompt: target.job.prompt, DisplayText: target.job.opts.displayText, Source: target.job.opts.Source, FromBotID: target.job.opts.FromBotID, Hop: target.job.opts.Hop, NotifyUser: target.job.opts.NotifyUser, ClientMsgID: target.job.opts.ClientMsgID, Media: target.media, Attachments: target.job.attachments, Stage: target.job.opts.Stage, ReplyTo: cloneReplyTo(target.job.opts.ReplyTo), ForwardedFrom: cloneForwardedFrom(target.job.opts.ForwardedFrom), RotateBeforeTurn: target.job.opts.rotateBeforeTurn}), target.toQueuedItem()
 	lane.queueMu.Unlock()
 	if persisted && h.store != nil {
@@ -817,7 +824,7 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 		lane.queueMu.Unlock()
 		return SendReceipt{}, ErrQueueItemNotFound
 	}
-	slash := isSlashPrompt(target.job.prompt)
+	slash := target.job.opts.ForwardedFrom == nil && isSlashPrompt(target.job.prompt)
 	if canTrySteer := !slash && !target.job.opts.rotateBeforeTurn && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() && !lane.isStreamingFinalProse() && h.botSupportsSteer(laneBot); !canTrySteer {
 		target.priority, target.mode = state.DeliveryPriorityFront, state.DeliveryModeQueuedFront
 		sort.SliceStable(

@@ -116,6 +116,10 @@ func TestSyncMessageClientMsgIDOriginHostAndRandomIDs(t *testing.T) {
 			Role:       "assistant",
 			SenderName: "Ops Bot",
 			CreatedAt:  "2026-12-28T01:02:03Z",
+			Text:       "## Deployment checklist\nVerify migrations",
+			MediaIDs:   []string{"med_fwd_1"},
+			Comment:    "Please execute tonight",
+			HasPayload: true,
 		},
 	})
 	tbMust(t, err)
@@ -124,7 +128,7 @@ func TestSyncMessageClientMsgIDOriginHostAndRandomIDs(t *testing.T) {
 	}
 	exported, _, err := s1.ExportMessagesSince(0, 10)
 	tbFailIf(t, err != nil || len(exported) != 1, "ExportMessagesSince: len=%d err=%v", len(exported), err)
-	tbFailIf(t, exported[0].ClientMsgID != "cli-req-99" || exported[0].OriginHost != "host-macbook" || !strings.Contains(exported[0].ReplyToJSON, "msg_target_1") || !strings.Contains(exported[0].ForwardedFromJSON, "msg_src_42"), "expected client_msg_id, origin_host, reply_to_json, and forwarded_from_json exported, got %+v", exported[0])
+	tbFailIf(t, exported[0].ClientMsgID != "cli-req-99" || exported[0].OriginHost != "host-macbook" || !strings.Contains(exported[0].ReplyToJSON, "msg_target_1") || !strings.Contains(exported[0].ForwardedFromJSON, "msg_src_42") || !strings.Contains(exported[0].ForwardedFromJSON, `"hasPayload":true`), "expected client_msg_id, origin_host, reply_to_json, and v2 forwarded_from_json exported, got %+v", exported[0])
 	ins, err := s2.ImportMessages(exported)
 	tbFailIf(t, err != nil || ins != 1, "ImportMessages: ins=%d err=%v", ins, err)
 	if foundUID, ok := s2.FindMessageByClientMsgID("dev", "cli-req-99"); !ok || foundUID != msg.ID {
@@ -133,7 +137,39 @@ func TestSyncMessageClientMsgIDOriginHostAndRandomIDs(t *testing.T) {
 	listed, err := s2.ListMessages("dev", 10)
 	tbFailIf(t, err != nil || len(listed) != 1 || listed[0].ClientMsgID != "cli-req-99" || listed[0].OriginHost != "host-macbook", "ListMessages lost client_msg_id/origin_host: %+v err=%v", listed, err)
 	tbFailIf(t, listed[0].ReplyTo == nil || listed[0].ReplyTo.MessageID != "msg_target_1" || listed[0].ReplyTo.Quote != "quoted span", "ListMessages lost replyTo: %+v", listed[0].ReplyTo)
-	tbFailIf(t, listed[0].ForwardedFrom == nil || listed[0].ForwardedFrom.BotID != "ops" || listed[0].ForwardedFrom.BotName != "Ops Bot" || listed[0].ForwardedFrom.MessageID != "msg_src_42" || listed[0].ForwardedFrom.Role != "assistant", "ListMessages lost forwardedFrom: %+v", listed[0].ForwardedFrom)
+	tbFailIf(t, listed[0].ForwardedFrom == nil || listed[0].ForwardedFrom.BotID != "ops" || listed[0].ForwardedFrom.BotName != "Ops Bot" || listed[0].ForwardedFrom.MessageID != "msg_src_42" || listed[0].ForwardedFrom.Role != "assistant" || !listed[0].ForwardedFrom.HasPayload || listed[0].ForwardedFrom.Text != "## Deployment checklist\nVerify migrations" || listed[0].ForwardedFrom.Comment != "Please execute tonight" || len(listed[0].ForwardedFrom.MediaIDs) != 1 || listed[0].ForwardedFrom.MediaIDs[0] != "med_fwd_1", "ListMessages lost v2 forwardedFrom: %+v", listed[0].ForwardedFrom)
+
+	// EventLog bridge round-trip preserves v2 forwardedFrom
+	evRow := chatMessageToSyncRow(listed[0])
+	evMsg := evRow.ToChatMessage()
+	tbFailIf(t, evMsg.ForwardedFrom == nil || !evMsg.ForwardedFrom.HasPayload || evMsg.ForwardedFrom.Comment != "Please execute tonight" || evMsg.ForwardedFrom.Text != "## Deployment checklist\nVerify migrations" || len(evMsg.ForwardedFrom.MediaIDs) != 1 || evMsg.ForwardedFrom.MediaIDs[0] != "med_fwd_1", "EventLog bridge lost v2 forwardedFrom: %+v", evMsg.ForwardedFrom)
+
+	// Backward compatibility: legacy v1 forwarded_from_json (no hasPayload/text/comment/mediaIds)
+	legacyDecoded := decodeForwardedFromJSON(`{"botId":"ops","botName":"Ops Bot","messageId":"msg_v1","role":"assistant","senderName":"Ops Bot","createdAt":"2026-12-20T00:00:00Z"}`)
+	tbFailIf(t, legacyDecoded == nil || legacyDecoded.BotID != "ops" || legacyDecoded.MessageID != "msg_v1" || legacyDecoded.HasPayload || legacyDecoded.Text != "" || legacyDecoded.Comment != "" || len(legacyDecoded.MediaIDs) != 0, "unexpected legacy v1 decode: %+v", legacyDecoded)
+
+	// FTS5 message search finds both user comment and forwarded body via readable fallback text
+	sess, err := s2.EnsureActiveSession("dev", "codex", "o3")
+	tbMust(t, err)
+	_, err = s2.AppendMessage(ChatMessage{
+		BotID:     "dev",
+		SessionID: sess.ID,
+		Role:      "user",
+		Text:      "UrgentCheckKeyword\n\nOriginalForwardedKeyword",
+		ForwardedFrom: &MessageForwardedFrom{
+			BotID:      "ops",
+			MessageID:  "msg_search_1",
+			Role:       "assistant",
+			Text:       "OriginalForwardedKeyword",
+			Comment:    "UrgentCheckKeyword",
+			HasPayload: true,
+		},
+	})
+	tbMust(t, err)
+	hitComment, err := s2.SearchHistory(HistorySearchOptions{BotID: "dev", Query: "UrgentCheckKeyword"})
+	tbFailIf(t, err != nil || hitComment == nil || len(hitComment.Hits) == 0, "SearchHistory failed to match forward comment: res=%+v err=%v", hitComment, err)
+	hitBody, err := s2.SearchHistory(HistorySearchOptions{BotID: "dev", Query: "OriginalForwardedKeyword"})
+	tbFailIf(t, err != nil || hitBody == nil || len(hitBody.Hits) == 0, "SearchHistory failed to match forwarded body: res=%+v err=%v", hitBody, err)
 	if rr := tbVal(s1.RecordRoutineRun(RoutineRun{BotID: "dev", RoutineID: "r1"}))(t); !strings.HasPrefix(rr.ID, "run_") || len(strings.Split(rr.ID, "_")) < 4 {
 		t.Fatalf("expected random suffix on generated routine run ID, got %q", rr.ID)
 	}

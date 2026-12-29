@@ -91,10 +91,10 @@ func TestForwardMessagePlainTextAndWithNote(t *testing.T) {
 		Source:      "web",
 	})
 	tbMust(t, err)
-	tbFailIf(t, prep1.ForwardedFrom == nil || prep1.ForwardedFrom.BotID != "alpha" || prep1.ForwardedFrom.BotName != "Alpha Analyst" || prep1.ForwardedFrom.MessageID != srcAssistant.ID || prep1.ForwardedFrom.Role != "assistant", "unexpected forwardedFrom: %+v", prep1.ForwardedFrom)
+	tbFailIf(t, prep1.ForwardedFrom == nil || prep1.ForwardedFrom.BotID != "alpha" || prep1.ForwardedFrom.BotName != "Alpha Analyst" || prep1.ForwardedFrom.MessageID != srcAssistant.ID || prep1.ForwardedFrom.Role != "assistant" || !prep1.ForwardedFrom.HasPayload || prep1.ForwardedFrom.Text != "Quarterly revenue grew 18% YoY." || prep1.ForwardedFrom.Comment != "" || prep1.ForwardedFrom.CreatedAt != srcAssistant.CreatedAt, "unexpected forwardedFrom: %+v", prep1.ForwardedFrom)
 
-	// 2. User message with optional note
-	_, _, err = h.ForwardMessage(context.Background(), ForwardMessageRequest{
+	// 2. User message with optional note (single turn)
+	prep2, _, err := h.ForwardMessage(context.Background(), ForwardMessageRequest{
 		SourceBotID: "alpha",
 		MessageID:   srcUser.ID,
 		TargetBotID: "beta",
@@ -102,11 +102,14 @@ func TestForwardMessagePlainTextAndWithNote(t *testing.T) {
 		Source:      "web",
 	})
 	tbMust(t, err)
+	tbFailIf(t, prep2.ForwardedFrom == nil || !prep2.ForwardedFrom.HasPayload || prep2.ForwardedFrom.Text != "Draft the executive summary from this." || prep2.ForwardedFrom.Comment != "Please refine the tone." || prep2.ForwardedFrom.CreatedAt != srcUser.CreatedAt, "unexpected prep2 forwardedFrom: %+v", prep2.ForwardedFrom)
 
 	prompts, _ := runner.snapshot()
-	tbFailIf(t, len(prompts) != 2, "expected 2 harness prompts, got %d", len(prompts))
-	tbFailIf(t, !strings.Contains(prompts[0], `[Forwarded from bot "Alpha Analyst" (id: alpha), original assistant message `+srcAssistant.ID+`]`) || !strings.Contains(prompts[0], "Quarterly revenue grew 18% YoY."), "prompt[0] missing forward context:\n%s", prompts[0])
-	tbFailIf(t, !strings.Contains(prompts[1], `[Forwarded from bot "Alpha Analyst" (id: alpha), original user message `+srcUser.ID+`]`) || !strings.Contains(prompts[1], "User note:\nPlease refine the tone.") || !strings.Contains(prompts[1], "Forwarded content:\nDraft the executive summary from this."), "prompt[1] missing note/content:\n%s", prompts[1])
+	tbFailIf(t, len(prompts) != 2, "expected strictly 2 harness prompts (1 per forward), got %d", len(prompts))
+	wantHeader0 := `[Forwarded from bot "Alpha Analyst" (id: alpha), original assistant message ` + srcAssistant.ID + `, at ` + srcAssistant.CreatedAt + `]`
+	wantHeader1 := `[Forwarded from bot "Alpha Analyst" (id: alpha), original user message ` + srcUser.ID + `, at ` + srcUser.CreatedAt + `]`
+	tbFailIf(t, !strings.Contains(prompts[0], wantHeader0) || !strings.Contains(prompts[0], "Forwarded content:\nQuarterly revenue grew 18% YoY.") || strings.Contains(prompts[0], "User comment:"), "prompt[0] missing forward context:\n%s", prompts[0])
+	tbFailIf(t, !strings.Contains(prompts[1], wantHeader1) || !strings.Contains(prompts[1], "Forwarded content:\nDraft the executive summary from this.") || !strings.Contains(prompts[1], "User comment:\nPlease refine the tone."), "prompt[1] missing comment/content:\n%s", prompts[1])
 
 	msgs, err := st.ListMessages("beta", 20)
 	tbMust(t, err)
@@ -117,8 +120,8 @@ func TestForwardMessagePlainTextAndWithNote(t *testing.T) {
 		}
 	}
 	tbFailIf(t, len(userMsgs) != 2, "expected 2 user messages on beta, got %d", len(userMsgs))
-	tbFailIf(t, userMsgs[0].Text != "Quarterly revenue grew 18% YoY." || userMsgs[0].ForwardedFrom == nil || userMsgs[0].ForwardedFrom.BotID != "alpha", "unexpected first persisted message: %+v", userMsgs[0])
-	tbFailIf(t, userMsgs[1].Text != "Please refine the tone.\n\nDraft the executive summary from this." || userMsgs[1].ForwardedFrom == nil || userMsgs[1].ForwardedFrom.Role != "user", "unexpected second persisted message: %+v", userMsgs[1])
+	tbFailIf(t, userMsgs[0].Text != "Quarterly revenue grew 18% YoY." || userMsgs[0].ForwardedFrom == nil || userMsgs[0].ForwardedFrom.BotID != "alpha" || !userMsgs[0].ForwardedFrom.HasPayload || userMsgs[0].ForwardedFrom.Text != "Quarterly revenue grew 18% YoY." || userMsgs[0].ForwardedFrom.Comment != "", "unexpected first persisted message: %+v", userMsgs[0])
+	tbFailIf(t, userMsgs[1].Text != "Please refine the tone.\n\nDraft the executive summary from this." || userMsgs[1].ForwardedFrom == nil || userMsgs[1].ForwardedFrom.Role != "user" || !userMsgs[1].ForwardedFrom.HasPayload || userMsgs[1].ForwardedFrom.Text != "Draft the executive summary from this." || userMsgs[1].ForwardedFrom.Comment != "Please refine the tone.", "unexpected second persisted message: %+v", userMsgs[1])
 }
 
 func TestForwardMessageWithInboundAndOutboundAttachments(t *testing.T) {
@@ -225,4 +228,165 @@ func TestForwardMessageValidationErrors(t *testing.T) {
 	tbFailIf(t, !errors.Is(err, ErrMessageNotForwardable), "expected ErrMessageNotForwardable for system msg, got %v", err)
 	_, err = h.PrepareForwardMessage(context.Background(), ForwardMessageRequest{SourceBotID: "alpha", MessageID: stageMsg.ID, TargetBotID: "beta"})
 	tbFailIf(t, !errors.Is(err, ErrMessageNotForwardable), "expected ErrMessageNotForwardable for stage msg, got %v", err)
+}
+
+func TestForwardMessageWithCommentAttachmentsCleanupAndOwnership(t *testing.T) {
+	t.Parallel()
+	runner := &forwardCaptureHarness{}
+	h, st := newForwardTestHub(t, runner)
+
+	srcAtt, err := h.SaveInboundAttachment("alpha", "source.txt", []byte("source-attachment-data"))
+	tbMust(t, err)
+	srcMsg, err := st.AppendMessage(state.ChatMessage{
+		BotID: "alpha",
+		Role:  "assistant",
+		Text:  "**Markdown** summary with `code`",
+		Media: []state.MessageMedia{srcAtt.Media},
+	})
+	tbMust(t, err)
+
+	// User uploads a new attachment under target bot (beta) for the comment
+	commentAtt, err := h.SaveInboundAttachment("beta", "extra.txt", []byte("comment-attachment-data"))
+	tbMust(t, err)
+
+	// 1. Cross-bot comment MediaID (owned by alpha) must be rejected without leaking copies
+	_, err = h.PrepareForwardMessage(context.Background(), ForwardMessageRequest{
+		SourceBotID: "alpha",
+		MessageID:   srcMsg.ID,
+		TargetBotID: "beta",
+		Note:        "Steal alpha attachment",
+		MediaIDs:    []string{srcAtt.Media.ID},
+	})
+	tbFailIf(t, !errors.Is(err, ErrAttachmentExpired), "expected ErrAttachmentExpired for cross-bot mediaId, got %v", err)
+
+	// 2. CleanupStaged must only delete copied source media and preserve user-staged comment media
+	prepOnly, err := h.PrepareForwardMessage(context.Background(), ForwardMessageRequest{
+		SourceBotID: "alpha",
+		MessageID:   srcMsg.ID,
+		TargetBotID: "beta",
+		Note:        "Temp prepare",
+		MediaIDs:    []string{commentAtt.Media.ID},
+	})
+	tbMust(t, err)
+	tbFailIf(t, len(prepOnly.MediaIDs) != 2 || len(prepOnly.ForwardedFrom.MediaIDs) != 1, "unexpected prepared media layout: all=%v fwd=%v", prepOnly.MediaIDs, prepOnly.ForwardedFrom.MediaIDs)
+	copiedID := prepOnly.ForwardedFrom.MediaIDs[0]
+	prepOnly.CleanupStaged(h)
+	_, okCopied, _ := st.GetAttachment(copiedID)
+	tbFailIf(t, okCopied, "expected copied forward attachment %q to be deleted by CleanupStaged", copiedID)
+	_, okComment, _ := st.GetAttachment(commentAtt.Media.ID)
+	tbFailIf(t, !okComment, "expected user-staged comment attachment %q to survive CleanupStaged", commentAtt.Media.ID)
+
+	// 3. Full forward with source attachment + user comment + user comment attachment
+	prep, _, err := h.ForwardMessage(context.Background(), ForwardMessageRequest{
+		SourceBotID: "alpha",
+		MessageID:   srcMsg.ID,
+		TargetBotID: "beta",
+		Note:        "Compare with extra.txt",
+		MediaIDs:    []string{commentAtt.Media.ID, commentAtt.Media.ID}, // duplicate should be deduped
+		Source:      "web",
+	})
+	tbMust(t, err)
+	tbFailIf(t, len(prep.MediaIDs) != 2, "expected 2 combined media IDs, got %v", prep.MediaIDs)
+	tbFailIf(t, len(prep.ForwardedFrom.MediaIDs) != 1 || prep.ForwardedFrom.MediaIDs[0] != prep.MediaIDs[0] || prep.MediaIDs[1] != commentAtt.Media.ID, "expected forwarded media first and comment media second: all=%v fwd=%v", prep.MediaIDs, prep.ForwardedFrom.MediaIDs)
+
+	prompts, attsList := runner.snapshot()
+	tbFailIf(t, len(prompts) != 1 || len(attsList) != 1 || len(attsList[0]) != 2, "expected single turn with 2 attachments, got prompts=%d atts=%+v", len(prompts), attsList)
+	tbFailIf(t, !strings.Contains(prompts[0], "Forwarded content:\n**Markdown** summary with `code`") || !strings.Contains(prompts[0], "User comment:\nCompare with extra.txt"), "unexpected combined prompt:\n%s", prompts[0])
+
+	msgs, err := st.ListMessages("beta", 10)
+	tbMust(t, err)
+	var userMsg *state.ChatMessage
+	for i := range msgs {
+		if msgs[i].Role == "user" {
+			userMsg = &msgs[i]
+			break
+		}
+	}
+	tbFailIf(t, userMsg == nil || len(userMsg.Media) != 2 || userMsg.ForwardedFrom == nil || !userMsg.ForwardedFrom.HasPayload, "unexpected persisted forwarded message: %+v", userMsg)
+	tbFailIf(t, len(userMsg.ForwardedFrom.MediaIDs) != 1 || userMsg.ForwardedFrom.MediaIDs[0] != userMsg.Media[0].ID || userMsg.Media[1].ID != commentAtt.Media.ID, "expected media ownership split via forwardedFrom.mediaIds: media=%+v fwd=%+v", userMsg.Media, userMsg.ForwardedFrom)
+}
+
+func TestForwardMessageAttachmentOnlySecondaryAndSlashText(t *testing.T) {
+	t.Parallel()
+	runner := &forwardCaptureHarness{}
+	h, st := newForwardTestHub(t, runner)
+
+	// 1. Attachment-only message (empty text)
+	inAtt, err := h.SaveInboundAttachment("alpha", "diagram.txt", []byte("diagram-bytes"))
+	tbMust(t, err)
+	attOnlyMsg, err := st.AppendMessage(state.ChatMessage{
+		BotID: "alpha",
+		Role:  "assistant",
+		Text:  "",
+		Media: []state.MessageMedia{inAtt.Media},
+	})
+	tbMust(t, err)
+
+	// Forward attachment-only without comment
+	prepNoComment, _, err := h.ForwardMessage(context.Background(), ForwardMessageRequest{
+		SourceBotID: "alpha",
+		MessageID:   attOnlyMsg.ID,
+		TargetBotID: "beta",
+	})
+	tbMust(t, err)
+	tbFailIf(t, prepNoComment.DisplayText != "" || len(prepNoComment.ForwardedFrom.MediaIDs) != 1, "unexpected attachment-only prep: %+v", prepNoComment)
+
+	// Forward attachment-only with comment
+	_, _, err = h.ForwardMessage(context.Background(), ForwardMessageRequest{
+		SourceBotID: "alpha",
+		MessageID:   attOnlyMsg.ID,
+		TargetBotID: "beta",
+		Note:        "Explain this diagram",
+	})
+	tbMust(t, err)
+
+	// 2. Source message starting with '/' must NOT be hijacked as a slash command
+	slashMsg, err := st.AppendMessage(state.ChatMessage{
+		BotID: "alpha",
+		Role:  "assistant",
+		Text:  "/compact is mentioned in the runbook",
+	})
+	tbMust(t, err)
+	_, _, err = h.ForwardMessage(context.Background(), ForwardMessageRequest{
+		SourceBotID: "alpha",
+		MessageID:   slashMsg.ID,
+		TargetBotID: "beta",
+	})
+	tbMust(t, err)
+
+	// 3. Secondary forwarding: forward beta's already-forwarded attachment+comment message to gamma
+	betaMsgs, err := st.ListMessages("beta", 20)
+	tbMust(t, err)
+	var betaFwdWithComment *state.ChatMessage
+	for i := range betaMsgs {
+		if betaMsgs[i].Role == "user" && betaMsgs[i].ForwardedFrom != nil && betaMsgs[i].ForwardedFrom.Comment == "Explain this diagram" {
+			betaFwdWithComment = &betaMsgs[i]
+			break
+		}
+	}
+	tbFailIf(t, betaFwdWithComment == nil, "expected beta forwarded message with comment")
+	_, _, err = h.ForwardMessage(context.Background(), ForwardMessageRequest{
+		SourceBotID: "beta",
+		MessageID:   betaFwdWithComment.ID,
+		TargetBotID: "gamma",
+		Note:        "Second hop review",
+	})
+	tbMust(t, err)
+
+	prompts, attsList := runner.snapshot()
+	tbFailIf(t, len(prompts) != 4, "expected 4 harness turns, got %d", len(prompts))
+	tbFailIf(t, !strings.Contains(prompts[0], harness.DefaultAttachmentOnlyPrompt), "attachment-only prompt should retain default attachment prompt:\n%s", prompts[0])
+	tbFailIf(t, !strings.Contains(prompts[1], "User comment:\nExplain this diagram") || strings.Contains(prompts[1], "Forwarded content:"), "attachment-only with comment prompt unexpected:\n%s", prompts[1])
+	tbFailIf(t, !strings.Contains(prompts[2], "Forwarded content:\n/compact is mentioned in the runbook"), "slash-prefixed forwarded text must reach harness with forward wrapper:\n%s", prompts[2])
+	tbFailIf(t, !strings.Contains(prompts[3], `original user message `+betaFwdWithComment.ID) || !strings.Contains(prompts[3], "Forwarded content:\nExplain this diagram") || !strings.Contains(prompts[3], "User comment:\nSecond hop review") || len(attsList[3]) != 1, "secondary forward lost content or attachment: prompt=%s atts=%+v", prompts[3], attsList[3])
+
+	// 4. Backward compatibility: v1 MessageForwardedFrom (HasPayload == false)
+	legacyOut := formatPromptWithForwardedFrom("Legacy note\n\nLegacy body", &state.MessageForwardedFrom{
+		BotID:     "alpha",
+		BotName:   "Alpha Analyst",
+		MessageID: "msg_legacy_1",
+		Role:      "assistant",
+		CreatedAt: "2026-12-20T00:00:00Z",
+	})
+	tbFailIf(t, legacyOut != "[Forwarded from bot \"Alpha Analyst\" (id: alpha), original assistant message msg_legacy_1, at 2026-12-20T00:00:00Z]\n\nLegacy note\n\nLegacy body", "unexpected legacy v1 formatted prompt:\n%s", legacyOut)
 }

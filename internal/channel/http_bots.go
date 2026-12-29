@@ -453,13 +453,14 @@ type messageReq struct {
 }
 
 type forwardMessageReq struct {
-	TargetBotID  string `json:"targetBotId"`
-	Note         string `json:"note,omitempty"`
-	Source       string `json:"source,omitempty"`
-	Async        *bool  `json:"async,omitempty"`
-	Mode         string `json:"mode,omitempty"`
-	TargetHostID string `json:"targetHostId,omitempty"`
-	ClientMsgID  string `json:"clientMsgId,omitempty"`
+	TargetBotID  string   `json:"targetBotId"`
+	Note         string   `json:"note,omitempty"`
+	MediaIDs     []string `json:"mediaIds,omitempty"`
+	Source       string   `json:"source,omitempty"`
+	Async        *bool    `json:"async,omitempty"`
+	Mode         string   `json:"mode,omitempty"`
+	TargetHostID string   `json:"targetHostId,omitempty"`
+	ClientMsgID  string   `json:"clientMsgId,omitempty"`
 }
 
 func runDetached[T any](h *hub.Hub, reqCtx, workCtx context.Context, fn func(context.Context) (T, error)) (res T, err error, disconnected bool) {
@@ -711,11 +712,16 @@ func (s *HTTPServer) handleForwardMessage(w http.ResponseWriter, r *http.Request
 		MessageID:   msgID,
 		TargetBotID: targetBotID,
 		Note:        req.Note,
+		MediaIDs:    req.MediaIDs,
 		Source:      src,
 		Mode:        req.Mode,
 		ClientMsgID: req.ClientMsgID,
 	})
 	if err != nil {
+		if errors.Is(err, hub.ErrAttachmentExpired) {
+			writeAttachmentErr(w, err)
+			return
+		}
 		status := http.StatusBadRequest
 		code := ""
 		switch {

@@ -1226,6 +1226,14 @@ func (h *Hub) HandleInput(ctx context.Context, botID, rawInput string, opts Send
 	}
 	opts.ClientMsgID = clientMsgID
 	input := strings.TrimSpace(rawInput)
+	if opts.ForwardedFrom != nil {
+		if opts.ClientMsgID != "" {
+			if _, found := h.findExistingBotClientMsg(botID, opts.ClientMsgID); found {
+				return &harness.TurnResult{BotID: botID}, nil
+			}
+		}
+		return h.Send(ctx, botID, input, opts)
+	}
 	if res, handled, err := h.handleInstantInput(botID, input, opts); handled {
 		return res, err
 	}
@@ -1302,6 +1310,18 @@ func (h *Hub) HandleInputAsyncWithReceipt(botID, rawInput string, opts SendOptio
 	}
 	opts.ClientMsgID = clientMsgID
 	input := strings.TrimSpace(rawInput)
+	if opts.ForwardedFrom != nil {
+		if opts.ClientMsgID != "" {
+			if dupReceipt, found := h.findExistingBotClientMsg(botID, opts.ClientMsgID); found {
+				return nil, dupReceipt, true, nil
+			}
+		}
+		receipt, err := h.SendAsyncWithReceipt(botID, input, opts)
+		if err != nil {
+			return nil, SendReceipt{}, false, err
+		}
+		return nil, receipt, true, nil
+	}
 	if res, handled, err := h.handleInstantInput(botID, input, opts); handled {
 		return res, SendReceipt{}, false, err
 	}

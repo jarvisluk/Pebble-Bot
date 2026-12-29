@@ -137,12 +137,16 @@ type MessageReplyTo struct {
 	Quote      string `json:"quote,omitempty"`
 }
 type MessageForwardedFrom struct {
-	BotID      string `json:"botId"`
-	BotName    string `json:"botName,omitempty"`
-	MessageID  string `json:"messageId"`
-	Role       string `json:"role,omitempty"`
-	SenderName string `json:"senderName,omitempty"`
-	CreatedAt  string `json:"createdAt,omitempty"`
+	BotID      string   `json:"botId"`
+	BotName    string   `json:"botName,omitempty"`
+	MessageID  string   `json:"messageId"`
+	Role       string   `json:"role,omitempty"`
+	SenderName string   `json:"senderName,omitempty"`
+	CreatedAt  string   `json:"createdAt,omitempty"`
+	Text       string   `json:"text,omitempty"`
+	MediaIDs   []string `json:"mediaIds,omitempty"`
+	Comment    string   `json:"comment,omitempty"`
+	HasPayload bool     `json:"hasPayload,omitempty"`
 }
 type ChatMessage struct {
 	ID                     string                 `json:"id"`

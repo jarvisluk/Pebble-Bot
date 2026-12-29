@@ -29,20 +29,22 @@ type ForwardMessageRequest struct {
 	MessageID   string
 	TargetBotID string
 	Note        string
+	MediaIDs    []string
 	Source      string
 	Mode        string
 	ClientMsgID string
 }
 
 type PreparedForwardMessage struct {
-	TargetBotID   string
-	Prompt        string
-	DisplayText   string
-	MediaIDs      []string
-	ForwardedFrom *state.MessageForwardedFrom
-	Source        string
-	Mode          string
-	ClientMsgID   string
+	TargetBotID    string
+	Prompt         string
+	DisplayText    string
+	MediaIDs       []string
+	copiedMediaIDs []string
+	ForwardedFrom  *state.MessageForwardedFrom
+	Source         string
+	Mode           string
+	ClientMsgID    string
 }
 
 func (p *PreparedForwardMessage) SendOptions() SendOptions {
@@ -57,12 +59,35 @@ func (p *PreparedForwardMessage) SendOptions() SendOptions {
 }
 
 func (p *PreparedForwardMessage) CleanupStaged(h *Hub) {
-	if h == nil || p == nil || len(p.MediaIDs) == 0 {
+	if h == nil || p == nil || len(p.copiedMediaIDs) == 0 {
 		return
 	}
-	for _, id := range p.MediaIDs {
+	for _, id := range p.copiedMediaIDs {
 		_ = h.DeleteStagedAttachment(p.TargetBotID, id)
 	}
+}
+
+func normalizeDistinctMediaIDs(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		id := strings.TrimSpace(item)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func cloneForwardedFrom(in *state.MessageForwardedFrom) *state.MessageForwardedFrom {
@@ -70,6 +95,11 @@ func cloneForwardedFrom(in *state.MessageForwardedFrom) *state.MessageForwardedF
 		return nil
 	}
 	cp := *in
+	if len(in.MediaIDs) > 0 {
+		cp.MediaIDs = append([]string(nil), in.MediaIDs...)
+	} else {
+		cp.MediaIDs = nil
+	}
 	return &cp
 }
 
@@ -82,6 +112,10 @@ func sanitizeForwardedFrom(raw *state.MessageForwardedFrom) *state.MessageForwar
 	if botID == "" && msgID == "" {
 		return nil
 	}
+	comment := strings.TrimSpace(raw.Comment)
+	if comment != "" {
+		comment = truncateRunes(comment, maxForwardNoteRunes)
+	}
 	return &state.MessageForwardedFrom{
 		BotID:      botID,
 		BotName:    truncateRunes(strings.TrimSpace(raw.BotName), maxForwardNameRunes),
@@ -89,6 +123,10 @@ func sanitizeForwardedFrom(raw *state.MessageForwardedFrom) *state.MessageForwar
 		Role:       truncateRunes(strings.TrimSpace(raw.Role), 32),
 		SenderName: truncateRunes(strings.TrimSpace(raw.SenderName), maxForwardNameRunes),
 		CreatedAt:  truncateRunes(strings.TrimSpace(raw.CreatedAt), 64),
+		Text:       strings.TrimSpace(raw.Text),
+		MediaIDs:   normalizeDistinctMediaIDs(raw.MediaIDs),
+		Comment:    comment,
+		HasPayload: raw.HasPayload,
 	}
 }
 
@@ -102,7 +140,7 @@ func formatPromptWithForwardedFrom(prompt string, fwd *state.MessageForwardedFro
 	}
 	roleLabel := cmp.Or(strings.TrimSpace(fwd.Role), "chat")
 	var b strings.Builder
-	b.Grow(len(prompt) + 128)
+	b.Grow(len(prompt) + len(fwd.Text) + len(fwd.Comment) + 192)
 	b.WriteString("[Forwarded from bot \"")
 	b.WriteString(botLabel)
 	b.WriteByte('"')
@@ -118,7 +156,34 @@ func formatPromptWithForwardedFrom(prompt string, fwd *state.MessageForwardedFro
 		b.WriteByte(' ')
 		b.WriteString(mid)
 	}
+	if ts := strings.TrimSpace(fwd.CreatedAt); ts != "" {
+		b.WriteString(", at ")
+		b.WriteString(ts)
+	}
 	b.WriteByte(']')
+	if fwd.HasPayload {
+		fwdText := strings.TrimSpace(fwd.Text)
+		fwdComment := strings.TrimSpace(fwd.Comment)
+		switch {
+		case fwdText != "" && fwdComment != "":
+			b.WriteString("\n\nForwarded content:\n")
+			b.WriteString(fwdText)
+			b.WriteString("\n\nUser comment:\n")
+			b.WriteString(fwdComment)
+		case fwdText != "":
+			b.WriteString("\n\nForwarded content:\n")
+			b.WriteString(fwdText)
+		case fwdComment != "":
+			b.WriteString("\n\nUser comment:\n")
+			b.WriteString(fwdComment)
+		default:
+			if trimmed := strings.TrimSpace(prompt); trimmed != "" {
+				b.WriteString("\n\n")
+				b.WriteString(trimmed)
+			}
+		}
+		return b.String()
+	}
 	if strings.TrimSpace(prompt) == "" {
 		return b.String()
 	}
@@ -303,9 +368,39 @@ func (h *Hub) PrepareForwardMessage(ctx context.Context, req ForwardMessageReque
 	if err != nil {
 		return nil, err
 	}
-	mediaIDs, err := h.copyMediaForForward(ctx, targetBotID, srcMsg.Media)
+	commentMediaIDs := normalizeDistinctMediaIDs(req.MediaIDs)
+	if len(commentMediaIDs) > 0 {
+		if h.store != nil {
+			var forbiddenIDs []string
+			for _, id := range commentMediaIDs {
+				if rec, found, gerr := h.store.GetAttachment(id); gerr == nil && found && rec.BotID != "" && rec.BotID != targetBotID {
+					forbiddenIDs = append(forbiddenIDs, id)
+				}
+			}
+			if len(forbiddenIDs) > 0 {
+				return nil, &AttachmentExpiredError{MissingIDs: forbiddenIDs}
+			}
+		}
+		if _, _, err := h.resolveInboundAttachments(commentMediaIDs); err != nil {
+			return nil, err
+		}
+	}
+	forwardedMediaIDs, err := h.copyMediaForForward(ctx, targetBotID, srcMsg.Media)
 	if err != nil {
 		return nil, err
+	}
+	allMediaIDs := make([]string, 0, len(forwardedMediaIDs)+len(commentMediaIDs))
+	seenMedia := make(map[string]struct{}, len(forwardedMediaIDs)+len(commentMediaIDs))
+	for _, id := range forwardedMediaIDs {
+		seenMedia[id] = struct{}{}
+		allMediaIDs = append(allMediaIDs, id)
+	}
+	for _, id := range commentMediaIDs {
+		if _, dup := seenMedia[id]; dup {
+			continue
+		}
+		seenMedia[id] = struct{}{}
+		allMediaIDs = append(allMediaIDs, id)
 	}
 	botName := cmp.Or(strings.TrimSpace(sourceBot.Name), sourceBotID)
 	senderName := botName
@@ -319,29 +414,31 @@ func (h *Hub) PrepareForwardMessage(ctx context.Context, req ForwardMessageReque
 		Role:       srcMsg.Role,
 		SenderName: senderName,
 		CreatedAt:  srcMsg.CreatedAt,
+		Text:       sourceText,
+		MediaIDs:   forwardedMediaIDs,
+		Comment:    note,
+		HasPayload: true,
 	})
-	var prompt, displayText string
+	var displayText string
 	switch {
 	case note != "" && sourceText != "":
 		displayText = note + "\n\n" + sourceText
-		prompt = "User note:\n" + note + "\n\nForwarded content:\n" + sourceText
 	case note != "":
 		displayText = note
-		prompt = "User note:\n" + note
 	default:
 		displayText = sourceText
-		prompt = sourceText
 	}
 	src := cmp.Or(strings.TrimSpace(req.Source), "web")
 	return &PreparedForwardMessage{
-		TargetBotID:   targetBotID,
-		Prompt:        prompt,
-		DisplayText:   displayText,
-		MediaIDs:      mediaIDs,
-		ForwardedFrom: fwdMeta,
-		Source:        src,
-		Mode:          req.Mode,
-		ClientMsgID:   clientMsgID,
+		TargetBotID:    targetBotID,
+		Prompt:         displayText,
+		DisplayText:    displayText,
+		MediaIDs:       allMediaIDs,
+		copiedMediaIDs: append([]string(nil), forwardedMediaIDs...),
+		ForwardedFrom:  fwdMeta,
+		Source:         src,
+		Mode:           req.Mode,
+		ClientMsgID:    clientMsgID,
 	}, nil
 }
 

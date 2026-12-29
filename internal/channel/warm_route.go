@@ -152,6 +152,9 @@ func shouldRouteBotMessageToWarmHost(req messageReq) bool {
 	if strings.TrimSpace(req.FromBotID) != "" {
 		return false
 	}
+	if req.ForwardedFrom != nil {
+		return true
+	}
 	trimmed := strings.TrimSpace(req.Message)
 	if strings.HasPrefix(trimmed, "/") {
 		lower := strings.ToLower(trimmed)
@@ -177,11 +180,12 @@ func (s *HTTPServer) isPeerKnownOffline(hostID string) bool {
 	return false
 }
 
-func (s *HTTPServer) forwardAttachmentsToPeer(ctx context.Context, peer config.SyncPeerConfig, botID string, mediaIDs []string) ([]string, error) {
+func (s *HTTPServer) forwardAttachmentsToPeer(ctx context.Context, peer config.SyncPeerConfig, botID string, mediaIDs []string) ([]string, map[string]string, error) {
 	if len(mediaIDs) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	out := make([]string, 0, len(mediaIDs))
+	idMap := make(map[string]string, len(mediaIDs))
 	for _, rawID := range mediaIDs {
 		id := strings.TrimSpace(rawID)
 		if id == "" {
@@ -189,7 +193,7 @@ func (s *HTTPServer) forwardAttachmentsToPeer(ctx context.Context, peer config.S
 		}
 		filename, filePath, ok := s.hub.ReadInboundAttachmentForForward(botID, id)
 		if !ok {
-			return nil, fmt.Errorf("local attachment %q unavailable for forwarding", id)
+			return nil, nil, fmt.Errorf("local attachment %q unavailable for forwarding", id)
 		}
 		var (
 			remoteID string
@@ -200,7 +204,7 @@ func (s *HTTPServer) forwardAttachmentsToPeer(ctx context.Context, peer config.S
 				backoff := time.Duration(400<<uint(attempt-1)) * time.Millisecond
 				select {
 				case <-ctx.Done():
-					return nil, ctx.Err()
+					return nil, nil, ctx.Err()
 				case <-time.After(backoff):
 				}
 			}
@@ -216,7 +220,7 @@ func (s *HTTPServer) forwardAttachmentsToPeer(ctx context.Context, peer config.S
 			if err != nil {
 				cleanup()
 				cancel()
-				return nil, err
+				return nil, nil, err
 			}
 			pr, pw := io.Pipe()
 			mw := multipart.NewWriter(pw)
@@ -238,7 +242,7 @@ func (s *HTTPServer) forwardAttachmentsToPeer(ctx context.Context, peer config.S
 				_ = pr.Close()
 				cleanup()
 				cancel()
-				return nil, err
+				return nil, nil, err
 			}
 			httpReq.Header.Set("Content-Type", mw.FormDataContentType())
 			httpReq.Header.Set(headerPeerForwarded, "1")
@@ -266,37 +270,55 @@ func (s *HTTPServer) forwardAttachmentsToPeer(ctx context.Context, peer config.S
 				continue
 			}
 			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-				return nil, fmt.Errorf("peer attachment upload status %d", resp.StatusCode)
+				return nil, nil, fmt.Errorf("peer attachment upload status %d", resp.StatusCode)
 			}
 			var uploaded hub.InboundAttachment
 			if err := json.Unmarshal(raw, &uploaded); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if strings.TrimSpace(uploaded.Media.ID) == "" {
-				return nil, fmt.Errorf("peer attachment upload returned empty media id")
+				return nil, nil, fmt.Errorf("peer attachment upload returned empty media id")
 			}
 			remoteID = strings.TrimSpace(uploaded.Media.ID)
 			lastErr = nil
 			break
 		}
 		if lastErr != nil {
-			return nil, lastErr
+			return nil, nil, lastErr
 		}
 		out = append(out, remoteID)
+		idMap[id] = remoteID
 	}
-	return out, nil
+	return out, idMap, nil
 }
 
 func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Request, botID string, req messageReq, peer config.SyncPeerConfig, route hub.WarmCacheRoute, reason string) warmForwardOutcome {
 	fwdReq := req
 	fwdReq.TargetHostID = ""
 	if len(req.MediaIDs) > 0 {
-		remoteIDs, err := s.forwardAttachmentsToPeer(r.Context(), peer, botID, req.MediaIDs)
+		remoteIDs, idMap, err := s.forwardAttachmentsToPeer(r.Context(), peer, botID, req.MediaIDs)
 		if err != nil {
 			log.Printf("[warm-route] attachment forward failed for bot=%s target=%s: %v", botID, peer.ID, err)
 			return warmForwardNotSent
 		}
 		fwdReq.MediaIDs = remoteIDs
+		if req.ForwardedFrom != nil && len(req.ForwardedFrom.MediaIDs) > 0 {
+			cp := *req.ForwardedFrom
+			remapped := make([]string, 0, len(cp.MediaIDs))
+			for _, rawID := range cp.MediaIDs {
+				id := strings.TrimSpace(rawID)
+				if id == "" {
+					continue
+				}
+				if mapped, ok := idMap[id]; ok && mapped != "" {
+					remapped = append(remapped, mapped)
+				} else {
+					remapped = append(remapped, id)
+				}
+			}
+			cp.MediaIDs = remapped
+			fwdReq.ForwardedFrom = &cp
+		}
 	}
 
 	bodyBytes, err := json.Marshal(fwdReq)

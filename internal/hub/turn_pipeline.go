@@ -238,7 +238,7 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 		attempt:             attempt,
 		gen:                 lane.sessionGen.Load(),
 		prompt:              prompt,
-		isSlashCmd:          strings.HasPrefix(strings.TrimSpace(prompt), "/"),
+		isSlashCmd:          opts.ForwardedFrom == nil && strings.HasPrefix(strings.TrimSpace(prompt), "/"),
 		retryColdReason:     retryState.retryColdReason,
 		fatalSessionRetried: retryState.fatalSessionRetried,
 		extraEnv:            maps.Clone(rtEnv.extraEnv),
