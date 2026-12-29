@@ -10,8 +10,8 @@ struct ServerInfo: Codable, Equatable {
 struct ModelOptionChoice: Codable, Hashable { var value: String; var label: String? }
 struct ModelOptionDescriptor: Codable, Identifiable, Hashable { var id: String; var label: String?; var kind: String; var choices: [ModelOptionChoice]?; var defaultValue: String? }
 struct SessionContextConfig: Codable, Equatable, Hashable {
-    var autoRotate: Bool?; var harnessAutoRotate: [String: Bool]? = nil; var preExpiryWarmCompact: Bool? = nil; var preExpiryWarmHarnesses: [String]? = nil; var recentMessages: Int?; var minRotateTokens: Int?; var seedMaxChars: Int?; var fallbackTtlSec: Int?; var harnessDefaultTtlSec: [String: Int]?; var showContextStats: Bool?; var contextWindowTokens: Int?; var autoCompactThresholdPct: Int?
-    var hasAnyField: Bool { autoRotate != nil || !(harnessAutoRotate?.isEmpty ?? true) || preExpiryWarmCompact != nil || recentMessages != nil || minRotateTokens != nil || seedMaxChars != nil || fallbackTtlSec != nil || !(harnessDefaultTtlSec?.isEmpty ?? true) || showContextStats != nil || contextWindowTokens != nil || autoCompactThresholdPct != nil }
+    var autoRotate: Bool?; var harnessAutoRotate: [String: Bool]? = nil; var recentMessages: Int?; var minRotateTokens: Int?; var seedMaxChars: Int?; var fallbackTtlSec: Int?; var harnessDefaultTtlSec: [String: Int]?; var showContextStats: Bool?; var contextWindowTokens: Int?; var autoCompactThresholdPct: Int?
+    var hasAnyField: Bool { autoRotate != nil || !(harnessAutoRotate?.isEmpty ?? true) || recentMessages != nil || minRotateTokens != nil || seedMaxChars != nil || fallbackTtlSec != nil || !(harnessDefaultTtlSec?.isEmpty ?? true) || showContextStats != nil || contextWindowTokens != nil || autoCompactThresholdPct != nil }
 }
 struct SessionRecord: Codable, Hashable { var id: String? = nil; var sessionId: String? = nil; var turnCount: Int? = nil; var totalCostUsd: Double? = nil; var lastCacheReadTokens: Int? = nil; var lastCacheWriteTokens: Int? = nil; var lastContextTokens: Int? = nil; var lastContextWindowTokens: Int? = nil; var contextWindowTokens: Int? = nil; var lastCacheTouchAt: String? = nil; var effectiveTtlSec: Int? = nil; var effectiveTtlSource: String? = nil; var provider: String? = nil }
 struct ContextRotationRecord: Codable, Equatable, Hashable, Identifiable {
@@ -231,8 +231,11 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var id: String; var name: String?; var tag: String?; var description: String?; var avatar: String?; var color: String?; var workspace: String?; var harness: String?; var model: String?; var modelOptions: [String: String]? = nil
     var subagentHarness: String? = nil; var subagentModel: String? = nil
     var isPrimary: Bool? = nil
+    var harnessInherited: Bool? = nil
     var modelInherited: Bool?; var privateSessions: Bool?; var desktopTarget: String?; var projectTarget: String?; var browserMode: String?; var permissionMode: String?; var permissionModeInherited: Bool? = nil
     var workspaceSandbox: Bool? = nil
+    var coordinatorCanApprove: Bool? = nil
+    var effectiveCoordinatorCanApprove: Bool? = nil
     var allowedProjects: [String]?; var envRefs: [String]?; var requiresBins: [String]?; var setupCommand: String?; var archivedSessions: Int?; var busy: Bool?; var activeTaskCount: Int? = nil; var compacting: Bool?; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var pendingWakeups: [DeferredWakeup]? = nil; var session: SessionRecord?; var sessionContext: SessionContextConfig?; var liveTurn: LiveTurn?; var instructions: String?; var latestStage: StageRef?
     var lastMessage: ChatMessage? = nil
     var composerPrediction: ComposerPrediction? = nil
@@ -518,7 +521,16 @@ enum NodePriorityTiers {
     static func labelKey(_ raw: String?) -> String { switch normalize(raw) { case "primary": return "nodePriorityPrimary"; case "on_demand": return "nodePriorityOnDemand"; case "client_only": return "nodePriorityClientOnly"; default: return "nodePriorityStandard" } }
     static func descKey(_ raw: String?) -> String { switch normalize(raw) { case "primary": return "nodePriorityPrimaryDesc"; case "on_demand": return "nodePriorityOnDemandDesc"; case "client_only": return "nodePriorityClientOnlyDesc"; default: return "nodePriorityStandardDesc" } }
 }
-struct NodeSettingsSnapshot: Codable, Equatable, Hashable { var id: String? = nil; var name: String? = nil; var priorityTier: String? = nil; var priorityWeight: Int? = nil; var restrictWorkspaces: Bool? = nil }
+struct NodeSettingsSnapshot: Codable, Equatable, Hashable {
+    var id: String? = nil
+    var name: String? = nil
+    var priorityTier: String? = nil
+    var priorityWeight: Int? = nil
+    var restrictWorkspaces: Bool? = nil
+    var permissions: [String]? = nil
+    var permissionsExplicit: Bool? = nil
+    var maxPermissionMode: String? = nil
+}
 struct IPv6DirectWarning: Codable, Equatable, Hashable, Identifiable {
     var code: String
     var severity: String?
@@ -689,7 +701,7 @@ struct SettingsData: Codable {
     var backgroundModel: BackgroundModelConfig? = nil
     var voicePolishModel: VoicePolishModelConfig? = nil
     var voiceAsr: VoiceASRConfig? = nil
-    var defaultHarness: String?; var defaultPermissionMode: String?; var defaultRunningSendMode: String?; var defaultTimezone: String? = nil; var defaultTimezoneUpdatedAt: String? = nil; var routineTimezones: RoutineTimezoneSummary? = nil; var strictHarnessIsolation: Bool?; var composerPredictionsEnabled: Bool? = nil; var defaultModel: String?; var defaultModels: [String: String]?; var sharedUserMd: String?; var sharedUserMdStats: SharedUserMDStats? = nil; var harnesses: [HarnessInfo]?; var customHarnesses: [CustomHarnessConfig]? = nil; var memory: MemoryConfig?; var sessionContext: SessionContextConfig?
+    var defaultHarness: String?; var defaultPermissionMode: String?; var coordinatorCanApprove: Bool? = nil; var defaultRunningSendMode: String?; var defaultTimezone: String? = nil; var defaultTimezoneUpdatedAt: String? = nil; var routineTimezones: RoutineTimezoneSummary? = nil; var strictHarnessIsolation: Bool?; var composerPredictionsEnabled: Bool? = nil; var defaultModel: String?; var defaultModels: [String: String]?; var sharedUserMd: String?; var sharedUserMdStats: SharedUserMDStats? = nil; var harnesses: [HarnessInfo]?; var customHarnesses: [CustomHarnessConfig]? = nil; var memory: MemoryConfig?; var sessionContext: SessionContextConfig?
     var uiMode: UIModeConfig? = nil; var resolvedUiMode: ResolvedUIMode? = nil
     var node: NodeSettingsSnapshot? = nil; var desktop: DesktopSharingSettings? = nil; var intranet: IntranetSettingsSnapshot? = nil; var mesh: MeshStatus? = nil
 }
@@ -1368,10 +1380,48 @@ struct TaskRoutingInfo: Equatable, Hashable {
         return TaskRoutingInfo(mode: mode, modeLabel: modeLabel, summary: summary, agentHost: host, targetDevice: target, isSplit: isSplit, isRemote: isRemote)
     }
 }
+struct PermissionClampInfo: Codable, Equatable, Hashable {
+    var requestedMode: String
+    var effectiveMode: String
+    var ceilingMode: String? = nil
+    var deviceId: String? = nil
+    var deviceName: String? = nil
+    var reason: String? = nil
+
+    static func parse(from payload: JSONValue?) -> PermissionClampInfo? {
+        guard case let .object(dict) = payload else { return nil }
+        let requested = (dict["requestedMode"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effective = (dict["effectiveMode"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !requested.isEmpty, !effective.isEmpty else { return nil }
+        func opt(_ key: String) -> String? {
+            let s = (dict[key]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return s.isEmpty ? nil : s
+        }
+        return PermissionClampInfo(
+            requestedMode: requested,
+            effectiveMode: effective,
+            ceilingMode: opt("ceilingMode"),
+            deviceId: opt("deviceId"),
+            deviceName: opt("deviceName"),
+            reason: opt("reason")
+        )
+    }
+
+    var isParentCeiling: Bool {
+        (reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == "parent_task_ceiling"
+    }
+
+    var displayDeviceLabel: String {
+        let name = (deviceName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { return name }
+        let devId = (deviceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return devId.isEmpty ? "device" : devId
+    }
+}
 struct BotTask: Codable, Identifiable, Hashable {
     var id: String; var botId: String; var kind: String; var title: String?; var prompt: String; var status: String; var deviceId: String?
     var placement: TaskPlacementView? = nil
-    var harness: String?; var model: String?; var permissionMode: String?; var workdir: String?; var workspaceId: String?; var isolation: String?; var worktreeBranch: String?; var branch: String?; var baseRef: String?; var worktreePath: String?; var checkpointRef: String?; var delivery: String?; var dependsOn: [String]?; var parentTaskId: String?; var rippleId: String?; var alias: String?; var role: String?; var groupName: String?
+    var harness: String?; var model: String?; var permissionMode: String?; var permissionClamp: PermissionClampInfo? = nil; var workdir: String?; var workspaceId: String?; var isolation: String?; var worktreeBranch: String?; var branch: String?; var baseRef: String?; var worktreePath: String?; var checkpointRef: String?; var delivery: String?; var dependsOn: [String]?; var parentTaskId: String?; var rippleId: String?; var alias: String?; var role: String?; var groupName: String?
     var lastReadSeq: Int64?; var forkedFrom: String?; var routineId: String?; var routineName: String?; var trigger: String?; var slotKey: String?; var runtimeSessionId: String?; var output: String?; var liveText: String?; var error: String?; var tools: [String]?; var durationMs: Double?; var costUsd: Double?; var inputTokens: Int?; var outputTokens: Int?; var createdAt: String?; var startedAt: String?; var finishedAt: String?
     var injectedAt: String?; var lastProgressAt: String? = nil; var currentAction: String? = nil; var stalledAt: String? = nil; var stallAlertCardId: String? = nil; var recoveryState: String? = nil; var recoverySummary: String? = nil; var pendingSummary: Bool? = nil; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil
     var lastContextTokens: Int? = nil; var lastContextWindowTokens: Int? = nil; var contextWindowTokens: Int? = nil
@@ -1472,7 +1522,7 @@ struct ClusterHostView: Decodable, Identifiable, Hashable {
     var hostId: String; var name: String; var os: String?; var arch: String?
     var version: String? = nil; var commit: String? = nil; var installKind: String? = nil; var minPeerVersion: String? = nil; var updateState: String? = nil; var selfBundleSupported: Bool? = nil; var compatStatus: String? = nil; var compatReason: String? = nil; var requiredVersion: String? = nil
     var priority: Int; var rank: Int; var isSelf: Bool; var roleState: String; var online: Bool; var lastSyncAt: String?; var allowPeerView: Bool?; var allowPeerControl: Bool?
-    var allowPeerIntranet: Bool? = nil; var priorityTier: String? = nil; var priorityWeight: Int? = nil; var restrictWorkspaces: Bool? = nil
+    var allowPeerIntranet: Bool? = nil; var priorityTier: String? = nil; var priorityWeight: Int? = nil; var restrictWorkspaces: Bool? = nil; var permissions: [String]? = nil; var maxPermissionMode: String? = nil
     var activeBots: [ClusterBotBadge]?
     var id: String { hostId }
 }

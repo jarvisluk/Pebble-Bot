@@ -29,6 +29,7 @@
 		B0A00000000000000000060C /* MessageOutboxXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A00000000000000000060B /* MessageOutboxXCTests.swift */; };
 		B0A00000000000000000060E /* CompactModelLabelXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A00000000000000000060D /* CompactModelLabelXCTests.swift */; };
 		B0A000000000000000000624 /* WorkspaceAuthXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000623 /* WorkspaceAuthXCTests.swift */; };
+		B0A000000000000000000626 /* Batch1SettingsGatesXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000625 /* Batch1SettingsGatesXCTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -103,6 +104,7 @@
 		B0A00000000000000000060B /* MessageOutboxXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MessageOutboxXCTests.swift; path = Tests/MessageOutboxXCTests.swift; sourceTree = "<group>"; };
 		B0A00000000000000000060D /* CompactModelLabelXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CompactModelLabelXCTests.swift; path = Tests/CompactModelLabelXCTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000623 /* WorkspaceAuthXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkspaceAuthXCTests.swift; path = Tests/WorkspaceAuthXCTests.swift; sourceTree = "<group>"; };
+		B0A000000000000000000625 /* Batch1SettingsGatesXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Batch1SettingsGatesXCTests.swift; path = Tests/Batch1SettingsGatesXCTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000701 /* PebbleUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PebbleUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -272,6 +274,7 @@
 				B0A00000000000000000060B /* MessageOutboxXCTests.swift */,
 				B0A00000000000000000060D /* CompactModelLabelXCTests.swift */,
 				B0A000000000000000000623 /* WorkspaceAuthXCTests.swift */,
+				B0A000000000000000000625 /* Batch1SettingsGatesXCTests.swift */,
 			);
 			name = Tests;
 			sourceTree = "<group>";
@@ -535,6 +538,7 @@
 				B0A00000000000000000060C /* MessageOutboxXCTests.swift in Sources */,
 				B0A00000000000000000060E /* CompactModelLabelXCTests.swift in Sources */,
 				B0A000000000000000000624 /* WorkspaceAuthXCTests.swift in Sources */,
+				B0A000000000000000000626 /* Batch1SettingsGatesXCTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

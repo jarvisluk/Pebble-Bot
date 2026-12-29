@@ -20,7 +20,27 @@ struct ActionCardSettingsView: View {
         let slot = item.slotKey; return Binding(get: { values[slot]?.boolValue ?? item.value?.boolValue ?? false }, set: { next in values[slot] = .bool(next); onEdited?() })
     }
     private func listValue(for item: ChatCardSetting) -> [String] { let raw = values[item.slotKey]?.stringArrayValue ?? item.value?.stringArrayValue ?? []; return raw.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }; private func toggleListItem(_ id: String, for item: ChatCardSetting) { var cur = listValue(for: item); if let idx = cur.firstIndex(of: id) { cur.remove(at: idx) } else { cur.append(id) }; values[item.slotKey] = .array(cur.map { .string($0) }); onEdited?() }; private func effectiveHarness(for item: ChatCardSetting) -> String { if let hKey = item.harnessKey, !hKey.isEmpty { let target = (item.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let sibSlot = target.isEmpty ? hKey : "\(target)::\(hKey)"; if let s = values[sibSlot]?.stringValue ?? values[hKey]?.stringValue { return s.trimmingCharacters(in: .whitespacesAndNewlines) } }; return (item.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
-    private func handleHarnessChanged(_ item: ChatCardSetting, next: String) { values[item.slotKey] = .string(next); onEdited?(); if !next.isEmpty { Task { _ = try? await hub.loadModels(next, force: false) } }; if item.key == "bot.harness" { let target = (item.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if let permItem = items.first(where: { $0.key == "bot.permissionMode" && ($0.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == target }) { let curMode = values[permItem.slotKey]?.stringValue ?? permItem.value?.stringValue ?? ""; let allowsFollowGlobal = permItem.allowEmpty == true || (permItem.choices ?? []).contains(where: { $0.value.isEmpty }); let clamped = allowsFollowGlobal ? hub.clampBotPermissionModeSelection(curMode, harnessId: next) : hub.clampPermissionMode(curMode, harnessId: next); if clamped != curMode { values[permItem.slotKey] = .string(clamped) } }; if let sbItem = items.first(where: { $0.key == "bot.workspaceSandbox" && ($0.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == target }) { if !hub.supportsNativeSandbox(for: next) { values[sbItem.slotKey] = .bool(false) } } } }; private var compactHarnessOptions: [(id: String, label: String)] { let hasFlag = allHarnesses.contains { $0.supportsCompact != nil }; var seen: Set<String> = []; var out: [(id: String, label: String)] = []; for h in allHarnesses { let norm = h.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); guard !norm.isEmpty else { continue }; if hasFlag && h.supportsCompact != true { continue }; if seen.insert(norm).inserted { out.append((norm, h.title)) } }; return out }
+    private func handleHarnessChanged(_ item: ChatCardSetting, next: String) {
+        values[item.slotKey] = .string(next)
+        onEdited?()
+        if !next.isEmpty { Task { _ = try? await hub.loadModels(next, force: false) } }
+        if item.key == "bot.harness" {
+            let target = (item.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if let modelItem = items.first(where: { $0.key == "bot.model" && ($0.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == target }) {
+                values[modelItem.slotKey] = .string("")
+            }
+            let effNext = next.isEmpty ? hub.effectiveHarnessOrGlobal("") : next
+            if let permItem = items.first(where: { $0.key == "bot.permissionMode" && ($0.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == target }) {
+                let curMode = values[permItem.slotKey]?.stringValue ?? permItem.value?.stringValue ?? ""
+                let allowsFollowGlobal = permItem.allowEmpty == true || (permItem.choices ?? []).contains(where: { $0.value.isEmpty })
+                let clamped = allowsFollowGlobal ? hub.clampBotPermissionModeSelection(curMode, harnessId: effNext) : hub.clampPermissionMode(curMode, harnessId: effNext)
+                if clamped != curMode { values[permItem.slotKey] = .string(clamped) }
+            }
+            if let sbItem = items.first(where: { $0.key == "bot.workspaceSandbox" && ($0.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == target }) {
+                if !hub.supportsNativeSandbox(for: effNext) { values[sbItem.slotKey] = .bool(false) }
+            }
+        }
+    }; private var compactHarnessOptions: [(id: String, label: String)] { let hasFlag = allHarnesses.contains { $0.supportsCompact != nil }; var seen: Set<String> = []; var out: [(id: String, label: String)] = []; for h in allHarnesses { let norm = h.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); guard !norm.isEmpty else { continue }; if hasFlag && h.supportsCompact != true { continue }; if seen.insert(norm).inserted { out.append((norm, h.title)) } }; return out }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(items) { item in settingRow(item) }

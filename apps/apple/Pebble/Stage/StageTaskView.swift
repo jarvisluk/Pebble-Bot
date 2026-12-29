@@ -21,6 +21,9 @@ struct StageTaskView: View {
     private var task: BotTask? {
         hub.task(for: taskId, botId: botId) ?? fallbackTask
     }
+    private var permissionClamp: PermissionClampInfo? {
+        resolveTaskPermissionClamp(task: task, events: hub.taskLiveChannel(taskId).events)
+    }
     private func expandEarlierItems(totalCount: Int, contentHeight: Double, normalizedY: Double) {
         let nextLimit = ChatTimelineWindow.expandedLimit(currentLimit: visibleItemLimit, totalCount: totalCount); guard nextLimit > visibleItemLimit else { return }; isExpandingHistory = true; prependAnchor = HubScrollPrependAnchor(seq: (prependAnchor?.seq ?? 0) + 1, prevContentHeight: contentHeight, prevNormalizedY: normalizedY); visibleItemLimit = nextLimit; expandResetTask?.cancel(); let targetTask = taskId
         expandResetTask = Task { @MainActor in
@@ -323,6 +326,9 @@ struct StageTaskView: View {
                 let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: items.count, visibleLimit: visibleItemLimit); let visibleItems = startIdx > 0 ? Array(items[startIdx...]) : items; let hasHiddenEarlier = startIdx > 0
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 16) {
+                        if let clamp = permissionClamp {
+                            permissionClampBanner(clamp)
+                        }
                         worktreeFeedbackBanner(inForm: false)
                         if hasHiddenEarlier {
                             HStack {
@@ -813,6 +819,40 @@ struct StageTaskView: View {
             }
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 16, style: .continuous) .strokeBorder(p.s2, lineWidth: 0.5))
     }
+    @ViewBuilder private func permissionClampBanner(_ clamp: PermissionClampInfo) -> some View {
+        let bannerText = formatPermissionClampBannerText(clamp) { key, vars in hub.t(key, vars) }
+        let targetDeviceId = clamp.deviceId ?? task?.deviceId
+        let content = HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(AppFont.font(.secondary))
+                .foregroundStyle(p.busyInk)
+                .accessibilityHidden(true)
+            Text(bannerText)
+                .font(AppFont.font(.secondary, weight: .medium))
+                .foregroundStyle(p.text)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        Group {
+            if clamp.isParentCeiling {
+                content
+            } else {
+                HubAdaptiveBannerRow {
+                    content
+                } actions: {
+                    Button(hub.t("taskPermClampedOpenDevice")) {
+                        feedbackCount += 1
+                        router.openDeviceSettings(deviceId: targetDeviceId, compact: compact)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.busy.opacity(p.dark ? 0.14 : 0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.busy.opacity(0.45), lineWidth: 0.75))
+    }
     @ViewBuilder private func worktreeFeedbackBanner(inForm: Bool) -> some View {
         if !landConflictFiles.isEmpty {
             let content = VStack(alignment: .leading, spacing: 6) {
@@ -921,7 +961,27 @@ struct StageTaskView: View {
                         if let host = routing.agentHost { LabeledContent(hub.t("taskRoutingAgentHost"), value: host) }
                         if let target = routing.targetDevice { LabeledContent(hub.t("taskRoutingTargetDevice"), value: target) }
                     } else if !dev.isEmpty { LabeledContent(hub.t("taskDeviceLabel"), value: dev) }
-                    if let h = t.harness, !h.isEmpty { LabeledContent(hub.t("taskHarnessLabel"), value: h) }; if let m = t.model, !m.isEmpty { LabeledContent(hub.t("taskModelLabel"), value: m) }; if let pm = t.permissionMode, !pm.isEmpty { let norm = hub.clampPermissionMode(pm, harnessId: t.harness ?? ""); LabeledContent(hub.t("permMode"), value: hub.t("permMode_\(norm)")) }
+                    if let h = t.harness, !h.isEmpty { LabeledContent(hub.t("taskHarnessLabel"), value: h) }; if let m = t.model, !m.isEmpty { LabeledContent(hub.t("taskModelLabel"), value: m) }
+                    if let clamp = resolveTaskPermissionClamp(task: t, events: hub.taskLiveChannel(taskId).events) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            LabeledContent(hub.t("permMode")) {
+                                Text(formatPermissionClampDetailText(clamp) { key, vars in hub.t(key, vars) })
+                                    .foregroundStyle(p.busyInk)
+                                    .multilineTextAlignment(.trailing)
+                            }
+                            if !clamp.isParentCeiling {
+                                Button(hub.t("taskPermClampedOpenDevice")) {
+                                    inspectorOpen = false
+                                    router.openDeviceSettings(deviceId: clamp.deviceId ?? t.deviceId, compact: compact)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(platformControlSize)
+                            }
+                        }
+                    } else if let pm = t.permissionMode, !pm.isEmpty {
+                        let norm = hub.clampPermissionMode(pm, harnessId: t.harness ?? "")
+                        LabeledContent(hub.t("permMode"), value: hub.t("permMode_\(norm)"))
+                    }
                     if let iso = t.isolation, !iso.isEmpty {
                         let isoLabel: String = {
                             switch iso { case "worktree": return hub.t("rippleIsolationWorktree"); case "current": return hub.t("rippleIsolationShared"); default: return iso }

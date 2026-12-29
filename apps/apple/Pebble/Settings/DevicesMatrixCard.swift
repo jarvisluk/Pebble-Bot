@@ -42,12 +42,16 @@ struct DevicesMatrixCard: View {
             if !hub.isConnected { status = nil; conflicts = []; autoOrderOverride = nil; return }
             await refresh()
         }
+        .onChange(of: router.pendingDeviceDetailId) { _, _ in
+            consumePendingDeviceDetailIfNeeded()
+        }
         .sheet(item: $selectedPeer) { peer in
-            let currentPeers = status.map { resolvedPeers(from: $0) } ?? []; let autoPeers = resolvedAutoPeers(from: currentPeers); let livePeer = currentPeers.first { $0.id == peer.id } ?? peer; let selfPeer = currentPeers.first { $0.isSelf }; let selfVer = status?.version ?? selfPeer?.version ?? ""; let selfCanUpdate = selfPeer?.selfBundleSupported ?? false
+            let currentPeers = status.map { resolvedPeers(from: $0) } ?? []; let autoPeers = resolvedAutoPeers(from: currentPeers); let livePeer = currentPeers.first { $0.id == peer.id } ?? peer; let selfPeer = currentPeers.first { $0.isSelf }; let selfVer = status?.version ?? selfPeer?.version ?? ""; let selfCanUpdate = selfPeer?.selfBundleSupported ?? false; let onlineExecHosts = DeviceGatesPolicy.countOnlineExecutableHosts(currentPeers)
             PeerDetailSheet(
                 peer: livePeer,
                 autoIndex: autoPeers.firstIndex { $0.id == livePeer.id } ?? -1,
                 autoTotal: autoPeers.count,
+                onlineExecutableHostCount: onlineExecHosts,
                 selfVersion: selfVer,
                 selfCanUpdate: selfCanUpdate,
                 minPeerVersion: status?.minPeerVersion,
@@ -74,9 +78,15 @@ struct DevicesMatrixCard: View {
                 },
                 onWorkspacesChanged: {
                     Task { await refresh() }
+                },
+                onGatesChanged: {
+                    Task {
+                        saved = hub.t("settingsSaved")
+                        await refresh()
+                    }
                 }
             )
-            .hubSheetFrame(width: 520, height: 580)
+            .hubSheetFrame(width: 520, height: 620)
         }
         .sheet(isPresented: $showConflictsSheet) { conflictsSheet }
         .sheet(isPresented: $showJoinSheet) {
@@ -242,7 +252,7 @@ struct DevicesMatrixCard: View {
         .hubSheetFrame(width: 480, height: 520)
     }
     private func resolvedPeers(from st: ClusterStatus) -> [MeshPeerItem] {
-        if let peers = st.peers, !peers.isEmpty { return peers }; var out: [MeshPeerItem] = []; var seen: Set<String> = []; var rank = 1; for h in st.hosts { seen.insert(h.hostId.lowercased()); let tier = (h.priorityTier ?? "").lowercased(); let mode = tier == "on_demand" ? "on_demand" : tier == "client_only" ? "client_only" : "auto"; out.append(MeshPeerItem(id: h.hostId, name: h.name, isSelf: h.isSelf, online: h.online, os: h.os, arch: h.arch, version: h.version, commit: h.commit, installKind: h.installKind, minPeerVersion: h.minPeerVersion, updateState: h.updateState, selfBundleSupported: h.selfBundleSupported, compatStatus: h.compatStatus, compatReason: h.compatReason, requiredVersion: h.requiredVersion, scheduleMode: mode, scheduleRank: mode == "auto" ? rank : 0, priorityTier: h.priorityTier, priorityWeight: h.priorityWeight, allowPeerView: h.allowPeerView, allowPeerControl: h.allowPeerControl, allowPeerIntranet: h.allowPeerIntranet, desktopTarget: "host:\(h.hostId)", sourceKind: "host", canRemove: !h.isSelf, restrictWorkspaces: h.restrictWorkspaces, activeBots: h.activeBots, lastSyncAt: h.lastSyncAt)); if mode == "auto" { rank += 1 } }
+        if let peers = st.peers, !peers.isEmpty { return peers }; var out: [MeshPeerItem] = []; var seen: Set<String> = []; var rank = 1; for h in st.hosts { seen.insert(h.hostId.lowercased()); let tier = (h.priorityTier ?? "").lowercased(); let mode = tier == "on_demand" ? "on_demand" : tier == "client_only" ? "client_only" : "auto"; out.append(MeshPeerItem(id: h.hostId, name: h.name, isSelf: h.isSelf, online: h.online, os: h.os, arch: h.arch, version: h.version, commit: h.commit, installKind: h.installKind, minPeerVersion: h.minPeerVersion, updateState: h.updateState, selfBundleSupported: h.selfBundleSupported, compatStatus: h.compatStatus, compatReason: h.compatReason, requiredVersion: h.requiredVersion, scheduleMode: mode, scheduleRank: mode == "auto" ? rank : 0, priorityTier: h.priorityTier, priorityWeight: h.priorityWeight, allowPeerView: h.allowPeerView, allowPeerControl: h.allowPeerControl, allowPeerIntranet: h.allowPeerIntranet, desktopTarget: "host:\(h.hostId)", sourceKind: "host", canRemove: !h.isSelf, restrictWorkspaces: h.restrictWorkspaces, permissions: h.permissions, maxPermissionMode: h.maxPermissionMode, activeBots: h.activeBots, lastSyncAt: h.lastSyncAt)); if mode == "auto" { rank += 1 } }
         for n in st.nodes where !seen.contains(n.id.lowercased()) { seen.insert(n.id.lowercased()); let tier = (n.priorityTier ?? "").lowercased(); let mode = tier == "on_demand" ? "on_demand" : tier == "client_only" ? "client_only" : "auto"; let hasDesk = n.permissions?.contains("desktop") ?? false; out.append(MeshPeerItem(id: n.id, name: n.displayName, isSelf: false, online: n.online, os: n.os, arch: n.arch, version: n.version, installKind: n.installKind, updateState: n.updateState, compatStatus: n.compatStatus, compatReason: n.compatReason, requiredVersion: n.requiredVersion, scheduleMode: mode, scheduleRank: mode == "auto" ? rank : 0, priorityTier: n.priorityTier, priorityWeight: n.priorityWeight, onBattery: n.onBattery, activeTaskCount: n.activeTaskCount, rttMs: n.rttMs, allowPeerView: hasDesk, allowPeerControl: hasDesk, desktopTarget: n.id, sourceKind: "node", canRemove: false, workspaces: n.workspaces, restrictWorkspaces: n.restrictWorkspaces, permissions: n.permissions, maxPermissionMode: n.maxPermissionMode, activeBots: n.activeBots)); if mode == "auto" { rank += 1 } }; return out
     }
     private func resolvedAutoPeers(from peers: [MeshPeerItem]) -> [MeshPeerItem] { let base = peers.filter { $0.scheduleMode == "auto" }; guard let override = autoOrderOverride else { return base }; let byId = Dictionary(uniqueKeysWithValues: base.map { ($0.id, $0) }); var ordered = override.compactMap { byId[$0.id] }; let seen = Set(ordered.map(\.id)); ordered.append(contentsOf: base.filter { !seen.contains($0.id) }); return ordered }
@@ -254,7 +264,17 @@ struct DevicesMatrixCard: View {
         }
         if peer.compatStatus == "outdated" { return hub.t("devicesCompatOutdated") }; let osArch = [peer.os ?? "", peer.arch ?? ""].filter { !$0.isEmpty }.joined(separator: "/"); let ver = (peer.version?.isEmpty == false) ? "v\(peer.version!)" : ""; let parts = [osArch, ver].filter { !$0.isEmpty }; return parts.isEmpty ? (peer.online ? hub.t("online") : hub.t("offline")) : parts.joined(separator: " · ")
     }
-    private func refresh() async { guard hub.isConnected else { return }; if let st = try? await hub.fetchClusterStatus() { status = st; autoOrderOverride = nil; conflicts = st.conflicts ?? []; onPeersUpdated?(resolvedPeers(from: st)) }; if let list = try? await hub.fetchSyncConflicts() { conflicts = list } }; private func commitAutoOrderOverride() async { guard let st = status, let ordered = autoOrderOverride, !busy else { autoOrderOverride = nil; return }; let onDemandIds = resolvedPeers(from: st).filter { $0.scheduleMode == "on_demand" }.map(\.id); await submitAutoOrder(ordered.map(\.id), onDemandIds: onDemandIds) }; private func moveAutoPeer(_ peerId: String, delta: Int) async { guard let st = status, !busy else { return }; let peers = resolvedPeers(from: st); var ids = resolvedAutoPeers(from: peers).map(\.id); let onDemandIds = peers.filter { $0.scheduleMode == "on_demand" }.map(\.id); guard let idx = ids.firstIndex(of: peerId) else { return }; let next = idx + delta; guard next >= 0, next < ids.count else { return }; ids.swapAt(idx, next); await submitAutoOrder(ids, onDemandIds: onDemandIds) }
+    private func consumePendingDeviceDetailIfNeeded() {
+        guard let targetId = router.pendingDeviceDetailId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !targetId.isEmpty,
+              let st = status else { return }
+        let peers = resolvedPeers(from: st)
+        if let matched = peers.first(where: { $0.id == targetId || (targetId == "local" && $0.isSelf) }) {
+            selectedPeer = matched
+            router.pendingDeviceDetailId = nil
+        }
+    }
+    private func refresh() async { guard hub.isConnected else { return }; if let st = try? await hub.fetchClusterStatus() { status = st; autoOrderOverride = nil; conflicts = st.conflicts ?? []; onPeersUpdated?(resolvedPeers(from: st)); consumePendingDeviceDetailIfNeeded() }; if let list = try? await hub.fetchSyncConflicts() { conflicts = list } }; private func commitAutoOrderOverride() async { guard let st = status, let ordered = autoOrderOverride, !busy else { autoOrderOverride = nil; return }; let onDemandIds = resolvedPeers(from: st).filter { $0.scheduleMode == "on_demand" }.map(\.id); await submitAutoOrder(ordered.map(\.id), onDemandIds: onDemandIds) }; private func moveAutoPeer(_ peerId: String, delta: Int) async { guard let st = status, !busy else { return }; let peers = resolvedPeers(from: st); var ids = resolvedAutoPeers(from: peers).map(\.id); let onDemandIds = peers.filter { $0.scheduleMode == "on_demand" }.map(\.id); guard let idx = ids.firstIndex(of: peerId) else { return }; let next = idx + delta; guard next >= 0, next < ids.count else { return }; ids.swapAt(idx, next); await submitAutoOrder(ids, onDemandIds: onDemandIds) }
     private func submitAutoOrder(_ ids: [String], onDemandIds: [String]) async { busy = true; defer { busy = false }; do { _ = try await hub.reorderMeshDevices(ids, onDemandDevices: onDemandIds); await refresh(); saved = hub.t("meshOrderSaved") } catch { autoOrderOverride = nil; self.error = errText(error, hub.t("saveFailed")) } }; private func changeScheduleMode(_ peerId: String, mode: String) async { guard !busy else { return }; busy = true; defer { busy = false }; do { _ = try await hub.setPeerScheduleMode(peerId, mode: mode); await refresh(); saved = hub.t("settingsSaved") } catch { self.error = errText(error, hub.t("saveFailed")) } }; private func authenticateAndRemovePeer(_ peer: MeshPeerItem) async { let ok = await platformAuthenticateLocal(reason: hub.t("devicesRemoveAuthReason")); guard ok else { return }; busy = true; defer { busy = false }; do { try await hub.removeClusterHost(peer.id, confirmLocalAuth: true); selectedPeer = nil; await refresh(); saved = hub.t("devicesRemoved") } catch { self.error = errText(error, hub.t("opFailed")) } }
     private func syncNow() async { busy = true; defer { busy = false }; do { try await hub.syncClusterNow(); await refresh(); saved = hub.t("devicesSyncDone") } catch { self.error = errText(error, hub.t("opFailed")) } }; private func leaveNetwork() async { busy = true; defer { busy = false }; do { _ = try await hub.leaveMeshNetwork(); onMeshLeft?(); if hub.isConnected { await refresh() } else { status = nil; conflicts = []; autoOrderOverride = nil }; saved = hub.t("meshLeftToast") } catch { self.error = errText(error, hub.t("opFailed")) } }; private func pullUpdateFromPeer(_ peer: MeshPeerItem) async { busy = true; defer { busy = false }; await hub.applyUpdate(fromPeer: peer.id); if let st = hub.updateStatus, st.state == "error" { self.error = st.error ?? hub.t("updateErrApply"); return }; saved = hub.t("devicesPullUpdateStarted", ["version": peer.version ?? "", "host": peer.name]); await refresh() }; private func resolveConflict(_ id: String, action: String) async { busy = true; defer { busy = false }; do { try await hub.resolveSyncConflict(id: id, action: action); await refresh(); saved = hub.t("devicesConflictResolved") } catch { self.error = errText(error, hub.t("opFailed")) } }
 }

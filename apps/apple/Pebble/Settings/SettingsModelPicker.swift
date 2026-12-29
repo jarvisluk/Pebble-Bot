@@ -167,6 +167,7 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
     var allowFollowParent: Bool = false
     var followParentLabel: String = ""
     var followParentSub: String = ""
+    var followClosedLabel: String = ""
     var accentColor: Color? = nil
     var loading: Bool = false
     var externalError: String = ""
@@ -975,6 +976,7 @@ struct HarnessModelFieldRow: View {
     var allowFollowParent: Bool = false
     var followParentLabel: String = ""
     var followParentSub: String = ""
+    var followClosedLabel: String = ""
     var accentColor: Color? = nil
     var onChanged: ((String, String) -> Void)? = nil
     var onError: ((String) -> Void)? = nil
@@ -1020,7 +1022,8 @@ struct HarnessModelFieldRow: View {
             Button { showPicker = true } label: {
                 HStack(spacing: 6) {
                     if isFollowing {
-                        Text(followParentLabel.isEmpty ? placeholder : followParentLabel)
+                        let closedText = !followClosedLabel.isEmpty ? followClosedLabel : (followParentLabel.isEmpty ? placeholder : followParentLabel)
+                        Text(closedText)
                             .font(AppFont.font(.secondary))
                             .foregroundStyle(p.mute)
                             .lineLimit(1)
@@ -1075,7 +1078,7 @@ struct HarnessModelFieldRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(title)
-            .accessibilityValue(isFollowing ? followParentLabel : "\(harnessTitle) \(cleanModel.isEmpty ? defaultSub : display.label)")
+            .accessibilityValue(isFollowing ? (!followClosedLabel.isEmpty ? followClosedLabel : followParentLabel) : "\(harnessTitle) \(cleanModel.isEmpty ? defaultSub : display.label)")
 
             if canClear {
                 Button {

@@ -402,7 +402,6 @@ extension HubStore {
             var scDict: [String: Any] = [:]
             if let autoRotate = sc.autoRotate { scDict["autoRotate"] = autoRotate }
             if let harnessAutoRotate = sc.harnessAutoRotate, !harnessAutoRotate.isEmpty { scDict["harnessAutoRotate"] = harnessAutoRotate }
-            if let preExpiryWarmCompact = sc.preExpiryWarmCompact { scDict["preExpiryWarmCompact"] = preExpiryWarmCompact }
             if let recentMessages = sc.recentMessages { scDict["recentMessages"] = recentMessages }
             if let minRotateTokens = sc.minRotateTokens { scDict["minRotateTokens"] = minRotateTokens }
             if let seedMaxChars = sc.seedMaxChars { scDict["seedMaxChars"] = seedMaxChars }
@@ -491,6 +490,7 @@ extension HubStore {
         var merged = task
         if let idx = existingList.firstIndex(where: { $0.id == task.id }) {
             if merged.placement == nil { merged.placement = existingList[idx].placement }
+            if merged.permissionClamp == nil { merged.permissionClamp = existingList[idx].permissionClamp }
             let prevStatus = existingList[idx].status
             if prevStatus != "running" && merged.status == "running" { setTaskStreamText(merged.id, merged.liveText ?? ""); setTaskTool(merged.id, nil) }
         }

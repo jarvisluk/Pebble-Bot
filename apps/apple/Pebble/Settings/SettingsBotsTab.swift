@@ -77,7 +77,6 @@ struct SettingsBotsTab: View {
         let list = filteredBots
         let nodes = nodeNameById
         let harnesses = harnessTitleById
-        let defaultH = (hub.settings?.defaultHarness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
         Section {
             if hub.bots.count > 3 {
@@ -88,16 +87,25 @@ struct SettingsBotsTab: View {
             } else {
                 ForEach(list, id: \.bot.id) { idx, bot in
                     let rawModel = (bot.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let isCustomHarness = isBotCustomHarness(bot, settings: hub.settings)
                     let isCustomModel = bot.modelInherited != true && !rawModel.isEmpty
-                    let modelLabel = isCustomModel ? rawModel : hub.t("botsFollowDefault")
-                    let hId = ((bot.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
-                    let effectiveH = hId.isEmpty ? defaultH : hId
+                    let effectiveH = resolveEffectiveBotHarness(bot, settings: hub.settings)
                     let hLabel = effectiveH.isEmpty ? "" : (harnesses[effectiveH] ?? effectiveH)
+                    let effModel = resolveEffectiveBotModel(bot, settings: hub.settings)
+                    let engineModelPart: String = {
+                        if !isCustomHarness && !isCustomModel {
+                            let cur = [hLabel, effModel].filter { !$0.isEmpty }.joined(separator: " · ")
+                            return cur.isEmpty ? hub.t("followGlobalDefault") : hub.t("followGlobalCurrent", ["current": cur])
+                        }
+                        let hPart = hLabel.isEmpty ? "" : (isCustomHarness ? "\(hLabel) (\(hub.t("botCustomHarnessOverride")))" : hLabel)
+                        let mPart = isCustomModel ? rawModel : hub.t("botsFollowDefault")
+                        return [hPart, mPart].filter { !$0.isEmpty }.joined(separator: " · ")
+                    }()
                     let rawTarget = ((bot.projectTarget ?? bot.desktopTarget) ?? "")
                         .replacingOccurrences(of: "host:", with: "")
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     let devLabel = (!rawTarget.isEmpty && rawTarget != "local") ? (nodes[rawTarget] ?? rawTarget) : ""
-                    let metaParts = [hLabel, modelLabel, devLabel].filter { !$0.isEmpty }
+                    let metaParts = [engineModelPart, devLabel].filter { !$0.isEmpty }
                     let isPrimary = bot.id == primaryId || bot.isPrimaryBot
 
                     Button {

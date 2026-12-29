@@ -11,6 +11,9 @@ struct HubError: LocalizedError, Equatable {
     static let codeTunnelTransient = "tunnel_transient"
     static let codeWarmRouteAmbiguous = "warm_route_ambiguous"
     static let codeWorkspaceBoundToProject = "workspace_bound_to_project"
+    static let codeDeviceGateAdminRequired = "device_gate_admin_required"
+    static let codePeerProxyForbidden = "peer_proxy_forbidden"
+    static let codeUnsupportedRemoteGateUpdate = "unsupported_remote_gate_update"
 
     var message: String; var unauthorized = false; var status = 0; var code = ""; var peerId: String? = nil; var retryable: Bool? = nil; var conflicts: [String]? = nil; var files: [String]? = nil; var branch: String? = nil; var ownerClientId: String? = nil; var ownerClientName: String? = nil; var missingMediaIds: [String]? = nil
     var isUnsupportedCapability: Bool { status == 404 || status == 405 || status == 501 || code == "capability_unsupported" }; var isUnlandedWorktreeChanges: Bool { code == "worktree_unlanded_changes" }; var isLandConflict: Bool { code == "land_conflict" || (status == 409 && !(conflicts ?? []).isEmpty) }; var isAttachmentExpired: Bool { status == 410 || code == "attachment_expired" }; var isWorkspaceBoundToProject: Bool { code == Self.codeWorkspaceBoundToProject || (status == 409 && message.contains(Self.codeWorkspaceBoundToProject)) }; var errorDescription: String? { message }
@@ -580,7 +583,26 @@ struct APIClient {
     func executeClusterJoin(_ request: ClusterJoinRequest) async throws -> ClusterJoinResponse { try await callEncodable("/api/cluster/join", method: "POST", body: request, timeout: 120) }
     func fetchMeshStatus() async throws -> MeshStatus { try await call("/api/mesh/status") }
     func leaveMeshNetwork() async throws -> MeshLeaveResponse { try await call("/api/mesh/leave", method: "POST", body: [:]) }
-    func patchNodePriority(id: String, priorityTier: String?, priorityWeight: Int? = nil) async throws -> Data { var body: [String: Any] = [:]; if let priorityTier { body["priorityTier"] = NodePriorityTiers.normalize(priorityTier) }; if let priorityWeight { body["priorityWeight"] = priorityWeight }; return try await raw("/api/nodes/\(enc(id))", method: "PATCH", body: body) }
+    func patchNodePriority(id: String, priorityTier: String?, priorityWeight: Int? = nil, permissions: [String]? = nil, maxPermissionMode: String? = nil) async throws -> Data {
+        var body: [String: Any] = [:]
+        if let priorityTier { body["priorityTier"] = NodePriorityTiers.normalize(priorityTier) }
+        if let priorityWeight { body["priorityWeight"] = priorityWeight }
+        if let permissions { body["permissions"] = permissions }
+        if let maxPermissionMode { body["maxPermissionMode"] = DeviceGatesPolicy.normalizeMaxPermMode(maxPermissionMode) }
+        return try await raw("/api/nodes/\(enc(id))", method: "PATCH", body: body)
+    }
+    static func peerGatesPath(peerId: String, isSelf: Bool, sourceKind: String?) -> String {
+        if sourceKind == "node" {
+            return "/api/nodes/\(enc(peerId))"
+        }
+        let target = isSelf ? "local" : peerId
+        return "/api/cluster/hosts/\(enc(target))"
+    }
+    func patchPeerGates(peerId: String, isSelf: Bool, sourceKind: String?, patch: PeerGatesPatch) async throws -> Data {
+        let path = Self.peerGatesPath(peerId: peerId, isSelf: isSelf, sourceKind: sourceKind)
+        let body = patch.requestBody(forSourceKind: sourceKind)
+        return try await raw(path, method: "PATCH", body: body)
+    }
     static func nodeWorkspacesPath(id: String? = nil, peerId: String? = nil) -> String {
         var path = "/api/node/workspaces"
         if let id, !id.isEmpty {

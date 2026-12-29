@@ -5,6 +5,7 @@ struct PeerDetailSheet: View {
     let peer: MeshPeerItem
     let autoIndex: Int
     let autoTotal: Int
+    var onlineExecutableHostCount: Int = 1
     let selfVersion: String
     let selfCanUpdate: Bool
     let minPeerVersion: String?
@@ -18,6 +19,7 @@ struct PeerDetailSheet: View {
     let onPullUpdate: (MeshPeerItem) -> Void
     let onRemovePeer: (MeshPeerItem) -> Void
     var onWorkspacesChanged: (() -> Void)? = nil
+    var onGatesChanged: (() -> Void)? = nil
 
     @State private var fetchedWorkspaces: [NodeAuthorizedWorkspace]? = nil
     @State private var fetchedRestrictWorkspaces: Bool? = nil
@@ -25,6 +27,9 @@ struct PeerDetailSheet: View {
     @State private var wsLoading = false
     @State private var wsBusy = false
     @State private var policyBusy = false
+    @State private var gateBusy = false
+    @State private var gateError = ""
+    @State private var pendingSafeguardPatch: PeerGatesPatch? = nil
     @State private var wsError = ""
     @State private var newWorkspacePath = ""
     @State private var pendingRemoveWorkspace: NodeAuthorizedWorkspace? = nil
@@ -34,6 +39,21 @@ struct PeerDetailSheet: View {
     }
     private var canEditWorkspaces: Bool {
         peer.canEditWorkspaces
+    }
+    private var canEditGates: Bool {
+        DeviceGatesPolicy.canEditGates(for: peer)
+    }
+    private var currentRoleTier: String {
+        DeviceGatesPolicy.resolveRoleTier(for: peer)
+    }
+    private var currentMaxPermMode: String {
+        DeviceGatesPolicy.normalizeMaxPermMode(peer.maxPermissionMode)
+    }
+    private var currentPermissions: [String] {
+        DeviceGatesPolicy.effectivePermissions(for: peer)
+    }
+    private var isThinNode: Bool {
+        peer.sourceKind == "node"
     }
     private var displayedWorkspaces: [NodeAuthorizedWorkspace] {
         if canEditWorkspaces, let fetchedWorkspaces {
@@ -94,9 +114,34 @@ struct PeerDetailSheet: View {
                     if let rtt = peer.rttMs, rtt > 0 { LabeledContent("RTT", value: "\(rtt) ms") }
                 }
                 Section {
+                    HubMenuPicker(
+                        title: hub.t("deviceRoleLabel"),
+                        selection: Binding(
+                            get: { currentRoleTier },
+                            set: { nextTier in
+                                guard nextTier != currentRoleTier else { return }
+                                applyGatePatchWithSafeguard(PeerGatesPatch(priorityTier: nextTier))
+                            }
+                        ),
+                        options: NodePriorityTiers.ordered.map { ($0, hub.t(NodePriorityTiers.labelKey($0))) }
+                    )
+                    .disabled(!canEditGates || busy || gateBusy)
                     if peer.scheduleMode == "client_only" {
-                        LabeledContent(hub.t("meshScheduleSection")) { Tag(text: hub.t("meshScheduleClientOnly"), bg: p.s1, fg: p.mute) }
-                        Text(hub.t("nodePriorityClientOnlyDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                        HStack(spacing: 8) {
+                            Tag(text: hub.t("meshScheduleClientOnly"), bg: p.s1, fg: p.mute)
+                            Spacer(minLength: 8)
+                            if canEditGates {
+                                Button(hub.t("deviceRoleRestoreHost")) {
+                                    Task { await executeGatePatch(PeerGatesPatch(priorityTier: "standard")) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(p.accent)
+                                .hubProminentForeground(disabled: busy || gateBusy)
+                                .controlSize(platformControlSize)
+                                .disabled(busy || gateBusy)
+                            }
+                        }
+                        Text(hub.t("nodePriorityClientOnlyDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
                     } else {
                         HubSegmentedPicker(
                             selection: Binding(
@@ -110,31 +155,24 @@ struct PeerDetailSheet: View {
                                 ("auto", peer.scheduleMode == "auto" && peer.scheduleRank > 0 ? "\(hub.t("meshScheduleAuto")) · #\(peer.scheduleRank)" : hub.t("meshScheduleAuto")),
                                 ("on_demand", hub.t("meshScheduleOnDemand")),
                             ]
-                        ).disabled(busy)
+                        ).disabled(busy || gateBusy)
                         if peer.scheduleMode == "auto" && autoTotal > 1 {
                             HStack(spacing: 10) {
                                 Button { onMoveAutoPeer(peer.id, -1) } label: { Label(hub.t("meshMoveUp"), systemImage: "arrow.up") }
                                     .buttonStyle(.bordered)
                                     .controlSize(platformControlSize)
-                                    .disabled(busy || autoIndex <= 0)
+                                    .disabled(busy || gateBusy || autoIndex <= 0)
                                 Button { onMoveAutoPeer(peer.id, 1) } label: { Label(hub.t("meshMoveDown"), systemImage: "arrow.down") }
                                     .buttonStyle(.bordered)
                                     .controlSize(platformControlSize)
-                                    .disabled(busy || autoIndex < 0 || autoIndex >= autoTotal - 1)
+                                    .disabled(busy || gateBusy || autoIndex < 0 || autoIndex >= autoTotal - 1)
                             }
                         } else if peer.scheduleMode == "on_demand" {
-                            Text(hub.t("meshOnDemandHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                            Text(hub.t("meshOnDemandHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 } header: { Text(hub.t("meshScheduleSection")) }
-                Section {
-                    let allowView = peer.allowPeerView ?? true
-                    let allowCtrl = peer.allowPeerControl ?? allowView
-                    let allowIntranet = peer.allowPeerIntranet ?? true
-                    LabeledContent(hub.t("desktopAllowPeerView")) { Tag(text: allowView ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"), bg: allowView ? p.sage : p.s1, fg: allowView ? p.sageInk : p.mute) }
-                    LabeledContent(hub.t("desktopAllowPeerControl")) { Tag(text: allowCtrl ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"), bg: allowCtrl ? p.sage : p.s1, fg: allowCtrl ? p.sageInk : p.mute) }
-                    LabeledContent(hub.t("intranetAllowPeerAccessShort")) { Tag(text: allowIntranet ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"), bg: allowIntranet ? p.sage : p.s1, fg: allowIntranet ? p.sageInk : p.mute) }
-                } header: { Text(hub.t("desktopSharingTitle")) }
+                deviceGatesSection
                 let harnesses = peer.harnesses ?? []
                 let embedModels = peer.embeddingModels ?? []
                 let bots = peer.activeBots ?? []
@@ -198,6 +236,152 @@ struct PeerDetailSheet: View {
             }
         } message: { ws in
             Text(hub.t("peerAuthorizedFolderRemoveConfirm", ["path": ws.displayLabel]))
+        }
+        .alert(
+            hub.t("deviceRoleLastHostWarnTitle"),
+            isPresented: Binding(
+                get: { pendingSafeguardPatch != nil },
+                set: { if !$0 { pendingSafeguardPatch = nil } }
+            ),
+            presenting: pendingSafeguardPatch
+        ) { patch in
+            Button(hub.t("cancel"), role: .cancel) {
+                pendingSafeguardPatch = nil
+            }
+            Button(hub.t("confirm"), role: .destructive) {
+                pendingSafeguardPatch = nil
+                Task { await executeGatePatch(patch) }
+            }
+        } message: { _ in
+            Text(hub.t("deviceRoleLastHostWarnDesc"))
+        }
+    }
+
+    @ViewBuilder
+    private var deviceGatesSection: some View {
+        let perms = currentPermissions
+        Section {
+            VStack(alignment: .leading, spacing: 3) {
+                HubMenuPicker(
+                    title: hub.t("deviceMaxPermModeLabel"),
+                    selection: Binding(
+                        get: { currentMaxPermMode },
+                        set: { nextMode in
+                            guard nextMode != currentMaxPermMode else { return }
+                            applyGatePatchWithSafeguard(PeerGatesPatch(maxPermissionMode: nextMode))
+                        }
+                    ),
+                    options: DeviceGatesPolicy.maxPermOptions.map { opt in
+                        (opt, opt.isEmpty ? hub.t("deviceMaxPermModeUnlimited") : hub.t("permMode_\(opt)"))
+                    }
+                )
+                .disabled(!canEditGates || busy || gateBusy)
+                Text(hub.t("deviceMaxPermModeHint"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(hub.t("deviceCapabilitiesLabel"))
+                .font(AppFont.font(.caption, weight: .semibold))
+                .foregroundStyle(p.mute)
+            ForEach(DeviceGatesPolicy.allPermissions, id: \.self) { perm in
+                let enabled = perms.contains(perm)
+                Toggle(
+                    hub.t(DeviceGatesPolicy.permLabelKey(perm)),
+                    isOn: Binding(
+                        get: { enabled },
+                        set: { nextVal in
+                            guard nextVal != enabled else { return }
+                            let nextPerms = DeviceGatesPolicy.togglePermission(current: perms, perm: perm, enabled: nextVal)
+                            applyGatePatchWithSafeguard(PeerGatesPatch(permissions: nextPerms))
+                        }
+                    )
+                )
+                .tint(p.sageInk)
+                .disabled(!canEditGates || busy || gateBusy)
+            }
+            if !isThinNode {
+                let allowView = peer.allowPeerView ?? false
+                let allowCtrl = peer.allowPeerControl ?? false
+                let allowIntranet = peer.allowPeerIntranet ?? true
+                Text(hub.t("desktopSharingTitle"))
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(p.mute)
+                Toggle(
+                    hub.t("desktopAllowPeerView"),
+                    isOn: Binding(
+                        get: { allowView },
+                        set: { nextVal in
+                            guard nextVal != allowView else { return }
+                            Task { await executeGatePatch(PeerGatesPatch(allowPeerView: nextVal)) }
+                        }
+                    )
+                )
+                .tint(p.sageInk)
+                .disabled(!canEditGates || busy || gateBusy)
+                Toggle(
+                    hub.t("desktopAllowPeerControl"),
+                    isOn: Binding(
+                        get: { allowCtrl },
+                        set: { nextVal in
+                            guard nextVal != allowCtrl else { return }
+                            Task { await executeGatePatch(PeerGatesPatch(allowPeerControl: nextVal)) }
+                        }
+                    )
+                )
+                .tint(p.sageInk)
+                .disabled(!canEditGates || busy || gateBusy)
+                if peer.scheduleMode != "client_only" {
+                    Toggle(
+                        hub.t("intranetAllowPeerAccessShort"),
+                        isOn: Binding(
+                            get: { allowIntranet },
+                            set: { nextVal in
+                                guard nextVal != allowIntranet else { return }
+                                Task { await executeGatePatch(PeerGatesPatch(allowPeerIntranet: nextVal)) }
+                            }
+                        )
+                    )
+                    .tint(p.sageInk)
+                    .disabled(!canEditGates || busy || gateBusy)
+                }
+            }
+            if !gateError.isEmpty {
+                StatusText(text: gateError)
+            }
+        } header: {
+            Text(hub.t("deviceGatesSection"))
+        }
+    }
+
+    private func applyGatePatchWithSafeguard(_ patch: PeerGatesPatch) {
+        guard !busy, !gateBusy, canEditGates else { return }
+        if DeviceGatesPolicy.wouldLeaveNoExecutableHost(
+            peer: peer,
+            patch: patch,
+            onlineExecutableHostCount: onlineExecutableHostCount
+        ) {
+            pendingSafeguardPatch = patch
+            return
+        }
+        Task { await executeGatePatch(patch) }
+    }
+
+    private func executeGatePatch(_ patch: PeerGatesPatch) async {
+        guard !busy, !gateBusy, canEditGates else { return }
+        gateBusy = true
+        gateError = ""
+        defer { gateBusy = false }
+        do {
+            try await hub.updatePeerGates(peer: peer, patch: patch)
+            if let onGatesChanged {
+                onGatesChanged()
+            } else {
+                onWorkspacesChanged?()
+            }
+        } catch {
+            if let hubErr = error as? HubError, hubErr.isAuthRevoked { return }
+            gateError = DeviceGatesPolicy.formatGateError(error) { hub.t($0) }
         }
     }
 
@@ -346,6 +530,9 @@ struct PeerDetailSheet: View {
         fetchedRestrictWorkspaces = nil
         optimisticRestrictWorkspaces = nil
         wsError = ""
+        gateError = ""
+        gateBusy = false
+        pendingSafeguardPatch = nil
         newWorkspacePath = ""
         wsBusy = false
         policyBusy = false
