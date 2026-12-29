@@ -61,7 +61,7 @@ func (p *acpProc) kill() {
 	})
 }
 func NewCodeBuddyHarness() *ACPHarness {
-	return NewACPHarness(ACPOptions{Kind: "codebuddy", Label: "CodeBuddy CLI", Binaries: []string{"codebuddy"}, Args: []string{"--acp"}, EnvPrefix: "CODEBUDDY", ConfigDir: ".codebuddy", DefaultModels: []string{"deepseek-v4-pro", "deepseek-v4-flash", "hunyuan-turbos"}})
+	return NewACPHarness(ACPOptions{Kind: "codebuddy", Label: "CodeBuddy CLI", Binaries: []string{"codebuddy", "cbc"}, Args: []string{"--acp"}, EnvPrefix: "CODEBUDDY", ConfigDir: ".codebuddy", DefaultModels: []string{"deepseek-v4-pro", "deepseek-v4-flash", "hunyuan-turbos"}})
 }
 func NewQoderHarness() *ACPHarness { return NewQoderHarnessWithStateDir("") }
 func NewQoderHarnessWithStateDir(stateDir string) *ACPHarness {
@@ -74,13 +74,13 @@ func NewGrokHarness() *ACPHarness {
 	return NewACPHarness(ACPOptions{Kind: "grok", Label: "Grok CLI", Binaries: []string{"grok"}, Args: []string{"agent", "stdio"}, EnvPrefix: "GROK", ConfigDir: ".grok", DefaultModels: []string{"grok-4.7", "grok-4.6", "grok-4.5"}})
 }
 func NewCopilotHarness() *ACPHarness {
-	return NewACPHarness(ACPOptions{Kind: "copilot", Label: "GitHub Copilot CLI", Binaries: []string{"copilot"}, Args: []string{"--acp"}, EnvPrefix: "COPILOT", ConfigDir: ".copilot", DefaultModels: []string{"claude-sonnet-4.5", "gpt-6.3-astra", "gpt-6-sol", "gemini-2.5-pro"}})
+	return NewACPHarness(ACPOptions{Kind: "copilot", Label: "GitHub Copilot CLI", Binaries: []string{"copilot"}, Args: []string{"--acp"}, EnvPrefix: "COPILOT", ConfigDir: ".copilot", DefaultModels: []string{"claude-sonnet-5.6", "gpt-6.3-astra", "gpt-6.2-sol", "gemini-helium"}})
 }
 func NewKimiHarness() *ACPHarness {
-	return NewACPHarness(ACPOptions{Kind: "kimi", Label: "Kimi Code CLI", Binaries: []string{"kimi"}, Args: []string{"acp"}, EnvPrefix: "KIMI", ConfigDir: ".kimi", DefaultModels: []string{"kimi-k2.7-code", "kimi-for-coding"}})
+	return NewACPHarness(ACPOptions{Kind: "kimi", Label: "Kimi Code CLI", Binaries: []string{"kimi"}, Args: []string{"acp"}, EnvPrefix: "KIMI", ConfigDir: ".kimi", DefaultModels: []string{"kimi-k3.1-pro", "k3.2-flash", "kimi-k2.7-code", "kimi-for-coding"}})
 }
 func NewQwenHarness() *ACPHarness {
-	return NewACPHarness(ACPOptions{Kind: "qwen", Label: "Qwen Code", Binaries: []string{"qwen"}, Args: []string{"--acp"}, EnvPrefix: "QWEN", ConfigDir: ".qwen", DefaultModels: []string{"qwen3-coder-plus", "qwen3-coder-flash"}})
+	return NewACPHarness(ACPOptions{Kind: "qwen", Label: "Qwen Code", Binaries: []string{"qwen"}, Args: []string{"--acp"}, EnvPrefix: "QWEN", ConfigDir: ".qwen", DefaultModels: []string{"qwen4-max", "qwen3-coder-plus", "qwen3-coder-flash"}})
 }
 func NewMinimaxHarness() *ACPHarness {
 	return NewACPHarness(ACPOptions{Kind: "minimax", Label: "MiniMax Code", Binaries: []string{"mcode", "minimax-code", "minimax"}, Args: []string{"acp"}, EnvPrefix: "MINIMAX", ConfigDir: ".minimax", DefaultModels: []string{"MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.5-highspeed"}})

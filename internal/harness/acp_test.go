@@ -1533,7 +1533,7 @@ func TestACPPerHarnessConfigs(t *testing.T) {
 	}
 
 	kimi := NewKimiHarness()
-	if strings.Join(kimi.opts.DefaultModels, ",") != "kimi-k2.7-code,kimi-for-coding" {
+	if strings.Join(kimi.opts.DefaultModels, ",") != "kimi-k3.1-pro,k3.2-flash,kimi-k2.7-code,kimi-for-coding" {
 		t.Fatalf("kimi models = %v", kimi.opts.DefaultModels)
 	}
 
@@ -1543,13 +1543,21 @@ func TestACPPerHarnessConfigs(t *testing.T) {
 	}
 
 	codebuddy := NewCodeBuddyHarness()
+	if strings.Join(codebuddy.opts.Binaries, ",") != "codebuddy,cbc" {
+		t.Fatalf("codebuddy binaries = %v, want [codebuddy cbc]", codebuddy.opts.Binaries)
+	}
 	if strings.Join(codebuddy.opts.DefaultModels, ",") != "deepseek-v4-pro,deepseek-v4-flash,hunyuan-turbos" {
 		t.Fatalf("codebuddy models = %v", codebuddy.opts.DefaultModels)
 	}
 
 	copilot := NewCopilotHarness()
-	if strings.Join(copilot.opts.DefaultModels, ",") != "claude-sonnet-4.5,gpt-6.3-astra,gpt-6-sol,gemini-2.5-pro" {
+	if strings.Join(copilot.opts.DefaultModels, ",") != "claude-sonnet-5.6,gpt-6.3-astra,gpt-6.2-sol,gemini-helium" {
 		t.Fatalf("copilot models = %v", copilot.opts.DefaultModels)
+	}
+
+	qwen := NewQwenHarness()
+	if strings.Join(qwen.opts.DefaultModels, ",") != "qwen4-max,qwen3-coder-plus,qwen3-coder-flash" {
+		t.Fatalf("qwen models = %v", qwen.opts.DefaultModels)
 	}
 }
 

@@ -56,8 +56,12 @@ func TestLookupModelPricingNormalizationAndPrefixes(t *testing.T) {
 		{raw: "minimax-m2.5", wantOK: true, wantIn: 0.30, wantOut: 1.20, wantRead: 0.06},
 		{raw: "minimax-m2.5-highspeed", wantOK: true, wantIn: 0.30, wantOut: 1.20, wantRead: 0.06},
 		{raw: "minimax-m2.7", wantOK: true, wantIn: 0.30, wantOut: 1.20, wantRead: 0.06},
-		{raw: "glm-5.3", wantOK: true, wantIn: 1.40, wantOut: 4.40, wantRead: 0},
-		{raw: "glm-5.3-flash", wantOK: true, wantIn: 0.15, wantOut: 0.50, wantRead: 0},
+		{raw: "glm-5.4", wantOK: true, wantIn: 1.40, wantOut: 4.40, wantRead: 0.26},
+		{raw: "glm-5.3", wantOK: true, wantIn: 1.40, wantOut: 4.40, wantRead: 0.26},
+		{raw: "glm-5.3-flash", wantOK: true, wantIn: 0.15, wantOut: 0.50, wantRead: 0.03},
+		{raw: "kimi-k3.2-flash", wantOK: true, wantIn: 0.30, wantOut: 1.20, wantRead: 0.006},
+		{raw: "k3.2-flash", wantOK: true, wantIn: 0.30, wantOut: 1.20, wantRead: 0.006},
+		{raw: "kimi-k3.1-pro", wantOK: true, wantIn: 2.00, wantOut: 10.00, wantRead: 0.20},
 		{raw: "kimi-k2.7-code", wantOK: true, wantIn: 0.95, wantOut: 4.00, wantRead: 0},
 		{raw: "kimi-for-coding", wantOK: true, wantIn: 0.95, wantOut: 4.00, wantRead: 0},
 
@@ -294,5 +298,56 @@ func TestPricingMiniMaxCacheWriteRates(t *testing.T) {
 		if !almostEqualCost(p.CacheWritePerMTok, 0.375) {
 			t.Fatalf("LookupModelPricing(%q).CacheWritePerMTok = %v, want 0.375", model, p.CacheWritePerMTok)
 		}
+	}
+}
+
+func TestPricing20261229KimiGLMAndGPT6Sol(t *testing.T) {
+	t.Parallel()
+
+	// Kimi K3.2 Flash (both kimi-k3.2-flash and CLI model ID k3.2-flash):
+	// $0.30 input, $1.20 output, $0.006 cache read (98% off), $0.30 5m write (1.0x), $0.60 1h write (2.0x).
+	for _, id := range []string{"kimi-k3.2-flash", "k3.2-flash", "moonshotai/kimi-k3.2-flash"} {
+		got := EstimateUsageCostUSD(id, Usage{
+			InputTokens:       100_000, // uncached
+			OutputTokens:      50_000,
+			CacheReadTokens:   500_000,
+			CacheWriteTokens:  300_000, // 200k 5m + 100k 1h
+			CacheWrite1hTokens: 100_000,
+		})
+		// 100k*0.30 (0.03) + 50k*1.20 (0.06) + 500k*0.006 (0.003) + 200k*0.30 (0.06) + 100k*0.60 (0.06) = 0.213
+		if !almostEqualCost(got, 0.213) {
+			t.Fatalf("%s cost = %.9f, want 0.213", id, got)
+		}
+	}
+
+	// Kimi K3.1 Pro & K3.
+	if p, ok := LookupModelPricing("kimi-k3.1-pro"); !ok || !almostEqualCost(p.InputPerMTok, 2.00) || !almostEqualCost(p.OutputPerMTok, 10.00) || !almostEqualCost(p.CacheReadPerMTok, 0.20) {
+		t.Fatalf("kimi-k3.1-pro pricing = %+v (ok=%v)", p, ok)
+	}
+	if p, ok := LookupModelPricing("k3.1-pro"); !ok || !almostEqualCost(p.InputPerMTok, 2.00) {
+		t.Fatalf("k3.1-pro pricing = %+v (ok=%v)", p, ok)
+	}
+
+	// GPT-6 Sol cached input is $0.20 short / $0.40 long (>272K), distinct from GPT-6.1/6.2 Sol ($0.10/$0.20).
+	gpt6SolShort := EstimateUsageCostUSD("gpt-6-sol", Usage{InputTokens: 200_000, CacheReadTokens: 100_000, InputIncludesCache: true})
+	// uncached=100k*$2/M (0.20) + read=100k*$0.20/M (0.02) = 0.22
+	if !almostEqualCost(gpt6SolShort, 0.22) {
+		t.Fatalf("gpt-6-sol short = %.9f, want 0.22", gpt6SolShort)
+	}
+	gpt6SolLong := EstimateUsageCostUSD("gpt-6-sol", Usage{InputTokens: 300_000, CacheReadTokens: 100_000, InputIncludesCache: true})
+	// uncached=200k*$4/M (0.80) + read=100k*$0.40/M (0.04) = 0.84
+	if !almostEqualCost(gpt6SolLong, 0.84) {
+		t.Fatalf("gpt-6-sol long = %.9f, want 0.84", gpt6SolLong)
+	}
+
+	// Z.ai GLM-5.4 & GLM-5.3 cache read rates.
+	for _, id := range []string{"glm-5.4", "glm-5.3"} {
+		p, ok := LookupModelPricing(id)
+		if !ok || !almostEqualCost(p.InputPerMTok, 1.40) || !almostEqualCost(p.OutputPerMTok, 4.40) || !almostEqualCost(p.CacheReadPerMTok, 0.26) {
+			t.Fatalf("%s pricing = %+v (ok=%v)", id, p, ok)
+		}
+	}
+	if p, ok := LookupModelPricing("glm-5.3-flash"); !ok || !almostEqualCost(p.CacheReadPerMTok, 0.03) {
+		t.Fatalf("glm-5.3-flash pricing = %+v (ok=%v)", p, ok)
 	}
 }

@@ -89,8 +89,8 @@ var modelPricingTable = map[string]ModelPricing{
 		LongContextThreshold: 272_000, LongInputPerMTok: 4, LongOutputPerMTok: 15, LongCacheReadPerMTok: 0.20, LongCacheWritePerMTok: 5,
 	},
 	"gpt-6-sol": {
-		InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10, CacheWritePerMTok: 2.50,
-		LongContextThreshold: 272_000, LongInputPerMTok: 4, LongOutputPerMTok: 15, LongCacheReadPerMTok: 0.20, LongCacheWritePerMTok: 5,
+		InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.20, CacheWritePerMTok: 2.50,
+		LongContextThreshold: 272_000, LongInputPerMTok: 4, LongOutputPerMTok: 15, LongCacheReadPerMTok: 0.40, LongCacheWritePerMTok: 5,
 	},
 	"gpt-6.1-terra": {
 		InputPerMTok: 1, OutputPerMTok: 5, CacheReadPerMTok: 0.05, CacheWritePerMTok: 1.25,
@@ -220,8 +220,14 @@ var modelPricingTable = map[string]ModelPricing{
 	"minimax-m2.5":           {InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.06, CacheWritePerMTok: 0.375},
 
 	// Other OpenCode / Pi / Kimi models
-	"glm-5.3":         {InputPerMTok: 1.40, OutputPerMTok: 4.40},
-	"glm-5.3-flash":   {InputPerMTok: 0.15, OutputPerMTok: 0.50},
+	"glm-5.4":         {InputPerMTok: 1.40, OutputPerMTok: 4.40, CacheReadPerMTok: 0.26},
+	"glm-5.3":         {InputPerMTok: 1.40, OutputPerMTok: 4.40, CacheReadPerMTok: 0.26},
+	"glm-5.3-flash":   {InputPerMTok: 0.15, OutputPerMTok: 0.50, CacheReadPerMTok: 0.03},
+	"kimi-k3.2-flash": {InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.006, CacheWritePerMTok: 0.30},
+	"k3.2-flash":      {InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.006, CacheWritePerMTok: 0.30},
+	"kimi-k3.1-pro":   {InputPerMTok: 2.00, OutputPerMTok: 10.00, CacheReadPerMTok: 0.20, CacheWritePerMTok: 2.00},
+	"k3.1-pro":        {InputPerMTok: 2.00, OutputPerMTok: 10.00, CacheReadPerMTok: 0.20, CacheWritePerMTok: 2.00},
+	"kimi-k3":         {InputPerMTok: 3.00, OutputPerMTok: 15.00, CacheReadPerMTok: 0.30},
 	"kimi-k2.7-code":  {InputPerMTok: 0.95, OutputPerMTok: 4.00},
 	"kimi-for-coding": {InputPerMTok: 0.95, OutputPerMTok: 4.00},
 }
