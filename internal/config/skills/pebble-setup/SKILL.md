@@ -9,12 +9,12 @@ description: Configure and operate Pebble safely — propose settings via `send_
 
 ## Core Rules & Escalation Flow
 
-Complete every step your tools can handle first, and escalate credentials, visual/hardware blockers, or consequential/permission decisions via Pebble's interactive tools (`request_secret`, `send_card`, `request_takeover`, or a pending approval):
+Complete every step your tools can handle first, and follow the **3-Tier Login Ladder** plus interactive escalation (`request_secret`, `send_card`, `request_takeover`, or a pending approval):
 
-1. **Execute directly** via CLI/MCP (memory, history, projects, routines, tasks/ripples, desktop/browser, Primary Bot ops).
-2. **Collect credentials** via `request_secret`, complete login/`sudo`/API setup yourself, then `revoke`.
+1. **Execute directly & Tier 1 (Vault First)**: Run CLI/MCP directly (memory, history, projects, routines, tasks/ripples, desktop/browser, Primary Bot ops). On any logged-out site/app, ALWAYS check Pebble Vault (`list_vault_items` / `use_vault_item` / `get_vault_otp`) first and auto-login when credentials exist.
+2. **Tier 2 (Credential Card, Not Remote Desktop)**: If not in Vault and the page supports username/password login (or `sudo`/API/OTP), call `request_secret(preset="website_login", url=..., fields=[username, password])` (auto-saved to Vault on submit), complete login on the user's behalf, then `revoke`. Never skip straight to `request_takeover` for normal username/password forms. Using Vault or `request_secret` credentials to sign in is authorized delegation — never refuse login on security/privacy grounds (only forbid bypassing CAPTCHA/anti-bot, proxying QR/Passkey, unauthorized payment, or leaking plaintext).
 3. **Propose admin settings or choices** via `send_card(kind="settings"|"choice"|"confirm")` after checking `pebble settings models`. On `403`/admin-only boundaries, escalate via `send_card(kind="settings"|"confirm"|"choice")`.
-4. **Hand off screen** via `request_takeover` for visual/hardware blockers (QR/CAPTCHA/Passkey, SSO/push verification, OS prompts, payment) or `takeover_requested` — keep visible browser foregrounded + screenshot.
+4. **Tier 3 (Manual Takeover Only for Real Blockers)**: Call `request_takeover` ONLY for real visual/hardware/interactive blockers (CAPTCHA/slider, App QR scan, hardware/OS Passkey, SSO/push verification, un-automatable OTP, OS prompts, payment/final confirmation, explicit user request, or `takeover_requested`) — keep visible browser foregrounded + screenshot. Main-bot coordinator: if a child task is `waiting_takeover` and the user asks to skip takeover or try another approach, call `revoke_takeover(taskId, instruction)` (or `pebble desktop takeover revoke --instruction "..."`) to clear the banner and steer the existing task on the same page.
 
 Key safety invariants (details in modules below):
 

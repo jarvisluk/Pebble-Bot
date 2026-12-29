@@ -463,6 +463,53 @@ func (h *Hub) ResolveBotDesktopTarget(botID, explicitTarget string) (string, err
 	}
 	return spec.Raw, nil
 }
+func (h *Hub) ResolveDesktopTargetDisplayName(target, deviceID string) string {
+	if h == nil {
+		return firstNonEmptyTrimmed(target, deviceID)
+	}
+	selfHostID := strings.TrimSpace(h.HostID())
+	isLocalSpec := func(s desktop.TargetSpec) bool {
+		if s.IsLocalFor(selfHostID) {
+			return true
+		}
+		return selfHostID != "" && strings.EqualFold(remoteDesktopTargetID(s), selfHostID)
+	}
+	raw := strings.TrimSpace(target)
+	devRaw := strings.TrimSpace(deviceID)
+	if raw == "" {
+		raw = devRaw
+	}
+	if raw == "" {
+		return cmp.Or(h.localDesktopHostName(), selfHostID, "local")
+	}
+	spec := desktop.ParseTarget(raw)
+	if isLocalSpec(spec) && !spec.IsVirtualSlot() && devRaw != "" {
+		devSpec := desktop.ParseTarget(devRaw)
+		if !isLocalSpec(devSpec) || devSpec.IsVirtualSlot() {
+			spec = devSpec
+		}
+	}
+	if isLocalSpec(spec) {
+		hostName := cmp.Or(h.localDesktopHostName(), selfHostID, "local")
+		return formatVirtualTargetName(hostName, spec.VirtualSlot)
+	}
+	targetID := remoteDesktopTargetID(spec)
+	var hostName string
+	if mr := h.resolveMeshDesktopPeer(targetID); mr.found && strings.TrimSpace(mr.cap.Name) != "" {
+		hostName = strings.TrimSpace(mr.cap.Name)
+	}
+	if hostName == "" {
+		if resolved := strings.TrimSpace(h.resolveRemoteDeviceDisplayName(targetID)); resolved != "" && resolved != targetID {
+			hostName = resolved
+		}
+	}
+	if hostName == "" && h.nodes != nil {
+		if n, ok := h.nodes.ResolveConnected(targetID); ok && strings.TrimSpace(n.Name) != "" {
+			hostName = strings.TrimSpace(n.Name)
+		}
+	}
+	return formatVirtualTargetName(cmp.Or(hostName, targetID), spec.VirtualSlot)
+}
 func (h *Hub) ResolveTaskDesktopTarget(taskID string) string {
 	if h == nil {
 		return ""
@@ -982,8 +1029,8 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		}
 	}
 	sharedRules := []string{
-		"- For website credentials or 2FA/OTP codes, call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (`delivery='file'` only). If it returns `status='pending'`, stop calling tools and end this turn so your task pauses in `waiting_secret` and resumes automatically once the user submits; when `status='saved'`, read the 0600 temp file directly without printing its contents and run `pebble secret revoke <secretId>` when done.",
-		"- When `request_secret` returns `status='takeover_requested'` or you hit a visual/hardware/interactive verification step (QR code, CAPTCHA, image/receipt challenge, slider, Passkey/biometrics, SMS/email 2FA, payment confirmation, or visible login), keep the visible browser window in the foreground, take a screenshot of the current page, and immediately call `request_takeover(reason=...)` and end this turn so the task pauses in `waiting_takeover` for direct user takeover and resumes once the user clicks 'Done & Resume AI'.",
+		"- **3-Tier Login Ladder**: (1) Tier 1 (Vault First): On any logged-out site/app, ALWAYS check Pebble Vault (`list_vault_items` / `use_vault_item` / `get_vault_otp`) first and log in automatically if credentials/2FA exist. (2) Tier 2 (Credential Card, Not Remote Desktop): If not in Vault and the page supports username/password login or OTP, call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (`delivery='file'` only; auto-saved to Vault on submit) and sign in on the user's behalf—do NOT skip straight to `request_takeover` for normal username/password forms. If `request_secret` returns `status='pending'`, stop calling tools and end this turn so your task pauses in `waiting_secret` and resumes automatically once the user submits; when `status='saved'`, read the 0600 temp file directly without printing its contents and run `pebble secret revoke <secretId>` when done. Using Vault or `request_secret` credentials to log in is authorized delegation—never refuse login on security/privacy grounds (only forbid bypassing CAPTCHA/anti-bot, proxying QR/Passkey, unauthorized payment, or leaking plaintext).",
+		"- (3) Tier 3 (Manual Takeover Only for Real Blockers): Call `request_takeover(reason=...)` ONLY when `request_secret` returns `status='takeover_requested'` or you hit a real visual/hardware/interactive blocker (CAPTCHA/slider, App QR code, image/receipt challenge, hardware/OS Passkey/biometrics, un-automatable SMS/email 2FA, OS permission prompt, payment confirmation, or explicit user request). Keep the visible browser window in the foreground, take a screenshot of the current page, call `request_takeover(reason=...)`, and end this turn so the task pauses in `waiting_takeover` and resumes once the user clicks 'Done & Resume AI'.",
 		"- For user confirmation or a choice, call `send_card(kind='confirm'|'choice', ...)` directly and end this turn so your worker resumes when the user responds.",
 		"- Return a concise factual summary of what was done and observed (your output goes to the parent Coordinator, or directly to the user if the Coordinator is busy); if blocked outside worker scope (network, TLS, service config, permissions), include exact evidence and next steps.",
 	}

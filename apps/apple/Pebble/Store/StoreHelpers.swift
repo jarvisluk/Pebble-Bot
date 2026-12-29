@@ -2740,18 +2740,30 @@ func liveTurnHasOutput(_ live: LiveTurn?) -> Bool {
     if !(live.segments ?? []).isEmpty { return true }
     return false
 }
-func computeReadUserMessageIds(messages: [ChatMessage], liveTurn: LiveTurn?) -> Set<String> {
-    guard !messages.isEmpty else { return [] }
-    var readIds: Set<String> = []
-    readIds.reserveCapacity(messages.count / 2 + 1)
+enum UserMessageDeliveryStatus: String, Equatable, Hashable, Sendable {
+    case delivered
+    case processing
+    case replied
+}
+func computeUserMessageStatuses(
+    messages: [ChatMessage],
+    botBusy: Bool = false,
+    botCompacting: Bool = false,
+    liveTurn: LiveTurn? = nil
+) -> [String: UserMessageDeliveryStatus] {
+    guard !messages.isEmpty else { return [:] }
+    var statuses: [String: UserMessageDeliveryStatus] = [:]
+    statuses.reserveCapacity(messages.count / 2 + 1)
     let liveHasOutput = liveTurnHasOutput(liveTurn)
+    let isBotActive = botBusy || botCompacting || liveTurn != nil || liveHasOutput
     let liveSession: String = {
-        guard liveHasOutput, let raw = liveTurn?.sessionId, !raw.isEmpty else { return "" }
+        guard let raw = liveTurn?.sessionId, !raw.isEmpty else { return "" }
         return fastTrimWhitespace(raw)
     }()
     let liveTurnNum = liveTurn?.turn ?? 0
     var seenReplySessions: Set<String> = []
     var seenReplyAnySession = false
+    var claimedActiveUnreplied = false
     for idx in stride(from: messages.count - 1, through: 0, by: -1) {
         let m = messages[idx]
         if m.role == "assistant" || m.role == "agent_reply" {
@@ -2766,33 +2778,51 @@ func computeReadUserMessageIds(messages: [ChatMessage], liveTurn: LiveTurn?) -> 
             continue
         }
         guard m.role == "user", !m.id.isEmpty, m.sendStatus == nil else { continue }
-        if let rawReadAt = m.botReadAt, !rawReadAt.isEmpty, !fastTrimWhitespace(rawReadAt).isEmpty {
-            readIds.insert(m.id)
-            continue
-        }
-        if seenReplyAnySession {
-            readIds.insert(m.id)
-            continue
-        }
-        let sid: String
-        if let rawSid = m.sessionId, !rawSid.isEmpty {
-            sid = fastTrimWhitespace(rawSid)
-        } else {
-            sid = ""
-        }
-        let hasLaterReply = sid.isEmpty ? !seenReplySessions.isEmpty : seenReplySessions.contains(sid)
+        let sid: String = {
+            if let rawSid = m.sessionId, !rawSid.isEmpty { return fastTrimWhitespace(rawSid) }
+            return ""
+        }()
+        let hasLaterReply = seenReplyAnySession || (sid.isEmpty ? !seenReplySessions.isEmpty : seenReplySessions.contains(sid))
         if hasLaterReply {
-            readIds.insert(m.id)
+            statuses[m.id] = .replied
             continue
         }
-        if m.steered != true && liveHasOutput {
+        let hasBotRead = !(m.botReadAt ?? "").isEmpty && !fastTrimWhitespace(m.botReadAt ?? "").isEmpty
+        if hasBotRead {
+            statuses[m.id] = isBotActive ? .processing : .replied
+            continue
+        }
+        if isBotActive && m.steered != true {
             let sessionMatches = liveSession.isEmpty || sid.isEmpty || liveSession == sid
             let mTurn = m.turn ?? 0
             let turnMatches = liveTurnNum <= 0 || mTurn <= 0 || mTurn == liveTurnNum
-            if sessionMatches && turnMatches {
-                readIds.insert(m.id)
+            if liveTurnNum > 0 && mTurn > 0 {
+                if sessionMatches && turnMatches {
+                    statuses[m.id] = .processing
+                    claimedActiveUnreplied = true
+                    continue
+                }
+            } else if sessionMatches && !claimedActiveUnreplied {
+                statuses[m.id] = .processing
+                claimedActiveUnreplied = true
+                continue
             }
         }
+        statuses[m.id] = .delivered
+    }
+    return statuses
+}
+func computeReadUserMessageIds(messages: [ChatMessage], liveTurn: LiveTurn?) -> Set<String> {
+    let statuses = computeUserMessageStatuses(
+        messages: messages,
+        botBusy: liveTurnHasOutput(liveTurn),
+        botCompacting: false,
+        liveTurn: liveTurn
+    )
+    var readIds: Set<String> = []
+    readIds.reserveCapacity(statuses.count)
+    for (id, status) in statuses where status == .replied || (liveTurnHasOutput(liveTurn) && status == .processing) {
+        readIds.insert(id)
     }
     return readIds
 }
@@ -2887,6 +2917,38 @@ func visibleUserQueuedItems(_ items: [QueuedItem]) -> [QueuedItem] {
 }
 func effectiveUserQueuedCount(items: [QueuedItem], rawQueuedCount: Int) -> Int {
     items.isEmpty ? max(0, rawQueuedCount) : visibleUserQueuedItems(items).count
+}
+func filterUnpersistedQueuedItems(_ queuedItems: [QueuedItem], durableMessages: [ChatMessage]) -> [QueuedItem] {
+    guard !queuedItems.isEmpty, !durableMessages.isEmpty else { return queuedItems }
+    var durableClientIds = Set<String>()
+    durableClientIds.reserveCapacity(durableMessages.count)
+    for m in durableMessages where !m.isLocalOutboxPlaceholder && !isSyntheticLocalMessage(m) {
+        if let raw = m.clientMsgId, !raw.isEmpty {
+            let cid = fastTrimWhitespace(raw)
+            if !cid.isEmpty { durableClientIds.insert(cid) }
+        }
+    }
+    guard !durableClientIds.isEmpty else { return queuedItems }
+    return queuedItems.filter { q in
+        guard let raw = q.clientMsgId, !raw.isEmpty else { return true }
+        let cid = fastTrimWhitespace(raw)
+        return cid.isEmpty || !durableClientIds.contains(cid)
+    }
+}
+func filterUnpersistedTaskQueuedItems(_ queuedItems: [QueuedItem], events: [BotTaskEvent]) -> [QueuedItem] {
+    guard !queuedItems.isEmpty, !events.isEmpty else { return queuedItems }
+    var eventClientIds = Set<String>()
+    for ev in events {
+        if let cid = MessageOutboxLogic.extractTaskEventClientMsgId(ev) {
+            eventClientIds.insert(cid)
+        }
+    }
+    guard !eventClientIds.isEmpty else { return queuedItems }
+    return queuedItems.filter { q in
+        guard let raw = q.clientMsgId, !raw.isEmpty else { return true }
+        let cid = fastTrimWhitespace(raw)
+        return cid.isEmpty || !eventClientIds.contains(cid)
+    }
 }
 func findTimelineOverlayInsertIndex(count: Int, entryDateAt: (Int) -> Date?, overlayCreatedAt: String?) -> Int {
     guard count > 0, let overlayDate = parseISO(overlayCreatedAt) else { return count }

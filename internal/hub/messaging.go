@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const MaxClientMsgIDLen = 128
@@ -70,6 +72,7 @@ type SendOptions struct {
 	pebbleCompactStageOnCold bool
 	displayText              string
 	steered                  bool
+	rotateBeforeTurn         bool
 }
 
 func isInternalSystemWakeupSource(opts SendOptions) bool {
@@ -98,6 +101,25 @@ func matchesToolBaseName(toolName, base string) bool {
 
 func isASCIIWhitespace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
+}
+
+// parseNewSessionCmd matches case-insensitive `^/new(?:\s+([\s\S]+))?$` after trimming
+// surrounding whitespace, requiring end-of-string or whitespace after `/new` so `/news`
+// does not match, while preserving multiline body content.
+func parseNewSessionCmd(input string) (body string, hasBody bool, ok bool) {
+	trimmed := strings.TrimSpace(input)
+	if len(trimmed) < 4 || !strings.EqualFold(trimmed[:4], "/new") {
+		return "", false, false
+	}
+	if len(trimmed) == 4 {
+		return "", false, true
+	}
+	r, _ := utf8.DecodeRuneInString(trimmed[4:])
+	if !unicode.IsSpace(r) {
+		return "", false, false
+	}
+	body = strings.TrimSpace(trimmed[4:])
+	return body, body != "", true
 }
 
 // parseRippleCmd matches `(?s)^/ripple\s+(.+)$` with non-empty trimmed goal.
@@ -294,22 +316,27 @@ func (h *Hub) HasActiveCallerHop(fromBotID, callerTaskID string) bool {
 	return false
 }
 func (h *Hub) effectiveCallerHop(fromBotID, callerTaskID string, suppliedHop int) int {
-	hop := max(0, suppliedHop)
 	fromBotID, callerTaskID = strings.TrimSpace(fromBotID), strings.TrimSpace(callerTaskID)
 	h.hopsMu.Lock()
 	defer h.hopsMu.Unlock()
 	if callerTaskID != "" {
-		if th, ok := h.taskHops[callerTaskID]; ok && th > hop {
-			hop = th
+		if th, ok := h.taskHops[callerTaskID]; ok {
+			return max(0, th)
+		}
+		hop := max(0, suppliedHop)
+		if fromBotID != "" {
+			if active, ok := h.hops[fromBotID]; ok && active > hop {
+				hop = active
+			}
 		}
 		return hop
 	}
 	if fromBotID != "" {
-		if active, ok := h.hops[fromBotID]; ok && active > hop {
-			hop = active
+		if active, ok := h.hops[fromBotID]; ok {
+			return max(0, active)
 		}
 	}
-	return hop
+	return max(0, suppliedHop)
 }
 func (h *Hub) enterSyncCall(fromBotID, toBotID string) error {
 	fromBotID, toBotID = strings.TrimSpace(fromBotID), strings.TrimSpace(toBotID)
@@ -982,6 +1009,17 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 		rec, _ := h.store.Get(botID)
 		return &harness.TurnResult{BotID: botID, SessionID: rec.SessionID}, true, nil
 	}
+	if _, hasBody, ok := parseNewSessionCmd(input); ok && !hasBody && len(opts.MediaIDs) == 0 {
+		res, err := h.RotateSession(botID, "", false)
+		if err != nil {
+			return nil, true, err
+		}
+		text := "No active session to rotate."
+		if res.Rotated {
+			text = fmt.Sprintf("Session rotated (previous: %s). The next turn will start a new session.", res.SessionID)
+		}
+		return &harness.TurnResult{BotID: botID, SessionID: res.SessionID, Text: text}, true, nil
+	}
 	switch input {
 	case "/status":
 		sts, err := h.Status(botID)
@@ -1028,16 +1066,6 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 		}
 		text := fmt.Sprintf("Bot: %s (%s)\nWorkspace: %s%s%s\nModel: %s\nSession: %s\nTurns: %d | Cost: $%.4f\nQueue: %s (pending: %d)", st.Name, st.ID, st.Workspace, projLine, engineLine, modelStr, sessID, turns, cost, stateStr, st.Queued)
 		return &harness.TurnResult{BotID: botID, SessionID: sessID, Text: text}, true, nil
-	case "/new":
-		res, err := h.RotateSession(botID, "", false)
-		if err != nil {
-			return nil, true, err
-		}
-		text := "No active session to rotate."
-		if res.Rotated {
-			text = fmt.Sprintf("Session rotated (previous: %s). The next turn will start a new session.", res.SessionID)
-		}
-		return &harness.TurnResult{BotID: botID, SessionID: res.SessionID, Text: text}, true, nil
 	case "/reset":
 		prev, existed, err := h.ResetSession(botID)
 		if err != nil {
@@ -1206,6 +1234,10 @@ func (h *Hub) HandleInput(ctx context.Context, botID, rawInput string, opts Send
 			return &harness.TurnResult{BotID: botID}, nil
 		}
 	}
+	if body, hasBody, ok := parseNewSessionCmd(input); ok && (hasBody || len(opts.MediaIDs) > 0) {
+		opts.rotateBeforeTurn = true
+		return h.Send(ctx, botID, body, opts)
+	}
 	if harness.IsCompactCommand(input) {
 		if bot, ok := h.GetBot(botID); ok {
 			h.lanesMu.RLock()
@@ -1277,6 +1309,14 @@ func (h *Hub) HandleInputAsyncWithReceipt(botID, rawInput string, opts SendOptio
 		if dupReceipt, found := h.findExistingBotClientMsg(botID, opts.ClientMsgID); found {
 			return nil, dupReceipt, true, nil
 		}
+	}
+	if body, hasBody, ok := parseNewSessionCmd(input); ok && (hasBody || len(opts.MediaIDs) > 0) {
+		opts.rotateBeforeTurn = true
+		receipt, err := h.SendAsyncWithReceipt(botID, body, opts)
+		if err != nil {
+			return nil, SendReceipt{}, false, err
+		}
+		return nil, receipt, true, nil
 	}
 	if harness.IsCompactCommand(input) {
 		if bot, ok := h.GetBot(botID); ok {
@@ -1569,7 +1609,7 @@ func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID
 	if notifyUser {
 		delivery = state.TaskDeliveryReceipt
 	}
-	return h.SpawnTask(ctx, TaskSpawnRequest{BotID: toBotID, CallerBotID: fromBotID, Kind: state.TaskKindWorker, Title: title, Prompt: wrappedPrompt, Delivery: delivery, ReplyToBotID: strings.TrimSpace(fromBotID), ReplyDelivery: replyMode, Hop: hop + 1})
+	return h.SpawnTask(ctx, TaskSpawnRequest{BotID: toBotID, CallerBotID: fromBotID, Kind: state.TaskKindWorker, Title: title, Prompt: wrappedPrompt, Delivery: delivery, ReplyToBotID: strings.TrimSpace(fromBotID), ReplyDelivery: replyMode, Hop: hop + 1, hopResolved: true})
 }
 func (h *Hub) Send(ctx context.Context, botID, prompt string, opts SendOptions) (*harness.TurnResult, error) {
 	lane, qJob, _, err := h.enqueueOrSteerBot(ctx, botID, prompt, opts, true, true)

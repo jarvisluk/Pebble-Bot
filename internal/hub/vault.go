@@ -256,10 +256,36 @@ func (h *Hub) CheckoutVault(ctx context.Context, actorKind string, params VaultC
 		label = cands[0].Title
 	}
 	preset := SecretPresetTerminal
-	var fields []SecretFieldInput
 	switch {
 	case params.URL != "" || params.Kind == vault.KindWebsiteLogin || (len(cands) > 0 && cands[0].Kind == vault.KindWebsiteLogin):
 		preset = SecretPresetWebsiteLogin
+	case params.Kind == vault.KindPersonalInfo || (len(cands) > 0 && cands[0].Kind == vault.KindPersonalInfo):
+		preset = SecretPresetPersonalInfo
+	case params.Kind == vault.SubkindAPIEnv || (len(cands) > 0 && cands[0].Kind == vault.KindSystemKey && cands[0].Subkind == vault.SubkindAPIEnv):
+		preset = SecretPresetAPIToken
+	case params.Kind == vault.KindSSHKey || (len(cands) > 0 && cands[0].Kind == vault.KindSSHKey):
+		preset = SecretPresetTerminal
+	}
+	var fields []SecretFieldInput
+	var vaultItemID string
+	var vaultMatchCands []vault.StoredRecord
+	reqURL := strings.TrimSpace(params.URL)
+	if len(cands) == 1 {
+		vaultItemID = cands[0].ID
+	}
+	if len(cands) >= 1 && !params.ForcePrompt {
+		if reqURL == "" && strings.TrimSpace(cands[0].URL) != "" {
+			if norm, _, uErr := normalizeSecretURL(cands[0].URL); uErr == nil {
+				reqURL = norm
+			}
+		}
+		vaultMatchCands = cands
+	} else if preset == SecretPresetWebsiteLogin {
+		if reqURL == "" && len(cands) > 0 && strings.TrimSpace(cands[0].URL) != "" {
+			if norm, _, uErr := normalizeSecretURL(cands[0].URL); uErr == nil {
+				reqURL = norm
+			}
+		}
 		tBool, fBool := true, false
 		prefillUser := ""
 		for _, c := range cands {
@@ -269,8 +295,6 @@ func (h *Hub) CheckoutVault(ctx context.Context, actorKind string, params VaultC
 			}
 		}
 		fields = []SecretFieldInput{{Name: "username", Label: "Username", Kind: "username", Secret: &fBool, Value: prefillUser, Required: &tBool}, {Name: "password", Label: "Password", Kind: "password", Secret: &tBool, Required: &tBool}}
-	case params.Kind == vault.KindSSHKey || (len(cands) > 0 && cands[0].Kind == vault.KindSSHKey):
-		preset = SecretPresetTerminal
 	}
 	var postProcess func(context.Context, SecretRequestResult) SecretRequestResult
 	if params.Async && params.UseSSHAgent && (nodeID == "" || nodeID == "local") {
@@ -294,7 +318,7 @@ func (h *Hub) CheckoutVault(ctx context.Context, actorKind string, params VaultC
 			return secRes
 		}
 	}
-	secRes, err := h.RequestSecret(ctx, botID, SecretRequestParams{TaskID: params.TaskID, Label: label, Reason: "Requested by " + actorLabel, Preset: preset, NodeID: nodeID, URL: params.URL, Fields: fields, TTLSec: params.TTLSec, TimeoutSec: params.TimeoutSec, ForcePrompt: params.ForcePrompt, Async: params.Async, CallerLabel: actorLabel, AsyncPostProcess: postProcess})
+	secRes, err := h.RequestSecret(ctx, botID, SecretRequestParams{TaskID: params.TaskID, Label: label, Reason: "Requested by " + actorLabel, Preset: preset, NodeID: nodeID, URL: reqURL, Fields: fields, TTLSec: params.TTLSec, TimeoutSec: params.TimeoutSec, VaultItemID: vaultItemID, VaultMatchCandidates: vaultMatchCands, ForcePrompt: params.ForcePrompt, Async: params.Async, CallerLabel: actorLabel, AsyncPostProcess: postProcess})
 	if err != nil {
 		return VaultCheckoutResult{}, err
 	}
@@ -357,7 +381,7 @@ func (h *Hub) materializeVaultCheckout(ctx context.Context, svc *vault.Service, 
 			out.File, out.ExpiresAt = wRes.File, wRes.ExpiresAt
 		}
 	case vault.KindWebsiteLogin:
-		vals := map[string]string{"username": rec.Username, "password": sec.Password}
+		vals := map[string]string{"username": resolveVaultRecordUsername(rec, sec), "password": sec.Password}
 		if strings.TrimSpace(sec.TOTPSecret) != "" {
 			otpType := sec.OTPType
 			if otpType == "" {
@@ -486,11 +510,69 @@ func (h *Hub) GetVaultOTP(ctx context.Context, actorKind, botID, callerProcess, 
 	h.BroadcastVaultUpdated()
 	return res, nil
 }
+func vaultRecordHost(c vault.StoredRecord) string {
+	for _, h := range c.Hosts {
+		if h = strings.TrimSpace(h); h != "" {
+			return strings.ToLower(h)
+		}
+	}
+	if u := strings.TrimSpace(c.URL); u != "" {
+		if _, host, err := normalizeSecretURL(u); err == nil && host != "" {
+			return host
+		}
+		if host := strings.TrimSpace(secretstore.ExtractHost(u)); host != "" {
+			return strings.ToLower(host)
+		}
+	}
+	if h := strings.TrimSpace(c.SSHHost); h != "" {
+		return strings.ToLower(h)
+	}
+	if rp := strings.TrimSpace(c.PasskeyRPID); rp != "" {
+		return strings.ToLower(rp)
+	}
+	return ""
+}
+func vaultRecordToApprovalCandidate(c vault.StoredRecord) VaultApprovalCandidate {
+	return VaultApprovalCandidate{
+		ItemID:   c.ID,
+		Title:    c.Title,
+		Kind:     c.Kind,
+		Subkind:  c.Subkind,
+		Host:     vaultRecordHost(c),
+		URL:      strings.TrimSpace(c.URL),
+		Username: strings.TrimSpace(c.Username),
+		HasOTP:   c.HasTOTP,
+	}
+}
+func resolveVaultRecordUsername(rec vault.StoredRecord, sec vault.SecretPayload) string {
+	if u := strings.TrimSpace(rec.Username); u != "" {
+		return u
+	}
+	if len(sec.CustomFields) == 0 {
+		return ""
+	}
+	for _, key := range []string{"username", "email", "account", "user", "login", "login_id"} {
+		if v := strings.TrimSpace(sec.CustomFields[key]); v != "" {
+			return v
+		}
+		for ck, cv := range sec.CustomFields {
+			if strings.EqualFold(strings.TrimSpace(ck), key) && strings.TrimSpace(cv) != "" {
+				return strings.TrimSpace(cv)
+			}
+		}
+	}
+	return ""
+}
 func (h *Hub) mapVaultRecordToFields(rec vault.StoredRecord, sec vault.SecretPayload, specs []SecretFieldSpec) (single string, multi map[string]string, err error) {
 	var totpCode string
 	if strings.TrimSpace(sec.TOTPSecret) != "" {
-		totpCode, _, _ = vault.GenerateTOTP(sec.TOTPSecret, time.Now().UTC())
+		otpType := cmp.Or(sec.OTPType, rec.OTPType)
+		counter := max(sec.OTPCounter, rec.OTPCounter)
+		if otpRes, tErr := vault.GenerateOTP(sec.TOTPSecret, otpType, counter, sec.OTPAlgorithm, sec.OTPDigits, sec.OTPPeriod, time.Now().UTC()); tErr == nil {
+			totpCode = otpRes.Code
+		}
 	}
+	resolvedUser := resolveVaultRecordUsername(rec, sec)
 	if len(specs) == 0 {
 		switch rec.Kind {
 		case vault.KindSSHKey:
@@ -506,11 +588,27 @@ func (h *Hub) mapVaultRecordToFields(rec vault.StoredRecord, sec vault.SecretPay
 			}
 			return sec.Password, nil, nil
 		case vault.KindWebsiteLogin:
+			vals := make(map[string]string, len(sec.CustomFields)+3)
+			if resolvedUser != "" {
+				vals["username"] = resolvedUser
+			}
 			if sec.Password != "" {
-				return sec.Password, nil, nil
+				vals["password"] = sec.Password
 			}
 			if totpCode != "" {
-				return totpCode, nil, nil
+				vals["otp"] = totpCode
+			}
+			for k, v := range sec.CustomFields {
+				k = strings.TrimSpace(k)
+				if k == "" || strings.TrimSpace(v) == "" {
+					continue
+				}
+				if _, exists := vals[k]; !exists {
+					vals[k] = v
+				}
+			}
+			if len(vals) > 0 {
+				return "", vals, nil
 			}
 		case vault.KindPersonalInfo:
 			if len(sec.CustomFields) == 1 {
@@ -532,8 +630,8 @@ func (h *Hub) mapVaultRecordToFields(rec vault.StoredRecord, sec vault.SecretPay
 		kind, nameLower := strings.ToLower(strings.TrimSpace(f.Kind)), strings.ToLower(strings.TrimSpace(f.Name))
 		var val string
 		switch {
-		case kind == "username" || kind == "email" || (!f.Secret && (nameLower == "username" || nameLower == "email" || nameLower == "user" || nameLower == "account")):
-			val = rec.Username
+		case kind == "username" || kind == "email" || isAccountSecretFieldSpec(f):
+			val = resolvedUser
 		case kind == "otp" || nameLower == "otp" || nameLower == "code" || nameLower == "totp":
 			val = totpCode
 		case kind == "password" || kind == "token":
@@ -581,7 +679,7 @@ func (h *Hub) mapVaultRecordToFields(rec vault.StoredRecord, sec vault.SecretPay
 				if f.Secret {
 					val = sec.Password
 				} else {
-					val = rec.Username
+					val = resolvedUser
 				}
 			}
 		}
@@ -606,33 +704,44 @@ func (h *Hub) buildUpsertInputFromSubmittedSecret(item PendingSecretRequest, par
 	if preset == SecretPresetWebsiteLogin || item.URL != "" {
 		in.Kind, in.URL = vault.KindWebsiteLogin, item.URL
 		var user, pass, otp string
+		var firstNonSecretName, firstNonSecretVal string
 		extra := make(map[string]string)
 		if len(item.Fields) > 0 {
 			for _, f := range item.Fields {
-				v := strings.TrimSpace(params.Values[f.Name])
+				raw := params.Values[f.Name]
+				v := strings.TrimSpace(raw)
 				if v == "" {
 					continue
 				}
-				switch f.Kind {
-				case "username", "email":
+				kindLower := strings.ToLower(strings.TrimSpace(f.Kind))
+				nameLower := strings.ToLower(strings.TrimSpace(f.Name))
+				switch {
+				case kindLower == "otp" || nameLower == "otp" || nameLower == "totp":
+					if _, tErr := vault.ParseTOTPSecret(v); tErr == nil {
+						otp = v
+					}
+				case kindLower == "username" || kindLower == "email" || isAccountSecretFieldSpec(f):
 					if user == "" {
 						user = v
 					} else {
 						extra[f.Name] = v
 					}
-				case "password", "token":
+				case kindLower == "password" || kindLower == "token" || isSecretFieldSensitive(f.Name, f.Kind, f.Secret):
 					if pass == "" {
-						pass = v
+						pass = raw
 					} else {
 						extra[f.Name] = v
 					}
-				case "otp":
-					if _, tErr := vault.ParseTOTPSecret(v); tErr == nil {
-						otp = v
-					}
 				default:
+					if !f.Secret && firstNonSecretName == "" {
+						firstNonSecretName, firstNonSecretVal = f.Name, v
+					}
 					extra[f.Name] = v
 				}
+			}
+			if user == "" && firstNonSecretName != "" {
+				user = firstNonSecretVal
+				delete(extra, firstNonSecretName)
 			}
 		} else {
 			pass = params.Value
@@ -741,6 +850,19 @@ func (h *Hub) saveSubmittedSecretToVaultWithAction(item PendingSecretRequest, pa
 			return "", "", VaultOutcomeFailed, aErr.Error()
 		}
 		return saved.ID, saved.Title, VaultOutcomeSaved, ""
+	}
+	if conflictAction == "" && in.ID == "" && in.Kind == vault.KindWebsiteLogin && strings.TrimSpace(item.URL) != "" {
+		if existing, fErr := svc.LoadItemForExecution(item.URL, in.Kind, in.TargetNodeID, ""); fErr == nil {
+			for _, ex := range existing {
+				if strings.EqualFold(ex.Username, in.Username) {
+					in.ID = ex.ID
+					break
+				}
+			}
+			if in.ID == "" && strings.TrimSpace(in.Username) == "" && len(existing) == 1 {
+				in.ID = existing[0].ID
+			}
+		}
 	}
 	saved, err := svc.UpsertItem(in)
 	if err != nil {

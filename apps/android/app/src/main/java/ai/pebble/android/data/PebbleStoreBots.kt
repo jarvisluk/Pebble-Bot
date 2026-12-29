@@ -1,7 +1,7 @@
 package ai.pebble.android.data
 import kotlinx.coroutines.async; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import java.time.Instant
 internal fun PebbleStore.applyBotPreviews(list: List<BotStatus>): Boolean { var changed = false; for (b in list) { val m = b.lastMessage ?: continue; val cur = last[b.id]; if (cur == m) continue; val curTs = cur?.createdAt.orEmpty(); val mTs = m.createdAt.orEmpty(); val existingIsNewer = curTs.isNotEmpty() && mTs.isNotEmpty() && curTs > mTs; if (!existingIsNewer) { last[b.id] = m; changed = true } }; return changed }
-internal suspend fun PebbleStore.refreshBotsImpl() { if (baseURL.isEmpty()) return; val seq = connSeq; val d = api.call<BotsResp>("/api/bots"); if (seq != connSeq) return; serverInfo = d.server; val list = d.bots.orEmpty(); if (bots != list) bots = list; applyBotPreviews(list); list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }; syncLiveTurnsFromBots(list); scheduleBotSnapshotPersist(); scope.launch { if (seq == connSeq) { runCatching { loadSettings() } } }; list.forEach { b -> scope.launch { runCatching { fetchBotTasks(b.id, limit = 30) }; runCatching { fetchBotRipples(b.id, limit = 20) } } } }
+internal suspend fun PebbleStore.refreshBotsImpl() { if (baseURL.isEmpty()) return; val seq = connSeq; val d = api.call<BotsResp>("/api/bots"); if (seq != connSeq) return; serverInfo = d.server; val list = d.bots.orEmpty(); list.forEach { resolveBotOutboxFromQueuedItems(it.id, it.queuedItems) }; if (bots != list) bots = list; applyBotPreviews(list); list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }; syncLiveTurnsFromBots(list); scheduleBotSnapshotPersist(); scope.launch { if (seq == connSeq) { runCatching { loadSettings() } } }; list.forEach { b -> scope.launch { runCatching { fetchBotTasks(b.id, limit = 30) }; runCatching { fetchBotRipples(b.id, limit = 20) } } } }
 internal fun isSameTurnSession(a: ChatMessage, b: ChatMessage): Boolean { val aTurn = a.turn ?: return false; val bTurn = b.turn ?: return false; if (aTurn <= 0 || aTurn != bTurn) return false; val aSid = a.sessionId?.trim().orEmpty(); val bSid = b.sessionId?.trim().orEmpty(); return aSid.isNotEmpty() && aSid == bSid }
 internal fun hasSameAttemptAssistant(messages: List<ChatMessage>, target: ChatMessage, beforeIndex: Int = messages.lastIndex): Boolean { if (messages.isEmpty()) return false; val start = beforeIndex.coerceAtMost(messages.lastIndex); for (i in start downTo 0) { val other = messages[i]; if (other.id.isNotEmpty() && other.id == target.id) continue; if (other.role == "user" || other.role == "system" || other.role == "context_rotation") { break }; if (other.role == "assistant" && isSameTurnSession(other, target)) { return true } }; return false }
 internal fun shouldSuppressAgentReplyPreview(incoming: ChatMessage, currentLast: ChatMessage?, history: List<ChatMessage>): Boolean = incoming.role == "agent_reply" || incoming.role == "internal"
@@ -176,9 +176,42 @@ internal suspend fun PebbleStore.deleteBotQueueItemImpl(botId: String, itemId: L
     val deletedCid = botById(botId)?.queuedItems?.firstOrNull { it.id == itemId }?.clientMsgId
     api.rawText("/api/bots/${encodeURIComponent(botId)}/queue/$itemId", method = "DELETE")
     retireBotOutboxByQueueId(botId, itemId, deletedCid)
+    val idx = botIndexOf(botId)
+    if (idx >= 0) {
+        val curBot = bots[idx]
+        val curQ = curBot.queuedItems
+        if (!curQ.isNullOrEmpty() && curQ.any { it.id == itemId }) {
+            val nextQ = curQ.filterNot { it.id == itemId }
+            val list = bots.toMutableList()
+            list[idx] = curBot.copy(queuedItems = nextQ, queued = nextQ.size)
+            bots = list
+        }
+    }
 }
-internal suspend fun PebbleStore.updateBotQueueItemImpl(botId: String, itemId: Long, text: String) { api.rawText("/api/bots/${encodeURIComponent(botId)}/queue/$itemId", method = "PATCH", body = mapOf("text" to text)) }
-internal suspend fun PebbleStore.steerBotQueueItemImpl(botId: String, itemId: Long): String? = api.call<TextResp>("/api/bots/${encodeURIComponent(botId)}/queue/$itemId/steer", method = "POST").appliedMode
+internal suspend fun PebbleStore.updateBotQueueItemImpl(botId: String, itemId: Long, text: String) {
+    val editedCid = botById(botId)?.queuedItems?.firstOrNull { it.id == itemId }?.clientMsgId
+    api.rawText("/api/bots/${encodeURIComponent(botId)}/queue/$itemId", method = "PATCH", body = mapOf("text" to text))
+    updateBotOutboxTextByQueueId(botId, itemId, editedCid, text)
+    val idx = botIndexOf(botId)
+    if (idx >= 0) {
+        val curBot = bots[idx]
+        val curQ = curBot.queuedItems
+        if (!curQ.isNullOrEmpty() && curQ.any { it.id == itemId }) {
+            val nextQ = curQ.map { if (it.id == itemId) it.copy(text = text) else it }
+            val list = bots.toMutableList()
+            list[idx] = curBot.copy(queuedItems = nextQ)
+            bots = list
+        }
+    }
+}
+internal suspend fun PebbleStore.steerBotQueueItemImpl(botId: String, itemId: Long): String? {
+    val steeredCid = botById(botId)?.queuedItems?.firstOrNull { it.id == itemId }?.clientMsgId
+    val resp = api.call<TextResp>("/api/bots/${encodeURIComponent(botId)}/queue/$itemId/steer", method = "POST")
+    if (resp.appliedMode?.trim()?.lowercase() == "queued_front") {
+        updateBotOutboxAppliedModeByQueueId(botId, itemId, steeredCid, "queued_front")
+    }
+    return resp.appliedMode
+}
 internal suspend fun PebbleStore.resumeBotQueueImpl(botId: String) { api.rawText("/api/bots/${encodeURIComponent(botId)}/queue/resume", method = "POST") }
 internal suspend fun PebbleStore.loadWakeupsImpl(targetKind: String, targetId: String, status: String = "pending"): List<DeferredWakeup> {
     val list = api.listWakeups(targetKind = targetKind, targetId = targetId, status = status)
@@ -252,7 +285,7 @@ internal suspend fun PebbleStore.rotateBotImpl(botId: String) { api.rawText("/ap
 internal suspend fun PebbleStore.botDetailImpl(botId: String): BotStatus = api.call("/api/bots/${encodeURIComponent(botId)}")
 internal suspend fun PebbleStore.createBotImpl(body: Map<String, Any?>): BotStatus { val st = api.call<BotStatus>("/api/bots", method = "POST", body = body); if (botIndexOf(st.id) < 0) bots = bots + st; scheduleBotSnapshotPersist(); return st }
 internal suspend fun PebbleStore.createBotImpl(req: CreateBotRequest): BotStatus { val st = api.createBot(req); if (botIndexOf(st.id) < 0) bots = bots + st; scheduleBotSnapshotPersist(); return st }
-internal suspend fun PebbleStore.updateBotImpl(botId: String, body: Map<String, Any?>): BotStatus { val st = api.call<BotStatus>("/api/bots/${encodeURIComponent(botId)}", method = "PATCH", body = body); val idx = botIndexOf(st.id); if (idx >= 0) { val list = bots.toMutableList(); list[idx] = st; bots = list }; scheduleBotSnapshotPersist(); return st }
+internal suspend fun PebbleStore.updateBotImpl(botId: String, body: Map<String, Any?>): BotStatus { val st = api.call<BotStatus>("/api/bots/${encodeURIComponent(botId)}", method = "PATCH", body = body); resolveBotOutboxFromQueuedItems(st.id, st.queuedItems); val idx = botIndexOf(st.id); if (idx >= 0) { val list = bots.toMutableList(); list[idx] = st; bots = list }; scheduleBotSnapshotPersist(); return st }
 internal suspend fun PebbleStore.updateBotImpl(botId: String, update: BotUpdate): BotStatus = updateBotImpl(botId, update.toBodyMap()); internal suspend fun PebbleStore.updateBotAllowedProjectsImpl(botId: String, allowedProjects: List<String>): BotStatus = updateBotImpl(botId, BotUpdate(allowedProjects = allowedProjects))
 fun applyBotSessionContextPatch(payload: MutableMap<String, Any?>, existing: SessionContextConfig?, recentMessagesInput: String) {
     val trimmed = recentMessagesInput.trim()
@@ -335,6 +368,7 @@ internal fun upsertBotTaskOrdered(current: List<BotTask>, task: BotTask): List<B
     return list
 }
 internal fun PebbleStore.upsertBotTaskImpl(task: BotTask) {
+    syncTaskOutboxFromServerQueue(task.id, task.queuedItems)
     val current = tasks[task.botId].orEmpty()
     val updated = upsertBotTaskOrdered(current, task)
     if (updated === current) {
@@ -348,7 +382,7 @@ internal fun PebbleStore.upsertBotTaskImpl(task: BotTask) {
 }
 internal suspend fun PebbleStore.fetchBotTasksImpl(botId: String, kind: String? = null, status: String? = null, limit: Int = 50): List<BotTask> {
     val isUnfiltered = kind.isNullOrBlank() && status.isNullOrBlank()
-    if (isUnfiltered && limit == 50) { val now = android.os.SystemClock.elapsedRealtime(); val lastAt = tasksFetchedAtMs[botId] ?: 0L; val existing = tasks[botId]; if (existing != null && now - lastAt < BOT_SUBRESOURCE_COALESCE_TTL_MS) { return existing }; taskLoadJobs[botId]?.let { inflight -> if (inflight.isActive) return inflight.await() }; val seq = (taskLoadSeq[botId] ?: 0) + 1; taskLoadSeq[botId] = seq; val job = scope.async { val list = api.call<TasksResp>("/api/bots/${encodeURIComponent(botId)}/tasks?limit=$limit").tasks.orEmpty(); if (taskLoadSeq[botId] == seq) { tasksFetchedAtMs[botId] = android.os.SystemClock.elapsedRealtime(); tasks[botId] = list; list.forEach { hydrateTaskLiveState(it) }; cloneActivity.syncTasksForBot(botId, list); syncBackgroundService() }; list }; taskLoadJobs[botId] = job; return try { job.await() } finally { if (taskLoadJobs[botId] === job) { taskLoadJobs.remove(botId) } } }
+    if (isUnfiltered && limit == 50) { val now = android.os.SystemClock.elapsedRealtime(); val lastAt = tasksFetchedAtMs[botId] ?: 0L; val existing = tasks[botId]; if (existing != null && now - lastAt < BOT_SUBRESOURCE_COALESCE_TTL_MS) { return existing }; taskLoadJobs[botId]?.let { inflight -> if (inflight.isActive) return inflight.await() }; val seq = (taskLoadSeq[botId] ?: 0) + 1; taskLoadSeq[botId] = seq; val job = scope.async { val list = api.call<TasksResp>("/api/bots/${encodeURIComponent(botId)}/tasks?limit=$limit").tasks.orEmpty(); if (taskLoadSeq[botId] == seq) { tasksFetchedAtMs[botId] = android.os.SystemClock.elapsedRealtime(); list.forEach { syncTaskOutboxFromServerQueue(it.id, it.queuedItems) }; tasks[botId] = list; list.forEach { hydrateTaskLiveState(it) }; cloneActivity.syncTasksForBot(botId, list); syncBackgroundService() }; list }; taskLoadJobs[botId] = job; return try { job.await() } finally { if (taskLoadJobs[botId] === job) { taskLoadJobs.remove(botId) } } }
     val params = mutableListOf("limit=$limit"); if (!kind.isNullOrBlank()) params.add("kind=${encodeURIComponent(kind)}"); if (!status.isNullOrBlank()) params.add("status=${encodeURIComponent(status)}"); return api.call<TasksResp>("/api/bots/${encodeURIComponent(botId)}/tasks?${params.joinToString("&")}").tasks.orEmpty()
 }
 internal suspend fun PebbleStore.spawnBotTaskImpl(botId: String, title: String? = null, prompt: String, kind: String = "worker", deviceId: String = "local", harness: String? = null, model: String? = null, permissionMode: String? = null, workdir: String? = null, delivery: String = "receipt"): BotTask { val body = mutableMapOf<String, Any?>("prompt" to prompt, "kind" to kind.ifBlank { "worker" }, "deviceId" to deviceId.ifBlank { "local" }, "delivery" to delivery.ifBlank { "receipt" }); title?.trim()?.takeIf { it.isNotEmpty() }?.let { body["title"] = it }; harness?.trim()?.takeIf { it.isNotEmpty() }?.let { body["harness"] = it }; model?.trim()?.takeIf { it.isNotEmpty() }?.let { body["model"] = it }; permissionMode?.trim()?.takeIf { it.isNotEmpty() }?.let { body["permissionMode"] = it }; workdir?.trim()?.takeIf { it.isNotEmpty() }?.let { body["workdir"] = it }; val created = api.call<BotTask>("/api/bots/${encodeURIComponent(botId)}/tasks", method = "POST", body = body); upsertBotTask(created); return created }
@@ -430,12 +464,27 @@ internal suspend fun PebbleStore.sendToTaskImpl(taskId: String, message: String,
 internal suspend fun PebbleStore.deleteTaskQueueItemImpl(taskId: String, itemId: Long): BotTask {
     val deletedCid = tasks.values.asSequence().flatten().firstOrNull { it.id == taskId }?.queuedItems?.firstOrNull { it.id == itemId }?.clientMsgId
     val updated = api.call<BotTask>("/api/tasks/${encodeURIComponent(taskId)}/queue/$itemId", method = "DELETE")
-    upsertBotTask(updated)
     retireTaskOutboxByQueueId(taskId, itemId, deletedCid)
+    upsertBotTask(updated)
     return updated
 }
-internal suspend fun PebbleStore.updateTaskQueueItemImpl(taskId: String, itemId: Long, text: String): BotTask { val res = api.call<TaskQueueUpdateResp>("/api/tasks/${encodeURIComponent(taskId)}/queue/$itemId", method = "PATCH", body = mapOf("text" to text)); upsertBotTask(res.task); return res.task }
-internal suspend fun PebbleStore.steerTaskQueueItemImpl(taskId: String, itemId: Long): BotTask { val updated = api.call<BotTask>("/api/tasks/${encodeURIComponent(taskId)}/queue/$itemId/steer", method = "POST"); upsertBotTask(updated); return updated }
+internal suspend fun PebbleStore.updateTaskQueueItemImpl(taskId: String, itemId: Long, text: String): BotTask {
+    val existingCid = tasks.values.asSequence().flatten().firstOrNull { it.id == taskId }?.queuedItems?.firstOrNull { it.id == itemId }?.clientMsgId
+    val res = api.call<TaskQueueUpdateResp>("/api/tasks/${encodeURIComponent(taskId)}/queue/$itemId", method = "PATCH", body = mapOf("text" to text))
+    val resolvedCid = existingCid ?: res.task.queuedItems?.firstOrNull { it.id == itemId }?.clientMsgId
+    updateTaskOutboxTextByQueueId(taskId, itemId, resolvedCid, text)
+    upsertBotTask(res.task)
+    return res.task
+}
+internal suspend fun PebbleStore.steerTaskQueueItemImpl(taskId: String, itemId: Long): BotTask {
+    val existingCid = tasks.values.asSequence().flatten().firstOrNull { it.id == taskId }?.queuedItems?.firstOrNull { it.id == itemId }?.clientMsgId
+    val updated = api.call<BotTask>("/api/tasks/${encodeURIComponent(taskId)}/queue/$itemId/steer", method = "POST")
+    if (updated.appliedMode?.trim()?.lowercase() == "queued_front") {
+        updateTaskOutboxAppliedModeByQueueId(taskId, itemId, existingCid, "queued_front")
+    }
+    upsertBotTask(updated)
+    return updated
+}
 internal suspend fun PebbleStore.resumeTaskQueueImpl(taskId: String): BotTask { val updated = api.call<BotTask>("/api/tasks/${encodeURIComponent(taskId)}/queue/resume", method = "POST"); upsertBotTask(updated); return updated }
 internal suspend fun PebbleStore.updateTaskImpl(taskId: String, patch: Map<String, Any?>): BotTask { val updated = api.call<BotTask>("/api/tasks/${encodeURIComponent(taskId)}", method = "PATCH", body = patch); upsertBotTask(updated); return updated }
 internal suspend fun PebbleStore.cancelTaskImpl(taskId: String): BotTask { val updated = api.call<BotTask>("/api/tasks/${encodeURIComponent(taskId)}/cancel", method = "POST"); upsertBotTask(updated); taskTools.remove(taskId); return updated }

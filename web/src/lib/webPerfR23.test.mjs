@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   computeDisplayableAgentReplyFlags,
-  computeReadUserMessageIds,
-  computeReadUserMessageIdsFromEntries,
+  computeUserMessageStatuses,
+  computeUserMessageStatusesFromEntries,
   shouldDisplayAgentReplyEntry,
 } from './chatTimeline.ts';
 import { clearMarkdownCache, renderStreamingMarkdownParts } from './markdown.ts';
@@ -43,7 +43,7 @@ test('computeDisplayableAgentReplyFlags matches shouldDisplayAgentReplyEntry on 
   }
 });
 
-test('computeReadUserMessageIdsFromEntries matches computeReadUserMessageIds', () => {
+test('computeUserMessageStatusesFromEntries matches computeUserMessageStatuses', () => {
   const entries = [
     { kind: 'msg', msg: { id: 'u1', role: 'user', text: 'q1', sessionId: 's1', turn: 1 } },
     { kind: 'collab', id: 'c1', peerId: 'p1', items: [{ id: 'cm1', role: 'bot_out', text: 'hi' }], createdAt: '2026-12-28T00:00:00Z' },
@@ -55,11 +55,11 @@ test('computeReadUserMessageIdsFromEntries matches computeReadUserMessageIds', (
     { kind: 'msg', msg: { id: 'u6', role: 'user', text: 'steered', steered: true, sessionId: 's1', turn: 2 } },
   ];
   const msgsOnly = entries.filter((e) => e.kind === 'msg').map((e) => e.msg);
-  const live = { sessionId: 's1', turn: 2, toolCount: 1 };
+  const opts = { botBusy: true, botCompacting: false, liveTurn: { sessionId: 's1', turn: 2 } };
 
-  const expected = computeReadUserMessageIds(msgsOnly, live);
-  const actual = computeReadUserMessageIdsFromEntries(entries, live);
-  assert.deepEqual([...actual].sort(), [...expected].sort());
+  const expected = computeUserMessageStatuses(msgsOnly, opts);
+  const actual = computeUserMessageStatusesFromEntries(entries, opts);
+  assert.deepEqual([...actual.entries()].sort(), [...expected.entries()].sort());
 });
 
 test('renderStreamingMarkdownParts handles open and closing fences including tilde fences', () => {

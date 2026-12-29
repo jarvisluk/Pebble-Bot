@@ -295,7 +295,7 @@ struct Palette {
     var dark: Bool
     var page, card, float, formCard, s1, s2, s3, text, text2, mute: Color
     var accent, onAccent, accentSoft, sel, segmentThumb: Color
-    var pink, pinkInk, lilac, lilacInk, sage, sageInk, busy, busyInk, danger, eye: Color
+    var pink, pinkInk, lilac, lilacInk, sage, sageInk, busy, busyInk, onBusy, danger, eye: Color
     var quotaOk, quotaOkInk, quotaWarn, quotaWarnInk, quotaLow, quotaLowInk: Color
     var stage, stagePill, stageText, stageMute, stageAccent, swipePinTint, swipeReadTint: Color
     var synKeyword, synString, synNumber, synComment, synFunc, synType, synAttr: Color
@@ -332,6 +332,7 @@ struct Palette {
         quotaLowInk = Color(hex: dark ? "#d47775" : "#9e4240")
         busy = Color(hex: dark ? "#ff9f0a" : "#f59e0b")
         busyInk = dark ? Color(hex: "#ff9f0a") : Color(hex: "#92400e")
+        onBusy = Color(hex: "#171717")
         danger = Color(hex: dark ? "#ff453a" : "#dc2626")
         eye = Color(hex: "#1c1917")
         stage = dark ? Color(hex: "#050505") : Color(hex: "#111110")

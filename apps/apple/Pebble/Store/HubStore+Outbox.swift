@@ -84,6 +84,31 @@ extension HubStore {
         cleanupConfirmedOutboxEntries(clientMsgIds: toRemove, scope: currentOutboxScope, targetKind: "task", targetId: taskId)
     }
 
+    func updateBotOutboxTextByQueueId(botId: String, itemId: Int64, clientMsgId: String? = nil, text: String) {
+        guard !botId.isEmpty, let list = botOutbox[botId], !list.isEmpty else { return }
+        let res = MessageOutboxLogic.updateOutboxEntryText(
+            in: list,
+            queueItemId: itemId,
+            clientMsgId: clientMsgId,
+            newText: text
+        )
+        guard res.changed else { return }
+        botOutbox[botId] = res.entries
+        messageUpdateSeq += 1
+    }
+
+    func updateTaskOutboxTextByQueueId(taskId: String, itemId: Int64, clientMsgId: String? = nil, text: String) {
+        guard !taskId.isEmpty, let list = taskOutbox[taskId], !list.isEmpty else { return }
+        let res = MessageOutboxLogic.updateOutboxEntryText(
+            in: list,
+            queueItemId: itemId,
+            clientMsgId: clientMsgId,
+            newText: text
+        )
+        guard res.changed else { return }
+        taskOutbox[taskId] = res.entries
+    }
+
     private func loadMergedOutboxEntries(targetKind: String, targetId: String, inMemory: [OutboxEntry]) -> [OutboxEntry] {
         guard !targetId.isEmpty else { return inMemory }
         let persisted: [OutboxEntry] = canPersistOutbox
@@ -153,11 +178,50 @@ extension HubStore {
     }
 
     func reconcileBotOutboxFromQueuedItems(botId: String, queuedItems: [QueuedItem]?) {
-        // Durable-only retirement: queued items NEVER delete in-memory outbox entries.
-        // Bump messageUpdateSeq so pure view projection updates QueuedTray <-> stream handoff.
         guard !botId.isEmpty else { return }
-        if !(botOutbox[botId] ?? []).isEmpty || !(queuedItems ?? []).isEmpty {
+        let serverItems = queuedItems ?? []
+        if let entries = botOutbox[botId], !entries.isEmpty {
+            let sync = MessageOutboxLogic.syncQueuedObservation(
+                outbox: entries,
+                serverQueuedItems: serverItems
+            )
+            if !sync.retiredClientMsgIds.isEmpty {
+                cleanupConfirmedOutboxEntries(
+                    clientMsgIds: sync.retiredClientMsgIds,
+                    scope: currentOutboxScope,
+                    targetKind: "bot",
+                    targetId: botId
+                )
+            }
+            if sync.updatedOutbox.isEmpty {
+                botOutbox.removeValue(forKey: botId)
+            } else if botOutbox[botId] != sync.updatedOutbox {
+                botOutbox[botId] = sync.updatedOutbox
+            }
             messageUpdateSeq += 1
+        } else if !serverItems.isEmpty {
+            messageUpdateSeq += 1
+        }
+    }
+
+    func reconcileTaskOutboxFromQueuedItems(taskId: String, queuedItems: [QueuedItem]?) {
+        guard !taskId.isEmpty, let entries = taskOutbox[taskId], !entries.isEmpty else { return }
+        let sync = MessageOutboxLogic.syncQueuedObservation(
+            outbox: entries,
+            serverQueuedItems: queuedItems ?? []
+        )
+        if !sync.retiredClientMsgIds.isEmpty {
+            cleanupConfirmedOutboxEntries(
+                clientMsgIds: sync.retiredClientMsgIds,
+                scope: currentOutboxScope,
+                targetKind: "task",
+                targetId: taskId
+            )
+        }
+        if sync.updatedOutbox.isEmpty {
+            taskOutbox.removeValue(forKey: taskId)
+        } else if taskOutbox[taskId] != sync.updatedOutbox {
+            taskOutbox[taskId] = sync.updatedOutbox
         }
     }
 
@@ -550,8 +614,21 @@ extension HubStore {
             if cls.isQueued {
                 var acceptedEntry = finalEntry
                 acceptedEntry.status = .acceptedQueued
+                acceptedEntry.appliedMode = cls.appliedMode.isEmpty ? nil : cls.appliedMode
                 acceptedEntry.queueItemId = cls.queueItemId > 0 ? cls.queueItemId : acceptedEntry.queueItemId
                 acceptedEntry.error = nil
+                if let matched = (bot(for: botId)?.queuedItems ?? []).first(where: { MessageOutboxLogic.matchesQueuedItem(acceptedEntry, item: $0) }) {
+                    acceptedEntry.seenInServerQueue = true
+                    if matched.id > 0 && (acceptedEntry.queueItemId ?? 0) <= 0 {
+                        acceptedEntry.queueItemId = matched.id
+                    }
+                    if !matched.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        acceptedEntry.text = matched.text
+                    }
+                    if !matched.mode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        acceptedEntry.appliedMode = matched.mode
+                    }
+                }
                 var list = botOutbox[botId] ?? []
                 if let idx = list.firstIndex(where: { $0.clientMsgId == cid }) {
                     list[idx] = acceptedEntry
@@ -565,6 +642,7 @@ extension HubStore {
 
             var pendingEntry = finalEntry
             pendingEntry.status = .acceptedDurablePending
+            pendingEntry.appliedMode = cls.appliedMode.isEmpty ? nil : cls.appliedMode
             pendingEntry.serverMsgId = cls.serverMsgId.isEmpty ? pendingEntry.serverMsgId : cls.serverMsgId
             pendingEntry.error = nil
             var list = botOutbox[botId] ?? []
@@ -803,8 +881,22 @@ extension HubStore {
             if cls.isQueued {
                 var acceptedEntry = finalEntry
                 acceptedEntry.status = .acceptedQueued
+                acceptedEntry.appliedMode = cls.appliedMode.isEmpty ? nil : cls.appliedMode
                 acceptedEntry.queueItemId = cls.queueItemId > 0 ? cls.queueItemId : acceptedEntry.queueItemId
                 acceptedEntry.error = nil
+                let existingQueued = updatedTask.queuedItems ?? tasksById[taskId]?.queuedItems ?? []
+                if let matched = existingQueued.first(where: { MessageOutboxLogic.matchesQueuedItem(acceptedEntry, item: $0) }) {
+                    acceptedEntry.seenInServerQueue = true
+                    if matched.id > 0 && (acceptedEntry.queueItemId ?? 0) <= 0 {
+                        acceptedEntry.queueItemId = matched.id
+                    }
+                    if !matched.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        acceptedEntry.text = matched.text
+                    }
+                    if !matched.mode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        acceptedEntry.appliedMode = matched.mode
+                    }
+                }
                 var list = taskOutbox[taskId] ?? []
                 if let idx = list.firstIndex(where: { $0.clientMsgId == cid }) {
                     list[idx] = acceptedEntry
@@ -817,6 +909,7 @@ extension HubStore {
             }
             var pendingEntry = finalEntry
             pendingEntry.status = .acceptedDurablePending
+            pendingEntry.appliedMode = cls.appliedMode.isEmpty ? nil : cls.appliedMode
             pendingEntry.error = nil
             var list = taskOutbox[taskId] ?? []
             if let idx = list.firstIndex(where: { $0.clientMsgId == cid }) {

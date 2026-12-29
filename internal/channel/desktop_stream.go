@@ -4,6 +4,8 @@ import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/protocol"
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -768,8 +770,18 @@ func (s *HTTPServer) listTakeoversMerged() []desktop.TakeoverRequest {
 	zzIf(items == nil, func() { items = []desktop.TakeoverRequest{} })
 	return items
 }
-func (s *HTTPServer) handleDesktopTakeovers(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"items": s.listTakeoversMerged()})
+func (s *HTTPServer) handleDesktopTakeovers(w http.ResponseWriter, r *http.Request) {
+	items := s.listTakeoversMerged()
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" {
+		filtered := make([]desktop.TakeoverRequest, 0, len(items))
+		for _, it := range items {
+			if it.BotID == p.BotID {
+				filtered = append(filtered, it)
+			}
+		}
+		items = filtered
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -796,9 +808,13 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 	}
 	botName := body.BotID
 	zzIf(s.hub != nil && body.BotID != "", func() { botName = s.hub.BotName(body.BotID) })
-	if strings.TrimSpace(body.Target) == "" && s.hub != nil && strings.TrimSpace(body.TaskID) != "" {
-		if resolved := s.hub.ResolveTaskDesktopTarget(body.TaskID); resolved != "" {
-			body.Target = resolved
+	selfHostID := strings.TrimSpace(s.selfHostID())
+	if s.hub != nil && strings.TrimSpace(body.TaskID) != "" {
+		if taskTarget := strings.TrimSpace(s.hub.ResolveTaskDesktopTarget(body.TaskID)); taskTarget != "" {
+			curTarget := strings.TrimSpace(body.Target)
+			if curTarget == "" || (strings.EqualFold(curTarget, "local") && !desktop.ParseTarget(taskTarget).IsLocalFor(selfHostID)) {
+				body.Target = taskTarget
+			}
 		}
 	}
 	if strings.TrimSpace(body.Target) == "" {
@@ -812,14 +828,33 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 		}
 	}
 	coordTarget := s.normalizeCoordTarget(desktop.NormalizeTarget(body.Target))
+	if !desktop.ParseTarget(coordTarget).IsLocalFor(selfHostID) {
+		body.DeviceID = coordTarget
+	} else if strings.TrimSpace(body.DeviceID) == "" || strings.EqualFold(strings.TrimSpace(body.DeviceID), "local") {
+		if selfHostID != "" {
+			body.DeviceID = selfHostID
+		} else {
+			body.DeviceID = "local"
+		}
+	}
+	targetName := ""
+	if s.hub != nil {
+		targetName = s.hub.ResolveDesktopTargetDisplayName(coordTarget, body.DeviceID)
+	}
 	if body.Async && s.hub != nil {
 		if tid := strings.TrimSpace(body.TaskID); tid != "" {
 			if handle, ok := s.hub.BeginTaskTakeover(tid, coordTarget, body.BotID, botName, body.Reason, body.App, body.DeviceID); ok {
+				if targetName != "" && handle.Req.TargetName != targetName {
+					s.desktopCoord().SetTakeoverTargetName(handle.ID, targetName)
+				}
 				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "async": true, "takeoverId": handle.ID, "note": "Takeover requested on " + coordTarget + ". Stop calling tools and end this turn now; this task will stay paused in waiting_takeover and automatically resume as soon as the user clicks 'Done & Resume AI'."})
 				return
 			}
 		} else if bid := strings.TrimSpace(body.BotID); bid != "" {
 			if handle, ok := s.hub.BeginBotTakeover(bid, coordTarget, botName, body.Reason, body.App, body.DeviceID); ok {
+				if targetName != "" && handle.Req.TargetName != targetName {
+					s.desktopCoord().SetTakeoverTargetName(handle.ID, targetName)
+				}
 				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "async": true, "takeoverId": handle.ID, "note": "Takeover requested on " + coordTarget + ". Stop calling tools and end this turn now; you will automatically be resumed as soon as the user clicks 'Done & Resume AI'."})
 				return
 			}
@@ -831,6 +866,17 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(body.TimeoutSec)*time.Second)
 		defer cancel()
 	}
+	handle := s.desktopCoord().StartTakeoverWithMeta(desktop.TakeoverRequest{
+		Target:       coordTarget,
+		TargetName:   targetName,
+		BotID:        body.BotID,
+		BotName:      botName,
+		TaskID:       body.TaskID,
+		DeviceID:     body.DeviceID,
+		OriginHostID: selfHostID,
+		Reason:       body.Reason,
+		App:          body.App,
+	})
 	if s.hub != nil {
 		if strings.TrimSpace(body.TaskID) == "" && strings.TrimSpace(body.BotID) != "" {
 			s.hub.MarkBotUserOutbound(body.BotID)
@@ -841,7 +887,21 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 			defer s.hub.NotifyTaskTakeoverEnded(body.TaskID)
 		}
 	}
-	note, err := s.desktopCoord().RequestTakeoverWithTask(ctx, coordTarget, body.BotID, botName, body.Reason, body.App, body.TaskID, body.DeviceID)
+	var note string
+	var revoked bool
+	var err error
+	select {
+	case res, ok := <-handle.ResultCh:
+		if !ok {
+			err = context.Canceled
+		} else {
+			note = res.Note
+			revoked = res.Revoked
+		}
+	case <-ctx.Done():
+		_, _ = s.desktopCoord().RevokeTakeover(handle.ID, "timed out")
+		err = ctx.Err()
+	}
 	if err != nil {
 		writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": err.Error()})
 		return
@@ -849,7 +909,93 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 	if s.hub != nil && strings.TrimSpace(body.TaskID) == "" && strings.TrimSpace(body.BotID) != "" {
 		s.hub.MarkBotWorkAfterOutbound(body.BotID)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "note": note})
+	resp := map[string]any{"ok": true, "note": note}
+	if revoked {
+		resp["revoked"] = true
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+func (s *HTTPServer) handleDesktopTakeoverRevoke(w http.ResponseWriter, r *http.Request) {
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalScoped {
+		role := strings.ToLower(strings.TrimSpace(p.Role))
+		if p.TaskID != "" || role == "computer_use" || role == "watch_probe" {
+			writeForbidden(w, "coordinator_only", "revoking a takeover is restricted to the main bot coordinator; sub-task tokens cannot self-revoke")
+			return
+		}
+	}
+	rawBody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<14))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
+		return
+	}
+	var body struct {
+		TakeoverID  string `json:"takeoverId"`
+		ID          string `json:"id"`
+		TaskID      string `json:"taskId"`
+		BotID       string `json:"botId"`
+		Instruction string `json:"instruction"`
+		Note        string `json:"note"`
+	}
+	if len(bytes.TrimSpace(rawBody)) > 0 {
+		if err := json.Unmarshal(rawBody, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+			return
+		}
+	}
+	takeoverID := cmp.Or(strings.TrimSpace(body.TakeoverID), strings.TrimSpace(body.ID))
+	taskID := strings.TrimSpace(body.TaskID)
+	instruction := cmp.Or(strings.TrimSpace(body.Instruction), strings.TrimSpace(body.Note))
+	callerBotID := ""
+	allowAnyBot := true
+	if p.Kind == principalScoped {
+		callerBotID = strings.TrimSpace(p.BotID)
+		allowAnyBot = false
+	} else {
+		callerBotID = cmp.Or(strings.TrimSpace(body.BotID), strings.TrimSpace(p.BotID))
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	res, rerr := s.hub.RevokeTakeoverAndRedirect(r.Context(), callerBotID, takeoverID, taskID, instruction)
+	if errors.Is(rerr, hub.ErrTakeoverNotFound) && r.Header.Get(headerPeerForwarded) == "" {
+		cand, originHost, merr := s.hub.MatchRemoteTakeoverForRevoke(callerBotID, takeoverID, taskID, allowAnyBot)
+		if merr == nil && originHost != "" {
+			if (cand.TaskID != "" || taskID != "") && instruction == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": hub.ErrTakeoverInstructionRequired.Error()})
+				return
+			}
+			fwdPayload, _ := json.Marshal(map[string]any{
+				"takeoverId":  cand.ID,
+				"taskId":      cand.TaskID,
+				"instruction": instruction,
+			})
+			s.forwardPendingReplyToPeer(w, r, originHost, "/api/desktop/takeover/revoke", fwdPayload, "takeover", func() {
+				s.hub.RemoveRemoteTakeover(cand.ID)
+			})
+			return
+		}
+		if merr != nil && !errors.Is(merr, hub.ErrTakeoverNotFound) {
+			rerr = merr
+		}
+	}
+	if rerr != nil {
+		switch {
+		case errors.Is(rerr, hub.ErrTakeoverInstructionRequired):
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": rerr.Error()})
+		case errors.Is(rerr, hub.ErrTakeoverForbidden):
+			writeForbidden(w, "takeover_forbidden", rerr.Error())
+		case errors.Is(rerr, hub.ErrTakeoverAmbiguous):
+			writeJSON(w, http.StatusConflict, map[string]any{"error": rerr.Error()})
+		case errors.Is(rerr, hub.ErrTakeoverNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": rerr.Error()})
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": rerr.Error()})
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 func (s *HTTPServer) handleDesktopTakeoverResolve(w http.ResponseWriter, r *http.Request) {
 	rawBody, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<12))

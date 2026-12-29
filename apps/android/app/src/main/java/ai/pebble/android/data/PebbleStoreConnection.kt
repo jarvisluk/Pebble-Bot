@@ -899,6 +899,7 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
     Snapshot.withMutableSnapshot {
         boot.tasksByBot?.forEach { (bid, list) ->
             if (bid in validIds) {
+                list.forEach { t -> syncTaskOutboxFromServerQueue(t.id, t.queuedItems) }
                 tasks[bid] = list
                 list.forEach { t -> hydrateTaskLiveState(t); reconcileTaskOutbox(t.id, taskEvents[t.id].orEmpty(), t.queuedItems) }
                 cloneActivity.syncTasksForBot(bid, list)
@@ -1053,6 +1054,7 @@ private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, 
             sseGen += 1; syncedMessageBots.clear(); tasksFetchedAtMs.clear(); ripplesFetchedAtMs.clear(); activeCacheScope = nextScope; unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); expandedBubbleIds.clear(); routines.clear(); tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear(); ripples.clear(); ripplePosts.clear(); rippleEventSeq.clear(); wakeups.clear(); cloneActivity.clear()
             list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
             projectOutboxForActiveScope()
+            list.forEach { resolveBotOutboxFromQueuedItems(it.id, it.queuedItems) }
             syncLiveTurnsFromBots(list); resetModelsCache()
         }
         Snapshot.withMutableSnapshot { usingStandby = isStandby; connState = ConnState.CONNECTED; connError = "" }
@@ -1072,7 +1074,7 @@ private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, 
                 scope.launch {
                     val (items, fetchedTasks, fetchedRipples) = coroutineScope { val msgDef = if (!previewsIncluded && b.id != activeChat) { async { runCatching { client.call<MessagesResp>("/api/bots/${encodeURIComponent(b.id)}/messages?limit=10") }.getOrNull()?.messages } } else null; val taskDef = async { runCatching { client.call<TasksResp>("/api/bots/${encodeURIComponent(b.id)}/tasks?limit=50") }.getOrNull()?.tasks }; val rippleDef = async { runCatching { client.call<RipplesResp>("/api/bots/${encodeURIComponent(b.id)}/ripples?limit=20") }.getOrNull()?.ripples }; Triple(msgDef?.await(), taskDef.await(), rippleDef.await()) }
                     if (seq != connSeq) return@launch; var persistMsgs: List<ChatMessage>? = null; var needSnapshotPersist = false
-                    Snapshot.withMutableSnapshot { if (items != null) { if (items.size < 10 && b.id !in hydratedMessageBots) { val hydrated = mergeCachedWithInMemory(items, msgs[b.id].orEmpty()); hydratedMessageBots.add(b.id); if (msgs[b.id] != hydrated.messages) { msgs[b.id] = hydrated.messages }; persistMsgs = hydrated.messages }; pickLastPreviewMessage(items)?.let { m -> if (last[b.id] != m) { last[b.id] = m; needSnapshotPersist = true } } }; if (fetchedTasks != null) { tasks[b.id] = fetchedTasks; fetchedTasks.forEach { hydrateTaskLiveState(it) }; cloneActivity.syncTasksForBot(b.id, fetchedTasks) }; if (fetchedRipples != null) { ripples[b.id] = fetchedRipples } }
+                    Snapshot.withMutableSnapshot { if (items != null) { if (items.size < 10 && b.id !in hydratedMessageBots) { val hydrated = mergeCachedWithInMemory(items, msgs[b.id].orEmpty()); hydratedMessageBots.add(b.id); if (msgs[b.id] != hydrated.messages) { msgs[b.id] = hydrated.messages }; persistMsgs = hydrated.messages }; pickLastPreviewMessage(items)?.let { m -> if (last[b.id] != m) { last[b.id] = m; needSnapshotPersist = true } } }; if (fetchedTasks != null) { fetchedTasks.forEach { syncTaskOutboxFromServerQueue(it.id, it.queuedItems) }; tasks[b.id] = fetchedTasks; fetchedTasks.forEach { hydrateTaskLiveState(it) }; cloneActivity.syncTasksForBot(b.id, fetchedTasks) }; if (fetchedRipples != null) { ripples[b.id] = fetchedRipples } }
                     persistMsgs?.let { persistBotCacheImmediate(b.id, it, "") }
                     if (needSnapshotPersist) scheduleBotSnapshotPersist(); if (fetchedTasks != null) syncBackgroundService()
                 }

@@ -712,4 +712,215 @@ class MessageOutboxTest {
         assertEquals(3, ai.pebble.android.ui.chat.findLiveTurnInsertIndex(entries, "s1", 5, 1, startMs, "m_evicted", deterministicAnchor = true))
         assertEquals(3, ai.pebble.android.ui.chat.findLiveTurnInsertIndex(entries, "s1", 5, 0, startMs, null, deterministicAnchor = true))
     }
+
+    @Test
+    fun acceptedQueuedClearsSteeredProjectsAppliedModeAndFiltersPersistedQueueItems() {
+        val degradedSteer = OutboxBotEntry(
+            scope = "profile:s1",
+            botId = "alpha",
+            clientMsgId = "cid_qf",
+            text = "steer degraded to front",
+            mode = "steer",
+            createdAt = "2026-12-29T10:00:00Z",
+            status = MessageSendStatus.ACCEPTED_QUEUED,
+            queueItemId = 99L,
+            appliedMode = "queued_front",
+        )
+        val queuedMsg = degradedSteer.toChatMessage()
+        assertNull(queuedMsg.steered)
+        assertEquals("queued_front", queuedMsg.appliedMode)
+        assertEquals(MessageSendStatus.ACCEPTED_QUEUED, queuedMsg.sendStatus)
+
+        val steeredSending = degradedSteer.copy(status = MessageSendStatus.SENDING, appliedMode = null)
+        assertEquals(true, steeredSending.toChatMessage().steered)
+
+        val qPersisted = QueuedItem(id = 1L, text = "already persisted", mode = "queue", kind = "user", clientMsgId = "cid_done")
+        val qPending = QueuedItem(id = 2L, text = "still queued", mode = "queued_front", kind = "user", clientMsgId = "cid_wait")
+        val qNoCid = QueuedItem(id = 3L, text = "legacy item", mode = "queue", kind = "user", clientMsgId = null)
+        val durableMsgs = listOf(
+            ChatMessage(id = "srv_1", botId = "alpha", role = "user", text = "already persisted", clientMsgId = "cid_done"),
+            ChatMessage(id = "local_cid_wait", botId = "alpha", role = "user", text = "still queued", clientMsgId = "cid_wait", sendStatus = MessageSendStatus.ACCEPTED_QUEUED),
+        )
+        val filteredBotQueue = filterUnpersistedQueuedItems(listOf(qPersisted, qPending, qNoCid), durableMsgs)
+        assertEquals(listOf(2L, 3L), filteredBotQueue.map { it.id })
+
+        val taskEvents = listOf(
+            BotTaskEvent(
+                seq = 5L,
+                taskId = "tsk_1",
+                botId = "alpha",
+                eventType = "message",
+                payload = JsonObject(mapOf("role" to JsonPrimitive("user"), "text" to JsonPrimitive("already persisted"), "clientMsgId" to JsonPrimitive("cid_done"))),
+                createdAt = "2026-12-29T10:00:01Z",
+            ),
+        )
+        val filteredTaskQueue = filterUnpersistedTaskQueuedItems(listOf(qPersisted, qPending, qNoCid), taskEvents)
+        assertEquals(listOf(2L, 3L), filteredTaskQueue.map { it.id })
+    }
+
+    @Test
+    fun localDeleteAndCrossDeviceDeleteViaSeenInServerQueueNeverResurrectGhostBubbles() {
+        val entry = OutboxBotEntry(
+            scope = "profile:s1",
+            botId = "alpha",
+            clientMsgId = "cid_q_del",
+            text = "original queued text",
+            mode = "queue",
+            createdAt = "2026-12-29T12:00:00Z",
+            status = MessageSendStatus.ACCEPTED_QUEUED,
+            queueItemId = 77L,
+            appliedMode = "queued",
+            seenInServerQueue = false,
+        )
+
+        // Path (a): Local delete immediately retires matching outbox entry so empty server queue never resurrects it
+        val (afterLocalDelete, locallyRemoved) = retireBotOutboxEntriesByQueueId(
+            entries = listOf(entry),
+            scope = "profile:s1",
+            botId = "alpha",
+            itemId = 77L,
+            clientMsgId = "cid_q_del",
+        )
+        assertTrue(afterLocalDelete.isEmpty())
+        assertEquals(listOf("cid_q_del"), locallyRemoved.map { it.clientMsgId })
+        assertTrue(projectBotMessages(durable = emptyList(), queuedItems = emptyList(), outboxEntries = afterLocalDelete, serverSupportsClientMsgIDEcho = true).isEmpty())
+
+        // Path (b): Cross-device delete via seenInServerQueue
+        // Step 1: Before server queue ever reports it, empty snapshot keeps entry alive
+        val preObserve = syncBotOutboxWithServerQueue(listOf(entry), emptyList())
+        assertFalse(preObserve.changed)
+        assertEquals(1, preObserve.updatedOutbox.size)
+        assertFalse(preObserve.updatedOutbox[0].seenInServerQueue)
+        assertEquals(1, projectBotMessages(emptyList(), emptyList(), preObserve.updatedOutbox, serverSupportsClientMsgIDEcho = true).size)
+
+        // Step 2: Observed in authoritative serverQueuedItems -> seenInServerQueue becomes true, QueuedTray owns it
+        val trayItem = QueuedItem(id = 77L, text = "original queued text", mode = "queue", kind = "user", clientMsgId = "cid_q_del")
+        val observed = syncBotOutboxWithServerQueue(preObserve.updatedOutbox, listOf(trayItem))
+        assertTrue(observed.changed)
+        assertTrue(observed.retiredEntries.isEmpty())
+        assertTrue(observed.updatedOutbox[0].seenInServerQueue)
+        assertEquals(0, projectBotMessages(emptyList(), listOf(trayItem), observed.updatedOutbox, serverSupportsClientMsgIDEcho = true).size)
+
+        // Defense-in-depth: even before outbox retirement propagates, projectBotMessages never resurrects seenInServerQueue entry
+        assertEquals(0, projectBotMessages(emptyList(), emptyList(), observed.updatedOutbox, serverSupportsClientMsgIDEcho = true).size)
+
+        // Step 3: Subsequent authoritative serverQueuedItems drops it (cross-device delete, no durable arrived) -> retired immediately
+        val afterRemoteDelete = syncBotOutboxWithServerQueue(observed.updatedOutbox, emptyList())
+        assertTrue(afterRemoteDelete.changed)
+        assertTrue(afterRemoteDelete.updatedOutbox.isEmpty())
+        assertEquals(listOf("cid_q_del"), afterRemoteDelete.retiredEntries.map { it.clientMsgId })
+        assertTrue(projectBotMessages(emptyList(), emptyList(), afterRemoteDelete.updatedOutbox, serverSupportsClientMsgIDEcho = true).isEmpty())
+
+        // Race: SENDING observes item in server queue, then remote deletes it before POST returns ACCEPTED_QUEUED
+        val sendingEntry = entry.copy(status = MessageSendStatus.SENDING, queueItemId = null, seenInServerQueue = false)
+        val sendingObserved = syncBotOutboxWithServerQueue(listOf(sendingEntry), listOf(trayItem))
+        assertTrue(sendingObserved.updatedOutbox[0].seenInServerQueue)
+        assertTrue(sendingObserved.retiredEntries.isEmpty())
+        val sendingAfterRemoteDelete = syncBotOutboxWithServerQueue(sendingObserved.updatedOutbox, emptyList())
+        // SENDING is never retired by queue snapshot until POST settles
+        assertEquals(1, sendingAfterRemoteDelete.updatedOutbox.size)
+        val postSettled = sendingAfterRemoteDelete.updatedOutbox[0].copy(status = MessageSendStatus.ACCEPTED_QUEUED, queueItemId = 77L)
+        val retiredOnSettle = syncBotOutboxWithServerQueue(listOf(postSettled), emptyList())
+        assertTrue(retiredOnSettle.updatedOutbox.isEmpty())
+        assertEquals(listOf("cid_q_del"), retiredOnSettle.retiredEntries.map { it.clientMsgId })
+
+        // Same lifecycle for Sub-Bot Task outbox (local delete + cross-device delete)
+        val tEntry = OutboxTaskEntry(
+            scope = "profile:s1",
+            botId = "alpha",
+            taskId = "tsk_9",
+            clientMsgId = "tcid_9",
+            text = "task queued",
+            mode = "queue",
+            createdAt = "2026-12-29T12:00:00Z",
+            status = MessageSendStatus.ACCEPTED_QUEUED,
+            queueItemId = 90L,
+            appliedMode = "queued",
+        )
+        val (taskAfterLocalDel, taskRemoved) = retireTaskOutboxEntriesByQueueId(listOf(tEntry), "profile:s1", "tsk_9", 90L, "tcid_9")
+        assertTrue(taskAfterLocalDel.isEmpty())
+        assertEquals(1, taskRemoved.size)
+
+        val tTray = QueuedItem(id = 90L, text = "task queued", mode = "queue", kind = "user", clientMsgId = "tcid_9")
+        val tObserved = syncTaskOutboxWithServerQueue(listOf(tEntry), listOf(tTray))
+        assertTrue(tObserved.updatedOutbox[0].seenInServerQueue)
+        assertTrue(projectTaskOutboxEntries(emptyList(), emptyList(), tObserved.updatedOutbox, serverSupportsClientMsgIDEcho = true).isEmpty())
+        val tAfterRemoteDel = syncTaskOutboxWithServerQueue(tObserved.updatedOutbox, emptyList())
+        assertTrue(tAfterRemoteDel.updatedOutbox.isEmpty())
+        assertEquals(listOf("tcid_9"), tAfterRemoteDel.retiredEntries.map { it.clientMsgId })
+    }
+
+    @Test
+    fun queueEditWritebackUpdatesOutboxTextAndModeWithoutStaleFlash() {
+        val botOutbox = listOf(
+            OutboxBotEntry(
+                scope = "profile:s1",
+                botId = "alpha",
+                clientMsgId = "cid_edit_1",
+                text = "stale draft",
+                mode = "queue",
+                createdAt = "2026-12-29T12:05:00Z",
+                status = MessageSendStatus.ACCEPTED_QUEUED,
+                queueItemId = 101L,
+                appliedMode = "queued",
+            ),
+        )
+        val editedByQueueId = updateBotOutboxTextByQueueId(
+            entries = botOutbox,
+            scope = "profile:s1",
+            botId = "alpha",
+            itemId = 101L,
+            clientMsgId = null,
+            newText = "freshly edited text",
+        )
+        assertEquals("freshly edited text", editedByQueueId[0].text)
+        assertEquals(101L, editedByQueueId[0].toChatMessage().queueItemId)
+
+        val editedByClientMsgId = updateBotOutboxTextByQueueId(
+            entries = botOutbox,
+            scope = "profile:s1",
+            botId = "alpha",
+            itemId = 0L,
+            clientMsgId = "cid_edit_1",
+            newText = "edited by cid",
+        )
+        assertEquals("edited by cid", editedByClientMsgId[0].text)
+
+        val promotedFront = updateBotOutboxAppliedModeByQueueId(
+            entries = editedByQueueId,
+            scope = "profile:s1",
+            botId = "alpha",
+            itemId = 101L,
+            appliedMode = "queued_front",
+        )
+        assertEquals("queued_front", promotedFront[0].appliedMode)
+
+        // Cross-device edit reflected in serverQueuedItems also syncs back to outbox
+        val remoteEditedTray = QueuedItem(id = 101L, text = "edited on desktop", mode = "queued_front", kind = "user", clientMsgId = "cid_edit_1")
+        val synced = syncBotOutboxWithServerQueue(botOutbox, listOf(remoteEditedTray))
+        assertTrue(synced.changed)
+        assertEquals("edited on desktop", synced.updatedOutbox[0].text)
+        assertEquals("queued_front", synced.updatedOutbox[0].appliedMode)
+        assertTrue(synced.updatedOutbox[0].seenInServerQueue)
+
+        // Task outbox edit writeback & mode update
+        val taskOutbox = listOf(
+            OutboxTaskEntry(
+                scope = "profile:s1",
+                botId = "alpha",
+                taskId = "tsk_e1",
+                clientMsgId = "tcid_e1",
+                text = "old task text",
+                mode = "queue",
+                createdAt = "2026-12-29T12:05:00Z",
+                status = MessageSendStatus.ACCEPTED_QUEUED,
+                queueItemId = 202L,
+                appliedMode = "queued",
+            ),
+        )
+        val editedTask = updateTaskOutboxTextByQueueId(taskOutbox, "profile:s1", "tsk_e1", 202L, "tcid_e1", "new task text")
+        assertEquals("new task text", editedTask[0].text)
+        val promotedTask = updateTaskOutboxAppliedModeByQueueId(editedTask, "profile:s1", "tsk_e1", 202L, "tcid_e1", "queued_front")
+        assertEquals("queued_front", promotedTask[0].appliedMode)
+    }
 }

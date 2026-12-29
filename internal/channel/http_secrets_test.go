@@ -5,11 +5,14 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/state"
+	"bot-hub/internal/vault"
 	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -37,6 +40,7 @@ func TestSecretsHTTPAndAuthBoundaries(t *testing.T) {
 	}()
 	var secID string
 	var gotDelivery string
+	var gotFields []hub.SecretFieldSpec
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/secrets?botId=ops", nil)
@@ -49,18 +53,20 @@ func TestSecretsHTTPAndAuthBoundaries(t *testing.T) {
 		if json.Unmarshal(rec.Body.Bytes(), &body) == nil && len(body.Items) == 1 {
 			secID = body.Items[0].ID
 			gotDelivery = body.Items[0].Delivery
+			gotFields = body.Items[0].Fields
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 	tbFailNowIf(t, secID == "", "expected pending secret via GET /api/secrets")
 	tbLazyF(t, gotDelivery != hub.SecretDeliveryFile, "expected computer_use delivery=secretRef coerced to file, got %q", func() []any { return []any{gotDelivery} })
-	rForbidden := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/secrets/"+secID+"/respond", bytes.NewBufferString(`{"action":"submit","value":"injected"}`))
+	tbFailIf(t, len(gotFields) != 2 || gotFields[0].Name != "username" || gotFields[1].Name != "password", "expected website_login without fields to auto-populate [username, password], got %+v", gotFields)
+	rForbidden := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/secrets/"+secID+"/respond", bytes.NewBufferString(`{"action":"submit","values":{"username":"alice","password":"injected"}}`))
 	rForbidden.Header.Set("Authorization", "Bearer "+cuToken)
 	wForbidden := httptest.NewRecorder()
 	mux.ServeHTTP(wForbidden, rForbidden)
 	tbLazyF(t, wForbidden.Code != http.StatusForbidden, "expected scoped token respond rejected with 403, got %d: %s", func() []any { return []any{wForbidden.Code, wForbidden.Body.String()} })
-	rOK := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/secrets/"+secID+"/respond", bytes.NewBufferString(`{"action":"submit","value":"real-pass-99"}`))
+	rOK := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/secrets/"+secID+"/respond", bytes.NewBufferString(`{"action":"submit","values":{"username":"alice","password":"real-pass-99"}}`))
 	rOK.Header.Set("Authorization", "Bearer admin-tok")
 	wOK := httptest.NewRecorder()
 	mux.ServeHTTP(wOK, rOK)
@@ -69,7 +75,7 @@ func TestSecretsHTTPAndAuthBoundaries(t *testing.T) {
 	tbLazyF(t, resRec.Code != http.StatusOK, "expected POST /api/bots/ops/secrets 200, got %d: %s", func() []any { return []any{resRec.Code, resRec.Body.String()} })
 	var result hub.SecretRequestResult
 	tbMustf(t, json.Unmarshal(resRec.Body.Bytes(), &result), "decode result: %v")
-	tbFailIf(t, result.Status != hub.SecretStatusSaved || result.File == "", "unexpected secret result: %+v", result)
+	tbFailIf(t, result.Status != hub.SecretStatusSaved || result.Files["username"] == "" || result.Files["password"] == "", "unexpected secret result: %+v", result)
 	rRevoke := httptest.NewRequest(http.MethodDelete, "http://127.0.0.1/api/secrets/"+result.SecretID, nil)
 	rRevoke.Header.Set("Authorization", "Bearer "+cuToken)
 	wRevoke := httptest.NewRecorder()
@@ -157,4 +163,92 @@ func TestSecretsMeshAggregationAndRespondForwarding(t *testing.T) {
 
 	res := <-reqCh
 	tbFailIf(t, res.Status != hub.SecretStatusSaved || res.File == "", "expected secret saved strictly on peer A, got %+v", res)
+}
+
+func TestHTTPVaultOneClickApprovalCardRoundTrip(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, _ := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	msgStore, _ := state.NewMessageStore(filepath.Join(tmp, "messages"))
+	reg := harness.NewRegistry()
+	reg.Register(noopHarness{kind: "opencode"})
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), MessagesDir: filepath.Join(tmp, "messages"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: "opencode"}}}
+	h := hub.New(cfg, store, msgStore, reg)
+	defer h.Close()
+	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "admin-tok"})
+	defer s.Shutdown(t.Context())
+	mux := s.srv.Handler
+	botTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops", Role: "bot"})
+
+	svc, err := h.EnsureVault()
+	tbMustf(t, err, "EnsureVault: %v")
+	falseVal := false
+	const secretPass = "http-vault-pass-canary-999"
+	const totpSecret = "JBSWY3DPEHPK3PXP"
+	pw, totp := secretPass, totpSecret
+	item, err := svc.UpsertItem(vault.UpsertInput{
+		Kind:        vault.KindWebsiteLogin,
+		Title:       "Acme Dashboard",
+		URL:         "https://dash.acme.test/login",
+		Username:    "admin@acme.test",
+		Password:    &pw,
+		TOTPSecret:  &totp,
+		AutoApprove: &falseVal,
+	})
+	tbMustf(t, err, "UpsertItem: %v")
+
+	chkCh := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/vault/checkout", bytes.NewBufferString(`{"itemId":"`+item.ID+`"}`))
+		r.Header.Set("Authorization", "Bearer "+botTok)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, r)
+		chkCh <- rec
+	}()
+
+	var pending hub.PendingSecretRequest
+	var rawList []byte
+	deadline := time.Now().Add(3 * time.Second)
+	ticker := time.NewTicker(15 * time.Millisecond)
+	defer ticker.Stop()
+	for time.Now().Before(deadline) {
+		r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/secrets?botId=ops", nil)
+		r.Header.Set("Authorization", "Bearer admin-tok")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, r)
+		rawList = rec.Body.Bytes()
+		var body struct {
+			Items []hub.PendingSecretRequest `json:"items"`
+		}
+		if json.Unmarshal(rawList, &body) == nil && len(body.Items) == 1 {
+			pending = body.Items[0]
+			break
+		}
+		<-ticker.C
+	}
+	tbFailNowIf(t, pending.ID == "", "expected pending vault_approve card via GET /api/secrets")
+	tbFailIf(t, bytes.Contains(rawList, []byte(secretPass)) || bytes.Contains(rawList, []byte(totpSecret)), "GET /api/secrets leaked plaintext secret or TOTP seed")
+	tbFailIf(t, pending.Mode != hub.SecretModeVaultApprove || len(pending.VaultCandidates) != 1, "expected mode=vault_approve with 1 candidate, got mode=%q cands=%+v", pending.Mode, pending.VaultCandidates)
+	cand := pending.VaultCandidates[0]
+	tbFailIf(t, cand.ItemID != item.ID || cand.Host != "dash.acme.test" || cand.URL != "https://dash.acme.test/login" || cand.Username != "admin@acme.test" || !cand.HasOTP, "unexpected vaultCandidate: %+v", cand)
+
+	rApprove := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/secrets/"+pending.ID+"/respond", bytes.NewBufferString(`{"action":"provider","provider":"vault","itemId":"`+item.ID+`"}`))
+	rApprove.Header.Set("Authorization", "Bearer admin-tok")
+	wApprove := httptest.NewRecorder()
+	mux.ServeHTTP(wApprove, rApprove)
+	tbFailIf(t, wApprove.Code != http.StatusOK, "expected approve 200, got %d: %s", wApprove.Code, wApprove.Body.String())
+	tbFailIf(t, bytes.Contains(wApprove.Body.Bytes(), []byte(secretPass)), "respond body leaked plaintext password")
+
+	chkRec := <-chkCh
+	tbFailIf(t, chkRec.Code != http.StatusOK, "expected checkout 200, got %d: %s", chkRec.Code, chkRec.Body.String())
+	var chkRes hub.VaultCheckoutResult
+	tbMustf(t, json.Unmarshal(chkRec.Body.Bytes(), &chkRes), "decode checkout result: %v")
+	tbFailIf(t, chkRes.Status != hub.SecretStatusSaved || chkRes.Files["username"] == "" || chkRes.Files["password"] == "" || chkRes.Files["otp"] == "", "expected paired {username,password,otp} files, got %+v", chkRes)
+	uRaw, err := os.ReadFile(chkRes.Files["username"])
+	tbMustf(t, err, "read username: %v")
+	pRaw, err := os.ReadFile(chkRes.Files["password"])
+	tbMustf(t, err, "read password: %v")
+	oRaw, err := os.ReadFile(chkRes.Files["otp"])
+	tbMustf(t, err, "read otp: %v")
+	tbFailIf(t, string(uRaw) != "admin@acme.test" || string(pRaw) != secretPass || len(strings.TrimSpace(string(oRaw))) != 6, "unexpected checked out files: user=%q pass=%q otp=%q", string(uRaw), string(pRaw), string(oRaw))
 }

@@ -77,7 +77,7 @@ export function useHubActions(opts: UseHubActionsOpts) {
         // Advance monotonically to accepted_queued or accepted_durable_pending and wait for
         // the durable server message to arrive and retire it.
         if (isQueued) {
-          chatOutboxStore.markBotItemAcceptedQueued(botId, clientMsgId, queueItemId);
+          chatOutboxStore.markBotItemAcceptedQueued(botId, clientMsgId, queueItemId, data.appliedMode);
           return true;
         }
         chatOutboxStore.markBotItemAcceptedDurablePending(botId, clientMsgId, serverMsgId);

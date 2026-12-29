@@ -26,6 +26,70 @@ struct OutboxEntry: Codable, Identifiable, Equatable, Hashable, Sendable {
     var createdAt: String
     var queueItemId: Int64? = nil
     var serverMsgId: String? = nil
+    var appliedMode: String? = nil
+    var seenInServerQueue: Bool = false
+
+    init(
+        clientMsgId: String,
+        scope: String,
+        targetKind: String,
+        targetId: String,
+        botId: String,
+        text: String,
+        mediaIds: [String],
+        media: [MessageMedia],
+        attachments: [OutboxAttachmentRef],
+        mode: String?,
+        replyTo: MessageReplyTo?,
+        status: MessageSendStatus,
+        error: String?,
+        createdAt: String,
+        queueItemId: Int64? = nil,
+        serverMsgId: String? = nil,
+        appliedMode: String? = nil,
+        seenInServerQueue: Bool = false
+    ) {
+        self.clientMsgId = clientMsgId
+        self.scope = scope
+        self.targetKind = targetKind
+        self.targetId = targetId
+        self.botId = botId
+        self.text = text
+        self.mediaIds = mediaIds
+        self.media = media
+        self.attachments = attachments
+        self.mode = mode
+        self.replyTo = replyTo
+        self.status = status
+        self.error = error
+        self.createdAt = createdAt
+        self.queueItemId = queueItemId
+        self.serverMsgId = serverMsgId
+        self.appliedMode = appliedMode
+        self.seenInServerQueue = seenInServerQueue
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        clientMsgId = try c.decode(String.self, forKey: .clientMsgId)
+        scope = try c.decode(String.self, forKey: .scope)
+        targetKind = try c.decode(String.self, forKey: .targetKind)
+        targetId = try c.decode(String.self, forKey: .targetId)
+        botId = try c.decode(String.self, forKey: .botId)
+        text = try c.decode(String.self, forKey: .text)
+        mediaIds = try c.decode([String].self, forKey: .mediaIds)
+        media = try c.decode([MessageMedia].self, forKey: .media)
+        attachments = try c.decode([OutboxAttachmentRef].self, forKey: .attachments)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode)
+        replyTo = try c.decodeIfPresent(MessageReplyTo.self, forKey: .replyTo)
+        status = try c.decode(MessageSendStatus.self, forKey: .status)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        createdAt = try c.decode(String.self, forKey: .createdAt)
+        queueItemId = try c.decodeIfPresent(Int64.self, forKey: .queueItemId)
+        serverMsgId = try c.decodeIfPresent(String.self, forKey: .serverMsgId)
+        appliedMode = try c.decodeIfPresent(String.self, forKey: .appliedMode)
+        seenInServerQueue = (try? c.decodeIfPresent(Bool.self, forKey: .seenInServerQueue)) ?? false
+    }
 
     var id: String { Self.localMessageId(for: clientMsgId) }
 
@@ -61,10 +125,12 @@ struct OutboxEntry: Codable, Identifiable, Equatable, Hashable, Sendable {
             cacheWriteTokens: nil,
             cacheHitRate: nil,
             rotation: nil,
-            steered: mode == "steer" ? true : nil,
+            steered: status == .acceptedQueued ? nil : (mode == "steer" ? true : nil),
             clientMsgId: clientMsgId,
             sendStatus: status,
-            sendError: status.isAccepted ? nil : error
+            sendError: status.isAccepted ? nil : error,
+            appliedMode: appliedMode,
+            queueItemId: queueItemId
         )
     }
 }
@@ -88,6 +154,7 @@ struct SendResponseClassification: Equatable, Sendable {
     let isInstantCommand: Bool
     let queueItemId: Int64
     let serverMsgId: String
+    var appliedMode: String = ""
 }
 
 enum MessageOutboxLogic {
@@ -112,7 +179,8 @@ enum MessageOutboxLogic {
             isQueued: isQueued,
             isInstantCommand: isInstantCommand,
             queueItemId: qid,
-            serverMsgId: sid
+            serverMsgId: sid,
+            appliedMode: mode
         )
     }
 
@@ -443,10 +511,91 @@ enum MessageOutboxLogic {
         return (result, remainingOutbox, reconciled)
     }
 
+    static func matchesQueuedItem(_ entry: OutboxEntry, item: QueuedItem) -> Bool {
+        if let rawCid = item.clientMsgId {
+            let cid = fastTrim(rawCid)
+            if !cid.isEmpty && cid == entry.clientMsgId { return true }
+        }
+        if item.id > 0, let qid = entry.queueItemId, qid > 0, qid == item.id {
+            return true
+        }
+        return false
+    }
+
+    /// Reconciles `.acceptedQueued` outbox entries against an authoritative `serverQueuedItems` snapshot.
+    /// - When an entry is observed in `serverQueuedItems`, marks `seenInServerQueue = true` and syncs
+    ///   queue metadata (`queueItemId`, `appliedMode`, and any edited `text`).
+    /// - When an entry was previously observed (`seenInServerQueue == true`) and is absent from a
+    ///   subsequent authoritative `serverQueuedItems` snapshot, immediately retires it so local/cross-device
+    ///   deletion never resurrects a ghost bubble in the main stream.
+    static func syncQueuedObservation(
+        outbox: [OutboxEntry],
+        serverQueuedItems: [QueuedItem]
+    ) -> (updatedOutbox: [OutboxEntry], retiredClientMsgIds: Set<String>) {
+        guard !outbox.isEmpty else { return ([], []) }
+        var updated: [OutboxEntry] = []
+        updated.reserveCapacity(outbox.count)
+        var retired = Set<String>()
+        for entry in outbox {
+            guard entry.status == .acceptedQueued else {
+                updated.append(entry)
+                continue
+            }
+            if let matched = serverQueuedItems.first(where: { matchesQueuedItem(entry, item: $0) }) {
+                var copy = entry
+                copy.seenInServerQueue = true
+                if matched.id > 0 && (copy.queueItemId ?? 0) <= 0 {
+                    copy.queueItemId = matched.id
+                }
+                let trimmedMode = fastTrim(matched.mode)
+                if !trimmedMode.isEmpty {
+                    copy.appliedMode = trimmedMode
+                }
+                let trimmedText = fastTrim(matched.text)
+                if !trimmedText.isEmpty && copy.text != matched.text {
+                    copy.text = matched.text
+                }
+                updated.append(copy)
+            } else if entry.seenInServerQueue {
+                retired.insert(entry.clientMsgId)
+            } else {
+                updated.append(entry)
+            }
+        }
+        return (updated, retired)
+    }
+
+    /// Writes updated text back to a matching outbox entry when a queued item is edited,
+    /// preventing stale text flashback during handoff or re-projection.
+    static func updateOutboxEntryText(
+        in entries: [OutboxEntry],
+        queueItemId: Int64,
+        clientMsgId: String?,
+        newText: String
+    ) -> (entries: [OutboxEntry], changed: Bool) {
+        guard !entries.isEmpty else { return (entries, false) }
+        let trimmedCid = fastTrim(clientMsgId ?? "")
+        var next = entries
+        var changed = false
+        for idx in next.indices {
+            let entry = next[idx]
+            let matchesCid = !trimmedCid.isEmpty && entry.clientMsgId == trimmedCid
+            let matchesQid = queueItemId > 0 && entry.queueItemId == queueItemId
+            guard matchesCid || matchesQid else { continue }
+            if next[idx].text != newText {
+                next[idx].text = newText
+                changed = true
+            }
+        }
+        return (next, changed)
+    }
+
     /// Pure view projection of `(durableMessages, serverQueuedItems, outboxEntries)`.
     /// - Durable messages already carrying an entry's `clientMsgId`/`serverMsgId` hide the outbox entry.
-    /// - Visible user `serverQueuedItems` rendered by `QueuedTray` hide the matching outbox entry while queued;
-    ///   as soon as the item dequeues before durable arrives, it seamlessly falls back into the message stream.
+    /// - Visible user `serverQueuedItems` rendered by `QueuedTray` hide the matching outbox entry while queued.
+    /// - Once an `.acceptedQueued` entry has been observed in `serverQueuedItems` (`seenInServerQueue == true`),
+    ///   it is never projected back into the main stream if it disappears from `serverQueuedItems` (preventing
+    ///   ghost bubbles on local/cross-device delete).
     static func projectBotMessages(
         durable: [ChatMessage],
         queuedItems: [QueuedItem],
@@ -477,6 +626,7 @@ enum MessageOutboxLogic {
         for entry in activeOutbox {
             if trayClientMsgIds.contains(entry.clientMsgId) { continue }
             if let qid = entry.queueItemId, qid > 0, trayQueueItemIds.contains(qid) { continue }
+            if entry.status == .acceptedQueued && entry.seenInServerQueue { continue }
             visibleOutbox.append(entry)
         }
         guard !visibleOutbox.isEmpty else { return durable }
@@ -516,6 +666,7 @@ enum MessageOutboxLogic {
         return activeOutbox.filter { entry in
             if trayClientMsgIds.contains(entry.clientMsgId) { return false }
             if let qid = entry.queueItemId, qid > 0, trayQueueItemIds.contains(qid) { return false }
+            if entry.status == .acceptedQueued && entry.seenInServerQueue { return false }
             return true
         }
     }

@@ -892,5 +892,77 @@ enum ChatRoundtripInteractionTests {
         } else {
             expect(false, "CaseI: turn_steered decoded")
         }
+
+        // 10. SSE takeover null/omitted items decodes to empty list (never ignored)
+        let nullTakeoverJSON = Data(#"{"seq":90,"payload":{"items":null}}"#.utf8)
+        if case let .takeover(items)? = SSEEventDecoder.decode(event: "takeover", rawData: nullTakeoverJSON, decoder: JSONDecoder())?.event {
+            expectEqual(items.count, 0, "CaseJ: null takeover items decodes to empty array")
+        } else {
+            expect(false, "CaseJ: null takeover items must not be ignored")
+        }
+        let omittedTakeoverJSON = Data(#"{"seq":91,"payload":{}}"#.utf8)
+        if case let .takeover(items)? = SSEEventDecoder.decode(event: "takeover", rawData: omittedTakeoverJSON, decoder: JSONDecoder())?.event {
+            expectEqual(items.count, 0, "CaseJ: omitted takeover items decodes to empty array")
+        } else {
+            expect(false, "CaseJ: omitted takeover items must not be ignored")
+        }
+
+        // 11. Mutually exclusive user message statuses + unpersisted queued item filtering
+        let su1 = ChatMessage(id: "u_1", botId: "b1", sessionId: "s1", turn: 1, role: "user", text: "first", createdAt: "2026-12-29T10:00:00Z", clientMsgId: "cid_1")
+        let sa1 = ChatMessage(id: "a_1", botId: "b1", sessionId: "s1", turn: 1, role: "assistant", text: "done", createdAt: "2026-12-29T10:00:02Z")
+        let su2 = ChatMessage(id: "u_2", botId: "b1", sessionId: "s1", turn: 2, role: "user", text: "working", createdAt: "2026-12-29T10:00:05Z", clientMsgId: "cid_2")
+        let suSteer = ChatMessage(id: "u_3", botId: "b1", sessionId: "s1", turn: 2, role: "user", text: "steer", createdAt: "2026-12-29T10:00:06Z", steered: true, clientMsgId: "cid_3")
+        let suLocal = OutboxEntry(
+            clientMsgId: "cid_q",
+            scope: "s",
+            targetKind: "bot",
+            targetId: "b1",
+            botId: "b1",
+            text: "queued front",
+            mediaIds: [],
+            media: [],
+            attachments: [],
+            mode: "steer",
+            replyTo: nil,
+            status: .acceptedQueued,
+            error: nil,
+            createdAt: "2026-12-29T10:00:07Z",
+            queueItemId: 88,
+            serverMsgId: nil,
+            appliedMode: "queued_front"
+        ).toChatMessage()
+        expectEqual(suLocal.steered, nil, "CaseK: acceptedQueued clears steered flag")
+        expectEqual(suLocal.appliedMode, "queued_front", "CaseK: acceptedQueued carries appliedMode")
+
+        let busyStatuses = computeUserMessageStatuses(messages: [su1, sa1, su2, suSteer, suLocal], botBusy: true, botCompacting: false, liveTurn: LiveTurn(turnId: "t2", sessionId: "s1", turn: 2))
+        expectEqual(busyStatuses["u_1"], .replied, "CaseK: replied message before assistant")
+        expectEqual(busyStatuses["u_2"], .processing, "CaseK: active turn user message is processing")
+        expectEqual(busyStatuses["u_3"], .delivered, "CaseK: unconsumed steered user message is delivered")
+        expectEqual(busyStatuses[suLocal.id], nil, "CaseK: outbox message skipped by durable status computation")
+
+        let idleStatuses = computeUserMessageStatuses(messages: [su1, sa1, su2], botBusy: false, botCompacting: false, liveTurn: nil)
+        expectEqual(idleStatuses["u_1"], .replied, "CaseK: replied stays replied when idle")
+        expectEqual(idleStatuses["u_2"], .delivered, "CaseK: unreplied message is delivered when idle")
+
+        let qPersisted = QueuedItem(id: 1, text: "working", preview: nil, kind: "user", editable: true, mode: "queue", priority: 0, source: nil, fromBotId: nil, createdAt: nil, mediaCount: nil, clientMsgId: "cid_2")
+        let qStillQueued = QueuedItem(id: 2, text: "later", preview: nil, kind: "user", editable: true, mode: "queued_front", priority: 1, source: nil, fromBotId: nil, createdAt: nil, mediaCount: nil, clientMsgId: "cid_99")
+        let filteredQ = filterUnpersistedQueuedItems([qPersisted, qStillQueued], durableMessages: [su1, su2, suLocal])
+        expectEqual(filteredQ.map(\.id), [2], "CaseK: filterUnpersistedQueuedItems hides persisted durable items")
+
+        // 12. VaultApprovalCandidate & TakeoverRequest.targetName decoding
+        let secretJSON = Data(#"{"id":"sec_1","botId":"b1","label":"GitHub","delivery":"env","mode":"vault_approve","vaultCandidates":[{"itemId":"v_1","title":"GitHub","host":"github.com","username":"alice","hasOtp":true}]}"#.utf8)
+        if let sec = try? JSONDecoder().decode(PendingSecretRequest.self, from: secretJSON) {
+            expectEqual(sec.mode, "vault_approve", "CaseL: secret mode decoded")
+            expectEqual(sec.vaultCandidates?.first?.itemId, "v_1", "CaseL: vault candidate itemId decoded")
+            expectEqual(sec.vaultCandidates?.first?.hasOtp, true, "CaseL: vault candidate hasOtp decoded")
+        } else {
+            expect(false, "CaseL: PendingSecretRequest vault_approve decoded")
+        }
+        let toJSON = Data(#"{"id":"to_9","target":"predator","targetName":"Predator Linux","botId":"b1"}"#.utf8)
+        if let to = try? JSONDecoder().decode(TakeoverRequest.self, from: toJSON) {
+            expectEqual(to.targetName, "Predator Linux", "CaseL: TakeoverRequest.targetName decoded")
+        } else {
+            expect(false, "CaseL: TakeoverRequest.targetName decoded")
+        }
     }
 }

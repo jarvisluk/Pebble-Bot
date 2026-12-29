@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -132,6 +134,18 @@ func writeWarmRouteAmbiguousError(w http.ResponseWriter, peerID string, timedOut
 		"host":      peerID,
 		"retryable": false,
 	})
+}
+
+func isNewSessionSlashCommand(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < 4 || !strings.EqualFold(trimmed[:4], "/new") {
+		return false
+	}
+	if len(trimmed) == 4 {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(trimmed[4:])
+	return unicode.IsSpace(r)
 }
 
 func shouldRouteBotMessageToWarmHost(req messageReq) bool {
@@ -686,7 +700,12 @@ func (s *HTTPServer) tryForwardWarmBotMessage(w http.ResponseWriter, r *http.Req
 		return false
 	}
 	if !shouldRouteBotMessageToWarmHost(req) {
-		return false
+		if strings.TrimSpace(req.FromBotID) != "" || !isNewSessionSlashCommand(req.Message) {
+			return false
+		}
+		if _, liveRemote := s.hub.RemoteLiveBotHost(botID); !liveRemote {
+			return false
+		}
 	}
 	route := s.hub.ResolveExecutionRoute(botID, hub.ExecutionRouteOptions{
 		TargetHostOverride: req.TargetHostID,

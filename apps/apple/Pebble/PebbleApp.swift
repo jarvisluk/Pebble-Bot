@@ -1015,7 +1015,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         }
     }
 }
-struct DesktopPresentation: Identifiable, Equatable { let id = UUID(); var target: String; var botId: String? = nil; var standalone: Bool = false; var gridMode: Bool = false }
+struct DesktopPresentation: Identifiable, Equatable { let id = UUID(); var target: String; var botId: String? = nil; var standalone: Bool = false; var gridMode: Bool = false; var openSeq: Int = 0 }
 struct ChatScrollRequest: Equatable { let seq: Int; let botId: String; let position: String }
 struct SavedChatScrollState: Equatable {
     var normalizedY: Double
@@ -1061,6 +1061,8 @@ final class Router {
     var pendingDeepLink: DeepLinkRoute? = nil; var pendingChatScroll: ChatScrollRequest? = nil
     @ObservationIgnored var savedChatScrollStates: [String: SavedChatScrollState] = [:]
     @ObservationIgnored private var chatScrollSeq = 0
+    @ObservationIgnored private var desktopOpenSeq = 0
+    private func nextDesktopOpenSeq() -> Int { desktopOpenSeq += 1; return desktopOpenSeq }
     @ObservationIgnored var lastRegressionCmdSeq = 0
     var pendingConnectConfirm: PendingDeepLinkConnect? = nil; var pendingInterruptConfirm: PendingDeepLinkInterrupt? = nil
     @ObservationIgnored var onMacConfirmedConnect: ((String, String) -> Void)? = nil
@@ -1424,10 +1426,15 @@ final class Router {
         let target = (tab.kind == .desktop ? (tab.target ?? "local") : "local"); let presBotId = bid.isEmpty ? nil : bid
         if tab.kind == .desktop { onPrewarmDesktop?(target) }
         if desktop == nil {
-            presentDesktop(DesktopPresentation(target: target, botId: presBotId), deferAfterModal: hadModal)
+            presentDesktop(DesktopPresentation(target: target, botId: presBotId, openSeq: nextDesktopOpenSeq()), deferAfterModal: hadModal)
         } else {
             if desktop?.botId != presBotId { desktop?.botId = presBotId }
-            if tab.kind == .desktop, desktop?.target != target { desktop?.target = target }
+            if tab.kind == .desktop {
+                desktop?.standalone = false
+                desktop?.gridMode = false
+                desktop?.target = target
+                desktop?.openSeq = nextDesktopOpenSeq()
+            }
         }
     }
     func replaceStageTab(botId: String?, oldTabId: String, with tab: StageTab) {
@@ -1460,9 +1467,10 @@ final class Router {
             sheet = nil
             if inSettings { leaveSettings(ignoreReturnToBot: true) }
             detailOpen = false; let target = existing.activeTab?.target ?? "local"
-            if desktop == nil { presentDesktop(DesktopPresentation(target: target, botId: botId), deferAfterModal: hadModal) } else {
+            if desktop == nil { presentDesktop(DesktopPresentation(target: target, botId: botId, openSeq: nextDesktopOpenSeq()), deferAfterModal: hadModal) } else {
                 if desktop?.botId != botId { desktop?.botId = botId }
                 if !target.isEmpty, desktop?.target != target { desktop?.target = target }
+                if existing.activeTab?.kind == .desktop { desktop?.openSeq = nextDesktopOpenSeq() }
             }
             return
         }
@@ -1479,7 +1487,7 @@ final class Router {
         sheet = nil
         if inSettings { leaveSettings(ignoreReturnToBot: true) }
         detailOpen = false
-        let next = DesktopPresentation(target: dest, botId: nil, standalone: true, gridMode: false)
+        let next = DesktopPresentation(target: dest, botId: nil, standalone: true, gridMode: false, openSeq: nextDesktopOpenSeq())
         if desktop == nil { presentDesktop(next, deferAfterModal: hadModal) } else { setDesktopPresentation(next) }
     }
     func openStandaloneDesktopGrid() {

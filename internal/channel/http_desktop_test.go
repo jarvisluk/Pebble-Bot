@@ -400,3 +400,101 @@ func TestDesktopTakeoverCancelDoesNotResume(t *testing.T) {
 	tbFailIf(t, len(remaining) != 1 || remaining[0].ID != main2.ID, "expected only main takeover remaining, got %+v", remaining)
 	s.desktopCoord().CancelTakeoversByBot("ops")
 }
+
+func TestDesktopTakeoverRequestOverridesLocalForRemoteTaskAndSetsTargetName(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, msgStore, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), tbVal(state.NewMessageStore(filepath.Join(tmp, "messages")))(t), harness.NewRegistry()
+	reg.Register(&stubHTTPTestHarness{})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		MessagesDir: filepath.Join(tmp, "messages"),
+		Node:        &config.NodeConfig{Name: "Local Studio"},
+		Sync: &config.SyncConfig{
+			Peers: []config.SyncPeerConfig{{ID: "luks-macbook-pro", Label: "MacBook Pro", URL: "http://127.0.0.1:19999"}},
+		},
+		Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "stub"}},
+	}
+	h := hub.New(cfg, store, msgStore, reg)
+	defer h.Close()
+	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-tok"})
+	defer s.Shutdown(t.Context())
+	mux := s.srv.Handler
+
+	// Create a remote task bound to host:luks-macbook-pro.
+	remoteTask, err := store.CreateBotTask(state.BotTask{
+		BotID:    "ops",
+		Kind:     state.TaskKindDesktop,
+		Title:    "Remote login",
+		Prompt:   "Sign in",
+		Status:   state.TaskStatusRunning,
+		DeviceID: "host:luks-macbook-pro",
+	})
+	tbMust(t, err)
+
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	// Worker on remote host passes target:"local" — hub must override to host:luks-macbook-pro and populate TargetName="MacBook Pro".
+	done := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/desktop/takeover/request", bytes.NewBufferString(`{"target":"local","botId":"ops","taskId":"`+remoteTask.ID+`","reason":"Scan QR"}`))
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer master-tok")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		done <- rec.Code
+	}()
+
+	waitTimer := time.NewTimer(2 * time.Second)
+	defer waitTimer.Stop()
+	for len(s.desktopCoord().ListTakeovers()) == 0 {
+		select {
+		case <-evCh:
+		case <-waitTimer.C:
+			t.Fatal("timed out waiting for active takeover registration")
+		}
+	}
+	items := s.desktopCoord().ListTakeovers()
+	if len(items) != 1 {
+		t.Fatalf("expected 1 active takeover, got %+v", items)
+	}
+	tbFailIf(t, items[0].Target != "host:luks-macbook-pro", "expected Target='host:luks-macbook-pro', got %q", items[0].Target)
+	tbFailIf(t, items[0].DeviceID != "host:luks-macbook-pro", "expected DeviceID='host:luks-macbook-pro', got %q", items[0].DeviceID)
+	tbFailIf(t, items[0].TargetName != "MacBook Pro", "expected TargetName='MacBook Pro', got %q", items[0].TargetName)
+	tbFailIf(t, items[0].OriginHostID == "", "expected OriginHostID set on sync takeover, got %+v", items[0])
+
+	// Verify TaskEventTakeover carries deviceId and targetName.
+	var sawMeta bool
+	metaDeadline := time.NewTimer(2 * time.Second)
+	defer metaDeadline.Stop()
+	for !sawMeta {
+		events, evErr := store.ListBotTaskEvents(remoteTask.ID, 0, 20)
+		tbMust(t, evErr)
+		for _, ev := range events {
+			if ev.EventType == state.TaskEventTakeover {
+				if m, ok := ev.Payload.(map[string]any); ok && m["deviceId"] == "host:luks-macbook-pro" && m["targetName"] == "MacBook Pro" {
+					sawMeta = true
+				}
+			}
+		}
+		if sawMeta {
+			break
+		}
+		select {
+		case <-evCh:
+		case <-metaDeadline.C:
+			t.Fatalf("timed out waiting for TaskEventTakeover with deviceId and targetName")
+		}
+	}
+
+	tbFailNowIf(t, !s.desktopCoord().ResolveTakeover(items[0].ID, "done"), "ResolveTakeover failed")
+	select {
+	case code := <-done:
+		tbFailIf(t, code != http.StatusOK, "expected 200 after resolve, got %d", code)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for sync takeover request to finish")
+	}
+}

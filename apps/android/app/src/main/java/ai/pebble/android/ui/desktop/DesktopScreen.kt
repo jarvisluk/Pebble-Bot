@@ -56,12 +56,46 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
     LaunchedEffect(localHintText) { if (localHintText.isNotEmpty()) { delay(1800L); localHintText = "" } }
     LaunchedEffect(resolvedBotId) { val bid = resolvedBotId ?: return@LaunchedEffect; router.clearUnreadLatestStage(bid); try { store.fetchBotTasks(bid); store.fetchBotRipples(bid) } catch (e: CancellationException) { throw e } catch (_: Throwable) {} }
     LaunchedEffect(standalone, activeTab?.id, activeTab?.target) { keyboardController?.hide(); if (standalone) return@LaunchedEffect; if (fileFullscreen) { fileFullscreen = false }; if (activeKind != StageKind.DESKTOP) { if (showText) { lastKeyboardClosedMs = SystemClock.elapsedRealtime(); showText = false }; if (fsState.isFullscreen || fsState.dismissedLandscapeAuto) { fsState = fsState.reset() } }; if (activeKind == StageKind.DESKTOP) { val tabTarget = activeTab?.target?.trim().orEmpty().ifEmpty { initialTarget.ifEmpty { "local" } }; if (target != tabTarget) { target = tabTarget } } }
+    val desktopOpenSeq = router.desktop?.openSeq ?: 0
+    LaunchedEffect(desktopOpenSeq) {
+        val pres = router.desktop ?: return@LaunchedEffect
+        val resolvedTarget = pres.target.trim().ifEmpty { "local" }
+        val shouldLock = pres.standalone || activeKind == StageKind.DESKTOP
+        if (shouldLock && target != resolvedTarget) {
+            target = resolvedTarget
+            retrySeq += 1
+        }
+    }
     val targets = remember(store.desktopTargets, target, store.serverInfo, store.clusterStatus) { val fallbackId = store.effectiveSelfDesktopTarget; val base = store.desktopTargets.ifEmpty { listOf(DesktopTarget(id = fallbackId, name = store.effectiveSelfDeviceName.ifEmpty { fallbackId }, local = true, supported = true)) }; if (target.isNotEmpty() && base.none { it.id == target }) { base + DesktopTarget(id = target, name = target, local = store.isLocalDesktopTarget(target), supported = true) } else { base } }
-    val activeTakeover = remember(store.takeovers, target) { store.takeovers.firstOrNull { it.target == target } }
+    val activeTakeover = remember(store.takeovers, target, store.desktopTargets, store.effectiveSelfHostId, store.tasks.size) {
+        store.takeovers.firstOrNull { to ->
+            val matchedTask = to.taskId?.takeIf { it.isNotBlank() }?.let { tid ->
+                to.botId?.let { bid -> store.tasks[bid]?.firstOrNull { it.id == tid } }
+                    ?: store.tasks.values.firstNotNullOfOrNull { list -> list.firstOrNull { it.id == tid } }
+            }
+            StageStateOps.matchesTakeoverTarget(
+                takeover = to,
+                activeTarget = target,
+                task = matchedTask,
+                desktopTargets = store.desktopTargets,
+                selfHostId = store.effectiveSelfHostId,
+            )
+        }
+    }
     val hasBoundTarget = !currentBot?.desktopTarget.isNullOrEmpty()
     LaunchedEffect(Unit) { runCatching { store.refreshDesktopTargets() } }
     var lastObservedActiveDesktopTarget by remember { mutableStateOf(store.activeDesktopTarget.target) }
-    LaunchedEffect(standalone, store.activeDesktopTarget.target, hasBoundTarget) { val observed = store.activeDesktopTarget.target; if (observed == lastObservedActiveDesktopTarget) return@LaunchedEffect; lastObservedActiveDesktopTarget = observed; if (standalone || hasBoundTarget || activeTakeover != null) return@LaunchedEffect; val next = observed.ifEmpty { "local" }; if (target != next) target = next }
+    LaunchedEffect(standalone, store.activeDesktopTarget.target, hasBoundTarget, activeTakeover?.id, target) {
+        val observed = store.activeDesktopTarget.target
+        if (observed == lastObservedActiveDesktopTarget) return@LaunchedEffect
+        lastObservedActiveDesktopTarget = observed
+        val explicitRemoteTarget = target.trim().let { it.isNotEmpty() && !it.equals("local", ignoreCase = true) }
+        val explicitRemoteTab = activeKind == StageKind.DESKTOP &&
+            activeTab?.target?.trim().orEmpty().let { it.isNotEmpty() && !it.equals("local", ignoreCase = true) }
+        if (standalone || hasBoundTarget || activeTakeover != null || explicitRemoteTarget || explicitRemoteTab) return@LaunchedEffect
+        val next = observed.ifEmpty { "local" }
+        if (target != next) target = next
+    }
     val lifecycleOwner = LocalLifecycleOwner.current; var isStarted by remember(lifecycleOwner) { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }; var lifecyclePauseSeq by remember { mutableIntStateOf(0) }; var lifecycleResumeSeq by remember { mutableIntStateOf(0) }
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
@@ -539,7 +573,21 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                     },
                                     standalone = standalone,
                                     allTargets = targets,
-                                    onSelectTarget = { nextTarget -> target = nextTarget },
+                                    onSelectTarget = { nextTarget ->
+                                        val cleanNext = nextTarget.trim().ifEmpty { "local" }
+                                        target = cleanNext
+                                        if (!standalone) {
+                                            val curTab = activeTab
+                                            val label = targets.firstOrNull { it.id == cleanNext }?.let { store.desktopTargetDisplayName(it) }
+                                                ?.takeIf { it.isNotBlank() } ?: store.t("stageDesktopTab")
+                                            val nextTab = StageStateOps.desktopTab(target = cleanNext, title = label)
+                                            if (curTab != null && curTab.kind == StageKind.DESKTOP) {
+                                                router.replaceStageTab(stageBotKey, curTab.id, nextTab)
+                                            } else {
+                                                router.openStage(botId = stageBotKey, tab = nextTab, replaceNew = false)
+                                            }
+                                        }
+                                    },
                                     onSelectPreset = { nextPreset -> preset = nextPreset },
                                     onSelectFps = { nextFps ->
                                         val clean = if (nextFps in setOf(15, 30, 60, 120)) nextFps else 0
@@ -574,7 +622,16 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                     onSendControlMove = { ev -> controlClient.sendMove(ev) },
                                     onSendControlEvent = { ev -> controlClient.sendDiscreteInput(ev) },
                                     onSendLegacyInput = ::sendLegacyInput,
-                                    onSwitchBackLocal = { target = "local"; scope.launch { runCatching { store.setActiveDesktopTarget("local") } } },
+                                    onSwitchBackLocal = {
+                                        target = "local"
+                                        if (!standalone) {
+                                            val curTab = activeTab
+                                            if (curTab != null && curTab.kind == StageKind.DESKTOP) {
+                                                router.replaceStageTab(stageBotKey, curTab.id, StageStateOps.desktopTab(target = "local", title = store.t("stageDesktopTab")))
+                                            }
+                                        }
+                                        scope.launch { runCatching { store.setActiveDesktopTarget("local") } }
+                                    },
                                     onResolveTakeover = { id -> scope.launch { runCatching { store.resolveTakeover(id) } }
                                     },
                                     onWsOpen = { openAttemptId -> syncFsm(fsm.onWsOpen(openAttemptId)) },

@@ -119,6 +119,8 @@ github.com/insomniacslk/dhcp v0.0.0-20260901064844-234b97448fae h1:nXGg65fXsylSU
 github.com/insomniacslk/dhcp v0.0.0-20260901064844-234b97448fae/go.mod h1:tGfUTcnFYGYvVNCaZZhwlJySU/fQQxh9TmpsFzWXnnY=
 github.com/jarvisluk/pebble-kit v0.13.1-0.20261229112552-0fbc378bc52c h1:Yn382pnnG4byoNRBP4ndjZpvxv2BqjA4gXwNRPsWrt0=
 github.com/jarvisluk/pebble-kit v0.13.1-0.20261229112552-0fbc378bc52c/go.mod h1:soaritSSw3dxdBfTegEG2fQTxNuMxk6YPVYZNZgaMxM=
+github.com/jarvisluk/pebble-kit v0.13.1-0.20261229123915-351834698d70 h1:HL3CZQlJ786oP6f2u/lQ3maWeHmsLIcveKSZmzf7pkI=
+github.com/jarvisluk/pebble-kit v0.13.1-0.20261229123915-351834698d70/go.mod h1:soaritSSw3dxdBfTegEG2fQTxNuMxk6YPVYZNZgaMxM=
 github.com/jellydator/ttlcache/v3 v3.4.1 h1:bOdXmXiycyK6E6Qjyuj5vl+/vU3SCOoDs8a86NbHjAQ=
 github.com/jellydator/ttlcache/v3 v3.4.1/go.mod h1:j7LO12PNghFg5+0v9budMAT4rDK4JY969jb9vOdOBBk=
 github.com/jsimonetti/rtnetlink v1.4.2 h1:Df9w9TZ3npHTyDn0Ev9e1uzmN2odmXd0QX+J5GTEn90=

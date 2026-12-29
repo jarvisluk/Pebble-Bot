@@ -24,7 +24,118 @@ enum StageStateOps {
     static func basename(of rawPath: String?) -> String { let clean = (rawPath ?? "").trimmingCharacters(in: slashCharSet); guard !clean.isEmpty else { return "" }; return (clean as NSString).lastPathComponent }; static func symbolName(for kind: StageKind, rawKind: String = "") -> String { switch kind { case .files: return "folder"; case .file: return "doc.text"; case .desktop: return "display"; case .desktopGrid: return "square.grid.2x2"; case .task: return "checklist"; case .ripple: return "point.3.connected.trianglepath.dotted"; case .terminal: return "terminal"; case .browser: return "globe"; case .artifact: return "chevron.left.forwardslash.chevron.right"; case .mcpApp: return "puzzlepiece.extension"; case .new: return "plus.square" } }
     static func newTab(title: String) -> StageTab { StageTab(id: "new:\(UUID().uuidString.prefix(8))", kind: .new, rawKind: StageKind.new.rawValue, title: title, closable: true) }; static func filesTab(title: String, path: String? = nil) -> StageTab { let clean = (path ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return StageTab(id: "files", kind: .files, rawKind: StageKind.files.rawValue, title: title, path: clean.isEmpty ? nil : clean, closable: true) }; static func fileTab(path: String, title: String? = nil) -> StageTab { let clean = path.trimmingCharacters(in: .whitespacesAndNewlines); let base = basename(of: clean); let resolvedTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return StageTab(id: "file:\(clean)", kind: .file, rawKind: StageKind.file.rawValue, title: resolvedTitle.isEmpty ? (base.isEmpty ? clean : base) : resolvedTitle, subtitle: clean.isEmpty ? nil : clean, path: clean, closable: true) }; static func mediaFileTab(media: MessageMedia, botId: String? = nil) -> StageTab { let cleanURL = media.url.trimmingCharacters(in: .whitespacesAndNewlines); let rawName = (media.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let urlPath = cleanURL.split(separator: "?", maxSplits: 1).first.map(String.init) ?? cleanURL; let base = basename(of: urlPath); let displayName = rawName.isEmpty ? (base.isEmpty ? media.id : base) : rawName; return StageTab(id: "media:\(media.id)", kind: .file, rawKind: StageKind.file.rawValue, title: displayName, subtitle: nil, botId: botId, path: displayName, url: cleanURL, closable: true) }; static func desktopGridTab(title: String) -> StageTab { StageTab(id: "desktop_grid", kind: .desktopGrid, rawKind: StageKind.desktopGrid.rawValue, title: title, closable: true) }
     static func shouldUseFullscreenMediaPreview(compact: Bool, verticalIsCompact: Bool = false) -> Bool { compact || verticalIsCompact }
-    static func desktopTab(target: String = "local", title: String) -> StageTab { let resolved = target.trimmingCharacters(in: .whitespacesAndNewlines); let dest = resolved.isEmpty ? "local" : resolved; return StageTab(id: dest == "local" ? "desktop" : "desktop:\(dest)", kind: .desktop, rawKind: StageKind.desktop.rawValue, title: title, subtitle: dest == "local" ? nil : dest, target: dest, closable: true) }; static func resolveTakeoverTarget(takeover: TakeoverRequest?, task: BotTask? = nil) -> String { let candidates: [String?] = [takeover?.target, takeover?.deviceId, task?.placement?.targetDeviceId, task?.deviceId]; for raw in candidates { let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !trimmed.isEmpty { return trimmed } }; return "local" }
+    static func desktopTab(target: String = "local", title: String) -> StageTab { let resolved = target.trimmingCharacters(in: .whitespacesAndNewlines); let dest = resolved.isEmpty ? "local" : resolved; return StageTab(id: dest == "local" ? "desktop" : "desktop:\(dest)", kind: .desktop, rawKind: StageKind.desktop.rawValue, title: title, subtitle: dest == "local" ? nil : dest, target: dest, closable: true) }
+    static func resolveTakeoverTarget(takeover: TakeoverRequest?, task: BotTask? = nil) -> String {
+        let candidates: [String?] = [takeover?.target, takeover?.deviceId, task?.placement?.targetDeviceId, task?.deviceId]
+        for raw in candidates {
+            let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && trimmed.caseInsensitiveCompare("local") != .orderedSame {
+                return trimmed
+            }
+        }
+        return "local"
+    }
+    static func canonicalTakeoverTargetKey(_ raw: String?) -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "local" }
+        let lower = trimmed.lowercased()
+        if lower == "local" { return "local" }
+        if lower.hasPrefix("host:") {
+            let rest = String(lower.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return rest.isEmpty ? "local" : rest
+        }
+        if lower.hasPrefix("node:") {
+            let rest = String(lower.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return rest.isEmpty ? "local" : rest
+        }
+        return lower
+    }
+    private static func takeoverTargetAliases(for raw: String?, desktopTargets: [DesktopTarget], selfHostId: String) -> Set<String> {
+        var set = Set<String>()
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let norm = canonicalTakeoverTargetKey(trimmed)
+        set.insert(norm)
+        if !trimmed.isEmpty { set.insert(trimmed.lowercased()) }
+        let cleanSelf = canonicalTakeoverTargetKey(selfHostId)
+        if !cleanSelf.isEmpty && cleanSelf != "local" {
+            if norm == "local" { set.insert(cleanSelf) }
+            if norm == cleanSelf { set.insert("local") }
+        }
+        for dt in desktopTargets {
+            var dtKeys = Set<String>()
+            let idNorm = canonicalTakeoverTargetKey(dt.id)
+            if !idNorm.isEmpty { dtKeys.insert(idNorm); dtKeys.insert(dt.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+            if let cid = dt.canonicalId?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
+                dtKeys.insert(canonicalTakeoverTargetKey(cid))
+                dtKeys.insert(cid.lowercased())
+            }
+            if let hid = dt.hostId?.trimmingCharacters(in: .whitespacesAndNewlines), !hid.isEmpty {
+                dtKeys.insert(canonicalTakeoverTargetKey(hid))
+                dtKeys.insert(hid.lowercased())
+            }
+            if dt.local == true || dt.isSelf == true {
+                dtKeys.insert("local")
+                if !cleanSelf.isEmpty && cleanSelf != "local" { dtKeys.insert(cleanSelf) }
+            }
+            if !set.isDisjoint(with: dtKeys) {
+                set.formUnion(dtKeys)
+            }
+        }
+        return set
+    }
+    static func matchesTakeoverTarget(_ lhs: String?, _ rhs: String?, desktopTargets: [DesktopTarget] = [], selfHostId: String = "") -> Bool {
+        let a = canonicalTakeoverTargetKey(lhs)
+        let b = canonicalTakeoverTargetKey(rhs)
+        if a == b { return true }
+        let aAliases = takeoverTargetAliases(for: lhs, desktopTargets: desktopTargets, selfHostId: selfHostId)
+        let bAliases = takeoverTargetAliases(for: rhs, desktopTargets: desktopTargets, selfHostId: selfHostId)
+        return !aAliases.isDisjoint(with: bAliases)
+    }
+    static func resolveTakeoverDeviceName(
+        takeover: TakeoverRequest?,
+        task: BotTask? = nil,
+        desktopTargets: [DesktopTarget] = [],
+        nodes: [NodeInfo] = [],
+        selfDeviceName: String = ""
+    ) -> String {
+        if let explicit = takeover?.targetName?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        let resolvedTarget = resolveTakeoverTarget(takeover: takeover, task: task)
+        let normTarget = canonicalTakeoverTargetKey(resolvedTarget)
+        let cleanSelfName = selfDeviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let dt = desktopTargets.first(where: { dt in
+            if normTarget == "local" {
+                return dt.local == true || dt.isSelf == true || canonicalTakeoverTargetKey(dt.id) == "local"
+            }
+            if canonicalTakeoverTargetKey(dt.id) == normTarget { return true }
+            if let cid = dt.canonicalId, canonicalTakeoverTargetKey(cid) == normTarget { return true }
+            if let hid = dt.hostId, canonicalTakeoverTargetKey(hid) == normTarget { return true }
+            return false
+        }) {
+            let dtName = (dt.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !dtName.isEmpty && dtName != "This Device" { return dtName }
+            if (dt.local == true || dt.isSelf == true), !cleanSelfName.isEmpty { return cleanSelfName }
+        }
+        if normTarget != "local", let node = nodes.first(where: { n in
+            canonicalTakeoverTargetKey(n.id) == normTarget
+        }), let nodeName = node.name?.trimmingCharacters(in: .whitespacesAndNewlines), !nodeName.isEmpty {
+            return nodeName
+        }
+        if let placementName = task?.placement?.targetDeviceName?.trimmingCharacters(in: .whitespacesAndNewlines), !placementName.isEmpty {
+            return placementName
+        }
+        if normTarget == "local" {
+            return cleanSelfName
+        }
+        if resolvedTarget.lowercased().hasPrefix("host:") {
+            return String(resolvedTarget.dropFirst(5))
+        }
+        if resolvedTarget.lowercased().hasPrefix("node:") {
+            return String(resolvedTarget.dropFirst(5))
+        }
+        return resolvedTarget
+    }
     static func taskTab(task: BotTask) -> StageTab { let sub = [task.kind, (task.deviceId ?? "").isEmpty || task.deviceId == "local" ? nil : task.deviceId].compactMap { $0 }.joined(separator: " · "); return StageTab(id: "task:\(task.id)", kind: .task, rawKind: StageKind.task.rawValue, title: task.displayTitle, subtitle: sub.isEmpty ? nil : sub, botId: task.botId, taskId: task.id, closable: true) }
     static func taskTab(taskId: String, title: String?, botId: String?, defaultTitle: String) -> StageTab { let cleanTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return StageTab(id: "task:\(taskId)", kind: .task, rawKind: StageKind.task.rawValue, title: cleanTitle.isEmpty ? defaultTitle : cleanTitle, botId: botId, taskId: taskId, closable: true) }; static func rippleTab(ripple: Ripple) -> StageTab { StageTab(id: "ripple:\(ripple.id)", kind: .ripple, rawKind: StageKind.ripple.rawValue, title: ripple.displayTitle, subtitle: ripple.status, botId: ripple.botId, rippleId: ripple.id, closable: true) }; static func rippleTab(rippleId: String, title: String?, botId: String?, defaultTitle: String) -> StageTab { let cleanTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return StageTab(id: "ripple:\(rippleId)", kind: .ripple, rawKind: StageKind.ripple.rawValue, title: cleanTitle.isEmpty ? defaultTitle : cleanTitle, botId: botId, rippleId: rippleId, closable: true) }
     static func terminalTab(session: TerminalSession, defaultTitle: String) -> StageTab { let cleanTitle = session.title.trimmingCharacters(in: .whitespacesAndNewlines); let targetSub = (session.targetName?.isEmpty == false ? session.targetName! : session.target); return StageTab(id: "terminal:\(session.id)", kind: .terminal, rawKind: StageKind.terminal.rawValue, title: cleanTitle.isEmpty ? defaultTitle : cleanTitle, subtitle: session.target == "local" ? nil : targetSub, botId: session.botId, target: session.target, taskId: session.taskId, terminalId: session.id, closable: true) }; static func normalizeBrowserPath(_ rawPath: String?) -> String { let trimmed = (rawPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if trimmed.isEmpty { return "/" }; return trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)" }
@@ -50,7 +161,21 @@ enum StageStateOps {
     }
     static func tab(from ev: StageOpenEvent, filesTitle: String, desktopTitle: String, newTabTitle: String) -> StageTab { let ref = StageRef(id: ev.id, kind: ev.kind, title: ev.title, subtitle: ev.subtitle, path: ev.path, url: ev.url, resourceUri: ev.resourceUri, target: ev.target, taskId: ev.taskId, rippleId: ev.rippleId, closable: ev.closable, createdAt: ev.createdAt); return tab(from: ref, botId: ev.botId, filesTitle: filesTitle, desktopTitle: desktopTitle, newTabTitle: newTabTitle) }; static func upsert(_ state: BotStageState, tab: StageTab, activate: Bool = true) -> BotStageState { var next = state; if let idx = next.tabs.firstIndex(where: { $0.id == tab.id }) { next.tabs[idx] = tab } else { next.tabs.append(tab) }; if activate || next.activeTabId.isEmpty { next.activeTabId = tab.id }; return next }
     static func replaceNewOrOpen(_ state: BotStageState, tab: StageTab) -> BotStageState { guard let active = state.activeTab, active.kind == .new else { return upsert(state, tab: tab, activate: true) }; var next = state; if let existingIdx = next.tabs.firstIndex(where: { $0.id == tab.id }) { next.tabs[existingIdx] = tab; next.tabs.removeAll { $0.id == active.id }; next.activeTabId = tab.id; return next }; if let newIdx = next.tabs.firstIndex(where: { $0.id == active.id }) { next.tabs[newIdx] = tab; next.activeTabId = tab.id; return next }; return upsert(state, tab: tab, activate: true) }; static func close(_ state: BotStageState, tabId: String, newTabTitle: String) -> BotStageState { guard let idx = state.tabs.firstIndex(where: { $0.id == tabId }) else { return state }; var next = state; next.tabs.remove(at: idx); if next.tabs.isEmpty { let fresh = newTab(title: newTabTitle); next.tabs = [fresh]; next.activeTabId = fresh.id; return next }; if next.activeTabId == tabId { let pick = min(idx, next.tabs.count - 1); next.activeTabId = next.tabs[pick].id }; return next }
-    static func replaceTab(_ state: BotStageState, oldTabId: String, with nextTab: StageTab) -> BotStageState { var next = state; if let idx = next.tabs.firstIndex(where: { $0.id == oldTabId }) { next.tabs[idx] = nextTab; if next.activeTabId == oldTabId { next.activeTabId = nextTab.id }; return next }; return upsert(state, tab: nextTab, activate: true) }; static func ensureNonEmpty(_ state: BotStageState, newTabTitle: String) -> BotStageState { if state.tabs.isEmpty { var next = state; let fresh = newTab(title: newTabTitle); next.tabs = [fresh]; next.activeTabId = fresh.id; return next }; if !state.tabs.contains(where: { $0.id == state.activeTabId }) { var next = state; next.activeTabId = state.tabs[0].id; return next }; return state }
+    static func replaceTab(_ state: BotStageState, oldTabId: String, with nextTab: StageTab) -> BotStageState {
+        var next = state
+        if let existingIdx = next.tabs.firstIndex(where: { $0.id == nextTab.id }), nextTab.id != oldTabId {
+            next.tabs[existingIdx] = nextTab
+            next.tabs.removeAll { $0.id == oldTabId }
+            if next.activeTabId == oldTabId { next.activeTabId = nextTab.id }
+            return next
+        }
+        if let idx = next.tabs.firstIndex(where: { $0.id == oldTabId }) {
+            next.tabs[idx] = nextTab
+            if next.activeTabId == oldTabId { next.activeTabId = nextTab.id }
+            return next
+        }
+        return upsert(state, tab: nextTab, activate: true)
+    }; static func ensureNonEmpty(_ state: BotStageState, newTabTitle: String) -> BotStageState { if state.tabs.isEmpty { var next = state; let fresh = newTab(title: newTabTitle); next.tabs = [fresh]; next.activeTabId = fresh.id; return next }; if !state.tabs.contains(where: { $0.id == state.activeTabId }) { var next = state; next.activeTabId = state.tabs[0].id; return next }; return state }
 }
 enum DesktopFullscreenMode: Equatable, Sendable { case none; case page; case display }; enum DesktopFullscreenAction: Equatable, Sendable { case togglePage; case toggleDisplay; case systemFullscreenChanged(Bool); case landscapeChanged(Bool); case reset }; enum DesktopFullscreenWindowEffect: Equatable, Sendable { case none; case enterSystemFullscreen; case exitSystemFullscreen }; struct DesktopFullscreenState: Equatable, Sendable { var mode: DesktopFullscreenMode = .none; var enteredSystemByStage: Bool = false; var pendingModeAfterSystemExit: DesktopFullscreenMode? = nil; var autoEnteredByLandscape: Bool = false; var dismissedLandscapeAuto: Bool = false }; struct DesktopFullscreenTransition: Equatable, Sendable { var next: DesktopFullscreenState; var effect: DesktopFullscreenWindowEffect }
 enum DesktopFullscreenReducer {

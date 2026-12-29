@@ -296,6 +296,9 @@ func (s *HTTPServer) handleSpawnTask(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+	} else if p.IsChief && p.BotID != "" && strings.TrimSpace(req.CallerBotID) == "" {
+		req.CallerBotID = p.BotID
+		ctx = hub.WithCallerBotID(ctx, p.BotID)
 	} else if req.CallerBotID != "" {
 		ctx = hub.WithCallerBotID(ctx, req.CallerBotID)
 	}

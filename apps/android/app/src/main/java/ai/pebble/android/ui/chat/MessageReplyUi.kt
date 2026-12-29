@@ -41,9 +41,27 @@ internal fun buildMessageReplyTarget(msg: ChatMessage, botName: String, store: P
         IconButton(onClick = onCancel) { Icon(painter = painterResource(PebbleIcons.Close), contentDescription = store.t("msgCancelReply"), tint = p.mute, modifier = Modifier.size(18.dp)) }
     }
 }
-@Composable internal fun MessageActionMenu(expanded: Boolean, onDismiss: () -> Unit, store: PebbleStore, hasText: Boolean, onReply: (() -> Unit)?, onForward: (() -> Unit)? = null, onCopy: (() -> Unit)?, onSelectText: (() -> Unit)?, onRetryFailed: (() -> Unit)? = null, onDeleteFailed: (() -> Unit)? = null) {
+@Composable internal fun MessageActionMenu(expanded: Boolean, onDismiss: () -> Unit, store: PebbleStore, hasText: Boolean, onReply: (() -> Unit)?, onForward: (() -> Unit)? = null, onCopy: (() -> Unit)?, onSelectText: (() -> Unit)?, onRetryFailed: (() -> Unit)? = null, onDeleteFailed: (() -> Unit)? = null, onSteerQueued: (() -> Unit)? = null, steerQueuedLabel: String? = null, onDeleteQueued: (() -> Unit)? = null) {
     val p = LocalPalette.current
+    val isQueuedOnly = onSteerQueued != null || onDeleteQueued != null
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = p.card) {
+        if (isQueuedOnly) {
+            if (onSteerQueued != null) {
+                DropdownMenuItem(
+                    text = { Text(steerQueuedLabel ?: store.t("queueSteerNow"), color = p.text, fontSize = PebbleFont.body) },
+                    leadingIcon = { Icon(painter = painterResource(PebbleIcons.ArrowUpward), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp)) },
+                    onClick = { onDismiss(); onSteerQueued() },
+                )
+            }
+            if (onDeleteQueued != null) {
+                DropdownMenuItem(
+                    text = { Text(store.t("queueDelete"), color = p.danger, fontSize = PebbleFont.body) },
+                    leadingIcon = { Icon(painter = painterResource(PebbleIcons.DeleteOutline), contentDescription = null, tint = p.danger, modifier = Modifier.size(18.dp)) },
+                    onClick = { onDismiss(); onDeleteQueued() },
+                )
+            }
+            return@DropdownMenu
+        }
         if (onRetryFailed != null) {
             DropdownMenuItem(
                 text = { Text(store.t("msgRetrySend"), color = p.text, fontSize = PebbleFont.body) },

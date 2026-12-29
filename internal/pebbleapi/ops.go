@@ -31,6 +31,11 @@ type DesktopTakeoverRequest struct {
 	TimeoutSec                            int
 	Async                                 bool
 }
+type DesktopTakeoverRevokeRequest struct {
+	Instruction string
+	TaskID      string
+	TakeoverID  string
+}
 type HealthOptions struct {
 	StuckSec       int
 	CheckHarnesses *bool
@@ -346,6 +351,26 @@ func (c *Client) DesktopTakeover(ctx context.Context, req DesktopTakeoverRequest
 		payload["async"] = true
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/desktop/takeover/request", payload)
+}
+func (c *Client) DesktopTakeoverRevoke(ctx context.Context, req DesktopTakeoverRevokeRequest) ([]byte, error) {
+	if err := c.Check(CapDesktopTakeoverRevoke, "revoke_takeover"); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(c.taskID) != "" {
+		return nil, errors.New("revoke_takeover is restricted to the main bot coordinator and cannot be called from inside a sub-task")
+	}
+	instruction := strings.TrimSpace(req.Instruction)
+	if instruction == "" {
+		return nil, errors.New("instruction is required")
+	}
+	payload := map[string]any{"instruction": instruction}
+	if tid := strings.TrimSpace(req.TaskID); tid != "" {
+		payload["taskId"] = tid
+	}
+	if tkID := strings.TrimSpace(req.TakeoverID); tkID != "" {
+		payload["takeoverId"] = tkID
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/desktop/takeover/revoke", payload)
 }
 func (c *Client) DesktopSetupRemote(ctx context.Context, target string) ([]byte, error) {
 	if err := c.Check(CapDesktopAdmin, "desktop setup"); err != nil {

@@ -339,7 +339,17 @@ struct BotListView: View {
         }.padding(.vertical, 2).accessibilityIdentifier("botlist.routine_errors_banner")
     }
     private func takeoverCard(_ to: TakeoverRequest) -> some View {
-        let botLabel = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let title = botLabel.isEmpty ? hub.t("takeoverTitle") : "\(hub.t("takeoverTitle")) · \(botLabel)"; let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let matchedTask = to.taskId.flatMap { tid in to.botId.flatMap { hub.task(for: tid, botId: $0) } }
+        let resolvedTarget = StageStateOps.resolveTakeoverTarget(takeover: to, task: matchedTask)
+        let deviceLabel = StageStateOps.resolveTakeoverDeviceName(takeover: to, task: matchedTask, desktopTargets: hub.desktopTargets, nodes: hub.nodes, selfDeviceName: hub.selfDeviceDisplayName)
+        let botLabel = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleParts = [
+            hub.t("takeoverTitle"),
+            deviceLabel.isEmpty ? nil : deviceLabel,
+            botLabel.isEmpty ? nil : botLabel
+        ].compactMap { $0 }
+        let title = titleParts.joined(separator: " · ")
+        let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return HubAdaptiveBannerRow {
             HStack(alignment: .center, spacing: 8) {
                 Image(systemName: "hand.raised.fill").font(AppFont.font(.secondary)).foregroundStyle(p.busyInk).accessibilityHidden(true)
@@ -352,7 +362,11 @@ struct BotListView: View {
                 }
             }
         } actions: {
-            Button(hub.t("handleAction")) { router.openDesktop(StageStateOps.resolveTakeoverTarget(takeover: to), botId: to.botId) }.buttonStyle(.bordered)
+            Button(hub.t("cancel")) { Task { try? await hub.cancelTakeover(to.id) } }.buttonStyle(.bordered).tint(p.text2)
+                .controlSize(platformControlSize)
+            Button(hub.t("resumeShort")) { Task { try? await hub.resolveTakeover(to.id) } }.buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+            Button(hub.t("subBotHandleAction")) { router.openDesktop(resolvedTarget, botId: to.botId) }.buttonStyle(.borderedProminent).tint(p.busy).hubProminentForeground(activeForeground: p.onBusy)
                 .controlSize(platformControlSize)
         }.padding(.vertical, 2)
     }
