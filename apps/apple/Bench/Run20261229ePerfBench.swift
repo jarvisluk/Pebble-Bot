@@ -45,7 +45,7 @@ struct Run20261229ePerfBench {
         precondition(sAscii.count == 100 && sAscii.hasSuffix("0123456789"), "ASCII trim mismatch")
 
         // 2. Non-ASCII UTF-8 boundary (must NOT split multibyte characters)
-        var sUtf8 = "你好世界" + String(repeating: "x", count: 10)
+        var sUtf8 = "你好世界" + String(repeating: "x", count: 10) // i18n:allow-cjk
         fastBoundedSuffixAppendInPlace(&sUtf8, chunk: "🚀🎉", maxChars: 12)
         precondition(sUtf8.count == 12 && sUtf8.hasSuffix("🚀🎉"), "UTF-8 trim mismatch")
 
