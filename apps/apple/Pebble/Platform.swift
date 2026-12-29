@@ -2571,6 +2571,8 @@ struct HubComposerTextView: View {
                                         .padding(.vertical, 2)
                                         .background(p.s1, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                                         .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(p.s2, lineWidth: 1))
+                                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                        .contentShape(Rectangle())
                                 }
                             }
                             .buttonStyle(.plain)
