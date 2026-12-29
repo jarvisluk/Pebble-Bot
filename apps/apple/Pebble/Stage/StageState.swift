@@ -35,6 +35,78 @@ enum StageStateOps {
         }
         return "local"
     }
+    static func resolveTakeoverActionTarget(
+        payload: [String: JSONValue]?,
+        takeover: TakeoverRequest? = nil,
+        task: BotTask? = nil,
+        desktopTargets: [DesktopTarget] = [],
+        selfHostId: String = ""
+    ) -> String {
+        let rawTarget = payload?["target"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawDeviceId = payload?["deviceId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawOriginHostId = payload?["originHostId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isLocalTarget = rawTarget.isEmpty || rawTarget.caseInsensitiveCompare("local") == .orderedSame
+        if !isLocalTarget {
+            if rawTarget.lowercased().hasPrefix("local:virtual:"), !rawOriginHostId.isEmpty, rawOriginHostId.caseInsensitiveCompare("local") != .orderedSame {
+                let normOrigin = canonicalTakeoverTargetKey(rawOriginHostId)
+                let normSelf = canonicalTakeoverTargetKey(selfHostId)
+                if normSelf.isEmpty || normOrigin != normSelf {
+                    let suffix = String(rawTarget.dropFirst("local".count))
+                    return "host:\(normOrigin)\(suffix)"
+                }
+            }
+            return rawTarget
+        }
+        if !rawDeviceId.isEmpty && rawDeviceId.caseInsensitiveCompare("local") != .orderedSame {
+            return rawDeviceId
+        }
+        if !rawOriginHostId.isEmpty && rawOriginHostId.caseInsensitiveCompare("local") != .orderedSame {
+            let lowerOrigin = rawOriginHostId.lowercased()
+            if lowerOrigin.hasPrefix("host:") || lowerOrigin.hasPrefix("node:") {
+                return rawOriginHostId
+            }
+            let normOrigin = canonicalTakeoverTargetKey(rawOriginHostId)
+            if let matched = desktopTargets.first(where: { dt in
+                if canonicalTakeoverTargetKey(dt.id) == normOrigin { return true }
+                if let cid = dt.canonicalId, canonicalTakeoverTargetKey(cid) == normOrigin { return true }
+                if let hid = dt.hostId, canonicalTakeoverTargetKey(hid) == normOrigin { return true }
+                return false
+            }) {
+                return matched.id
+            }
+            let normSelf = canonicalTakeoverTargetKey(selfHostId)
+            if !normSelf.isEmpty && normOrigin == normSelf {
+                return "local"
+            }
+            return "host:\(rawOriginHostId)"
+        }
+        return resolveTakeoverTarget(takeover: takeover, task: task)
+    }
+    static func resolveTakeoverPayloadDeviceName(
+        payload: [String: JSONValue]?,
+        takeover: TakeoverRequest? = nil,
+        task: BotTask? = nil,
+        desktopTargets: [DesktopTarget] = [],
+        nodes: [NodeInfo] = [],
+        selfDeviceName: String = "",
+        selfHostId: String = ""
+    ) -> String {
+        if let explicit = payload?["targetName"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        let resolvedTarget = resolveTakeoverActionTarget(payload: payload, takeover: takeover, task: task, desktopTargets: desktopTargets, selfHostId: selfHostId)
+        let synthetic = TakeoverRequest(id: "", target: resolvedTarget, targetName: takeover?.targetName, botId: takeover?.botId, botName: takeover?.botName, taskId: takeover?.taskId, deviceId: payload?["deviceId"]?.stringValue ?? takeover?.deviceId, reason: nil, app: nil, createdAt: nil)
+        return resolveTakeoverDeviceName(takeover: synthetic, task: task, desktopTargets: desktopTargets, nodes: nodes, selfDeviceName: selfDeviceName)
+    }
+    static func isLongTakeoverReason(_ reason: String) -> Bool {
+        if reason.count > 160 { return true }
+        var newlines = 0
+        for ch in reason where ch == "\n" {
+            newlines += 1
+            if newlines >= 3 { return true }
+        }
+        return false
+    }
     static func canonicalTakeoverTargetKey(_ raw: String?) -> String {
         let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return "local" }

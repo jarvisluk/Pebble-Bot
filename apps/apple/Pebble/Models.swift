@@ -277,7 +277,7 @@ struct ChatCardSetting: Codable, Hashable, Identifiable {
     var key: String; var target: String?; var control: String?; var labelKey: String?; var label: String?; var harnessKey: String?; var harness: String?; var allowEmpty: Bool?; var min: Int?; var max: Int?; var unit: String?; var choices: [ChatCardChoice]?; var value: JSONValue?; var applied: JSONValue?
     var slotKey: String { let t = (target ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let k = key.trimmingCharacters(in: .whitespacesAndNewlines); return t.isEmpty ? k : "\(t)::\(k)" }; var id: String { slotKey }
 }
-struct ChatCardAction: Codable, Identifiable, Hashable { var id: String; var label: String; var style: String?; var kind: String? }
+struct ChatCardAction: Codable, Identifiable, Hashable { var id: String; var label: String; var style: String?; var kind: String?; var payload: [String: JSONValue]? = nil }
 struct ChatCard: Codable, Identifiable, Hashable {
     var id: String; var kind: String?; var code: String? = nil; var badge: String?; var title: String; var description: String?; var fields: [ChatCardField]?; var settings: [ChatCardSetting]?; var options: [ChatCardOption]?; var selectedOption: String?; var actions: [ChatCardAction]?; var status: String; var resolvedActionId: String?; var resolvedLabel: String?; var resultSummary: String?; var errorText: String?; var resolvedAt: String?; var wakeOnResolve: Bool?
     var continuePrompt: String?
