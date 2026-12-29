@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { blockedTasksForDock, canSendToTask, effectiveTaskStatusKey, effectiveTaskStatusTone, findDesktopTargetMatch, findTaskTakeover, formatCloneAttributionLabel, formatTaskCurrentAction, formatTaskPlacement, formatTaskProgressAgo, isRippleIdle, isSplitPlacementMode, isSubBotBlocked, isSubBotLive, isSubBotRunning, isTaskActive, isTaskPendingSummary, isTaskStalled, isTaskTerminal, isTaskWaiting, matchesTakeoverTarget, resolveRemoteDeviceName, resolveTakeoverDeviceName, resolveTakeoverTarget, subBotComposerPlaceholder, subBotHeaderSummary, taskDisplayTitle, taskElapsedMs, taskRoutingModeKey, taskStatusTone, tasksForStageLauncher, upsertTaskList } from './tasks.ts'; import { translate } from './i18n.ts';
+import assert from 'node:assert/strict'; import test from 'node:test'; import { blockedTasksForDock, canSendToTask, effectiveTaskStatusKey, effectiveTaskStatusTone, findDesktopTargetMatch, findTaskTakeover, formatCloneAttributionLabel, formatTaskCurrentAction, formatTaskPlacement, formatTaskProgressAgo, isExtremeTakeoverReason, isRippleIdle, isSplitPlacementMode, isSubBotBlocked, isSubBotLive, isSubBotRunning, isTaskActive, isTaskPendingSummary, isTaskStalled, isTaskTerminal, isTaskWaiting, matchesTakeoverTarget, normalizeTakeoverTarget, resolveRemoteDeviceName, resolveTakeoverDeviceName, resolveTakeoverTarget, subBotComposerPlaceholder, subBotHeaderSummary, taskDisplayTitle, taskElapsedMs, taskRoutingModeKey, taskStatusTone, tasksForStageLauncher, upsertTaskList } from './tasks.ts'; import { translate } from './i18n.ts';
 test('blockedTasksForDock surfaces only human-blocked sub-bots in priority order and drops terminal/running tasks immediately', () => {
   const list = [
     { id: 'done', botId: 'b1', kind: 'worker', prompt: 'p0', status: 'completed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:00:00Z', finishedAt: '2026-11-26T10:05:00Z' }, { id: 'failed', botId: 'b1', kind: 'worker', prompt: 'p1', status: 'failed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:01:00Z', finishedAt: '2026-11-26T10:02:00Z' }, { id: 'running', botId: 'b1', kind: 'worker', prompt: 'p2', status: 'running', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:02:00Z' },
@@ -94,4 +94,21 @@ test('effectiveTaskStatusKey, tone, stalled dock priority, pending summary, and 
   assert.equal(formatTaskCurrentAction('waiting_deps', tEn), 'Waiting on prerequisites');
   assert.equal(formatTaskCurrentAction('resuming', tZh), '正在恢复执行…');
   assert.equal(formatTaskCurrentAction('working', tEn), '');
+});
+test('normalizeTakeoverTarget rewrites local targets with originHostId and isExtremeTakeoverReason only clamps >4-line essays', () => {
+  assert.equal(normalizeTakeoverTarget('local', 'node-a'), 'host:node-a');
+  assert.equal(normalizeTakeoverTarget('local', 'host:node-a'), 'host:node-a');
+  assert.equal(normalizeTakeoverTarget('local:virtual:work', 'node-a'), 'host:node-a:virtual:work');
+  assert.equal(normalizeTakeoverTarget('local:virtual', 'node-a'), 'host:node-a:virtual');
+  assert.equal(normalizeTakeoverTarget('host:predator', 'node-a'), 'host:predator');
+  assert.equal(normalizeTakeoverTarget('local', '', 'host:predator'), 'host:predator');
+  assert.equal(normalizeTakeoverTarget('local', ''), 'local');
+  assert.equal(normalizeTakeoverTarget('', 'node-a'), 'host:node-a');
+  assert.equal(normalizeTakeoverTarget('', ''), 'local');
+  assert.equal(resolveTakeoverTarget({ target: 'local', originHostId: 'node-a' }), 'host:node-a');
+
+  assert.equal(isExtremeTakeoverReason('Complete Cloudflare turnstile and click Continue.'), false);
+  assert.equal(isExtremeTakeoverReason('Line 1\nLine 2\nLine 3\nLine 4'), false);
+  assert.equal(isExtremeTakeoverReason('Line 1\nLine 2\nLine 3\nLine 4\nLine 5'), true);
+  assert.equal(isExtremeTakeoverReason('a'.repeat(261)), true);
 });
