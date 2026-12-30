@@ -25,8 +25,9 @@ const maxAutoRecoveries, maxInFlightRecoveryAge, inFlightProgressMinStep = 2, 24
 var errTaskShutdownRecoverable = errors.New("task interrupted by hub shutdown; scheduled for recovery")
 
 type HubOptions struct {
-	RunnerClient        *runnerd.Client
-	DisableAutoRecovery bool
+	RunnerClient          *runnerd.Client
+	DisableAutoRecovery   bool
+	SkipStartupSettlement bool
 }
 
 func randomRunSuffix() string {

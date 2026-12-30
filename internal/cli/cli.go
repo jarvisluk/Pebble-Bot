@@ -140,6 +140,13 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 			log.Fatalf("getwd: %v", err)
 		}
 	}
+	if sub == "status" {
+		if err := runStatusReadOnly(cwd, *cfgFlag, stdout); err != nil {
+			fmt.Fprintf(stderr, "status error: %v\n", err)
+			return 1
+		}
+		return 0
+	}
 	h, cfgPath, err := loadWithRunner(cwd, *cfgFlag, sub == "serve")
 	if err != nil {
 		log.Fatal(err)
@@ -169,9 +176,6 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 			botID = rest[0]
 		}
 		runChat(h, botID)
-	case "status":
-		defer h.Close()
-		runStatus(h, cfgPath)
 	}
 	return 0
 }
@@ -573,7 +577,7 @@ func resolveRunnerDaemonConfig(cwd, stateDirFlag, cfgFlag string) (string, *conf
 	}
 	return stateDir, cfg
 }
-func loadWithRunner(root, cfgFlag string, enableRunnerDaemon bool) (*hub.Hub, string, error) {
+func resolveConfigRootAndPath(root, cfgFlag string) (string, string) {
 	if strings.TrimSpace(cfgFlag) != "" {
 		cfgAbs := resolveAbsFrom(root, cfgFlag)
 		if strings.EqualFold(filepath.Base(filepath.Dir(cfgAbs)), "config") || isFilesystemRoot(root) {
@@ -581,6 +585,10 @@ func loadWithRunner(root, cfgFlag string, enableRunnerDaemon bool) (*hub.Hub, st
 		}
 		cfgFlag = cfgAbs
 	}
+	return root, cfgFlag
+}
+func loadWithRunner(root, cfgFlag string, enableRunnerDaemon bool) (*hub.Hub, string, error) {
+	root, cfgFlag = resolveConfigRootAndPath(root, cfgFlag)
 	if cfgFlag == "" {
 		if _, err := config.ResolvePath(root, ""); err != nil {
 			if path, created, cerr := config.EnsureStarterConfig(root, harness.PreferredInstalledHarness()); cerr == nil && created {
@@ -600,7 +608,9 @@ func loadWithRunner(root, cfgFlag string, enableRunnerDaemon bool) (*hub.Hub, st
 	if err != nil {
 		return nil, "", fmt.Errorf("load message store: %w", err)
 	}
-	var hubOpts hub.HubOptions
+	hubOpts := hub.HubOptions{
+		SkipStartupSettlement: !enableRunnerDaemon,
+	}
 	if enableRunnerDaemon && strings.TrimSpace(os.Getenv("PEBBLE_RUNNER_DAEMON")) != "0" {
 		stateDir := config.StateDir(cfg, store.DBPath())
 		zzSet(stateDir == "" && cfg.StateFile != "", &stateDir, filepath.Dir(cfg.StateFile))
@@ -958,22 +968,45 @@ func runChat(h *hub.Hub, botID string) {
 		fmt.Println()
 	}
 }
-func runStatus(h *hub.Hub, cfgPath string) {
-	fmt.Printf("Config: %s\n\n", cfgPath)
-	sts, err := h.Status("")
+func runStatusReadOnly(root, cfgFlag string, stdout io.Writer) error {
+	root, cfgFlag = resolveConfigRootAndPath(root, cfgFlag)
+	cfg, cfgPath, err := config.Load(root, cfgFlag)
 	if err != nil {
-		log.Fatalf("status: %v", err)
+		return fmt.Errorf("load config: %w", err)
 	}
-	for _, st := range sts {
-		sess, turns, cost := "(none)", 0, 0.0
-		if st.Session != nil {
-			sess, turns, cost = st.Session.SessionID, st.Session.TurnCount, st.Session.TotalCostUSD
+	var store *state.Store
+	if strings.TrimSpace(cfg.StateFile) != "" {
+		roStore, sErr := state.NewReadOnlyStore(cfg.StateFile)
+		if sErr == nil {
+			store = roStore
+			defer store.Close()
+		} else if !errors.Is(sErr, os.ErrNotExist) {
+			return fmt.Errorf("load state (read-only): %w", sErr)
 		}
-		fmt.Printf("- %s (%s)\n", st.ID, st.Name)
-		fmt.Printf("  workspace: %s\n", st.Workspace)
-		fmt.Printf("  model:     %s\n", st.Model)
-		fmt.Printf("  session:   %s (turns=%d, cost=$%.4f)\n", sess, turns, cost)
 	}
+	fmt.Fprintf(stdout, "Config: %s\n\n", cfgPath)
+	defHarness := cfg.EffectiveDefaultHarness()
+	for _, b := range cfg.Bots {
+		effHarness := strings.TrimSpace(b.Harness)
+		if b.HarnessInherited || effHarness == "" {
+			effHarness = defHarness
+		}
+		effModel := strings.TrimSpace(b.Model)
+		if b.ModelInherited {
+			effModel = cfg.DefaultModelFor(effHarness)
+		}
+		sess, turns, cost := "(none)", 0, 0.0
+		if store != nil {
+			if rec, ok := store.Get(b.ID); ok {
+				sess, turns, cost = rec.SessionID, rec.TurnCount, rec.TotalCostUSD
+			}
+		}
+		fmt.Fprintf(stdout, "- %s (%s)\n", b.ID, b.Name)
+		fmt.Fprintf(stdout, "  workspace: %s\n", b.Workspace)
+		fmt.Fprintf(stdout, "  model:     %s\n", effModel)
+		fmt.Fprintf(stdout, "  session:   %s (turns=%d, cost=$%.4f)\n", sess, turns, cost)
+	}
+	return nil
 }
 func ensurePebbleInPath(projectRoot string) {
 	bin := config.ResolvePebbleBinary(projectRoot)

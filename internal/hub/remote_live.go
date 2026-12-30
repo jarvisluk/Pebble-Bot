@@ -834,6 +834,16 @@ func (h *Hub) ReconcileRemoteLiveHost(originHost string, activeBots []RemoteBotL
 		h.applyRemoteLiveBotState(st, true)
 	}
 
+	var localActiveTasks map[string]bool
+	for _, task := range activeTasks {
+		if task.ID != "" && isActiveTaskStatus(task.Status) && h.lookupTaskRun(task.ID) != nil {
+			if localActiveTasks == nil {
+				localActiveTasks = make(map[string]bool)
+			}
+			localActiveTasks[task.ID] = true
+		}
+	}
+
 	var clearedBots []string
 	h.remoteLiveMu.Lock()
 	for botID, entry := range h.remoteLiveBots {
@@ -849,7 +859,7 @@ func (h *Hub) ReconcileRemoteLiveHost(originHost string, activeBots []RemoteBotL
 		h.remoteLiveTasks = make(map[string]*remoteLiveTaskEntry)
 	}
 	for _, task := range activeTasks {
-		if task.ID == "" || !isActiveTaskStatus(task.Status) {
+		if task.ID == "" || !isActiveTaskStatus(task.Status) || localActiveTasks[task.ID] {
 			continue
 		}
 		seenTasks[task.ID] = true
@@ -999,6 +1009,9 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 		if err := json.Unmarshal(rawPayload, &task); err != nil {
 			return
 		}
+		if task.ID != "" && h.lookupTaskRun(task.ID) != nil {
+			return
+		}
 		bid := strings.TrimSpace(botID)
 		if bid == "" {
 			bid = strings.TrimSpace(task.BotID)
@@ -1030,6 +1043,9 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 			Tools  []string `json:"tools"`
 		}
 		_ = json.Unmarshal(rawPayload, &meta)
+		if meta.TaskID != "" && h.lookupTaskRun(meta.TaskID) != nil {
+			return
+		}
 		bid := strings.TrimSpace(botID)
 		if bid == "" {
 			bid = strings.TrimSpace(meta.BotID)

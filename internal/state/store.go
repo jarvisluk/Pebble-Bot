@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -221,15 +222,19 @@ type stageCardCacheEntry struct {
 	msg     ChatMessage
 }
 
-func NewStore(filePath string) (*Store, error) {
-	dbPath := filePath
-	var legacySessions, legacyMsgs string
+func resolveStoreDBPath(filePath string) (dbPath, legacySessions, legacyMsgs string) {
+	dbPath = filePath
 	if strings.HasSuffix(strings.ToLower(filePath), ".json") {
 		dir := filepath.Dir(filePath)
 		dbPath, legacySessions, legacyMsgs = filepath.Join(dir, "hub.db"), filePath, filepath.Join(dir, "messages")
 	} else if filePath == "" {
 		dbPath = ":memory:"
 	}
+	return dbPath, legacySessions, legacyMsgs
+}
+
+func NewStore(filePath string) (*Store, error) {
+	dbPath, legacySessions, legacyMsgs := resolveStoreDBPath(filePath)
 	db, schemaCurrent, err := openSQLiteForStore(dbPath)
 	if err != nil {
 		return nil, err
@@ -254,6 +259,35 @@ func NewStore(filePath string) (*Store, error) {
 		s.readDB = readDB
 	}
 	return s, nil
+}
+
+// NewReadOnlyStore opens an existing Pebble SQLite database in strict read-only
+// mode (mode=ro, query_only=ON) without creating directories, running schema
+// migrations, or starting write-path group committers. If the database file
+// does not exist, it returns os.ErrNotExist.
+func NewReadOnlyStore(filePath string) (*Store, error) {
+	dbPath, _, _ := resolveStoreDBPath(filePath)
+	if dbPath == "" || dbPath == ":memory:" {
+		return nil, os.ErrNotExist
+	}
+	if _, err := os.Stat(dbPath); err != nil {
+		return nil, err
+	}
+	readDB, err := openSQLiteReadOnly(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := readDB.Ping(); err != nil {
+		_ = readDB.Close()
+		return nil, fmt.Errorf("ping sqlite ro %s: %w", dbPath, err)
+	}
+	return &Store{
+		readDB:         readDB,
+		dbPath:         dbPath,
+		msgVerEpoch:    randomIDSuffix(6),
+		msgVers:        make(map[string]*atomic.Uint64),
+		msgRewriteVers: make(map[string]*atomic.Uint64),
+	}, nil
 }
 func (s *Store) reader() *sql.DB {
 	if s == nil {

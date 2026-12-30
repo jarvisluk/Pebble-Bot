@@ -17,11 +17,174 @@ const (
 	defaultTaskStallWatchdogTick       = 30 * time.Second
 	defaultTaskProgressPersistInterval = 15 * time.Second
 	defaultRemoteRecoveryGrace         = 15 * time.Second
+	defaultFencedOrphanGrace           = 30 * time.Second
 
 	CardCodeTaskStalled         = "task_stalled"
 	CardCodeTaskRecoveryConfirm = "task_recovery_confirm"
 	CardCodeTaskRecoveryOffline = "task_recovery_offline"
 )
+
+type fencedTaskRecord struct {
+	observedSeq int64
+	fencedAt    time.Time
+}
+
+// SetFencedOrphanGrace overrides how long the watchdog waits before settling a
+// running task whose runner was fenced out with no live replacement runner.
+func (h *Hub) SetFencedOrphanGrace(grace time.Duration) {
+	if h == nil {
+		return
+	}
+	h.tasksMu.Lock()
+	h.fencedOrphanGrace = grace
+	h.tasksMu.Unlock()
+}
+
+func (h *Hub) effectiveFencedOrphanGrace() time.Duration {
+	if h == nil {
+		return defaultFencedOrphanGrace
+	}
+	h.tasksMu.Lock()
+	d := h.fencedOrphanGrace
+	h.tasksMu.Unlock()
+	if d <= 0 {
+		return defaultFencedOrphanGrace
+	}
+	return d
+}
+
+func (h *Hub) recordFencedTaskLocked(taskID string, observedSeq int64) {
+	if h == nil || strings.TrimSpace(taskID) == "" || observedSeq <= 0 {
+		return
+	}
+	if h.fencedTasks == nil {
+		h.fencedTasks = make(map[string]fencedTaskRecord)
+	}
+	if prev, ok := h.fencedTasks[taskID]; ok && prev.observedSeq == observedSeq {
+		return
+	}
+	h.fencedTasks[taskID] = fencedTaskRecord{
+		observedSeq: observedSeq,
+		fencedAt:    h.now().UTC(),
+	}
+}
+
+func (h *Hub) recordFencedTask(taskID string, observedSeq int64) {
+	if h == nil || strings.TrimSpace(taskID) == "" || observedSeq <= 0 {
+		return
+	}
+	h.tasksMu.Lock()
+	h.recordFencedTaskLocked(taskID, observedSeq)
+	h.tasksMu.Unlock()
+}
+
+func (h *Hub) hasLiveRunnerTaskRun(taskID string) bool {
+	rc := h.RunnerClient()
+	if rc == nil || strings.TrimSpace(taskID) == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	runs, err := rc.ListRuns(ctx)
+	if err != nil {
+		return false
+	}
+	for _, r := range runs {
+		if r.OwnerKind == state.InFlightOwnerTask && r.OwnerID == taskID {
+			return true
+		}
+	}
+	return false
+}
+
+// maybeSettleFencedOrphanTask checks whether a DB-running task with no local
+// activeTaskRun was previously fenced out at the same dispatch_seq and has no
+// active replacement runner (neither in-process nor in runnerd). If so, after
+// the orphan grace window it transitions the task to failed using a fenced
+// write so it never stays permanently stranded as a zombie running task.
+func (h *Hub) maybeSettleFencedOrphanTask(tk state.BotTask, now time.Time) bool {
+	if h == nil || h.store == nil || tk.Status != state.TaskStatusRunning {
+		return false
+	}
+	h.tasksMu.RLock()
+	rec, ok := h.fencedTasks[tk.ID]
+	h.tasksMu.RUnlock()
+	if !ok {
+		return false
+	}
+	if tk.DispatchSeq != rec.observedSeq {
+		h.tasksMu.Lock()
+		if cur, exists := h.fencedTasks[tk.ID]; exists && cur.observedSeq == rec.observedSeq {
+			delete(h.fencedTasks, tk.ID)
+		}
+		h.tasksMu.Unlock()
+		return false
+	}
+	if now.Sub(rec.fencedAt) < h.effectiveFencedOrphanGrace() {
+		return false
+	}
+	if h.hasLiveRunnerTaskRun(tk.ID) {
+		h.tasksMu.Lock()
+		delete(h.fencedTasks, tk.ID)
+		h.tasksMu.Unlock()
+		return false
+	}
+	const errMsg = "task runner fenced out without an active replacement runner"
+	var oldCardID string
+	h.tasksMu.Lock()
+	if h.activeTaskRunLocked(tk.ID) != nil {
+		delete(h.fencedTasks, tk.ID)
+		h.tasksMu.Unlock()
+		return false
+	}
+	latest, found, gErr := h.store.GetBotTask(tk.ID)
+	if gErr != nil || !found || latest.Status != state.TaskStatusRunning || latest.DispatchSeq != rec.observedSeq {
+		delete(h.fencedTasks, tk.ID)
+		h.tasksMu.Unlock()
+		return false
+	}
+	oldCardID = strings.TrimSpace(latest.StallAlertCardID)
+	latest.Status = state.TaskStatusFailed
+	latest.Error = errMsg
+	latest.StalledAt = ""
+	latest.StallAlertCardID = ""
+	latest.CurrentAction = ""
+	if latest.FinishedAt == "" {
+		latest.FinishedAt = now.UTC().Format(time.RFC3339Nano)
+	}
+	updated, uErr := h.store.UpdateBotTaskFenced(latest, rec.observedSeq)
+	delete(h.fencedTasks, tk.ID)
+	h.tasksMu.Unlock()
+	if uErr != nil || !updated {
+		return false
+	}
+	if oldCardID != "" {
+		h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusDismissed, "failed", "Failed", "Task ended after runner was fenced out")
+	}
+	_ = h.store.DeleteInFlightRunsByOwner(state.InFlightOwnerTask, latest.ID)
+	h.removeRemoteBridge(latest.ID)
+	h.CancelSecretsByTask(latest.ID)
+	h.cleanupTaskHarnessState(latest.ID)
+	_, _ = h.store.AppendBotTaskEvent(latest.ID, latest.BotID, state.TaskEventError, map[string]any{
+		"error":       errMsg,
+		"code":        "fenced_orphan",
+		"dispatchSeq": rec.observedSeq,
+	})
+	_, _ = h.store.AppendBotTaskEvent(latest.ID, latest.BotID, state.TaskEventStatus, map[string]any{
+		"status": state.TaskStatusFailed,
+		"error":  errMsg,
+	})
+	h.hydrateTaskLiveState(&latest)
+	h.broadcast(Event{Type: "task_completed", BotID: latest.BotID, Payload: latest})
+	if latest.RippleID != "" {
+		h.broadcastRippleUpdated(latest.RippleID)
+		h.notifyRippleWorkerFailed(latest, errMsg)
+	}
+	h.deliverTaskOutcomeOnce(nil, latest, 0, false)
+	h.notifyTaskWaiters(latest.ID)
+	log.Printf("[tasks] settled orphaned fenced task=%s dispatchSeq=%d", latest.ID, rec.observedSeq)
+	return true
+}
 
 // SetTaskStallWatchdogConfig overrides the stall detection threshold and poll interval (intended for tests).
 func (h *Hub) SetTaskStallWatchdogConfig(threshold, tick time.Duration) {
@@ -252,10 +415,13 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 		if tk.Status != state.TaskStatusRunning {
 			continue
 		}
+		run := h.lookupTaskRun(tk.ID)
+		if run == nil && h.maybeSettleFencedOrphanTask(tk, now) {
+			continue
+		}
 		if strings.TrimSpace(tk.StalledAt) != "" {
 			continue
 		}
-		run := h.lookupTaskRun(tk.ID)
 		var lastActivity time.Time
 		var curAction string
 		if run != nil {

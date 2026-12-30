@@ -1490,6 +1490,7 @@ func (h *Hub) registerTaskRunLocked(task state.BotTask, hop int, req TaskSpawnRe
 		hop: hop, cancel: cancel, done: make(chan struct{}), started: true, req: req,
 	}
 	h.taskStateLocked(task.ID).run = run
+	delete(h.fencedTasks, task.ID)
 	return run
 }
 func (h *Hub) SendToTask(ctx context.Context, taskID, message string) (*state.BotTask, error) {
@@ -3244,11 +3245,21 @@ func (f *taskTurnFence) checkCancelOrFenced(taskCtx context.Context, hasClaimed 
 		latest, hasLatest, _ = f.h.store.GetBotTask(f.task.ID)
 	}
 	if hasLatest && latest.DispatchSeq != f.dispatchSeq {
+		if !state.IsTaskTerminalStatus(latest.Status) && latest.DispatchSeq > f.dispatchSeq {
+			f.h.recordFencedTaskLocked(f.task.ID, latest.DispatchSeq)
+		}
 		f.h.tasksMu.Unlock()
 		if hasClaimed && f.h.store != nil {
 			_, _ = f.h.store.ReleaseInFlightDeliveries(state.DeliveryTargetTask, f.task.ID, f.dispatchSeq)
 		}
 		log.Printf("[tasks] fenced out %s task=%s dispatchSeq=%d currentSeq=%d", stage, f.task.ID, f.dispatchSeq, latest.DispatchSeq)
+		f.h.LogDiag("warn", "task", "Task turn fenced out by newer dispatch sequence", map[string]string{
+			"botId":       f.task.BotID,
+			"taskId":      f.task.ID,
+			"stage":       stage,
+			"dispatchSeq": fmt.Sprintf("%d", f.dispatchSeq),
+			"currentSeq":  fmt.Sprintf("%d", latest.DispatchSeq),
+		})
 		_ = f.run.markFinishing()
 		return taskFenceCheckResult{fenced: true, latest: latest, hasLatest: hasLatest}
 	}
@@ -3274,11 +3285,21 @@ func (f *taskTurnFence) commitFenced(stage string, clearRunOnSuccess bool, hasCl
 		cur, hasCur, _ = f.h.store.GetBotTask(f.task.ID)
 	}
 	if hasCur && cur.DispatchSeq != f.dispatchSeq {
+		if !state.IsTaskTerminalStatus(cur.Status) && cur.DispatchSeq > f.dispatchSeq {
+			f.h.recordFencedTaskLocked(f.task.ID, cur.DispatchSeq)
+		}
 		f.h.tasksMu.Unlock()
 		if hasClaimed && f.h.store != nil {
 			_, _ = f.h.store.ReleaseInFlightDeliveries(state.DeliveryTargetTask, f.task.ID, f.dispatchSeq)
 		}
 		log.Printf("[tasks] fenced out persisting %s task=%s dispatchSeq=%d currentSeq=%d", stage, f.task.ID, f.dispatchSeq, cur.DispatchSeq)
+		f.h.LogDiag("warn", "task", "Task turn fenced out persisting state", map[string]string{
+			"botId":       f.task.BotID,
+			"taskId":      f.task.ID,
+			"stage":       stage,
+			"dispatchSeq": fmt.Sprintf("%d", f.dispatchSeq),
+			"currentSeq":  fmt.Sprintf("%d", cur.DispatchSeq),
+		})
 		_ = f.run.markFinishing()
 		return false, false, cur
 	}
@@ -3292,6 +3313,11 @@ func (f *taskTurnFence) commitFenced(stage string, clearRunOnSuccess bool, hasCl
 	}
 	f.h.tasksMu.Unlock()
 	if uErr != nil || !updated {
+		if uErr == nil && !updated && f.h.store != nil {
+			if cur2, ok2, _ := f.h.store.GetBotTask(f.task.ID); ok2 && !state.IsTaskTerminalStatus(cur2.Status) && cur2.DispatchSeq > f.dispatchSeq {
+				f.h.recordFencedTask(f.task.ID, cur2.DispatchSeq)
+			}
+		}
 		if hasClaimed && f.h.store != nil {
 			_, _ = f.h.store.ReleaseInFlightDeliveries(state.DeliveryTargetTask, f.task.ID, f.dispatchSeq)
 		}
@@ -3516,6 +3542,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			return
 		}
 		fence.dispatchSeq = nextSeq
+		delete(h.fencedTasks, task.ID)
 		if task.DispatchSeq = nextSeq; fromMailbox && h.store != nil {
 			claimLimit := 100
 			if firstClaimLimit > 0 {
