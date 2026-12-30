@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 )
 
-const compactionBlocksSchemaSQL = `
+const compactionBlocksTablesSQL = `
 CREATE TABLE IF NOT EXISTS compaction_blocks (
   id TEXT PRIMARY KEY,
   bot_id TEXT NOT NULL,
@@ -35,8 +35,6 @@ CREATE TABLE IF NOT EXISTS compaction_blocks (
   superseded_by TEXT NOT NULL DEFAULT '',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-CREATE INDEX IF NOT EXISTS idx_compaction_blocks_bot_created ON compaction_blocks(bot_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_compaction_blocks_session ON compaction_blocks(session_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS compaction_blocks_fts USING fts5(
   block_id UNINDEXED,
   bot_id UNINDEXED,
@@ -46,6 +44,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS compaction_blocks_fts USING fts5(
   key_files,
   tokenize='trigram'
 );
+`
+
+const compactionBlocksIndexesSQL = `
+CREATE INDEX IF NOT EXISTS idx_compaction_blocks_bot_created ON compaction_blocks(bot_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_compaction_blocks_session ON compaction_blocks(session_id);
 CREATE TRIGGER IF NOT EXISTS compaction_blocks_ai AFTER INSERT ON compaction_blocks BEGIN
   INSERT INTO compaction_blocks_fts(block_id, bot_id, session_id, topic, summary, key_files)
   VALUES (new.id, new.bot_id, new.session_id, new.topic, new.summary, new.key_files_json);
@@ -76,10 +79,11 @@ func ensureCompactionBlocksSchema(db *sql.DB) error {
 	if db == nil {
 		return errors.New("nil sqlite db")
 	}
-	if _, err := db.Exec(compactionBlocksSchemaSQL); err != nil {
+	// Phase 1: pure table & FTS virtual table DDL.
+	if _, err := db.Exec(compactionBlocksTablesSQL); err != nil {
 		return err
 	}
-	// Additive migrations for existing DBs that predate structured compaction fields.
+	// Phase 2: additive column migrations for existing DBs that predate structured compaction fields.
 	rows, err := db.Query(`PRAGMA table_info(compaction_blocks)`)
 	if err != nil {
 		return fmt.Errorf("migrate compaction_blocks: %w", err)
@@ -106,6 +110,10 @@ func ensureCompactionBlocksSchema(db *sql.DB) error {
 				return fmt.Errorf("migrate compaction_blocks.%s: %w", col.name, err)
 			}
 		}
+	}
+	// Phase 3: indexes & triggers after all columns exist.
+	if _, err := db.Exec(compactionBlocksIndexesSQL); err != nil {
+		return fmt.Errorf("init compaction_blocks indexes: %w", err)
 	}
 	return nil
 }

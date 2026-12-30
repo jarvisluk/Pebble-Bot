@@ -80,7 +80,11 @@ func extractLegacyResetSessionID(text string) string {
 }
 
 const defaultRecallMaxChars = 2000
-const schemaSQL = `
+// Phase 1: Pure table & FTS virtual table DDL.
+// NEVER place CREATE [UNIQUE] INDEX or CREATE TRIGGER statements here — they
+// belong in schemaIndexesSQL / schemaTriggersSQL (Phase 3) so additive column
+// migrations in ensureSchemaMigrations (Phase 2) always run first on legacy DBs.
+const schemaTablesSQL = `
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -112,12 +116,6 @@ CREATE TABLE IF NOT EXISTS sessions (
   last_active_at          TEXT NOT NULL,
   ended_at                TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_sessions_bot_active ON sessions(bot_id, last_active_at DESC);
-CREATE INDEX IF NOT EXISTS idx_sessions_bot_status_active ON sessions(bot_id, status, last_active_at DESC);
-CREATE INDEX IF NOT EXISTS idx_sessions_bot_archived_ended ON sessions(bot_id, (CASE WHEN ended_at != '' THEN ended_at ELSE last_active_at END) DESC, id DESC) WHERE status != 'active';
-CREATE INDEX IF NOT EXISTS idx_sessions_runtime    ON sessions(runtime_session_id);
-CREATE INDEX IF NOT EXISTS idx_sessions_sync_watermark ON sessions(MAX(created_at, last_active_at, ended_at) ASC, id ASC);
-CREATE INDEX IF NOT EXISTS idx_sessions_legacy_ts ON sessions(id) WHERE LENGTH(created_at) != 30 OR LENGTH(last_active_at) != 30 OR (ended_at != '' AND LENGTH(ended_at) != 30);
 CREATE TABLE IF NOT EXISTS messages (
   id                 INTEGER PRIMARY KEY AUTOINCREMENT,
   msg_uid            TEXT NOT NULL UNIQUE,
@@ -151,44 +149,12 @@ CREATE TABLE IF NOT EXISTS messages (
   cold_reason        TEXT NOT NULL DEFAULT '',
   created_at         TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_messages_session_turn    ON messages(session_id, turn, id);
-CREATE INDEX IF NOT EXISTS idx_messages_bot_id          ON messages(bot_id, id DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_bot_created     ON messages(bot_id, created_at DESC, id DESC) WHERE role != 'internal';
-CREATE INDEX IF NOT EXISTS idx_messages_bot_stage       ON messages(bot_id, created_at DESC, id DESC) WHERE role = 'stage';
-CREATE INDEX IF NOT EXISTS idx_messages_bot_session_user_id ON messages(bot_id, session_id, id ASC) WHERE role = 'user';
-CREATE INDEX IF NOT EXISTS idx_messages_collab_sender    ON messages(bot_id, sender, created_at DESC, id DESC) WHERE role IN ('bot_out', 'bot_in');
-CREATE INDEX IF NOT EXISTS idx_messages_collab_recipient ON messages(bot_id, recipient, created_at DESC, id DESC) WHERE role IN ('bot_out', 'bot_in');
-CREATE INDEX IF NOT EXISTS idx_messages_session_created ON messages(session_id, created_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_session_id      ON messages(session_id, id DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_cache_eval_created ON messages(created_at, session_id, turn) WHERE turn > 0 AND role IN ('assistant', 'internal', 'bot_out', 'agent_reply');
-CREATE INDEX IF NOT EXISTS idx_messages_cache_eval_bot_created ON messages(bot_id, created_at, session_id, turn) WHERE turn > 0 AND role IN ('assistant', 'internal', 'bot_out', 'agent_reply');
-CREATE TRIGGER IF NOT EXISTS messages_norm_ts_ai AFTER INSERT ON messages
-WHEN LENGTH(new.created_at) != 30 OR SUBSTR(new.created_at, 20, 1) != '.' OR SUBSTR(new.created_at, 30, 1) != 'Z'
-BEGIN
-  UPDATE messages
-  SET created_at = CASE
-    WHEN LENGTH(new.created_at) = 20 AND SUBSTR(new.created_at, 20, 1) = 'Z' THEN SUBSTR(new.created_at, 1, 19) || '.000000000Z'
-    WHEN LENGTH(new.created_at) > 20 AND SUBSTR(new.created_at, 20, 1) = '.' AND SUBSTR(new.created_at, -1, 1) = 'Z' THEN SUBSTR(RTRIM(new.created_at, 'Z') || '000000000', 1, 29) || 'Z'
-    ELSE COALESCE(SUBSTR(RTRIM(strftime('%Y-%m-%dT%H:%M:%fZ', new.created_at), 'Z') || '000000000', 1, 29) || 'Z', new.created_at)
-  END
-  WHERE id = new.id;
-END;
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
   text,
   content='messages',
   content_rowid='id',
   tokenize='trigram'
 );
-CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
-  INSERT INTO messages_fts(rowid, text) VALUES (new.id, new.text);
-END;
-CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
-  INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', old.id, old.text);
-END;
-CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF text ON messages BEGIN
-  INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', old.id, old.text);
-  INSERT INTO messages_fts(rowid, text) VALUES (new.id, new.text);
-END;
 CREATE TABLE IF NOT EXISTS routine_runs (
   id            TEXT PRIMARY KEY,
   bot_id        TEXT NOT NULL,
@@ -210,13 +176,6 @@ CREATE TABLE IF NOT EXISTS routine_runs (
   injected_at   TEXT NOT NULL DEFAULT '',
   slot_key      TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_routine_runs_bot_routine ON routine_runs(bot_id, routine_id, started_at DESC);
-CREATE INDEX IF NOT EXISTS idx_routine_runs_bot_routine_started_asc ON routine_runs(bot_id, routine_id, started_at ASC);
-CREATE INDEX IF NOT EXISTS idx_routine_runs_bot_started_asc ON routine_runs(bot_id, started_at ASC);
-CREATE INDEX IF NOT EXISTS idx_routine_runs_bot_routine_started_id ON routine_runs(bot_id, routine_id, started_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_routine_runs_pending     ON routine_runs(bot_id, delivery, status, injected_at);
-CREATE INDEX IF NOT EXISTS idx_routine_runs_started_id  ON routine_runs(started_at ASC, id ASC);
-CREATE INDEX IF NOT EXISTS idx_routine_runs_legacy_ts   ON routine_runs(id) WHERE LENGTH(started_at) != 30;
 CREATE TABLE IF NOT EXISTS routine_watch_state (
   bot_id            TEXT NOT NULL,
   routine_id        TEXT NOT NULL,
@@ -235,8 +194,6 @@ CREATE TABLE IF NOT EXISTS routine_error_acks (
   origin_host    TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (bot_id, routine_id)
 );
-CREATE INDEX IF NOT EXISTS idx_routine_error_acks_acked_at ON routine_error_acks(acked_at);
-CREATE INDEX IF NOT EXISTS idx_routine_error_acks_acked_cursor ON routine_error_acks(acked_at ASC, bot_id ASC, routine_id ASC);
 CREATE TABLE IF NOT EXISTS push_devices (
   device_id                 TEXT PRIMARY KEY,
   platform                  TEXT NOT NULL,
@@ -288,9 +245,6 @@ CREATE TABLE IF NOT EXISTS memory_docs (
   last_confirmed_at TEXT NOT NULL DEFAULT '',
   meta_v         INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS idx_memory_docs_scope_bot ON memory_docs(scope, bot_id, status);
-CREATE INDEX IF NOT EXISTS idx_memory_docs_hygiene   ON memory_docs(doc_type, scope, bot_id, status, pin);
-CREATE INDEX IF NOT EXISTS idx_memory_docs_type      ON memory_docs(doc_type, updated_at DESC);
 CREATE TABLE IF NOT EXISTS memory_chunks (
   chunk_id    TEXT PRIMARY KEY,
   doc_id      TEXT NOT NULL,
@@ -302,7 +256,6 @@ CREATE TABLE IF NOT EXISTS memory_chunks (
   sha256      TEXT NOT NULL DEFAULT '',
   FOREIGN KEY(doc_id) REFERENCES memory_docs(doc_id) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS idx_memory_chunks_doc ON memory_chunks(doc_id, chunk_index);
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts_uni USING fts5(
   chunk_id UNINDEXED,
   doc_id UNINDEXED,
@@ -327,8 +280,6 @@ CREATE TABLE IF NOT EXISTS memory_embeddings (
   updated_at TEXT NOT NULL DEFAULT '',
   FOREIGN KEY(chunk_id) REFERENCES memory_chunks(chunk_id) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS idx_memory_embeddings_model
-  ON memory_embeddings(model, chunk_id);
 CREATE TABLE IF NOT EXISTS memory_stats (
   doc_id           TEXT PRIMARY KEY,
   access_count     INTEGER NOT NULL DEFAULT 0,
@@ -398,18 +349,6 @@ CREATE TABLE IF NOT EXISTS bot_tasks (
   recovery_summary   TEXT NOT NULL DEFAULT '',
   permission_clamp_json TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_created    ON bot_tasks(bot_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_created_asc ON bot_tasks(bot_id, created_at ASC);
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_status_created ON bot_tasks(bot_id, status, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_status_created_asc ON bot_tasks(bot_id, status, created_at ASC);
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_created        ON bot_tasks(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_created_asc    ON bot_tasks(created_at ASC);
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_status         ON bot_tasks(status);
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_status_created ON bot_tasks(status, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_status_created_asc ON bot_tasks(status, created_at ASC);
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_routine        ON bot_tasks(bot_id, routine_id, started_at DESC);
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_slot_key       ON bot_tasks(slot_key);
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_pending        ON bot_tasks(bot_id, delivery, status, injected_at);
 CREATE TABLE IF NOT EXISTS bot_task_events (
   seq          INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id      TEXT NOT NULL,
@@ -418,11 +357,6 @@ CREATE TABLE IF NOT EXISTS bot_task_events (
   payload_json TEXT NOT NULL DEFAULT '{}',
   created_at   TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_bot_task_events_task_seq      ON bot_task_events(task_id, seq);
-CREATE INDEX IF NOT EXISTS idx_bot_task_events_task_type_seq ON bot_task_events(task_id, event_type, seq DESC);
-CREATE INDEX IF NOT EXISTS idx_bot_task_events_nonchunk      ON bot_task_events(task_id, seq) WHERE event_type != 'chunk';
-CREATE INDEX IF NOT EXISTS idx_bot_task_events_placement ON bot_task_events(task_id, seq DESC) WHERE event_type = 'placement';
-CREATE INDEX IF NOT EXISTS idx_bot_task_events_created   ON bot_task_events(created_at);
 CREATE TABLE IF NOT EXISTS ripples (
   id                   TEXT PRIMARY KEY,
   bot_id               TEXT NOT NULL,
@@ -446,14 +380,6 @@ CREATE TABLE IF NOT EXISTS ripples (
   updated_at           TEXT NOT NULL,
   finished_at          TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_ripples_bot_created    ON ripples(bot_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_ripples_created        ON ripples(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_ripples_status_created ON ripples(status, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_ripples_status         ON ripples(status);
-CREATE INDEX IF NOT EXISTS idx_ripples_created_asc    ON ripples(created_at ASC);
-CREATE INDEX IF NOT EXISTS idx_ripples_bot_created_asc ON ripples(bot_id, created_at ASC);
-CREATE INDEX IF NOT EXISTS idx_ripples_status_created_asc ON ripples(status, created_at ASC);
-CREATE INDEX IF NOT EXISTS idx_ripples_bot_status_created_asc ON ripples(bot_id, status, created_at ASC);
 CREATE TABLE IF NOT EXISTS ripple_posts (
   seq              INTEGER PRIMARY KEY AUTOINCREMENT,
   ripple_id        TEXT NOT NULL,
@@ -468,7 +394,6 @@ CREATE TABLE IF NOT EXISTS ripple_posts (
   hop              INTEGER NOT NULL DEFAULT 0,
   created_at       TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_ripple_posts_ripple_seq ON ripple_posts(ripple_id, seq);
 CREATE TABLE IF NOT EXISTS bot_stage_latest (
   bot_id     TEXT PRIMARY KEY,
   stage_json TEXT NOT NULL,
@@ -487,7 +412,6 @@ CREATE TABLE IF NOT EXISTS sync_conflicts (
   created_at    TEXT NOT NULL,
   resolved_at   TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_sync_conflicts_status ON sync_conflicts(status, created_at DESC);
 CREATE TABLE IF NOT EXISTS cache_window_profiles (
   profile_key       TEXT PRIMARY KEY,
   harness           TEXT NOT NULL,
@@ -521,14 +445,6 @@ CREATE TABLE IF NOT EXISTS cache_window_observations (
   source_key         TEXT NOT NULL DEFAULT '',
   created_at         TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_cache_window_obs_profile_created
-  ON cache_window_observations(profile_key, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_cache_window_obs_profile_created_id
-  ON cache_window_observations(profile_key, created_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_cache_window_obs_source_created
-  ON cache_window_observations(source, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_cache_window_obs_source_created_cover
-  ON cache_window_observations(source, created_at DESC, harness, hit);
 CREATE TABLE IF NOT EXISTS context_rotations (
   id                               TEXT PRIMARY KEY,
   bot_id                           TEXT NOT NULL,
@@ -555,14 +471,6 @@ CREATE TABLE IF NOT EXISTS context_rotations (
   created_at                       TEXT NOT NULL,
   completed_at                     TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_context_rotations_bot_created
-  ON context_rotations(bot_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_context_rotations_new_session
-  ON context_rotations(new_session_id);
-CREATE INDEX IF NOT EXISTS idx_context_rotations_new_session_created
-  ON context_rotations(new_session_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_context_rotations_created
-  ON context_rotations(created_at DESC);
 CREATE TABLE IF NOT EXISTS harness_bindings (
   owner_kind                 TEXT NOT NULL, -- 'session' | 'task'
   owner_id                   TEXT NOT NULL, -- sessions.id or bot_tasks.id
@@ -592,7 +500,6 @@ CREATE TABLE IF NOT EXISTS harness_bindings (
   updated_at                 TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (owner_kind, owner_id, harness)
 );
-CREATE INDEX IF NOT EXISTS idx_harness_bindings_runtime ON harness_bindings(owner_kind, runtime_session_id, updated_at DESC) WHERE runtime_session_id != '';
 CREATE TABLE IF NOT EXISTS session_turn_embeddings (
   msg_uid      TEXT NOT NULL,
   session_id   TEXT NOT NULL,
@@ -607,12 +514,6 @@ CREATE TABLE IF NOT EXISTS session_turn_embeddings (
   updated_at   TEXT NOT NULL,
   PRIMARY KEY (msg_uid, model)
 );
-CREATE INDEX IF NOT EXISTS idx_session_turn_embed_bot_model
-  ON session_turn_embeddings(bot_id, model, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_session_turn_embed_model_created
-  ON session_turn_embeddings(model, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_session_turn_embed_session
-  ON session_turn_embeddings(session_id, model);
 CREATE TABLE IF NOT EXISTS agent_deliveries (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   target_kind  TEXT NOT NULL, -- 'bot' | 'task'
@@ -627,9 +528,6 @@ CREATE TABLE IF NOT EXISTS agent_deliveries (
   created_at   TEXT NOT NULL,
   updated_at   TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_status ON agent_deliveries(target_kind, target_id, status, id);
-CREATE INDEX IF NOT EXISTS idx_agent_deliveries_dispatch ON agent_deliveries(target_kind, target_id, status, dispatch_seq);
-CREATE INDEX IF NOT EXISTS idx_agent_deliveries_in_flight ON agent_deliveries(id) WHERE status = 'in_flight';
 CREATE TABLE IF NOT EXISTS attachments (
   id            TEXT PRIMARY KEY,
   bot_id        TEXT NOT NULL,
@@ -649,13 +547,6 @@ CREATE TABLE IF NOT EXISTS attachments (
   updated_at    TEXT NOT NULL,
   expires_at    TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_attachments_bot_status ON attachments(bot_id, status, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_attachments_session ON attachments(bot_id, session_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_attachments_bot_session_status ON attachments(bot_id, session_id, status, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_attachments_sha256 ON attachments(sha256);
-CREATE INDEX IF NOT EXISTS idx_attachments_sha256_created ON attachments(sha256, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_attachments_blob ON attachments(blob_hash);
-CREATE INDEX IF NOT EXISTS idx_attachments_expires ON attachments(status, expires_at);
 CREATE TABLE IF NOT EXISTS trashed_bots (
   id           TEXT PRIMARY KEY,
   bot_json     TEXT NOT NULL,
@@ -664,7 +555,6 @@ CREATE TABLE IF NOT EXISTS trashed_bots (
   expires_at   TEXT NOT NULL,
   deleted_by   TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_trashed_bots_expires ON trashed_bots(expires_at ASC);
 CREATE TABLE IF NOT EXISTS inflight_runs (
   run_id             TEXT PRIMARY KEY,
   owner_kind         TEXT NOT NULL,
@@ -695,18 +585,12 @@ CREATE TABLE IF NOT EXISTS inflight_runs (
   created_at         TEXT NOT NULL,
   updated_at         TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_inflight_runs_status ON inflight_runs(status, created_at ASC);
-CREATE INDEX IF NOT EXISTS idx_inflight_runs_owner  ON inflight_runs(owner_kind, owner_id, status);
-CREATE INDEX IF NOT EXISTS idx_inflight_runs_session_status ON inflight_runs(session_id, status);
 CREATE TABLE IF NOT EXISTS vault_items (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, subkind TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, subtitle TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', hosts_json TEXT NOT NULL DEFAULT '[]', username TEXT NOT NULL DEFAULT '', env_keys_json TEXT NOT NULL DEFAULT '[]', ssh_public_key TEXT NOT NULL DEFAULT '', ssh_fingerprint TEXT NOT NULL DEFAULT '', ssh_algorithm TEXT NOT NULL DEFAULT '', ssh_host TEXT NOT NULL DEFAULT '', ssh_port INTEGER NOT NULL DEFAULT 0, target_node_id TEXT NOT NULL DEFAULT '', tags_json TEXT NOT NULL DEFAULT '[]', auto_approve INTEGER NOT NULL DEFAULT 1, allowed_bots_json TEXT NOT NULL DEFAULT '[]', has_totp INTEGER NOT NULL DEFAULT 0, has_note INTEGER NOT NULL DEFAULT 0, key_id TEXT NOT NULL, salt_hex TEXT NOT NULL, nonce_hex TEXT NOT NULL, ciphertext_b64 TEXT NOT NULL, origin_host TEXT NOT NULL DEFAULT '', origin_peer_id TEXT NOT NULL DEFAULT '', pq_sig_json TEXT NOT NULL DEFAULT '', last_used_at TEXT NOT NULL DEFAULT '', last_used_by TEXT NOT NULL DEFAULT '', usage_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_vault_items_kind_updated ON vault_items(kind, updated_at DESC) WHERE deleted_at = '';
-CREATE INDEX IF NOT EXISTS idx_vault_items_updated ON vault_items(updated_at ASC);
 CREATE TABLE IF NOT EXISTS vault_audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL, item_title TEXT NOT NULL DEFAULT '', actor_kind TEXT NOT NULL DEFAULT '', actor_id TEXT NOT NULL DEFAULT '', caller_cwd TEXT NOT NULL DEFAULT '', action TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_vault_audit_created ON vault_audit(created_at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS bot_scoped_tokens (
   bot_id     TEXT PRIMARY KEY,
   token      TEXT NOT NULL,
@@ -722,8 +606,6 @@ CREATE TABLE IF NOT EXISTS turn_outbox (
   payload    TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_turn_outbox_session ON turn_outbox(session_id, seq);
-CREATE INDEX IF NOT EXISTS idx_turn_outbox_created ON turn_outbox(created_at);
 CREATE TABLE IF NOT EXISTS bot_host_affinity (
   bot_id      TEXT PRIMARY KEY,
   host_id     TEXT NOT NULL DEFAULT '',
@@ -753,9 +635,6 @@ CREATE TABLE IF NOT EXISTS deferred_wakeups (
   created_at         TEXT NOT NULL,
   updated_at         TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_target_status ON deferred_wakeups(target_kind, target_id, status, created_at ASC);
-CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_status_fire ON deferred_wakeups(status, fire_at ASC);
-CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_status_created ON deferred_wakeups(status, created_at ASC, id ASC);
 CREATE TABLE IF NOT EXISTS pending_task_wakes (
   bot_id      TEXT NOT NULL,
   task_id     TEXT NOT NULL,
@@ -765,8 +644,6 @@ CREATE TABLE IF NOT EXISTS pending_task_wakes (
   enqueued_at TEXT NOT NULL,
   PRIMARY KEY (bot_id, task_id)
 );
-CREATE INDEX IF NOT EXISTS idx_pending_task_wakes_bot ON pending_task_wakes(bot_id, enqueued_at ASC);
-CREATE INDEX IF NOT EXISTS idx_pending_task_wakes_enqueued ON pending_task_wakes(enqueued_at ASC, bot_id ASC, task_id ASC);
 CREATE TABLE IF NOT EXISTS context_receipts (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   owner_kind     TEXT NOT NULL,
@@ -781,11 +658,6 @@ CREATE TABLE IF NOT EXISTS context_receipts (
   receipt_json   TEXT NOT NULL DEFAULT '{}',
   created_at     TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_context_receipts_bot_created ON context_receipts(bot_id, created_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_context_receipts_bot_session_created ON context_receipts(bot_id, session_id, created_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_context_receipts_owner ON context_receipts(owner_kind, owner_id, created_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_context_receipts_owner_id ON context_receipts(owner_kind, owner_id, id DESC);
-CREATE INDEX IF NOT EXISTS idx_context_receipts_created ON context_receipts(created_at);
 CREATE TABLE IF NOT EXISTS quota_alert_state (
   account_key           TEXT NOT NULL,
   harness_id            TEXT NOT NULL,
@@ -833,8 +705,204 @@ CREATE TABLE IF NOT EXISTS turn_telemetry (
   created_at                TEXT NOT NULL,
   PRIMARY KEY (session_id, turn)
 );
+`
+
+// Phase 3: Unified index DDL executed strictly AFTER ensureSchemaMigrations
+// finishes all ALTER TABLE column migrations across all tables.
+const schemaIndexesSQL = `
+-- sessions
+CREATE INDEX IF NOT EXISTS idx_sessions_bot_active ON sessions(bot_id, last_active_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_bot_status_active ON sessions(bot_id, status, last_active_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_bot_archived_ended ON sessions(bot_id, (CASE WHEN ended_at != '' THEN ended_at ELSE last_active_at END) DESC, id DESC) WHERE status != 'active';
+CREATE INDEX IF NOT EXISTS idx_sessions_runtime ON sessions(runtime_session_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_sync_watermark ON sessions(MAX(created_at, last_active_at, ended_at) ASC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_sessions_legacy_ts ON sessions(id) WHERE LENGTH(created_at) != 30 OR LENGTH(last_active_at) != 30 OR (ended_at != '' AND LENGTH(ended_at) != 30);
+
+-- messages
+CREATE INDEX IF NOT EXISTS idx_messages_session_turn ON messages(session_id, turn, id);
+CREATE INDEX IF NOT EXISTS idx_messages_bot_id ON messages(bot_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_bot_created ON messages(bot_id, created_at DESC, id DESC) WHERE role != 'internal';
+CREATE INDEX IF NOT EXISTS idx_messages_bot_stage ON messages(bot_id, created_at DESC, id DESC) WHERE role = 'stage';
+CREATE INDEX IF NOT EXISTS idx_messages_bot_session_user_id ON messages(bot_id, session_id, id ASC) WHERE role = 'user';
+CREATE INDEX IF NOT EXISTS idx_messages_collab_sender ON messages(bot_id, sender, created_at DESC, id DESC) WHERE role IN ('bot_out', 'bot_in');
+CREATE INDEX IF NOT EXISTS idx_messages_collab_recipient ON messages(bot_id, recipient, created_at DESC, id DESC) WHERE role IN ('bot_out', 'bot_in');
+CREATE INDEX IF NOT EXISTS idx_messages_session_created ON messages(session_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_cache_eval_created ON messages(created_at, session_id, turn) WHERE turn > 0 AND role IN ('assistant', 'internal', 'bot_out', 'agent_reply');
+CREATE INDEX IF NOT EXISTS idx_messages_cache_eval_bot_created ON messages(bot_id, created_at, session_id, turn) WHERE turn > 0 AND role IN ('assistant', 'internal', 'bot_out', 'agent_reply');
+CREATE INDEX IF NOT EXISTS idx_messages_client_msg ON messages(bot_id, client_msg_id) WHERE client_msg_id != '';
+CREATE INDEX IF NOT EXISTS idx_messages_bot_exec_host ON messages(bot_id, created_at DESC, id DESC) WHERE origin_host != '' AND role IN ('assistant', 'internal');
+CREATE INDEX IF NOT EXISTS idx_messages_bot_exec_host_user ON messages(bot_id, created_at DESC, id DESC) WHERE origin_host != '' AND role IN ('assistant', 'internal') AND sender NOT LIKE 'routine:%' AND sender NOT LIKE 'task:%';
+CREATE INDEX IF NOT EXISTS idx_messages_context_rotation ON messages(id) WHERE role = 'context_rotation' AND rotation_json != '';
+
+-- routine_runs
+CREATE INDEX IF NOT EXISTS idx_routine_runs_bot_routine ON routine_runs(bot_id, routine_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_routine_runs_bot_routine_started_asc ON routine_runs(bot_id, routine_id, started_at ASC);
+CREATE INDEX IF NOT EXISTS idx_routine_runs_bot_started_asc ON routine_runs(bot_id, started_at ASC);
+CREATE INDEX IF NOT EXISTS idx_routine_runs_bot_routine_started_id ON routine_runs(bot_id, routine_id, started_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_routine_runs_pending ON routine_runs(bot_id, delivery, status, injected_at);
+CREATE INDEX IF NOT EXISTS idx_routine_runs_started_id ON routine_runs(started_at ASC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_routine_runs_legacy_ts ON routine_runs(id) WHERE LENGTH(started_at) != 30;
+CREATE INDEX IF NOT EXISTS idx_routine_runs_slot_key ON routine_runs(slot_key);
+CREATE INDEX IF NOT EXISTS idx_routine_runs_slot_key_status ON routine_runs(slot_key, status);
+
+-- routine_error_acks
+CREATE INDEX IF NOT EXISTS idx_routine_error_acks_acked_at ON routine_error_acks(acked_at);
+CREATE INDEX IF NOT EXISTS idx_routine_error_acks_acked_cursor ON routine_error_acks(acked_at ASC, bot_id ASC, routine_id ASC);
+
+-- memory_docs / memory_chunks / memory_embeddings
+CREATE INDEX IF NOT EXISTS idx_memory_docs_scope_bot ON memory_docs(scope, bot_id, status);
+CREATE INDEX IF NOT EXISTS idx_memory_docs_hygiene ON memory_docs(doc_type, scope, bot_id, status, pin);
+CREATE INDEX IF NOT EXISTS idx_memory_docs_type ON memory_docs(doc_type, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_memory_docs_project ON memory_docs(scope, project_id, status);
+CREATE INDEX IF NOT EXISTS idx_memory_chunks_doc ON memory_chunks(doc_id, chunk_index);
+CREATE INDEX IF NOT EXISTS idx_memory_embeddings_model ON memory_embeddings(model, chunk_id);
+
+-- bot_tasks
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_created ON bot_tasks(bot_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_created_asc ON bot_tasks(bot_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_status_created ON bot_tasks(bot_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_status_created_asc ON bot_tasks(bot_id, status, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_created ON bot_tasks(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_created_asc ON bot_tasks(created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_status ON bot_tasks(status);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_status_created ON bot_tasks(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_status_created_asc ON bot_tasks(status, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_routine ON bot_tasks(bot_id, routine_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_slot_key ON bot_tasks(slot_key);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_pending ON bot_tasks(bot_id, delivery, status, injected_at);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple ON bot_tasks(ripple_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple_alias ON bot_tasks(ripple_id, LOWER(alias));
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree ON bot_tasks(bot_id, status) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '';
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree_refs ON bot_tasks(created_at DESC) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != '';
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_worktree_refs ON bot_tasks(bot_id, created_at DESC) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != '';
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree_refs_asc ON bot_tasks(created_at ASC) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != '';
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_worktree_refs_asc ON bot_tasks(bot_id, created_at ASC) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != '';
+
+-- bot_task_events
+CREATE INDEX IF NOT EXISTS idx_bot_task_events_task_seq ON bot_task_events(task_id, seq);
+CREATE INDEX IF NOT EXISTS idx_bot_task_events_task_type_seq ON bot_task_events(task_id, event_type, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_task_events_nonchunk ON bot_task_events(task_id, seq) WHERE event_type != 'chunk';
+CREATE INDEX IF NOT EXISTS idx_bot_task_events_placement ON bot_task_events(task_id, seq DESC) WHERE event_type = 'placement';
+CREATE INDEX IF NOT EXISTS idx_bot_task_events_created ON bot_task_events(created_at);
+
+-- ripples / ripple_posts
+CREATE INDEX IF NOT EXISTS idx_ripples_bot_created ON ripples(bot_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ripples_created ON ripples(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ripples_status_created ON ripples(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ripples_status ON ripples(status);
+CREATE INDEX IF NOT EXISTS idx_ripples_created_asc ON ripples(created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_ripples_bot_created_asc ON ripples(bot_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_ripples_status_created_asc ON ripples(status, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_ripples_bot_status_created_asc ON ripples(bot_id, status, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_ripples_worktree ON ripples(created_at DESC) WHERE target_branch != '' OR target_worktree_path != '';
+CREATE INDEX IF NOT EXISTS idx_ripple_posts_ripple_seq ON ripple_posts(ripple_id, seq);
+
+-- sync_conflicts
+CREATE INDEX IF NOT EXISTS idx_sync_conflicts_status ON sync_conflicts(status, created_at DESC);
+
+-- cache_window_observations
+CREATE INDEX IF NOT EXISTS idx_cache_window_obs_profile_created ON cache_window_observations(profile_key, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cache_window_obs_profile_created_id ON cache_window_observations(profile_key, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_cache_window_obs_source_created ON cache_window_observations(source, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cache_window_obs_source_created_cover ON cache_window_observations(source, created_at DESC, harness, hit);
+CREATE INDEX IF NOT EXISTS idx_cache_window_obs_bot_created ON cache_window_observations(bot_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cache_window_obs_source_bot_created ON cache_window_observations(source, bot_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cache_window_obs_source_bot_created_cover ON cache_window_observations(source, bot_id, created_at DESC, harness, hit);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cache_window_obs_source_key ON cache_window_observations(source_key) WHERE source_key != '';
+
+-- context_rotations
+CREATE INDEX IF NOT EXISTS idx_context_rotations_bot_created ON context_rotations(bot_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_context_rotations_new_session ON context_rotations(new_session_id);
+CREATE INDEX IF NOT EXISTS idx_context_rotations_new_session_created ON context_rotations(new_session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_context_rotations_created ON context_rotations(created_at DESC);
+
+-- harness_bindings
+CREATE INDEX IF NOT EXISTS idx_harness_bindings_runtime ON harness_bindings(owner_kind, runtime_session_id, updated_at DESC) WHERE runtime_session_id != '';
+
+-- session_turn_embeddings
+CREATE INDEX IF NOT EXISTS idx_session_turn_embed_bot_model ON session_turn_embeddings(bot_id, model, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_session_turn_embed_model_created ON session_turn_embeddings(model, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_session_turn_embed_session ON session_turn_embeddings(session_id, model);
+
+-- agent_deliveries
+CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_status ON agent_deliveries(target_kind, target_id, status, id);
+CREATE INDEX IF NOT EXISTS idx_agent_deliveries_dispatch ON agent_deliveries(target_kind, target_id, status, dispatch_seq);
+CREATE INDEX IF NOT EXISTS idx_agent_deliveries_in_flight ON agent_deliveries(id) WHERE status = 'in_flight';
+CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_prio ON agent_deliveries(target_kind, target_id, status, priority, id);
+CREATE INDEX IF NOT EXISTS idx_agent_deliveries_pending ON agent_deliveries(target_kind, target_id, priority ASC, id ASC) WHERE status = 'pending';
+
+-- attachments
+CREATE INDEX IF NOT EXISTS idx_attachments_bot_status ON attachments(bot_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attachments_session ON attachments(bot_id, session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attachments_bot_session_status ON attachments(bot_id, session_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attachments_sha256 ON attachments(sha256);
+CREATE INDEX IF NOT EXISTS idx_attachments_sha256_created ON attachments(sha256, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attachments_blob ON attachments(blob_hash);
+CREATE INDEX IF NOT EXISTS idx_attachments_expires ON attachments(status, expires_at);
+
+-- trashed_bots
+CREATE INDEX IF NOT EXISTS idx_trashed_bots_expires ON trashed_bots(expires_at ASC);
+
+-- inflight_runs
+CREATE INDEX IF NOT EXISTS idx_inflight_runs_status ON inflight_runs(status, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_inflight_runs_owner ON inflight_runs(owner_kind, owner_id, status);
+CREATE INDEX IF NOT EXISTS idx_inflight_runs_session_status ON inflight_runs(session_id, status);
+
+-- vault_items / vault_audit
+CREATE INDEX IF NOT EXISTS idx_vault_items_kind_updated ON vault_items(kind, updated_at DESC) WHERE deleted_at = '';
+CREATE INDEX IF NOT EXISTS idx_vault_items_updated ON vault_items(updated_at ASC);
+CREATE INDEX IF NOT EXISTS idx_vault_audit_created ON vault_audit(created_at DESC, id DESC);
+
+-- turn_outbox
+CREATE INDEX IF NOT EXISTS idx_turn_outbox_session ON turn_outbox(session_id, seq);
+CREATE INDEX IF NOT EXISTS idx_turn_outbox_created ON turn_outbox(created_at);
+
+-- deferred_wakeups
+CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_target_status ON deferred_wakeups(target_kind, target_id, status, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_status_fire ON deferred_wakeups(status, fire_at ASC);
+CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_status_created ON deferred_wakeups(status, created_at ASC, id ASC);
+
+-- pending_task_wakes
+CREATE INDEX IF NOT EXISTS idx_pending_task_wakes_bot ON pending_task_wakes(bot_id, enqueued_at ASC);
+CREATE INDEX IF NOT EXISTS idx_pending_task_wakes_enqueued ON pending_task_wakes(enqueued_at ASC, bot_id ASC, task_id ASC);
+
+-- context_receipts
+CREATE INDEX IF NOT EXISTS idx_context_receipts_bot_created ON context_receipts(bot_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_context_receipts_bot_session_created ON context_receipts(bot_id, session_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_context_receipts_owner ON context_receipts(owner_kind, owner_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_context_receipts_owner_id ON context_receipts(owner_kind, owner_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_context_receipts_created ON context_receipts(created_at);
+
+-- turn_telemetry
 CREATE INDEX IF NOT EXISTS idx_turn_telemetry_created ON turn_telemetry(created_at ASC, session_id ASC, turn ASC);
 CREATE INDEX IF NOT EXISTS idx_turn_telemetry_bot_created ON turn_telemetry(bot_id, created_at ASC, session_id ASC, turn ASC);
+CREATE INDEX IF NOT EXISTS idx_turn_telemetry_cold_base ON turn_telemetry(harness, bot_id, created_at DESC) WHERE turn = 1 AND first_step_context_tokens > 0;
+`
+
+// Phase 3 triggers executed alongside schemaIndexesSQL after all column migrations complete.
+const schemaTriggersSQL = `
+CREATE TRIGGER IF NOT EXISTS messages_norm_ts_ai AFTER INSERT ON messages
+WHEN LENGTH(new.created_at) != 30 OR SUBSTR(new.created_at, 20, 1) != '.' OR SUBSTR(new.created_at, 30, 1) != 'Z'
+BEGIN
+  UPDATE messages
+  SET created_at = CASE
+    WHEN LENGTH(new.created_at) = 20 AND SUBSTR(new.created_at, 20, 1) = 'Z' THEN SUBSTR(new.created_at, 1, 19) || '.000000000Z'
+    WHEN LENGTH(new.created_at) > 20 AND SUBSTR(new.created_at, 20, 1) = '.' AND SUBSTR(new.created_at, -1, 1) = 'Z' THEN SUBSTR(RTRIM(new.created_at, 'Z') || '000000000', 1, 29) || 'Z'
+    ELSE COALESCE(SUBSTR(RTRIM(strftime('%Y-%m-%dT%H:%M:%fZ', new.created_at), 'Z') || '000000000', 1, 29) || 'Z', new.created_at)
+  END
+  WHERE id = new.id;
+END;
+CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+  INSERT INTO messages_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF text ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', old.id, old.text);
+  INSERT INTO messages_fts(rowid, text) VALUES (new.id, new.text);
+END;
 `
 
 func (s *Store) DB() *sql.DB {
@@ -1090,18 +1158,9 @@ func getTestSchemaTemplate() ([]byte, error) {
 			testSchemaTemplateErr = err
 			return
 		}
-		if _, err := db.Exec(`BEGIN; ` + schemaSQL + `; COMMIT;`); err != nil {
-			// Fallback to direct exec if schemaSQL contains statements incompatible with explicit tx.
-			_, _ = db.Exec(`ROLLBACK`)
-			if _, err2 := db.Exec(schemaSQL); err2 != nil {
-				_ = db.Close()
-				testSchemaTemplateErr = fmt.Errorf("init template sqlite schema: %w", err2)
-				return
-			}
-		}
-		if err := ensureSchemaMigrations(db); err != nil {
+		if err := initStateSchema(db, true); err != nil {
 			_ = db.Close()
-			testSchemaTemplateErr = err
+			testSchemaTemplateErr = fmt.Errorf("init template sqlite schema: %w", err)
 			return
 		}
 		if err := ensureCompactionBlocksSchema(db); err != nil {
@@ -1131,6 +1190,57 @@ func getTestSchemaTemplate() ([]byte, error) {
 		testSchemaTemplateBytes = data
 	})
 	return testSchemaTemplateBytes, testSchemaTemplateErr
+}
+
+func execDDL(db *sql.DB, ddl string, wrapTx bool) error {
+	if wrapTx {
+		if _, err := db.Exec(`BEGIN; ` + ddl + `; COMMIT;`); err == nil {
+			return nil
+		}
+		// Fallback to direct exec if DDL contains statements incompatible with explicit tx.
+		_, _ = db.Exec(`ROLLBACK`)
+	}
+	_, err := db.Exec(ddl)
+	return err
+}
+
+// initStateSchema initializes the SQLite schema in three strict phases:
+//
+//	Phase 1: Pure table & FTS virtual table DDL (schemaTablesSQL)
+//	Phase 2: Additive column/structural migrations (ensureSchemaMigrations)
+//	Phase 3: Unified index & trigger DDL (ensureSchemaIndexes)
+//
+// Splitting table creation, column migrations, and index creation ensures that
+// indexes referencing newly migrated columns can never run before ALTER TABLE
+// adds those columns on legacy databases.
+func initStateSchema(db *sql.DB, wrapTx bool) error {
+	if err := execDDL(db, schemaTablesSQL, wrapTx); err != nil {
+		return fmt.Errorf("init sqlite schema tables: %w", err)
+	}
+	if err := ensureSchemaMigrations(db); err != nil {
+		return err
+	}
+	if err := ensureSchemaIndexes(db, wrapTx); err != nil {
+		return err
+	}
+	return nil
+}
+
+func ensureSchemaIndexes(db *sql.DB, wrapTx bool) error {
+	if err := execDDL(db, schemaIndexesSQL, wrapTx); err != nil {
+		return fmt.Errorf("init sqlite schema indexes: %w", err)
+	}
+	if err := execDDL(db, schemaTriggersSQL, wrapTx); err != nil {
+		return fmt.Errorf("init sqlite schema triggers: %w", err)
+	}
+	for _, m := range schemaMigrations {
+		for _, idxSQL := range m.indexes {
+			if _, err := db.Exec(idxSQL); err != nil {
+				return fmt.Errorf("migrate %s index: %w", m.table, err)
+			}
+		}
+	}
+	return nil
 }
 
 func openSQLite(dbPath string) (*sql.DB, error) {
@@ -1177,9 +1287,9 @@ func openSQLiteForStore(dbPath string) (*sql.DB, bool, error) {
 		return nil, false, fmt.Errorf("ping sqlite %s: %w", dbPath, err)
 	}
 	// Fast path for already-initialized databases matching the exact current
-	// schema + migrations fingerprint: skip re-parsing schemaSQL, 22 PRAGMA
-	// table_info calls, ~50 CREATE INDEX IF NOT EXISTS checks, and all
-	// one-time migration/backfill checks on every cold start / reopen.
+	// schema + migrations fingerprint: skip re-parsing schemaTablesSQL, PRAGMA
+	// table_info calls, CREATE INDEX IF NOT EXISTS checks, and all one-time
+	// migration/backfill checks on every cold start / reopen.
 	if dbPath != ":memory:" {
 		var fp string
 		if err := db.QueryRow(`SELECT value FROM meta WHERE key = ? LIMIT 1`, metaKeySchemaFingerprint).Scan(&fp); err == nil && fp == stateSchemaFingerprint() {
@@ -1198,11 +1308,7 @@ func openSQLiteForStore(dbPath string) (*sql.DB, bool, error) {
 			}
 		}
 	}
-	if _, err := db.Exec(schemaSQL); err != nil {
-		_ = db.Close()
-		return nil, false, fmt.Errorf("init sqlite schema: %w", err)
-	}
-	if err := ensureSchemaMigrations(db); err != nil {
+	if err := initStateSchema(db, true); err != nil {
 		_ = db.Close()
 		return nil, false, err
 	}
@@ -1267,10 +1373,16 @@ var (
 func stateSchemaFingerprint() string {
 	schemaFingerprintOnce.Do(func() {
 		h := sha256.New()
-		h.Write([]byte("v1\n"))
-		h.Write([]byte(schemaSQL))
+		h.Write([]byte("v2\n"))
+		h.Write([]byte(schemaTablesSQL))
 		h.Write([]byte("\n"))
-		h.Write([]byte(compactionBlocksSchemaSQL))
+		h.Write([]byte(schemaIndexesSQL))
+		h.Write([]byte("\n"))
+		h.Write([]byte(schemaTriggersSQL))
+		h.Write([]byte("\n"))
+		h.Write([]byte(compactionBlocksTablesSQL))
+		h.Write([]byte("\n"))
+		h.Write([]byte(compactionBlocksIndexesSQL))
 		h.Write([]byte("\n"))
 		for _, col := range compactionBlocksMigrationCols {
 			h.Write([]byte(col.name))
@@ -1782,25 +1894,18 @@ var schemaMigrations = []struct {
 	cols    []schemaColSpec
 	indexes []string
 }{
-	{table: "messages", cols: []schemaColSpec{{"media_json", "TEXT NOT NULL DEFAULT '[]'"}, {"stage_json", "TEXT NOT NULL DEFAULT ''"}, {"card_json", "TEXT NOT NULL DEFAULT ''"}, {"next_steps_json", "TEXT NOT NULL DEFAULT ''"}, {"generation_duration_ms", "INTEGER NOT NULL DEFAULT 0"}, {"client_msg_id", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"steered", "INTEGER NOT NULL DEFAULT 0"}, {"bot_read_at", "TEXT NOT NULL DEFAULT ''"}, {"cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"first_step_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_hit_rate", "REAL NOT NULL DEFAULT -1"}, {"rotation_json", "TEXT NOT NULL DEFAULT ''"}, {"reply_to_json", "TEXT NOT NULL DEFAULT ''"}, {"forwarded_from_json", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_messages_client_msg ON messages(bot_id, client_msg_id) WHERE client_msg_id != ''`, `CREATE INDEX IF NOT EXISTS idx_messages_cache_eval_created ON messages(created_at, session_id, turn) WHERE turn > 0 AND role IN ('assistant', 'internal', 'bot_out', 'agent_reply')`, `CREATE INDEX IF NOT EXISTS idx_messages_cache_eval_bot_created ON messages(bot_id, created_at, session_id, turn) WHERE turn > 0 AND role IN ('assistant', 'internal', 'bot_out', 'agent_reply')`, `CREATE INDEX IF NOT EXISTS idx_messages_bot_exec_host ON messages(bot_id, created_at DESC, id DESC) WHERE origin_host != '' AND role IN ('assistant', 'internal')`, `CREATE INDEX IF NOT EXISTS idx_messages_bot_exec_host_user ON messages(bot_id, created_at DESC, id DESC) WHERE origin_host != '' AND role IN ('assistant', 'internal') AND sender NOT LIKE 'routine:%' AND sender NOT LIKE 'task:%'`, `CREATE INDEX IF NOT EXISTS idx_messages_context_rotation ON messages(id) WHERE role = 'context_rotation' AND rotation_json != ''`, `CREATE INDEX IF NOT EXISTS idx_messages_bot_session_user_id ON messages(bot_id, session_id, id ASC) WHERE role = 'user'`, `CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id, id DESC)`, `CREATE INDEX IF NOT EXISTS idx_messages_collab_sender ON messages(bot_id, sender, created_at DESC, id DESC) WHERE role IN ('bot_out', 'bot_in')`, `CREATE INDEX IF NOT EXISTS idx_messages_collab_recipient ON messages(bot_id, recipient, created_at DESC, id DESC) WHERE role IN ('bot_out', 'bot_in')`}},
-	{table: "routine_runs", cols: []schemaColSpec{{"slot_key", "TEXT NOT NULL DEFAULT ''"}, {"harness", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_routine_runs_slot_key ON routine_runs(slot_key)`, `CREATE INDEX IF NOT EXISTS idx_routine_runs_slot_key_status ON routine_runs(slot_key, status)`, `CREATE INDEX IF NOT EXISTS idx_routine_runs_legacy_ts ON routine_runs(id) WHERE LENGTH(started_at) != 30`, `CREATE INDEX IF NOT EXISTS idx_routine_runs_bot_routine_started_asc ON routine_runs(bot_id, routine_id, started_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_routine_runs_bot_started_asc ON routine_runs(bot_id, started_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_routine_runs_bot_routine_started_id ON routine_runs(bot_id, routine_id, started_at DESC, id DESC)`}},
-	{table: "routine_error_acks", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_routine_error_acks_acked_cursor ON routine_error_acks(acked_at ASC, bot_id ASC, routine_id ASC)`}},
-	{table: "bot_tasks", cols: []schemaColSpec{{"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"isolation", "TEXT NOT NULL DEFAULT ''"}, {"worktree_branch", "TEXT NOT NULL DEFAULT ''"}, {"worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"checkpoint_ref", "TEXT NOT NULL DEFAULT ''"}, {"base_ref", "TEXT NOT NULL DEFAULT ''"}, {"ripple_id", "TEXT NOT NULL DEFAULT ''"}, {"alias", "TEXT NOT NULL DEFAULT ''"}, {"role", "TEXT NOT NULL DEFAULT ''"}, {"group_name", "TEXT NOT NULL DEFAULT ''"}, {"last_read_seq", "INTEGER NOT NULL DEFAULT 0"}, {"forked_from", "TEXT NOT NULL DEFAULT ''"}, {"dispatch_seq", "INTEGER NOT NULL DEFAULT 0"}, {"reply_to_bot_id", "TEXT NOT NULL DEFAULT ''"}, {"reply_delivery", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_progress_at", "TEXT NOT NULL DEFAULT ''"}, {"current_action", "TEXT NOT NULL DEFAULT ''"}, {"stalled_at", "TEXT NOT NULL DEFAULT ''"}, {"stall_alert_card_id", "TEXT NOT NULL DEFAULT ''"}, {"recovery_state", "TEXT NOT NULL DEFAULT ''"}, {"recovery_summary", "TEXT NOT NULL DEFAULT ''"}, {"permission_clamp_json", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple ON bot_tasks(ripple_id, created_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple_alias ON bot_tasks(ripple_id, LOWER(alias))`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree ON bot_tasks(bot_id, status) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != ''`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree_refs ON bot_tasks(created_at DESC) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != ''`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_worktree_refs ON bot_tasks(bot_id, created_at DESC) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != ''`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_created_asc ON bot_tasks(bot_id, created_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_status_created_asc ON bot_tasks(bot_id, status, created_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_created_asc ON bot_tasks(created_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_status_created_asc ON bot_tasks(status, created_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree_refs_asc ON bot_tasks(created_at ASC) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != ''`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_worktree_refs_asc ON bot_tasks(bot_id, created_at ASC) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != ''`}},
-	{table: "ripples", cols: []schemaColSpec{{"workdir", "TEXT NOT NULL DEFAULT ''"}, {"device_id", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"repo_root", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"target_worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"setup_cmd", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_ripples_worktree ON ripples(created_at DESC) WHERE target_branch != '' OR target_worktree_path != ''`, `CREATE INDEX IF NOT EXISTS idx_ripples_created_asc ON ripples(created_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_ripples_bot_created_asc ON ripples(bot_id, created_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_ripples_status_created_asc ON ripples(status, created_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_ripples_bot_status_created_asc ON ripples(bot_id, status, created_at ASC)`}},
-	{table: "sessions", cols: []schemaColSpec{{"last_cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_touch_at", "TEXT NOT NULL DEFAULT ''"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"provider", "TEXT NOT NULL DEFAULT ''"}, {"owner_host", "TEXT NOT NULL DEFAULT ''"}, {"parent_session_id", "TEXT NOT NULL DEFAULT ''"}, {"branch_from_msg_uid", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_sessions_bot_status_active ON sessions(bot_id, status, last_active_at DESC)`, `CREATE INDEX IF NOT EXISTS idx_sessions_bot_archived_ended ON sessions(bot_id, (CASE WHEN ended_at != '' THEN ended_at ELSE last_active_at END) DESC, id DESC) WHERE status != 'active'`, `CREATE INDEX IF NOT EXISTS idx_sessions_legacy_ts ON sessions(id) WHERE LENGTH(created_at) != 30 OR LENGTH(last_active_at) != 30 OR (ended_at != '' AND LENGTH(ended_at) != 30)`}},
-	{table: "cache_window_observations", cols: []schemaColSpec{{"bot_id", "TEXT NOT NULL DEFAULT ''"}, {"session_id", "TEXT NOT NULL DEFAULT ''"}, {"rotate_decision", "TEXT NOT NULL DEFAULT ''"}, {"source_key", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_cache_window_obs_bot_created ON cache_window_observations(bot_id, created_at DESC)`, `CREATE INDEX IF NOT EXISTS idx_cache_window_obs_profile_created_id ON cache_window_observations(profile_key, created_at DESC, id DESC)`, `CREATE INDEX IF NOT EXISTS idx_cache_window_obs_source_created_cover ON cache_window_observations(source, created_at DESC, harness, hit)`, `CREATE INDEX IF NOT EXISTS idx_cache_window_obs_source_bot_created ON cache_window_observations(source, bot_id, created_at DESC)`, `CREATE INDEX IF NOT EXISTS idx_cache_window_obs_source_bot_created_cover ON cache_window_observations(source, bot_id, created_at DESC, harness, hit)`, `CREATE UNIQUE INDEX IF NOT EXISTS idx_cache_window_obs_source_key ON cache_window_observations(source_key) WHERE source_key != ''`}}, {table: "context_rotations", cols: []schemaColSpec{{"ttl_source", "TEXT NOT NULL DEFAULT ''"}, {"warm_hit", "INTEGER NOT NULL DEFAULT -1"}, {"recalled_after", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_context_rotations_new_session_created ON context_rotations(new_session_id, created_at DESC)`}},
-	{table: "harness_bindings", cols: []schemaColSpec{{"last_provider", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"host_id", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_projects_digest", "TEXT NOT NULL DEFAULT ''"}, {"focused_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_agents_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_mem_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_platform_digest", "TEXT NOT NULL DEFAULT ''"}, {"last_cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_turn", "INTEGER NOT NULL DEFAULT 0"}, {"last_compact_at", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_after_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"compact_failures", "INTEGER NOT NULL DEFAULT 0"}, {"compact_low_gain", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_harness_bindings_runtime ON harness_bindings(owner_kind, runtime_session_id, updated_at DESC) WHERE runtime_session_id != ''`}}, {table: "memory_docs", cols: []schemaColSpec{{"project_id", "TEXT NOT NULL DEFAULT ''"}, {"explicit", "INTEGER NOT NULL DEFAULT 0"}, {"evidence_count", "INTEGER NOT NULL DEFAULT 0"}, {"last_confirmed_at", "TEXT NOT NULL DEFAULT ''"}, {"meta_v", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_memory_docs_project ON memory_docs(scope, project_id, status)`, `CREATE INDEX IF NOT EXISTS idx_memory_docs_hygiene ON memory_docs(doc_type, scope, bot_id, status, pin)`}},
-	{table: "agent_deliveries", cols: []schemaColSpec{{"priority", "INTEGER NOT NULL DEFAULT 20"}, {"mode", "TEXT NOT NULL DEFAULT 'queue'"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_prio ON agent_deliveries(target_kind, target_id, status, priority, id)`, `CREATE INDEX IF NOT EXISTS idx_agent_deliveries_pending ON agent_deliveries(target_kind, target_id, priority ASC, id ASC) WHERE status = 'pending'`, `CREATE INDEX IF NOT EXISTS idx_agent_deliveries_in_flight ON agent_deliveries(id) WHERE status = 'in_flight'`}},
-	{table: "attachments", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_attachments_sha256_created ON attachments(sha256, created_at DESC)`, `CREATE INDEX IF NOT EXISTS idx_attachments_bot_session_status ON attachments(bot_id, session_id, status, created_at DESC)`}},
-	{table: "inflight_runs", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_inflight_runs_session_status ON inflight_runs(session_id, status)`}},
-	{table: "deferred_wakeups", cols: []schemaColSpec{{"attempt_count", "INTEGER NOT NULL DEFAULT 0"}, {"lease_until", "TEXT NOT NULL DEFAULT ''"}, {"last_error", "TEXT NOT NULL DEFAULT ''"}, {"next_retry_at", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_status_created ON deferred_wakeups(status, created_at ASC, id ASC)`}},
-	{table: "bot_task_events", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_bot_task_events_created ON bot_task_events(created_at)`}},
+	{table: "messages", cols: []schemaColSpec{{"media_json", "TEXT NOT NULL DEFAULT '[]'"}, {"stage_json", "TEXT NOT NULL DEFAULT ''"}, {"card_json", "TEXT NOT NULL DEFAULT ''"}, {"next_steps_json", "TEXT NOT NULL DEFAULT ''"}, {"generation_duration_ms", "INTEGER NOT NULL DEFAULT 0"}, {"client_msg_id", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"steered", "INTEGER NOT NULL DEFAULT 0"}, {"bot_read_at", "TEXT NOT NULL DEFAULT ''"}, {"cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"first_step_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_hit_rate", "REAL NOT NULL DEFAULT -1"}, {"rotation_json", "TEXT NOT NULL DEFAULT ''"}, {"reply_to_json", "TEXT NOT NULL DEFAULT ''"}, {"forwarded_from_json", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "routine_runs", cols: []schemaColSpec{{"slot_key", "TEXT NOT NULL DEFAULT ''"}, {"harness", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "bot_tasks", cols: []schemaColSpec{{"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"isolation", "TEXT NOT NULL DEFAULT ''"}, {"worktree_branch", "TEXT NOT NULL DEFAULT ''"}, {"worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"checkpoint_ref", "TEXT NOT NULL DEFAULT ''"}, {"base_ref", "TEXT NOT NULL DEFAULT ''"}, {"ripple_id", "TEXT NOT NULL DEFAULT ''"}, {"alias", "TEXT NOT NULL DEFAULT ''"}, {"role", "TEXT NOT NULL DEFAULT ''"}, {"group_name", "TEXT NOT NULL DEFAULT ''"}, {"last_read_seq", "INTEGER NOT NULL DEFAULT 0"}, {"forked_from", "TEXT NOT NULL DEFAULT ''"}, {"dispatch_seq", "INTEGER NOT NULL DEFAULT 0"}, {"reply_to_bot_id", "TEXT NOT NULL DEFAULT ''"}, {"reply_delivery", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_progress_at", "TEXT NOT NULL DEFAULT ''"}, {"current_action", "TEXT NOT NULL DEFAULT ''"}, {"stalled_at", "TEXT NOT NULL DEFAULT ''"}, {"stall_alert_card_id", "TEXT NOT NULL DEFAULT ''"}, {"recovery_state", "TEXT NOT NULL DEFAULT ''"}, {"recovery_summary", "TEXT NOT NULL DEFAULT ''"}, {"permission_clamp_json", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "ripples", cols: []schemaColSpec{{"workdir", "TEXT NOT NULL DEFAULT ''"}, {"device_id", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"repo_root", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"target_worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"setup_cmd", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "sessions", cols: []schemaColSpec{{"last_cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_touch_at", "TEXT NOT NULL DEFAULT ''"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"provider", "TEXT NOT NULL DEFAULT ''"}, {"owner_host", "TEXT NOT NULL DEFAULT ''"}, {"parent_session_id", "TEXT NOT NULL DEFAULT ''"}, {"branch_from_msg_uid", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "cache_window_observations", cols: []schemaColSpec{{"bot_id", "TEXT NOT NULL DEFAULT ''"}, {"session_id", "TEXT NOT NULL DEFAULT ''"}, {"rotate_decision", "TEXT NOT NULL DEFAULT ''"}, {"source_key", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "context_rotations", cols: []schemaColSpec{{"ttl_source", "TEXT NOT NULL DEFAULT ''"}, {"warm_hit", "INTEGER NOT NULL DEFAULT -1"}, {"recalled_after", "INTEGER NOT NULL DEFAULT 0"}}},
+	{table: "harness_bindings", cols: []schemaColSpec{{"last_provider", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"host_id", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_projects_digest", "TEXT NOT NULL DEFAULT ''"}, {"focused_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_agents_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_mem_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_platform_digest", "TEXT NOT NULL DEFAULT ''"}, {"last_cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_turn", "INTEGER NOT NULL DEFAULT 0"}, {"last_compact_at", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_after_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"compact_failures", "INTEGER NOT NULL DEFAULT 0"}, {"compact_low_gain", "INTEGER NOT NULL DEFAULT 0"}}},
+	{table: "memory_docs", cols: []schemaColSpec{{"project_id", "TEXT NOT NULL DEFAULT ''"}, {"explicit", "INTEGER NOT NULL DEFAULT 0"}, {"evidence_count", "INTEGER NOT NULL DEFAULT 0"}, {"last_confirmed_at", "TEXT NOT NULL DEFAULT ''"}, {"meta_v", "INTEGER NOT NULL DEFAULT 0"}}},
+	{table: "agent_deliveries", cols: []schemaColSpec{{"priority", "INTEGER NOT NULL DEFAULT 20"}, {"mode", "TEXT NOT NULL DEFAULT 'queue'"}}},
+	{table: "deferred_wakeups", cols: []schemaColSpec{{"attempt_count", "INTEGER NOT NULL DEFAULT 0"}, {"lease_until", "TEXT NOT NULL DEFAULT ''"}, {"last_error", "TEXT NOT NULL DEFAULT ''"}, {"next_retry_at", "TEXT NOT NULL DEFAULT ''"}}},
 	{table: "quota_alert_state", cols: []schemaColSpec{{"burn_fast_sent_at", "TEXT NOT NULL DEFAULT ''"}, {"reset_sent_at", "TEXT NOT NULL DEFAULT ''"}, {"last_observed_at", "TEXT NOT NULL DEFAULT ''"}}},
-	{table: "context_receipts", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_context_receipts_owner_id ON context_receipts(owner_kind, owner_id, id DESC)`, `CREATE INDEX IF NOT EXISTS idx_context_receipts_bot_session_created ON context_receipts(bot_id, session_id, created_at DESC, id DESC)`, `CREATE INDEX IF NOT EXISTS idx_context_receipts_created ON context_receipts(created_at)`}},
-	{table: "turn_outbox", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_turn_outbox_created ON turn_outbox(created_at)`}},
-	{table: "memory_embeddings", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_memory_embeddings_model ON memory_embeddings(model, chunk_id)`}},
-	{table: "session_turn_embeddings", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_session_turn_embed_model_created ON session_turn_embeddings(model, created_at DESC)`}},
-	{table: "pending_task_wakes", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_pending_task_wakes_enqueued ON pending_task_wakes(enqueued_at ASC, bot_id ASC, task_id ASC)`}},
 	{table: "turn_telemetry", cols: []schemaColSpec{
 		{"harness", "TEXT NOT NULL DEFAULT ''"},
 		{"provider", "TEXT NOT NULL DEFAULT ''"},
@@ -1823,15 +1928,17 @@ var schemaMigrations = []struct {
 		{"prompt_var_est_tokens", "INTEGER NOT NULL DEFAULT 0"},
 		{"prompt_noisy", "INTEGER NOT NULL DEFAULT 0"},
 		{"origin_host", "TEXT NOT NULL DEFAULT ''"},
-	}, indexes: []string{
-		`CREATE INDEX IF NOT EXISTS idx_turn_telemetry_created ON turn_telemetry(created_at ASC, session_id ASC, turn ASC)`,
-		`CREATE INDEX IF NOT EXISTS idx_turn_telemetry_bot_created ON turn_telemetry(bot_id, created_at ASC, session_id ASC, turn ASC)`,
-		`CREATE INDEX IF NOT EXISTS idx_turn_telemetry_cold_base ON turn_telemetry(harness, bot_id, created_at DESC) WHERE turn = 1 AND first_step_context_tokens > 0`,
 	}},
 }
 
+// Phase 2: Additive column migrations across all tables in schemaMigrations.
+// Index creation is intentionally deferred to Phase 3 (ensureSchemaIndexes) so
+// every table has its final columns before any index is created.
 func ensureSchemaMigrations(db *sql.DB) error {
 	for _, m := range schemaMigrations {
+		if len(m.cols) == 0 {
+			continue
+		}
 		rows, err := db.Query(`PRAGMA table_info(` + m.table + `)`)
 		if err != nil {
 			return fmt.Errorf("migrate %s: %w", m.table, err)
@@ -1857,11 +1964,6 @@ func ensureSchemaMigrations(db *sql.DB) error {
 				if _, err := db.Exec(`ALTER TABLE ` + m.table + ` ADD COLUMN ` + col.name + ` ` + col.ddl); err != nil {
 					return fmt.Errorf("migrate %s.%s: %w", m.table, col.name, err)
 				}
-			}
-		}
-		for _, idxSQL := range m.indexes {
-			if _, err := db.Exec(idxSQL); err != nil {
-				return fmt.Errorf("migrate %s index: %w", m.table, err)
 			}
 		}
 	}
