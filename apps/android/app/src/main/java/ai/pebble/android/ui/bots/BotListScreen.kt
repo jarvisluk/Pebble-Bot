@@ -4,13 +4,76 @@ import androidx.compose.animation.core.Spring; import androidx.compose.animation
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.IntrinsicSize; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.WindowInsets; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.statusBarsPadding; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items; import androidx.compose.foundation.lazy.rememberLazyListState; import ai.pebble.android.ui.theme.ScrollEdgeDivider; import ai.pebble.android.ui.theme.pebbleFieldColors; import ai.pebble.android.ui.theme.pebbleTopAppBarColors; import ai.pebble.android.ui.theme.scaledIconDp; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.Badge; import androidx.compose.material3.BadgedBox; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.Scaffold; import androidx.compose.material3.Surface; import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.pulltorefresh.PullToRefreshBox; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.input.nestedscroll.NestedScrollConnection; import androidx.compose.ui.input.nestedscroll.NestedScrollSource; import androidx.compose.ui.input.nestedscroll.nestedScroll; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.IntOffset; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import androidx.compose.ui.zIndex; import ai.pebble.android.data.ApkSelfUpdater; import ai.pebble.android.data.BotGroup; import ai.pebble.android.data.BotManualEntry; import ai.pebble.android.data.BotSortMode; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ClientApkUpdateState; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.ResolvedBotItem; import ai.pebble.android.data.ResolvedManualItem; import ai.pebble.android.data.totalRoutineErrors
-import ai.pebble.android.data.formatLastMessagePreview; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.ui.chat.subBotHeaderSummary; import ai.pebble.android.ui.desktop.StageStateOps; import ai.pebble.android.ui.nav.resolveQuickDesktopDestination; import ai.pebble.android.ui.theme.AdaptiveBannerRow; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.BotTagBadge; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.ConfirmAlertDialog; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.pebbleMoodFor; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons; private val BotListPlacementSpring = spring<IntOffset>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
+import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.LinearProgressIndicator; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.Scaffold; import androidx.compose.material3.Surface; import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.pulltorefresh.PullToRefreshBox; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.input.nestedscroll.NestedScrollConnection; import androidx.compose.ui.input.nestedscroll.NestedScrollSource; import androidx.compose.ui.input.nestedscroll.nestedScroll; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.IntOffset; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import androidx.compose.ui.zIndex; import ai.pebble.android.R; import ai.pebble.android.data.ApkSelfUpdater; import ai.pebble.android.data.BotGroup; import ai.pebble.android.data.BotManualEntry; import ai.pebble.android.data.BotSortMode; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ClientApkUpdateState; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.GLOBAL_SEARCH_DEBOUNCE_MS; import ai.pebble.android.data.HistoryHit; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.ResolvedBotItem; import ai.pebble.android.data.ResolvedManualItem; import ai.pebble.android.data.totalRoutineErrors
+import ai.pebble.android.data.formatLastMessagePreview; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.i18n.localizedResString; import ai.pebble.android.ui.chat.ChatSearchStatus; import ai.pebble.android.ui.chat.highlightedExcerpt; import ai.pebble.android.ui.chat.subBotHeaderSummary; import ai.pebble.android.ui.desktop.StageStateOps; import ai.pebble.android.ui.nav.resolveQuickDesktopDestination; import ai.pebble.android.ui.theme.AdaptiveBannerRow; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.BotTagBadge; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.ConfirmAlertDialog; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.pebbleMoodFor; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons; private val BotListPlacementSpring = spring<IntOffset>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable
-fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, onSelectBot: (String) -> Unit, onDeletedBot: (String) -> Unit, onOpenSettings: () -> Unit, onOpenRoutines: () -> Unit = onOpenSettings, onOpenDesktop: (String, String?) -> Unit, onOpenStandaloneDesktop: (String) -> Unit = { onOpenDesktop(it, null) }, onOpenStandaloneDesktopGrid: () -> Unit = {}, onOpenConnect: () -> Unit = {}, onCreateBot: (() -> Unit)? = null) {
+fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, onSelectBot: (String) -> Unit, onSelectGlobalMessage: (String, String) -> Unit = { bid, _ -> onSelectBot(bid) }, onDeletedBot: (String) -> Unit, onOpenSettings: () -> Unit, onOpenRoutines: () -> Unit = onOpenSettings, onOpenDesktop: (String, String?) -> Unit, onOpenStandaloneDesktop: (String) -> Unit = { onOpenDesktop(it, null) }, onOpenStandaloneDesktopGrid: () -> Unit = {}, onOpenConnect: () -> Unit = {}, onCreateBot: (() -> Unit)? = null) {
     val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var query by remember { mutableStateOf("") }; var refreshing by remember { mutableStateOf(false) }; var sortMenuOpen by remember { mutableStateOf(false) }; var desktopMenuOpen by remember { mutableStateOf(false) }; var confirm by remember { mutableStateOf<ConfirmItem?>(null) }; var createGroupOpen by remember { mutableStateOf(false) }; var createGroupForBotId by remember { mutableStateOf<String?>(null) }; var renameGroupTarget by remember { mutableStateOf<BotGroup?>(null) }; var moveBotToGroupId by remember { mutableStateOf<String?>(null) }; var draggingKey by remember { mutableStateOf<String?>(null) }; var dragOffsetY by remember { mutableFloatStateOf(0f) }; var dropTargetGroupId by remember { mutableStateOf<String?>(null) }; var showDelayedConnecting by remember { mutableStateOf(false) }
+    var globalSearchHits by remember { mutableStateOf<List<HistoryHit>>(emptyList()) }
+    var globalSearchStatus by remember { mutableStateOf<ChatSearchStatus>(ChatSearchStatus.Idle) }
+    var globalSearchHasMore by remember { mutableStateOf(false) }
+    var globalSearchNextBefore by remember { mutableStateOf("") }
+    var globalSearchTotal by remember { mutableIntStateOf(0) }
+    var globalSearchLoadingMore by remember { mutableStateOf(false) }
+    val supportsGlobalSearch = store.serverSupportsGlobalSearch
+    LaunchedEffect(query, supportsGlobalSearch, store.isConnected) {
+        val q = query.trim()
+        globalSearchLoadingMore = false
+        if (q.isEmpty() || !supportsGlobalSearch || !store.isConnected) {
+            globalSearchHits = emptyList()
+            globalSearchHasMore = false
+            globalSearchNextBefore = ""
+            globalSearchTotal = 0
+            globalSearchStatus = ChatSearchStatus.Idle
+            return@LaunchedEffect
+        }
+        globalSearchStatus = ChatSearchStatus.Loading
+        delay(GLOBAL_SEARCH_DEBOUNCE_MS)
+        try {
+            val resp = store.searchGlobalMessages(query = q, limit = 20, maxChars = 140)
+            val hits = resp.hits.orEmpty()
+            globalSearchHits = hits
+            globalSearchHasMore = resp.hasMore == true
+            globalSearchNextBefore = resp.nextBefore.orEmpty()
+            globalSearchTotal = resp.total ?: hits.size
+            globalSearchStatus = ChatSearchStatus.Done
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            globalSearchHits = emptyList()
+            globalSearchHasMore = false
+            globalSearchNextBefore = ""
+            globalSearchTotal = 0
+            globalSearchStatus = ChatSearchStatus.Failed
+        }
+    }
+    fun loadMoreGlobalSearch() {
+        val q = query.trim()
+        val before = globalSearchNextBefore.trim()
+        if (globalSearchLoadingMore || !globalSearchHasMore || q.isEmpty() || before.isEmpty() || !supportsGlobalSearch || !store.isConnected) return
+        globalSearchLoadingMore = true
+        scope.launch {
+            try {
+                val resp = store.searchGlobalMessages(query = q, before = before, limit = 20, maxChars = 140)
+                if (query.trim() == q) {
+                    val existingKeys = globalSearchHits.mapTo(HashSet()) { "${it.botId.orEmpty()}:${it.messageId}" }
+                    val added = resp.hits.orEmpty().filter { existingKeys.add("${it.botId.orEmpty()}:${it.messageId}") }
+                    globalSearchHits = globalSearchHits + added
+                    globalSearchHasMore = resp.hasMore == true && added.isNotEmpty()
+                    globalSearchNextBefore = resp.nextBefore.orEmpty()
+                    resp.total?.let { if (it > globalSearchTotal) globalSearchTotal = it }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Keep existing hits visible on pagination error.
+            } finally {
+                globalSearchLoadingMore = false
+            }
+        }
+    }
     LaunchedEffect(store.connState == ConnState.CONNECTING, store.bots.isEmpty()) { if (store.connState != ConnState.CONNECTING) { showDelayedConnecting = false; return@LaunchedEffect }; delay(if (store.bots.isNotEmpty()) 2500L else 800L); if (store.connState == ConnState.CONNECTING) showDelayedConnecting = true }
     val resolved by remember(store) { derivedStateOf { val mode = store.sortMode; val currentBots = store.bots; val timestamps = if (mode == BotSortMode.RECENT) { buildMap<String, String>(currentBots.size) { for (b in currentBots) { store.last[b.id]?.createdAt?.let { put(b.id, it) } } } } else { emptyMap() }; store.botListLayout.resolve(bots = currentBots, lastTimestamps = timestamps, sortMode = mode, query = query) } }; ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null }); if (createGroupOpen) { BotGroupNameDialog(title = store.t("botGroupNew"), placeholder = store.t("botGroupNamePh"), initialValue = "", confirmLabel = store.t("create"), cancelLabel = store.t("cancel"), onDismiss = { createGroupOpen = false; createGroupForBotId = null }, onConfirm = { name -> store.createBotGroup(name, createGroupForBotId); createGroupOpen = false; createGroupForBotId = null }) }
     renameGroupTarget?.let { group -> BotGroupNameDialog(title = store.t("botGroupRename"), placeholder = store.t("botGroupNamePh"), initialValue = group.name, confirmLabel = store.t("save"), cancelLabel = store.t("cancel"), onDismiss = { renameGroupTarget = null }, onConfirm = { name -> store.renameBotGroup(group.id, name); renameGroupTarget = null }) }
@@ -24,17 +87,22 @@ fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, 
         }
     }
     fun handleDragEnd() { val activeKey = draggingKey; val targetGid = dropTargetGroupId; if (activeKey != null && activeKey.startsWith("bot_") && targetGid != null) { store.moveBotToGroup(activeKey.removePrefix("bot_"), targetGid); haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }; draggingKey = null; dragOffsetY = 0f; dropTargetGroupId = null }; fun groupHasAttention(members: List<ResolvedBotItem>): Boolean { if (members.any { it.id in takeoverBotIds || it.id in secretBotIds || it.id in approvalBotIds || it.id in questionBotIds }) return true; if (members.any { subBotHeaderSummary(store.tasks[it.id].orEmpty()).totalLiveCount > 0 }) return true; return members.any { it.bot.isBusy || it.bot.compacting } }
-    fun groupHasUnread(members: List<ResolvedBotItem>): Boolean = members.any { (store.unread[it.id] ?: 0) > 0 }
+    fun groupHasUnread(members: List<ResolvedBotItem>): Boolean = members.any { (store.unread[it.id] ?: 0) > 0 || store.botReadStates[it.id]?.hasUnread == true || it.bot.unreadCount > 0 || it.bot.manualUnread }
     val dismissKeyboardOnScroll = remember(keyboardController) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset { if (source == NestedScrollSource.UserInput && available.y != 0f) { keyboardController?.hide() }; return Offset.Zero }
         }
     }
+    val searchPlaceholder = if (supportsGlobalSearch) localizedResString(store, R.string.search_bots_and_messages) else store.t("searchBot")
+    val searchSectionBotsLabel = localizedResString(store, R.string.search_section_bots)
+    val searchSectionMessagesLabel = localizedResString(store, R.string.search_section_messages)
+    val searchLoadMoreLabel = localizedResString(store, R.string.search_load_more)
+    val searchNoMatchesLabel = localizedResString(store, R.string.search_no_matches)
     @Composable fun SearchBarField(modifier: Modifier = Modifier) { Unit;
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text(text = store.t("searchBot"), color = p.mute, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            placeholder = { Text(text = searchPlaceholder, color = p.mute, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             leadingIcon = { Icon(painter = painterResource(PebbleIcons.Search), contentDescription = null, tint = p.mute, modifier = Modifier.size(scaledIconDp(18.dp))) },
             trailingIcon = if (query.isNotEmpty()) {
                 {
@@ -330,21 +398,99 @@ fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, 
         }
         fun LazyListScope.emitBotRow(itemKey: String, entry: ResolvedBotItem, pinned: Boolean, draggable: Boolean) {
             item(key = itemKey, contentType = "bot_row") {
-                val bot = entry.bot; val isUnread = (store.unread[bot.id] ?: 0) > 0; val parentSelected = !compact && selectedBotId == bot.id; val isDragging = draggingKey == itemKey; BotListRow(store = store, bot = bot, index = entry.rawIndex, selected = parentSelected, pinned = pinned, isUnread = isUnread, hasTakeover = bot.id in takeoverBotIds, hasSecret = bot.id in secretBotIds, hasApproval = bot.id in approvalBotIds, hasQuestion = bot.id in questionBotIds, showDragHandle = draggable, onDragStart = { handleDragStart(itemKey) }, onDragDelta = { delta -> handleDragDelta(itemKey, delta) }, onDragEnd = { handleDragEnd() }, onClick = { onSelectBot(bot.id) }, onTogglePin = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); store.togglePin(bot.id) }, onToggleUnread = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); store.toggleUnread(bot.id) }, onMoveToGroup = { moveBotToGroupId = bot.id }, onDelete = if (store.bots.size > 1 && !bot.isPrimary) { { confirm = ConfirmItem(title = store.t("deleteBotTitle", mapOf("name" to bot.displayName)), message = store.t("deleteBotDesc")) { scope.launch { runCatching { store.deleteBot(bot.id); onDeletedBot(bot.id) } } } } } else null, modifier = Modifier.animateItem(placementSpec = BotListPlacementSpring).zIndex(if (isDragging) 2f else 0f) .graphicsLayer { if (isDragging) { translationY = dragOffsetY; scaleX = 1.02f; scaleY = 1.02f; shadowElevation = 10f } })
+                val bot = entry.bot; val isUnread = (store.unread[bot.id] ?: 0) > 0 || store.botReadStates[bot.id]?.hasUnread == true; val parentSelected = !compact && selectedBotId == bot.id; val isDragging = draggingKey == itemKey; BotListRow(store = store, bot = bot, index = entry.rawIndex, selected = parentSelected, pinned = pinned, isUnread = isUnread, hasTakeover = bot.id in takeoverBotIds, hasSecret = bot.id in secretBotIds, hasApproval = bot.id in approvalBotIds, hasQuestion = bot.id in questionBotIds, showDragHandle = draggable, onDragStart = { handleDragStart(itemKey) }, onDragDelta = { delta -> handleDragDelta(itemKey, delta) }, onDragEnd = { handleDragEnd() }, onClick = { onSelectBot(bot.id) }, onTogglePin = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); store.togglePin(bot.id) }, onToggleUnread = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); store.toggleUnread(bot.id) }, onMoveToGroup = { moveBotToGroupId = bot.id }, onDelete = if (store.bots.size > 1 && !bot.isPrimary) { { confirm = ConfirmItem(title = store.t("deleteBotTitle", mapOf("name" to bot.displayName)), message = store.t("deleteBotDesc")) { scope.launch { runCatching { store.deleteBot(bot.id); onDeletedBot(bot.id) } } } } } else null, modifier = Modifier.animateItem(placementSpec = BotListPlacementSpring).zIndex(if (isDragging) 2f else 0f) .graphicsLayer { if (isDragging) { translationY = dragOffsetY; scaleX = 1.02f; scaleY = 1.02f; shadowElevation = 10f } })
             }
         }
-        if (resolved.isEmpty) {
-            if (query.isNotEmpty() || (!showConnBanner && store.connState != ConnState.CONNECTING)) {
+        val trimmedQuery = query.trim()
+        val hasGlobalSearchSection = resolved.isSearching && supportsGlobalSearch && store.isConnected
+        if (resolved.isSearching) {
+            val matchedBots = resolved.searchResults
+            if (matchedBots.isNotEmpty()) {
+                if (hasGlobalSearchSection) {
+                    item(key = "search_section_bots", contentType = "search_section") {
+                        GlobalSearchSectionHeader(title = searchSectionBotsLabel, count = matchedBots.size)
+                    }
+                }
+                matchedBots.forEach { entry -> emitBotRow(itemKey = "search_${entry.id}", entry = entry, pinned = entry.id in pinnedIdSet, draggable = false) }
+            }
+            if (hasGlobalSearchSection) {
+                item(key = "search_section_messages", contentType = "search_section") {
+                    GlobalSearchSectionHeader(
+                        title = searchSectionMessagesLabel,
+                        count = if (globalSearchStatus == ChatSearchStatus.Done && globalSearchTotal > 0) globalSearchTotal else null,
+                        modifier = Modifier.padding(top = if (matchedBots.isNotEmpty()) 8.dp else 0.dp),
+                    )
+                }
+                if (globalSearchStatus == ChatSearchStatus.Loading) {
+                    item(key = "global_search_loading", contentType = "search_loading") {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                            color = p.text2,
+                            trackColor = p.s1,
+                        )
+                    }
+                } else if (globalSearchStatus == ChatSearchStatus.Failed) {
+                    item(key = "global_search_failed", contentType = "search_status") {
+                        Text(
+                            text = store.t("chatSearchFailed"),
+                            color = p.mute,
+                            fontSize = PebbleFont.secondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        )
+                    }
+                } else if (globalSearchHits.isNotEmpty()) {
+                    globalSearchHits.forEachIndexed { idx, hit ->
+                        val hitBotId = hit.botId.orEmpty().trim()
+                        if (hitBotId.isNotEmpty() && hit.messageId.isNotBlank()) {
+                            item(key = "global_hit_${hitBotId}_${hit.messageId}_$idx", contentType = "global_search_hit") {
+                                GlobalSearchHitRow(
+                                    store = store,
+                                    hit = hit,
+                                    query = trimmedQuery,
+                                    onClick = {
+                                        keyboardController?.hide()
+                                        onSelectGlobalMessage(hitBotId, hit.messageId)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    if (globalSearchHasMore && globalSearchNextBefore.isNotBlank()) {
+                        item(key = "global_search_load_more", contentType = "search_load_more") {
+                            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                                TextButton(
+                                    onClick = ::loadMoreGlobalSearch,
+                                    enabled = !globalSearchLoadingMore,
+                                ) {
+                                    if (globalSearchLoadingMore) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp, color = p.text2)
+                                        Spacer(Modifier.width(8.dp))
+                                    }
+                                    Text(text = searchLoadMoreLabel, color = p.text2, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val showEmptySearch = matchedBots.isEmpty() && (!hasGlobalSearchSection || (globalSearchStatus == ChatSearchStatus.Done && globalSearchHits.isEmpty()))
+            if (showEmptySearch) {
+                item(key = "empty", contentType = "empty") {
+                    Column(modifier = Modifier .fillMaxWidth() .padding(horizontal = 24.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) { Icon(painter = painterResource(PebbleIcons.Search), contentDescription = null, tint = p.mute, modifier = Modifier.size(scaledIconDp(44.dp))); Text(text = if (hasGlobalSearchSection) searchNoMatchesLabel else store.t("noMatchedBots"), color = p.mute, fontSize = PebbleFont.body) }
+                }
+            }
+        } else if (resolved.isEmpty) {
+            if (!showConnBanner && store.connState != ConnState.CONNECTING) {
                 item(key = "empty", contentType = "empty") {
                     val emptyText = when {
-                        query.isNotEmpty() -> store.t("noMatchedBots"); store.connState == ConnState.CONNECTING -> store.t("connectingHost")
+                        store.connState == ConnState.CONNECTING -> store.t("connectingHost")
                         store.connState == ConnState.ERROR -> store.connError.ifEmpty { store.t("connFailed") }
                         else -> store.t("noBotsYet")
                     }
-                    Column(modifier = Modifier .fillMaxWidth() .padding(horizontal = 24.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) { Icon(painter = painterResource(if (query.isEmpty()) PebbleIcons.Chat else PebbleIcons.Search), contentDescription = null, tint = p.mute, modifier = Modifier.size(scaledIconDp(44.dp))); Text(text = emptyText, color = p.mute, fontSize = PebbleFont.body) }
+                    Column(modifier = Modifier .fillMaxWidth() .padding(horizontal = 24.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) { Icon(painter = painterResource(PebbleIcons.Chat), contentDescription = null, tint = p.mute, modifier = Modifier.size(scaledIconDp(44.dp))); Text(text = emptyText, color = p.mute, fontSize = PebbleFont.body) }
                 }
             }
-        } else if (resolved.isSearching) { resolved.searchResults.forEach { entry -> emitBotRow(itemKey = "search_${entry.id}", entry = entry, pinned = entry.id in pinnedIdSet, draggable = false) } } else {
+        } else {
             val canReorderPinned = resolved.pinned.size > 1
             resolved.pinned.forEach { entry -> emitBotRow(itemKey = "pinned_${entry.id}", entry = entry, pinned = true, draggable = canReorderPinned) }
             if (resolved.showPinnedDivider) { item(key = "pinned_divider", contentType = "pinned_divider") { BotListPinnedDivider(modifier = Modifier.animateItem(placementSpec = BotListPlacementSpring)) } }
@@ -407,7 +553,7 @@ internal fun deriveBotRowLiveSummary(liveTurn: ai.pebble.android.data.LiveTurn?)
     BotRowLiveSummary(lastTool = liveTurn?.lastTool.orEmpty(), interimKind = liveTurn?.interimKind)
 @OptIn(ExperimentalFoundationApi::class) @Composable
 private fun BotListRow(store: PebbleStore, bot: BotStatus, index: Int, selected: Boolean, pinned: Boolean, isUnread: Boolean, hasTakeover: Boolean, hasSecret: Boolean, hasApproval: Boolean, hasQuestion: Boolean, showDragHandle: Boolean, onDragStart: () -> Unit, onDragDelta: (Float) -> Unit, onDragEnd: () -> Unit, onClick: () -> Unit, onTogglePin: () -> Unit, onToggleUnread: () -> Unit, onMoveToGroup: () -> Unit, onDelete: (() -> Unit)?, modifier: Modifier = Modifier) { Unit;
-    val p = LocalPalette.current; var menuOpen by remember { mutableStateOf(false) }; val lastMsg = store.last[bot.id]; val unreadCount = store.unread[bot.id] ?: 0; val tool = store.tools[bot.id].orEmpty(); val liveRowSummary by remember(store, bot.id) { derivedStateOf { deriveBotRowLiveSummary(store.liveTurns[bot.id]) } }; val liveLastTool = liveRowSummary.lastTool; val activeTool = liveLastTool.ifEmpty { tool }; val waitingHuman = hasTakeover || hasSecret || hasApproval || hasQuestion; val botTasks = store.tasks[bot.id]; val subSummary = remember(botTasks) { subBotHeaderSummary(botTasks.orEmpty()) }; val hasLiveSub = subSummary.totalLiveCount > 0; val mainWorking = bot.isBusy || bot.compacting; val avatarMood = when { waitingHuman -> "wait"; mainWorking -> pebbleMoodFor(activeTool, liveRowSummary.interimKind, false); else -> "" }
+    val p = LocalPalette.current; var menuOpen by remember { mutableStateOf(false) }; val lastMsg = store.last[bot.id]; val readState = store.botReadStates[bot.id]; val unreadCount = if (store.serverSupportsReadSync) (readState?.unreadCount ?: bot.unreadCount) else (store.unread[bot.id] ?: 0); val manualUnreadOnly = store.serverSupportsReadSync && unreadCount == 0 && (readState?.manualUnread == true || bot.manualUnread); val tool = store.tools[bot.id].orEmpty(); val liveRowSummary by remember(store, bot.id) { derivedStateOf { deriveBotRowLiveSummary(store.liveTurns[bot.id]) } }; val liveLastTool = liveRowSummary.lastTool; val activeTool = liveLastTool.ifEmpty { tool }; val waitingHuman = hasTakeover || hasSecret || hasApproval || hasQuestion; val botTasks = store.tasks[bot.id]; val subSummary = remember(botTasks) { subBotHeaderSummary(botTasks.orEmpty()) }; val hasLiveSub = subSummary.totalLiveCount > 0; val mainWorking = bot.isBusy || bot.compacting; val avatarMood = when { waitingHuman -> "wait"; mainWorking -> pebbleMoodFor(activeTool, liveRowSummary.interimKind, false); else -> "" }
     val pendingWakeupCount = store.pendingWakeupCountFor("bot", bot.id, fallback = bot.pendingWakeups)
     val previewColor = when {
         waitingHuman || mainWorking || hasLiveSub -> p.busyInk; bot.routineErrorCount > 0 -> p.danger
@@ -442,7 +588,7 @@ private fun BotListRow(store: PebbleStore, bot: BotStatus, index: Int, selected:
             BotAvatar(id = bot.id, size = 40.dp, index = index, avatar = bot.avatar, color = bot.color, busy = mainWorking, mood = avatarMood, subBotBusyCount = subSummary.totalLiveCount, subBotWaiting = subSummary.blockedCount > 0)
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit;
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) { Text(text = bot.displayName, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)); if (bot.trimmedTag.isNotEmpty()) { BotTagBadge(tag = bot.trimmedTag, onSelected = selected) } }; Text(text = shortTime, color = p.mute, fontSize = PebbleFont.caption, style = TextStyle(fontFeatureSettings = "tnum"), maxLines = 1) }
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Text(text = preview, color = previewColor, fontSize = PebbleFont.secondary, maxLines = if (largeFont) 2 else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)); if (unreadCount > 0) { val badgeText = if (unreadCount > 99) "99+" else unreadCount.toString(); val unreadDesc = "${store.t("unreadMessages")}, $unreadCount"; Badge(containerColor = p.danger, contentColor = Color.White, modifier = Modifier.semantics { contentDescription = unreadDesc }) { Text(text = badgeText, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"), maxLines = 1) } } }
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Text(text = preview, color = previewColor, fontSize = PebbleFont.secondary, maxLines = if (largeFont) 2 else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)); if (unreadCount > 0) { val badgeText = if (unreadCount > 99) "99+" else unreadCount.toString(); val unreadDesc = "${store.t("unreadMessages")}, $unreadCount"; Badge(containerColor = p.danger, contentColor = Color.White, modifier = Modifier.semantics { contentDescription = unreadDesc }) { Text(text = badgeText, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"), maxLines = 1) } } else if (manualUnreadOnly) { val unreadDesc = store.t("unreadMessages"); Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(p.danger).semantics { contentDescription = unreadDesc }) } }
             }
             if (showDragHandle) { BotDragHandle(contentDescription = store.t("sortManual"), onDragStart = onDragStart, onDragDelta = onDragDelta, onDragEnd = onDragEnd) }
         }
@@ -450,6 +596,103 @@ private fun BotListRow(store: PebbleStore, bot: BotStatus, index: Int, selected:
             DropdownMenu(expanded = true, onDismissRequest = { menuOpen = false }, containerColor = p.card) {
                 DropdownMenuItem(text = { Text(store.t(if (pinned) "unpinBot" else "pinBot"), color = p.text) }, leadingIcon = { Icon(painterResource(PebbleIcons.PushPin), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp)) }, onClick = { menuOpen = false; onTogglePin() }); DropdownMenuItem(text = { Text(store.t(if (isUnread) "markRead" else "markUnread"), color = p.text) }, leadingIcon = { Icon(painterResource(if (isUnread) PebbleIcons.MarkEmailRead else PebbleIcons.MarkEmailUnread), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp)) }, onClick = { menuOpen = false; onToggleUnread() }); DropdownMenuItem(text = { Text(store.t("botGroupMoveTo"), color = p.text) }, leadingIcon = { Icon(painterResource(PebbleIcons.Folder), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp)) }, onClick = { menuOpen = false; onMoveToGroup() }); if (onDelete != null) { HorizontalDivider(color = p.s2); DropdownMenuItem(text = { Text(store.t("delete"), color = p.danger) }, leadingIcon = { Icon(painterResource(PebbleIcons.DeleteOutline), contentDescription = null, tint = p.danger, modifier = Modifier.size(18.dp)) }, onClick = { menuOpen = false; onDelete() }) }
             }
+        }
+    }
+}
+@Composable
+private fun GlobalSearchSectionHeader(title: String, count: Int? = null, modifier: Modifier = Modifier) {
+    val p = LocalPalette.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = title,
+            color = p.mute,
+            fontSize = PebbleFont.caption,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (count != null && count > 0) {
+            Text(
+                text = count.toString(),
+                color = p.mute,
+                fontSize = PebbleFont.caption,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+            )
+        }
+    }
+}
+@Composable
+private fun GlobalSearchHitRow(
+    store: PebbleStore,
+    hit: HistoryHit,
+    query: String,
+    onClick: () -> Unit,
+) {
+    val p = LocalPalette.current
+    val hitBotId = hit.botId.orEmpty().trim()
+    val botIdx = store.botIndexOf(hitBotId)
+    val bot = store.bots.getOrNull(botIdx)
+    val botName = bot?.displayName ?: hitBotId
+    val time = remember(hit.createdAt, store.langRevision) { formatShortTime(hit.createdAt) }
+    val excerpt = remember(hit.excerpt, query, p) { highlightedExcerpt(hit.excerpt.orEmpty(), query, p) }
+    val senderSuffix = if (hit.role == "user") " · ${store.t("chatSearchYou")}" else ""
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .testTag("global.search.hit.${hitBotId}.${hit.messageId}")
+            .clip(PebbleDimens.rowShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        BotAvatar(
+            id = hitBotId,
+            size = 32.dp,
+            index = botIdx.coerceAtLeast(0),
+            avatar = bot?.avatar,
+            color = bot?.color,
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "$botName$senderSuffix",
+                    color = p.text,
+                    fontSize = PebbleFont.secondary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (time.isNotEmpty()) {
+                    Text(
+                        text = time,
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                    )
+                }
+            }
+            Text(
+                text = excerpt,
+                color = p.text2,
+                fontSize = PebbleFont.secondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

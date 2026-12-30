@@ -50,4 +50,13 @@
     <string name="desk_stats_hud">Stats HUD</string>
     <string name="desk_info_rtt">Latency</string>
     <string name="desk_accessory_bar">Function Key Bar</string>
+    <string name="chat_unread_divider">Unread messages</string>
+    <string name="chat_loading_older">Loading earlier messages…</string>
+    <string name="chat_loading_newer">Loading newer messages…</string>
+    <string name="chat_message_not_found">Message not found in history</string>
+    <string name="search_bots_and_messages">Search bots and messages</string>
+    <string name="search_section_bots">Bots</string>
+    <string name="search_section_messages">Messages</string>
+    <string name="search_load_more">Load more</string>
+    <string name="search_no_matches">No matching bots or messages</string>
 </resources>

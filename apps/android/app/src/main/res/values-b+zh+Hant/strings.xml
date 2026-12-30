@@ -50,4 +50,13 @@
     <string name="desk_stats_hud">效能浮窗</string>
     <string name="desk_info_rtt">延遲</string>
     <string name="desk_accessory_bar">功能鍵列</string>
+    <string name="chat_unread_divider">以下為未讀訊息</string>
+    <string name="chat_loading_older">正在載入更早訊息…</string>
+    <string name="chat_loading_newer">正在載入後續訊息…</string>
+    <string name="chat_message_not_found">未在歷史記錄中找到該訊息</string>
+    <string name="search_bots_and_messages">搜尋機器人與聊天記錄</string>
+    <string name="search_section_bots">機器人</string>
+    <string name="search_section_messages">聊天記錄</string>
+    <string name="search_load_more">載入更多</string>
+    <string name="search_no_matches">找不到符合的機器人或聊天記錄</string>
 </resources>

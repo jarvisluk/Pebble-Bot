@@ -79,7 +79,8 @@ internal fun PebbleStore.startStreamImpl(url: String, tok: String) {
         scope = scope,
         base = url,
         token = tok,
-        onStatus = { ok -> if (seq != connSeq) return@start; if (!ok) { sseGen += 1; invalidateSyncedMessages() }; online = ok },
+        clientId = presenceClientId,
+        onStatus = { ok -> if (seq != connSeq) return@start; if (!ok) { sseGen += 1; invalidateSyncedMessages() }; online = ok; if (ok) { syncPresenceImpl(force = true) } },
         onUnauthorized = { err ->
             if (seq != connSeq) return@start
             sseGen += 1
@@ -378,8 +379,12 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                 bots = nextBots
             }
         }
+        "bot_read" -> {
+            val payload = runCatching { HubJson.decodeFromJsonElement<BotReadPayload>(p) }.getOrNull() ?: return
+            applyBotReadEvent(payload)
+        }
         "bot_status" -> {
-            val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; val wasBusy = botById(st.id)?.isBusy == true; resolveBotOutboxFromQueuedItems(st.id, st.queuedItems); upsertBot(st); val wk = wakeupKey("bot", st.id); val nextWakeups = filterPendingWakeups(st.pendingWakeups); if (wakeups[wk] != nextWakeups) wakeups[wk] = nextWakeups
+            val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; val wasBusy = botById(st.id)?.isBusy == true; resolveBotOutboxFromQueuedItems(st.id, st.queuedItems); upsertBot(st); syncUnreadFromSingleBotStatus(st); val wk = wakeupKey("bot", st.id); val nextWakeups = filterPendingWakeups(st.pendingWakeups); if (wakeups[wk] != nextWakeups) wakeups[wk] = nextWakeups
             if (st.isBusy && !st.compacting) {
                 liveTurnHandoffJobs.remove(st.id)?.cancel()
                 activeBusyBots.add(st.id); cloneActivity.setMainBusy(st.id, true)

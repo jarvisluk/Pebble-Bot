@@ -45,7 +45,7 @@ internal fun ChatSearchTopBar(store: PebbleStore, query: String, onQueryChange: 
         },
     )
 }
-@Composable internal fun ChatSearchResults(store: PebbleStore, botName: String, query: String, status: ChatSearchStatus, hits: List<ChatSearchHit>, current: Int, onSelect: (Int) -> Unit) {
+@Composable internal fun ChatSearchResults(store: PebbleStore, botName: String, query: String, status: ChatSearchStatus, hits: List<ChatSearchHit>, current: Int, allowRemoteJump: Boolean = false, onSelect: (Int) -> Unit) {
     val p = LocalPalette.current
     Surface(color = p.page, modifier = Modifier.fillMaxSize()) { Unit;
         Column(modifier = Modifier.fillMaxSize()) { Unit;
@@ -55,12 +55,13 @@ internal fun ChatSearchTopBar(store: PebbleStore, query: String, onQueryChange: 
                 status == ChatSearchStatus.Done && hits.isEmpty() -> store.t("chatSearchNoResults")
                 else -> null
             }
-            if (message != null) { Box(modifier = Modifier .fillMaxWidth() .padding(top = 48.dp, start = 24.dp, end = 24.dp), contentAlignment = Alignment.Center) { Text(message, color = p.mute, fontSize = PebbleFont.body) } } else { val resultsListState = rememberLazyListState(); LaunchedEffect(query) { if (resultsListState.firstVisibleItemIndex != 0 || resultsListState.firstVisibleItemScrollOffset != 0) { resultsListState.scrollToItem(0) } }; LazyColumn(state = resultsListState, modifier = Modifier.fillMaxSize()) { itemsIndexed(hits, key = { i, h -> "${h.hit.messageId}_$i" }, contentType = { _, _ -> "search_hit" }) { i, h -> ChatSearchResultRow(store = store, botName = botName, query = query, hit = h, selected = i == current, onClick = { onSelect(i) }); HorizontalDivider(thickness = 0.5.dp, color = p.s2) } } }
+            if (message != null) { Box(modifier = Modifier .fillMaxWidth() .padding(top = 48.dp, start = 24.dp, end = 24.dp), contentAlignment = Alignment.Center) { Text(message, color = p.mute, fontSize = PebbleFont.body) } } else { val resultsListState = rememberLazyListState(); LaunchedEffect(query) { if (resultsListState.firstVisibleItemIndex != 0 || resultsListState.firstVisibleItemScrollOffset != 0) { resultsListState.scrollToItem(0) } }; LazyColumn(state = resultsListState, modifier = Modifier.fillMaxSize()) { itemsIndexed(hits, key = { i, h -> "${h.hit.messageId}_$i" }, contentType = { _, _ -> "search_hit" }) { i, h -> ChatSearchResultRow(store = store, botName = botName, query = query, hit = h, selected = i == current, allowRemoteJump = allowRemoteJump, onClick = { onSelect(i) }); HorizontalDivider(thickness = 0.5.dp, color = p.s2) } } }
         }
     }
 }
-@Composable private fun ChatSearchResultRow(store: PebbleStore, botName: String, query: String, hit: ChatSearchHit, selected: Boolean, onClick: () -> Unit) {
+@Composable private fun ChatSearchResultRow(store: PebbleStore, botName: String, query: String, hit: ChatSearchHit, selected: Boolean, allowRemoteJump: Boolean = false, onClick: () -> Unit) {
     val p = LocalPalette.current; val h = hit.hit
+    val canJump = hit.loaded || allowRemoteJump
     val sender = when {
         h.role == "user" -> store.t("chatSearchYou")
         else -> searchHitPeerId(h)?.let { peer -> store.bots.firstOrNull { it.id == peer }?.displayName ?: peer } ?: botName
@@ -68,11 +69,11 @@ internal fun ChatSearchTopBar(store: PebbleStore, query: String, onQueryChange: 
     val time = formatShortTime(h.createdAt); val excerpt = remember(h.excerpt, query, p) { highlightedExcerpt(h.excerpt.orEmpty(), query, p) }
     ListItem(
         headlineContent = { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Text(text = sender, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)); if (time.isNotEmpty()) { Text("\u00b7 $time", color = p.mute, fontSize = PebbleFont.caption, maxLines = 1) } } },
-        supportingContent = { Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { Text(text = excerpt, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis); if (!hit.loaded) { Text(store.t("chatSearchNotLoaded"), color = p.mute, fontSize = PebbleFont.caption, maxLines = 1) } } },
+        supportingContent = { Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { Text(text = excerpt, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis); if (!canJump) { Text(store.t("chatSearchNotLoaded"), color = p.mute, fontSize = PebbleFont.caption, maxLines = 1) } } },
         colors = ListItemDefaults.colors(containerColor = if (selected) p.sel else p.page),
         modifier = Modifier.fillMaxWidth()
-            .then(if (hit.loaded) Modifier.clickable(onClick = onClick) else Modifier.alpha(0.6f)),
+            .then(if (canJump) Modifier.clickable(onClick = onClick) else Modifier.alpha(0.6f)),
     )
 }
-private fun highlightedExcerpt(text: String, query: String, p: PebblePalette): AnnotatedString { val ranges = highlightRanges(text, query); if (ranges.isEmpty()) return AnnotatedString(text); return buildAnnotatedString { append(text); for (r in ranges) { addStyle(SpanStyle(color = p.text, fontWeight = FontWeight.SemiBold, background = p.sel), r.first, r.last + 1) } } }; @Composable internal fun JumpToLatestButton(store: PebbleStore, visible: Boolean, count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) { AnimatedVisibility(visible = visible, enter = fadeIn() + scaleIn(initialScale = 0.85f) + slideInVertically { it / 2 }, exit = fadeOut() + scaleOut(targetScale = 0.85f) + slideOutVertically { it / 2 }, modifier = modifier) { JumpToLatestFab(store = store, count = count, onClick = onClick) } }
+internal fun highlightedExcerpt(text: String, query: String, p: PebblePalette): AnnotatedString { val ranges = highlightRanges(text, query); if (ranges.isEmpty()) return AnnotatedString(text); return buildAnnotatedString { append(text); for (r in ranges) { addStyle(SpanStyle(color = p.text, fontWeight = FontWeight.SemiBold, background = p.sel), r.first, r.last + 1) } } }; @Composable internal fun JumpToLatestButton(store: PebbleStore, visible: Boolean, count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) { AnimatedVisibility(visible = visible, enter = fadeIn() + scaleIn(initialScale = 0.85f) + slideInVertically { it / 2 }, exit = fadeOut() + scaleOut(targetScale = 0.85f) + slideOutVertically { it / 2 }, modifier = modifier) { JumpToLatestFab(store = store, count = count, onClick = onClick) } }
 @Composable private fun JumpToLatestFab(store: PebbleStore, count: Int, onClick: () -> Unit) { val p = LocalPalette.current; val label = if (count > 0) store.t("jumpToLatestNew", mapOf("count" to count)) else store.t("jumpToLatest"); BadgedBox(modifier = Modifier.padding(top = 6.dp, end = 6.dp), badge = { if (count > 0) { Badge(containerColor = p.danger, contentColor = Color.White) { Text(jumpBadgeLabel(count), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } } }) { SmallFloatingActionButton(onClick = onClick, containerColor = p.card, contentColor = p.text, modifier = Modifier.semantics { contentDescription = label }) { Icon(painterResource(PebbleIcons.ArrowDownward), contentDescription = null) } } }
