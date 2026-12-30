@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react'; import type React from 'react'; import type { ActiveDesktopTarget, BotDetail, BotStatus, BotTask, BotTaskEvent, CacheProbeJob, ChatMessage, ComposerPrediction, DeferredWakeup, LocalEmbedStatus, LocalEmbedStatusEvent, NodeInfo, PendingApproval, PendingQuestion, PendingSecretRequest, Ripple, RipplePost, RoutineRun, ScreenState, SettingsData, StageOpenEvent, TakeoverRequest, UpdateStatus } from '../types'; import { checkAuthStatus, withProtocolQuery } from '../lib/api'; import { chatOutboxStore } from '../lib/chatOutbox'; import { applyComposerPredictionEvent, clearStaleComposerPredictionOnMessage } from '../lib/composerPrediction'; import { liveTurnHasOutput } from '../lib/chatTimeline'; import { applyContextRotationToSession } from '../lib/contextStats'; import { diagLogger } from '../lib/diagnosticsLogger'; import { advanceEventSeqCursor, appendBoundedTaskChunk, appendBoundedTaskLiveEvent, mergeMessageUpdate, nextSseReconnectDelayMs, parseSseEventSeq, upsertIncomingMessage } from '../lib/hubSync'; import { isAgentReplyShadowedByAssistant, messageTurnKey } from '../lib/messagePreview'; import { applyToolUseEvent, applyTurnChunkBatch, applyTurnPlanEvent, applyTurnSteeredEvent, clearLiveTurn, mergeLiveTurnFromStatus, type LiveTurnFromStatus, type ToolUsePayload, type TurnChunkPayload, type TurnPlanPayload, type TurnSteeredPayload } from '../lib/liveTurn'; import { liveTurnStore } from '../lib/liveTurnStore'; import { isTaskTerminal, upsertRippleList, upsertTaskList } from '../lib/tasks'; const AUTH_PROBE_COOLDOWN_MS = 3000;
+import { useCallback, useEffect, useRef } from 'react'; import type React from 'react'; import type { ActiveDesktopTarget, BotDetail, BotStatus, BotTask, BotTaskEvent, CacheProbeJob, ChatMessage, ComposerPrediction, DeferredWakeup, LocalEmbedStatus, LocalEmbedStatusEvent, NodeInfo, PendingApproval, PendingQuestion, PendingSecretRequest, Ripple, RipplePost, RoutineRun, ScreenState, SettingsData, StageOpenEvent, TakeoverRequest, UpdateStatus } from '../types'; import { checkAuthStatus, withProtocolQuery } from '../lib/api'; import { chatOutboxStore } from '../lib/chatOutbox'; import { applyComposerPredictionEvent, clearStaleComposerPredictionOnMessage } from '../lib/composerPrediction'; import { liveTurnHasOutput } from '../lib/chatTimeline'; import { applyContextRotationToSession } from '../lib/contextStats'; import { diagLogger } from '../lib/diagnosticsLogger'; import { advanceEventSeqCursor, appendBoundedTaskChunk, appendBoundedTaskLiveEvent, hasDurableReplyForLiveTurn, mergeMessageUpdate, nextSseReconnectDelayMs, parseSseEventSeq, upsertIncomingMessage } from '../lib/hubSync'; import { isAgentReplyShadowedByAssistant, messageTurnKey } from '../lib/messagePreview'; import { applyToolUseEvent, applyTurnChunkBatch, applyTurnPlanEvent, applyTurnSteeredEvent, clearLiveTurn, mergeLiveTurnFromStatus, type LiveTurnFromStatus, type ToolUsePayload, type TurnChunkPayload, type TurnPlanPayload, type TurnSteeredPayload } from '../lib/liveTurn'; import { liveTurnStore } from '../lib/liveTurnStore'; import { isTaskTerminal, upsertRippleList, upsertTaskList } from '../lib/tasks'; const AUTH_PROBE_COOLDOWN_MS = 3000;
 const RESYNC_COOLDOWN_MS = 1500;
 const SYNC_MERGED_SETTINGS_COOLDOWN_MS = 1000;
 const CHUNK_LEADING_WINDOW_MS = 16;
@@ -197,20 +197,7 @@ export function useHubEvents(opts: UseHubEventsOpts) {
           // Cross-node atomic end-of-turn handoff: if durable assistant/agent_reply for this turn
           // has not yet arrived, hold liveTurn briefly so the bubble never flashes blank.
           const msgsList = cur.msgsMapRef?.current[st.id];
-          let hasDurableReply = false;
-          if (msgsList) {
-            for (let i = msgsList.length - 1; i >= 0; i -= 1) {
-              const m = msgsList[i];
-              if (
-                (m.role === 'assistant' || m.role === 'agent_reply') &&
-                (!activeLt.turn || !m.turn || m.turn === activeLt.turn) &&
-                (!activeLt.sessionId || !m.sessionId || m.sessionId === activeLt.sessionId)
-              ) {
-                hasDurableReply = true;
-                break;
-              }
-            }
-          }
+          const hasDurableReply = hasDurableReplyForLiveTurn(msgsList, activeLt);
           if (!hasDurableReply) {
             const heldTurnId = activeLt.turnId;
             cancelLiveTurnHandoff(st.id);

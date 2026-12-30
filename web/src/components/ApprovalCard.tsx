@@ -23,7 +23,7 @@ interface ApprovalCardProps {
   ) => Promise<void>;
 }
 
-export const ApprovalCard: React.FC<ApprovalCardProps> = ({ approval, lang, onReply }) => {
+const ApprovalCardInner: React.FC<ApprovalCardProps> = ({ approval, lang, onReply }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -169,3 +169,5 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ approval, lang, onRe
     </div>
   );
 };
+
+export const ApprovalCard = React.memo(ApprovalCardInner);

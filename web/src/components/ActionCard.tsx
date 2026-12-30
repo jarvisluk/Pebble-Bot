@@ -45,7 +45,7 @@ function actionBtnClass(act: ChatCardAction): string {
   }
 }
 
-export const ActionCard: React.FC<ActionCardProps> = ({
+const ActionCardInner: React.FC<ActionCardProps> = ({
   card,
   lang,
   activeBotId,
@@ -303,3 +303,5 @@ export const ActionCard: React.FC<ActionCardProps> = ({
     </div>
   );
 };
+
+export const ActionCard = React.memo(ActionCardInner);

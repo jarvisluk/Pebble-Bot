@@ -741,3 +741,31 @@ export function extractBoundedChunkDelta(prevChunk: string, nextChunk: string): 
 export function extractPersistedTurnChunks(events: BotTaskEvent[]): string { let lastAssistantIdx = -1; for (let i = events.length - 1; i >= 0; i--) { const ev = events[i]; if (ev.eventType === 'message' && typeof ev.payload === 'object' && ev.payload !== null && (ev.payload as Record<string, unknown>).role === 'assistant') { lastAssistantIdx = i; break; } } let text = ''; for (let i = lastAssistantIdx + 1; i < events.length; i++) { const ev = events[i]; if (ev.eventType === 'chunk' && typeof ev.payload === 'object' && ev.payload !== null) { const c = (ev.payload as Record<string, unknown>).chunk; if (typeof c === 'string') text += c; } } return text; }
 export function reconcileLiveTailWithPersisted(liveTail: string, persistedChunks: string, clearIfDisjoint: boolean): string { if (!liveTail || !persistedChunks) return liveTail; if (liveTail.startsWith(persistedChunks)) { return liveTail.slice(persistedChunks.length); } const overlap = findLongestSuffixPrefixOverlap(persistedChunks, liveTail); if (overlap > 0) { return liveTail.slice(overlap); } return clearIfDisjoint ? '' : liveTail; } export function parseSseEventSeq(rawId: unknown): number { if (typeof rawId === 'number') { return Number.isSafeInteger(rawId) && rawId >= 0 ? rawId : Number.NaN; } if (typeof rawId !== 'string') return Number.NaN; const trimmed = rawId.trim(); if (!trimmed) return Number.NaN; const sep = trimmed.indexOf(':'); if (sep === 0) return Number.NaN; const seqPart = sep > 0 ? trimmed.slice(sep + 1) : trimmed; if (!DIGITS_ONLY_RE.test(seqPart)) return Number.NaN; const parsed = Number(seqPart); return Number.isSafeInteger(parsed) ? parsed : Number.NaN; }
 export function advanceEventSeqCursor(prevSeq: number, rawId: unknown): { nextCursor: number; regressed: boolean; } { const seq = parseSseEventSeq(rawId); if (!Number.isFinite(seq) || seq <= 0) { return { nextCursor: prevSeq, regressed: false }; } if (prevSeq > 0 && seq < prevSeq) { return { nextCursor: seq, regressed: true }; } if (seq > prevSeq) { return { nextCursor: seq, regressed: false }; } return { nextCursor: prevSeq, regressed: false }; }
+
+export function hasDurableReplyForLiveTurn(
+  msgsList: ReadonlyArray<ChatMessage> | undefined,
+  activeLt: { turn?: number; sessionId?: string; afterMessageId?: string } | undefined | null,
+): boolean {
+  if (!msgsList || msgsList.length === 0 || !activeLt) return false;
+  const afterId = activeLt.afterMessageId || '';
+  const ltTurn = activeLt.turn || 0;
+  const ltSid = activeLt.sessionId || '';
+  for (let i = msgsList.length - 1; i >= 0; i -= 1) {
+    const m = msgsList[i];
+    if (!m) continue;
+    if (afterId && m.id === afterId) return false;
+    if (m.role === 'context_rotation') return false;
+    const sameOrUnscopedSession = !ltSid || !m.sessionId || m.sessionId === ltSid;
+    if (ltTurn > 0 && m.turn && m.turn > 0 && m.turn < ltTurn && sameOrUnscopedSession) {
+      return false;
+    }
+    if (
+      (m.role === 'assistant' || m.role === 'agent_reply') &&
+      (!ltTurn || !m.turn || m.turn === ltTurn) &&
+      sameOrUnscopedSession
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
