@@ -111,7 +111,7 @@ internal fun WakeupSheet(
                 val botTasks = store.tasks[b.id].orEmpty()
                 for (tk in botTasks) {
                     if (targetKind == "task" && tk.id == targetId) continue
-                    if (!tk.isActive) continue
+                    if (!tk.isActive || tk.isCrossBotCollab) continue
                     val taskLabel = tk.alias?.trim()?.takeIf { it.isNotEmpty() }?.let {
                         if (it.startsWith("@")) it else "@$it"
                     } ?: tk.displayTitle.ifBlank { tk.id }

@@ -13,7 +13,7 @@ internal fun StageNewTabView(store: PebbleStore, botId: String, canUseFiles: Boo
     suspend fun reloadIntranet(force: Boolean) { if (!store.isConnected || onOpenBrowser == null) return; loadingServices = true; runCatching { store.fetchIntranetServices(force = force) }.getOrNull()?.let { res -> discoveredServices = res.services.orEmpty(); hiddenPorts = res.hiddenPorts.orEmpty() }; loadingServices = false }
     LaunchedEffect(store.isConnected, botId) { reloadIntranet(force = false) }
     val deviceChoices = remember(store.clusterStatus, store.nodes, store.desktopTargets, discoveredServices, store.langRevision) { val out = ArrayList<IntranetDeviceChoice>(); val seen = HashSet<String>(); fun add(rawTarget: String, rawLabel: String?) { val norm = store.normalizeDeviceTargetForIntranet(rawTarget); if (norm.isEmpty() || !seen.add(norm)) return; val lbl = rawLabel?.trim()?.takeIf { it.isNotEmpty() } ?: store.deviceDisplayNameForIntranet(norm); out.add(IntranetDeviceChoice(norm, lbl)) }; store.clusterStatus?.hosts.orEmpty().forEach { h -> add("host:${h.hostId}", h.name) }; store.nodes.forEach { n -> add(n.id, n.name) }; discoveredServices.forEach { s -> add(s.target, s.deviceName) }; if (out.isEmpty()) { add(store.effectiveSelfDesktopTarget, store.effectiveSelfDeviceName) }; out }
-    val allTasks = store.tasks[botId].orEmpty()
+    val allTasks = store.tasks[botId].orEmpty().filterNot { it.isCrossBotCollab }
     val (orderedTasks, activeTasksCount) = remember(allTasks) {
         val active = ArrayList<BotTask>()
         val terminal = ArrayList<BotTask>()

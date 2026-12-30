@@ -6,6 +6,7 @@ function isoMsOrZero(iso?: string): number {
   return Number.isNaN(ms) ? 0 : ms;
 }
 
+export function isCrossBotTask(task?: Pick<BotTask, 'replyToBotId'> | null): boolean { const raw = task?.replyToBotId; return Boolean(raw && raw.trim() !== ''); }
 export function isTaskTerminal(status?: string): boolean { return status === 'completed' || status === 'failed' || status === 'cancelled'; } export function isTaskWaiting(status?: string): boolean { return (status === 'waiting_approval' || status === 'waiting_question' || status === 'waiting_secret' || status === 'waiting_takeover' || status === 'waiting_confirm'); } export function isTaskActive(status?: string): boolean { return !isTaskTerminal(status); } export function isTaskStalled(task?: Pick<BotTask, 'status' | 'stalledAt'> | null): boolean { return Boolean(task && task.status === 'running' && task.stalledAt && task.stalledAt.trim() !== ''); } export function isTaskPendingSummary(task?: Pick<BotTask, 'status' | 'pendingSummary'> | null): boolean { return Boolean(task && task.status === 'completed' && task.pendingSummary); } export function canSendToTask(task?: Pick<BotTask, 'kind' | 'status'> | null): boolean { if (!task) return false; const kind = (task.kind || '').trim(); if (kind === 'desktop') return isTaskActive(task.status); if (!kind || kind === 'worker') return task.status !== 'cancelled'; return false; } export type TaskStatusTone = 'ok' | 'busy' | 'warn' | 'bad' | 'neu'; export function taskStatusTone(status?: string): TaskStatusTone { switch (status) { case 'running': case 'completed': return 'ok'; case 'failed': case 'cancelled': case 'paused_quota': return 'bad'; default: return 'busy'; } } export function effectiveTaskStatusKey(task?: Pick<BotTask, 'status' | 'stalledAt' | 'pendingSummary'> | null): string { if (!task) return ''; if (isTaskStalled(task)) return 'taskStatus_stalled'; if (isTaskPendingSummary(task)) return 'taskStatus_pending_summary'; return `taskStatus_${task.status}`; } export function effectiveTaskStatusTone(task?: Pick<BotTask, 'status' | 'stalledAt' | 'pendingSummary'> | null): TaskStatusTone { if (!task) return 'neu'; if (isTaskStalled(task)) return 'warn'; if (isTaskPendingSummary(task)) return 'busy'; if (task.status === 'queued' || task.status === 'waiting') return 'neu'; return taskStatusTone(task.status); } export function formatTaskProgressAgo(lastProgressAt: string | undefined, nowMs: number, t: (k: string, vars?: Record<string, string | number>) => string): string { const ms = parseIsoMs(lastProgressAt); if (Number.isNaN(ms)) return ''; const deltaSec = Math.max(0, Math.floor((nowMs - ms) / 1000)); if (deltaSec < 45) return t('taskProgressJustNow'); if (deltaSec < 3600) { const mins = Math.max(1, Math.floor(deltaSec / 60)); return t('taskProgressAgo', { time: `${mins}m` }); } const hrs = Math.floor(deltaSec / 3600); const remMin = Math.floor((deltaSec % 3600) / 60); const span = remMin > 0 ? `${hrs}h ${remMin}m` : `${hrs}h`; return t('taskProgressAgo', { time: span }); } export function formatTaskCurrentAction(action: string | undefined, t: (k: string, vars?: Record<string, string | number>) => string): string { const raw = (action || '').trim(); if (!raw || raw === 'working') return ''; if (raw === 'waiting_deps') return t('taskActionWaitingDeps'); if (raw === 'resuming') return t('taskActionResuming'); return raw; }
 export function taskElapsedMs(task: BotTask, nowMs = Date.now()): number { if (isTaskTerminal(task.status) && task.durationMs && task.durationMs > 0) { return task.durationMs; } const startRaw = task.startedAt || task.createdAt; const start = parseIsoMs(startRaw); if (Number.isNaN(start)) { return task.durationMs || 0; } if (isTaskTerminal(task.status) && task.finishedAt) { const end = parseIsoMs(task.finishedAt); if (!Number.isNaN(end) && end >= start) { return end - start; } } return Math.max(0, nowMs - start); } export function isSubBotBlocked(status?: string, stalledAt?: string): boolean { if (status === 'running' && stalledAt && stalledAt.trim() !== '') return true; return (status === 'waiting_approval' || status === 'waiting_question' || status === 'waiting_secret' || status === 'waiting_takeover' || status === 'waiting_confirm' || status === 'paused_quota'); } export function isSubBotRunning(status?: string): boolean { return status === 'running' || status === 'queued'; } export function isSubBotLive(status?: string, stalledAt?: string): boolean { return isSubBotRunning(status) || isSubBotBlocked(status, stalledAt); }
 interface TaskListCacheEntry<T> {
@@ -75,7 +76,7 @@ export function blockedTasksForDock(tasks: BotTask[]): BotTask[] {
   const blocked: Array<{ task: BotTask; prio: number; ts: number }> = [];
   for (let i = 0; i < tasks.length; i += 1) {
     const task = tasks[i];
-    if (!isSubBotBlocked(task.status, task.stalledAt)) continue;
+    if (isCrossBotTask(task) || !isSubBotBlocked(task.status, task.stalledAt)) continue;
     blocked.push({
       task,
       prio: blockedPriority(task),
@@ -102,6 +103,7 @@ export function subBotHeaderSummary(tasks: BotTask[]): SubBotHeaderSummary {
   let blockedCount = 0;
   for (let i = 0; i < tasks.length; i += 1) {
     const tk = tasks[i];
+    if (isCrossBotTask(tk)) continue;
     if (isSubBotBlocked(tk.status, tk.stalledAt)) {
       blockedCount += 1;
     } else if (isSubBotRunning(tk.status)) {
@@ -132,12 +134,14 @@ export function subBotHeaderSummary(tasks: BotTask[]): SubBotHeaderSummary {
   if (limit <= 0 || tasks.length === 0) return [];
   const out: BotTask[] = [];
   for (let i = 0; i < tasks.length; i += 1) {
+    if (isCrossBotTask(tasks[i])) continue;
     if (isTaskActive(tasks[i].status)) {
       out.push(tasks[i]);
       if (out.length >= limit) return out;
     }
   }
   for (let i = 0; i < tasks.length; i += 1) {
+    if (isCrossBotTask(tasks[i])) continue;
     if (isTaskTerminal(tasks[i].status)) {
       out.push(tasks[i]);
       if (out.length >= limit) return out;

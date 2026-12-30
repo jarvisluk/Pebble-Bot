@@ -1691,6 +1691,7 @@ struct BotTask: Codable, Identifiable, Hashable {
     var lastReadSeq: Int64?; var forkedFrom: String?; var routineId: String?; var routineName: String?; var trigger: String?; var slotKey: String?; var runtimeSessionId: String?; var output: String?; var liveText: String?; var error: String?; var tools: [String]?; var durationMs: Double?; var costUsd: Double?; var inputTokens: Int?; var outputTokens: Int?; var createdAt: String?; var startedAt: String?; var finishedAt: String?
     var injectedAt: String?; var lastProgressAt: String? = nil; var currentAction: String? = nil; var stalledAt: String? = nil; var stallAlertCardId: String? = nil; var recoveryState: String? = nil; var recoverySummary: String? = nil; var pendingSummary: Bool? = nil; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil
     var lastContextTokens: Int? = nil; var lastContextWindowTokens: Int? = nil; var contextWindowTokens: Int? = nil
+    var replyToBotId: String? = nil; var replyDelivery: String? = nil
     private static func stripTaskDisplayWrappers(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return "" }
@@ -1737,6 +1738,7 @@ struct BotTask: Codable, Identifiable, Hashable {
         let resolved = line.isEmpty ? (rawTitle.isEmpty ? id : rawTitle) : line
         return resolved.count > 64 ? String(resolved.prefix(64)) + "…" : resolved
     }
+    var isCrossBotCollab: Bool { !(replyToBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var isStalled: Bool { status == "running" && !(stalledAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var isPendingSummary: Bool { status == "completed" && pendingSummary == true }
     var isTerminal: Bool { status == "completed" || status == "failed" || status == "cancelled" }; var isWaiting: Bool { status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "waiting_confirm" || status == "paused_quota" }; var isStandingBy: Bool { status == "waiting" }; var isActive: Bool { !isTerminal }

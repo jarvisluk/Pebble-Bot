@@ -63,7 +63,7 @@ struct WakeupSheetView: View {
         }
         for bot in hub.bots {
             let botTasks = hub.tasks[bot.id] ?? []
-            for task in botTasks where !task.isTerminal {
+            for task in botTasks where !task.isTerminal && !task.isCrossBotCollab {
                 if targetKind == "task" && task.id == targetId { continue }
                 let alias = (task.alias ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let label = alias.isEmpty ? task.displayTitle : (alias.hasPrefix("@") ? alias : "@\(alias)")
