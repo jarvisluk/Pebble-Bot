@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/cluster"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/tunnel"
 	"context"
@@ -13,6 +14,31 @@ import (
 	"sync"
 	"time"
 )
+
+const meshEntryOfflineMaxAge = 15 * time.Minute
+
+func isSyncPeerLongOffline(now time.Time, obs cluster.PeerObservation, hasObs bool, meshConnected bool, ep peerMeshEndpoint, hasEp bool) bool {
+	if meshConnected || !hasObs || obs.Online {
+		return false
+	}
+	if !obs.LastSeenAt.IsZero() {
+		return now.Sub(obs.LastSeenAt) >= meshEntryOfflineMaxAge
+	}
+	if hasEp && !ep.UpdatedAt.IsZero() && now.Sub(ep.UpdatedAt) < meshEntryOfflineMaxAge {
+		return false
+	}
+	return true
+}
+
+func (s *HTTPServer) invalidateMeshEntryLinksCache() {
+	if s == nil {
+		return
+	}
+	s.directMeshLinkMu.Lock()
+	s.meshEntryLinksVal = nil
+	s.meshEntryLinksExp = time.Time{}
+	s.directMeshLinkMu.Unlock()
+}
 
 func newH2CServerProtocols() *http.Protocols {
 	p := new(http.Protocols)
@@ -99,7 +125,13 @@ func (s *HTTPServer) cachedMeshEntryLinks() []string {
 		out = append(out, formatted)
 	}
 
+	connectedMeshPeers := make(map[mesh.PeerID]struct{})
 	if mn := s.hub.MeshNode(); mn != nil {
+		for _, pid := range mn.ConnectedPeers() {
+			if !pid.IsZero() {
+				connectedMeshPeers[pid] = struct{}{}
+			}
+		}
 		addrs := s.collectLocalAdvertisableMeshAddrs()
 		relay := ""
 		if cfg := s.hub.Config(); cfg != nil && cfg.Mesh != nil {
@@ -116,6 +148,13 @@ func (s *HTTPServer) cachedMeshEntryLinks() []string {
 	}
 	s.peerMeshMu.Unlock()
 
+	s.fleetObsMu.Lock()
+	peerObsByKey := make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
+	for k, v := range s.fleetPeerObs {
+		peerObsByKey[strings.ToLower(strings.TrimSpace(k))] = v
+	}
+	s.fleetObsMu.Unlock()
+
 	if cfg := s.hub.Config(); cfg != nil && cfg.Sync != nil {
 		for _, sp := range cfg.Sync.Peers {
 			if len(out) >= maxEntries {
@@ -125,7 +164,8 @@ func (s *HTTPServer) cachedMeshEntryLinks() []string {
 			var pid mesh.PeerID
 			var addrs []string
 			var relay, tcAddr string
-			if ep, ok := discovered[key]; ok && !ep.PeerID.IsZero() {
+			ep, hasEp := discovered[key]
+			if hasEp && !ep.PeerID.IsZero() {
 				pid = ep.PeerID
 				addrs = append(addrs, ep.Addrs...)
 				tcAddr = strings.TrimSpace(ep.TailcatAddr)
@@ -155,13 +195,23 @@ func (s *HTTPServer) cachedMeshEntryLinks() []string {
 					}
 				}
 			}
+			obs, hasObs := peerObsByKey[key]
+			_, meshConnected := connectedMeshPeers[pid]
+			if isSyncPeerLongOffline(now, obs, hasObs, meshConnected, ep, hasEp) {
+				continue
+			}
 			addPeerLink(pid, addrs, relay, tcAddr)
 		}
 	}
 
-	for _, ep := range discovered {
+	for key, ep := range discovered {
 		if len(out) >= maxEntries {
 			break
+		}
+		obs, hasObs := peerObsByKey[key]
+		_, meshConnected := connectedMeshPeers[ep.PeerID]
+		if isSyncPeerLongOffline(now, obs, hasObs, meshConnected, ep, true) {
+			continue
 		}
 		addPeerLink(ep.PeerID, ep.Addrs, "", strings.TrimSpace(ep.TailcatAddr))
 	}

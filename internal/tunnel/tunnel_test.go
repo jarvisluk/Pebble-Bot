@@ -440,4 +440,38 @@ func TestDERPRegionSelectionAndHysteresis(t *testing.T) {
 		},
 	)
 	tbFailIf(t, got.RegionID != 302 || gotRTT != 40*time.Millisecond || reason != "auto-selected", "expected auto-selected 302 @ 40ms, got id=%d rtt=%v reason=%q", got.RegionID, gotRTT, reason)
+
+	// ShouldReprobeDERPRegion triggers only when region is missing, RTT unknown, or RTT > 300ms.
+	tbFailIf(t, !ShouldReprobeDERPRegion(nil, 50*time.Millisecond), "nil region should reprobe")
+	tbFailIf(t, !ShouldReprobeDERPRegion(r301, 0), "zero RTT should reprobe")
+	tbFailIf(t, !ShouldReprobeDERPRegion(r301, 786*time.Millisecond), "786ms RTT should reprobe")
+	tbFailIf(t, ShouldReprobeDERPRegion(r301, 180*time.Millisecond), "180ms RTT should not reprobe")
+
+	// probeBetterDERPRegionWith switches from slow persisted 301 to fast 302, and stays put when 302 is already optimal.
+	better, betterRTT, switchedBetter := probeBetterDERPRegionWith(context.Background(), "", r301,
+		func(context.Context, string) (*tailcfg.DERPMap, error) { return dm, nil },
+		func(_ context.Context, reg *tailcfg.DERPRegion) (time.Duration, error) {
+			switch reg.RegionID {
+			case 301:
+				return 786 * time.Millisecond, nil
+			case 302:
+				return 45 * time.Millisecond, nil
+			default:
+				return 200 * time.Millisecond, nil
+			}
+		},
+	)
+	tbFailIf(t, !switchedBetter || better == nil || better.RegionID != 302 || betterRTT != 45*time.Millisecond,
+		"expected switch to 302 @ 45ms, got id=%v rtt=%v switched=%v", better, betterRTT, switchedBetter)
+
+	_, _, switchedSame := probeBetterDERPRegionWith(context.Background(), "", r302,
+		func(context.Context, string) (*tailcfg.DERPMap, error) { return dm, nil },
+		func(_ context.Context, reg *tailcfg.DERPRegion) (time.Duration, error) {
+			if reg.RegionID == 302 {
+				return 45 * time.Millisecond, nil
+			}
+			return 200 * time.Millisecond, nil
+		},
+	)
+	tbFailIf(t, switchedSame, "expected no switch when current region is already fastest")
 }

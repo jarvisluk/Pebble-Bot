@@ -13,6 +13,9 @@ export function formatUploadError(err: unknown, t: UploadTranslateFn): string {
       case 'upload_interrupted':
         return t('uploadErrInterrupted');
       case 'tunnel_bad_gateway':
+      case 'tunnel_transient':
+      case 'tunnel_unreachable':
+      case 'tunnel_relay_failed':
       case 'attachment_origin_unavailable':
         return t('uploadErrGateway');
       case 'attachment_too_large':

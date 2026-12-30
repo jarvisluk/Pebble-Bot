@@ -109,19 +109,24 @@ export function withProtocolQuery(rawUrl: string, protocol: number = CLIENT_PROT
 export const ERR_CODE_AUTH_REVOKED = 'auth_revoked';
 export const ERR_CODE_PEER_TOKEN_MISMATCH = 'peer_token_mismatch';
 export const ERR_CODE_TUNNEL_TRANSIENT = 'tunnel_transient';
+export const ERR_CODE_TUNNEL_TIMEOUT = 'tunnel_timeout';
+export const ERR_CODE_TUNNEL_UNREACHABLE = 'tunnel_unreachable';
+export const ERR_CODE_TUNNEL_RELAY_FAILED = 'tunnel_relay_failed';
+export const ERR_CODE_TUNNEL_BAD_GATEWAY = 'tunnel_bad_gateway';
 export const ERR_CODE_WARM_ROUTE_AMBIGUOUS = 'warm_route_ambiguous';
 export const ERR_CODE_MESSAGE_TOO_LARGE = 'message_too_large';
 export const HEADER_PEBBLE_ERROR_CODE = 'X-Pebble-Error-Code';
 export const HEADER_PEBBLE_PEER_ID = 'X-Pebble-Peer-Id';
 export const HEADER_IDEMPOTENCY_KEY = 'Idempotency-Key';
-export interface APIErrorDetails { conflicts?: string[]; files?: string[]; branch?: string; missingMediaIds?: string[]; peerId?: string; retryable?: boolean; payload?: unknown; }
+export interface APIErrorDetails { conflicts?: string[]; files?: string[]; branch?: string; missingMediaIds?: string[]; peerId?: string; retryable?: boolean; detail?: string; payload?: unknown; }
 export class APIError extends Error {
-  status: number; code?: string; peerId?: string; retryable?: boolean; requiredCapability?: string; minProtocol?: number; conflicts?: string[]; files?: string[]; branch?: string; missingMediaIds?: string[]; payload?: unknown;
+  status: number; code?: string; detail?: string; peerId?: string; retryable?: boolean; requiredCapability?: string; minProtocol?: number; conflicts?: string[]; files?: string[]; branch?: string; missingMediaIds?: string[]; payload?: unknown;
   constructor(message: string, status: number, code?: string, requiredCapability?: string, minProtocol?: number, details?: APIErrorDetails) {
     super(message);
     this.name = 'APIError';
     this.status = status;
     this.code = code;
+    this.detail = details?.detail;
     this.peerId = details?.peerId;
     this.retryable = details?.retryable;
     this.requiredCapability = requiredCapability;
@@ -157,15 +162,16 @@ export function buildAPIError(status: number, data: unknown, headers?: Headers |
   const headerCode = normalizeErrorCode(readHeader(headers, HEADER_PEBBLE_ERROR_CODE));
   const bodyCode = normalizeErrorCode(obj && typeof obj.code === 'string' ? obj.code : undefined);
   const code = headerCode || bodyCode;
+  const detail = obj && typeof obj.detail === 'string' && obj.detail.trim() ? obj.detail.trim() : undefined;
   const peerId = readHeader(headers, HEADER_PEBBLE_PEER_ID) || (obj && typeof obj.peerId === 'string' && obj.peerId.trim() ? obj.peerId.trim() : undefined);
-  const retryable = obj && typeof obj.retryable === 'boolean' ? obj.retryable : (code === ERR_CODE_PEER_TOKEN_MISMATCH || code === ERR_CODE_TUNNEL_TRANSIENT || code === 'tunnel_bad_gateway' || code === 'tunnel_timeout' ? true : (code === ERR_CODE_AUTH_REVOKED || code === ERR_CODE_WARM_ROUTE_AMBIGUOUS) ? false : undefined);
+  const retryable = obj && typeof obj.retryable === 'boolean' ? obj.retryable : (code === ERR_CODE_PEER_TOKEN_MISMATCH || code === ERR_CODE_TUNNEL_TRANSIENT || code === ERR_CODE_TUNNEL_TIMEOUT || code === ERR_CODE_TUNNEL_UNREACHABLE || code === ERR_CODE_TUNNEL_RELAY_FAILED || code === ERR_CODE_TUNNEL_BAD_GATEWAY ? true : (code === ERR_CODE_AUTH_REVOKED || code === ERR_CODE_WARM_ROUTE_AMBIGUOUS) ? false : undefined);
   const requiredCapability = obj && typeof obj.requiredCapability === 'string' ? obj.requiredCapability : undefined;
   const minProtocol = obj && typeof obj.minProtocol === 'number' ? obj.minProtocol : undefined;
   const conflicts = obj ? parseStringArray(obj.conflicts) : undefined;
   const files = obj ? parseStringArray(obj.files) : undefined;
   const branch = obj && typeof obj.branch === 'string' && obj.branch ? obj.branch : undefined;
   const missingMediaIds = obj ? parseStringArray(obj.missingMediaIds) : undefined;
-  return new APIError(message, status, code, requiredCapability, minProtocol, { conflicts, files, branch, missingMediaIds, peerId, retryable, payload: data });
+  return new APIError(message, status, code, requiredCapability, minProtocol, { conflicts, files, branch, missingMediaIds, peerId, retryable, detail, payload: data });
 }
 export function isAuthRevokedError(err: unknown): boolean {
   if (!(err instanceof APIError)) return false;
@@ -191,9 +197,62 @@ export function isIdempotentRequest(method: string, opts?: { idempotencyKey?: st
   return false;
 }
 export function isAttachmentExpiredError(err: unknown): err is APIError { return (err instanceof APIError && (err.status === 410 || err.code === 'attachment_expired')); } export function isLandConflictError(err: unknown): err is APIError { return (err instanceof APIError && (err.code === 'land_conflict' || (err.status === 409 && Array.isArray(err.conflicts) && err.conflicts.length > 0))); } export function isWorktreeUnlandedError(err: unknown): boolean { if (err instanceof APIError && err.code === 'worktree_unlanded_changes') { return true; } return err instanceof Error && UNLANDED_ERR_RE.test(err.message); } export function isUnsupportedCapabilityError(err: unknown): boolean { return (err instanceof APIError && (err.status === 404 || err.status === 405 || err.status === 501 || err.code === 'capability_unsupported')); }
+export type ConnectionErrorI18nKey = 'netTimeout' | 'netRelayFailed' | 'netTunnelUnavailable' | 'netUnreachable';
+const RAW_RACE_CHAIN_RE = /\b(?:mdns|lan|wan|cgnat|tailcat|relay):|all tunnel race candidates failed|no dialable tunnel candidates|no valid tunnel race candidates|host health probe (?:failed|timed out)|tailcat dial udp|tailcat: server unreachable/i;
+const RAW_TIMEOUT_RE = /context deadline exceeded|i\/o timeout|timed out|\betimedout\b/i;
+const RAW_NETWORK_RE = /failed to fetch|networkerror|load failed|network error|connection reset by peer|broken pipe|unexpected eof|connection refused|no route to host|network is unreachable|\beconnrefused\b/i;
+export function classifyConnectionErrorKey(err: unknown): ConnectionErrorI18nKey | null {
+  if (err instanceof APIError) {
+    switch (err.code) {
+      case ERR_CODE_TUNNEL_TIMEOUT:
+      case 'upload_timeout':
+        return 'netTimeout';
+      case ERR_CODE_TUNNEL_RELAY_FAILED:
+        return 'netRelayFailed';
+      case ERR_CODE_TUNNEL_TRANSIENT:
+      case ERR_CODE_TUNNEL_UNREACHABLE:
+        return 'netTunnelUnavailable';
+      case ERR_CODE_TUNNEL_BAD_GATEWAY:
+      case 'upload_interrupted':
+        return 'netUnreachable';
+      default:
+        break;
+    }
+    if (err.status === 408 || err.status === 504) return 'netTimeout';
+    if (err.status === 502 || err.status === 503 || err.status === 0) return 'netTunnelUnavailable';
+  }
+  if (err instanceof TypeError) {
+    return 'netTunnelUnavailable';
+  }
+  if (err instanceof Error) {
+    const msg = (err.message || '').trim();
+    if (!msg) return null;
+    if (RAW_RACE_CHAIN_RE.test(msg)) {
+      if (/\b(?:relay|tailcat):/i.test(msg) && !RAW_TIMEOUT_RE.test(msg)) {
+        return 'netRelayFailed';
+      }
+      return 'netTunnelUnavailable';
+    }
+    if (RAW_TIMEOUT_RE.test(msg)) return 'netTimeout';
+    if (RAW_NETWORK_RE.test(msg)) return 'netTunnelUnavailable';
+  }
+  return null;
+}
+export function formatConnectionError(err: unknown, t: (key: string, vars?: Record<string, string | number>) => string): string {
+  const key = classifyConnectionErrorKey(err);
+  if (key) return t(key);
+  if (err instanceof Error && err.message && err.message !== 'unauthorized') {
+    return err.message;
+  }
+  return t('netTunnelUnavailable');
+}
 export function formatSendError(err: unknown, t: (key: string, vars?: Record<string, string | number>) => string): string {
   if (err instanceof APIError && err.code === ERR_CODE_MESSAGE_TOO_LARGE) {
     return t('messageTooLarge');
+  }
+  const connKey = classifyConnectionErrorKey(err);
+  if (connKey) {
+    return t(connKey);
   }
   if (err instanceof Error && err.message && err.message !== 'unauthorized') {
     return err.message;
@@ -498,8 +557,8 @@ const UPLOAD_META_TIMEOUT_MS = 30_000;
 const UPLOAD_DEFAULT_MAX_ATTEMPTS = 4;
 const UPLOAD_RETRY_BASE_DELAY_MS = 800;
 const UPLOAD_RETRY_MAX_DELAY_MS = 5_000;
-const RETRYABLE_UPLOAD_CODES = new Set(['upload_interrupted', 'upload_timeout', 'tunnel_bad_gateway', 'tunnel_timeout', ERR_CODE_TUNNEL_TRANSIENT, ERR_CODE_PEER_TOKEN_MISMATCH]);
-const RETRYABLE_TUNNEL_CODES = new Set(['tunnel_bad_gateway', 'tunnel_timeout', ERR_CODE_TUNNEL_TRANSIENT, ERR_CODE_PEER_TOKEN_MISMATCH]);
+const RETRYABLE_UPLOAD_CODES = new Set(['upload_interrupted', 'upload_timeout', ERR_CODE_TUNNEL_BAD_GATEWAY, ERR_CODE_TUNNEL_TIMEOUT, ERR_CODE_TUNNEL_TRANSIENT, ERR_CODE_TUNNEL_UNREACHABLE, ERR_CODE_TUNNEL_RELAY_FAILED, ERR_CODE_PEER_TOKEN_MISMATCH]);
+const RETRYABLE_TUNNEL_CODES = new Set([ERR_CODE_TUNNEL_BAD_GATEWAY, ERR_CODE_TUNNEL_TIMEOUT, ERR_CODE_TUNNEL_TRANSIENT, ERR_CODE_TUNNEL_UNREACHABLE, ERR_CODE_TUNNEL_RELAY_FAILED, ERR_CODE_PEER_TOKEN_MISMATCH]);
 export interface UploadAttachmentOptions { signal?: AbortSignal; onProgress?: (pct: number) => void; chunkThresholdBytes?: number; skipDedup?: boolean; timeoutMs?: number; maxAttempts?: number; retryBaseDelayMs?: number; forceChunked?: boolean; }
 export type UploadAttachmentResult = { media: MessageMedia; workspacePath?: string; deduplicated?: boolean; };
 export function mediaThumbUrl(rawUrl: string, size = 480): string { if (!rawUrl || !rawUrl.startsWith('/api/media/')) return rawUrl; const sep = rawUrl.includes('?') ? '&' : '?'; return `${rawUrl}${sep}thumb=${size}`; }

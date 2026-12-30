@@ -471,19 +471,22 @@ extension HubStore {
                             directTimeoutMs: directTimeoutMs,
                             staggerMs: staggerMs,
                             directOnly: false,
-                            onCellular: DesktopNetworkPathMonitor.shared.isCellularOnly,
+                            onCellular: currentNetworkIsCellularOnly(),
                             probePath: "/api/health",
                             primaryPeerID: primaryPeerID
                         )
                     } catch {
                         let legacyCandidates = Self.legacyMeshFallbackCandidates(from: raceCandidates)
                         guard Self.isNoValidTunnelCandidatesError(error), !legacyCandidates.isEmpty else {
+                            let rawDetail = (error as? HubError)?.detail ?? (error as? HubError)?.message ?? errText(error, L.t("connFailed"))
+                            let errCode = (error as? HubError)?.code ?? ""
                             await ClientDiagnosticsLogger.shared.log(
                                 (error as? HubError)?.unauthorized == true ? "error" : "warn",
                                 category: "conn",
-                                "tunnel race failed: \(errText(error, L.t("connFailed")))",
+                                "tunnel race failed: \(rawDetail)",
                                 fields: [
                                     "candidates": "\(raceCandidates.count)",
+                                    "code": errCode,
                                     "unauthorized": (error as? HubError)?.unauthorized == true ? "true" : "false",
                                 ]
                             )
@@ -496,7 +499,7 @@ extension HubStore {
                             directTimeoutMs: directTimeoutMs,
                             staggerMs: staggerMs,
                             directOnly: false,
-                            onCellular: DesktopNetworkPathMonitor.shared.isCellularOnly,
+                            onCellular: currentNetworkIsCellularOnly(),
                             probePath: "/api/health",
                             primaryPeerID: primaryPeerID
                         )
@@ -544,7 +547,7 @@ extension HubStore {
 
         if mixedCandidates.count > 1 || (mixedCandidates.count == 1 && (isTunnelPrimary || !bonjourLANURLs.isEmpty || cachedRoute != nil)) {
             do {
-                let onCellular = DesktopNetworkPathMonitor.shared.isCellularOnly
+                let onCellular = currentNetworkIsCellularOnly()
                 let hasRemoteCandidate = mixedCandidates.contains { !privateLanCandidateIDs.contains($0.id) }
                 let effectiveCandidates = (onCellular && hasRemoteCandidate)
                     ? mixedCandidates.filter { !privateLanCandidateIDs.contains($0.id) }
@@ -666,7 +669,7 @@ extension HubStore {
         let nextScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
         do {
             let primaryPeerID = PebbleMeshURL.extractPeerID(normalizeAddress(profile.address).cleanAddress)
-            let r = try await Tunnel.startRace(candidates: candidates, defaultToken: profile.token, directTimeoutMs: 900, staggerMs: 120, directOnly: directOnly, onCellular: DesktopNetworkPathMonitor.shared.isCellularOnly, probePath: "/api/health", primaryPeerID: primaryPeerID)
+            let r = try await Tunnel.startRace(candidates: candidates, defaultToken: profile.token, directTimeoutMs: 900, staggerMs: 120, directOnly: directOnly, onCellular: currentNetworkIsCellularOnly(), probePath: "/api/health", primaryPeerID: primaryPeerID)
             guard seq == connSeq else { return true }
             let tok = r.token.isEmpty ? profile.token : r.token
             let client = APIClient(base: r.url, token: tok)
@@ -683,20 +686,23 @@ extension HubStore {
             await finishConnectedProfile(profile: profile, norm: matchedNorm, url: r.url, tok: tok, isStandby: false, data: data, boot: boot, messageFetchSnapshot: msgSnapshot, nextScope: nextScope, seq: seq, connectStartedAt: connectStartedAt)
             return true
         } catch {
-            ClientDiagnosticsLogger.shared.log("warn", category: "conn", "tryConnectRace failed: \(errText(error, L.t("connFailed")))", fields: ["directOnly": directOnly ? "true" : "false", "candidates": "\(candidates.count)"])
+            let rawDetail = (error as? HubError)?.detail ?? (error as? HubError)?.message ?? errText(error, L.t("connFailed"))
+            ClientDiagnosticsLogger.shared.log("warn", category: "conn", "tryConnectRace failed: \(rawDetail)", fields: ["directOnly": directOnly ? "true" : "false", "candidates": "\(candidates.count)", "code": (error as? HubError)?.code ?? ""])
             return false
         }
     }
     #endif
     private func handleConnectError(_ error: Error) {
         usingStandby = false
-        let msg = (error as? HubError)?.message ?? errText(error, L.t("connFailed"))
+        let rawDetail = (error as? HubError)?.detail ?? (error as? HubError)?.message ?? errText(error, L.t("connFailed"))
+        let errCode = (error as? HubError)?.code ?? ""
         let isUnauth = (error as? HubError)?.unauthorized == true
         ClientDiagnosticsLogger.shared.log(
             isUnauth ? "error" : "warn",
             category: "conn",
-            "connect failed: \(msg)",
+            "connect failed: \(rawDetail)",
             fields: [
+                "code": errCode,
                 "unauthorized": isUnauth ? "true" : "false",
                 "state": isUnauth ? "unauthorized" : "error",
             ]
@@ -704,7 +710,8 @@ extension HubStore {
         if let e = error as? HubError, e.unauthorized {
             LiveActivityManager.shared.endAll()
             connState = .unauthorized
-            connError = e.message
+            let lower = e.message.lowercased()
+            connError = (lower.contains("race health probe unauthorized") || e.message.isEmpty) ? L.t("invalidTokenErr") : e.message
         } else {
             connState = .error
             connError = errText(error, L.t("connFailed"))

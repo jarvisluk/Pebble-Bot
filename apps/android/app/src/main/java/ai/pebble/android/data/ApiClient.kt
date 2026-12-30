@@ -1,11 +1,15 @@
 package ai.pebble.android.data
 import ai.pebble.android.BuildConfig; import ai.pebble.android.i18n.L; import androidx.compose.runtime.snapshots.Snapshot; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.CoroutineScope; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.ExperimentalCoroutinesApi; import kotlinx.coroutines.Job; import kotlinx.coroutines.channels.Channel; import kotlinx.coroutines.channels.ChannelResult; import kotlinx.coroutines.delay; import kotlinx.coroutines.ensureActive; import kotlinx.coroutines.isActive; import kotlinx.coroutines.launch; import kotlinx.coroutines.selects.onTimeout; import kotlinx.coroutines.selects.select; import kotlinx.coroutines.suspendCancellableCoroutine; import kotlinx.coroutines.withContext; import kotlin.coroutines.resume; import kotlin.coroutines.resumeWithException; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.decodeFromJsonElement; import kotlinx.serialization.json.jsonObject; import kotlinx.serialization.json.longOrNull; import okhttp3.Call; import okhttp3.ConnectionPool; import okhttp3.Dispatcher; import okhttp3.HttpUrl; import okhttp3.HttpUrl.Companion.toHttpUrlOrNull; import okhttp3.Interceptor; import okhttp3.MediaType.Companion.toMediaType; import okhttp3.MultipartBody; import okhttp3.OkHttpClient; import okhttp3.Request; import okhttp3.RequestBody.Companion.toRequestBody; import okhttp3.Response; import okio.BufferedSource; import java.io.IOException; import java.net.ConnectException; import java.net.SocketTimeoutException; import java.net.URLDecoder
 import java.net.URLEncoder; import java.net.UnknownHostException; import java.net.UnknownServiceException; import java.util.concurrent.TimeUnit; import kotlin.math.min
-class HubException(override val message: String, val unauthorized: Boolean = false, val status: Int = 0, val isKey: Boolean = false, val code: String = "", val peerId: String? = null, val retryable: Boolean? = null, val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "", val missingMediaIds: List<String> = emptyList(), val rawBodyJson: JsonObject? = null) : Exception(message) {
+class HubException(override val message: String, val unauthorized: Boolean = false, val status: Int = 0, val isKey: Boolean = false, val code: String = "", val detail: String? = null, val peerId: String? = null, val retryable: Boolean? = null, val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "", val missingMediaIds: List<String> = emptyList(), val rawBodyJson: JsonObject? = null) : Exception(message) {
     companion object {
         const val CODE_AUTH_REVOKED = "auth_revoked"
         const val CODE_PEER_TOKEN_MISMATCH = "peer_token_mismatch"
         const val CODE_TUNNEL_TRANSIENT = "tunnel_transient"
+        const val CODE_TUNNEL_TIMEOUT = "tunnel_timeout"
+        const val CODE_TUNNEL_UNREACHABLE = "tunnel_unreachable"
+        const val CODE_TUNNEL_RELAY_FAILED = "tunnel_relay_failed"
+        const val CODE_TUNNEL_BAD_GATEWAY = "tunnel_bad_gateway"
         const val CODE_WARM_ROUTE_AMBIGUOUS = "warm_route_ambiguous"
         const val CODE_WORKSPACE_BOUND_TO_PROJECT = "workspace_bound_to_project"
         fun normalizeCode(raw: String): String {
@@ -25,22 +29,30 @@ class HubException(override val message: String, val unauthorized: Boolean = fal
     val isWarmRouteAmbiguous: Boolean
         get() = code == CODE_WARM_ROUTE_AMBIGUOUS
     val isTunnelTransient: Boolean
-        get() = !isWarmRouteAmbiguous && (code == CODE_TUNNEL_TRANSIENT || code == "tunnel_timeout" || code == "tunnel_bad_gateway" || status == 502 || status == 504)
+        get() = !isWarmRouteAmbiguous && (
+            code == CODE_TUNNEL_TRANSIENT ||
+                code == CODE_TUNNEL_TIMEOUT ||
+                code == CODE_TUNNEL_UNREACHABLE ||
+                code == CODE_TUNNEL_RELAY_FAILED ||
+                code == CODE_TUNNEL_BAD_GATEWAY ||
+                status == 502 || status == 504
+            )
     val isAuthRevoked: Boolean
         get() {
             if (code == CODE_AUTH_REVOKED) return true
-            if (isPeerTokenMismatch || code == CODE_TUNNEL_TRANSIENT) return false
+            if (isPeerTokenMismatch || isTunnelTransient) return false
             // legacy-compat: older backends return 401 with no structured code or legacy invalid_token/missing_token
             return (unauthorized || status == 401) && (code.isEmpty() || code == "unauthorized" || code == "invalid_token" || code == "missing_token")
         }
 }
-internal data class ParsedHubError(val message: String? = null, val code: String = "", val peerId: String? = null, val retryable: Boolean? = null, val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "", val missingMediaIds: List<String> = emptyList(), val rawBodyJson: JsonObject? = null)
+internal data class ParsedHubError(val message: String? = null, val code: String = "", val detail: String? = null, val peerId: String? = null, val retryable: Boolean? = null, val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "", val missingMediaIds: List<String> = emptyList(), val rawBodyJson: JsonObject? = null)
 internal fun parseHubErrorDetails(bytes: ByteArray, response: Response? = null): ParsedHubError {
     val headerCode = HubException.normalizeCode(response?.header("X-Pebble-Error-Code").orEmpty())
     val headerPeerId = response?.header("X-Pebble-Peer-Id")?.trim()?.takeIf { it.isNotEmpty() }
     val bodyParsed = runCatching {
         val obj = HubJson.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject
         val msg = obj["error"]?.asDisplayString()?.takeIf { it.isNotBlank() }
+        val detail = obj["detail"]?.asDisplayString()?.trim()?.takeIf { it.isNotEmpty() }
         val bodyCode = HubException.normalizeCode(obj["code"]?.asDisplayString().orEmpty())
         val bodyPeerId = obj["peerId"]?.asDisplayString()?.trim()?.takeIf { it.isNotEmpty() }
         val retryable = (obj["retryable"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
@@ -50,12 +62,18 @@ internal fun parseHubErrorDetails(bytes: ByteArray, response: Response? = null):
         val ownerClientId = obj["ownerClientId"]?.asDisplayString()?.trim().orEmpty()
         val ownerClientName = obj["ownerClientName"]?.asDisplayString()?.trim().orEmpty()
         val missingMediaIds = obj["missingMediaIds"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty()
-        ParsedHubError(message = msg, code = bodyCode, peerId = bodyPeerId, retryable = retryable, conflicts = conflicts, files = files, branch = branch, ownerClientId = ownerClientId, ownerClientName = ownerClientName, missingMediaIds = missingMediaIds, rawBodyJson = obj)
+        ParsedHubError(message = msg, code = bodyCode, detail = detail, peerId = bodyPeerId, retryable = retryable, conflicts = conflicts, files = files, branch = branch, ownerClientId = ownerClientId, ownerClientName = ownerClientName, missingMediaIds = missingMediaIds, rawBodyJson = obj)
     }.getOrDefault(ParsedHubError())
     val effectiveCode = headerCode.ifEmpty { bodyParsed.code }
     val effectivePeerId = headerPeerId ?: bodyParsed.peerId
     val effectiveRetryable = bodyParsed.retryable ?: when (effectiveCode) {
-        HubException.CODE_PEER_TOKEN_MISMATCH, HubException.CODE_TUNNEL_TRANSIENT, "tunnel_timeout", "tunnel_bad_gateway" -> true
+        HubException.CODE_PEER_TOKEN_MISMATCH,
+        HubException.CODE_TUNNEL_TRANSIENT,
+        HubException.CODE_TUNNEL_TIMEOUT,
+        HubException.CODE_TUNNEL_UNREACHABLE,
+        HubException.CODE_TUNNEL_RELAY_FAILED,
+        HubException.CODE_TUNNEL_BAD_GATEWAY,
+        -> true
         HubException.CODE_AUTH_REVOKED -> false
         else -> null
     }
@@ -69,6 +87,7 @@ internal fun buildHubExceptionFromResponse(status: Int, bytes: ByteArray, respon
         unauthorized = status == 401,
         status = status,
         code = details.code,
+        detail = details.detail,
         peerId = details.peerId,
         retryable = details.retryable,
         conflicts = details.conflicts,
@@ -95,7 +114,7 @@ fun isRetryableUploadError(error: Throwable): Boolean {
     if (error is CancellationException) return false
     if (error is HubException) {
         if (error.isAuthRevoked) return false
-        if (error.isPeerTokenMismatch || error.code in setOf("upload_interrupted", "upload_timeout", "tunnel_bad_gateway", "tunnel_timeout", HubException.CODE_TUNNEL_TRANSIENT)) return true
+        if (error.isPeerTokenMismatch || error.isTunnelTransient || error.code in setOf("upload_interrupted", "upload_timeout")) return true
         return error.status == 0 || error.status == 408 || error.status == 429 || error.status in 500..599
     }
     return error is IOException
@@ -132,7 +151,64 @@ internal fun buildNodeWorkspacePolicyPath(peerId: String? = null): String {
 }
 internal fun buildNodeWorkspacePolicyBody(restrictWorkspaces: Boolean): Map<String, Any?> =
     mapOf("restrictWorkspaces" to restrictWorkspaces)
-fun errText(error: Throwable, fallback: String): String { if (error is HubException) { if (error.isKey) return L.t(error.message); if (error.code == "upload_timeout" || error.code == "tunnel_timeout") return L.t("netTimeout"); if (error.code == "upload_interrupted" || error.code == "tunnel_bad_gateway") return L.t("netUnreachable"); return error.message.ifEmpty { fallback } }; return when (error) { is SocketTimeoutException -> L.t("netTimeout"); is UnknownHostException, is ConnectException -> L.t("netUnreachable"); is IOException -> { val msg = error.message.orEmpty(); if (msg.contains("timed out", ignoreCase = true) || msg.contains("timeout", ignoreCase = true)) L.t("netTimeout") else fallback } else -> fallback } }
+internal fun friendlyRawNetworkErrorKey(raw: String): String? {
+    val lower = raw.trim().lowercase()
+    if (lower.isEmpty()) return null
+    val looksLikeRaceChain = lower.contains("mdns:") ||
+        lower.contains("lan:") ||
+        lower.contains("wan:") ||
+        lower.contains("cgnat:") ||
+        lower.contains("tailcat:") ||
+        lower.contains("relay:") ||
+        lower.contains("all tunnel race candidates failed") ||
+        lower.contains("no dialable tunnel candidates") ||
+        lower.contains("no valid tunnel race candidates") ||
+        lower.contains("host health probe failed:") ||
+        lower.contains("host health probe timed out") ||
+        lower.contains("tailcat dial udp") ||
+        lower.contains("tailcat: server unreachable")
+    val looksLikeTimeout = lower.contains("context deadline exceeded") ||
+        lower.contains("i/o timeout") ||
+        lower.contains("host health probe timed out") ||
+        lower.contains("etimedout")
+    val looksLikeTransport = lower.contains("connection reset by peer") ||
+        lower.contains("broken pipe") ||
+        lower.contains("unexpected eof") ||
+        lower.contains("connection refused") ||
+        lower.contains("no route to host") ||
+        lower.contains("network is unreachable")
+    if (looksLikeRaceChain) {
+        if ((lower.contains("relay:") || lower.contains("tailcat:")) && !looksLikeTimeout) {
+            return "netRelayFailed"
+        }
+        return "netTunnelUnavailable"
+    }
+    if (looksLikeTimeout) return "netTimeout"
+    if (looksLikeTransport) return "netTunnelUnavailable"
+    return null
+}
+fun errText(error: Throwable, fallback: String): String {
+    if (error is HubException) {
+        if (error.isKey) return L.t(error.message)
+        if (error.code == "upload_timeout" || error.code == HubException.CODE_TUNNEL_TIMEOUT) return L.t("netTimeout")
+        if (error.code == HubException.CODE_TUNNEL_RELAY_FAILED) return L.t("netRelayFailed")
+        if (error.code == HubException.CODE_TUNNEL_TRANSIENT || error.code == HubException.CODE_TUNNEL_UNREACHABLE) return L.t("netTunnelUnavailable")
+        if (error.code == "upload_interrupted" || error.code == HubException.CODE_TUNNEL_BAD_GATEWAY) return L.t("netUnreachable")
+        if (!error.unauthorized) {
+            friendlyRawNetworkErrorKey(error.message)?.let { return L.t(it) }
+        }
+        return error.message.ifEmpty { fallback }
+    }
+    return when (error) {
+        is SocketTimeoutException -> L.t("netTimeout")
+        is UnknownHostException, is ConnectException -> L.t("netUnreachable")
+        is IOException -> {
+            val msg = error.message.orEmpty()
+            if (msg.contains("timed out", ignoreCase = true) || msg.contains("timeout", ignoreCase = true)) L.t("netTimeout") else fallback
+        }
+        else -> fallback
+    }
+}
 private val HEX_UPPER = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F')
 private val HEX_LOWER = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
 private fun isUriComponentUnescaped(ch: Char): Boolean =

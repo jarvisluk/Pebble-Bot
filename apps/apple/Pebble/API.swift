@@ -9,6 +9,10 @@ struct HubError: LocalizedError, Equatable {
     static let codeAuthRevoked = "auth_revoked"
     static let codePeerTokenMismatch = "peer_token_mismatch"
     static let codeTunnelTransient = "tunnel_transient"
+    static let codeTunnelTimeout = "tunnel_timeout"
+    static let codeTunnelUnreachable = "tunnel_unreachable"
+    static let codeTunnelRelayFailed = "tunnel_relay_failed"
+    static let codeTunnelBadGateway = "tunnel_bad_gateway"
     static let codeWarmRouteAmbiguous = "warm_route_ambiguous"
     static let codeWorkspaceBoundToProject = "workspace_bound_to_project"
     static let codeDeviceGateAdminRequired = "device_gate_admin_required"
@@ -16,17 +20,22 @@ struct HubError: LocalizedError, Equatable {
     static let codeUnsupportedRemoteGateUpdate = "unsupported_remote_gate_update"
     static let codeVaultDuplicateDetected = "vault_duplicate_detected"
 
-    var message: String; var unauthorized = false; var status = 0; var code = ""; var peerId: String? = nil; var retryable: Bool? = nil; var conflicts: [String]? = nil; var files: [String]? = nil; var branch: String? = nil; var ownerClientId: String? = nil; var ownerClientName: String? = nil; var missingMediaIds: [String]? = nil; var vaultDuplicate: VaultDuplicateDetectedPayload? = nil
+    var message: String; var unauthorized = false; var status = 0; var code = ""; var detail: String? = nil; var peerId: String? = nil; var retryable: Bool? = nil; var conflicts: [String]? = nil; var files: [String]? = nil; var branch: String? = nil; var ownerClientId: String? = nil; var ownerClientName: String? = nil; var missingMediaIds: [String]? = nil; var vaultDuplicate: VaultDuplicateDetectedPayload? = nil
     var isUnsupportedCapability: Bool { status == 404 || status == 405 || status == 501 || code == "capability_unsupported" }; var isUnlandedWorktreeChanges: Bool { code == "worktree_unlanded_changes" }; var isLandConflict: Bool { code == "land_conflict" || (status == 409 && !(conflicts ?? []).isEmpty) }; var isAttachmentExpired: Bool { status == 410 || code == "attachment_expired" }; var isWorkspaceBoundToProject: Bool { code == Self.codeWorkspaceBoundToProject || (status == 409 && message.contains(Self.codeWorkspaceBoundToProject)) }; var errorDescription: String? { message }
     var isPeerTokenMismatch: Bool { code == Self.codePeerTokenMismatch || code == "peer_unauthorized" }
     var isWarmRouteAmbiguous: Bool { code == Self.codeWarmRouteAmbiguous }
     var isTunnelTransient: Bool {
         if isWarmRouteAmbiguous { return false }
-        return code == Self.codeTunnelTransient || code == "tunnel_timeout" || code == "tunnel_bad_gateway" || status == 502 || status == 504
+        return code == Self.codeTunnelTransient
+            || code == Self.codeTunnelTimeout
+            || code == Self.codeTunnelUnreachable
+            || code == Self.codeTunnelRelayFailed
+            || code == Self.codeTunnelBadGateway
+            || status == 502 || status == 504
     }
     var isAuthRevoked: Bool {
         if code == Self.codeAuthRevoked { return true }
-        if isPeerTokenMismatch || code == Self.codeTunnelTransient { return false }
+        if isPeerTokenMismatch || isTunnelTransient { return false }
         // legacy-compat: older backends return 401 with no structured code or legacy invalid_token/missing_token
         return (unauthorized || status == 401) && (code.isEmpty || code == "unauthorized" || code == "invalid_token" || code == "missing_token")
     }
@@ -59,10 +68,12 @@ struct HubError: LocalizedError, Equatable {
         let rawBranch = (obj?["branch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines); let branch = (rawBranch?.isEmpty == false) ? rawBranch : nil; let rawOwnerId = (obj?["ownerClientId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines); let ownerClientId = (rawOwnerId?.isEmpty == false) ? rawOwnerId : nil; let rawOwnerName = (obj?["ownerClientName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines); let ownerClientName = (rawOwnerName?.isEmpty == false) ? rawOwnerName : nil
         let effectiveCode: String = { if !rawCode.isEmpty { return rawCode }; if status == 409, let conflicts, !conflicts.isEmpty { return "land_conflict" }; if status == 410 { return "attachment_expired" }; return "" }()
         let resolvedRetryable: Bool? = bodyRetryable ?? {
-            if effectiveCode == Self.codePeerTokenMismatch || effectiveCode == Self.codeTunnelTransient || effectiveCode == "tunnel_timeout" || effectiveCode == "tunnel_bad_gateway" { return true }
+            if effectiveCode == Self.codePeerTokenMismatch || effectiveCode == Self.codeTunnelTransient || effectiveCode == Self.codeTunnelTimeout || effectiveCode == Self.codeTunnelUnreachable || effectiveCode == Self.codeTunnelRelayFailed || effectiveCode == Self.codeTunnelBadGateway { return true }
             if effectiveCode == Self.codeAuthRevoked { return false }
             return nil
         }()
+        let rawDetail = (obj?["detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedDetail = (rawDetail?.isEmpty == false) ? rawDetail : nil
         let fallbackMsg = (status == 401 && defaultUnauthorizedMessage != nil) ? defaultUnauthorizedMessage! : "HTTP \(status)"
         var vaultDuplicate: VaultDuplicateDetectedPayload? = nil
         if status == 409 && effectiveCode == Self.codeVaultDuplicateDetected {
@@ -70,7 +81,7 @@ struct HubError: LocalizedError, Equatable {
                 vaultDuplicate = decoded
             }
         }
-        return HubError(message: (rawMessage?.isEmpty == false) ? rawMessage! : fallbackMsg, unauthorized: status == 401, status: status, code: effectiveCode, peerId: resolvedPeerId, retryable: resolvedRetryable, conflicts: (conflicts?.isEmpty == false) ? conflicts : nil, files: (files?.isEmpty == false) ? files : nil, branch: branch, ownerClientId: ownerClientId, ownerClientName: ownerClientName, missingMediaIds: (missingMediaIds?.isEmpty == false) ? missingMediaIds : nil, vaultDuplicate: vaultDuplicate)
+        return HubError(message: (rawMessage?.isEmpty == false) ? rawMessage! : fallbackMsg, unauthorized: status == 401, status: status, code: effectiveCode, detail: resolvedDetail, peerId: resolvedPeerId, retryable: resolvedRetryable, conflicts: (conflicts?.isEmpty == false) ? conflicts : nil, files: (files?.isEmpty == false) ? files : nil, branch: branch, ownerClientId: ownerClientId, ownerClientName: ownerClientName, missingMediaIds: (missingMediaIds?.isEmpty == false) ? missingMediaIds : nil, vaultDuplicate: vaultDuplicate)
     }
 }
 func isIdempotentHTTPRequest(method: String, headers: [String: String]? = nil, body: [String: Any]? = nil) -> Bool {
@@ -91,7 +102,7 @@ func isRetryableUploadError(_ error: Error) -> Bool {
     if isCancellationError(error) { return false }
     if let e = error as? HubError {
         if e.isAuthRevoked { return false }
-        if e.isPeerTokenMismatch || e.code == HubError.codeTunnelTransient || e.code == "upload_interrupted" || e.code == "upload_timeout" || e.code == "tunnel_bad_gateway" || e.code == "tunnel_timeout" { return true }
+        if e.isPeerTokenMismatch || e.isTunnelTransient || e.code == "upload_interrupted" || e.code == "upload_timeout" { return true }
         if e.status == 0 || e.status == 408 || e.status == 429 || (500..<600).contains(e.status) { return true }
         return false
     }
@@ -138,7 +149,79 @@ func isDefinitelyPreExecutionError(_ error: Error) -> Bool {
     }
     return false
 }
-func errText(_ error: Error, _ fallback: String) -> String { if let e = error as? HubError { if e.code == "control_held" { if let owner = e.ownerClientName?.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty { return L.t("deskControlHeldBy", ["name": owner]) }; return L.t("deskControlHeld") }; if e.code == "message_too_large" { return L.t("messageTooLarge") }; if e.isWorkspaceBoundToProject { return L.t("peerAuthorizedFolderBoundHint") }; if e.code == "upload_timeout" || e.code == "tunnel_timeout" { return L.t("netTimeout") }; if e.code == "upload_interrupted" || e.code == "tunnel_bad_gateway" { return L.t("netUnreachable") }; if !e.code.isEmpty, let i18nKey = DesktopV2ErrorMapper.i18nKey(for: e.code) { let localized = L.t(i18nKey); if localized != i18nKey { return localized } }; return e.message.isEmpty ? fallback : e.message }; if let u = error as? URLError { switch u.code { case .timedOut: return L.t("netTimeout"); case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return L.t("netUnreachable"); default: return fallback } }; return fallback }
+private func localizedNetErr(_ key: String, fallbackKey: String = "netUnreachable") -> String {
+    let primary = L.t(key)
+    if primary != key { return primary }
+    return L.t(fallbackKey)
+}
+func friendlyRawNetworkErrorKey(_ raw: String) -> String? {
+    let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !lower.isEmpty else { return nil }
+    let looksLikeRaceChain = lower.contains("mdns:")
+        || lower.contains("lan:")
+        || lower.contains("wan:")
+        || lower.contains("cgnat:")
+        || lower.contains("tailcat:")
+        || lower.contains("relay:")
+        || lower.contains("all tunnel race candidates failed")
+        || lower.contains("no dialable tunnel candidates")
+        || lower.contains("no valid tunnel race candidates")
+        || lower.contains("host health probe failed:")
+        || lower.contains("host health probe timed out")
+        || lower.contains("tailcat dial udp")
+        || lower.contains("tailcat: server unreachable")
+    let looksLikeTimeout = lower.contains("context deadline exceeded")
+        || lower.contains("i/o timeout")
+        || lower.contains("host health probe timed out")
+        || lower.contains("etimedout")
+    let looksLikeTransport = lower.contains("connection reset by peer")
+        || lower.contains("broken pipe")
+        || lower.contains("unexpected eof")
+        || lower.contains("connection refused")
+        || lower.contains("no route to host")
+        || lower.contains("network is unreachable")
+    if looksLikeRaceChain {
+        if (lower.contains("relay:") || lower.contains("tailcat:")) && !looksLikeTimeout {
+            return "netRelayFailed"
+        }
+        return "netTunnelUnavailable"
+    }
+    if looksLikeTimeout { return "netTimeout" }
+    if looksLikeTransport { return "netTunnelUnavailable" }
+    return nil
+}
+func errText(_ error: Error, _ fallback: String) -> String {
+    if let e = error as? HubError {
+        if e.code == "control_held" {
+            if let owner = e.ownerClientName?.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty {
+                return L.t("deskControlHeldBy", ["name": owner])
+            }
+            return L.t("deskControlHeld")
+        }
+        if e.code == "message_too_large" { return L.t("messageTooLarge") }
+        if e.isWorkspaceBoundToProject { return L.t("peerAuthorizedFolderBoundHint") }
+        if e.code == "upload_timeout" || e.code == HubError.codeTunnelTimeout { return L.t("netTimeout") }
+        if e.code == HubError.codeTunnelRelayFailed { return localizedNetErr("netRelayFailed") }
+        if e.code == HubError.codeTunnelTransient || e.code == HubError.codeTunnelUnreachable { return localizedNetErr("netTunnelUnavailable") }
+        if e.code == "upload_interrupted" || e.code == HubError.codeTunnelBadGateway { return L.t("netUnreachable") }
+        if !e.code.isEmpty, let i18nKey = DesktopV2ErrorMapper.i18nKey(for: e.code) {
+            let localized = L.t(i18nKey)
+            if localized != i18nKey { return localized }
+        }
+        if !e.unauthorized, let rawKey = friendlyRawNetworkErrorKey(e.message) {
+            return localizedNetErr(rawKey)
+        }
+        return e.message.isEmpty ? fallback : e.message
+    }
+    if let u = error as? URLError {
+        switch u.code {
+        case .timedOut: return L.t("netTimeout")
+        case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return L.t("netUnreachable")
+        default: return fallback
+        }
+    }
+    return fallback
+}
 func projectErrText(_ error: Error, fallback: String? = nil) -> String { let resolvedFallback = fallback ?? L.t("projectErrGeneric"); if let e = error as? HubError { let code = e.code.trimmingCharacters(in: .whitespacesAndNewlines); if !code.isEmpty { let key = "projectErr_\(code)"; if L.hasKey(key) { return L.t(key) } }; return e.message.isEmpty ? resolvedFallback : e.message }; return errText(error, resolvedFallback) }
 private let urlQueryAllowedChars: CharacterSet = {
     var allowed = CharacterSet.alphanumerics
@@ -960,6 +1043,7 @@ enum Tunnel {
     }
     private static func tunnelError(from obj: [String: Any], fallbackMessage: String) -> HubError {
         let message = ((obj["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackMessage
+        let detail = ((obj["detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? message
         let code = HubError.normalizeCode((obj["errorCode"] as? String) ?? (obj["code"] as? String) ?? "")
         let peerId = ((obj["peerId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
         let retryable = obj["retryable"] as? Bool
@@ -971,6 +1055,7 @@ enum Tunnel {
                 unauthorized: unauth,
                 status: httpStatus > 0 ? httpStatus : (unauth ? 401 : 0),
                 code: code,
+                detail: detail,
                 peerId: peerId,
                 retryable: retryable
             )
@@ -980,9 +1065,9 @@ enum Tunnel {
         let is401 = lower.contains("race health probe unauthorized status 401")
         let is403 = lower.contains("race health probe unauthorized status 403")
         if is401 || is403 {
-            return HubError(message: message, unauthorized: true, status: is401 ? 401 : 403, peerId: peerId)
+            return HubError(message: message, unauthorized: true, status: is401 ? 401 : 403, detail: detail, peerId: peerId)
         }
-        return HubError(message: message, peerId: peerId, retryable: retryable)
+        return HubError(message: message, detail: detail, peerId: peerId, retryable: retryable)
     }
     static func start(link: String, token: String) async throws -> (url: String, token: String) { ensureNetworkRoamMonitorStarted(); triggerCellularProbeOnce(); let json: String = await Task.detached { let l = strdup(link), t = strdup(token); defer { free(l); free(t) }; guard let r = BothubStartTunnel(l, t) else { return "" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) ?? [:]; if let err = obj["error"] as? String, !err.isEmpty { throw tunnelError(from: obj, fallbackMessage: err) }; guard let url = obj["url"] as? String, !url.isEmpty else { throw HubError(message: L.t("connFailed")) }; return (url, (obj["token"] as? String) ?? "") }
     static func startRace(candidates: [(link: String, token: String)], defaultToken: String, directTimeoutMs: Int = 1000, staggerMs: Int = 150, directOnly: Bool = false, onCellular: Bool = false, probePath: String? = nil, primaryPeerID: String? = nil) async throws -> (url: String, token: String, matchedLink: String) {

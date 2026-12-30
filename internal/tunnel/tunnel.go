@@ -27,7 +27,32 @@ const (
 	derpHysteresisMaxPersistedRTT = mesh.DERPHysteresisMaxPersistedRTT
 	derpHysteresisMinAbsGain      = mesh.DERPHysteresisMinAbsGain
 	derpHysteresisMinPctGain      = mesh.DERPHysteresisMinPctGain
+	DERPHighRTTReprobeThreshold   = 300 * time.Millisecond
 )
+
+// ShouldReprobeDERPRegion reports whether a tailcat server should schedule
+// periodic background DERP region re-probing (for example after boot-time probe
+// jitter left the server pinned to a >300ms cross-ocean DERP node).
+func ShouldReprobeDERPRegion(current *tailcfg.DERPRegion, currentRTT time.Duration) bool {
+	return current == nil || currentRTT <= 0 || currentRTT > DERPHighRTTReprobeThreshold
+}
+
+// ProbeBetterDERPRegion re-probes DERP regions and reports whether a different,
+// strictly better region should replace current.
+func ProbeBetterDERPRegion(ctx context.Context, derpMapURL string, current *tailcfg.DERPRegion) (*tailcfg.DERPRegion, time.Duration, bool) {
+	return probeBetterDERPRegionWith(ctx, derpMapURL, current, defaultDERPMapFetcher, defaultDERPRegionProber)
+}
+
+func probeBetterDERPRegionWith(ctx context.Context, derpMapURL string, current *tailcfg.DERPRegion, fetchFn derpMapFetcher, probeFn derpRegionProber) (*tailcfg.DERPRegion, time.Duration, bool) {
+	chosen, chosenRTT, reason := autoSelectDERPRegion(ctx, derpMapURL, current, fetchFn, probeFn)
+	if chosen == nil || chosenRTT <= 0 || reason != "auto-selected" {
+		return chosen, chosenRTT, false
+	}
+	if current != nil && chosen.RegionID == current.RegionID {
+		return chosen, chosenRTT, false
+	}
+	return chosen, chosenRTT, true
+}
 
 type derpMapFetcher func(ctx context.Context, derpMapURL string) (*tailcfg.DERPMap, error)
 type derpRegionProber func(ctx context.Context, reg *tailcfg.DERPRegion) (time.Duration, error)
@@ -502,6 +527,8 @@ func (m *managedTailcatClient) Close() error {
 type TailcatHandle struct {
 	TCPListener net.Listener
 	Link, Addr  string
+	Region      *tailcfg.DERPRegion
+	RegionRTT   time.Duration
 	srv         *tailcat.Server
 	mu          sync.Mutex
 	closed      bool
@@ -571,7 +598,7 @@ func ListenHandle(ctx context.Context, identityFile, derpMapURL string) (*Tailca
 		return nil, fmt.Errorf("tailcat: %w", err)
 	}
 	link := fmt.Sprintf("tailcat://connect/%s?port=%d", addr, Port)
-	return &TailcatHandle{TCPListener: ln, Link: link, Addr: string(addr), srv: srv}, nil
+	return &TailcatHandle{TCPListener: ln, Link: link, Addr: string(addr), Region: chosen, RegionRTT: chosenRTT, srv: srv}, nil
 }
 func Listen(ctx context.Context, identityFile, derpMapURL string) (net.Listener, string, func(), error) {
 	h, err := ListenHandle(ctx, identityFile, derpMapURL)

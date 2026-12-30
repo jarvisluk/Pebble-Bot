@@ -5,6 +5,7 @@ object PebbleTunnel {
     internal fun tunnelError(message: String): HubException = tunnelError(TunnelStartResp(error = message))
     internal fun tunnelError(resp: TunnelStartResp): HubException {
         val message = resp.error.orEmpty().trim()
+        val detail = resp.detail?.trim()?.takeIf { it.isNotEmpty() } ?: message.takeIf { it.isNotEmpty() }
         val code = HubException.normalizeCode(resp.errorCode.orEmpty())
         val peerId = resp.peerId?.trim()?.takeIf { it.isNotEmpty() }
         val httpStatus = resp.httpStatus ?: 0
@@ -15,6 +16,7 @@ object PebbleTunnel {
                 unauthorized = unauth,
                 status = if (httpStatus > 0) httpStatus else if (unauth) 401 else 0,
                 code = code,
+                detail = detail,
                 peerId = peerId,
                 retryable = resp.retryable,
             )
@@ -24,9 +26,9 @@ object PebbleTunnel {
         val is401 = lower.contains("race health probe unauthorized status 401")
         val is403 = lower.contains("race health probe unauthorized status 403")
         return if (is401 || is403) {
-            HubException(message, unauthorized = true, status = if (is401) 401 else 403, peerId = peerId)
+            HubException(message, unauthorized = true, status = if (is401) 401 else 403, detail = detail, peerId = peerId)
         } else {
-            HubException(message, peerId = peerId, retryable = resp.retryable)
+            HubException(message, detail = detail, peerId = peerId, retryable = resp.retryable)
         }
     }
     suspend fun start(link: String, token: String): TunnelEndpoint = withContext(Dispatchers.IO) { val raw = BothubTunnelModule.nativeStartTunnel(link, token); val parsed = runCatching { HubJson.decodeFromString<TunnelStartResp>(raw) }.getOrNull(); val err = parsed?.error; if (!err.isNullOrBlank()) { throw tunnelError(parsed) }; val url = parsed?.url; if (url.isNullOrBlank()) { throw HubException("connFailed", isKey = true) }; TunnelEndpoint(url = url, token = parsed.token.orEmpty(), matchedLink = parsed.matchedLink.orEmpty()) }

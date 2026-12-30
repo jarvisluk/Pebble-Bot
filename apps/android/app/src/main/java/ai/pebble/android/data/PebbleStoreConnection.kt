@@ -657,11 +657,16 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, sile
                         val legacyCandidates = legacyMeshFallbackCandidates(raceCandidates)
                         if (!isNoValidTunnelCandidatesError(raceErr) || legacyCandidates.isEmpty()) {
                             val isUnauth = (raceErr as? HubException)?.unauthorized == true
+                            val rawDetail = (raceErr as? HubException)?.detail ?: (raceErr as? HubException)?.message ?: errText(raceErr, L.t("connFailed"))
                             ClientDiagnosticsLogger.log(
                                 if (isUnauth) "error" else "warn",
                                 "conn",
-                                "tunnel race failed: ${errText(raceErr, L.t("connFailed"))}",
-                                mapOf("candidates" to raceCandidates.size.toString(), "unauthorized" to isUnauth.toString()),
+                                "tunnel race failed: $rawDetail",
+                                mapOf(
+                                    "candidates" to raceCandidates.size.toString(),
+                                    "code" to ((raceErr as? HubException)?.code.orEmpty()),
+                                    "unauthorized" to isUnauth.toString(),
+                                ),
                             )
                             throw raceErr
                         }
@@ -827,11 +832,16 @@ private suspend fun PebbleStore.tryConnectRace(profile: ServerProfile, candidate
     } catch (ce: CancellationException) {
         throw ce
     } catch (t: Throwable) {
+        val rawDetail = (t as? HubException)?.detail ?: (t as? HubException)?.message ?: errText(t, L.t("connFailed"))
         ClientDiagnosticsLogger.log(
             "warn",
             "conn",
-            "tryConnectRace failed: ${errText(t, L.t("connFailed"))}",
-            mapOf("directOnly" to directOnly.toString(), "candidates" to candidates.size.toString()),
+            "tryConnectRace failed: $rawDetail",
+            mapOf(
+                "directOnly" to directOnly.toString(),
+                "candidates" to candidates.size.toString(),
+                "code" to ((t as? HubException)?.code.orEmpty()),
+            ),
         )
         false
     }
@@ -839,19 +849,21 @@ private suspend fun PebbleStore.tryConnectRace(profile: ServerProfile, candidate
 private fun PebbleStore.handleConnectError(error: Throwable) {
     usingStandby = false
     val isUnauth = error is HubException && error.unauthorized
-    val msg = if (isUnauth) error.message else errText(error, L.t("connFailed"))
+    val rawDetail = (error as? HubException)?.detail ?: (error as? HubException)?.message ?: errText(error, L.t("connFailed"))
     ClientDiagnosticsLogger.log(
         if (isUnauth) "error" else "warn",
         "conn",
-        "connect failed: $msg",
+        "connect failed: $rawDetail",
         mapOf(
+            "code" to ((error as? HubException)?.code.orEmpty()),
             "unauthorized" to isUnauth.toString(),
             "state" to if (isUnauth) "unauthorized" else "error",
         ),
     )
     if (error is HubException && error.unauthorized) {
         connState = ConnState.UNAUTHORIZED
-        connError = error.message
+        val lower = error.message.lowercase()
+        connError = if (lower.contains("race health probe unauthorized") || error.message.isEmpty()) L.t("invalidTokenErr") else error.message
         clearActiveNotificationsAndService()
     } else {
         connState = ConnState.ERROR

@@ -66,7 +66,7 @@ func isDirectLANSource(source string) bool {
 }
 
 func isDirectRaceSource(source string) bool {
-	return source == "lan" || source == "mdns" || source == "wan"
+	return source == "lan" || source == "mdns" || source == "wan" || source == "cgnat"
 }
 
 func isIndirectRaceSource(source string) bool {
@@ -164,6 +164,18 @@ func hasPrivateLANAddr(addrs []string) bool {
 	return false
 }
 
+func isCGNATOnlyAddrs(addrs []string) bool {
+	if len(addrs) == 0 {
+		return false
+	}
+	for _, a := range addrs {
+		if isTruePrivateLANHostPort(a) || !isPrivateLANHostPort(a) {
+			return false
+		}
+	}
+	return true
+}
+
 type raceMeshPeer struct {
 	peerID       mesh.PeerID
 	directAddrs  []string
@@ -189,7 +201,137 @@ const (
 	errCodeAuthRevoked       = "auth_revoked"
 	errCodePeerTokenMismatch = "peer_token_mismatch"
 	errCodeTunnelTransient   = "tunnel_transient"
+	errCodeTunnelTimeout     = "tunnel_timeout"
+	errCodeTunnelUnreachable = "tunnel_unreachable"
+	errCodeTunnelRelayFailed = "tunnel_relay_failed"
 )
+
+type raceAggregateError struct {
+	Code    string
+	Message string
+	Entries []mesh.RaceErrorEntry
+}
+
+func (e *raceAggregateError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
+func raceErrorSourcePriority(source string) int {
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case "relay":
+		return 0
+	case "tailcat":
+		return 1
+	case "tailscale":
+		return 2
+	case "wan":
+		return 3
+	case "cgnat":
+		return 4
+	case "lan":
+		return 5
+	case "mdns":
+		return 6
+	default:
+		return 7
+	}
+}
+
+func summarizeRaceErrors(entries []mesh.RaceErrorEntry, fallbackMsg string) error {
+	if strings.TrimSpace(fallbackMsg) == "" {
+		fallbackMsg = "all tunnel race candidates failed"
+	}
+	type bucket struct {
+		source   string
+		msg      string
+		count    int
+		priority int
+		order    int
+	}
+	byKey := make(map[string]int, len(entries))
+	buckets := make([]bucket, 0, len(entries))
+	sawRemoteFallback := false
+	sawRemoteNonTimeout := false
+	sawRelevantTimeout := false
+	sawRelevantNonTimeout := false
+	for idx, e := range entries {
+		if e.Err == nil {
+			continue
+		}
+		msg := strings.TrimSpace(e.Err.Error())
+		if msg == "" {
+			continue
+		}
+		src := strings.TrimSpace(e.Source)
+		key := src + "\x00" + msg
+		if pos, ok := byKey[key]; ok {
+			buckets[pos].count++
+		} else {
+			byKey[key] = len(buckets)
+			buckets = append(buckets, bucket{
+				source:   src,
+				msg:      msg,
+				count:    1,
+				priority: raceErrorSourcePriority(src),
+				order:    idx,
+			})
+		}
+		lowerSrc := strings.ToLower(src)
+		isTimeout := isTimeoutLikeError(e.Err)
+		if lowerSrc == "relay" || lowerSrc == "tailcat" {
+			sawRemoteFallback = true
+			if isTimeout {
+				sawRelevantTimeout = true
+			} else {
+				sawRemoteNonTimeout = true
+				sawRelevantNonTimeout = true
+			}
+		} else if lowerSrc != "mdns" {
+			if isTimeout {
+				sawRelevantTimeout = true
+			} else if !errors.Is(e.Err, context.Canceled) {
+				sawRelevantNonTimeout = true
+			}
+		}
+	}
+	if len(buckets) == 0 {
+		return &raceAggregateError{Code: errCodeTunnelUnreachable, Message: fallbackMsg}
+	}
+	slices.SortStableFunc(buckets, func(a, b bucket) int {
+		if c := cmp.Compare(a.priority, b.priority); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.order, b.order)
+	})
+	deduped := make([]mesh.RaceErrorEntry, 0, len(buckets))
+	for _, b := range buckets {
+		msg := b.msg
+		if b.count > 1 {
+			msg = fmt.Sprintf("%s (x%d)", msg, b.count)
+		}
+		deduped = append(deduped, mesh.RaceErrorEntry{Source: b.source, Err: errors.New(msg)})
+	}
+	agg := mesh.AggregateRaceErrors(deduped, fallbackMsg)
+	code := errCodeTunnelUnreachable
+	switch {
+	case sawRemoteFallback && sawRemoteNonTimeout && !sawRelevantTimeout:
+		code = errCodeTunnelRelayFailed
+	case sawRelevantTimeout && !sawRemoteNonTimeout:
+		code = errCodeTunnelTimeout
+	case sawRemoteFallback && sawRemoteNonTimeout:
+		code = errCodeTunnelRelayFailed
+	case !sawRelevantNonTimeout && sawRelevantTimeout:
+		code = errCodeTunnelTimeout
+	}
+	return &raceAggregateError{
+		Code:    code,
+		Message: agg.Error(),
+		Entries: entries,
+	}
+}
 
 type raceProbeError struct {
 	Code       string
@@ -373,14 +515,35 @@ func prepareRaceTargets(spec tunnelRaceSpec, defaultToken string) ([]*raceMeshPe
 		}
 	}
 
+	anyRemoteInRace := len(others) > 0
+	if spec.OnCellular && !spec.DirectOnly && !anyRemoteInRace {
+		for _, mp := range meshOrder {
+			if mp.tailcatAddr != "" || mp.relay != "" {
+				anyRemoteInRace = true
+				break
+			}
+			for _, a := range mp.directAddrs {
+				if !isPrivateLANHostPort(a) {
+					anyRemoteInRace = true
+					break
+				}
+			}
+			if anyRemoteInRace {
+				break
+			}
+		}
+	}
+
 	outMesh := make([]*raceMeshPeer, 0, len(meshOrder))
 	for _, mp := range meshOrder {
 		if len(mp.directAddrs) == 0 && (spec.DirectOnly || (mp.tailcatAddr == "" && mp.relay == "")) {
 			continue
 		}
-		// On pure cellular networks, RFC1918/private LAN addresses silently blackhole
-		// until timeout. When any public WAN address or underlay (tailcat/relay) exists,
-		// drop unreachable private LAN addresses so WAN/underlay connects immediately.
+		// On pure cellular networks, RFC1918/private LAN and Tailscale CGNAT addresses
+		// silently blackhole until timeout. When any public WAN address or underlay
+		// (tailcat/relay) exists on this peer—or on any other peer in the same race—
+		// drop unreachable private/CGNAT addresses (and private-only offline peers) so
+		// reachable WAN/underlay targets connect cleanly without noise.
 		if spec.OnCellular && !spec.DirectOnly && len(mp.directAddrs) > 0 {
 			publicAddrs := make([]string, 0, len(mp.directAddrs))
 			for _, a := range mp.directAddrs {
@@ -390,6 +553,8 @@ func prepareRaceTargets(spec tunnelRaceSpec, defaultToken string) ([]*raceMeshPe
 			}
 			if len(publicAddrs) > 0 || mp.tailcatAddr != "" || mp.relay != "" {
 				mp.directAddrs = publicAddrs
+			} else if anyRemoteInRace {
+				continue
 			}
 		}
 		if len(mp.directAddrs) > 1 {
@@ -484,6 +649,9 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 		stagger = time.Duration(ms) * time.Millisecond
 	}
 	underlayTimeout := 8 * time.Second
+	if spec.OnCellular {
+		underlayTimeout = 12 * time.Second
+	}
 	if spec.UnderlayTimeoutMs > 0 {
 		ms := spec.UnderlayTimeoutMs
 		if ms < 1000 {
@@ -528,7 +696,7 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 	indirectGrace := resolveRaceGrace(spec.IndirectGraceMs, spec.DisableIndirectGrace, defaultIndirectGrace, maxIndirectGrace)
 	primaryGrace := resolveRaceGrace(spec.PrimaryGraceMs, spec.DisablePrimaryGrace, defaultPrimaryGrace, maxPrimaryGrace)
 
-	outcome := dialTunnelRaceWithGrace(ctx, meshPeers, others, directTimeout, stagger, underlayTimeout, probePath, probeTimeout, spec.DirectOnly, indirectGrace, primaryGrace)
+	outcome := dialTunnelRaceWithOptions(ctx, meshPeers, others, directTimeout, stagger, underlayTimeout, probePath, probeTimeout, spec.DirectOnly, spec.OnCellular, indirectGrace, primaryGrace)
 
 	tunnelMu.Lock()
 	zzIf(tunnelGen == myGen, func() { connecting, connectingIsTS = nil, false })
@@ -867,6 +1035,10 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 }
 
 func dialTunnelRaceWithGrace(ctx context.Context, meshPeers []*raceMeshPeer, others []raceOtherTarget, directTimeout, stagger, underlayTimeout time.Duration, probePath string, probeTimeout time.Duration, directOnly bool, indirectGrace, primaryGrace time.Duration) raceDialOutcome {
+	return dialTunnelRaceWithOptions(ctx, meshPeers, others, directTimeout, stagger, underlayTimeout, probePath, probeTimeout, directOnly, false, indirectGrace, primaryGrace)
+}
+
+func dialTunnelRaceWithOptions(ctx context.Context, meshPeers []*raceMeshPeer, others []raceOtherTarget, directTimeout, stagger, underlayTimeout time.Duration, probePath string, probeTimeout time.Duration, directOnly, onCellular bool, indirectGrace, primaryGrace time.Duration) raceDialOutcome {
 	raceCtx, raceCancel := context.WithCancel(ctx)
 	defer raceCancel()
 
@@ -906,7 +1078,7 @@ func dialTunnelRaceWithGrace(ctx context.Context, meshPeers []*raceMeshPeer, oth
 		}
 	}
 
-	enableMDNSRecovery := len(directPeers) > 0 && sharedTr != nil && browseLANPeersForRaceFn != nil
+	enableMDNSRecovery := !onCellular && len(directPeers) > 0 && sharedTr != nil && browseLANPeersForRaceFn != nil
 	totalWorkers := len(directPeers) + len(underlayPeers) + len(others)
 	if enableMDNSRecovery {
 		totalWorkers++
@@ -1008,9 +1180,15 @@ func dialTunnelRaceWithGrace(ctx context.Context, meshPeers []*raceMeshPeer, oth
 		}
 
 		if len(wanDirectPeers) > 0 {
+			wanSourceFor := func(mp *raceMeshPeer) string {
+				if isCGNATOnlyAddrs(mp.directAddrs) {
+					return "cgnat"
+				}
+				return "wan"
+			}
 			if len(lanDirectPeers) == 0 {
 				for _, mp := range wanDirectPeers {
-					launchDirect(mp, "wan", nil)
+					launchDirect(mp, wanSourceFor(mp), nil)
 				}
 			} else {
 				lanHeadStart := stagger
@@ -1024,14 +1202,14 @@ func dialTunnelRaceWithGrace(ctx context.Context, meshPeers []*raceMeshPeer, oth
 					case <-raceCtx.Done():
 						for _, mp := range wanDirectPeers {
 							directWG.Done()
-							resCh <- raceDialOutcome{source: "wan", isPrimary: mp.isPrimary, err: raceCtx.Err()}
+							resCh <- raceDialOutcome{source: wanSourceFor(mp), isPrimary: mp.isPrimary, err: raceCtx.Err()}
 						}
 						return
 					case <-lanDone:
 					case <-timer.C:
 					}
 					for _, mp := range wanDirectPeers {
-						launchDirect(mp, "wan", nil)
+						launchDirect(mp, wanSourceFor(mp), nil)
 					}
 				}()
 			}
@@ -1432,7 +1610,7 @@ func dialTunnelRaceWithGrace(ctx context.Context, meshPeers []*raceMeshPeer, oth
 		return raceDialOutcome{err: lastUnauthErr}
 	}
 	if len(errEntries) > 0 {
-		return raceDialOutcome{err: mesh.AggregateRaceErrors(errEntries, "all tunnel race candidates failed")}
+		return raceDialOutcome{err: summarizeRaceErrors(errEntries, "all tunnel race candidates failed")}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("all tunnel race candidates failed")
