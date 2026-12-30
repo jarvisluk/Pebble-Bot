@@ -1,6 +1,6 @@
 # 跨机同步、远程桌面与包体依赖规范
 
-> **触发条件**：**仅在修改 `internal/syncer/`、`internal/cluster/`、`internal/state/`、`internal/tunnel/`、`internal/desktop/`、`internal/node/` 时阅读与生效。**
+> **触发条件**：**仅在修改 `internal/eventlog/`、`internal/syncer/`、`internal/cluster/`、`internal/state/`、`internal/tunnel/`、`internal/desktop/`、`internal/node/` 时阅读与生效。**
 
 ## 1. 跨机同步与状态合并铁律
 
@@ -9,6 +9,7 @@
 - **便携配置与实体合并必须带 `UpdatedAt` 与删除墓碑（Tombstone）**：跨机配置/实体同步（`internal/config/portable.go`、`internal/hub/sync_config.go`、`internal/syncer/conflicts.go`）必须通过 `UpdatedAt` 与显式删除墓碑（`Deleted` / tombstone）判定新旧与删除传播，**禁止在 Bot 或 Project ID 碰撞时静默远端覆盖（silent remote-wins）**；Project 发生 ID 碰撞时必须校验 `rootCommit`（`RootCommit`），防止不同 Git 仓库被误合并。
 - **跨机写入记录 `OriginHost` 防回声**：跨节点产生或导入的消息与状态必须记录 `OriginHost`（`internal/state/messages.go`、`internal/state/sync_cursor.go`），在增量拉推与事件广播中识别来源节点，防止多机回声循环。
 - **逻辑 `sessions` 元数据与本机 `runtime_session_id` 分离同步**：跨机同步仅同步逻辑会话元数据（`internal/state/sessions.go`，如会话标题、状态、交接备注、活跃时间等），严禁将宿主机本地 harness 的 `runtime_session_id` 跨机覆盖或当作远端有效运行时会话复用（本机运行时句柄绑定保持宿主机局部，见 `internal/state/harness_bindings.go`）。
+- **异构新旧双节点多轮收敛测试硬门禁**：凡修改 `internal/eventlog/`、`internal/syncer/`、`internal/state/` 等涉及跨机同步、数据压实（compaction）、接收端过滤丢弃或墓碑删除（tombstone）的改动，**禁止仅通过单机或单轮同步断言验收**；必须补齐「异构新旧双节点连续多轮（≥3 轮）对账收敛测试」，硬断言第二轮起重复拉取、重复验签与带宽开销归零，杜绝新旧版本混跑死循环；同时确认压实/维护任务在升级后首次启动即可异步收敛，不留长周期窗口。
 
 ## 2. 远程桌面非侵入与物理用户优先
 
