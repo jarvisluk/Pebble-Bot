@@ -578,8 +578,67 @@ func (s *Store) importMessagesDetailedTx(tx *sql.Tx, rows []SyncMessageRow) (Imp
 						existingUIDs[uid] = struct{}{}
 					}
 				}
+				if rErr := qRows.Err(); rErr != nil {
+					_ = qRows.Close()
+					return out, rErr
+				}
 				_ = qRows.Close()
 			}
+		}
+	}
+	clientMsgToUID := make(map[string]string)
+	// Batch-prefetch existing canonical msg_uid mappings for (bot_id, client_msg_id)
+	// to avoid an N+1 QueryRow per row inside the import loop.
+	cidsByBot := make(map[string][]string)
+	seenBotCID := make(map[string]struct{})
+	for _, r := range rows {
+		uid := strings.TrimSpace(r.MsgUID)
+		botID := strings.TrimSpace(r.BotID)
+		cid := strings.TrimSpace(r.ClientMsgID)
+		if uid == "" || botID == "" || cid == "" {
+			continue
+		}
+		key := botID + "\x00" + cid
+		if _, dup := seenBotCID[key]; dup {
+			continue
+		}
+		seenBotCID[key] = struct{}{}
+		cidsByBot[botID] = append(cidsByBot[botID], cid)
+	}
+	const clientMsgPrefetchChunk = 500
+	for botID, cids := range cidsByBot {
+		for start := 0; start < len(cids); start += clientMsgPrefetchChunk {
+			end := start + clientMsgPrefetchChunk
+			if end > len(cids) {
+				end = len(cids)
+			}
+			chunk := cids[start:end]
+			args := make([]any, 0, len(chunk)+1)
+			args = append(args, botID)
+			for _, cid := range chunk {
+				args = append(args, cid)
+			}
+			ph := strings.Repeat("?,", len(chunk))
+			ph = ph[:len(ph)-1]
+			qRows, qErr := tx.Query(`SELECT client_msg_id, msg_uid FROM messages WHERE bot_id = ? AND client_msg_id IN (`+ph+`) AND client_msg_id != ''`, args...)
+			if qErr != nil {
+				return out, qErr
+			}
+			for qRows.Next() {
+				var cid, dbUID string
+				if sErr := qRows.Scan(&cid, &dbUID); sErr != nil {
+					_ = qRows.Close()
+					return out, sErr
+				}
+				if cid != "" && dbUID != "" {
+					clientMsgToUID[botID+"\x00"+cid] = dbUID
+				}
+			}
+			if rErr := qRows.Err(); rErr != nil {
+				_ = qRows.Close()
+				return out, rErr
+			}
+			_ = qRows.Close()
 		}
 	}
 	stmt, err := tx.Prepare(importMessageUpsertSQL)
@@ -587,9 +646,14 @@ func (s *Store) importMessagesDetailedTx(tx *sql.Tx, rows []SyncMessageRow) (Imp
 		return out, err
 	}
 	defer stmt.Close()
+	var mergeDupStmt *sql.Stmt
+	defer func() {
+		if mergeDupStmt != nil {
+			_ = mergeDupStmt.Close()
+		}
+	}()
 	touchedBots := make(map[string]struct{})
 	var updatedUIDs []string
-	clientMsgToUID := make(map[string]string)
 	for _, r := range rows {
 		uid := strings.TrimSpace(r.MsgUID)
 		botID := strings.TrimSpace(r.BotID)
@@ -603,25 +667,25 @@ func (s *Store) importMessagesDetailedTx(tx *sql.Tx, rows []SyncMessageRow) (Imp
 		botReadAt := strings.TrimSpace(r.BotReadAt)
 		if cid != "" {
 			key := botID + "\x00" + cid
-			canonUID, seen := clientMsgToUID[key]
-			if !seen {
-				var dbUID string
-				if qErr := tx.QueryRow(`SELECT msg_uid FROM messages WHERE bot_id = ? AND client_msg_id = ? LIMIT 1`, botID, cid).Scan(&dbUID); qErr == nil && dbUID != "" {
-					canonUID = dbUID
-					clientMsgToUID[key] = canonUID
-				}
-			}
+			canonUID := clientMsgToUID[key]
 			if canonUID != "" && canonUID != uid {
 				// Cross-node duplicate for the same (bot_id, client_msg_id) with a distinct msg_uid:
 				// never insert a second row; merge monotonic metadata onto the canonical row instead.
-				mRes, mErr := tx.Exec(`
-					UPDATE messages
-					SET bot_read_at   = CASE WHEN bot_read_at = '' AND ? != '' THEN ? ELSE bot_read_at END,
-					    steered       = CASE WHEN ? != 0 THEN 1 ELSE steered END,
-					    reply_to_json = CASE WHEN reply_to_json = '' AND ? != '' THEN ? ELSE reply_to_json END
-					WHERE msg_uid = ?
-					  AND ((bot_read_at = '' AND ? != '') OR (? != 0 AND steered = 0) OR (reply_to_json = '' AND ? != ''))
-				`, botReadAt, botReadAt, steeredInt, r.ReplyToJSON, r.ReplyToJSON, canonUID, botReadAt, steeredInt, r.ReplyToJSON)
+				if mergeDupStmt == nil {
+					var pErr error
+					mergeDupStmt, pErr = tx.Prepare(`
+						UPDATE messages
+						SET bot_read_at   = CASE WHEN bot_read_at = '' AND ? != '' THEN ? ELSE bot_read_at END,
+						    steered       = CASE WHEN ? != 0 THEN 1 ELSE steered END,
+						    reply_to_json = CASE WHEN reply_to_json = '' AND ? != '' THEN ? ELSE reply_to_json END
+						WHERE msg_uid = ?
+						  AND ((bot_read_at = '' AND ? != '') OR (? != 0 AND steered = 0) OR (reply_to_json = '' AND ? != ''))
+					`)
+					if pErr != nil {
+						return out, pErr
+					}
+				}
+				mRes, mErr := mergeDupStmt.Exec(botReadAt, botReadAt, steeredInt, r.ReplyToJSON, r.ReplyToJSON, canonUID, botReadAt, steeredInt, r.ReplyToJSON)
 				if mErr != nil {
 					return out, mErr
 				}
@@ -696,6 +760,10 @@ func (s *Store) importMessagesDetailedTx(tx *sql.Tx, rows []SyncMessageRow) (Imp
 					if m, sErr := scanMessageRow(qRows); sErr == nil && m.Role != "internal" {
 						byUID[m.ID] = m
 					}
+				}
+				if rErr := qRows.Err(); rErr != nil {
+					_ = qRows.Close()
+					return out, rErr
 				}
 				_ = qRows.Close()
 				for _, uid := range updatedUIDs {

@@ -329,19 +329,48 @@ func (s *Store) queryMessageByClientMsgIDTx(tx *sql.Tx, botID, clientMsgID strin
 	if botID == "" || clientMsgID == "" {
 		return ChatMessage{}, 0, false, nil
 	}
-	var rowID int64
-	if err := tx.QueryRow(`SELECT id FROM messages WHERE bot_id = ? AND client_msg_id = ? LIMIT 1`, botID, clientMsgID).Scan(&rowID); err != nil {
+	var (
+		rowID                                                int64
+		m                                                    ChatMessage
+		mediaJSON, stageJSON, cardJSON, nextStepsJSON        string
+		toolsJSON, rotationJSON, replyToJSON, forwardedJSON  string
+		cacheHitRate                                         float64
+		steeredInt                                           int
+		coldReason                                           string
+	)
+	err := tx.QueryRow(
+		`SELECT id, `+messageSelectCols+` FROM messages WHERE bot_id = ? AND client_msg_id = ? LIMIT 1`,
+		botID, clientMsgID,
+	).Scan(
+		&rowID,
+		&m.ID, &m.SessionID, &m.BotID, &m.Turn, &m.Role, &m.From, &m.To, &m.Text,
+		&mediaJSON, &stageJSON, &cardJSON, &nextStepsJSON, &toolsJSON,
+		&m.DurationMs, &m.GenerationDurationMs, &m.CostUSD,
+		&m.InputTokens, &m.OutputTokens, &m.CacheReadTokens, &m.CacheWriteTokens,
+		&m.ContextTokens, &m.FirstStepContextTokens, &cacheHitRate,
+		&rotationJSON, &replyToJSON, &forwardedJSON,
+		&m.ClientMsgID, &m.OriginHost, &steeredInt, &m.BotReadAt, &coldReason, &m.CreatedAt,
+	)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ChatMessage{}, 0, false, nil
 		}
 		return ChatMessage{}, 0, false, err
 	}
-	row := tx.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE id = ? LIMIT 1`, rowID)
-	msg, err := scanMessageRow(row)
-	if err != nil {
-		return ChatMessage{}, 0, false, err
+	m.Steered = steeredInt != 0
+	m.ColdReason = ColdReason(coldReason)
+	m.Media = decodeMediaJSON(mediaJSON)
+	m.Stage = decodeStageJSON(stageJSON)
+	m.Card = decodeCardJSON(cardJSON)
+	m.NextSteps = decodeNextStepsJSON(nextStepsJSON)
+	if m.Tools = decodeToolsJSON(toolsJSON); cacheHitRate >= 0 {
+		v := cacheHitRate
+		m.CacheHitRate = &v
 	}
-	return msg, rowID, true, nil
+	m.Rotation = decodeRotationJSON(rotationJSON)
+	m.ReplyTo = decodeReplyToJSON(replyToJSON)
+	m.ForwardedFrom = decodeForwardedFromJSON(forwardedJSON)
+	return m, rowID, true, nil
 }
 
 func (s *Store) appendPreparedMessageTx(tx *sql.Tx, p preparedMessageInsert) (ChatMessage, int64, bool, error) {
