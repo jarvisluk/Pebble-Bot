@@ -262,15 +262,15 @@ internal suspend fun PebbleStore.loadOlderMessagesImpl(botId: String): Int {
         if (e.status == 404 || e.isUnsupportedCapability) {
             markUnsupported(CAP_CHAT_MESSAGE_PAGINATION)
         }
-        if (connSeq == connSeqAtStart && activeCacheScope == scopeAtStart && (messageWindowGen[botId] ?: 0) == genAtStart) {
-            messageWindows[botId]?.let { messageWindows[botId] = it.copy(loadingOlder = false) }
-        }
         0
     } catch (_: Throwable) {
-        if (connSeq == connSeqAtStart && activeCacheScope == scopeAtStart && (messageWindowGen[botId] ?: 0) == genAtStart) {
-            messageWindows[botId]?.let { messageWindows[botId] = it.copy(loadingOlder = false) }
-        }
         0
+    } finally {
+        if (connSeq == connSeqAtStart && activeCacheScope == scopeAtStart && (messageWindowGen[botId] ?: 0) == genAtStart) {
+            clearMessageWindowLoading(messageWindows[botId], older = true)?.let { next ->
+                if (next !== messageWindows[botId]) messageWindows[botId] = next
+            }
+        }
     }
 }
 
@@ -324,15 +324,15 @@ internal suspend fun PebbleStore.loadNewerMessagesImpl(botId: String): Int {
         if (e.status == 404 || e.isUnsupportedCapability) {
             markUnsupported(CAP_CHAT_MESSAGE_PAGINATION)
         }
-        if (connSeq == connSeqAtStart && activeCacheScope == scopeAtStart && (messageWindowGen[botId] ?: 0) == genAtStart) {
-            messageWindows[botId]?.let { messageWindows[botId] = it.copy(loadingNewer = false) }
-        }
         0
     } catch (_: Throwable) {
-        if (connSeq == connSeqAtStart && activeCacheScope == scopeAtStart && (messageWindowGen[botId] ?: 0) == genAtStart) {
-            messageWindows[botId]?.let { messageWindows[botId] = it.copy(loadingNewer = false) }
-        }
         0
+    } finally {
+        if (connSeq == connSeqAtStart && activeCacheScope == scopeAtStart && (messageWindowGen[botId] ?: 0) == genAtStart) {
+            clearMessageWindowLoading(messageWindows[botId], newer = true)?.let { next ->
+                if (next !== messageWindows[botId]) messageWindows[botId] = next
+            }
+        }
     }
 }
 
@@ -390,15 +390,15 @@ internal suspend fun PebbleStore.loadMessagesAroundImpl(
         if (e.status == 404 || e.isUnsupportedCapability) {
             markUnsupported(CAP_CHAT_MESSAGE_PAGINATION)
         }
-        if (connSeq == connSeqAtStart && activeCacheScope == scopeAtStart && (messageWindowGen[botId] ?: 0) == nextGen) {
-            messageWindows[botId] = prevWindow.copy(loadingAround = false)
-        }
         false
     } catch (_: Throwable) {
-        if (connSeq == connSeqAtStart && activeCacheScope == scopeAtStart && (messageWindowGen[botId] ?: 0) == nextGen) {
-            messageWindows[botId] = prevWindow.copy(loadingAround = false)
-        }
         false
+    } finally {
+        if (connSeq == connSeqAtStart && activeCacheScope == scopeAtStart && (messageWindowGen[botId] ?: 0) == nextGen) {
+            clearMessageWindowLoading(messageWindows[botId], around = true)?.let { next ->
+                if (next !== messageWindows[botId]) messageWindows[botId] = next
+            }
+        }
     }
 }
 

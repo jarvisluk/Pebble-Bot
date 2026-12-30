@@ -20,6 +20,7 @@ import ai.pebble.android.data.appendNewerMessages
 import ai.pebble.android.data.applyBotReadPayloadToStatus
 import ai.pebble.android.data.buildEventsStreamPath
 import ai.pebble.android.data.buildMessagePagePath
+import ai.pebble.android.data.clearMessageWindowLoading
 import ai.pebble.android.data.computeDesiredPresence
 import ai.pebble.android.data.globalSearchMessagesPath
 import ai.pebble.android.data.newestDurableMessageId
@@ -450,5 +451,35 @@ class TelegramP0Test {
         } finally {
             L.lang = prevLang
         }
+    }
+
+    @Test
+    fun clearMessageWindowLoadingResetsOnlyRequestedFlags() {
+        assertEquals(null, clearMessageWindowLoading(null, older = true))
+
+        val olderBusy = MessageWindowState(hasMoreBefore = true, loadingOlder = true)
+        val clearedOlder = clearMessageWindowLoading(olderBusy, older = true)
+        assertEquals(MessageWindowState(hasMoreBefore = true, loadingOlder = false), clearedOlder)
+        assertTrue(clearedOlder === clearMessageWindowLoading(clearedOlder, older = true))
+
+        val newerBusy = MessageWindowState(hasMoreAfter = true, loadingNewer = true)
+        val clearedNewer = clearMessageWindowLoading(newerBusy, newer = true)
+        assertEquals(MessageWindowState(hasMoreAfter = true, loadingNewer = false), clearedNewer)
+
+        val aroundBusy = MessageWindowState(hasMoreBefore = true, hasMoreAfter = true, loadingAround = true, loadingOlder = true)
+        val clearedAround = clearMessageWindowLoading(aroundBusy, around = true)
+        assertEquals(
+            MessageWindowState(hasMoreBefore = true, hasMoreAfter = true, loadingAround = false, loadingOlder = true),
+            clearedAround,
+        )
+        assertTrue(
+            shouldLoadOlderOnScroll(
+                firstVisibleIndex = 0,
+                totalItemCount = 20,
+                window = clearMessageWindowLoading(aroundBusy, older = true, around = true),
+                supportsPagination = true,
+                didInitialScroll = true,
+            ),
+        )
     }
 }

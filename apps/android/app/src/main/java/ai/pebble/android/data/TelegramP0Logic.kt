@@ -55,6 +55,26 @@ data class MessageWindowState(
         get() = hasMoreAfter
 }
 
+internal fun clearMessageWindowLoading(
+    window: MessageWindowState?,
+    older: Boolean = false,
+    newer: Boolean = false,
+    around: Boolean = false,
+): MessageWindowState? {
+    if (window == null) return null
+    val nextOlder = if (older) false else window.loadingOlder
+    val nextNewer = if (newer) false else window.loadingNewer
+    val nextAround = if (around) false else window.loadingAround
+    if (nextOlder == window.loadingOlder && nextNewer == window.loadingNewer && nextAround == window.loadingAround) {
+        return window
+    }
+    return window.copy(
+        loadingOlder = nextOlder,
+        loadingNewer = nextNewer,
+        loadingAround = nextAround,
+    )
+}
+
 @Immutable
 data class PresenceSnapshot(
     val activeBotId: String = "",
