@@ -7,3 +7,4 @@
 "NSDownloadsFolderUsageDescription" = "Pebble necesita acceso a la carpeta Descargas para leer y escribir archivos cuando el control remoto está activado.";
 "NSMicrophoneUsageDescription" = "Pebble usa el micrófono para la entrada de voz integrada en el chat.";
 "NSSpeechRecognitionUsageDescription" = "Pebble usa reconocimiento de voz en el dispositivo para convertir tu voz en mensajes de chat.";
+"NSPhotoLibraryAddUsageDescription" = "Guarda las imágenes del chat en tu fototeca.";

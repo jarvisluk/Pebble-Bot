@@ -59,5 +59,7 @@
 	<string>Pebble uses the microphone for built-in voice input and dictation.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Pebble uses speech recognition to transcribe your voice into chat messages.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save chat images to your Photo Library.</string>
 </dict>
 </plist>

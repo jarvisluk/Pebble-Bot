@@ -122,11 +122,30 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Immutable @Serializable data class LiveTurnPlan(val done: Int = 0, val total: Int = 0, val current: String? = null)
 @Immutable @Serializable data class LiveTurn(val turnId: String = "", val sessionId: String? = null, val turn: Int? = null, val startedAt: Long = 0L, val afterMessageId: String? = null, val steps: List<LiveTurnStep>? = null, val tools: List<String>? = null, val toolCount: Int = 0, val lastTool: String? = null, val text: String? = null, val segmentSeq: Long = 0L, val interimKind: String? = null, val interimText: String? = null, val segments: List<LiveTurnSegment>? = null, val plan: LiveTurnPlan? = null, val interimOrder: Long = 0L)
 @Immutable @Serializable data class MessageMedia(val id: String, val kind: String? = null, val url: String, val mimeType: String? = null, val name: String? = null, val alt: String? = null, val size: Long? = null) {
+    companion object {
+        internal val PREVIEWABLE_IMAGE_EXTENSIONS: Set<String> = setOf(
+            "png", "jpg", "jpeg", "gif", "webp", "bmp", "avif", "heic", "heif", "ico",
+        )
+    }
     val isImage: Boolean
-        get() = when {
-            kind == "image" -> true
-            kind == "file" -> false
-            else -> mimeType?.startsWith("image/") == true
+        get() {
+            if (kind == "image") return true
+            val mimeBase = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            if (mimeBase.startsWith("image/") && !mimeBase.contains("svg")) return true
+            val candidates = listOf(
+                name.orEmpty(),
+                url.substringBefore('?').substringBefore('#'),
+                id,
+            )
+            for (raw in candidates) {
+                val base = raw.trim().substringAfterLast('/').substringAfterLast('\\')
+                val dot = base.lastIndexOf('.')
+                if (dot > 0 && dot < base.lastIndex) {
+                    val ext = base.substring(dot + 1).lowercase()
+                    if (ext in PREVIEWABLE_IMAGE_EXTENSIONS) return true
+                }
+            }
+            return false
         }
     val isHtmlAttachment: Boolean
         get() {

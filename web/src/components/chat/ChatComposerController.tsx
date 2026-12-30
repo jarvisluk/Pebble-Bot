@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'; import type { BotPermissionModeValue, BotStatus, ChatMessage, HarnessInfo, MessageMedia, MessageReplyTo, PendingAttachment, PendingForward, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { api, deleteStagedAttachment, uploadBotAttachment } from '../../lib/api'; import { chatDraftStore } from '../../lib/chatDrafts'; import { extractClipboardFiles, isEditableTarget, isImageFile } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import { insertImageTokens, removeImageTokenFromDraft } from '../../lib/inlineImages'; import { MAX_TEXT_ATTACHMENT_BYTES, buildPastedTextFileName, canRevertPastedTextToDraft, countTextLines, detectPastedTextFormat, mergeRevertedTextIntoDraft, mimeTypeForPastedTextExt, shouldConvertPastedTextToAttachment } from '../../lib/pastedTextAttachment'; import { formatUploadError } from '../../lib/uploadError'; import { useChatDraft, useDraftAttachments, useDraftPendingForward } from '../../hooks/useChatDraft'; import { ChatComposer } from './ChatComposer'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import type { TextAttachmentRevertResult } from './TextAttachmentPreviewModal'; import { useChatAutocomplete } from './useChatAutocomplete'; const TextAttachmentPreviewModal = lazy(() => import('./TextAttachmentPreviewModal').then((m) => ({ default: m.TextAttachmentPreviewModal }))); const EMPTY_QUEUED_ITEMS: QueuedItem[] = []; const EMPTY_COMMANDS: SlashCommandItem[] = []; const WAKEUP_SLASH_RE = /^\/(wait|after)(?:\s+([\s\S]*))?$/i; const MAX_COMPOSER_HEIGHT_PX = 200; const MAX_LINE_SCAN_CAP = 12;
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'; import type { BotPermissionModeValue, BotStatus, ChatMessage, HarnessInfo, MessageMedia, MessageReplyTo, PendingAttachment, PendingForward, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { api, deleteStagedAttachment, uploadBotAttachment } from '../../lib/api'; import { chatDraftStore } from '../../lib/chatDrafts'; import { extractClipboardFiles, isEditableTarget, isImageFile } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import { insertImageTokens, removeImageTokenFromDraft } from '../../lib/inlineImages'; import { buildStagedImageGallery, isPreviewableImageMedia } from '../../lib/imageGallery'; import { MAX_TEXT_ATTACHMENT_BYTES, buildPastedTextFileName, canRevertPastedTextToDraft, countTextLines, detectPastedTextFormat, mergeRevertedTextIntoDraft, mimeTypeForPastedTextExt, shouldConvertPastedTextToAttachment } from '../../lib/pastedTextAttachment'; import { formatUploadError } from '../../lib/uploadError'; import { useChatDraft, useDraftAttachments, useDraftPendingForward } from '../../hooks/useChatDraft'; import { ChatComposer } from './ChatComposer'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import type { TextAttachmentRevertResult } from './TextAttachmentPreviewModal'; import { useChatAutocomplete } from './useChatAutocomplete'; const ImageLightbox = lazy(() => import('./ImageLightbox').then((m) => ({ default: m.ImageLightbox }))); const TextAttachmentPreviewModal = lazy(() => import('./TextAttachmentPreviewModal').then((m) => ({ default: m.TextAttachmentPreviewModal }))); const EMPTY_QUEUED_ITEMS: QueuedItem[] = []; const EMPTY_COMMANDS: SlashCommandItem[] = []; const WAKEUP_SLASH_RE = /^\/(wait|after)(?:\s+([\s\S]*))?$/i; const MAX_COMPOSER_HEIGHT_PX = 200; const MAX_LINE_SCAN_CAP = 12;
 export interface ChatComposerControllerProps {
   draftKey: string | null;
   scopeId?: string;
@@ -221,6 +221,27 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({ dr
     return { ok: true };
   };
   const previewStagedAtt = useMemo(() => (previewStagedId ? attachments.find((a) => a.id === previewStagedId) ?? null : null), [attachments, previewStagedId]);
+  const previewStagedIsImage = useMemo(() => {
+    if (!previewStagedAtt) return false;
+    return (
+      previewStagedAtt.kind === 'image' ||
+      isPreviewableImageMedia({
+        id: previewStagedAtt.media?.id || previewStagedAtt.id,
+        kind: previewStagedAtt.media?.kind || previewStagedAtt.kind,
+        name: previewStagedAtt.name,
+        mimeType: previewStagedAtt.mimeType || previewStagedAtt.media?.mimeType || previewStagedAtt.file?.type,
+        url: previewStagedAtt.previewUrl || previewStagedAtt.media?.url || '',
+      })
+    );
+  }, [previewStagedAtt]);
+  const stagedImageGallery = useMemo(
+    () => (previewStagedIsImage ? buildStagedImageGallery(attachments, translate(lang, 'imageAltFallback')) : []),
+    [previewStagedIsImage, attachments, lang],
+  );
+  const stagedImageIndex = useMemo(() => {
+    if (!previewStagedAtt || stagedImageGallery.length === 0) return -1;
+    return stagedImageGallery.findIndex((it) => it.id === `staged:${previewStagedAtt.id}`);
+  }, [previewStagedAtt, stagedImageGallery]);
   useEffect(() => { if (!pendingInsert || !pendingInsert.text) return; if (pendingInsert.botId && pendingInsert.botId !== scopeId) return; setDraft((prev) => { const needsSpace = prev.length > 0 && !/\s$/.test(prev); return prev + (needsSpace ? ' ' : '') + pendingInsert.text; }); onConsumePendingInsert?.(pendingInsert.seq); window.requestAnimationFrame(() => inputRef.current?.focus()); }, [pendingInsert?.seq, scopeId]);
   useEffect(() => { if (!pasteEnabled) return; const onDocPaste = (e: ClipboardEvent) => { if (e.defaultPrevented) return; const active = document.activeElement; if (active === inputRef.current) return; if (active instanceof Element && active.closest('.stage-term-pane, .xterm')) return; if (isEditableTarget(active) || isEditableTarget(e.target)) return; if (pasteMode === 'subchat') { if (document.querySelector('.dlg-wrap.open, .img-lightbox, .subchat-sheet-shade')) return; if (active instanceof Element && active.closest('#deskChatSide')) return; } else { if (document.querySelector('.dlg-wrap.open, .img-lightbox, .panel.open')) return; if (inDesktopSidebar) { const inSideChat = active instanceof Element && Boolean(active.closest('#deskChatSide')); const hasVisibleSubchat = Boolean(document.querySelector('.stage-body .subchat-shell')); if (!inSideChat && hasVisibleSubchat) return; } } clipboardPasteRef.current?.(e); }; document.addEventListener('paste', onDocPaste); return () => document.removeEventListener('paste', onDocPaste); }, [pasteEnabled, pasteMode, inDesktopSidebar, inputRef]);
   const sendableAttachments = attachments.filter((a) => !a.error && (Boolean(a.media?.id) || Boolean(a.file))); const readyMediaIds = sendableAttachments.map((a) => a.media?.id || '').filter(Boolean); const hasBlockingRead = attachments.some((a) => a.uploading && !a.media?.id && !a.file); const hasContent = Boolean(draft.trim()) || sendableAttachments.length > 0 || Boolean(pendingForward); const stopMode = running && !hasContent; const canSend = stopMode || (hasContent && !hasBlockingRead && !sending && Boolean(activeBot));
@@ -317,7 +338,17 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({ dr
         topDock={topDock} latestVisibleMessage={latestVisibleMessage} allowComposerPrediction={pasteMode === 'chat'} replyTo={pendingForward ? null : replyTo} onCancelReply={onCancelReply} pendingForward={pendingForward} onCancelForward={handleCancelForward} running={running} supportsSteer={supportsSteer} queueHeld={queueHeld} queuedCount={queuedCount} queuedItems={queuedItems} defaultRunningSendMode={defaultRunningSendMode} onResumeQueue={onResumeQueue} onSteerQueueItem={onSteerQueueItem} onEditQueueItem={onEditQueueItem} onDeleteQueueItem={onDeleteQueueItem} onOpenWakeup={onOpenWakeup} composerWrapRef={composerWrapRef} fileInputRef={fileInputRef} inputRef={inputRef} acRef={acRef} inDesktopSidebar={inDesktopSidebar} activeBot={activeBot} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} lang={lang} draft={draft} dragging={dragging} showContextStats={showContextStats} resolvedUiMode={resolvedUiMode} fallbackCacheTtlSec={fallbackCacheTtlSec} contextWindowTokens={contextWindowTokens} attachments={attachments} canSend={canSend} stopMode={stopMode} availableModes={availableModes} currentMode={currentMode} modeBusy={modeBusy} acContext={acContext} acOpen={acOpen} acIndex={acIndex} acListLen={acListLen} canChangeMode={canChangeMode} filteredCommands={filteredCommands} mentionItems={mentionItems}
         placeholder={placeholder} openSettingsTrigger={openSettingsTrigger} allowWorkspaceSandbox={allowWorkspaceSandbox} allowFollowGlobalPermMode={allowFollowGlobalPermMode} allowRotate={allowRotate} onSetDraft={setDraft} onSetCursorPos={setCursorPos} onSetDragging={onSetDragging} onSetAcDismissed={setAcDismissed} onSetAcIndex={setAcIndex} onUploadFiles={handleUploadFiles} onPasteClipboard={handleClipboardPaste} onPreviewAttachment={(att) => setPreviewStagedId(att.id)} onRemoveAttachment={removeAttachment} onRetryAttachment={retryAttachment} onSend={handleSend} onCompactNow={handleCompactNow} compactBusy={sending} onRotateNow={allowRotate ? handleRotateNow : undefined} rotateBusy={rotating} rotateError={rotateError} onClearRotateError={clearRotateError} onSwitchMode={onSwitchMode} onLoadModels={onLoadModels} onUpdateBotRuntime={onUpdateBotRuntime} onApplySlashCommand={applySlashCommand} onApplyMention={applyMention}
       />
-      {previewStagedAtt && (
+      {previewStagedAtt && previewStagedIsImage && stagedImageIndex >= 0 && (
+        <Suspense fallback={null}>
+          <ImageLightbox
+            items={stagedImageGallery}
+            initialIndex={stagedImageIndex}
+            lang={lang}
+            onClose={() => setPreviewStagedId(null)}
+          />
+        </Suspense>
+      )}
+      {previewStagedAtt && !previewStagedIsImage && (
         <Suspense fallback={null}>
           <TextAttachmentPreviewModal
             target={{ kind: 'staged', attachment: previewStagedAtt }}

@@ -160,17 +160,15 @@ struct ChatView: View {
                 if chatDropTargeted { Text(hub.t("dropFilesHint")).font(AppFont.font(.body, weight: .medium)).foregroundStyle(pal.ink).padding(.horizontal, 14).padding(.vertical, 8).background(p.card, in: Capsule()).overlay(Capsule().stroke(pal.ink, lineWidth: 1.5)).allowsHitTesting(false) }
             }
             .hubSplitColumnSurface(inGlassColumn: inDesktopSidebar && !compactSheetSidebar, fallback: p.page).hubMarkdownFileLinks(botId: botId)
+            .environment(\.markdownImagePreviewHandler) { rawURL, alt in
+                openMarkdownImagePreview(urlString: rawURL, alt: alt)
+            }
             .sheet(item: $previewMedia) { media in
-                if media.isPreviewableTextAttachment {
-                    TextAttachmentPreviewSheet(mode: .sent(media))
-                        .environment(\.palette, p)
-                        .environment(\.colorScheme, p.dark ? .dark : .light)
-                        .environment(\.hubCompact, compact)
-                        .hubSheetFrame(width: 680, height: 560)
-                } else {
-                    MediaPreviewSheet(media: media)
-                        .hubSheetFrame(width: 720, height: 560)
-                }
+                TextAttachmentPreviewSheet(mode: .sent(media))
+                    .environment(\.palette, p)
+                    .environment(\.colorScheme, p.dark ? .dark : .light)
+                    .environment(\.hubCompact, compact)
+                    .hubSheetFrame(width: 680, height: 560)
             }
             .sheet(item: $selectTextMessage) { msg in
                 MessageSelectTextSheet(message: msg, botName: name, onQuote: { selected in replyingTo = makeMessageReplyTarget(msg: msg, botName: name, hub: hub, quote: selected) }, onDismiss: { selectTextMessage = nil })
@@ -439,7 +437,13 @@ struct ChatView: View {
         let lang = L.lang
         let uiMode = hub.resolvedUIMode
         let showCtxStats = hub.showContextStatsInChat(for: botId)
-        rowActions.onPreviewMedia = { previewMedia = $0 }
+        rowActions.onPreviewMedia = { media in
+            if media.isImage {
+                openImageGallery(for: media)
+            } else if media.isPreviewableTextAttachment {
+                previewMedia = media
+            }
+        }
         rowActions.onReply = { target, quote in replyingTo = makeMessageReplyTarget(msg: target, botName: name, hub: hub, quote: quote) }
         rowActions.onForward = hub.bots.count > 1 ? { target in forwardMessage = target } : nil
         rowActions.onSelectText = { target in selectTextMessage = target }
@@ -1049,6 +1053,57 @@ struct ChatView: View {
             emitScrollEdge(.bottom, animated: !reduceMotion, force: true)
             try? await Task.sleep(for: .milliseconds(160))
             guard !Task.isCancelled, botId == targetBot, jumpLatestFeedbackSeq == seq else { return }; scrollCtl.isJumpingToLatest = false
+        }
+    }
+    private func openImageGallery(for media: MessageMedia) {
+        let fallback = hub.t("imageAltFallback")
+        let allowForward = hub.bots.count > 1
+        let ordered = orderMessagesForDisplay(list)
+        let gallery = ImageGalleryBuilder.build(messages: ordered, allowForward: allowForward, fallbackName: fallback)
+        let forwardHandler: ((String) -> Void)? = allowForward ? { msgId in
+            if let found = ordered.first(where: { $0.id == msgId }) {
+                forwardMessage = found
+            }
+        } : nil
+        if let idx = ImageGalleryBuilder.index(in: gallery, for: media) {
+            router.imageGallery = ImageGalleryPresentation(items: gallery, initialIndex: idx, onForwardMessage: forwardHandler)
+        } else {
+            router.imageGallery = ImageGalleryPresentation(
+                items: [ImageGalleryBuilder.item(from: media, fallbackName: fallback)],
+                initialIndex: 0,
+                onForwardMessage: nil
+            )
+        }
+    }
+    private func openMarkdownImagePreview(urlString: String, alt: String) {
+        let fallback = hub.t("imageAltFallback")
+        let allowForward = hub.bots.count > 1
+        let ordered = orderMessagesForDisplay(list)
+        let gallery = ImageGalleryBuilder.build(messages: ordered, allowForward: allowForward, fallbackName: fallback)
+        let forwardHandler: ((String) -> Void)? = allowForward ? { msgId in
+            if let found = ordered.first(where: { $0.id == msgId }) {
+                forwardMessage = found
+            }
+        } : nil
+        if let idx = ImageGalleryBuilder.index(in: gallery, forURL: urlString) {
+            router.imageGallery = ImageGalleryPresentation(items: gallery, initialIndex: idx, onForwardMessage: forwardHandler)
+        } else {
+            let item = ImageGalleryItem(
+                id: "md:chat:\(urlString)",
+                sourceKind: .markdownInline,
+                url: urlString,
+                thumbURL: urlString.hasPrefix("/") ? "\(urlString)\(urlString.contains("?") ? "&" : "?")thumb=480" : nil,
+                localData: nil,
+                localPreviewImage: nil,
+                fileName: ImageGalleryBuilder.deriveFileName(url: urlString, name: nil, fallback: alt.isEmpty ? fallback : alt),
+                mimeType: nil,
+                alt: alt.isEmpty ? nil : alt,
+                requiresAuth: urlString.hasPrefix("/"),
+                mediaId: nil,
+                messageId: nil,
+                canForward: false
+            )
+            router.imageGallery = ImageGalleryPresentation(items: [item], initialIndex: 0, onForwardMessage: nil)
         }
     }
 }

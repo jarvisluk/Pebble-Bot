@@ -1,7 +1,7 @@
 package ai.pebble.android.ui.chat
 import androidx.compose.foundation.background; import androidx.compose.foundation.gestures.detectTapGestures; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.IntrinsicSize; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.layout.wrapContentHeight; import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.lazy.rememberLazyListState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.clipToBounds; import androidx.compose.ui.graphics.Brush; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.input.pointer.pointerInput; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.formatClockTime; import ai.pebble.android.data.formatDurationMs; import ai.pebble.android.data.formatStamp; import ai.pebble.android.data.parseIsoInstant; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.scaledIconDp; import kotlinx.coroutines.delay
+import androidx.compose.runtime.Composable; import androidx.compose.runtime.CompositionLocalProvider; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.clipToBounds; import androidx.compose.ui.graphics.Brush; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.input.pointer.pointerInput; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.formatClockTime; import ai.pebble.android.data.formatDurationMs; import ai.pebble.android.data.formatStamp; import ai.pebble.android.data.parseIsoInstant; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.scaledIconDp; import kotlinx.coroutines.delay
 private fun cleanCollabDisplayText(raw: String): String { val trimmed = raw.trim(); if (!trimmed.startsWith("[")) return trimmed; val nl = trimmed.indexOf('\n'); if (nl < 0) return trimmed; val header = trimmed.substring(0, nl); if ((header.startsWith("[Message from bot:") || header.startsWith("[Async reply from bot:")) && header.endsWith("]")) { val rest = trimmed.substring(nl + 1).trim(); if (rest.isNotEmpty()) return rest }; return trimmed }
 private fun isLongCollabBody(text: String): Boolean {
     if (text.length > 260) return true; var lines = 0
@@ -23,9 +23,56 @@ private fun isLongCollabBody(text: String): Boolean {
         map.values.sortedBy { it.createdAt.orEmpty() }
     }
     val listState = rememberLazyListState(); LaunchedEffect(items.size) { if (items.size > 2) { listState.scrollToItem(items.lastIndex) } }
+    var imageGallery by remember(botId, peerId) { mutableStateOf<ImageGalleryPresentation?>(null) }
+    fun openCollabImageGallery(media: MessageMedia) {
+        val fallback = store.t("imageAltFallback")
+        val gallery = buildChatImageGallery(items, allowForward = false, fallbackName = fallback)
+        val idx = findGalleryIndexByMedia(gallery, media)
+        if (idx >= 0) {
+            imageGallery = ImageGalleryPresentation(items = gallery, initialIndex = idx, onForwardMessage = null)
+        } else {
+            imageGallery = ImageGalleryPresentation(
+                items = listOf(galleryItemFromMedia(media, fallbackName = fallback)),
+                initialIndex = 0,
+                onForwardMessage = null,
+            )
+        }
+    }
+    fun openCollabMarkdownImage(rawUrl: String, alt: String) {
+        val fallback = store.t("imageAltFallback")
+        val gallery = buildChatImageGallery(items, allowForward = false, fallbackName = fallback)
+        val idx = findGalleryIndexByUrl(gallery, rawUrl)
+        if (idx >= 0) {
+            imageGallery = ImageGalleryPresentation(items = gallery, initialIndex = idx, onForwardMessage = null)
+        } else {
+            val requiresAuth = rawUrl.startsWith("/")
+            imageGallery = ImageGalleryPresentation(
+                items = listOf(
+                    ImageGalleryItem(
+                        id = "md:collab:$rawUrl",
+                        sourceKind = ImageGallerySourceKind.MARKDOWN_INLINE,
+                        url = rawUrl,
+                        thumbUrl = if (requiresAuth) "$rawUrl${if (rawUrl.contains("?")) "&" else "?"}thumb=480" else null,
+                        fileName = deriveImageFileName(rawUrl, null, alt.ifEmpty { fallback }),
+                        alt = alt.ifEmpty { null },
+                        requiresAuth = requiresAuth,
+                        canForward = false,
+                    ),
+                ),
+                initialIndex = 0,
+                onForwardMessage = null,
+            )
+        }
+    }
+    imageGallery?.let { pres ->
+        ImageGalleryDialog(store = store, presentation = pres, onDismiss = { imageGallery = null })
+    }
     previewMedia?.let { media ->
         if (media.isImage) {
-            MediaPreviewDialog(store = store, media = media, onDismiss = { previewMedia = null })
+            LaunchedEffect(media) {
+                openCollabImageGallery(media)
+                previewMedia = null
+            }
         } else {
             TextAttachmentPreviewSheet(
                 store = store,
@@ -34,6 +81,8 @@ private fun isLongCollabBody(text: String): Boolean {
             )
         }
     }
+    val collabMdImageHandler: (String, String) -> Unit = remember(items, store.langRevision) { { rawUrl, alt -> openCollabMarkdownImage(rawUrl, alt) } }
+    CompositionLocalProvider(LocalMarkdownImagePreviewHandler provides collabMdImageHandler, LocalMarkdownMediaStore provides store) {
     Column(modifier = Modifier .fillMaxWidth() .background(surface)) { Unit;
         Row(modifier = Modifier .fillMaxWidth() .padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
             BotAvatar(id = peerId, size = 20.dp, index = peerIdx, avatar = peerObj?.avatar, color = peerObj?.color)
@@ -65,6 +114,7 @@ private fun isLongCollabBody(text: String): Boolean {
                 }
             }
         }
+    }
     }
 }
 @Composable private fun CollabEntryItem(store: PebbleStore, msg: ChatMessage, stamp: String?, isOut: Boolean, senderId: String, senderIdx: Int, senderObj: ai.pebble.android.data.BotStatus?, senderName: String, targetName: String, accentInk: Color, surface: Color, expanded: Boolean, onToggleExpand: () -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onOpenMediaInStage: ((MessageMedia) -> Unit)? = null) {

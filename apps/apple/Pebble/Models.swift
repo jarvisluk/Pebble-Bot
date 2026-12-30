@@ -244,7 +244,28 @@ struct BotStatus: Codable, Identifiable, Hashable {
 }
 struct MessageMedia: Codable, Identifiable, Hashable, Sendable {
     var id: String; var kind: String?; var url: String; var mimeType: String?; var name: String?; var alt: String?; var size: Int64?
-    var isImage: Bool { if kind == "image" { return true }; if kind == "file" { return false }; return mimeType?.hasPrefix("image/") ?? false }
+    static let previewableImageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "avif", "heic", "heif", "ico"
+    ]
+    var isImage: Bool {
+        if kind == "image" { return true }
+        if let rawMime = mimeType {
+            let base = rawMime.split(separator: ";", maxSplits: 1).first
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
+            if base.hasPrefix("image/") && !base.contains("svg") { return true }
+        }
+        let candidates = [
+            name ?? "",
+            url.split(separator: "?", maxSplits: 1).first.map(String.init) ?? url,
+            id
+        ]
+        for raw in candidates {
+            let clean = raw.split(separator: "#", maxSplits: 1).first.map(String.init) ?? raw
+            let ext = (clean as NSString).pathExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !ext.isEmpty && Self.previewableImageExtensions.contains(ext) { return true }
+        }
+        return false
+    }
     var isHTMLAttachment: Bool {
         if isImage { return false }
         let cleanID = id.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1903,6 +1924,295 @@ struct PendingAttachment: Identifiable {
     }
     var isMarkdownAttachment: Bool {
         PastedTextAttachmentPolicy.isMarkdownAttachment(name: name, mimeType: mimeType)
+    }
+}
+enum ImageGallerySourceKind: String, Hashable, Sendable {
+    case messageMedia
+    case markdownInline
+    case composerStaged
+}
+struct ImageGalleryItem: Identifiable, Hashable {
+    var id: String
+    var sourceKind: ImageGallerySourceKind
+    var url: String?
+    var thumbURL: String?
+    var localData: Data?
+    var localPreviewImage: PlatformImage?
+    var fileName: String
+    var mimeType: String?
+    var alt: String?
+    var requiresAuth: Bool
+    var mediaId: String?
+    var messageId: String?
+    var canForward: Bool
+    static func == (lhs: ImageGalleryItem, rhs: ImageGalleryItem) -> Bool {
+        lhs.id == rhs.id && lhs.url == rhs.url && lhs.fileName == rhs.fileName && lhs.canForward == rhs.canForward
+    }
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(url)
+    }
+}
+struct ImageGalleryPresentation: Identifiable {
+    let id = UUID()
+    var items: [ImageGalleryItem]
+    var initialIndex: Int
+    var onForwardMessage: ((String) -> Void)?
+}
+enum ImageGalleryBuilder {
+    static let minZoomScale: Double = 1.0
+    static let maxZoomScale: Double = 5.0
+
+    static func clampZoomScale(_ scale: Double) -> Double {
+        guard scale.isFinite else { return minZoomScale }
+        return min(maxZoomScale, max(minZoomScale, scale))
+    }
+
+    static func clampPanOffset(
+        dx: Double,
+        dy: Double,
+        scale: Double,
+        viewportWidth: Double,
+        viewportHeight: Double,
+        contentWidth: Double,
+        contentHeight: Double
+    ) -> (dx: Double, dy: Double) {
+        let clampedScale = clampZoomScale(scale)
+        guard clampedScale > minZoomScale,
+              dx.isFinite, dy.isFinite,
+              viewportWidth.isFinite, viewportHeight.isFinite,
+              contentWidth.isFinite, contentHeight.isFinite else {
+            return (0, 0)
+        }
+        let maxX = max(0, (contentWidth * clampedScale - viewportWidth) / 2.0)
+        let maxY = max(0, (contentHeight * clampedScale - viewportHeight) / 2.0)
+        return (
+            min(maxX, max(-maxX, dx)),
+            min(maxY, max(-maxY, dy))
+        )
+    }
+
+    static func clampedIndex(_ index: Int, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        return min(max(0, index), count - 1)
+    }
+
+    static func isSafeMarkdownImageURL(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") { return true }
+        if trimmed.hasPrefix("/api/media/") && !trimmed.contains("..") { return true }
+        return false
+    }
+    static func deriveFileName(url: String?, name: String?, fallback: String) -> String {
+        if let name {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        if let url {
+            let stripped = url.split(separator: "?", maxSplits: 1).first.map(String.init) ?? url
+            let noHash = stripped.split(separator: "#", maxSplits: 1).first.map(String.init) ?? stripped
+            let last = (noHash as NSString).lastPathComponent
+            if !last.isEmpty && last != "media" {
+                let decoded = last.removingPercentEncoding ?? last
+                if !decoded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return decoded }
+            }
+        }
+        return fallback
+    }
+    static func extractMarkdownImages(from text: String) -> [(url: String, alt: String)] {
+        guard !text.isEmpty, text.contains("![") else { return [] }
+        var out: [(url: String, alt: String)] = []
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        var inFence = false
+        var fenceChar: Character = "`"
+        var fenceLen = 0
+        for rawLine in lines {
+            let line = String(rawLine)
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            if !inFence {
+                if let first = trimmed.first, first == "`" || first == "~" {
+                    let count = trimmed.prefix(while: { $0 == first }).count
+                    if count >= 3 {
+                        inFence = true
+                        fenceChar = first
+                        fenceLen = count
+                        continue
+                    }
+                }
+            } else {
+                let count = trimmed.prefix(while: { $0 == fenceChar }).count
+                if count >= fenceLen && trimmed.dropFirst(count).trimmingCharacters(in: .whitespaces).isEmpty {
+                    inFence = false
+                }
+                continue
+            }
+            let chars = Array(line)
+            var i = 0
+            while i < chars.count {
+                if chars[i] == "`" {
+                    var ticks = 0
+                    while i + ticks < chars.count && chars[i + ticks] == "`" { ticks += 1 }
+                    var k = i + ticks
+                    var foundEnd = -1
+                    while k + ticks <= chars.count {
+                        var match = true
+                        for t in 0..<ticks where chars[k + t] != "`" { match = false; break }
+                        if match { foundEnd = k + ticks; break }
+                        k += 1
+                    }
+                    i = foundEnd != -1 ? foundEnd : (i + ticks)
+                    continue
+                }
+                if chars[i] == "!", i + 1 < chars.count, chars[i + 1] == "[" {
+                    var closeB = -1
+                    var k = i + 2
+                    while k < chars.count {
+                        if chars[k] == "]" { closeB = k; break }
+                        k += 1
+                    }
+                    if closeB != -1, closeB + 1 < chars.count, chars[closeB + 1] == "(" {
+                        var depth = 0
+                        var closeP = -1
+                        var pIdx = closeB + 1
+                        while pIdx < chars.count {
+                            if chars[pIdx] == "\\" && pIdx + 1 < chars.count { pIdx += 2; continue }
+                            if chars[pIdx] == "(" { depth += 1 }
+                            else if chars[pIdx] == ")" {
+                                depth -= 1
+                                if depth == 0 { closeP = pIdx; break }
+                            }
+                            pIdx += 1
+                        }
+                        if closeP != -1 {
+                            let alt = String(chars[(i + 2)..<closeB]).trimmingCharacters(in: .whitespacesAndNewlines)
+                            var rawTarget = String(chars[(closeB + 2)..<closeP]).trimmingCharacters(in: .whitespacesAndNewlines)
+                            if let spaceRange = rawTarget.range(of: " \"" ) ?? rawTarget.range(of: " '") {
+                                rawTarget = String(rawTarget[..<spaceRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                            if rawTarget.hasPrefix("<") && rawTarget.hasSuffix(">") && rawTarget.count >= 2 {
+                                rawTarget = String(rawTarget.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                            if isSafeMarkdownImageURL(rawTarget) {
+                                out.append((url: rawTarget, alt: alt))
+                            }
+                            i = closeP + 1
+                            continue
+                        }
+                    }
+                }
+                i += 1
+            }
+        }
+        return out
+    }
+    static func item(from media: MessageMedia, messageId: String? = nil, canForward: Bool = false, index: Int = 0, fallbackName: String) -> ImageGalleryItem {
+        let cleanURL = media.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let keyPart = media.id.isEmpty ? "\(index)" : media.id
+        let itemID = messageId.map { "media:\($0):\(keyPart)" } ?? "media:\(keyPart)"
+        let requiresAuth = cleanURL.hasPrefix("/")
+        return ImageGalleryItem(
+            id: itemID,
+            sourceKind: .messageMedia,
+            url: cleanURL,
+            thumbURL: requiresAuth ? media.thumbURL(480) : nil,
+            localData: nil,
+            localPreviewImage: nil,
+            fileName: deriveFileName(url: cleanURL, name: media.name, fallback: fallbackName),
+            mimeType: media.mimeType,
+            alt: media.alt ?? media.name,
+            requiresAuth: requiresAuth,
+            mediaId: media.id.isEmpty ? nil : media.id,
+            messageId: messageId,
+            canForward: canForward && messageId != nil
+        )
+    }
+    static func build(messages: [ChatMessage], allowForward: Bool, fallbackName: String) -> [ImageGalleryItem] {
+        var out: [ImageGalleryItem] = []
+        for msg in messages {
+            let canForward = allowForward && msg.isForwardable
+            if let mediaList = msg.media, !mediaList.isEmpty {
+                for (idx, m) in mediaList.enumerated() where m.isImage && !m.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    out.append(item(from: m, messageId: msg.id, canForward: canForward, index: idx, fallbackName: fallbackName))
+                }
+            }
+            let body = msg.body
+            if body.contains("![") {
+                let mdImgs = extractMarkdownImages(from: body)
+                for (idx, img) in mdImgs.enumerated() {
+                    let requiresAuth = img.url.hasPrefix("/")
+                    out.append(ImageGalleryItem(
+                        id: "md:\(msg.id):\(idx)",
+                        sourceKind: .markdownInline,
+                        url: img.url,
+                        thumbURL: requiresAuth ? "\(img.url)\(img.url.contains("?") ? "&" : "?")thumb=480" : nil,
+                        localData: nil,
+                        localPreviewImage: nil,
+                        fileName: deriveFileName(url: img.url, name: nil, fallback: img.alt.isEmpty ? fallbackName : img.alt),
+                        mimeType: nil,
+                        alt: img.alt.isEmpty ? nil : img.alt,
+                        requiresAuth: requiresAuth,
+                        mediaId: nil,
+                        messageId: msg.id,
+                        canForward: canForward
+                    ))
+                }
+            }
+        }
+        return out
+    }
+    static func build(pendingAttachments: [PendingAttachment], fallbackName: String) -> [ImageGalleryItem] {
+        var out: [ImageGalleryItem] = []
+        for att in pendingAttachments {
+            let isImg = att.isImage || (att.media?.isImage == true)
+            guard isImg else { continue }
+            let url = att.media?.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            let data = att.uploadData ?? att.imageData
+            guard data != nil || att.previewImage != nil || (url != nil && !(url?.isEmpty ?? true)) else { continue }
+            out.append(ImageGalleryItem(
+                id: "staged:\(att.id)",
+                sourceKind: .composerStaged,
+                url: (url?.isEmpty == false) ? url : nil,
+                thumbURL: nil,
+                localData: data,
+                localPreviewImage: att.previewImage,
+                fileName: deriveFileName(url: url, name: att.name, fallback: fallbackName),
+                mimeType: att.mimeType,
+                alt: att.name,
+                requiresAuth: url?.hasPrefix("/") ?? false,
+                mediaId: att.media?.id,
+                messageId: nil,
+                canForward: false
+            ))
+        }
+        return out
+    }
+    static func index(in items: [ImageGalleryItem], for media: MessageMedia, messageId: String? = nil) -> Int? {
+        if let messageId, !media.id.isEmpty,
+           let idx = items.firstIndex(where: { $0.messageId == messageId && $0.mediaId == media.id }) {
+            return idx
+        }
+        if !media.id.isEmpty,
+           let idx = items.firstIndex(where: { $0.mediaId == media.id }) {
+            return idx
+        }
+        if let messageId, !media.url.isEmpty,
+           let idx = items.firstIndex(where: { $0.messageId == messageId && $0.url == media.url }) {
+            return idx
+        }
+        if !media.url.isEmpty,
+           let idx = items.firstIndex(where: { $0.url == media.url }) {
+            return idx
+        }
+        return nil
+    }
+    static func index(in items: [ImageGalleryItem], forURL url: String, messageId: String? = nil) -> Int? {
+        if let messageId,
+           let idx = items.firstIndex(where: { $0.messageId == messageId && $0.url == url }) {
+            return idx
+        }
+        return items.firstIndex(where: { $0.url == url })
     }
 }
 struct CommandsResp: Decodable { var commands: [SlashCommandItem]? }

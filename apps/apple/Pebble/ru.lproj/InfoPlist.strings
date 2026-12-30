@@ -7,3 +7,4 @@
 "NSDownloadsFolderUsageDescription" = "Pebble требуется доступ к папке «Загрузки» для чтения и записи файлов при включённом удалённом управлении.";
 "NSMicrophoneUsageDescription" = "Pebble использует микрофон для встроенного голосового ввода в чате.";
 "NSSpeechRecognitionUsageDescription" = "Pebble использует локальное распознавание речи для преобразования голоса в сообщения чата.";
+"NSPhotoLibraryAddUsageDescription" = "Сохранение изображений из чата в медиатеку.";

@@ -7,3 +7,4 @@
 "NSDownloadsFolderUsageDescription" = "Pebble benötigt Zugriff auf den Ordner „Downloads“, um bei aktivierter Fernsteuerung Dateien zu lesen und zu schreiben.";
 "NSMicrophoneUsageDescription" = "Pebble verwendet das Mikrofon für die integrierte Spracheingabe im Chat.";
 "NSSpeechRecognitionUsageDescription" = "Pebble nutzt die geräteinterne Spracherkennung, um deine Stimme in Chatnachrichten umzuwandeln.";
+"NSPhotoLibraryAddUsageDescription" = "Speichert Chatbilder in Ihrer Fotomediathek.";

@@ -1125,7 +1125,8 @@ struct FileAttachmentRow: View {
     @State private var shareItem: HubExportedFileItem?
     @State private var errMsg = ""; private var displayName: String { let n = (file.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return n.isEmpty ? file.id : n }
     private var opensInStage: Bool { file.isHTMLAttachment && onOpenInStage != nil }
-    private var opensTextPreview: Bool { !opensInStage && file.isPreviewableTextAttachment && onPreviewText != nil }
+    private var opensImagePreview: Bool { !opensInStage && file.isImage && onPreviewText != nil }
+    private var opensTextPreview: Bool { !opensInStage && !opensImagePreview && file.isPreviewableTextAttachment && onPreviewText != nil }
     private var sizeLabel: String {
         guard let bytes = file.size, bytes > 0 else { return "" }; return fastFormatByteCount(Int64(bytes))
     }
@@ -1135,14 +1136,14 @@ struct FileAttachmentRow: View {
         let titleFg = onDarkUserBubble ? Color.white : p.text
         let subFg = onDarkUserBubble ? Color.white.opacity(0.80) : p.mute
         let iconFg = onDarkUserBubble ? Color.white.opacity(0.88) : p.text2
-        let leadingIcon = opensInStage ? "doc.richtext" : (opensTextPreview ? (file.isMarkdownAttachment ? "doc.richtext" : "doc.text") : "doc.fill")
-        let trailingIcon = opensInStage ? "arrow.up.right" : (opensTextPreview ? "eye" : "arrow.down.circle")
-        let hintKey = opensInStage ? "stageOpenAction" : (opensTextPreview ? "attachmentPreview" : "openQuickLook")
+        let leadingIcon = opensInStage ? "doc.richtext" : (opensImagePreview ? "photo" : (opensTextPreview ? (file.isMarkdownAttachment ? "doc.richtext" : "doc.text") : "doc.fill"))
+        let trailingIcon = opensInStage ? "arrow.up.right" : ((opensImagePreview || opensTextPreview) ? "eye" : "arrow.down.circle")
+        let hintKey = opensInStage ? "stageOpenAction" : (opensImagePreview ? "imgPreviewTitle" : (opensTextPreview ? "attachmentPreview" : "openQuickLook"))
         VStack(alignment: .leading, spacing: 4) {
             Button {
                 if opensInStage {
                     onOpenInStage?(file)
-                } else if opensTextPreview {
+                } else if opensImagePreview || opensTextPreview {
                     onPreviewText?(file)
                 } else {
                     downloadAndShare()
@@ -1203,31 +1204,6 @@ struct AuthMediaImage: View {
             image = nil; guard let data = try? await hub.fetchMediaData(path), !Task.isCancelled else { return }; let decoded = await decodePlatformImage(from: data, maxPixelSize: 1024); guard !Task.isCancelled else { return }
             if let decoded { AuthMediaImageCache.insert(decoded, forKey: cacheKey) }
             image = decoded
-        }
-    }
-}
-struct MediaPreviewSheet: View {
-    @Environment(\.dismiss) private var dismiss; @Environment(HubStore.self) private var hub; var media: MessageMedia
-    @State private var image: PlatformImage?
-    @State private var loadError = false; @State private var retrySeq = 0
-    private struct MediaLoadKey: Equatable { let url: String; let retrySeq: Int }
-    var body: some View {
-        HubSheetScaffold(title: media.name ?? "", onClose: { dismiss() }) {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                if let image { Image(platform: image).resizable().scaledToFit().padding().accessibilityLabel(media.name ?? hub.t("imageAltFallback")) } else if loadError {
-                    HubEmptyState(media.name ?? hub.t("imageAltFallback"), systemImage: "photo", description: hub.t("opFailed")) {
-                        Button(hub.t("retry")) { retrySeq += 1 }.buttonStyle(.borderedProminent).tint(.white).foregroundStyle(.black)
-                        .controlSize(platformControlSize)
-                    }
-                } else { ProgressView().tint(.white) }
-            }
-        }
-        .hubSheetFrame(width: 720, height: 560)
-        .preferredColorScheme(.dark).environment(\.palette, Palette.dark)
-        .task(id: MediaLoadKey(url: media.url, retrySeq: retrySeq)) {
-            image = nil; loadError = false
-            do { let data = try await hub.fetchMediaData(media.url); guard !Task.isCancelled else { return }; if let decoded = await decodePlatformImage(from: data, maxPixelSize: 2048), !Task.isCancelled { image = decoded } else if !Task.isCancelled { loadError = true } } catch { if !Task.isCancelled { loadError = true } }
         }
     }
 }

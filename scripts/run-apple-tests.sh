@@ -179,6 +179,7 @@ CONTRACT_TESTS=(
   "DesktopV2ConformanceTests|apps/apple/Tests/DesktopV2ConformanceTests.swift apps/apple/Pebble/DesktopV2Protocol.swift apps/apple/Pebble/DesktopV2WireCore.swift"
   "DesktopWindowSizingTests|apps/apple/Tests/DesktopWindowSizingTests.swift @WINDOW_SIZING"
   "I18nRuntimeTests|apps/apple/Tests/I18nRuntimeTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/Store/StoreHelpers.swift apps/apple/Pebble/Store/ChatHistoryCache.swift apps/apple/Pebble/Store/MessageOutboxStore.swift @LAN @FAST_EPOCH @JSON_CODEC @HUB_ERROR"
+  "ImageGalleryContractTests|apps/apple/Tests/ImageGalleryContractTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/Store/StoreHelpers.swift apps/apple/Pebble/Store/ChatHistoryCache.swift apps/apple/Pebble/Store/MessageOutboxStore.swift @LAN @FAST_EPOCH @JSON_CODEC @HUB_ERROR"
   "IOSComplianceContractTests|apps/apple/Tests/IOSComplianceContractTests.swift apps/apple/Pebble/Theme.swift apps/apple/Pebble/PebbleCore.swift"
   "KeyboardAvoidanceTests|apps/apple/Tests/KeyboardAvoidanceTests.swift apps/apple/Pebble/KeyboardAvoidance.swift"
   "LiveActivityV2Tests|apps/apple/Tests/LiveActivityV2Tests.swift apps/apple/Pebble/LiveActivityPlanner.swift apps/apple/Shared/PebbleActivityAttributes.swift apps/apple/Pebble/Models.swift @LAN @ISO"

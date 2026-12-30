@@ -329,6 +329,16 @@ struct DesktopView: View {
                 .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                 .environment(\.colorScheme, p.dark ? .dark : .light)
         }
+        .hubImageGalleryHost(
+            presentation: Binding(
+                get: { router.imageGallery },
+                set: { if $0 == nil { router.imageGallery = nil } }
+            ),
+            palette: p,
+            compact: compact,
+            verticalCompact: isPhoneLandscape,
+            hub: hub
+        )
         #endif
         .onChange(of: compact) { _, nowCompact in
             if !nowCompact { showChatSheet = false }

@@ -7,3 +7,4 @@
 "NSDownloadsFolderUsageDescription" = "リモートコンピュータ制御が有効なときにファイルを読み書きするため、Pebble にはダウンロードフォルダへのアクセスが必要です。";
 "NSMicrophoneUsageDescription" = "Pebble はチャット内の内蔵音声入力のためにマイクを使用します。";
 "NSSpeechRecognitionUsageDescription" = "Pebble は音声をチャットメッセージに変換するため、オンデバイス音声認識を使用します。";
+"NSPhotoLibraryAddUsageDescription" = "チャット内の画像を写真ライブラリに保存するために使用します。";

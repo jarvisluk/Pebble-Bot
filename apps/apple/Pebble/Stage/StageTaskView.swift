@@ -140,7 +140,7 @@ struct StageTaskView: View {
         let rowBg: Color = isAcceptedQueued ? subPal.soft.opacity(0.65) : p.s1
         VStack(alignment: .leading, spacing: 6) {
             if !userImages.isEmpty {
-                UserImageThumbStrip(images: userImages, alignment: .leading, onPreviewMedia: { previewMedia = $0 })
+                UserImageThumbStrip(images: userImages, alignment: .leading, onPreviewMedia: handleTaskPreviewMedia)
                     .opacity(isSending ? 0.78 : 1.0)
             }
             if showBox || isFailed || isSending || isAcceptedQueued || isAcceptedDurablePending {
@@ -186,13 +186,13 @@ struct StageTaskView: View {
                     }
                     if hasText {
                         if !userImages.isEmpty {
-                            UserMessageInlineText(text: entry.text, images: userImages, linkColor: linkInk, onPreviewMedia: { previewMedia = $0 }).frame(maxWidth: .infinity, alignment: .leading)
+                            UserMessageInlineText(text: entry.text, images: userImages, linkColor: linkInk, onPreviewMedia: handleTaskPreviewMedia).frame(maxWidth: .infinity, alignment: .leading)
                         } else {
                             Text(entry.text).font(AppFont.font(.body)).foregroundStyle(p.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                     if !userFiles.isEmpty {
-                        MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: { previewMedia = $0 }, onOpenMediaInStage: { m in router.openMediaAttachment(botId: botId, media: m, compact: compact, verticalIsCompact: verticalCompact) })
+                        MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: handleTaskPreviewMedia, onOpenMediaInStage: { m in router.openMediaAttachment(botId: botId, media: m, compact: compact, verticalIsCompact: verticalCompact) })
                     }
                     if isFailed {
                         Button {
@@ -465,7 +465,7 @@ struct StageTaskView: View {
                                 }()
                                 VStack(alignment: .leading, spacing: 6) {
                                     if !userImages.isEmpty {
-                                        UserImageThumbStrip(images: userImages, alignment: .leading, onPreviewMedia: { previewMedia = $0 })
+                                        UserImageThumbStrip(images: userImages, alignment: .leading, onPreviewMedia: handleTaskPreviewMedia)
                                     }
                                     if showBox {
                                         VStack(alignment: .leading, spacing: 6) {
@@ -489,11 +489,11 @@ struct StageTaskView: View {
                                             }
                                             if hasText {
                                                 if !userImages.isEmpty {
-                                                    UserMessageInlineText(text: text, images: userImages, linkColor: linkInk, onPreviewMedia: { previewMedia = $0 }).frame(maxWidth: .infinity, alignment: .leading)
+                                                    UserMessageInlineText(text: text, images: userImages, linkColor: linkInk, onPreviewMedia: handleTaskPreviewMedia).frame(maxWidth: .infinity, alignment: .leading)
                                                 } else { Text(text).font(AppFont.font(.body)).foregroundStyle(p.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                                             }
                                             if !userFiles.isEmpty {
-                                                MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: { previewMedia = $0 }, onOpenMediaInStage: { m in router.openMediaAttachment(botId: botId, media: m, compact: compact, verticalIsCompact: verticalCompact) })
+                                                MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: handleTaskPreviewMedia, onOpenMediaInStage: { m in router.openMediaAttachment(botId: botId, media: m, compact: compact, verticalIsCompact: verticalCompact) })
                                             }
                                         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                     } else { Text(clock.isEmpty ? who : "\(who) · \(clock)").font(AppFont.font(.caption)).foregroundStyle(p.mute) }
@@ -539,7 +539,7 @@ struct StageTaskView: View {
                                             } : nil)
                                     }
                                     if !media.isEmpty {
-                                        MessageMediaGrid(media: media, onPreviewMedia: { previewMedia = $0 }, onOpenMediaInStage: { m in router.openMediaAttachment(botId: botId, media: m, compact: compact, verticalIsCompact: verticalCompact) })
+                                        MessageMediaGrid(media: media, onPreviewMedia: handleTaskPreviewMedia, onOpenMediaInStage: { m in router.openMediaAttachment(botId: botId, media: m, compact: compact, verticalIsCompact: verticalCompact) })
                                     }
                                     let clock = fastFormatShortTime(createdAt)
                                     if !clock.isEmpty || !text.isEmpty {
@@ -871,17 +871,15 @@ struct StageTaskView: View {
                     .hubSheetFrame(width: 560, height: 560)
             }
         }
+        .environment(\.markdownImagePreviewHandler) { rawURL, alt in
+            openTaskMarkdownImage(urlString: rawURL, alt: alt)
+        }
         .sheet(item: $previewMedia) { media in
-            if media.isPreviewableTextAttachment {
-                TextAttachmentPreviewSheet(mode: .sent(media))
-                    .environment(\.palette, p)
-                    .environment(\.colorScheme, p.dark ? .dark : .light)
-                    .environment(\.hubCompact, compact)
-                    .hubSheetFrame(width: 680, height: 560)
-            } else {
-                MediaPreviewSheet(media: media)
-                    .hubSheetFrame(width: 720, height: 560)
-            }
+            TextAttachmentPreviewSheet(mode: .sent(media))
+                .environment(\.palette, p)
+                .environment(\.colorScheme, p.dark ? .dark : .light)
+                .environment(\.hubCompact, compact)
+                .hubSheetFrame(width: 680, height: 560)
         }
         .task(id: "\(botId)|\(taskId)") {
             hub.hydrateTaskOutbox(taskId)
@@ -1189,6 +1187,47 @@ struct StageTaskView: View {
         }
     }
     private func refreshEventsIncremental() async { let lastSeq = hub.taskFetchedMaxSeq[taskId] ?? 0; _ = try? await hub.fetchTaskEvents(taskId, afterSeq: lastSeq, excludeChunks: true) }
+    private func handleTaskPreviewMedia(_ media: MessageMedia) {
+        if media.isImage {
+            let fallback = hub.t("imageAltFallback")
+            let gallery = ImageGalleryBuilder.build(taskItems: streamItems, fallbackName: fallback)
+            if let idx = ImageGalleryBuilder.index(in: gallery, for: media) {
+                router.imageGallery = ImageGalleryPresentation(items: gallery, initialIndex: idx, onForwardMessage: nil)
+            } else {
+                router.imageGallery = ImageGalleryPresentation(
+                    items: [ImageGalleryBuilder.item(from: media, fallbackName: fallback)],
+                    initialIndex: 0,
+                    onForwardMessage: nil
+                )
+            }
+        } else if media.isPreviewableTextAttachment {
+            previewMedia = media
+        }
+    }
+    private func openTaskMarkdownImage(urlString: String, alt: String) {
+        let fallback = hub.t("imageAltFallback")
+        let gallery = ImageGalleryBuilder.build(taskItems: streamItems, fallbackName: fallback)
+        if let idx = ImageGalleryBuilder.index(in: gallery, forURL: urlString) {
+            router.imageGallery = ImageGalleryPresentation(items: gallery, initialIndex: idx, onForwardMessage: nil)
+        } else {
+            let item = ImageGalleryItem(
+                id: "md:task:\(urlString)",
+                sourceKind: .markdownInline,
+                url: urlString,
+                thumbURL: urlString.hasPrefix("/") ? "\(urlString)\(urlString.contains("?") ? "&" : "?")thumb=480" : nil,
+                localData: nil,
+                localPreviewImage: nil,
+                fileName: ImageGalleryBuilder.deriveFileName(url: urlString, name: nil, fallback: alt.isEmpty ? fallback : alt),
+                mimeType: nil,
+                alt: alt.isEmpty ? nil : alt,
+                requiresAuth: urlString.hasPrefix("/"),
+                mediaId: nil,
+                messageId: nil,
+                canForward: false
+            )
+            router.imageGallery = ImageGalleryPresentation(items: [item], initialIndex: 0, onForwardMessage: nil)
+        }
+    }
     private func cancelCurrentTask() {
         guard !cancelling else { return }; cancelling = true; err = ""
         Task {

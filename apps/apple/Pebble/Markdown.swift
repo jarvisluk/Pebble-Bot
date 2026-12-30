@@ -1,6 +1,6 @@
 import SwiftUI
 struct MarkdownText: View {
-    @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; @Environment(\.markdownFileLinkHandler) private var markdownFileLinkHandler; @Environment(\.markdownLoopbackLinkHandler) private var markdownLoopbackLinkHandler; @Environment(\.markdownMessageContext) private var markdownMessageContext; var text: String
+    @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; @Environment(\.markdownFileLinkHandler) private var markdownFileLinkHandler; @Environment(\.markdownLoopbackLinkHandler) private var markdownLoopbackLinkHandler; @Environment(\.markdownImagePreviewHandler) private var markdownImagePreviewHandler; @Environment(\.markdownMessageContext) private var markdownMessageContext; var text: String
     var color: Color?
     var isStreaming: Bool = false
     enum TableAlign: Hashable {
@@ -37,6 +37,10 @@ struct MarkdownText: View {
             }
         }.environment(\.openURL, OpenURLAction { url in
             if let href = WorkspaceLinkResolver.extractInternalFileHref(url) { markdownFileLinkHandler?(href); return .handled }
+            if let imgRef = extractMarkdownImagePreviewLink(url), let handler = markdownImagePreviewHandler {
+                handler(imgRef.url, imgRef.alt)
+                return .handled
+            }
             if let loopback = parseLoopbackHttpLink(url.absoluteString),
                let handler = markdownLoopbackLinkHandler {
                 handler(loopback, markdownMessageContext)

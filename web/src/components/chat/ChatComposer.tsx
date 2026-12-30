@@ -131,7 +131,20 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
               return (
                 <div key={att.id} className={`att-chip${att.kind === 'image' ? ' is-img' : ''}${att.error ? ' is-err' : ''}`} title={att.error || att.name}>
                   {att.kind === 'image' && (att.previewUrl || att.media?.url) ? (
-                    <><img src={att.previewUrl || att.media?.url} alt={att.name} className="att-thumb" /><span className="att-img-idx">#{imgIdx}</span></>
+                    onPreviewAttachment ? (
+                      <button
+                        type="button"
+                        className="att-thumb-btn"
+                        aria-label={`${t('imgPreviewTitle')}: ${att.name}`}
+                        title={att.error || `${att.name} · ${t('imgPreviewTitle')}`}
+                        onClick={() => onPreviewAttachment(att)}
+                      >
+                        <img src={att.previewUrl || att.media?.url} alt={att.name} className="att-thumb" />
+                        <span className="att-img-idx">#{imgIdx}</span>
+                      </button>
+                    ) : (
+                      <><img src={att.previewUrl || att.media?.url} alt={att.name} className="att-thumb" /><span className="att-img-idx">#{imgIdx}</span></>
+                    )
                   ) : isTextPreviewable && onPreviewAttachment ? (
                     <button
                       type="button"

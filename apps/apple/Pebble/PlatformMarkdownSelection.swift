@@ -166,7 +166,7 @@ extension MarkdownText {
     static func groupRenderSegments(_ blocks: [Block]) -> [MarkdownRenderSegment] { var out: [MarkdownRenderSegment] = []; var buf: [Block] = []; for b in blocks { if isProseSelectableBlock(b) { buf.append(b) } else { if !buf.isEmpty { out.append(.prose(buf)); buf = [] }; out.append(.widget(b)) } }; if !buf.isEmpty { out.append(.prose(buf)) }; return out }
 }
 struct HubSelectableMarkdownProse<Fallback: View>: View {
-    @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; @Environment(\.markdownFileLinkHandler) private var markdownFileLinkHandler; @Environment(\.markdownLoopbackLinkHandler) private var markdownLoopbackLinkHandler; @Environment(\.markdownMessageContext) private var markdownMessageContext; @Environment(\.messageActionCallbacks) private var messageActions; @Environment(\.bubbleBodyPlainClickAction) private var bubbleBodyPlainClickAction; var blocks: [MarkdownText.Block]; var baseColor: Color?; var useInlineCache: Bool
+    @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; @Environment(\.markdownFileLinkHandler) private var markdownFileLinkHandler; @Environment(\.markdownLoopbackLinkHandler) private var markdownLoopbackLinkHandler; @Environment(\.markdownImagePreviewHandler) private var markdownImagePreviewHandler; @Environment(\.markdownMessageContext) private var markdownMessageContext; @Environment(\.messageActionCallbacks) private var messageActions; @Environment(\.bubbleBodyPlainClickAction) private var bubbleBodyPlainClickAction; var blocks: [MarkdownText.Block]; var baseColor: Color?; var useInlineCache: Bool
     @ViewBuilder var fallback: () -> Fallback
     var body: some View {
         #if os(macOS)
@@ -179,6 +179,10 @@ struct HubSelectableMarkdownProse<Fallback: View>: View {
     #if os(macOS)
     private func handleMarkdownURL(_ url: URL) {
         if let href = WorkspaceLinkResolver.extractInternalFileHref(url) { markdownFileLinkHandler?(href); return }
+        if let imgRef = extractMarkdownImagePreviewLink(url), let handler = markdownImagePreviewHandler {
+            handler(imgRef.url, imgRef.alt)
+            return
+        }
         if let loopback = parseLoopbackHttpLink(url.absoluteString),
            let handler = markdownLoopbackLinkHandler {
             handler(loopback, markdownMessageContext)

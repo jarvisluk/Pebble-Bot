@@ -564,8 +564,8 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                             val urlStr = firstNonWhitespaceToken(cleaned, closeB + 2, closeP)
                             flushPlain()
                             val label = if (alt.isEmpty()) L.t("mdImageFallback") else L.t("mdImageFallbackAlt", mapOf("alt" to alt))
-                            if (isSafeUrl(urlStr)) {
-                                withLink(LinkAnnotation.Url(url = urlStr, styles = linkStyles())) { append(label) }
+                            if (isSafeMarkdownImageUrl(urlStr)) {
+                                withLink(LinkAnnotation.Url(url = makeMarkdownImagePreviewUri(urlStr, alt), styles = linkStyles())) { append(label) }
                             } else {
                                 withStyle(SpanStyle(color = p.text2, background = p.s1)) { append(label) }
                             }

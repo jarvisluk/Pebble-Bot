@@ -7,3 +7,4 @@
 "NSDownloadsFolderUsageDescription" = "Pebble a besoin d'accéder au dossier Téléchargements pour lire et écrire des fichiers lorsque le contrôle à distance est activé.";
 "NSMicrophoneUsageDescription" = "Pebble utilise le microphone pour la saisie vocale intégrée dans le chat.";
 "NSSpeechRecognitionUsageDescription" = "Pebble utilise la reconnaissance vocale sur l'appareil pour convertir votre voix en messages.";
+"NSPhotoLibraryAddUsageDescription" = "Enregistre les images du chat dans votre photothèque.";

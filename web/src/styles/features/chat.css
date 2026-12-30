@@ -135,8 +135,6 @@
 .msg-file-name { font-size: var(--fs-sm); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg-file-size { font-size: var(--fs-xs); color: var(--mute); }
 .msg-file-dl { width: 16px; height: 16px; color: var(--mute); flex: none; }
-.img-lightbox { position: fixed; inset: 0; z-index: var(--z-modal); background: rgba(0, 0, 0, .82); display: flex; align-items: center; justify-content: center; padding: 24px; cursor: zoom-out; animation: pebble-fade-in var(--dur-fast) ease-out; }
-.img-lightbox img { max-width: 100%; max-height: 100%; border-radius: 12px; object-fit: contain; cursor: default; }
 .html-preview-overlay { position: fixed; inset: 0; z-index: var(--z-modal); background: var(--page); color: var(--text); display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); padding-right: env(safe-area-inset-right); padding-bottom: env(safe-area-inset-bottom); padding-left: env(safe-area-inset-left); animation: pebble-fade-in var(--dur-fast) ease-out; }
 .html-preview-hd { height: var(--bar); min-height: 48px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px; background: var(--card); border-bottom: 1px solid var(--s2); min-width: 0; }
 .html-preview-title { flex: 1; min-width: 0; font-size: var(--fs-md); font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

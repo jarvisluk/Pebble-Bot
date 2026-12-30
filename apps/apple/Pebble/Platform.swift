@@ -1,4 +1,7 @@
 import AVFAudio; import AVKit; import Darwin.malloc; import ImageIO; import LocalAuthentication; import Observation; import PDFKit; import SwiftUI; import UniformTypeIdentifiers
+#if os(iOS)
+import Photos
+#endif
 import VideoToolbox; import WebKit
 #if os(iOS)
 import StoreKit
@@ -4597,6 +4600,658 @@ func platformOpenVoicePrivacySettings() {
     }
     #endif
 }
+
+// MARK: - Full-Resolution Image Gallery Platform Bridges
+
+enum FullResMediaImageCache {
+    private static let cache: NSCache<NSString, PlatformImage> = {
+        let c = NSCache<NSString, PlatformImage>()
+        c.countLimit = 4
+        c.totalCostLimit = 64 * 1024 * 1024
+        return c
+    }()
+    static func image(forKey key: String) -> PlatformImage? { cache.object(forKey: key as NSString) }
+    static func removeAll() { cache.removeAllObjects() }
+    static func insert(_ image: PlatformImage, forKey key: String) {
+        let cost: Int
+        #if canImport(UIKit)
+        let scale = Int(max(1, image.scale))
+        cost = max(1, Int(image.size.width) * scale * Int(image.size.height) * scale * 4)
+        #elseif canImport(AppKit)
+        cost = max(1, Int(image.size.width) * Int(image.size.height) * 4)
+        #else
+        cost = 1
+        #endif
+        cache.setObject(image, forKey: key as NSString, cost: cost)
+    }
+}
+
+func decodeFullResolutionImageSync(from data: Data, maxPixelArea: Int = 50_000_000) -> PlatformImage? {
+    guard !data.isEmpty else { return nil }
+    guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    var targetMaxSide: Int? = nil
+    if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+       let w = props[kCGImagePropertyPixelWidth] as? Int,
+       let h = props[kCGImagePropertyPixelHeight] as? Int,
+       w > 0, h > 0 {
+        let area = Double(w) * Double(h)
+        if area > Double(maxPixelArea) {
+            let ratio = sqrt(Double(maxPixelArea) / area)
+            targetMaxSide = max(1024, Int(Double(max(w, h)) * ratio))
+        }
+    }
+    return decodePlatformImageSync(from: data, maxPixelSize: targetMaxSide)
+}
+
+func decodeFullResolutionImage(from data: Data) async -> PlatformImage? {
+    guard !data.isEmpty else { return nil }
+    return await Task.detached(priority: .userInitiated) {
+        decodeFullResolutionImageSync(from: data)
+    }.value
+}
+
+enum PlatformImageSaveOutcome: Equatable, Sendable {
+    case savedPhotos
+    case savedDisk
+    case cancelled
+    case photoPermissionDenied
+    case failed
+}
+
+@MainActor
+func platformSaveImageToPhotosOrDisk(data: Data, filename: String, mimeType: String?) async -> PlatformImageSaveOutcome {
+    guard !data.isEmpty else { return .failed }
+    let safeName = sanitizeTempFileName(filename, fallback: "image.png")
+    #if os(iOS)
+    let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+    guard status == .authorized || status == .limited else {
+        return .photoPermissionDenied
+    }
+    do {
+        try await PHPhotoLibrary.shared().performChanges {
+            let request = PHAssetCreationRequest.forAsset()
+            let opts = PHAssetResourceCreationOptions()
+            opts.originalFilename = safeName
+            if let mimeType, let ut = UTType(mimeType: mimeType) {
+                opts.uniformTypeIdentifier = ut.identifier
+            }
+            request.addResource(with: .photo, data: data, options: opts)
+        }
+        return .savedPhotos
+    } catch {
+        ClientDiagnosticsLogger.shared.log("error", category: "media", "photo library save failed", fields: ["error": error.localizedDescription])
+        return .failed
+    }
+    #elseif os(macOS)
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = safeName
+    panel.canCreateDirectories = true
+    let response = await panel.begin()
+    guard response == .OK, let dst = panel.url else { return .cancelled }
+    do {
+        try data.write(to: dst, options: .atomic)
+        return .savedDisk
+    } catch {
+        ClientDiagnosticsLogger.shared.log("error", category: "media", "mac image save failed", fields: ["error": error.localizedDescription])
+        return .failed
+    }
+    #endif
+}
+
+@MainActor
+func platformCopyImageToClipboard(image: PlatformImage?, data: Data?, mimeType: String?) -> Bool {
+    #if os(iOS)
+    if let data, !data.isEmpty {
+        let baseMime = (mimeType ?? "").split(separator: ";", maxSplits: 1).first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
+        if let ut = UTType(mimeType: baseMime), ut.conforms(to: .image) {
+            UIPasteboard.general.setData(data, forPasteboardType: ut.identifier)
+            return true
+        }
+    }
+    if let image {
+        UIPasteboard.general.image = image
+        return true
+    }
+    return false
+    #elseif os(macOS)
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    var wrote = false
+    if let img = image ?? data.flatMap({ NSImage(data: $0) }) {
+        wrote = pb.writeObjects([img])
+    }
+    if let data, !data.isEmpty {
+        let baseMime = (mimeType ?? "").split(separator: ";", maxSplits: 1).first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
+        if baseMime == "image/png" {
+            pb.setData(data, forType: .png)
+            wrote = true
+        }
+    }
+    return wrote
+    #endif
+}
+
+@MainActor
+func platformWriteTempImageFile(data: Data, fileId: String, filename: String) throws -> HubExportedFileItem {
+    let safeId = sanitizeTempFileName(fileId, fallback: UUID().uuidString)
+    let fname = sanitizeTempFileName(filename, fallback: "image.png")
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pebble-img-\(safeId)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let dst = dir.appendingPathComponent(fname, isDirectory: false)
+    guard dst.standardizedFileURL.path.hasPrefix(dir.standardizedFileURL.path + "/") else {
+        throw HubError(message: L.t("imgPreviewShareFailed"))
+    }
+    try data.write(to: dst, options: .atomic)
+    return HubExportedFileItem(url: dst)
+}
+
+#if os(macOS)
+private struct MacSharingServiceBridge: NSViewRepresentable {
+    @Binding var item: HubExportedFileItem?
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView(frame: .zero)
+        v.isHidden = true
+        return v
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        guard let exported = item, context.coordinator.lastPresentedId != exported.id else { return }
+        context.coordinator.lastPresentedId = exported.id
+        DispatchQueue.main.async {
+            guard let anchor = nsView.window?.contentView ?? nsView.superview else {
+                item = nil
+                return
+            }
+            let picker = NSSharingServicePicker(items: [exported.url])
+            let rect = NSRect(x: anchor.bounds.midX, y: 64, width: 1, height: 1)
+            picker.show(relativeTo: rect, of: anchor, preferredEdge: .minY)
+            item = nil
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator {
+        var lastPresentedId: UUID?
+    }
+}
+#endif
+
+extension View {
+    @ViewBuilder
+    func hubImageSharePresenter(_ item: Binding<HubExportedFileItem?>) -> some View {
+        #if os(iOS)
+        self.sheet(item: item) { exported in
+            ShareSheet(items: [exported.url])
+        }
+        #elseif os(macOS)
+        self.background(MacSharingServiceBridge(item: item).allowsHitTesting(false))
+        #endif
+    }
+}
+
+struct PlatformGalleryPager<PageContent: View>: View {
+    var count: Int
+    @Binding var currentIndex: Int
+    @ViewBuilder var page: (Int) -> PageContent
+    var body: some View {
+        #if os(iOS)
+        TabView(selection: $currentIndex) {
+            ForEach(0..<count, id: \.self) { idx in
+                page(idx)
+                    .tag(idx)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        #else
+        if count > 0 {
+            let safeIdx = min(max(0, currentIndex), count - 1)
+            page(safeIdx)
+                .id(safeIdx)
+        }
+        #endif
+    }
+}
+
+#if os(iOS)
+struct PlatformZoomableImageCanvas: UIViewRepresentable {
+    var image: PlatformImage
+    var accessibilityLabel: String
+    @Binding var zoomScale: CGFloat
+    var onSingleTap: () -> Void
+    var onDismissDrag: (CGFloat) -> Void
+    var onDismissCommit: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let sv = UIScrollView()
+        sv.delegate = context.coordinator
+        sv.minimumZoomScale = CGFloat(ImageGalleryBuilder.minZoomScale)
+        sv.maximumZoomScale = CGFloat(ImageGalleryBuilder.maxZoomScale)
+        sv.bouncesZoom = true
+        sv.showsHorizontalScrollIndicator = false
+        sv.showsVerticalScrollIndicator = false
+        sv.backgroundColor = .clear
+        sv.contentInsetAdjustmentBehavior = .never
+
+        let iv = UIImageView(image: image)
+        iv.contentMode = .scaleAspectFit
+        iv.isUserInteractionEnabled = true
+        iv.isAccessibilityElement = true
+        iv.accessibilityLabel = accessibilityLabel
+        iv.translatesAutoresizingMaskIntoConstraints = false
+        sv.addSubview(iv)
+        NSLayoutConstraint.activate([
+            iv.leadingAnchor.constraint(equalTo: sv.contentLayoutGuide.leadingAnchor),
+            iv.trailingAnchor.constraint(equalTo: sv.contentLayoutGuide.trailingAnchor),
+            iv.topAnchor.constraint(equalTo: sv.contentLayoutGuide.topAnchor),
+            iv.bottomAnchor.constraint(equalTo: sv.contentLayoutGuide.bottomAnchor),
+            iv.widthAnchor.constraint(equalTo: sv.frameLayoutGuide.widthAnchor),
+            iv.heightAnchor.constraint(equalTo: sv.frameLayoutGuide.heightAnchor)
+        ])
+        context.coordinator.imageView = iv
+        context.coordinator.scrollView = sv
+
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        sv.addGestureRecognizer(doubleTap)
+
+        let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSingleTap))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+        sv.addGestureRecognizer(singleTap)
+
+        let dismissPan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDismissPan(_:)))
+        dismissPan.delegate = context.coordinator
+        sv.addGestureRecognizer(dismissPan)
+        return sv
+    }
+
+    func updateUIView(_ uiView: UIScrollView, context: Context) {
+        context.coordinator.parent = self
+        if context.coordinator.imageView?.image !== image {
+            context.coordinator.imageView?.image = image
+            if uiView.zoomScale != 1.0 {
+                uiView.setZoomScale(1.0, animated: false)
+            }
+        }
+        context.coordinator.imageView?.accessibilityLabel = accessibilityLabel
+        if abs(uiView.zoomScale - zoomScale) > 0.05 && !uiView.isZooming {
+            uiView.setZoomScale(CGFloat(ImageGalleryBuilder.clampZoomScale(Double(zoomScale))), animated: true)
+        }
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+        var parent: PlatformZoomableImageCanvas
+        weak var scrollView: UIScrollView?
+        weak var imageView: UIImageView?
+        init(parent: PlatformZoomableImageCanvas) { self.parent = parent }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            let s = scrollView.zoomScale
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if abs(self.parent.zoomScale - s) > 0.01 {
+                    self.parent.zoomScale = s
+                }
+            }
+        }
+
+        @objc func handleSingleTap() {
+            parent.onSingleTap()
+        }
+
+        @objc func handleDoubleTap(_ gr: UITapGestureRecognizer) {
+            guard let sv = scrollView, let iv = imageView else { return }
+            if sv.zoomScale > 1.05 {
+                sv.setZoomScale(1.0, animated: true)
+            } else {
+                let targetScale: CGFloat = 2.5
+                let pt = gr.location(in: iv)
+                let w = sv.bounds.width / targetScale
+                let h = sv.bounds.height / targetScale
+                let rect = CGRect(x: pt.x - w / 2, y: pt.y - h / 2, width: w, height: h)
+                sv.zoom(to: rect, animated: true)
+            }
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let sv = scrollView,
+                  sv.zoomScale <= 1.02 else { return false }
+            let v = pan.velocity(in: sv)
+            return v.y > 0 && abs(v.y) > abs(v.x) * 1.25
+        }
+
+        @objc func handleDismissPan(_ pan: UIPanGestureRecognizer) {
+            guard let sv = scrollView else { return }
+            let ty = max(0, pan.translation(in: sv).y)
+            let vy = pan.velocity(in: sv).y
+            switch pan.state {
+            case .changed:
+                parent.onDismissDrag(ty)
+            case .ended, .cancelled:
+                if ty > 120 || (ty > 48 && vy > 600) {
+                    parent.onDismissCommit()
+                } else {
+                    parent.onDismissDrag(0)
+                }
+            default:
+                break
+            }
+        }
+    }
+}
+#else
+struct PlatformZoomableImageCanvas: View {
+    var image: PlatformImage
+    var accessibilityLabel: String
+    @Binding var zoomScale: CGFloat
+    var onSingleTap: () -> Void
+    var onDismissDrag: (CGFloat) -> Void
+    var onDismissCommit: () -> Void
+
+    @State private var offset: CGSize = .zero
+    @State private var dragStartOffset: CGSize? = nil
+    @State private var pinchStartScale: CGFloat? = nil
+
+    var body: some View {
+        GeometryReader { geo in
+            let viewW = max(1, geo.size.width)
+            let viewH = max(1, geo.size.height)
+            let imgSize = image.size
+            let fitScale = min(viewW / max(1, imgSize.width), viewH / max(1, imgSize.height))
+            let fittedW = min(viewW, imgSize.width * fitScale)
+            let fittedH = min(viewH, imgSize.height * fitScale)
+
+            ZStack {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if zoomScale <= 1.01 {
+                            onDismissCommit()
+                        } else {
+                            onSingleTap()
+                        }
+                    }
+
+                Image(platform: image)
+                    .resizable()
+                    .scaledToFit()
+                    .accessibilityLabel(accessibilityLabel)
+                    .scaleEffect(zoomScale)
+                    .offset(offset)
+                    .onTapGesture(count: 2) {
+                        withAnimation(PebbleMotion.view) {
+                            if zoomScale > 1.05 {
+                                zoomScale = 1.0
+                                offset = .zero
+                            } else {
+                                zoomScale = 2.5
+                            }
+                        }
+                    }
+                    .onTapGesture(count: 1) {
+                        onSingleTap()
+                    }
+                    .gesture(
+                        MagnifyGesture()
+                            .onChanged { val in
+                                let base = pinchStartScale ?? zoomScale
+                                if pinchStartScale == nil { pinchStartScale = base }
+                                let next = CGFloat(ImageGalleryBuilder.clampZoomScale(Double(base * val.magnification)))
+                                zoomScale = next
+                                offset = clampedOffset(offset, scale: next, viewW: viewW, viewH: viewH, contentW: fittedW, contentH: fittedH)
+                            }
+                            .onEnded { _ in
+                                pinchStartScale = nil
+                                if zoomScale <= 1.01 {
+                                    zoomScale = 1.0
+                                    offset = .zero
+                                }
+                            }
+                    )
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 4)
+                            .onChanged { val in
+                                guard zoomScale > 1.01 else { return }
+                                let base = dragStartOffset ?? offset
+                                if dragStartOffset == nil { dragStartOffset = base }
+                                let candidate = CGSize(width: base.width + val.translation.width, height: base.height + val.translation.height)
+                                offset = clampedOffset(candidate, scale: zoomScale, viewW: viewW, viewH: viewH, contentW: fittedW, contentH: fittedH)
+                            }
+                            .onEnded { _ in
+                                dragStartOffset = nil
+                            }
+                    )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                MacGalleryScrollWheelBridge { deltaY in
+                    let step: CGFloat = deltaY > 0 ? 0.18 : -0.18
+                    let next = CGFloat(ImageGalleryBuilder.clampZoomScale(Double(zoomScale + step)))
+                    zoomScale = next
+                    offset = clampedOffset(offset, scale: next, viewW: viewW, viewH: viewH, contentW: fittedW, contentH: fittedH)
+                }
+            )
+            .onChange(of: zoomScale) { _, next in
+                if next <= 1.01 {
+                    offset = .zero
+                } else {
+                    offset = clampedOffset(offset, scale: next, viewW: viewW, viewH: viewH, contentW: fittedW, contentH: fittedH)
+                }
+            }
+        }
+    }
+
+    private func clampedOffset(_ raw: CGSize, scale: CGFloat, viewW: CGFloat, viewH: CGFloat, contentW: CGFloat, contentH: CGFloat) -> CGSize {
+        let clamped = ImageGalleryBuilder.clampPanOffset(
+            dx: Double(raw.width),
+            dy: Double(raw.height),
+            scale: Double(scale),
+            viewportWidth: Double(viewW),
+            viewportHeight: Double(viewH),
+            contentWidth: Double(contentW),
+            contentHeight: Double(contentH)
+        )
+        return CGSize(width: clamped.dx, height: clamped.dy)
+    }
+}
+
+private final class MacGalleryScrollWheelView: NSView {
+    var onScrollDelta: ((CGFloat) -> Void)?
+    private var monitor: Any?
+    deinit { removeMonitor() }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { installMonitor() } else { removeMonitor() }
+    }
+    private func removeMonitor() {
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+    }
+    private func installMonitor() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, let win = self.window, win.isKeyWindow else { return event }
+                let dy = event.scrollingDeltaY
+                guard abs(dy) > 0.5 else { return event }
+                self.onScrollDelta?(dy)
+                return nil
+            }
+        }
+    }
+}
+
+private struct MacGalleryScrollWheelBridge: NSViewRepresentable {
+    var onScrollDelta: (CGFloat) -> Void
+    func makeNSView(context: Context) -> MacGalleryScrollWheelView {
+        let v = MacGalleryScrollWheelView()
+        v.onScrollDelta = onScrollDelta
+        return v
+    }
+    func updateNSView(_ nsView: MacGalleryScrollWheelView, context: Context) {
+        nsView.onScrollDelta = onScrollDelta
+    }
+}
+#endif
+
+#if os(macOS)
+private final class MacGalleryKeyMonitorView: NSView {
+    var onClose: (() -> Void)?
+    var onPrev: (() -> Void)?
+    var onNext: (() -> Void)?
+    var onZoomIn: (() -> Void)?
+    var onZoomOut: (() -> Void)?
+    var onZoomReset: (() -> Void)?
+    var onCopy: (() -> Void)?
+    var onSave: (() -> Void)?
+    private var monitor: Any?
+    deinit { removeMonitor() }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { installMonitor() } else { removeMonitor() }
+    }
+    private func removeMonitor() {
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+    }
+    private func installMonitor() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, let win = self.window, win.isKeyWindow else { return event }
+                let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                if event.keyCode == 53 && mods.isEmpty {
+                    DispatchQueue.main.async { [weak self] in self?.onClose?() }
+                    return nil
+                }
+                if event.keyCode == 123 && mods.isEmpty {
+                    DispatchQueue.main.async { [weak self] in self?.onPrev?() }
+                    return nil
+                }
+                if event.keyCode == 124 && mods.isEmpty {
+                    DispatchQueue.main.async { [weak self] in self?.onNext?() }
+                    return nil
+                }
+                let chars = event.charactersIgnoringModifiers ?? ""
+                if mods == .command {
+                    if chars.lowercased() == "c" { DispatchQueue.main.async { [weak self] in self?.onCopy?() }; return nil }
+                    if chars.lowercased() == "s" { DispatchQueue.main.async { [weak self] in self?.onSave?() }; return nil }
+                }
+                if mods.isEmpty || mods == .shift {
+                    if chars == "+" || chars == "=" { DispatchQueue.main.async { [weak self] in self?.onZoomIn?() }; return nil }
+                    if chars == "-" { DispatchQueue.main.async { [weak self] in self?.onZoomOut?() }; return nil }
+                    if chars == "0" { DispatchQueue.main.async { [weak self] in self?.onZoomReset?() }; return nil }
+                }
+                return event
+            }
+        }
+    }
+}
+
+private struct MacGalleryKeyMonitorBridge: NSViewRepresentable {
+    var onClose: () -> Void
+    var onPrev: () -> Void
+    var onNext: () -> Void
+    var onZoomIn: () -> Void
+    var onZoomOut: () -> Void
+    var onZoomReset: () -> Void
+    var onCopy: () -> Void
+    var onSave: () -> Void
+    func makeNSView(context: Context) -> MacGalleryKeyMonitorView {
+        let v = MacGalleryKeyMonitorView()
+        updateNSView(v, context: context)
+        return v
+    }
+    func updateNSView(_ nsView: MacGalleryKeyMonitorView, context: Context) {
+        nsView.onClose = onClose
+        nsView.onPrev = onPrev
+        nsView.onNext = onNext
+        nsView.onZoomIn = onZoomIn
+        nsView.onZoomOut = onZoomOut
+        nsView.onZoomReset = onZoomReset
+        nsView.onCopy = onCopy
+        nsView.onSave = onSave
+    }
+}
+#endif
+
+extension View {
+    @ViewBuilder
+    func hubGalleryKeyboardShortcuts(
+        onClose: @escaping () -> Void,
+        onPrev: @escaping () -> Void,
+        onNext: @escaping () -> Void,
+        onZoomIn: @escaping () -> Void,
+        onZoomOut: @escaping () -> Void,
+        onZoomReset: @escaping () -> Void,
+        onCopy: @escaping () -> Void,
+        onSave: @escaping () -> Void
+    ) -> some View {
+        #if os(macOS)
+        self.background(
+            MacGalleryKeyMonitorBridge(
+                onClose: onClose,
+                onPrev: onPrev,
+                onNext: onNext,
+                onZoomIn: onZoomIn,
+                onZoomOut: onZoomOut,
+                onZoomReset: onZoomReset,
+                onCopy: onCopy,
+                onSave: onSave
+            ).allowsHitTesting(false)
+        )
+        #else
+        self
+            .onKeyPress(.escape) { onClose(); return .handled }
+            .onKeyPress(.leftArrow) { onPrev(); return .handled }
+            .onKeyPress(.rightArrow) { onNext(); return .handled }
+        #endif
+    }
+
+    @ViewBuilder
+    func hubImageGalleryHost(
+        presentation: Binding<ImageGalleryPresentation?>,
+        palette: Palette,
+        compact: Bool,
+        verticalCompact: Bool,
+        hub: HubStore
+    ) -> some View {
+        #if os(iOS)
+        self.fullScreenCover(item: presentation) { pres in
+            ImageGalleryViewer(presentation: pres, onClose: { presentation.wrappedValue = nil })
+                .environment(\.palette, Palette.dark)
+                .environment(\.hubCompact, compact)
+                .environment(\.hubVerticalCompact, verticalCompact)
+                .environment(hub)
+                .tint(Color.white)
+                .buttonBorderShape(.capsule)
+                .font(AppFont.font(.body))
+                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+                .preferredColorScheme(.dark)
+        }
+        #else
+        self.overlay {
+            if let pres = presentation.wrappedValue {
+                ImageGalleryViewer(presentation: pres, onClose: { presentation.wrappedValue = nil })
+                    .environment(\.palette, Palette.dark)
+                    .environment(\.hubCompact, compact)
+                    .environment(\.hubVerticalCompact, verticalCompact)
+                    .environment(hub)
+                    .tint(Color.white)
+                    .buttonBorderShape(.capsule)
+                    .font(AppFont.font(.body))
+                    .preferredColorScheme(.dark)
+                    .transition(.opacity)
+                    .zIndex(999)
+            }
+        }
+        #endif
+    }
+}
+
 
 
 
