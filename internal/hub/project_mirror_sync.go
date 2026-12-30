@@ -215,6 +215,7 @@ func (h *Hub) onNodeReconnectedProjects(nodeID string, info node.NodeInfo) {
 	if h == nil || h.nodes == nil || h.isClosed() {
 		return
 	}
+	h.ResetProjectHandoffPeer(nodeID)
 	boundProjects := make(map[string]bool)
 	for _, ws := range info.Workspaces {
 		if pid := strings.TrimSpace(ws.ProjectID); pid != "" && ws.IsSyncEnabled() {

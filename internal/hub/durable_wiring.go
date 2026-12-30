@@ -343,6 +343,8 @@ func (h *Hub) beginDurableTaskRun(ctx context.Context, task state.BotTask, isFol
 				curLease := handle.lease
 				handle.mu.Unlock()
 				rctx, rcancel := context.WithTimeout(context.Background(), 2*time.Second)
+				// RenewLease updates local durable_leases in-place without appending
+				// volatile heartbeats to the immutable eventlog.
 				renewed, rErr := stepLog.RenewLease(rctx, curLease, durable.DefaultLeaseTTL)
 				rcancel()
 				if rErr != nil {

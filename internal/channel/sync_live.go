@@ -109,6 +109,188 @@ func (s *HTTPServer) isMeshPeerConnected(mn *mesh.Node, pid mesh.PeerID) bool {
 	return mn != nil && !pid.IsZero() && mn.PeerRemoteAddr(pid) != nil
 }
 
+// liveSyncMeshPeerState checks whether p is a Mesh-URL peer and whether it is
+// currently connected on the local mesh node. Resolved peer IDs are cached by
+// URL so repeated hot-path checks against offline peers do zero parsing and
+// zero allocations.
+func (s *HTTPServer) liveSyncMeshPeerState(p config.SyncPeerConfig) (meshPeer bool, connected bool) {
+	if s == nil || s.hub == nil {
+		return false, true
+	}
+	mn := s.hub.MeshNode()
+	if mn == nil {
+		return false, true
+	}
+	rawURL := p.URL
+	s.liveSyncMu.Lock()
+	pid, cached := s.liveSyncMeshIDCache[rawURL]
+	s.liveSyncMu.Unlock()
+	if cached {
+		if pid.IsZero() {
+			return false, true
+		}
+		return true, s.isMeshPeerConnected(mn, pid)
+	}
+	if !isMeshPeerURL(rawURL) {
+		s.liveSyncMu.Lock()
+		if s.liveSyncMeshIDCache == nil || len(s.liveSyncMeshIDCache) >= 256 {
+			s.liveSyncMeshIDCache = make(map[string]mesh.PeerID, 8)
+		}
+		s.liveSyncMeshIDCache[rawURL] = mesh.ZeroPeerID
+		s.liveSyncMu.Unlock()
+		return false, true
+	}
+	resolved, ok := s.resolveKnownPeerMeshID(p)
+	if !ok || resolved.IsZero() {
+		return false, true
+	}
+	s.liveSyncMu.Lock()
+	if s.liveSyncMeshIDCache == nil || len(s.liveSyncMeshIDCache) >= 256 {
+		s.liveSyncMeshIDCache = make(map[string]mesh.PeerID, 8)
+	}
+	s.liveSyncMeshIDCache[rawURL] = resolved
+	s.liveSyncMu.Unlock()
+	return true, s.isMeshPeerConnected(mn, resolved)
+}
+
+func (s *HTTPServer) noteLiveSyncPeerOffline(peerID string) {
+	if s == nil || peerID == "" {
+		return
+	}
+	s.liveSyncMu.Lock()
+	if s.liveSyncOfflinePeers == nil {
+		s.liveSyncOfflinePeers = make(map[string]bool)
+	}
+	if s.liveSyncNeedsReconcile == nil {
+		s.liveSyncNeedsReconcile = make(map[string]bool)
+	}
+	wasOffline := s.liveSyncOfflinePeers[peerID]
+	s.liveSyncOfflinePeers[peerID] = true
+	s.liveSyncNeedsReconcile[peerID] = true
+	s.liveSyncMu.Unlock()
+	if !wasOffline {
+		log.Printf("[live-sync] peer=%s mesh disconnected; suppressing batches until reconnect", peerID)
+	}
+}
+
+func (s *HTTPServer) hasOnlineLiveSyncPeer(peers []config.SyncPeerConfig) bool {
+	hasOnline := false
+	for _, p := range peers {
+		if isMesh, connected := s.liveSyncMeshPeerState(p); isMesh && !connected {
+			s.noteLiveSyncPeerOffline(p.ID)
+			continue
+		}
+		hasOnline = true
+	}
+	return hasOnline
+}
+
+func (s *HTTPServer) buildLiveSyncReconcileBatch(events []liveSyncEvent) (liveSyncBatch, bool) {
+	activeBots := s.hub.SnapshotActiveLocalLiveStates()
+	activeTasks := s.hub.SnapshotActiveLocalLiveTasks()
+	activeSecrets := s.hub.SnapshotActiveLocalSecrets()
+	activeQuestions := s.hub.SnapshotActiveLocalQuestions()
+	activeApprovals := s.hub.SnapshotActiveLocalApprovals()
+	activeTakeovers := s.hub.SnapshotActiveLocalTakeovers()
+	hasActive := len(activeBots) > 0 || len(activeTasks) > 0 || len(activeSecrets) > 0 || len(activeQuestions) > 0 || len(activeApprovals) > 0 || len(activeTakeovers) > 0
+	return liveSyncBatch{
+		OriginHost:      s.selfHostID(),
+		SentAt:          time.Now().UnixMilli(),
+		Events:          events,
+		Reconcile:       true,
+		ActiveStates:    activeBots,
+		ActiveTasks:     activeTasks,
+		ActiveSecrets:   activeSecrets,
+		ActiveQuestions: activeQuestions,
+		ActiveApprovals: activeApprovals,
+		ActiveTakeovers: activeTakeovers,
+	}, hasActive
+}
+
+func (s *HTTPServer) onLiveSyncMeshPeerDisconnected(pid mesh.PeerID) {
+	if s == nil || s.hub == nil || pid.IsZero() {
+		return
+	}
+	if peerCfg, ok := s.findConfiguredPeerByMeshID(pid); ok {
+		s.noteLiveSyncPeerOffline(peerCfg.ID)
+		return
+	}
+	if s.isMeshPeerTrusted(pid) {
+		s.noteLiveSyncPeerOffline(pid.String())
+	}
+}
+
+func (s *HTTPServer) onLiveSyncMeshPeerConnected(pid mesh.PeerID, peerCfg config.SyncPeerConfig, hasConfigured bool) {
+	if s == nil || s.hub == nil || pid.IsZero() {
+		return
+	}
+	if !hasConfigured {
+		if !s.isMeshPeerTrusted(pid) {
+			return
+		}
+		pidStr := pid.String()
+		peerCfg = config.SyncPeerConfig{
+			ID:       pidStr,
+			Label:    pidStr[:min(12, len(pidStr))],
+			URL:      "pebble://mesh/" + pidStr,
+			Priority: 20,
+		}
+	}
+	s.liveSyncMu.Lock()
+	wasOffline := s.liveSyncOfflinePeers[peerCfg.ID]
+	needsReconcile := s.liveSyncNeedsReconcile[peerCfg.ID]
+	delete(s.liveSyncOfflinePeers, peerCfg.ID)
+	delete(s.liveSyncPeerBackoff, peerCfg.ID)
+	s.liveSyncMu.Unlock()
+	if !wasOffline && !needsReconcile {
+		return
+	}
+	enabled, _ := s.hub.SyncAutoConfig()
+	ctx := s.serverBaseContext()
+	if !enabled || ctx.Err() != nil {
+		return
+	}
+	s.fleetObsMu.Lock()
+	incompatible := s.fleetPeerObs[peerCfg.ID].Incompatible
+	s.fleetObsMu.Unlock()
+	if incompatible {
+		return
+	}
+	if mn := s.hub.MeshNode(); mn != nil && !s.isMeshPeerConnected(mn, pid) {
+		s.noteLiveSyncPeerOffline(peerCfg.ID)
+		return
+	}
+	batch, hasActive := s.buildLiveSyncReconcileBatch(nil)
+	body, err := json.Marshal(batch)
+	if err != nil {
+		return
+	}
+	s.liveSyncMu.Lock()
+	if hasActive {
+		if s.liveSyncActiveBots == nil {
+			s.liveSyncActiveBots = make(map[string]bool, len(batch.ActiveStates))
+		} else {
+			clear(s.liveSyncActiveBots)
+		}
+		for _, st := range batch.ActiveStates {
+			s.liveSyncActiveBots[st.BotID] = true
+		}
+		if ctx.Err() == nil && s.liveSyncHeartbeatTimer == nil {
+			s.liveSyncHeartbeatTimer = time.AfterFunc(s.liveSyncHeartbeat(), s.onLiveSyncHeartbeat)
+		}
+	}
+	_, dispatcher := s.ensureLiveSyncPrimitivesLocked()
+	s.liveSyncMu.Unlock()
+
+	log.Printf("[live-sync] peer=%s mesh connected; triggering reconcile", peerCfg.ID)
+	dispatcher.ResetPeer(peerCfg.ID)
+	dispatcher.Dispatch(peerCfg.ID, livePeerPayload{
+		peer:  peerCfg,
+		batch: batch,
+		body:  body,
+	})
+}
+
 func appendLiveSyncEvent(dst []liveSyncEvent, ev liveSyncEvent) []liveSyncEvent {
 	if ev.Type == "secret_requests" || ev.Type == "questions" || ev.Type == "approvals" || ev.Type == "takeover" {
 		for i := len(dst) - 1; i >= 0; i-- {
@@ -263,6 +445,8 @@ func (s *HTTPServer) stopLivePeerSyncContext(ctx context.Context) {
 	s.liveSyncDispatcher = nil
 	s.liveSyncActiveBots = nil
 	s.liveSyncPeerBackoff = nil
+	s.liveSyncOfflinePeers = nil
+	s.liveSyncMeshIDCache = nil
 	s.liveSyncMu.Unlock()
 
 	if c != nil {
@@ -278,7 +462,11 @@ func (s *HTTPServer) enqueueLiveSyncEvent(evt hub.Event) {
 		return
 	}
 	enabled, _ := s.hub.SyncAutoConfig()
-	if !enabled || len(s.liveSyncPeerHosts()) == 0 {
+	if !enabled {
+		return
+	}
+	peers := s.liveSyncPeerHosts()
+	if len(peers) == 0 || !s.hasOnlineLiveSyncPeer(peers) {
 		return
 	}
 	ctx := s.serverBaseContext()
@@ -444,34 +632,24 @@ func (s *HTTPServer) emitLiveSyncPending(p liveSyncPending) {
 		return
 	}
 
-	batch := liveSyncBatch{
-		OriginHost: s.selfHostID(),
-		SentAt:     time.Now().UnixMilli(),
-		Events:     p.events,
+	peers := s.liveSyncPeerHosts()
+	if len(peers) == 0 || !s.hasOnlineLiveSyncPeer(peers) {
+		return
 	}
+
+	var batch liveSyncBatch
 	if p.reconcile {
-		activeBots := s.hub.SnapshotActiveLocalLiveStates()
-		activeTasks := s.hub.SnapshotActiveLocalLiveTasks()
-		activeSecrets := s.hub.SnapshotActiveLocalSecrets()
-		activeQuestions := s.hub.SnapshotActiveLocalQuestions()
-		activeApprovals := s.hub.SnapshotActiveLocalApprovals()
-		activeTakeovers := s.hub.SnapshotActiveLocalTakeovers()
-		batch.Reconcile = true
-		batch.ActiveStates = activeBots
-		batch.ActiveTasks = activeTasks
-		batch.ActiveSecrets = activeSecrets
-		batch.ActiveQuestions = activeQuestions
-		batch.ActiveApprovals = activeApprovals
-		batch.ActiveTakeovers = activeTakeovers
+		var hasActive bool
+		batch, hasActive = s.buildLiveSyncReconcileBatch(p.events)
 
 		s.liveSyncMu.Lock()
-		if len(activeBots) > 0 || len(activeTasks) > 0 || len(activeSecrets) > 0 || len(activeQuestions) > 0 || len(activeApprovals) > 0 || len(activeTakeovers) > 0 {
+		if hasActive {
 			if s.liveSyncActiveBots == nil {
-				s.liveSyncActiveBots = make(map[string]bool, len(activeBots))
+				s.liveSyncActiveBots = make(map[string]bool, len(batch.ActiveStates))
 			} else {
 				clear(s.liveSyncActiveBots)
 			}
-			for _, st := range activeBots {
+			for _, st := range batch.ActiveStates {
 				s.liveSyncActiveBots[st.BotID] = true
 			}
 			if ctx.Err() == nil && s.liveSyncHeartbeatTimer == nil {
@@ -481,6 +659,12 @@ func (s *HTTPServer) emitLiveSyncPending(p liveSyncPending) {
 			clear(s.liveSyncActiveBots)
 		}
 		s.liveSyncMu.Unlock()
+	} else {
+		batch = liveSyncBatch{
+			OriginHost: s.selfHostID(),
+			SentAt:     time.Now().UnixMilli(),
+			Events:     p.events,
+		}
 	}
 
 	s.pushLiveSyncBatch(ctx, batch)
@@ -498,10 +682,6 @@ func (s *HTTPServer) pushLiveSyncBatch(ctx context.Context, batch liveSyncBatch)
 	if len(peers) == 0 {
 		return
 	}
-	body, err := json.Marshal(batch)
-	if err != nil {
-		return
-	}
 
 	var incompatible map[string]bool
 	s.fleetObsMu.Lock()
@@ -517,11 +697,9 @@ func (s *HTTPServer) pushLiveSyncBatch(ctx context.Context, batch liveSyncBatch)
 	}
 	s.fleetObsMu.Unlock()
 
-	s.liveSyncMu.Lock()
-	_, dispatcher := s.ensureLiveSyncPrimitivesLocked()
-	s.liveSyncMu.Unlock()
-
 	now := time.Now()
+	var eligibleBuf [8]config.SyncPeerConfig
+	eligible := eligibleBuf[:0]
 	for _, p := range peers {
 		if ctx.Err() != nil {
 			break
@@ -529,8 +707,31 @@ func (s *HTTPServer) pushLiveSyncBatch(ctx context.Context, batch liveSyncBatch)
 		if incompatible[p.ID] {
 			continue
 		}
+		if isMesh, connected := s.liveSyncMeshPeerState(p); isMesh && !connected {
+			s.noteLiveSyncPeerOffline(p.ID)
+			continue
+		}
 		if !batch.Reconcile && s.isLiveSyncPeerBackedOff(p.ID, now) {
 			continue
+		}
+		eligible = append(eligible, p)
+	}
+	if len(eligible) == 0 {
+		return
+	}
+
+	body, err := json.Marshal(batch)
+	if err != nil {
+		return
+	}
+
+	s.liveSyncMu.Lock()
+	_, dispatcher := s.ensureLiveSyncPrimitivesLocked()
+	s.liveSyncMu.Unlock()
+
+	for _, p := range eligible {
+		if ctx.Err() != nil {
+			break
 		}
 		if batch.Reconcile {
 			dispatcher.ResetPeer(p.ID)
@@ -573,19 +774,9 @@ func (s *HTTPServer) deliverLivePeerPayload(pctx context.Context, _ string, payl
 		return context.Canceled
 	}
 	peer := payload.peer
-	if isMeshPeerURL(peer.URL) {
-		if mn := s.hub.MeshNode(); mn != nil {
-			if pid, ok := s.resolveKnownPeerMeshID(peer); ok && !s.isMeshPeerConnected(mn, pid) {
-				s.liveSyncMu.Lock()
-				if s.liveSyncNeedsReconcile == nil {
-					s.liveSyncNeedsReconcile = make(map[string]bool)
-				}
-				s.liveSyncNeedsReconcile[peer.ID] = true
-				s.liveSyncMu.Unlock()
-				log.Printf("[live-sync] dropping batch peer=%s (events=%d reconcile=%v): mesh peer disconnected; flagged reconcile", peer.ID, len(payload.batch.Events), payload.batch.Reconcile)
-				return nil
-			}
-		}
+	if isMesh, connected := s.liveSyncMeshPeerState(peer); isMesh && !connected {
+		s.noteLiveSyncPeerOffline(peer.ID)
+		return nil
 	}
 	s.liveSyncMu.Lock()
 	needsReconcile := s.liveSyncNeedsReconcile[peer.ID]
@@ -640,11 +831,12 @@ func (s *HTTPServer) deliverLivePeerPayload(pctx context.Context, _ string, payl
 		return fmt.Errorf("live sync status %d", resp.StatusCode)
 	}
 	s.clearLiveSyncPeerBackoff(peer.ID)
+	s.liveSyncMu.Lock()
+	delete(s.liveSyncOfflinePeers, peer.ID)
 	if payload.batch.Reconcile {
-		s.liveSyncMu.Lock()
 		delete(s.liveSyncNeedsReconcile, peer.ID)
-		s.liveSyncMu.Unlock()
 	}
+	s.liveSyncMu.Unlock()
 	return nil
 }
 

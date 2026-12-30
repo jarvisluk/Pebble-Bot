@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/state"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -64,7 +65,150 @@ func (h *Hub) resolveProjectForMount(deviceID, workspaceID, workdir string) (pro
 var (
 	handoffFlushPushTimeout  = 7 * time.Second
 	handoffFlushFetchTimeout = 8 * time.Second
+	handoffPeerBaseCooldown  = 30 * time.Second
+	handoffPeerMaxCooldown   = 5 * time.Minute
+	handoffPeerNowFunc       = time.Now
 )
+
+type handoffPeerBreakerState struct {
+	consecutiveFailures int
+	openUntil           time.Time
+	offlineLogged       bool
+	breakerLogged       bool
+}
+
+func handoffPeerBreakerKey(nodeID string) string {
+	return strings.ToLower(strings.TrimSpace(nodeID))
+}
+
+func (h *Hub) isMeshProjectPeerDisconnected(nodeID string) bool {
+	if h == nil || h.isLocalNodeTarget(nodeID) {
+		return false
+	}
+	id := strings.TrimSpace(nodeID)
+	if id == "" {
+		return false
+	}
+	if h.nodes != nil {
+		if info, found := h.nodes.Get(id); found && info.Connected && !info.Reconnecting {
+			return false
+		}
+	}
+	mn := h.MeshNode()
+	if mn == nil {
+		return false
+	}
+	pid, ok := h.ResolveDeviceMeshPeer(id)
+	if !ok || pid.IsZero() || pid == mn.PeerID() {
+		return false
+	}
+	return mn.PeerRemoteAddr(pid) == nil
+}
+
+func (h *Hub) shouldShortCircuitHandoffPeer(nodeID string) (bool, string) {
+	if h == nil || h.isLocalNodeTarget(nodeID) {
+		return false, ""
+	}
+	key := handoffPeerBreakerKey(nodeID)
+	if key == "" {
+		return false, ""
+	}
+	if h.isMeshProjectPeerDisconnected(nodeID) {
+		var shouldLog bool
+		h.projectsMu.Lock()
+		if h.handoffPeerBreakers == nil {
+			h.handoffPeerBreakers = make(map[string]*handoffPeerBreakerState)
+		}
+		st := h.handoffPeerBreakers[key]
+		if st == nil {
+			st = &handoffPeerBreakerState{}
+			h.handoffPeerBreakers[key] = st
+		}
+		if !st.offlineLogged {
+			st.offlineLogged = true
+			shouldLog = true
+		}
+		h.projectsMu.Unlock()
+		if shouldLog {
+			log.Printf("[projects] handoff peer=%s mesh disconnected; short-circuiting flush until reconnect", nodeID)
+		}
+		return true, "mesh_disconnected"
+	}
+	now := handoffPeerNowFunc()
+	h.projectsMu.Lock()
+	st := h.handoffPeerBreakers[key]
+	if st != nil {
+		st.offlineLogged = false
+		if !st.openUntil.IsZero() && now.Before(st.openUntil) {
+			h.projectsMu.Unlock()
+			return true, "circuit_open"
+		}
+	}
+	h.projectsMu.Unlock()
+	return false, ""
+}
+
+func (h *Hub) recordHandoffPeerFailure(nodeID string, err error) {
+	if h == nil || err == nil || h.isLocalNodeTarget(nodeID) || errors.Is(err, context.Canceled) {
+		return
+	}
+	key := handoffPeerBreakerKey(nodeID)
+	if key == "" {
+		return
+	}
+	now := handoffPeerNowFunc()
+	h.projectsMu.Lock()
+	if h.handoffPeerBreakers == nil {
+		h.handoffPeerBreakers = make(map[string]*handoffPeerBreakerState)
+	}
+	st := h.handoffPeerBreakers[key]
+	if st == nil {
+		st = &handoffPeerBreakerState{}
+		h.handoffPeerBreakers[key] = st
+	}
+	st.consecutiveFailures++
+	shift := st.consecutiveFailures - 1
+	if shift > 6 {
+		shift = 6
+	}
+	cooldown := handoffPeerBaseCooldown << shift
+	if cooldown <= 0 || cooldown > handoffPeerMaxCooldown {
+		cooldown = handoffPeerMaxCooldown
+	}
+	st.openUntil = now.Add(cooldown)
+	failures := st.consecutiveFailures
+	st.breakerLogged = true
+	h.projectsMu.Unlock()
+	log.Printf("[projects] handoff peer=%s circuit open for %s after %d failure(s): %s", nodeID, cooldown.Round(time.Second), failures, compactLogError(err))
+}
+
+func (h *Hub) recordHandoffPeerSuccess(nodeID string) {
+	h.ResetProjectHandoffPeer(nodeID)
+}
+
+// ResetProjectHandoffPeer clears any open handoff circuit breaker or offline
+// suppression state for nodeID (and its resolved Mesh peer ID, if known).
+func (h *Hub) ResetProjectHandoffPeer(nodeID string) {
+	if h == nil {
+		return
+	}
+	key := handoffPeerBreakerKey(nodeID)
+	if key == "" {
+		return
+	}
+	var meshKey string
+	if pid, ok := h.ResolveDeviceMeshPeer(nodeID); ok && !pid.IsZero() {
+		meshKey = handoffPeerBreakerKey(pid.String())
+	}
+	h.projectsMu.Lock()
+	if h.handoffPeerBreakers != nil {
+		delete(h.handoffPeerBreakers, key)
+		if meshKey != "" && meshKey != key {
+			delete(h.handoffPeerBreakers, meshKey)
+		}
+	}
+	h.projectsMu.Unlock()
+}
 
 type taskProjectHandoffRequest struct {
 	ProjectID    string
@@ -231,6 +375,11 @@ func (h *Hub) handoffFlushOtherPeersForProject(ctx context.Context, proj project
 		if !m.IsLocal && strings.EqualFold(strings.TrimSpace(m.NodeID), targetCanon) {
 			continue
 		}
+		if !m.IsLocal {
+			if skip, _ := h.shouldShortCircuitHandoffPeer(m.NodeID); skip {
+				continue
+			}
+		}
 		isExplicit := explicitSrcNode != "" && (strings.EqualFold(m.NodeID, explicitSrcNode) || (m.IsLocal && h.isLocalNodeTarget(explicitSrcNode)))
 		if !m.IsSyncEnabled() && !isExplicit {
 			continue
@@ -289,15 +438,24 @@ func (h *Hub) handoffFlushOtherPeersForProject(ctx context.Context, proj project
 }
 
 func (h *Hub) handoffPushSinglePeer(ctx context.Context, proj project.ProjectConfig, nodeID string, isLocal, includeDirty bool) bool {
+	if !isLocal {
+		if skip, _ := h.shouldShortCircuitHandoffPeer(nodeID); skip {
+			return false
+		}
+	}
 	targetID := nodeID
 	if isLocal {
 		targetID = "local"
 	}
 	execNode, err := h.projectNodeExecutor(targetID)
 	if err != nil {
+		if !isLocal {
+			h.recordHandoffPeerFailure(nodeID, err)
+		}
 		return false
 	}
 	pushedAny := false
+	rpcSucceeded := false
 	swUntracked := proj.Sync.IsShadowWIPUntracked()
 	for _, m := range h.listProjectMounts(proj.ID) {
 		if isLocal != m.IsLocal || (!isLocal && !strings.EqualFold(strings.TrimSpace(m.NodeID), strings.TrimSpace(nodeID))) {
@@ -325,9 +483,14 @@ func (h *Hub) handoffPushSinglePeer(ctx context.Context, proj project.ProjectCon
 			ExpectedRoot:       proj.RootCommit,
 		})
 		if perr != nil {
+			if !isLocal {
+				h.recordHandoffPeerFailure(nodeID, perr)
+				break
+			}
 			log.Printf("[projects] handoff flush push skipped project=%s node=%s err=%s", proj.ID, execNode.NodeID(), compactLogError(perr))
 			continue
 		}
+		rpcSucceeded = true
 		if sr != nil && sr.Push != nil {
 			if sr.Push.Deferred {
 				log.Printf("[projects] handoff flush push deferred project=%s node=%s busyOp=%s", proj.ID, execNode.NodeID(), sr.Push.BusyOp)
@@ -339,6 +502,9 @@ func (h *Hub) handoffPushSinglePeer(ctx context.Context, proj project.ProjectCon
 		} else if !isLocal {
 			pushedAny = true
 		}
+	}
+	if !isLocal && rpcSucceeded {
+		h.recordHandoffPeerSuccess(nodeID)
 	}
 	return pushedAny
 }
@@ -658,8 +824,16 @@ func extractSourceNodeFromRef(fromRef, refNamespace string, knownNodes map[strin
 
 func (h *Hub) bestEffortPushNodeForProject(ctx context.Context, proj project.ProjectConfig, nodeID string) {
 	isLocal := h.isLocalNodeTarget(nodeID)
+	if !isLocal {
+		if skip, _ := h.shouldShortCircuitHandoffPeer(nodeID); skip {
+			return
+		}
+	}
 	execNode, err := h.projectNodeExecutor(nodeID)
 	if err != nil {
+		if !isLocal {
+			h.recordHandoffPeerFailure(nodeID, err)
+		}
 		return
 	}
 	swUntracked := proj.Sync.IsShadowWIPUntracked()
@@ -673,7 +847,7 @@ func (h *Hub) bestEffortPushNodeForProject(ctx context.Context, proj project.Pro
 		if m.ShadowWIP != nil {
 			sw = *m.ShadowWIP
 		}
-		_, _ = execNode.Sync(pctx, node.ProjectSyncArgs{
+		if _, perr := execNode.Sync(pctx, node.ProjectSyncArgs{
 			ProjectID:          proj.ID,
 			WorkspaceID:        m.WorkspaceID,
 			Path:               m.Path,
@@ -686,7 +860,14 @@ func (h *Hub) bestEffortPushNodeForProject(ctx context.Context, proj project.Pro
 			ShadowWIP:          &sw,
 			ShadowWIPUntracked: &swUntracked,
 			ExpectedRoot:       proj.RootCommit,
-		})
+		}); perr != nil {
+			if !isLocal {
+				h.recordHandoffPeerFailure(nodeID, perr)
+				return
+			}
+		} else if !isLocal {
+			h.recordHandoffPeerSuccess(nodeID)
+		}
 	}
 }
 

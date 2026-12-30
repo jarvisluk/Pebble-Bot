@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -116,4 +117,126 @@ func TestMirroredEventLogStepStoreMirrorsToEventLog(t *testing.T) {
 	steps := tbVal(readBack.LoadSteps(ctx, "task-m1"))(t)
 	replayed := tbVal(Replay("task-m1", steps))(t)
 	tbFailIf(t, replayed.State != StateCompleted || len(replayed.CompletedSteps) != 1, "unexpected replayed mirrored snapshot: %+v", replayed)
+}
+
+func countLeaseEventsInLog(t *testing.T, evLog *eventlog.Log, taskID string) int {
+	t.Helper()
+	evs, err := evLog.QueryStream(context.Background(), DefaultEventLogStreamPrefix+taskID, eventlog.HLC{}, 0)
+	tbFailIf(t, err != nil, "QueryStream(%s): %v", taskID, err)
+	n := 0
+	for _, ev := range evs {
+		if ev.Kind == EventLogKindLease {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRenewLeaseDoesNotBloatEventLogWhileTransitionsReplicate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var clkMu sync.Mutex
+	curNow := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clkMu.Lock()
+		defer clkMu.Unlock()
+		return curNow
+	}
+	advance := func(d time.Duration) {
+		clkMu.Lock()
+		curNow = curNow.Add(d)
+		clkMu.Unlock()
+	}
+
+	primaryA, err := OpenSQLiteStepStore(filepath.Join(t.TempDir(), "durable-a.db"), WithSQLiteClock(nowFn))
+	tbMust(t, err)
+	defer primaryA.Close()
+
+	logA := newTestEventLog(t, "renew-peer-a")
+	logB := newTestEventLog(t, "renew-peer-b")
+	mirroredA, err := NewMirroredEventLogStepStore(primaryA, logA, "")
+	tbMust(t, err)
+
+	// 1. Acquire writes exactly 1 durable.lease event to eventlog.
+	leaseA, err := mirroredA.AcquireLease(ctx, "tsk-hb", "peer-a", 30*time.Second)
+	tbMust(t, err)
+	if got := countLeaseEventsInLog(t, logA, "tsk-hb"); got != 1 {
+		t.Fatalf("after AcquireLease: eventlog durable.lease count = %d, want 1", got)
+	}
+
+	// 2. Repeated RenewLease heartbeats update local durable_leases in-place
+	// without appending ANY durable.lease events to eventlog.
+	for i := 0; i < 20; i++ {
+		advance(10 * time.Second)
+		renewed, rErr := mirroredA.RenewLease(ctx, leaseA, 30*time.Second)
+		tbFailIf(t, rErr != nil, "RenewLease #%d failed: %v", i, rErr)
+		if !renewed.ExpiresAt.After(leaseA.ExpiresAt) {
+			t.Fatalf("RenewLease #%d did not advance ExpiresAt: prev=%v next=%v", i, leaseA.ExpiresAt, renewed.ExpiresAt)
+		}
+		leaseA = renewed
+	}
+	if got := countLeaseEventsInLog(t, logA, "tsk-hb"); got != 1 {
+		t.Fatalf("after 20 RenewLease heartbeats: eventlog durable.lease count = %d, want 1", got)
+	}
+	curLocal, ok, err := primaryA.CurrentLease(ctx, "tsk-hb")
+	tbFailIf(t, err != nil || !ok || !curLocal.ExpiresAt.Equal(leaseA.ExpiresAt), "local durable_leases did not persist renewed ExpiresAt: cur=%+v want=%v err=%v", curLocal, leaseA.ExpiresAt, err)
+
+	// 3. Reconcile to Peer B, perform ForceAcquireLease (Epoch bump / takeover)
+	// and ReleaseLease, and verify all true state transitions replicate & fence.
+	reconcilePair(t, logA, logB)
+	storeB, err := NewEventLogBackedStepStore(logB, WithEventLogClock(nowFn))
+	tbMust(t, err)
+
+	leaseB, err := storeB.ForceAcquireLease(ctx, "tsk-hb", "peer-b", 30*time.Second)
+	tbFailIf(t, err != nil || leaseB.Epoch != 2, "ForceAcquireLease on Peer B: lease=%+v err=%v", leaseB, err)
+
+	// RenewLease on EventLogStepStore directly also keeps lease alive past TTL
+	// without writing new durable.lease events to logB.
+	beforeRenewB := countLeaseEventsInLog(t, logB, "tsk-hb")
+	for i := 0; i < 5; i++ {
+		advance(10 * time.Second)
+		var rErr error
+		leaseB, rErr = storeB.RenewLease(ctx, leaseB, 30*time.Second)
+		tbFailIf(t, rErr != nil, "storeB.RenewLease #%d failed: %v", i, rErr)
+	}
+	if afterRenewB := countLeaseEventsInLog(t, logB, "tsk-hb"); afterRenewB != beforeRenewB {
+		t.Fatalf("EventLogStepStore.RenewLease bloated logB: before=%d after=%d", beforeRenewB, afterRenewB)
+	}
+	if curB, ok, err := storeB.CurrentLease(ctx, "tsk-hb"); err != nil || !ok || !curB.ExpiresAt.Equal(leaseB.ExpiresAt) {
+		t.Fatalf("storeB.CurrentLease missing renewed ExpiresAt: cur=%+v want=%v err=%v", curB, leaseB.ExpiresAt, err)
+	}
+
+	// Reconcile epoch 2 takeover back to Peer A: Peer A's EventLogStepStore must
+	// immediately fence stale epoch 1 RenewLease with ErrStaleLease.
+	reconcilePair(t, logB, logA)
+	viewA, err := NewEventLogBackedStepStore(logA, WithEventLogClock(nowFn))
+	tbMust(t, err)
+	if _, rErr := viewA.RenewLease(ctx, leaseA, 30*time.Second); !errors.Is(rErr, ErrStaleLease) {
+		t.Fatalf("expected ErrStaleLease for stale epoch 1 after Peer B takeover, got %v", rErr)
+	}
+
+	// ReleaseLease writes a durable transition event and replicates cleanly.
+	tbMust(t, storeB.ReleaseLease(ctx, leaseB))
+	reconcilePair(t, logB, logA)
+	finalLeaseA, ok, err := viewA.CurrentLease(ctx, "tsk-hb")
+	tbFailIf(t, err != nil || !ok || finalLeaseA.Epoch != 2 || finalLeaseA.Active, "expected replicated released epoch 2 lease on Peer A, got %+v ok=%v err=%v", finalLeaseA, ok, err)
+
+	// Concurrent renewals on MirroredStepLog under -race must never write to eventlog.
+	leaseConc, err := mirroredA.AcquireLease(ctx, "tsk-conc", "peer-a", time.Minute)
+	tbMust(t, err)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 10; j++ {
+				_, _ = mirroredA.RenewLease(ctx, leaseConc, time.Minute)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := countLeaseEventsInLog(t, logA, "tsk-conc"); got != 1 {
+		t.Fatalf("concurrent RenewLease bloated eventlog: got %d durable.lease events, want 1", got)
+	}
 }

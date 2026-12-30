@@ -149,6 +149,8 @@ type HTTPServer struct {
 	liveSyncActiveBots                                  map[string]bool
 	liveSyncPeerBackoff                                 map[string]time.Time
 	liveSyncNeedsReconcile                              map[string]bool
+	liveSyncOfflinePeers                                map[string]bool
+	liveSyncMeshIDCache                                 map[string]mesh.PeerID
 	liveSyncCoalescer                                   *coalesce.LeadingCoalescer[liveSyncPending]
 	liveSyncDispatcher                                  *coalesce.PeerDispatcher[string, livePeerPayload]
 	liveSyncDebounceOverride                            time.Duration
