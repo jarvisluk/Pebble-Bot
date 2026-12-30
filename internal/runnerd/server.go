@@ -590,6 +590,9 @@ func (s *Server) handleConn(conn net.Conn) {
 	case FrameResumeTimeout:
 		s.resumeRunTimeout(strings.TrimSpace(req.RunID))
 		_ = fw.Write(Frame{Kind: FrameOK})
+	case FrameExtendTimeout:
+		s.extendRunTimeout(strings.TrimSpace(req.RunID), time.Duration(req.ExtendSec)*time.Second)
+		_ = fw.Write(Frame{Kind: FrameOK})
 	case FrameAckRun:
 		s.ackRun(strings.TrimSpace(req.RunID))
 		_ = fw.Write(Frame{Kind: FrameOK})
@@ -851,6 +854,25 @@ func (s *Server) resumeRunTimeout(runID string) {
 	s.mu.Unlock()
 	if run != nil {
 		run.resumeTurnTimeout()
+	}
+}
+
+func (s *Server) extendRunTimeout(runID string, extra time.Duration) {
+	if s == nil || runID == "" || extra <= 0 {
+		return
+	}
+	s.mu.Lock()
+	run := s.runs[runID]
+	s.mu.Unlock()
+	if run == nil {
+		return
+	}
+	run.mu.Lock()
+	g := run.pauseGroup
+	finished := run.finished
+	run.mu.Unlock()
+	if g != nil && !finished {
+		g.Extend(extra)
 	}
 }
 func (s *Server) streamRun(br *bufio.Reader, fw *frameWriter, run *managedRun, afterSeq int64) {

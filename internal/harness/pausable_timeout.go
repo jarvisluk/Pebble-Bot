@@ -144,6 +144,28 @@ func (g *TurnTimeoutPauseGroup) Pause() func() {
 		})
 	}
 }
+func (g *TurnTimeoutPauseGroup) Extend(d time.Duration) {
+	if g == nil || d <= 0 {
+		return
+	}
+	g.opMu.Lock()
+	g.mu.Lock()
+	snap := g.snapshot()
+	parent := g.parent
+	parentDL := g.parentDL
+	g.mu.Unlock()
+	for _, entry := range snap {
+		entry.extend(d)
+	}
+	g.opMu.Unlock()
+	if parent != nil {
+		parent.Extend(d)
+	} else if parentDL != nil {
+		for cur := parentDL; cur != nil; cur = cur.parent {
+			cur.extend(d)
+		}
+	}
+}
 func (g *TurnTimeoutPauseGroup) PausedDuration() time.Duration {
 	if g == nil {
 		return 0
@@ -363,6 +385,50 @@ func (d *pausableDeadline) resume() {
 	gen := d.timerGen
 	d.timer = time.AfterFunc(d.remaining, func() { d.onTimerFire(gen) })
 	d.mu.Unlock()
+}
+func (d *pausableDeadline) extend(extra time.Duration) {
+	if d == nil || extra <= 0 {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.doneClosed {
+		return
+	}
+	if d.paused > 0 {
+		d.remaining += extra
+		if d.idleBudget > 0 {
+			d.maxRemaining += extra
+		}
+		return
+	}
+	now := time.Now()
+	if !d.startedAt.IsZero() {
+		if elapsed := now.Sub(d.startedAt); elapsed > 0 {
+			d.remaining -= elapsed
+			if d.idleBudget > 0 {
+				d.maxRemaining -= elapsed
+				d.maxRemaining = max(d.maxRemaining, 0)
+			}
+		}
+	}
+	if d.remaining < 0 {
+		d.remaining = 0
+	}
+	d.remaining += extra
+	if d.idleBudget > 0 {
+		d.maxRemaining += extra
+		if d.remaining > d.maxRemaining {
+			d.remaining = d.maxRemaining
+		}
+	}
+	d.startedAt = now
+	d.timerGen++
+	gen := d.timerGen
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.timer = time.AfterFunc(d.remaining, func() { d.onTimerFire(gen) })
 }
 func (d *pausableDeadline) touch() {
 	d.mu.Lock()

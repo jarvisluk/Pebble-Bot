@@ -93,6 +93,30 @@ func (r *activeTaskRun) pauseActiveTurn() func() {
 	}
 	return g.Pause()
 }
+func (r *activeTaskRun) extendActiveTurn(extra time.Duration) {
+	if r == nil || extra <= 0 {
+		return
+	}
+	r.mu.Lock()
+	g := r.activePauseGroup
+	r.mu.Unlock()
+	if g != nil {
+		g.Extend(extra)
+	}
+}
+func (h *Hub) extendRunnerRunTimeout(runID string, extra time.Duration) {
+	runID = strings.TrimSpace(runID)
+	if h == nil || runID == "" || extra <= 0 {
+		return
+	}
+	rc := h.RunnerClient()
+	if rc == nil {
+		return
+	}
+	eCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = rc.ExtendRunTimeout(eCtx, runID, extra)
+	cancel()
+}
 func (h *Hub) pauseRunnerRunTimeout(runID string) func() {
 	runID = strings.TrimSpace(runID)
 	if h == nil || runID == "" {

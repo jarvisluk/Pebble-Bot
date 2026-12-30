@@ -149,6 +149,12 @@ type activeTaskRun struct {
 	stallAlertCardID              string
 	lastProgressPersist           time.Time
 	stallSnoozedUntil             time.Time
+	stallStage                    taskStallStage
+	stallEpisodeSeq               uint64
+	stallCheckWakeAt              time.Time
+	hardStopDeadline              time.Time
+	waitingUserSince              time.Time
+	waitingUserPrevPhase          string
 	req                           TaskSpawnRequest
 	finishOnce, deliverOnce       sync.Once
 	activePauseGroup              *harness.TurnTimeoutPauseGroup
@@ -1212,7 +1218,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		return nil, ErrHubClosed
 	}
 	h.tasksMu.Lock()
-	task, err := h.store.CreateBotTask(state.BotTask{BotID: botID, Kind: kind, Title: title, Prompt: prompt, Status: state.TaskStatusQueued, DeviceID: deviceID, Harness: targetHarness, Model: targetModel, PermissionMode: permMode, PermissionClamp: req.PermissionClamp, Workdir: workdir, WorkspaceID: strings.TrimSpace(req.WorkspaceID), ProjectID: resolvedProjectID, Isolation: isolation, BaseRef: splitBaseRef, RippleID: strings.TrimSpace(req.RippleID), Alias: strings.TrimSpace(req.Alias), Role: strings.TrimSpace(req.Role), GroupName: strings.TrimSpace(req.GroupName), LastReadSeq: req.LastReadSeq, ForkedFrom: strings.TrimSpace(req.ForkedFrom), Delivery: delivery, ReplyToBotID: replyToBotID, ReplyDelivery: replyDelivery, DependsOn: deps, ParentTaskID: parentID, RoutineID: strings.TrimSpace(req.RoutineID), RoutineName: strings.TrimSpace(req.RoutineName), Trigger: strings.TrimSpace(req.Trigger), SlotKey: strings.TrimSpace(req.SlotKey)})
+	task, err := h.store.CreateBotTask(state.BotTask{BotID: botID, Kind: kind, Title: title, Prompt: prompt, Status: state.TaskStatusQueued, DeviceID: deviceID, Harness: targetHarness, Model: targetModel, PermissionMode: permMode, PermissionClamp: req.PermissionClamp, Workdir: workdir, WorkspaceID: strings.TrimSpace(req.WorkspaceID), ProjectID: resolvedProjectID, Isolation: isolation, BaseRef: splitBaseRef, RippleID: strings.TrimSpace(req.RippleID), Alias: strings.TrimSpace(req.Alias), Role: strings.TrimSpace(req.Role), GroupName: strings.TrimSpace(req.GroupName), LastReadSeq: req.LastReadSeq, ForkedFrom: strings.TrimSpace(req.ForkedFrom), Delivery: delivery, ReplyToBotID: replyToBotID, ReplyDelivery: replyDelivery, DependsOn: deps, ParentTaskID: parentID, RoutineID: strings.TrimSpace(req.RoutineID), RoutineName: strings.TrimSpace(req.RoutineName), Trigger: strings.TrimSpace(req.Trigger), SlotKey: strings.TrimSpace(req.SlotKey), TimeoutSec: req.TimeoutSec})
 	if err != nil {
 		h.tasksMu.Unlock()
 		cleanupSplitSnapshot()
@@ -1467,6 +1473,9 @@ func mergeExternalTaskFields(dst *state.BotTask, cur state.BotTask) {
 	}
 	if dst.RecoveryState == "" && cur.RecoveryState != "" {
 		dst.RecoveryState = cur.RecoveryState
+	}
+	if dst.TimeoutSec == 0 && cur.TimeoutSec > 0 {
+		dst.TimeoutSec = cur.TimeoutSec
 	}
 	if dst.RecoverySummary == "" && cur.RecoverySummary != "" {
 		dst.RecoverySummary = cur.RecoverySummary
@@ -2475,8 +2484,30 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 	}
 	return &task, nil
 }
-func (h *Hub) CancelTask(taskID string) (*state.BotTask, error) { return h.cancelTask(taskID, false) }
+type taskCancelOptions struct {
+	suppressDelivery  bool
+	reason            string
+	cardSummary       string
+	autoStopped       bool
+	notifyCoordinator bool
+}
+
+func (h *Hub) CancelTask(taskID string) (*state.BotTask, error) {
+	return h.cancelTaskWithOptions(taskID, taskCancelOptions{notifyCoordinator: true})
+}
+func (h *Hub) CancelTaskWithReason(taskID, reason string) (*state.BotTask, error) {
+	return h.cancelTaskWithOptions(taskID, taskCancelOptions{
+		reason:            strings.TrimSpace(reason),
+		notifyCoordinator: true,
+	})
+}
 func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, error) {
+	return h.cancelTaskWithOptions(taskID, taskCancelOptions{
+		suppressDelivery:  suppressDelivery,
+		notifyCoordinator: !suppressDelivery,
+	})
+}
+func (h *Hub) cancelTaskWithOptions(taskID string, opts taskCancelOptions) (*state.BotTask, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
 	}
@@ -2501,11 +2532,16 @@ func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, 
 		h.tasksMu.Unlock()
 		return &task, nil
 	}
+	prevStatus := task.Status
+	wasStalled := strings.TrimSpace(task.StalledAt) != ""
 	if activeRun != nil {
 		run = activeRun
 		activeRun.mu.Lock()
 		activeRun.cancelled = true
 		startedBeforeCancel = activeRun.started
+		if !activeRun.stalledAt.IsZero() {
+			wasStalled = true
+		}
 		cancelFn = activeRun.cancel
 		managedDelivery = activeRun.req.ManagedDelivery
 		hop = activeRun.hop
@@ -2513,10 +2549,21 @@ func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, 
 	} else {
 		h.deleteTaskFrozenSysPromptLocked(taskID)
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	reason := strings.TrimSpace(opts.reason)
+	if reason == "" && !opts.suppressDelivery {
+		if wasStalled {
+			reason = "Cancelled by user (suspected stalled)"
+		} else {
+			reason = "Cancelled by user"
+		}
+	}
+	now := h.now().UTC().Format(time.RFC3339Nano)
 	oldAlertCardID := strings.TrimSpace(task.StallAlertCardID)
 	mergeRunProgressIntoTask(&task, activeRun)
 	task.Status = state.TaskStatusCancelled
+	if reason != "" {
+		task.Error = reason
+	}
 	task.StalledAt = ""
 	task.StallAlertCardID = ""
 	zzSet(task.FinishedAt == "", &task.FinishedAt, now)
@@ -2524,7 +2571,17 @@ func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, 
 	_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, taskID)
 	h.tasksMu.Unlock()
 	if oldAlertCardID != "" {
-		h.resolveTaskSystemCard(oldAlertCardID, state.ChatCardStatusConfirmed, "stop", "Stop", "Task cancelled")
+		cardSummary := strings.TrimSpace(opts.cardSummary)
+		if cardSummary == "" {
+			cardSummary = "Task cancelled"
+		}
+		cardStatus := state.ChatCardStatusConfirmed
+		cardActionID, cardActionLabel := "stop", "Stop"
+		if opts.autoStopped {
+			cardStatus = state.ChatCardStatusDismissed
+			cardActionID, cardActionLabel = "auto_stopped", "Auto-stopped"
+		}
+		h.resolveTaskSystemCard(oldAlertCardID, cardStatus, cardActionID, cardActionLabel, cardSummary)
 	}
 	if cancelFn != nil {
 		cancelFn()
@@ -2536,23 +2593,33 @@ func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, 
 			brainID = placementRec.Decision.BrainPeerID
 		}
 		cctx, ccancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = h.remoteExecutorFor(brainID).CancelTurn(cctx, taskID, 0, "task cancelled")
+		_ = h.remoteExecutorFor(brainID).CancelTurn(cctx, taskID, 0, firstNonEmptyTrimmed(reason, "task cancelled"))
 		ccancel()
 		h.removeRemoteBridge(taskID)
 	} else if localExec, ok := h.ExecPlane().Get("local"); ok {
 		cctx, ccancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = localExec.CancelTurn(cctx, taskID, 0, "task cancelled")
+		_ = localExec.CancelTurn(cctx, taskID, 0, firstNonEmptyTrimmed(reason, "task cancelled"))
 		ccancel()
 	}
 	h.CancelApprovalsByTask(taskID)
 	h.CancelQuestionsByTask(taskID)
 	h.CancelSecretsByTask(taskID)
-	h.cancelDurableTask(taskID, "task cancelled")
+	h.cancelDurableTask(taskID, firstNonEmptyTrimmed(reason, "task cancelled"))
 	h.clearTaskSessionAllow(task.BotID, taskID)
 	if h.desktop != nil {
 		h.desktop.CancelTakeoversByTask(taskID)
 	}
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusCancelled})
+	statusPayload := map[string]any{"status": state.TaskStatusCancelled}
+	if reason != "" {
+		statusPayload["reason"] = reason
+	}
+	if opts.autoStopped {
+		statusPayload["autoStopped"] = true
+	}
+	if prevStatus != "" && prevStatus != state.TaskStatusRunning {
+		statusPayload["previousStatus"] = prevStatus
+	}
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, statusPayload)
 	h.HydrateTaskPlacement(&task)
 	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
 	h.broadcast(Event{Type: "task_completed", BotID: task.BotID, Payload: task})
@@ -2565,8 +2632,8 @@ func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, 
 		}
 	}
 	h.notifyTaskWaiters(task.ID)
-	if !suppressDelivery && !h.isClosed() && startedBeforeCancel {
-		h.deliverTaskOutcomeOnce(run, task, hop, managedDelivery)
+	if !opts.suppressDelivery && !h.isClosed() && startedBeforeCancel {
+		h.deliverTaskCancellationOutcome(run, task, hop, managedDelivery, prevStatus, opts)
 	}
 	return &task, nil
 }
@@ -2773,7 +2840,8 @@ func (h *Hub) setTaskWaitingState(taskID, botID, waitingStatus, eventType string
 		return
 	}
 	h.tasksMu.Lock()
-	if run := h.activeTaskRunLocked(taskID); run != nil && run.isCancelled() {
+	run := h.activeTaskRunLocked(taskID)
+	if run != nil && run.isCancelled() {
 		h.tasksMu.Unlock()
 		return
 	}
@@ -2783,6 +2851,9 @@ func (h *Hub) setTaskWaitingState(taskID, botID, waitingStatus, eventType string
 		return
 	}
 	t.Status = waitingStatus
+	if run != nil && isTaskWaitingForUserStatus(waitingStatus) {
+		run.enterWaitingUser(h.now().UTC())
+	}
 	_ = h.store.UpdateBotTask(t)
 	h.tasksMu.Unlock()
 	if eventType != "" {
@@ -2853,20 +2924,24 @@ func (h *Hub) restoreTaskRunningState(taskID, botID, fromWaitingStatus string) {
 		return
 	}
 	t.Status = nextStatus
+	var oldStallCardID string
 	if nextStatus == state.TaskStatusRunning {
 		now := h.now().UTC()
 		t.LastProgressAt = now.Format(state.FixedWidthUTCFormat)
 		t.StalledAt = ""
+		oldStallCardID = strings.TrimSpace(t.StallAlertCardID)
+		t.StallAlertCardID = ""
 		if run := h.activeTaskRunLocked(taskID); run != nil {
-			run.mu.Lock()
-			run.lastProgressAt = now
-			run.stalledAt = time.Time{}
-			run.lastProgressPersist = now
-			run.mu.Unlock()
+			if runCard := run.exitWaitingUser(now); runCard != "" && oldStallCardID == "" {
+				oldStallCardID = runCard
+			}
 		}
 	}
 	_ = h.store.UpdateBotTask(t)
 	h.tasksMu.Unlock()
+	if oldStallCardID != "" {
+		h.resolveTaskSystemCard(oldStallCardID, state.ChatCardStatusDismissed, "resumed", "Resumed", "Task resumed after user response")
+	}
 	_, _ = h.store.AppendBotTaskEvent(taskID, botID, state.TaskEventStatus, map[string]any{"status": nextStatus})
 	h.broadcast(Event{Type: "task_updated", BotID: botID, Payload: t})
 }
@@ -3350,12 +3425,17 @@ func (f *taskTurnFence) exitCancelled(res taskFenceCheckResult, opts taskCancelE
 			committed, _, _ := f.commitFenced("cancelled", false, false, func(cur state.BotTask, hasCur bool) bool {
 				if hasCur {
 					mergeExternalTaskFields(f.task, cur)
+					if cur.Error != "" && f.task.Error == "" {
+						f.task.Error = cur.Error
+					}
 				}
 				f.task.Status = state.TaskStatusCancelled
+				f.task.StalledAt = ""
+				f.task.StallAlertCardID = ""
 				if hasCur && cur.FinishedAt != "" {
 					f.task.FinishedAt = cur.FinishedAt
 				} else if f.task.FinishedAt == "" {
-					f.task.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+					f.task.FinishedAt = f.h.now().UTC().Format(time.RFC3339Nano)
 				}
 				return true
 			})
@@ -3608,6 +3688,13 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			run.currentAction = "working"
 			run.stalledAt = time.Time{}
 			run.stallAlertCardID = ""
+			run.stallStage = taskStallStageNone
+			run.stallEpisodeSeq++
+			run.stallCheckWakeAt = time.Time{}
+			run.stallSnoozedUntil = time.Time{}
+			run.hardStopDeadline = time.Time{}
+			run.waitingUserSince = time.Time{}
+			run.waitingUserPrevPhase = ""
 			run.lastProgressPersist = run.lastProgressAt
 			run.mu.Unlock()
 			return true
@@ -5438,6 +5525,77 @@ func (h *Hub) appendTaskDirectReceipt(task state.BotTask, label string) bool {
 }
 const taskWakeCoordinatorActionSuffix = "\n\n[Coordinator action: review this worker result, resolve blockers within your tools or escalate via `send_card`, `request_secret`, or `request_takeover`, and deliver a concise reply focusing on plain-language outcomes and next steps. Reply with ONLY `NO_REPLY` to stay silent (e.g. waiting on parallel tasks or no user update needed). Plain text is delivered to the user automatically unless your last outbound call (`send_message`/`send_card`/`request_secret`/`request_takeover`) had no subsequent tool calls; if you ran more tools after a mid-turn outbound update, your final non-`NO_REPLY` reply is delivered.]"
 
+func buildTaskCancelledWakeSummary(task state.BotTask, prevStatus string, autoStopped bool) string {
+	label := strings.TrimSpace(task.Title)
+	zzSet(label == "", &label, task.ID)
+	header := fmt.Sprintf("[Task cancelled: %s (id=%s, kind=%s)]", label, task.ID, task.Kind)
+	if autoStopped {
+		header = fmt.Sprintf("[Task auto-stopped: %s (id=%s, kind=%s)]", label, task.ID, task.Kind)
+	}
+	summary := header
+	if prevStatus != "" && prevStatus != state.TaskStatusRunning {
+		summary += "\nPrevious status: " + prevStatus
+	}
+	if reason := strings.TrimSpace(task.Error); reason != "" {
+		summary += "\nReason: " + boundWakeOutput(reason, task.ID)
+	}
+	if act := strings.TrimSpace(task.CurrentAction); act != "" {
+		summary += "\nLast action: " + act
+	}
+	if body := boundWakeOutput(task.Output, task.ID); body != "" {
+		summary += "\nLast output before cancellation:\n" + body
+	}
+	if autoStopped {
+		summary += "\n\n[Coordinator action: this background task was automatically stopped after reaching the long-silence stop-loss threshold. Take over, re-dispatch if appropriate, or report clearly to the user in plain language. Reply with ONLY `NO_REPLY` to stay silent; plain text is delivered automatically unless your last outbound call (`send_message`/`send_card`/`request_secret`/`request_takeover`) had no subsequent tool calls.]"
+	} else {
+		summary += "\n\n[Coordinator action: this background task was cancelled before completing — do not assume it is still running or completed. Acknowledge the cancellation to the user or confirm whether to retry or adjust. Reply with ONLY `NO_REPLY` to stay silent; plain text is delivered automatically unless your last outbound call (`send_message`/`send_card`/`request_secret`/`request_takeover`) had no subsequent tool calls (if you ran more tools after a mid-turn update, your final non-`NO_REPLY` reply is delivered).]"
+	}
+	return summary
+}
+
+func (h *Hub) deliverTaskCancellationOutcome(run *activeTaskRun, task state.BotTask, hop int, managedDelivery bool, prevStatus string, opts taskCancelOptions) {
+	deliver := func() {
+		if !managedDelivery {
+			label := strings.TrimSpace(task.Title)
+			zzSet(label == "", &label, task.ID)
+			delivery := strings.ToLower(strings.TrimSpace(task.Delivery))
+			if delivery == "" {
+				if task.Kind == state.TaskKindWorker && strings.TrimSpace(task.RippleID) == "" && strings.TrimSpace(task.ReplyToBotID) == "" {
+					delivery = state.TaskDeliveryWake
+				} else {
+					delivery = state.TaskDeliveryReceipt
+				}
+			}
+			if delivery == state.TaskDeliveryReceipt {
+				_ = h.appendTaskDirectReceipt(task, label)
+			}
+		}
+		if opts.notifyCoordinator && h.hasBot(task.BotID) {
+			postedRipple := false
+			if strings.TrimSpace(task.RippleID) != "" {
+				postedRipple = h.notifyRippleWorkerCancelled(task, task.Error)
+			}
+			if !postedRipple {
+				if hop < MaxBotHopDepth {
+					summary := buildTaskCancelledWakeSummary(task, prevStatus, opts.autoStopped)
+					h.enqueueTaskWakeCoalesced(task, summary, hop+1)
+				} else {
+					log.Printf("[tasks] hop limit reached (%d) waking bot=%s from cancelled task=%s", MaxBotHopDepth, task.BotID, task.ID)
+				}
+			}
+		}
+		h.deliverTaskBotReply(task, hop)
+		if !strings.EqualFold(strings.TrimSpace(task.Kind), state.TaskKindRoutine) {
+			h.clearTaskDeliveryCounters(task.ID)
+		}
+	}
+	if run != nil {
+		run.deliverOnce.Do(deliver)
+		return
+	}
+	deliver()
+}
+
 func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 	label := strings.TrimSpace(task.Title)
 	zzSet(label == "", &label, task.ID)
@@ -5471,14 +5629,7 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 			summary = fmt.Sprintf("[Task completed: %s (id=%s, kind=%s)]\n%s", label, task.ID, task.Kind, body)
 			summary += taskWakeCoordinatorActionSuffix
 		case state.TaskStatusCancelled:
-			summary = fmt.Sprintf("[Task cancelled: %s (id=%s, kind=%s)]", label, task.ID, task.Kind)
-			if reason := strings.TrimSpace(task.Error); reason != "" {
-				summary += "\nReason: " + boundWakeOutput(reason, task.ID)
-			}
-			if body := boundWakeOutput(task.Output, task.ID); body != "" {
-				summary += "\nLast output before cancellation:\n" + body
-			}
-			summary += "\n\n[Coordinator action: this background task was cancelled before completing — do not assume it is still running or completed. Acknowledge the cancellation to the user or confirm whether to retry or adjust. Reply with ONLY `NO_REPLY` to stay silent; plain text is delivered automatically unless your last outbound call (`send_message`/`send_card`/`request_secret`/`request_takeover`) had no subsequent tool calls (if you ran more tools after a mid-turn update, your final non-`NO_REPLY` reply is delivered).]"
+			summary = buildTaskCancelledWakeSummary(task, "", false)
 		default:
 			summary = fmt.Sprintf("[Task failed: %s (id=%s, kind=%s)]\nError: %s", label, task.ID, task.Kind, boundWakeOutput(task.Error, task.ID))
 			if body := boundWakeOutput(task.Output, task.ID); body != "" {

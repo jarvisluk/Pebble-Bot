@@ -601,4 +601,79 @@ func TestMeshTurnServerDetachedRunGraceCancelsOrphan(t *testing.T) {
 	}
 }
 
+func TestMeshTurnNoHidden5MinTimeoutAndPropagatesThoughtAndPlan(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	clientNode, serverNode := newTestMeshPair(t)
+	var mu sync.Mutex
+	var gotDeadline bool
+	var gotBotTimeout int
+	var gotThought string
+	var gotPlan harness.PlanProgress
+
+	reg := harness.NewRegistry()
+	reg.Register(&stubHarness{
+		kind: "claude",
+		fn: func(tctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			_, dl := tctx.Deadline()
+			mu.Lock()
+			gotDeadline = dl
+			gotBotTimeout = opts.Bot.TimeoutSec
+			mu.Unlock()
+			if opts.OnThought != nil {
+				opts.OnThought("deep remote reasoning")
+			}
+			if opts.OnPlan != nil {
+				opts.OnPlan(harness.PlanProgress{Done: 2, Total: 4, Current: "Run remote tests"})
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "mesh ok"}, nil
+		},
+	})
+	localExec := NewLocalExecutor(LocalExecutorConfig{PeerID: "local", Harnesses: reg})
+	srv := NewMeshTurnServer(localExec, func(_ mesh.PeerID, _ *MeshTurnStartReq) (MeshTurnAuthPolicy, error) {
+		return MeshTurnAuthPolicy{}, nil
+	})
+	srv.AttachToNode(serverNode)
+	t.Cleanup(srv.Close)
+
+	exec := NewMeshRemoteExecutor("peer-mesh", serverNode.PeerID(), clientNode, nil)
+	res, err := exec.RunTurn(ctx, TurnRequest{
+		TaskID:         "task-mesh-thought-plan",
+		DispatchSeq:    1,
+		Bot:            config.BotConfig{ID: "forge", Harness: "claude"},
+		PermissionMode: config.PermissionModeAuto,
+		TimeoutSec:     0,
+		Prompt:         "think and plan remotely",
+		OnThought: func(chunk string) {
+			mu.Lock()
+			gotThought += chunk
+			mu.Unlock()
+		},
+		OnPlan: func(plan harness.PlanProgress) {
+			mu.Lock()
+			gotPlan = plan
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("exec.RunTurn: %v", err)
+	}
+	if res == nil || res.Text != "mesh ok" {
+		t.Fatalf("unexpected mesh result: %+v", res)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if gotDeadline || gotBotTimeout != 0 {
+		t.Fatalf("expected NO hidden 5m timeout on Mesh when TimeoutSec=0, gotDeadline=%v botTimeout=%d", gotDeadline, gotBotTimeout)
+	}
+	if !strings.Contains(gotThought, "deep remote reasoning") {
+		t.Fatalf("expected OnThought to propagate over Mesh, got %q", gotThought)
+	}
+	if gotPlan.Current != "Run remote tests" || gotPlan.Done != 2 || gotPlan.Total != 4 {
+		t.Fatalf("expected OnPlan to propagate over Mesh, got %+v", gotPlan)
+	}
+}
+
 var _ = errors.New

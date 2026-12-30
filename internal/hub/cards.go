@@ -956,7 +956,7 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 	}
 	return saved, nil
 }
-func (h *Hub) executeCardAction(ctx context.Context, botID string, action state.ChatCardAction, selectedOpt *state.ChatCardOption, payload map[string]any) (string, string, error) {
+func (h *Hub) executeCardAction(ctx context.Context, botID, cardCode string, action state.ChatCardAction, selectedOpt *state.ChatCardOption, payload map[string]any) (string, string, error) {
 	switch action.Kind {
 	case "dismiss":
 		return state.ChatCardStatusDismissed, "", nil
@@ -979,7 +979,11 @@ func (h *Hub) executeCardAction(ctx context.Context, botID string, action state.
 		if tid == "" {
 			return state.ChatCardStatusFailed, "", fmt.Errorf("taskId is required")
 		}
-		if _, err := h.CancelTask(tid); err != nil {
+		reason := "Cancelled by user"
+		if cardCode == CardCodeTaskStalled {
+			reason = "Cancelled by user (suspected stalled)"
+		}
+		if _, err := h.CancelTaskWithReason(tid, reason); err != nil {
 			return state.ChatCardStatusFailed, "", err
 		}
 		return state.ChatCardStatusConfirmed, "Stopped", nil
@@ -1282,7 +1286,7 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 		}
 	} else {
 		mergedPayload := mergeCardPayload(matchedAction.Payload, selectedOpt)
-		nextStatus, summary, execErr = h.executeCardAction(ctx, msg.BotID, *matchedAction, selectedOpt, mergedPayload)
+		nextStatus, summary, execErr = h.executeCardAction(ctx, msg.BotID, card.Code, *matchedAction, selectedOpt, mergedPayload)
 		if execErr == nil {
 			switch matchedAction.Kind {
 			case "update_bot":
