@@ -1,13 +1,24 @@
 import SwiftUI; import UniformTypeIdentifiers
 struct BotListView: View {
     private struct ConnectingDelayTaskKey: Equatable { let isConnecting: Bool; let isEmpty: Bool }
+    private struct GlobalSearchTaskKey: Equatable { let query: String; let connected: Bool; let supported: Bool }
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var compact = true; @State private var query = ""; @AppStorage("bothub_bot_sort_mode") private var sortModeRaw = BotSortMode.recent.rawValue; @State private var layout = BotListLayoutState.load(); @StateObject private var dragCoordinator = BotDragCoordinator()
     @State private var confirm: ConfirmItem?
     @State private var showDelayedConnecting = false
     @State private var hapticSelectionSeq = 0; @State private var showCreateGroupAlert = false
     @State private var createGroupForBotId: String?
     @State private var renameGroupId: String?
-    @State private var groupNameDraft = ""; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; private var sortMode: BotSortMode { BotSortMode(rawValue: sortModeRaw) ?? .recent }; private var resolved: ResolvedBotList { hub.cachedResolvedBotList(layout: layout, sortMode: sortMode, query: query) }; private var allBotIds: [String] { hub.bots.map(\.id) }
+    @State private var groupNameDraft = ""; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var globalHits: [ChatHistoryHit] = []
+    @State private var globalTotal = 0
+    @State private var globalHasMore = false
+    @State private var globalNextBefore: String? = nil
+    @State private var globalSearchPhase: ChatSearchPhase = .idle
+    @State private var globalLoadingMore = false
+    private var sortMode: BotSortMode { BotSortMode(rawValue: sortModeRaw) ?? .recent }; private var resolved: ResolvedBotList { hub.cachedResolvedBotList(layout: layout, sortMode: sortMode, query: query) }; private var allBotIds: [String] { hub.bots.map(\.id) }
+    private var normalizedQuery: String { ChatSearchLogic.normalizedQuery(query) }
+    private var searchPlaceholder: String { hub.serverSupportsGlobalSearch ? hub.t("searchBotAndMessages") : hub.t("searchBot") }
+    private var showGlobalMessagesSection: Bool { !normalizedQuery.isEmpty && hub.serverSupportsGlobalSearch && hub.isConnected }
     private func go(_ route: SheetRoute) {
         if hub.isConnected {
             router.sheet = route
@@ -37,6 +48,9 @@ struct BotListView: View {
             }
         }.confirmAlert($confirm).sensoryFeedback(.selection, trigger: hapticSelectionSeq)
         .onAppear { syncPinnedFromHub(hub.pinnedBotIds, animated: false) }.onChange(of: hub.pinnedBotIds) { _, nextPinned in syncPinnedFromHub(nextPinned, animated: true) }
+        .task(id: GlobalSearchTaskKey(query: normalizedQuery, connected: hub.isConnected, supported: hub.serverSupportsGlobalSearch)) {
+            await runGlobalSearch()
+        }
         .task(id: ConnectingDelayTaskKey(isConnecting: hub.connState == .connecting, isEmpty: hub.bots.isEmpty)) {
             guard hub.connState == .connecting else { showDelayedConnecting = false; return }
             let delayMs = ConnectionBannerPolicy.delayMilliseconds(hasCachedContent: !hub.bots.isEmpty)
@@ -95,12 +109,24 @@ struct BotListView: View {
     }
     @ViewBuilder private var compactRows: some View {
         HStack(spacing: 6) {
-            HubSearchBar(text: $query, placeholder: hub.t("searchBot"), focusOnGlobalShortcut: true).frame(minWidth: 0, maxWidth: .infinity)
+            HubSearchBar(text: $query, placeholder: searchPlaceholder, focusOnGlobalShortcut: true).frame(minWidth: 0, maxWidth: .infinity)
             sortMenuButton
         }.listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 8, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
         statusBannerRows(isCompactList: true, includeTakeover: true)
         let res = resolved
-        if res.isSearching { let pinnedSet = Set(layout.pinnedIds); ForEach(res.searchResults) { item in compactBotRow(item, pinned: pinnedSet.contains(item.id), draggablePayload: nil, dropTarget: nil) } } else {
+        if res.isSearching {
+            let pinnedSet = Set(layout.pinnedIds)
+            if !res.searchResults.isEmpty {
+                if showGlobalMessagesSection {
+                    sidebarSearchSectionHeader(title: hub.t("searchSectionBots"), count: res.searchResults.count)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 2, trailing: 16)).listRowBackground(Color.clear).listRowSeparator(.hidden)
+                }
+                ForEach(res.searchResults) { item in compactBotRow(item, pinned: pinnedSet.contains(item.id), draggablePayload: nil, dropTarget: nil) }
+            }
+            if showGlobalMessagesSection {
+                compactGlobalMessagesSection
+            }
+        } else {
             let canReorderPinned = res.pinned.count > 1
             ForEach(res.pinned) { item in compactBotRow(item, pinned: true, draggablePayload: canReorderPinned ? .pinned(item.id) : nil, dropTarget: canReorderPinned ? .pinned(item.id) : nil) }
             if res.showPinnedDivider { BotListPinnedDivider().listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden) }
@@ -110,7 +136,9 @@ struct BotListView: View {
                 }
             }
         }
-        if res.isEmpty && (!query.isEmpty || (!showConnectionBanner && hub.connState != .connecting)) { HubEmptyState(emptyListHint, systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass", iconSize: .medium).frame(maxWidth: .infinity, minHeight: 240).listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden) }
+        let searchEmpty = res.isSearching && res.searchResults.isEmpty && (!showGlobalMessagesSection || (globalHits.isEmpty && globalSearchPhase != .loading && globalSearchPhase != .idle))
+        let idleEmpty = !res.isSearching && res.isEmpty && !showConnectionBanner && hub.connState != .connecting
+        if searchEmpty || idleEmpty { HubEmptyState(emptyListHint, systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass", iconSize: .medium).frame(maxWidth: .infinity, minHeight: 240).listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden) }
     }
     @ViewBuilder private func compactBotRow(_ item: ResolvedBotItem, pinned: Bool, draggablePayload: BotDragPayload?, dropTarget: BotDropTargetKind?) -> some View {
         let bot = item.bot; let isUnread = (hub.unread[bot.id] ?? 0) > 0
@@ -169,7 +197,7 @@ struct BotListView: View {
     }
     @ViewBuilder private var sidebarSearchSortBar: some View {
         HStack(spacing: 6) {
-            HubSearchBar(text: $query, placeholder: hub.t("searchBot"), floatingGlass: !compact, focusOnGlobalShortcut: true).frame(minWidth: 0, maxWidth: .infinity)
+            HubSearchBar(text: $query, placeholder: searchPlaceholder, floatingGlass: !compact, focusOnGlobalShortcut: true).frame(minWidth: 0, maxWidth: .infinity)
             sortMenuButton
         }.padding(.horizontal, 12).padding(.top, compact ? 8 : 4).padding(.bottom, compact ? 8 : 6)
     }
@@ -211,9 +239,20 @@ struct BotListView: View {
         statusBannerRows(isCompactList: false, includeTakeover: false)
         if res.isSearching {
             let pinnedSet = Set(layout.pinnedIds)
-            ForEach(res.searchResults) { item in
-                let pinned = pinnedSet.contains(item.id); let active = !compact && router.selected == item.id
-                botRowItem(idx: item.rawIndex, bot: item.bot, pinned: pinned, active: active)
+            if !res.searchResults.isEmpty {
+                if showGlobalMessagesSection {
+                    sidebarSearchSectionHeader(title: hub.t("searchSectionBots"), count: res.searchResults.count)
+                        .padding(.horizontal, 6)
+                        .padding(.top, 4)
+                        .padding(.bottom, 2)
+                }
+                ForEach(res.searchResults) { item in
+                    let pinned = pinnedSet.contains(item.id); let active = !compact && router.selected == item.id
+                    botRowItem(idx: item.rawIndex, bot: item.bot, pinned: pinned, active: active)
+                }
+            }
+            if showGlobalMessagesSection {
+                wideGlobalMessagesSection
             }
         } else {
             let canReorderPinned = res.pinned.count > 1
@@ -247,7 +286,158 @@ struct BotListView: View {
                 }
             }
         }
-        if res.isEmpty && (!query.isEmpty || (!showConnectionBanner && hub.connState != .connecting)) { HubEmptyState(emptyListHint, systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass", iconSize: .medium).frame(maxWidth: .infinity, minHeight: 200) }
+        let searchEmpty = res.isSearching && res.searchResults.isEmpty && (!showGlobalMessagesSection || (globalHits.isEmpty && globalSearchPhase != .loading && globalSearchPhase != .idle))
+        let idleEmpty = !res.isSearching && res.isEmpty && !showConnectionBanner && hub.connState != .connecting
+        if searchEmpty || idleEmpty { HubEmptyState(emptyListHint, systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass", iconSize: .medium).frame(maxWidth: .infinity, minHeight: 200) }
+    }
+    private func runGlobalSearch() async {
+        let q = normalizedQuery
+        guard !q.isEmpty, hub.isConnected, hub.serverSupportsGlobalSearch else {
+            globalHits = []
+            globalTotal = 0
+            globalHasMore = false
+            globalNextBefore = nil
+            globalSearchPhase = .idle
+            globalLoadingMore = false
+            return
+        }
+        globalSearchPhase = .loading
+        globalLoadingMore = false
+        try? await Task.sleep(for: .milliseconds(ChatSearchLogic.debounceMilliseconds))
+        guard !Task.isCancelled else { return }
+        do {
+            let resp = try await hub.searchGlobalMessages(query: q, limit: 20, before: nil)
+            guard !Task.isCancelled, normalizedQuery == q else { return }
+            globalHits = resp.hits ?? []
+            globalTotal = resp.total ?? globalHits.count
+            globalHasMore = resp.hasMore == true && !(resp.nextBefore ?? "").isEmpty
+            globalNextBefore = resp.nextBefore
+            globalSearchPhase = .done
+        } catch {
+            guard !Task.isCancelled, normalizedQuery == q else { return }
+            globalHits = []
+            globalTotal = 0
+            globalHasMore = false
+            globalNextBefore = nil
+            globalSearchPhase = .failed
+        }
+    }
+    private func loadMoreGlobalSearch() {
+        let q = normalizedQuery
+        guard !q.isEmpty, !globalLoadingMore, globalHasMore, let cursor = globalNextBefore, !cursor.isEmpty else { return }
+        globalLoadingMore = true
+        Task { @MainActor in
+            defer { globalLoadingMore = false }
+            do {
+                let resp = try await hub.searchGlobalMessages(query: q, limit: 20, before: cursor)
+                guard normalizedQuery == q else { return }
+                let incoming = resp.hits ?? []
+                globalHits = GlobalSearchResultMerger.mergeHits(existing: globalHits, incoming: incoming)
+                if let t = resp.total, t > globalTotal { globalTotal = t }
+                globalHasMore = resp.hasMore == true && !(resp.nextBefore ?? "").isEmpty && !incoming.isEmpty
+                globalNextBefore = resp.nextBefore
+            } catch {
+                // Keep existing hits on load-more failure.
+            }
+        }
+    }
+    private func openGlobalSearchHit(_ hit: ChatHistoryHit) {
+        let targetBotId = (hit.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !targetBotId.isEmpty else { return }
+        hubDismissKeyboard()
+        router.openBotAtMessage(botId: targetBotId, messageId: hit.messageId)
+    }
+    @ViewBuilder private func sidebarSearchSectionHeader(title: String, count: Int?) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(AppFont.sectionHeader)
+                .foregroundStyle(p.mute)
+            if let count, count > 0 {
+                Text("\(count)")
+                    .font(AppFont.font(.caption))
+                    .monospacedDigit()
+                    .foregroundStyle(p.mute)
+            }
+            Spacer(minLength: 4)
+        }
+        .accessibilityElement(children: .combine)
+    }
+    @ViewBuilder private var compactGlobalMessagesSection: some View {
+        if globalSearchPhase == .loading && globalHits.isEmpty {
+            sidebarSearchSectionHeader(title: hub.t("searchSectionMessages"), count: nil)
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 2, trailing: 16)).listRowBackground(Color.clear).listRowSeparator(.hidden)
+            HStack(spacing: 8) {
+                ProgressView().controlSize(platformInlineProgressControlSize)
+                Text(hub.t("sidebarSearchLoading")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
+        } else if globalSearchPhase == .failed && globalHits.isEmpty {
+            sidebarSearchSectionHeader(title: hub.t("searchSectionMessages"), count: nil)
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 2, trailing: 16)).listRowBackground(Color.clear).listRowSeparator(.hidden)
+            Text(hub.t("chatSearchFailed"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.danger)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
+        } else if !globalHits.isEmpty {
+            sidebarSearchSectionHeader(title: hub.t("searchSectionMessages"), count: globalTotal > 0 ? globalTotal : globalHits.count)
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 2, trailing: 16)).listRowBackground(Color.clear).listRowSeparator(.hidden)
+            ForEach(globalHits) { hit in
+                GlobalMessageSearchRow(hit: hit, query: query) { openGlobalSearchHit(hit) }
+                    .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
+            }
+            if globalHasMore {
+                globalSearchLoadMoreRow
+                    .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 6, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
+            }
+        }
+    }
+    @ViewBuilder private var wideGlobalMessagesSection: some View {
+        if globalSearchPhase == .loading && globalHits.isEmpty {
+            sidebarSearchSectionHeader(title: hub.t("searchSectionMessages"), count: nil)
+                .padding(.horizontal, 6).padding(.top, 10).padding(.bottom, 2)
+            HStack(spacing: 8) {
+                ProgressView().controlSize(platformInlineProgressControlSize)
+                Text(hub.t("sidebarSearchLoading")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+        } else if globalSearchPhase == .failed && globalHits.isEmpty {
+            sidebarSearchSectionHeader(title: hub.t("searchSectionMessages"), count: nil)
+                .padding(.horizontal, 6).padding(.top, 10).padding(.bottom, 2)
+            Text(hub.t("chatSearchFailed"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.danger)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+        } else if !globalHits.isEmpty {
+            sidebarSearchSectionHeader(title: hub.t("searchSectionMessages"), count: globalTotal > 0 ? globalTotal : globalHits.count)
+                .padding(.horizontal, 6).padding(.top, 10).padding(.bottom, 2)
+            ForEach(globalHits) { hit in
+                GlobalMessageSearchRow(hit: hit, query: query) { openGlobalSearchHit(hit) }
+            }
+            if globalHasMore {
+                globalSearchLoadMoreRow
+            }
+        }
+    }
+    @ViewBuilder private var globalSearchLoadMoreRow: some View {
+        Button { loadMoreGlobalSearch() } label: {
+            HStack(spacing: 6) {
+                if globalLoadingMore {
+                    ProgressView().controlSize(platformInlineProgressControlSize)
+                }
+                Text(hub.t("searchLoadMore"))
+                    .font(AppFont.font(.secondary, weight: .medium))
+                    .foregroundStyle(p.text2)
+            }
+            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(HubListRowButtonStyle(selected: false, cornerRadius: 10))
+        .disabled(globalLoadingMore)
+        .accessibilityIdentifier("sidebar.search.loadMore")
     }
     @ViewBuilder private func botContextMenu(_ bot: BotStatus, pinned: Bool) -> some View {
         let isUnread = (hub.unread[bot.id] ?? 0) > 0; let currentGroupId = layout.groupId(for: bot.id)
@@ -475,6 +665,84 @@ struct BotRow: View {
         }.frame(minHeight: platformIsTouch ? platformMinHitTarget : 0).hubHoverEffect().onChange(of: selected) { _, isSelected in
             if isSelected { selectBounce += 1 }
         }
+    }
+}
+
+private struct GlobalMessageSearchRow: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    let hit: ChatHistoryHit
+    let query: String
+    let onTap: () -> Void
+
+    var body: some View {
+        let targetBotId = (hit.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let botIdx = hub.botIndex(for: targetBotId) ?? -1
+        let bot = botIdx >= 0 ? hub.bots[botIdx] : nil
+        let botName = bot?.displayName ?? targetBotId
+        let senderSuffix: String? = {
+            switch ChatSearchLogic.sender(role: hit.role, from: hit.from, to: hit.to) {
+            case .you: return hub.t("chatSearchYou")
+            case .peer(let pid): return hub.bot(for: pid)?.displayName ?? pid
+            case .bot: return nil
+            }
+        }()
+        let timeStr = fastFormatShortTime(hit.createdAt)
+        Button(action: onTap) {
+            HStack(alignment: .top, spacing: 10) {
+                BotAvatar(id: targetBotId, size: 28, index: botIdx, avatar: bot?.avatar, color: bot?.color)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(botName)
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
+                        if let senderSuffix, !senderSuffix.isEmpty {
+                            Text("· \(senderSuffix)")
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if !timeStr.isEmpty {
+                            Text(timeStr)
+                                .font(AppFont.font(.caption))
+                                .monospacedDigit()
+                                .foregroundStyle(p.mute)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                    Text(highlightedExcerpt(hit.excerpt ?? ""))
+                        .font(AppFont.font(.secondary))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(HubListRowButtonStyle(selected: false, cornerRadius: 12))
+        .accessibilityIdentifier("sidebar.search.messageHit")
+    }
+
+    private func highlightedExcerpt(_ text: String) -> AttributedString {
+        var out = AttributedString()
+        for seg in ChatSearchLogic.highlightSegments(text, query: query) {
+            var part = AttributedString(seg.text)
+            if seg.hit {
+                part.font = AppFont.font(.secondary, weight: .bold)
+                part.foregroundColor = p.text
+            } else {
+                part.foregroundColor = p.text2
+            }
+            out += part
+        }
+        return out
     }
 }
 

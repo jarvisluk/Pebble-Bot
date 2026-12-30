@@ -1019,6 +1019,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
 }
 struct DesktopPresentation: Identifiable, Equatable { let id = UUID(); var target: String; var botId: String? = nil; var standalone: Bool = false; var gridMode: Bool = false; var openSeq: Int = 0 }
 struct ChatScrollRequest: Equatable { let seq: Int; let botId: String; let position: String }
+struct PendingChatJump: Equatable { let seq: Int; let botId: String; let messageId: String }
 struct SavedChatScrollState: Equatable {
     var normalizedY: Double
     var pinnedToBottom: Bool
@@ -1061,9 +1062,10 @@ final class Router {
     var imageGallery: ImageGalleryPresentation? = nil
     var botStages: [String: BotStageState] = [:]; var inSettings = false; var settingsTab: SettingsTab? = nil; var modelsSubTab: ModelsSubTab = .routing; var modelsHarnessScope: String = "all"; var quotaSubTab: QuotaSubTab = .buckets; var contextSubTab: ContextSubTab = .policy; var memorySubTab: MemorySubTab = .items; var botsSubTab: BotsSubTab = .active; var vaultSubTab: VaultSubTab = .credentials; var remoteSubTab: RemoteSubTab = .mesh; var pendingDeviceDetailId: String? = nil; var settingsDirty = false; var settingsSaving = false; var requestLeaveSettings = false; var pendingSettingsTab: SettingsTab? = nil; var pendingSettingsBotId: String? = nil; var settingsReturnToBotInfo: BotInfoReturnContext? = nil
     @ObservationIgnored private var settingsHandlerOwner: SettingsTab? = nil
-    var pendingDeepLink: DeepLinkRoute? = nil; var pendingChatScroll: ChatScrollRequest? = nil
+    var pendingDeepLink: DeepLinkRoute? = nil; var pendingChatScroll: ChatScrollRequest? = nil; var pendingChatJump: PendingChatJump? = nil
     @ObservationIgnored var savedChatScrollStates: [String: SavedChatScrollState] = [:]
     @ObservationIgnored private var chatScrollSeq = 0
+    @ObservationIgnored private var chatJumpSeq = 0
     @ObservationIgnored private var desktopOpenSeq = 0
     private func nextDesktopOpenSeq() -> Int { desktopOpenSeq += 1; return desktopOpenSeq }
     @ObservationIgnored var lastRegressionCmdSeq = 0
@@ -1104,6 +1106,15 @@ final class Router {
     }
     func requestChatScroll(botId: String, position: String) {
         let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty, position == "top" || position == "bottom" else { return }; chatScrollSeq += 1; pendingChatScroll = ChatScrollRequest(seq: chatScrollSeq, botId: trimmed, position: position)
+    }
+    func openBotAtMessage(botId: String, messageId: String) {
+        let cleanBot = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanMsg = messageId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanBot.isEmpty else { return }
+        openBot(cleanBot)
+        guard !cleanMsg.isEmpty else { return }
+        chatJumpSeq += 1
+        pendingChatJump = PendingChatJump(seq: chatJumpSeq, botId: cleanBot, messageId: cleanMsg)
     }
     func syncStageMetadata(botId: String, tasks: [BotTask], ripples: [Ripple]) {
         guard var st = botStages[botId], !st.tabs.isEmpty else { return }; var changed = false
@@ -1942,10 +1953,13 @@ struct RootView: View {
                 router.imageGallery = nil
                 router.closeBot()
             } else {
-                applyPendingDeepLinkIfReady(compact: compact)
+                hub.setMainChatOccludedByStage(router.desktop != nil)
+            applyPendingDeepLinkIfReady(compact: compact)
                 if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
                 router.restoreLastSelectedBotIfNeeded(bots: hub.bots, compact: compact)
             }
+        }.onChange(of: router.desktop != nil) { _, covering in
+            hub.setMainChatOccludedByStage(covering)
         }.onChange(of: phase) { _, new in
             let mapped: AppLifecyclePhase = switch new {
             case .active: .active
@@ -1995,6 +2009,7 @@ struct RootView: View {
             #else
             hub.setAppActive(NSApp.isActive)
             #endif
+            hub.setMainChatOccludedByStage(router.desktop != nil)
             applyPendingDeepLinkIfReady(compact: compact)
             if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
             if !showGate { router.restoreLastSelectedBotIfNeeded(bots: hub.bots, compact: compact) }
@@ -2033,10 +2048,12 @@ struct RootView: View {
         }.onReceive(NotificationCenter.default.publisher(for: .hubOpenDesktop)) { _ in
             if !showGate && hub.isConnected { router.openQuickDesktop(hub: hub) }
         }.onChange(of: hub.bots.map(\.id)) { _, _ in
+            hub.setMainChatOccludedByStage(router.desktop != nil)
             applyPendingDeepLinkIfReady(compact: compact)
             if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
             if !showGate { router.restoreLastSelectedBotIfNeeded(bots: hub.bots, compact: compact) }
         }.onChange(of: hub.connState) { _, st in
+            hub.setMainChatOccludedByStage(router.desktop != nil)
             applyPendingDeepLinkIfReady(compact: compact)
             if st == .connected {
                 router.consumePendingBotIfAvailable(bots: hub.bots)

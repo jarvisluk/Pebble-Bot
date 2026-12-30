@@ -695,7 +695,7 @@ class ApiClient(
     suspend inline fun <reified T> call(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), longTimeout: Boolean = false, sendTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): T = withContext(Dispatchers.IO) { val text = rawText(path, method, body, headers = headers, longTimeout = longTimeout, sendTimeout = sendTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout).ifBlank { "{}" }; HubJson.decodeFromString(text) }
     sealed class MessagesFetchResult {
         data class NotModified(val etag: String) : MessagesFetchResult()
-        data class Modified(val messages: List<ChatMessage>, val etag: String, val delta: Boolean = false) : MessagesFetchResult()
+        data class Modified(val messages: List<ChatMessage>, val etag: String, val delta: Boolean = false, val hasMoreBefore: Boolean = false, val hasMoreAfter: Boolean = false, val oldestId: String? = null, val newestId: String? = null) : MessagesFetchResult()
     }
     sealed class BootstrapFetchResult {
         data class NotModified(val etag: String) : BootstrapFetchResult()
@@ -770,7 +770,7 @@ class ApiClient(
                     }
                     val text = String(bytes, Charsets.UTF_8).ifBlank { "{}" }
                     val decoded = HubJson.decodeFromString<MessagesResp>(text)
-                    return@withContext MessagesFetchResult.Modified(messages = decoded.messages.orEmpty(), etag = responseEtag, delta = decoded.delta == true)
+                    return@withContext MessagesFetchResult.Modified(messages = decoded.messages.orEmpty(), etag = responseEtag, delta = decoded.delta == true, hasMoreBefore = decoded.hasMoreBefore, hasMoreAfter = decoded.hasMoreAfter, oldestId = decoded.oldestId, newestId = decoded.newestId)
                 }
             } catch (e: Throwable) {
                 if (e !is HubException && e !is CancellationException) {
@@ -784,6 +784,75 @@ class ApiClient(
         }
         throw HubException("request failed")
     }
+    suspend fun fetchMessagesPage(
+        botId: String,
+        limit: Int? = null,
+        beforeId: String? = null,
+        afterId: String? = null,
+        direction: String? = null,
+        aroundId: String? = null,
+        before: Int? = null,
+        after: Int? = null,
+    ): MessagesResp = call(
+        buildMessagePagePath(
+            botId = botId,
+            limit = limit,
+            beforeId = beforeId,
+            afterId = afterId,
+            direction = direction,
+            aroundId = aroundId,
+            before = before,
+            after = after,
+        ),
+    )
+    suspend fun markBotRead(
+        botId: String,
+        lastReadMsgId: String? = null,
+        lastReadAt: String? = null,
+        unread: Boolean = false,
+    ): BotReadPayload {
+        val body = buildMap<String, Any?> {
+            lastReadMsgId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("lastReadMsgId", it) }
+            lastReadAt?.trim()?.takeIf { it.isNotEmpty() }?.let { put("lastReadAt", it) }
+            if (unread) put("unread", true)
+        }
+        return call(
+            path = "/api/bots/${encodeURIComponent(botId)}/read",
+            method = "PUT",
+            body = body,
+        )
+    }
+    suspend fun putPresence(
+        clientId: String,
+        deviceId: String? = null,
+        platform: String = "android",
+        activeBotId: String? = null,
+        focused: Boolean,
+    ): OkResp {
+        val body = buildMap<String, Any?> {
+            put("clientId", clientId.trim())
+            deviceId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("deviceId", it) }
+            if (platform.isNotBlank()) put("platform", platform.trim())
+            activeBotId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("activeBotId", it) }
+            put("focused", focused)
+        }
+        return call(path = "/api/presence", method = "PUT", body = body, fastTimeout = true)
+    }
+    suspend fun searchGlobalMessages(
+        query: String,
+        botId: String? = null,
+        before: String? = null,
+        limit: Int = 20,
+        maxChars: Int = 140,
+    ): HistorySearchResp = call(
+        globalSearchMessagesPath(
+            query = query,
+            botId = botId,
+            before = before,
+            limit = limit,
+            maxChars = maxChars,
+        ),
+    )
     private fun uploadBackoffMs(attempt: Int): Long {
         val exp = min(5_000L, 800L shl attempt.coerceIn(0, 4))
         val jitter = (Math.random() * exp * 0.15).toLong()
@@ -1381,7 +1450,7 @@ class EventStream {
             storedCursor.seedFromBootstrap(eventCursor, eventSeq)
         }
     }
-    @OptIn(ExperimentalCoroutinesApi::class) fun start(scope: CoroutineScope, base: String, token: String, onStatus: (Boolean) -> Unit, onUnauthorized: (HubException?) -> Unit, onResyncNeeded: () -> Unit = {}, onConsecutiveFailure: (Int) -> Unit = {}, onEvent: (String, JsonObject) -> Unit) {
+    @OptIn(ExperimentalCoroutinesApi::class) fun start(scope: CoroutineScope, base: String, token: String, clientId: String = "", onStatus: (Boolean) -> Unit, onUnauthorized: (HubException?) -> Unit, onResyncNeeded: () -> Unit = {}, onConsecutiveFailure: (Int) -> Unit = {}, onEvent: (String, JsonObject) -> Unit) {
         stop(); if (base.isBlank()) return; val myGen = synchronized(lock) { ++streamGen }; val cursor = cursorForBase(base)
         val newJob = scope.launch(Dispatchers.IO) {
             val eventQueue = Channel<Pair<String, JsonObject>>(capacity = 512)
@@ -1403,7 +1472,7 @@ class EventStream {
                     var call: Call? = null
                     var sawReady = false
                     try {
-                        val lastEventId = cursor.lastEventId; val eventPath = if (lastEventId.isNotEmpty()) "/api/events?since=${encodeURIComponent(lastEventId)}" else "/api/events"; val reqBuilder = ApiClient.attachClientHeaders(Request.Builder() .url("$base$eventPath") .header("Accept", "text/event-stream")); if (lastEventId.isNotEmpty()) { reqBuilder.header("Last-Event-ID", lastEventId) }; if (token.isNotEmpty()) { reqBuilder.header("Authorization", "Bearer $token") }; val created = SharedHttp.sseClient.newCall(reqBuilder.build())
+                        val lastEventId = cursor.lastEventId; val eventPath = buildEventsStreamPath(lastEventId, clientId); val reqBuilder = ApiClient.attachClientHeaders(Request.Builder() .url("$base$eventPath") .header("Accept", "text/event-stream")); if (lastEventId.isNotEmpty()) { reqBuilder.header("Last-Event-ID", lastEventId) }; if (token.isNotEmpty()) { reqBuilder.header("Authorization", "Bearer $token") }; val created = SharedHttp.sseClient.newCall(reqBuilder.build())
                         val registered = synchronized(lock) { if (streamGen == myGen && isActive) { activeCall = created; true } else { false } }
                         if (!registered) { created.cancel(); break }
                         call = created

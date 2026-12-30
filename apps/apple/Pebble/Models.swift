@@ -284,6 +284,11 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var lastMessage: ChatMessage? = nil
     var composerPrediction: ComposerPrediction? = nil
     var routineErrorCount: Int?
+    var unreadCount: Int? = nil
+    var lastReadAt: String? = nil
+    var lastReadMsgId: String? = nil
+    var firstUnreadMsgId: String? = nil
+    var manualUnread: Bool? = nil
     var displayName: String { (name ?? "").isEmpty ? id : name! }; var trimmedTag: String { guard let tag, !tag.isEmpty else { return "" }; let u = tag.utf8; if let f = u.first, let l = u.last, f > 0x20 && f < 0x80 && l > 0x20 && l < 0x80 { return tag }; return tag.trimmingCharacters(in: .whitespacesAndNewlines) }; var isPrimaryBot: Bool { isPrimary == true }; var isBusy: Bool { busy ?? false }; var isCompacting: Bool { compacting == true }; var isWorkspaceSandboxEnabled: Bool { workspaceSandbox == true }; var failingRoutineCount: Int { routineErrorCount ?? 0 }
 }
 struct MessageMedia: Codable, Identifiable, Hashable, Sendable {
@@ -1273,7 +1278,59 @@ struct BotsResp: Decodable {
     var bots: [BotStatus]?; var server: ServerInfo?
     var botPreviewsIncluded: Bool? = nil
 }
-struct MessagesResp: Decodable { var messages: [ChatMessage]?; var delta: Bool? = nil; var afterId: String? = nil }
+struct BotReadPayload: Codable, Equatable, Hashable {
+    var botId: String
+    var lastReadAt: String? = nil
+    var lastReadMsgId: String? = nil
+    var firstUnreadMsgId: String? = nil
+    var unreadCount: Int = 0
+    var manualUnread: Bool? = nil
+
+    init(
+        botId: String,
+        lastReadAt: String? = nil,
+        lastReadMsgId: String? = nil,
+        firstUnreadMsgId: String? = nil,
+        unreadCount: Int = 0,
+        manualUnread: Bool? = nil
+    ) {
+        self.botId = botId
+        self.lastReadAt = lastReadAt
+        self.lastReadMsgId = lastReadMsgId
+        self.firstUnreadMsgId = firstUnreadMsgId
+        self.unreadCount = max(0, unreadCount)
+        self.manualUnread = manualUnread
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case botId, lastReadAt, lastReadMsgId, firstUnreadMsgId, unreadCount, manualUnread
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        botId = (try? c.decodeIfPresent(String.self, forKey: .botId)) ?? ""
+        lastReadAt = try? c.decodeIfPresent(String.self, forKey: .lastReadAt)
+        lastReadMsgId = try? c.decodeIfPresent(String.self, forKey: .lastReadMsgId)
+        firstUnreadMsgId = try? c.decodeIfPresent(String.self, forKey: .firstUnreadMsgId)
+        unreadCount = max(0, (try? c.decodeIfPresent(Int.self, forKey: .unreadCount)) ?? 0)
+        manualUnread = try? c.decodeIfPresent(Bool.self, forKey: .manualUnread)
+    }
+
+    var effectiveUnreadBadgeCount: Int {
+        if unreadCount > 0 { return unreadCount }
+        return manualUnread == true ? 1 : 0
+    }
+}
+struct MessagesResp: Decodable {
+    var messages: [ChatMessage]?
+    var delta: Bool? = nil
+    var afterId: String? = nil
+    var hasMoreBefore: Bool? = nil
+    var hasMoreAfter: Bool? = nil
+    var oldestId: String? = nil
+    var newestId: String? = nil
+    var anchorFound: Bool? = nil
+}
 struct BootstrapResp: Decodable {
     var bots: [BotStatus]? = nil
     var server: ServerInfo? = nil
@@ -1296,6 +1353,7 @@ struct BootstrapResp: Decodable {
     var activeMessagesEtag: String? = nil
     var activeMessagesNotModified: Bool? = nil
     var activeMessagesDelta: Bool? = nil
+    var activeMessagesHasMoreBefore: Bool? = nil
     var directMeshLink: String? = nil
     var meshEntryLinks: [String]? = nil
     var canUpgradeDeviceToken: Bool? = nil

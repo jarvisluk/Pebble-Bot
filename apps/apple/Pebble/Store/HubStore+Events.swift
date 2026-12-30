@@ -36,15 +36,27 @@ extension HubStore {
         guard !ephemeralPrefs else { return }; guard force || connState == .connected else { return }; PushManager.shared.setAppBadgeCount(totalBadgeCount)
     }
     func mergePendingRemoteUnread(validBotIds: Set<String>? = nil) {
-        guard !ephemeralPrefs else { return }; let pending = PebbleNotificationBadgeStore.consumePendingBotUnread(); guard !pending.isEmpty else { return }
+        guard !ephemeralPrefs else { return }; let pending = PebbleNotificationBadgeStore.consumePendingBotUnread(); guard !pending.isEmpty, !serverSupportsReadSync else { return }
         for (botId, delta) in pending where delta > 0 {
             if let validBotIds, !validBotIds.contains(botId) { continue }; if isAppActive && activeChat == botId { continue }; unread[botId, default: 0] += delta
         }
     }
     func setAppActive(_ active: Bool) {
-        isAppActive = active; guard active else { flushPendingCachePersists(); return }; mergePendingRemoteUnread()
-        if let botId = activeChat, !botId.isEmpty {
-            if (unread[botId] ?? 0) > 0 { unread[botId] = nil }; PushManager.shared.clearDeliveredNotifications(for: botId)
+        isAppActive = active
+        refreshPresence()
+        guard active else { flushPendingCachePersists(); return }
+        if serverSupportsReadSync {
+            if !ephemeralPrefs { _ = PebbleNotificationBadgeStore.consumePendingBotUnread() }
+            if let botId = activeChat, !botId.isEmpty,
+               isChatAtBottom[botId] == true,
+               !messageWindow(for: botId).isDetachedHistoryWindow {
+                scheduleMarkBotRead(botId)
+            }
+        } else {
+            mergePendingRemoteUnread()
+            if let botId = activeChat, !botId.isEmpty {
+                if (unread[botId] ?? 0) > 0 { unread[botId] = nil }; PushManager.shared.clearDeliveredNotifications(for: botId)
+            }
         }
         syncAppBadge()
     }
@@ -140,17 +152,19 @@ extension HubStore {
     func setActiveChat(_ botId: String?) {
         activeChat = botId
         if let botId, !botId.isEmpty { prehydrateBotFromCacheSync(botId) }
-        if let botId, isAppActive {
+        if let botId, isAppActive, !serverSupportsReadSync {
             if unread[botId] != nil { unread[botId] = nil }; PushManager.shared.clearDeliveredNotifications(for: botId)
         }
+        refreshPresence()
     }
     func clearActiveChat(ifMatching botId: String) {
-        derivedCache.activeChatOwners.removeAll { $0.botId == botId }; if activeChat == botId { activeChat = derivedCache.activeChatOwners.last?.botId }
+        derivedCache.activeChatOwners.removeAll { $0.botId == botId }; if activeChat == botId { activeChat = derivedCache.activeChatOwners.last?.botId }; refreshPresence()
     }
     func toggleUnread(_ id: String) {
-        if (unread[id] ?? 0) > 0 { unread[id] = nil } else { unread[id] = 1 }
+        toggleUnreadWithSync(id)
     }
     func removeBotState(_ id: String) {
+        resetTelegramP0BotState(id)
         liveTurnHandoffTasks.removeValue(forKey: id)?.cancel()
         pendingTurnChunks.removeValue(forKey: id); bots.removeAll { $0.id == id }; msgs[id] = nil; liveMessageIds[id] = nil; messageSyncSeq[id] = nil; loadingMessageBots.remove(id); last[id] = nil; unread[id] = nil; setBotTool(id, nil); if let old = removeLiveTurn(id) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: id, turnId: old.turnId)) }; cancelPersistTask(for: id); cancelMessageRetry(for: id); hydratedMessageBots.remove(id); syncedMessageBots.remove(id); messageGapBots.remove(id); messageEtags.removeValue(forKey: id); derivedCache.removeBot(id)
         if canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty {
@@ -260,6 +274,41 @@ extension HubStore {
     }
     func pushIncoming(_ botId: String, _ msg: ChatMessage) {
         if !msg.id.isEmpty, liveMessageIds[botId]?.contains(msg.id) == true { return }
+        if !isSyntheticLocalMessage(msg), messageWindow(for: botId).isDetachedHistoryWindow {
+            if !msg.id.isEmpty { liveMessageIds[botId, default: []].insert(msg.id) }
+            if msg.role != "context_rotation" && msg.role != "internal" {
+                var win = messageWindow(for: botId)
+                win.detachedNewMessageCount += 1
+                messageWindows[botId] = win
+            }
+            if msg.role != "system" && msg.role != "context_rotation" && msg.role != "agent_reply" && msg.role != "internal" {
+                let inMs = fastEpochMs(msg.createdAt)
+                let existingLastIsNewer: Bool = {
+                    guard let cur = last[botId],
+                          let curMs = fastEpochMs(cur.createdAt),
+                          let inMs else { return false }
+                    return curMs > inMs
+                }()
+                if !existingLastIsNewer {
+                    last[botId] = msg
+                    scheduleBotSnapshotPersist()
+                }
+                if msg.role != "user" {
+                    unread[botId, default: 0] += 1
+                    var st = botReadStates[botId] ?? BotReadStateSnapshot()
+                    if st.unreadCount == 0 && (st.firstUnreadMsgId ?? "").isEmpty && !msg.id.isEmpty {
+                        st.firstUnreadMsgId = msg.id
+                    }
+                    st.unreadCount += 1
+                    botReadStates[botId] = st
+                }
+                if msg.role == "assistant" {
+                    let botIdx = botIndex(for: botId) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = botObj?.displayName ?? botId; let preview = plainPreview(msg.body); let notifBody = preview.isEmpty ? L.t("newMessage") : preview
+                    PushManager.shared.postLocalNotification(id: "msg-\(msg.id)", botId: botId, title: botName, body: notifBody, deepLink: "pebble://bot/\(enc(botId))", botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "bot_message", badgeCount: totalBadgeCount)
+                }
+            }
+            return
+        }
         let incomingClientId: String = {
             guard !isSyntheticLocalMessage(msg), let raw = msg.clientMsgId, !raw.isEmpty else { return "" }
             return fastTrimWhitespace(raw)
@@ -353,7 +402,33 @@ extension HubStore {
             if !existingLastIsNewer {
                 last[botId] = msg; if !isSyntheticLocalMessage(msg) { scheduleBotSnapshotPersist() }
             }
-            if msg.role != "user" && !(isAppActive && activeChat == botId) { unread[botId, default: 0] += 1 }
+            if msg.role != "user" {
+                let activelyReadingBottom = isAppActive
+                    && effectiveVisibleActiveChatId == botId
+                    && (isChatAtBottom[botId] ?? true)
+                    && !messageWindow(for: botId).isDetachedHistoryWindow
+                if activelyReadingBottom {
+                    if serverSupportsReadSync {
+                        var st = botReadStates[botId] ?? BotReadStateSnapshot()
+                        st.unreadCount += 1
+                        if (st.firstUnreadMsgId ?? "").isEmpty && !msg.id.isEmpty {
+                            st.firstUnreadMsgId = msg.id
+                        }
+                        botReadStates[botId] = st
+                        scheduleMarkBotRead(botId)
+                    }
+                } else {
+                    unread[botId, default: 0] += 1
+                    if serverSupportsReadSync {
+                        var st = botReadStates[botId] ?? BotReadStateSnapshot()
+                        if st.unreadCount == 0 && (st.firstUnreadMsgId ?? "").isEmpty && !msg.id.isEmpty {
+                            st.firstUnreadMsgId = msg.id
+                        }
+                        st.unreadCount += 1
+                        botReadStates[botId] = st
+                    }
+                }
+            }
             if msg.role == "assistant" {
                 let botIdx = botIndex(for: botId) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = botObj?.displayName ?? botId; let preview = plainPreview(msg.body); let notifBody = preview.isEmpty ? L.t("newMessage") : preview
                 PushManager.shared.postLocalNotification(id: "msg-\(msg.id)", botId: botId, title: botName, body: notifBody, deepLink: "pebble://bot/\(enc(botId))", botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "bot_message", badgeCount: totalBadgeCount)
@@ -386,17 +461,20 @@ extension HubStore {
     }
     func startStream(_ url: String, _ tok: String) {
         let seq = connSeq; sseGen += 1; invalidateSyncedMessages()
-        stream.start(base: url, token: tok,
+        stream.start(base: url, token: tok, clientId: presenceClientId,
                      onStatus: { [weak self] ok in
                          guard let self, self.connSeq == seq else { return }
                          if !ok {
                              self.sseGen += 1
                              self.invalidateSyncedMessages()
                              self.cancelAllMessageRetries()
+                             self.presenceHeartbeatTask?.cancel()
+                             self.presenceHeartbeatTask = nil
                          }
                          if self.online != ok { self.online = ok }
                          if ok {
                              self.ensureActiveChatSynced()
+                             self.refreshPresence(force: true)
                          }
                      },
                      onUnauthorized: { [weak self] err in
@@ -650,6 +728,7 @@ extension HubStore {
             flushPendingTurnChunks(for: st.id)
             let prevQueued = bot(for: st.id)?.queuedItems
             upsertBot(st)
+            applyBotReadStateFromStatus(st)
             if prevQueued != st.queuedItems || !(botOutbox[st.id] ?? []).isEmpty {
                 reconcileBotOutboxFromQueuedItems(botId: st.id, queuedItems: st.queuedItems)
             }
@@ -737,7 +816,11 @@ extension HubStore {
         case let .turnPlan(payload):
             guard let bid = payload.botId, !bid.isEmpty, let plan = payload.plan else { break }; flushPendingTurnChunks(for: bid); let incoming = LiveTurn(turnId: payload.turnId ?? "", sessionId: payload.sessionId, turn: payload.turn, startedAt: payload.startedAt, afterMessageId: payload.afterMessageId, plan: plan)
             mergeLiveTurn(bid, incoming: incoming)
-        case let .botCreated(st): if botIndex(for: st.id) == nil { bots.append(st) }
+        case let .botRead(payload):
+            applyBotReadPayload(payload)
+        case let .botCreated(st):
+            if botIndex(for: st.id) == nil { bots.append(st) }
+            applyBotReadStateFromStatus(st)
         case let .botDeleted(bid): removeBotState(bid)
         case .botTrashUpdated: Task { [weak self] in _ = try? await self?.loadTrashedBots() }
         case let .nodesChanged(list): if nodes != list { nodes = list }

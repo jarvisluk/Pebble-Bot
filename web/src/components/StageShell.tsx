@@ -1,6 +1,6 @@
 import '../styles/features/stage-shell.css';
 import '../styles/features/tasks.css';
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'; import type { ActiveDesktopTarget, BotStatus, BotTask, BotTaskEvent, ChatMessage, ConfirmOptions, DeferredWakeup, DesktopTarget, HarnessInfo, MessageReplyTo, NodeInfo, PendingApproval, PendingAttachment, PendingForward, PendingQuestion, PendingSecretRequest, BotPermissionModeValue, ResolvedLang, ResolvedUIMode, Ripple, ScreenState, SecretRespondPayload, SettingsData, StageRef, StageTab, TakeoverRequest, TerminalSession, TerminalTarget } from '../types'; import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/contextStats'; import type { DesktopFullscreenMode } from '../lib/desktopFullscreen'; import type { HashRouteScrollRequest } from '../lib/hashRoute'; import type { LiveTurnState } from '../lib/liveTurn'; import { ensureI18nNamespaces, translate } from '../lib/i18n'; import { shallowPropsEqual } from '../lib/reactMemo'; import { type BotStageState, createBrowserTab, createDesktopGridTab, createDesktopTab, createFileTab, createFilesTab, createMediaFileTab, createNewTab, createRippleTab, createTaskTab, ensureNonEmptyStageState, isMediaFileTab, parseBrowserTabPortAndPath } from '../lib/stageTabs';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'; import type { ActiveDesktopTarget, BotStatus, BotTask, BotTaskEvent, ChatMessage, ConfirmOptions, DeferredWakeup, DesktopTarget, HarnessInfo, MessageReplyTo, NodeInfo, PendingApproval, PendingAttachment, PendingForward, PendingQuestion, PendingSecretRequest, BotPermissionModeValue, ResolvedLang, ResolvedUIMode, Ripple, ScreenState, SecretRespondPayload, SettingsData, StageRef, StageTab, TakeoverRequest, TerminalSession, TerminalTarget } from '../types'; import type { BotPaginationState } from '../lib/chatPagination'; import type { UnreadDividerSnapshot } from '../lib/chatReadSync'; import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/contextStats'; import type { DesktopFullscreenMode } from '../lib/desktopFullscreen'; import type { HashRouteScrollRequest } from '../lib/hashRoute'; import type { LiveTurnState } from '../lib/liveTurn'; import { ensureI18nNamespaces, translate } from '../lib/i18n'; import { shallowPropsEqual } from '../lib/reactMemo'; import { type BotStageState, createBrowserTab, createDesktopGridTab, createDesktopTab, createFileTab, createFilesTab, createMediaFileTab, createNewTab, createRippleTab, createTaskTab, ensureNonEmptyStageState, isMediaFileTab, parseBrowserTabPortAndPath } from '../lib/stageTabs';
 import { botColor, botThemeVars } from '../lib/theme'; import { api, listTerminalTargets } from '../lib/api'; import { ChatView } from './ChatView'; import type { BotRuntimePatch } from './chat/ChatSettingsPopover'; import type { GridLayoutMode } from './desktop/DesktopGridPane'; import { StageExtensionPane } from './stage/StageExtensionPane'; import { StageNewTabPane } from './stage/StageNewTabPane'; import { StageTabBar } from './stage/StageTabBar'; const WorkspaceFilesPane = lazy(() => import('./WorkspaceFilesPane').then((m) => ({ default: m.WorkspaceFilesPane }))); const StageFilePreviewPane = lazy(() => Promise.all([import('./stage/StageFilePreviewPane'), ensureI18nNamespaces(['desktop'])]).then(([m]) => ({ default: m.StageFilePreviewPane }))); const StageRipplePane = lazy(() => Promise.all([import('./stage/StageRipplePane'), ensureI18nNamespaces(['stage', 'tasks'])]).then(([m]) => ({ default: m.StageRipplePane }))); const StageTaskPane = lazy(() => Promise.all([import('./stage/StageTaskPane'), ensureI18nNamespaces(['tasks', 'stage', 'settings', 'vault'])]).then(([m]) => ({ default: m.StageTaskPane }))); const DesktopStage = lazy(() => Promise.all([import('./DesktopStage'), ensureI18nNamespaces(['desktop', 'stage'])]).then(([m]) => ({ default: m.DesktopStage }))); const DesktopGridPane = lazy(() => Promise.all([import('./desktop/DesktopGridPane'), ensureI18nNamespaces(['desktop', 'stage'])]).then(([m]) => ({ default: m.DesktopGridPane }))); const StageTerminalPane = lazy(() => Promise.all([import('./stage/StageTerminalPane'), ensureI18nNamespaces(['settings'])]).then(([m]) => ({ default: m.StageTerminalPane }))); const StageBrowserPane = lazy(() => Promise.all([import('./stage/StageBrowserPane'), ensureI18nNamespaces(['cluster', 'stage'])]).then(([m]) => ({ default: m.StageBrowserPane })));
 interface StageShellProps {
   authenticated?: boolean;
@@ -11,6 +11,18 @@ interface StageShellProps {
   canUseTerminal?: boolean;
   serverSupportsClientMsgIDEcho?: boolean;
   serverSupportsLiveTurnAnchor?: boolean;
+  serverSupportsPagination?: boolean;
+  paginationMap?: Record<string, BotPaginationState>;
+  detachedNewCountMap?: Record<string, number>;
+  unreadDividerSnapshot?: UnreadDividerSnapshot | null;
+  externalJumpRequest?: { seq: number; botId: string; messageId: string } | null;
+  pageVisible?: boolean;
+  onLoadOlderMessages?: (botId: string) => Promise<number>;
+  onLoadNewerMessages?: (botId: string) => Promise<number>;
+  onLoadMessagesAround?: (botId: string, messageId: string) => Promise<{ found: boolean; detached: boolean }>;
+  onJumpToLatestMessages?: (botId: string) => Promise<void>;
+  onClearUnreadDivider?: (botId: string) => void;
+  onReportBotRead?: (botId: string, target?: { lastReadMsgId?: string; lastReadAt?: string }) => void;
   terminalsMap?: Record<string, TerminalSession>;
   bots: BotStatus[];
   activeBot?: BotStatus;
@@ -129,6 +141,18 @@ const StageShellInner: React.FC<StageShellProps> = ({
   canUseTerminal = false,
   serverSupportsClientMsgIDEcho = false,
   serverSupportsLiveTurnAnchor = false,
+  serverSupportsPagination = false,
+  paginationMap,
+  detachedNewCountMap,
+  unreadDividerSnapshot = null,
+  externalJumpRequest = null,
+  pageVisible = true,
+  onLoadOlderMessages,
+  onLoadNewerMessages,
+  onLoadMessagesAround,
+  onJumpToLatestMessages,
+  onClearUnreadDivider,
+  onReportBotRead,
   terminalsMap = EMPTY_TERMINALS_MAP,
   bots,
   activeBot,
@@ -289,7 +313,7 @@ const StageShellInner: React.FC<StageShellProps> = ({
       <aside id="deskChatSide" className={`desk-chat-side${deskChatOpen ? ' open' : ' collapsed'}`} aria-hidden={!deskChatOpen}>
         {deskOpen && deskChatOpen && (
           <ChatView
-            hidden={false} resolvedUiMode={resolvedUiMode} viewState="active" viewDir="forward" viewAnim={false} bots={bots} activeBot={activeBot} messages={activeBotMessages} messageSyncSeq={activeBotId ? messageSyncSeqMap?.[activeBotId] || 0 : 0} messagesLoading={Boolean(activeBotId && loadingMessagesMap?.[activeBotId])} serverSupportsClientMsgIDEcho={serverSupportsClientMsgIDEcho} serverSupportsLiveTurnAnchor={serverSupportsLiveTurnAnchor} tasks={activeBotTasks} tasksMap={tasksMap} wakeups={activeBotId ? (wakeupsMap?.[`bot:${activeBotId}`] ?? activeBot?.pendingWakeups) : undefined} onWakeupsChange={onWakeupsChange} ripples={activeBotRipples} taskToolMap={taskToolMap} nodes={nodes} seenIds={seenIds} liveMessageIds={liveMessageIds} toolName={activeBotId ? toolMap[activeBotId] : undefined} liveTurn={activeBotId ? liveTurnMap?.[activeBotId] : undefined} takeovers={takeovers} desktopTargets={desktopTargets} selfDeviceName={selfDeviceName} approvals={activeBotApprovals} questions={activeBotQuestions} secrets={activeBotSecrets} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} showContextStats={showContextStats} fallbackCacheTtlSec={fallbackCacheTtlSec} contextWindowTokens={contextWindowTokens} deskOpen={deskOpen} canUseTerminal={canUseTerminal} inDesktopSidebar lang={lang} inputRef={deskInputRef} scrollRequest={scrollRequest} pendingInsert={stageInsert} onConsumePendingInsert={handleConsumePendingInsert} onReplyApproval={handleReplyApproval} onRespondCard={handleRespondCard} onSelectNextStep={handleSelectNextStep}
+            hidden={false} resolvedUiMode={resolvedUiMode} viewState="active" viewDir="forward" viewAnim={false} bots={bots} activeBot={activeBot} messages={activeBotMessages} messageSyncSeq={activeBotId ? messageSyncSeqMap?.[activeBotId] || 0 : 0} messagesLoading={Boolean(activeBotId && loadingMessagesMap?.[activeBotId])} serverSupportsClientMsgIDEcho={serverSupportsClientMsgIDEcho} serverSupportsLiveTurnAnchor={serverSupportsLiveTurnAnchor} serverSupportsPagination={serverSupportsPagination} pagination={activeBotId ? paginationMap?.[activeBotId] : undefined} detachedNewCount={activeBotId ? detachedNewCountMap?.[activeBotId] || 0 : 0} unreadDividerSnapshot={unreadDividerSnapshot} externalJumpRequest={externalJumpRequest} pageVisible={pageVisible} onLoadOlderMessages={onLoadOlderMessages} onLoadNewerMessages={onLoadNewerMessages} onLoadMessagesAround={onLoadMessagesAround} onJumpToLatestMessages={onJumpToLatestMessages} onClearUnreadDivider={onClearUnreadDivider} onReportBotRead={onReportBotRead} tasks={activeBotTasks} tasksMap={tasksMap} wakeups={activeBotId ? (wakeupsMap?.[`bot:${activeBotId}`] ?? activeBot?.pendingWakeups) : undefined} onWakeupsChange={onWakeupsChange} ripples={activeBotRipples} taskToolMap={taskToolMap} nodes={nodes} seenIds={seenIds} liveMessageIds={liveMessageIds} toolName={activeBotId ? toolMap[activeBotId] : undefined} liveTurn={activeBotId ? liveTurnMap?.[activeBotId] : undefined} takeovers={takeovers} desktopTargets={desktopTargets} selfDeviceName={selfDeviceName} approvals={activeBotApprovals} questions={activeBotQuestions} secrets={activeBotSecrets} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} showContextStats={showContextStats} fallbackCacheTtlSec={fallbackCacheTtlSec} contextWindowTokens={contextWindowTokens} deskOpen={deskOpen} canUseTerminal={canUseTerminal} inDesktopSidebar lang={lang} inputRef={deskInputRef} scrollRequest={scrollRequest} pendingInsert={stageInsert} onConsumePendingInsert={handleConsumePendingInsert} onReplyApproval={handleReplyApproval} onRespondCard={handleRespondCard} onSelectNextStep={handleSelectNextStep}
             onReplyQuestion={handleReplyQuestion} onRespondSecret={handleRespondSecret} onChangePermissionMode={handleChangePermissionMode} onLoadModels={onLoadModels} onUpdateBotRuntime={handleUpdateBotRuntime} onOpenMenu={NOOP} onToggleDesktop={NOOP} onOpenDesktopTarget={handleSideOpenDesktopTarget} onOpenStageRef={onOpenStageRef} onResolveTakeover={handleSideResolveTakeover} onOpenDetail={NOOP} onInspectTask={onInspectTask} onInspectRipple={onInspectRipple} onCloseRipple={onCloseRipple} onOpenCollab={handleSideOpenCollab} onOpenCreate={handleSideOpenCreate} onSelectBot={handleSideSelectBot} onCloseDesktopChat={handleCloseDesktopChat} onBackFromDesktop={handleBackFromDesktop} onSendMessage={handleSendMessage} onRetryFailedMessage={handleRetryFailedMessage} onDeleteFailedMessage={handleDeleteFailedMessage} onToast={showToast} onInterrupt={handleInterrupt}
           />
         )}

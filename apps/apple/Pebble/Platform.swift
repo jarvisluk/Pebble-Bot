@@ -2471,6 +2471,20 @@ var platformDiagSource: String {
     return "ios"
     #endif
 }
+@MainActor var platformPresenceDeviceId: String {
+    #if os(iOS)
+    return PushManager.shared.deviceId
+    #else
+    let ident = PlatformDesktopIdentityStore.shared.snapshot()
+    if !ident.nodeId.isEmpty { return ident.nodeId }
+    if !ident.hostId.isEmpty { return ident.hostId }
+    let key = "bothub.presence.deviceId"
+    if let saved = UserDefaults.standard.string(forKey: key), !saved.isEmpty { return saved }
+    let fresh = UUID().uuidString.lowercased()
+    UserDefaults.standard.set(fresh, forKey: key)
+    return fresh
+    #endif
+}
 @MainActor var platformDiagDeviceName: String {
     #if os(macOS)
     return Host.current().localizedName ?? ProcessInfo.processInfo.hostName
