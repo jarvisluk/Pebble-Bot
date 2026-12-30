@@ -1,1 +1,10 @@
 "Interrupt Task" = "Прервать задачу";
+"unreadDividerLabel" = "Непрочитанные сообщения";
+"loadingOlderMessages" = "Загрузка ранних сообщений…";
+"loadingNewerMessages" = "Загрузка новых сообщений…";
+"jumpTargetUnavailable" = "Исходное сообщение недоступно";
+"sidebarSearchPh" = "Поиск ботов или сообщений";
+"sidebarSearchSectionBots" = "Боты";
+"sidebarSearchSectionMessages" = "Сообщения";
+"sidebarSearchLoading" = "Поиск сообщений…";
+"sidebarSearchLoadMore" = "Загрузить ещё";

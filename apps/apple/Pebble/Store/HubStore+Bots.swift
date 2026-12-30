@@ -16,7 +16,7 @@ extension HubStore {
         if changed { scheduleBotSnapshotPersist() }
     }
     func refreshBots() async throws {
-        guard !baseURL.isEmpty else { return }; let seq = connSeq; let d: BotsResp = try await callAPI("/api/bots"); guard seq == connSeq else { return }; if serverInfo != d.server { serverInfo = d.server }; let list = d.bots ?? []; if bots != list { bots = list }; for b in list { reconcileBotOutboxFromQueuedItems(botId: b.id, queuedItems: b.queuedItems); if let pw = b.pendingWakeups { let wk = wakeupKey(targetKind: "bot", targetId: b.id); if wakeupsByTarget[wk] != pw { wakeupsByTarget[wk] = pw } } }; applyBotPreviews(from: list); syncLiveTurns(from: list); scheduleBotSnapshotPersist()
+        guard !baseURL.isEmpty else { return }; let seq = connSeq; let d: BotsResp = try await callAPI("/api/bots"); guard seq == connSeq else { return }; if serverInfo != d.server { serverInfo = d.server }; let list = d.bots ?? []; if bots != list { bots = list }; syncReadStatesFromBots(list); for b in list { reconcileBotOutboxFromQueuedItems(botId: b.id, queuedItems: b.queuedItems); if let pw = b.pendingWakeups { let wk = wakeupKey(targetKind: "bot", targetId: b.id); if wakeupsByTarget[wk] != pw { wakeupsByTarget[wk] = pw } } }; applyBotPreviews(from: list); syncLiveTurns(from: list); scheduleBotSnapshotPersist()
         Task { [weak self] in
             guard let self, self.connSeq == seq else { return }; _ = try? await self.loadSettings()
         }
@@ -165,12 +165,13 @@ extension HubStore {
         return out
     }
     func persistBotCacheImmediate(botId: String, messages: [ChatMessage], etag: String) {
-        guard canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty, !botId.isEmpty else { return }; cancelPersistTask(for: botId); let cache = chatCache; Task { await cache.writeBot(scope: scope, botId: botId, messages: messages, etag: etag) }
+        guard canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty, !botId.isEmpty, !messageWindow(for: botId).isDetachedHistoryWindow else { return }; cancelPersistTask(for: botId); let cache = chatCache; Task { await cache.writeBot(scope: scope, botId: botId, messages: messages, etag: etag) }
     }
     func scheduleBotCachePersist(_ botId: String) {
         guard canPersistChatCache,
               let scope = activeCacheScope, !scope.isEmpty,
               !botId.isEmpty,
+              !messageWindow(for: botId).isDetachedHistoryWindow,
               hydratedMessageBots.contains(botId) else { return }
         cancelPersistTask(for: botId)
         persistCacheTasks[botId] = Task { [weak self] in
@@ -236,8 +237,8 @@ extension HubStore {
             hydrateBotOutbox(botId)
             messageGapBots.remove(botId); hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if last[botId] == nil, let cur = msgs[botId], let m = pickLastPreviewMessage(from: cur) { last[botId] = m }
             if messageSyncSeq[botId] == nil { messageSyncSeq[botId] = 1 }
-        case let .modified(list, etag, isDelta):
-            let cur = msgs[botId] ?? []; let updatedIds = collectUpdatedSince(cur, sinceVer: fetchStartUpdateSeq); let baseFetched = isDelta ? combineDeltaMessages(existing: cur, delta: list, limit: 200) : list; let pendingIds = acceptedPendingIds(for: botId); let (rawMerged, hasConcurrentDurableChange) = mergeFetchedMessages(fetched: baseFetched, current: cur, preFetchIds: preFetchIds, updatedIds: updatedIds, protectedIds: pendingIds.serverMsgIds, protectedClientMsgIds: pendingIds.clientMsgIds, serverSupportsClientMsgIDEcho: serverSupportsClientMsgIDEcho); let merged = reconcileBotOutbox(botId: botId, messages: rawMerged, queuedItems: nil); let effectiveEtag = hasConcurrentDurableChange ? "" : etag; if !effectiveEtag.isEmpty { messageEtags[botId] = effectiveEtag } else { messageEtags.removeValue(forKey: botId) }; messageGapBots.remove(botId); hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if var live = liveMessageIds[botId], !live.isEmpty { live.formIntersection(Set(merged.map(\.id))); liveMessageIds[botId] = live.isEmpty ? nil : live }; if msgs[botId] != merged { msgs[botId] = merged }; prewarmRecentMarkdown(for: botId, limit: 16)
+        case let .modified(list, etag, isDelta, hasMoreBefore, hasMoreAfter, oldestId, newestId):
+            let cur = msgs[botId] ?? []; let updatedIds = collectUpdatedSince(cur, sinceVer: fetchStartUpdateSeq); let deltaLimit = max(200, cur.count + list.count); let baseFetched = isDelta ? combineDeltaMessages(existing: cur, delta: list, limit: deltaLimit) : list; let pendingIds = acceptedPendingIds(for: botId); let (rawMerged, hasConcurrentDurableChange) = mergeFetchedMessages(fetched: baseFetched, current: cur, preFetchIds: preFetchIds, updatedIds: updatedIds, protectedIds: pendingIds.serverMsgIds, protectedClientMsgIds: pendingIds.clientMsgIds, serverSupportsClientMsgIDEcho: serverSupportsClientMsgIDEcho); let merged = reconcileBotOutbox(botId: botId, messages: rawMerged, queuedItems: nil); let effectiveEtag = hasConcurrentDurableChange ? "" : etag; if !effectiveEtag.isEmpty { messageEtags[botId] = effectiveEtag } else { messageEtags.removeValue(forKey: botId) }; messageGapBots.remove(botId); hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if var live = liveMessageIds[botId], !live.isEmpty { live.formIntersection(Set(merged.map(\.id))); liveMessageIds[botId] = live.isEmpty ? nil : live }; if msgs[botId] != merged { msgs[botId] = merged }; updateMessageWindowFromLatest(botId, hasMoreBefore: hasMoreBefore, hasMoreAfter: hasMoreAfter, oldestId: oldestId ?? ChatPaginationLogic.firstDurableServerMessageId(in: merged), newestId: newestId ?? ChatPaginationLogic.lastDurableServerMessage(in: merged)?.id, preserveHasMoreBeforeIfNil: isDelta); prewarmRecentMarkdown(for: botId, limit: 16)
             if let m = pickLastPreviewMessage(from: merged) {
                 if last[botId] != m { last[botId] = m }
             } else if let curLast = last[botId], preFetchIds.contains(curLast.id) { last.removeValue(forKey: botId) }

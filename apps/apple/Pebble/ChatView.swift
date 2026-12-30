@@ -10,7 +10,7 @@ struct ChatView: View {
     @State private var flashEntryId: String?
     @State private var flashVisible = false; @State private var flashSeq = 0; @State private var awayFromBottom = false
     @State private var newSinceBaseline: Set<String>?
-    @State private var jumpLatestFeedbackSeq = 0; @State private var jumpToBottomSeq = 0; @State private var visibleRowLimit = ChatTimelineWindow.initialLimit; @State private var prependAnchor: HubScrollPrependAnchor? = nil; @State private var isExpandingHistory = false; @State private var expandResetTask: Task<Void, Never>? = nil; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var showSyncIndicator = false; @State private var showDelayedConnecting = false; @State private var rowActions = ChatRowActions()
+    @State private var jumpLatestFeedbackSeq = 0; @State private var jumpToBottomSeq = 0; @State private var visibleRowLimit = ChatTimelineWindow.initialLimit; @State private var prependAnchor: HubScrollPrependAnchor? = nil; @State private var isExpandingHistory = false; @State private var expandResetTask: Task<Void, Never>? = nil; @State private var serverPageTask: Task<Void, Never>? = nil; @State private var jumpAroundTask: Task<Void, Never>? = nil; @State private var unreadAutoMarkTask: Task<Void, Never>? = nil; @State private var unreadDividerMsgId: String? = nil; @State private var unreadDividerResolved = false; @State private var unreadScrollJump: SearchJump? = nil; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var showSyncIndicator = false; @State private var showDelayedConnecting = false; @State private var rowActions = ChatRowActions()
     private struct SearchJump: Equatable { let seq: Int; let entryId: String }
     private struct SearchKey: Equatable { let botId: String; let query: String }
     private struct TailBodyKey: Equatable { let id: String; let utf8Count: Int }
@@ -46,7 +46,7 @@ struct ChatView: View {
             deterministicAnchor: hub.serverSupportsLiveTurnAnchor
         )
     }
-    private var timelineSnapshot: HubTimelineSnapshot { hub.cachedTimelineSnapshot(for: botId) }; private var timelineEntries: [CachedTimelineEntry] { timelineSnapshot.entries }; private var index: Int { hub.botIndex(for: botId) ?? -1 }; private var bot: BotStatus? { hub.bot(for: botId) }; private var name: String { bot?.displayName ?? botId }; private var list: [ChatMessage] { hub.projectedMessages(for: botId) }; private var isSyncingMessages: Bool { hub.loadingMessageBots.contains(botId) || (!hub.isConnected && hub.connState == .connecting) }; private var messageSyncSeq: Int { hub.messageSyncSeq[botId] ?? 0 }; private var listTailKey: ListTailKey { ListTailKey(count: list.count, lastId: list.last?.id ?? "") }; private var hasTopPendingScroll: Bool { router.pendingChatScroll?.botId == botId && router.pendingChatScroll?.position == "top" }; private var botApprovals: [PendingApproval] { guard hub.cachedAttentionSnapshot().approvalBotIds.contains(botId) else { return [] }; return hub.approvals.filter { $0.botId == botId } }
+    private var timelineSnapshot: HubTimelineSnapshot { hub.cachedTimelineSnapshot(for: botId) }; private var timelineEntries: [CachedTimelineEntry] { timelineSnapshot.entries }; private var index: Int { hub.botIndex(for: botId) ?? -1 }; private var bot: BotStatus? { hub.bot(for: botId) }; private var name: String { bot?.displayName ?? botId }; private var list: [ChatMessage] { hub.projectedMessages(for: botId) }; private var messageWindow: ChatMessageWindowState { hub.messageWindow(for: botId) }; private var isDetachedHistoryWindow: Bool { messageWindow.isDetachedHistoryWindow }; private var hasPendingJump: Bool { router.pendingChatJump?.botId == botId }; private var isSyncingMessages: Bool { hub.loadingMessageBots.contains(botId) || (!hub.isConnected && hub.connState == .connecting) }; private var messageSyncSeq: Int { hub.messageSyncSeq[botId] ?? 0 }; private var listTailKey: ListTailKey { ListTailKey(count: list.count, lastId: list.last?.id ?? "") }; private var hasTopPendingScroll: Bool { router.pendingChatScroll?.botId == botId && router.pendingChatScroll?.position == "top" }; private var botApprovals: [PendingApproval] { guard hub.cachedAttentionSnapshot().approvalBotIds.contains(botId) else { return [] }; return hub.approvals.filter { $0.botId == botId } }
     private var botQuestions: [PendingQuestion] { guard hub.cachedAttentionSnapshot().questionBotIds.contains(botId) else { return [] }; return hub.questions.filter { $0.botId == botId } }; private var botSecrets: [PendingSecretRequest] { guard hub.cachedAttentionSnapshot().secretBotIds.contains(botId) else { return [] }; return hub.secrets.filter { $0.botId == botId } }; private var pendingPromptCount: Int { botApprovals.count + botQuestions.count + botSecrets.count }
     @ViewBuilder private func anchoredOverlayView(_ overlay: TimelineAnchoredOverlay, pal: BotPalette) -> some View {
         switch overlay {
@@ -97,7 +97,7 @@ struct ChatView: View {
                         focusTrigger: searchFocusSeq,
                         phase: searchPhase,
                         hasHits: !searchHits.isEmpty,
-                        position: ChatSearchLogic.position(searchHits, loaded: searchLoadedIds, current: searchCurrent),
+                        position: ChatSearchLogic.position(searchHits, loaded: searchLoadedIds, current: searchCurrent, allowUnloadedJump: hub.serverSupportsMessagePagination),
                         resultsVisible: searchResultsVisible,
                         onToggleResults: {
                             withAnimation(.easeOut(duration: 0.16)) { searchResultsVisible.toggle() }
@@ -110,19 +110,22 @@ struct ChatView: View {
             thread(pal)
                 .overlay {
                     Group {
-                        if searchActive && searchResultsVisible { ChatSearchResultsList(hits: searchHits, loaded: searchLoadedIds, current: searchCurrent, query: searchQuery, phase: searchPhase, senderName: searchSenderName, onSelect: jumpToSearchHit).transition(.opacity) }
+                        if searchActive && searchResultsVisible { ChatSearchResultsList(hits: searchHits, loaded: searchLoadedIds, allowRemoteJump: hub.serverSupportsMessagePagination, current: searchCurrent, query: searchQuery, phase: searchPhase, senderName: searchSenderName, onSelect: jumpToSearchHit).transition(.opacity) }
                     }.animation(.easeOut(duration: 0.14), value: searchActive && searchResultsVisible)
                 }
         }.task(id: SearchKey(botId: botId, query: inDesktopSidebar ? "" : ChatSearchLogic.normalizedQuery(searchQuery))) { await runSearch() }.onReceive(NotificationCenter.default.publisher(for: .hubFocusChatSearch)) { _ in
                 guard !inDesktopSidebar, !router.inSettings, router.botInfoBotId == nil, router.desktop == nil else { return }
                 openSearch()
             }.sensoryFeedback(.selection, trigger: searchFeedbackSeq).sensoryFeedback(.impact(weight: .light), trigger: jumpLatestFeedbackSeq).onChange(of: botId) { oldBotId, nextBotId in
+                hub.setChatAtBottom(oldBotId, atBottom: false)
+                resetDetachedWindowIfNeeded(for: oldBotId)
                 hub.clearActiveChat(ifMatching: oldBotId, owner: ObjectIdentifier(activeChatOwner))
-                hub.setActiveChat(nextBotId, owner: ObjectIdentifier(activeChatOwner))
+                hub.setActiveChat(nextBotId, owner: ObjectIdentifier(activeChatOwner), inSidebar: inDesktopSidebar)
                 if !sendErr.isEmpty { sendErr = "" }; if previewMedia != nil { previewMedia = nil }; if replyingTo != nil { replyingTo = nil }; if selectTextMessage != nil { selectTextMessage = nil }; if forwardMessage != nil { forwardMessage = nil }; let nextCmds = hub.cachedCommands(for: nextBotId); if commands != nextCmds { commands = nextCmds }; if pendingDrop != nil { pendingDrop = nil }; if chatDropTargeted { chatDropTargeted = false }; if takeoverExpanded { takeoverExpanded = false }; if expandedTakeoverId != nil { expandedTakeoverId = nil }; if searchJump != nil { searchJump = nil }; if flashVisible { flashVisible = false }
                 resetSearch()
                 cancelJumpToLatest()
                 if awayFromBottom { awayFromBottom = false }; if newSinceBaseline != nil { newSinceBaseline = nil }; scrollCtl.didInitialScroll = false; scrollCtl.hasUserScrolledAway = false; scrollCtl.suppressAwayUntil = .distantPast; if showSyncIndicator { showSyncIndicator = false }
+                unreadDividerMsgId = nil; unreadDividerResolved = false; unreadScrollJump = nil
                 resetHistoryWindow()
             }
             .task(id: SyncIndicatorTaskKey(botId: botId, isSyncing: isSyncingMessages, isConnected: hub.isConnected, isEmpty: list.isEmpty)) {
@@ -143,10 +146,14 @@ struct ChatView: View {
                 showDelayedConnecting = true
             }
             .task(id: ChatLoadTaskKey(botId: botId, isConnected: hub.isConnected, online: hub.online)) {
-                hub.setActiveChat(botId, owner: ObjectIdentifier(activeChatOwner))
+                hub.setActiveChat(botId, owner: ObjectIdentifier(activeChatOwner), inSidebar: inDesktopSidebar)
                 let cachedCmds = hub.cachedCommands(for: botId)
                 if !cachedCmds.isEmpty && commands != cachedCmds { commands = cachedCmds }
-                await hub.loadMessagesWithRetry(botId)
+                if applyPendingChatJumpIfNeeded() {
+                    // Pending aroundId jump handles message loading for this bot.
+                } else if !isDetachedHistoryWindow {
+                    await hub.loadMessagesWithRetry(botId)
+                }
                 guard hub.online, !Task.isCancelled else { return }
                 async let tasksFetch: [BotTask]? = try? await hub.fetchBotTasks(botId)
                 async let ripplesFetch: [Ripple]? = try? await hub.fetchBotRipples(botId)
@@ -199,7 +206,14 @@ struct ChatView: View {
                 )
                 .hubSheetFrame(width: 440, height: 460)
             }
-            .onDisappear { hub.clearActiveChat(ifMatching: botId, owner: ObjectIdentifier(activeChatOwner)) }.onChange(of: !hub.bots.isEmpty && hub.botIndex(for: botId) == nil) { _, missing in
+            .onChange(of: router.pendingChatJump) { _, _ in
+                _ = applyPendingChatJumpIfNeeded()
+            }
+            .onDisappear {
+                hub.setChatAtBottom(botId, atBottom: false)
+                resetDetachedWindowIfNeeded(for: botId)
+                hub.clearActiveChat(ifMatching: botId, owner: ObjectIdentifier(activeChatOwner))
+            }.onChange(of: !hub.bots.isEmpty && hub.botIndex(for: botId) == nil) { _, missing in
                 if !inDesktopSidebar, missing { router.closeBot() }
             }
         if compactSheetSidebar {
@@ -366,11 +380,20 @@ struct ChatView: View {
     }
     private func bottomComposerDock(_ pal: BotPalette) -> some View {
         rowActions.onWillSend = {
+            if isDetachedHistoryWindow {
+                let targetBot = botId
+                Task { @MainActor in
+                    await hub.returnToLatestMessages(targetBot)
+                }
+            }
+            unreadDividerMsgId = nil
+            hub.scheduleMarkBotRead(botId, immediate: true)
             cancelJumpToLatest()
             scrollCtl.isPinnedToBottom = true
             scrollCtl.hasUserScrolledAway = false
             scrollCtl.isUserScrolling = false
             setAwayFromBottom(false)
+            hub.setChatAtBottom(botId, atBottom: true)
             scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.6)
             userSendSeq += 1
         }
@@ -531,46 +554,91 @@ struct ChatView: View {
             }
         }
         let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)
+        let unreadDividerEntryId: String? = unreadDividerMsgId.map { timelineEntryId(forMessage: $0) }
+        let showTopLoader = hasHiddenEarlier || messageWindow.isLoadingBefore
         let stackContent = Group {
             Color.clear.frame(height: inDesktopSidebar ? 8 : 1).id("top")
-                if hasHiddenEarlier {
-                    HStack {
+                if showTopLoader {
+                    HStack(spacing: 6) {
                         Spacer(minLength: 0)
                         ProgressView()
                             .controlSize(platformInlineProgressControlSize)
-                            .padding(.vertical, 6)
+                        if messageWindow.isLoadingBefore {
+                            Text(hub.loc("loadingOlderMessages"))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                        }
                         Spacer(minLength: 0)
                     }
+                    .padding(.vertical, 6)
                     .onAppear {
-                        if #unavailable(iOS 18.0, macOS 15.0), !scrollCtl.isPinnedToBottom, let firstId = beforeRows.first?.id ?? afterRows.first?.id { expandEarlierRowsLegacy(totalCount: totalRowCount, anchorId: firstId, proxy: proxy) }
+                        if #unavailable(iOS 18.0, macOS 15.0), !scrollCtl.isPinnedToBottom, let firstId = beforeRows.first?.id ?? afterRows.first?.id {
+                            if hasHiddenEarlier {
+                                expandEarlierRowsLegacy(totalCount: totalRowCount, anchorId: firstId, proxy: proxy)
+                            } else if ChatPaginationLogic.shouldTriggerServerLoadOlder(supportsPagination: hub.serverSupportsMessagePagination, hasHiddenEarlierLocally: false, window: messageWindow) {
+                                loadOlderFromServerLegacy(anchorId: firstId, proxy: proxy)
+                            }
+                        }
                     }
                 }
                 ForEach(beforeRows) { row in
+                    if let divId = unreadDividerEntryId, row.id == divId {
+                        unreadDividerRow.id("unread-divider")
+                    }
                     if let anchored = overlayByRowId[row.id], !anchored.isEmpty {
                         ForEach(anchored) { overlay in anchoredOverlayView(overlay, pal: pal) }
                     }
                     timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, userMsgStatuses: userMsgStatuses, showDeliveryStatus: !hiddenUserStatusRowIds.contains(row.id), lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
                 }
-                if hasLiveTurnSection {
+                if hasLiveTurnSection && !isDetachedHistoryWindow {
                     liveTurnSection
                         .id("live-turn-section")
                 }
                 ForEach(afterRows) { row in
+                    if let divId = unreadDividerEntryId, row.id == divId {
+                        unreadDividerRow.id("unread-divider")
+                    }
                     if let anchored = overlayByRowId[row.id], !anchored.isEmpty {
                         ForEach(anchored) { overlay in anchoredOverlayView(overlay, pal: pal) }
                     }
                     timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, userMsgStatuses: userMsgStatuses, showDeliveryStatus: !hiddenUserStatusRowIds.contains(row.id), lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
                 }
-                ForEach(overlayPlan.trailing) { overlay in anchoredOverlayView(overlay, pal: pal) }
-                QueuedTrayView(items: filteredQueuedItems, queuedCount: filteredQueuedCount, queueHeld: bot?.queueHeld == true, running: bot?.isBusy == true || bot?.isCompacting == true, supportsSteer: bot?.supportsSteer == true, accent: pal.accent, accentText: pal.text, soft: pal.soft, ink: pal.ink, inSidebar: inDesktopSidebar, wakeups: hub.pendingWakeups(targetKind: "bot", targetId: botId), outboxEntries: hub.botOutbox[botId] ?? [], onResume: { try await hub.resumeBotQueue(botId) }, onSteerItem: { itemId in try await hub.steerBotQueueItem(botId, itemId: itemId) }, onEditItem: { itemId, text in try await hub.updateBotQueueItem(botId, itemId: itemId, text: text) }, onDeleteItem: { itemId in try await hub.deleteBotQueueItem(botId, itemId: itemId) }, onFireWakeup: { id in _ = try await hub.fireWakeupNow(id: id, targetKind: "bot", targetId: botId) }, onCancelWakeup: { id in try await hub.cancelWakeup(id: id, targetKind: "bot", targetId: botId) }, errText: $sendErr)
+                if !isDetachedHistoryWindow {
+                    ForEach(overlayPlan.trailing) { overlay in anchoredOverlayView(overlay, pal: pal) }
+                    QueuedTrayView(items: filteredQueuedItems, queuedCount: filteredQueuedCount, queueHeld: bot?.queueHeld == true, running: bot?.isBusy == true || bot?.isCompacting == true, supportsSteer: bot?.supportsSteer == true, accent: pal.accent, accentText: pal.text, soft: pal.soft, ink: pal.ink, inSidebar: inDesktopSidebar, wakeups: hub.pendingWakeups(targetKind: "bot", targetId: botId), outboxEntries: hub.botOutbox[botId] ?? [], onResume: { try await hub.resumeBotQueue(botId) }, onSteerItem: { itemId in try await hub.steerBotQueueItem(botId, itemId: itemId) }, onEditItem: { itemId, text in try await hub.updateBotQueueItem(botId, itemId: itemId, text: text) }, onDeleteItem: { itemId in try await hub.deleteBotQueueItem(botId, itemId: itemId) }, onFireWakeup: { id in _ = try await hub.fireWakeupNow(id: id, targetKind: "bot", targetId: botId) }, onCancelWakeup: { id in try await hub.cancelWakeup(id: id, targetKind: "bot", targetId: botId) }, errText: $sendErr)
+                } else if messageWindow.isLoadingAfter {
+                    HStack(spacing: 6) {
+                        Spacer(minLength: 0)
+                        ProgressView()
+                            .controlSize(platformInlineProgressControlSize)
+                        Text(hub.loc("loadingNewerMessages"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 6)
+                }
                 if !sendErr.isEmpty { StatusText(text: sendErr) }
                 Color.clear
                     .frame(height: 1).id("bottom")
                     .onAppear {
-                        if #unavailable(iOS 18.0, macOS 15.0) { scrollCtl.isPinnedToBottom = true }
+                        if #unavailable(iOS 18.0, macOS 15.0) {
+                            if isDetachedHistoryWindow {
+                                loadNewerFromServer()
+                            } else {
+                                scrollCtl.isPinnedToBottom = true
+                                hub.setChatAtBottom(botId, atBottom: true)
+                            }
+                        }
                     }
-                    .onDisappear {
-                        if #unavailable(iOS 18.0, macOS 15.0) { scrollCtl.isPinnedToBottom = false }
+                    .onChange(of: router.pendingChatJump) { _, _ in
+                _ = applyPendingChatJumpIfNeeded()
+            }
+            .onDisappear {
+                        if #unavailable(iOS 18.0, macOS 15.0) {
+                            scrollCtl.isPinnedToBottom = false
+                            hub.setChatAtBottom(botId, atBottom: false)
+                        }
                     }
         }
         return ScrollView(.vertical) {
@@ -599,6 +667,7 @@ struct ChatView: View {
                     if !scrollCtl.isJumpingToLatest && !isExpandingHistory {
                         if !pinned && Date() < scrollCtl.suppressAwayUntil { return }
                         scrollCtl.isPinnedToBottom = pinned
+                        hub.setChatAtBottom(botId, atBottom: pinned && !isDetachedHistoryWindow)
                         if pinned {
                             scrollCtl.hasUserScrolledAway = false
                             setAwayFromBottom(false)
@@ -608,7 +677,7 @@ struct ChatView: View {
                     }
                 },
                 onContentHeightChanged: {
-                    if !isExpandingHistory && ChatSearchLogic.shouldAutoFollow(isPinned: scrollCtl.isPinnedToBottom, isJumpingToLatest: scrollCtl.isJumpingToLatest, isUserScrolling: scrollCtl.isUserScrolling, force: false) { emitScrollEdge(.bottom, animated: false) }
+                    if !isExpandingHistory && !isDetachedHistoryWindow && ChatSearchLogic.shouldAutoFollow(isPinned: scrollCtl.isPinnedToBottom, isJumpingToLatest: scrollCtl.isJumpingToLatest, isUserScrolling: scrollCtl.isUserScrolling, force: false) { emitScrollEdge(.bottom, animated: false) }
                 },
                 onScrollZoneChanged: { zone in
                     guard !scrollCtl.isJumpingToLatest else { return }
@@ -625,20 +694,37 @@ struct ChatView: View {
                     if active { scrollCtl.cancelAutoScroll() }
                 },
                 onNearTop: { contentHeight, normalizedY in
-                    guard hasHiddenEarlier, !scrollCtl.isPinnedToBottom, !scrollCtl.isJumpingToLatest, !isExpandingHistory else { return }
-                    expandEarlierRows(totalCount: totalRowCount, contentHeight: contentHeight, normalizedY: normalizedY)
+                    guard !scrollCtl.isPinnedToBottom, !scrollCtl.isJumpingToLatest, !isExpandingHistory else { return }
+                    if hasHiddenEarlier {
+                        expandEarlierRows(totalCount: totalRowCount, contentHeight: contentHeight, normalizedY: normalizedY)
+                    } else if ChatPaginationLogic.shouldTriggerServerLoadOlder(
+                        supportsPagination: hub.serverSupportsMessagePagination,
+                        hasHiddenEarlierLocally: false,
+                        window: messageWindow
+                    ) {
+                        loadOlderFromServer(contentHeight: contentHeight, normalizedY: normalizedY)
+                    }
+                },
+                onNearBottom: {
+                    guard !scrollCtl.isJumpingToLatest,
+                          ChatPaginationLogic.shouldTriggerServerLoadNewer(
+                              supportsPagination: hub.serverSupportsMessagePagination,
+                              window: messageWindow
+                          ) else { return }
+                    loadNewerFromServer()
                 },
                 isProgrammaticSettling: { Date() < scrollCtl.suppressAwayUntil },
                 isKeyboardSettling: { scrollCtl.isKeyboardSettling }
             )
         )
         .overlay(alignment: .bottom) {
+            let showJumpLatest = awayFromBottom || isDetachedHistoryWindow
             HStack(spacing: 0) {
                 Spacer(minLength: 0)
-                if awayFromBottom {
+                if showJumpLatest {
                     ChatJumpToLatestButton(newCount: newMessageCount) { jumpToLatest() }.transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.85)).combined(with: .move(edge: .bottom)))
                 }
-            }.frame(maxWidth: ChatThreadMetrics.maxContentWidth).padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)).padding(.bottom, 10).frame(maxWidth: .infinity).allowsHitTesting(awayFromBottom)
+            }.frame(maxWidth: ChatThreadMetrics.maxContentWidth).padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)).padding(.bottom, 10).frame(maxWidth: .infinity).allowsHitTesting(showJumpLatest)
         }.hubFloatingComposerBar(fadeColor: composerFade) { bottomComposerDock(pal) }
     }
     private func applyCoreScrollObservers<V: View>(to view: V, proxy: ScrollViewProxy) -> some View {
@@ -647,8 +733,19 @@ struct ChatView: View {
                 guard let jump else { return }
                 scrollToSearchTarget(jump.entryId, proxy: proxy)
             }
+            .onChange(of: unreadScrollJump) { _, jump in
+                guard let jump else { return }
+                scrollToUnreadDivider(entryId: jump.entryId, proxy: proxy)
+            }
             .onAppear {
                 scrollCtl.syncBaselineIds = Self.messageIdSet(in: list)
+                if applyPendingChatJumpIfNeeded() {
+                    return
+                }
+                if let pendingJump = searchJump {
+                    scrollToSearchTarget(pendingJump.entryId, proxy: proxy)
+                    return
+                }
                 if let req = router.pendingChatScroll, req.botId == botId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
@@ -663,10 +760,19 @@ struct ChatView: View {
                     scrollCtl.hasUserScrolledAway = true
                     scrollCtl.pendingRestoreY = saved.normalizedY
                     scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.35)
-                } else if !list.isEmpty { performInitialBottomScroll() }
+                } else if !list.isEmpty {
+                    if !resolveUnreadDividerOnEntryIfNeeded() {
+                        performInitialBottomScroll()
+                    }
+                } else if hub.botReadStates[botId]?.manualUnread == true {
+                    hub.scheduleMarkBotRead(botId)
+                }
+            }
+            .onChange(of: router.pendingChatJump) { _, _ in
+                _ = applyPendingChatJumpIfNeeded()
             }
             .onDisappear {
-                if !inDesktopSidebar && scrollCtl.didInitialScroll {
+                if !inDesktopSidebar && scrollCtl.didInitialScroll && !isDetachedHistoryWindow {
                     router.savedChatScrollStates[botId] = SavedChatScrollState(
                         normalizedY: scrollCtl.lastNormalizedY,
                         pinnedToBottom: scrollCtl.isPinnedToBottom,
@@ -676,16 +782,27 @@ struct ChatView: View {
                 scrollCtl.cancelAllTasks()
                 expandResetTask?.cancel()
                 expandResetTask = nil; isExpandingHistory = false
+                serverPageTask?.cancel(); serverPageTask = nil
+                jumpAroundTask?.cancel(); jumpAroundTask = nil
+                unreadAutoMarkTask?.cancel(); unreadAutoMarkTask = nil
                 scrollCtl.suppressAwayUntil = .distantPast
+            }.onChange(of: router.pendingChatJump) { _, _ in
+                _ = applyPendingChatJumpIfNeeded()
             }.onChange(of: router.pendingChatScroll) { _, _ in applyPendingChatScroll() }.onChange(of: userSendSeq) { _, _ in requestScrollToBottom(animated: true, force: true, settleAfterAnimation: true) }.onChange(of: listTailKey) { oldKey, _ in
+                if applyPendingChatJumpIfNeeded() { return }
                 if let req = router.pendingChatScroll, req.botId == botId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
-                } else if !scrollCtl.didInitialScroll && !list.isEmpty { performInitialBottomScroll() } else if !list.isEmpty {
+                } else if !scrollCtl.didInitialScroll && !list.isEmpty {
+                    if !resolveUnreadDividerOnEntryIfNeeded() {
+                        performInitialBottomScroll()
+                    }
+                } else if !list.isEmpty && !isDetachedHistoryWindow {
                     let oldLastId = oldKey.lastId; let curLastId = list.last?.id ?? ""; let userMsg = !curLastId.isEmpty && curLastId != oldLastId && list.last?.role == "user"
                     if userMsg {
                         scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false
                         setAwayFromBottom(false)
+                        hub.setChatAtBottom(botId, atBottom: true)
                         scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.6)
                     }
                     requestScrollToBottom(animated: userMsg, force: userMsg, settleAfterAnimation: userMsg)
@@ -694,18 +811,25 @@ struct ChatView: View {
                 guard nextSeq > 0, !list.isEmpty else { return }
                 let firstNewId = ChatSearchLogic.firstSyncedNewMessageId(baseline: scrollCtl.syncBaselineIds, messages: list)
                 scrollCtl.syncBaselineIds = Self.messageIdSet(in: list)
+                if applyPendingChatJumpIfNeeded() { return }
                 if let req = router.pendingChatScroll, req.botId == botId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
                     return
                 }
-                guard ChatSearchLogic.shouldFollowHistorySync(hasUserScrolledAway: scrollCtl.hasUserScrolledAway, hasTopScrollRequest: hasTopPendingScroll, isSearchingJump: searchJump != nil) else { return }
+                if !unreadDividerResolved && resolveUnreadDividerOnEntryIfNeeded() {
+                    return
+                }
+                guard !isDetachedHistoryWindow, ChatSearchLogic.shouldFollowHistorySync(hasUserScrolledAway: scrollCtl.hasUserScrolledAway, hasTopScrollRequest: hasTopPendingScroll, isSearchingJump: searchJump != nil) else { return }
                 if let firstNewId {
                     snapToFirstNewAfterSync(firstNewId, proxy: proxy)
                 } else {
                     snapToLatestAfterSync()
                 }
-            }.onChange(of: list.last.map { TailBodyKey(id: $0.id, utf8Count: $0.body.utf8.count) }) { _, _ in requestScrollToBottom(animated: false, force: false) }
+            }.onChange(of: list.last.map { TailBodyKey(id: $0.id, utf8Count: $0.body.utf8.count) }) { _, _ in
+                guard !isDetachedHistoryWindow else { return }
+                requestScrollToBottom(animated: false, force: false)
+            }
     }
     private func applyLiveScrollObservers<V: View>(to view: V) -> some View {
         view
@@ -723,6 +847,9 @@ struct ChatView: View {
                 scrollCtl.cancelAllTasks()
                 scrollCtl.pendingRestoreY = nil
                 scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false; scrollCtl.didInitialScroll = false; scrollCtl.suppressAwayUntil = .distantPast; scrollCtl.syncBaselineIds = Self.messageIdSet(in: list)
+                if applyPendingChatJumpIfNeeded() {
+                    return
+                }
                 if let req = router.pendingChatScroll, req.botId == nextBotId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
@@ -737,7 +864,13 @@ struct ChatView: View {
                     scrollCtl.hasUserScrolledAway = true
                     scrollCtl.pendingRestoreY = saved.normalizedY
                     scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.35)
-                } else if !list.isEmpty { performInitialBottomScroll() }
+                } else if !list.isEmpty {
+                    if !resolveUnreadDividerOnEntryIfNeeded() {
+                        performInitialBottomScroll()
+                    }
+                } else if hub.botReadStates[nextBotId]?.manualUnread == true {
+                    hub.scheduleMarkBotRead(nextBotId)
+                }
             }
     }
     private func timelineRowView(_ row: CachedTimelineRow, pal: BotPalette, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, userMsgStatuses: [String: UserMessageDeliveryStatus], showDeliveryStatus: Bool, lang: String, uiMode: ResolvedUIMode, showCtxStats: Bool) -> some View {
@@ -831,6 +964,8 @@ struct ChatView: View {
     }
     private func performInitialBottomScroll() {
         guard !scrollCtl.didInitialScroll else { return }; scrollCtl.didInitialScroll = true; scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false
+        hub.setChatAtBottom(botId, atBottom: !isDetachedHistoryWindow)
+        if !isDetachedHistoryWindow { hub.scheduleMarkBotRead(botId) }
         if scrollCtl.syncBaselineIds.isEmpty && !list.isEmpty { scrollCtl.syncBaselineIds = Self.messageIdSet(in: list) }
         setAwayFromBottom(false)
         scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.35)
@@ -842,6 +977,127 @@ struct ChatView: View {
             await Task.yield(); guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
             emitScrollEdge(.bottom, animated: false, force: sidebar)
         }
+    }
+    private var unreadDividerRow: some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(p.s2).frame(height: 0.5)
+            Text(hub.loc("unreadDividerLabel"))
+                .font(AppFont.font(.caption, weight: .medium))
+                .foregroundStyle(p.text2)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            Rectangle().fill(p.s2).frame(height: 0.5)
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat.unread.divider")
+    }
+    @discardableResult
+    private func resolveUnreadDividerOnEntryIfNeeded() -> Bool {
+        guard !unreadDividerResolved else { return unreadDividerMsgId != nil }
+        guard hub.serverSupportsReadSync else {
+            unreadDividerResolved = true
+            return false
+        }
+        let readState = hub.botReadStates[botId]
+        guard let readState, readState.unreadCount > 0 || readState.manualUnread else {
+            if !list.isEmpty { unreadDividerResolved = true }
+            return false
+        }
+        guard !list.isEmpty else { return false }
+        unreadDividerResolved = true
+        if let divMsgId = ChatUnreadLogic.resolveEntryUnreadDividerId(readState: readState, messages: list) {
+            unreadDividerMsgId = divMsgId
+            let entries = timelineEntries
+            let targetEntryId = timelineEntryId(forMessage: divMsgId)
+            if let idx = entries.firstIndex(where: { $0.id == targetEntryId }) {
+                let needed = ChatTimelineWindow.limitCovering(index: idx, totalCount: entries.count, currentLimit: visibleRowLimit, buffer: 4)
+                if visibleRowLimit < needed { visibleRowLimit = needed }
+                scrollCtl.didInitialScroll = true
+                scrollCtl.isPinnedToBottom = false
+                scrollCtl.hasUserScrolledAway = false
+                scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.6)
+                hub.setChatAtBottom(botId, atBottom: false)
+                unreadScrollJump = SearchJump(seq: (unreadScrollJump?.seq ?? 0) + 1, entryId: "unread-divider")
+                let remainingCount = entries.count - idx
+                scheduleShortUnreadAutoMarkReadIfVisible(remainingEntries: remainingCount)
+                return true
+            }
+        }
+        if readState.unreadCount > 0,
+           let firstUnread = readState.firstUnreadMsgId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !firstUnread.isEmpty,
+           hub.serverSupportsMessagePagination {
+            unreadDividerMsgId = firstUnread
+            scrollCtl.didInitialScroll = true
+            scrollCtl.isPinnedToBottom = false
+            scrollCtl.hasUserScrolledAway = true
+            hub.setChatAtBottom(botId, atBottom: false)
+            let targetBot = botId
+            jumpAroundTask?.cancel()
+            jumpAroundTask = Task { @MainActor in
+                let found = await hub.loadMessagesAround(targetBot, messageId: firstUnread)
+                guard !Task.isCancelled, botId == targetBot else { return }
+                if found {
+                    visibleRowLimit = max(visibleRowLimit, timelineEntries.count + 10)
+                    try? await Task.sleep(for: .milliseconds(60))
+                    guard !Task.isCancelled, botId == targetBot else { return }
+                    unreadScrollJump = SearchJump(seq: (unreadScrollJump?.seq ?? 0) + 1, entryId: "unread-divider")
+                } else {
+                    unreadDividerMsgId = nil
+                    scrollCtl.didInitialScroll = false
+                    performInitialBottomScroll()
+                }
+            }
+            return true
+        }
+        hub.scheduleMarkBotRead(botId)
+        return false
+    }
+    private func scheduleShortUnreadAutoMarkReadIfVisible(remainingEntries: Int) {
+        unreadAutoMarkTask?.cancel()
+        let targetBot = botId
+        unreadAutoMarkTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(480))
+            guard !Task.isCancelled, botId == targetBot, !isDetachedHistoryWindow else { return }
+            let fitsViewport = scrollCtl.lastContainerHeight > 0 && scrollCtl.lastContentHeight <= scrollCtl.lastContainerHeight + 40
+            if scrollCtl.isPinnedToBottom || fitsViewport || (!awayFromBottom && remainingEntries <= 4) {
+                hub.setChatAtBottom(targetBot, atBottom: true)
+                hub.scheduleMarkBotRead(targetBot)
+            }
+        }
+    }
+    private func scrollToUnreadDivider(entryId: String, proxy: ScrollViewProxy) {
+        scrollCtl.cancelAutoScroll()
+        scrollCtl.searchScrollTask?.cancel()
+        let targetBot = botId
+        scrollCtl.searchScrollTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, botId == targetBot, !scrollCtl.isUserScrolling else { return }
+            proxy.scrollTo(entryId, anchor: .top)
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled, botId == targetBot, !scrollCtl.isUserScrolling else { return }
+            proxy.scrollTo(entryId, anchor: .top)
+        }
+    }
+    private func resetDetachedWindowIfNeeded(for targetBot: String) {
+        guard hub.messageWindow(for: targetBot).isDetachedHistoryWindow else { return }
+        hub.messageWindowGen[targetBot] = (hub.messageWindowGen[targetBot] ?? 0) + 1
+        var win = hub.messageWindow(for: targetBot)
+        win.hasMoreAfter = false
+        win.isLoadingAfter = false
+        win.detachedNewMessageCount = 0
+        hub.messageWindows[targetBot] = win
+        hub.messageEtags.removeValue(forKey: targetBot)
+        hub.messageGapBots.insert(targetBot)
+        hub.syncedMessageBots.remove(targetBot)
+    }
+    @discardableResult
+    private func applyPendingChatJumpIfNeeded() -> Bool {
+        guard let req = router.pendingChatJump, req.botId == botId else { return false }
+        router.pendingChatJump = nil
+        jumpToMessageById(req.messageId)
+        return true
     }
     private func snapToLatestAfterSync() {
         scrollCtl.didInitialScroll = true; scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false
@@ -898,7 +1154,71 @@ struct ChatView: View {
     }
     private func resetHistoryWindow() {
         expandResetTask?.cancel()
-        expandResetTask = nil; if isExpandingHistory { isExpandingHistory = false }; if prependAnchor != nil { prependAnchor = nil }; if visibleRowLimit != ChatTimelineWindow.initialLimit { visibleRowLimit = ChatTimelineWindow.initialLimit }
+        expandResetTask = nil
+        serverPageTask?.cancel(); serverPageTask = nil
+        jumpAroundTask?.cancel(); jumpAroundTask = nil
+        unreadAutoMarkTask?.cancel(); unreadAutoMarkTask = nil
+        if isExpandingHistory { isExpandingHistory = false }; if prependAnchor != nil { prependAnchor = nil }; if visibleRowLimit != ChatTimelineWindow.initialLimit { visibleRowLimit = ChatTimelineWindow.initialLimit }
+    }
+    private func loadOlderFromServer(contentHeight: Double, normalizedY: Double) {
+        guard serverPageTask == nil else { return }
+        let targetBot = botId
+        isExpandingHistory = true
+        serverPageTask = Task { @MainActor in
+            defer { serverPageTask = nil }
+            let added = await hub.loadOlderMessages(targetBot)
+            guard !Task.isCancelled, botId == targetBot else {
+                isExpandingHistory = false
+                return
+            }
+            if added > 0 {
+                let prevH = scrollCtl.lastContentHeight > 0 ? scrollCtl.lastContentHeight : contentHeight
+                let prevY = scrollCtl.lastNormalizedY >= 0 ? scrollCtl.lastNormalizedY : normalizedY
+                prependAnchor = HubScrollPrependAnchor(seq: (prependAnchor?.seq ?? 0) + 1, prevContentHeight: prevH, prevNormalizedY: prevY)
+                visibleRowLimit += added
+                expandResetTask?.cancel()
+                expandResetTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(220))
+                    guard !Task.isCancelled, botId == targetBot else { return }
+                    isExpandingHistory = false
+                }
+            } else {
+                isExpandingHistory = false
+            }
+        }
+    }
+    private func loadOlderFromServerLegacy(anchorId: String, proxy: ScrollViewProxy) {
+        guard serverPageTask == nil else { return }
+        let targetBot = botId
+        isExpandingHistory = true
+        serverPageTask = Task { @MainActor in
+            defer { serverPageTask = nil }
+            let added = await hub.loadOlderMessages(targetBot)
+            guard !Task.isCancelled, botId == targetBot else {
+                isExpandingHistory = false
+                return
+            }
+            if added > 0 {
+                visibleRowLimit += added
+                await Task.yield()
+                guard !Task.isCancelled, botId == targetBot else { isExpandingHistory = false; return }
+                proxy.scrollTo(anchorId, anchor: .top)
+                try? await Task.sleep(for: .milliseconds(180))
+            }
+            isExpandingHistory = false
+        }
+    }
+    private func loadNewerFromServer() {
+        guard serverPageTask == nil else { return }
+        let targetBot = botId
+        serverPageTask = Task { @MainActor in
+            defer { serverPageTask = nil }
+            let added = await hub.loadNewerMessages(targetBot)
+            guard !Task.isCancelled, botId == targetBot else { return }
+            if added > 0 {
+                visibleRowLimit += added
+            }
+        }
     }
     private func expandEarlierRows(totalCount: Int, contentHeight: Double, normalizedY: Double) {
         let nextLimit = ChatTimelineWindow.expandedLimit(currentLimit: visibleRowLimit, totalCount: totalCount); guard nextLimit > visibleRowLimit else { return }; isExpandingHistory = true; prependAnchor = HubScrollPrependAnchor(seq: (prependAnchor?.seq ?? 0) + 1, prevContentHeight: contentHeight, prevNormalizedY: normalizedY); visibleRowLimit = nextLimit
@@ -965,38 +1285,78 @@ struct ChatView: View {
     }
     private func resetSearch() { if !searchQuery.isEmpty { searchQuery = "" }; if searchPresented { searchPresented = false }; if !searchHits.isEmpty { searchHits = [] }; if searchPhase != .idle { searchPhase = .idle }; if searchCurrent != -1 { searchCurrent = -1 }; if !searchResultsVisible { searchResultsVisible = true }; if flashEntryId != nil { flashEntryId = nil } }
     private func stepSearch(_ direction: ChatSearchLogic.Direction) {
-        let next = ChatSearchLogic.step(searchHits, loaded: searchLoadedIds, current: searchCurrent, direction: direction)
+        let next = ChatSearchLogic.step(searchHits, loaded: searchLoadedIds, current: searchCurrent, direction: direction, allowUnloadedJump: hub.serverSupportsMessagePagination)
         if next >= 0 { jumpToSearchHit(next) }
     }
     private func jumpToSearchHit(_ i: Int) {
-        guard searchHits.indices.contains(i) else { return }; let messageId = searchHits[i].messageId; guard searchLoadedIds.contains(messageId) else { return }; searchCurrent = i; searchResultsVisible = false
+        guard searchHits.indices.contains(i) else { return }
+        let hit = searchHits[i]
+        guard ChatSearchLogic.isHitJumpable(hit, loaded: searchLoadedIds, allowUnloadedJump: hub.serverSupportsMessagePagination) else { return }
+        searchCurrent = i; searchResultsVisible = false
         hubDismissKeyboard()
-        searchFeedbackSeq += 1; let entryId = timelineEntryId(forMessage: messageId); let allEntries = timelineEntries; var expandedWindow = false
-        if let entryIdx = allEntries.firstIndex(where: { $0.id == entryId }) {
-            let nextLimit = ChatTimelineWindow.limitCovering(index: entryIdx, totalCount: allEntries.count, currentLimit: visibleRowLimit)
-            if nextLimit > visibleRowLimit { visibleRowLimit = nextLimit; expandedWindow = true }
-        }
-        let needsExpand = list.contains(where: { $0.id == messageId && $0.role == "agent_reply" }) && !hub.expandedAgentReplyIds.contains(messageId); guard needsExpand || expandedWindow else { searchJump = SearchJump(seq: (searchJump?.seq ?? 0) + 1, entryId: entryId); return }
-        if needsExpand { hub.expandedAgentReplyIds.insert(messageId) }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(120))
-            searchJump = SearchJump(seq: (searchJump?.seq ?? 0) + 1, entryId: entryId)
-        }
+        searchFeedbackSeq += 1
+        jumpToMessageById(hit.messageId)
     }
     private func timelineEntryId(forMessage messageId: String) -> String { timelineSnapshot.entryIdByMessageId[messageId] ?? messageId }
     private func jumpToMessageById(_ targetId: String) {
         let entries = timelineEntries
-        guard let idx = entries.firstIndex(where: { entry in
+        if let idx = entries.firstIndex(where: { entry in
             switch entry {
             case let .message(m): return m.id == targetId
             case let .collab(_, _, items, _): return items.contains(where: { $0.id == targetId })
             }
-        }) else { return }
-        let targetEntry = entries[idx]
-        if case let .message(m) = targetEntry, m.role == "agent_reply" { hub.expandedAgentReplyIds.insert(m.id) }
-        let neededFromTail = entries.count - idx + 6
-        if visibleRowLimit < neededFromTail { visibleRowLimit = max(visibleRowLimit, neededFromTail) }
-        searchJump = SearchJump(seq: (searchJump?.seq ?? 0) + 1, entryId: targetEntry.id)
+        }) {
+            let targetEntry = entries[idx]
+            var needsDelay = false
+            if case let .message(m) = targetEntry, m.role == "agent_reply", !hub.expandedAgentReplyIds.contains(m.id) {
+                hub.expandedAgentReplyIds.insert(m.id)
+                needsDelay = true
+            }
+            let neededLimit = ChatTimelineWindow.limitCovering(index: idx, totalCount: entries.count, currentLimit: visibleRowLimit)
+            if visibleRowLimit < neededLimit {
+                visibleRowLimit = neededLimit
+                needsDelay = true
+            }
+            if needsDelay {
+                let targetBot = botId
+                let entryId = targetEntry.id
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(90))
+                    guard botId == targetBot else { return }
+                    searchJump = SearchJump(seq: (searchJump?.seq ?? 0) + 1, entryId: entryId)
+                }
+            } else {
+                searchJump = SearchJump(seq: (searchJump?.seq ?? 0) + 1, entryId: targetEntry.id)
+            }
+            return
+        }
+        guard hub.serverSupportsMessagePagination else {
+            hub.showToast(hub.loc("jumpTargetUnavailable"))
+            return
+        }
+        let targetBot = botId
+        scrollCtl.didInitialScroll = true
+        scrollCtl.isPinnedToBottom = false
+        scrollCtl.hasUserScrolledAway = true
+        hub.setChatAtBottom(targetBot, atBottom: false)
+        jumpAroundTask?.cancel()
+        jumpAroundTask = Task { @MainActor in
+            let found = await hub.loadMessagesAround(targetBot, messageId: targetId)
+            guard !Task.isCancelled, botId == targetBot else { return }
+            guard found else {
+                hub.showToast(hub.loc("jumpTargetUnavailable"))
+                return
+            }
+            let updatedEntries = timelineEntries
+            visibleRowLimit = max(visibleRowLimit, updatedEntries.count + 10)
+            if list.contains(where: { $0.id == targetId && $0.role == "agent_reply" }) {
+                hub.expandedAgentReplyIds.insert(targetId)
+            }
+            let entryId = timelineEntryId(forMessage: targetId)
+            try? await Task.sleep(for: .milliseconds(70))
+            guard !Task.isCancelled, botId == targetBot else { return }
+            searchJump = SearchJump(seq: (searchJump?.seq ?? 0) + 1, entryId: entryId)
+        }
     }
     private func scrollToSearchTarget(_ entryId: String, proxy: ScrollViewProxy) {
         scrollCtl.cancelAutoScroll()
@@ -1025,7 +1385,12 @@ struct ChatView: View {
             if flashSeq == seq { flashEntryId = nil }
         }
     }
-    private var newMessageCount: Int { ChatSearchLogic.newMessageCount(baseline: newSinceBaseline, messages: list, liveIds: hub.liveMessageIds[botId] ?? []) }
+    private var newMessageCount: Int {
+        if isDetachedHistoryWindow {
+            return max(messageWindow.detachedNewMessageCount, hub.unread[botId] ?? 0)
+        }
+        return ChatSearchLogic.newMessageCount(baseline: newSinceBaseline, messages: list, liveIds: hub.liveMessageIds[botId] ?? [])
+    }
     private func setAwayFromBottom(_ away: Bool) {
         guard away != awayFromBottom else { return }; newSinceBaseline = away ? Set(list.map(\.id)) : nil
         if reduceMotion { awayFromBottom = away } else {
@@ -1038,10 +1403,30 @@ struct ChatView: View {
         scrollCtl.searchScrollTask?.cancel()
         scrollCtl.searchScrollTask = nil
         scrollCtl.jumpSettleTask?.cancel()
+        jumpAroundTask?.cancel(); jumpAroundTask = nil
+        serverPageTask?.cancel(); serverPageTask = nil
+        let wasDetached = isDetachedHistoryWindow
         scrollCtl.isJumpingToLatest = true; scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false; jumpLatestFeedbackSeq += 1; let seq = jumpLatestFeedbackSeq; let targetBot = botId; newSinceBaseline = nil
         if reduceMotion { awayFromBottom = false } else {
             withAnimation(.easeOut(duration: 0.16)) { awayFromBottom = false }
         }
+        if wasDetached {
+            scrollCtl.jumpSettleTask = Task { @MainActor in
+                await hub.returnToLatestMessages(targetBot)
+                guard !Task.isCancelled, botId == targetBot, jumpLatestFeedbackSeq == seq else { return }
+                if visibleRowLimit > ChatTimelineWindow.initialLimit { visibleRowLimit = ChatTimelineWindow.initialLimit }
+                hub.setChatAtBottom(targetBot, atBottom: true)
+                hub.scheduleMarkBotRead(targetBot)
+                jumpToBottomSeq += 1
+                try? await Task.sleep(for: .milliseconds(260))
+                guard !Task.isCancelled, botId == targetBot, jumpLatestFeedbackSeq == seq else { return }
+                emitScrollEdge(.bottom, animated: false, force: true)
+                scrollCtl.isJumpingToLatest = false
+            }
+            return
+        }
+        hub.setChatAtBottom(targetBot, atBottom: true)
+        hub.scheduleMarkBotRead(targetBot)
         jumpToBottomSeq += 1
         scrollCtl.jumpSettleTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(360))
@@ -1243,7 +1628,6 @@ private struct ChatLiveTurnObserver: View {
             .frame(width: 0, height: 0).allowsHitTesting(false).onChange(of: ch.revision) { _, _ in onRevisionChange() }
     }
 }
-extension ChatMessage: ChatSearchMessage {}
 
 @MainActor
 private func resolveChatHeaderAvatarState(hub: HubStore, botId: String, bot: BotStatus?, suppressLiveMood: Bool = false) -> (busy: Bool, mood: PebbleMood?, subBusy: Int, subWait: Bool, hasLiveTurnSection: Bool) {

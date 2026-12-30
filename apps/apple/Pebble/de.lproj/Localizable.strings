@@ -1,1 +1,10 @@
 "Interrupt Task" = "Aufgabe abbrechen";
+"unreadDividerLabel" = "Ungelesene Nachrichten";
+"loadingOlderMessages" = "Ältere Nachrichten werden geladen…";
+"loadingNewerMessages" = "Neuere Nachrichten werden geladen…";
+"jumpTargetUnavailable" = "Ursprüngliche Nachricht ist nicht mehr verfügbar";
+"sidebarSearchPh" = "Bots oder Nachrichten suchen";
+"sidebarSearchSectionBots" = "Bots";
+"sidebarSearchSectionMessages" = "Nachrichten";
+"sidebarSearchLoading" = "Nachrichten werden durchsucht…";
+"sidebarSearchLoadMore" = "Mehr Ergebnisse laden";
