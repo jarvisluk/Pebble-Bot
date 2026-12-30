@@ -16,6 +16,7 @@ type RotateResult struct {
 	Rotated   bool   `json:"rotated"`
 	Deferred  bool   `json:"deferred"`
 	SessionID string `json:"sessionId,omitempty"`
+	Carryover string `json:"carryover,omitempty"`
 }
 
 func (h *Hub) ResetSession(botID string) (state.SessionRecord, bool, error) {
@@ -126,12 +127,17 @@ func (h *Hub) rotateSessionBeforeUserTurn(botID string, lane *botLane) (state.Ch
 }
 
 func (h *Hub) rotateSessionInternal(botID string, lane *botLane, handoffNote string, deferUntilTurnEnd, emitStatus bool) (*RotateResult, state.ChatMessage, error) {
-	note := strings.TrimSpace(handoffNote)
+	userNote := strings.TrimSpace(handoffNote)
 	if deferUntilTurnEnd && lane.busy.Load() {
-		lane.compact.setPendingRotate(note, "reset", 0)
+		lane.compact.setPendingRotate(userNote, "reset", 0)
 		rec, _ := h.store.Get(botID)
 		return &RotateResult{Deferred: true, SessionID: rec.ID}, state.ChatMessage{}, nil
 	}
+	h.lanesMu.RLock()
+	botSnap := lane.bot
+	h.lanesMu.RUnlock()
+	carryover := h.buildUnclosedDeliverablesCarryover(context.Background(), botSnap)
+	note := appendCarryoverToHandoffNote(userNote, carryover)
 	h.cancelIdleCompactTimer(lane, "session_rotated")
 	h.ClearComposerPrediction(botID)
 	lane.sessionGen.Add(1)
@@ -179,9 +185,9 @@ func (h *Hub) rotateSessionInternal(botID string, lane *botLane, handoffNote str
 		if emitStatus {
 			h.emitStatus(lane)
 		}
-		zzIf(note == "" && prev.TurnCount >= 3, func() { h.triggerSessionFlushAsync(botID, prev.ID, "session_rotate") })
+		zzIf(userNote == "" && prev.TurnCount >= 3, func() { h.triggerSessionFlushAsync(botID, prev.ID, "session_rotate") })
 	}
-	return &RotateResult{Rotated: existed, SessionID: prev.ID}, dividerMsg, nil
+	return &RotateResult{Rotated: existed, SessionID: prev.ID, Carryover: carryover}, dividerMsg, nil
 }
 func (h *Hub) privateBotIDsExcept(callerBotID string) []string {
 	if callerBotID == "" {

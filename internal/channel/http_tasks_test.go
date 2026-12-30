@@ -403,3 +403,60 @@ func TestHTTPSpawnTaskDownwardPermissionClampAndPrivateDeviceToken(t *testing.T)
 		}
 	}
 }
+
+func TestHTTPSpawnTaskDeliveryGuardrailAndOverride(t *testing.T) {
+	tmp := t.TempDir()
+	projDir := filepath.Join(tmp, "proj")
+	tbMust(t, os.MkdirAll(projDir, 0o755))
+	store, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), harness.NewRegistry()
+	reg.Register(&taskHTTPHarness{})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: "opencode", PermissionMode: config.PermissionModeAuto}},
+	}
+	tbMust(t, os.MkdirAll(cfg.Bots[0].Workspace, 0o755))
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-secret"})
+	defer srv.Shutdown(t.Context())
+	mux := srv.srv.Handler
+
+	doPost := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/bots/ops/tasks", strings.NewReader(body))
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer master-secret")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Writable workdir task with accidental receipt delivery -> upgraded to wake with deliveryGuardrail in response JSON.
+	payload1, _ := json.Marshal(map[string]any{
+		"prompt":   "fix bug",
+		"workdir":  projDir,
+		"delivery": "receipt",
+	})
+	rec1 := doPost(string(payload1))
+	tbLazyF(t, rec1.Code != http.StatusCreated, "spawn writable workdir receipt = %d %s", func() []any { return []any{rec1.Code, rec1.Body.String()} })
+	var tk1 state.BotTask
+	tbMust(t, json.Unmarshal(rec1.Body.Bytes(), &tk1))
+	tbFailIf(t, tk1.Delivery != state.TaskDeliveryWake || tk1.DeliveryGuardrail == nil || tk1.DeliveryGuardrail.RequestedDelivery != state.TaskDeliveryReceipt || tk1.DeliveryGuardrail.EffectiveDelivery != state.TaskDeliveryWake, "expected HTTP response delivery upgraded to wake with guardrail, got %+v", tk1)
+	_, _ = h.WaitTask(context.Background(), tk1.ID)
+
+	// 2. Same request with allowNonWake=true -> honors silent without guardrail.
+	payload2, _ := json.Marshal(map[string]any{
+		"prompt":       "silent override",
+		"workdir":      projDir,
+		"delivery":     "silent",
+		"allowNonWake": true,
+	})
+	rec2 := doPost(string(payload2))
+	tbLazyF(t, rec2.Code != http.StatusCreated, "spawn allowNonWake = %d %s", func() []any { return []any{rec2.Code, rec2.Body.String()} })
+	var tk2 state.BotTask
+	tbMust(t, json.Unmarshal(rec2.Body.Bytes(), &tk2))
+	tbFailIf(t, tk2.Delivery != state.TaskDeliverySilent || tk2.DeliveryGuardrail != nil, "expected allowNonWake=true to keep silent, got %+v", tk2)
+	_, _ = h.WaitTask(context.Background(), tk2.ID)
+}

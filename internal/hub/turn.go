@@ -760,10 +760,18 @@ func (h *Hub) buildTurnPromptForSessionWithMetrics(ctx context.Context, bot conf
 				if prev.LastError != "" {
 					details = append(details, fmt.Sprintf("lastError=%q", firstLineSummary(prev.LastError, 120)))
 				}
-				if handoffBlock := formatHandoffNoteBlock(prev.HandoffNote); len(recentMsgs) > 0 {
+				handoffBlock := formatHandoffNoteBlock(stripCarryoverBlock(prev.HandoffNote))
+				var carryoverBlock string
+				if prev.Status != "cleared" {
+					carryoverBlock = h.buildUnclosedDeliverablesCarryover(ctx, bot)
+				}
+				if len(recentMsgs) > 0 {
 					prefixParts = append(prefixParts, fmt.Sprintf("[System Note: New session started. Previous session %s (%s) is archived. Recent messages are seeded below; use search_history to search older history. Use recall_session if you need prior context.]", prev.ID, strings.Join(details, ", ")))
 					if handoffBlock != "" {
 						prefixParts = append(prefixParts, handoffBlock)
+					}
+					if carryoverBlock != "" {
+						prefixParts = append(prefixParts, carryoverBlock)
 					}
 					var anchorFirst *state.ChatMessage
 					totalBefore := 0
@@ -780,6 +788,9 @@ func (h *Hub) buildTurnPromptForSessionWithMetrics(ctx context.Context, bot conf
 					prefixParts = append(prefixParts, fmt.Sprintf("[System Note: New session started. Previous session %s (%s) is archived. Use search_history to search older history. Use recall_session if you need prior context.]", prev.ID, strings.Join(details, ", ")))
 					if handoffBlock != "" {
 						prefixParts = append(prefixParts, handoffBlock)
+					}
+					if carryoverBlock != "" {
+						prefixParts = append(prefixParts, carryoverBlock)
 					}
 				}
 				if prev.Status == "cache_rotated" || prev.Status == "harness_changed" || prev.Status == "model_switched" || prev.Status == "compacted" {

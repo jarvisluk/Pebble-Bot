@@ -87,6 +87,7 @@ pebble ripple close --id <rid> --cleanup-worktrees \
 
 - **End-to-End Delegation & Escalation**: Give workers complete end-to-end goals so they finish everything their tools can handle. Escalate credentials, screen blockers, or consequential/permission decisions to the user via `request_secret`, `request_takeover`, `send_card`, or a pending approval.
 - Always pass `--workdir <project-path>` (local) or `--project <projectId> [--device <nodeId>]` (synced/remote) when operating on an external project so edits run in isolated worktrees rather than the project root checkout.
+- Standalone dev/worktree/project sub-tasks default to and enforce `--delivery wake` (auto-upgrading accidental `receipt`/`silent` to `wake` unless `--allow-non-wake` is explicitly passed) so unlanded changes never get stranded.
 - Always inspect diffs (`pebble ripple diff` / `pebble task diff`) before landing, and escalate to an independent reviewer whenever changes touch core capabilities or overlap across parallel workers.
 - Retire members without `--force` by default (`409 worktree_unlanded_changes` protects unlanded work); pass `--force` only when intentionally discarding unlanded changes.
 - Always pass `--remove-worktree` on `land` when done, and close finished Ripples via `pebble ripple close --cleanup-worktrees`. Use `pebble worktree list` / `pebble worktree prune` for worktree hygiene.

@@ -566,6 +566,7 @@ type CheckpointSessionResult struct {
 	Deferred     bool                  `json:"deferred"`
 	Rotated      bool                  `json:"rotated"`
 	NewSessionID string                `json:"newSessionId,omitempty"`
+	Carryover    string                `json:"carryover,omitempty"`
 }
 
 // ContextStatusResult is returned by (*Hub).GetContextStatus.
@@ -1629,7 +1630,8 @@ func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess
 	if err != nil {
 		return state.CompactionBlock{}, err
 	}
-	handoffNote := formatCompactionHandoffNote(block)
+	carryover := h.buildUnclosedDeliverablesCarryover(context.Background(), bot)
+	handoffNote := appendCarryoverToHandoffNote(formatCompactionHandoffNote(block), carryover)
 	now := h.now().UTC()
 	nowStr := now.Format(time.RFC3339Nano)
 	lowGain := beforeTokens > 0 && (beforeTokens-block.TokenAfter)*100/beforeTokens < autoCompactMinReductionPct
@@ -2299,23 +2301,26 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 	if err != nil {
 		return nil, err
 	}
-	handoffNote := formatCompactionHandoffNote(block)
+	carryover := h.buildUnclosedDeliverablesCarryover(context.Background(), bot)
+	handoffNote := appendCarryoverToHandoffNote(formatCompactionHandoffNote(block), carryover)
 
 	if timing == "on_cold" {
 		lane.compact.setOnColdHandoff(handoffNote)
 		return &CheckpointSessionResult{
-			Block:    block,
-			Deferred: false,
-			Rotated:  false,
+			Block:     block,
+			Deferred:  false,
+			Rotated:   false,
+			Carryover: carryover,
 		}, nil
 	}
 
 	if timing == "after_turn" && lane.busy.Load() {
 		lane.compact.setPendingRotate(handoffNote, "compacted", gate.ContextTokens)
 		return &CheckpointSessionResult{
-			Block:    block,
-			Deferred: true,
-			Rotated:  false,
+			Block:     block,
+			Deferred:  true,
+			Rotated:   false,
+			Carryover: carryover,
 		}, nil
 	}
 
@@ -2357,9 +2362,10 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 	h.emitStatus(lane)
 
 	return &CheckpointSessionResult{
-		Block:    block,
-		Deferred: false,
-		Rotated:  existed,
+		Block:     block,
+		Deferred:  false,
+		Rotated:   existed,
+		Carryover: carryover,
 	}, nil
 }
 

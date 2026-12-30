@@ -612,6 +612,7 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 				archiveStatus = "compacted"
 				archiveHandoff = lane.compact.takeOnColdHandoff()
 			}
+			archiveHandoff = appendCarryoverToHandoffNote(archiveHandoff, h.buildUnclosedDeliverablesCarryover(ctx, bot))
 			if _, archived, _ := h.store.ArchiveSessionByID(prevSess.ID, archiveStatus, "", archiveHandoff); archived {
 				h.InvalidateBotStatusCache(bot.ID)
 				pt.rotatedPrevSessionID, pt.rotatedPrevTurns = prevSess.ID, prevSess.TurnCount
@@ -955,6 +956,11 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 	}
 	if pt.agentsInstructionsChanged {
 		volatileParts = append(volatileParts, "[Workspace rules updated: re-read changed AGENTS.md/CLAUDE.md before editing]")
+	}
+	if !pt.isSlashCmd && (pt.handoffKind == handoffSeed || (!pt.isFreshSession && pt.pendingColdReason == state.ColdReasonAutoCompacted)) {
+		if carryover := h.buildUnclosedDeliverablesCarryover(ctx, bot); carryover != "" {
+			volatileParts = append(volatileParts, carryover)
+		}
 	}
 	switch pt.handoffKind {
 	case handoffDelta:
@@ -2233,7 +2239,7 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 		if willArchive {
 			commitIn.ArchiveAfterTurn = true
 			commitIn.ArchiveStatus = rotateStatus
-			commitIn.ArchiveHandoffNote = handoff
+			commitIn.ArchiveHandoffNote = appendCarryoverToHandoffNote(handoff, h.buildUnclosedDeliverablesCarryover(context.Background(), bot))
 		}
 		if pt.trackInFlight {
 			commitIn.DeleteInFlightRunID = pt.runID

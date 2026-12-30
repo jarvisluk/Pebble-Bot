@@ -55,7 +55,7 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		fs := newSubFlagSet("task spawn", stderr, &co)
 		botID, title, prompt, promptFile, kind, device, workspaceID, projectID := fs.String("bot", "", "target bot ID (defaults to current bot)"), fs.String("title", "", "optional task title"), fs.String("prompt", "", "task prompt"), fs.String("prompt-file", "", "path to file containing prompt"), fs.String("kind", "", "task kind (worker|desktop)"), fs.String("device", "", "target device ID (default local)"), fs.String("workspace-id", "", "optional authorized workspace ID on a remote node"), fs.String("project", "", "optional synced project ID")
 		fromRef, branch, isolation, includeDirty, setupCmd, harnessName, model, permMode := fs.String("from-ref", "", "optional starting Git ref for worktree handoff (e.g. refs/nodes/<node>/heads/<branch>)"), fs.String("branch", "", "optional custom Git branch name for isolated worktree (defaults to pebble/<slug>-<id>)"), fs.String("isolation", "", "optional code isolation mode (current|worktree|temp_dir; external Git repos default to worktree)"), fs.Bool("include-dirty", false, "copy uncommitted main workspace changes into isolated worktree (default false: starts from clean HEAD)"), fs.String("setup-cmd", "", "optional shell command to bootstrap a fresh isolated worktree"), fs.String("harness", "", "optional harness override"), fs.String("model", "", "optional model override"), fs.String("permission-mode", "", "optional permission mode (auto|ask|plan)")
-		workdir, delivery := fs.String("workdir", "", "optional working directory"), fs.String("delivery", "", "delivery mode (wake|receipt|silent; default wake for worker)")
+		workdir, delivery, allowNonWake := fs.String("workdir", "", "optional working directory"), fs.String("delivery", "", "delivery mode (wake|receipt|silent; default wake; dev/worktree/project tasks enforce wake unless --allow-non-wake)"), fs.Bool("allow-non-wake", false, "explicitly allow receipt/silent delivery on dev/worktree/project tasks")
 		var dependsOn multiStringFlag
 		fs.Var(&dependsOn, "depends-on", "parent task ID dependency (repeatable or comma-separated)")
 		parentTask, timeout := fs.String("parent-task", "", "optional parent task ID"), fs.Int("timeout", 0, "optional timeout in seconds")
@@ -95,7 +95,7 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 				}
 			}
 		}
-		body, err := c.SpawnTask(ctx, pebbleapi.TaskSpawnRequest{BotID: *botID, Title: *title, Prompt: pText, Kind: *kind, DeviceID: *device, WorkspaceID: *workspaceID, ProjectID: *projectID, FromRef: *fromRef, Branch: *branch, Isolation: *isolation, IncludeDirty: includeDirtyPtr, SetupCmd: *setupCmd, Harness: *harnessName, Model: *model, PermissionMode: *permMode, Workdir: *workdir, Delivery: *delivery, DependsOn: deps, ParentTaskID: *parentTask, TimeoutSec: *timeout})
+		body, err := c.SpawnTask(ctx, pebbleapi.TaskSpawnRequest{BotID: *botID, Title: *title, Prompt: pText, Kind: *kind, DeviceID: *device, WorkspaceID: *workspaceID, ProjectID: *projectID, FromRef: *fromRef, Branch: *branch, Isolation: *isolation, IncludeDirty: includeDirtyPtr, SetupCmd: *setupCmd, Harness: *harnessName, Model: *model, PermissionMode: *permMode, Workdir: *workdir, Delivery: *delivery, AllowNonWake: *allowNonWake, DependsOn: deps, ParentTaskID: *parentTask, TimeoutSec: *timeout})
 		if err != nil {
 			return err
 		}
