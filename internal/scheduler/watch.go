@@ -254,7 +254,7 @@ func isWatchProbeExecFailure(res watchProbeResult) bool {
 	if res.ExitCode == 0 {
 		return false
 	}
-	if res.StartErr != "" || res.ExitCode == 127 || res.ExitCode == 126 {
+	if res.TimedOut || res.StartErr != "" || res.ExitCode == 127 || res.ExitCode == 126 {
 		return true
 	}
 	if res.Stdout != "" || res.Stderr == "" {
@@ -353,40 +353,54 @@ func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig,
 	startedAt, checkedAt := probeStarted.UTC().Format(state.FixedWidthUTCFormat), probeFinished.UTC().Format(state.FixedWidthUTCFormat)
 	prev, hasPrev := s.hub.GetRoutineWatchState(bot.ID, rid)
 	emptyHash := sha256Hex("")
-	recordSkipRun := func() *state.RoutineRun {
+	recordSkipRun := func(staleErrRun *state.RoutineRun) *state.RoutineRun {
+		recStartedAt, recFinishedAt := startedAt, checkedAt
+		if staleErrRun != nil {
+			if prevTS := state.NormalizeTimestampUTC(staleErrRun.StartedAt); prevTS != "" && prevTS > recStartedAt {
+				if parsed, parseErr := time.Parse(time.RFC3339Nano, prevTS); parseErr == nil {
+					bumped := parsed.Add(time.Millisecond).UTC().Format(state.FixedWidthUTCFormat)
+					recStartedAt = bumped
+					if recFinishedAt < bumped {
+						recFinishedAt = bumped
+					}
+				}
+			}
+		}
 		harnessUsed, modelUsed := s.resolveRoutineTarget(bot, sched)
-		recRun := state.RoutineRun{BotID: bot.ID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "silent", Delivery: sched.EffectiveMainDelivery(), Harness: harnessUsed, Model: modelUsed, DurationMs: probeDurMs, StartedAt: startedAt, FinishedAt: checkedAt}
+		recRun := state.RoutineRun{BotID: bot.ID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "silent", Delivery: sched.EffectiveMainDelivery(), Harness: harnessUsed, Model: modelUsed, DurationMs: probeDurMs, StartedAt: recStartedAt, FinishedAt: recFinishedAt}
 		if saved, recErr := s.hub.RecordRoutineRun(recRun); recErr == nil {
 			recRun = saved
 		}
 		s.hub.BroadcastRoutineRun(recRun)
+		s.hub.TriggerPostExecutionSync(bot.ID)
 		return &recRun
+	}
+	maybeRecordSkipRun := func() *state.RoutineRun {
+		if lastRun, ok := s.hub.LatestRoutineRun(bot.ID, rid); ok && lastRun.Status == "error" {
+			return recordSkipRun(&lastRun)
+		}
+		if trigger == "manual" {
+			return recordSkipRun(nil)
+		}
+		return nil
 	}
 	if probe.ExitCode == 0 && probe.Stdout == "" {
 		s.clearRoutineFailureState(bot.ID, rid)
 		if upErr := s.hub.UpsertRoutineWatchState(state.RoutineWatchState{BotID: bot.ID, RoutineID: rid, LastHash: emptyHash, LastExitCode: 0, LastCheckedAt: checkedAt, LastTriggeredAt: prev.LastTriggeredAt}); upErr != nil {
 			log.Printf("[scheduler] update watch state failed %s/%s: %v", bot.ID, rid, upErr)
 		}
-		var skippedRun *state.RoutineRun
-		if trigger == "manual" {
-			skippedRun = recordSkipRun()
-		} else if lastRun, ok := s.hub.LatestRoutineRun(bot.ID, rid); ok && lastRun.Status == "error" {
-			skippedRun = recordSkipRun()
-		}
+		skippedRun := maybeRecordSkipRun()
 		log.Printf("[scheduler] watch skip %s/%s (empty output, trigger=%s)", bot.ID, rid, trigger)
 		return watchOutcome{skip: true, skippedRun: skippedRun}, nil
 	}
 	if probe.ExitCode == 0 {
 		hash := sha256Hex(probe.Stdout)
 		if hasPrev && prev.LastExitCode == 0 && prev.LastHash == hash {
-			s.clearWatchFailureBackoff(bot.ID, rid)
+			s.clearRoutineFailureState(bot.ID, rid)
 			if upErr := s.hub.UpsertRoutineWatchState(state.RoutineWatchState{BotID: bot.ID, RoutineID: rid, LastHash: prev.LastHash, LastExitCode: prev.LastExitCode, LastCheckedAt: checkedAt, LastTriggeredAt: prev.LastTriggeredAt}); upErr != nil {
 				log.Printf("[scheduler] update watch state failed %s/%s: %v", bot.ID, rid, upErr)
 			}
-			var skippedRun *state.RoutineRun
-			if trigger == "manual" {
-				skippedRun = recordSkipRun()
-			}
+			skippedRun := maybeRecordSkipRun()
 			log.Printf("[scheduler] watch skip %s/%s (unchanged output, trigger=%s)", bot.ID, rid, trigger)
 			return watchOutcome{skip: true, skippedRun: skippedRun}, nil
 		}

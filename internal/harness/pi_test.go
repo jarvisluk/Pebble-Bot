@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1139,4 +1140,58 @@ func TestPiAppendSystemPromptTextOnly(t *testing.T) {
 	d2 := stringDigest(got2)
 	tbFailIf(t, d1 == d2, "expected content edit to change digest (%q)", d1)
 	tbFailIf(t, !strings.Contains(got2, "Guide v2"), "expected updated file text content in prompt, got %q", got2)
+}
+
+func TestPiFirstResponseTimeoutDiagnosticContextAndRedaction(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test")
+	}
+	t.Parallel()
+	dir := t.TempDir()
+
+	// Emit diagnostic stderr + secret value, then hang after prompt ack.
+	hangWithDiag := filepath.Join(dir, "fake-pi-hang-diag.sh")
+	tbMust(t, os.WriteFile(hangWithDiag, []byte(`#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{"sessionId":"pi-diag-1"}}\n' "$id"
+      ;;
+    *'"type":"get_commands"'*)
+      printf '{"type":"response","id":"%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
+      ;;
+    *'"type":"set_model"'*)
+      printf '{"type":"response","id":"%s","command":"set_model","success":true}\n' "$id"
+      ;;
+    *'"type":"prompt"'*)
+      printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
+      printf 'upstream dial tcp 100.119.227.117:3425: i/o timeout token=sk-supersecret-999999999999\n' >&2
+      sleep 10
+      ;;
+  esac
+done
+`), 0o755))
+
+	h := &PiHarness{binary: hangWithDiag, firstResponseTimeout: 150 * time.Millisecond}
+	defer h.Close()
+	_, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:           config.BotConfig{ID: "amber", Workspace: dir, Model: "openai/deepseek-v4.1-flash", TimeoutSec: 10},
+		Prompt:        "check",
+		Ephemeral:     true,
+		RedactSecrets: []string{"sk-supersecret-999999999999"},
+	})
+	tbFailIf(t, err == nil, "expected timeout error")
+	msg := err.Error()
+	tbFailIf(t, !strings.Contains(msg, "pi first-response timed out"), "missing base timeout message: %q", msg)
+	tbFailIf(t, !strings.Contains(msg, "phase=first_event"), "expected phase=first_event in %q", msg)
+	tbFailIf(t, !strings.Contains(msg, "model=openai/deepseek-v4.1-flash"), "expected model context in %q", msg)
+	tbFailIf(t, !strings.Contains(msg, "i/o timeout"), "expected stderr diagnostic clue in %q", msg)
+	tbFailIf(t, strings.Contains(msg, "sk-supersecret-999999999999"), "secret leaked into timeout error: %q", msg)
+
+	// Unit check for piFirstResponseTimeoutErr with lastErr + Bearer secret redaction.
+	err2 := piFirstResponseTimeoutErr("amber", 90*time.Second, "prompt_ack", "deepseek-v4.1-flash", "Authorization: Bearer secret-jwt-token-abcdef123456 upstream 504", "stderr dial failed", []string{"secret-jwt-token-abcdef123456"})
+	msg2 := err2.Error()
+	tbFailIf(t, !strings.Contains(msg2, "phase=prompt_ack") || !strings.Contains(msg2, "lastErr=") || !strings.Contains(msg2, "stderr=stderr dial failed"), "unexpected formatted error: %q", msg2)
+	tbFailIf(t, strings.Contains(msg2, "secret-jwt-token-abcdef123456"), "bearer secret leaked into error: %q", msg2)
 }

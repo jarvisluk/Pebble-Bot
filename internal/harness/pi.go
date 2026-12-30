@@ -2,12 +2,14 @@ package harness
 
 import (
 	"bot-hub/internal/config"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,8 +57,43 @@ func (h *PiHarness) effectiveFirstResponseTimeout(ctx context.Context) time.Dura
 	return d
 }
 
-func piFirstResponseTimeoutErr(botID string, d time.Duration) error {
-	return fmt.Errorf("pi first-response timed out after %s for bot %q (0 steps, 0 tool calls, 0 tokens)", d.Round(time.Millisecond), botID)
+func piFirstResponseTimeoutErr(botID string, d time.Duration, phase, model, lastErr, stderr string, redactSecrets []string) error {
+	cleanLast := redactACPLogText(strings.Join(strings.Fields(RedactString(lastErr, redactSecrets)), " "), 240)
+	cleanStderr := redactACPLogText(strings.Join(strings.Fields(RedactString(stderr, redactSecrets)), " "), 320)
+	var details []string
+	if phase = strings.TrimSpace(phase); phase != "" {
+		details = append(details, "phase="+phase)
+	}
+	if model = strings.TrimSpace(model); model != "" {
+		details = append(details, "model="+model)
+	}
+	if cleanLast != "" {
+		details = append(details, "lastErr="+cleanLast)
+	}
+	if cleanStderr != "" && (cleanLast == "" || !strings.Contains(cleanLast, cleanStderr)) {
+		details = append(details, "stderr="+cleanStderr)
+	}
+	base := fmt.Sprintf("pi first-response timed out after %s for bot %q (0 steps, 0 tool calls, 0 tokens)", d.Round(time.Millisecond), botID)
+	if len(details) == 0 {
+		return errors.New(base)
+	}
+	return fmt.Errorf("%s [%s]", base, strings.Join(details, "; "))
+}
+
+func logPiFirstResponseTimeoutDiagnostic(botID, sessionID, phase, model string, started time.Time, lastErr, stderr string, redactSecrets []string) {
+	elapsed := time.Since(started).Round(time.Millisecond)
+	cleanLast := redactACPLogText(strings.Join(strings.Fields(RedactString(lastErr, redactSecrets)), " "), 240)
+	cleanStderr := redactACPLogText(strings.Join(strings.Fields(RedactString(stderr, redactSecrets)), " "), 400)
+	switch {
+	case cleanLast != "" && cleanStderr != "":
+		log.Printf("[pi] first-response timeout bot=%q session=%q phase=%s model=%q elapsed=%s lastErr=%q stderr=%q", botID, sessionID, phase, model, elapsed, cleanLast, cleanStderr)
+	case cleanLast != "":
+		log.Printf("[pi] first-response timeout bot=%q session=%q phase=%s model=%q elapsed=%s lastErr=%q", botID, sessionID, phase, model, elapsed, cleanLast)
+	case cleanStderr != "":
+		log.Printf("[pi] first-response timeout bot=%q session=%q phase=%s model=%q elapsed=%s stderr=%q", botID, sessionID, phase, model, elapsed, cleanStderr)
+	default:
+		log.Printf("[pi] first-response timeout bot=%q session=%q phase=%s model=%q elapsed=%s", botID, sessionID, phase, model, elapsed)
+	}
 }
 type piProc struct {
 	*lineProc
@@ -1486,10 +1523,14 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			timing.applyTo(ctx, partial)
 			return finish(partial, "Command executed.", Usage{}, started), nil
 		}
+		timeoutModel := cmp.Or(strings.TrimSpace(p.model), strings.TrimSpace(bot.Model))
 		dropProc()
 		if promptTimedOut {
+			p.waitDone(200 * time.Millisecond)
+			stderrSnap := p.stderr.String()
+			logPiFirstResponseTimeoutDiagnostic(bot.ID, p.sessionID, "prompt_ack", timeoutModel, started, "", stderrSnap, opts.RedactSecrets)
 			timing.applyTo(ctx, partial)
-			return partial, piFirstResponseTimeoutErr(bot.ID, firstRespDur)
+			return partial, piFirstResponseTimeoutErr(bot.ID, firstRespDur, "prompt_ack", timeoutModel, "", stderrSnap, opts.RedactSecrets)
 		}
 		if ctx.Err() != nil {
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
@@ -1605,10 +1646,14 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		select {
 		case <-firstRespCh:
 			clearFirstRespTimer()
+			timeoutModel := cmp.Or(strings.TrimSpace(p.model), strings.TrimSpace(bot.Model))
 			partial.Text = lastNonEmptyText(texts)
 			dropProc()
+			p.waitDone(200 * time.Millisecond)
+			stderrSnap := p.stderr.String()
+			logPiFirstResponseTimeoutDiagnostic(bot.ID, p.sessionID, "first_event", timeoutModel, started, lastErr, stderrSnap, opts.RedactSecrets)
 			timing.applyTo(ctx, partial)
-			return partial, piFirstResponseTimeoutErr(bot.ID, firstRespDur)
+			return partial, piFirstResponseTimeoutErr(bot.ID, firstRespDur, "first_event", timeoutModel, lastErr, stderrSnap, opts.RedactSecrets)
 		case <-ctxDone(ctx, interrupted):
 			interrupted, steerCh = true, nil
 			failPendingSteers(ErrSteerTurnInactive)

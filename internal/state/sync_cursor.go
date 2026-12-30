@@ -876,6 +876,11 @@ const (
 		INSERT OR IGNORE INTO routine_runs(` + routineRunSelectCols + `)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
+	importRoutineClearStaleWatchSQL = `
+		UPDATE routine_watch_state
+		SET last_hash = '', last_exit_code = 0, last_checked_at = ?
+		WHERE bot_id = ? AND routine_id = ? AND last_exit_code != 0 AND last_checked_at < ?
+	`
 	importRoutineErrorAckUpsertSQL = `
 		INSERT INTO routine_error_acks(bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host)
 		VALUES (?, ?, ?, ?, ?, ?)
@@ -908,6 +913,7 @@ func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 		s.routineErrCache.bump()
 		s.latestRoutineRunCache.bump()
 		s.routineSlotDoneCache.bump()
+		s.routineWatchCache.bump()
 	}
 	return inserted, nil
 }
@@ -926,6 +932,11 @@ func (s *Store) importRoutineRunsTx(tx *sql.Tx, runs []RoutineRun) (int, error) 
 		return 0, err
 	}
 	defer insStmt.Close()
+	clearWatchStmt, err := tx.Prepare(importRoutineClearStaleWatchSQL)
+	if err != nil {
+		return 0, err
+	}
+	defer clearWatchStmt.Close()
 	inserted := 0
 	for _, r := range runs {
 		if strings.TrimSpace(r.ID) == "" || strings.TrimSpace(r.BotID) == "" {
@@ -939,12 +950,20 @@ func (s *Store) importRoutineRunsTx(tx *sql.Tx, runs []RoutineRun) (int, error) 
 				return 0, err
 			}
 		}
-		res, err := insStmt.Exec(r.ID, r.BotID, r.RoutineID, r.RoutineName, r.Trigger, r.Status, r.Delivery, r.Harness, r.Model, r.Output, r.Error, r.DurationMs, r.CostUSD, r.InputTokens, r.OutputTokens, NormalizeTimestampUTC(r.StartedAt), NormalizeTimestampUTC(r.FinishedAt), r.InjectedAt, r.SlotKey)
+		normStart, normFinish := NormalizeTimestampUTC(r.StartedAt), NormalizeTimestampUTC(r.FinishedAt)
+		res, err := insStmt.Exec(r.ID, r.BotID, r.RoutineID, r.RoutineName, r.Trigger, r.Status, r.Delivery, r.Harness, r.Model, r.Output, r.Error, r.DurationMs, r.CostUSD, r.InputTokens, r.OutputTokens, normStart, normFinish, r.InjectedAt, r.SlotKey)
 		if err != nil {
 			return 0, err
 		}
 		if n, err := res.RowsAffected(); err == nil && n > 0 {
 			inserted += int(n)
+			if (r.Status == "silent" || r.Status == "ok") && strings.TrimSpace(r.RoutineID) != "" && normStart != "" {
+				checkedAt := normFinish
+				if checkedAt < normStart {
+					checkedAt = normStart
+				}
+				_, _ = clearWatchStmt.Exec(checkedAt, r.BotID, r.RoutineID, normStart)
+			}
 		}
 	}
 	return inserted, nil
@@ -1135,6 +1154,7 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 	if out.RoutineRunsInserted > 0 {
 		s.latestRoutineRunCache.bump()
 		s.routineSlotDoneCache.bump()
+		s.routineWatchCache.bump()
 	}
 	if out.RoutineAcksSynced > 0 {
 		s.routineAckMapCache.bump()

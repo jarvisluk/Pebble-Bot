@@ -216,10 +216,15 @@ func TestWatchCommandSafeEnvTimeoutAndTruncation(t *testing.T) {
 	}
 	tbFailIf(t, strings.Contains(prompt, "leaked-") || strings.Contains(prompt, "cfg-master-token"), "master token leaked into watch command prompt:\n%s", prompt)
 	toSched, start := tbVal(h.CreateRoutine("ops", config.ScheduleConfig{ID: "timeout-watch", Name: "Timeout Watch", EveryMinutes: 5, WatchCommand: "sleep 10", WatchTimeoutSec: 1, Prompt: "check timeout"}))(t), time.Now()
-	tbMustf(t, tbDrop1(s.RunNow(context.Background(), "ops", toSched.ID)), "RunNow timeout-watch failed: %v")
+	callsBeforeTimeout := fh.callCount()
+	toRun, toErr := s.RunNow(context.Background(), "ops", toSched.ID)
 	tbDurLe(t, time.Since(start), 5*time.Second, "watch timeout took too long: %v")
-	if !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Error (exit=124)]") || !strings.Contains(fh.lastCall().Prompt, "timed out after 1s") {
-		t.Fatalf("expected timeout error in prompt, got:\n%s", fh.lastCall().Prompt)
+	tbFailIf(t, toErr == nil || toRun == nil || toRun.Status != "error", "expected watch timeout to fail fast with error run, got run=%+v err=%v", toRun, toErr)
+	if fh.callCount() != callsBeforeTimeout {
+		t.Fatalf("expected 0 LLM calls on watch timeout, got %d extra calls", fh.callCount()-callsBeforeTimeout)
+	}
+	if !strings.Contains(toRun.Error, "watch probe failed (exit 124)") || !strings.Contains(toRun.Error, "timed out after 1s") {
+		t.Fatalf("expected timeout error detail in run.Error, got:\n%s", toRun.Error)
 	}
 	big := strings.Repeat("a", maxWatchPromptBytes+4096)
 	if trunc := truncateWatchOutput(big, maxWatchPromptBytes); len(trunc) > maxWatchPromptBytes+32 || !strings.HasSuffix(trunc, "... (truncated)") {
@@ -721,4 +726,147 @@ func TestOutboundWebhookFailureNotifiesChatAndDeduplicates(t *testing.T) {
 		}
 	}
 	tbFailIf(t, errCards != 1, "expected 1 deduplicated chat error card for repeated webhook failure, got %d", errCards)
+}
+
+func TestWatchUnchangedOutputClearsStaleErrorAndCrossNodeClockSkew(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell test uses POSIX sh commands")
+	}
+	t.Parallel()
+	fh := &controllableRoutineHarness{reply: "initial fingerprint processed"}
+	h, store, _ := newControllableTestHub(t, fh, nil, "master-secret", false)
+	var syncCount atomic.Int32
+	h.SetPostExecutionSyncHook(func(botID string) {
+		if botID == "ops" {
+			syncCount.Add(1)
+		}
+	})
+	s := New(h)
+	now := time.Date(2026, 12, 30, 3, 15, 0, 0, time.UTC)
+	var nowMu sync.Mutex
+	s.nowFn = func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		now = now.Add(d)
+		return now
+	}
+	ws := h.Config().Bots[0].Workspace
+	probeFile := filepath.Join(ws, "fingerprint.txt")
+	tbMust(t, os.WriteFile(probeFile, []byte("digest-v1"), 0o644))
+	sched, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:              "ci-mail-watch",
+		Name:            "CI Mail Watch",
+		EveryMinutes:    10,
+		WatchCommand:    `cat fingerprint.txt`,
+		WatchTimeoutSec: 10,
+		Prompt:          "Process mail fingerprint.",
+		MainDelivery:    config.RoutineDeliveryReceipt,
+	})
+	tbMust(t, err)
+
+	// 1. Baseline healthy run establishes watch hash with exit=0.
+	run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", now, "interval")
+	tbFailIf(t, err != nil || run == nil || run.Status != "ok", "baseline run failed: run=%+v err=%v", run, err)
+	tbFailIf(t, fh.callCount() != 1, "expected 1 LLM call, got %d", fh.callCount())
+
+	// 2. Simulate standby peer syncing a stale error run with slightly future clock skew (+5s).
+	skewErrTS := now.Add(10*time.Minute + 5*time.Second).UTC().Format(state.FixedWidthUTCFormat)
+	_, err = store.ImportRoutineRuns([]state.RoutineRun{{
+		ID:          "tsk_standby_err_1",
+		BotID:       "ops",
+		RoutineID:   "ci-mail-watch",
+		RoutineName: "CI Mail Watch",
+		Trigger:     "schedule",
+		Status:      "error",
+		Delivery:    config.RoutineDeliveryReceipt,
+		Error:       "pi first-response timed out after 1m30s",
+		StartedAt:   skewErrTS,
+		FinishedAt:  skewErrTS,
+	}})
+	tbMust(t, err)
+	if sts, stErr := h.Status("ops"); stErr != nil || len(sts) != 1 || sts[0].RoutineErrorCount != 1 {
+		t.Fatalf("expected RoutineErrorCount=1 after synced peer error, got %+v err=%v", sts, stErr)
+	}
+	// Seed lastChatErrByJob to verify unchanged-output recovery clears it as well.
+	s.mu.Lock()
+	s.lastChatErrByJob[jobKey("ops", "ci-mail-watch")] = "pi first-response timed out after 1m30s"
+	s.mu.Unlock()
+
+	// 3. Next scheduled tick on primary: watch exits 0 with unchanged output -> must clear error with 0 LLM calls.
+	syncBefore := syncCount.Load()
+	tNext := advance(10 * time.Minute)
+	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", tNext, "interval")
+	tbFailIf(t, err != nil || run == nil || run.Status != "silent", "expected silent recovery run on unchanged output, got run=%+v err=%v", run, err)
+	tbFailIf(t, fh.callCount() != 1, "expected 0 extra LLM calls on unchanged-output recovery, got %d", fh.callCount())
+	tbFailIf(t, run.SlotKey != "", "expected empty SlotKey on recovery skip run so cross-node sync never drops it, got %q", run.SlotKey)
+	tbFailIf(t, syncCount.Load() <= syncBefore, "expected post-execution sync triggered after recovery skip run")
+	lastRun, ok := store.LatestRoutineRun("ops", "ci-mail-watch")
+	tbFailIf(t, !ok || lastRun.Status != "silent" || lastRun.StartedAt <= skewErrTS, "expected LatestRoutineRun to be silent and sort after skewed error %q, got ok=%v run=%+v", skewErrTS, ok, lastRun)
+	if sts, stErr := h.Status("ops"); stErr != nil || len(sts) != 1 || sts[0].RoutineErrorCount != 0 {
+		t.Fatalf("expected RoutineErrorCount=0 after unchanged-output recovery, got %+v err=%v", sts, stErr)
+	}
+	s.mu.Lock()
+	_, stillHasChatErr := s.lastChatErrByJob[jobKey("ops", "ci-mail-watch")]
+	s.mu.Unlock()
+	tbFailIf(t, stillHasChatErr, "expected unchanged-output recovery to clear lastChatErrByJob")
+
+	// 4. Subsequent steady-state unchanged skip must NOT write extra routine_runs rows.
+	runsBefore, _ := store.ListRoutineRuns("ops", "ci-mail-watch", 20)
+	tSteady := advance(10 * time.Minute)
+	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", tSteady, "interval")
+	tbFailIf(t, err != nil || run != nil, "expected steady-state unchanged skip to return nil run, got run=%+v err=%v", run, err)
+	runsAfter, _ := store.ListRoutineRuns("ops", "ci-mail-watch", 20)
+	tbFailIf(t, len(runsAfter) != len(runsBefore), "steady-state unchanged skip should not add rows: before=%d after=%d", len(runsBefore), len(runsAfter))
+}
+
+func TestWatchTimeoutFailsFastDeduplicatesAndRecoversOnSchedule(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell test uses POSIX sh commands")
+	}
+	t.Parallel()
+	fh := &controllableRoutineHarness{reply: "unexpected llm call"}
+	h, store, _ := newControllableTestHub(t, fh, nil, "master-secret", false)
+	s := New(h)
+	now := time.Date(2026, 12, 30, 4, 0, 0, 0, time.UTC)
+	s.nowFn = func() time.Time { return now }
+	ws := h.Config().Bots[0].Workspace
+	flagFile := filepath.Join(ws, "hang.flag")
+	tbMust(t, os.WriteFile(flagFile, []byte("1"), 0o644))
+	sched, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:              "hang-watch",
+		Name:            "Hang Watch",
+		EveryMinutes:    5,
+		WatchCommand:    `if [ -f hang.flag ]; then sleep 10; fi`,
+		WatchTimeoutSec: 1,
+		Prompt:          "Investigate hang.",
+		MainDelivery:    config.RoutineDeliveryReceipt,
+	})
+	tbMust(t, err)
+
+	// Tick 1: watch times out -> fail fast with 0 LLM calls, record error.
+	run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", now, "interval")
+	tbFailIf(t, err == nil || run == nil || run.Status != "error", "expected error run on scheduled watch timeout, got run=%+v err=%v", run, err)
+	tbFailIf(t, fh.callCount() != 0, "expected 0 LLM calls on scheduled watch timeout, got %d", fh.callCount())
+	tbFailIf(t, !strings.Contains(run.Error, "watch probe failed (exit 124)"), "unexpected error: %q", run.Error)
+
+	// Tick 2: identical repeated timeout -> deduplicated, still 0 LLM calls.
+	now = now.Add(5 * time.Minute)
+	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", now, "interval")
+	tbFailIf(t, err != nil || run != nil || fh.callCount() != 0, "expected repeated identical timeout to deduplicate with 0 LLM calls, got run=%+v err=%v calls=%d", run, err, fh.callCount())
+
+	// Tick 3: network recovers -> empty output exit 0 clears error with 0 LLM calls.
+	tbMust(t, os.Remove(flagFile))
+	now = now.Add(5 * time.Minute)
+	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", now, "interval")
+	tbFailIf(t, err != nil || run == nil || run.Status != "silent" || fh.callCount() != 0, "expected silent recovery after timeout clears, got run=%+v err=%v calls=%d", run, err, fh.callCount())
+	wsState, ok := store.GetRoutineWatchState("ops", "hang-watch")
+	tbFailIf(t, !ok || wsState.LastExitCode != 0, "expected watch state exit=0 after recovery, got ok=%v state=%+v", ok, wsState)
+	if sts, stErr := h.Status("ops"); stErr != nil || len(sts) != 1 || sts[0].RoutineErrorCount != 0 {
+		t.Fatalf("expected RoutineErrorCount=0 after timeout recovery, got %+v err=%v", sts, stErr)
+	}
 }

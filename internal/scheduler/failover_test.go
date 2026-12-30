@@ -529,3 +529,78 @@ func TestMeshHardeningIntervalAlignmentOnDemandAndOnceRunningSlot(t *testing.T) 
 	tbFailIf(t, hub.IsNoReplyMarker("NO_REPLY please check this"), "unexpected match on non-marker text")
 }
 
+func TestStandbyIsolatedIslandBlocksTakeoverWithoutBreakingStandalone(t *testing.T) {
+	t.Parallel()
+	meshEnabled := true
+
+	// 1. Standalone node (no higher devices) must still run even if an island check would report isolated.
+	tmpStandalone := t.TempDir()
+	storeS, err := state.NewStore(filepath.Join(tmpStandalone, "sessions.json"))
+	tbMust(t, err)
+	regS := harness.NewRegistry()
+	regS.Register(&fakeSchedHarness{})
+	hubS := hub.New(&config.HubConfig{
+		ProjectRoot: tmpStandalone,
+		SharedDir:   filepath.Join(tmpStandalone, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmpStandalone, "sessions.json"),
+		Mesh:        &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"},
+		Node:        &config.NodeConfig{ID: "solo-host", Name: "Solo", PriorityTier: config.PeerPriorityPrimary, PriorityWeight: 1000},
+		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmpStandalone, "workspaces", "ops"), Harness: "fake"}},
+	}, storeS, nil, regS)
+	defer hubS.Close()
+	schedS := New(hubS)
+	schedS.SetStandbyIslandCheck(func(context.Context) (bool, string) { return true, "simulated offline" })
+	now := time.Date(2026, 12, 30, 3, 0, 0, 0, time.UTC)
+	schedS.nowFn = func() time.Time { return now }
+	autoSpec := config.ScheduleConfig{ID: "patrol", Name: "Patrol", EveryMinutes: 15, Prompt: "check", FailoverPolicy: config.RoutineFailoverAuto}
+	run, err := schedS.executeWithSlotKind(context.Background(), "ops", autoSpec, "schedule", "", now, "interval")
+	tbFailIf(t, err != nil || run == nil || run.Status != "ok", "standalone node must not be blocked by standby island guard, got run=%+v err=%v", run, err)
+
+	// 2. Configured standby with 0 online mesh peers and isolated island -> must abort takeover.
+	tmpB := t.TempDir()
+	storeB, err := state.NewStore(filepath.Join(tmpB, "sessions.json"))
+	tbMust(t, err)
+	regB := harness.NewRegistry()
+	regB.Register(&fakeSchedHarness{})
+	// Grab an immediately closed TCP port to simulate an unreachable WSS relay without external network calls.
+	closedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	deadRelayAddr := closedLn.Addr().String()
+	_ = closedLn.Close()
+	hubB := hub.New(&config.HubConfig{
+		ProjectRoot: tmpB,
+		SharedDir:   filepath.Join(tmpB, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmpB, "sessions.json"),
+		Mesh:        &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0", RelayAddr: "wss://" + deadRelayAddr + "/relay", DeviceOrder: []string{"predator-a0c1", "standby-mini"}},
+		Node:        &config.NodeConfig{ID: "standby-mini", Name: "Mac mini", PriorityTier: config.PeerPriorityPrimary, PriorityWeight: 999},
+		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmpB, "workspaces", "ops"), Harness: "fake"}},
+	}, storeB, nil, regB)
+	defer hubB.Close()
+	hubB.SetLocalBatteryHook(func() bool { return false })
+	_, err = hubB.SetMeshDeviceSchedule([]string{"predator-a0c1", hubB.HostID()}, nil)
+	tbMust(t, err)
+	schedB := New(hubB)
+	schedB.nowFn = func() time.Time { return now }
+	schedB.standbyWaitFn = func(context.Context, time.Duration) bool { return true }
+
+	run, err = schedB.executeWithSlotKind(context.Background(), "ops", autoSpec, "schedule", "", now, "interval")
+	tbFailIf(t, err != nil || run != nil, "isolated standby with unreachable relay must NOT take over auto routine, got run=%+v err=%v", run, err)
+
+	// 3. When relay IS reachable (primary truly crashed, standby has connectivity), standby takes over cleanly.
+	liveLn, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	defer liveLn.Close()
+	go func() {
+		for {
+			c, aErr := liveLn.Accept()
+			if aErr != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	hubB.Config().Mesh.RelayAddr = "wss://" + liveLn.Addr().String() + "/relay"
+	run, err = schedB.executeWithSlotKind(context.Background(), "ops", autoSpec, "schedule", "", now.Add(15*time.Minute), "interval")
+	tbFailIf(t, err != nil || run == nil || run.Status != "ok", "healthy standby with reachable relay must take over when primary is down, got run=%+v err=%v", run, err)
+}
+

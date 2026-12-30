@@ -33,6 +33,9 @@ func collectAgyACPLogTail(geminiDir string) string {
 	if tail := readNewestFileTail(filepath.Join(appDir, "log"), "acp-server-*.log", 16, 1200); tail != "" {
 		parts = append(parts, "log="+tail)
 	}
+	if cliTail := readNewestFileTail(filepath.Join(appDir, "log"), "cli-*.log", 16, 1200); cliTail != "" {
+		parts = append(parts, "cliLog="+cliTail)
+	}
 	if crash := readNewestFileTail(filepath.Join(appDir, "crashes"), "*.log", 8, 400); crash != "" {
 		parts = append(parts, "crash="+crash)
 	}
@@ -201,8 +204,11 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 	h.setACPSupported(bin, true)
 	ap.extraMCPServers = loadAgyHostACPServers(opts)
 	if _, err := ap.openSession(ctx, bot.Workspace, opts, true, "agy-acp", func(msg rpcMessage) { h.commands.captureNotification(bot.ID, msg) }); err != nil {
+		logTail := collectAgyACPLogTail(ap.geminiDir)
 		ap.kill()
-		return nil, err
+		ap.waitDone(200 * time.Millisecond)
+		stderr := ap.stderrDetail()
+		return nil, enrichACPOpenSessionError("agy acp", bot.ID, err, stderr, logTail, opts.RedactSecrets)
 	}
 	return ap, nil
 }
@@ -274,11 +280,14 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 		if p.envFP.Digest != curEnvFP.Digest {
 			p.extraMCPServers = loadAgyHostACPServers(opts)
 			if _, err := p.openSession(ctx, bot.Workspace, opts, true, "agy-acp", func(msg rpcMessage) { h.commands.captureNotification(bot.ID, msg) }); err != nil {
+				logTail := collectAgyACPLogTail(p.geminiDir)
 				dropProc()
+				p.waitDone(200 * time.Millisecond)
+				stderr := p.stderrDetail()
 				if ctx.Err() != nil {
 					return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 				}
-				return nil, false, fmt.Errorf("agy refresh session mcp for bot %q: %w", bot.ID, err)
+				return nil, false, fmt.Errorf("agy refresh session mcp for bot %q: %w", bot.ID, enrichACPOpenSessionError("agy acp", bot.ID, err, stderr, logTail, opts.RedactSecrets))
 			}
 			p.envFP = curEnvFP
 		}

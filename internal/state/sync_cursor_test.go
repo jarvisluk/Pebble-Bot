@@ -258,6 +258,71 @@ func TestSyncMessagesPreservesRotationAndCacheFields(t *testing.T) {
 	tbFailIf(t, err != nil || len(listed) != 1 || listed[0].Rotation == nil || listed[0].Rotation.ID != "rot-1" || listed[0].CacheReadTokens != 12000, "ListMessages lost rotation/cache fields after sync: %+v err=%v", listed, err)
 }
 
+func TestSyncRoutineRecoveryClearsWatchStateAndPreventsStaleErrorRegression(t *testing.T) {
+	t.Parallel()
+	primary, err := NewStore(filepath.Join(t.TempDir(), "primary.db"))
+	tbMust(t, err)
+	defer primary.Close()
+	standby, err := NewStore(filepath.Join(t.TempDir(), "standby.db"))
+	tbMust(t, err)
+	defer standby.Close()
+
+	tErr := "2026-12-30T03:01:00.000000000Z"
+	tRecover := "2026-12-30T03:30:00.000000000Z"
+
+	// Standby failed locally at 03:01 with watch exit=124 and error run.
+	tbMust(t, standby.UpsertRoutineWatchState(RoutineWatchState{
+		BotID:         "amber",
+		RoutineID:     "copytrade-transfer-watch",
+		LastHash:      "err-hash",
+		LastExitCode:  124,
+		LastCheckedAt: tErr,
+	}))
+	errRun, err := standby.RecordRoutineRun(RoutineRun{
+		ID:         "tsk_standby_err",
+		BotID:      "amber",
+		RoutineID:  "copytrade-transfer-watch",
+		Trigger:    "schedule",
+		Status:     "error",
+		Error:      "pi first-response timed out",
+		StartedAt:  tErr,
+		FinishedAt: tErr,
+		SlotKey:    "amber:copytrade-transfer-watch:interval:2026-12-30T03:00",
+	})
+	tbMust(t, err)
+	tbFailIf(t, standby.CountRoutineErrors("amber", []string{"copytrade-transfer-watch"}, []string{"copytrade-transfer-watch"}) != 1, "expected 1 error on standby before recovery")
+
+	// Primary records a newer silent recovery run at 03:30 (with empty SlotKey).
+	recRun, err := primary.RecordRoutineRun(RoutineRun{
+		ID:         "run_primary_recover",
+		BotID:      "amber",
+		RoutineID:  "copytrade-transfer-watch",
+		Trigger:    "schedule",
+		Status:     "silent",
+		StartedAt:  tRecover,
+		FinishedAt: tRecover,
+	})
+	tbMust(t, err)
+
+	// Case 1: Standby imports primary's recovery run via ImportSyncDelta -> clears stale watch error & run error.
+	res, err := standby.ImportSyncDelta(SyncDelta{RoutineRuns: []RoutineRun{recRun}})
+	tbMust(t, err)
+	tbFailIf(t, res.RoutineRunsInserted != 1, "expected 1 recovery run inserted, got %d", res.RoutineRunsInserted)
+	wsAfter, ok := standby.GetRoutineWatchState("amber", "copytrade-transfer-watch")
+	tbFailIf(t, !ok || wsAfter.LastExitCode != 0 || wsAfter.LastHash != "", "expected stale watch error cleared on standby after synced recovery, got ok=%v state=%+v", ok, wsAfter)
+	latestStandby, ok := standby.LatestRoutineRun("amber", "copytrade-transfer-watch")
+	tbFailIf(t, !ok || latestStandby.Status != "silent", "expected standby LatestRoutineRun=silent, got ok=%v run=%+v", ok, latestStandby)
+	tbFailIf(t, standby.CountRoutineErrors("amber", []string{"copytrade-transfer-watch"}, []string{"copytrade-transfer-watch"}) != 0, "expected 0 errors on standby after synced recovery")
+
+	// Case 2: Primary receives standby's OLDER 03:01 error run AFTER primary already has 03:30 silent run -> must NOT regress!
+	ins, err := primary.ImportRoutineRuns([]RoutineRun{errRun})
+	tbMust(t, err)
+	tbFailIf(t, ins != 1, "expected older error run stored in history, got ins=%d", ins)
+	latestPrimary, ok := primary.LatestRoutineRun("amber", "copytrade-transfer-watch")
+	tbFailIf(t, !ok || latestPrimary.Status != "silent" || latestPrimary.ID != recRun.ID, "older synced error must not override newer recovery run, got ok=%v run=%+v", ok, latestPrimary)
+	tbFailIf(t, primary.CountRoutineErrors("amber", []string{"copytrade-transfer-watch"}, []string{"copytrade-transfer-watch"}) != 0, "expected 0 errors on primary even after late arrival of older peer error")
+}
+
 func TestCrossNodeDuplicateClientMsgIDDedupOnImportAppendAndMigration(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "hub.db")

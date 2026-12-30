@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1595,5 +1596,134 @@ done
 		if raw, _ := os.ReadFile(rpcLog); strings.Contains(string(raw), "UNEXPECTED:") {
 			t.Fatalf("must not send unknown model ID when advertised availableModels excludes it:\n%s", raw)
 		}
+	})
+}
+
+func TestAgyACPOpenSessionNetworkAuthErrorVsRealAuthError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test")
+	}
+	t.Parallel()
+
+	t.Run("rewrites misleading -32000 Authentication required when agy cli log shows network EOF", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		script := filepath.Join(dir, "fake-agy-net-auth.sh")
+		body := `#!/bin/sh
+gemini_dir=""
+app_dir=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--gemini-dir" ]; then gemini_dir="$arg"; fi
+  if [ "$prev" = "--app-data-dir" ]; then app_dir="$arg"; fi
+  prev="$arg"
+done
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      if [ -n "$gemini_dir" ] && [ -n "$app_dir" ]; then
+        mkdir -p "$gemini_dir/$app_dir/log"
+        printf 'keyringAuth: loaded token, expired=true\ntoken refresh failed due to network error: Post "https://oauth2.googleapis.com/token": EOF (secret=top-secret-refresh-token-12345)\n' > "$gemini_dir/$app_dir/log/cli-20261230_023612.log"
+      fi
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Authentication required"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
+		h := NewAgyHarness()
+		h.binary, h.acpSupported = script, map[string]bool{script: true}
+		defer h.Close()
+
+		_, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:           config.BotConfig{ID: "forge", Workspace: dir, PermissionMode: config.PermissionModeAuto},
+			Prompt:        "check",
+			Ephemeral:     true,
+			RedactSecrets: []string{"top-secret-refresh-token-12345"},
+		})
+		tbFailIf(t, err == nil, "expected error")
+		msg := err.Error()
+		tbFailIf(t, !strings.Contains(msg, "network error during auth/token refresh"), "expected network auth error explanation, got %q", msg)
+		tbFailIf(t, !strings.Contains(msg, "oauth2.googleapis.com/token"), "expected underlying token refresh clue in %q", msg)
+		tbFailIf(t, strings.Contains(msg, "Authentication required"), "must not retain misleading Authentication required substring: %q", msg)
+		tbFailIf(t, strings.Contains(msg, "top-secret-refresh-token-12345"), "secret leaked into error: %q", msg)
+		ce := ClassifyError(err, "")
+		tbFailIf(t, ce.Kind != ErrorKindTransient || !ce.Retryable, "expected ErrorKindTransient (retryable=true), got %+v", ce)
+	})
+
+	t.Run("preserves ErrorKindAuthRequired when genuinely unauthenticated without network error", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		script := filepath.Join(dir, "fake-agy-real-auth.sh")
+		body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf 'no credentials stored in keyring\n' >&2
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Authentication required"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
+		h := NewAgyHarness()
+		h.binary, h.acpSupported = script, map[string]bool{script: true}
+		defer h.Close()
+
+		_, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "forge", Workspace: dir, PermissionMode: config.PermissionModeAuto},
+			Prompt:    "check",
+			Ephemeral: true,
+		})
+		tbFailIf(t, err == nil, "expected error")
+		msg := err.Error()
+		tbFailIf(t, !strings.Contains(msg, "Authentication required") || !strings.Contains(msg, "no credentials stored in keyring"), "expected auth error with stderr detail, got %q", msg)
+		ce := ClassifyError(err, "")
+		tbFailIf(t, ce.Kind != ErrorKindAuthRequired || ce.Retryable, "expected ErrorKindAuthRequired (retryable=false), got %+v", ce)
+	})
+
+	t.Run("generic ACP harness also enriches session/new network-masked auth error", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		script := filepath.Join(dir, "fake-acp-net-auth.sh")
+		body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf 'Post "https://auth.example.com/token": dial tcp 10.0.0.1:443: i/o timeout\n' >&2
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Authentication required"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
+		h := NewACPHarness(ACPOptions{Kind: "qoder", Label: "Qoder", Binaries: []string{script}})
+		defer h.Close()
+
+		_, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "forge", Workspace: dir, PermissionMode: config.PermissionModeAuto},
+			Prompt:    "check",
+			Ephemeral: true,
+		})
+		tbFailIf(t, err == nil, "expected error")
+		msg := err.Error()
+		tbFailIf(t, !strings.Contains(msg, "network error during auth/token refresh") || !strings.Contains(msg, "i/o timeout"), "expected enriched network auth error, got %q", msg)
+		ce := ClassifyError(err, "")
+		tbFailIf(t, ce.Kind != ErrorKindTransient || !ce.Retryable, "expected ErrorKindTransient, got %+v", ce)
 	})
 }

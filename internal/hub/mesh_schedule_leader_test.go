@@ -72,3 +72,19 @@ func TestMeshRoutineSlotRecordedInEventLog(t *testing.T) {
 	count, err := evLog.CountEvents(context.Background())
 	tbFailIf(t, err != nil || count == 0, "expected routine slot event persisted in eventlog, count=%d err=%v", count, err)
 }
+
+func TestMeshScheduleLeaderIsolatedStandbyVsStandaloneReason(t *testing.T) {
+	t.Parallel()
+	meshEnabled := true
+	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "standby-mini", Name: "Mac mini", PriorityTier: config.PeerPriorityPrimary, PriorityWeight: 999}
+		cfg.Mesh = &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"}
+	})
+	isLeader, _, reason := h.IsMeshScheduleLeader(context.Background())
+	tbFailIf(t, !isLeader || reason != "standalone", "standalone node should report reason=standalone, got leader=%v reason=%q", isLeader, reason)
+
+	selfID := h.selfCanonicalScheduleID()
+	tbMustf(t, tbDrop1(h.SetMeshDeviceSchedule([]string{"predator-a0c1", selfID}, nil)), "SetMeshDeviceSchedule: %v")
+	isLeader, _, reason = h.IsMeshScheduleLeader(context.Background())
+	tbFailIf(t, !isLeader || reason != MeshLeaderReasonIsolatedStandby, "standby with 0 online mesh peers should report %q, got leader=%v reason=%q", MeshLeaderReasonIsolatedStandby, isLeader, reason)
+}

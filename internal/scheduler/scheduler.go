@@ -75,6 +75,7 @@ type Scheduler struct {
 	nowFn                              func() time.Time
 	standbyGraceStep                   time.Duration
 	standbyWaitFn                      func(context.Context, time.Duration) bool
+	standbyIslandCheck                 func(context.Context) (bool, string)
 	webhookBackoffs, watchFailBackoffs []time.Duration
 }
 
@@ -94,6 +95,11 @@ func (s *Scheduler) SetPeerProbe(fn func(context.Context, string) bool) {
 func (s *Scheduler) SetTailscaleDialer(fn func(context.Context, string) (net.Conn, error)) {
 	s.probeMu.Lock()
 	s.tailscaleDial = fn
+	s.probeMu.Unlock()
+}
+func (s *Scheduler) SetStandbyIslandCheck(fn func(context.Context) (bool, string)) {
+	s.probeMu.Lock()
+	s.standbyIslandCheck = fn
 	s.probeMu.Unlock()
 }
 func (s *Scheduler) ElectionVetoReason() string {
@@ -1481,7 +1487,8 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 			return false
 		}
 		reqBins := combinedRoutineRequiresBins(bot, sched)
-		if isLeader, leaderID, reason := s.hub.IsMeshScheduleLeaderFor(ctx, hub.ScheduleLeaderOptions{RequiresBins: reqBins}); !isLeader {
+		isLeader, leaderID, reason := s.hub.IsMeshScheduleLeaderFor(ctx, hub.ScheduleLeaderOptions{RequiresBins: reqBins})
+		if !isLeader {
 			log.Printf("[scheduler] yielded %s to mesh leader %s (%s)", sched.EffectiveID(), leaderID, reason)
 			return false
 		}
@@ -1511,9 +1518,16 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 						return false
 					}
 				}
-				if isLeader, leaderID, reason := s.hub.IsMeshScheduleLeaderFor(ctx, hub.ScheduleLeaderOptions{RequiresBins: reqBins}); !isLeader {
+				isLeader, leaderID, reason = s.hub.IsMeshScheduleLeaderFor(ctx, hub.ScheduleLeaderOptions{RequiresBins: reqBins})
+				if !isLeader {
 					log.Printf("[scheduler] yielded %s after standby grace to mesh leader %s (%s)", sched.EffectiveID(), leaderID, reason)
 					return false
+				}
+				if reason == hub.MeshLeaderReasonIsolatedStandby || (pinnedFallback && reason == "standalone") {
+					if isolated, islandReason := s.checkStandbyIsolatedIsland(ctx, cfg); isolated {
+						log.Printf("[scheduler] standby skipped takeover for %s (isolated island: %s)", sched.EffectiveID(), islandReason)
+						return false
+					}
 				}
 				log.Printf("[scheduler] standby taking over %s after %s grace (higherPeers=%d)", sched.EffectiveID(), grace, higherCount)
 			}
@@ -1577,6 +1591,80 @@ func (s *Scheduler) waitStandbyGrace(ctx context.Context, d time.Duration) bool 
 	case <-ctx.Done():
 		return false
 	}
+}
+func parseRelayTCPProbeTarget(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || !strings.Contains(trimmed, "://") {
+		return "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	var defaultPort string
+	switch scheme {
+	case "https", "wss":
+		defaultPort = "443"
+	case "http", "ws":
+		defaultPort = "80"
+	default:
+		return "", false
+	}
+	host := strings.TrimSpace(u.Host)
+	if host == "" {
+		return "", false
+	}
+	if _, _, splitErr := net.SplitHostPort(host); splitErr != nil {
+		host = net.JoinHostPort(strings.Trim(host, "[]"), defaultPort)
+	}
+	return host, true
+}
+func isLoopbackListenAddr(listenAddr string) bool {
+	trimmed := strings.TrimSpace(listenAddr)
+	if trimmed == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		host = trimmed
+	}
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+func (s *Scheduler) checkStandbyIsolatedIsland(ctx context.Context, cfg *config.HubConfig) (bool, string) {
+	s.probeMu.Lock()
+	custom := s.standbyIslandCheck
+	s.probeMu.Unlock()
+	if custom != nil {
+		return custom(ctx)
+	}
+	if cfg == nil || cfg.Mesh == nil {
+		return false, ""
+	}
+	if relayAddr := cfg.Mesh.EffectiveRelayAddr(); relayAddr != "" {
+		if target, ok := parseRelayTCPProbeTarget(relayAddr); ok {
+			dctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			var d net.Dialer
+			conn, err := d.DialContext(dctx, "tcp", target)
+			if err != nil {
+				return true, fmt.Sprintf("mesh relay %s unreachable", target)
+			}
+			_ = conn.Close()
+			return false, ""
+		}
+	}
+	if !isLoopbackListenAddr(cfg.Mesh.ListenAddr) {
+		if len(mesh.CollectLANIPv4s()) == 0 && len(mesh.CollectPublicIPv6s()) == 0 {
+			return true, "no active non-loopback network interface"
+		}
+	}
+	return false, ""
 }
 func probeHealthz(ctx context.Context, peerURL string) bool {
 	return probeHealthzWithMeshStatus(ctx, peerURL, nil, nil).status == probeOK

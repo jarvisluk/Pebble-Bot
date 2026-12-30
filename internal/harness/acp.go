@@ -355,7 +355,9 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 	info, err := ap.openSession(ctx, bot.Workspace, opts, true, "acp", func(msg rpcMessage) { h.captureUpdateCommands(bot.ID, msg) })
 	if err != nil {
 		ap.kill()
-		return nil, err
+		ap.waitDone(200 * time.Millisecond)
+		stderr := ap.stderrDetail()
+		return nil, enrichACPOpenSessionError(h.opts.Kind+" acp", bot.ID, err, stderr, "", opts.RedactSecrets)
 	}
 	if len(h.commands.get(bot.ID)) == 0 && len(ap.agentCaps.InitAvailableCommands) > 0 {
 		h.commands.set(bot.ID, ap.agentCaps.InitAvailableCommands)
@@ -434,10 +436,12 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			if len(opts.MCPCommand) > 0 && !opts.isTextOnly() {
 				if _, err := p.openSession(ctx, bot.Workspace, opts, true, "acp", func(msg rpcMessage) { h.captureUpdateCommands(bot.ID, msg) }); err != nil {
 					dropProc()
+					p.waitDone(200 * time.Millisecond)
+					stderr := p.stderrDetail()
 					if ctx.Err() != nil {
 						return nil, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 					}
-					return nil, fmt.Errorf("%s refresh session mcp for bot %q: %w", h.opts.Kind, bot.ID, err)
+					return nil, fmt.Errorf("%s refresh session mcp for bot %q: %w", h.opts.Kind, bot.ID, enrichACPOpenSessionError(h.opts.Kind+" acp", bot.ID, err, stderr, "", opts.RedactSecrets))
 				}
 			}
 			p.envFP = curEnvFP

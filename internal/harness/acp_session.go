@@ -364,6 +364,86 @@ func (c *acpClient) stderrDetail() string {
 	}
 	return strings.TrimSpace(c.lineProc.stderr.String())
 }
+
+var acpNetworkErrorPatterns = [...]string{
+	"token refresh failed due to network error",
+	"network error",
+	"i/o timeout",
+	"dial tcp",
+	"connection refused",
+	"connection reset",
+	"no such host",
+	"network is unreachable",
+	"tls handshake",
+	"ssl_error_syscall",
+	"proxyconnect",
+	"unexpected eof",
+}
+
+func hasACPNetworkErrorSignal(lower string) bool {
+	for _, pat := range acpNetworkErrorPatterns {
+		if strings.Contains(lower, pat) {
+			return true
+		}
+	}
+	if idx := strings.Index(lower, ": eof"); idx >= 0 {
+		end := idx + len(": eof")
+		if end == len(lower) || !isWordByte(lower[end]) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractACPNetworkErrorClue(sources ...string) string {
+	for _, src := range sources {
+		if strings.TrimSpace(src) == "" {
+			continue
+		}
+		segments := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
+		for i := len(segments) - 1; i >= 0; i-- {
+			parts := strings.Split(segments[i], " | ")
+			for j := len(parts) - 1; j >= 0; j-- {
+				line := strings.TrimSpace(parts[j])
+				if line == "" {
+					continue
+				}
+				if hasACPNetworkErrorSignal(strings.ToLower(line)) {
+					return redactACPLogText(strings.Join(strings.Fields(line), " "), 240)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func enrichACPOpenSessionError(prefix, botID string, err error, stderr, extraLogTail string, redactSecrets []string) error {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrSessionResumeUnavailable) {
+		return err
+	}
+	prefix = cmp.Or(strings.TrimSpace(prefix), "acp")
+	cleanStderr := redactACPLogText(strings.Join(strings.Fields(RedactString(stderr, redactSecrets)), " "), 320)
+	cleanTail := redactACPLogText(RedactString(extraLogTail, redactSecrets), 1200)
+	if cleanStderr != "" || cleanTail != "" {
+		switch {
+		case cleanStderr != "" && cleanTail != "":
+			log.Printf("[%s] openSession failed bot=%q err=%q stderr=%q logTail=%q", prefix, botID, RedactString(err.Error(), redactSecrets), cleanStderr, cleanTail)
+		case cleanStderr != "":
+			log.Printf("[%s] openSession failed bot=%q err=%q stderr=%q", prefix, botID, RedactString(err.Error(), redactSecrets), cleanStderr)
+		default:
+			log.Printf("[%s] openSession failed bot=%q err=%q logTail=%q", prefix, botID, RedactString(err.Error(), redactSecrets), cleanTail)
+		}
+	}
+	if ClassifyError(err, "").Kind == ErrorKindAuthRequired {
+		if clue := extractACPNetworkErrorClue(cleanStderr, cleanTail); clue != "" {
+			return &acpNetworkAuthError{prefix: prefix, clue: clue, cause: err}
+		}
+	}
+	if cleanStderr != "" && !strings.Contains(err.Error(), cleanStderr) {
+		return fmt.Errorf("%w (stderr: %s)", err, cleanStderr)
+	}
+	return err
+}
 func newACPClient(lp *lineProc, workspace, logPrefix string, onInitLine func([]byte) error) *acpClient {
 	logPrefix = cmp.Or(logPrefix, "acp")
 	c := &acpClient{

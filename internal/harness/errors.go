@@ -464,6 +464,26 @@ type InterruptedAfterError struct {
 }
 
 func (e *InterruptedAfterError) Error() string { return e.Cause }
+
+type acpNetworkAuthError struct {
+	prefix string
+	clue   string
+	cause  error
+}
+
+func (e *acpNetworkAuthError) Error() string {
+	if e == nil {
+		return "network error during auth/token refresh"
+	}
+	prefix := strings.TrimSpace(e.prefix)
+	if prefix == "" {
+		prefix = "acp"
+	}
+	if clue := strings.TrimSpace(e.clue); clue != "" {
+		return fmt.Sprintf("%s session/new failed due to network error during auth/token refresh (check network/proxy; credentials may still be valid): %s", prefix, clue)
+	}
+	return fmt.Sprintf("%s session/new failed due to network error during auth/token refresh (check network/proxy; credentials may still be valid)", prefix)
+}
 func ClassifyError(err error, stderr string) ClassifiedError {
 	errMsg := ""
 	if err != nil {
@@ -488,6 +508,10 @@ func ClassifyError(err error, stderr string) ClassifiedError {
 	var rpcErr *acpRPCError
 	if errors.As(err, &rpcErr) && rpcErr.code == -32800 {
 		return ClassifiedError{Kind: ErrorKindCancelled, Message: msg, Retryable: false, Err: err}
+	}
+	var netAuthErr *acpNetworkAuthError
+	if errors.As(err, &netAuthErr) {
+		return ClassifiedError{Kind: ErrorKindTransient, Message: msg, Retryable: true, Err: err}
 	}
 	var stackBuf [512]byte
 	var combined []byte

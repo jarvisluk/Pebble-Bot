@@ -21,6 +21,7 @@ const (
 	MeshRoutineLeaseTTL               = 5 * time.Minute
 	LegacyMeshRoutineLeaseTTL         = 30 * time.Minute
 	MeshRoutineLeaseHeartbeatInterval = 90 * time.Second
+	MeshLeaderReasonIsolatedStandby   = "isolated standby (no online mesh peers)"
 )
 
 type meshRoutineSlotEvent struct {
@@ -273,6 +274,9 @@ func (h *Hub) IsMeshScheduleLeaderFor(ctx context.Context, opts ScheduleLeaderOp
 		return false, "", "local peer is client_only"
 	}
 	if remoteMeshCount == 0 || len(cands) <= 1 {
+		if h.MeshScheduleHigherDeviceCount() > 0 {
+			return true, selfID, MeshLeaderReasonIsolatedStandby
+		}
 		return true, selfID, "standalone"
 	}
 	sortCands()
