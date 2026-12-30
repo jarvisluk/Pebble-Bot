@@ -36,6 +36,7 @@ interface MessageRowProps {
   onToggleBubbleExpand?: (id: string) => void;
   hasStageTask: boolean;
   userStatus?: DurableUserMessageStatus;
+  showUserStatus?: boolean;
   onToggleReply: (id: string) => void;
   onPreviewImage: (media: MessageMedia) => void;
   onPreviewTextAttachment?: (media: MessageMedia) => void;
@@ -73,7 +74,7 @@ interface MessageRowProps {
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
   forwardedBotName?: string;
 }
-const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshClass, activeBotId, activeBotName, activeBotColor, showContextStats, resolvedUiMode, canUseTerminal, lang, isReplyOpen, isBubbleExpanded, onToggleBubbleExpand, hasStageTask, userStatus, onToggleReply, onPreviewImage, onPreviewTextAttachment, onReplyMessage, onForwardMessage, onRetryFailedMessage, onJumpToMessage, onOpenStageRef, onOpenDesktopTarget, bots, stageTask, stageRipple, tasks, takeovers, desktopTargets, nodes, selfDeviceName, taskToolMap, stageLiveTool, onInspectTask, onInspectRipple, onCloseRipple, onRespondCard, isLatestActiveAssistant, onSelectNextStep, settings, harnesses, models, modelNames, onLoadModels, forwardedBotName }) => {
+const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshClass, activeBotId, activeBotName, activeBotColor, showContextStats, resolvedUiMode, canUseTerminal, lang, isReplyOpen, isBubbleExpanded, onToggleBubbleExpand, hasStageTask, userStatus, showUserStatus = true, onToggleReply, onPreviewImage, onPreviewTextAttachment, onReplyMessage, onForwardMessage, onRetryFailedMessage, onJumpToMessage, onOpenStageRef, onOpenDesktopTarget, bots, stageTask, stageRipple, tasks, takeovers, desktopTargets, nodes, selfDeviceName, taskToolMap, stageLiveTool, onInspectTask, onInspectRipple, onCloseRipple, onRespondCard, isLatestActiveAssistant, onSelectNextStep, settings, harnesses, models, modelNames, onLoadModels, forwardedBotName }) => {
   const showUsageMetrics = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.usageMetrics ?? resolvedUiMode.categories.usageCost);
   const showContextCache = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.contextCache ?? resolvedUiMode.categories.usageCost);
   const [expandedToolIdx, setExpandedToolIdx] = useState<number | null>(null);
@@ -375,7 +376,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
               </div>
             </div>
           )}
-          {isSending ? (
+          {(isFailed || showUserStatus) && (isSending ? (
             <div className="msg-steer-status is-sending" role="status">
               <span className="msg-sending-spin" aria-hidden="true" />
               <span>{t('msgSending')}</span>
@@ -415,7 +416,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
             <div className="msg-steer-status is-delivered">
               <span>{t('msgStatusDelivered')}</span>
             </div>
-          )}
+          ))}
         </div>
       </>
     );

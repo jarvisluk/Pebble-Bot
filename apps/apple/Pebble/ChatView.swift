@@ -413,12 +413,12 @@ struct ChatView: View {
         } else {
             let entries = snapshot.entries; let allRows = snapshot.rows; let liveIdx = liveTurnInsertIndex(in: entries); let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: allRows.count, visibleLimit: visibleRowLimit); let adjustedLiveIdx = max(0, liveIdx - startIdx); let visibleCount = allRows.count - startIdx; let splitOffset = min(adjustedLiveIdx, visibleCount); let splitGlobalIdx = startIdx + splitOffset; let beforeRows = allRows[startIdx..<splitGlobalIdx]; let afterRows = allRows[splitGlobalIdx..<allRows.count]
             ScrollViewReader { proxy in
-                let baseScroll = threadScrollBody(entries: entries, startIdx: startIdx, splitGlobalIdx: splitGlobalIdx, beforeRows: beforeRows, afterRows: afterRows, totalRowCount: entries.count, hasHiddenEarlier: startIdx > 0, suppressedTaskIds: snapshot.stageTaskIds, latestTurnMsgId: snapshot.latestTurnMsgId, pal: pal, composerFade: composerFade, proxy: proxy)
+                let baseScroll = threadScrollBody(entries: entries, allRows: allRows, startIdx: startIdx, splitGlobalIdx: splitGlobalIdx, beforeRows: beforeRows, afterRows: afterRows, totalRowCount: entries.count, hasHiddenEarlier: startIdx > 0, suppressedTaskIds: snapshot.stageTaskIds, latestTurnMsgId: snapshot.latestTurnMsgId, pal: pal, composerFade: composerFade, proxy: proxy)
                 applyLiveScrollObservers(to: applyCoreScrollObservers(to: baseScroll, proxy: proxy))
             }
         }
     }
-    private func threadScrollBody(entries: [CachedTimelineEntry], startIdx: Int, splitGlobalIdx: Int, beforeRows: ArraySlice<CachedTimelineRow>, afterRows: ArraySlice<CachedTimelineRow>, totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, pal: BotPalette, composerFade: Color?, proxy: ScrollViewProxy) -> some View {
+    private func threadScrollBody(entries: [CachedTimelineEntry], allRows: [CachedTimelineRow], startIdx: Int, splitGlobalIdx: Int, beforeRows: ArraySlice<CachedTimelineRow>, afterRows: ArraySlice<CachedTimelineRow>, totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, pal: BotPalette, composerFade: Color?, proxy: ScrollViewProxy) -> some View {
         let userMsgStatuses = hub.cachedUserMessageStatuses(
             for: botId,
             messages: list,
@@ -486,6 +486,50 @@ struct ChatView: View {
             }
             overlayByRowId = mapped
         }
+        let showToolsFlag = uiMode.chatFlag("tools")
+        let showSubagentsFlag = uiMode.chatFlag("subagents")
+        let showUserStatusFlags = computeVisibleUserStatusFlags(count: allRows.count) { idx in
+            let row = allRows[idx]
+            let hasOverlayBefore = !(overlayPlan.byRowIndex[idx]?.isEmpty ?? true)
+            let hasLiveBefore = hasLiveTurnSection && idx == splitGlobalIdx
+            let hasSepBefore = row.stampVisible || hasOverlayBefore || hasLiveBefore
+            switch row.entry {
+            case .collab:
+                return UserStatusVisibilityItem(isUser: false, hasSeparatorBefore: hasSepBefore)
+            case let .message(m):
+                if m.role == "agent_reply", !showToolsFlag {
+                    let hasTools = (m.tools ?? []).contains { !fastTrimWhitespace($0).isEmpty }
+                    let hasText = !fastTrimWhitespace(m.body).isEmpty
+                    if hasTools || !hasText {
+                        return UserStatusVisibilityItem(isUser: false, hasSeparatorBefore: hasSepBefore, hidden: true)
+                    }
+                }
+                if m.role == "stage", let ref = m.stage, !showSubagentsFlag {
+                    let isSubBotRef = (ref.resolvedKind == .task && !(ref.taskId ?? "").isEmpty) || (ref.resolvedKind == .ripple && !(ref.rippleId ?? "").isEmpty)
+                    if isSubBotRef {
+                        return UserStatusVisibilityItem(isUser: false, hasSeparatorBefore: hasSepBefore, hidden: true)
+                    }
+                }
+                guard m.role == "user" else {
+                    return UserStatusVisibilityItem(isUser: false, hasSeparatorBefore: hasSepBefore)
+                }
+                if m.sendStatus == .failed {
+                    return UserStatusVisibilityItem(isUser: true, alwaysShow: true, hasSeparatorBefore: hasSepBefore)
+                }
+                let durableStatus: UserMessageDeliveryStatus? = m.sendStatus == nil ? (userMsgStatuses[m.id] ?? .delivered) : nil
+                return UserStatusVisibilityItem(
+                    isUser: true,
+                    statusKey: resolveUserMessageStatusGroupKey(sendStatus: m.sendStatus, appliedMode: m.appliedMode, durableStatus: durableStatus),
+                    hasSeparatorBefore: hasSepBefore
+                )
+            }
+        }
+        var hiddenUserStatusRowIds: Set<String> = []
+        for idx in allRows.indices where !showUserStatusFlags[idx] {
+            if case let .message(m) = allRows[idx].entry, m.role == "user" {
+                hiddenUserStatusRowIds.insert(allRows[idx].id)
+            }
+        }
         let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)
         let stackContent = Group {
             Color.clear.frame(height: inDesktopSidebar ? 8 : 1).id("top")
@@ -505,7 +549,7 @@ struct ChatView: View {
                     if let anchored = overlayByRowId[row.id], !anchored.isEmpty {
                         ForEach(anchored) { overlay in anchoredOverlayView(overlay, pal: pal) }
                     }
-                    timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, userMsgStatuses: userMsgStatuses, lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
+                    timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, userMsgStatuses: userMsgStatuses, showDeliveryStatus: !hiddenUserStatusRowIds.contains(row.id), lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
                 }
                 if hasLiveTurnSection {
                     liveTurnSection
@@ -515,7 +559,7 @@ struct ChatView: View {
                     if let anchored = overlayByRowId[row.id], !anchored.isEmpty {
                         ForEach(anchored) { overlay in anchoredOverlayView(overlay, pal: pal) }
                     }
-                    timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, userMsgStatuses: userMsgStatuses, lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
+                    timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, userMsgStatuses: userMsgStatuses, showDeliveryStatus: !hiddenUserStatusRowIds.contains(row.id), lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
                 }
                 ForEach(overlayPlan.trailing) { overlay in anchoredOverlayView(overlay, pal: pal) }
                 QueuedTrayView(items: filteredQueuedItems, queuedCount: filteredQueuedCount, queueHeld: bot?.queueHeld == true, running: bot?.isBusy == true || bot?.isCompacting == true, supportsSteer: bot?.supportsSteer == true, accent: pal.accent, accentText: pal.text, soft: pal.soft, ink: pal.ink, inSidebar: inDesktopSidebar, wakeups: hub.pendingWakeups(targetKind: "bot", targetId: botId), outboxEntries: hub.botOutbox[botId] ?? [], onResume: { try await hub.resumeBotQueue(botId) }, onSteerItem: { itemId in try await hub.steerBotQueueItem(botId, itemId: itemId) }, onEditItem: { itemId, text in try await hub.updateBotQueueItem(botId, itemId: itemId, text: text) }, onDeleteItem: { itemId in try await hub.deleteBotQueueItem(botId, itemId: itemId) }, onFireWakeup: { id in _ = try await hub.fireWakeupNow(id: id, targetKind: "bot", targetId: botId) }, onCancelWakeup: { id in try await hub.cancelWakeup(id: id, targetKind: "bot", targetId: botId) }, errText: $sendErr)
@@ -696,7 +740,7 @@ struct ChatView: View {
                 } else if !list.isEmpty { performInitialBottomScroll() }
             }
     }
-    private func timelineRowView(_ row: CachedTimelineRow, pal: BotPalette, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, userMsgStatuses: [String: UserMessageDeliveryStatus], lang: String, uiMode: ResolvedUIMode, showCtxStats: Bool) -> some View {
+    private func timelineRowView(_ row: CachedTimelineRow, pal: BotPalette, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, userMsgStatuses: [String: UserMessageDeliveryStatus], showDeliveryStatus: Bool, lang: String, uiMode: ResolvedUIMode, showCtxStats: Bool) -> some View {
         let isFlashing = flashEntryId == row.entry.id
         let isMsgNextSteps: Bool
         let deliveryStatus: UserMessageDeliveryStatus?
@@ -731,6 +775,7 @@ struct ChatView: View {
             hasLaterTurn: isMsgNextSteps && row.entry.id != latestTurnMsgId,
             isBotBusy: isMsgNextSteps && hasLiveTurnSection,
             deliveryStatus: deliveryStatus,
+            showDeliveryStatus: showDeliveryStatus,
             isExpanded: isExpanded,
             suppressedFooterTaskId: suppressedFooterTaskId,
             isFlashing: isFlashing,
@@ -1094,6 +1139,7 @@ internal struct EquatableTimelineRow: View, Equatable {
     let hasLaterTurn: Bool
     let isBotBusy: Bool
     let deliveryStatus: UserMessageDeliveryStatus?
+    var showDeliveryStatus: Bool = true
     let isExpanded: Bool
     let suppressedFooterTaskId: String?
     let isFlashing: Bool
@@ -1118,6 +1164,7 @@ internal struct EquatableTimelineRow: View, Equatable {
             && lhs.hasLaterTurn == rhs.hasLaterTurn
             && lhs.isBotBusy == rhs.isBotBusy
             && lhs.deliveryStatus == rhs.deliveryStatus
+            && lhs.showDeliveryStatus == rhs.showDeliveryStatus
             && lhs.isExpanded == rhs.isExpanded
             && lhs.suppressedFooterTaskId == rhs.suppressedFooterTaskId
             && lhs.isFlashing == rhs.isFlashing
@@ -1157,6 +1204,7 @@ internal struct EquatableTimelineRow: View, Equatable {
                         hasLaterTurn: hasLaterTurn,
                         isBotBusy: isBotBusy,
                         deliveryStatus: deliveryStatus,
+                        showDeliveryStatus: showDeliveryStatus,
                         isExpanded: isExpanded,
                         suppressedTaskFooterIds: suppressed,
                         onPreviewMedia: { actions.onPreviewMedia?($0) },

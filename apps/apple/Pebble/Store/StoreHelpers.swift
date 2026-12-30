@@ -2745,6 +2745,87 @@ enum UserMessageDeliveryStatus: String, Equatable, Hashable, Sendable {
     case processing
     case replied
 }
+enum UserMessageStatusGroupKey: String, Equatable, Hashable, Sendable {
+    case sending
+    case queued
+    case queuedFront
+    case delivered
+    case processing
+    case replied
+}
+struct UserStatusVisibilityItem: Equatable, Sendable {
+    let isUser: Bool
+    let alwaysShow: Bool
+    let statusKey: UserMessageStatusGroupKey?
+    let hasSeparatorBefore: Bool
+    let hidden: Bool
+
+    init(
+        isUser: Bool,
+        alwaysShow: Bool = false,
+        statusKey: UserMessageStatusGroupKey? = nil,
+        hasSeparatorBefore: Bool = false,
+        hidden: Bool = false
+    ) {
+        self.isUser = isUser
+        self.alwaysShow = alwaysShow
+        self.statusKey = statusKey
+        self.hasSeparatorBefore = hasSeparatorBefore
+        self.hidden = hidden
+    }
+}
+func resolveUserMessageStatusGroupKey(
+    sendStatus: MessageSendStatus?,
+    appliedMode: String?,
+    durableStatus: UserMessageDeliveryStatus?
+) -> UserMessageStatusGroupKey? {
+    switch sendStatus {
+    case .failed:
+        return nil
+    case .sending:
+        return .sending
+    case .acceptedQueued:
+        return appliedMode == "queued_front" ? .queuedFront : .queued
+    case .acceptedDurablePending:
+        return .delivered
+    case nil:
+        switch durableStatus ?? .delivered {
+        case .delivered: return .delivered
+        case .processing: return .processing
+        case .replied: return .replied
+        }
+    }
+}
+func computeVisibleUserStatusFlags(
+    count: Int,
+    describeAt: (Int) -> UserStatusVisibilityItem
+) -> [Bool] {
+    guard count > 0 else { return [] }
+    var visible = Array(repeating: false, count: count)
+    var nextVisibleKey: UserMessageStatusGroupKey? = nil
+    for i in stride(from: count - 1, through: 0, by: -1) {
+        let item = describeAt(i)
+        if item.hidden {
+            if item.hasSeparatorBefore {
+                nextVisibleKey = nil
+            }
+            continue
+        }
+        if !item.isUser {
+            nextVisibleKey = nil
+            continue
+        }
+        if item.alwaysShow {
+            visible[i] = true
+            nextVisibleKey = nil
+            continue
+        }
+        let curKey = item.statusKey
+        visible[i] = curKey == nil || nextVisibleKey != curKey
+        nextVisibleKey = item.hasSeparatorBefore ? nil : curKey
+    }
+    return visible
+}
 func computeUserMessageStatuses(
     messages: [ChatMessage],
     botBusy: Bool = false,

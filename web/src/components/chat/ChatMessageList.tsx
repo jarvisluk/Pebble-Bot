@@ -27,11 +27,13 @@ import { botColor, parseIsoMs } from '../../lib/theme';
 import {
   computeDisplayableAgentReplyFlags,
   computeUserMessageStatusesFromEntries,
+  computeVisibleUserStatusFlags,
   filterUnpersistedQueuedItems,
   filterUserQueuedItems,
   findLiveTurnInsertIndex,
   groupTimelineOverlays,
   liveTurnHasOutput,
+  resolveUserMessageStatusGroupKey,
   type TimelineOverlayItem,
 } from '../../lib/chatTimeline';
 import {
@@ -1039,6 +1041,70 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       }),
     [timelineItems, activeBot?.busy, activeBot?.compacting, liveMeta, hasLiveStatusMeta, liveStatusSession, liveStatusTurn, liveStatusAfterId]
   );
+  const showToolsFlag = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.tools ?? true);
+  const showSubagentsFlag = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.subagents ?? true);
+  const hasInlineLiveSeparator = hasInlineLive || (hasInlineFallbackBusy && Boolean(activeBot));
+  const showUserStatusFlags = useMemo(
+    () =>
+      computeVisibleUserStatusFlags(renderEntries.length, (idx) => {
+        const entry = renderEntries[idx].entry;
+        const hasOverlayBefore = (rawOverlayPlan.byRenderIndex.get(idx)?.length ?? 0) > 0;
+        const hasLiveBefore =
+          hasInlineLiveSeparator &&
+          (idx === mappedLiveInsertIdx || (idx === 0 && mappedLiveInsertIdx < 0));
+        if (entry.kind !== 'msg') {
+          return {
+            isUser: false,
+            hasSeparatorBefore: hasOverlayBefore || hasLiveBefore || showStampFlags[idx],
+          };
+        }
+        const m = entry.msg;
+        if (m.role === 'agent_reply' && !showToolsFlag) {
+          const isLegacyTextOnly = (!m.tools || !m.tools.some(Boolean)) && Boolean(m.text && m.text.trim());
+          if (!isLegacyTextOnly) {
+            return {
+              isUser: false,
+              hidden: true,
+              hasSeparatorBefore: hasOverlayBefore || hasLiveBefore,
+            };
+          }
+        }
+        if (m.role === 'stage' && m.stage && !showSubagentsFlag) {
+          const isSubCard =
+            (m.stage.kind === 'task' && Boolean(m.stage.taskId)) ||
+            (m.stage.kind === 'ripple' && Boolean(m.stage.rippleId));
+          if (isSubCard) {
+            return {
+              isUser: false,
+              hidden: true,
+              hasSeparatorBefore: hasOverlayBefore || hasLiveBefore,
+            };
+          }
+        }
+        const hasSepBefore = hasOverlayBefore || hasLiveBefore || showStampFlags[idx];
+        if (m.role !== 'user') {
+          return { isUser: false, hasSeparatorBefore: hasSepBefore };
+        }
+        if (m.sendStatus === 'failed') {
+          return { isUser: true, alwaysShow: true, hasSeparatorBefore: hasSepBefore };
+        }
+        return {
+          isUser: true,
+          statusKey: resolveUserMessageStatusGroupKey(m.sendStatus, m.appliedMode, userMessageStatuses.get(m.id)),
+          hasSeparatorBefore: hasSepBefore,
+        };
+      }),
+    [
+      renderEntries,
+      rawOverlayPlan,
+      hasInlineLiveSeparator,
+      mappedLiveInsertIdx,
+      showStampFlags,
+      showToolsFlag,
+      showSubagentsFlag,
+      userMessageStatuses,
+    ]
+  );
 
   const overlayPlan = useMemo(() => {
     const minIdx = virtualWindow.startIndex;
@@ -1374,6 +1440,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       onToggleBubbleExpand={handleToggleLongBubble}
                       hasStageTask={hasStageTask}
                       userStatus={m.role === 'user' ? userMessageStatuses.get(m.id) : undefined}
+                      showUserStatus={m.role === 'user' ? showUserStatusFlags[globalIdx] : undefined}
                       onToggleReply={handleToggleReply}
                       onPreviewImage={onPreviewImage}
                       onPreviewTextAttachment={onPreviewTextAttachment}

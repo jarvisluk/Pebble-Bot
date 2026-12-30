@@ -16,7 +16,11 @@ import ai.pebble.android.data.TaskPlacementView
 import ai.pebble.android.data.VaultApprovalCandidate
 import ai.pebble.android.data.decodeTakeoverEventItems
 import ai.pebble.android.ui.chat.UserMessageDeliveryStatus
+import ai.pebble.android.ui.chat.UserMessageStatusGroupKey
+import ai.pebble.android.ui.chat.UserStatusVisibilityItem
 import ai.pebble.android.ui.chat.computeUserMessageStatuses
+import ai.pebble.android.ui.chat.computeVisibleUserStatusFlags
+import ai.pebble.android.ui.chat.resolveUserMessageStatusGroupKey
 import ai.pebble.android.ui.chat.isImmediateSlashDraft
 import ai.pebble.android.ui.chat.isQueuedItemInHandoff
 import ai.pebble.android.ui.chat.isVaultApproveCardActive
@@ -104,6 +108,81 @@ class UserMessageStatusTest {
         val idleMap = computeSubBotUserMessageStatuses(items, running = false)
         assertEquals(UserMessageDeliveryStatus.REPLIED, idleMap["msg_1"])
         assertEquals(UserMessageDeliveryStatus.DELIVERED, idleMap["msg_3"])
+    }
+
+    @Test
+    fun computeVisibleUserStatusFlagsCollapsesConsecutiveSameStatusAndPreservesBoundaries() {
+        // 1. Consecutive same-status user messages only show subscript on the latest bubble
+        val sameReplied = listOf(
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.REPLIED),
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.REPLIED),
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.REPLIED),
+            UserStatusVisibilityItem(isUser = false),
+        )
+        assertEquals(
+            listOf(false, false, true, false),
+            computeVisibleUserStatusFlags(sameReplied.size) { sameReplied[it] }.toList(),
+        )
+
+        // 2. Adjacent user messages with different statuses stay independent
+        val mixed = listOf(
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.REPLIED),
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.PROCESSING),
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.PROCESSING),
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.QUEUED),
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.QUEUED_FRONT),
+        )
+        assertEquals(
+            listOf(true, false, true, true, true),
+            computeVisibleUserStatusFlags(mixed.size) { mixed[it] }.toList(),
+        )
+
+        // 3. Failed status always stays visible and never merges with adjacent messages
+        val withFailed = listOf(
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.DELIVERED),
+            UserStatusVisibilityItem(isUser = true, alwaysShow = true, statusKey = null),
+            UserStatusVisibilityItem(isUser = true, alwaysShow = true, statusKey = null),
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.DELIVERED),
+        )
+        assertEquals(
+            listOf(true, true, true, true),
+            computeVisibleUserStatusFlags(withFailed.size) { withFailed[it] }.toList(),
+        )
+
+        // 4. Visual separators (timestamp, live turn, anchored overlay) break consecutive grouping
+        val withSeparators = listOf(
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.DELIVERED, hasSeparatorBefore = true),
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.DELIVERED, hasSeparatorBefore = false),
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.DELIVERED, hasSeparatorBefore = true),
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.DELIVERED, hasSeparatorBefore = false),
+        )
+        assertEquals(
+            listOf(false, true, false, true),
+            computeVisibleUserStatusFlags(withSeparators.size) { withSeparators[it] }.toList(),
+        )
+
+        // 5. Hidden rows do not split adjacent user bubbles unless they carry a visible separator
+        val withHidden = listOf(
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.REPLIED),
+            UserStatusVisibilityItem(isUser = false, hasSeparatorBefore = false, hidden = true),
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.REPLIED),
+            UserStatusVisibilityItem(isUser = false, hasSeparatorBefore = true, hidden = true),
+            UserStatusVisibilityItem(isUser = true, statusKey = UserMessageStatusGroupKey.REPLIED),
+        )
+        assertEquals(
+            listOf(false, false, true, false, true),
+            computeVisibleUserStatusFlags(withHidden.size) { withHidden[it] }.toList(),
+        )
+
+        // 6. resolveUserMessageStatusGroupKey parity
+        assertNull(resolveUserMessageStatusGroupKey(MessageSendStatus.FAILED, null, null))
+        assertEquals(UserMessageStatusGroupKey.SENDING, resolveUserMessageStatusGroupKey(MessageSendStatus.SENDING, null, null))
+        assertEquals(UserMessageStatusGroupKey.QUEUED, resolveUserMessageStatusGroupKey(MessageSendStatus.ACCEPTED_QUEUED, "queue", null))
+        assertEquals(UserMessageStatusGroupKey.QUEUED_FRONT, resolveUserMessageStatusGroupKey(MessageSendStatus.ACCEPTED_QUEUED, "queued_front", null))
+        assertEquals(UserMessageStatusGroupKey.DELIVERED, resolveUserMessageStatusGroupKey(MessageSendStatus.ACCEPTED_DURABLE_PENDING, null, null))
+        assertEquals(UserMessageStatusGroupKey.PROCESSING, resolveUserMessageStatusGroupKey(null, null, UserMessageDeliveryStatus.PROCESSING))
+        assertEquals(UserMessageStatusGroupKey.REPLIED, resolveUserMessageStatusGroupKey(null, null, UserMessageDeliveryStatus.REPLIED))
+        assertEquals(UserMessageStatusGroupKey.DELIVERED, resolveUserMessageStatusGroupKey(null, null, null))
     }
 
     @Test

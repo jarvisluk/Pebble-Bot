@@ -1,4 +1,4 @@
-import type { ChatMessage, QueuedItem } from '../types';
+import type { ChatMessage, MessageSendStatus, QueuedItem } from '../types';
 import { parseIsoMs } from './theme.ts';
 interface OrderMessagesCacheEntry {
   len: number;
@@ -845,4 +845,64 @@ export function computeUserMessageStatusesFromEntries(
     );
   }
   return statuses;
+}
+
+export type UserMessageStatusGroupKey =
+  | 'sending'
+  | 'queued'
+  | 'queued_front'
+  | 'delivered'
+  | 'processing'
+  | 'replied';
+
+export function resolveUserMessageStatusGroupKey(
+  sendStatus: MessageSendStatus | undefined,
+  appliedMode: string | undefined,
+  durableStatus: DurableUserMessageStatus | undefined,
+): UserMessageStatusGroupKey | null {
+  if (sendStatus === 'failed') return null;
+  if (sendStatus === 'sending') return 'sending';
+  if (sendStatus === 'accepted_queued') {
+    return appliedMode === 'queued_front' ? 'queued_front' : 'queued';
+  }
+  if (sendStatus === 'accepted_durable_pending') return 'delivered';
+  return durableStatus ?? 'delivered';
+}
+
+export interface UserStatusVisibilityItem {
+  isUser: boolean;
+  alwaysShow?: boolean;
+  statusKey?: UserMessageStatusGroupKey | null;
+  hasSeparatorBefore?: boolean;
+  hidden?: boolean;
+}
+
+export function computeVisibleUserStatusFlags(
+  count: number,
+  describeAt: (index: number) => UserStatusVisibilityItem,
+): boolean[] {
+  const visible = new Array<boolean>(count).fill(false);
+  let nextVisibleKey: UserMessageStatusGroupKey | null = null;
+  for (let i = count - 1; i >= 0; i -= 1) {
+    const item = describeAt(i);
+    if (item.hidden) {
+      if (item.hasSeparatorBefore) {
+        nextVisibleKey = null;
+      }
+      continue;
+    }
+    if (!item.isUser) {
+      nextVisibleKey = null;
+      continue;
+    }
+    if (item.alwaysShow) {
+      visible[i] = true;
+      nextVisibleKey = null;
+      continue;
+    }
+    const curKey = item.statusKey ?? null;
+    visible[i] = curKey === null || nextVisibleKey !== curKey;
+    nextVisibleKey = item.hasSeparatorBefore ? null : curKey;
+  }
+  return visible;
 }
