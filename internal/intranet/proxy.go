@@ -53,15 +53,33 @@ type BrowserSession struct {
 	URL        string `json:"url"`
 }
 type activeBrowserSession struct {
-	id, key, target, deviceName string
-	remotePort                  int
-	bindHost                    string
-	localPort                   int
-	token                       string
-	ln                          net.Listener
-	srv                         *http.Server
-	tr                          *http.Transport
-	lastUsedNS                  atomic.Int64
+	id, key, target string
+	deviceName      atomic.Pointer[string]
+	remotePort      int
+	bindHost        string
+	localPort       int
+	token           string
+	ln              net.Listener
+	srv             *http.Server
+	tr              *http.Transport
+	lastUsedNS      atomic.Int64
+}
+
+func (s *activeBrowserSession) getDeviceName() string {
+	if p := s.deviceName.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
+func (s *activeBrowserSession) setDeviceName(name string) {
+	if name == "" {
+		return
+	}
+	if cur := s.deviceName.Load(); cur != nil && *cur == name {
+		return
+	}
+	s.deviceName.Store(&name)
 }
 
 func (s *activeBrowserSession) touch() { s.lastUsedNS.Store(time.Now().UnixNano()) }
@@ -161,7 +179,7 @@ func (m *SessionManager) OpenOrReuse(target, deviceName string, remotePort int, 
 	if existing, ok := m.byKey[key]; ok {
 		existing.touch()
 		if deviceName != "" {
-			existing.deviceName = deviceName
+			existing.setDeviceName(deviceName)
 		}
 		out := buildBrowserSessionView(existing, publicHost, cleanPath)
 		m.mu.Unlock()
@@ -173,7 +191,8 @@ func (m *SessionManager) OpenOrReuse(target, deviceName string, remotePort int, 
 		return nil, err
 	}
 	localPort, tok, sessID := ln.Addr().(*net.TCPAddr).Port, randomHex(16), "ibs_"+randomHex(8)
-	sess := &activeBrowserSession{id: sessID, key: key, target: cleanTarget, deviceName: strings.TrimSpace(deviceName), remotePort: remotePort, bindHost: bindHost, localPort: localPort, token: tok, ln: ln}
+	sess := &activeBrowserSession{id: sessID, key: key, target: cleanTarget, remotePort: remotePort, bindHost: bindHost, localPort: localPort, token: tok, ln: ln}
+	sess.setDeviceName(strings.TrimSpace(deviceName))
 	sess.touch()
 	tr := &http.Transport{
 		DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
@@ -223,7 +242,7 @@ func (m *SessionManager) OpenOrReuse(target, deviceName string, remotePort int, 
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, proxyErr error) {
-			renderWaitingPage(w, r, sess.deviceName, sess.target, sess.remotePort, proxyErr)
+			renderWaitingPage(w, r, sess.getDeviceName(), sess.target, sess.remotePort, proxyErr)
 		},
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -285,7 +304,7 @@ func buildBrowserSessionView(sess *activeBrowserSession, publicHost, cleanPath s
 	q.Set(sessionTicketParam, sess.token)
 	u.RawQuery = q.Encode()
 	u.Fragment = fragment
-	return &BrowserSession{ID: sess.id, Target: sess.target, DeviceName: sess.deviceName, RemotePort: sess.remotePort, LocalPort: sess.localPort, URL: u.String()}
+	return &BrowserSession{ID: sess.id, Target: sess.target, DeviceName: sess.getDeviceName(), RemotePort: sess.remotePort, LocalPort: sess.localPort, URL: u.String()}
 }
 func normalizeBrowserPath(raw string) string {
 	p := strings.TrimSpace(raw)
@@ -346,7 +365,7 @@ func hasValidSessionCookie(r *http.Request, name string, tokenBytes []byte) bool
 	return false
 }
 func stripInternalCookies(r *http.Request) {
-	rawCookies := r.Header.Values("Cookie")
+	rawCookies := r.Header["Cookie"]
 	if len(rawCookies) == 0 {
 		return
 	}
@@ -360,7 +379,8 @@ func stripInternalCookies(r *http.Request) {
 	if !hasInternal {
 		return
 	}
-	var b strings.Builder
+	var stackBuf [128]byte
+	out := stackBuf[:0]
 	for _, line := range rawCookies {
 		for rem := line; len(rem) > 0; {
 			var part string
@@ -380,16 +400,16 @@ func stripInternalCookies(r *http.Request) {
 			if name == sessionCookieName || name == hubAuthCookieName {
 				continue
 			}
-			if b.Len() > 0 {
-				b.WriteString("; ")
+			if len(out) > 0 {
+				out = append(out, ';', ' ')
 			}
-			b.WriteString(trimmed)
+			out = append(out, trimmed...)
 		}
 	}
-	if b.Len() == 0 {
+	if len(out) == 0 {
 		r.Header.Del("Cookie")
 	} else {
-		r.Header["Cookie"] = []string{b.String()}
+		r.Header["Cookie"] = []string{string(out)}
 	}
 }
 func renderWaitingPage(w http.ResponseWriter, r *http.Request, deviceName, target string, port int, proxyErr error) {
@@ -614,24 +634,33 @@ func (m *ForwardManager) Snapshot(resolveDeviceName func(target string) string) 
 		return nil
 	}
 	m.mu.Lock()
-	items := make([]*activeForward, 0, len(m.order))
+	out := make([]ForwardView, 0, len(m.order))
 	for _, id := range m.order {
 		if af, ok := m.byID[id]; ok {
-			items = append(items, af)
+			localURL := ""
+			if af.cfg.LocalPort > 0 && af.status == ForwardStatusListening {
+				localURL = "http://localhost:" + strconv.Itoa(af.cfg.LocalPort)
+			}
+			out = append(out, ForwardView{
+				ID:          af.cfg.ID,
+				Name:        af.cfg.Name,
+				Target:      af.cfg.Target,
+				RemotePort:  af.cfg.RemotePort,
+				LocalPort:   af.cfg.LocalPort,
+				Enabled:     af.cfg.IsEnabled(),
+				Status:      af.status,
+				Code:        af.errCode,
+				Error:       af.errMsg,
+				LocalURL:    localURL,
+				ActiveConns: af.activeConns.Load(),
+			})
 		}
 	}
 	m.mu.Unlock()
-	out := make([]ForwardView, 0, len(items))
-	for _, af := range items {
-		devName := ""
-		if resolveDeviceName != nil {
-			devName = resolveDeviceName(af.cfg.Target)
+	if resolveDeviceName != nil {
+		for i := range out {
+			out[i].DeviceName = resolveDeviceName(out[i].Target)
 		}
-		localURL := ""
-		if af.cfg.LocalPort > 0 && af.status == ForwardStatusListening {
-			localURL = fmt.Sprintf("http://localhost:%d", af.cfg.LocalPort)
-		}
-		out = append(out, ForwardView{ID: af.cfg.ID, Name: af.cfg.Name, Target: af.cfg.Target, DeviceName: devName, RemotePort: af.cfg.RemotePort, LocalPort: af.cfg.LocalPort, Enabled: af.cfg.IsEnabled(), Status: af.status, Code: af.errCode, Error: af.errMsg, LocalURL: localURL, ActiveConns: af.activeConns.Load()})
 	}
 	return out
 }
