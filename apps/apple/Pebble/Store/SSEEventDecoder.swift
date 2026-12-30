@@ -94,6 +94,7 @@ enum DecodedSSEEvent {
     case message(botId: String, message: ChatMessage)
     case messageUpdated(botId: String, message: ChatMessage)
     case botStatus(BotStatus)
+    case botRead(BotReadPayload)
     case composerPrediction(ComposerPrediction)
     case liveUsage(SSELiveUsagePayload)
     case toolUse(SSEToolUsePayload)
@@ -1189,6 +1190,13 @@ enum SSEEventDecoder {
             return decodeFrame(BotStatus.self, from: rawData, using: decoder) { env in
                 DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .botStatus(env.payload))
             }
+        case "bot_read":
+            return decodeFrame(BotReadPayload.self, from: rawData, using: decoder) { env in
+                guard !env.payload.botId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+                }
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .botRead(env.payload))
+            }
         case "composer_prediction":
             return decodeFrame(ComposerPrediction.self, from: rawData, using: decoder) { env in
                 DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .composerPrediction(env.payload))
@@ -1400,7 +1408,7 @@ enum SSEEventDecoder {
 
     static func decode(event: String, rawData: Data, decoder: JSONDecoder) -> DecodedSSEFrame? {
         switch event {
-        case "message", "message_updated", "bot_status", "composer_prediction", "live_usage", "tool_use", "turn_chunk", "turn_plan", "turn_steered", "bot_created", "bot_deleted", "bot_trash_updated":
+        case "message", "message_updated", "bot_status", "bot_read", "composer_prediction", "live_usage", "tool_use", "turn_chunk", "turn_plan", "turn_steered", "bot_created", "bot_deleted", "bot_trash_updated":
             return decodeMessageOrBot(event: event, rawData: rawData, decoder: decoder)
         case "nodes_changed", "mesh_join_request", "mesh_join_request_resolved", "mesh_invite_used", "projects_changed", "project_updated", "project_synced", "vault_updated", "desktop_target", "stage_open", "takeover", "questions", "secret_requests", "approvals":
             return decodeMeshAndWorkspace(event: event, rawData: rawData, decoder: decoder)
@@ -1481,6 +1489,14 @@ enum SSEEventDecoder {
                    prevStatus.busy == curStatus.busy,
                    prevStatus.compacting == curStatus.compacting {
                     out[lastIdx] = (event: .botStatus(curStatus), needsResync: out[lastIdx].needsResync || item.needsResync)
+                    continue
+                }
+            case let .botRead(curRead):
+                if !curRead.botId.isEmpty,
+                   let lastIdx = out.indices.last,
+                   case let .botRead(prevRead) = out[lastIdx].event,
+                   prevRead.botId == curRead.botId {
+                    out[lastIdx] = (event: .botRead(curRead), needsResync: out[lastIdx].needsResync || item.needsResync)
                     continue
                 }
             default:
@@ -1646,6 +1662,7 @@ struct SSEFrameParser {
         case 8:
             if bytesEqual(p, 8, "tool_use") { return "tool_use" }
             if bytesEqual(p, 8, "takeover") { return "takeover" }
+            if bytesEqual(p, 8, "bot_read") { return "bot_read" }
         case 9:
             if bytesEqual(p, 9, "turn_plan") { return "turn_plan" }
             if bytesEqual(p, 9, "approvals") { return "approvals" }

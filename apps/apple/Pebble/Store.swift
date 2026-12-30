@@ -32,12 +32,17 @@ final class HubStore {
         }
     }
     var trashedBots: [TrashedBotSummary] = []; var msgs: [String: [ChatMessage]] = [:]; @ObservationIgnored var liveMessageIds: [String: Set<String>] = [:]; var messageSyncSeq: [String: Int] = [:]; var loadingMessageBots: Set<String> = []
+    var messageWindows: [String: ChatMessageWindowState] = [:]
+    var botReadStates: [String: BotReadStateSnapshot] = [:]
     var last: [String: ChatMessage] = [:] { didSet { lastRevision &+= 1 } }
     var unread: [String: Int] = [:] { didSet { if unread != oldValue { syncAppBadge() } } }
     var isAppActive = true {
         didSet {
             if isAppActive && !oldValue {
                 refreshDetectedTimezone()
+            }
+            if isAppActive != oldValue {
+                refreshPresence()
             }
         }
     }
@@ -46,7 +51,13 @@ final class HubStore {
     var dismissedTimezonePairs: Set<String> = []
     var timezoneSwitching: Bool = false
     @ObservationIgnored private var timezoneObserver: NSObjectProtocol? = nil
-    @ObservationIgnored var isMainWindowOpen = true
+    @ObservationIgnored var isMainWindowOpen = true {
+        didSet {
+            if isMainWindowOpen != oldValue {
+                refreshPresence()
+            }
+        }
+    }
     @ObservationIgnored var tools: [String: String] = [:]
     var settings: SettingsData?
     var pinnedBotIds: [String] = UserDefaults.standard.stringArray(forKey: BotListLayoutState.pinnedDefaultsKey) ?? []; var meshStatus: MeshStatus? = nil; var clusterStatus: ClusterStatus? = nil; var localEmbedStatus: LocalEmbedStatus? = nil; var cacheWindowProfiles: [CacheWindowProfile] = []; var activeCacheProbes: [CacheProbeJob] = []
@@ -171,8 +182,20 @@ final class HubStore {
             if let oldValue, oldValue != activeChat {
                 cancelMessageRetry(for: oldValue)
             }
+            if oldValue != activeChat {
+                refreshPresence()
+            }
         }
     }
+    @ObservationIgnored let presenceClientId: String = "apple-\(UUID().uuidString.lowercased())"
+    @ObservationIgnored var presenceLastSentState: PresenceStateSnapshot? = nil
+    @ObservationIgnored var presenceLastSentAt: TimeInterval? = nil
+    @ObservationIgnored var presenceHeartbeatTask: Task<Void, Never>? = nil
+    @ObservationIgnored var markReadTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var lastReportedReadMsgId: [String: String] = [:]
+    @ObservationIgnored var isChatAtBottom: [String: Bool] = [:]
+    @ObservationIgnored var isMainChatOccludedByStage: Bool = false
+    @ObservationIgnored var messageWindowGen: [String: Int] = [:]
     @ObservationIgnored var connSeq = 0
     @ObservationIgnored var lastSilentFailoverAt: Date? = nil
     @ObservationIgnored var managedIsRemote = false
@@ -236,10 +259,16 @@ final class HubStore {
         "desktop.v2_remote_video",
         "chat.client_msg_id_echo",
         "chat.live_turn_anchor",
+        "chat.message_pagination",
+        "chat.read_sync",
+        "chat.global_search",
     ]
     func supports(_ cap: String) -> Bool { if unsupportedCaps.contains(cap) { return false }; if let info = serverInfo { return info.capabilities?.contains(cap) ?? false }; if Self.explicitOptInCaps.contains(cap) { return false }; return true }
     var serverSupportsClientMsgIDEcho: Bool { supports("chat.client_msg_id_echo") }
     var serverSupportsLiveTurnAnchor: Bool { supports("chat.live_turn_anchor") }
+    var serverSupportsMessagePagination: Bool { supports("chat.message_pagination") }
+    var serverSupportsReadSync: Bool { supports("chat.read_sync") }
+    var serverSupportsGlobalSearch: Bool { supports("chat.global_search") }
     func markUnsupported(_ cap: String) { unsupportedCaps.insert(cap) }
     private var clientUpdateEvaluation: ClientUpdateEvaluation {
         ClientUpdatePolicy.evaluate(
@@ -415,7 +444,7 @@ final class HubStore {
         }
         if autoConnect { if let data = SecureStore.read("servers"), let list = try? SharedJSONCodec.decode([ServerProfile].self, from: data) { servers = list }; let savedActive = UserDefaults.standard.string(forKey: "bothub.active"); let target = servers.first { $0.id == savedActive } ?? servers.first; activeServerId = target?.id; if tsBound { Task { _ = await Tunnel.tailscaleStart(controlUrl: tsControlUrl); await refreshMobileTailscale(includePeers: true) } }; if let target { if !ephemeralPrefs { prehydrateCachedScope("profile:\(target.id)") }; connState = .connecting; Task { await connectProfile(target) } } }
     }
-    var lang: String { L.isSupportedLang(langPref) ? langPref : L.systemLang }; func t(_ key: String, _ vars: [String: Any] = [:]) -> String { _ = lang; return L.t(key, vars) }; var activeServer: ServerProfile? { ephemeralServer ?? servers.first { $0.id == activeServerId } }; var api: APIClient { APIClient(base: baseURL, token: authToken) }; var isConnected: Bool { connState == .connected }; var showContextStatsInChat: Bool { settings?.sessionContext?.showContextStats == true }
+    var lang: String { L.isSupportedLang(langPref) ? langPref : L.systemLang }; func t(_ key: String, _ vars: [String: Any] = [:]) -> String { _ = lang; return L.t(key, vars) }; func loc(_ key: String, _ vars: [String: Any] = [:]) -> String { _ = lang; return L.loc(key, vars) }; var activeServer: ServerProfile? { ephemeralServer ?? servers.first { $0.id == activeServerId } }; var api: APIClient { APIClient(base: baseURL, token: authToken) }; var isConnected: Bool { connState == .connected }; var showContextStatsInChat: Bool { settings?.sessionContext?.showContextStats == true }
     func showContextStatsInChat(for botId: String?, override: SessionContextConfig? = nil) -> Bool { if let v = override?.showContextStats { return v }; if let botId, let v = bot(for: botId)?.sessionContext?.showContextStats { return v }; return showContextStatsInChat }
     func effectiveFallbackTtlSec(for botId: String?, override: SessionContextConfig? = nil) -> Int { if let v = override?.fallbackTtlSec, v > 0 { return v }; if let botId, let v = bot(for: botId)?.sessionContext?.fallbackTtlSec, v > 0 { return v }; if let v = settings?.sessionContext?.fallbackTtlSec, v > 0 { return v }; return 300 }
     func effectiveContextWindowTokens(for botId: String?, override: SessionContextConfig? = nil) -> Int { if let v = override?.contextWindowTokens, v > 0 { return v }; if let botId, let v = bot(for: botId)?.sessionContext?.contextWindowTokens, v > 0 { return v }; if let v = settings?.sessionContext?.contextWindowTokens, v > 0 { return v }; return defaultContextWindowTokens }

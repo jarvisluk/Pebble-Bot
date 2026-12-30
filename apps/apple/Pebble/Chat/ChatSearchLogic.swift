@@ -1,14 +1,28 @@
 import Foundation
 struct ChatHistoryHit: Decodable, Hashable, Identifiable {
-    var messageId: String; var sessionId: String?; var botId: String?; var turn: Int?; var role: String; var from: String?; var to: String?; var excerpt: String?; var createdAt: String?; var tools: [String]?
-    var id: String { messageId }
+    var messageId: String; var sessionId: String?; var botId: String?; var turn: Int?; var role: String; var from: String?; var to: String?; var excerpt: String?; var createdAt: String?; var tools: [String]?; var blockId: String? = nil; var blockTopic: String? = nil
+    var id: String {
+        if let bid = botId, !bid.isEmpty { return "\(bid)::\(messageId)" }
+        return messageId
+    }
 }
-struct ChatHistorySearchResp: Decodable { var query: String?; var total: Int?; var returned: Int?; var hasMore: Bool?; var hits: [ChatHistoryHit]? }
+struct ChatHistorySearchResp: Decodable {
+    var query: String?
+    var total: Int?
+    var returned: Int?
+    var hasMore: Bool?
+    var nextBefore: String? = nil
+    var hits: [ChatHistoryHit]?
+}
 protocol ChatSearchMessage {
     var id: String { get }; var role: String { get }
 }
+protocol ChatReadableMessage: ChatSearchMessage {
+    var createdAt: String? { get }
+    var isSyntheticLocal: Bool { get }
+}
 enum ChatSearchLogic {
-    static let limit = 50; static let maxChars = 160; static let debounceMilliseconds = 250; enum Direction { case older; case newer }; enum Sender: Equatable { case you; case bot; case peer(String) }; static func normalizedQuery(_ raw: String) -> String { raw.trimmingCharacters(in: .whitespacesAndNewlines) }; static func loadedIds<M: ChatSearchMessage>(_ messages: [M]) -> Set<String> { var ids = Set<String>(); ids.reserveCapacity(messages.count); for m in messages where !m.id.isEmpty && m.role != "context_rotation" { ids.insert(m.id) }; return ids }; static func step(_ hits: [ChatHistoryHit], loaded: Set<String>, current: Int, direction: Direction) -> Int { let delta = direction == .older ? 1 : -1; var i = current < 0 ? (direction == .older ? -1 : hits.count) : current; while true { i += delta; if i < 0 || i >= hits.count { if current >= 0, current < hits.count, loaded.contains(hits[current].messageId) { return current }; return -1 }; if loaded.contains(hits[i].messageId) { return i } } }; static func position(_ hits: [ChatHistoryHit], loaded: Set<String>, current: Int) -> (index: Int, total: Int) { var total = 0; var index = 0; for (i, h) in hits.enumerated() where loaded.contains(h.messageId) { total += 1; if i == current { index = total } }; return (index, total) }
+    static let limit = 50; static let maxChars = 160; static let debounceMilliseconds = 250; enum Direction { case older; case newer }; enum Sender: Equatable { case you; case bot; case peer(String) }; static func normalizedQuery(_ raw: String) -> String { raw.trimmingCharacters(in: .whitespacesAndNewlines) }; static func loadedIds<M: ChatSearchMessage>(_ messages: [M]) -> Set<String> { var ids = Set<String>(); ids.reserveCapacity(messages.count); for m in messages where !m.id.isEmpty && m.role != "context_rotation" { ids.insert(m.id) }; return ids }; static func isHitJumpable(_ hit: ChatHistoryHit, loaded: Set<String>, allowUnloadedJump: Bool = false) -> Bool { guard !hit.messageId.isEmpty else { return false }; if loaded.contains(hit.messageId) { return true }; return allowUnloadedJump && !hit.messageId.hasPrefix("block:") }; static func step(_ hits: [ChatHistoryHit], loaded: Set<String>, current: Int, direction: Direction, allowUnloadedJump: Bool = false) -> Int { let delta = direction == .older ? 1 : -1; var i = current < 0 ? (direction == .older ? -1 : hits.count) : current; while true { i += delta; if i < 0 || i >= hits.count { if current >= 0, current < hits.count, isHitJumpable(hits[current], loaded: loaded, allowUnloadedJump: allowUnloadedJump) { return current }; return -1 }; if isHitJumpable(hits[i], loaded: loaded, allowUnloadedJump: allowUnloadedJump) { return i } } }; static func position(_ hits: [ChatHistoryHit], loaded: Set<String>, current: Int, allowUnloadedJump: Bool = false) -> (index: Int, total: Int) { var total = 0; var index = 0; for (i, h) in hits.enumerated() where isHitJumpable(h, loaded: loaded, allowUnloadedJump: allowUnloadedJump) { total += 1; if i == current { index = total } }; return (index, total) }
     static func highlightSegments(_ text: String, query: String) -> [(text: String, hit: Bool)] {
         let q = normalizedQuery(query)
         guard !q.isEmpty, !text.isEmpty else { return [(text, false)] }
@@ -350,5 +364,229 @@ enum ChatBubbleFold {
             return false
         }
         return true
+    }
+}
+
+struct ChatMessageWindowState: Equatable {
+    var hasMoreBefore: Bool = false
+    var hasMoreAfter: Bool = false
+    var isLoadingBefore: Bool = false
+    var isLoadingAfter: Bool = false
+    var isJumpingAround: Bool = false
+    var oldestId: String? = nil
+    var newestId: String? = nil
+    var detachedNewMessageCount: Int = 0
+
+    var isDetachedHistoryWindow: Bool { hasMoreAfter }
+}
+
+enum ChatPaginationLogic {
+    static let pageSize = 50
+    static let aroundBefore = 30
+    static let aroundAfter = 30
+
+    static func mergeOlderMessages<M: ChatSearchMessage>(older: [M], existing: [M]) -> (merged: [M], addedCount: Int) {
+        guard !older.isEmpty else { return (existing, 0) }
+        var seen = Set<String>()
+        seen.reserveCapacity(existing.count + older.count)
+        for m in existing where !m.id.isEmpty { seen.insert(m.id) }
+        var prefix: [M] = []
+        prefix.reserveCapacity(older.count)
+        for m in older {
+            if !m.id.isEmpty {
+                guard seen.insert(m.id).inserted else { continue }
+            }
+            prefix.append(m)
+        }
+        guard !prefix.isEmpty else { return (existing, 0) }
+        return (prefix + existing, prefix.count)
+    }
+
+    static func mergeNewerMessages<M: ChatSearchMessage>(existing: [M], newer: [M]) -> (merged: [M], addedCount: Int) {
+        guard !newer.isEmpty else { return (existing, 0) }
+        var seen = Set<String>()
+        seen.reserveCapacity(existing.count + newer.count)
+        for m in existing where !m.id.isEmpty { seen.insert(m.id) }
+        var suffix: [M] = []
+        suffix.reserveCapacity(newer.count)
+        for m in newer {
+            if !m.id.isEmpty {
+                guard seen.insert(m.id).inserted else { continue }
+            }
+            suffix.append(m)
+        }
+        guard !suffix.isEmpty else { return (existing, 0) }
+        return (existing + suffix, suffix.count)
+    }
+
+    static func firstDurableServerMessageId<M: ChatReadableMessage>(in messages: [M]) -> String? {
+        for m in messages {
+            guard !m.id.isEmpty, !m.isSyntheticLocal, m.role != "internal" else { continue }
+            return m.id
+        }
+        return nil
+    }
+
+    static func lastDurableServerMessage<M: ChatReadableMessage>(in messages: [M]) -> (id: String, createdAt: String?)? {
+        for m in messages.reversed() {
+            guard !m.id.isEmpty, !m.isSyntheticLocal, m.role != "internal" else { continue }
+            return (m.id, m.createdAt)
+        }
+        return nil
+    }
+
+    static func shouldTriggerServerLoadOlder(
+        supportsPagination: Bool,
+        hasHiddenEarlierLocally: Bool,
+        window: ChatMessageWindowState
+    ) -> Bool {
+        supportsPagination && !hasHiddenEarlierLocally && window.hasMoreBefore && !window.isLoadingBefore && !window.isJumpingAround
+    }
+
+    static func shouldTriggerServerLoadNewer(
+        supportsPagination: Bool,
+        window: ChatMessageWindowState
+    ) -> Bool {
+        supportsPagination && window.hasMoreAfter && !window.isLoadingAfter && !window.isJumpingAround
+    }
+}
+
+struct BotReadStateSnapshot: Equatable, Hashable {
+    var unreadCount: Int = 0
+    var lastReadAt: String? = nil
+    var lastReadMsgId: String? = nil
+    var firstUnreadMsgId: String? = nil
+    var manualUnread: Bool = false
+
+    var effectiveUnreadBadgeCount: Int {
+        if unreadCount > 0 { return unreadCount }
+        return manualUnread ? 1 : 0
+    }
+}
+
+enum ChatUnreadLogic {
+    static let markReadDebounceMs: UInt64 = 380
+
+    static func isCountableUnreadRole(_ role: String) -> Bool {
+        switch role {
+        case "user", "internal", "context_rotation", "system":
+            return false
+        default:
+            return true
+        }
+    }
+
+    static func resolveEntryUnreadDividerId<M: ChatReadableMessage>(
+        readState: BotReadStateSnapshot?,
+        messages: [M]
+    ) -> String? {
+        guard let state = readState, state.unreadCount > 0, !messages.isEmpty else { return nil }
+        if let rawFirst = state.firstUnreadMsgId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawFirst.isEmpty,
+           messages.contains(where: { $0.id == rawFirst && isCountableUnreadRole($0.role) }) {
+            return rawFirst
+        }
+        if let lastReadId = state.lastReadMsgId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !lastReadId.isEmpty,
+           let idx = messages.lastIndex(where: { $0.id == lastReadId }) {
+            if idx + 1 < messages.count {
+                for m in messages[(idx + 1)...] where !m.id.isEmpty && !m.isSyntheticLocal && isCountableUnreadRole(m.role) {
+                    return m.id
+                }
+            }
+            return nil
+        }
+        if let lastReadAt = state.lastReadAt?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !lastReadAt.isEmpty {
+            for m in messages where !m.id.isEmpty && !m.isSyntheticLocal && isCountableUnreadRole(m.role) {
+                if let ts = m.createdAt?.trimmingCharacters(in: .whitespacesAndNewlines), !ts.isEmpty, ts > lastReadAt {
+                    return m.id
+                }
+            }
+        }
+        return nil
+    }
+
+    static func shouldSendMarkRead(
+        supportsReadSync: Bool,
+        isConnected: Bool,
+        isDetachedHistoryWindow: Bool,
+        readState: BotReadStateSnapshot?,
+        latestServerMsgId: String?,
+        lastReportedMsgId: String?
+    ) -> Bool {
+        guard supportsReadSync, isConnected, !isDetachedHistoryWindow else { return false }
+        let hasUnread = (readState?.unreadCount ?? 0) > 0 || (readState?.manualUnread == true)
+        if hasUnread { return true }
+        if let latest = latestServerMsgId, !latest.isEmpty,
+           let curLastRead = readState?.lastReadMsgId, !curLastRead.isEmpty,
+           latest != curLastRead, latest != lastReportedMsgId {
+            return true
+        }
+        return false
+    }
+}
+
+struct PresenceStateSnapshot: Equatable, Hashable {
+    var focused: Bool = false
+    var activeBotId: String = ""
+
+    static let idle = PresenceStateSnapshot(focused: false, activeBotId: "")
+}
+
+enum PresenceLifecyclePolicy {
+    static let heartbeatIntervalSeconds: Double = 20.0
+    static let minDuplicateIntervalSeconds: Double = 1.0
+
+    static func desiredState(
+        isConnected: Bool,
+        supportsReadSync: Bool,
+        isAppActive: Bool,
+        isMainWindowOpen: Bool,
+        activeChatId: String?
+    ) -> PresenceStateSnapshot {
+        guard isConnected, supportsReadSync, isAppActive, isMainWindowOpen else {
+            return .idle
+        }
+        let cleanBot = (activeChatId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanBot.isEmpty else { return .idle }
+        return PresenceStateSnapshot(focused: true, activeBotId: cleanBot)
+    }
+
+    static func shouldSendUpdate(
+        previousSent: PresenceStateSnapshot?,
+        desired: PresenceStateSnapshot,
+        lastSentAt: Double?,
+        now: Double,
+        force: Bool = false
+    ) -> Bool {
+        if force { return true }
+        guard let prev = previousSent else {
+            return desired.focused
+        }
+        if prev != desired { return true }
+        guard desired.focused else { return false }
+        guard let last = lastSentAt else { return true }
+        return (now - last) >= heartbeatIntervalSeconds
+    }
+
+    static func shouldRunHeartbeat(for state: PresenceStateSnapshot, isConnected: Bool, supportsReadSync: Bool) -> Bool {
+        isConnected && supportsReadSync && state.focused && !state.activeBotId.isEmpty
+    }
+}
+
+enum GlobalSearchResultMerger {
+    static func mergeHits(existing: [ChatHistoryHit], incoming: [ChatHistoryHit]) -> [ChatHistoryHit] {
+        guard !incoming.isEmpty else { return existing }
+        if existing.isEmpty { return incoming }
+        var seen = Set<String>()
+        seen.reserveCapacity(existing.count + incoming.count)
+        for h in existing { seen.insert(h.id) }
+        var out = existing
+        out.reserveCapacity(existing.count + incoming.count)
+        for h in incoming where seen.insert(h.id).inserted {
+            out.append(h)
+        }
+        return out
     }
 }

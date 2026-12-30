@@ -291,7 +291,7 @@ struct HubSheetScaffold<Content: View>: View {
     }
 }
 @MainActor final class HubChatScrollController {
-    var isPinnedToBottom = true; var hasUserScrolledAway = false; var isUserScrolling = false; var isJumpingToLatest = false; var didInitialScroll = false; var suppressAwayUntil = Date.distantPast; var keyboardSettlingUntil: TimeInterval = 0; var lastNormalizedY: Double = 0; var pendingRestoreY: Double? = nil; var syncBaselineIds: Set<String> = []; var scrollBottomTask: Task<Void, Never>? = nil; var jumpSettleTask: Task<Void, Never>? = nil; var searchScrollTask: Task<Void, Never>? = nil; var onScrollEdge: ((Edge, Bool, Bool) -> Void)? = nil
+    var isPinnedToBottom = true; var hasUserScrolledAway = false; var isUserScrolling = false; var isJumpingToLatest = false; var didInitialScroll = false; var suppressAwayUntil = Date.distantPast; var keyboardSettlingUntil: TimeInterval = 0; var lastNormalizedY: Double = 0; var lastContentHeight: Double = 0; var lastContainerHeight: Double = 0; var pendingRestoreY: Double? = nil; var syncBaselineIds: Set<String> = []; var scrollBottomTask: Task<Void, Never>? = nil; var jumpSettleTask: Task<Void, Never>? = nil; var searchScrollTask: Task<Void, Never>? = nil; var onScrollEdge: ((Edge, Bool, Bool) -> Void)? = nil
     var isKeyboardSettling: Bool { Date().timeIntervalSinceReferenceDate < keyboardSettlingUntil }
     private var lastBottomScrollAt: TimeInterval = 0
     private var lastBottomScrollAnimated = false
@@ -389,6 +389,7 @@ struct HubChatScrollObserverCallbacks {
     var onUserScrollStart: (() -> Void)? = nil
     var onUserScrollStateChanged: ((Bool) -> Void)? = nil
     var onNearTop: ((Double, Double) -> Void)? = nil
+    var onNearBottom: (() -> Void)? = nil
     var isProgrammaticSettling: (() -> Bool)? = nil
     var isKeyboardSettling: (() -> Bool)? = nil
 }
@@ -568,6 +569,8 @@ struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: 
                 geoBox.usableHeight = usableH
                 geoBox.normalizedY = normalizedY
                 controller?.lastNormalizedY = normalizedY
+                controller?.lastContentHeight = contentH
+                controller?.lastContainerHeight = containerH
                 geoBox.distanceToBottom = dist
                 geoBox.bottomOverscroll = overscroll
                 geoBox.hasContainer = containerH > 0
@@ -668,6 +671,9 @@ struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: 
                     }
                     if !resized && !kbSettling && newObs.isNearTop && newObs.isScrollable && !newObs.isNearBottom {
                         observer.onNearTop?(obs.contentHeight, obs.normalizedY)
+                    }
+                    if !resized && !kbSettling && newObs.isNearBottom && newObs.isScrollable && !upward {
+                        observer.onNearBottom?()
                     }
                     if !resized && !kbSettling && !upward && oldObs.contentHeightBucket != newObs.contentHeightBucket && !obs.userScrolling && newObs.needsBottomSnap {
                         observer.onContentHeightChanged()

@@ -237,7 +237,7 @@ struct APIClient {
     func call<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil, headers: [String: String]? = nil, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T { let data = try await raw(path, method: method, body: body, headers: headers, timeout: timeout); return try SharedJSONCodec.decode(T.self, from: data.isEmpty ? Self.emptyJSONObjectData : data) }
     enum MessagesFetchResult {
         case notModified(etag: String)
-        case modified(messages: [ChatMessage], etag: String, delta: Bool = false)
+        case modified(messages: [ChatMessage], etag: String, delta: Bool = false, hasMoreBefore: Bool? = nil, hasMoreAfter: Bool? = nil, oldestId: String? = nil, newestId: String? = nil)
     }
     enum BootstrapFetchResult {
         case notModified(etag: String)
@@ -278,7 +278,70 @@ struct APIClient {
     }
     func fetchMessages(botId: String, limit: Int = 200, etag: String = "", afterId: String = "") async throws -> MessagesFetchResult {
         let afterParam = (!afterId.isEmpty && !etag.isEmpty) ? "&afterId=\(enc(afterId))" : ""
-        var req = try buildRequest("/api/bots/\(enc(botId))/messages?limit=\(limit)\(afterParam)"); req.cachePolicy = .reloadIgnoringLocalCacheData; if !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }; let (data, resp) = try await hubAPISession.data(for: req); let httpResp = resp as? HTTPURLResponse; let code = httpResp?.statusCode ?? 0; if code == 401 { throw HubError.fromHTTPResponse(status: 401, data: data, response: httpResp, defaultUnauthorizedMessage: L.t("invalidTokenErr")) }; let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""; if code == 304 { return .notModified(etag: responseEtag.isEmpty ? etag : responseEtag) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data, response: httpResp) }; let decoded = try SharedJSONCodec.decode(MessagesResp.self, from: data.isEmpty ? Self.emptyJSONObjectData : data); return .modified(messages: decoded.messages ?? [], etag: responseEtag, delta: decoded.delta == true)
+        var req = try buildRequest("/api/bots/\(enc(botId))/messages?limit=\(limit)\(afterParam)"); req.cachePolicy = .reloadIgnoringLocalCacheData; if !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }; let (data, resp) = try await hubAPISession.data(for: req); let httpResp = resp as? HTTPURLResponse; let code = httpResp?.statusCode ?? 0; if code == 401 { throw HubError.fromHTTPResponse(status: 401, data: data, response: httpResp, defaultUnauthorizedMessage: L.t("invalidTokenErr")) }; let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""; if code == 304 { return .notModified(etag: responseEtag.isEmpty ? etag : responseEtag) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data, response: httpResp) }; let decoded = try SharedJSONCodec.decode(MessagesResp.self, from: data.isEmpty ? Self.emptyJSONObjectData : data); return .modified(messages: decoded.messages ?? [], etag: responseEtag, delta: decoded.delta == true, hasMoreBefore: decoded.hasMoreBefore, hasMoreAfter: decoded.hasMoreAfter, oldestId: decoded.oldestId, newestId: decoded.newestId)
+    }
+    func fetchMessagesPage(
+        botId: String,
+        beforeId: String? = nil,
+        afterId: String? = nil,
+        direction: String? = nil,
+        aroundId: String? = nil,
+        limit: Int? = nil,
+        before: Int? = nil,
+        after: Int? = nil
+    ) async throws -> MessagesResp {
+        var params: [String] = []
+        if let beforeId, !beforeId.isEmpty { params.append("beforeId=\(enc(beforeId))") }
+        if let afterId, !afterId.isEmpty { params.append("afterId=\(enc(afterId))") }
+        if let direction, !direction.isEmpty { params.append("direction=\(enc(direction))") }
+        if let aroundId, !aroundId.isEmpty { params.append("aroundId=\(enc(aroundId))") }
+        if let limit, limit > 0 { params.append("limit=\(limit)") }
+        if let before, before > 0 { params.append("before=\(before)") }
+        if let after, after > 0 { params.append("after=\(after)") }
+        let qs = params.isEmpty ? "" : "?" + params.joined(separator: "&")
+        return try await call("/api/bots/\(enc(botId))/messages\(qs)", timeout: 30)
+    }
+    func markBotRead(
+        botId: String,
+        lastReadMsgId: String? = nil,
+        lastReadAt: String? = nil,
+        unread: Bool = false
+    ) async throws -> BotReadPayload {
+        var body: [String: Any] = [:]
+        if let lastReadMsgId, !lastReadMsgId.isEmpty { body["lastReadMsgId"] = lastReadMsgId }
+        if let lastReadAt, !lastReadAt.isEmpty { body["lastReadAt"] = lastReadAt }
+        if unread { body["unread"] = true }
+        return try await call("/api/bots/\(enc(botId))/read", method: "PUT", body: body, timeout: 15)
+    }
+    func putPresence(
+        clientId: String,
+        deviceId: String,
+        platform: String,
+        activeBotId: String,
+        focused: Bool
+    ) async throws {
+        var body: [String: Any] = [
+            "clientId": clientId,
+            "platform": platform,
+            "focused": focused,
+        ]
+        if !deviceId.isEmpty { body["deviceId"] = deviceId }
+        if !activeBotId.isEmpty { body["activeBotId"] = activeBotId }
+        _ = try await raw("/api/presence", method: "PUT", body: body, timeout: 10)
+    }
+    func searchGlobalMessages(
+        query: String,
+        limit: Int = 20,
+        before: String? = nil,
+        botId: String? = nil,
+        maxChars: Int = 140
+    ) async throws -> ChatHistorySearchResp {
+        var params: [String] = ["q=\(enc(query))"]
+        if limit > 0 { params.append("limit=\(limit)") }
+        if maxChars > 0 { params.append("maxChars=\(maxChars)") }
+        if let before, !before.isEmpty { params.append("before=\(enc(before))") }
+        if let botId, !botId.isEmpty { params.append("botId=\(enc(botId))") }
+        return try await call("/api/search/messages?" + params.joined(separator: "&"), timeout: 20)
     }
     func deleteStagedAttachment(botId: String, attachmentId: String) async { guard !botId.isEmpty, !attachmentId.isEmpty else { return }; let _: OkResp? = try? await call("/api/bots/\(enc(botId))/attachments/\(enc(attachmentId))", method: "DELETE", timeout: 15) }
     private static let uploadChunkThresholdBytes = 2 * 1024 * 1024
@@ -798,7 +861,7 @@ final class EventStream {
         storedCursor.seedFromBootstrap(eventCursor: eventCursor, eventSeq: eventSeq)
         cursorLock.unlock()
     }
-    func start(base: String, token: String, onStatus: @escaping @MainActor (Bool) -> Void, onUnauthorized: @escaping @MainActor (HubError?) -> Void, onResyncNeeded: (@MainActor () -> Void)? = nil, onConsecutiveFailure: (@MainActor (Int) -> Void)? = nil, onEvent: @escaping @MainActor (DecodedSSEEvent) -> Void) {
+    func start(base: String, token: String, clientId: String = "", onStatus: @escaping @MainActor (Bool) -> Void, onUnauthorized: @escaping @MainActor (HubError?) -> Void, onResyncNeeded: (@MainActor () -> Void)? = nil, onConsecutiveFailure: (@MainActor (Int) -> Void)? = nil, onEvent: @escaping @MainActor (DecodedSSEEvent) -> Void) {
         stop(); let seedCursor = initialCursor(for: base)
         task = Task.detached { [weak self] in
             var delay = EventStreamReconnectPolicy.initialDelaySeconds; var openedCount = 0; var consecutiveFailures = 0; var cursor = seedCursor; let decoder = JSONDecoder()
@@ -806,7 +869,12 @@ final class EventStream {
             while !Task.isCancelled {
                 var unauthorizedErr: HubError? = nil
                 do {
-                    let lastEventId = cursor.lastEventId; let eventPath = lastEventId.isEmpty ? "/api/events" : "/api/events?since=\(enc(lastEventId))"; guard let url = URL(string: base + eventPath) else { return }; var req = URLRequest(url: url); req.timeoutInterval = idleTimeoutSec; APIClient.attachClientHeaders(&req); req.setValue("text/event-stream", forHTTPHeaderField: "Accept"); if !lastEventId.isEmpty { req.setValue(lastEventId, forHTTPHeaderField: "Last-Event-ID") }; if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+                    let lastEventId = cursor.lastEventId
+                    var queryParts: [String] = []
+                    if !lastEventId.isEmpty { queryParts.append("since=\(enc(lastEventId))") }
+                    if !clientId.isEmpty { queryParts.append("clientId=\(enc(clientId))") }
+                    let eventPath = queryParts.isEmpty ? "/api/events" : "/api/events?" + queryParts.joined(separator: "&")
+                    guard let url = URL(string: base + eventPath) else { return }; var req = URLRequest(url: url); req.timeoutInterval = idleTimeoutSec; APIClient.attachClientHeaders(&req); req.setValue("text/event-stream", forHTTPHeaderField: "Accept"); if !lastEventId.isEmpty { req.setValue(lastEventId, forHTTPHeaderField: "Last-Event-ID") }; if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
                     let readerTask = Task { () throws -> (SSECursorTracker, Int, HubError?) in
                         var localCursor = cursor; var localOpened = openedCount
                         let chunkStream = AsyncThrowingStream<SSEChunkStreamDelegate.Event, Error> { cont in

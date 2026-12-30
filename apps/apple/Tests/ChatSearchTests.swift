@@ -89,6 +89,122 @@ enum ChatSearchTests {
         expectEqual(ksShow.onKeyboardWillShow(now: 40.0, duration: 0.25, keyboardDelta: 336, distanceToBottom: 0, targetY: 1388, isPinnedToBottom: true, isUserScrolling: false, isJumpingToLatest: false), .none, "willShow before geometry shrink arms transition")
         expectEqual(ksShow.onGeometryChange(now: 40.016, viewportExpanded: false, viewportShrank: true, overscroll: 0, overscrollBucket: 0, targetY: 1682, distanceToBottom: 294, isPinnedToBottom: true, isUserScrolling: false, isJumpingToLatest: false), .followBottom(animated: true, duration: 0.25), "viewport shrink emits single keyboard-matched follow animation")
         expectEqual(ksShow.onGeometryChange(now: 40.032, viewportExpanded: false, viewportShrank: true, overscroll: 0, overscrollBucket: 0, targetY: 1682, distanceToBottom: 210, isPinnedToBottom: true, isUserScrolling: false, isJumpingToLatest: false), .none, "shrinking distanceToBottom at same targetY does not retrigger show follow")
+
+        // Telegram P0: allowUnloadedJump search stepping, cursor pagination, unread divider, presence lifecycle, global search merge
+        struct ReadableMsg: ChatReadableMessage, Equatable {
+            var id: String
+            var role: String
+            var createdAt: String?
+            var isSyntheticLocal: Bool = false
+        }
+        let remoteHits = [
+            ChatHistoryHit(messageId: "m900", sessionId: "s", botId: "alpha", turn: 9, role: "assistant", from: nil, to: nil, excerpt: "old", createdAt: "2026-12-20T08:00:00Z", tools: nil),
+            ChatHistoryHit(messageId: "block:b1", sessionId: "s", botId: "alpha", turn: 0, role: "compaction_block", from: nil, to: nil, excerpt: "summary", createdAt: "2026-12-20T07:00:00Z", tools: nil),
+            ChatHistoryHit(messageId: "m100", sessionId: "s", botId: "alpha", turn: 1, role: "user", from: nil, to: nil, excerpt: "ancient", createdAt: "2026-12-19T08:00:00Z", tools: nil),
+        ]
+        expectEqual(ChatSearchLogic.isHitJumpable(remoteHits[0], loaded: [], allowUnloadedJump: false), false, "legacy server disables unloaded hit")
+        expectEqual(ChatSearchLogic.isHitJumpable(remoteHits[0], loaded: [], allowUnloadedJump: true), true, "pagination server allows jumping to unloaded hit")
+        expectEqual(ChatSearchLogic.isHitJumpable(remoteHits[1], loaded: [], allowUnloadedJump: true), false, "compaction block pseudo-hit stays non-jumpable")
+        expectEqual(ChatSearchLogic.step(remoteHits, loaded: [], current: -1, direction: .older, allowUnloadedJump: true), 0, "remote search step picks newest jumpable hit")
+        expectEqual(ChatSearchLogic.step(remoteHits, loaded: [], current: 0, direction: .older, allowUnloadedJump: true), 2, "remote search step skips compaction block hit")
+        expectEqual(ChatSearchLogic.position(remoteHits, loaded: [], current: 2, allowUnloadedJump: true).index, 2, "remote search position counts jumpable hits")
+        expectEqual(ChatSearchLogic.position(remoteHits, loaded: [], current: 2, allowUnloadedJump: true).total, 2, "remote search total excludes compaction block")
+
+        let existingPage = [
+            ReadableMsg(id: "m3", role: "user", createdAt: "2026-12-20T08:00:03Z"),
+            ReadableMsg(id: "m4", role: "assistant", createdAt: "2026-12-20T08:00:04Z"),
+        ]
+        let olderPage = [
+            ReadableMsg(id: "m1", role: "user", createdAt: "2026-12-20T08:00:01Z"),
+            ReadableMsg(id: "m2", role: "assistant", createdAt: "2026-12-20T08:00:02Z"),
+            ReadableMsg(id: "m3", role: "user", createdAt: "2026-12-20T08:00:03Z"),
+        ]
+        let mergedOlder = ChatPaginationLogic.mergeOlderMessages(older: olderPage, existing: existingPage)
+        expectEqual(mergedOlder.addedCount, 2, "mergeOlderMessages deduplicates overlap")
+        expectEqual(mergedOlder.merged.map(\.id), ["m1", "m2", "m3", "m4"], "mergeOlderMessages prepends in chronological order")
+        let newerPage = [
+            ReadableMsg(id: "m4", role: "assistant", createdAt: "2026-12-20T08:00:04Z"),
+            ReadableMsg(id: "m5", role: "assistant", createdAt: "2026-12-20T08:00:05Z"),
+        ]
+        let mergedNewer = ChatPaginationLogic.mergeNewerMessages(existing: mergedOlder.merged, newer: newerPage)
+        expectEqual(mergedNewer.addedCount, 1, "mergeNewerMessages deduplicates overlap")
+        expectEqual(mergedNewer.merged.map(\.id), ["m1", "m2", "m3", "m4", "m5"], "mergeNewerMessages appends chronologically")
+
+        let withSynthetic = [
+            ReadableMsg(id: "local_0", role: "user", createdAt: "2026-12-20T08:00:00Z", isSyntheticLocal: true),
+            ReadableMsg(id: "m1", role: "user", createdAt: "2026-12-20T08:00:01Z"),
+            ReadableMsg(id: "m2", role: "assistant", createdAt: "2026-12-20T08:00:02Z"),
+            ReadableMsg(id: "local_9", role: "user", createdAt: "2026-12-20T08:00:09Z", isSyntheticLocal: true),
+        ]
+        expectEqual(ChatPaginationLogic.firstDurableServerMessageId(in: withSynthetic), "m1", "first durable skips synthetic local")
+        expectEqual(ChatPaginationLogic.lastDurableServerMessage(in: withSynthetic)?.id, "m2", "last durable skips synthetic local")
+
+        var pageWin = ChatMessageWindowState(hasMoreBefore: true, hasMoreAfter: false)
+        expectEqual(ChatPaginationLogic.shouldTriggerServerLoadOlder(supportsPagination: true, hasHiddenEarlierLocally: true, window: pageWin), false, "local slice expands before server fetch")
+        expectEqual(ChatPaginationLogic.shouldTriggerServerLoadOlder(supportsPagination: true, hasHiddenEarlierLocally: false, window: pageWin), true, "server load older triggers once local slice reaches start")
+        expectEqual(ChatPaginationLogic.shouldTriggerServerLoadOlder(supportsPagination: false, hasHiddenEarlierLocally: false, window: pageWin), false, "legacy server without pagination cap never triggers server load older")
+        pageWin.hasMoreAfter = true
+        expectEqual(ChatPaginationLogic.shouldTriggerServerLoadNewer(supportsPagination: true, window: pageWin), true, "detached window triggers load newer at bottom")
+
+        // Unread divider resolution & mark-read guards
+        let conv = [
+            ReadableMsg(id: "m1", role: "user", createdAt: "2026-12-20T08:00:01Z"),
+            ReadableMsg(id: "m2", role: "assistant", createdAt: "2026-12-20T08:00:02Z"),
+            ReadableMsg(id: "m3", role: "user", createdAt: "2026-12-20T08:00:03Z"),
+            ReadableMsg(id: "m4", role: "assistant", createdAt: "2026-12-20T08:00:04Z"),
+            ReadableMsg(id: "m5", role: "assistant", createdAt: "2026-12-20T08:00:05Z"),
+        ]
+        let rsDirect = BotReadStateSnapshot(unreadCount: 2, lastReadAt: "2026-12-20T08:00:02Z", lastReadMsgId: "m2", firstUnreadMsgId: "m4", manualUnread: false)
+        expectEqual(ChatUnreadLogic.resolveEntryUnreadDividerId(readState: rsDirect, messages: conv), "m4", "direct firstUnreadMsgId places divider at m4")
+        let rsFallbackId = BotReadStateSnapshot(unreadCount: 2, lastReadAt: nil, lastReadMsgId: "m2", firstUnreadMsgId: nil, manualUnread: false)
+        expectEqual(ChatUnreadLogic.resolveEntryUnreadDividerId(readState: rsFallbackId, messages: conv), "m4", "fallback via lastReadMsgId skips user msg m3 to assistant m4")
+        let rsFallbackTs = BotReadStateSnapshot(unreadCount: 1, lastReadAt: "2026-12-20T08:00:04Z", lastReadMsgId: nil, firstUnreadMsgId: nil, manualUnread: false)
+        expectEqual(ChatUnreadLogic.resolveEntryUnreadDividerId(readState: rsFallbackTs, messages: conv), "m5", "fallback via lastReadAt picks strictly newer countable msg")
+        let rsManualOnly = BotReadStateSnapshot(unreadCount: 0, lastReadAt: "2026-12-20T08:00:05Z", lastReadMsgId: "m5", firstUnreadMsgId: nil, manualUnread: true)
+        expectEqual(rsManualOnly.effectiveUnreadBadgeCount, 1, "manualUnread with 0 unread messages yields badge count 1")
+        expectEqual(ChatUnreadLogic.resolveEntryUnreadDividerId(readState: rsManualOnly, messages: conv), nil, "manualUnread with 0 unread messages shows no divider")
+        expectEqual(ChatUnreadLogic.shouldSendMarkRead(supportsReadSync: true, isConnected: true, isDetachedHistoryWindow: true, readState: rsDirect, latestServerMsgId: "m5", lastReportedMsgId: nil), false, "detached history window never marks latest read")
+        expectEqual(ChatUnreadLogic.shouldSendMarkRead(supportsReadSync: true, isConnected: true, isDetachedHistoryWindow: false, readState: rsDirect, latestServerMsgId: "m5", lastReportedMsgId: nil), true, "at live tail with unread triggers markRead")
+        expectEqual(ChatUnreadLogic.shouldSendMarkRead(supportsReadSync: true, isConnected: true, isDetachedHistoryWindow: false, readState: rsManualOnly, latestServerMsgId: "m5", lastReportedMsgId: "m5"), true, "manualUnread triggers markRead to clear flag")
+        let rsClean = BotReadStateSnapshot(unreadCount: 0, lastReadAt: "2026-12-20T08:00:05Z", lastReadMsgId: "m5", firstUnreadMsgId: nil, manualUnread: false)
+        expectEqual(ChatUnreadLogic.shouldSendMarkRead(supportsReadSync: true, isConnected: true, isDetachedHistoryWindow: false, readState: rsClean, latestServerMsgId: "m5", lastReportedMsgId: "m5"), false, "already read at latest suppresses duplicate PUT")
+
+        // Presence lifecycle policy
+        let focusedAlpha = PresenceLifecyclePolicy.desiredState(isConnected: true, supportsReadSync: true, isAppActive: true, isMainWindowOpen: true, activeChatId: "alpha")
+        expectEqual(focusedAlpha, PresenceStateSnapshot(focused: true, activeBotId: "alpha"), "active foreground chat reports focused presence")
+        let bgState = PresenceLifecyclePolicy.desiredState(isConnected: true, supportsReadSync: true, isAppActive: false, isMainWindowOpen: true, activeChatId: "alpha")
+        expectEqual(bgState, PresenceStateSnapshot.idle, "background app reports idle presence")
+        let legacyPresence = PresenceLifecyclePolicy.desiredState(isConnected: true, supportsReadSync: false, isAppActive: true, isMainWindowOpen: true, activeChatId: "alpha")
+        expectEqual(legacyPresence, PresenceStateSnapshot.idle, "legacy server without read_sync keeps presence idle")
+        expectEqual(PresenceLifecyclePolicy.shouldSendUpdate(previousSent: nil, desired: .idle, lastSentAt: nil, now: 100), false, "initial idle skips redundant presence PUT")
+        expectEqual(PresenceLifecyclePolicy.shouldSendUpdate(previousSent: nil, desired: focusedAlpha, lastSentAt: nil, now: 100), true, "initial focused sends immediately")
+        expectEqual(PresenceLifecyclePolicy.shouldSendUpdate(previousSent: focusedAlpha, desired: focusedAlpha, lastSentAt: 100, now: 110), false, "same focused state within heartbeat interval is suppressed")
+        expectEqual(PresenceLifecyclePolicy.shouldSendUpdate(previousSent: focusedAlpha, desired: focusedAlpha, lastSentAt: 100, now: 121), true, "same focused state after 20s triggers heartbeat")
+        expectEqual(PresenceLifecyclePolicy.shouldSendUpdate(previousSent: focusedAlpha, desired: .idle, lastSentAt: 100, now: 101), true, "transition from focused to idle sends immediately")
+        expectEqual(PresenceLifecyclePolicy.shouldRunHeartbeat(for: focusedAlpha, isConnected: true, supportsReadSync: true), true, "heartbeat runs while focused")
+        expectEqual(PresenceLifecyclePolicy.shouldRunHeartbeat(for: .idle, isConnected: true, supportsReadSync: true), false, "heartbeat stops when idle")
+
+        // Global search response parsing & cross-bot dedup merge
+        let globalJSON = """
+        {"query":"deploy","total":12,"returned":2,"hasMore":true,"nextBefore":"2026-12-20T08:00:10Z",
+         "hits":[
+           {"messageId":"m1","sessionId":"s1","botId":"alpha","turn":1,"role":"assistant","excerpt":"alpha deploy","createdAt":"2026-12-20T08:00:20Z"},
+           {"messageId":"m1","sessionId":"s2","botId":"beta","turn":1,"role":"user","excerpt":"beta deploy","createdAt":"2026-12-20T08:00:10Z"}
+         ]}
+        """
+        let globalResp = try? JSONDecoder().decode(ChatHistorySearchResp.self, from: Data(globalJSON.utf8))
+        expectEqual(globalResp?.nextBefore, "2026-12-20T08:00:10Z", "decodes nextBefore pagination cursor")
+        expectEqual(globalResp?.hasMore, true, "decodes global hasMore")
+        expectEqual(globalResp?.hits?.count, 2, "decodes cross-bot global hits")
+        expectEqual(globalResp?.hits?[0].id != globalResp?.hits?[1].id, true, "same messageId in different bots has distinct Identifiable id")
+        let extraHits = [
+            ChatHistoryHit(messageId: "m1", sessionId: "s2", botId: "beta", turn: 1, role: "user", from: nil, to: nil, excerpt: "beta deploy", createdAt: "2026-12-20T08:00:10Z", tools: nil),
+            ChatHistoryHit(messageId: "m0", sessionId: "s1", botId: "alpha", turn: 0, role: "assistant", from: nil, to: nil, excerpt: "older deploy", createdAt: "2026-12-19T08:00:00Z", tools: nil),
+        ]
+        let mergedGlobal = GlobalSearchResultMerger.mergeHits(existing: globalResp?.hits ?? [], incoming: extraHits)
+        expectEqual(mergedGlobal.count, 3, "GlobalSearchResultMerger deduplicates page boundary hit")
+        expectEqual(mergedGlobal.last?.messageId, "m0", "GlobalSearchResultMerger appends newer page in order")
+
         print("ChatSearchTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) }
     }
 }

@@ -1,1 +1,10 @@
 "Interrupt Task" = "Interrumpir tarea";
+"unreadDividerLabel" = "Mensajes no leídos";
+"loadingOlderMessages" = "Cargando mensajes anteriores…";
+"loadingNewerMessages" = "Cargando mensajes recientes…";
+"jumpTargetUnavailable" = "El mensaje original ya no está disponible";
+"sidebarSearchPh" = "Buscar bots o mensajes";
+"sidebarSearchSectionBots" = "Bots";
+"sidebarSearchSectionMessages" = "Mensajes";
+"sidebarSearchLoading" = "Buscando mensajes…";
+"sidebarSearchLoadMore" = "Cargar más resultados";
