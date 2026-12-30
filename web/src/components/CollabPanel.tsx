@@ -27,15 +27,21 @@ const CollabPanelInner: React.FC<CollabPanelProps> = ({ open, bot, peerId, bots,
     });
   }, [items, bots, botId, botLabel, displayPeerId, peerLabel, lang]);
   useEffect(() => { if (open && items.length > 2 && bodyRef.current) { bodyRef.current.scrollTop = bodyRef.current.scrollHeight; } }, [open, items.length]); const botAccentStyle = useMemo<React.CSSProperties | undefined>(() => { if (!bot) return undefined; return botThemeVars(botColor(bot.id, bots)); }, [bot, bots]); const handleCopy = (id: string, text: string) => { if (!text) return; void navigator.clipboard?.writeText(text).then(() => { setCopiedId(id); window.setTimeout(() => { setCopiedId((cur) => (cur === id ? null : cur)); }, 1400); }); };
-  const collabGallery = useMemo(() => buildChatImageGallery(items, { allowForward: false, fallbackName: translate(lang, 'imageAltFallback') }), [items, lang]);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const buildCurrentGallery = useCallback(
+    () => buildChatImageGallery(itemsRef.current, { allowForward: false, fallbackName: translate(lang, 'imageAltFallback') }),
+    [lang],
+  );
   const handlePreviewImage = useCallback((img: MessageMedia) => {
-    const idx = findGalleryIndexByMedia(collabGallery, img);
+    const gallery = buildCurrentGallery();
+    const idx = findGalleryIndexByMedia(gallery, img);
     if (idx >= 0) {
-      setLightboxState({ items: collabGallery, index: idx });
+      setLightboxState({ items: gallery, index: idx });
       return;
     }
     setLightboxState({ items: [galleryItemFromMedia(img, { fallbackName: translate(lang, 'imageAltFallback') })], index: 0 });
-  }, [collabGallery, lang]);
+  }, [buildCurrentGallery, lang]);
   const handleCollabBodyClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     const imgEl = (e.target as HTMLElement | null)?.closest<HTMLImageElement>('img.md-img');
     if (!imgEl) return;
@@ -43,9 +49,10 @@ const CollabPanelInner: React.FC<CollabPanelProps> = ({ open, bot, peerId, bots,
     if (!src) return;
     e.preventDefault();
     e.stopPropagation();
-    const idx = findGalleryIndexByUrl(collabGallery, src);
+    const gallery = buildCurrentGallery();
+    const idx = findGalleryIndexByUrl(gallery, src);
     if (idx >= 0) {
-      setLightboxState({ items: collabGallery, index: idx });
+      setLightboxState({ items: gallery, index: idx });
       return;
     }
     const alt = imgEl.getAttribute('alt') || '';
@@ -60,7 +67,7 @@ const CollabPanelInner: React.FC<CollabPanelProps> = ({ open, bot, peerId, bots,
       }],
       index: 0,
     });
-  }, [collabGallery, lang]);
+  }, [buildCurrentGallery, lang]);
   const handleToggleCollabBody = (id: string, e: React.MouseEvent<HTMLDivElement>) => {
     const selectionText = typeof window !== 'undefined' ? getSelectionTextInContainer(window.getSelection(), e.currentTarget) : '';
     if (

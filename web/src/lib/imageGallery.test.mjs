@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   buildChatImageGallery,
   buildDownloadHref,
@@ -129,4 +132,22 @@ test('zoom and pan clamping stays within bounds', () => {
     buildDownloadHref({ url: '/api/media/m1', fileName: 'my photo.png' }),
     '/api/media/m1?download=1&name=my%20photo.png',
   );
+});
+
+test('chat/collab/task views build image galleries lazily on open and ImageLightbox coalesces gesture updates', () => {
+  const srcRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+  const chatView = readFileSync(join(srcRoot, 'components/ChatView.tsx'), 'utf8');
+  const collabPanel = readFileSync(join(srcRoot, 'components/CollabPanel.tsx'), 'utf8');
+  const stageTaskPane = readFileSync(join(srcRoot, 'components/stage/StageTaskPane.tsx'), 'utf8');
+  const lightbox = readFileSync(join(srcRoot, 'components/chat/ImageLightbox.tsx'), 'utf8');
+
+  assert.doesNotMatch(chatView, /useMemo\(\(\)\s*=>\s*buildChatImageGallery\(/);
+  assert.doesNotMatch(collabPanel, /useMemo\(\(\)\s*=>\s*buildChatImageGallery\(/);
+  assert.doesNotMatch(stageTaskPane, /useMemo\(\(\)\s*=>\s*buildTaskStreamImageGallery\(/);
+  assert.match(chatView, /orderedMessagesRef\.current/);
+  assert.match(collabPanel, /itemsRef\.current/);
+  assert.match(stageTaskPane, /chatItemsRef\.current/);
+  assert.match(lightbox, /scheduleGestureUpdate/);
+  assert.match(lightbox, /requestAnimationFrame/);
+  assert.match(lightbox, /flushPendingGesture/);
 });

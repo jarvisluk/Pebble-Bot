@@ -73,6 +73,43 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
   } | null>(null);
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const singleTapTimerRef = useRef<number | null>(null);
+  const gestureRafRef = useRef<number | null>(null);
+  const pendingGestureRef = useRef<{
+    scale?: number;
+    offset?: GalleryOffset;
+    dragY?: number;
+    swipeX?: number;
+  }>({});
+
+  const flushPendingGesture = useCallback(() => {
+    if (gestureRafRef.current !== null) {
+      window.cancelAnimationFrame(gestureRafRef.current);
+      gestureRafRef.current = null;
+    }
+    const pending = pendingGestureRef.current;
+    pendingGestureRef.current = {};
+    if (pending.scale !== undefined) setScale(pending.scale);
+    if (pending.offset !== undefined) setOffset(pending.offset);
+    if (pending.dragY !== undefined) setDragY(pending.dragY);
+    if (pending.swipeX !== undefined) setSwipeX(pending.swipeX);
+  }, []);
+
+  const scheduleGestureUpdate = useCallback(
+    (patch: { scale?: number; offset?: GalleryOffset; dragY?: number; swipeX?: number }) => {
+      Object.assign(pendingGestureRef.current, patch);
+      if (gestureRafRef.current !== null) return;
+      gestureRafRef.current = window.requestAnimationFrame(() => {
+        gestureRafRef.current = null;
+        const pending = pendingGestureRef.current;
+        pendingGestureRef.current = {};
+        if (pending.scale !== undefined) setScale(pending.scale);
+        if (pending.offset !== undefined) setOffset(pending.offset);
+        if (pending.dragY !== undefined) setDragY(pending.dragY);
+        if (pending.swipeX !== undefined) setSwipeX(pending.swipeX);
+      });
+    },
+    [],
+  );
 
   useEffect(() => {
     setIndex(items.length > 0 ? Math.min(Math.max(0, initialIndex), items.length - 1) : 0);
@@ -104,6 +141,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
     return () => {
       if (feedbackTimerRef.current) window.clearTimeout(feedbackTimerRef.current);
       if (singleTapTimerRef.current) window.clearTimeout(singleTapTimerRef.current);
+      if (gestureRafRef.current !== null) window.cancelAnimationFrame(gestureRafRef.current);
     };
   }, []);
 
@@ -346,8 +384,10 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
         const pts = Array.from(activePointersRef.current.values());
         const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
         const nextScale = clampZoomScale(pinchStartRef.current.scale * (dist / pinchStartRef.current.dist));
-        setScale(nextScale);
-        setOffset(clampCurrentOffset(offsetRef.current, nextScale));
+        scheduleGestureUpdate({
+          scale: nextScale,
+          offset: clampCurrentOffset(offsetRef.current, nextScale),
+        });
         return;
       }
 
@@ -365,7 +405,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
           { x: drag.origOffset.x + dx, y: drag.origOffset.y + dy },
           scaleRef.current,
         );
-        setOffset(nextOffset);
+        scheduleGestureUpdate({ offset: nextOffset });
         return;
       }
 
@@ -382,16 +422,17 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
       }
 
       if (drag.mode === 'dismiss') {
-        setDragY(Math.max(0, dy));
+        scheduleGestureUpdate({ dragY: Math.max(0, dy) });
       } else if (drag.mode === 'swipe') {
-        setSwipeX(dx);
+        scheduleGestureUpdate({ swipeX: dx });
       }
     },
-    [clampCurrentOffset, items.length],
+    [clampCurrentOffset, items.length, scheduleGestureUpdate],
   );
 
   const handlePointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
+      flushPendingGesture();
       activePointersRef.current.delete(e.pointerId);
       if (activePointersRef.current.size < 2) {
         pinchStartRef.current = null;
@@ -462,7 +503,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
         }
       }
     },
-    [applyZoom, goNext, goPrev, items.length, onClose],
+    [applyZoom, flushPendingGesture, goNext, goPrev, items.length, onClose],
   );
 
   if (!current || typeof document === 'undefined') return null;
@@ -615,8 +656,8 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
               src={imgSrc}
               alt={altText}
               draggable={false}
-              onLoad={() => setStatusMap((prev) => ({ ...prev, [currentKey]: 'loaded' }))}
-              onError={() => setStatusMap((prev) => ({ ...prev, [currentKey]: 'error' }))}
+              onLoad={() => setStatusMap((prev) => (prev[currentKey] === 'loaded' ? prev : { ...prev, [currentKey]: 'loaded' }))}
+              onError={() => setStatusMap((prev) => (prev[currentKey] === 'error' ? prev : { ...prev, [currentKey]: 'error' }))}
             />
           )}
         </div>

@@ -294,15 +294,21 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = React.memo(({ taskId,
       }),
     [chatItems, allStampFlags, running, subBotLiveIdx, taskUserStatuses]
   );
-  const taskGallery = useMemo(() => buildTaskStreamImageGallery(chatItems, translate(lang, 'imageAltFallback')), [chatItems, lang]);
+  const chatItemsRef = useRef(chatItems);
+  chatItemsRef.current = chatItems;
+  const buildCurrentGallery = useCallback(
+    () => buildTaskStreamImageGallery(chatItemsRef.current, translate(lang, 'imageAltFallback')),
+    [lang],
+  );
   const handlePreviewImage = useCallback((img: MessageMedia) => {
-    const idx = findGalleryIndexByMedia(taskGallery, img);
+    const gallery = buildCurrentGallery();
+    const idx = findGalleryIndexByMedia(gallery, img);
     if (idx >= 0) {
-      setLightboxState({ items: taskGallery, index: idx });
+      setLightboxState({ items: gallery, index: idx });
       return;
     }
     setLightboxState({ items: [galleryItemFromMedia(img, { fallbackName: translate(lang, 'imageAltFallback') })], index: 0 });
-  }, [lang, taskGallery]);
+  }, [buildCurrentGallery, lang]);
   const handleTaskBodyClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     const imgEl = (e.target as HTMLElement | null)?.closest<HTMLImageElement>('img.md-img');
     if (!imgEl) return;
@@ -310,9 +316,10 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = React.memo(({ taskId,
     if (!src) return;
     e.preventDefault();
     e.stopPropagation();
-    const idx = findGalleryIndexByUrl(taskGallery, src);
+    const gallery = buildCurrentGallery();
+    const idx = findGalleryIndexByUrl(gallery, src);
     if (idx >= 0) {
-      setLightboxState({ items: taskGallery, index: idx });
+      setLightboxState({ items: gallery, index: idx });
       return;
     }
     const alt = imgEl.getAttribute('alt') || '';
@@ -327,7 +334,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = React.memo(({ taskId,
       }],
       index: 0,
     });
-  }, [lang, taskGallery]);
+  }, [buildCurrentGallery, lang]);
   return (
     <div className="stage-file-wrap" data-bot-scope={botAccentStyle ? '' : undefined} style={botAccentStyle}>
       <div className="subchat-shell">

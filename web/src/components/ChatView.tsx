@@ -230,15 +230,27 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
   const jumpToLatest = useCallback(() => { const sc = scrollRef.current; if (!sc) return; cancelJumpToBottom(); stickToBottomRef.current = true; userScrolledAwayRef.current = false; suppressAutoBottomUntilRef.current = 0; if (awayBaselineRef.current) { awayBaselineRef.current = null; setAwayFromBottom(false); } const reduce = prefersReducedMotion(); if (!reduce && typeof sc.scrollTo === 'function') { jumpingToBottomRef.current = true; sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' }); jumpSettleTimerRef.current = window.setTimeout(() => { jumpingToBottomRef.current = false; jumpSettleTimerRef.current = 0; flushScrollContainer(); }, 650); } else if (typeof sc.scrollTo === 'function') { sc.scrollTo({ top: sc.scrollHeight, behavior: 'auto' }); lastScrollHeightRef.current = sc.scrollHeight; lastObservedScrollTopRef.current = sc.scrollTop; } else { sc.scrollTop = sc.scrollHeight; lastScrollHeightRef.current = sc.scrollHeight; lastObservedScrollTopRef.current = sc.scrollTop; } }, [cancelJumpToBottom, flushScrollContainer]);
   useEffect(() => { const clearDrag = () => { if (dragDepthRef.current !== 0) { dragDepthRef.current = 0; setDragging(false); } }; window.addEventListener('dragend', clearDrag); window.addEventListener('drop', clearDrag); return () => { window.removeEventListener('dragend', clearDrag); window.removeEventListener('drop', clearDrag); }; }, []);
   const orderedMessages = useMemo(() => orderMessagesForDisplay(projectedMessages), [projectedMessages]);
-  const chatGallery = useMemo(() => buildChatImageGallery(orderedMessages, { allowForward: bots.length > 1, fallbackName: translate(lang, 'imageAltFallback') }), [orderedMessages, bots.length, lang]);
+  const orderedMessagesRef = useRef(orderedMessages);
+  orderedMessagesRef.current = orderedMessages;
+  const botsLengthRef = useRef(bots.length);
+  botsLengthRef.current = bots.length;
+  const buildCurrentGallery = useCallback(
+    () =>
+      buildChatImageGallery(orderedMessagesRef.current, {
+        allowForward: botsLengthRef.current > 1,
+        fallbackName: translate(lang, 'imageAltFallback'),
+      }),
+    [lang],
+  );
   const handlePreviewImage = useCallback((img: MessageMedia) => {
-    const idx = findGalleryIndexByMedia(chatGallery, img);
+    const gallery = buildCurrentGallery();
+    const idx = findGalleryIndexByMedia(gallery, img);
     if (idx >= 0) {
-      setLightboxState({ items: chatGallery, index: idx });
+      setLightboxState({ items: gallery, index: idx });
       return;
     }
     setLightboxState({ items: [galleryItemFromMedia(img, { fallbackName: translate(lang, 'imageAltFallback') })], index: 0 });
-  }, [chatGallery, lang]);
+  }, [buildCurrentGallery, lang]);
   const handleChatColClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
     const imgEl = target?.closest<HTMLImageElement>('img.md-img');
@@ -248,13 +260,14 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
     e.preventDefault();
     e.stopPropagation();
     const msgId = imgEl.closest<HTMLElement>('[data-mid]')?.dataset.mid;
-    const idx = findGalleryIndexByUrl(chatGallery, src, msgId);
+    const gallery = buildCurrentGallery();
+    const idx = findGalleryIndexByUrl(gallery, src, msgId);
     if (idx >= 0) {
-      setLightboxState({ items: chatGallery, index: idx });
+      setLightboxState({ items: gallery, index: idx });
       return;
     }
     const alt = imgEl.getAttribute('alt') || '';
-    const msg = msgId ? orderedMessages.find((m) => m.id === msgId) : undefined;
+    const msg = msgId ? orderedMessagesRef.current.find((m) => m.id === msgId) : undefined;
     setLightboxState({
       items: [{
         id: `md:${msgId || 'inline'}:${src}`,
@@ -263,15 +276,15 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
         fileName: deriveImageFileName(src, undefined, alt || translate(lang, 'imageAltFallback')),
         alt: alt || undefined,
         messageId: msg?.id,
-        canForward: Boolean(bots.length > 1 && msg && (msg.role === 'user' || msg.role === 'assistant')),
+        canForward: Boolean(botsLengthRef.current > 1 && msg && (msg.role === 'user' || msg.role === 'assistant')),
       }],
       index: 0,
     });
-  }, [bots.length, chatGallery, lang, orderedMessages]);
+  }, [buildCurrentGallery, lang]);
   const handleForwardFromLightbox = useCallback((msgId: string) => {
-    const found = orderedMessages.find((m) => m.id === msgId);
+    const found = orderedMessagesRef.current.find((m) => m.id === msgId);
     if (found) handleForwardMessage(found);
-  }, [handleForwardMessage, orderedMessages]);
+  }, [handleForwardMessage]);
   const timelineItems = useMemo(() => { const entries: TimelineEntry[] = []; for (const m of orderedMessages) { if (m.role === 'bot_out' || m.role === 'bot_in') { const peerId = (m.role === 'bot_out' ? m.to || '' : m.from || '').replace(/^bot:/, ''); const last = entries[entries.length - 1]; if (last && last.kind === 'collab' && last.peerId === peerId) { last.items.push(m); } else { entries.push({ kind: 'collab', id: `collab-${m.id}`, peerId, items: [m], createdAt: m.createdAt }); } } else { entries.push({ kind: 'msg', msg: m }); } } return entries; }, [orderedMessages]); const activeBotColor = activeBot ? botColor(activeBot.id, bots) : ''; const botAccentStyle = useMemo<React.CSSProperties | undefined>(() => (activeBotColor ? botThemeVars(activeBotColor) : undefined), [activeBotColor]);
   const syncComposerHeight = useCallback(() => { const el = composerWrapRef.current; const col = chatColRef.current; if (!el || !col) return; const h = Math.ceil(el.getBoundingClientRect().height); if (h === composerHRef.current) return; composerHRef.current = h; const sc = scrollRef.current; col.style.setProperty('--composer-h', `${h}px`); if (stickToBottomRef.current && !userTouchingRef.current && sc && Date.now() > suppressAutoBottomUntilRef.current) { sc.scrollTop = sc.scrollHeight; lastScrollHeightRef.current = sc.scrollHeight; lastObservedScrollTopRef.current = sc.scrollTop; } }, []);
   useLayoutEffect(() => { const el = composerWrapRef.current; const col = chatColRef.current; if (!el || !col) return; syncComposerHeight(); const ro = new ResizeObserver(syncComposerHeight); ro.observe(el); return () => ro.disconnect(); }, [syncComposerHeight]); const liveTurnPropResolved = liveTurnProp ?? (activeBotId ? liveTurnMap[activeBotId] : undefined); const storeLiveMeta = useLiveTurnMeta(liveTurnPropResolved ? undefined : activeBotId);
