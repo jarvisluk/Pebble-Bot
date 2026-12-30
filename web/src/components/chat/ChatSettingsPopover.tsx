@@ -22,6 +22,8 @@ import {
   resolveGlobalPermissionMode,
   resolveHarnessModelOptions,
   resolveHarnessPermissionModes,
+  resolveMatchedOptionChoiceValue,
+  resolveModelOptionChoices,
 } from '../../lib/composerModel';
 import { installedHarnesses as getInstalledHarnesses } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
@@ -343,8 +345,11 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
               </div>
             );
           }
-          const curVal = draftModelOptions[opt.id] || '';
+          const rawCurVal = draftModelOptions[opt.id] || '';
           const thinkingOpt = isThinkingOptionId(opt.id);
+          const choices = resolveModelOptionChoices(opt);
+          const curVal = resolveMatchedOptionChoiceValue(rawCurVal, choices, thinkingOpt);
+          const hasCurValInChoices = !curVal || choices.some((c) => c.value === curVal);
           return (
             <div key={opt.id} className="cset-opt-row">
               <label htmlFor={ctrlId} className="cset-opt-lbl">
@@ -365,9 +370,14 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
                 }
               >
                 <option value="">{t('defaultModelLabel')}</option>
-                {(opt.choices || []).map((c) => (
+                {!hasCurValInChoices && (
+                  <option value={curVal}>
+                    {thinkingOpt ? formatThinkingLevelLabel(curVal, t) : curVal}
+                  </option>
+                )}
+                {choices.map((c) => (
                   <option key={c.value} value={c.value}>
-                    {thinkingOpt ? formatThinkingLevelLabel(c.value, t) : c.label || c.value}
+                    {thinkingOpt ? formatThinkingLevelLabel(c.value, t, c.label) : c.label || c.value}
                   </option>
                 ))}
               </select>

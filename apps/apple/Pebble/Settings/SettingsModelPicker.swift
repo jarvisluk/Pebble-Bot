@@ -235,7 +235,7 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
     }
 
     private func thinkingLevelLabel(_ level: String) -> String {
-        level.isEmpty ? hub.t("defaultModelLabel") : hub.t("thinkingLevel_\(level)")
+        level.isEmpty ? hub.t("defaultModelLabel") : formatThinkingLevelLabel(level, translate: { hub.t($0) })
     }
 
     var body: some View {
@@ -1053,7 +1053,7 @@ struct HarnessModelFieldRow: View {
                                 .truncationMode(.tail)
                                 .layoutPriority(1)
                             if let lvl = display.thinkingLevel, !lvl.isEmpty {
-                                Text(hub.t("thinkingLevel_\(lvl)"))
+                                Text(formatThinkingLevelLabel(lvl, translate: { hub.t($0) }))
                                     .font(AppFont.font(.caption, weight: .medium))
                                     .foregroundStyle(p.mute)
                                     .fixedSize()
@@ -1171,7 +1171,7 @@ struct ModelFieldRow: View {
                     if !trimmedCurrent.isEmpty {
                         Text(display.label).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail).layoutPriority(1)
                         if let lvl = display.thinkingLevel, !lvl.isEmpty {
-                            Text(hub.t("thinkingLevel_\(lvl)")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).fixedSize()
+                            Text(formatThinkingLevelLabel(lvl, translate: { hub.t($0) })).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).fixedSize()
                         }
                     } else {
                         Text(defaultPlaceholderText).font(AppFont.font(.secondary)).foregroundStyle(p.mute).lineLimit(1).truncationMode(.tail).layoutPriority(1)
@@ -1230,7 +1230,7 @@ struct GlobalModelFieldRow: View {
                     if !trimmedCurrent.isEmpty {
                         Text(display.label).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail).layoutPriority(1)
                         if let lvl = display.thinkingLevel, !lvl.isEmpty {
-                            Text(hub.t("thinkingLevel_\(lvl)")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).fixedSize()
+                            Text(formatThinkingLevelLabel(lvl, translate: { hub.t($0) })).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).fixedSize()
                         }
                     } else {
                         Text(placeholder).font(AppFont.font(.secondary)).foregroundStyle(p.mute).lineLimit(1).truncationMode(.tail).layoutPriority(1)

@@ -2680,6 +2680,7 @@ export const de: Record<string, string> = {
   themeLight: 'Hell',
   thinking: 'Denkt nach…',
   thinkingLevel: 'Denktiefe',
+  thinkingLevel_auto: 'Auto',
   thinkingLevel_high: 'Hoch',
   thinkingLevel_low: 'Niedrig',
   thinkingLevel_max: 'Max',

@@ -40,6 +40,8 @@ import {
   resolveGlobalPermissionMode,
   resolveHarnessModelOptions,
   resolveHarnessPermissionModes,
+  resolveMatchedOptionChoiceValue,
+  resolveModelOptionChoices,
 } from '../lib/composerModel';
 import {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
@@ -1118,8 +1120,11 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                             </div>
                           );
                         }
-                        const curVal = editModelOptions[opt.id] || '';
+                        const rawCurVal = editModelOptions[opt.id] || '';
                         const thinkingOpt = isThinkingOptionId(opt.id);
+                        const choices = resolveModelOptionChoices(opt);
+                        const curVal = resolveMatchedOptionChoiceValue(rawCurVal, choices, thinkingOpt);
+                        const hasCurValInChoices = !curVal || choices.some((c) => c.value === curVal);
                         return (
                           <div key={opt.id} className="fld">
                             <label htmlFor={ctrlId}>{optLabel}</label>
@@ -1136,9 +1141,14 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                               }
                             >
                               <option value="">{t('defaultModelLabel')}</option>
-                              {(opt.choices || []).map((c) => (
+                              {!hasCurValInChoices && (
+                                <option value={curVal}>
+                                  {thinkingOpt ? formatThinkingLevelLabel(curVal, t) : curVal}
+                                </option>
+                              )}
+                              {choices.map((c) => (
                                 <option key={c.value} value={c.value}>
-                                  {thinkingOpt ? formatThinkingLevelLabel(c.value, t) : c.label || c.value}
+                                  {thinkingOpt ? formatThinkingLevelLabel(c.value, t, c.label) : c.label || c.value}
                                 </option>
                               ))}
                             </select>

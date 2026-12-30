@@ -2680,6 +2680,7 @@ export const ru: Record<string, string> = {
   themeLight: 'Светлая',
   thinking: 'Думает…',
   thinkingLevel: 'Уровень рассуждений',
+  thinkingLevel_auto: 'Авто',
   thinkingLevel_high: 'Высокий',
   thinkingLevel_low: 'Низкий',
   thinkingLevel_max: 'Макс.',

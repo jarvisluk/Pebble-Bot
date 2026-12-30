@@ -74,11 +74,13 @@ import ai.pebble.android.data.applyBotSessionContextPatch
 import ai.pebble.android.data.computeContextFillState
 import ai.pebble.android.data.errText
 import ai.pebble.android.data.formatFollowGlobalSummary
+import ai.pebble.android.data.formatThinkingLevelLabel
 import ai.pebble.android.data.getModelCatalogIndex
 import ai.pebble.android.data.resolveActiveThinkingMatch
 import ai.pebble.android.data.resolveEffectiveBotHarness
 import ai.pebble.android.data.resolveEffectiveHarnessDefaultModel
 import ai.pebble.android.data.resolveExplicitBotHarness
+import ai.pebble.android.data.resolveMatchedOptionChoice
 import ai.pebble.android.ui.chat.BotTasksBlock
 import ai.pebble.android.ui.chat.ContextUsageDetailBlock
 import ai.pebble.android.ui.chat.isThinkingOptionId
@@ -941,7 +943,6 @@ fun BotInfoSheet(
                         val visibleModelOptions = remember(editHarnessInfo, activeThinkingMatch) {
                             resolveVisibleOptionDescriptors(editHarnessInfo?.modelOptions.orEmpty(), activeThinkingMatch)
                         }
-                        val knownThinkingLevels = setOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
                         visibleModelOptions.forEach { opt: ModelOptionDescriptor ->
                             val keyName = "modelOption_${opt.id}"
                             val translated = store.t(keyName)
@@ -964,16 +965,24 @@ fun BotInfoSheet(
                                 }
                             } else {
                                 val thinkingOpt = isThinkingOptionId(opt.id)
+                                val choices = opt.effectiveChoices
                                 fun choiceLbl(c: ModelOptionChoice): String {
                                     if (thinkingOpt) {
-                                        val low = c.value.trim().lowercase()
-                                        if (low in knownThinkingLevels) return store.t("thinkingLevel_$low")
+                                        return formatThinkingLevelLabel(c.value, c.label, store::t)
                                     }
                                     return c.label?.takeIf { it.isNotBlank() } ?: c.value
                                 }
                                 val curVal = editModelOptions[opt.id].orEmpty()
-                                val curChoice = opt.choices.orEmpty().firstOrNull { it.value == curVal }
-                                val curLabel = if (curVal.isEmpty()) store.t("defaultModelLabel") else if (curChoice != null) choiceLbl(curChoice) else curVal
+                                val curChoice = resolveMatchedOptionChoice(curVal, choices, thinkingOpt)
+                                val curLabel = if (curVal.isEmpty()) {
+                                    store.t("defaultModelLabel")
+                                } else if (curChoice != null) {
+                                    choiceLbl(curChoice)
+                                } else if (thinkingOpt) {
+                                    formatThinkingLevelLabel(curVal, translate = store::t)
+                                } else {
+                                    curVal
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -994,8 +1003,8 @@ fun BotInfoSheet(
                                                 } else { null },
                                                 onClick = { editModelOptions = editModelOptions - opt.id; openModelOptionMenuId = null },
                                             )
-                                            opt.choices.orEmpty().forEach { choice ->
-                                                val isSel = curVal == choice.value
+                                            choices.forEach { choice ->
+                                                val isSel = curChoice?.value == choice.value || curVal.equals(choice.value, ignoreCase = true)
                                                 DropdownMenuItem(
                                                     text = { Text(text = choiceLbl(choice), color = p.text, fontSize = PebbleFont.body, fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal) },
                                                     trailingIcon = if (isSel) {

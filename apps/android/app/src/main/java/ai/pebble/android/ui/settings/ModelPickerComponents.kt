@@ -422,7 +422,7 @@ fun ModelPickerSheet(
             thinkingMenuOpen = false
         }
     }
-    fun thinkingLabel(level: String): String = if (level.isEmpty()) store.t("defaultModelLabel") else store.t("thinkingLevel_$level")
+    fun thinkingLabel(level: String): String = if (level.isEmpty()) store.t("defaultModelLabel") else ai.pebble.android.data.formatThinkingLevelLabel(level, translate = store::t)
 
     val hasChanges = hasExternalChanges ||
         draftModel.trim() != initialTrimmed ||
@@ -1091,7 +1091,7 @@ fun HarnessModelInputWithMenu(
                             )
                             if (!display.thinkingLevel.isNullOrEmpty()) {
                                 Text(
-                                    text = store.t("thinkingLevel_${display.thinkingLevel}"),
+                                    text = ai.pebble.android.data.formatThinkingLevelLabel(display.thinkingLevel, translate = store::t),
                                     color = p.mute,
                                     fontSize = PebbleFont.caption,
                                     fontWeight = FontWeight.Medium,
@@ -1146,7 +1146,7 @@ fun HarnessModelInputWithMenu(
         if (!label.isNullOrEmpty()) { Text(text = label, color = p.text2, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium) }
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             OutlinedButton(onClick = onOpenPicker, shape = PebbleDimens.rowShape, border = BorderStroke(1.dp, p.s2), colors = ButtonDefaults.outlinedButtonColors(containerColor = p.s1, contentColor = p.text), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { if (hasValue) { Text(text = displayLabel, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)); if (!thinkingLevel.isNullOrEmpty()) { Text(text = store.t("thinkingLevel_$thinkingLevel"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1) }; Spacer(Modifier.weight(1f)) } else { Text(text = placeholderText, color = p.mute, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) }; Icon(painter = painterResource(PebbleIcons.ExpandMore), contentDescription = store.t("optionalModels"), tint = p.mute, modifier = Modifier.size(18.dp)) }
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { if (hasValue) { Text(text = displayLabel, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)); if (!thinkingLevel.isNullOrEmpty()) { Text(text = ai.pebble.android.data.formatThinkingLevelLabel(thinkingLevel, translate = store::t), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1) }; Spacer(Modifier.weight(1f)) } else { Text(text = placeholderText, color = p.mute, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) }; Icon(painter = painterResource(PebbleIcons.ExpandMore), contentDescription = store.t("optionalModels"), tint = p.mute, modifier = Modifier.size(18.dp)) }
             }
             if (hasValue) {
                 IconButton(onClick = onClear) { Icon(painter = painterResource(PebbleIcons.Close), contentDescription = store.t("clear"), tint = p.mute, modifier = Modifier.size(16.dp)) }

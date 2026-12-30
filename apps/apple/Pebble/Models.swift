@@ -8,7 +8,51 @@ struct ServerInfo: Codable, Equatable {
     var capabilities: [String]?
 }
 struct ModelOptionChoice: Codable, Hashable { var value: String; var label: String? }
-struct ModelOptionDescriptor: Codable, Identifiable, Hashable { var id: String; var label: String?; var kind: String; var choices: [ModelOptionChoice]?; var defaultValue: String? }
+struct ModelOptionDescriptor: Codable, Identifiable, Hashable {
+    var id: String
+    var label: String?
+    var kind: String
+    var choices: [ModelOptionChoice]?
+    var defaultValue: String?
+
+    init(id: String, label: String? = nil, kind: String = "select", choices: [ModelOptionChoice]? = nil, defaultValue: String? = nil) {
+        self.id = id
+        self.label = label
+        self.kind = kind
+        self.choices = choices
+        self.defaultValue = defaultValue
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, label, kind, choices, options, defaultValue
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        label = try c.decodeIfPresent(String.self, forKey: .label)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "select"
+        let decodedChoices = try c.decodeIfPresent([ModelOptionChoice].self, forKey: .choices)
+        let decodedOptions = try c.decodeIfPresent([ModelOptionChoice].self, forKey: .options)
+        if let decodedChoices, !decodedChoices.isEmpty {
+            choices = decodedChoices
+        } else if let decodedOptions, !decodedOptions.isEmpty {
+            choices = decodedOptions
+        } else {
+            choices = decodedChoices ?? decodedOptions
+        }
+        defaultValue = try c.decodeIfPresent(String.self, forKey: .defaultValue)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(label, forKey: .label)
+        try c.encode(kind, forKey: .kind)
+        try c.encodeIfPresent(choices, forKey: .choices)
+        try c.encodeIfPresent(defaultValue, forKey: .defaultValue)
+    }
+}
 struct SessionContextConfig: Codable, Equatable, Hashable {
     var autoRotate: Bool?; var harnessAutoRotate: [String: Bool]? = nil; var recentMessages: Int?; var minRotateTokens: Int?; var seedMaxChars: Int?; var fallbackTtlSec: Int?; var harnessDefaultTtlSec: [String: Int]?; var showContextStats: Bool?; var contextWindowTokens: Int?; var autoCompactThresholdPct: Int?
     var hasAnyField: Bool { autoRotate != nil || !(harnessAutoRotate?.isEmpty ?? true) || recentMessages != nil || minRotateTokens != nil || seedMaxChars != nil || fallbackTtlSec != nil || !(harnessDefaultTtlSec?.isEmpty ?? true) || showContextStats != nil || contextWindowTokens != nil || autoCompactThresholdPct != nil }

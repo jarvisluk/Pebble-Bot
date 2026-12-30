@@ -72,17 +72,8 @@ struct BotInfoSheet: View {
         return info.supportsNativeSandbox
     }
     private var effectiveWorkspaceSandbox: Bool { editHarnessSupportsSandbox && editWorkspaceSandbox }
-    private static let thinkingOptionIds: Set<String> = ["effort", "thought_level", "reasoning_effort", "thinking_level", "thinking"]
-    private static let knownThinkingLevels: Set<String> = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
-    private static let defaultThinkingOptionDescriptor = ModelOptionDescriptor(
-        id: "effort",
-        label: "Thinking level",
-        kind: "select",
-        choices: ["off", "minimal", "low", "medium", "high", "xhigh", "max"].map { ModelOptionChoice(value: $0, label: nil) },
-        defaultValue: nil
-    )
     private func isThinkingOption(_ id: String) -> Bool {
-        Self.thinkingOptionIds.contains(id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        isThinkingOptionId(id)
     }
     private func normalizedModelOptions(_ opts: [String: String]?) -> [String: String] {
         var out: [String: String] = [:]
@@ -95,20 +86,7 @@ struct BotInfoSheet: View {
         return out
     }
     private func preservedThinkingOptions(for nextHarness: String, from prevOptions: [String: String]) -> [String: String] {
-        var activeLevel = ""
-        for (k, v) in prevOptions where isThinkingOption(k) {
-            let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { activeLevel = trimmed; break }
-        }
-        guard !activeLevel.isEmpty else { return [:] }
-        let nextAll = hub.harnessInfo(nextHarness)?.modelOptions ?? []
-        let targetDesc = nextAll.first(where: { isThinkingOption($0.id) }) ?? Self.defaultThinkingOptionDescriptor
-        let choices = targetDesc.choices ?? []
-        if !choices.isEmpty {
-            guard let matched = choices.first(where: { $0.value.caseInsensitiveCompare(activeLevel) == .orderedSame }) else { return [:] }
-            return [targetDesc.id: matched.value]
-        }
-        return [targetDesc.id: activeLevel]
+        preserveThinkingOptionsForHarness(prevOptions, nextDescriptors: hub.harnessInfo(nextHarness)?.modelOptions)
     }
     private func modelOptionLabel(_ opt: ModelOptionDescriptor) -> String {
         let key = "modelOption_\(opt.id)"
@@ -119,15 +97,14 @@ struct BotInfoSheet: View {
     }
     private func modelOptionChoiceLabel(_ choice: ModelOptionChoice, isThinking: Bool) -> String {
         if isThinking {
-            let low = choice.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if Self.knownThinkingLevels.contains(low) { return hub.t("thinkingLevel_\(low)") }
+            return formatThinkingLevelLabel(choice.value, fallbackLabel: choice.label, translate: { hub.t($0) })
         }
         return (choice.label ?? "").isEmpty ? choice.value : choice.label!
     }
     private var visibleModelOptionDescriptors: [ModelOptionDescriptor] {
         let effH = effectiveEditHarness
         let all = hub.harnessInfo(effH)?.modelOptions ?? []
-        let ensured = all.contains(where: { isThinkingOption($0.id) }) ? all : ([Self.defaultThinkingOptionDescriptor] + all)
+        let ensured = all.contains(where: { isThinkingOption($0.id) }) ? all : ([defaultThinkingOptionDescriptor] + all)
         let fallbackRaw = resolveEffectiveHarnessDefaultModel(
             harnessId: effH,
             settings: hub.settings,
@@ -545,14 +522,19 @@ struct BotInfoSheet: View {
                     .tint(p.sageInk)
                 } else {
                     let thinkingOpt = isThinkingOption(opt.id)
-                    let menuOptions: [(String, String)] = [("", hub.t("defaultModelLabel"))] + (opt.choices ?? []).map { ($0.value, modelOptionChoiceLabel($0, isThinking: thinkingOpt)) }
+                    let choices = opt.choices ?? []
+                    let rawCurVal = editModelOptions[opt.id] ?? ""
+                    let matchedCurVal = resolveMatchedOptionChoiceValue(rawCurVal, choices: choices, isThinking: thinkingOpt)
+                    let menuOptions: [(String, String)] = [("", hub.t("defaultModelLabel"))] + choices.map { ($0.value, modelOptionChoiceLabel($0, isThinking: thinkingOpt)) }
+                    let fallbackCurLabel: String? = matchedCurVal.isEmpty ? nil : (thinkingOpt ? formatThinkingLevelLabel(matchedCurVal, translate: { hub.t($0) }) : matchedCurVal)
                     HubMenuPicker(
                         title: modelOptionLabel(opt),
                         selection: Binding(
-                            get: { editModelOptions[opt.id] ?? "" },
+                            get: { matchedCurVal },
                             set: { if $0.isEmpty { editModelOptions.removeValue(forKey: opt.id) } else { editModelOptions[opt.id] = $0 } }
                         ),
-                        options: menuOptions
+                        options: menuOptions,
+                        fallbackLabel: fallbackCurLabel
                     )
                 }
             }

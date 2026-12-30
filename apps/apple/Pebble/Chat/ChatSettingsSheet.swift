@@ -33,17 +33,6 @@ struct ChatSettingsSheet: View {
     @State private var err = ""
     @State private var successFeedback = 0
 
-    private static let thinkingOptionIds: Set<String> = ["effort", "thought_level", "reasoning_effort", "thinking_level", "thinking"]
-    private static let knownThinkingLevels: Set<String> = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
-    private static let defaultThinkingLevelOrder: [String] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
-    private static let defaultThinkingOptionDescriptor = ModelOptionDescriptor(
-        id: "effort",
-        label: "Thinking level",
-        kind: "select",
-        choices: defaultThinkingLevelOrder.map { ModelOptionChoice(value: $0, label: nil) },
-        defaultValue: nil
-    )
-
     private var botIndex: Int { hub.bots.firstIndex { $0.id == botId } ?? -1 }
     private var bot: BotStatus? { botIndex >= 0 ? hub.bots[botIndex] : nil }
     private var pal: BotPalette { p.bot(botId, botIndex, custom: bot?.color) }
@@ -152,7 +141,7 @@ struct ChatSettingsSheet: View {
     }
 
     private func isThinkingOption(_ id: String) -> Bool {
-        Self.thinkingOptionIds.contains(id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        isThinkingOptionId(id)
     }
 
     private func normalizedOptions(_ opts: [String: String]?) -> [String: String] {
@@ -176,8 +165,7 @@ struct ChatSettingsSheet: View {
 
     private func optionChoiceLabel(_ choice: ModelOptionChoice, isThinking: Bool) -> String {
         if isThinking {
-            let low = choice.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if Self.knownThinkingLevels.contains(low) { return hub.t("thinkingLevel_\(low)") }
+            return formatThinkingLevelLabel(choice.value, fallbackLabel: choice.label, translate: { hub.t($0) })
         }
         return (choice.label ?? "").isEmpty ? choice.value : choice.label!
     }
@@ -198,7 +186,7 @@ struct ChatSettingsSheet: View {
     private var resolvedOptionDescriptors: [ModelOptionDescriptor] {
         let all = hub.harnessInfo(resolvedDraftHarness)?.modelOptions ?? []
         if all.contains(where: { isThinkingOption($0.id) }) { return all }
-        return [Self.defaultThinkingOptionDescriptor] + all
+        return [defaultThinkingOptionDescriptor] + all
     }
 
     private var visibleOptionDescriptors: [ModelOptionDescriptor] {
@@ -207,32 +195,11 @@ struct ChatSettingsSheet: View {
     }
 
     private var activeDraftThinkingLevel: String {
-        let opts = effectiveDraftModelOptions
-        for desc in resolvedOptionDescriptors where isThinkingOption(desc.id) {
-            if let v = opts[desc.id]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty { return v }
-        }
-        for (k, v) in opts where isThinkingOption(k) {
-            let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-        }
-        return ""
+        resolveActiveThinkingOption(effectiveDraftModelOptions, descriptors: resolvedOptionDescriptors) ?? ""
     }
 
     private func preservedThinkingOptions(for nextHarness: String, from prevOptions: [String: String]) -> [String: String] {
-        var activeLevel = ""
-        for (k, v) in prevOptions where isThinkingOption(k) {
-            let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { activeLevel = trimmed; break }
-        }
-        guard !activeLevel.isEmpty else { return [:] }
-        let nextAll = hub.harnessInfo(nextHarness)?.modelOptions ?? []
-        let targetDesc = nextAll.first(where: { isThinkingOption($0.id) }) ?? Self.defaultThinkingOptionDescriptor
-        let choices = targetDesc.choices ?? []
-        if !choices.isEmpty {
-            guard let matched = choices.first(where: { $0.value.caseInsensitiveCompare(activeLevel) == .orderedSame }) else { return [:] }
-            return [targetDesc.id: matched.value]
-        }
-        return [targetDesc.id: activeLevel]
+        preserveThinkingOptionsForHarness(prevOptions, nextDescriptors: hub.harnessInfo(nextHarness)?.modelOptions)
     }
 
     var body: some View {
@@ -299,14 +266,19 @@ struct ChatSettingsSheet: View {
                         .padding(.horizontal, 16).padding(.vertical, platformIsTouch ? 6 : 11)
                     } else {
                         let thinkingOpt = isThinkingOption(opt.id)
-                        let menuOptions: [(String, String)] = [("", hub.t("defaultModelLabel"))] + (opt.choices ?? []).map { ($0.value, optionChoiceLabel($0, isThinking: thinkingOpt)) }
+                        let choices = opt.choices ?? []
+                        let rawCurVal = draftModelOptions[opt.id] ?? ""
+                        let matchedCurVal = resolveMatchedOptionChoiceValue(rawCurVal, choices: choices, isThinking: thinkingOpt)
+                        let menuOptions: [(String, String)] = [("", hub.t("defaultModelLabel"))] + choices.map { ($0.value, optionChoiceLabel($0, isThinking: thinkingOpt)) }
+                        let fallbackCurLabel: String? = matchedCurVal.isEmpty ? nil : (thinkingOpt ? formatThinkingLevelLabel(matchedCurVal, translate: { hub.t($0) }) : matchedCurVal)
                         HubMenuPicker(
                             title: optionLabel(opt),
                             selection: Binding(
-                                get: { draftModelOptions[opt.id] ?? "" },
+                                get: { matchedCurVal },
                                 set: { if $0.isEmpty { draftModelOptions.removeValue(forKey: opt.id) } else { draftModelOptions[opt.id] = $0 } }
                             ),
-                            options: menuOptions
+                            options: menuOptions,
+                            fallbackLabel: fallbackCurLabel
                         )
                         .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 40 : 0, alignment: .leading)
                         .padding(.horizontal, 16).padding(.vertical, platformIsTouch ? 4 : 11)

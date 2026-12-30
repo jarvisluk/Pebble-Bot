@@ -39,11 +39,15 @@ import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.SettingsData
 import ai.pebble.android.data.errText
 import ai.pebble.android.data.formatFollowGlobalSummary
+import ai.pebble.android.data.formatThinkingLevelLabel
 import ai.pebble.android.data.getModelCatalogIndex
+import ai.pebble.android.data.isThinkingOptionIdCanonical
 import ai.pebble.android.data.resolveActiveThinkingMatch
+import ai.pebble.android.data.resolveActiveThinkingOption
 import ai.pebble.android.data.resolveEffectiveBotHarness
 import ai.pebble.android.data.resolveEffectiveHarnessDefaultModel
 import ai.pebble.android.data.resolveExplicitBotHarness
+import ai.pebble.android.data.resolveMatchedOptionChoice
 import ai.pebble.android.ui.settings.ModelPickerSheet
 import ai.pebble.android.ui.settings.installedHarnessList
 import ai.pebble.android.ui.theme.BotAccent
@@ -53,8 +57,6 @@ import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.PebbleSwitch
 import kotlinx.coroutines.launch
 
-private val THINKING_OPTION_IDS = setOf("effort", "thought_level", "reasoning_effort", "thinking_level", "thinking")
-private val KNOWN_THINKING_LEVELS = setOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
 private val DEFAULT_THINKING_LEVEL_ORDER = listOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
 private val DEFAULT_THINKING_OPTION_DESCRIPTOR = ModelOptionDescriptor(
     id = "effort",
@@ -63,7 +65,7 @@ private val DEFAULT_THINKING_OPTION_DESCRIPTOR = ModelOptionDescriptor(
     choices = DEFAULT_THINKING_LEVEL_ORDER.map { ModelOptionChoice(value = it) },
 )
 
-internal fun isThinkingOptionId(id: String): Boolean = id.trim().lowercase() in THINKING_OPTION_IDS
+internal fun isThinkingOptionId(id: String): Boolean = isThinkingOptionIdCanonical(id)
 
 internal fun ensureThinkingOptionDescriptors(descriptors: List<ModelOptionDescriptor>): List<ModelOptionDescriptor> {
     var seenThinking = false
@@ -132,12 +134,12 @@ internal fun preserveThinkingOptionsForHarness(
     prevOptions: Map<String, String>,
     nextDescriptors: List<ModelOptionDescriptor>,
 ): Map<String, String> {
-    val activeLevel = prevOptions.entries.firstOrNull { (k, v) -> isThinkingOptionId(k) && v.trim().isNotEmpty() }?.value?.trim().orEmpty()
+    val activeLevel = resolveActiveThinkingOption(prevOptions).orEmpty()
     if (activeLevel.isEmpty()) return emptyMap()
     val targetDesc = ensureThinkingOptionDescriptors(nextDescriptors).firstOrNull { isThinkingOptionId(it.id) } ?: DEFAULT_THINKING_OPTION_DESCRIPTOR
-    val choices = targetDesc.choices.orEmpty()
+    val choices = targetDesc.effectiveChoices
     if (choices.isNotEmpty()) {
-        val matched = choices.firstOrNull { it.value.equals(activeLevel, ignoreCase = true) } ?: return emptyMap()
+        val matched = resolveMatchedOptionChoice(activeLevel, choices, isThinking = true) ?: return emptyMap()
         return mapOf(targetDesc.id to matched.value)
     }
     return mapOf(targetDesc.id to activeLevel)
@@ -311,8 +313,7 @@ internal fun ChatSettingsSheet(
         resolveVisibleOptionDescriptors(draftHarnessInfo?.modelOptions.orEmpty(), activeThinkingMatch)
     }
     val activeDraftThinkingLevel = remember(draftModelOptions, resolvedOptionDescriptors) {
-        resolvedOptionDescriptors.firstOrNull { isThinkingOptionId(it.id) }?.let { draftModelOptions[it.id]?.trim()?.takeIf { v -> v.isNotEmpty() } }
-            ?: draftModelOptions.entries.firstOrNull { (k, v) -> isThinkingOptionId(k) && v.trim().isNotEmpty() }?.value?.trim().orEmpty()
+        resolveActiveThinkingOption(draftModelOptions, resolvedOptionDescriptors).orEmpty()
     }
     fun optionLabel(opt: ModelOptionDescriptor): String {
         val key = "modelOption_${opt.id}"
@@ -323,8 +324,7 @@ internal fun ChatSettingsSheet(
     }
     fun optionChoiceLabel(choice: ModelOptionChoice, thinking: Boolean): String {
         if (thinking) {
-            val low = choice.value.trim().lowercase()
-            if (low in KNOWN_THINKING_LEVELS) return store.t("thinkingLevel_$low")
+            return formatThinkingLevelLabel(choice.value, choice.label, store::t)
         }
         return choice.label?.takeIf { it.isNotBlank() } ?: choice.value
     }
@@ -439,9 +439,18 @@ internal fun ChatSettingsSheet(
                     }
                 } else {
                     val thinkingOpt = isThinkingOptionId(opt.id)
+                    val choices = opt.effectiveChoices
                     val curVal = draftModelOptions[opt.id].orEmpty()
-                    val curChoice = opt.choices.orEmpty().firstOrNull { it.value == curVal }
-                    val curLabel = if (curVal.isEmpty()) store.t("defaultModelLabel") else if (curChoice != null) optionChoiceLabel(curChoice, thinkingOpt) else curVal
+                    val curChoice = resolveMatchedOptionChoice(curVal, choices, thinkingOpt)
+                    val curLabel = if (curVal.isEmpty()) {
+                        store.t("defaultModelLabel")
+                    } else if (curChoice != null) {
+                        optionChoiceLabel(curChoice, thinkingOpt)
+                    } else if (thinkingOpt) {
+                        formatThinkingLevelLabel(curVal, translate = store::t)
+                    } else {
+                        curVal
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -461,8 +470,8 @@ internal fun ChatSettingsSheet(
                                     } else { null },
                                     onClick = { userTouchedDraft = true; draftModelOptions = draftModelOptions - opt.id; openOptionMenuId = null },
                                 )
-                                opt.choices.orEmpty().forEach { choice ->
-                                    val active = curVal == choice.value
+                                choices.forEach { choice ->
+                                    val active = curChoice?.value == choice.value || curVal.equals(choice.value, ignoreCase = true)
                                     DropdownMenuItem(
                                         text = { Text(text = optionChoiceLabel(choice, thinkingOpt), color = p.text, fontSize = PebbleFont.body, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal) },
                                         trailingIcon = if (active) {

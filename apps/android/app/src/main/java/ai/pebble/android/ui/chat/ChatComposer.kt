@@ -21,27 +21,18 @@ internal fun isImmediateSlashDraft(raw: CharSequence): Boolean {
     }
     return cmd in IMMEDIATE_SLASH_DRAFT_COMMANDS
 }
-private val THINKING_OPTION_KEYS = arrayOf("effort", "thought_level", "reasoning_effort", "thinking_level", "thinking")
-private val KNOWN_THINKING_LEVELS = setOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
-
 internal fun resolveComposerThinkingLabel(
     compactThinkingLevel: String?,
     modelOptions: Map<String, String>?,
     translate: (String) -> String,
+    descriptors: List<ai.pebble.android.data.ModelOptionDescriptor>? = null,
 ): String? {
-    if (compactThinkingLevel != null) return translate("thinkingLevel_$compactThinkingLevel")
-    if (modelOptions.isNullOrEmpty()) return null
-    var raw: String? = null
-    for (k in THINKING_OPTION_KEYS) {
-        val v = modelOptions[k]?.trim()
-        if (!v.isNullOrEmpty()) {
-            raw = v
-            break
-        }
+    val compact = compactThinkingLevel?.trim()
+    if (!compact.isNullOrEmpty()) {
+        return ai.pebble.android.data.formatThinkingLevelLabel(compact, translate = translate)
     }
-    if (raw == null) return null
-    val low = raw.lowercase()
-    return if (low in KNOWN_THINKING_LEVELS) translate("thinkingLevel_$low") else raw
+    val raw = ai.pebble.android.data.resolveActiveThinkingOption(modelOptions, descriptors) ?: return null
+    return ai.pebble.android.data.formatThinkingLevelLabel(raw, translate = translate)
 }
 
 @OptIn(ExperimentalFoundationApi::class) @Composable
@@ -691,7 +682,14 @@ onRemoveAttachment(att.id) },
                         }
                         Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End)) {
                             if (showContextRing && store.resolvedUIMode.chatFlag("contextCache")) { ComposerContextRing(store = store, botId = botId, bot = bot, contextBotId = contextBotId, running = running, onCompactNow = onCompactNow, allowRotate = allowRotate, onError = onError) }
-                            val activeThinkingLabel = remember(compactDisplay.thinkingLevel, bot?.modelOptions, store.langRevision) { resolveComposerThinkingLabel(compactDisplay.thinkingLevel, bot?.modelOptions, store::t) }
+                            val activeThinkingLabel = remember(compactDisplay.thinkingLevel, bot?.modelOptions, effectiveHarness, store.settings?.harnesses, store.langRevision) {
+                                resolveComposerThinkingLabel(
+                                    compactDisplay.thinkingLevel,
+                                    bot?.modelOptions,
+                                    store::t,
+                                    store.harnessInfo(effectiveHarness)?.modelOptions,
+                                )
+                            }
                             val fullModelLabel = compactDisplay.label
                             val shortModelLabel = remember(fullModelLabel, effectiveHarness) { formatCompactModelLabelWithLogo(fullModelLabel, harnessId = effectiveHarness) }
                             val hasShortModelLabel = shortModelLabel != fullModelLabel

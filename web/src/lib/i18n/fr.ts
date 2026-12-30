@@ -2680,6 +2680,7 @@ export const fr: Record<string, string> = {
   themeLight: 'Clair',
   thinking: 'Réflexion…',
   thinkingLevel: 'Niveau de réflexion',
+  thinkingLevel_auto: 'Auto',
   thinkingLevel_high: 'Élevé',
   thinkingLevel_low: 'Faible',
   thinkingLevel_max: 'Max',

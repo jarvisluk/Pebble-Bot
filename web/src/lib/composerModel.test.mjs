@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { performance } from 'node:perf_hooks'; import { ALL_PERMISSION_MODES, buildGlobalDefaultModelPatch, clampBotPermissionModeSelection, clampPermissionMode, ensureThinkingOptionDescriptors, findGroupedModel, formatCompactModelLabelWithLogo, formatCompactModelName, formatCompactModelSummary, formatFollowGlobalSummary, formatModelDisplayName, getModelCatalogIndex, groupModelVariants, harnessSupportsNativeSandbox, humanizeModelSlug, isBotCustomHarness, isBotOverridingGlobalEngineOrModel, normalizePermissionMode, pickModelVariant, preserveThinkingOptionForHarness, resolveActiveThinkingMatch, resolveCatalogForModel, resolveDefaultModel, resolveEffectiveBotHarness, resolveEffectiveBotModel, resolveEffectiveBotPermissionMode, resolveEffectiveHarnessDefaultModel, resolveExplicitBotHarness, resolveExplicitBotModel, resolveExplicitBotPermissionMode, resolveGlobalPermissionMode, resolveGroupDisplayName, resolveHarnessAutoRotate, resolveHarnessDefaultModel, resolveHarnessLogoVendor, resolveHarnessPermissionModes, resolveRoutineModelContext, splitCompactModelDisplay, splitThinkingLevelSuffix, stripParenthesizedThinkingLevel } from './composerModel.ts'; test('resolveDefaultModel handles plain and provider-prefixed global models', () => { assert.equal(resolveDefaultModel('', 'claude'), ''); assert.equal(resolveDefaultModel('  gpt-5.3-codex  ', 'codex'), 'gpt-5.3-codex'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'opencode'), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'pi'), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', ''), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'claude'), ''); assert.equal(resolveDefaultModel('openai/gpt-5', 'codex'), ''); }); test('resolveExplicitBotModel ignores inherited models and trims explicit values', () => { assert.equal(resolveExplicitBotModel(undefined), ''); assert.equal(resolveExplicitBotModel({ model: 'claude-sonnet-4-5', modelInherited: true }), ''); assert.equal(resolveExplicitBotModel({ model: '  claude-opus-4-1  ', modelInherited: false }), 'claude-opus-4-1'); assert.equal(resolveExplicitBotModel({ model: 'gpt-5.3-codex' }), 'gpt-5.3-codex'); });
+import assert from 'node:assert/strict'; import test from 'node:test'; import { performance } from 'node:perf_hooks'; import { en } from './i18n/en.ts'; import { zhCN } from './i18n/zh-CN.ts'; import { zhTW } from './i18n/zh-TW.ts'; import { ALL_PERMISSION_MODES, buildGlobalDefaultModelPatch, clampBotPermissionModeSelection, clampPermissionMode, ensureThinkingOptionDescriptors, findGroupedModel, formatCompactModelLabelWithLogo, formatCompactModelName, formatCompactModelSummary, formatFollowGlobalSummary, formatModelDisplayName, formatThinkingLevelLabel, getModelCatalogIndex, groupModelVariants, harnessSupportsNativeSandbox, humanizeModelSlug, isBotCustomHarness, isBotOverridingGlobalEngineOrModel, isThinkingOptionId, normalizePermissionMode, normalizeThinkingLevel, pickModelVariant, preserveThinkingOptionForHarness, resolveActiveThinkingMatch, resolveActiveThinkingOption, resolveCatalogForModel, resolveDefaultModel, resolveEffectiveBotHarness, resolveEffectiveBotModel, resolveEffectiveBotPermissionMode, resolveEffectiveHarnessDefaultModel, resolveExplicitBotHarness, resolveExplicitBotModel, resolveExplicitBotPermissionMode, resolveGlobalPermissionMode, resolveGroupDisplayName, resolveHarnessAutoRotate, resolveHarnessDefaultModel, resolveHarnessLogoVendor, resolveHarnessPermissionModes, resolveMatchedOptionChoiceValue, resolveModelOptionChoices, resolveRoutineModelContext, splitCompactModelDisplay, splitThinkingLevelSuffix, stripParenthesizedThinkingLevel } from './composerModel.ts'; test('resolveDefaultModel handles plain and provider-prefixed global models', () => { assert.equal(resolveDefaultModel('', 'claude'), ''); assert.equal(resolveDefaultModel('  gpt-5.3-codex  ', 'codex'), 'gpt-5.3-codex'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'opencode'), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'pi'), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', ''), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'claude'), ''); assert.equal(resolveDefaultModel('openai/gpt-5', 'codex'), ''); }); test('resolveExplicitBotModel ignores inherited models and trims explicit values', () => { assert.equal(resolveExplicitBotModel(undefined), ''); assert.equal(resolveExplicitBotModel({ model: 'claude-sonnet-4-5', modelInherited: true }), ''); assert.equal(resolveExplicitBotModel({ model: '  claude-opus-4-1  ', modelInherited: false }), 'claude-opus-4-1'); assert.equal(resolveExplicitBotModel({ model: 'gpt-5.3-codex' }), 'gpt-5.3-codex'); });
 test('resolveEffectiveBotModel prioritizes live settings over stale bot.model when modelInherited=true', () => {
   const settings = { defaultHarness: 'claude', defaultModel: 'anthropic/claude-sonnet-4-5-20250929', defaultModels: { codex: 'gpt-5.3-codex' }, harnesses: [{ id: 'claude', label: 'Claude Code', defaultModel: 'claude-sonnet-4-20250514' }, { id: 'codex', label: 'Codex', defaultModel: 'o4-mini' }, { id: 'opencode', label: 'OpenCode', defaultModel: 'opencode/big-pickle' }, { id: 'pi', label: 'Pi' }] };
   // Explicit model always wins
@@ -435,5 +435,94 @@ test('permission mode inheritance helpers distinguish follow-global vs independe
     ),
     'plan',
   );
+});
+
+test('thinking level normalization, localization (zh-CN / zh-TW / en), options decoding, and unloaded catalog fallback', () => {
+  const tEn = (k) => en[k] ?? k;
+  const tZhCN = (k) => zhCN[k] ?? k;
+  const tZhTW = (k) => zhTW[k] ?? k;
+
+  // Normalization covers case, separators, and aliases
+  assert.equal(normalizeThinkingLevel('off'), 'off');
+  assert.equal(normalizeThinkingLevel('NONE'), 'off');
+  assert.equal(normalizeThinkingLevel('disabled'), 'off');
+  assert.equal(normalizeThinkingLevel('auto'), 'auto');
+  assert.equal(normalizeThinkingLevel('Adaptive'), 'auto');
+  assert.equal(normalizeThinkingLevel('default'), 'default');
+  assert.equal(normalizeThinkingLevel('minimal'), 'minimal');
+  assert.equal(normalizeThinkingLevel('low'), 'low');
+  assert.equal(normalizeThinkingLevel('MEDIUM'), 'medium');
+  assert.equal(normalizeThinkingLevel('med'), 'medium');
+  assert.equal(normalizeThinkingLevel('High'), 'high');
+  assert.equal(normalizeThinkingLevel('xhigh'), 'xhigh');
+  assert.equal(normalizeThinkingLevel('extra_high'), 'xhigh');
+  assert.equal(normalizeThinkingLevel('extra-high'), 'xhigh');
+  assert.equal(normalizeThinkingLevel('Extra High'), 'xhigh');
+  assert.equal(normalizeThinkingLevel('extra'), 'xhigh');
+  assert.equal(normalizeThinkingLevel('MAX'), 'max');
+  assert.equal(normalizeThinkingLevel('unknown_tier'), null);
+
+  // Localization across zh-CN, zh-TW, and en (no raw English leak in Chinese UI)
+  assert.equal(formatThinkingLevelLabel('off', tZhCN), '关闭');
+  assert.equal(formatThinkingLevelLabel('none', tZhCN), '关闭');
+  assert.equal(formatThinkingLevelLabel('auto', tZhCN), '自动');
+  assert.equal(formatThinkingLevelLabel('default', tZhCN), '默认');
+  assert.equal(formatThinkingLevelLabel('minimal', tZhCN), '极低');
+  assert.equal(formatThinkingLevelLabel('low', tZhCN), '低');
+  assert.equal(formatThinkingLevelLabel('MEDIUM', tZhCN), '中');
+  assert.equal(formatThinkingLevelLabel('high', tZhCN), '高');
+  assert.equal(formatThinkingLevelLabel('extra_high', tZhCN), '极高');
+  assert.equal(formatThinkingLevelLabel('Extra High', tZhCN), '极高');
+  assert.equal(formatThinkingLevelLabel('max', tZhCN), '最高');
+  assert.equal(formatThinkingLevelLabel('tier_3', tZhCN, 'Extra High'), '极高');
+
+  assert.equal(formatThinkingLevelLabel('off', tZhTW), '關閉');
+  assert.equal(formatThinkingLevelLabel('none', tZhTW), '關閉');
+  assert.equal(formatThinkingLevelLabel('auto', tZhTW), '自動');
+  assert.equal(formatThinkingLevelLabel('default', tZhTW), '預設');
+  assert.equal(formatThinkingLevelLabel('minimal', tZhTW), '極低');
+  assert.equal(formatThinkingLevelLabel('xhigh', tZhTW), '極高');
+  assert.equal(formatThinkingLevelLabel('extra-high', tZhTW), '極高');
+  assert.equal(formatThinkingLevelLabel('max', tZhTW), '最高');
+
+  assert.equal(formatThinkingLevelLabel('auto', tEn), 'Auto');
+  assert.equal(formatThinkingLevelLabel('extra_high', tEn), 'Extra');
+  assert.equal(formatThinkingLevelLabel('none', tEn), 'Off');
+
+  // Option IDs include camelCase reasoningEffort and OpenCode variant
+  assert.equal(isThinkingOptionId('reasoningEffort'), true);
+  assert.equal(isThinkingOptionId('variant'), true);
+  assert.equal(resolveActiveThinkingOption({ reasoningEffort: 'EXTRA_HIGH' }), 'EXTRA_HIGH');
+  assert.equal(resolveActiveThinkingOption({ variant: 'auto' }), 'auto');
+  assert.equal(resolveActiveThinkingOption({ Effort: 'High' }, [{ id: 'effort', kind: 'select' }]), 'High');
+
+  // Go backend sends `options` while legacy mocks use `choices`
+  const goDesc = { id: 'effort', kind: 'select', options: [{ value: 'low', label: 'Low' }, { value: 'xhigh', label: 'Extra High' }] };
+  assert.equal(resolveModelOptionChoices(goDesc).length, 2);
+  assert.equal(resolveMatchedOptionChoiceValue('extra_high', resolveModelOptionChoices(goDesc), true), 'xhigh');
+  assert.equal(resolveMatchedOptionChoiceValue('LOW', resolveModelOptionChoices(goDesc), true), 'low');
+  assert.deepEqual(
+    preserveThinkingOptionForHarness({ effort: 'extra_high' }, 'codex', [{ id: 'codex', label: 'Codex', modelOptions: [goDesc] }]),
+    { effort: 'xhigh' },
+  );
+
+  // Unloaded/empty catalog still splits thinking suffixes cleanly so composer never flashes English
+  assert.deepEqual(splitCompactModelDisplay('gemini-4-neon-high', [], 'Default'), { label: 'Gemini 4 Neon', thinkingLevel: 'high' });
+  assert.deepEqual(splitCompactModelDisplay('gemini-4-neon-xhigh', undefined, 'Default', { 'gemini-4-neon-xhigh': 'Gemini 4 Neon (XHigh)' }), { label: 'Gemini 4 Neon', thinkingLevel: 'xhigh' });
+  assert.deepEqual(splitCompactModelDisplay('opus:max', [], 'Default'), { label: 'Opus', thinkingLevel: 'max' });
+  assert.deepEqual(splitCompactModelDisplay('gpt-5.3-codex:minimal', [], 'Default'), { label: 'GPT-5.3 Codex', thinkingLevel: 'minimal' });
+  assert.deepEqual(splitCompactModelDisplay('custom-id', [], 'Default', { 'custom-id': 'Gemini Neon (Extra High)' }), { label: 'Gemini Neon', thinkingLevel: 'xhigh' });
+  // Dash -max / -auto on unknown models are NOT falsely split
+  assert.deepEqual(splitCompactModelDisplay('qwen-max', [], 'Default'), { label: 'Qwen Max', thinkingLevel: null });
+  assert.deepEqual(splitCompactModelDisplay('router-auto', [], 'Default'), { label: 'Router Auto', thinkingLevel: null });
+
+  // Multi-word and alias parenthesized levels are stripped
+  assert.equal(stripParenthesizedThinkingLevel('Claude Opus 4.6 (Extra High)'), 'Claude Opus 4.6');
+  assert.equal(stripParenthesizedThinkingLevel('Gemini 4 Neon (None)'), 'Gemini 4 Neon');
+  assert.equal(stripParenthesizedThinkingLevel('Gemini 4 Neon (Auto)'), 'Gemini 4 Neon');
+
+  // formatCompactModelSummary uses localized thinking level even before catalog loads
+  assert.equal(formatCompactModelSummary('gemini-4-neon-xhigh', [], null, tZhTW), 'Gemini 4 Neon · 極高');
+  assert.equal(formatCompactModelSummary('opus:auto', [], null, tZhCN), 'Opus · 自动');
 });
 

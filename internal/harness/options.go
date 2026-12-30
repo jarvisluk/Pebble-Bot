@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"encoding/json"
 	"sort"
 	"strings"
 )
@@ -26,6 +27,54 @@ type ModelOptionDescriptor struct {
 	DefaultValue string         `json:"defaultValue,omitempty"`
 	Options      []OptionChoice `json:"options,omitempty"`
 	Models       []string       `json:"models,omitempty"`
+}
+
+func (d ModelOptionDescriptor) MarshalJSON() ([]byte, error) {
+	type wire struct {
+		ID           string         `json:"id"`
+		Kind         string         `json:"kind"`
+		Label        string         `json:"label,omitempty"`
+		DefaultValue string         `json:"defaultValue,omitempty"`
+		Options      []OptionChoice `json:"options,omitempty"`
+		Choices      []OptionChoice `json:"choices,omitempty"`
+		Models       []string       `json:"models,omitempty"`
+	}
+	return json.Marshal(wire{
+		ID:           d.ID,
+		Kind:         d.Kind,
+		Label:        d.Label,
+		DefaultValue: d.DefaultValue,
+		Options:      d.Options,
+		Choices:      d.Options,
+		Models:       d.Models,
+	})
+}
+
+func (d *ModelOptionDescriptor) UnmarshalJSON(data []byte) error {
+	type wire struct {
+		ID           string         `json:"id"`
+		Kind         string         `json:"kind"`
+		Label        string         `json:"label,omitempty"`
+		DefaultValue string         `json:"defaultValue,omitempty"`
+		Options      []OptionChoice `json:"options,omitempty"`
+		Choices      []OptionChoice `json:"choices,omitempty"`
+		Models       []string       `json:"models,omitempty"`
+	}
+	var w wire
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	d.ID = w.ID
+	d.Kind = w.Kind
+	d.Label = w.Label
+	d.DefaultValue = w.DefaultValue
+	if len(w.Options) > 0 {
+		d.Options = w.Options
+	} else {
+		d.Options = w.Choices
+	}
+	d.Models = w.Models
+	return nil
 }
 
 type ModelOptionsCapable interface {
@@ -77,6 +126,8 @@ var thinkingLevelRank = map[string]int{
 	"high":       5,
 	"xhigh":      6,
 	"extra_high": 6,
+	"extra-high": 6,
+	"extra high": 6,
 	"extra":      6,
 	"max":        7,
 }
