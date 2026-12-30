@@ -849,3 +849,442 @@ func TestEnsureSessionAutoConnectSwitchesFromOwnedSession(t *testing.T) {
 		t.Fatalf("expected saved unowned external state, got %+v err=%v", saved, err)
 	}
 }
+
+func TestEnsureSessionAutoConnectPreservesLiveOwnedHeadedSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX process lifecycle test requires non-Windows OS")
+	}
+	stateDir := t.TempDir()
+	profileDir := filepath.Join(t.TempDir(), "pebble-browser-profile-headed-keep")
+	cookieFile := filepath.Join(profileDir, "Default", "Cookies")
+	if err := os.MkdirAll(filepath.Dir(cookieFile), 0o700); err != nil {
+		t.Fatalf("mkdir profileDir: %v", err)
+	}
+	if err := os.WriteFile(cookieFile, []byte("logged-in-state"), 0o600); err != nil {
+		t.Fatalf("write cookie sentinel: %v", err)
+	}
+
+	headedSrv, headedCalls := startFakeCDPServer(t, "https://www.bitget.com/account")
+	extSrv, _ := startFakeCDPServer(t, "https://www.bitget.com/login")
+
+	headedWS := "ws" + strings.TrimPrefix(headedSrv.URL, "http") + "/devtools/browser/1"
+	headedPID, _ := spawnDetachedSleep(t)
+	writeRawSessionFile(t, stateDir, &SessionState{
+		Session:     "bot-amber",
+		PID:         headedPID,
+		Owned:       true,
+		Headed:      true,
+		TempProfile: true,
+		UserDataDir: profileDir,
+		HTTPBase:    headedSrv.URL,
+		WSURL:       headedWS,
+		TargetID:    "page-1",
+		UpdatedAt:   time.Now().UnixMilli(),
+	})
+
+	origDiscover := discoverRunningCDPFn
+	t.Cleanup(func() { discoverRunningCDPFn = origDiscover })
+	discoverCalled := false
+	discoverRunningCDPFn = func(_ context.Context) (string, error) {
+		discoverCalled = true
+		return extSrv.URL, nil
+	}
+
+	// Explicit --auto-connect must reuse the live headed session instead of killing it.
+	st, cli, err := EnsureSession(context.Background(), Options{
+		Session:     "bot-amber",
+		StateDir:    stateDir,
+		AutoConnect: true,
+		PinTab:      true,
+	}, false)
+	if err != nil {
+		t.Fatalf("EnsureSession(--auto-connect on live headed) failed: %v", err)
+	}
+	_ = cli.Close()
+
+	if discoverCalled {
+		t.Fatalf("expected discoverRunningCDPFn not called when live owned headed session exists")
+	}
+	if !st.Owned || !st.Headed || st.PID != headedPID || st.HTTPBase != headedSrv.URL || !st.Pinned {
+		t.Fatalf("expected live owned headed session preserved, got %+v", st)
+	}
+	if !processAlive(headedPID) {
+		t.Fatalf("expected headed browser process %d to remain alive", headedPID)
+	}
+	if _, err := os.Stat(cookieFile); err != nil {
+		t.Fatalf("expected headed temp profile cookies to remain intact: %v", err)
+	}
+	for _, c := range headedCalls() {
+		if c.Method == "Browser.close" {
+			t.Fatalf("did not expect Browser.close on live headed session, got calls=%+v", headedCalls())
+		}
+	}
+
+	// Also verify PEBBLE_BROWSER_AUTO_CONNECT=1 via env preserves the live headed session.
+	t.Setenv("PEBBLE_BROWSER_AUTO_CONNECT", "1")
+	st2, cli2, err := EnsureSession(context.Background(), Options{
+		Session:  "bot-amber",
+		StateDir: stateDir,
+	}, false)
+	if err != nil {
+		t.Fatalf("EnsureSession(env auto-connect on live headed) failed: %v", err)
+	}
+	_ = cli2.Close()
+	if !st2.Owned || !st2.Headed || st2.PID != headedPID || st2.HTTPBase != headedSrv.URL {
+		t.Fatalf("expected env auto-connect to preserve live headed session, got %+v", st2)
+	}
+	if !processAlive(headedPID) {
+		t.Fatalf("expected headed browser process %d to remain alive after env auto-connect", headedPID)
+	}
+}
+
+func TestEnsureSessionAutoConnectDoesNotSelfKillSameEndpoint(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX process lifecycle test requires non-Windows OS")
+	}
+	stateDir := t.TempDir()
+	srv, calls := startFakeCDPServer(t, "https://example.com/persistent")
+	ws := "ws" + strings.TrimPrefix(srv.URL, "http") + "/devtools/browser/1"
+	pid, _ := spawnDetachedSleep(t)
+	writeRawSessionFile(t, stateDir, &SessionState{
+		Session:     "same-ep-sess",
+		PID:         pid,
+		Owned:       true,
+		Headed:      false,
+		TempProfile: false,
+		UserDataDir: filepath.Join(t.TempDir(), "persistent-profile"),
+		HTTPBase:    srv.URL,
+		WSURL:       ws,
+		DebugPort:   parseHTTPBasePort(srv.URL),
+		TargetID:    "page-1",
+		UpdatedAt:   time.Now().UnixMilli(),
+	})
+
+	origDiscover := discoverRunningCDPFn
+	t.Cleanup(func() { discoverRunningCDPFn = origDiscover })
+	discoverRunningCDPFn = func(_ context.Context) (string, error) {
+		return srv.URL, nil
+	}
+
+	st, cli, err := EnsureSession(context.Background(), Options{
+		Session:     "same-ep-sess",
+		StateDir:    stateDir,
+		AutoConnect: true,
+	}, false)
+	if err != nil {
+		t.Fatalf("EnsureSession(auto-connect same endpoint) failed: %v", err)
+	}
+	defer cli.Close()
+
+	if !processAlive(pid) {
+		t.Fatalf("expected owned process %d not to be self-killed when auto-connect discovers its own endpoint", pid)
+	}
+	if !st.Owned || st.PID != pid || st.HTTPBase != srv.URL {
+		t.Fatalf("expected owned session preserved when endpoint matches, got %+v", st)
+	}
+	for _, c := range calls() {
+		if c.Method == "Browser.close" {
+			t.Fatalf("did not expect Browser.close when auto-connect discovered the same endpoint")
+		}
+	}
+}
+
+func TestEnsureSessionDoesNotKillLiveOwnedHeadedOnUnreachableCDP(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX process lifecycle test requires non-Windows OS")
+	}
+	stateDir := t.TempDir()
+	profileDir := filepath.Join(t.TempDir(), "pebble-browser-profile-headed-unreachable")
+	if err := os.MkdirAll(profileDir, 0o700); err != nil {
+		t.Fatalf("mkdir profileDir: %v", err)
+	}
+	deadSrv := httptest.NewServer(http.NotFoundHandler())
+	deadURL := deadSrv.URL
+	deadSrv.Close()
+
+	headedPID, _ := spawnDetachedSleep(t)
+	sfile := writeRawSessionFile(t, stateDir, &SessionState{
+		Session:     "headed-unreachable",
+		PID:         headedPID,
+		Owned:       true,
+		Headed:      true,
+		TempProfile: true,
+		UserDataDir: profileDir,
+		HTTPBase:    deadURL,
+		TargetID:    "page-1",
+		UpdatedAt:   time.Now().UnixMilli(),
+	})
+
+	_, _, err := EnsureSession(context.Background(), Options{
+		Session:     "headed-unreachable",
+		StateDir:    stateDir,
+		AutoConnect: true,
+	}, true)
+	if err == nil || !strings.Contains(err.Error(), "still running") || !strings.Contains(err.Error(), "unreachable") {
+		t.Fatalf("expected unreachable live headed session error, got: %v", err)
+	}
+	if !processAlive(headedPID) {
+		t.Fatalf("expected live headed process %d NOT to be killed on unreachable CDP", headedPID)
+	}
+	if _, statErr := os.Stat(profileDir); statErr != nil {
+		t.Fatalf("expected headed temp profile %s NOT to be deleted on unreachable CDP: %v", profileDir, statErr)
+	}
+	if _, statErr := os.Stat(sfile); statErr != nil {
+		t.Fatalf("expected headed session file %s NOT to be deleted on unreachable CDP: %v", sfile, statErr)
+	}
+}
+
+func TestEnsureSessionDoesNotKillOnContextCancel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX process lifecycle test requires non-Windows OS")
+	}
+	stateDir := t.TempDir()
+	profileDir := filepath.Join(t.TempDir(), "pebble-browser-profile-ctx-cancel")
+	if err := os.MkdirAll(profileDir, 0o700); err != nil {
+		t.Fatalf("mkdir profileDir: %v", err)
+	}
+
+	reqStarted := make(chan struct{}, 1)
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case reqStarted <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	}))
+	defer slowSrv.Close()
+
+	pid, _ := spawnDetachedSleep(t)
+	sfile := writeRawSessionFile(t, stateDir, &SessionState{
+		Session:     "ctx-cancel-sess",
+		PID:         pid,
+		Owned:       true,
+		Headed:      false,
+		TempProfile: true,
+		UserDataDir: profileDir,
+		HTTPBase:    slowSrv.URL,
+		UpdatedAt:   time.Now().UnixMilli(),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-reqStarted
+		cancel()
+	}()
+
+	_, _, err := EnsureSession(ctx, Options{
+		Session:  "ctx-cancel-sess",
+		StateDir: stateDir,
+	}, false)
+	if err == nil || !strings.Contains(err.Error(), "context canceled") {
+		t.Fatalf("expected context canceled error, got: %v", err)
+	}
+	if !processAlive(pid) {
+		t.Fatalf("expected process %d NOT to be killed on context cancellation", pid)
+	}
+	if _, statErr := os.Stat(profileDir); statErr != nil {
+		t.Fatalf("expected temp profile NOT to be deleted on context cancellation: %v", statErr)
+	}
+	if _, statErr := os.Stat(sfile); statErr != nil {
+		t.Fatalf("expected session file NOT to be deleted on context cancellation: %v", statErr)
+	}
+}
+
+func TestEnsureSessionHeadedPromotionPreservesTempProfile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX process lifecycle test requires non-Windows OS")
+	}
+	stateDir := t.TempDir()
+	profileDir := filepath.Join(t.TempDir(), "pebble-browser-profile-promote-keep")
+	cookieFile := filepath.Join(profileDir, "Default", "Cookies")
+	if err := os.MkdirAll(filepath.Dir(cookieFile), 0o700); err != nil {
+		t.Fatalf("mkdir profileDir: %v", err)
+	}
+	if err := os.WriteFile(cookieFile, []byte("step1-cookie"), 0o600); err != nil {
+		t.Fatalf("write cookieFile: %v", err)
+	}
+
+	headlessSrv, _ := startFakeCDPServer(t, "https://example.com/2fa")
+	headedSrv, _ := startFakeCDPServer(t, "about:blank")
+	headlessWS := "ws" + strings.TrimPrefix(headlessSrv.URL, "http") + "/devtools/browser/1"
+	headedWS := "ws" + strings.TrimPrefix(headedSrv.URL, "http") + "/devtools/browser/1"
+	oldPID, oldDone := spawnDetachedSleep(t)
+
+	writeRawSessionFile(t, stateDir, &SessionState{
+		Session:     "promo-temp",
+		PID:         oldPID,
+		Owned:       true,
+		Headed:      false,
+		TempProfile: true,
+		UserDataDir: profileDir,
+		HTTPBase:    headlessSrv.URL,
+		WSURL:       headlessWS,
+		TargetID:    "page-1",
+		UpdatedAt:   time.Now().UnixMilli(),
+	})
+
+	origLaunch := launchManagedBrowserFn
+	t.Cleanup(func() { launchManagedBrowserFn = origLaunch })
+	var gotOpts Options
+	launchManagedBrowserFn = func(_ context.Context, opts Options) (*SessionState, error) {
+		gotOpts = opts
+		return &SessionState{
+			Session:     opts.Session,
+			PID:         os.Getpid(),
+			Owned:       true,
+			Headed:      opts.Headed,
+			TempProfile: false,
+			UserDataDir: opts.Profile,
+			HTTPBase:    headedSrv.URL,
+			WSURL:       headedWS,
+			UpdatedAt:   time.Now().UnixMilli(),
+		}, nil
+	}
+
+	st, cli, err := EnsureSession(context.Background(), Options{
+		Session:  "promo-temp",
+		StateDir: stateDir,
+		Headed:   true,
+	}, false)
+	if err != nil {
+		t.Fatalf("EnsureSession headed promotion failed: %v", err)
+	}
+	defer cli.Close()
+
+	select {
+	case <-oldDone:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("expected old headless process %d terminated", oldPID)
+	}
+	if gotOpts.Profile != profileDir {
+		t.Fatalf("expected headed launch to reuse temp profile %q, got %q", profileDir, gotOpts.Profile)
+	}
+	if !st.TempProfile || st.UserDataDir != profileDir || !st.Headed {
+		t.Fatalf("expected promoted state to keep TempProfile=true and UserDataDir=%q, got %+v", profileDir, st)
+	}
+	if _, err := os.Stat(cookieFile); err != nil {
+		t.Fatalf("expected temp profile cookie file preserved across promotion: %v", err)
+	}
+}
+
+func TestResolveOptionsExplicitHeadedOrProfileSuppressesAutoConnectEnv(t *testing.T) {
+	t.Setenv("PEBBLE_BROWSER_AUTO_CONNECT", "1")
+	if got := ResolveOptions(Options{}); !got.AutoConnect {
+		t.Fatalf("expected env PEBBLE_BROWSER_AUTO_CONNECT=1 to apply by default")
+	}
+	if got := ResolveOptions(Options{Headed: true}); got.AutoConnect {
+		t.Fatalf("expected explicit --headed to suppress env PEBBLE_BROWSER_AUTO_CONNECT")
+	}
+	if got := ResolveOptions(Options{Profile: "/tmp/custom-profile"}); got.AutoConnect {
+		t.Fatalf("expected explicit --profile to suppress env PEBBLE_BROWSER_AUTO_CONNECT")
+	}
+	if got := ResolveOptions(Options{Headed: true, AutoConnect: true}); !got.AutoConnect {
+		t.Fatalf("expected explicit --auto-connect flag to be preserved even with --headed")
+	}
+}
+
+func TestReapOrphanProfileDirsSkipsLiveSingletonLockAndRunningBrowserProcess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX process/symlink test requires non-Windows OS")
+	}
+	root := t.TempDir()
+	now := time.Now()
+	oldTime := now.Add(-2 * time.Hour)
+
+	mkOld := func(name string) string {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", name, err)
+		}
+		if err := os.Chtimes(p, oldTime, oldTime); err != nil {
+			t.Fatalf("chtimes %s: %v", name, err)
+		}
+		return p
+	}
+
+	lockedDir := mkOld("pebble-browser-profile-singleton-live")
+	livePID, _ := spawnDetachedSleep(t)
+	if err := os.Symlink("testhost-"+strconv.Itoa(livePID), filepath.Join(lockedDir, "SingletonLock")); err != nil {
+		t.Fatalf("symlink SingletonLock: %v", err)
+	}
+	if err := os.Chtimes(lockedDir, oldTime, oldTime); err != nil {
+		t.Fatalf("chtimes lockedDir: %v", err)
+	}
+
+	procDir := mkOld("pebble-browser-profile-running-proc")
+	deadOrphan := mkOld("pebble-browser-profile-dead-orphan")
+
+	origList := listRunningBrowserProcessesFn
+	t.Cleanup(func() { listRunningBrowserProcessesFn = origList })
+	listRunningBrowserProcessesFn = func(_ context.Context) []runningBrowserProc {
+		return []runningBrowserProc{{
+			PID:         livePID,
+			Name:        "google-chrome",
+			CommandLine: "/usr/bin/google-chrome --remote-debugging-port=41234 --user-data-dir=" + procDir,
+		}}
+	}
+
+	removed := reapOrphanProfileDirs(root, nil, 30*time.Minute, now)
+	if removed != 1 {
+		t.Fatalf("removed = %d, want 1", removed)
+	}
+	if _, err := os.Stat(deadOrphan); !os.IsNotExist(err) {
+		t.Fatalf("expected deadOrphan removed, err=%v", err)
+	}
+	for _, keep := range []string{lockedDir, procDir} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("expected live browser temp profile %s NOT removed: %v", filepath.Base(keep), err)
+		}
+	}
+}
+
+func TestRunIdleWatchdogExitsForHeadedOrUnownedSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX watchdog test requires non-Windows OS")
+	}
+	for _, tc := range []struct {
+		name   string
+		owned  bool
+		headed bool
+	}{
+		{name: "headed", owned: true, headed: true},
+		{name: "unowned", owned: false, headed: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			profileDir := filepath.Join(t.TempDir(), "pebble-browser-profile-wd-"+tc.name)
+			if err := os.MkdirAll(profileDir, 0o700); err != nil {
+				t.Fatalf("mkdir profileDir: %v", err)
+			}
+			pid, _ := spawnDetachedSleep(t)
+			sfile := writeRawSessionFile(t, stateDir, &SessionState{
+				Session:     "watchdog-" + tc.name,
+				PID:         pid,
+				Owned:       tc.owned,
+				Headed:      tc.headed,
+				TempProfile: true,
+				UserDataDir: profileDir,
+				UpdatedAt:   time.Now().Add(-1 * time.Hour).UnixMilli(),
+			})
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			wdDone := make(chan struct{})
+			go func() {
+				runIdleWatchdog(ctx, sfile, pid, profileDir, true, 50*time.Millisecond, 20*time.Millisecond)
+				close(wdDone)
+			}()
+			select {
+			case <-wdDone:
+			case <-time.After(3 * time.Second):
+				t.Fatalf("runIdleWatchdog did not exit for %s session", tc.name)
+			}
+			if !processAlive(pid) {
+				t.Fatalf("expected %s process %d NOT killed by idle watchdog", tc.name, pid)
+			}
+			if _, err := os.Stat(profileDir); err != nil {
+				t.Fatalf("expected %s profileDir NOT deleted by idle watchdog: %v", tc.name, err)
+			}
+		})
+	}
+}

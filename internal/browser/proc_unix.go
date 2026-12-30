@@ -23,7 +23,7 @@ pdir="$5"
 last_active=$(date +%s)
 
 while kill -0 "$pid" 2>/dev/null; do
-  if [ ! -f "$sfile" ] || ! grep -Eq "\"pid\":[[:space:]]*$pid([^0-9]|$)" "$sfile" 2>/dev/null; then
+  if [ ! -f "$sfile" ] || ! grep -Eq "\"pid\":[[:space:]]*$pid([^0-9]|$)" "$sfile" 2>/dev/null || ! grep -Eq '"owned":[[:space:]]*true' "$sfile" 2>/dev/null || grep -Eq '"headed":[[:space:]]*true' "$sfile" 2>/dev/null; then
     exit 0
   fi
   now=$(date +%s)
@@ -36,7 +36,7 @@ while kill -0 "$pid" 2>/dev/null; do
   fi
   elapsed=$((now - last_active))
   if [ "$elapsed" -ge "$idle" ]; then
-    if [ ! -f "$sfile" ] || ! grep -Eq "\"pid\":[[:space:]]*$pid([^0-9]|$)" "$sfile" 2>/dev/null; then
+    if [ ! -f "$sfile" ] || ! grep -Eq "\"pid\":[[:space:]]*$pid([^0-9]|$)" "$sfile" 2>/dev/null || ! grep -Eq '"owned":[[:space:]]*true' "$sfile" 2>/dev/null || grep -Eq '"headed":[[:space:]]*true' "$sfile" 2>/dev/null; then
       exit 0
     fi
     kill -TERM "-$pid" 2>/dev/null || true

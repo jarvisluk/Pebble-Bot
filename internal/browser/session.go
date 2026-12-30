@@ -59,9 +59,10 @@ type SessionState struct {
 }
 
 var (
-	launchManagedBrowserFn       = launchManagedBrowser
-	discoverRunningCDPFn         = DiscoverRunningCDP
-	discoverRunningCDPEndpointFn = DiscoverRunningCDPEndpoint
+	launchManagedBrowserFn        = launchManagedBrowser
+	discoverRunningCDPFn          = DiscoverRunningCDP
+	discoverRunningCDPEndpointFn  = DiscoverRunningCDPEndpoint
+	listRunningBrowserProcessesFn = listRunningBrowserProcesses
 )
 
 // ResolveIdleTimeout returns the configured idle TTL for owned headless sessions.
@@ -102,7 +103,61 @@ func isSafeTempProfileDir(dir string) bool {
 	return strings.HasPrefix(filepath.Base(clean), tempProfileDirPrefix)
 }
 
+func canonicalPath(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	clean := filepath.Clean(trimmed)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	return clean
+}
+
+func isProfileDirLockedByLivePID(dir string) bool {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return false
+	}
+	target, err := os.Readlink(filepath.Join(trimmed, "SingletonLock"))
+	if err != nil {
+		return false
+	}
+	idx := strings.LastIndexByte(target, '-')
+	if idx <= 0 || idx+1 >= len(target) {
+		return false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(target[idx+1:]))
+	if err != nil || pid <= 1 {
+		return false
+	}
+	return processAlive(pid)
+}
+
+func runningBrowserProfileDirs(ctx context.Context) map[string]struct{} {
+	if listRunningBrowserProcessesFn == nil {
+		return nil
+	}
+	pctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	procs := listRunningBrowserProcessesFn(pctx)
+	if len(procs) == 0 {
+		return nil
+	}
+	dirs := make(map[string]struct{}, len(procs))
+	for _, proc := range procs {
+		info, ok := parseProcessBrowserFlags(proc)
+		if !ok || strings.TrimSpace(info.userDataDir) == "" {
+			continue
+		}
+		dirs[canonicalPath(info.userDataDir)] = struct{}{}
+	}
+	return dirs
+}
+
 func ResolveOptions(opts Options) Options {
+	explicitLaunchIntent := opts.Headed || strings.TrimSpace(opts.Profile) != ""
 	if strings.TrimSpace(opts.Session) == "" {
 		for _, k := range []string{"PEBBLE_BROWSER_SESSION", "AGENT_BROWSER_SESSION"} {
 			if v := strings.TrimSpace(os.Getenv(k)); v != "" {
@@ -125,7 +180,7 @@ func ResolveOptions(opts Options) Options {
 			opts.CDPEndpoint = v
 		}
 	}
-	if !opts.AutoConnect {
+	if !opts.AutoConnect && !explicitLaunchIntent {
 		if v := strings.TrimSpace(os.Getenv("PEBBLE_BROWSER_AUTO_CONNECT")); v == "1" || strings.EqualFold(v, "true") {
 			opts.AutoConnect = true
 		}
@@ -374,7 +429,7 @@ func inspectSessionsWithCache(stateDir string, maxIdle time.Duration, now time.T
 				continue
 			}
 			if strings.TrimSpace(st.UserDataDir) != "" {
-				referencedProfileDirs[filepath.Clean(st.UserDataDir)] = struct{}{}
+				referencedProfileDirs[canonicalPath(st.UserDataDir)] = struct{}{}
 			}
 			if !st.Owned {
 				diag.ActiveSessions++
@@ -407,7 +462,7 @@ func inspectSessionsWithCache(stateDir string, maxIdle time.Duration, now time.T
 	if strings.TrimSpace(tempRoot) != "" {
 		if cacheTempScan {
 			for _, full := range listTempProfileDirsCached(tempRoot, now) {
-				if _, ref := referencedProfileDirs[full]; !ref {
+				if _, ref := referencedProfileDirs[canonicalPath(full)]; !ref {
 					diag.OrphanTempProfiles++
 				}
 			}
@@ -416,7 +471,7 @@ func inspectSessionsWithCache(stateDir string, maxIdle time.Duration, now time.T
 				if !e.IsDir() || !strings.HasPrefix(e.Name(), tempProfileDirPrefix) {
 					continue
 				}
-				full := filepath.Clean(filepath.Join(tempRoot, e.Name()))
+				full := canonicalPath(filepath.Join(tempRoot, e.Name()))
 				if _, ref := referencedProfileDirs[full]; !ref {
 					diag.OrphanTempProfiles++
 				}
@@ -463,7 +518,7 @@ func reapAndCollectSessionsAt(stateDir string, maxIdle time.Duration, now time.T
 			}
 			if !st.Owned {
 				if strings.TrimSpace(st.UserDataDir) != "" {
-					activeProfileDirs[filepath.Clean(st.UserDataDir)] = struct{}{}
+					activeProfileDirs[canonicalPath(st.UserDataDir)] = struct{}{}
 				}
 				if collectAlive && st.Session != "" {
 					cp := st
@@ -480,18 +535,61 @@ func reapAndCollectSessionsAt(stateDir string, maxIdle time.Duration, now time.T
 			}
 			expired := !st.Headed && maxIdle > 0 && now.Sub(updatedAt) > maxIdle
 			if !pidAlive || expired {
-				if pidAlive {
-					terminateProcess(st.PID)
+				var liveAfterRecheck *SessionState
+				didReap := false
+				_ = withAdvisoryFileLock(fullPath+".lock", func() error {
+					curRaw, cerr := os.ReadFile(fullPath)
+					if cerr != nil {
+						return nil
+					}
+					var cur SessionState
+					if json.Unmarshal(curRaw, &cur) != nil {
+						return nil
+					}
+					if !cur.Owned {
+						cp := cur
+						liveAfterRecheck = &cp
+						return nil
+					}
+					curAlive := cur.PID > 0 && processAlive(cur.PID)
+					curUpdatedAt := time.UnixMilli(cur.UpdatedAt)
+					if cur.UpdatedAt <= 0 {
+						if info, ierr := os.Stat(fullPath); ierr == nil {
+							curUpdatedAt = info.ModTime()
+						}
+					}
+					curExpired := !cur.Headed && maxIdle > 0 && now.Sub(curUpdatedAt) > maxIdle
+					if curAlive && !curExpired {
+						cp := cur
+						liveAfterRecheck = &cp
+						return nil
+					}
+					if curAlive {
+						terminateProcess(cur.PID)
+					}
+					if cur.TempProfile && isSafeTempProfileDir(cur.UserDataDir) && !isProfileDirLockedByLivePID(cur.UserDataDir) {
+						_ = os.RemoveAll(cur.UserDataDir)
+					}
+					_ = os.Remove(fullPath)
+					didReap = true
+					return nil
+				})
+				if didReap {
+					reaped++
+					continue
 				}
-				if st.TempProfile && isSafeTempProfileDir(st.UserDataDir) {
-					_ = os.RemoveAll(st.UserDataDir)
+				if liveAfterRecheck != nil {
+					if strings.TrimSpace(liveAfterRecheck.UserDataDir) != "" {
+						activeProfileDirs[canonicalPath(liveAfterRecheck.UserDataDir)] = struct{}{}
+					}
+					if collectAlive && liveAfterRecheck.Session != "" {
+						alive = append(alive, liveAfterRecheck)
+					}
 				}
-				_ = os.Remove(fullPath)
-				reaped++
 				continue
 			}
 			if strings.TrimSpace(st.UserDataDir) != "" {
-				activeProfileDirs[filepath.Clean(st.UserDataDir)] = struct{}{}
+				activeProfileDirs[canonicalPath(st.UserDataDir)] = struct{}{}
 			}
 			if collectAlive && st.Session != "" {
 				cp := st
@@ -517,13 +615,19 @@ func reapOrphanProfileDirs(tempRoot string, activeDirs map[string]struct{}, maxA
 	if err != nil {
 		return 0
 	}
-	removed := 0
+	normalizedActive := make(map[string]struct{}, len(activeDirs))
+	for d := range activeDirs {
+		if c := canonicalPath(d); c != "" {
+			normalizedActive[c] = struct{}{}
+		}
+	}
+	var candidates []string
 	for _, e := range entries {
 		if !e.IsDir() || !strings.HasPrefix(e.Name(), tempProfileDirPrefix) {
 			continue
 		}
 		full := filepath.Clean(filepath.Join(tempRoot, e.Name()))
-		if _, active := activeDirs[full]; active {
+		if _, active := normalizedActive[canonicalPath(full)]; active {
 			continue
 		}
 		info, ierr := e.Info()
@@ -531,9 +635,28 @@ func reapOrphanProfileDirs(tempRoot string, activeDirs map[string]struct{}, maxA
 			continue
 		}
 		if now.Sub(info.ModTime()) > maxAge {
-			if os.RemoveAll(full) == nil {
-				removed++
-			}
+			candidates = append(candidates, full)
+		}
+	}
+	if len(candidates) == 0 {
+		return 0
+	}
+	var procDirs map[string]struct{}
+	procDirsLoaded := false
+	removed := 0
+	for _, full := range candidates {
+		if isProfileDirLockedByLivePID(full) {
+			continue
+		}
+		if !procDirsLoaded {
+			procDirs = runningBrowserProfileDirs(context.Background())
+			procDirsLoaded = true
+		}
+		if _, inUse := procDirs[canonicalPath(full)]; inUse {
+			continue
+		}
+		if os.RemoveAll(full) == nil {
+			removed++
 		}
 	}
 	return removed
@@ -563,7 +686,7 @@ func runIdleWatchdog(ctx context.Context, sessionFile string, pid int, userDataD
 		if !processAlive(pid) {
 			return
 		}
-		ts, ok := sessionFileActivityForPID(sessionFile, pid)
+		ts, ok := sessionFileWatchdogActivityForPID(sessionFile, pid)
 		if !ok {
 			return
 		}
@@ -571,14 +694,14 @@ func runIdleWatchdog(ctx context.Context, sessionFile string, pid int, userDataD
 			lastActive = ts
 		}
 		if time.Since(lastActive) >= idleTimeout {
-			if _, stillOwned := sessionFileActivityForPID(sessionFile, pid); !stillOwned {
+			if _, stillOwned := sessionFileWatchdogActivityForPID(sessionFile, pid); !stillOwned {
 				return
 			}
 			terminateProcess(pid)
 			if tempProfile && isSafeTempProfileDir(userDataDir) {
 				_ = os.RemoveAll(userDataDir)
 			}
-			if _, stillOwned := sessionFileActivityForPID(sessionFile, pid); stillOwned {
+			if _, stillOwned := sessionFileWatchdogActivityForPID(sessionFile, pid); stillOwned {
 				_ = os.Remove(sessionFile)
 			}
 			return
@@ -593,6 +716,8 @@ func runIdleWatchdog(ctx context.Context, sessionFile string, pid int, userDataD
 
 type sessionActivityMeta struct {
 	PID       int   `json:"pid"`
+	Owned     bool  `json:"owned"`
+	Headed    bool  `json:"headed"`
 	UpdatedAt int64 `json:"updatedAt"`
 }
 
@@ -600,6 +725,8 @@ type cachedSessionActivity struct {
 	mtimeNano int64
 	size      int64
 	pid       int
+	owned     bool
+	headed    bool
 	updatedAt int64
 	valid     bool
 }
@@ -609,10 +736,10 @@ var (
 	sessionActivityCache   = make(map[string]cachedSessionActivity, 16)
 )
 
-func sessionFileActivityForPID(sessionFile string, pid int) (time.Time, bool) {
+func readCachedSessionActivity(sessionFile string) (cachedSessionActivity, os.FileInfo, bool) {
 	info, err := os.Stat(sessionFile)
 	if err != nil {
-		return time.Time{}, false
+		return cachedSessionActivity{}, nil, false
 	}
 	mtimeNano, size := info.ModTime().UnixNano(), info.Size()
 	sessionActivityCacheMu.RLock()
@@ -621,11 +748,11 @@ func sessionFileActivityForPID(sessionFile string, pid int) (time.Time, bool) {
 	if !ok || ent.mtimeNano != mtimeNano || ent.size != size {
 		raw, rerr := os.ReadFile(sessionFile)
 		if rerr != nil {
-			return time.Time{}, false
+			return cachedSessionActivity{}, nil, false
 		}
 		var meta sessionActivityMeta
 		valid := json.Unmarshal(raw, &meta) == nil
-		ent = cachedSessionActivity{mtimeNano: mtimeNano, size: size, pid: meta.PID, updatedAt: meta.UpdatedAt, valid: valid}
+		ent = cachedSessionActivity{mtimeNano: mtimeNano, size: size, pid: meta.PID, owned: meta.Owned, headed: meta.Headed, updatedAt: meta.UpdatedAt, valid: valid}
 		sessionActivityCacheMu.Lock()
 		if len(sessionActivityCache) >= 64 {
 			sessionActivityCache = make(map[string]cachedSessionActivity, 16)
@@ -633,16 +760,33 @@ func sessionFileActivityForPID(sessionFile string, pid int) (time.Time, bool) {
 		sessionActivityCache[sessionFile] = ent
 		sessionActivityCacheMu.Unlock()
 	}
-	if !ent.valid || ent.pid != pid {
-		return time.Time{}, false
-	}
+	return ent, info, true
+}
+
+func sessionActivityLatestTime(ent cachedSessionActivity, info os.FileInfo) time.Time {
 	latest := info.ModTime()
 	if ent.updatedAt > 0 {
 		if ts := time.UnixMilli(ent.updatedAt); ts.After(latest) {
 			latest = ts
 		}
 	}
-	return latest, true
+	return latest
+}
+
+func sessionFileActivityForPID(sessionFile string, pid int) (time.Time, bool) {
+	ent, info, ok := readCachedSessionActivity(sessionFile)
+	if !ok || !ent.valid || ent.pid != pid {
+		return time.Time{}, false
+	}
+	return sessionActivityLatestTime(ent, info), true
+}
+
+func sessionFileWatchdogActivityForPID(sessionFile string, pid int) (time.Time, bool) {
+	ent, info, ok := readCachedSessionActivity(sessionFile)
+	if !ok || !ent.valid || !ent.owned || ent.headed || ent.pid != pid {
+		return time.Time{}, false
+	}
+	return sessionActivityLatestTime(ent, info), true
 }
 
 func ListSessions(stateDir string) ([]*SessionState, error) {
@@ -659,7 +803,7 @@ func ListSessions(stateDir string) ([]*SessionState, error) {
 func CloseSession(ctx context.Context, session string) error {
 	return CloseSessionInDir(ctx, "", session)
 }
-func closeOwnedSessionProcess(ctx context.Context, st *SessionState) {
+func stopOwnedSessionProcess(ctx context.Context, st *SessionState) {
 	if st == nil || !st.Owned {
 		return
 	}
@@ -674,6 +818,12 @@ func closeOwnedSessionProcess(ctx context.Context, st *SessionState) {
 	if st.PID > 0 {
 		terminateProcess(st.PID)
 	}
+}
+func closeOwnedSessionProcess(ctx context.Context, st *SessionState) {
+	if st == nil || !st.Owned {
+		return
+	}
+	stopOwnedSessionProcess(ctx, st)
 	if st.TempProfile && isSafeTempProfileDir(st.UserDataDir) {
 		_ = os.RemoveAll(st.UserDataDir)
 	}
@@ -877,17 +1027,53 @@ func buildAutoConnectSessionState(ctx context.Context, session string, pinned bo
 	}, cli, nil
 }
 
+func isSameSessionEndpoint(a, b *SessionState) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if aWS, bWS := strings.TrimSpace(a.WSURL), strings.TrimSpace(b.WSURL); aWS != "" && bWS != "" && aWS == bWS {
+		return true
+	}
+	if aHTTP, bHTTP := cdpHTTPBase(a.HTTPBase), cdpHTTPBase(b.HTTPBase); aHTTP != "" && bHTTP != "" && aHTTP == bHTTP {
+		return true
+	}
+	aPort := a.DebugPort
+	if aPort <= 0 {
+		aPort = parseHTTPBasePort(cmp.Or(a.HTTPBase, cdpHTTPBase(a.WSURL)))
+	}
+	bPort := b.DebugPort
+	if bPort <= 0 {
+		bPort = parseHTTPBasePort(cmp.Or(b.HTTPBase, cdpHTTPBase(b.WSURL)))
+	}
+	return aPort > 0 && bPort > 0 && aPort == bPort
+}
+
+func isLiveOwnedHeadedSession(st *SessionState) bool {
+	return st != nil && st.Owned && st.Headed && st.PID > 0 && processAlive(st.PID)
+}
+
 func cleanupUnreachableSession(opts Options, st *SessionState) {
-	if st == nil || !st.Owned {
+	if st == nil || !st.Owned || isLiveOwnedHeadedSession(st) {
 		return
 	}
 	if st.PID > 0 {
 		terminateProcess(st.PID)
 	}
-	if st.TempProfile && isSafeTempProfileDir(st.UserDataDir) {
+	if st.TempProfile && isSafeTempProfileDir(st.UserDataDir) && !isProfileDirLockedByLivePID(st.UserDataDir) {
 		_ = os.RemoveAll(st.UserDataDir)
 	}
 	removeSessionState(opts.StateDir, opts.Session)
+}
+
+func handleUnreachableSession(ctx context.Context, opts Options, st *SessionState, probeErr error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if isLiveOwnedHeadedSession(st) {
+		return fmt.Errorf("headed browser session %q (pid=%d) is still running but its CDP endpoint is unreachable: %w (keep the window open or close it explicitly with 'pebble browser close --session %s')", opts.Session, st.PID, probeErr, opts.Session)
+	}
+	cleanupUnreachableSession(opts, st)
+	return nil
 }
 
 func waitSessionRetryDelay(ctx context.Context) error {
@@ -935,21 +1121,31 @@ func EnsureSession(ctx context.Context, opts Options, launchIfMissing bool) (*Se
 	if st != nil && preDialedWS == nil {
 		if !st.WSOnly && st.HTTPBase != "" {
 			if _, err := FetchCDPVersion(ctx, st.HTTPBase); err != nil {
+				if ctx.Err() != nil {
+					return nil, nil, ctx.Err()
+				}
 				// Brief single retry to avoid killing a busy or freshly starting browser on transient hiccups.
 				if werr := waitSessionRetryDelay(ctx); werr != nil {
 					return nil, nil, werr
 				}
 				if _, retryErr := FetchCDPVersion(ctx, st.HTTPBase); retryErr != nil {
+					if ctx.Err() != nil {
+						return nil, nil, ctx.Err()
+					}
 					if st.WSURL != "" {
 						if cli, derr := dialAndVerifyBrowserWS(ctx, st.WSURL); derr == nil {
 							st.WSOnly = true
 							preDialedWS = cli
 						} else {
-							cleanupUnreachableSession(opts, st)
+							if herr := handleUnreachableSession(ctx, opts, st, derr); herr != nil {
+								return nil, nil, herr
+							}
 							st = nil
 						}
 					} else {
-						cleanupUnreachableSession(opts, st)
+						if herr := handleUnreachableSession(ctx, opts, st, retryErr); herr != nil {
+							return nil, nil, herr
+						}
 						st = nil
 					}
 				}
@@ -958,13 +1154,18 @@ func EnsureSession(ctx context.Context, opts Options, launchIfMissing bool) (*Se
 			if cli, err := dialAndVerifyBrowserWS(ctx, st.WSURL); err == nil {
 				preDialedWS = cli
 			} else {
+				if ctx.Err() != nil {
+					return nil, nil, ctx.Err()
+				}
 				if werr := waitSessionRetryDelay(ctx); werr != nil {
 					return nil, nil, werr
 				}
 				if cli, retryErr := dialAndVerifyBrowserWS(ctx, st.WSURL); retryErr == nil {
 					preDialedWS = cli
 				} else {
-					cleanupUnreachableSession(opts, st)
+					if herr := handleUnreachableSession(ctx, opts, st, retryErr); herr != nil {
+						return nil, nil, herr
+					}
 					st = nil
 				}
 			}
@@ -974,7 +1175,7 @@ func EnsureSession(ctx context.Context, opts Options, launchIfMissing bool) (*Se
 	launchedNow := false
 	var promoteResumeURL string
 	if st != nil && strings.TrimSpace(opts.CDPEndpoint) == "" {
-		if opts.AutoConnect && st.Owned {
+		if opts.AutoConnect && st.Owned && !st.Headed {
 			ep, err := discoverAutoConnectEndpoint(ctx)
 			if err != nil {
 				closePreDialed()
@@ -985,22 +1186,42 @@ func EnsureSession(ctx context.Context, opts Options, launchIfMissing bool) (*Se
 				closePreDialed()
 				return nil, nil, err
 			}
-			closePreDialed()
-			closeOwnedSessionProcess(ctx, st)
-			removeSessionState(opts.StateDir, opts.Session)
-			st = nextSt
-			preDialedWS = cli
+			if isSameSessionEndpoint(st, nextSt) {
+				if cli != nil {
+					_ = cli.Close()
+				}
+			} else {
+				closePreDialed()
+				closeOwnedSessionProcess(ctx, st)
+				removeSessionState(opts.StateDir, opts.Session)
+				st = nextSt
+				preDialedWS = cli
+			}
 		} else if opts.Headed && st.Owned && !st.Headed {
 			promoteResumeURL = captureSessionActiveURL(ctx, st)
-			if strings.TrimSpace(opts.Profile) == "" && !st.TempProfile && strings.TrimSpace(st.UserDataDir) != "" {
-				opts.Profile = st.UserDataDir
+			reusedTempProfile := false
+			if strings.TrimSpace(opts.Profile) == "" && strings.TrimSpace(st.UserDataDir) != "" {
+				if !st.TempProfile || isSafeTempProfileDir(st.UserDataDir) {
+					opts.Profile = st.UserDataDir
+					reusedTempProfile = st.TempProfile
+				}
 			}
 			closePreDialed()
-			closeOwnedSessionProcess(ctx, st)
+			if reusedTempProfile {
+				stopOwnedSessionProcess(ctx, st)
+			} else {
+				closeOwnedSessionProcess(ctx, st)
+			}
 			removeSessionState(opts.StateDir, opts.Session)
 			launched, err := launchManagedBrowserFn(ctx, opts)
 			if err != nil {
+				if reusedTempProfile && isSafeTempProfileDir(st.UserDataDir) && !isProfileDirLockedByLivePID(st.UserDataDir) {
+					_ = os.RemoveAll(st.UserDataDir)
+				}
 				return nil, nil, err
+			}
+			if reusedTempProfile {
+				launched.TempProfile = true
 			}
 			st = launched
 			launchedNow = true
