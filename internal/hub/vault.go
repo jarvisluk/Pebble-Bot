@@ -42,7 +42,10 @@ func (h *Hub) EnsureVault() (*vault.Service, error) {
 		}
 	}
 	svc, err := vault.NewService(vault.ServiceOptions{
-		StateDir: vaultDir, Store: h.store, SSHSocketPath: sshSockPath,
+		StateDir:           vaultDir,
+		Store:              h.store,
+		SSHSocketPath:      sshSockPath,
+		RequireRuntimeLock: vaultDir != "",
 		IdentityProvider: func() *mesh.Identity {
 			h.meshMu.Lock()
 			defer h.meshMu.Unlock()

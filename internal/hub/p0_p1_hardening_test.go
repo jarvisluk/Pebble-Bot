@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/runnerd"
 	"bot-hub/internal/state"
+	"bot-hub/internal/vault"
 	"context"
 	"errors"
 	"os"
@@ -90,6 +91,57 @@ func TestInstanceLockFailClosedAndRetryHandoff(t *testing.T) {
 	}
 	if merr := h2.StartMesh(); !errors.Is(merr, ErrHubInstanceLocked) {
 		t.Fatalf("secondary Hub StartMesh expected ErrHubInstanceLocked, got %v", merr)
+	}
+}
+
+func TestEnsureVaultEnforcesRuntimeLock(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "state")
+	stateFile := filepath.Join(stateDir, "sessions.json")
+	st, err := state.NewStore(stateFile)
+	tbMust(t, err)
+	defer st.Close()
+
+	vaultDir := filepath.Join(stateDir, "vault")
+	holder, err := vault.NewService(vault.ServiceOptions{
+		StateDir:           vaultDir,
+		Store:              st,
+		RequireRuntimeLock: true,
+	})
+	tbMust(t, err)
+	if !holder.HasRuntimeLock() {
+		holder.Close()
+		t.Fatal("expected external vault holder to acquire runtime lock")
+	}
+
+	meshDisabled := false
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   stateFile,
+		Mesh:        &config.MeshConfig{Enabled: &meshDisabled},
+		Bots: []config.BotConfig{
+			{ID: "forge", Name: "Forge", Workspace: filepath.Join(tmp, "workspaces", "forge"), Harness: "fake"},
+		},
+	}
+	reg := harness.NewRegistry()
+	reg.Register(&recoveryTestHarness{kind: "fake", fn: func(context.Context, harness.RunOptions) (*harness.TurnResult, error) {
+		return &harness.TurnResult{Text: "ok"}, nil
+	}})
+	h := New(cfg, st, nil, reg)
+	defer h.Close()
+
+	if _, err := h.EnsureVault(); !errors.Is(err, vault.ErrRuntimeLockHeld) {
+		holder.Close()
+		t.Fatalf("expected EnsureVault to return ErrRuntimeLockHeld while external holder owns lock, got %v", err)
+	}
+
+	holder.Close()
+	svc, err := h.EnsureVault()
+	tbMust(t, err)
+	if !svc.HasRuntimeLock() {
+		t.Fatal("expected Hub vault service to hold runtime lock after release")
 	}
 }
 

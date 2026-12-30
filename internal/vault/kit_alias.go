@@ -155,6 +155,7 @@ var (
 	ErrPassphraseNeeded           = kitvault.ErrPassphraseNeeded
 	ErrPermissionDenied           = kitvault.ErrPermissionDenied
 	ErrProtectedItemCannotBeLoser = kitvault.ErrProtectedItemCannotBeLoser
+	ErrRuntimeLockHeld            = kitvault.ErrRuntimeLockHeld
 	ErrUnresolvedConflict         = kitvault.ErrUnresolvedConflict
 
 	AssertPasskey                   = kitvault.AssertPasskey

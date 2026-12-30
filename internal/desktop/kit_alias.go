@@ -149,6 +149,7 @@ var (
 	ErrInputDisabled           = kitdesktop.ErrInputDisabled
 	ErrMaxVirtualSlots         = kitdesktop.ErrMaxVirtualSlots
 	ErrScreenRecordingDenied   = kitdesktop.ErrScreenRecordingDenied
+	ErrSessionNotAttached      = kitdesktop.ErrSessionNotAttached
 	ErrVirtualScreenAsleep     = kitdesktop.ErrVirtualScreenAsleep
 	ErrWindowBorrowUnsupported = kitdesktop.ErrWindowBorrowUnsupported
 
