@@ -194,13 +194,59 @@ func (h *CodexHarness) MediaCapabilities() MediaCapabilities {
 var codexAllowedEffort = map[string]bool{"minimal": true, "low": true, "medium": true, "high": true, "xhigh": true}
 
 func resolveCodexModelOptions(bot config.BotConfig) (string, string, bool) {
+	return resolveCodexModelOptionsWithCatalog(bot, codexModelCatalog{})
+}
+
+func (h *CodexHarness) resolveModelOptions(bot config.BotConfig) (string, string, bool) {
+	var cat codexModelCatalog
+	if h != nil {
+		if cached, ok := h.modelsCache.peek(); ok {
+			cat = cached
+		}
+	}
+	return resolveCodexModelOptionsWithCatalog(bot, cat)
+}
+
+func resolveCodexModelOptionsWithCatalog(bot config.BotConfig, cat codexModelCatalog) (string, string, bool) {
 	raw := normalizeCodexModel(bot.Model)
-	resolved := ResolveModel(raw, ResolveModelOptions{
-		ThoughtSeparators:      "-:",
-		AllowedThoughtSuffixes: codexAllowedEffort,
-		Fallback:               ModelFallbackPassThrough,
-	})
-	baseModel, suffixEffort := resolved.BaseModel, resolved.ThoughtLevel
+	var revNames map[string]string
+	if len(cat.displayNames) > 0 {
+		revNames = make(map[string]string, len(cat.displayNames))
+		for id, label := range cat.displayNames {
+			if label = strings.TrimSpace(label); label != "" {
+				revNames[strings.ToLower(label)] = id
+			}
+		}
+	}
+	var baseModel, suffixEffort string
+	if len(cat.ids) > 0 && raw != "" {
+		direct := ResolveModel(raw, ResolveModelOptions{
+			Available:          cat.ids,
+			DisplayNames:       revNames,
+			AllowProviderStrip: true,
+			Fallback:           ModelFallbackPassThrough,
+			LogPrefix:          "codex",
+		})
+		if direct.Matched {
+			baseModel = direct.ModelID
+		}
+	}
+	if baseModel == "" {
+		splitBase, splitEffort := splitModelThoughtSuffix(raw, "-:", codexAllowedEffort)
+		suffixEffort = splitEffort
+		if len(cat.ids) > 0 && splitBase != "" {
+			res := ResolveModel(splitBase, ResolveModelOptions{
+				Available:          cat.ids,
+				DisplayNames:       revNames,
+				AllowProviderStrip: true,
+				Fallback:           ModelFallbackPassThrough,
+				LogPrefix:          "codex",
+			})
+			baseModel = res.ModelID
+		} else {
+			baseModel = splitBase
+		}
+	}
 	effort := strings.ToLower(modelOptionValue(bot.ModelOptions, ModelOptionIDEffort, ModelOptionIDThoughtLevel))
 	if effort == "" {
 		effort = suffixEffort

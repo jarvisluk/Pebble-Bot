@@ -439,3 +439,93 @@ func ResolveModel(requested string, opts ResolveModelOptions) ResolvedModel {
 		ThoughtLevel: thoughtLevel,
 	})
 }
+
+// ValidateModelInCatalog checks whether requested matches an entry in available
+// (or displayNames) using the same harness-specific normalization rules as
+// ResolveModel (case-insensitive, cross-node federated prefix, display name,
+// effort/thinking suffix split, and provider-strip where supported).
+func ValidateModelInCatalog(kind, requested string, available []string, displayNames map[string]string) bool {
+	req := strings.TrimSpace(requested)
+	if req == "" || len(available) == 0 {
+		return true
+	}
+	var revNames map[string]string
+	if len(displayNames) > 0 {
+		revNames = make(map[string]string, len(displayNames))
+		for id, label := range displayNames {
+			if label = strings.TrimSpace(label); label != "" {
+				revNames[strings.ToLower(label)] = id
+			}
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "claude":
+		if ResolveModel(req, ResolveModelOptions{
+			Available:          available,
+			DisplayNames:       revNames,
+			AllowProviderStrip: true,
+			Fallback:           ModelFallbackPassThrough,
+		}).Matched {
+			return true
+		}
+		if base, effort := splitModelThoughtSuffix(req, "-:", claudeAllowedEffort); effort != "" && base != "" {
+			return ResolveModel(base, ResolveModelOptions{
+				Available:          available,
+				DisplayNames:       revNames,
+				AllowProviderStrip: true,
+				Fallback:           ModelFallbackPassThrough,
+			}).Matched
+		}
+		return false
+	case "codex":
+		norm := normalizeCodexModel(req)
+		if ResolveModel(norm, ResolveModelOptions{
+			Available:          available,
+			DisplayNames:       revNames,
+			AllowProviderStrip: true,
+			Fallback:           ModelFallbackPassThrough,
+		}).Matched {
+			return true
+		}
+		if base, effort := splitModelThoughtSuffix(norm, "-:", codexAllowedEffort); effort != "" && base != "" {
+			return ResolveModel(base, ResolveModelOptions{
+				Available:          available,
+				DisplayNames:       revNames,
+				AllowProviderStrip: true,
+				Fallback:           ModelFallbackPassThrough,
+			}).Matched
+		}
+		return false
+	case "pi":
+		return ResolveModel(req, ResolveModelOptions{
+			Available:                available,
+			DisplayNames:             revNames,
+			ThoughtSeparators:        ":",
+			AllowedThoughtSuffixes:   piThinkingLevelSet,
+			PreserveThoughtSeparator: ":",
+			Fallback:                 ModelFallbackPassThrough,
+		}).Matched
+	case "dsh":
+		return ResolveModel(req, ResolveModelOptions{
+			Available:    available,
+			DisplayNames: revNames,
+			SameID:       sameDshModelID,
+			Fallback:     ModelFallbackPassThrough,
+		}).Matched
+	case "opencode":
+		return ResolveModel(req, ResolveModelOptions{
+			Available:    available,
+			DisplayNames: revNames,
+			Fallback:     ModelFallbackPassThrough,
+		}).Matched
+	default:
+		// agy and generic/custom ACP harnesses
+		return ResolveModel(req, ResolveModelOptions{
+			Available:          available,
+			DisplayNames:       revNames,
+			AllowProviderStrip: true,
+			ThoughtSeparators:  "-:",
+			Fallback:           ModelFallbackPassThrough,
+		}).Matched
+	}
+}

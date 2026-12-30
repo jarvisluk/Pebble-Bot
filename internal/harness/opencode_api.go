@@ -21,6 +21,36 @@ import (
 	"time"
 )
 
+func (h *OpenCodeHarness) fetchServerModels(ctx context.Context, srv *ocServer) ([]string, error) {
+	if srv == nil || srv.baseURL == "" {
+		return nil, nil
+	}
+	var out struct {
+		Data []struct {
+			ID            string `json:"id"`
+			ProviderID    string `json:"providerID"`
+			ContextWindow int    `json:"contextWindow"`
+			Limit         *struct {
+				Context int `json:"context"`
+			} `json:"limit"`
+		} `json:"data"`
+	}
+	if _, err := h.apiClient(srv.baseURL, srv.password).do(ctx, http.MethodGet, "/api/model", nil, &out); err != nil {
+		return nil, err
+	}
+	list := make([]string, 0, len(out.Data))
+	for _, m := range out.Data {
+		fullID := m.ProviderID + "/" + m.ID
+		list = append(list, fullID)
+		cw := m.ContextWindow
+		zzIf(cw == 0 && m.Limit != nil, func() { cw = m.Limit.Context })
+		if cw > 0 {
+			h.modelWindows.Store(fullID, cw)
+			zzIf(m.ID != "", func() { h.modelWindows.Store(m.ID, cw) })
+		}
+	}
+	return list, nil
+}
 func (h *OpenCodeHarness) Models(ctx context.Context) ([]string, error) {
 	var fetchErr error
 	ids := h.modelsCache.get(func() ([]string, bool) {
@@ -46,34 +76,7 @@ func (h *OpenCodeHarness) Models(ctx context.Context) ([]string, error) {
 			zzIf(serverActive, func() { fetchErr = err })
 			return nil, false
 		}
-		fetchAPIModels := func() ([]string, error) {
-			var out struct {
-				Data []struct {
-					ID            string `json:"id"`
-					ProviderID    string `json:"providerID"`
-					ContextWindow int    `json:"contextWindow"`
-					Limit         *struct {
-						Context int `json:"context"`
-					} `json:"limit"`
-				} `json:"data"`
-			}
-			if _, err := h.apiClient(srv.baseURL, srv.password).do(ctx, http.MethodGet, "/api/model", nil, &out); err != nil {
-				return nil, err
-			}
-			list := make([]string, 0, len(out.Data))
-			for _, m := range out.Data {
-				fullID := m.ProviderID + "/" + m.ID
-				list = append(list, fullID)
-				cw := m.ContextWindow
-				zzIf(cw == 0 && m.Limit != nil, func() { cw = m.Limit.Context })
-				if cw > 0 {
-					h.modelWindows.Store(fullID, cw)
-					zzIf(m.ID != "", func() { h.modelWindows.Store(m.ID, cw) })
-				}
-			}
-			return list, nil
-		}
-		list, err := fetchAPIModels()
+		list, err := h.fetchServerModels(ctx, srv)
 		if err != nil {
 			zzIf(serverActive, func() { fetchErr = err })
 			return nil, false
@@ -90,7 +93,7 @@ func (h *OpenCodeHarness) Models(ctx context.Context) ([]string, error) {
 				return nil, false
 			case <-timer.C:
 			}
-			if retryList, retryErr := fetchAPIModels(); retryErr == nil && len(retryList) > 0 {
+			if retryList, retryErr := h.fetchServerModels(ctx, srv); retryErr == nil && len(retryList) > 0 {
 				list = retryList
 			}
 		}
@@ -360,6 +363,11 @@ func (c *ttlCache[T]) peek() (T, bool) {
 		return zero, false
 	}
 	return c.val, true
+}
+func (c *ttlCache[T]) set(v T) {
+	c.mu.Lock()
+	c.val, c.fetched = v, time.Now()
+	c.mu.Unlock()
 }
 func (c *ttlCache[T]) invalidate() {
 	c.mu.Lock()

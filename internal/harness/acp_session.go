@@ -335,11 +335,13 @@ type acpClient struct {
 	allowUnadvertisedModelSet                                                 bool
 	availableModels                                                           map[string]bool
 	availableModelNames                                                       map[string]string
+	availableModelLabels                                                      map[string]string
 	configModelValues, configThoughtValues                                    map[string]bool
 	modelConfigID, agentConfigID, thoughtConfigID, appliedAgent, sessionTitle string
 	optionDescriptors                                                         []ModelOptionDescriptor
 	appliedOptions                                                            map[string]string
 	onOptionDescriptors                                                       func([]ModelOptionDescriptor)
+	onModelsUpdate                                                            func(map[string]bool, map[string]string)
 	sessionOpenTimeout, controlRPCTimeout                                     time.Duration
 	activeReqs                                                                atomic.Int32
 	lastHandshakeMs, lastSessionOpenMs                                        int64
@@ -375,9 +377,13 @@ var acpNetworkErrorPatterns = [...]string{
 	"no such host",
 	"network is unreachable",
 	"tls handshake",
+	"handshake timeout",
 	"ssl_error_syscall",
 	"proxyconnect",
 	"unexpected eof",
+	"context deadline exceeded",
+	"client.timeout",
+	"temporary failure in name resolution",
 }
 
 func hasACPNetworkErrorSignal(lower string) bool {
@@ -395,7 +401,19 @@ func hasACPNetworkErrorSignal(lower string) bool {
 	return false
 }
 
-func extractACPNetworkErrorClue(sources ...string) string {
+func hasACPCatalogLoadFailureSignal(lower string) bool {
+	if strings.Contains(lower, "failed to get model config") {
+		return true
+	}
+	if containsAny(lower, "loadcodeassist", "fetchavailablemodels", "cache(availablemodels)", "cache(loadcodeassistresponse)") {
+		if containsAny(lower, "error", "fail", "timeout", "timed out", "refused", "reset", "unavailable", "eof", "502", "503", "504") {
+			return true
+		}
+	}
+	return false
+}
+
+func extractACPLogClueByMatcher(match func(lower string) bool, sources ...string) string {
 	for _, src := range sources {
 		if strings.TrimSpace(src) == "" {
 			continue
@@ -408,13 +426,101 @@ func extractACPNetworkErrorClue(sources ...string) string {
 				if line == "" {
 					continue
 				}
-				if hasACPNetworkErrorSignal(strings.ToLower(line)) {
+				if match(strings.ToLower(line)) {
 					return redactACPLogText(strings.Join(strings.Fields(line), " "), 240)
 				}
 			}
 		}
 	}
 	return ""
+}
+
+func extractACPNetworkErrorClue(sources ...string) string {
+	return extractACPLogClueByMatcher(hasACPNetworkErrorSignal, sources...)
+}
+
+func extractACPCatalogErrorClue(sources ...string) string {
+	if clue := extractACPNetworkErrorClue(sources...); clue != "" {
+		return clue
+	}
+	return extractACPLogClueByMatcher(hasACPCatalogLoadFailureSignal, sources...)
+}
+
+func isACPUnknownModelError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *acpRPCError
+	if errors.As(err, &rpcErr) && rpcErr.code == -32602 {
+		lower := strings.ToLower(strings.TrimSpace(rpcErr.message))
+		if lower == "" || containsAny(lower, "model", "unknown", "invalid", "unavailable", "not found") {
+			return true
+		}
+	}
+	lower := strings.ToLower(err.Error())
+	return containsAny(lower, "unknown model", "model not found", "model is unavailable", "invalid model")
+}
+
+func checkACPEmptyCatalogDegraded(prefix, botID, modelID string, catalogEmpty bool, stderr, extraLogTail string, redactSecrets []string) error {
+	if !catalogEmpty {
+		return nil
+	}
+	prefix = cmp.Or(strings.TrimSpace(prefix), "acp")
+	cleanStderr := redactACPLogText(strings.Join(strings.Fields(RedactString(stderr, redactSecrets)), " "), 320)
+	cleanTail := redactACPLogText(RedactString(extraLogTail, redactSecrets), 1200)
+	clue := extractACPCatalogErrorClue(cleanStderr, cleanTail)
+	if clue == "" {
+		return nil
+	}
+	log.Printf("[%s] openSession returned empty model catalog with upstream error bot=%q model=%q clue=%q", prefix, botID, modelID, clue)
+	return &acpTransientCatalogError{prefix: prefix, modelID: modelID, clue: clue}
+}
+
+func enrichACPSetModelError(prefix, botID, modelID string, err error, catalogEmpty, modelKnown bool, stderr, extraLogTail string, redactSecrets []string) error {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrSessionResumeUnavailable) {
+		return err
+	}
+	prefix = cmp.Or(strings.TrimSpace(prefix), "acp")
+	cleanStderr := redactACPLogText(strings.Join(strings.Fields(RedactString(stderr, redactSecrets)), " "), 320)
+	cleanTail := redactACPLogText(RedactString(extraLogTail, redactSecrets), 1200)
+	if cleanStderr != "" || cleanTail != "" {
+		switch {
+		case cleanStderr != "" && cleanTail != "":
+			log.Printf("[%s] setModel failed bot=%q model=%q emptyCatalog=%v err=%q stderr=%q logTail=%q", prefix, botID, modelID, catalogEmpty, RedactString(err.Error(), redactSecrets), cleanStderr, cleanTail)
+		case cleanStderr != "":
+			log.Printf("[%s] setModel failed bot=%q model=%q emptyCatalog=%v err=%q stderr=%q", prefix, botID, modelID, catalogEmpty, RedactString(err.Error(), redactSecrets), cleanStderr)
+		default:
+			log.Printf("[%s] setModel failed bot=%q model=%q emptyCatalog=%v err=%q logTail=%q", prefix, botID, modelID, catalogEmpty, RedactString(err.Error(), redactSecrets), cleanTail)
+		}
+	}
+	if catalogEmpty {
+		if clue := extractACPCatalogErrorClue(cleanStderr, cleanTail); clue != "" {
+			return &acpTransientCatalogError{prefix: prefix, modelID: modelID, clue: clue, cause: err}
+		}
+		if modelKnown && isACPUnknownModelError(err) {
+			return &acpTransientCatalogError{prefix: prefix, modelID: modelID, cause: err}
+		}
+	}
+	if cleanStderr != "" && !strings.Contains(err.Error(), cleanStderr) {
+		return fmt.Errorf("%w (stderr: %s)", err, cleanStderr)
+	}
+	return err
+}
+
+func enrichACPControlError(prefix, action, botID string, err error, stderr, extraLogTail string, redactSecrets []string) error {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrSessionResumeUnavailable) {
+		return err
+	}
+	prefix = cmp.Or(strings.TrimSpace(prefix), "acp")
+	cleanStderr := redactACPLogText(strings.Join(strings.Fields(RedactString(stderr, redactSecrets)), " "), 320)
+	cleanTail := redactACPLogText(RedactString(extraLogTail, redactSecrets), 1200)
+	if cleanStderr != "" || cleanTail != "" {
+		log.Printf("[%s] %s failed bot=%q err=%q stderr=%q logTail=%q", prefix, action, botID, RedactString(err.Error(), redactSecrets), cleanStderr, cleanTail)
+	}
+	if cleanStderr != "" && !strings.Contains(err.Error(), cleanStderr) {
+		return fmt.Errorf("%w (stderr: %s)", err, cleanStderr)
+	}
+	return err
 }
 
 func enrichACPOpenSessionError(prefix, botID string, err error, stderr, extraLogTail string, redactSecrets []string) error {
@@ -718,7 +824,14 @@ func (c *acpClient) applyConfigOptions(opts []acpConfigOptionEntry) {
 					c.configModelValues = make(map[string]bool)
 				}
 				c.configModelValues[v] = true
-				if n := strings.ToLower(strings.TrimSpace(name)); n != "" {
+				if label := strings.TrimSpace(name); label != "" {
+					if c.availableModelLabels == nil {
+						c.availableModelLabels = make(map[string]string)
+					}
+					if _, exists := c.availableModelLabels[v]; !exists && label != v {
+						c.availableModelLabels[v] = label
+					}
+					n := strings.ToLower(label)
 					if c.availableModelNames == nil {
 						c.availableModelNames = make(map[string]string)
 					}
@@ -784,6 +897,9 @@ func (c *acpClient) applyConfigOptions(opts []acpConfigOptionEntry) {
 		if c.onOptionDescriptors != nil {
 			c.onOptionDescriptors(descs)
 		}
+	}
+	if c.onModelsUpdate != nil && len(c.availableModels) > 0 {
+		c.onModelsUpdate(c.availableModels, c.availableModelLabels)
 	}
 	if thoughtVal != "" {
 		c.appliedThoughtLevel = thoughtVal
@@ -1027,6 +1143,7 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 	var currentModel string
 	var availModels map[string]bool
 	var availModelNames map[string]string
+	var availModelLabels map[string]string
 	var cfgModelVals, cfgThoughtVals map[string]bool
 	advertisesModels := false
 	if out.Models != nil {
@@ -1044,7 +1161,14 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 				if id := strings.TrimSpace(m.ID); id != "" {
 					availModels[id] = true
 				}
-				if n := strings.ToLower(strings.TrimSpace(m.Name)); n != "" && canonical != "" {
+				if label := strings.TrimSpace(m.Name); label != "" && canonical != "" {
+					if label != canonical {
+						if availModelLabels == nil {
+							availModelLabels = make(map[string]string)
+						}
+						availModelLabels[canonical] = label
+					}
+					n := strings.ToLower(label)
 					if availModelNames == nil {
 						availModelNames = make(map[string]string)
 					}
@@ -1086,7 +1210,16 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 					cfgModelVals = make(map[string]bool)
 				}
 				cfgModelVals[v] = true
-				if n := strings.ToLower(strings.TrimSpace(name)); n != "" {
+				if label := strings.TrimSpace(name); label != "" {
+					if label != v {
+						if availModelLabels == nil {
+							availModelLabels = make(map[string]string)
+						}
+						if _, exists := availModelLabels[v]; !exists {
+							availModelLabels[v] = label
+						}
+					}
+					n := strings.ToLower(label)
 					if availModelNames == nil {
 						availModelNames = make(map[string]string)
 					}
@@ -1153,6 +1286,12 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 	}
 	if len(availModelNames) > 0 {
 		c.availableModelNames = availModelNames
+	}
+	if len(availModelLabels) > 0 {
+		c.availableModelLabels = availModelLabels
+	}
+	if c.onModelsUpdate != nil && len(c.availableModels) > 0 {
+		c.onModelsUpdate(c.availableModels, c.availableModelLabels)
 	}
 	if len(cfgModelVals) > 0 {
 		c.configModelValues = cfgModelVals

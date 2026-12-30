@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"sync"
@@ -232,22 +233,41 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 	var toolMu sync.Mutex
 	var toolOrder []string
 	toolCounts := make(map[string]int)
-	res, err := harness.RunTurnWithRedaction(runCtx, runner, harness.RunOptions{
-		Bot: bot, Prompt: effectivePrompt, SessionID: "", Ephemeral: true, NoPool: true, TextOnly: isTextOnly, SkipWorkspaceWrites: isTextOnly || isComputerUse, WorkspaceSandbox: bot.WorkspaceSandbox, InheritHostConfig: !h.StrictHarnessIsolation(), PermissionMode: permMode, PlatformInstructionsPath: platPath, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets,
-		OnToolUse: func(toolName string) {
-			if toolName != "" {
-				toolMu.Lock()
-				if toolCounts[toolName] == 0 {
-					toolOrder = append(toolOrder, toolName)
+	var res *harness.TurnResult
+	for transientRetries := 0; ; transientRetries++ {
+		res, err = harness.RunTurnWithRedaction(runCtx, runner, harness.RunOptions{
+			Bot: bot, Prompt: effectivePrompt, SessionID: "", Ephemeral: true, NoPool: true, TextOnly: isTextOnly, SkipWorkspaceWrites: isTextOnly || isComputerUse, WorkspaceSandbox: bot.WorkspaceSandbox, InheritHostConfig: !h.StrictHarnessIsolation(), PermissionMode: permMode, PlatformInstructionsPath: platPath, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets,
+			OnToolUse: func(toolName string) {
+				if toolName != "" {
+					toolMu.Lock()
+					if toolCounts[toolName] == 0 {
+						toolOrder = append(toolOrder, toolName)
+					}
+					toolCounts[toolName]++
+					toolMu.Unlock()
 				}
-				toolCounts[toolName]++
-				toolMu.Unlock()
+				if opts.OnToolUse != nil {
+					opts.OnToolUse(toolName)
+				}
+			},
+		})
+		toolMu.Lock()
+		tc := len(toolOrder)
+		toolMu.Unlock()
+		if res != nil && len(res.Tools) > tc {
+			tc = len(res.Tools)
+		}
+		if err != nil && transientRetries < maxTransientTurnRetries && !h.isClosed() && shouldRetryTransientTurn(runCtx, err, tc, 0) {
+			delay, classified := h.retryBackoffDuration(transientRetries), harness.ClassifyError(err, "")
+			log.Printf("[routines] transient error on isolated run bot=%s source=%s (attempt %d/%d, kind=%s): %v; retrying in %s", bot.ID, opts.Source, transientRetries+1, maxTransientTurnRetries+1, classified.Kind, err, delay)
+			if sleepErr := sleepWithContext(runCtx, delay); sleepErr != nil {
+				err = sleepErr
+				break
 			}
-			if opts.OnToolUse != nil {
-				opts.OnToolUse(toolName)
-			}
-		},
-	})
+			continue
+		}
+		break
+	}
 	if err != nil {
 		return res, err
 	}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -193,6 +194,7 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 	}
 	ap := &agyACPProc{acpClient: newACPClient(lp, bot.Workspace, "agy acp", probeLegacyStreamJSON), binary: bin, skipPerms: skipPerms, agent: agent, geminiDir: iso.dir, tempDir: iso.tempDir, hostAuthFP: agyHostAuthFingerprint(opts), rulesDigest: agyWorkspaceRulesDigest(opts)}
 	ap.allowUnadvertisedModelSet = true
+	ap.onModelsUpdate = h.recordSessionModels
 	ap.envFP = computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
 	if err := ap.initialize(ctx); err != nil {
 		ap.kill()
@@ -209,6 +211,15 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 		ap.waitDone(200 * time.Millisecond)
 		stderr := ap.stderrDetail()
 		return nil, enrichACPOpenSessionError("agy acp", bot.ID, err, stderr, logTail, opts.RedactSecrets)
+	}
+	if len(ap.availableModels) == 0 && ap.modelConfigID == "" {
+		logTail := collectAgyACPLogTail(ap.geminiDir)
+		stderr := ap.stderrDetail()
+		if degradedErr := checkACPEmptyCatalogDegraded("agy acp", bot.ID, strings.TrimSpace(bot.Model), true, stderr, logTail, opts.RedactSecrets); degradedErr != nil {
+			ap.kill()
+			ap.waitDone(200 * time.Millisecond)
+			return nil, degradedErr
+		}
 	}
 	return ap, nil
 }
@@ -238,7 +249,40 @@ func agyTargetACPMode(available map[string]bool, permMode string) string {
 		return ""
 	}
 }
+func sleepAgyRetry(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+			return nil
+		}
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions, started time.Time) (res *TurnResult, fallback bool, err error) {
+	maxRetries := h.effectiveCatalogMaxRetries()
+	for attempt := 0; ; attempt++ {
+		res, fallback, err, retryCatalog := h.runACPTurnAttempt(ctx, bin, opts, started)
+		if !retryCatalog || attempt >= maxRetries || ctx.Err() != nil {
+			return res, fallback, err
+		}
+		delay := h.effectiveCatalogRetryBackoff(attempt)
+		log.Printf("[agy acp] transient model catalog failure for bot=%q model=%q (attempt %d/%d): %v; retrying in %s",
+			opts.Bot.ID, strings.TrimSpace(opts.Bot.Model), attempt+1, maxRetries+1, RedactString(err.Error(), opts.RedactSecrets), delay)
+		if sleepErr := sleepAgyRetry(ctx, delay); sleepErr != nil {
+			return nil, false, ctxErr(ctx, opts.Bot.ID, opts.Bot.TimeoutSec)
+		}
+	}
+}
+func (h *AgyHarness) runACPTurnAttempt(ctx context.Context, bin string, opts RunOptions, started time.Time) (res *TurnResult, fallback bool, err error, retryCatalog bool) {
 	bot, mode := opts.Bot, EffectivePermissionMode(opts)
 	skipPerms := mode == config.PermissionModeAuto
 	var p *agyACPProc
@@ -248,23 +292,25 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 	if unpooled {
 		if p, release, acqInfo, err = h.acpPool.acquireUnpooledObserved(func() (*agyACPProc, error) { return h.startACPProc(ctx, bin, opts, skipPerms) }); err != nil {
 			if ctx.Err() != nil {
-				return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+				return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec), false
 			}
 			if errors.Is(err, errLegacyStreamJSON) {
-				return nil, true, nil
+				return nil, true, nil, false
 			}
-			return nil, false, err
+			var catErr *acpTransientCatalogError
+			return nil, false, err, errors.As(err, &catErr)
 		}
 		defer release()
 	} else {
 		if p, release, acqInfo, err = h.acpProcFor(ctx, bin, opts, skipPerms); err != nil {
 			if ctx.Err() != nil {
-				return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+				return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec), false
 			}
 			if errors.Is(err, errLegacyStreamJSON) {
-				return nil, true, nil
+				return nil, true, nil, false
 			}
-			return nil, false, err
+			var catErr *acpTransientCatalogError
+			return nil, false, err, errors.As(err, &catErr)
 		}
 		defer release()
 	}
@@ -285,9 +331,18 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 				p.waitDone(200 * time.Millisecond)
 				stderr := p.stderrDetail()
 				if ctx.Err() != nil {
-					return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+					return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec), false
 				}
-				return nil, false, fmt.Errorf("agy refresh session mcp for bot %q: %w", bot.ID, enrichACPOpenSessionError("agy acp", bot.ID, err, stderr, logTail, opts.RedactSecrets))
+				return nil, false, fmt.Errorf("agy refresh session mcp for bot %q: %w", bot.ID, enrichACPOpenSessionError("agy acp", bot.ID, err, stderr, logTail, opts.RedactSecrets)), false
+			}
+			if len(p.availableModels) == 0 && p.modelConfigID == "" {
+				logTail := collectAgyACPLogTail(p.geminiDir)
+				stderr := p.stderrDetail()
+				if degradedErr := checkACPEmptyCatalogDegraded("agy acp", bot.ID, strings.TrimSpace(bot.Model), true, stderr, logTail, opts.RedactSecrets); degradedErr != nil {
+					dropProc()
+					p.waitDone(200 * time.Millisecond)
+					return nil, false, degradedErr, true
+				}
 			}
 			p.envFP = curEnvFP
 		}
@@ -298,26 +353,57 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 	if !skipPerms {
 		targetMode := agyTargetACPMode(p.availableModes, mode)
 		if err := p.setMode(ctx, targetMode); err != nil {
+			logTail := collectAgyACPLogTail(p.geminiDir)
 			dropProc()
-			return nil, false, fmt.Errorf("agy set mode %q: %w", targetMode, err)
+			p.waitDone(200 * time.Millisecond)
+			if ctx.Err() != nil {
+				return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec), false
+			}
+			enriched := enrichACPControlError("agy acp", "setMode", bot.ID, err, p.stderrDetail(), logTail, opts.RedactSecrets)
+			return nil, false, fmt.Errorf("agy set mode %q: %w", targetMode, enriched), false
 		}
 	} else if strings.EqualFold(strings.TrimSpace(p.appliedMode), config.PermissionModePlan) {
 		targetMode := agyTargetACPMode(p.availableModes, mode)
 		if err := p.setMode(ctx, targetMode); err != nil {
+			logTail := collectAgyACPLogTail(p.geminiDir)
 			dropProc()
-			return nil, false, fmt.Errorf("agy set mode %q: %w", targetMode, err)
+			p.waitDone(200 * time.Millisecond)
+			if ctx.Err() != nil {
+				return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec), false
+			}
+			enriched := enrichACPControlError("agy acp", "setMode", bot.ID, err, p.stderrDetail(), logTail, opts.RedactSecrets)
+			return nil, false, fmt.Errorf("agy set mode %q: %w", targetMode, enriched), false
 		}
 	}
 	p.onOptionDescriptors = h.setOptionDescriptors
 	h.setOptionDescriptors(p.optionDescriptors)
 	modelID := strings.TrimSpace(bot.Model)
 	if err := p.setModel(ctx, modelID); err != nil {
+		// Collect agy acp-server/cli logs BEFORE dropProc() deletes any ephemeral tempDir.
+		logTail := collectAgyACPLogTail(p.geminiDir)
+		catalogEmpty := len(p.availableModels) == 0
 		dropProc()
-		return nil, false, fmt.Errorf("agy set model %q: %w", modelID, err)
+		p.waitDone(200 * time.Millisecond)
+		stderr := p.stderrDetail()
+		if ctx.Err() != nil {
+			return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec), false
+		}
+		enriched := enrichACPSetModelError("agy acp", bot.ID, modelID, err, catalogEmpty, h.knowsModel(modelID), stderr, logTail, opts.RedactSecrets)
+		var catErr *acpTransientCatalogError
+		if errors.As(enriched, &catErr) {
+			return nil, false, enriched, true
+		}
+		return nil, false, fmt.Errorf("agy set model %q: %w", modelID, enriched), false
 	}
 	if err := p.setModelOptionsBestEffort(ctx, bot.ModelOptions); err != nil {
+		logTail := collectAgyACPLogTail(p.geminiDir)
 		dropProc()
-		return nil, false, fmt.Errorf("agy set model options: %w", err)
+		p.waitDone(200 * time.Millisecond)
+		if ctx.Err() != nil {
+			return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec), false
+		}
+		enriched := enrichACPControlError("agy acp", "setModelOptions", bot.ID, err, p.stderrDetail(), logTail, opts.RedactSecrets)
+		return nil, false, fmt.Errorf("agy set model options: %w", enriched), false
 	}
 	cfgMs := time.Since(cfgStart).Milliseconds()
 	applyAgyACPTiming := func(r *TurnResult, acc *acpTurnAccumulator) {
@@ -353,9 +439,9 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 		}
 		dropProc()
 		if ctx.Err() != nil {
-			return partial, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+			return partial, false, ctxErr(ctx, bot.ID, bot.TimeoutSec), false
 		}
-		return partial, false, fmt.Errorf("agy failed for bot %q: %w", bot.ID, err)
+		return partial, false, fmt.Errorf("agy failed for bot %q: %w", bot.ID, err), false
 	}
 	if promptOut.StopReason == acpStopReasonSilentSettle {
 		logACPPromptDiagnostic(p.logPrefix, acpStopReasonSilentSettle, bot.ID, p.sessionID, started, acc, p.stderrDetail(), collectAgyACPLogTail(p.geminiDir))
@@ -364,13 +450,13 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 	if promptOut.StopReason == "cancelled" {
 		partial := acc.partialResult(bot.ID, p.sessionID)
 		applyAgyACPTiming(partial, acc)
-		return partial, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+		return partial, false, ctxErr(ctx, bot.ID, bot.TimeoutSec), false
 	}
 	text := acc.text()
 	if promptOut.StopReason == "refusal" && text == "" {
 		partial := acc.partialResult(bot.ID, p.sessionID)
 		applyAgyACPTiming(partial, acc)
-		return partial, false, fmt.Errorf("agy refused the prompt for bot %q", bot.ID)
+		return partial, false, fmt.Errorf("agy refused the prompt for bot %q", bot.ID), false
 	}
 	resolvedModel := strings.TrimSpace(p.appliedModel)
 	zzSet(resolvedModel == "", &resolvedModel, strings.TrimSpace(bot.Model))
@@ -379,7 +465,7 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 	outRes := finish(&TurnResult{BotID: bot.ID, SessionID: p.sessionID, Provider: prov, Model: resolvedModel}, text, usage, started)
 	outRes.Tools = acc.tools
 	applyAgyACPTiming(outRes, acc)
-	return outRes, false, nil
+	return outRes, false, nil, false
 }
 func (h *AgyHarness) CleanupSession(ctx context.Context, sessionID string) error {
 	sid := strings.TrimSpace(sessionID)

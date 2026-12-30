@@ -88,6 +88,8 @@ func TestSetDefaultModelsBroadcastsPreviewAndValidation(t *testing.T) {
 	tbFailNowIf(t, h.ValidateHarnessReady(ctx, "claude") == nil, "expected needs_login claude to fail ValidateHarnessReady")
 	tbMustf(t, h.ValidateHarnessReady(ctx, "opencode"), "expected opencode ready, got %v")
 	tbMustf(t, h.ValidateModelForHarness(ctx, "opencode", "m2"), "expected m2 valid for opencode: %v")
+	tbMustf(t, h.ValidateModelForHarness(ctx, "opencode", "M2"), "expected case-insensitive M2 valid for opencode: %v")
+	tbMustf(t, h.ValidateModelForHarness(ctx, "claude", "sonnet-high"), "expected effort-suffixed sonnet-high valid for claude: %v")
 	if err := h.ValidateModelForHarness(ctx, "opencode", "nonexistent"); err == nil || !strings.Contains(err.Error(), "--force") {
 		t.Fatalf("expected nonexistent model error with --force hint, got %v", err)
 	}
