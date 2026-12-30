@@ -253,12 +253,12 @@ func (h *Hub) probeLocalPeerHarnesses(ctx context.Context) []execplane.HarnessCa
 				wg.Add(1)
 				go func(idx int, runner harness.Harness) {
 					defer wg.Done()
-					if installed, _ := detectHarnessFunc(runner.Kind()); !installed {
+					if installed, _ := currentDetectHarnessFunc()(runner.Kind()); !installed {
 						out[idx] = execplane.HarnessCap{Kind: runner.Kind(), Label: runner.Label(), Installed: false, AuthStatus: "unknown"}
 						return
 					}
 					meta := harness.HarnessInstallMeta(runner.Kind())
-					authStatus, authDetail := detectHarnessAuthFunc(probeCtx, runner.Kind())
+					authStatus, authDetail := currentDetectHarnessAuthFunc()(probeCtx, runner.Kind())
 					if strings.TrimSpace(authStatus) == "" || (authStatus == "unknown" && !meta.RequiresLogin) {
 						zzSet(!meta.RequiresLogin, &authStatus, "ready")
 					}

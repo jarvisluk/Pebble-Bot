@@ -247,7 +247,8 @@ func (h *Hub) SetNodeName(name string) error {
 	return nil
 }
 func (h *Hub) detectDefaultHarness() string {
-	if installed, _ := detectHarnessFunc("opencode"); installed {
+	detect := currentDetectHarnessFunc()
+	if installed, _ := detect("opencode"); installed {
 		return "opencode"
 	}
 	if h != nil && h.registry != nil {
@@ -255,7 +256,7 @@ func (h *Hub) detectDefaultHarness() string {
 			if bd, ok := r.(harness.BinaryDetector); ok && bd.IsCustom() {
 				continue
 			}
-			if installed, _ := detectHarnessFunc(r.Kind()); installed {
+			if installed, _ := detect(r.Kind()); installed {
 				return r.Kind()
 			}
 		}

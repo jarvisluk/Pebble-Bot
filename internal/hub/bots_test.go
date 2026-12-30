@@ -206,11 +206,9 @@ func TestBotAllowedProjectsCRUDTokensAndPreviewSessionPreserved(t *testing.T) {
 }
 
 func TestCreateBotInheritsDefaultHarnessAndModelWithoutCustomFallback(t *testing.T) {
-	origDetect := detectHarnessFunc
-	t.Cleanup(func() { detectHarnessFunc = origDetect })
-	detectHarnessFunc = func(kind string) (bool, string) {
+	t.Cleanup(SetHarnessDetectorForTest(func(kind string) (bool, string) {
 		return kind == "claude", "/usr/bin/" + kind
-	}
+	}))
 
 	tmp := t.TempDir()
 	cfgDir := filepath.Join(tmp, "config")

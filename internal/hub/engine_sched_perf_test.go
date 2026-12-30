@@ -14,24 +14,14 @@ import (
 )
 
 func TestProbeLocalPeerHarnessesSingleflightAndCancelIsolation(t *testing.T) {
-	origDetect := detectHarnessFunc
-	origAuth := detectHarnessAuthFunc
-	defer func() {
-		detectHarnessFunc = origDetect
-		detectHarnessAuthFunc = origAuth
-	}()
-
-	reg := harness.NewDefaultRegistry(nil)
-	h := &Hub{registry: reg}
-
 	var authCalls atomic.Int64
 	gate := make(chan struct{})
 	started := make(chan struct{}, 1)
 
-	detectHarnessFunc = func(kind string) (bool, string) {
+	t.Cleanup(SetHarnessDetectorForTest(func(kind string) (bool, string) {
 		return kind == "claude", "/usr/bin/claude"
-	}
-	detectHarnessAuthFunc = func(ctx context.Context, kind string) (string, string) {
+	}))
+	t.Cleanup(SetHarnessAuthDetectorForTest(func(ctx context.Context, kind string) (string, string) {
 		authCalls.Add(1)
 		select {
 		case started <- struct{}{}:
@@ -42,7 +32,10 @@ func TestProbeLocalPeerHarnessesSingleflightAndCancelIsolation(t *testing.T) {
 			return "unknown", "cancelled"
 		}
 		return "ready", "ok"
-	}
+	}))
+
+	reg := harness.NewDefaultRegistry(nil)
+	h := &Hub{registry: reg}
 
 	shortCtx, shortCancel := context.WithCancel(context.Background())
 	shortDone := make(chan []string, 1)

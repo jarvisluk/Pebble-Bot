@@ -43,12 +43,8 @@ func (f *cardTestFakeHarness) RunTurn(ctx context.Context, opts harness.RunOptio
 }
 func newCardTestHub(t *testing.T, models []string) (*Hub, *cardTestFakeHarness) {
 	t.Helper()
-	origDetect, origAuth := detectHarnessFunc, detectHarnessAuthFunc
-	detectHarnessFunc = func(kind string) (bool, string) { return true, "/usr/bin/" + kind }
-	detectHarnessAuthFunc = func(ctx context.Context, kind string) (string, string) { return "ready", "" }
-	t.Cleanup(func() {
-		detectHarnessFunc, detectHarnessAuthFunc = origDetect, origAuth
-	})
+	t.Cleanup(SetHarnessDetectorForTest(func(kind string) (bool, string) { return true, "/usr/bin/" + kind }))
+	t.Cleanup(SetHarnessAuthDetectorForTest(func(ctx context.Context, kind string) (string, string) { return "ready", "" }))
 	tmp := t.TempDir()
 	store, fh, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), &cardTestFakeHarness{kind: "agy", models: models}, harness.NewRegistry()
 	reg.Register(fh)

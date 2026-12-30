@@ -16,12 +16,8 @@ import (
 
 func newInteractionBenchHub(b testing.TB, withEventLog bool, seedHistory int) (*Hub, string) {
 	b.Helper()
-	origDetect, origAuth := detectHarnessFunc, detectHarnessAuthFunc
-	detectHarnessFunc = func(kind string) (bool, string) { return true, "/usr/bin/" + kind }
-	detectHarnessAuthFunc = func(ctx context.Context, kind string) (string, string) { return "ready", "" }
-	b.Cleanup(func() {
-		detectHarnessFunc, detectHarnessAuthFunc = origDetect, origAuth
-	})
+	b.Cleanup(SetHarnessDetectorForTest(func(kind string) (bool, string) { return true, "/usr/bin/" + kind }))
+	b.Cleanup(SetHarnessAuthDetectorForTest(func(ctx context.Context, kind string) (string, string) { return "ready", "" }))
 
 	tmp := b.TempDir()
 	ws := filepath.Join(tmp, "workspaces", "ops")

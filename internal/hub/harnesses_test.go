@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -75,15 +76,13 @@ func TestSetDefaultModelsBroadcastsPreviewAndValidation(t *testing.T) {
 	if botC, ok := h.GetBot("c"); !ok || botC.Model != "m1" || botC.ModelInherited {
 		t.Fatalf("expected pinned bot c untouched, got %+v", botC)
 	}
-	origDetect, origAuth := detectHarnessFunc, detectHarnessAuthFunc
-	t.Cleanup(func() { detectHarnessFunc, detectHarnessAuthFunc = origDetect, origAuth })
-	detectHarnessFunc = func(kind string) (bool, string) { return kind != "codex", "/usr/bin/" + kind }
-	detectHarnessAuthFunc = func(_ context.Context, kind string) (string, string) {
+	t.Cleanup(SetHarnessDetectorForTest(func(kind string) (bool, string) { return kind != "codex", "/usr/bin/" + kind }))
+	t.Cleanup(SetHarnessAuthDetectorForTest(func(_ context.Context, kind string) (string, string) {
 		if kind == "claude" {
 			return "needs_login", "需登录"
 		}
 		return "ready", ""
-	}
+	}))
 	ctx := context.Background()
 	tbFailNowIf(t, h.ValidateHarnessReady(ctx, "codex") == nil, "expected uninstalled codex to fail ValidateHarnessReady")
 	tbFailNowIf(t, h.ValidateHarnessReady(ctx, "claude") == nil, "expected needs_login claude to fail ValidateHarnessReady")
@@ -96,7 +95,7 @@ func TestSetDefaultModelsBroadcastsPreviewAndValidation(t *testing.T) {
 	tbMustf(t, h.ValidateGlobalDefaultModel(ctx, "claude", "sonnet"), "expected sonnet accepted for defaultHarness=claude: %v")
 	claudeStr, emptyStr := "claude", ""
 	tbFailNowIf(t, tbDrop1(h.ValidateBotUpdate(ctx, "c", BotUpdate{Harness: &claudeStr, Model: &emptyStr}, true)) == nil, "expected switching c to claude to fail when claude requires login")
-	detectHarnessAuthFunc = func(_ context.Context, kind string) (string, string) { return "ready", "" }
+	t.Cleanup(SetHarnessAuthDetectorForTest(func(_ context.Context, kind string) (string, string) { return "ready", "" }))
 	tbFailNowIf(t, tbDrop1(h.ValidateBotUpdate(ctx, "c", BotUpdate{Harness: &claudeStr}, true)) == nil, "expected switching c (explicit m1) to claude without updating/inheriting model to fail strict validation")
 	preview := tbVal(h.ValidateBotUpdate(ctx, "c", BotUpdate{Harness: &claudeStr, Model: &emptyStr}, true))(t, "expected switching c to claude with inherit-model to pass: %v")
 	tbFailIf(t, !preview.DryRun || !preview.Valid || !preview.HarnessChanged || preview.SessionWillArchive || !preview.ModelInherited || preview.Model != "sonnet", "unexpected bot update preview: %+v", preview)
@@ -174,14 +173,14 @@ func (c *customDetectHarness) DetectBinary() (bool, string) {
 }
 
 func TestWarmModelsCacheUsesBinaryDetectorForCustomHarness(t *testing.T) {
-	origDetect := detectHarnessFunc
-	t.Cleanup(func() { detectHarnessFunc = origDetect })
-
+	var builtinDetectedMu sync.Mutex
 	var builtinDetected []string
-	detectHarnessFunc = func(kind string) (bool, string) {
+	t.Cleanup(SetHarnessDetectorForTest(func(kind string) (bool, string) {
+		builtinDetectedMu.Lock()
 		builtinDetected = append(builtinDetected, kind)
+		builtinDetectedMu.Unlock()
 		return kind == "opencode", "/usr/bin/" + kind
-	}
+	}))
 
 	tmp := t.TempDir()
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
@@ -206,7 +205,10 @@ func TestWarmModelsCacheUsesBinaryDetectorForCustomHarness(t *testing.T) {
 
 	tbFailIf(t, !installedCustom.detectCalled || !installedCustom.modelsCalled, "expected installed custom harness to be detected via BinaryDetector and warmed")
 	tbFailIf(t, !missingCustom.detectCalled || missingCustom.modelsCalled, "expected missing custom harness to be detected via BinaryDetector and skipped")
-	for _, k := range builtinDetected {
+	builtinDetectedMu.Lock()
+	detected := append([]string(nil), builtinDetected...)
+	builtinDetectedMu.Unlock()
+	for _, k := range detected {
 		tbFailIf(t, k == "custom-ready" || k == "custom-missing", "expected detectHarnessFunc not to be called for custom harness %q", k)
 	}
 }

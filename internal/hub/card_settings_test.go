@@ -51,12 +51,8 @@ func TestChatCardSettingsRejectsSecretsAndUnsupportedKeys(t *testing.T) {
 	}
 }
 func TestChatCardSettingsAllDomainsAndRetryOnValidationError(t *testing.T) {
-	origDetect, origAuth := detectHarnessFunc, detectHarnessAuthFunc
-	detectHarnessFunc = func(kind string) (bool, string) { return true, "/usr/bin/" + kind }
-	detectHarnessAuthFunc = func(ctx context.Context, kind string) (string, string) { return "ready", "" }
-	t.Cleanup(func() {
-		detectHarnessFunc, detectHarnessAuthFunc = origDetect, origAuth
-	})
+	t.Cleanup(SetHarnessDetectorForTest(func(kind string) (bool, string) { return true, "/usr/bin/" + kind }))
+	t.Cleanup(SetHarnessAuthDetectorForTest(func(ctx context.Context, kind string) (string, string) { return "ready", "" }))
 	h, _ := newCardTestHub(t, []string{"gemini-pro", "gemini-flash"})
 	h.registry.Register(&cardTestCompactHarness{cardTestFakeHarness: &cardTestFakeHarness{kind: "claude", models: []string{"claude-sonnet-4", "claude-haiku-4"}}})
 	var capturedUpdate update.ConfigPatch

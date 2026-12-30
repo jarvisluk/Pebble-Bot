@@ -106,12 +106,13 @@ func (h *Hub) defaultHarnessLocked() string {
 			return explicit
 		}
 	}
-	if installed, _ := detectHarnessFunc("opencode"); installed {
+	detect := currentDetectHarnessFunc()
+	if installed, _ := detect("opencode"); installed {
 		return "opencode"
 	}
 	if h.registry != nil {
 		for _, r := range h.registry.All() {
-			if installed, _ := detectHarnessFunc(r.Kind()); installed {
+			if installed, _ := detect(r.Kind()); installed {
 				return r.Kind()
 			}
 		}

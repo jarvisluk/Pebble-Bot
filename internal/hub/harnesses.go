@@ -8,10 +8,35 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-var detectHarnessFunc, detectHarnessAuthFunc = harness.DetectHarnessCached, harness.DetectHarnessAuthCached
+var (
+	detectHarnessFuncPtr     atomic.Pointer[func(string) (bool, string)]
+	detectHarnessAuthFuncPtr atomic.Pointer[func(context.Context, string) (string, string)]
+)
+
+func init() {
+	detect := harness.DetectHarnessCached
+	detectHarnessFuncPtr.Store(&detect)
+	detectAuth := harness.DetectHarnessAuthCached
+	detectHarnessAuthFuncPtr.Store(&detectAuth)
+}
+
+func currentDetectHarnessFunc() func(string) (bool, string) {
+	if p := detectHarnessFuncPtr.Load(); p != nil && *p != nil {
+		return *p
+	}
+	return harness.DetectHarnessCached
+}
+
+func currentDetectHarnessAuthFunc() func(context.Context, string) (string, string) {
+	if p := detectHarnessAuthFuncPtr.Load(); p != nil && *p != nil {
+		return *p
+	}
+	return harness.DetectHarnessAuthCached
+}
 
 type HarnessPeerRef struct {
 	ID     string `json:"id"`
@@ -154,13 +179,13 @@ func (h *Hub) Harnesses(ctx context.Context) []HarnessInfo {
 		wg.Add(1)
 		go func(idx int, k string, requiresLogin bool) {
 			defer wg.Done()
-			installed, binPath := detectHarnessFunc(k)
+			installed, binPath := currentDetectHarnessFunc()(k)
 			out[idx].Installed, out[idx].BinaryPath = installed, binPath
 			if !installed {
 				return
 			}
 			zzIf(!requiresLogin, func() { out[idx].AuthStatus = "ready" })
-			out[idx].AuthStatus, out[idx].AuthDetail = detectHarnessAuthFunc(ctx, k)
+			out[idx].AuthStatus, out[idx].AuthDetail = currentDetectHarnessAuthFunc()(ctx, k)
 		}(i, kind, meta.RequiresLogin)
 	}
 	wg.Wait()
@@ -195,7 +220,7 @@ func (h *Hub) WarmModelsCache(ctx context.Context) {
 			if bd, ok := runner.(harness.BinaryDetector); ok && bd.IsCustom() {
 				installed, _ = bd.DetectBinary()
 			} else {
-				installed, _ = detectHarnessFunc(kind)
+				installed, _ = currentDetectHarnessFunc()(kind)
 			}
 			if !installed {
 				return
@@ -234,20 +259,26 @@ func (h *Hub) ValidateHarnessInstalled(kind string) error {
 		}
 		return nil
 	}
-	if installed, _ := detectHarnessFunc(kind); !installed {
+	if installed, _ := currentDetectHarnessFunc()(kind); !installed {
 		return fmt.Errorf("harness %q is not installed", kind)
 	}
 	return nil
 }
 func SetHarnessDetectorForTest(fn func(string) (bool, string)) func() {
-	prev := detectHarnessFunc
-	detectHarnessFunc = fn
-	return func() { detectHarnessFunc = prev }
+	prev := currentDetectHarnessFunc()
+	if fn == nil {
+		fn = harness.DetectHarnessCached
+	}
+	detectHarnessFuncPtr.Store(&fn)
+	return func() { detectHarnessFuncPtr.Store(&prev) }
 }
 func SetHarnessAuthDetectorForTest(fn func(context.Context, string) (string, string)) func() {
-	prev := detectHarnessAuthFunc
-	detectHarnessAuthFunc = fn
-	return func() { detectHarnessAuthFunc = prev }
+	prev := currentDetectHarnessAuthFunc()
+	if fn == nil {
+		fn = harness.DetectHarnessAuthCached
+	}
+	detectHarnessAuthFuncPtr.Store(&fn)
+	return func() { detectHarnessAuthFuncPtr.Store(&prev) }
 }
 func (h *Hub) ValidateHarnessReady(ctx context.Context, kind string) error {
 	kind = strings.TrimSpace(kind)
@@ -259,7 +290,7 @@ func (h *Hub) ValidateHarnessReady(ctx context.Context, kind string) error {
 			return nil
 		}
 	}
-	if status, detail := detectHarnessAuthFunc(ctx, kind); status == "needs_login" {
+	if status, detail := currentDetectHarnessAuthFunc()(ctx, kind); status == "needs_login" {
 		if detail != "" {
 			return fmt.Errorf("harness %q requires login (%s)", kind, detail)
 		}
