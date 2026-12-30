@@ -297,14 +297,18 @@ func (h *Hub) executeViaRunnerOrLocal(ctx context.Context, runID, ownerKind, own
 }
 
 type botInFlightMeta struct {
-	ScopedTokenHash      string           `json:"scopedTokenHash,omitempty"`
-	RotatedPrevSessionID string           `json:"rotatedPrevSessionId,omitempty"`
-	RotatedPrevTurns     int              `json:"rotatedPrevTurns,omitempty"`
-	CrossHostSuperseded  bool             `json:"crossHostSuperseded,omitempty"`
-	PendingColdReason    state.ColdReason `json:"pendingColdReason,omitempty"`
-	HandoffKind          string           `json:"handoffKind,omitempty"`
-	TurnStartAt          string           `json:"turnStartAt,omitempty"`
-	NotifyUser           bool             `json:"notifyUser,omitempty"`
+	ScopedTokenHash      string                `json:"scopedTokenHash,omitempty"`
+	RotatedPrevSessionID string                `json:"rotatedPrevSessionId,omitempty"`
+	RotatedPrevTurns     int                   `json:"rotatedPrevTurns,omitempty"`
+	CrossHostSuperseded  bool                  `json:"crossHostSuperseded,omitempty"`
+	PendingColdReason    state.ColdReason      `json:"pendingColdReason,omitempty"`
+	HandoffKind          string                `json:"handoffKind,omitempty"`
+	TurnStartAt          string                `json:"turnStartAt,omitempty"`
+	NotifyUser           bool                  `json:"notifyUser,omitempty"`
+	AsyncReply           bool                  `json:"asyncReply,omitempty"`
+	ReplyDelivery        string                `json:"replyDelivery,omitempty"`
+	SteeredReplies       []crossBotReplyTarget `json:"steeredReplies,omitempty"`
+	SteeredNotifyUser    bool                  `json:"steeredNotifyUser,omitempty"`
 }
 type taskInFlightMeta struct {
 	IsFollowUp      bool              `json:"isFollowUp,omitempty"`
@@ -323,6 +327,7 @@ type startupRecoveryPlan struct {
 	actions      []inFlightRecoveryAction
 	queuedTasks  []state.BotTask
 	settledTasks []state.BotTask
+	settledBots  []state.InFlightRun
 }
 
 func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
@@ -335,6 +340,7 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 	}
 	protectedTaskIDs, attachProtectedTaskIDs, now := make(map[string]bool), make(map[string]bool), h.now().UTC()
 	var actions []inFlightRecoveryAction
+	var settledBots []state.InFlightRun
 	rows, err := h.store.ListRunningInFlightRuns()
 	if err == nil && len(rows) > 0 {
 		runnerRuns := make(map[string]runnerd.RunSummary)
@@ -377,6 +383,7 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 			if h.disableAutoRecovery || tooOld || row.RecoveryCount >= maxAutoRecoveries {
 				if _ = h.store.DeleteInFlightRun(row.RunID); row.OwnerKind == state.InFlightOwnerBot {
 					h.appendMessage(state.ChatMessage{BotID: row.BotID, SessionID: row.SessionID, Turn: row.TurnNum, Tools: row.Tools, Role: "system", From: "error", Text: "Execution failed: interrupted by hub shutdown"})
+					settledBots = append(settledBots, row)
 				}
 				continue
 			}
@@ -413,7 +420,7 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 	}
 	settledTasks, _ := h.store.SettleInterruptedTasksReturningExcept(protectedTaskIDs, "interrupted by hub restart")
 	_, _ = h.store.RecoverInFlightDeliveriesExcept(attachProtectedTaskIDs)
-	return startupRecoveryPlan{actions: actions, queuedTasks: queuedTasks, settledTasks: settledTasks}
+	return startupRecoveryPlan{actions: actions, queuedTasks: queuedTasks, settledTasks: settledTasks, settledBots: settledBots}
 }
 func (h *Hub) dispatchInFlightRecoveryActions(plan startupRecoveryPlan) {
 	for _, act := range plan.actions {
@@ -426,6 +433,17 @@ func (h *Hub) dispatchInFlightRecoveryActions(plan startupRecoveryPlan) {
 	}
 	for _, tk := range plan.queuedTasks {
 		h.resumeQueuedTaskOnStartup(tk)
+	}
+	if !h.isClosed() {
+		for _, row := range plan.settledBots {
+			var botMeta botInFlightMeta
+			zzIf(strings.TrimSpace(row.MetaJSON) != "" && row.MetaJSON != "{}", func() { _ = json.Unmarshal([]byte(row.MetaJSON), &botMeta) })
+			if !botMeta.AsyncReply && len(botMeta.SteeredReplies) == 0 {
+				continue
+			}
+			opts := SendOptions{Source: row.Source, FromBotID: row.FromBotID, Hop: row.Hop, NotifyUser: botMeta.NotifyUser, asyncReply: botMeta.AsyncReply, replyDelivery: botMeta.ReplyDelivery}
+			h.deliverTurnCrossBotErrorReplies(row.BotID, row.RunID, opts, botMeta.SteeredReplies, "interrupted by hub shutdown")
+		}
 	}
 	if h.disableAutoRecovery || h.isClosed() {
 		return
@@ -457,7 +475,7 @@ func (h *Hub) enqueueBotRecoveryJob(row state.InFlightRun, attachMode bool) {
 	}
 	var botMeta botInFlightMeta
 	zzIf(strings.TrimSpace(row.MetaJSON) != "" && row.MetaJSON != "{}", func() { _ = json.Unmarshal([]byte(row.MetaJSON), &botMeta) })
-	opts := SendOptions{Source: row.Source, FromBotID: row.FromBotID, Hop: row.Hop, NotifyUser: botMeta.NotifyUser, Stage: stageRef, displayText: row.DisplayText}
+	opts := SendOptions{Source: row.Source, FromBotID: row.FromBotID, Hop: row.Hop, NotifyUser: botMeta.NotifyUser, Stage: stageRef, displayText: row.DisplayText, asyncReply: botMeta.AsyncReply, replyDelivery: botMeta.ReplyDelivery}
 	var revokeRestored func()
 	var restoredScopedTokenHash string
 	var restoredMeta botInFlightMeta
@@ -474,6 +492,9 @@ func (h *Hub) enqueueBotRecoveryJob(row state.InFlightRun, attachMode bool) {
 		} else if ts, ok := parseTimestamp(row.CreatedAt); ok {
 			restoredTurnStart = ts
 		}
+	} else {
+		restoredMeta.SteeredReplies = append([]crossBotReplyTarget(nil), botMeta.SteeredReplies...)
+		restoredMeta.SteeredNotifyUser = botMeta.SteeredNotifyUser
 	}
 	overridePrompt, attachRunID := "", ""
 	if attachMode {
@@ -727,6 +748,24 @@ func (h *Hub) resumeQueuedTaskOnStartup(task state.BotTask) {
 	}
 	launch(latest)
 }
+func encodeBotInFlightMeta(meta botInFlightMeta) string {
+	meta.ScopedTokenHash = strings.TrimSpace(meta.ScopedTokenHash)
+	meta.RotatedPrevSessionID = strings.TrimSpace(meta.RotatedPrevSessionID)
+	meta.PendingColdReason = state.NormalizeColdReason(string(meta.PendingColdReason))
+	if hk := strings.TrimSpace(meta.HandoffKind); hk == "" || hk == "none" {
+		meta.HandoffKind = ""
+	} else {
+		meta.HandoffKind = hk
+	}
+	meta.TurnStartAt = strings.TrimSpace(meta.TurnStartAt)
+	meta.ReplyDelivery = strings.TrimSpace(meta.ReplyDelivery)
+	if meta.ScopedTokenHash != "" || meta.RotatedPrevSessionID != "" || meta.RotatedPrevTurns > 0 || meta.CrossHostSuperseded || meta.PendingColdReason != state.ColdReasonNone || meta.HandoffKind != "" || meta.TurnStartAt != "" || meta.NotifyUser || meta.AsyncReply || meta.ReplyDelivery != "" || len(meta.SteeredReplies) > 0 || meta.SteeredNotifyUser {
+		if b, err := json.Marshal(meta); err == nil {
+			return string(b)
+		}
+	}
+	return "{}"
+}
 func serializeBotInFlightRun(runID string, bot config.BotConfig, sessID, runtimeSessID string, turnNum int, userMsgID, prompt string, attachments []harness.Attachment, opts SendOptions, detached bool, recoveryCount int, meta botInFlightMeta) state.InFlightRun {
 	attJSON := "[]"
 	if len(attachments) > 0 {
@@ -740,21 +779,7 @@ func serializeBotInFlightRun(runID string, bot config.BotConfig, sessID, runtime
 			stageJSON = string(b)
 		}
 	}
-	meta.ScopedTokenHash = strings.TrimSpace(meta.ScopedTokenHash)
-	meta.RotatedPrevSessionID = strings.TrimSpace(meta.RotatedPrevSessionID)
-	meta.PendingColdReason = state.NormalizeColdReason(string(meta.PendingColdReason))
-	if hk := strings.TrimSpace(meta.HandoffKind); hk == "" || hk == "none" {
-		meta.HandoffKind = ""
-	} else {
-		meta.HandoffKind = hk
-	}
-	meta.TurnStartAt = strings.TrimSpace(meta.TurnStartAt)
-	metaJSON := "{}"
-	if meta.ScopedTokenHash != "" || meta.RotatedPrevSessionID != "" || meta.RotatedPrevTurns > 0 || meta.CrossHostSuperseded || meta.PendingColdReason != state.ColdReasonNone || meta.HandoffKind != "" || meta.TurnStartAt != "" {
-		if b, err := json.Marshal(meta); err == nil {
-			metaJSON = string(b)
-		}
-	}
+	metaJSON := encodeBotInFlightMeta(meta)
 	return state.InFlightRun{RunID: runID, OwnerKind: state.InFlightOwnerBot, OwnerID: bot.ID, BotID: bot.ID, SessionID: sessID, RuntimeSessionID: runtimeSessID, Harness: bot.Harness, Model: bot.Model, TurnNum: turnNum, UserMsgID: userMsgID, Prompt: prompt, DisplayText: opts.displayText, Source: opts.Source, FromBotID: opts.FromBotID, Hop: opts.Hop, AttachmentsJSON: attJSON, StageJSON: stageJSON, MetaJSON: metaJSON, RunnerDetached: detached, RecoveryCount: recoveryCount, Status: state.InFlightStatusRunning}
 }
 func serializeTaskInFlightRun(runID string, task state.BotTask, bot config.BotConfig, runtimeSessID string, dispatchSeq int64, prompt string, attachments []harness.Attachment, req TaskSpawnRequest, hop int, isFollowUp, detached bool, recoveryCount int, scopedTokenHash, scopedDeviceID string) state.InFlightRun {

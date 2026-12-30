@@ -22,15 +22,20 @@ import (
 //     including bot_reply:*)
 //   - Machine-to-machine HTTP webhooks (Source == "webhook")
 //   - Synthetic internal compaction turns (auto_compact / pebble_compact)
-func isUserFacingTurn(opts SendOptions, steeredByUser bool) bool {
+func isUserFacingTurn(opts SendOptions, steeredByUser bool, steeredNotifyUser ...bool) bool {
 	if isSyntheticCompactSource(opts) {
 		return false
 	}
-	if opts.FromBotID != "" {
-		return opts.NotifyUser
-	}
 	if steeredByUser {
 		return true
+	}
+	for _, notify := range steeredNotifyUser {
+		if notify {
+			return true
+		}
+	}
+	if opts.FromBotID != "" {
+		return opts.NotifyUser
 	}
 	src := strings.TrimSpace(opts.Source)
 	if src == "webhook" || src == "auto_compact" || src == "pebble_compact" ||

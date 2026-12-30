@@ -305,7 +305,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		return writeJSONOut(stdout, body)
 	case "message":
 		fs := newSubFlagSet("bot message", stderr, &co)
-		id, msg, async, notifyUser, audience := fs.String("id", "", "target bot ID"), fs.String("message", "", "message text"), fs.Bool("async", false, "dispatch asynchronously as a background task"), fs.Bool("notify-user", false, "ensure target bot's response is delivered visibly to the user in chat"), fs.String("audience", "", "intended audience: peer (default, internal) or user (requires user notification/decision)")
+		id, msg, async, notifyUser, audience, mode, replyDelivery := fs.String("id", "", "target bot ID"), fs.String("message", "", "message text"), fs.Bool("async", false, "dispatch asynchronously as a background task"), fs.Bool("notify-user", false, "ensure target bot's response is delivered visibly to the user in chat"), fs.String("audience", "", "intended audience: peer (default, internal) or user (requires user notification/decision)"), fs.String("mode", "", "delivery mode when busy: queue (default) or steer"), fs.String("reply-delivery", "", "async/steer reply delivery: wake (default, wakes caller) or record (silent timeline log)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -318,7 +318,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 			return errors.New("--id and --message are required")
 		}
 		c := resolveClient(co, cwd)
-		body, err := c.MessageBot(ctx, pebbleapi.BotMessageRequest{BotID: *id, Message: *msg, Async: *async, NotifyUser: *notifyUser, Audience: *audience})
+		body, err := c.MessageBot(ctx, pebbleapi.BotMessageRequest{BotID: *id, Message: *msg, Async: *async, NotifyUser: *notifyUser, Audience: *audience, Mode: *mode, ReplyDelivery: *replyDelivery})
 		if err != nil {
 			return err
 		}

@@ -86,7 +86,7 @@ func TestHTTPPersistentClientStaleHopIgnoredOnUserTurnsNewAndEnforcedOnLoops(t *
 				if opts.Bot.ID == "helper" {
 					next = "prism"
 				}
-				rec := doScopedJSON(tok, http.MethodPost, "/api/bots/"+next+"/message", `{"message":"http-async-pingpong","async":true,"hop":0}`)
+				rec := doScopedJSON(tok, http.MethodPost, "/api/bots/"+next+"/message", `{"message":"http-async-pingpong","async":true,"replyDelivery":"record","hop":0}`)
 				if rec.Code == http.StatusAccepted {
 					var parsed struct {
 						Task state.BotTask `json:"task"`

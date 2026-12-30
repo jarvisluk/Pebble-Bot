@@ -89,6 +89,7 @@ type activeSteerHandle struct {
 	done      chan struct{}
 	sessionID string
 	turn      int
+	postWG    sync.WaitGroup
 }
 
 func (a *activeSteerHandle) begin(allowed bool, sessionID string, turn int) <-chan harness.SteerRequest {
@@ -110,14 +111,21 @@ func (a *activeSteerHandle) end() {
 	if done != nil {
 		close(done)
 	}
+	a.postWG.Wait()
 }
 func (a *activeSteerHandle) trySteer(ctx context.Context, prompt string, atts []harness.Attachment) (bool, string, int, error) {
+	return a.trySteerWithHook(ctx, prompt, atts, nil)
+}
+func (a *activeSteerHandle) trySteerWithHook(ctx context.Context, prompt string, atts []harness.Attachment, onAccepted func(sessID string, turn int)) (bool, string, int, error) {
 	a.mu.Lock()
 	active, ch, done, sessID, turn := a.active, a.ch, a.done, a.sessionID, a.turn
-	a.mu.Unlock()
 	if !active || ch == nil || done == nil {
+		a.mu.Unlock()
 		return false, "", 0, nil
 	}
+	a.postWG.Add(1)
+	a.mu.Unlock()
+	defer a.postWG.Done()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -132,14 +140,25 @@ func (a *activeSteerHandle) trySteer(ctx context.Context, prompt string, atts []
 	case <-timer.C:
 		return false, "", 0, harness.ErrSteerTurnInactive
 	}
-	select {
-	case err := <-req.ResultCh:
+	accept := func(err error) (bool, string, int, error) {
 		if err != nil {
 			return false, "", 0, err
 		}
+		if onAccepted != nil {
+			onAccepted(sessID, turn)
+		}
 		return true, sessID, turn, nil
+	}
+	select {
+	case err := <-req.ResultCh:
+		return accept(err)
 	case <-done:
-		return false, "", 0, harness.ErrSteerTurnInactive
+		select {
+		case err := <-req.ResultCh:
+			return accept(err)
+		default:
+			return false, "", 0, harness.ErrSteerTurnInactive
+		}
 	case <-ctx.Done():
 		return false, "", 0, ctx.Err()
 	case <-timer.C:
@@ -148,15 +167,17 @@ func (a *activeSteerHandle) trySteer(ctx context.Context, prompt string, atts []
 }
 
 type botQueuePayload struct {
-	Prompt      string                `json:"prompt"`
-	DisplayText string                `json:"displayText,omitempty"`
-	Source      string                `json:"source,omitempty"`
-	FromBotID   string                `json:"fromBotId,omitempty"`
-	Hop         int                   `json:"hop,omitempty"`
-	NotifyUser  bool                  `json:"notifyUser,omitempty"`
-	ClientMsgID string                `json:"clientMsgId,omitempty"`
-	Media       []state.MessageMedia  `json:"media,omitempty"`
-	Attachments []harness.Attachment  `json:"attachments,omitempty"`
+	Prompt           string                      `json:"prompt"`
+	DisplayText      string                      `json:"displayText,omitempty"`
+	Source           string                      `json:"source,omitempty"`
+	FromBotID        string                      `json:"fromBotId,omitempty"`
+	Hop              int                         `json:"hop,omitempty"`
+	NotifyUser       bool                        `json:"notifyUser,omitempty"`
+	AsyncReply       bool                        `json:"asyncReply,omitempty"`
+	ReplyDelivery    string                      `json:"replyDelivery,omitempty"`
+	ClientMsgID      string                      `json:"clientMsgId,omitempty"`
+	Media            []state.MessageMedia        `json:"media,omitempty"`
+	Attachments      []harness.Attachment        `json:"attachments,omitempty"`
 	Stage            *state.StageRef             `json:"stage,omitempty"`
 	ReplyTo          *state.MessageReplyTo       `json:"replyTo,omitempty"`
 	ForwardedFrom    *state.MessageForwardedFrom `json:"forwardedFrom,omitempty"`
@@ -324,7 +345,7 @@ func (h *Hub) hydrateLanePendingFromStore(lane *botLane) {
 		if strings.TrimSpace(p.Prompt) == "" && len(p.Attachments) == 0 {
 			continue
 		}
-		opts, mode := SendOptions{Source: p.Source, FromBotID: p.FromBotID, Hop: p.Hop, NotifyUser: p.NotifyUser, ClientMsgID: p.ClientMsgID, Stage: p.Stage, ReplyTo: cloneReplyTo(p.ReplyTo), ForwardedFrom: cloneForwardedFrom(p.ForwardedFrom), displayText: p.DisplayText, rotateBeforeTurn: p.RotateBeforeTurn}, d.Mode
+		opts, mode := SendOptions{Source: p.Source, FromBotID: p.FromBotID, Hop: p.Hop, NotifyUser: p.NotifyUser, ClientMsgID: p.ClientMsgID, Stage: p.Stage, ReplyTo: cloneReplyTo(p.ReplyTo), ForwardedFrom: cloneForwardedFrom(p.ForwardedFrom), displayText: p.DisplayText, rotateBeforeTurn: p.RotateBeforeTurn, asyncReply: p.AsyncReply, replyDelivery: p.ReplyDelivery}, d.Mode
 		mode = cmp.Or(mode, state.DeliveryModeQueue)
 		prio := d.Priority
 		if prio <= 0 {
@@ -563,10 +584,30 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 			}
 			steerPrompt := h.formatPromptWithReplyTo(botID, steerBase, opts.ReplyTo)
 			steerPrompt = formatPromptWithForwardedFrom(steerPrompt, opts.ForwardedFrom)
-			if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, steerAtts); steered {
-				steeredOpts := opts
-				steeredOpts.steered = true
+			steeredOpts := opts
+			steeredOpts.steered = true
+			var (
+				steerRunID   string
+				steerMeta    botInFlightMeta
+				hasSteerMeta bool
+			)
+			if steered, sessID, turnNum, _ := lane.steer.trySteerWithHook(ctx, steerPrompt, steerAtts, func(_ string, _ int) {
 				h.updateBotHopOnSteer(botID, steeredOpts)
+				if isUserDirectSource(steeredOpts) {
+					lane.resetOutboundOnUserSteer()
+				}
+				if steeredOpts.asyncReply && strings.TrimSpace(steeredOpts.FromBotID) != "" {
+					steerRunID, steerMeta, hasSteerMeta = lane.recordCrossBotSteer(crossBotReplyTarget{
+						FromBotID:     steeredOpts.FromBotID,
+						Hop:           steeredOpts.Hop,
+						ReplyDelivery: steeredOpts.replyDelivery,
+						NotifyUser:    steeredOpts.NotifyUser,
+					})
+				}
+			}); steered {
+				if hasSteerMeta && h.store != nil {
+					_ = h.store.UpdateInFlightRunMeta(steerRunID, encodeBotInFlightMeta(steerMeta))
+				}
 				checkpointed := h.checkpointLiveTurnForSteer(lane, botID, sessID, turnNum, h.now())
 				userMsg, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, steeredOpts, sessID, turnNum, time.Time{})
 				if !internalWakeup && userMsg.ID != "" {
@@ -574,7 +615,6 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 				}
 				ensured := false
 				if isUserDirectSource(steeredOpts) {
-					lane.resetOutboundOnUserSteer()
 					ensured = h.ensureLiveTurn(lane, sessID, turnNum, h.now())
 				}
 				anchored := false
@@ -680,7 +720,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	var itemID int64
 	persisted := false
 	if !fastStart && h.store != nil && !isSyntheticCompactSource(opts) {
-		d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetBot, TargetID: botID, Source: opts.Source, Priority: priority, Mode: deliveryMode, PayloadJSON: encodeBotQueuePayload(botQueuePayload{Prompt: prompt, DisplayText: opts.displayText, Source: opts.Source, FromBotID: opts.FromBotID, Hop: opts.Hop, NotifyUser: opts.NotifyUser, ClientMsgID: opts.ClientMsgID, Media: media, Attachments: atts, Stage: opts.Stage, ReplyTo: cloneReplyTo(opts.ReplyTo), ForwardedFrom: cloneForwardedFrom(opts.ForwardedFrom), RotateBeforeTurn: opts.rotateBeforeTurn})})
+		d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetBot, TargetID: botID, Source: opts.Source, Priority: priority, Mode: deliveryMode, PayloadJSON: encodeBotQueuePayload(botQueuePayload{Prompt: prompt, DisplayText: opts.displayText, Source: opts.Source, FromBotID: opts.FromBotID, Hop: opts.Hop, NotifyUser: opts.NotifyUser, AsyncReply: opts.asyncReply, ReplyDelivery: opts.replyDelivery, ClientMsgID: opts.ClientMsgID, Media: media, Attachments: atts, Stage: opts.Stage, ReplyTo: cloneReplyTo(opts.ReplyTo), ForwardedFrom: cloneForwardedFrom(opts.ForwardedFrom), RotateBeforeTurn: opts.rotateBeforeTurn})})
 		if enqErr != nil {
 			lane.queueMu.Unlock()
 			lane.enqueueMu.Unlock()
@@ -750,6 +790,8 @@ func (h *Hub) DeleteBotQueueItem(botID string, itemID int64) error {
 		case removed.job.respCh <- turnResponse{err: errTurnUserStopped}:
 		default:
 		}
+	} else if removed.job.opts.asyncReply && strings.TrimSpace(removed.job.opts.FromBotID) != "" {
+		h.deliverTurnCrossBotErrorReplies(botID, fmt.Sprintf("queue-%d", itemID), removed.job.opts, nil, errTurnUserStopped.Error())
 	}
 	h.emitStatus(lane)
 	h.notifyDrainState()
@@ -791,7 +833,7 @@ func (h *Hub) UpdateBotQueueItem(botID string, itemID int64, text string) (state
 		cp.Comment = ""
 		target.job.opts.ForwardedFrom = cp
 	}
-	persisted, payload, item := target.persisted, encodeBotQueuePayload(botQueuePayload{Prompt: target.job.prompt, DisplayText: target.job.opts.displayText, Source: target.job.opts.Source, FromBotID: target.job.opts.FromBotID, Hop: target.job.opts.Hop, NotifyUser: target.job.opts.NotifyUser, ClientMsgID: target.job.opts.ClientMsgID, Media: target.media, Attachments: target.job.attachments, Stage: target.job.opts.Stage, ReplyTo: cloneReplyTo(target.job.opts.ReplyTo), ForwardedFrom: cloneForwardedFrom(target.job.opts.ForwardedFrom), RotateBeforeTurn: target.job.opts.rotateBeforeTurn}), target.toQueuedItem()
+	persisted, payload, item := target.persisted, encodeBotQueuePayload(botQueuePayload{Prompt: target.job.prompt, DisplayText: target.job.opts.displayText, Source: target.job.opts.Source, FromBotID: target.job.opts.FromBotID, Hop: target.job.opts.Hop, NotifyUser: target.job.opts.NotifyUser, AsyncReply: target.job.opts.asyncReply, ReplyDelivery: target.job.opts.replyDelivery, ClientMsgID: target.job.opts.ClientMsgID, Media: target.media, Attachments: target.job.attachments, Stage: target.job.opts.Stage, ReplyTo: cloneReplyTo(target.job.opts.ReplyTo), ForwardedFrom: cloneForwardedFrom(target.job.opts.ForwardedFrom), RotateBeforeTurn: target.job.opts.rotateBeforeTurn}), target.toQueuedItem()
 	lane.queueMu.Unlock()
 	if persisted && h.store != nil {
 		if _, _, err := h.store.UpdatePendingDeliveryPayload(state.DeliveryTargetBot, botID, itemID, payload); err != nil {
@@ -865,10 +907,31 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 	}
 	steerPrompt := h.formatPromptWithReplyTo(botID, steerBase, target.job.opts.ReplyTo)
 	steerPrompt = formatPromptWithForwardedFrom(steerPrompt, target.job.opts.ForwardedFrom)
-	if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, steerAtts); steered {
-		steeredOpts := target.job.opts
-		steeredOpts.steered = true
+	steeredOpts := target.job.opts
+	steeredOpts.steered = true
+	var (
+		steerRunID   string
+		steerMeta    botInFlightMeta
+		hasSteerMeta bool
+	)
+	if steered, sessID, turnNum, _ := lane.steer.trySteerWithHook(ctx, steerPrompt, steerAtts, func(_ string, _ int) {
 		h.updateBotHopOnSteer(botID, steeredOpts)
+		if isUserDirectSource(steeredOpts) {
+			lane.resetOutboundOnUserSteer()
+		}
+		if steeredOpts.asyncReply && strings.TrimSpace(steeredOpts.FromBotID) != "" {
+			steerRunID, steerMeta, hasSteerMeta = lane.recordCrossBotSteer(crossBotReplyTarget{
+				FromBotID:     steeredOpts.FromBotID,
+				Hop:           steeredOpts.Hop,
+				ReplyDelivery: steeredOpts.replyDelivery,
+				NotifyUser:    steeredOpts.NotifyUser,
+				RefID:         fmt.Sprintf("queue-%d", target.id),
+			})
+		}
+	}); steered {
+		if hasSteerMeta && h.store != nil {
+			_ = h.store.UpdateInFlightRunMeta(steerRunID, encodeBotInFlightMeta(steerMeta))
+		}
 		if !isSyntheticCompactSource(target.job.opts) && lane.slots != nil {
 			select {
 			case <-lane.slots:
@@ -884,7 +947,6 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 			lane.addPendingSteerRead(userMsg.ID)
 		}
 		if isUserDirectSource(steeredOpts) {
-			lane.resetOutboundOnUserSteer()
 			h.ensureLiveTurn(lane, sessID, turnNum, h.now())
 		}
 		if !internalWakeup && userMsg.ID != "" {

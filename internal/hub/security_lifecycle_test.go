@@ -266,7 +266,7 @@ func (c *cycleCollabHarness) RunTurn(ctx context.Context, opts harness.RunOption
 		next := "b"
 		tbIf(opts.Bot.ID == "b", func() { next = "a" })
 		taskCtx := WithCallerTaskID(ctx, opts.ExtraEnv["PEBBLE_TASK_ID"])
-		task, err := h.MessageBotAsync(taskCtx, opts.Bot.ID, next, "ping", 0)
+		task, err := h.MessageBotAsyncWithDelivery(taskCtx, opts.Bot.ID, next, "ping", 0, state.TaskReplyDeliveryRecord)
 		if err != nil {
 			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "stopped: " + err.Error()}, nil
 		}
@@ -307,7 +307,7 @@ func TestMessageBotCycleDetectionAndAsyncHopLimit(t *testing.T) {
 	ch.count.Store(0)
 	ctxA, cancelA := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelA()
-	firstTask := tbVal(h.MessageBotAsync(ctxA, "a", "b", "ping0", 0))(t, "MessageBotAsync initial failed: %v")
+	firstTask := tbVal(h.MessageBotAsyncWithDelivery(ctxA, "a", "b", "ping0", 0, state.TaskReplyDeliveryRecord))(t, "MessageBotAsyncWithDelivery initial failed: %v")
 	tbMustf(t, tbDrop1(h.WaitTask(ctxA, firstTask.ID)), "WaitTask failed: %v")
 	if got := ch.count.Load(); got > MaxBotHopDepth {
 		t.Fatalf("async ping-pong ran %d turns, exceeded MaxBotHopDepth=%d", got, MaxBotHopDepth)

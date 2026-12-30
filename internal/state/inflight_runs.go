@@ -175,6 +175,21 @@ func (s *Store) UpdateInFlightRunProgress(runID string, lastSeq int64, runtimeSe
 	)
 	return err
 }
+func (s *Store) UpdateInFlightRunMeta(runID, metaJSON string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	if runID = strings.TrimSpace(runID); runID == "" {
+		return nil
+	}
+	metaJSON = strings.TrimSpace(metaJSON)
+	if metaJSON == "" {
+		metaJSON = "{}"
+	}
+	now := formatFixedUTC(time.Now())
+	_, err := s.db.Exec(`UPDATE inflight_runs SET meta_json = ?, updated_at = ? WHERE run_id = ?`, metaJSON, now, runID)
+	return err
+}
 func (s *Store) IncrementInFlightRunRecovery(runID string) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil

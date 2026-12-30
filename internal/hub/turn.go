@@ -91,6 +91,7 @@ type botLane struct {
 	sessionGen                                                                                                                       atomic.Uint64
 	turnSentCount                                                                                                                    atomic.Int64
 	turnSteeredByUser                                                                                                                atomic.Bool
+	turnSteeredNotifyUser                                                                                                            atomic.Bool
 	turnUserOutbound                                                                                                                 atomic.Bool
 	turnWorkAfterOutbound                                                                                                            atomic.Bool
 	turnCrossBotUserHandled                                                                                                          atomic.Bool
@@ -100,6 +101,9 @@ type botLane struct {
 	activeTurn                                                                                                                       int
 	turnLastMsgID                                                                                                                    string
 	turnSentTexts                                                                                                                    []string
+	turnCrossBotReplies                                                                                                              []crossBotReplyTarget
+	activeInFlightRunID                                                                                                              string
+	activeInFlightMeta                                                                                                               botInFlightMeta
 	liveMu                                                                                                                           sync.Mutex
 	live                                                                                                                             *LiveTurnStatus
 	inFlightSeedSessionID                                                                                                            string
@@ -235,6 +239,84 @@ func (l *botLane) resetOutboundOnUserSteer() {
 	l.turnSteeredByUser.Store(true)
 	l.turnUserOutbound.Store(false)
 	l.turnWorkAfterOutbound.Store(false)
+}
+func (l *botLane) resetCrossBotSteerState(restored []crossBotReplyTarget, restoredNotifyUser bool) {
+	if l == nil {
+		return
+	}
+	l.turnMu.Lock()
+	l.turnCrossBotReplies = nil
+	notify := restoredNotifyUser
+	for _, t := range restored {
+		l.turnCrossBotReplies = mergeCrossBotReplyTarget(l.turnCrossBotReplies, t)
+		if t.NotifyUser {
+			notify = true
+		}
+	}
+	l.activeInFlightRunID = ""
+	l.activeInFlightMeta = botInFlightMeta{}
+	l.turnMu.Unlock()
+	l.turnSteeredNotifyUser.Store(notify)
+}
+func (l *botLane) clearCrossBotSteerState() {
+	if l == nil {
+		return
+	}
+	l.turnMu.Lock()
+	l.turnCrossBotReplies = nil
+	l.activeInFlightRunID = ""
+	l.activeInFlightMeta = botInFlightMeta{}
+	l.turnMu.Unlock()
+	l.turnSteeredNotifyUser.Store(false)
+}
+func (l *botLane) recordCrossBotSteer(target crossBotReplyTarget) (string, botInFlightMeta, bool) {
+	if l == nil {
+		return "", botInFlightMeta{}, false
+	}
+	l.turnMu.Lock()
+	l.turnCrossBotReplies = mergeCrossBotReplyTarget(l.turnCrossBotReplies, target)
+	if target.NotifyUser {
+		l.turnSteeredNotifyUser.Store(true)
+	}
+	runID := l.activeInFlightRunID
+	var metaCopy botInFlightMeta
+	if runID != "" {
+		l.activeInFlightMeta.SteeredReplies = append([]crossBotReplyTarget(nil), l.turnCrossBotReplies...)
+		l.activeInFlightMeta.SteeredNotifyUser = l.turnSteeredNotifyUser.Load()
+		metaCopy = l.activeInFlightMeta
+		metaCopy.SteeredReplies = append([]crossBotReplyTarget(nil), metaCopy.SteeredReplies...)
+	}
+	l.turnMu.Unlock()
+	return runID, metaCopy, runID != ""
+}
+func (l *botLane) snapshotCrossBotSteerState() ([]crossBotReplyTarget, bool) {
+	if l == nil {
+		return nil, false
+	}
+	l.turnMu.Lock()
+	cp := append([]crossBotReplyTarget(nil), l.turnCrossBotReplies...)
+	l.turnMu.Unlock()
+	return cp, l.turnSteeredNotifyUser.Load()
+}
+func (l *botLane) setActiveInFlightMeta(runID string, meta botInFlightMeta) {
+	if l == nil {
+		return
+	}
+	l.turnMu.Lock()
+	l.activeInFlightRunID = runID
+	meta.SteeredReplies = append([]crossBotReplyTarget(nil), l.turnCrossBotReplies...)
+	meta.SteeredNotifyUser = l.turnSteeredNotifyUser.Load()
+	l.activeInFlightMeta = meta
+	l.turnMu.Unlock()
+}
+func (l *botLane) clearActiveInFlightMeta() {
+	if l == nil {
+		return
+	}
+	l.turnMu.Lock()
+	l.activeInFlightRunID = ""
+	l.activeInFlightMeta = botInFlightMeta{}
+	l.turnMu.Unlock()
 }
 func (l *botLane) clearInjectedProjectContext() {
 	l.projCtxMu.Lock()
@@ -449,6 +531,12 @@ func (h *Hub) drainQueuedLaneJobsWithErr(lane *botLane, drainErr error) {
 		}
 		if job.respCh != nil {
 			job.respCh <- turnResponse{err: drainErr}
+		} else if !errors.Is(drainErr, ErrHubClosed) && job.opts.asyncReply && strings.TrimSpace(job.opts.FromBotID) != "" {
+			errText := "cancelled"
+			if drainErr != nil && strings.TrimSpace(drainErr.Error()) != "" {
+				errText = drainErr.Error()
+			}
+			h.deliverTurnCrossBotErrorReplies(botID, strconv.FormatInt(qJob.id, 10), job.opts, nil, errText)
 		}
 	}
 }
@@ -2239,8 +2327,13 @@ func marshalTurnOutboxPayload(botID, sessionID, harnessKind string, turnNum int,
 	return string(b)
 }
 func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConfig, prompt string, attachments []harness.Attachment, opts SendOptions, userMsgID, queuedSessionID string, queuedTurn int, rec turnRecoveryMeta) (*harness.TurnResult, error) {
+	lane.resetCrossBotSteerState(rec.restoredMeta.SteeredReplies, rec.restoredMeta.SteeredNotifyUser)
+	defer lane.clearCrossBotSteerState()
+
 	rtEnv, cleanup, err := h.buildTurnRuntimeEnv(ctx, lane, bot, opts)
 	if err != nil {
+		steered, _ := lane.snapshotCrossBotSteerState()
+		h.deliverTurnCrossBotErrorReplies(bot.ID, userMsgID, opts, steered, err.Error())
 		return nil, err
 	}
 	defer cleanup()
@@ -2276,6 +2369,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		pt, err := h.prepareTurnContext(ctx, lane, bot, rtEnv, prompt, attachments, opts, attempt, retryState)
 		if err != nil {
+			steered, _ := lane.snapshotCrossBotSteerState()
+			h.deliverTurnCrossBotErrorReplies(bot.ID, userMsgID, opts, steered, err.Error())
 			return nil, err
 		}
 		inv := h.invokeHarness(ctx, lane, bot, rtEnv, pt, retryState.userMsgID, opts)
@@ -2284,16 +2379,33 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			if retry {
 				continue
 			}
+			recoverableShutdown := errors.Is(context.Cause(ctx), errTurnHubShutdown) && h.shouldAutoRecoverShutdown(false, pt.isSlashCmd, retryState.rec.recoveryCount)
+			if !errors.Is(retErr, runnerd.ErrRunDetached) && !recoverableShutdown {
+				steered, _ := lane.snapshotCrossBotSteerState()
+				errMsg := retErr.Error()
+				if errors.Is(context.Cause(ctx), errTurnUserStopped) {
+					errMsg = "stopped by user"
+				} else if errors.Is(ctx.Err(), context.Canceled) {
+					errMsg = formatCancelReason(ctx, retErr)
+				}
+				h.deliverTurnCrossBotErrorReplies(bot.ID, pt.runID, opts, steered, errMsg)
+			}
 			return nil, retErr
 		}
+		steered, _ := lane.snapshotCrossBotSteerState()
 		ct, err := h.commitTurnOutcome(lane, bot, pt, inv, opts)
 		if err != nil {
+			h.deliverTurnCrossBotErrorReplies(bot.ID, pt.runID, opts, steered, err.Error())
 			return inv.res, err
 		}
+		h.deliverTurnCrossBotReplies(bot.ID, pt.runID, opts, steered, inv.res.Text, inv.res.DurationMs, inv.res.Usage.CostUSD)
 		h.postTurnMaintenance(lane, bot, pt, inv, ct, retryState.rec)
 		return inv.res, nil
 	}
-	return nil, fmt.Errorf("bot %q exhausted retries", bot.ID)
+	exhaustedErr := fmt.Errorf("bot %q exhausted retries", bot.ID)
+	steered, _ := lane.snapshotCrossBotSteerState()
+	h.deliverTurnCrossBotErrorReplies(bot.ID, userMsgID, opts, steered, exhaustedErr.Error())
+	return nil, exhaustedErr
 }
 func effectiveBotTurnTimeoutSec(timeoutSec int) int {
 	if timeoutSec <= 0 || timeoutSec == config.LegacyDefaultBotTimeoutSec {

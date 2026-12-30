@@ -255,6 +255,70 @@ func TestManagerLiveActivitySubBotRowsOverflowAndBlockedElevation(t *testing.T) 
 	tbGotEq(t, cs.StatusText, "Running go test ./internal/mesh", "expected main status preserved while sub-bot awaits approval, got %q")
 }
 
+func TestManagerLiveActivityExcludesCrossBotTasks(t *testing.T) {
+	t.Parallel()
+	store := tbVal(state.NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
+	defer store.Close()
+	tbMust(t, store.UpsertPushDevice(state.PushDevice{
+		DeviceID:               "iphone-1",
+		Platform:               "ios",
+		Env:                    "sandbox",
+		BundleID:               "local.pebble.mobile",
+		PushToken:              "push-tok",
+		LiveActivityStartToken: "start-tok",
+		Enabled:                true,
+	}))
+	tbMust(t, store.SetPushActivityToken("iphone-1", unifiedBotActivityKey, "act-unified"))
+	sender := &mockSender{}
+	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay, mgr.idleEndDelay = 0, 2*time.Minute
+	defer mgr.Close()
+	clock := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	mgr.nowFunc = func() time.Time { return clock }
+
+	// 1. Cross-bot task alone must NOT create activeClones or trigger Live Activity updates.
+	mgr.processEvent(rawEvent{Type: "task_created", BotID: "prism", Payload: state.BotTask{
+		ID: "tsk_cb_1", BotID: "prism", Kind: state.TaskKindWorker, Title: "Check release", Status: state.TaskStatusRunning, ReplyToBotID: "flint", ReplyDelivery: state.TaskReplyDeliveryWake, Delivery: state.TaskDeliverySilent,
+	}})
+	mgr.processEvent(rawEvent{Type: "task_tool_use", BotID: "prism", Payload: map[string]any{
+		"botId": "prism", "taskId": "tsk_cb_1", "tool": "read_file README.md",
+	}})
+	tbGotEq(t, len(sender.list()), 0, "cross-bot task must not trigger Live Activity or push, got %d requests")
+
+	// 2. Completed silent cross-bot task must NOT send a completion push alert.
+	mgr.processEvent(rawEvent{Type: "task_completed", BotID: "prism", Payload: state.BotTask{
+		ID: "tsk_cb_1", BotID: "prism", Kind: state.TaskKindWorker, Title: "Check release", Status: state.TaskStatusCompleted, ReplyToBotID: "flint", Delivery: state.TaskDeliverySilent, Output: "All green",
+	}})
+	tbGotEq(t, len(sender.list()), 0, "completed silent cross-bot task must not trigger push alert, got %d requests")
+
+	// 3. Failed cross-bot task STILL sends a failure alert (without polluting Live Activity).
+	mgr.processEvent(rawEvent{Type: "task_completed", BotID: "prism", Payload: state.BotTask{
+		ID: "tsk_cb_2", BotID: "prism", Kind: state.TaskKindWorker, Title: "Check deploy", Status: state.TaskStatusFailed, ReplyToBotID: "flint", Delivery: state.TaskDeliverySilent, Error: "connection refused",
+	}})
+	reqs := sender.list()
+	tbFailIf(t, len(reqs) != 1 || reqs[0].PushType != PushTypeAlert, "expected 1 failure alert for failed cross-bot task, got %+v", reqs)
+
+	// 4. Normal sub-bot task alongside a cross-bot task only counts the normal sub-bot in Live Activity.
+	mgr.processEvent(rawEvent{Type: "task_created", BotID: "prism", Payload: state.BotTask{
+		ID: "tsk_cb_3", BotID: "prism", Kind: state.TaskKindWorker, Title: "Collab ping", Status: state.TaskStatusRunning, ReplyToBotID: "flint", Delivery: state.TaskDeliverySilent,
+	}})
+	mgr.processEvent(rawEvent{Type: "task_created", BotID: "prism", Payload: state.BotTask{
+		ID: "tsk_norm_1", BotID: "prism", Kind: state.TaskKindWorker, Alias: "builder", Title: "Build app", Status: state.TaskStatusRunning, Delivery: state.TaskDeliveryWake,
+	}})
+	reqs = sender.list()
+	var laState *LiveActivityContentState
+	for i := len(reqs) - 1; i >= 0; i-- {
+		if reqs[i].PushType == PushTypeLiveActivity {
+			pl, _ := reqs[i].Payload.(APNSPayload)
+			laState = pl.APS.ContentState
+			break
+		}
+	}
+	tbFailIf(t, laState == nil, "expected Live Activity update for normal sub-bot")
+	tbGotEq(t, laState.ActiveTaskCount, 1, "expected ActiveTaskCount=1 (excluding cross-bot task), got %d")
+	tbFailIf(t, len(laState.SubBots) != 1 || laState.SubBots[0].TaskID != "tsk_norm_1", "expected only normal sub-bot in Live Activity SubBots, got %+v", laState.SubBots)
+}
+
 type notifyingMockSender struct {
 	mockSender
 	notifyCh chan struct{}
