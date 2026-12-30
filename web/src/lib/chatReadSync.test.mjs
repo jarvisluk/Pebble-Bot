@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import {
   captureUnreadDividerSnapshot,
@@ -182,4 +183,11 @@ test('computeWebPresenceState reflects focus, visibility, view, and stage chat s
   assert.deepEqual(computeWebPresenceState({ ...base, deskOpen: true, deskChatOpen: false }), { focused: false, activeBotId: '' });
   assert.deepEqual(computeWebPresenceState({ ...base, deskOpen: true, deskChatOpen: true }), { focused: true, activeBotId: 'alpha' });
   assert.deepEqual(computeWebPresenceState({ ...base, activeBotId: null }), { focused: false, activeBotId: '' });
+});
+
+test('App.tsx rolls back optimistic lastReportedReadRef when markBotRead fails transiently', () => {
+  const src = fs.readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+  assert.match(src, /const prevReported = lastReportedReadRef\.current\[botId\];/);
+  assert.match(src, /if \(normalizedTarget && lastReportedReadRef\.current\[botId\] === normalizedTarget\)/);
+  assert.match(src, /if \(prevReported\) lastReportedReadRef\.current\[botId\] = prevReported;\s*else delete lastReportedReadRef\.current\[botId\];/);
 });

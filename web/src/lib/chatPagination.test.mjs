@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import {
   appendNewerMessages,
@@ -126,4 +127,11 @@ test('shouldTriggerLoadOlder and shouldTriggerLoadNewer enforce threshold and lo
   assert.equal(shouldTriggerLoadNewer(1500, 600, 3000, true, false, false, 160), false);
   assert.equal(shouldTriggerLoadNewer(2300, 600, 3000, false, false, false, 160), false);
   assert.equal(shouldTriggerLoadNewer(2300, 600, 3000, true, true, false, 160), false);
+});
+
+test('useHubData computes addedCount synchronously outside setMsgsMap updater for deferred React 19 batching', () => {
+  const src = fs.readFileSync(new URL('../hooks/useHubData.ts', import.meta.url), 'utf8');
+  assert.match(src, /const snapRes = prependOlderMessages\(baseSnap \|\| \[\], incoming\);\s*const addedCount = snapRes\.addedCount;/);
+  assert.match(src, /const snapRes = appendNewerMessages\(baseSnap \|\| \[\], incoming\);\s*const addedCount = snapRes\.addedCount;/);
+  assert.doesNotMatch(src, /setMsgsMap\(\(prev\)\s*=>\s*\{[\s\S]{0,220}addedCount = res\.addedCount;/);
 });

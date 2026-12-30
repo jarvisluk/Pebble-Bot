@@ -100,17 +100,18 @@ if (sentEtag && hydratedBotsRef.current.has(id)) {
         for (let i = 0; i < incoming.length; i += 1) {
           if (incoming[i]?.id) seenIdsRef.current.add(incoming[i].id);
         }
-        let addedCount = 0;
-        let nextOldest = page.oldestId || '';
+        const baseSnap = msgsMapRef?.current[id];
+        const snapRes = prependOlderMessages(baseSnap || [], incoming);
+        const addedCount = snapRes.addedCount;
+        const nextOldest = page.oldestId || firstDurableMessageId(snapRes.messages);
+        if (addedCount > 0 && msgsMapRef) {
+          msgsMapRef.current = { ...msgsMapRef.current, [id]: snapRes.messages };
+        }
         setMsgsMap((prev) => {
-          const cur = prev[id] || [];
-          const res = prependOlderMessages(cur, incoming);
-          addedCount = res.addedCount;
-          if (!nextOldest) nextOldest = firstDurableMessageId(res.messages);
+          const cur = prev[id];
+          const res = cur === baseSnap ? snapRes : prependOlderMessages(cur || [], incoming);
           if (res.addedCount === 0) return prev;
-          const next = { ...prev, [id]: res.messages };
-          if (msgsMapRef) msgsMapRef.current = next;
-          return next;
+          return { ...prev, [id]: res.messages };
         });
         updatePagination(id, (prev) => ({
           ...prev,
@@ -151,17 +152,18 @@ if (sentEtag && hydratedBotsRef.current.has(id)) {
         for (let i = 0; i < incoming.length; i += 1) {
           if (incoming[i]?.id) seenIdsRef.current.add(incoming[i].id);
         }
-        let addedCount = 0;
-        let nextNewest = page.newestId || '';
+        const baseSnap = msgsMapRef?.current[id];
+        const snapRes = appendNewerMessages(baseSnap || [], incoming);
+        const addedCount = snapRes.addedCount;
+        const nextNewest = page.newestId || lastDurableMessageId(snapRes.messages);
+        if (addedCount > 0 && msgsMapRef) {
+          msgsMapRef.current = { ...msgsMapRef.current, [id]: snapRes.messages };
+        }
         setMsgsMap((prev) => {
-          const cur = prev[id] || [];
-          const res = appendNewerMessages(cur, incoming);
-          addedCount = res.addedCount;
-          if (!nextNewest) nextNewest = lastDurableMessageId(res.messages);
+          const cur = prev[id];
+          const res = cur === baseSnap ? snapRes : appendNewerMessages(cur || [], incoming);
           if (res.addedCount === 0) return prev;
-          const next = { ...prev, [id]: res.messages };
-          if (msgsMapRef) msgsMapRef.current = next;
-          return next;
+          return { ...prev, [id]: res.messages };
         });
         const stillHasAfter = Boolean(page.hasMoreAfter && incoming.length > 0 && addedCount > 0);
         updatePagination(id, (prev) => ({

@@ -126,6 +126,7 @@ export default function App() {
       if (!shouldReportReadCursor(lastReportedReadRef.current[botId], normalizedTarget, latestPending)) {
         return;
       }
+      const prevReported = lastReportedReadRef.current[botId];
       if (normalizedTarget) {
         lastReportedReadRef.current[botId] = normalizedTarget;
       }
@@ -139,6 +140,11 @@ export default function App() {
         .catch((err) => {
           if (isUnsupportedCapabilityError(err)) {
             markCapUnsupported('chat.read_sync');
+            return;
+          }
+          if (normalizedTarget && lastReportedReadRef.current[botId] === normalizedTarget) {
+            if (prevReported) lastReportedReadRef.current[botId] = prevReported;
+            else delete lastReportedReadRef.current[botId];
           }
         });
     }, READ_REPORT_DEBOUNCE_MS);
