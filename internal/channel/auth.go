@@ -835,7 +835,7 @@ func isMCPRoute(method, reqPath string) bool {
 		}
 		return false
 	}
-	if p == "/api/sessions" || p == "/api/history" {
+	if p == "/api/sessions" || p == "/api/history" || p == "/api/search/messages" {
 		return method == http.MethodGet
 	}
 	if p == "/api/wakeups" {

@@ -705,6 +705,15 @@ CREATE TABLE IF NOT EXISTS turn_telemetry (
   created_at                TEXT NOT NULL,
   PRIMARY KEY (session_id, turn)
 );
+CREATE TABLE IF NOT EXISTS bot_read_state (
+  bot_id           TEXT PRIMARY KEY,
+  last_read_at     TEXT NOT NULL DEFAULT '',
+  last_read_msg_id TEXT NOT NULL DEFAULT '',
+  manual_unread    INTEGER NOT NULL DEFAULT 0,
+  manual_unread_at TEXT NOT NULL DEFAULT '',
+  updated_at       TEXT NOT NULL DEFAULT '',
+  origin_host      TEXT NOT NULL DEFAULT ''
+);
 `
 
 // Phase 3: Unified index DDL executed strictly AFTER ensureSchemaMigrations
@@ -878,6 +887,9 @@ CREATE INDEX IF NOT EXISTS idx_context_receipts_created ON context_receipts(crea
 CREATE INDEX IF NOT EXISTS idx_turn_telemetry_created ON turn_telemetry(created_at ASC, session_id ASC, turn ASC);
 CREATE INDEX IF NOT EXISTS idx_turn_telemetry_bot_created ON turn_telemetry(bot_id, created_at ASC, session_id ASC, turn ASC);
 CREATE INDEX IF NOT EXISTS idx_turn_telemetry_cold_base ON turn_telemetry(harness, bot_id, created_at DESC) WHERE turn = 1 AND first_step_context_tokens > 0;
+
+-- bot_read_state
+CREATE INDEX IF NOT EXISTS idx_bot_read_state_updated ON bot_read_state(updated_at DESC);
 `
 
 // Phase 3 triggers executed alongside schemaIndexesSQL after all column migrations complete.
@@ -1178,6 +1190,11 @@ func getTestSchemaTemplate() ([]byte, error) {
 			testSchemaTemplateErr = err
 			return
 		}
+		if err := backfillBotReadStateBaseline(db); err != nil {
+			_ = db.Close()
+			testSchemaTemplateErr = err
+			return
+		}
 		if err := db.Close(); err != nil {
 			testSchemaTemplateErr = err
 			return
@@ -1352,6 +1369,10 @@ func openSQLiteForStore(dbPath string) (*sql.DB, bool, error) {
 		_ = db.Close()
 		return nil, false, fmt.Errorf("backfill cache window observations: %w", err)
 	}
+	if err := backfillBotReadStateBaseline(db); err != nil {
+		_ = db.Close()
+		return nil, false, fmt.Errorf("backfill bot read state baseline: %w", err)
+	}
 	if err := ensureCompactionBlocksSchema(db); err != nil {
 		_ = db.Close()
 		return nil, false, fmt.Errorf("init compaction_blocks schema: %w", err)
@@ -1416,6 +1437,7 @@ func stateSchemaFingerprint() string {
 			metaKeyMigrationDedupeClientMsgID,
 			metaKeyMigrationBackfillTurnTelemetry,
 			metaKeyMigrationBackfillCacheObsFromTelemetry,
+			metaKeyMigrationBackfillBotReadState,
 		} {
 			h.Write([]byte("M:"))
 			h.Write([]byte(k))
@@ -1431,7 +1453,7 @@ func setMetaValue(db *sql.DB, key, value string) error {
 	return err
 }
 
-const metaKeyMigrationMessagesNormTS, metaKeyMigrationRoutinesNormTS, metaKeyMigrationBackfillReadAt, metaKeyMigrationRepairNonModelCacheHitRate, metaKeyMigrationRepairUnmeasuredCacheHitRate, metaKeyMigrationDedupeClientMsgID = "migration_messages_norm_ts_v1", "migration_routine_runs_norm_ts_v1", "migration_backfill_bot_read_at_v1", "migration_repair_non_model_cache_hit_rate_v1", "migration_repair_unmeasured_zero_cache_hit_rate_v1", "migration_dedupe_client_msg_id_v1"
+const metaKeyMigrationMessagesNormTS, metaKeyMigrationRoutinesNormTS, metaKeyMigrationBackfillReadAt, metaKeyMigrationRepairNonModelCacheHitRate, metaKeyMigrationRepairUnmeasuredCacheHitRate, metaKeyMigrationDedupeClientMsgID, metaKeyMigrationBackfillBotReadState = "migration_messages_norm_ts_v1", "migration_routine_runs_norm_ts_v1", "migration_backfill_bot_read_at_v1", "migration_repair_non_model_cache_hit_rate_v1", "migration_repair_unmeasured_zero_cache_hit_rate_v1", "migration_dedupe_client_msg_id_v1", "migration_backfill_bot_read_state_v1"
 
 func hasMetaMarker(db *sql.DB, key string) bool {
 	var val string
@@ -1927,6 +1949,14 @@ var schemaMigrations = []struct {
 		{"duration_ms", "INTEGER NOT NULL DEFAULT 0"},
 		{"prompt_var_est_tokens", "INTEGER NOT NULL DEFAULT 0"},
 		{"prompt_noisy", "INTEGER NOT NULL DEFAULT 0"},
+		{"origin_host", "TEXT NOT NULL DEFAULT ''"},
+	}},
+	{table: "bot_read_state", cols: []schemaColSpec{
+		{"last_read_at", "TEXT NOT NULL DEFAULT ''"},
+		{"last_read_msg_id", "TEXT NOT NULL DEFAULT ''"},
+		{"manual_unread", "INTEGER NOT NULL DEFAULT 0"},
+		{"manual_unread_at", "TEXT NOT NULL DEFAULT ''"},
+		{"updated_at", "TEXT NOT NULL DEFAULT ''"},
 		{"origin_host", "TEXT NOT NULL DEFAULT ''"},
 	}},
 }

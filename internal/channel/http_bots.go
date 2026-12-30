@@ -218,7 +218,11 @@ func sliceMessagesAfterID(msgs []state.ChatMessage, afterID string) ([]state.Cha
 	return nil, false
 }
 type botMessagesResponse struct {
-	Messages []state.ChatMessage `json:"messages"`
+	Messages      []state.ChatMessage `json:"messages"`
+	HasMoreBefore bool                `json:"hasMoreBefore"`
+	HasMoreAfter  bool                `json:"hasMoreAfter"`
+	OldestID      string              `json:"oldestId,omitempty"`
+	NewestID      string              `json:"newestId,omitempty"`
 }
 
 type botMessagesDeltaResponse struct {
@@ -234,14 +238,53 @@ func (s *HTTPServer) handleBotMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := 200
-	var afterID string
+	hasExplicitLimit := false
+	var afterID, beforeID, direction, aroundID string
+	var aroundBefore, aroundAfter int
 	if rawQ := r.URL.RawQuery; rawQ != "" {
 		if lv := queryParamFast(rawQ, "limit"); lv != "" {
 			if n, err := strconv.Atoi(lv); err == nil && n > 0 {
 				limit = n
+				hasExplicitLimit = true
 			}
 		}
 		afterID = strings.TrimSpace(queryParamFast(rawQ, "afterId"))
+		beforeID = strings.TrimSpace(queryParamFast(rawQ, "beforeId"))
+		direction = strings.TrimSpace(queryParamFast(rawQ, "direction"))
+		aroundID = strings.TrimSpace(queryParamFast(rawQ, "aroundId"))
+		if bv := queryParamFast(rawQ, "before"); bv != "" {
+			if n, err := strconv.Atoi(bv); err == nil && n > 0 {
+				aroundBefore = n
+			}
+		}
+		if av := queryParamFast(rawQ, "after"); av != "" {
+			if n, err := strconv.Atoi(av); err == nil && n > 0 {
+				aroundAfter = n
+			}
+		}
+	}
+	isCursorPage := aroundID != "" || beforeID != "" || (afterID != "" && strings.EqualFold(direction, "after"))
+	if isCursorPage {
+		pageLimit := 0
+		if hasExplicitLimit {
+			pageLimit = limit
+		}
+		page, err := s.hub.MessagesPage(botID, state.MessagePageOptions{
+			Limit:     pageLimit,
+			BeforeID:  beforeID,
+			AfterID:   afterID,
+			Direction: direction,
+			AroundID:  aroundID,
+			Before:    aroundBefore,
+			After:     aroundAfter,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header()[canonicalHeaderCacheControl] = headerValNoCache
+		writeJSON(w, http.StatusOK, page)
+		return
 	}
 	epoch, ver, rewriteVer, err := s.hub.MessagesVersions(botID)
 	if err != nil {
@@ -291,14 +334,20 @@ func (s *HTTPServer) handleBotMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !cacheHit {
-		msgs, err := s.hub.Messages(botID, limit)
+		page, err := s.hub.MessagesPage(botID, state.MessagePageOptions{Limit: limit})
 		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 			return
 		}
 		p := jsonBufPool.Get().(*pooledJSONEncoder)
 		p.buf.Reset()
-		encErr := p.enc.Encode(botMessagesResponse{Messages: msgs})
+		encErr := p.enc.Encode(botMessagesResponse{
+			Messages:      page.Messages,
+			HasMoreBefore: page.HasMoreBefore,
+			HasMoreAfter:  page.HasMoreAfter,
+			OldestID:      page.OldestID,
+			NewestID:      page.NewestID,
+		})
 		if encErr != nil {
 			if p.buf.Cap() <= maxPooledJSONBufCap {
 				p.buf.Reset()

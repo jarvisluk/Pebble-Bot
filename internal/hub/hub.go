@@ -554,6 +554,14 @@ type Hub struct {
 	meshPushSyncCursor                                           eventlog.HLC
 	meshQuotaAlertSyncMu                                         sync.Mutex
 	meshQuotaAlertSyncCursor                                     eventlog.HLC
+	meshBotReadSyncMu                                            sync.Mutex
+	meshBotReadSyncCursor                                        eventlog.HLC
+	presenceMu                                                   sync.Mutex
+	localPresences                                               map[string]presenceEntry
+	remotePresences                                              map[string]map[string]presenceEntry
+	presenceTTL                                                  time.Duration
+	onLocalPresenceChangedMu                                     sync.RWMutex
+	onLocalPresenceChanged                                       func(originHost string, snapshot []ClientPresence)
 	peerQuotaFetcherMu                                           sync.RWMutex
 	peerQuotaFetcher                                             func(ctx context.Context, peerID string) ([]harness.HarnessQuota, error)
 	meshBotTrashSyncMu                                           sync.Mutex
@@ -691,6 +699,8 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		h.push.SetDiagLogger(h.LogDiag)
 		h.push.SetBeforeDispatch(h.SyncMeshPushDevices)
 		h.push.SetOnTokenCleared(h.publishMeshPushTokenClear)
+		h.push.SetActivePresenceCheck(h.ActivePresenceForBot)
+		h.push.SetBadgeCountFunc(h.TotalUnreadBadgeCount)
 	}
 	h.probeRunner = newHubProbeRunner(h)
 	if h.cacheProber = cachewindow.NewProber(h.probeRunner); h.memory != nil {

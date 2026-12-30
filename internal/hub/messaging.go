@@ -1077,6 +1077,34 @@ func (h *Hub) Messages(botID string, limit int) ([]state.ChatMessage, error) {
 	}
 	return h.messages.List(botID, limit)
 }
+func (h *Hub) MessagesPage(botID string, opts state.MessagePageOptions) (state.MessagePageResult, error) {
+	h.lanesMu.RLock()
+	_, ok := h.lanes[botID]
+	h.lanesMu.RUnlock()
+	if !ok {
+		return state.MessagePageResult{}, fmt.Errorf("bot %q not found", botID)
+	}
+	if h.store != nil {
+		return h.store.ListMessagesPage(botID, opts)
+	}
+	if h.messages == nil {
+		return state.MessagePageResult{Messages: []state.ChatMessage{}}, nil
+	}
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+	msgs, err := h.messages.List(botID, limit)
+	if err != nil {
+		return state.MessagePageResult{}, err
+	}
+	res := state.MessagePageResult{Messages: msgs}
+	if len(msgs) > 0 {
+		res.OldestID = msgs[0].ID
+		res.NewestID = msgs[len(msgs)-1].ID
+	}
+	return res, nil
+}
 func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harness.TurnResult, bool, error) {
 	if input == "" && len(opts.MediaIDs) == 0 {
 		rec, _ := h.store.Get(botID)

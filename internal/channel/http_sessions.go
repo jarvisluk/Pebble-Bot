@@ -139,3 +139,47 @@ func (s *HTTPServer) serveHistorySearch(w http.ResponseWriter, r *http.Request, 
 	}
 	writeJSON(w, http.StatusOK, res)
 }
+
+func (s *HTTPServer) handleSearchMessages(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	rawQ := r.URL.RawQuery
+	q := strings.TrimSpace(queryParamFast(rawQ, "q"))
+	if q == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "q is required"})
+		return
+	}
+	parseInt := func(name string) int {
+		if v := queryParamFast(rawQ, name); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				return n
+			}
+		}
+		return 0
+	}
+	p := authPrincipalFromRequest(r)
+	callerBotID := ""
+	if p.Kind == principalScoped {
+		callerBotID = p.BotID
+	}
+	restrictedDevice := p.Kind == principalDevice && p.isRestrictedDeviceToken()
+	res, err := s.hub.SearchMessages(callerBotID, restrictedDevice, state.HistorySearchOptions{
+		Query:           q,
+		BotID:           strings.TrimSpace(queryParamFast(rawQ, "botId")),
+		Before:          strings.TrimSpace(queryParamFast(rawQ, "before")),
+		Limit:           parseInt("limit"),
+		MaxChars:        parseInt("maxChars"),
+		SkipRecallTrack: true,
+	})
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, hub.ErrForbidden) {
+			status = http.StatusForbidden
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}

@@ -837,6 +837,9 @@ func (h *Hub) StartMesh() error {
 				if hasMeshQuotaAlertStateEvents(stats) {
 					h.SyncMeshQuotaAlertState(context.Background())
 				}
+				if hasMeshBotReadStateEvents(stats) {
+					h.SyncMeshBotReadState(context.Background())
+				}
 				if needTrash {
 					h.invalidateMeshBotTrashCache()
 					h.SyncMeshBotTrash(context.Background())
@@ -910,6 +913,7 @@ func (h *Hub) StartMesh() error {
 	_ = h.MeshDeviceScheduleSnapshot()
 	h.ReconcileMeshEmbeddingPolicy()
 	h.SyncMeshBotTrash(context.Background())
+	h.SyncMeshBotReadState(context.Background())
 	addrStr := ""
 	if la := mn.LocalAddr(); la != nil {
 		addrStr = la.String()

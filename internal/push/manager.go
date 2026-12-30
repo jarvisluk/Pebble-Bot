@@ -123,6 +123,8 @@ type DispatchGuardFunc func(ctx context.Context) bool
 type AlertDedupFunc func(ctx context.Context, dedupKey string, window time.Duration) bool
 type AlertDedupReleaseFunc func(ctx context.Context, dedupKey string)
 type TokenClearedFunc func(deviceID, field, activityKey, expectedToken string)
+type ActivePresenceCheckFunc func(botID string) (anyFocused bool, focusedDeviceIDs map[string]struct{})
+type BadgeCountFunc func() int
 
 type syncedPushTimerEntry struct {
 	gen   uint64
@@ -137,6 +139,8 @@ type Manager struct {
 	alertDedup                                                                         AlertDedupFunc
 	alertDedupRelease                                                                  AlertDedupReleaseFunc
 	onTokenCleared                                                                     TokenClearedFunc
+	activePresenceCheck                                                                ActivePresenceCheckFunc
+	badgeCountFunc                                                                     BadgeCountFunc
 	diagLog                                                                            DiagLogFunc
 	categories                                                                         config.PushCategoriesConfig
 	beforeDispatch                                                                     func(ctx context.Context)
@@ -273,6 +277,49 @@ func (m *Manager) SetOnTokenCleared(fn TokenClearedFunc) {
 	m.mu.Lock()
 	m.onTokenCleared = fn
 	m.mu.Unlock()
+}
+func (m *Manager) SetActivePresenceCheck(fn ActivePresenceCheckFunc) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.activePresenceCheck = fn
+	m.mu.Unlock()
+}
+func (m *Manager) SetBadgeCountFunc(fn BadgeCountFunc) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.badgeCountFunc = fn
+	m.mu.Unlock()
+}
+func (m *Manager) checkActivePresence(botID string) (bool, map[string]struct{}) {
+	if m == nil || strings.TrimSpace(botID) == "" {
+		return false, nil
+	}
+	m.mu.Lock()
+	fn := m.activePresenceCheck
+	m.mu.Unlock()
+	if fn == nil {
+		return false, nil
+	}
+	return fn(strings.TrimSpace(botID))
+}
+func (m *Manager) computeAlertBadge() int {
+	badge := 1
+	if m == nil {
+		return badge
+	}
+	m.mu.Lock()
+	fn := m.badgeCountFunc
+	m.mu.Unlock()
+	if fn != nil {
+		if n := fn(); n > 0 {
+			badge = n
+		}
+	}
+	return badge
 }
 func (m *Manager) SetDiagLogger(fn DiagLogFunc) {
 	if m == nil {

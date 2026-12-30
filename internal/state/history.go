@@ -9,6 +9,7 @@ const defaultHistorySearchLimit, maxHistorySearchLimit, defaultHistorySearchMaxC
 
 type HistorySearchOptions struct {
 	Query, BotID             string
+	AllowedBotIDs            []string
 	ExcludedBotIDs           []string
 	SessionID, Before, After string
 	Limit, MaxChars          int
@@ -29,11 +30,12 @@ type HistoryHit struct {
 	BlockTopic string   `json:"blockTopic,omitempty"`
 }
 type HistorySearchResult struct {
-	Query    string       `json:"query"`
-	Total    int          `json:"total"`
-	Returned int          `json:"returned"`
-	HasMore  bool         `json:"hasMore"`
-	Hits     []HistoryHit `json:"hits"`
+	Query      string       `json:"query"`
+	Total      int          `json:"total"`
+	Returned   int          `json:"returned"`
+	HasMore    bool         `json:"hasMore"`
+	NextBefore string       `json:"nextBefore,omitempty"`
+	Hits       []HistoryHit `json:"hits"`
 }
 
 func (s *Store) SearchHistory(opts HistorySearchOptions) (*HistorySearchResult, error) {
@@ -53,13 +55,20 @@ func (s *Store) SearchHistory(opts HistorySearchOptions) (*HistorySearchResult, 
 			resolvedSessionID = rec.ID
 		}
 	}
-	after, before := strings.TrimSpace(opts.After), strings.TrimSpace(opts.Before)
+	after, before := NormalizeTimestampUTC(opts.After), NormalizeTimestampUTC(opts.Before)
 	if idx, idxErr := s.getOrLoadHistoryIndex(); idxErr == nil && idx != nil {
-		return s.searchHistoryInMemory(idx, query, botFilter, resolvedSessionID, after, before, opts.ExcludedBotIDs, limit, maxChars), nil
+		return s.searchHistoryInMemory(idx, query, botFilter, resolvedSessionID, after, before, opts.AllowedBotIDs, opts.ExcludedBotIDs, limit, maxChars), nil
 	}
 	baseWhere := []string{"m.role NOT IN ('internal', 'context_rotation')"}
 	var baseArgs []any
 	zzIf(botFilter != "" && botFilter != "*", func() { baseWhere, baseArgs = append(baseWhere, "m.bot_id = ?"), append(baseArgs, botFilter) })
+	if len(opts.AllowedBotIDs) > 0 {
+		placeholders := make([]string, len(opts.AllowedBotIDs))
+		for i, id := range opts.AllowedBotIDs {
+			placeholders[i], baseArgs = "?", append(baseArgs, id)
+		}
+		baseWhere = append(baseWhere, "m.bot_id IN ("+strings.Join(placeholders, ",")+")")
+	}
 	if len(opts.ExcludedBotIDs) > 0 {
 		placeholders := make([]string, len(opts.ExcludedBotIDs))
 		for i, id := range opts.ExcludedBotIDs {
@@ -125,5 +134,9 @@ func (s *Store) SearchHistory(opts HistorySearchOptions) (*HistorySearchResult, 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return &HistorySearchResult{Query: query, Total: total, Returned: len(hits), HasMore: hasMore, Hits: hits}, nil
+	nextBefore := ""
+	if hasMore && len(hits) > 0 {
+		nextBefore = hits[len(hits)-1].CreatedAt
+	}
+	return &HistorySearchResult{Query: query, Total: total, Returned: len(hits), HasMore: hasMore, NextBefore: nextBefore, Hits: hits}, nil
 }

@@ -706,6 +706,39 @@ func (m *Manager) pushAlertWithOptions(alert APSAlert, level, collapseID, deepLi
 	if len(eligible) == 0 {
 		return false
 	}
+	cleanBotID := strings.TrimSpace(botID)
+	if cleanBotID != "" && kind != "takeover" {
+		if anyFocused, focusedDeviceIDs := m.checkActivePresence(cleanBotID); anyFocused {
+			switch kind {
+			case "bot_message", "task_completed":
+				m.emitDiag("info", "push", "push_alert_suppressed_active_presence", map[string]string{
+					"kind":  kind,
+					"botId": cleanBotID,
+					"scope": "all",
+				})
+				return false
+			case "approval", "question", "secret":
+				if len(focusedDeviceIDs) > 0 {
+					filtered := eligible[:0]
+					for _, d := range eligible {
+						if _, isFocusedDev := focusedDeviceIDs[strings.TrimSpace(d.DeviceID)]; isFocusedDev {
+							continue
+						}
+						filtered = append(filtered, d)
+					}
+					eligible = filtered
+					if len(eligible) == 0 {
+						m.emitDiag("info", "push", "push_alert_suppressed_active_presence", map[string]string{
+							"kind":  kind,
+							"botId": cleanBotID,
+							"scope": "focused_devices",
+						})
+						return false
+					}
+				}
+			}
+		}
+	}
 	dedupKey := strings.TrimSpace(explicitDedupKey)
 	if dedupKey == "" {
 		dedupKey = buildAlertDedupKey(kind, collapseID, botID, target, alert)
@@ -716,9 +749,9 @@ func (m *Manager) pushAlertWithOptions(alert APSAlert, level, collapseID, deepLi
 	if !m.claimAlertDedup(parentCtx, dedupKey, dedupWindow) {
 		return false
 	}
-	defaultBadge := 1
-	payload := APNSPayload{APS: APSBody{Alert: &alert, Badge: &defaultBadge, Sound: "default", InterruptionLevel: level, MutableContent: 1}, DeepLink: deepLink, BotID: botID, Target: target, Kind: kind}
-	if cleanBotID := strings.TrimSpace(botID); cleanBotID != "" {
+	badgeCount := m.computeAlertBadge()
+	payload := APNSPayload{APS: APSBody{Alert: &alert, Badge: &badgeCount, Sound: "default", InterruptionLevel: level, MutableContent: 1}, DeepLink: deepLink, BotID: botID, Target: target, Kind: kind}
+	if cleanBotID != "" {
 		prof := m.resolveBotProfile(cleanBotID, "")
 		payload.APS.ThreadID, payload.BotID, payload.BotName, payload.BotAvatar, payload.BotColor = "bot-"+cleanBotID, cleanBotID, prof.Name, prof.Avatar, prof.Color
 	}
