@@ -26,6 +26,8 @@ struct ImageGalleryViewer: View {
     @State private var dismissDragY: CGFloat = 0
     @State private var loadStates: [String: PageLoadState] = [:]
     @State private var rawDataCache: [String: Data] = [:]
+    @State private var inFlightLoads: [String: Task<Void, Never>] = [:]
+    @State private var isDismissed = false
     @State private var retryEpochs: [String: Int] = [:]
     @State private var busyAction = false
     @State private var shareItem: HubExportedFileItem? = nil
@@ -140,13 +142,23 @@ struct ImageGalleryViewer: View {
         .onChange(of: currentIndex) { _, nextIdx in
             zoomScale = 1.0
             dismissDragY = 0
+            pruneCacheAndTasks(around: nextIdx)
             preloadNeighbors(around: nextIdx)
         }
         .onAppear {
+            isDismissed = false
             preloadNeighbors(around: currentIndex)
         }
         .onDisappear {
+            isDismissed = true
             feedbackTask?.cancel()
+            feedbackTask = nil
+            for task in inFlightLoads.values {
+                task.cancel()
+            }
+            inFlightLoads.removeAll()
+            rawDataCache.removeAll()
+            loadStates.removeAll()
             FullResMediaImageCache.removeAll()
         }
     }
@@ -421,11 +433,10 @@ struct ImageGalleryViewer: View {
     }
 
     private func fetchRawData(for item: ImageGalleryItem) async throws -> Data {
-        if let cached = rawDataCache[item.id] { return cached }
         if let local = item.localData, !local.isEmpty {
-            rawDataCache[item.id] = local
             return local
         }
+        if let cached = rawDataCache[item.id] { return cached }
         guard let rawURL = item.url?.trimmingCharacters(in: .whitespacesAndNewlines), !rawURL.isEmpty else {
             throw HubError(message: hub.t("imgPreviewLoadFailed"))
         }
@@ -441,49 +452,75 @@ struct ImageGalleryViewer: View {
         } else {
             throw HubError(message: hub.t("imgPreviewLoadFailed"))
         }
+        guard !isDismissed && !Task.isCancelled else {
+            throw CancellationError()
+        }
         rawDataCache[item.id] = data
+        ImageGalleryCachePolicy.evictRawDataCache(&rawDataCache, items: items, currentIndex: currentIndex)
         return data
     }
 
+    private func pruneCacheAndTasks(around idx: Int) {
+        let keep = ImageGalleryCachePolicy.retainedItemIDs(items: items, currentIndex: idx)
+        for (id, task) in inFlightLoads where !keep.contains(id) {
+            task.cancel()
+            inFlightLoads.removeValue(forKey: id)
+        }
+        ImageGalleryCachePolicy.evictLoadStates(&loadStates, items: items, currentIndex: idx)
+        ImageGalleryCachePolicy.evictRawDataCache(&rawDataCache, items: items, currentIndex: idx)
+    }
+
     private func loadItem(_ item: ImageGalleryItem) async {
-        let key = fullResCacheKey(for: item)
-        if let cached = FullResMediaImageCache.image(forKey: key) {
-            loadStates[item.id] = .loaded(cached)
+        guard !isDismissed && !Task.isCancelled else { return }
+        if let existing = inFlightLoads[item.id] {
+            await existing.value
             return
         }
-        if let localData = item.localData, !localData.isEmpty {
-            if let decoded = await decodeFullResolutionImage(from: localData), !Task.isCancelled {
-                FullResMediaImageCache.insert(decoded, forKey: key)
-                rawDataCache[item.id] = localData
-                loadStates[item.id] = .loaded(decoded)
+        let task = Task { @MainActor in
+            defer { inFlightLoads.removeValue(forKey: item.id) }
+            let key = fullResCacheKey(for: item)
+            if let cached = FullResMediaImageCache.image(forKey: key) {
+                guard !isDismissed && !Task.isCancelled else { return }
+                loadStates[item.id] = .loaded(cached)
                 return
             }
-        }
-        if let localImg = item.localPreviewImage, item.url == nil {
-            loadStates[item.id] = .loaded(localImg)
-            return
-        }
-        do {
-            let data = try await fetchRawData(for: item)
-            guard !Task.isCancelled else { return }
-            if let decoded = await decodeFullResolutionImage(from: data), !Task.isCancelled {
-                FullResMediaImageCache.insert(decoded, forKey: key)
-                loadStates[item.id] = .loaded(decoded)
-            } else if !Task.isCancelled {
-                loadStates[item.id] = .failed
+            if let localData = item.localData, !localData.isEmpty {
+                if let decoded = await decodeFullResolutionImage(from: localData), !isDismissed && !Task.isCancelled {
+                    FullResMediaImageCache.insert(decoded, forKey: key)
+                    loadStates[item.id] = .loaded(decoded)
+                    return
+                }
             }
-        } catch {
-            if !Task.isCancelled {
-                loadStates[item.id] = .failed
+            if let localImg = item.localPreviewImage, item.url == nil {
+                guard !isDismissed && !Task.isCancelled else { return }
+                loadStates[item.id] = .loaded(localImg)
+                return
+            }
+            do {
+                let data = try await fetchRawData(for: item)
+                guard !isDismissed && !Task.isCancelled else { return }
+                if let decoded = await decodeFullResolutionImage(from: data), !isDismissed && !Task.isCancelled {
+                    FullResMediaImageCache.insert(decoded, forKey: key)
+                    loadStates[item.id] = .loaded(decoded)
+                    ImageGalleryCachePolicy.evictLoadStates(&loadStates, items: items, currentIndex: currentIndex)
+                } else if !isDismissed && !Task.isCancelled {
+                    loadStates[item.id] = .failed
+                }
+            } catch {
+                if !isDismissed && !Task.isCancelled {
+                    loadStates[item.id] = .failed
+                }
             }
         }
+        inFlightLoads[item.id] = task
+        await task.value
     }
 
     private func preloadNeighbors(around idx: Int) {
         let candidates = [idx - 1, idx + 1].filter { $0 >= 0 && $0 < items.count }
         for targetIdx in candidates {
             let item = items[targetIdx]
-            if loadStates[item.id] == nil {
+            if loadStates[item.id] == nil && inFlightLoads[item.id] == nil {
                 Task { await loadItem(item) }
             }
         }
@@ -550,7 +587,7 @@ struct ImageGalleryViewer: View {
         defer { busyAction = false }
         do {
             let data = try await fetchRawData(for: item)
-            shareItem = try platformWriteTempImageFile(data: data, fileId: item.mediaId ?? item.id, filename: item.fileName)
+            shareItem = try await platformWriteTempImageFile(data: data, fileId: item.mediaId ?? item.id, filename: item.fileName)
         } catch {
             showFeedback(hub.t("imgPreviewShareFailed"), isError: true)
         }

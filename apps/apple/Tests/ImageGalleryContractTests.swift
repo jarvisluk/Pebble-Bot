@@ -94,6 +94,7 @@ enum ImageGalleryContractTests {
         testCrossMessageGalleryOrderingAndIndices()
         testTaskStreamAndStagedGalleryBuilding()
         testZoomPanAndIndexBoundaries()
+        testCachePolicyAndMarkdownFastPath()
 
         print("ImageGalleryContractTests: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
@@ -300,6 +301,50 @@ enum ImageGalleryContractTests {
         expectEqual(stagedGallery[0].sourceKind, .composerStaged, "staged item sourceKind")
         expectEqual(stagedGallery[1].url, "/api/media/m9", "staged uploaded media retains url")
         expect(stagedGallery[1].requiresAuth, "staged internal media requires auth")
+    }
+
+    private static func testCachePolicyAndMarkdownFastPath() {
+        let items = (0..<6).map { i in
+            ImageGalleryItem(
+                id: "item-\(i)",
+                sourceKind: .messageMedia,
+                url: "/api/media/\(i).png",
+                thumbURL: nil,
+                localData: nil,
+                localPreviewImage: nil,
+                fileName: "\(i).png",
+                mimeType: "image/png",
+                alt: nil,
+                requiresAuth: true,
+                mediaId: "\(i)",
+                messageId: "m-\(i)",
+                canForward: false
+            )
+        }
+        let keep = ImageGalleryCachePolicy.retainedItemIDs(items: items, currentIndex: 2, radius: 1)
+        expectEqual(keep, Set(["item-1", "item-2", "item-3"]), "retained window is current +/- 1")
+
+        var states = Dictionary(uniqueKeysWithValues: items.map { ($0.id, "loaded") })
+        ImageGalleryCachePolicy.evictLoadStates(&states, items: items, currentIndex: 0, radius: 1)
+        expectEqual(Set(states.keys), Set(["item-0", "item-1"]), "loadStates pruned to active window at start")
+
+        var rawCache: [String: Data] = [
+            "item-0": Data(repeating: 1, count: 10),
+            "item-1": Data(repeating: 2, count: 10),
+            "item-2": Data(repeating: 3, count: 10),
+            "item-3": Data(repeating: 4, count: 10),
+            "item-4": Data(repeating: 5, count: 10)
+        ]
+        ImageGalleryCachePolicy.evictRawDataCache(&rawCache, items: items, currentIndex: 2, radius: 1, maxBytes: 15)
+        expectEqual(Set(rawCache.keys), Set(["item-2"]), "raw cache prunes out-of-window and farthest neighbors under byte cap")
+
+        // Unclosed backtick before markdown image and multi-backtick code span skip
+        let mdWithMultiBacktick = "``not closed ` ![a](/api/media/a.png) and ```code ![b](/api/media/b.png)```"
+        let extracted = ImageGalleryBuilder.extractMarkdownImages(from: mdWithMultiBacktick)
+        expectEqual(extracted.map(\.url), ["/api/media/a.png"], "multi-backtick span skips inline code image accurately")
+
+        let proseOnly = (0..<50).map { "Prose line \($0) without image markers" }.joined(separator: "\n")
+        expectEqual(ImageGalleryBuilder.extractMarkdownImages(from: proseOnly).count, 0, "prose-only doc returns empty")
     }
 
     private static func testZoomPanAndIndexBoundaries() {

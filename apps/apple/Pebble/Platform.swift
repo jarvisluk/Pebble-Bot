@@ -281,19 +281,48 @@ func openSystemSettingsURL(_ url: URL) {
     NSWorkspace.shared.open(url)
     #endif
 }
-func decodePlatformImageSync(from data: Data, maxPixelSize: Int? = nil) -> PlatformImage? {
-    guard !data.isEmpty else { return nil }; guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }; var opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true]
-    if let maxPixelSize, maxPixelSize > 0 { opts[kCGImageSourceThumbnailMaxPixelSize] = maxPixelSize } else if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+private func platformImageByteCost(_ image: PlatformImage) -> Int {
+    #if canImport(UIKit)
+    let scale = Int(max(1, image.scale))
+    return max(1, Int(image.size.width) * scale * Int(image.size.height) * scale * 4)
+    #elseif canImport(AppKit)
+    if let rep = image.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
+        return max(1, rep.pixelsWide * rep.pixelsHigh * 4)
+    }
+    return max(1, Int(image.size.width) * Int(image.size.height) * 4)
+    #else
+    return 1
+    #endif
+}
+private func decodePlatformImageSync(from src: CGImageSource, maxPixelSize: Int?, knownMaxSide: Int?) -> PlatformImage? {
+    var opts: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true
+    ]
+    if let maxPixelSize, maxPixelSize > 0 {
+        opts[kCGImageSourceThumbnailMaxPixelSize] = maxPixelSize
+    } else if let knownMaxSide, knownMaxSide > 0 {
+        opts[kCGImageSourceThumbnailMaxPixelSize] = knownMaxSide
+    } else if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int,
               let h = props[kCGImagePropertyPixelHeight] as? Int,
-              max(w, h) > 0 { opts[kCGImageSourceThumbnailMaxPixelSize] = max(w, h) }
-    let cgImage = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) ?? CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+              max(w, h) > 0 {
+        opts[kCGImageSourceThumbnailMaxPixelSize] = max(w, h)
+    }
+    let cgImage = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+        ?? CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     guard let cgImage else { return nil }
     #if canImport(UIKit)
     return UIImage(cgImage: cgImage)
     #elseif canImport(AppKit)
     return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     #endif
+}
+func decodePlatformImageSync(from data: Data, maxPixelSize: Int? = nil) -> PlatformImage? {
+    guard !data.isEmpty else { return nil }
+    guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    return decodePlatformImageSync(from: src, maxPixelSize: maxPixelSize, knownMaxSide: nil)
 }
 func decodePlatformImage(from data: Data, maxPixelSize: Int? = nil) async -> PlatformImage? {
     guard !data.isEmpty else { return nil }; return await Task.detached(priority: .userInitiated) { decodePlatformImageSync(from: data, maxPixelSize: maxPixelSize) }.value
@@ -306,16 +335,7 @@ enum AuthMediaImageCache {
     static func image(forKey key: String) -> PlatformImage? { cache.object(forKey: key as NSString) }
     static func removeAll() { cache.removeAllObjects() }
     static func insert(_ image: PlatformImage, forKey key: String) {
-    let cost: Int
-        #if canImport(UIKit)
-        let scale = Int(max(1, image.scale))
-        cost = max(1, Int(image.size.width) * scale * Int(image.size.height) * scale * 4)
-        #elseif canImport(AppKit)
-        cost = max(1, Int(image.size.width) * Int(image.size.height) * 4)
-        #else
-        cost = 1
-        #endif
-        cache.setObject(image, forKey: key as NSString, cost: cost)
+        cache.setObject(image, forKey: key as NSString, cost: platformImageByteCost(image))
     }
 }
 private struct HubCompactKey: EnvironmentKey { static let defaultValue = false }
@@ -4613,16 +4633,7 @@ enum FullResMediaImageCache {
     static func image(forKey key: String) -> PlatformImage? { cache.object(forKey: key as NSString) }
     static func removeAll() { cache.removeAllObjects() }
     static func insert(_ image: PlatformImage, forKey key: String) {
-        let cost: Int
-        #if canImport(UIKit)
-        let scale = Int(max(1, image.scale))
-        cost = max(1, Int(image.size.width) * scale * Int(image.size.height) * scale * 4)
-        #elseif canImport(AppKit)
-        cost = max(1, Int(image.size.width) * Int(image.size.height) * 4)
-        #else
-        cost = 1
-        #endif
-        cache.setObject(image, forKey: key as NSString, cost: cost)
+        cache.setObject(image, forKey: key as NSString, cost: platformImageByteCost(image))
     }
 }
 
@@ -4630,17 +4641,20 @@ func decodeFullResolutionImageSync(from data: Data, maxPixelArea: Int = 50_000_0
     guard !data.isEmpty else { return nil }
     guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
     var targetMaxSide: Int? = nil
+    var knownMaxSide: Int? = nil
     if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
        let w = props[kCGImagePropertyPixelWidth] as? Int,
        let h = props[kCGImagePropertyPixelHeight] as? Int,
        w > 0, h > 0 {
+        let maxSide = max(w, h)
+        knownMaxSide = maxSide
         let area = Double(w) * Double(h)
         if area > Double(maxPixelArea) {
             let ratio = sqrt(Double(maxPixelArea) / area)
-            targetMaxSide = max(1024, Int(Double(max(w, h)) * ratio))
+            targetMaxSide = max(1024, Int(Double(maxSide) * ratio))
         }
     }
-    return decodePlatformImageSync(from: data, maxPixelSize: targetMaxSide)
+    return decodePlatformImageSync(from: src, maxPixelSize: targetMaxSide, knownMaxSide: knownMaxSide)
 }
 
 func decodeFullResolutionImage(from data: Data) async -> PlatformImage? {
@@ -4689,7 +4703,9 @@ func platformSaveImageToPhotosOrDisk(data: Data, filename: String, mimeType: Str
     let response = await panel.begin()
     guard response == .OK, let dst = panel.url else { return .cancelled }
     do {
-        try data.write(to: dst, options: .atomic)
+        try await Task.detached(priority: .userInitiated) {
+            try data.write(to: dst, options: .atomic)
+        }.value
         return .savedDisk
     } catch {
         ClientDiagnosticsLogger.shared.log("error", category: "media", "mac image save failed", fields: ["error": error.localizedDescription])
@@ -4731,17 +4747,18 @@ func platformCopyImageToClipboard(image: PlatformImage?, data: Data?, mimeType: 
     #endif
 }
 
-@MainActor
-func platformWriteTempImageFile(data: Data, fileId: String, filename: String) throws -> HubExportedFileItem {
+func platformWriteTempImageFile(data: Data, fileId: String, filename: String) async throws -> HubExportedFileItem {
     let safeId = sanitizeTempFileName(fileId, fallback: UUID().uuidString)
     let fname = sanitizeTempFileName(filename, fallback: "image.png")
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pebble-img-\(safeId)", isDirectory: true)
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let dst = dir.appendingPathComponent(fname, isDirectory: false)
     guard dst.standardizedFileURL.path.hasPrefix(dir.standardizedFileURL.path + "/") else {
         throw HubError(message: L.t("imgPreviewShareFailed"))
     }
-    try data.write(to: dst, options: .atomic)
+    try await Task.detached(priority: .userInitiated) {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try data.write(to: dst, options: .atomic)
+    }.value
     return HubExportedFileItem(url: dst)
 }
 

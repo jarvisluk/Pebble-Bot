@@ -2022,88 +2022,157 @@ enum ImageGalleryBuilder {
         return fallback
     }
     static func extractMarkdownImages(from text: String) -> [(url: String, alt: String)] {
-        guard !text.isEmpty, text.contains("![") else { return [] }
-        var out: [(url: String, alt: String)] = []
-        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        var inFence = false
-        var fenceChar: Character = "`"
-        var fenceLen = 0
-        for rawLine in lines {
-            let line = String(rawLine)
-            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
-            if !inFence {
-                if let first = trimmed.first, first == "`" || first == "~" {
-                    let count = trimmed.prefix(while: { $0 == first }).count
-                    if count >= 3 {
-                        inFence = true
-                        fenceChar = first
-                        fenceLen = count
-                        continue
-                    }
-                }
-            } else {
-                let count = trimmed.prefix(while: { $0 == fenceChar }).count
-                if count >= fenceLen && trimmed.dropFirst(count).trimmingCharacters(in: .whitespaces).isEmpty {
-                    inFence = false
-                }
-                continue
+        guard !text.isEmpty else { return [] }
+        let bytes = Array(text.utf8)
+        let n = bytes.count
+        // Fast bail-out if "![" (0x21 0x5B) never appears anywhere in the buffer.
+        var hasMarker = false
+        if n >= 2 {
+            var p = 0
+            while p + 1 < n {
+                if bytes[p] == 0x21 && bytes[p + 1] == 0x5B { hasMarker = true; break }
+                p += 1
             }
-            let chars = Array(line)
-            var i = 0
-            while i < chars.count {
-                if chars[i] == "`" {
-                    var ticks = 0
-                    while i + ticks < chars.count && chars[i + ticks] == "`" { ticks += 1 }
-                    var k = i + ticks
-                    var foundEnd = -1
-                    while k + ticks <= chars.count {
-                        var match = true
-                        for t in 0..<ticks where chars[k + t] != "`" { match = false; break }
-                        if match { foundEnd = k + ticks; break }
-                        k += 1
-                    }
-                    i = foundEnd != -1 ? foundEnd : (i + ticks)
-                    continue
-                }
-                if chars[i] == "!", i + 1 < chars.count, chars[i + 1] == "[" {
-                    var closeB = -1
-                    var k = i + 2
-                    while k < chars.count {
-                        if chars[k] == "]" { closeB = k; break }
-                        k += 1
-                    }
-                    if closeB != -1, closeB + 1 < chars.count, chars[closeB + 1] == "(" {
-                        var depth = 0
-                        var closeP = -1
-                        var pIdx = closeB + 1
-                        while pIdx < chars.count {
-                            if chars[pIdx] == "\\" && pIdx + 1 < chars.count { pIdx += 2; continue }
-                            if chars[pIdx] == "(" { depth += 1 }
-                            else if chars[pIdx] == ")" {
-                                depth -= 1
-                                if depth == 0 { closeP = pIdx; break }
-                            }
-                            pIdx += 1
-                        }
-                        if closeP != -1 {
-                            let alt = String(chars[(i + 2)..<closeB]).trimmingCharacters(in: .whitespacesAndNewlines)
-                            var rawTarget = String(chars[(closeB + 2)..<closeP]).trimmingCharacters(in: .whitespacesAndNewlines)
-                            if let spaceRange = rawTarget.range(of: " \"" ) ?? rawTarget.range(of: " '") {
-                                rawTarget = String(rawTarget[..<spaceRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-                            }
-                            if rawTarget.hasPrefix("<") && rawTarget.hasSuffix(">") && rawTarget.count >= 2 {
-                                rawTarget = String(rawTarget.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
-                            }
-                            if isSafeMarkdownImageURL(rawTarget) {
-                                out.append((url: rawTarget, alt: alt))
-                            }
-                            i = closeP + 1
+        }
+        guard hasMarker else { return [] }
+
+        var out: [(url: String, alt: String)] = []
+        var inFence = false
+        var fenceByte: UInt8 = 0x60 // '`'
+        var fenceLen = 0
+        var lineStart = 0
+
+        while lineStart < n {
+            var lineEnd = lineStart
+            while lineEnd < n && bytes[lineEnd] != 0x0A && bytes[lineEnd] != 0x0D {
+                lineEnd += 1
+            }
+            var contentStart = lineStart
+            while contentStart < lineEnd && (bytes[contentStart] == 0x20 || bytes[contentStart] == 0x09) {
+                contentStart += 1
+            }
+            if !inFence {
+                if contentStart < lineEnd {
+                    let b = bytes[contentStart]
+                    if b == 0x60 || b == 0x7E { // '`' or '~'
+                        var count = 0
+                        while contentStart + count < lineEnd && bytes[contentStart + count] == b { count += 1 }
+                        if count >= 3 {
+                            inFence = true
+                            fenceByte = b
+                            fenceLen = count
+                            lineStart = lineEnd
+                            if lineStart < n && bytes[lineStart] == 0x0D { lineStart += 1 }
+                            if lineStart < n && bytes[lineStart] == 0x0A { lineStart += 1 }
                             continue
                         }
                     }
                 }
-                i += 1
+            } else {
+                var count = 0
+                while contentStart + count < lineEnd && bytes[contentStart + count] == fenceByte { count += 1 }
+                if count >= fenceLen {
+                    var rest = contentStart + count
+                    while rest < lineEnd && (bytes[rest] == 0x20 || bytes[rest] == 0x09) { rest += 1 }
+                    if rest == lineEnd {
+                        inFence = false
+                    }
+                }
+                lineStart = lineEnd
+                if lineStart < n && bytes[lineStart] == 0x0D { lineStart += 1 }
+                if lineStart < n && bytes[lineStart] == 0x0A { lineStart += 1 }
+                continue
             }
+
+            // Fast path: scan line bytes for "![" before doing any inline parsing or String allocation.
+            var lineHasMarker = false
+            var scan = contentStart
+            while scan + 1 < lineEnd {
+                if bytes[scan] == 0x21 && bytes[scan + 1] == 0x5B { lineHasMarker = true; break }
+                scan += 1
+            }
+            if lineHasMarker {
+                // Record max closing tick length per run only if unclosed backtick scans could happen.
+                var i = contentStart
+                var unmatchedTickLengths = Set<Int>()
+                while i < lineEnd {
+                    let ch = bytes[i]
+                    if ch == 0x60 { // '`'
+                        var ticks = 0
+                        while i + ticks < lineEnd && bytes[i + ticks] == 0x60 { ticks += 1 }
+                        if unmatchedTickLengths.contains(ticks) {
+                            i += ticks
+                            continue
+                        }
+                        var k = i + ticks
+                        var foundEnd = -1
+                        while k + ticks <= lineEnd {
+                            if bytes[k] == 0x60 {
+                                var run = 0
+                                while k + run < lineEnd && bytes[k + run] == 0x60 { run += 1 }
+                                if run == ticks {
+                                    foundEnd = k + ticks
+                                    break
+                                }
+                                k += run
+                            } else {
+                                k += 1
+                            }
+                        }
+                        if foundEnd != -1 {
+                            i = foundEnd
+                        } else {
+                            unmatchedTickLengths.insert(ticks)
+                            i += ticks
+                        }
+                        continue
+                    }
+                    if ch == 0x21, i + 1 < lineEnd, bytes[i + 1] == 0x5B { // "!["
+                        var closeB = -1
+                        var k = i + 2
+                        while k < lineEnd {
+                            if bytes[k] == 0x5D { closeB = k; break } // ']'
+                            k += 1
+                        }
+                        if closeB != -1, closeB + 1 < lineEnd, bytes[closeB + 1] == 0x28 { // '('
+                            var depth = 0
+                            var closeP = -1
+                            var pIdx = closeB + 1
+                            while pIdx < lineEnd {
+                                if bytes[pIdx] == 0x5C && pIdx + 1 < lineEnd { pIdx += 2; continue } // '\\'
+                                if bytes[pIdx] == 0x28 { depth += 1 }
+                                else if bytes[pIdx] == 0x29 { // ')'
+                                    depth -= 1
+                                    if depth == 0 { closeP = pIdx; break }
+                                }
+                                pIdx += 1
+                            }
+                            if closeP != -1 {
+                                let alt = String(decoding: bytes[(i + 2)..<closeB], as: UTF8.self)
+                                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                                var rawTarget = String(decoding: bytes[(closeB + 2)..<closeP], as: UTF8.self)
+                                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                                if let spaceRange = rawTarget.range(of: " \"") ?? rawTarget.range(of: " '") {
+                                    rawTarget = String(rawTarget[..<spaceRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                                }
+                                if rawTarget.hasPrefix("<") && rawTarget.hasSuffix(">") && rawTarget.count >= 2 {
+                                    rawTarget = String(rawTarget.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+                                }
+                                if isSafeMarkdownImageURL(rawTarget) {
+                                    out.append((url: rawTarget, alt: alt))
+                                }
+                                i = closeP + 1
+                                continue
+                            }
+                        }
+                    }
+                    i += 1
+                }
+            }
+
+            lineStart = lineEnd
+            if lineStart < n && bytes[lineStart] == 0x0D { lineStart += 1 }
+            if lineStart < n && bytes[lineStart] == 0x0A { lineStart += 1 }
         }
         return out
     }
@@ -2213,6 +2282,64 @@ enum ImageGalleryBuilder {
             return idx
         }
         return items.firstIndex(where: { $0.url == url })
+    }
+}
+enum ImageGalleryCachePolicy {
+    static let defaultWindowRadius = 1
+    static let defaultMaxRawCacheBytes = 48 * 1024 * 1024
+
+    static func retainedItemIDs(items: [ImageGalleryItem], currentIndex: Int, radius: Int = defaultWindowRadius) -> Set<String> {
+        guard !items.isEmpty else { return [] }
+        let clamped = ImageGalleryBuilder.clampedIndex(currentIndex, count: items.count)
+        let r = max(0, radius)
+        let lower = max(0, clamped - r)
+        let upper = min(items.count - 1, clamped + r)
+        var keep = Set<String>()
+        keep.reserveCapacity(upper - lower + 1)
+        for i in lower...upper {
+            keep.insert(items[i].id)
+        }
+        return keep
+    }
+
+    static func evictLoadStates<T>(_ states: inout [String: T], items: [ImageGalleryItem], currentIndex: Int, radius: Int = defaultWindowRadius) {
+        let keep = retainedItemIDs(items: items, currentIndex: currentIndex, radius: radius)
+        states = states.filter { keep.contains($0.key) }
+    }
+
+    static func evictRawDataCache(
+        _ cache: inout [String: Data],
+        items: [ImageGalleryItem],
+        currentIndex: Int,
+        radius: Int = defaultWindowRadius,
+        maxBytes: Int = defaultMaxRawCacheBytes
+    ) {
+        guard !items.isEmpty else {
+            cache.removeAll()
+            return
+        }
+        let clamped = ImageGalleryBuilder.clampedIndex(currentIndex, count: items.count)
+        let keep = retainedItemIDs(items: items, currentIndex: clamped, radius: radius)
+        cache = cache.filter { keep.contains($0.key) }
+        guard maxBytes >= 0 else { return }
+        var totalBytes = cache.values.reduce(0) { $0 + $1.count }
+        if totalBytes <= maxBytes { return }
+
+        // Evict farthest non-current entries first so the active image stays ready when possible.
+        let currentID = items[clamped].id
+        var distanceByID: [String: Int] = [:]
+        for (idx, item) in items.enumerated() where cache[item.id] != nil && item.id != currentID {
+            distanceByID[item.id] = abs(idx - clamped)
+        }
+        let candidates = distanceByID.sorted { lhs, rhs in
+            if lhs.value != rhs.value { return lhs.value > rhs.value }
+            return lhs.key < rhs.key
+        }
+        for (id, _) in candidates where totalBytes > maxBytes {
+            if let removed = cache.removeValue(forKey: id) {
+                totalBytes -= removed.count
+            }
+        }
     }
 }
 struct CommandsResp: Decodable { var commands: [SlashCommandItem]? }
