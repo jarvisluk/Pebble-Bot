@@ -291,7 +291,9 @@ extension HubStore {
                 nextUnread[b.id] = badge
             }
         }
-        botReadStates = nextStates
+        if botReadStates != nextStates {
+            botReadStates = nextStates
+        }
         if unread != nextUnread {
             unread = nextUnread
         }

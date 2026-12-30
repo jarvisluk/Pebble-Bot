@@ -15,6 +15,8 @@ struct BotListView: View {
     @State private var globalNextBefore: String? = nil
     @State private var globalSearchPhase: ChatSearchPhase = .idle
     @State private var globalLoadingMore = false
+    @State private var globalLoadMoreTask: Task<Void, Never>? = nil
+    @State private var globalSearchGen = 0
     private var sortMode: BotSortMode { BotSortMode(rawValue: sortModeRaw) ?? .recent }; private var resolved: ResolvedBotList { hub.cachedResolvedBotList(layout: layout, sortMode: sortMode, query: query) }; private var allBotIds: [String] { hub.bots.map(\.id) }
     private var normalizedQuery: String { ChatSearchLogic.normalizedQuery(query) }
     private var searchPlaceholder: String { hub.serverSupportsGlobalSearch ? hub.t("searchBotAndMessages") : hub.t("searchBot") }
@@ -48,6 +50,7 @@ struct BotListView: View {
             }
         }.confirmAlert($confirm).sensoryFeedback(.selection, trigger: hapticSelectionSeq)
         .onAppear { syncPinnedFromHub(hub.pinnedBotIds, animated: false) }.onChange(of: hub.pinnedBotIds) { _, nextPinned in syncPinnedFromHub(nextPinned, animated: true) }
+        .onDisappear { globalLoadMoreTask?.cancel(); globalLoadMoreTask = nil }
         .task(id: GlobalSearchTaskKey(query: normalizedQuery, connected: hub.isConnected, supported: hub.serverSupportsGlobalSearch)) {
             await runGlobalSearch()
         }
@@ -293,6 +296,9 @@ struct BotListView: View {
     private func runGlobalSearch() async {
         let q = normalizedQuery
         guard !q.isEmpty, hub.isConnected, hub.serverSupportsGlobalSearch else {
+            globalSearchGen += 1
+            globalLoadMoreTask?.cancel()
+            globalLoadMoreTask = nil
             globalHits = []
             globalTotal = 0
             globalHasMore = false
@@ -301,6 +307,9 @@ struct BotListView: View {
             globalLoadingMore = false
             return
         }
+        globalSearchGen += 1
+        globalLoadMoreTask?.cancel()
+        globalLoadMoreTask = nil
         globalSearchPhase = .loading
         globalLoadingMore = false
         try? await Task.sleep(for: .milliseconds(ChatSearchLogic.debounceMilliseconds))
@@ -325,12 +334,19 @@ struct BotListView: View {
     private func loadMoreGlobalSearch() {
         let q = normalizedQuery
         guard !q.isEmpty, !globalLoadingMore, globalHasMore, let cursor = globalNextBefore, !cursor.isEmpty else { return }
+        let genAtStart = globalSearchGen
         globalLoadingMore = true
-        Task { @MainActor in
-            defer { globalLoadingMore = false }
+        globalLoadMoreTask?.cancel()
+        globalLoadMoreTask = Task { @MainActor in
+            defer {
+                if globalSearchGen == genAtStart {
+                    globalLoadingMore = false
+                    globalLoadMoreTask = nil
+                }
+            }
             do {
                 let resp = try await hub.searchGlobalMessages(query: q, limit: 20, before: cursor)
-                guard normalizedQuery == q else { return }
+                guard !Task.isCancelled, globalSearchGen == genAtStart, normalizedQuery == q else { return }
                 let incoming = resp.hits ?? []
                 globalHits = GlobalSearchResultMerger.mergeHits(existing: globalHits, incoming: incoming)
                 if let t = resp.total, t > globalTotal { globalTotal = t }

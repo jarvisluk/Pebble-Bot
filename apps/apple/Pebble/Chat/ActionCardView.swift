@@ -91,6 +91,12 @@ struct ActionCardView: View {
     private var explicitBadge: String? { sysCardCopy.badge }
     private var displayTitle: String { sysCardCopy.title }
     private var displayDescription: String? { sysCardCopy.description }
+    private func eyebrowText(badge: String?) -> String? {
+        let alias = (card.taskAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let origin = !alias.isEmpty ? "@\(alias)" : (card.taskTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = [origin.isEmpty ? nil : origin, badge].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
     private var vaultAutoReceiptText: String {
         let summary = (card.resultSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let vaultName = summary.isEmpty ? card.title.trimmingCharacters(in: .whitespacesAndNewlines) : summary
@@ -140,7 +146,7 @@ struct ActionCardView: View {
         }
         return status == "confirmed" ? ("cardTakeoverResolved", true) : ("cardTakeoverCancelled", false)
     }
-    private var eyebrowText: String? { let alias = (card.taskAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let origin = !alias.isEmpty ? "@\(alias)" : (card.taskTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let parts = [origin.isEmpty ? nil : origin, explicitBadge].compactMap { $0 }; return parts.isEmpty ? nil : parts.joined(separator: " · ") }; private var botPalette: BotPalette { let idx = hub.botIndex(for: botId) ?? 0; let botObj = hub.bot(for: botId); return p.bot(botId, idx, custom: botObj?.color) }
+    private var botPalette: BotPalette { let idx = hub.botIndex(for: botId) ?? 0; let botObj = hub.bot(for: botId); return p.bot(botId, idx, custom: botObj?.color) }
     private var terminalDetail: String? {
         if isVaultSaveProposal {
             let summary = (card.resultSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -219,6 +225,12 @@ struct ActionCardView: View {
     }
     var body: some View {
         let pal = botPalette; let cardSurface = p.card
+        let copy = sysCardCopy
+        let cardEyebrow = eyebrowText(badge: copy.badge)
+        let cardTitle = copy.title
+        let cardDescription = copy.description
+        let cardIsWarn = copy.isWarn
+        let cardA11yLabel = isVaultAutoReused ? vaultAutoReceiptText : ((isTakeoverProgress || isVaultSaveProposal) ? cardTitle : card.title)
         Group {
             if isVaultAutoReused {
                 let alias = (card.taskAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -243,7 +255,7 @@ struct ActionCardView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Circle().fill(saved ? p.sageInk : p.mute).frame(width: 6, height: 6).accessibilityHidden(true)
                     Text(card.title).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
-                    if let badge = explicitBadge { Text(badge).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).padding(.horizontal, 7).padding(.vertical, 1).background(p.s1, in: Capsule()).fixedSize() }
+                    if let badge = copy.badge { Text(badge).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).padding(.horizontal, 7).padding(.vertical, 1).background(p.s1, in: Capsule()).fixedSize() }
                     Spacer(minLength: 4)
                     Text(hub.t(receiptKey)).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(saved ? p.sageInk : p.mute).fixedSize()
                 }.padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading).background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -257,22 +269,22 @@ struct ActionCardView: View {
                             : "cardStatusDismissed",
                            positive: card.status == "confirmed"))
                 VStack(alignment: .leading, spacing: 4) {
-                    if (isTakeoverProgress || isVaultSaveProposal), let eyebrow = eyebrowText {
+                    if (isTakeoverProgress || isVaultSaveProposal), let eyebrow = cardEyebrow {
                         Text(eyebrow).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute)
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Circle().fill(resolvedStatus.positive ? p.sageInk : p.mute).frame(width: 6, height: 6).accessibilityHidden(true)
-                        Text(displayTitle).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
+                        Text(cardTitle).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
                         if isTakeoverProgress || isVaultSaveProposal { Spacer(minLength: 4) }
                         Text(hub.t(resolvedStatus.key)).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(resolvedStatus.positive ? p.sageInk : p.mute).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true).padding(.leading, (isTakeoverProgress || isVaultSaveProposal) ? 0 : 4)
                     }
                     if let detail = terminalDetail { Text(detail).font(AppFont.font(.caption)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).padding(.leading, 14) }
                 }.padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading).background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             } else {
-                let isWarn = sysCardCopy.isWarn
+                let isWarn = cardIsWarn
                 let cardFill = (isWarn && !isTakeoverProgress) ? p.busy.opacity(p.dark ? 0.14 : 0.08) : cardSurface
                 VStack(alignment: .leading, spacing: 8) {
-                    if let eyebrow = eyebrowText {
+                    if let eyebrow = cardEyebrow {
                         HStack(alignment: .center, spacing: 5) {
                             if isTakeoverProgress {
                                 Image(systemName: "hand.raised.fill").font(AppFont.font(.caption)).foregroundStyle(p.busyInk).accessibilityHidden(true)
@@ -283,7 +295,7 @@ struct ActionCardView: View {
                         }
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(displayTitle).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
+                        Text(cardTitle).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
                         if card.status == "failed" {
                             Spacer(minLength: 8)
                             HStack(spacing: 5) {
@@ -303,7 +315,7 @@ struct ActionCardView: View {
                         .background(p.busy.opacity(p.dark ? 0.18 : 0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.busy.opacity(0.45), lineWidth: 0.75))
                     }
-                    if let desc = displayDescription, !desc.isEmpty {
+                    if let desc = cardDescription, !desc.isEmpty {
                         Text(desc).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
                     if !fields.isEmpty {
@@ -379,7 +391,7 @@ struct ActionCardView: View {
                     }
                 }.padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: inSidebar ? .infinity : 420, alignment: .leading).background(cardFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(isWarn ? p.busy.opacity(0.45) : Color.clear, lineWidth: 0.75))
             }
-        }.onAppear { if selectedOpt.isEmpty { selectedOpt = card.selectedOption ?? options.first?.id ?? "" }; if draftValues.isEmpty && !settingsItems.isEmpty { draftValues = buildInitialCardSettingValues(settingsItems) } }.onChange(of: card.id) { _, _ in selectedOpt = card.selectedOption ?? options.first?.id ?? ""; draftValues = buildInitialCardSettingValues(settingsItems); localError = "" }.onChange(of: card.selectedOption) { _, next in if let next, !next.isEmpty { selectedOpt = next } }.onChange(of: card.status) { _, _ in localError = "" }.sensoryFeedback(.selection, trigger: selectSeq).sensoryFeedback(.impact(weight: .light), trigger: confirmSeq).sensoryFeedback(.error, trigger: errorSeq).accessibilityElement(children: .contain).accessibilityLabel(accessibilityCardLabel)
+        }.onAppear { if selectedOpt.isEmpty { selectedOpt = card.selectedOption ?? options.first?.id ?? "" }; if draftValues.isEmpty && !settingsItems.isEmpty { draftValues = buildInitialCardSettingValues(settingsItems) } }.onChange(of: card.id) { _, _ in selectedOpt = card.selectedOption ?? options.first?.id ?? ""; draftValues = buildInitialCardSettingValues(settingsItems); localError = "" }.onChange(of: card.selectedOption) { _, next in if let next, !next.isEmpty { selectedOpt = next } }.onChange(of: card.status) { _, _ in localError = "" }.sensoryFeedback(.selection, trigger: selectSeq).sensoryFeedback(.impact(weight: .light), trigger: confirmSeq).sensoryFeedback(.error, trigger: errorSeq).accessibilityElement(children: .contain).accessibilityLabel(cardA11yLabel)
     }
     @ViewBuilder private func actionButtons(pal: BotPalette) -> some View {
         let busy = submittingActionID != nil
