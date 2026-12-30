@@ -456,16 +456,28 @@ func TestQuotaDiskPersistenceAndStaleWhileRevalidate(t *testing.T) {
 		t.Fatalf("expected background SWR refresh to run")
 	}
 
-	// Wait briefly for cache entry to swap after bgDone signal.
+	// Wait for both the in-memory cache swap and the subsequent async disk write
+	// to finish before returning so t.TempDir() cleanup never races writeQuotaDiskFile.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		q3 := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", false)
 		if q3.Status == "ok" && *q3.Groups[0].Buckets[0].RemainingPercent == 50 {
-			return
+			if raw, err := os.ReadFile(diskFile); err == nil {
+				var persisted quotaDiskFile
+				if json.Unmarshal(raw, &persisted) == nil {
+					if entry, ok := persisted.Entries["agy"]; ok &&
+						len(entry.Quota.Groups) > 0 &&
+						len(entry.Quota.Groups[0].Buckets) > 0 &&
+						entry.Quota.Groups[0].Buckets[0].RemainingPercent != nil &&
+						*entry.Quota.Groups[0].Buckets[0].RemainingPercent == 50 {
+						return
+					}
+				}
+			}
 		}
 		time.Sleep(10 * time.Millisecond) // archcheck:allow bounded polling for background SWR cache swap
 	}
-	t.Fatalf("expected refreshed 50%% quota in cache after background SWR")
+	t.Fatalf("expected refreshed 50%% quota in cache and disk file after background SWR")
 }
 
 func TestAccountRestrictedAgyEligibilityBeforeAuthError(t *testing.T) {

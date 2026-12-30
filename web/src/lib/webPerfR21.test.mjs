@@ -297,8 +297,8 @@ test('R21 quotaAnalytics: computeBucketAnalytics parity, cache invalidation, and
   history.pop();
 
   // Warm and benchmark
-  const beforeMs = benchMs(() => baselineComputeBucketAnalytics(bucket, 'claude', 'pro', 'main', tFn, nowMs), 200, 10);
-  const afterMs = benchMs(() => computeBucketAnalytics(bucket, 'claude', 'pro', 'main', tFn, nowMs), 20000, 100);
+  const beforeMs = benchMedianMs(() => baselineComputeBucketAnalytics(bucket, 'claude', 'pro', 'main', tFn, nowMs), 200, 10, 5);
+  const afterMs = benchMedianMs(() => computeBucketAnalytics(bucket, 'claude', 'pro', 'main', tFn, nowMs), 20000, 100, 5);
   const beforePerOp = beforeMs / 200;
   const afterPerOp = afterMs / 20000;
   const speedup = beforePerOp / afterPerOp;
@@ -327,8 +327,8 @@ test('R21 quotaAnalytics: sampleQuotaAnalytics binary search parity and speedup'
   for (const f of [0, 0.0001, 0.1234, 0.4, 0.75, 0.7999, 0.8, 0.9, 1]) {
     assert.deepEqual(sampleQuotaAnalytics(a, f), baselineSampleQuotaAnalytics(a, f));
   }
-  const beforeMs = benchMs(() => baselineSampleQuotaAnalytics(a, 0.75), 10000, 100);
-  const afterMs = benchMs(() => sampleQuotaAnalytics(a, 0.75), 50000, 100);
+  const beforeMs = benchMedianMs(() => baselineSampleQuotaAnalytics(a, 0.75), 10000, 100, 5);
+  const afterMs = benchMedianMs(() => sampleQuotaAnalytics(a, 0.75), 50000, 100, 5);
   const speedup = (beforeMs / 10000) / (afterMs / 50000);
   assert.ok(speedup >= 5, `expected >=5x speedup for sampleQuotaAnalytics, got ${speedup.toFixed(1)}x`);
   console.log(
@@ -393,8 +393,8 @@ test('R21 chatTimeline: orderMessagesForDisplay doubly-linked list parity and sp
   heavy.pop();
 
   // Steady-state cached React re-render benchmark (>=100x)
-  const beforeMs = benchMs(() => baselineOrderMessagesForDisplay(heavy), 20, 3);
-  const afterCachedMs = benchMs(() => orderMessagesForDisplay(heavy), 50000, 200);
+  const beforeMs = benchMedianMs(() => baselineOrderMessagesForDisplay(heavy), 20, 3, 5);
+  const afterCachedMs = benchMedianMs(() => orderMessagesForDisplay(heavy), 50000, 200, 5);
   const beforePerOp = beforeMs / 20;
   const afterCachedPerOp = afterCachedMs / 50000;
   const speedup = beforePerOp / afterCachedPerOp;
