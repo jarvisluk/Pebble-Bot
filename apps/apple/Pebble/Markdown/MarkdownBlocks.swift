@@ -71,33 +71,6 @@ struct TableBlockView<Cell: View>: View {
         .accessibilityLabel(accessibleTableSummary)
     }
 }
-private struct MarkdownImagePreviewHandlerKey: EnvironmentKey {
-    static let defaultValue: ((String, String) -> Void)? = nil
-}
-extension EnvironmentValues {
-    var markdownImagePreviewHandler: ((String, String) -> Void)? {
-        get { self[MarkdownImagePreviewHandlerKey.self] }
-        set { self[MarkdownImagePreviewHandlerKey.self] = newValue }
-    }
-}
-func makeMarkdownImagePreviewLink(url: String, alt: String) -> URL? {
-    var comps = URLComponents()
-    comps.scheme = "pebble-md-img"
-    comps.host = "open"
-    comps.queryItems = [
-        URLQueryItem(name: "url", value: url),
-        URLQueryItem(name: "alt", value: alt)
-    ]
-    return comps.url
-}
-func extractMarkdownImagePreviewLink(_ url: URL) -> (url: String, alt: String)? {
-    guard url.scheme == "pebble-md-img",
-          let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
-          let rawURL = comps.queryItems?.first(where: { $0.name == "url" })?.value,
-          !rawURL.isEmpty else { return nil }
-    let alt = comps.queryItems?.first(where: { $0.name == "alt" })?.value ?? ""
-    return (rawURL, alt)
-}
 struct MarkdownImageView: View {
     @Environment(\.palette) private var p
     @Environment(\.markdownImagePreviewHandler) private var onPreviewImage

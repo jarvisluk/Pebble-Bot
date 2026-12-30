@@ -4826,8 +4826,8 @@ struct PlatformZoomableImageCanvas: UIViewRepresentable {
     func makeUIView(context: Context) -> UIScrollView {
         let sv = UIScrollView()
         sv.delegate = context.coordinator
-        sv.minimumZoomScale = 1.0
-        sv.maximumZoomScale = 5.0
+        sv.minimumZoomScale = CGFloat(ImageGalleryBuilder.minZoomScale)
+        sv.maximumZoomScale = CGFloat(ImageGalleryBuilder.maxZoomScale)
         sv.bouncesZoom = true
         sv.showsHorizontalScrollIndicator = false
         sv.showsVerticalScrollIndicator = false
@@ -4877,7 +4877,7 @@ struct PlatformZoomableImageCanvas: UIViewRepresentable {
         }
         context.coordinator.imageView?.accessibilityLabel = accessibilityLabel
         if abs(uiView.zoomScale - zoomScale) > 0.05 && !uiView.isZooming {
-            uiView.setZoomScale(min(5.0, max(1.0, zoomScale)), animated: true)
+            uiView.setZoomScale(CGFloat(ImageGalleryBuilder.clampZoomScale(Double(zoomScale))), animated: true)
         }
     }
 
@@ -5001,7 +5001,7 @@ struct PlatformZoomableImageCanvas: View {
                             .onChanged { val in
                                 let base = pinchStartScale ?? zoomScale
                                 if pinchStartScale == nil { pinchStartScale = base }
-                                let next = min(5.0, max(1.0, base * val.magnification))
+                                let next = CGFloat(ImageGalleryBuilder.clampZoomScale(Double(base * val.magnification)))
                                 zoomScale = next
                                 offset = clampedOffset(offset, scale: next, viewW: viewW, viewH: viewH, contentW: fittedW, contentH: fittedH)
                             }
@@ -5031,7 +5031,7 @@ struct PlatformZoomableImageCanvas: View {
             .background(
                 MacGalleryScrollWheelBridge { deltaY in
                     let step: CGFloat = deltaY > 0 ? 0.18 : -0.18
-                    let next = min(5.0, max(1.0, zoomScale + step))
+                    let next = CGFloat(ImageGalleryBuilder.clampZoomScale(Double(zoomScale + step)))
                     zoomScale = next
                     offset = clampedOffset(offset, scale: next, viewW: viewW, viewH: viewH, contentW: fittedW, contentH: fittedH)
                 }
@@ -5047,13 +5047,16 @@ struct PlatformZoomableImageCanvas: View {
     }
 
     private func clampedOffset(_ raw: CGSize, scale: CGFloat, viewW: CGFloat, viewH: CGFloat, contentW: CGFloat, contentH: CGFloat) -> CGSize {
-        guard scale > 1.0 else { return .zero }
-        let maxX = max(0, (contentW * scale - viewW) / 2)
-        let maxY = max(0, (contentH * scale - viewH) / 2)
-        return CGSize(
-            width: min(maxX, max(-maxX, raw.width)),
-            height: min(maxY, max(-maxY, raw.height))
+        let clamped = ImageGalleryBuilder.clampPanOffset(
+            dx: Double(raw.width),
+            dy: Double(raw.height),
+            scale: Double(scale),
+            viewportWidth: Double(viewW),
+            viewportHeight: Double(viewH),
+            contentWidth: Double(contentW),
+            contentHeight: Double(contentH)
         )
+        return CGSize(width: clamped.dx, height: clamped.dy)
     }
 }
 

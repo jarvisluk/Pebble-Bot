@@ -35,7 +35,7 @@ struct ImageGalleryViewer: View {
     init(presentation: ImageGalleryPresentation, onClose: @escaping () -> Void) {
         self.presentation = presentation
         self.onClose = onClose
-        let clamped = presentation.items.isEmpty ? 0 : min(max(0, presentation.initialIndex), presentation.items.count - 1)
+        let clamped = ImageGalleryBuilder.clampedIndex(presentation.initialIndex, count: presentation.items.count)
         _currentIndex = State(initialValue: clamped)
     }
 
@@ -43,7 +43,7 @@ struct ImageGalleryViewer: View {
 
     private var currentItem: ImageGalleryItem? {
         guard !items.isEmpty else { return nil }
-        let idx = min(max(0, currentIndex), items.count - 1)
+        let idx = ImageGalleryBuilder.clampedIndex(currentIndex, count: items.count)
         return items[idx]
     }
 
@@ -385,7 +385,7 @@ struct ImageGalleryViewer: View {
     }
 
     private func applyZoom(_ next: CGFloat) {
-        let clamped = min(5.0, max(1.0, next))
+        let clamped = CGFloat(ImageGalleryBuilder.clampZoomScale(Double(next)))
         PebbleMotion.withMotion(PebbleMotion.view, reduceMotion: reduceMotion) {
             zoomScale = clamped
         }

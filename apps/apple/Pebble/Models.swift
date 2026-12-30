@@ -1960,6 +1960,43 @@ struct ImageGalleryPresentation: Identifiable {
     var onForwardMessage: ((String) -> Void)?
 }
 enum ImageGalleryBuilder {
+    static let minZoomScale: Double = 1.0
+    static let maxZoomScale: Double = 5.0
+
+    static func clampZoomScale(_ scale: Double) -> Double {
+        guard scale.isFinite else { return minZoomScale }
+        return min(maxZoomScale, max(minZoomScale, scale))
+    }
+
+    static func clampPanOffset(
+        dx: Double,
+        dy: Double,
+        scale: Double,
+        viewportWidth: Double,
+        viewportHeight: Double,
+        contentWidth: Double,
+        contentHeight: Double
+    ) -> (dx: Double, dy: Double) {
+        let clampedScale = clampZoomScale(scale)
+        guard clampedScale > minZoomScale,
+              dx.isFinite, dy.isFinite,
+              viewportWidth.isFinite, viewportHeight.isFinite,
+              contentWidth.isFinite, contentHeight.isFinite else {
+            return (0, 0)
+        }
+        let maxX = max(0, (contentWidth * clampedScale - viewportWidth) / 2.0)
+        let maxY = max(0, (contentHeight * clampedScale - viewportHeight) / 2.0)
+        return (
+            min(maxX, max(-maxX, dx)),
+            min(maxY, max(-maxY, dy))
+        )
+    }
+
+    static func clampedIndex(_ index: Int, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        return min(max(0, index), count - 1)
+    }
+
     static func isSafeMarkdownImageURL(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
@@ -2119,47 +2156,6 @@ enum ImageGalleryBuilder {
                         mediaId: nil,
                         messageId: msg.id,
                         canForward: canForward
-                    ))
-                }
-            }
-        }
-        return out
-    }
-    static func build(taskItems: [TaskStreamItem], fallbackName: String) -> [ImageGalleryItem] {
-        var out: [ImageGalleryItem] = []
-        for entry in taskItems {
-            let itemId: String
-            let text: String
-            let mediaList: [MessageMedia]
-            switch entry {
-            case let .user(id, t, m, _, _, _, _):
-                itemId = id; text = t; mediaList = m
-            case let .assistant(id, t, m, _):
-                itemId = id; text = t; mediaList = m
-            case .steps, .error:
-                continue
-            }
-            for (idx, m) in mediaList.enumerated() where m.isImage && !m.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                out.append(item(from: m, messageId: itemId, canForward: false, index: idx, fallbackName: fallbackName))
-            }
-            if text.contains("![") {
-                let mdImgs = extractMarkdownImages(from: text)
-                for (idx, img) in mdImgs.enumerated() {
-                    let requiresAuth = img.url.hasPrefix("/")
-                    out.append(ImageGalleryItem(
-                        id: "md:\(itemId):\(idx)",
-                        sourceKind: .markdownInline,
-                        url: img.url,
-                        thumbURL: requiresAuth ? "\(img.url)\(img.url.contains("?") ? "&" : "?")thumb=480" : nil,
-                        localData: nil,
-                        localPreviewImage: nil,
-                        fileName: deriveFileName(url: img.url, name: nil, fallback: img.alt.isEmpty ? fallbackName : img.alt),
-                        mimeType: nil,
-                        alt: img.alt.isEmpty ? nil : img.alt,
-                        requiresAuth: requiresAuth,
-                        mediaId: nil,
-                        messageId: itemId,
-                        canForward: false
                     ))
                 }
             }

@@ -1055,6 +1055,57 @@ struct ChatView: View {
             guard !Task.isCancelled, botId == targetBot, jumpLatestFeedbackSeq == seq else { return }; scrollCtl.isJumpingToLatest = false
         }
     }
+    private func openImageGallery(for media: MessageMedia) {
+        let fallback = hub.t("imageAltFallback")
+        let allowForward = hub.bots.count > 1
+        let ordered = orderMessagesForDisplay(list)
+        let gallery = ImageGalleryBuilder.build(messages: ordered, allowForward: allowForward, fallbackName: fallback)
+        let forwardHandler: ((String) -> Void)? = allowForward ? { msgId in
+            if let found = ordered.first(where: { $0.id == msgId }) {
+                forwardMessage = found
+            }
+        } : nil
+        if let idx = ImageGalleryBuilder.index(in: gallery, for: media) {
+            router.imageGallery = ImageGalleryPresentation(items: gallery, initialIndex: idx, onForwardMessage: forwardHandler)
+        } else {
+            router.imageGallery = ImageGalleryPresentation(
+                items: [ImageGalleryBuilder.item(from: media, fallbackName: fallback)],
+                initialIndex: 0,
+                onForwardMessage: nil
+            )
+        }
+    }
+    private func openMarkdownImagePreview(urlString: String, alt: String) {
+        let fallback = hub.t("imageAltFallback")
+        let allowForward = hub.bots.count > 1
+        let ordered = orderMessagesForDisplay(list)
+        let gallery = ImageGalleryBuilder.build(messages: ordered, allowForward: allowForward, fallbackName: fallback)
+        let forwardHandler: ((String) -> Void)? = allowForward ? { msgId in
+            if let found = ordered.first(where: { $0.id == msgId }) {
+                forwardMessage = found
+            }
+        } : nil
+        if let idx = ImageGalleryBuilder.index(in: gallery, forURL: urlString) {
+            router.imageGallery = ImageGalleryPresentation(items: gallery, initialIndex: idx, onForwardMessage: forwardHandler)
+        } else {
+            let item = ImageGalleryItem(
+                id: "md:chat:\(urlString)",
+                sourceKind: .markdownInline,
+                url: urlString,
+                thumbURL: urlString.hasPrefix("/") ? "\(urlString)\(urlString.contains("?") ? "&" : "?")thumb=480" : nil,
+                localData: nil,
+                localPreviewImage: nil,
+                fileName: ImageGalleryBuilder.deriveFileName(url: urlString, name: nil, fallback: alt.isEmpty ? fallback : alt),
+                mimeType: nil,
+                alt: alt.isEmpty ? nil : alt,
+                requiresAuth: urlString.hasPrefix("/"),
+                mediaId: nil,
+                messageId: nil,
+                canForward: false
+            )
+            router.imageGallery = ImageGalleryPresentation(items: [item], initialIndex: 0, onForwardMessage: nil)
+        }
+    }
 }
 @MainActor
 internal final class ChatRowActions {
@@ -1407,57 +1458,6 @@ private struct ChatWorkspaceToolbarModifier: ViewModifier {
                     }
                 }
             }
-        }
-    }
-    private func openImageGallery(for media: MessageMedia) {
-        let fallback = hub.t("imageAltFallback")
-        let allowForward = hub.bots.count > 1
-        let ordered = orderMessagesForDisplay(list)
-        let gallery = ImageGalleryBuilder.build(messages: ordered, allowForward: allowForward, fallbackName: fallback)
-        let forwardHandler: ((String) -> Void)? = allowForward ? { msgId in
-            if let found = ordered.first(where: { $0.id == msgId }) {
-                forwardMessage = found
-            }
-        } : nil
-        if let idx = ImageGalleryBuilder.index(in: gallery, for: media) {
-            router.imageGallery = ImageGalleryPresentation(items: gallery, initialIndex: idx, onForwardMessage: forwardHandler)
-        } else {
-            router.imageGallery = ImageGalleryPresentation(
-                items: [ImageGalleryBuilder.item(from: media, fallbackName: fallback)],
-                initialIndex: 0,
-                onForwardMessage: nil
-            )
-        }
-    }
-    private func openMarkdownImagePreview(urlString: String, alt: String) {
-        let fallback = hub.t("imageAltFallback")
-        let allowForward = hub.bots.count > 1
-        let ordered = orderMessagesForDisplay(list)
-        let gallery = ImageGalleryBuilder.build(messages: ordered, allowForward: allowForward, fallbackName: fallback)
-        let forwardHandler: ((String) -> Void)? = allowForward ? { msgId in
-            if let found = ordered.first(where: { $0.id == msgId }) {
-                forwardMessage = found
-            }
-        } : nil
-        if let idx = ImageGalleryBuilder.index(in: gallery, forURL: urlString) {
-            router.imageGallery = ImageGalleryPresentation(items: gallery, initialIndex: idx, onForwardMessage: forwardHandler)
-        } else {
-            let item = ImageGalleryItem(
-                id: "md:chat:\(urlString)",
-                sourceKind: .markdownInline,
-                url: urlString,
-                thumbURL: urlString.hasPrefix("/") ? "\(urlString)\(urlString.contains("?") ? "&" : "?")thumb=480" : nil,
-                localData: nil,
-                localPreviewImage: nil,
-                fileName: ImageGalleryBuilder.deriveFileName(url: urlString, name: nil, fallback: alt.isEmpty ? fallback : alt),
-                mimeType: nil,
-                alt: alt.isEmpty ? nil : alt,
-                requiresAuth: urlString.hasPrefix("/"),
-                mediaId: nil,
-                messageId: nil,
-                canForward: false
-            )
-            router.imageGallery = ImageGalleryPresentation(items: [item], initialIndex: 0, onForwardMessage: nil)
         }
     }
 }

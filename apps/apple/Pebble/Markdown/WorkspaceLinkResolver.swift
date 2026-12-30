@@ -286,7 +286,7 @@ enum WorkspaceLinkResolver {
     }
 }
 struct MarkdownMessageContext: Equatable { var role: String? = nil; var originHost: String? = nil; var taskId: String? = nil }
-private struct MarkdownFileLinkHandlerKey: EnvironmentKey { static let defaultValue: ((String) -> Void)? = nil }; private struct MarkdownLoopbackLinkHandlerKey: EnvironmentKey { static let defaultValue: ((ParsedLoopbackLink, MarkdownMessageContext) -> Void)? = nil }; private struct MarkdownMessageContextKey: EnvironmentKey { static let defaultValue = MarkdownMessageContext() }
+private struct MarkdownFileLinkHandlerKey: EnvironmentKey { static let defaultValue: ((String) -> Void)? = nil }; private struct MarkdownLoopbackLinkHandlerKey: EnvironmentKey { static let defaultValue: ((ParsedLoopbackLink, MarkdownMessageContext) -> Void)? = nil }; private struct MarkdownImagePreviewHandlerKey: EnvironmentKey { static let defaultValue: ((String, String) -> Void)? = nil }; private struct MarkdownMessageContextKey: EnvironmentKey { static let defaultValue = MarkdownMessageContext() }
 extension EnvironmentValues {
     var markdownFileLinkHandler: ((String) -> Void)? {
         get { self[MarkdownFileLinkHandlerKey.self] }
@@ -296,10 +296,32 @@ extension EnvironmentValues {
         get { self[MarkdownLoopbackLinkHandlerKey.self] }
         set { self[MarkdownLoopbackLinkHandlerKey.self] = newValue }
     }
+    var markdownImagePreviewHandler: ((String, String) -> Void)? {
+        get { self[MarkdownImagePreviewHandlerKey.self] }
+        set { self[MarkdownImagePreviewHandlerKey.self] = newValue }
+    }
     var markdownMessageContext: MarkdownMessageContext {
         get { self[MarkdownMessageContextKey.self] }
         set { self[MarkdownMessageContextKey.self] = newValue }
     }
+}
+func makeMarkdownImagePreviewLink(url: String, alt: String) -> URL? {
+    var comps = URLComponents()
+    comps.scheme = "pebble-md-img"
+    comps.host = "open"
+    comps.queryItems = [
+        URLQueryItem(name: "url", value: url),
+        URLQueryItem(name: "alt", value: alt)
+    ]
+    return comps.url
+}
+func extractMarkdownImagePreviewLink(_ url: URL) -> (url: String, alt: String)? {
+    guard url.scheme == "pebble-md-img",
+          let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+          let rawURL = comps.queryItems?.first(where: { $0.name == "url" })?.value,
+          !rawURL.isEmpty else { return nil }
+    let alt = comps.queryItems?.first(where: { $0.name == "alt" })?.value ?? ""
+    return (rawURL, alt)
 }
 private struct HubMarkdownFileLinksModifier: ViewModifier {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; var botId: String; var currentFilePath: String? = nil

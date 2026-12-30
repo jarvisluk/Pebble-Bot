@@ -4150,6 +4150,49 @@ enum TaskStreamItem: Identifiable, Equatable {
         }
     }
 }
+extension ImageGalleryBuilder {
+    static func build(taskItems: [TaskStreamItem], fallbackName: String) -> [ImageGalleryItem] {
+        var out: [ImageGalleryItem] = []
+        for entry in taskItems {
+            let itemId: String
+            let text: String
+            let mediaList: [MessageMedia]
+            switch entry {
+            case let .user(id, t, m, _, _, _, _):
+                itemId = id; text = t; mediaList = m
+            case let .assistant(id, t, m, _):
+                itemId = id; text = t; mediaList = m
+            case .steps, .error:
+                continue
+            }
+            for (idx, m) in mediaList.enumerated() where m.isImage && !m.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                out.append(item(from: m, messageId: itemId, canForward: false, index: idx, fallbackName: fallbackName))
+            }
+            if text.contains("![") {
+                let mdImgs = extractMarkdownImages(from: text)
+                for (idx, img) in mdImgs.enumerated() {
+                    let requiresAuth = img.url.hasPrefix("/")
+                    out.append(ImageGalleryItem(
+                        id: "md:\(itemId):\(idx)",
+                        sourceKind: .markdownInline,
+                        url: img.url,
+                        thumbURL: requiresAuth ? "\(img.url)\(img.url.contains("?") ? "&" : "?")thumb=480" : nil,
+                        localData: nil,
+                        localPreviewImage: nil,
+                        fileName: deriveFileName(url: img.url, name: nil, fallback: img.alt.isEmpty ? fallbackName : img.alt),
+                        mimeType: nil,
+                        alt: img.alt.isEmpty ? nil : img.alt,
+                        requiresAuth: requiresAuth,
+                        mediaId: nil,
+                        messageId: itemId,
+                        canForward: false
+                    ))
+                }
+            }
+        }
+        return out
+    }
+}
 @MainActor final class TaskStreamItemsCache {
     static let shared = TaskStreamItemsCache()
     private struct Entry {
