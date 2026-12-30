@@ -68,7 +68,7 @@ func TestUnifiedPolicyAllowlistAndCoordinatorApprove(t *testing.T) {
 		allowed[cap] = true
 		tbMustf(t, cu.Check(cap, string(cap)), "expected computer_use to allow %s, got %v", cap)
 	}
-	tbLazyF(t, len(allowed) != 9 || !allowed[CapNodeExec] || !allowed[CapNodeFile] || !allowed[CapDesktopTakeover] || !allowed[CapSecretRequest] || !allowed[CapCardSend] || !allowed[CapVaultList] || !allowed[CapVaultUse] || !allowed[CapVaultPasskey] || !allowed[CapVaultOTP], "unexpected ComputerUseCapabilities: %+v", func() []any { return []any{ComputerUseCapabilities()} })
+	tbLazyF(t, len(allowed) != 10 || !allowed[CapNodeExec] || !allowed[CapNodeFile] || !allowed[CapDesktopTakeover] || !allowed[CapSecretRequest] || !allowed[CapCardSend] || !allowed[CapVaultList] || !allowed[CapVaultUse] || !allowed[CapVaultPasskey] || !allowed[CapVaultOTP] || !allowed[CapVaultPropose], "unexpected ComputerUseCapabilities: %+v", func() []any { return []any{ComputerUseCapabilities()} })
 	blocked := []Capability{CapBotRead, CapBotMutate, CapBotMessage, CapBotSend, CapSettingsRead, CapSettingsMutate, CapSessionRead, CapSessionMutate, CapCacheRead, CapCacheMutate, CapRoutineRead, CapRoutineMutate, CapTaskRead, CapTaskMutate, CapTaskApprove, CapMemoryRead, CapMemoryMutate, CapNodeList, CapProjectRead, CapProjectSync, CapProjectRegister, CapProjectAdmin, CapDesktopRead, CapDesktopTask, CapDesktopAdmin, CapStageOpen, CapUpdate, CapVaultAdmin}
 	for _, cap := range blocked {
 		tbFailIf(t, (cu.Check(cap, string(cap))) == nil, "expected computer_use to block %s", cap)
