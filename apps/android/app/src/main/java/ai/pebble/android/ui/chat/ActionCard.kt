@@ -285,6 +285,7 @@ fun ActionCardView(
         "task_stalled" -> store.t("cardTaskStalledTitle")
         "task_recovery_confirm" -> store.t("cardTaskRecoveryConfirmTitle")
         "task_recovery_offline" -> store.t("cardTaskRecoveryOfflineTitle")
+        "dream_global_rule" -> store.t("cardDreamGlobalRuleTitle")
         else -> card.title
     }
     val displayDescription = when (card.code) {
@@ -292,6 +293,7 @@ fun ActionCardView(
         "task_stalled" -> store.t("cardTaskStalledDesc")
         "task_recovery_confirm" -> store.t("cardTaskRecoveryConfirmDesc")
         "task_recovery_offline" -> store.t("cardTaskRecoveryOfflineDesc")
+        "dream_global_rule" -> store.t("cardDreamGlobalRuleDesc")
         else -> card.description
     }
     val explicitBadge = when (card.code) {
@@ -302,6 +304,7 @@ fun ActionCardView(
         "task_stalled" -> store.t("cardTaskStalledBadge")
         "task_recovery_confirm" -> store.t("cardTaskRecoveryConfirmBadge")
         "task_recovery_offline" -> store.t("cardTaskRecoveryOfflineBadge")
+        "dream_global_rule" -> store.t("cardDreamGlobalRuleBadge")
         else -> card.badge?.trim().takeIf { !it.isNullOrEmpty() }
     }
     val taskOrigin = card.taskAlias?.trim()?.takeIf { it.isNotEmpty() }?.let { "@$it" }
@@ -546,6 +549,9 @@ fun ActionCardView(
                                     "Progress", "Summary" -> store.t("cardFieldProgress")
                                     "Device" -> store.t("cardFieldDevice")
                                     "App" -> store.t("cardFieldApp")
+                                    "Rule" -> store.t("cardFieldRule")
+                                    "Source" -> store.t("cardFieldSource")
+                                    "Project" -> store.t("cardFieldProject")
                                     else -> field.label
                                 }
                             } else {
@@ -683,6 +689,8 @@ fun ActionCardView(
                             act.kind == "task_cancel" -> store.t("taskActionStop")
                             act.kind == "task_redispatch" -> store.t("taskActionRedispatch")
                             act.kind == "task_resume" -> store.t("taskActionResume")
+                            act.kind == "memory_revert_global" -> store.t("cardActionRevertGlobalRule")
+                            act.kind == "memory_demote_to_project" -> store.t("cardActionDemoteToProject")
                             else -> act.label
                         }
                         val btnLabel = if (isThisBusy) store.t("cardSubmitting") else resolvedLabel

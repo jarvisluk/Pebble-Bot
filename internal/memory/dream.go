@@ -15,20 +15,21 @@ type DreamPlan struct {
 	Operations []DreamOp `json:"operations"`
 }
 type DreamOp struct {
-	Action     string   `json:"action"`
-	ID         string   `json:"id,omitempty"`
-	Scope      string   `json:"scope,omitempty"`
-	BotID      string   `json:"botId,omitempty"`
-	Kind       string   `json:"kind,omitempty"`
-	Title      string   `json:"title,omitempty"`
-	Text       string   `json:"text,omitempty"`
-	Why        string   `json:"why,omitempty"`
-	Tags       []string `json:"tags,omitempty"`
-	Confidence float64  `json:"confidence,omitempty"`
-	Explicit   bool     `json:"explicit,omitempty"`
-	ValidFrom  string   `json:"validFrom,omitempty"`
-	ValidUntil string   `json:"validUntil,omitempty"`
-	Reason     string   `json:"reason,omitempty"`
+	Action          string   `json:"action"`
+	ID              string   `json:"id,omitempty"`
+	Scope           string   `json:"scope,omitempty"`
+	BotID           string   `json:"botId,omitempty"`
+	SourceProjectID string   `json:"sourceProjectId,omitempty"`
+	Kind            string   `json:"kind,omitempty"`
+	Title           string   `json:"title,omitempty"`
+	Text            string   `json:"text,omitempty"`
+	Why             string   `json:"why,omitempty"`
+	Tags            []string `json:"tags,omitempty"`
+	Confidence      float64  `json:"confidence,omitempty"`
+	Explicit        bool     `json:"explicit,omitempty"`
+	ValidFrom       string   `json:"validFrom,omitempty"`
+	ValidUntil      string   `json:"validUntil,omitempty"`
+	Reason          string   `json:"reason,omitempty"`
 }
 type DreamCompactionBlock struct {
 	ID        string
@@ -46,34 +47,49 @@ const (
 )
 
 type DreamPromptInput struct {
-	Scope, BotID                               string
+	Scope, BotID, ProjectID                    string
 	ExistingItems, CandidateItems              []Item
 	GlobalExistingItems                        []Item
 	CrossBotMemories                           []Item
+	CrossProjectLessons                        []Item
 	SharedUserMD                               string
 	BotAgentsMD                                string
 	RoutineDefinitions                         []string
 	DailyLogs, SessionExcerpts, DismissedHints []string
+	SubBotLessons, RoutineLessons              []string
 	CompactionBlocks                           []DreamCompactionBlock
 	PrivateSessions                            bool
 	MaxIndexLines                              int
 }
+type DreamAutoActivatedGlobalItem struct {
+	ID              string   `json:"id"`
+	Kind            string   `json:"kind"`
+	Title           string   `json:"title"`
+	Text            string   `json:"text"`
+	Why             string   `json:"why,omitempty"`
+	Tags            []string `json:"tags,omitempty"`
+	Confidence      float64  `json:"confidence,omitempty"`
+	SourceBotID     string   `json:"sourceBotId,omitempty"`
+	SourceProjectID string   `json:"sourceProjectId,omitempty"`
+	ActivatedAt     string   `json:"activatedAt"`
+}
 type DreamApplyResult struct {
-	Added      int      `json:"added"`
-	Updated    int      `json:"updated"`
-	Superseded int      `json:"superseded"`
-	Archived   int      `json:"archived"`
-	Reinforced int      `json:"reinforced,omitempty"`
-	Promoted   int      `json:"promoted,omitempty"`
-	Expired    int      `json:"expired,omitempty"`
-	Pruned     int      `json:"pruned,omitempty"`
-	Skipped    int      `json:"skipped"`
-	Blocked    int      `json:"blocked"`
-	DiaryPath     string   `json:"diaryPath"`
-	IndexPath     string   `json:"indexPath"`
-	IndexLines    int      `json:"indexLines"`
-	IndexDeferred bool     `json:"indexDeferred,omitempty"`
-	Warnings      []string `json:"warnings,omitempty"`
+	Added               int                            `json:"added"`
+	Updated             int                            `json:"updated"`
+	Superseded          int                            `json:"superseded"`
+	Archived            int                            `json:"archived"`
+	Reinforced          int                            `json:"reinforced,omitempty"`
+	Promoted            int                            `json:"promoted,omitempty"`
+	Expired             int                            `json:"expired,omitempty"`
+	Pruned              int                            `json:"pruned,omitempty"`
+	Skipped             int                            `json:"skipped"`
+	Blocked             int                            `json:"blocked"`
+	DiaryPath           string                         `json:"diaryPath"`
+	IndexPath           string                         `json:"indexPath"`
+	IndexLines          int                            `json:"indexLines"`
+	IndexDeferred       bool                           `json:"indexDeferred,omitempty"`
+	AutoActivatedGlobal []DreamAutoActivatedGlobalItem `json:"autoActivatedGlobal,omitempty"`
+	Warnings            []string                       `json:"warnings,omitempty"`
 }
 type DreamCursor struct {
 	LastRunAt             string `json:"lastRunAt,omitempty"`
@@ -81,6 +97,8 @@ type DreamCursor struct {
 	LastSessionID         string `json:"lastSessionId,omitempty"`
 	LastDailyDate         string `json:"lastDailyDate,omitempty"`
 	LastCompactionBlockAt string `json:"lastCompactionBlockAt,omitempty"`
+	LastTaskLessonAt      string `json:"lastTaskLessonAt,omitempty"`
+	LastRoutineLessonAt   string `json:"lastRoutineLessonAt,omitempty"`
 	RunCount              int    `json:"runCount,omitempty"`
 }
 
@@ -121,32 +139,37 @@ func BuildDreamPrompt(input DreamPromptInput) string {
 	zzIf(maxLines <= 0, func() { maxLines = zzPick(scope == ScopeGlobal, GlobalIndexMaxLines, BotIndexMaxLines) })
 	var b strings.Builder
 	b.WriteString("You are Pebble's Dream memory consolidation engine.\n")
-	b.WriteString("Consolidate recent daily working logs, session excerpts, and compaction blocks into clean, durable memory operations.\n")
+	b.WriteString("Consolidate recent daily working logs, session excerpts, compaction blocks, and filtered troubleshooting lessons into clean, durable memory operations.\n")
 	b.WriteString("Return ONLY a valid JSON object matching this exact schema (no markdown prose outside JSON):\n")
-	b.WriteString(`{"summary":"short audit summary","operations":[{"action":"ADD|UPDATE|SUPERSEDE|ARCHIVE|NOOP","id":"existing-id-if-updating","scope":"bot|global","kind":"profile|preference|rule|fact|decision|procedure|reference|episode","title":"concise title","text":"durable memory statement","why":"source or rationale","tags":["tag"],"confidence":0.8,"explicit":false,"reason":"why this op"}]}` + "\n\n")
+	b.WriteString(`{"summary":"short audit summary","operations":[{"action":"ADD|UPDATE|SUPERSEDE|ARCHIVE|NOOP","id":"existing-id-if-updating","scope":"bot|project|global","sourceProjectId":"optional-origin-project-id","kind":"profile|preference|rule|lesson|fact|decision|procedure|reference|episode","title":"concise title","text":"durable memory statement","why":"source or rationale","tags":["tag"],"confidence":0.8,"explicit":false,"reason":"why this op"}]}` + "\n\n")
 	b.WriteString("Rules:\n")
 	b.WriteString("- Target scope: " + scope)
 	zzIf(input.BotID != "", func() { b.WriteString(" (botId=" + input.BotID + ")") })
+	zzIf(input.ProjectID != "", func() { b.WriteString(" (projectId=" + input.ProjectID + ")") })
 	b.WriteString(fmt.Sprintf("; keep curated index within %d lines.\n", maxLines))
+	b.WriteString("- MEMORY-ONLY BOUNDARY: All outputs apply ONLY to Pebble memory items; NEVER propose or assume edits to USER.md, AGENTS.md, or any repository specification file.\n")
 	b.WriteString("- STRICT CROSS-LAYER DEDUPLICATION: Any rule, preference, configuration, persona instruction, or fact already covered by Existing Global Active Memories, _shared/USER.md, AGENTS.md, or Routine Definitions MUST be skipped (NOOP). NEVER duplicate them.\n")
-	b.WriteString("- HIGH SIGNAL-TO-NOISE (less is more): Prefer NOOP over noisy additions. ONLY extract genuinely NEW, durable, long-term reusable user preferences, environment facts, hard-won troubleshooting lessons/gotchas, or architectural/workflow decisions.\n")
+	b.WriteString("- HIGH SIGNAL-TO-NOISE (less is more): Prefer NOOP over noisy additions. ONLY extract genuinely NEW, durable, long-term reusable user preferences, environment facts, hard-won troubleshooting lessons/pitfalls (root causes, rework triggers, anti-recurrence guardrails), or architectural/workflow decisions.\n")
+	b.WriteString("- PITFALL & LESSON DISTILLATION: When sub-bot/Ripple runs or routine inspections expose real failures, rework, regressions, or environment traps, distill the reusable root cause and anti-recurrence rule using kind=\"lesson\" or kind=\"rule\" with tags such as [\"pitfall\",\"lesson\"]. Discard routine status chatter and one-off transient noise.\n")
 	b.WriteString("- EXCLUDE NOISE: Never store transient task activity logs, play-by-play status summaries, one-off debugging steps/commands, static procedures already written in AGENTS.md/USER.md/Routine definitions, or ephemeral chatter.\n")
 	if scope == ScopeBot {
 		if input.PrivateSessions {
 			b.WriteString("- Private sessions enabled: keep ALL operations strictly within scope=\"bot\" (never emit scope=\"global\").\n")
 		} else {
-			b.WriteString("- Global scope distillation: If a genuinely NEW cross-bot user preference, global environment fact, or global rule applies to ALL bots (and is NOT already in Global Active Memories or _shared/USER.md), emit ADD with \"scope\":\"global\" (omit botId). Otherwise use \"scope\":\"bot\" for bot-specific durable knowledge.\n")
+			b.WriteString("- Global scope distillation: If a genuinely NEW cross-project global rule/lesson or universal user preference applies to ALL bots (and is NOT already in Global Active Memories or _shared/USER.md), emit ADD with \"scope\":\"global\" (omit botId). Set confidence>=0.85 ONLY for high-confidence cross-project rules/lessons (they auto-activate immediately with a morning user notice and one-click revert/demote); include \"sourceProjectId\" when derived from a specific project.\n")
 		}
 		b.WriteString("- Deduplicate existing bot memory: If an existing non-[PINNED] Bot Active Memory is already covered by or duplicates an Existing Global Active Memory (or static USER.md/AGENTS.md rule), emit ARCHIVE for that bot item's id with a clear reason.\n")
 		b.WriteString("- UPDATE, SUPERSEDE, and ARCHIVE only target this bot's own memory IDs; Existing Global Active Memories are read-only reference.\n")
+	} else if scope == ScopeProject {
+		b.WriteString("- Project pitfall priority: Focus on repository/project-specific pitfalls, root causes, rework lessons, build/test traps, and durable conventions. Emit them with kind=\"lesson\" or kind=\"rule\" and tags like [\"pitfall\",\"lesson\"] so they auto-activate and stay pinned near the top of the project index above routine scheduling decisions.\n")
 	} else if scope == ScopeGlobal {
-		b.WriteString("- Global consolidation: Review cross-bot memories to promote genuinely universal user preferences, global environment facts, or global rules into scope=\"global\" (deduplicated against Existing Global Active Memories and _shared/USER.md). Do NOT copy bot-specific details into global scope.\n")
+		b.WriteString("- Global consolidation: Review cross-bot memories and cross-project pitfalls to promote genuinely universal user preferences, global environment facts, or cross-project anti-recurrence rules/lessons into scope=\"global\" (deduplicated against Existing Global Active Memories and _shared/USER.md). Do NOT copy single-project file paths or bot-specific details into global scope. Set confidence>=0.85 ONLY for high-confidence universal rules/lessons (they auto-activate immediately and notify the user next morning with revert/demote controls); include \"sourceProjectId\" if originally derived from a specific project.\n")
 	}
 	b.WriteString("- Exclude plaintext secrets, tokens, API keys, and private keys.\n")
 	b.WriteString("- Treat items marked [PINNED] as read-only, and skip facts already listed under Dismissed Hints.\n")
 	b.WriteString("- Avoid memory bloat: prefer UPDATE or SUPERSEDE to merge related facts, ARCHIVE obsolete/completed/duplicated items, and skip transient one-off chatter.\n")
 	b.WriteString("- Set explicit=true ONLY when the user explicitly asked to remember a fact/preference or directly corrected behavior; otherwise set explicit=false.\n")
-	b.WriteString("- Global inferred memories and global rules enter status=candidate; re-emit a matching ADD when an existing candidate is confirmed again in new sessions to reinforce/promote it.\n")
+	b.WriteString("- Low-confidence global inferences enter status=candidate; high-confidence (>=0.85) cross-project global rules/lessons and explicit global rules/preferences activate immediately.\n")
 	b.WriteString("- Emit {\"summary\":\"no durable changes\",\"operations\":[{\"action\":\"NOOP\"}]} when nothing durable is new.\n\n")
 	if userMD := truncateRunes(strings.TrimSpace(input.SharedUserMD), dreamPromptMaxUserMDRunes); userMD != "" {
 		b.WriteString("## Shared User Preferences (_shared/USER.md — Read-Only, Do Not Duplicate)\n")
@@ -188,6 +211,15 @@ func BuildDreamPrompt(input DreamPromptInput) string {
 		}
 		b.WriteByte('\n')
 	}
+	if scope == ScopeGlobal && len(input.CrossProjectLessons) > 0 {
+		b.WriteString("## Cross-Project Pitfalls & Rules (For Universal Global Consolidation)\n")
+		for _, it := range input.CrossProjectLessons {
+			projLabel := strings.TrimSpace(it.ProjectID)
+			zzIf(projLabel == "", func() { projLabel = "project" })
+			b.WriteString(fmt.Sprintf("- [project:%s] [%s] %s: %s\n", projLabel, it.Kind, it.Title, truncateRunes(strings.Join(strings.Fields(it.Text), " "), 200)))
+		}
+		b.WriteByte('\n')
+	}
 	if len(input.CandidateItems) > 0 {
 		b.WriteString("## Existing Candidate Memories (re-emit matching ADD if confirmed again)\n")
 		for _, it := range input.CandidateItems {
@@ -213,6 +245,22 @@ func BuildDreamPrompt(input DreamPromptInput) string {
 		for _, ex := range input.SessionExcerpts {
 			zzIf(strings.TrimSpace(ex) != "", func() { b.WriteString(strings.TrimSpace(ex) + "\n\n") })
 		}
+	}
+	if len(input.SubBotLessons) > 0 {
+		b.WriteString("## Sub-Bot & Ripple Troubleshooting Lessons (Filtered)\n")
+		b.WriteString("Extract only durable root causes, rework reasons, and anti-recurrence guardrails from these filtered sub-bot/Ripple records.\n")
+		for _, ex := range input.SubBotLessons {
+			zzIf(strings.TrimSpace(ex) != "", func() { b.WriteString("- " + strings.TrimSpace(ex) + "\n") })
+		}
+		b.WriteByte('\n')
+	}
+	if len(input.RoutineLessons) > 0 {
+		b.WriteString("## Routine Incident & Inspection Lessons (Filtered)\n")
+		b.WriteString("Extract only durable failure patterns, root causes, and prevention rules from these filtered routine incident records.\n")
+		for _, ex := range input.RoutineLessons {
+			zzIf(strings.TrimSpace(ex) != "", func() { b.WriteString("- " + strings.TrimSpace(ex) + "\n") })
+		}
+		b.WriteByte('\n')
 	}
 	if len(input.CompactionBlocks) > 0 {
 		b.WriteString("## Compaction Blocks (Session Milestones)\n")
@@ -384,7 +432,23 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 				if promoted {
 					dedupIdx.recordAdded(candID, opScope, opBotID, StatusActive, updatedFM.Title, op.Text)
 					res.Promoted++
-					zzIf(opScope == ScopeGlobal, func() { globalActiveTouched = true })
+					if opScope == ScopeGlobal {
+						globalActiveTouched = true
+						if isAutoNotifiableGlobalKind(updatedFM.Kind) {
+							res.AutoActivatedGlobal = append(res.AutoActivatedGlobal, DreamAutoActivatedGlobalItem{
+								ID:              candID,
+								Kind:            updatedFM.Kind,
+								Title:           updatedFM.Title,
+								Text:            strings.TrimSpace(firstNonEmpty(op.Text, updatedFM.Title)),
+								Why:             updatedFM.Why,
+								Tags:            append([]string(nil), updatedFM.Tags...),
+								Confidence:      updatedFM.Confidence,
+								SourceBotID:     strings.TrimSpace(applyCtx.SourceBotID),
+								SourceProjectID: strings.TrimSpace(firstNonEmpty(op.SourceProjectID, applyCtx.SourceProjectID)),
+								ActivatedAt:     nowISO,
+							})
+						}
+					}
 					diaryOps = append(diaryOps, fmt.Sprintf("- PROMOTE `%s` (%s/%s, %s): %s", candID, opScope, updatedFM.Kind, promoteReason, updatedFM.Title))
 					continue
 				}
@@ -417,7 +481,23 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 			}
 			dedupIdx.recordAdded(saved.Item.ID, opScope, opBotID, saved.Item.Status, saved.Item.Title, saved.Item.Text)
 			res.Added++
-			zzIf(opScope == ScopeGlobal && saved.Item.Status == StatusActive, func() { globalActiveTouched = true })
+			if opScope == ScopeGlobal && saved.Item.Status == StatusActive {
+				globalActiveTouched = true
+				if isAutoNotifiableGlobalKind(saved.Item.Kind) {
+					res.AutoActivatedGlobal = append(res.AutoActivatedGlobal, DreamAutoActivatedGlobalItem{
+						ID:              saved.Item.ID,
+						Kind:            saved.Item.Kind,
+						Title:           saved.Item.Title,
+						Text:            saved.Item.Text,
+						Why:             saved.Item.Why,
+						Tags:            append([]string(nil), saved.Item.Tags...),
+						Confidence:      saved.Item.Confidence,
+						SourceBotID:     strings.TrimSpace(applyCtx.SourceBotID),
+						SourceProjectID: strings.TrimSpace(firstNonEmpty(op.SourceProjectID, applyCtx.SourceProjectID)),
+						ActivatedAt:     nowISO,
+					})
+				}
+			}
 			diaryOps = append(diaryOps, fmt.Sprintf("- ADD `%s` (%s/%s, status=%s): %s", saved.Item.ID, opScope, saved.Item.Kind, saved.Item.Status, saved.Item.Title))
 		case DreamActionUpdate:
 			targetID := strings.TrimSpace(op.ID)
@@ -519,6 +599,23 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 				supStatus, supBy, validUntil := StatusSuperseded, created.Item.ID, nowISO
 				if _, pErr := s.Patch(ctx, targetID, PatchReq{Status: &supStatus, SupersededBy: &supBy, ValidUntil: &validUntil}); pErr != nil {
 					res.Warnings = append(res.Warnings, fmt.Sprintf("SUPERSEDE %s mark old failed: %v", targetID, pErr))
+				}
+				if existingFM.Scope == ScopeGlobal {
+					globalActiveTouched = true
+					if isAutoNotifiableGlobalKind(created.Item.Kind) {
+						res.AutoActivatedGlobal = append(res.AutoActivatedGlobal, DreamAutoActivatedGlobalItem{
+							ID:              created.Item.ID,
+							Kind:            created.Item.Kind,
+							Title:           created.Item.Title,
+							Text:            created.Item.Text,
+							Why:             created.Item.Why,
+							Tags:            append([]string(nil), created.Item.Tags...),
+							Confidence:      created.Item.Confidence,
+							SourceBotID:     strings.TrimSpace(applyCtx.SourceBotID),
+							SourceProjectID: strings.TrimSpace(firstNonEmpty(op.SourceProjectID, applyCtx.SourceProjectID)),
+							ActivatedAt:     nowISO,
+						})
+					}
 				}
 			}
 			res.Superseded++

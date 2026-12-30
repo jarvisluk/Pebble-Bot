@@ -71,6 +71,8 @@ struct ActionCardView: View {
             return (hub.t("cardTaskRecoveryConfirmBadge"), hub.t("cardTaskRecoveryConfirmTitle"), hub.t("cardTaskRecoveryConfirmDesc"), true)
         case "task_recovery_offline":
             return (hub.t("cardTaskRecoveryOfflineBadge"), hub.t("cardTaskRecoveryOfflineTitle"), hub.t("cardTaskRecoveryOfflineDesc"), true)
+        case "dream_global_rule":
+            return (hub.t("cardDreamGlobalRuleBadge"), hub.t("cardDreamGlobalRuleTitle"), hub.t("cardDreamGlobalRuleDesc"), false)
         case "takeover_progress":
             let dev = takeoverDeviceLabel
             let badge = dev.isEmpty ? hub.t("cardTakeoverBadge") : "\(hub.t("cardTakeoverBadge")) · \(dev)"
@@ -134,6 +136,8 @@ struct ActionCardView: View {
         if act.kind == "task_cancel" { return hub.t("taskActionStop") }
         if act.kind == "task_redispatch" { return hub.t("taskActionRedispatch") }
         if act.kind == "task_resume" { return hub.t("taskActionResume") }
+        if act.kind == "memory_revert_global" { return hub.t("cardActionRevertGlobalRule") }
+        if act.kind == "memory_demote_to_project" { return hub.t("cardActionDemoteToProject") }
         return lbl
     }
     private func resolvedFieldLabel(_ raw: String) -> String {
@@ -146,6 +150,9 @@ struct ActionCardView: View {
         case "Progress", "Summary": return hub.t("cardFieldProgress")
         case "Device": return hub.t("cardFieldDevice")
         case "App": return hub.t("cardFieldApp")
+        case "Rule": return hub.t("cardFieldRule")
+        case "Source": return hub.t("cardFieldSource")
+        case "Project": return hub.t("cardFieldProject")
         default: return raw
         }
     }

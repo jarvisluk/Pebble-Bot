@@ -14,6 +14,7 @@ import (
 )
 
 const memoryDreamBotID, memoryDreamRoutineID, memoryDreamJobKey = "_system", "memory_dream", "_system/memory_dream"
+const memoryDreamNoticeRoutineID, memoryDreamNoticeJobKey = "memory_dream_notice", "_system/memory_dream_notice"
 
 type dreamScheduledJob struct {
 	dailyAt  string
@@ -56,6 +57,128 @@ func (s *Scheduler) syncDreamJobLocked(memCfgEnabled bool, dailyAt string) {
 	s.wg.Add(1)
 	go s.runDreamJob(dctx, dj, initNext)
 	log.Printf("[scheduler] armed memory dream (daily at %s)", dailyAt)
+}
+func (s *Scheduler) syncDreamNoticeJobLocked(memCfgEnabled bool, noticeAt string) {
+	if strings.TrimSpace(noticeAt) == "" {
+		noticeAt = hub.DefaultDreamMorningNoticeTime
+	}
+	wantNotice := memCfgEnabled && parseDailyAt(noticeAt)
+	effTZ := s.defaultTimezone()
+	if s.dreamNoticeJob != nil && (!wantNotice || s.dreamNoticeJob.dailyAt != noticeAt || s.dreamNoticeJob.timezone != effTZ) {
+		s.dreamNoticeJob.cancel()
+		s.dreamNoticeJob = nil
+		log.Printf("[scheduler] unarmed memory dream morning notice")
+	}
+	if !wantNotice || s.dreamNoticeJob != nil {
+		return
+	}
+	dctx, cancel := context.WithCancel(s.ctx)
+	now := s.currentTime()
+	loc := s.defaultLocation()
+	today := now.In(loc).Format("2006-01-02")
+	ranToday := s.hub.HasDailyRunOnDateInLocation(memoryDreamBotID, memoryDreamNoticeRoutineID, today, loc)
+	initNext := nextDailyTimeInLocation(now, noticeAt, ranToday, loc)
+	dj := &dreamScheduledJob{dailyAt: noticeAt, timezone: effTZ, cancel: cancel, nextAt: initNext}
+	s.dreamNoticeJob = dj
+	s.wg.Add(1)
+	go s.runDreamNoticeJob(dctx, dj, initNext)
+	log.Printf("[scheduler] armed memory dream morning notice (daily at %s)", noticeAt)
+}
+func (s *Scheduler) DreamNoticeNextRunAt() time.Time {
+	s.mu.Lock()
+	dj := s.dreamNoticeJob
+	s.mu.Unlock()
+	if dj == nil {
+		return time.Time{}
+	}
+	return dj.getNext()
+}
+func (s *Scheduler) runDreamNoticeJob(ctx context.Context, dj *dreamScheduledJob, next time.Time) {
+	defer s.wg.Done()
+	loc := s.defaultLocation()
+	lastDailyDate, today := "", s.currentTime().In(loc).Format("2006-01-02")
+	zzSet(s.hub.HasDailyRunOnDateInLocation(memoryDreamBotID, memoryDreamNoticeRoutineID, today, loc), &lastDailyDate, today)
+	for {
+		if next.IsZero() {
+			return
+		}
+		dj.setNext(next)
+		firedAt, ok := sleepUntilScheduled(ctx, next, s.currentTime)
+		if !ok {
+			return
+		}
+		advanceBase := firedAt
+		zzSet(advanceBase.Before(next), &advanceBase, next)
+		lastDailyDate = advanceBase.In(loc).Format("2006-01-02")
+		scheduledAt, execCtx := next, s.rootCtx()
+		s.wg.Add(1)
+		go func(schedAt time.Time) {
+			defer s.wg.Done()
+			if _, err := s.executeMemoryDreamNotice(execCtx, schedAt); err != nil && !errors.Is(err, ErrRoutineAlreadyRunning) && !errors.Is(err, hub.ErrHubDraining) && execCtx.Err() == nil {
+				log.Printf("[scheduler] memory dream morning notice failed: %v", err)
+			}
+		}(scheduledAt)
+		now := s.currentTime()
+		zzSet(now.Before(advanceBase), &now, advanceBase)
+		curDay := now.In(loc).Format("2006-01-02")
+		ranToday := lastDailyDate == curDay || s.hub.HasDailyRunOnDateInLocation(memoryDreamBotID, memoryDreamNoticeRoutineID, curDay, loc)
+		zzSet(ranToday, &lastDailyDate, curDay)
+		next = nextDailyTimeInLocation(now, dj.dailyAt, ranToday, loc)
+	}
+}
+func (s *Scheduler) executeMemoryDreamNotice(ctx context.Context, scheduledAt time.Time) (bool, error) {
+	if s.hub.IsDraining() {
+		return false, hub.ErrHubDraining
+	}
+	if !s.tryStartRun(memoryDreamNoticeJobKey) {
+		return false, ErrRoutineAlreadyRunning
+	}
+	defer s.finishRun(memoryDreamNoticeJobKey)
+	memCfg := s.hub.MemoryConfig()
+	if !memCfg.Enabled || !memCfg.Dream.Enabled {
+		return false, nil
+	}
+	if len(s.hub.ListPendingDreamGlobalNotices()) == 0 {
+		return false, nil
+	}
+	slotAt := scheduledAt
+	if slotAt.IsZero() {
+		slotAt = s.currentTime()
+	}
+	slotKey := fmt.Sprintf("%s:%s:daily:%s", memoryDreamBotID, memoryDreamNoticeRoutineID, slotAt.In(s.defaultLocation()).Format("2006-01-02"))
+	noticeSched := config.ScheduleConfig{ID: memoryDreamNoticeRoutineID, Name: "Dream Morning Notice", DailyAt: hub.DefaultDreamMorningNoticeTime, FailoverPolicy: config.RoutineFailoverAuto}
+	if !s.shouldRunScheduled(ctx, config.BotConfig{}, noticeSched, slotKey, "daily") {
+		return false, nil
+	}
+	s.hub.RecordMeshRoutineSlotStarted(memoryDreamBotID, memoryDreamNoticeRoutineID, slotKey)
+	started := s.currentTime()
+	flushed, err := s.hub.FlushPendingDreamGlobalNotices(ctx, started)
+	finished := s.currentTime()
+	if flushed == 0 && err == nil {
+		return false, nil
+	}
+	status, errStr, recSlotKey := "ok", "", slotKey
+	if err != nil {
+		status, errStr = "error", err.Error()
+		zzSet(isCancelledError(ctx, err), &recSlotKey, "")
+	}
+	if saved, recErr := s.hub.RecordRoutineRun(state.RoutineRun{
+		BotID:       memoryDreamBotID,
+		RoutineID:   memoryDreamNoticeRoutineID,
+		RoutineName: "Dream Morning Notice",
+		Trigger:     "schedule",
+		Status:      status,
+		Delivery:    config.RoutineDeliveryNone,
+		Output:      fmt.Sprintf("Delivered %d auto-activated global rule notice(s)", flushed),
+		Error:       errStr,
+		DurationMs:  finished.Sub(started).Milliseconds(),
+		StartedAt:   started.UTC().Format(state.FixedWidthUTCFormat),
+		FinishedAt:  finished.UTC().Format(state.FixedWidthUTCFormat),
+		SlotKey:     recSlotKey,
+	}); recErr == nil {
+		s.hub.BroadcastRoutineRun(saved)
+	}
+	return flushed > 0, err
 }
 func (s *Scheduler) DreamNextRunAt() time.Time {
 	s.mu.Lock()

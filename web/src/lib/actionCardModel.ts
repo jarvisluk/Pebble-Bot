@@ -100,6 +100,14 @@ export function resolveSystemCardCopy(
         isWarn: true,
         isTakeover: false,
       };
+    case 'dream_global_rule':
+      return {
+        badge: t('cardDreamGlobalRuleBadge'),
+        title: t('cardDreamGlobalRuleTitle'),
+        description: t('cardDreamGlobalRuleDesc'),
+        isWarn: false,
+        isTakeover: false,
+      };
     default:
       return {
         badge: card.badge?.trim() || '',
@@ -125,6 +133,9 @@ export function resolveSystemFieldLabel(
     case 'Progress': case 'Summary': return t('cardFieldProgress');
     case 'Device': return t('cardFieldDevice');
     case 'App': return t('cardFieldApp');
+    case 'Rule': return t('cardFieldRule');
+    case 'Source': return t('cardFieldSource');
+    case 'Project': return t('cardFieldProject');
     default: return rawLabel;
   }
 }
@@ -140,6 +151,8 @@ export function resolveCardActionLabel(act: ChatCardAction, t: (k: string) => st
   if (act.kind === 'task_cancel') return t('taskActionStop');
   if (act.kind === 'task_redispatch') return t('taskActionRedispatch');
   if (act.kind === 'task_resume') return t('taskActionResume');
+  if (act.kind === 'memory_revert_global') return t('cardActionRevertGlobalRule');
+  if (act.kind === 'memory_demote_to_project') return t('cardActionDemoteToProject');
   return lbl;
 }
 

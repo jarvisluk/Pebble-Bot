@@ -310,14 +310,27 @@ func (s *HTTPServer) handleMemoryStatus(w http.ResponseWriter, r *http.Request) 
 }
 func (s *HTTPServer) handleMemoryDream(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		BotID string `json:"botId,omitempty"`
-		Force *bool  `json:"force,omitempty"`
+		BotID           string `json:"botId,omitempty"`
+		ProjectID       string `json:"projectId,omitempty"`
+		Force           *bool  `json:"force,omitempty"`
+		Days            int    `json:"days,omitempty"`
+		ClearCandidates bool   `json:"clearCandidates,omitempty"`
+		FlushNotices    bool   `json:"flushNotices,omitempty"`
+		DryRun          bool   `json:"dryRun,omitempty"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body)
 	force := true
 	zzIf(body.Force != nil, func() { force = *body.Force })
-	results, err, disconnected := runDetachedWithTimeout(s.hub, r.Context(), s.hub.TurnContext(), 5*time.Minute, func(ctx context.Context) ([]hub.DreamRunResult, error) {
-		return s.hub.RunMemoryDream(ctx, body.BotID, force)
+	report, err, disconnected := runDetachedWithTimeout(s.hub, r.Context(), s.hub.TurnContext(), 10*time.Minute, func(ctx context.Context) (*hub.DreamRunReport, error) {
+		return s.hub.RunMemoryDreamWithOptions(ctx, hub.DreamRunOptions{
+			BotID:           body.BotID,
+			ProjectID:       body.ProjectID,
+			Force:           force,
+			LookbackDays:    body.Days,
+			ClearCandidates: body.ClearCandidates,
+			FlushNoticesNow: body.FlushNotices,
+			DryRun:          body.DryRun,
+		})
 	})
 	if disconnected {
 		return
@@ -326,7 +339,26 @@ func (s *HTTPServer) handleMemoryDream(w http.ResponseWriter, r *http.Request) {
 		writeMemoryErr(w, err)
 		return
 	}
+	if !body.DryRun {
+		s.invalidateManifestAndTriggerFileSync()
+	}
+	results := report.Results
 	resp := map[string]any{"ok": true, "results": results}
+	if report.DryRun {
+		resp["dryRun"] = true
+	}
+	if report.Preview != nil {
+		resp["preview"] = report.Preview
+	}
+	if report.CandidateCleanup != nil {
+		resp["candidateCleanup"] = report.CandidateCleanup
+	}
+	if report.NoticesQueued > 0 {
+		resp["noticesQueued"] = report.NoticesQueued
+	}
+	if report.NoticesFlushed > 0 {
+		resp["noticesFlushed"] = report.NoticesFlushed
+	}
 	if len(results) == 1 {
 		resp["botId"], resp["path"], resp["summary"] = results[0].BotID, results[0].DiaryPath, results[0].Summary
 		zzIf(results[0].Error != "", func() { resp["error"] = results[0].Error })

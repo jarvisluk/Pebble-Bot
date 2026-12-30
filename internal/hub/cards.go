@@ -503,6 +503,7 @@ type ChatCardRespondResult struct {
 	WokeTask        bool              `json:"wokeTask,omitempty"`
 	MutatedBots     bool              `json:"mutatedBots,omitempty"`
 	MutatedSettings bool              `json:"mutatedSettings,omitempty"`
+	MutatedMemory   bool              `json:"mutatedMemory,omitempty"`
 }
 
 func newCardID() string {
@@ -620,7 +621,8 @@ func normalizeCardActionKind(raw string) (string, error) {
 	}
 	switch kind {
 	case "confirm", "dismiss", "apply_settings", "set_desktop_worker", "update_bot_model", "set_default_models",
-		"task_keep_waiting", "task_cancel", "task_redispatch", "task_resume":
+		"task_keep_waiting", "task_cancel", "task_redispatch", "task_resume",
+		"memory_revert_global", "memory_demote_to_project":
 		return kind, nil
 	default:
 		return "", fmt.Errorf("invalid card action kind %q", raw)
@@ -662,6 +664,23 @@ func (h *Hub) validateCardPayloadSyntax(defaultBotID, actionKind string, payload
 		if requireFull {
 			if tid, _ := cardPayloadString(payload, "taskId", "task_id"); tid == "" {
 				return fmt.Errorf("%s requires taskId", actionKind)
+			}
+		}
+		return nil
+	case "memory_revert_global":
+		if requireFull {
+			if mid, _ := cardPayloadString(payload, "memoryId", "memory_id"); mid == "" {
+				return fmt.Errorf("%s requires memoryId", actionKind)
+			}
+		}
+		return nil
+	case "memory_demote_to_project":
+		if requireFull {
+			if mid, _ := cardPayloadString(payload, "memoryId", "memory_id"); mid == "" {
+				return fmt.Errorf("%s requires memoryId", actionKind)
+			}
+			if pid, _ := cardPayloadString(payload, "projectId", "project_id"); pid == "" {
+				return fmt.Errorf("%s requires projectId", actionKind)
 			}
 		}
 		return nil
@@ -1006,6 +1025,33 @@ func (h *Hub) executeCardAction(ctx context.Context, botID, cardCode string, act
 			return state.ChatCardStatusFailed, "", err
 		}
 		return state.ChatCardStatusConfirmed, "Resumed", nil
+	case "memory_revert_global":
+		mid, _ := cardPayloadString(payload, "memoryId", "memory_id")
+		if mid == "" {
+			return state.ChatCardStatusFailed, "", fmt.Errorf("memoryId is required")
+		}
+		_, title, err := h.RevertGlobalMemoryRule(ctx, mid, "")
+		if err != nil {
+			return state.ChatCardStatusFailed, "", err
+		}
+		if title != "" {
+			return state.ChatCardStatusConfirmed, "Reverted: " + title, nil
+		}
+		return state.ChatCardStatusConfirmed, "Reverted", nil
+	case "memory_demote_to_project":
+		mid, _ := cardPayloadString(payload, "memoryId", "memory_id")
+		pid, _ := cardPayloadString(payload, "projectId", "project_id")
+		if mid == "" || pid == "" {
+			return state.ChatCardStatusFailed, "", fmt.Errorf("memoryId and projectId are required")
+		}
+		moved, err := h.DemoteGlobalMemoryToProject(ctx, mid, pid)
+		if err != nil {
+			return state.ChatCardStatusFailed, "", err
+		}
+		if moved != nil && moved.Title != "" {
+			return state.ChatCardStatusConfirmed, fmt.Sprintf("Moved to %s: %s", pid, moved.Title), nil
+		}
+		return state.ChatCardStatusConfirmed, "Moved to " + pid, nil
 	case "takeover_resolve":
 		tid, _ := cardPayloadString(payload, "takeoverId", "takeover_id", "id")
 		if tid == "" {
@@ -1276,7 +1322,7 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 	}
 	var nextStatus, summary string
 	var execErr error
-	var mutatedBots, mutatedSettings bool
+	var mutatedBots, mutatedSettings, mutatedMemory bool
 	if matchedAction.Kind == "apply_settings" {
 		var updatedSettings []state.ChatCardSetting
 		if updatedSettings, summary, mutatedBots, mutatedSettings, execErr = h.applyCardSettings(ctx, msg.BotID, card.Settings, req.Values); execErr != nil {
@@ -1296,6 +1342,8 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 			case "update_defaults":
 				mutatedBots = true
 				mutatedSettings = true
+			case "memory_revert_global", "memory_demote_to_project":
+				mutatedMemory = true
 			}
 		}
 	}
@@ -1357,6 +1405,7 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 		WokeTask:        wokeTask,
 		MutatedBots:     mutatedBots,
 		MutatedSettings: mutatedSettings,
+		MutatedMemory:   mutatedMemory,
 	}, nil
 }
 

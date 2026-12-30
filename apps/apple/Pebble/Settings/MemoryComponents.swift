@@ -1,6 +1,6 @@
 import SwiftUI
 enum MemoryKindConstants {
-    static let all = ["fact", "preference", "rule", "decision", "reference", "profile", "procedure", "episode"]
+    static let all = ["fact", "preference", "rule", "lesson", "decision", "reference", "profile", "procedure", "episode"]
     static func parseTags(_ raw: String) -> [String] {
         guard !raw.isEmpty else { return [] }
         var out: [String] = []

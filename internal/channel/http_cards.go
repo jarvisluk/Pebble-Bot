@@ -34,6 +34,13 @@ func (s *HTTPServer) handleBotCardCreate(w http.ResponseWriter, r *http.Request)
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "sub-bots can only send interactive confirm/choice cards"})
 			return
 		}
+		for _, act := range req.Actions {
+			ak := strings.ToLower(strings.TrimSpace(act.Kind))
+			if ak == "memory_revert_global" || ak == "memory_demote_to_project" {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "sub-bots cannot create memory mutation cards"})
+				return
+			}
+		}
 	}
 	if isComputerUse {
 		if len(req.Settings) > 0 || strings.EqualFold(strings.TrimSpace(req.Kind), "settings") {
@@ -90,6 +97,9 @@ func (s *HTTPServer) handleCardRespond(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
+	}
+	if res != nil && res.MutatedMemory {
+		s.invalidateManifestAndTriggerFileSync()
 	}
 	writeJSON(w, http.StatusOK, res)
 }

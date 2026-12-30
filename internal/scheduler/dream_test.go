@@ -71,4 +71,38 @@ func TestSchedulerDreamTimerSyncAndFailover(t *testing.T) {
 	if next := s.DreamNextRunAt(); !next.IsZero() {
 		t.Fatalf("expected Dream timer unarmed when disabled, got %v", next)
 	}
+	if nextNotice := s.DreamNoticeNextRunAt(); !nextNotice.IsZero() {
+		t.Fatalf("expected Dream morning notice timer unarmed when disabled, got %v", nextNotice)
+	}
+}
+
+func TestSchedulerDreamMorningNoticeScheduleAndSilenceWhenEmpty(t *testing.T) {
+	t.Parallel()
+	h := newTestFailoverHub(t, "primary", 60)
+	s := New(h)
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 30, 0, 30, 0, 0, time.UTC) // 08:30 Asia/Taipei
+	s.nowFn = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		s.Wait()
+	}()
+	h.SetOnSchedulesChanged(s.Sync)
+	s.Start(ctx)
+
+	nextNotice := s.DreamNoticeNextRunAt()
+	if nextNotice.IsZero() || nextNotice.In(time.Local).Format("15:04") != hub.DefaultDreamMorningNoticeTime {
+		t.Fatalf("expected Dream morning notice armed at %s, got %v", hub.DefaultDreamMorningNoticeTime, nextNotice)
+	}
+
+	// With no pending auto-activated global rules, morning notice execution must stay silent (ran=false, err=nil).
+	ran, err := s.executeMemoryDreamNotice(ctx, now)
+	if err != nil || ran {
+		t.Fatalf("expected silent no-op when no pending notices, got ran=%v err=%v", ran, err)
+	}
 }
