@@ -1,7 +1,6 @@
 package hub
 
 import (
-	"bot-hub/internal/config"
 	"bot-hub/internal/memory"
 	"bot-hub/internal/state"
 	"cmp"
@@ -305,37 +304,41 @@ func (h *Hub) SearchMessages(callerBotID string, restrictedDevice bool, opts sta
 	callerBotID = strings.TrimSpace(callerBotID)
 	botFilter := strings.TrimSpace(opts.BotID)
 
-	h.lanesMu.RLock()
-	visibleActive := make([]string, 0, len(h.order))
-	activeSet := make(map[string]config.BotConfig, len(h.order))
-	for _, id := range h.order {
-		lane := h.lanes[id]
-		if lane == nil {
-			continue
-		}
-		b := lane.bot
-		activeSet[id] = b
-		if restrictedDevice && b.PrivateSessions {
-			continue
-		}
-		if callerBotID != "" && id != callerBotID && b.PrivateSessions {
-			continue
-		}
-		visibleActive = append(visibleActive, id)
-	}
-	h.lanesMu.RUnlock()
-
 	if botFilter != "" && botFilter != "*" {
-		b, active := activeSet[botFilter]
+		h.lanesMu.RLock()
+		lane := h.lanes[botFilter]
+		var active, isPrivate bool
+		if lane != nil {
+			active = true
+			isPrivate = lane.bot.PrivateSessions
+		}
+		h.lanesMu.RUnlock()
 		if !active {
 			return &state.HistorySearchResult{Query: queryTrimmed, Hits: []state.HistoryHit{}}, nil
 		}
-		if (restrictedDevice && b.PrivateSessions) || (callerBotID != "" && botFilter != callerBotID && b.PrivateSessions) {
+		if (restrictedDevice && isPrivate) || (callerBotID != "" && botFilter != callerBotID && isPrivate) {
 			return nil, fmt.Errorf("%w: bot %q sessions are private", ErrForbidden, botFilter)
 		}
 		opts.BotID = botFilter
 		opts.AllowedBotIDs = nil
 	} else {
+		h.lanesMu.RLock()
+		visibleActive := make([]string, 0, len(h.order))
+		for _, id := range h.order {
+			lane := h.lanes[id]
+			if lane == nil {
+				continue
+			}
+			isPrivate := lane.bot.PrivateSessions
+			if restrictedDevice && isPrivate {
+				continue
+			}
+			if callerBotID != "" && id != callerBotID && isPrivate {
+				continue
+			}
+			visibleActive = append(visibleActive, id)
+		}
+		h.lanesMu.RUnlock()
 		if len(visibleActive) == 0 {
 			return &state.HistorySearchResult{Query: queryTrimmed, Hits: []state.HistoryHit{}}, nil
 		}

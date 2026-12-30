@@ -381,6 +381,99 @@ func (s *remotePendingStore[T]) mergeLocked(localItems []T, botID string, now ti
 	return merged, added
 }
 
+func (s *remotePendingStore[T]) hasAnyLocked() bool {
+	return len(s.byOrigin) > 0
+}
+
+func (s *remotePendingStore[T]) countLocked(localCount int, localIDs map[string]struct{}, now time.Time, spec remotePendingSpec[T]) int {
+	if len(s.byOrigin) == 0 {
+		return localCount
+	}
+	var seen map[string]struct{}
+	count := localCount
+	for _, entry := range s.byOrigin {
+		if entry == nil || now.After(entry.expiresAt) {
+			continue
+		}
+		for _, it := range entry.items {
+			id := spec.itemID(it)
+			if id != "" {
+				if seen == nil {
+					seen = make(map[string]struct{}, len(localIDs)+len(entry.items))
+					for lid := range localIDs {
+						seen[lid] = struct{}{}
+					}
+				}
+				if _, dup := seen[id]; dup {
+					continue
+				}
+				seen[id] = struct{}{}
+			}
+			count++
+		}
+	}
+	return count
+}
+
+func (h *Hub) hasRemotePendingApprovals() bool {
+	if h == nil {
+		return false
+	}
+	h.remoteLiveMu.RLock()
+	has := h.remoteLiveApprovals.hasAnyLocked()
+	h.remoteLiveMu.RUnlock()
+	return has
+}
+
+func (h *Hub) hasRemotePendingQuestions() bool {
+	if h == nil {
+		return false
+	}
+	h.remoteLiveMu.RLock()
+	has := h.remoteLiveQuestions.hasAnyLocked()
+	h.remoteLiveMu.RUnlock()
+	return has
+}
+
+func (h *Hub) hasRemotePendingSecrets() bool {
+	if h == nil {
+		return false
+	}
+	h.remoteLiveMu.RLock()
+	has := h.remoteLiveSecrets.hasAnyLocked()
+	h.remoteLiveMu.RUnlock()
+	return has
+}
+
+func (h *Hub) countTakeovers() int {
+	if h == nil {
+		return 0
+	}
+	var localItems []desktop.TakeoverRequest
+	if h.desktop != nil {
+		localItems = h.desktop.ListTakeovers()
+	}
+	now := h.now()
+	h.remoteLiveMu.RLock()
+	if !h.remoteLiveTakeovers.hasAnyLocked() {
+		h.remoteLiveMu.RUnlock()
+		return len(localItems)
+	}
+	spec := h.takeoverPendingSpecForHub()
+	var localIDs map[string]struct{}
+	if len(localItems) > 0 {
+		localIDs = make(map[string]struct{}, len(localItems))
+		for _, it := range localItems {
+			if id := spec.itemID(it); id != "" {
+				localIDs[id] = struct{}{}
+			}
+		}
+	}
+	n := h.remoteLiveTakeovers.countLocked(len(localItems), localIDs, now, spec)
+	h.remoteLiveMu.RUnlock()
+	return n
+}
+
 func sortPendingMerged[T any](merged []T, spec remotePendingSpec[T]) {
 	if len(merged) <= 1 {
 		return

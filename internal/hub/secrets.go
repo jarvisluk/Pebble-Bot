@@ -462,6 +462,31 @@ func (h *Hub) ListSecrets(botID string) []PendingSecretRequest {
 	h.secretsMu.Unlock()
 	return h.mergeRemoteSecrets(localItems, botID)
 }
+func (h *Hub) countSecrets() int {
+	if !h.hasRemotePendingSecrets() {
+		h.secretsMu.Lock()
+		n := len(h.secrets)
+		h.secretsMu.Unlock()
+		return n
+	}
+	h.secretsMu.Lock()
+	localCount := len(h.secrets)
+	var localIDs map[string]struct{}
+	if localCount > 0 {
+		localIDs = make(map[string]struct{}, localCount)
+		for _, entry := range h.secrets {
+			if id := entry.item.ID; id != "" {
+				localIDs[id] = struct{}{}
+			}
+		}
+	}
+	h.secretsMu.Unlock()
+	now := h.now()
+	h.remoteLiveMu.RLock()
+	n := h.remoteLiveSecrets.countLocked(localCount, localIDs, now, secretPendingSpec)
+	h.remoteLiveMu.RUnlock()
+	return n
+}
 func (h *Hub) SnapshotActiveLocalSecrets() []PendingSecretRequest {
 	if h == nil {
 		return nil

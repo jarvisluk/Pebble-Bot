@@ -353,6 +353,13 @@ func AppendEventPayloadFast(dst []byte, payload any) ([]byte, bool) {
 			return append(dst, "null"...), true
 		}
 		return appendSettingsChangedPayloadJSON(dst, p), true
+	case BotReadPayload:
+		return appendBotReadPayloadJSON(dst, &p), true
+	case *BotReadPayload:
+		if p == nil {
+			return append(dst, "null"...), true
+		}
+		return appendBotReadPayloadJSON(dst, p), true
 	case EventJSONAppender:
 		if p == nil {
 			return append(dst, "null"...), true
@@ -373,6 +380,29 @@ func AppendEventPayloadFast(dst []byte, payload any) ([]byte, bool) {
 
 // MarshalEventPayloadJSON encodes payload to a fresh byte slice, bypassing
 // encoding/json reflection for strongly-typed hub event payloads.
+func appendBotReadPayloadJSON(dst []byte, p *BotReadPayload) []byte {
+	dst = append(dst, `{"botId":`...)
+	dst = appendJSONStringSSE(dst, p.BotID)
+	if p.LastReadAt != "" {
+		dst = append(dst, `,"lastReadAt":`...)
+		dst = appendJSONStringSSE(dst, p.LastReadAt)
+	}
+	if p.LastReadMsgID != "" {
+		dst = append(dst, `,"lastReadMsgId":`...)
+		dst = appendJSONStringSSE(dst, p.LastReadMsgID)
+	}
+	if p.FirstUnreadMsgID != "" {
+		dst = append(dst, `,"firstUnreadMsgId":`...)
+		dst = appendJSONStringSSE(dst, p.FirstUnreadMsgID)
+	}
+	dst = append(dst, `,"unreadCount":`...)
+	dst = strconv.AppendInt(dst, int64(p.UnreadCount), 10)
+	if p.ManualUnread {
+		dst = append(dst, `,"manualUnread":true`...)
+	}
+	return append(dst, '}')
+}
+
 func MarshalEventPayloadJSON(payload any) ([]byte, error) {
 	bp := sseSuffixBufPool.Get().(*[]byte)
 	if out, ok := AppendEventPayloadFast((*bp)[:0], payload); ok {

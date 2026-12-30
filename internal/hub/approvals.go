@@ -119,6 +119,31 @@ func (h *Hub) ListQuestions(botID string) []PendingQuestion {
 	h.questionsMu.Unlock()
 	return h.mergeRemoteQuestions(localItems, botID)
 }
+func (h *Hub) countQuestions() int {
+	if !h.hasRemotePendingQuestions() {
+		h.questionsMu.Lock()
+		n := len(h.questions)
+		h.questionsMu.Unlock()
+		return n
+	}
+	h.questionsMu.Lock()
+	localCount := len(h.questions)
+	var localIDs map[string]struct{}
+	if localCount > 0 {
+		localIDs = make(map[string]struct{}, localCount)
+		for _, entry := range h.questions {
+			if id := entry.item.ID; id != "" {
+				localIDs[id] = struct{}{}
+			}
+		}
+	}
+	h.questionsMu.Unlock()
+	now := h.now()
+	h.remoteLiveMu.RLock()
+	n := h.remoteLiveQuestions.countLocked(localCount, localIDs, now, questionPendingSpec)
+	h.remoteLiveMu.RUnlock()
+	return n
+}
 func (h *Hub) SnapshotActiveLocalQuestions() []PendingQuestion {
 	if h == nil {
 		return nil
@@ -307,6 +332,31 @@ func (h *Hub) ListApprovals(botID string) []PendingApproval {
 	localItems := h.listApprovalsLocked(botID)
 	h.approvalsMu.Unlock()
 	return h.mergeRemoteApprovals(localItems, botID)
+}
+func (h *Hub) countApprovals() int {
+	if !h.hasRemotePendingApprovals() {
+		h.approvalsMu.Lock()
+		n := len(h.approvals)
+		h.approvalsMu.Unlock()
+		return n
+	}
+	h.approvalsMu.Lock()
+	localCount := len(h.approvals)
+	var localIDs map[string]struct{}
+	if localCount > 0 {
+		localIDs = make(map[string]struct{}, localCount)
+		for _, entry := range h.approvals {
+			if id := entry.item.ID; id != "" {
+				localIDs[id] = struct{}{}
+			}
+		}
+	}
+	h.approvalsMu.Unlock()
+	now := h.now()
+	h.remoteLiveMu.RLock()
+	n := h.remoteLiveApprovals.countLocked(localCount, localIDs, now, approvalPendingSpec)
+	h.remoteLiveMu.RUnlock()
+	return n
 }
 func (h *Hub) SnapshotActiveLocalApprovals() []PendingApproval {
 	if h == nil {

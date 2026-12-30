@@ -189,8 +189,14 @@ func (h *Hub) TotalUnreadBadgeCount() int {
 	}
 	total := 0
 	if h.store != nil {
+		var stackBotIDs [16]string
 		h.lanesMu.RLock()
-		botIDs := make([]string, len(h.order))
+		var botIDs []string
+		if len(h.order) <= len(stackBotIDs) {
+			botIDs = stackBotIDs[:len(h.order)]
+		} else {
+			botIDs = make([]string, len(h.order))
+		}
 		copy(botIDs, h.order)
 		h.lanesMu.RUnlock()
 		for _, botID := range botIDs {
@@ -205,10 +211,10 @@ func (h *Hub) TotalUnreadBadgeCount() int {
 			}
 		}
 	}
-	total += len(h.ListTakeovers())
-	total += len(h.ListApprovals(""))
-	total += len(h.ListQuestions(""))
-	total += len(h.ListSecrets(""))
+	total += h.countTakeovers()
+	total += h.countApprovals()
+	total += h.countQuestions()
+	total += h.countSecrets()
 	if total < 1 {
 		return 1
 	}
