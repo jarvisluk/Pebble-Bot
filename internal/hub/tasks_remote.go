@@ -534,13 +534,7 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 			tracker.EvictTask(task.ID)
 		}
 	}
-	turnCtx, pauseGroup := harness.WithTurnTimeoutPauseGroup(ctx)
-	var turnCancel context.CancelFunc
-	if req.TimeoutSec > 0 && (permMode == config.PermissionModeAuto || task.Kind == state.TaskKindRoutine) {
-		turnCtx, turnCancel = harness.NewPausableTimeout(turnCtx, time.Duration(req.TimeoutSec)*time.Second)
-	} else {
-		turnCtx, turnCancel = context.WithCancel(turnCtx)
-	}
+	turnCtx, pauseGroup, turnCancel := prepareTaskTurnTimeout(ctx, req.TimeoutSec, permMode, task.Kind)
 	defer turnCancel()
 	activeRun := h.lookupTaskRun(task.ID)
 	if activeRun != nil {
@@ -631,6 +625,7 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 	remoteBot.Env = nil
 	remoteBot.SetupCommand = ""
 	rawOnText := func(chunk string) {
+		harness.TouchTurnTimeout(turnCtx)
 		bridge.markStartedOnNode()
 		if progressTracker != nil {
 			progressTracker.onText(chunk)
@@ -665,6 +660,7 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 			}
 		},
 		OnToolUse: func(toolName string) {
+			harness.TouchTurnTimeout(turnCtx)
 			bridge.markStartedOnNode()
 			if progressTracker != nil {
 				progressTracker.onTool(toolName)
@@ -677,7 +673,25 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 				req.OnToolUse(toolName)
 			}
 		},
+		OnToolState: func(openCount int, activeTool string) {
+			harness.TouchTurnTimeout(turnCtx)
+			bridge.markStartedOnNode()
+			h.recordTaskToolState(task.ID, openCount, normalizeHubToolName(activeTool))
+		},
+		OnHeartbeat: func() {
+			h.recordTaskHeartbeat(task.ID)
+		},
+		OnReconnectState: func(reconnecting bool, attempt int, rerr error) {
+			if reconnecting {
+				log.Printf("[tasks] remote mesh stream reconnecting task=%s device=%s attempt=%d err=%v", task.ID, brainNodeID, attempt, rerr)
+			} else {
+				harness.TouchTurnTimeout(turnCtx)
+				log.Printf("[tasks] remote mesh stream reattach settled task=%s device=%s attempts=%d err=%v", task.ID, brainNodeID, attempt, rerr)
+			}
+			h.recordTaskReconnectState(task.ID, reconnecting, attempt)
+		},
 		OnUsage: func(usedTokens, windowTokens int) {
+			harness.TouchTurnTimeout(turnCtx)
 			bridge.markStartedOnNode()
 			h.emitTaskLiveUsage(task.ID, usedTokens, windowTokens)
 		},
@@ -1007,49 +1021,28 @@ func (h *Hub) recordTaskPermissionClamp(task *state.BotTask, dispatchSeq int64, 
 }
 
 func (h *Hub) settleOrphanedRemoteTask(taskID, errMsg string) {
-	if h.store == nil {
-		return
-	}
-	h.tasksMu.Lock()
-	if h.activeTaskRunLocked(taskID) != nil {
-		h.tasksMu.Unlock()
+	if h == nil || h.store == nil {
 		return
 	}
 	t, ok, err := h.store.GetBotTaskFresh(taskID)
 	if err != nil || !ok || state.IsTaskTerminalStatus(t.Status) {
-		h.tasksMu.Unlock()
 		return
 	}
-	t.Status, t.Error = state.TaskStatusFailed, errMsg
+	var recState, recSummary string
 	if errMsg == "remote device offline" {
-		t.RecoveryState = state.TaskRecoveryDeviceOffline
-		if t.RecoverySummary == "" {
-			t.RecoverySummary = buildTaskRecoverySummary(t, nil, "")
+		recState = state.TaskRecoveryDeviceOffline
+		if strings.TrimSpace(t.RecoverySummary) == "" {
+			recSummary = buildTaskRecoverySummary(t, nil, "")
 		}
 	}
-	if t.FinishedAt == "" {
-		t.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	}
-	updated, uErr := h.store.UpdateBotTaskFenced(t, t.DispatchSeq)
-	h.tasksMu.Unlock()
-	if uErr != nil || !updated {
-		if uErr == nil && !updated {
-			if cur2, ok2, _ := h.store.GetBotTaskFresh(t.ID); ok2 && !state.IsTaskTerminalStatus(cur2.Status) && cur2.DispatchSeq > t.DispatchSeq {
-				h.recordFencedTask(t.ID, cur2.DispatchSeq)
-			}
-		}
-		log.Printf("[tasks] fenced out settling orphaned remote task=%s dispatchSeq=%d err=%v", t.ID, t.DispatchSeq, uErr)
-		return
-	}
-	_, _ = h.store.AppendBotTaskEvent(t.ID, t.BotID, state.TaskEventError, map[string]any{"error": errMsg})
-	_, _ = h.store.AppendBotTaskEvent(t.ID, t.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusFailed, "error": errMsg, "recoveryState": t.RecoveryState})
-	h.hydrateTaskLiveState(&t)
-	h.broadcast(Event{Type: "task_completed", BotID: t.BotID, Payload: t})
-	if t.RippleID != "" {
-		h.broadcastRippleUpdated(t.RippleID)
-		h.notifyRippleWorkerFailed(t, errMsg)
-	}
-	h.deliverTaskOutcomeOnce(nil, t, 0, false)
-	h.notifyTaskWaiters(t.ID)
-	h.removeRemoteBridge(t.ID)
+	h.settleTaskFailureFenced(&t, taskFailureSettleOpts{
+		errMsg:             errMsg,
+		cardSummary:        "Remote task ended",
+		recoveryState:      recState,
+		recoverySummary:    recSummary,
+		dispatchSeq:        t.DispatchSeq,
+		requireNoActiveRun: true,
+		notifyRippleFailed: true,
+		notifyWaiters:      true,
+	})
 }

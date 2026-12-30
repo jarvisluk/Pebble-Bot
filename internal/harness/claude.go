@@ -869,6 +869,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	partial := &TurnResult{BotID: bot.ID, SessionID: opts.SessionID, Provider: claudeProviderFromEnvWithWorkspace(bot.Workspace, opts.ExtraEnv, bot.Env), Model: strings.TrimSpace(bot.Model)}
 	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
 	timing := newTurnTimingTracker(started)
+	timing.setOnToolState(opts.OnToolState)
 	var runtimeModel string
 	var texts, stepOrder []string
 	stepUsages, sawToolUse := make(map[string]StepUsage), false
@@ -1251,7 +1252,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						} else {
 							streamedToolNames[name]++
 						}
-						timing.onToolStart(id)
+						timing.onToolStartNamed(id, name)
 						if partial.Tools = append(partial.Tools, name); opts.OnToolUse != nil {
 							opts.OnToolUse(name)
 						}
@@ -1376,7 +1377,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 							streamedToolNames[name]--
 							continue
 						}
-						timing.onToolStart(id)
+						timing.onToolStartNamed(id, name)
 						if partial.Tools = append(partial.Tools, name); opts.OnToolUse != nil {
 							opts.OnToolUse(name)
 						}

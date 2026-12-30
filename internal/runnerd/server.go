@@ -656,7 +656,7 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 	turnCtx, pauseGroup := harness.WithTurnTimeoutPauseGroup(baseCtx)
 	var timeoutCancel context.CancelFunc
 	if opts.TimeoutSec > 0 {
-		turnCtx, timeoutCancel = harness.NewPausableTimeout(turnCtx, time.Duration(opts.TimeoutSec)*time.Second)
+		turnCtx, timeoutCancel = harness.NewTurnTimeout(turnCtx, opts.TimeoutSec)
 	}
 	run.mu.Lock()
 	run.cancel = cancelCause
@@ -737,7 +737,10 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 	}
 	hOpts := harness.RunOptions{
 		Bot: opts.Bot, Prompt: opts.Prompt, Attachments: opts.Attachments, SessionID: opts.SessionID, Ephemeral: opts.Ephemeral, NoPool: opts.NoPool, ProbeMode: opts.ProbeMode, TextOnly: opts.TextOnly, SkipWorkspaceWrites: opts.SkipWorkspaceWrites, WorkspaceSandbox: opts.WorkspaceSandbox, ReadOnlyPaths: opts.ReadOnlyPaths, PermissionMode: opts.PermissionMode, PlatformInstructionsPath: opts.PlatformInstructionsPath, ConfigWorkspace: opts.ConfigWorkspace, SystemPromptAppend: opts.SystemPromptAppend, MCPCommand: opts.MCPCommand, MCPEnv: opts.MCPEnv, ExtraEnv: opts.ExtraEnv, ContextWindowTokens: opts.ContextWindowTokens, AutoCompactThresholdPct: opts.AutoCompactThresholdPct, SteerCh: steerCh,
-		OnText: func(chunk string) { chunkBatcher.append(FrameText, chunk) },
+		OnText: func(chunk string) {
+			harness.TouchTurnTimeout(turnCtx)
+			chunkBatcher.append(FrameText, chunk)
+		},
 		OnTextBreak: func() {
 			chunkBatcher.Flush()
 			run.mu.Lock()
@@ -745,18 +748,30 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 			run.mu.Unlock()
 			run.signal()
 		},
-		OnThought: func(chunk string) { chunkBatcher.append(FrameThought, chunk) },
+		OnThought: func(chunk string) {
+			harness.TouchTurnTimeout(turnCtx)
+			chunkBatcher.append(FrameThought, chunk)
+		},
 		OnToolUse: func(toolName string) {
 			if toolName == "" {
 				return
 			}
+			harness.TouchTurnTimeout(turnCtx)
 			chunkBatcher.Flush()
 			run.mu.Lock()
 			run.appendEventLocked(Frame{Kind: FrameToolUse, ToolName: toolName})
 			run.mu.Unlock()
 			run.signal()
 		},
+		OnToolState: func(openCount int, activeTool string) {
+			harness.TouchTurnTimeout(turnCtx)
+			run.mu.Lock()
+			run.appendEventLocked(Frame{Kind: FrameToolState, OpenTools: openCount, ToolName: activeTool})
+			run.mu.Unlock()
+			run.signal()
+		},
 		OnPlan: func(plan harness.PlanProgress) {
+			harness.TouchTurnTimeout(turnCtx)
 			chunkBatcher.Flush()
 			cp := plan
 			run.mu.Lock()
@@ -768,6 +783,7 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 			if usedTokens <= 0 {
 				return
 			}
+			harness.TouchTurnTimeout(turnCtx)
 			run.mu.Lock()
 			run.appendEventLocked(Frame{Kind: FrameUsage, ContextTokens: usedTokens, ContextWindowTokens: windowTokens})
 			run.mu.Unlock()

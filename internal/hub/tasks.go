@@ -139,6 +139,11 @@ type activeTaskRun struct {
 	liveContextWindowTokens       int
 	lastUsageEmit                 time.Time
 	lastProgressAt                time.Time
+	lastHeartbeatAt               time.Time
+	phase                         string
+	openToolCount                 int
+	activeTool                    string
+	reconnecting                  bool
 	currentAction                 string
 	stalledAt                     time.Time
 	stallAlertCardID              string
@@ -3591,6 +3596,11 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			task.CheckpointRef = ""
 			run.mu.Lock()
 			run.lastProgressAt = h.now().UTC()
+			run.lastHeartbeatAt = run.lastProgressAt
+			run.phase = taskPhaseThinking
+			run.openToolCount = 0
+			run.activeTool = ""
+			run.reconnecting = false
 			run.currentAction = "working"
 			run.stalledAt = time.Time{}
 			run.stallAlertCardID = ""
@@ -4090,75 +4100,17 @@ func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispat
 	}
 }
 func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *activeTaskRun, req TaskSpawnRequest, hop int, dispatchSeq int64, preservedFollowUps int) bool {
-	var failedAlertCardID string
-	h.tasksMu.Lock()
-	if cur, ok, _ := h.store.GetBotTaskFresh(task.ID); ok {
-		if cur.DispatchSeq != dispatchSeq {
-			if !state.IsTaskTerminalStatus(cur.Status) && cur.DispatchSeq > dispatchSeq {
-				h.recordFencedTaskLocked(task.ID, cur.DispatchSeq)
-			}
-			h.tasksMu.Unlock()
-			log.Printf("[tasks] fenced out persisting failed task=%s dispatchSeq=%d currentSeq=%d", task.ID, dispatchSeq, cur.DispatchSeq)
-			return false
-		}
-		if cur.Status == state.TaskStatusCancelled {
-			h.tasksMu.Unlock()
-			h.removeRemoteBridge(task.ID)
-			if run != nil {
-				run.invokeOnFinished(cur)
-			} else if req.OnFinished != nil {
-				req.OnFinished(cur)
-			}
-			return false
-		}
-		mergeExternalTaskFields(task, cur)
-		failedAlertCardID = strings.TrimSpace(cur.StallAlertCardID)
-	}
-	mergeRunProgressIntoTask(task, run)
-	task.Status, task.Error = state.TaskStatusFailed, errMsg
-	task.StalledAt, task.StallAlertCardID = "", ""
-	task.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	updated, uErr := h.store.UpdateBotTaskFenced(*task, dispatchSeq)
-	h.tasksMu.Unlock()
-	if uErr != nil || !updated {
-		if uErr == nil && !updated && h.store != nil {
-			if cur2, ok2, _ := h.store.GetBotTaskFresh(task.ID); ok2 && !state.IsTaskTerminalStatus(cur2.Status) && cur2.DispatchSeq > dispatchSeq {
-				h.recordFencedTask(task.ID, cur2.DispatchSeq)
-			}
-		}
-		log.Printf("[tasks] fenced out persisting failed task=%s dispatchSeq=%d err=%v", task.ID, dispatchSeq, uErr)
-		return false
-	}
-	if failedAlertCardID != "" {
-		h.resolveTaskSystemCard(failedAlertCardID, state.ChatCardStatusDismissed, "failed", "Failed", "Task ended with error")
-	}
-	h.LogDiag("error", "task", fmt.Sprintf("Background task failed: %s", errMsg), map[string]string{
-		"botId":   task.BotID,
-		"taskId":  task.ID,
-		"kind":    string(task.Kind),
-		"harness": task.Harness,
-		"err":     errMsg,
+	return h.settleTaskFailureFenced(task, taskFailureSettleOpts{
+		errMsg:             errMsg,
+		cardSummary:        "Task ended with error",
+		preservedFollowUps: preservedFollowUps,
+		dispatchSeq:        dispatchSeq,
+		logDiag:            true,
+		run:                run,
+		req:                req,
+		hop:                hop,
+		managedDelivery:    req.ManagedDelivery,
 	})
-	h.removeRemoteBridge(task.ID)
-	h.CancelSecretsByTask(task.ID)
-	h.cleanupTaskHarnessState(task.ID)
-	if preservedFollowUps > 0 {
-		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{"error": errMsg, "preservedFollowUps": preservedFollowUps})
-	}
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{"error": errMsg})
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusFailed, "error": errMsg})
-	h.hydrateTaskLiveState(task)
-	h.broadcast(Event{Type: "task_completed", BotID: task.BotID, Payload: *task})
-	if task.RippleID != "" {
-		h.broadcastRippleUpdated(task.RippleID)
-	}
-	h.deliverTaskOutcomeOnce(run, *task, hop, req.ManagedDelivery)
-	if run != nil {
-		run.invokeOnFinished(*task)
-	} else if req.OnFinished != nil {
-		req.OnFinished(*task)
-	}
-	return true
 }
 func isRemoteBrainPlacement(task *state.BotTask, placementRec taskPlacementRecord, hasPlacement bool) bool {
 	if task == nil {
@@ -4301,7 +4253,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		var remoteErr error
 		remoteFollowUp := isFollowUp
 		fatalSessionRetried := false
-		for {
+		remoteTransientRetries := 0
+		maxRemoteAttempts := maxTransientTurnRetries + 2
+		for attempt := 0; attempt < maxRemoteAttempts; attempt++ {
 			remoteSessionID, remoteHandoffKind, remotePrompt := h.prepareTaskHarnessTurn(ctx, task, bot, prompt, "", excludeEventSeqs)
 			if activeRun := h.lookupTaskRun(task.ID); activeRun != nil {
 				activeRun.mu.Lock()
@@ -4324,6 +4278,20 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 					remoteFollowUp = false
 					continue
 				}
+			}
+			toolCount := 0
+			if remoteRes != nil {
+				toolCount = len(remoteRes.Tools)
+			}
+			if remoteErr != nil && remoteTransientRetries < maxTransientTurnRetries && !h.isClosed() && shouldRetryTransientTurn(ctx, remoteErr, toolCount, int64(h.TaskOutboundSentCount(task.ID))) {
+				delay, classified := h.retryBackoffDuration(remoteTransientRetries), harness.ClassifyError(remoteErr, "")
+				log.Printf("[tasks] transient remote error on task=%s bot=%s device=%s (attempt %d/%d, kind=%s): %v; retrying in %s", task.ID, bot.ID, brainNodeID, remoteTransientRetries+1, maxTransientTurnRetries+1, classified.Kind, remoteErr, delay)
+				remoteTransientRetries++
+				if sleepErr := sleepWithContext(ctx, delay); sleepErr != nil {
+					remoteErr = sleepErr
+					break
+				}
+				continue
 			}
 			break
 		}
@@ -4583,13 +4551,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	ephemeral := !taskSupportsPersistentSession(task.Kind)
 	var onQuestion func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
 	var onPermission func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
-	turnCtx, pauseGroup := harness.WithTurnTimeoutPauseGroup(ctx)
-	var turnCancel context.CancelFunc
-	if req.TimeoutSec > 0 && (permMode == config.PermissionModeAuto || task.Kind == state.TaskKindRoutine) {
-		turnCtx, turnCancel = harness.NewPausableTimeout(turnCtx, time.Duration(req.TimeoutSec)*time.Second)
-	} else {
-		turnCtx, turnCancel = context.WithCancel(turnCtx)
-	}
+	turnCtx, pauseGroup, turnCancel := prepareTaskTurnTimeout(ctx, req.TimeoutSec, permMode, task.Kind)
 	defer turnCancel()
 	if run := h.lookupTaskRun(task.ID); run != nil {
 		run.setActivePauseGroup(pauseGroup)
@@ -4739,7 +4701,12 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		taskCtxWindow := effectiveContextWindowTokensForModel(taskSC, bot.Model, taskPrevWin)
 		taskAutoCompactPct := taskSC.EffectiveAutoCompactThresholdPct()
 		onTaskUsage := func(usedTokens, windowTokens int) {
+			harness.TouchTurnTimeout(turnCtx)
 			h.emitTaskLiveUsage(task.ID, usedTokens, windowTokens)
+		}
+		onTaskToolState := func(openCount int, activeTool string) {
+			harness.TouchTurnTimeout(turnCtx)
+			h.recordTaskToolState(task.ID, openCount, normalizeHubToolName(activeTool))
 		}
 		if (h.RunnerClient() != nil && trackInFlight) || attachMode {
 			taskTimeoutSec := 0
@@ -4759,6 +4726,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				harness.RunOptions{
 					Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, InheritHostConfig: !h.StrictHarnessIsolation(), ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets, ContextWindowTokens: taskCtxWindow, AutoCompactThresholdPct: taskAutoCompactPct, SteerCh: taskSteerCh,
 					OnText: func(chunk string) {
+						harness.TouchTurnTimeout(turnCtx)
 						if chunk != "" {
 							markFirstToken()
 							h.markTaskInitialRead(task, activeRun)
@@ -4770,10 +4738,12 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 					},
 					OnThought: func(chunk string) {
 						if chunk != "" {
+							harness.TouchTurnTimeout(turnCtx)
 							h.recordTaskProgress(task.ID, "")
 						}
 					},
 					OnPlan: func(plan harness.PlanProgress) {
+						harness.TouchTurnTimeout(turnCtx)
 						h.recordTaskProgress(task.ID, plan.Current)
 					},
 					OnUsage: onTaskUsage,
@@ -4786,6 +4756,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 						if toolName == "" {
 							return
 						}
+						harness.TouchTurnTimeout(turnCtx)
 						markFirstToken()
 						attemptToolCalls.Add(1)
 						h.markTaskInitialRead(task, activeRun)
@@ -4794,6 +4765,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 							req.OnToolUse(toolName)
 						}
 					},
+					OnToolState: onTaskToolState,
 				},
 				taskTimeoutSec,
 				progressTracker,
@@ -4805,6 +4777,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			res, err = localExec.RunTurn(turnCtx, execplane.TurnRequest{
 				TaskID: task.ID, DispatchSeq: dispatchSeq, Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets, ContextWindowTokens: taskCtxWindow, AutoCompactThresholdPct: taskAutoCompactPct, SteerCh: taskSteerCh,
 				OnText: func(chunk string) {
+					harness.TouchTurnTimeout(turnCtx)
 					if progressTracker != nil {
 						progressTracker.onText(chunk)
 					}
@@ -4819,10 +4792,12 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				},
 				OnThought: func(chunk string) {
 					if chunk != "" {
+						harness.TouchTurnTimeout(turnCtx)
 						h.recordTaskProgress(task.ID, "")
 					}
 				},
 				OnPlan: func(plan harness.PlanProgress) {
+					harness.TouchTurnTimeout(turnCtx)
 					h.recordTaskProgress(task.ID, plan.Current)
 				},
 				OnUsage: onTaskUsage,
@@ -4835,6 +4810,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 					if toolName == "" {
 						return
 					}
+					harness.TouchTurnTimeout(turnCtx)
 					if progressTracker != nil {
 						progressTracker.onTool(toolName)
 					}
@@ -4846,6 +4822,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 						req.OnToolUse(toolName)
 					}
 				},
+				OnToolState: onTaskToolState,
 			})
 		}
 		lastTtftMs = ttftMs.Load()

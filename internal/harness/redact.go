@@ -453,6 +453,11 @@ func WrapRunOptionsWithRedaction(opts RunOptions) (RunOptions, func(*TurnResult,
 			thoughtMu.Unlock()
 		}
 	}
+	if origToolState := opts.OnToolState; origToolState != nil {
+		wrapped.OnToolState = func(openCount int, activeTool string) {
+			origToolState(openCount, RedactString(activeTool, secrets))
+		}
+	}
 
 	finalize := func(res *TurnResult, err error) (*TurnResult, error) {
 		if textRW != nil {

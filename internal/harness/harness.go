@@ -273,6 +273,7 @@ type RunOptions struct {
 	OnTextBreak                                                                   func()
 	OnThought                                                                     func(chunk string)
 	OnToolUse                                                                     func(toolName string)
+	OnToolState                                                                   func(openCount int, activeTool string)
 	OnPlan                                                                        func(plan PlanProgress)
 	OnUsage                                                                       func(usedTokens, windowTokens int)
 	OnSteerConsumed                                                               func()

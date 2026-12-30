@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -30,7 +31,17 @@ import (
 
 const maxMeshTurnFrameBytes, meshTurnIOBufSize, meshTurnChunkBatchDelay, meshTurnChunkBatchBytes = 4 << 20, 32 << 10, 6 * time.Millisecond, 512
 const defaultMeshTurnKeepaliveInterval = 5 * time.Second
-const meshTurnFrameStart, meshTurnFrameCancel, meshTurnFrameChunk, meshTurnFrameToolUse, meshTurnFrameUsage, meshTurnFrameStatus, meshTurnFrameCheckpoint, meshTurnFrameApprovalReq, meshTurnFrameApprovalResp, meshTurnFrameQuestionReq, meshTurnFrameQuestionResp, meshTurnFrameDone, meshTurnFrameError, meshTurnFramePing, meshTurnFrameNotice, meshTurnFramePermissionClamped = "start", "cancel", "chunk", "tool_use", "usage", "status", "checkpoint", "approval_req", "approval_resp", "question_req", "question_resp", "done", "error", "ping", "notice", "permission_clamped"
+const (
+	defaultMeshDetachedRunGrace        = 5 * time.Minute
+	defaultMeshCompletedRunRetention   = 2 * time.Minute
+	maxMeshRunBufferedEvents           = 4096
+	maxMeshRunBufferedBytes            = 8 << 20
+	defaultMeshReconnectWindow         = 120 * time.Second
+	defaultMeshReconnectInitialBackoff = 250 * time.Millisecond
+	defaultMeshReconnectMaxBackoff     = 5 * time.Second
+	meshTurnErrCodeRunNotFound         = "run_not_found"
+)
+const meshTurnFrameStart, meshTurnFrameAttach, meshTurnFrameAck, meshTurnFrameCancel, meshTurnFrameChunk, meshTurnFrameToolUse, meshTurnFrameToolState, meshTurnFrameUsage, meshTurnFrameStatus, meshTurnFrameCheckpoint, meshTurnFrameApprovalReq, meshTurnFrameApprovalResp, meshTurnFrameQuestionReq, meshTurnFrameQuestionResp, meshTurnFrameDone, meshTurnFrameError, meshTurnFramePing, meshTurnFrameNotice, meshTurnFramePermissionClamped = "start", "attach", "ack", "cancel", "chunk", "tool_use", "tool_state", "usage", "status", "checkpoint", "approval_req", "approval_resp", "question_req", "question_resp", "done", "error", "ping", "notice", "permission_clamped"
 
 var meshTurnKeepaliveIntervalNs atomic.Int64
 
@@ -94,6 +105,10 @@ type meshTurnFrame struct {
 	Caps                []string                    `cbor:"17,keyasint,omitempty"`
 	Details             map[string]any              `cbor:"18,keyasint,omitempty"`
 	PermissionClamp     *PermissionClampInfo        `cbor:"19,keyasint,omitempty"`
+	Seq                 int64                       `cbor:"20,keyasint,omitempty"`
+	AfterSeq            int64                       `cbor:"21,keyasint,omitempty"`
+	OpenTools           int                         `cbor:"22,keyasint,omitempty"`
+	ActiveTool          string                      `cbor:"23,keyasint,omitempty"`
 }
 const maxPooledMeshBufBytes = 64 << 10
 
@@ -288,7 +303,8 @@ func appendFastMeshTurnFrame(dst *bytes.Buffer, f *meshTurnFrame) bool {
 		f.QuestionReq != nil || f.QuestionResp != nil || f.Result != nil ||
 		f.ContextTokens != 0 || f.ContextWindowTokens != 0 ||
 		f.ErrorCode != "" || f.ErrorPath != "" ||
-		f.Code != "" || len(f.Caps) > 0 || len(f.Details) > 0 || f.PermissionClamp != nil {
+		f.Code != "" || len(f.Caps) > 0 || len(f.Details) > 0 || f.PermissionClamp != nil ||
+		f.AfterSeq != 0 || f.OpenTools != 0 || f.ActiveTool != "" {
 		return false
 	}
 	count := byte(1) // Kind (key 1) is always encoded (no omitempty)
@@ -302,6 +318,9 @@ func appendFastMeshTurnFrame(dst *bytes.Buffer, f *meshTurnFrame) bool {
 		count++
 	}
 	if f.Text != "" {
+		count++
+	}
+	if f.Seq != 0 {
 		count++
 	}
 	dst.WriteByte(0xa0 | count)
@@ -330,6 +349,14 @@ func appendFastMeshTurnFrame(dst *bytes.Buffer, f *meshTurnFrame) bool {
 		dst.WriteByte(6)
 		appendMeshCBORHead(dst, 3, uint64(len(f.Text)))
 		dst.WriteString(f.Text)
+	}
+	if f.Seq != 0 {
+		dst.WriteByte(20)
+		if f.Seq >= 0 {
+			appendMeshCBORHead(dst, 0, uint64(f.Seq))
+		} else {
+			appendMeshCBORHead(dst, 1, uint64(-1-f.Seq))
+		}
 	}
 	return true
 }
@@ -407,6 +434,10 @@ func decodeFastMeshTurnFrame(buf []byte, f *meshTurnFrame) bool {
 					f.Kind = meshTurnFrameError
 				case meshTurnFramePing:
 					f.Kind = meshTurnFramePing
+				case meshTurnFrameAttach:
+					f.Kind = meshTurnFrameAttach
+				case meshTurnFrameAck:
+					f.Kind = meshTurnFrameAck
 				default:
 					f.Kind = string(s)
 				}
@@ -418,25 +449,31 @@ func decodeFastMeshTurnFrame(buf []byte, f *meshTurnFrame) bool {
 				f.Text = string(s)
 			}
 			pos = end
-		case 4:
+		case 4, 20:
 			major, v, next, ok := readMeshCBORHead(buf, pos)
 			if !ok {
 				return false
 			}
 			const maxInt64U = uint64(1<<63 - 1)
+			var val int64
 			switch major {
 			case 0:
 				if v > maxInt64U {
 					return false
 				}
-				f.DispatchSeq = int64(v)
+				val = int64(v)
 			case 1:
 				if v > maxInt64U {
 					return false
 				}
-				f.DispatchSeq = -1 - int64(v)
+				val = -1 - int64(v)
 			default:
 				return false
+			}
+			if key == 4 {
+				f.DispatchSeq = val
+			} else {
+				f.Seq = val
 			}
 			pos = next
 		default:
@@ -455,32 +492,371 @@ type MeshTurnAuthPolicy struct {
 }
 type MeshTurnAuthorizer func(peer mesh.PeerID, start *MeshTurnStartReq) (MeshTurnAuthPolicy, error)
 type MeshAttachmentMaterializer func(ctx context.Context, peer mesh.PeerID, taskID string, atts []harness.Attachment) ([]harness.Attachment, []string, error)
-type activeMeshTurn struct {
+type pendingMeshApproval struct {
+	reqID  string
+	req    harness.PermissionRequest
+	respCh chan harness.PermissionResponse
+}
+type pendingMeshQuestion struct {
+	reqID  string
+	req    harness.QuestionRequest
+	respCh chan harness.QuestionResponse
+}
+
+func estimateMeshFrameBytes(f *meshTurnFrame) int {
+	n := 64 + len(f.Kind) + len(f.ReqID) + len(f.TaskID) + len(f.Text) + len(f.ErrorCode) + len(f.ErrorPath) + len(f.Code) + len(f.ActiveTool)
+	if f.Result != nil {
+		n += 128 + len(f.Result.Text) + len(f.Result.SessionID) + len(f.Result.Model)
+	}
+	return n
+}
+
+type remoteMeshRun struct {
+	server      *MeshTurnServer
+	runKey      string
+	peer        mesh.PeerID
+	taskID      string
 	dispatchSeq int64
 	cancel      context.CancelFunc
+
+	mu               sync.Mutex
+	baseSeq          int64
+	lastSeq          int64
+	events           []meshTurnFrame
+	eventBytes       []int
+	bufferedBytes    int
+	eventHead        int
+	eventCount       int
+	notify           chan struct{}
+	finished         bool
+	doneCh           chan struct{}
+	subEpoch         uint64
+	subReplaced      chan struct{}
+	hasSubscriber    bool
+	detachTimer      *time.Timer
+	retainTimer      *time.Timer
+	pendingApprovals map[string]*pendingMeshApproval
+	pendingQuestions map[string]*pendingMeshQuestion
 }
+
+func newRemoteMeshRun(server *MeshTurnServer, runKey string, peer mesh.PeerID, taskID string, dispatchSeq int64, cancel context.CancelFunc) *remoteMeshRun {
+	return &remoteMeshRun{
+		server:           server,
+		runKey:           runKey,
+		peer:             peer,
+		taskID:           taskID,
+		dispatchSeq:      dispatchSeq,
+		cancel:           cancel,
+		notify:           make(chan struct{}, 1),
+		doneCh:           make(chan struct{}),
+		pendingApprovals: make(map[string]*pendingMeshApproval),
+		pendingQuestions: make(map[string]*pendingMeshQuestion),
+	}
+}
+
+func (r *remoteMeshRun) signal() {
+	select {
+	case r.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (r *remoteMeshRun) dropOldestLocked() {
+	if r.eventCount <= 0 {
+		return
+	}
+	r.bufferedBytes -= r.eventBytes[r.eventHead]
+	if r.bufferedBytes < 0 {
+		r.bufferedBytes = 0
+	}
+	r.events[r.eventHead] = meshTurnFrame{}
+	r.eventBytes[r.eventHead] = 0
+	r.eventHead++
+	if r.eventHead == len(r.events) {
+		r.eventHead = 0
+	}
+	r.eventCount--
+	r.baseSeq++
+}
+
+func (r *remoteMeshRun) appendEventLocked(f meshTurnFrame) int64 {
+	r.lastSeq++
+	f.Seq = r.lastSeq
+	if f.TaskID == "" {
+		f.TaskID = r.taskID
+	}
+	if f.DispatchSeq == 0 {
+		f.DispatchSeq = r.dispatchSeq
+	}
+	sz := estimateMeshFrameBytes(&f)
+	if r.eventCount == 0 {
+		r.baseSeq = f.Seq
+		r.eventHead = 0
+		if len(r.events) == 0 {
+			r.events = append(r.events, f)
+			r.eventBytes = append(r.eventBytes, sz)
+		} else {
+			r.events[0] = f
+			r.eventBytes[0] = sz
+		}
+		r.eventCount = 1
+		r.bufferedBytes = sz
+		return f.Seq
+	}
+	for r.eventCount > 0 && (r.eventCount >= maxMeshRunBufferedEvents || (r.bufferedBytes+sz > maxMeshRunBufferedBytes && r.eventCount > 1)) {
+		r.dropOldestLocked()
+	}
+	if r.eventCount == 0 {
+		r.baseSeq = f.Seq
+		r.eventHead = 0
+		r.events[0] = f
+		r.eventBytes[0] = sz
+		r.eventCount = 1
+		r.bufferedBytes = sz
+		return f.Seq
+	}
+	if len(r.events) < maxMeshRunBufferedEvents && r.eventHead == 0 && r.eventCount == len(r.events) {
+		r.events = append(r.events, f)
+		r.eventBytes = append(r.eventBytes, sz)
+		r.eventCount++
+		r.bufferedBytes += sz
+		return f.Seq
+	}
+	if len(r.events) < maxMeshRunBufferedEvents && r.eventCount == len(r.events) {
+		// Reorder to linear layout before growing capacity.
+		ordered := make([]meshTurnFrame, r.eventCount, min(maxMeshRunBufferedEvents, r.eventCount*2))
+		orderedBytes := make([]int, r.eventCount, cap(ordered))
+		first := len(r.events) - r.eventHead
+		copy(ordered, r.events[r.eventHead:])
+		copy(ordered[first:], r.events[:r.eventHead])
+		copy(orderedBytes, r.eventBytes[r.eventHead:])
+		copy(orderedBytes[first:], r.eventBytes[:r.eventHead])
+		r.events = append(ordered, f)
+		r.eventBytes = append(orderedBytes, sz)
+		r.eventHead = 0
+		r.eventCount++
+		r.bufferedBytes += sz
+		return f.Seq
+	}
+	tail := (r.eventHead + r.eventCount) % len(r.events)
+	r.events[tail] = f
+	r.eventBytes[tail] = sz
+	r.eventCount++
+	r.bufferedBytes += sz
+	return f.Seq
+}
+
+func (r *remoteMeshRun) appendEvent(f meshTurnFrame) int64 {
+	r.mu.Lock()
+	seq := r.appendEventLocked(f)
+	r.mu.Unlock()
+	r.signal()
+	return seq
+}
+
+func (r *remoteMeshRun) sliceEventsAfterIntoLocked(cursor int64, dst []meshTurnFrame) []meshTurnFrame {
+	dst = dst[:0]
+	n := r.eventCount
+	if n == 0 || cursor >= r.lastSeq {
+		return dst
+	}
+	start := 0
+	if cursor >= r.baseSeq {
+		offset := cursor - r.baseSeq + 1
+		if offset >= int64(n) {
+			return dst
+		}
+		start = int(offset)
+	}
+	want := n - start
+	capN := len(r.events)
+	idx := r.eventHead + start
+	if idx >= capN {
+		idx -= capN
+	}
+	first := min(want, capN-idx)
+	dst = append(dst, r.events[idx:idx+first]...)
+	if rem := want - first; rem > 0 {
+		dst = append(dst, r.events[:rem]...)
+	}
+	return dst
+}
+
+func (r *remoteMeshRun) markFinished(finalFrame meshTurnFrame, retain time.Duration) {
+	r.mu.Lock()
+	if r.finished {
+		r.mu.Unlock()
+		return
+	}
+	r.appendEventLocked(finalFrame)
+	r.finished = true
+	if r.detachTimer != nil {
+		r.detachTimer.Stop()
+		r.detachTimer = nil
+	}
+	if r.doneCh != nil {
+		close(r.doneCh)
+	}
+	if retain > 0 && r.server != nil {
+		r.retainTimer = time.AfterFunc(retain, func() {
+			r.server.expireFinishedRun(r)
+		})
+	}
+	r.mu.Unlock()
+	r.signal()
+}
+
+func (r *remoteMeshRun) stopTimersLocked() {
+	if r.detachTimer != nil {
+		r.detachTimer.Stop()
+		r.detachTimer = nil
+	}
+	if r.retainTimer != nil {
+		r.retainTimer.Stop()
+		r.retainTimer = nil
+	}
+	if r.subReplaced != nil {
+		close(r.subReplaced)
+		r.subReplaced = nil
+	}
+}
+
+func (r *remoteMeshRun) onDetachGraceExpired(expectedEpoch uint64) {
+	r.mu.Lock()
+	if r.finished || r.hasSubscriber || r.subEpoch != expectedEpoch {
+		r.mu.Unlock()
+		return
+	}
+	r.detachTimer = nil
+	cancel := r.cancel
+	r.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 type MeshTurnServer struct {
-	local         Executor
-	auth          MeshTurnAuthorizer
-	materializer  MeshAttachmentMaterializer
-	wtLocker      *worktree.Locker
-	mu            sync.Mutex
-	closed        bool
-	node          *mesh.Node
-	active        map[string]*activeMeshTurn
-	bootstrapMgrs map[string]*runtimeenv.BootstrapManager
-	wg            sync.WaitGroup
+	local              Executor
+	auth               MeshTurnAuthorizer
+	materializer       MeshAttachmentMaterializer
+	wtLocker           *worktree.Locker
+	baseCtx            context.Context
+	baseCancel         context.CancelFunc
+	mu                 sync.Mutex
+	closed             bool
+	node               *mesh.Node
+	runs               map[string]*remoteMeshRun
+	detachedRunGrace   time.Duration
+	completedRetention time.Duration
+	bootstrapMgrs      map[string]*runtimeenv.BootstrapManager
+	wg                 sync.WaitGroup
 }
 
 func NewMeshTurnServer(local Executor, auth MeshTurnAuthorizer) *MeshTurnServer {
+	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &MeshTurnServer{
 		local:         local,
 		auth:          auth,
 		wtLocker:      worktree.NewLocker(),
-		active:        make(map[string]*activeMeshTurn),
+		baseCtx:       baseCtx,
+		baseCancel:    baseCancel,
+		runs:          make(map[string]*remoteMeshRun),
 		bootstrapMgrs: make(map[string]*runtimeenv.BootstrapManager),
 	}
 }
+
+// SetDetachedRunGrace overrides how long a remote Mesh run stays alive without
+// an attached consumer stream before being canceled to prevent orphan leaks.
+func (s *MeshTurnServer) SetDetachedRunGrace(d time.Duration) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.detachedRunGrace = d
+	s.mu.Unlock()
+}
+
+// SetCompletedRunRetention overrides how long a finished remote Mesh run keeps
+// its terminal event buffered for late reattach before eviction.
+func (s *MeshTurnServer) SetCompletedRunRetention(d time.Duration) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.completedRetention = d
+	s.mu.Unlock()
+}
+
+func (s *MeshTurnServer) effectiveDetachedRunGrace() time.Duration {
+	if s == nil {
+		return defaultMeshDetachedRunGrace
+	}
+	s.mu.Lock()
+	d := s.detachedRunGrace
+	s.mu.Unlock()
+	if d <= 0 {
+		return defaultMeshDetachedRunGrace
+	}
+	return d
+}
+
+func (s *MeshTurnServer) effectiveCompletedRunRetention() time.Duration {
+	if s == nil {
+		return defaultMeshCompletedRunRetention
+	}
+	s.mu.Lock()
+	d := s.completedRetention
+	s.mu.Unlock()
+	if d <= 0 {
+		return defaultMeshCompletedRunRetention
+	}
+	return d
+}
+
+func (s *MeshTurnServer) expireFinishedRun(run *remoteMeshRun) {
+	if s == nil || run == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.runs[run.runKey] == run {
+		delete(s.runs, run.runKey)
+	}
+	s.mu.Unlock()
+	run.mu.Lock()
+	if run.retainTimer != nil {
+		run.retainTimer.Stop()
+		run.retainTimer = nil
+	}
+	run.mu.Unlock()
+}
+
+func (s *MeshTurnServer) ackRemoteRun(peer mesh.PeerID, taskID string, dispatchSeq int64) {
+	if s == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	key := meshTurnRunKey(peer, taskID)
+	s.mu.Lock()
+	run := s.runs[key]
+	if run != nil && dispatchSeq > 0 && run.dispatchSeq > 0 && run.dispatchSeq != dispatchSeq {
+		run = nil
+	}
+	if run != nil {
+		run.mu.Lock()
+		fin := run.finished
+		if fin {
+			if run.retainTimer != nil {
+				run.retainTimer.Stop()
+				run.retainTimer = nil
+			}
+		}
+		run.mu.Unlock()
+		if fin {
+			delete(s.runs, key)
+		}
+	}
+	s.mu.Unlock()
+}
+
 func (s *MeshTurnServer) bootstrapManagerFor(stateDir string) *runtimeenv.BootstrapManager {
 	key := strings.TrimSpace(stateDir)
 	s.mu.Lock()
@@ -528,19 +904,29 @@ func (s *MeshTurnServer) Close() {
 	s.closed = true
 	n := s.node
 	s.node = nil
-	cancels := make([]context.CancelFunc, 0, len(s.active))
-	for _, act := range s.active {
-		if act != nil && act.cancel != nil {
-			cancels = append(cancels, act.cancel)
+	runs := make([]*remoteMeshRun, 0, len(s.runs))
+	for _, r := range s.runs {
+		if r != nil {
+			runs = append(runs, r)
 		}
 	}
-	s.active = make(map[string]*activeMeshTurn)
+	s.runs = make(map[string]*remoteMeshRun)
+	baseCancel := s.baseCancel
 	s.mu.Unlock()
 	if n != nil {
 		n.HandleStream(mesh.StreamAgentTurn, nil)
 	}
-	for _, c := range cancels {
-		c()
+	if baseCancel != nil {
+		baseCancel()
+	}
+	for _, r := range runs {
+		r.mu.Lock()
+		r.stopTimersLocked()
+		c := r.cancel
+		r.mu.Unlock()
+		if c != nil {
+			c()
+		}
 	}
 	s.wg.Wait()
 }
@@ -595,19 +981,236 @@ func restrictPermissionMode(requested, ceiling string) string {
 func (s *MeshTurnServer) cancelActiveTurn(peer mesh.PeerID, taskID string, dispatchSeq int64, reason string) {
 	key := meshTurnRunKey(peer, taskID)
 	s.mu.Lock()
-	act := s.active[key]
-	zzSet(act != nil && dispatchSeq > 0 && act.dispatchSeq > 0 && act.dispatchSeq != dispatchSeq, &act, nil)
-	if act != nil {
-		delete(s.active, key)
+	run := s.runs[key]
+	if run != nil && dispatchSeq > 0 && run.dispatchSeq > 0 && run.dispatchSeq != dispatchSeq {
+		run = nil
+	}
+	if run != nil {
+		delete(s.runs, key)
 	}
 	s.mu.Unlock()
-	if act != nil && act.cancel != nil {
-		act.cancel()
+	if run != nil {
+		run.mu.Lock()
+		if run.detachTimer != nil {
+			run.detachTimer.Stop()
+			run.detachTimer = nil
+		}
+		if run.retainTimer != nil {
+			run.retainTimer.Stop()
+			run.retainTimer = nil
+		}
+		c := run.cancel
+		run.mu.Unlock()
+		if c != nil {
+			c()
+		}
 	}
 	if s.local != nil && strings.TrimSpace(taskID) != "" {
 		_ = s.local.CancelTurn(context.Background(), taskID, dispatchSeq, reason)
 	}
 }
+
+func (s *MeshTurnServer) streamRemoteRun(streamCtx context.Context, br *bufio.Reader, fw *meshTurnFrameWriter, stream io.ReadWriteCloser, run *remoteMeshRun, afterSeq int64) {
+	if s == nil || run == nil {
+		return
+	}
+	replaced := make(chan struct{})
+	run.mu.Lock()
+	if run.subReplaced != nil {
+		close(run.subReplaced)
+	}
+	if run.detachTimer != nil {
+		run.detachTimer.Stop()
+		run.detachTimer = nil
+	}
+	run.subEpoch++
+	myEpoch := run.subEpoch
+	run.subReplaced = replaced
+	run.hasSubscriber = true
+	run.mu.Unlock()
+
+	defer func() {
+		grace := s.effectiveDetachedRunGrace()
+		run.mu.Lock()
+		if run.subEpoch == myEpoch {
+			if run.subReplaced == replaced {
+				run.subReplaced = nil
+			}
+			run.hasSubscriber = false
+			if !run.finished && grace > 0 {
+				if run.detachTimer != nil {
+					run.detachTimer.Stop()
+				}
+				epoch := myEpoch
+				run.detachTimer = time.AfterFunc(grace, func() {
+					run.onDetachGraceExpired(epoch)
+				})
+			}
+		}
+		run.mu.Unlock()
+	}()
+
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		for {
+			f, rerr := readMeshTurnFrame(br)
+			if rerr != nil {
+				// Transport error/EOF only detaches this stream; do NOT cancel
+				// the remote run so the client can reattach seamlessly.
+				return
+			}
+			switch f.Kind {
+			case meshTurnFramePing:
+				continue
+			case meshTurnFrameAck:
+				s.ackRemoteRun(run.peer, run.taskID, run.dispatchSeq)
+				return
+			case meshTurnFrameCancel:
+				if f.DispatchSeq == 0 || run.dispatchSeq == 0 || f.DispatchSeq == run.dispatchSeq {
+					s.cancelActiveTurn(run.peer, run.taskID, run.dispatchSeq, f.Text)
+					return
+				}
+			case meshTurnFrameApprovalResp:
+				run.mu.Lock()
+				pa := run.pendingApprovals[f.ReqID]
+				if pa != nil {
+					delete(run.pendingApprovals, f.ReqID)
+				}
+				run.mu.Unlock()
+				if pa != nil {
+					resp := harness.PermissionResponse{Decision: "reject", Reason: "empty approval response"}
+					if f.ApprovalResp != nil {
+						resp = *f.ApprovalResp
+					}
+					select {
+					case pa.respCh <- resp:
+					default:
+					}
+				}
+			case meshTurnFrameQuestionResp:
+				run.mu.Lock()
+				pq := run.pendingQuestions[f.ReqID]
+				if pq != nil {
+					delete(run.pendingQuestions, f.ReqID)
+				}
+				run.mu.Unlock()
+				if pq != nil {
+					resp := harness.QuestionResponse{Cancelled: true, Message: "empty question response"}
+					if f.QuestionResp != nil {
+						resp = *f.QuestionResp
+					}
+					select {
+					case pq.respCh <- resp:
+					default:
+					}
+				}
+			}
+		}
+	}()
+
+	keepaliveStop, keepaliveDone := make(chan struct{}), make(chan struct{})
+	var stopKeepaliveOnce sync.Once
+	stopKeepalive := func() {
+		stopKeepaliveOnce.Do(func() {
+			close(keepaliveStop)
+			<-keepaliveDone
+		})
+	}
+	go func() {
+		defer close(keepaliveDone)
+		interval := effectiveMeshTurnKeepaliveInterval()
+		if interval <= 0 {
+			return
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-keepaliveStop:
+				return
+			case <-s.baseCtx.Done():
+				return
+			case <-streamCtx.Done():
+				return
+			case <-ticker.C:
+				if err := fw.WriteFrame(meshTurnFrame{Kind: meshTurnFramePing, TaskID: run.taskID, DispatchSeq: run.dispatchSeq}); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	defer func() {
+		stopKeepalive()
+		_ = stream.Close()
+		<-readDone
+	}()
+
+	cursor := afterSeq
+	sentApprovals := make(map[string]bool)
+	sentQuestions := make(map[string]bool)
+	var batchBuf []meshTurnFrame
+	for {
+		run.mu.Lock()
+		batchBuf = run.sliceEventsAfterIntoLocked(cursor, batchBuf)
+		var promptFrames []meshTurnFrame
+		for reqID, pa := range run.pendingApprovals {
+			if !sentApprovals[reqID] {
+				cp := pa.req
+				promptFrames = append(promptFrames, meshTurnFrame{Kind: meshTurnFrameApprovalReq, ReqID: reqID, TaskID: run.taskID, DispatchSeq: run.dispatchSeq, ApprovalReq: &cp})
+				sentApprovals[reqID] = true
+			}
+		}
+		for reqID := range sentApprovals {
+			if _, ok := run.pendingApprovals[reqID]; !ok {
+				delete(sentApprovals, reqID)
+			}
+		}
+		for reqID, pq := range run.pendingQuestions {
+			if !sentQuestions[reqID] {
+				cp := pq.req
+				promptFrames = append(promptFrames, meshTurnFrame{Kind: meshTurnFrameQuestionReq, ReqID: reqID, TaskID: run.taskID, DispatchSeq: run.dispatchSeq, QuestionReq: &cp})
+				sentQuestions[reqID] = true
+			}
+		}
+		for reqID := range sentQuestions {
+			if _, ok := run.pendingQuestions[reqID]; !ok {
+				delete(sentQuestions, reqID)
+			}
+		}
+		finished, lastSeq := run.finished, run.lastSeq
+		run.mu.Unlock()
+
+		for i := range batchBuf {
+			if err := fw.WriteFrame(batchBuf[i]); err != nil {
+				return
+			}
+			if batchBuf[i].Seq > cursor {
+				cursor = batchBuf[i].Seq
+			}
+		}
+		for i := range promptFrames {
+			if err := fw.WriteFrame(promptFrames[i]); err != nil {
+				return
+			}
+		}
+		if finished && cursor >= lastSeq {
+			return
+		}
+		select {
+		case <-run.notify:
+		case <-replaced:
+			return
+		case <-readDone:
+			return
+		case <-streamCtx.Done():
+			return
+		case <-s.baseCtx.Done():
+			return
+		}
+	}
+}
+
 func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerID, stream io.ReadWriteCloser) {
 	defer func() { _ = stream.Close() }()
 	if s == nil || remotePeer.IsZero() {
@@ -624,8 +1227,31 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 	if err != nil {
 		return
 	}
-	if first.Kind == meshTurnFrameCancel {
+	switch first.Kind {
+	case meshTurnFrameCancel:
 		s.cancelActiveTurn(remotePeer, first.TaskID, first.DispatchSeq, first.Text)
+		return
+	case meshTurnFrameAck:
+		s.ackRemoteRun(remotePeer, first.TaskID, first.DispatchSeq)
+		return
+	case meshTurnFrameAttach:
+		taskID := strings.TrimSpace(first.TaskID)
+		if taskID == "" {
+			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, ErrorCode: meshTurnErrCodeRunNotFound, Text: "taskId is required for attach"})
+			return
+		}
+		key := meshTurnRunKey(remotePeer, taskID)
+		s.mu.Lock()
+		run := s.runs[key]
+		if run != nil && first.DispatchSeq > 0 && run.dispatchSeq > 0 && run.dispatchSeq != first.DispatchSeq {
+			run = nil
+		}
+		s.mu.Unlock()
+		if run == nil {
+			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: first.DispatchSeq, ErrorCode: meshTurnErrCodeRunNotFound, Text: "remote mesh turn run not found"})
+			return
+		}
+		s.streamRemoteRun(ctx, br, fw, stream, run, first.AfterSeq)
 		return
 	}
 	if first.Kind != meshTurnFrameStart || first.Start == nil {
@@ -657,166 +1283,84 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		_ = fw.WriteFrame(errFrame)
 		return
 	}
-	s.wg.Add(1)
-	defer s.wg.Done()
-	turnBase, _ := harness.WithTurnTimeoutPauseGroup(ctx)
-	turnCtx, turnCancel := harness.NewTurnTimeout(turnBase, start.TimeoutSec)
-	defer turnCancel()
-	runKey, entry := meshTurnRunKey(remotePeer, taskID), &activeMeshTurn{dispatchSeq: start.DispatchSeq, cancel: turnCancel}
-	var prevCancel context.CancelFunc
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
-	}
-	if prev := s.active[runKey]; prev != nil {
-		prevCancel = prev.cancel
-	}
-	s.active[runKey] = entry
-	s.mu.Unlock()
-	if prevCancel != nil {
-		prevCancel()
-	}
-	defer func() {
-		s.mu.Lock()
-		if s.active[runKey] == entry {
-			delete(s.active, runKey)
-		}
-		s.mu.Unlock()
-	}()
-	var promptMu sync.Mutex
-	var pendingApprovals, pendingQuestions = make(map[string]chan harness.PermissionResponse), make(map[string]chan harness.QuestionResponse)
-	var reqSeq atomic.Uint64
-	readerDone := make(chan struct{})
-	go func() {
-		defer close(readerDone)
-		for {
-			f, rerr := readMeshTurnFrame(br)
-			if rerr != nil {
-				turnCancel()
-				return
-			}
-			switch f.Kind {
-			case meshTurnFramePing:
-				continue
-			case meshTurnFrameCancel:
-				if f.DispatchSeq == 0 || start.DispatchSeq == 0 || f.DispatchSeq == start.DispatchSeq {
-					turnCancel()
-					return
-				}
-			case meshTurnFrameApprovalResp:
-				promptMu.Lock()
-				ch := pendingApprovals[f.ReqID]
-				if ch != nil {
-					delete(pendingApprovals, f.ReqID)
-				}
-				promptMu.Unlock()
-				if ch != nil {
-					if f.ApprovalResp != nil {
-						ch <- *f.ApprovalResp
-					} else {
-						ch <- harness.PermissionResponse{Decision: "reject", Reason: "empty approval response"}
-					}
-					close(ch)
-				}
-			case meshTurnFrameQuestionResp:
-				promptMu.Lock()
-				ch := pendingQuestions[f.ReqID]
-				if ch != nil {
-					delete(pendingQuestions, f.ReqID)
-				}
-				promptMu.Unlock()
-				if ch != nil {
-					if f.QuestionResp != nil {
-						ch <- *f.QuestionResp
-					} else {
-						ch <- harness.QuestionResponse{Cancelled: true, Message: "empty question response"}
-					}
-					close(ch)
-				}
-			}
-		}
-	}()
-	keepaliveStop, keepaliveDone := make(chan struct{}), make(chan struct{})
-	var stopKeepaliveOnce sync.Once
-	stopKeepalive := func() {
-		stopKeepaliveOnce.Do(func() {
-			close(keepaliveStop)
-			<-keepaliveDone
-		})
-	}
-	go func() {
-		defer close(keepaliveDone)
-		interval := effectiveMeshTurnKeepaliveInterval()
-		if interval <= 0 {
-			return
-		}
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-keepaliveStop:
-				return
-			case <-turnCtx.Done():
-				return
-			case <-ticker.C:
-				if err := fw.WriteFrame(meshTurnFrame{Kind: meshTurnFramePing, TaskID: taskID, DispatchSeq: start.DispatchSeq}); err != nil {
-					return
-				}
-			}
-		}
-	}()
-	defer stopKeepalive()
 	// Always strip caller-local filesystem paths and untrusted BotConfig fields
 	// before applying host-authorized policy.
 	iso := strings.ToLower(strings.TrimSpace(start.Isolation))
 	isIsolated := iso == worktree.IsolationWorktree || iso == worktree.IsolationTempDir
 	if isIsolated && (strings.TrimSpace(start.WorktreePath) == "" || policy.UseScratchDir || strings.TrimSpace(policy.AllowedWorkdir) == "") {
-		stopKeepalive()
 		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "isolated task workspace was removed or missing"})
-		_ = stream.Close()
-		<-readerDone
 		return
 	}
 	effWorkdir := strings.TrimSpace(policy.AllowedWorkdir)
 	effWorktreePath := ""
+	var scratchDir string
 	if policy.UseScratchDir || effWorkdir == "" {
-		scratchDir, mkErr := os.MkdirTemp("", "pebble-mesh-turn-*")
+		dir, mkErr := os.MkdirTemp("", "pebble-mesh-turn-*")
 		if mkErr != nil {
-			stopKeepalive()
 			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "create isolated mesh turn directory: " + mkErr.Error()})
-			_ = stream.Close()
-			<-readerDone
 			return
 		}
-		_ = os.Chmod(scratchDir, 0o700)
-		defer func() { _ = os.RemoveAll(scratchDir) }()
-		effWorkdir = scratchDir
+		_ = os.Chmod(dir, 0o700)
+		scratchDir = dir
+		effWorkdir = dir
 	} else if strings.TrimSpace(start.WorktreePath) != "" {
 		effWorktreePath = effWorkdir
 		effWorkdir = worktree.EffectiveExecDir(effWorktreePath, iso, strings.TrimSpace(policy.BaseWorkdir), effWorktreePath)
 	}
+
+	turnBase, _ := harness.WithTurnTimeoutPauseGroup(s.baseCtx)
+	turnCtx, turnCancel := harness.NewTurnTimeout(turnBase, start.TimeoutSec)
+	runKey := meshTurnRunKey(remotePeer, taskID)
+	run := newRemoteMeshRun(s, runKey, remotePeer, taskID, start.DispatchSeq, turnCancel)
+
+	var prevRun *remoteMeshRun
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		turnCancel()
+		if scratchDir != "" {
+			_ = os.RemoveAll(scratchDir)
+		}
+		return
+	}
+	if prev := s.runs[runKey]; prev != nil {
+		prevRun = prev
+	}
+	s.runs[runKey] = run
+	s.wg.Add(1)
+	s.mu.Unlock()
+
+	if prevRun != nil {
+		prevRun.mu.Lock()
+		prevRun.stopTimersLocked()
+		pc := prevRun.cancel
+		prevRun.mu.Unlock()
+		if pc != nil {
+			pc()
+		}
+	}
+
+	go s.executeRemoteMeshRun(run, turnCtx, turnCancel, start, policy, iso, effWorkdir, effWorktreePath, scratchDir)
+	s.streamRemoteRun(ctx, br, fw, stream, run, 0)
+}
+
+func (s *MeshTurnServer) executeRemoteMeshRun(
+	run *remoteMeshRun,
+	turnCtx context.Context,
+	turnCancel context.CancelFunc,
+	start *MeshTurnStartReq,
+	policy MeshTurnAuthPolicy,
+	iso, effWorkdir, effWorktreePath, scratchDir string,
+) {
+	defer s.wg.Done()
+	defer turnCancel()
+	if scratchDir != "" {
+		defer func() { _ = os.RemoveAll(scratchDir) }()
+	}
+	taskID := run.taskID
 	requestedPermRaw := cmp.Or(strings.TrimSpace(start.PermissionMode), strings.TrimSpace(start.Bot.PermissionMode))
 	requestedPermNorm := restrictPermissionMode(requestedPermRaw, "")
 	effPermMode := restrictPermissionMode(requestedPermRaw, policy.PermissionCeiling)
-	if effPermMode != requestedPermNorm {
-		ceilingNorm := strings.TrimSpace(policy.PermissionCeiling)
-		if ceilingNorm == "" {
-			ceilingNorm = effPermMode
-		}
-		_ = fw.WriteFrame(meshTurnFrame{
-			Kind:        meshTurnFramePermissionClamped,
-			TaskID:      taskID,
-			DispatchSeq: start.DispatchSeq,
-			PermissionClamp: &PermissionClampInfo{
-				RequestedMode: requestedPermNorm,
-				EffectiveMode: effPermMode,
-				CeilingMode:   ceilingNorm,
-				DeviceID:      s.local.PeerID(),
-				Reason:        PermissionClampReasonDeviceCeiling,
-			},
-		})
-	}
 	filteredUserEnv, blockedUserEnvKeys := config.FilterRemoteUserEnv(start.UserEnv)
 	defer func() {
 		clear(filteredUserEnv)
@@ -830,6 +1374,39 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			}
 		}
 	}
+
+	emitNotice := func(code, message string, details map[string]any) {
+		run.appendEvent(meshTurnFrame{Kind: meshTurnFrameNotice, TaskID: taskID, DispatchSeq: start.DispatchSeq, Code: code, Text: message, Details: details})
+	}
+	run.appendEvent(meshTurnFrame{
+		Kind:        meshTurnFrameStatus,
+		TaskID:      taskID,
+		DispatchSeq: start.DispatchSeq,
+		Text:        "running",
+		Caps:        []string{protocol.CapNodeRemoteEnv, protocol.CapNodeRemoteSetup, protocol.CapNodeMeshTurnReattach},
+	})
+	if effPermMode != requestedPermNorm {
+		ceilingNorm := strings.TrimSpace(policy.PermissionCeiling)
+		if ceilingNorm == "" {
+			ceilingNorm = effPermMode
+		}
+		run.appendEvent(meshTurnFrame{
+			Kind:        meshTurnFramePermissionClamped,
+			TaskID:      taskID,
+			DispatchSeq: start.DispatchSeq,
+			PermissionClamp: &PermissionClampInfo{
+				RequestedMode: requestedPermNorm,
+				EffectiveMode: effPermMode,
+				CeilingMode:   ceilingNorm,
+				DeviceID:      s.local.PeerID(),
+				Reason:        PermissionClampReasonDeviceCeiling,
+			},
+		})
+	}
+	if len(blockedUserEnvKeys) > 0 {
+		emitNotice(protocol.NoticeRemoteEnvKeysBlocked, fmt.Sprintf("Blocked restricted remote environment variable(s): %s", strings.Join(blockedUserEnvKeys, ", ")), map[string]any{"keys": blockedUserEnvKeys})
+	}
+
 	botCfg := config.BotConfig{
 		ID:               cmp.Or(strings.TrimSpace(start.Bot.ID), "remote-task"),
 		Name:             strings.TrimSpace(start.Bot.Name),
@@ -858,12 +1435,9 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		mat := s.materializer
 		s.mu.Unlock()
 		if mat != nil {
-			matAtts, roPaths, matErr := mat(turnCtx, remotePeer, taskID, turnAttachments)
+			matAtts, roPaths, matErr := mat(turnCtx, run.peer, taskID, turnAttachments)
 			if matErr != nil {
-				stopKeepalive()
-				_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "materialize remote attachments: " + matErr.Error()})
-				_ = stream.Close()
-				<-readerDone
+				run.markFinished(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "materialize remote attachments: " + matErr.Error()}, s.effectiveCompletedRunRetention())
 				return
 			}
 			turnAttachments, readOnlyPaths = matAtts, roPaths
@@ -875,9 +1449,10 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		}
 	}
 	chunkBatcher := newMeshChunkBatcher(func(chunk string) {
-		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameChunk, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: chunk})
+		run.appendEvent(meshTurnFrame{Kind: meshTurnFrameChunk, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: chunk})
 	})
 	defer chunkBatcher.Flush()
+	var reqSeq atomic.Uint64
 	filteredExtraEnv := filterMeshAgentExtraEnv(start.ExtraEnv)
 	mcpHubURL := sanitizeRemoteMCPHubURL(start.MCPHubURL)
 	req := TurnRequest{
@@ -901,14 +1476,18 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			}
 			harness.TouchTurnTimeout(turnCtx)
 			chunkBatcher.Flush()
-			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameToolUse, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: toolName})
+			run.appendEvent(meshTurnFrame{Kind: meshTurnFrameToolUse, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: toolName})
+		},
+		OnToolState: func(openCount int, activeTool string) {
+			harness.TouchTurnTimeout(turnCtx)
+			run.appendEvent(meshTurnFrame{Kind: meshTurnFrameToolState, TaskID: taskID, DispatchSeq: start.DispatchSeq, OpenTools: openCount, ActiveTool: activeTool})
 		},
 		OnUsage: func(usedTokens, windowTokens int) {
 			if usedTokens <= 0 {
 				return
 			}
 			harness.TouchTurnTimeout(turnCtx)
-			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameUsage, TaskID: taskID, DispatchSeq: start.DispatchSeq, ContextTokens: usedTokens, ContextWindowTokens: windowTokens})
+			run.appendEvent(meshTurnFrame{Kind: meshTurnFrameUsage, TaskID: taskID, DispatchSeq: start.DispatchSeq, ContextTokens: usedTokens, ContextWindowTokens: windowTokens})
 		},
 		OnStatus: func(status string) {
 			if status == "" {
@@ -916,7 +1495,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			}
 			harness.TouchTurnTimeout(turnCtx)
 			chunkBatcher.Flush()
-			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameStatus, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: status})
+			run.appendEvent(meshTurnFrame{Kind: meshTurnFrameStatus, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: status})
 		},
 		OnCheckpoint: func(ref string) {
 			if ref == "" {
@@ -924,7 +1503,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			}
 			harness.TouchTurnTimeout(turnCtx)
 			chunkBatcher.Flush()
-			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameCheckpoint, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: ref})
+			run.appendEvent(meshTurnFrame{Kind: meshTurnFrameCheckpoint, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: ref})
 		},
 		OnPermission: func(pCtx context.Context, pReq harness.PermissionRequest) (harness.PermissionResponse, error) {
 			chunkBatcher.Flush()
@@ -935,21 +1514,20 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 				reqID = fmt.Sprintf("perm-%d", reqSeq.Add(1))
 				pReq.ID = reqID
 			}
-			ch := make(chan harness.PermissionResponse, 1)
-			promptMu.Lock()
-			pendingApprovals[reqID] = ch
-			promptMu.Unlock()
+			pa := &pendingMeshApproval{reqID: reqID, req: pReq, respCh: make(chan harness.PermissionResponse, 1)}
+			run.mu.Lock()
+			run.pendingApprovals[reqID] = pa
+			run.mu.Unlock()
+			run.signal()
 			defer func() {
-				promptMu.Lock()
-				delete(pendingApprovals, reqID)
-				promptMu.Unlock()
+				run.mu.Lock()
+				if run.pendingApprovals[reqID] == pa {
+					delete(run.pendingApprovals, reqID)
+				}
+				run.mu.Unlock()
 			}()
-			cpReq := pReq
-			if err := fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameApprovalReq, ReqID: reqID, TaskID: taskID, DispatchSeq: start.DispatchSeq, ApprovalReq: &cpReq}); err != nil {
-				return harness.PermissionResponse{Decision: "reject", Reason: err.Error()}, err
-			}
 			select {
-			case resp := <-ch:
+			case resp := <-pa.respCh:
 				return resp, nil
 			case <-pCtx.Done():
 				return harness.PermissionResponse{Decision: "reject", Reason: pCtx.Err().Error()}, pCtx.Err()
@@ -966,21 +1544,20 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 				reqID = fmt.Sprintf("q-%d", reqSeq.Add(1))
 				qReq.ID = reqID
 			}
-			ch := make(chan harness.QuestionResponse, 1)
-			promptMu.Lock()
-			pendingQuestions[reqID] = ch
-			promptMu.Unlock()
+			pq := &pendingMeshQuestion{reqID: reqID, req: qReq, respCh: make(chan harness.QuestionResponse, 1)}
+			run.mu.Lock()
+			run.pendingQuestions[reqID] = pq
+			run.mu.Unlock()
+			run.signal()
 			defer func() {
-				promptMu.Lock()
-				delete(pendingQuestions, reqID)
-				promptMu.Unlock()
+				run.mu.Lock()
+				if run.pendingQuestions[reqID] == pq {
+					delete(run.pendingQuestions, reqID)
+				}
+				run.mu.Unlock()
 			}()
-			cpReq := qReq
-			if err := fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameQuestionReq, ReqID: reqID, TaskID: taskID, DispatchSeq: start.DispatchSeq, QuestionReq: &cpReq}); err != nil {
-				return harness.QuestionResponse{Cancelled: true, Message: err.Error()}, err
-			}
 			select {
-			case resp := <-ch:
+			case resp := <-pq.respCh:
 				return resp, nil
 			case <-qCtx.Done():
 				return harness.QuestionResponse{Cancelled: true, Message: qCtx.Err().Error()}, qCtx.Err()
@@ -988,13 +1565,6 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 				return harness.QuestionResponse{Cancelled: true, Message: turnCtx.Err().Error()}, turnCtx.Err()
 			}
 		},
-	}
-	emitNotice := func(code, message string, details map[string]any) {
-		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameNotice, TaskID: taskID, DispatchSeq: start.DispatchSeq, Code: code, Text: message, Details: details})
-	}
-	_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameStatus, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "running", Caps: []string{protocol.CapNodeRemoteEnv, protocol.CapNodeRemoteSetup}})
-	if len(blockedUserEnvKeys) > 0 {
-		emitNotice(protocol.NoticeRemoteEnvKeysBlocked, fmt.Sprintf("Blocked restricted remote environment variable(s): %s", strings.Join(blockedUserEnvKeys, ", ")), map[string]any{"keys": blockedUserEnvKeys})
 	}
 	if setupCmd := strings.TrimSpace(start.SetupCommand); setupCmd != "" {
 		switch {
@@ -1017,21 +1587,17 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 				redactedErr := harness.RedactString(bErr.Error(), redactSecrets)
 				emitNotice(protocol.NoticeRemoteSetupFailed, fmt.Sprintf("Remote setup command failed: %s", redactedErr), map[string]any{"error": redactedErr})
 				if strings.EqualFold(filteredExtraEnv["PEBBLE_TASK_KIND"], "routine") {
-					stopKeepalive()
 					chunkBatcher.Flush()
-					_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: redactedErr})
-					_ = stream.Close()
-					<-readerDone
+					run.markFinished(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: redactedErr}, s.effectiveCompletedRunRetention())
 					return
 				}
 			}
 		}
 	}
 	res, runErr := s.local.RunTurn(turnCtx, req)
-	stopKeepalive()
 	chunkBatcher.Flush()
 	if iso == worktree.IsolationWorktree || iso == worktree.IsolationCurrent {
-		ckptCtx, ckptCancel := worktree.DetachedGitContext(ctx, 20*time.Second)
+		ckptCtx, ckptCancel := worktree.DetachedGitContext(s.baseCtx, 20*time.Second)
 		ckptRef, ckptErr := worktree.CaptureCheckpoint(ckptCtx, s.wtLocker, worktree.CheckpointRequest{
 			TaskID:       taskID,
 			Isolation:    iso,
@@ -1041,7 +1607,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		})
 		ckptCancel()
 		if ckptErr == nil && strings.TrimSpace(ckptRef) != "" {
-			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameCheckpoint, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: strings.TrimSpace(ckptRef)})
+			run.appendEvent(meshTurnFrame{Kind: meshTurnFrameCheckpoint, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: strings.TrimSpace(ckptRef)})
 		}
 	}
 	if runErr != nil {
@@ -1051,28 +1617,82 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			errFrame.ErrorCode = protocol.ErrCodeWorkspaceNotAuthorized
 			errFrame.ErrorPath = werr.Path
 		}
-		_ = fw.WriteFrame(errFrame)
-		_ = stream.Close()
-		<-readerDone
+		run.markFinished(errFrame, s.effectiveCompletedRunRetention())
 		return
 	}
 	if res == nil {
 		res = &harness.TurnResult{BotID: botCfg.ID, SessionID: start.SessionID}
 	}
 	res.BotID = cmp.Or(res.BotID, botCfg.ID)
-	_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameDone, TaskID: taskID, DispatchSeq: start.DispatchSeq, Result: res})
-	_ = stream.Close()
-	<-readerDone
+	run.markFinished(meshTurnFrame{Kind: meshTurnFrameDone, TaskID: taskID, DispatchSeq: start.DispatchSeq, Result: res}, s.effectiveCompletedRunRetention())
 }
 
 type MeshRemoteExecutor struct {
-	deviceID         string
-	peer             mesh.PeerID
-	node             *mesh.Node
-	inspectFn        func(context.Context) (PeerCapability, error)
-	mu               sync.Mutex
-	started          map[string]bool
-	lastActivityNano atomic.Int64
+	deviceID                string
+	peer                    mesh.PeerID
+	node                    *mesh.Node
+	inspectFn               func(context.Context) (PeerCapability, error)
+	mu                      sync.Mutex
+	started                 map[string]bool
+	reconnectWindow         time.Duration
+	reconnectInitialBackoff time.Duration
+	reconnectMaxBackoff     time.Duration
+	streamOpener            func(ctx context.Context) (io.ReadWriteCloser, net.Addr, error)
+	lastActivityNano        atomic.Int64
+}
+
+// SetReconnectPolicy overrides the client stream-reattach total window and
+// exponential backoff bounds (intended for tests or tuning).
+func (e *MeshRemoteExecutor) SetReconnectPolicy(window, initialBackoff, maxBackoff time.Duration) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.reconnectWindow = window
+	e.reconnectInitialBackoff = initialBackoff
+	e.reconnectMaxBackoff = maxBackoff
+	e.mu.Unlock()
+}
+
+func (e *MeshRemoteExecutor) effectiveReconnectPolicy() (window, initialBackoff, maxBackoff time.Duration) {
+	if e == nil {
+		return defaultMeshReconnectWindow, defaultMeshReconnectInitialBackoff, defaultMeshReconnectMaxBackoff
+	}
+	e.mu.Lock()
+	window = e.reconnectWindow
+	initialBackoff = e.reconnectInitialBackoff
+	maxBackoff = e.reconnectMaxBackoff
+	e.mu.Unlock()
+	if window <= 0 {
+		window = defaultMeshReconnectWindow
+	}
+	if initialBackoff <= 0 {
+		initialBackoff = defaultMeshReconnectInitialBackoff
+	}
+	if maxBackoff <= 0 {
+		maxBackoff = defaultMeshReconnectMaxBackoff
+	}
+	if maxBackoff < initialBackoff {
+		maxBackoff = initialBackoff
+	}
+	return window, initialBackoff, maxBackoff
+}
+
+func (e *MeshRemoteExecutor) openTurnStream(ctx context.Context) (io.ReadWriteCloser, net.Addr, error) {
+	e.mu.Lock()
+	opener := e.streamOpener
+	e.mu.Unlock()
+	if opener != nil {
+		return opener(ctx)
+	}
+	if e.node == nil || e.peer.IsZero() {
+		return nil, nil, fmt.Errorf("mesh peer %q is unavailable", e.PeerID())
+	}
+	stream, err := e.node.OpenStream(ctx, e.peer, mesh.StreamAgentTurn)
+	if err != nil {
+		return nil, e.node.PeerRemoteAddr(e.peer), err
+	}
+	return stream, meshStreamRemoteAddr(stream, e.node, e.peer), nil
 }
 
 func isDirectWANStreamAddr(addr net.Addr) bool {
@@ -1191,65 +1811,88 @@ func (e *MeshRemoteExecutor) InspectCapabilities(ctx context.Context) (PeerCapab
 	return PeerCapability{PeerID: e.deviceID, Name: e.deviceID, IsLocal: false, Online: online, PriorityTier: PriorityStandard, PriorityWeight: DefaultWeightStandard, HasAgent: true, HasShell: true}, nil
 }
 func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*harness.TurnResult, error) {
-	if e == nil || e.node == nil || e.peer.IsZero() {
+	if e == nil {
+		return nil, errors.New("mesh remote executor is nil")
+	}
+	e.mu.Lock()
+	hasCustomOpener := e.streamOpener != nil
+	e.mu.Unlock()
+	if !hasCustomOpener && (e.node == nil || e.peer.IsZero()) {
 		return nil, fmt.Errorf("mesh peer %q is unavailable", e.PeerID())
 	}
-	stream, err := e.node.OpenStream(ctx, e.peer, mesh.StreamAgentTurn)
+	stream, remoteAddr, err := e.openTurnStream(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			e.reportDirectPathFailure(e.node.PeerRemoteAddr(e.peer), err)
+			e.reportDirectPathFailure(remoteAddr, err)
 		}
 		return nil, fmt.Errorf("open mesh agent stream: %w", err)
 	}
-	defer func() { _ = stream.Close() }()
-	remoteAddr := meshStreamRemoteAddr(stream, e.node, e.peer)
 	e.touchActivity()
-	taskID, fw := strings.TrimSpace(req.TaskID), &meshTurnFrameWriter{w: stream}
-	startFrame := meshTurnFrame{Kind: meshTurnFrameStart, TaskID: taskID, DispatchSeq: req.DispatchSeq, Start: &MeshTurnStartReq{TaskID: taskID, DispatchSeq: req.DispatchSeq, IsFollowUp: req.IsFollowUp, Bot: req.Bot, Prompt: req.Prompt, Attachments: append([]harness.Attachment(nil), req.Attachments...), SessionID: req.SessionID, Ephemeral: req.Ephemeral, NoPool: req.NoPool, SkipWorkspaceWrites: req.SkipWorkspaceWrites, WorkspaceSandbox: req.WorkspaceSandbox, PermissionMode: req.PermissionMode, ConfigWorkspace: req.ConfigWorkspace, Workdir: req.Workdir, WorkspaceID: req.WorkspaceID, Isolation: req.Isolation, WorktreePath: req.WorktreePath, WorktreeBranch: req.WorktreeBranch, BaseRef: req.BaseRef, ContextSummary: req.ContextSummary, SystemPromptAppend: req.SystemPromptAppend, MCPHubURL: req.MCPHubURL, ExtraEnv: cloneStringMap(req.ExtraEnv), TimeoutSec: req.TimeoutSec, UserEnv: cloneStringMap(req.UserEnv), SensitiveEnvKeys: append([]string(nil), req.SensitiveEnvKeys...), SetupCommand: strings.TrimSpace(req.SetupCommand), RuntimeCapsVersion: 1}}
+	taskID := strings.TrimSpace(req.TaskID)
+	startFrame := meshTurnFrame{Kind: meshTurnFrameStart, TaskID: taskID, DispatchSeq: req.DispatchSeq, Start: &MeshTurnStartReq{TaskID: taskID, DispatchSeq: req.DispatchSeq, IsFollowUp: req.IsFollowUp, Bot: req.Bot, Prompt: req.Prompt, Attachments: append([]harness.Attachment(nil), req.Attachments...), SessionID: req.SessionID, Ephemeral: req.Ephemeral, NoPool: req.NoPool, SkipWorkspaceWrites: req.SkipWorkspaceWrites, WorkspaceSandbox: req.WorkspaceSandbox, PermissionMode: req.PermissionMode, ConfigWorkspace: req.ConfigWorkspace, Workdir: req.Workdir, WorkspaceID: req.WorkspaceID, Isolation: req.Isolation, WorktreePath: req.WorktreePath, WorktreeBranch: req.WorktreeBranch, BaseRef: req.BaseRef, ContextSummary: req.ContextSummary, SystemPromptAppend: req.SystemPromptAppend, MCPHubURL: req.MCPHubURL, ExtraEnv: cloneStringMap(req.ExtraEnv), TimeoutSec: req.TimeoutSec, UserEnv: cloneStringMap(req.UserEnv), SensitiveEnvKeys: append([]string(nil), req.SensitiveEnvKeys...), SetupCommand: strings.TrimSpace(req.SetupCommand), RuntimeCapsVersion: 2}}
+
+	var outMu sync.Mutex
+	var currentFW *meshTurnFrameWriter
+	var pendingOut []meshTurnFrame
+	setActiveWriter := func(fw *meshTurnFrameWriter) {
+		outMu.Lock()
+		currentFW = fw
+		var toFlush []meshTurnFrame
+		if fw != nil && len(pendingOut) > 0 {
+			toFlush = pendingOut
+			pendingOut = nil
+		}
+		outMu.Unlock()
+		for i, pf := range toFlush {
+			if wErr := fw.WriteFrame(pf); wErr != nil {
+				outMu.Lock()
+				pendingOut = append(toFlush[i:], pendingOut...)
+				outMu.Unlock()
+				return
+			}
+		}
+	}
+	sendResponseFrame := func(f meshTurnFrame) {
+		outMu.Lock()
+		fw := currentFW
+		if fw == nil {
+			pendingOut = append(pendingOut, f)
+			outMu.Unlock()
+			return
+		}
+		outMu.Unlock()
+		if wErr := fw.WriteFrame(f); wErr != nil {
+			outMu.Lock()
+			pendingOut = append(pendingOut, f)
+			outMu.Unlock()
+		}
+	}
+
+	fw := &meshTurnFrameWriter{w: stream}
 	if err := fw.WriteFrame(startFrame); err != nil {
+		_ = stream.Close()
 		if ctx.Err() == nil {
 			e.reportDirectPathFailure(remoteAddr, err)
 		}
 		return nil, fmt.Errorf("send mesh turn start: %w", err)
 	}
-	turnDone, cancelDone := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(cancelDone)
-		var ticker *time.Ticker
-		var tickC <-chan time.Time
-		if interval := effectiveMeshTurnKeepaliveInterval(); interval > 0 {
-			ticker = time.NewTicker(interval)
-			tickC = ticker.C
-			defer ticker.Stop()
-		}
-		for {
-			select {
-			case <-ctx.Done():
-				_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameCancel, TaskID: taskID, DispatchSeq: req.DispatchSeq, Text: "context canceled"})
-				_ = stream.Close()
-				return
-			case <-turnDone:
-				return
-			case <-tickC:
-				if err := fw.WriteFrame(meshTurnFrame{Kind: meshTurnFramePing, TaskID: taskID, DispatchSeq: req.DispatchSeq}); err != nil {
-					return
-				}
-			}
-		}
-	}()
-	defer func() {
-		close(turnDone)
-		<-cancelDone
-	}()
+	setActiveWriter(fw)
+
 	var chunkBuf strings.Builder
 	var tools []string
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	var promptTrackMu sync.Mutex
+	startedApprovals := make(map[string]bool)
+	startedQuestions := make(map[string]bool)
+
 	buildPartial := func() *harness.TurnResult {
 		return &harness.TurnResult{BotID: req.Bot.ID, SessionID: req.SessionID, Text: strings.TrimSpace(chunkBuf.String()), Tools: append([]string(nil), tools...)}
 	}
 	markedStarted := false
 	sawFirstStatus := false
+	serverSupportsReattach := false
+	var lastSeq int64
 	markStarted := func() {
 		if markedStarted || taskID == "" {
 			return
@@ -1259,143 +1902,397 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 		e.started[taskID] = true
 		e.mu.Unlock()
 	}
-	br := bufio.NewReaderSize(stream, meshTurnIOBufSize)
+
+	reconnecting := false
+	reconnectAttempt := 0
+	var firstReadErr error
+	var lastReadErr error
+	var reconnectDeadline time.Time
+	notifyReconnect := func(active bool, attempt int, rerr error) {
+		if req.OnReconnectState != nil {
+			req.OnReconnectState(active, attempt, rerr)
+		}
+	}
+
+	sendBestEffortCancel := func() {
+		if taskID == "" {
+			return
+		}
+		outMu.Lock()
+		cur := currentFW
+		outMu.Unlock()
+		if cur != nil && cur.WriteFrame(meshTurnFrame{Kind: meshTurnFrameCancel, TaskID: taskID, DispatchSeq: req.DispatchSeq, Text: "context canceled"}) == nil {
+			return
+		}
+		if e.node != nil && !e.peer.IsZero() {
+			cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = e.CancelTurn(cctx, taskID, req.DispatchSeq, "context canceled")
+			cancel()
+		}
+	}
+
+	attachStreamLoop := func(s io.ReadWriteCloser, curFW *meshTurnFrameWriter) func() {
+		turnDone, cancelDone := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(cancelDone)
+			var ticker *time.Ticker
+			var tickC <-chan time.Time
+			if interval := effectiveMeshTurnKeepaliveInterval(); interval > 0 {
+				ticker = time.NewTicker(interval)
+				tickC = ticker.C
+				defer ticker.Stop()
+			}
+			for {
+				select {
+				case <-ctx.Done():
+					_ = curFW.WriteFrame(meshTurnFrame{Kind: meshTurnFrameCancel, TaskID: taskID, DispatchSeq: req.DispatchSeq, Text: "context canceled"})
+					_ = s.Close()
+					return
+				case <-turnDone:
+					return
+				case <-tickC:
+					if err := curFW.WriteFrame(meshTurnFrame{Kind: meshTurnFramePing, TaskID: taskID, DispatchSeq: req.DispatchSeq}); err != nil {
+						return
+					}
+				}
+			}
+		}()
+		return func() {
+			close(turnDone)
+			<-cancelDone
+			_ = s.Close()
+		}
+	}
+
 	for {
-		f, rerr := readMeshTurnFrame(br)
-		if rerr != nil {
+		stopStream := attachStreamLoop(stream, fw)
+		br := bufio.NewReaderSize(stream, meshTurnIOBufSize)
+		var streamErr error
+		var finished bool
+		var finalRes *harness.TurnResult
+		var finalErr error
+
+		for {
+			f, rerr := readMeshTurnFrame(br)
+			if rerr != nil {
+				streamErr = rerr
+				break
+			}
+			e.touchActivity()
+			if req.DispatchSeq > 0 && f.DispatchSeq > 0 && f.DispatchSeq != req.DispatchSeq {
+				continue
+			}
+			if f.Kind == meshTurnFrameError {
+				// Distinguish reattach control errors from real remote turn failures.
+				if reconnecting && strings.TrimSpace(f.ErrorCode) == meshTurnErrCodeRunNotFound {
+					notifyReconnect(false, reconnectAttempt, errors.New(normalizeRemoteError(f.Text)))
+					finished = true
+					finalRes = buildPartial()
+					finalErr = fmt.Errorf("remote mesh run not found during reattach after %v: %s", firstReadErr, normalizeRemoteError(f.Text))
+					break
+				}
+				if reconnecting && strings.Contains(strings.ToLower(strings.TrimSpace(f.Text)), "expected start frame") {
+					notifyReconnect(false, reconnectAttempt, errors.New(f.Text))
+					finished = true
+					finalRes = buildPartial()
+					finalErr = fmt.Errorf("read mesh turn frame: %w (remote peer %q does not support stream reattach; upgrade remote node)", firstReadErr, e.PeerID())
+					break
+				}
+				if reconnecting {
+					reconnecting = false
+					notifyReconnect(false, reconnectAttempt, nil)
+				}
+				if f.Seq > lastSeq {
+					lastSeq = f.Seq
+				}
+				if serverSupportsReattach && taskID != "" {
+					_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameAck, TaskID: taskID, DispatchSeq: req.DispatchSeq})
+				}
+				if taskID != "" {
+					e.EvictTask(taskID)
+				}
+				msg := normalizeRemoteError(f.Text)
+				finished = true
+				finalRes = buildPartial()
+				if strings.TrimSpace(f.ErrorCode) == protocol.ErrCodeWorkspaceNotAuthorized {
+					finalErr = &protocol.WorkspaceNotAuthorizedError{Path: strings.TrimSpace(f.ErrorPath), Message: msg}
+				} else {
+					finalErr = errors.New(msg)
+				}
+				break
+			}
+
+			if reconnecting {
+				reconnecting = false
+				notifyReconnect(false, reconnectAttempt, nil)
+			}
+
+			if f.Kind == meshTurnFramePing {
+				// Transport keepalive only; refresh transport liveness without
+				// marking task started or synthesizing progress.
+				e.reportDirectPathSuccess(remoteAddr)
+				if req.OnHeartbeat != nil {
+					req.OnHeartbeat()
+				}
+				continue
+			}
+
+			if f.Seq > 0 {
+				if f.Seq <= lastSeq && f.Kind != meshTurnFrameDone {
+					continue
+				}
+				if f.Seq > lastSeq {
+					lastSeq = f.Seq
+				}
+			}
+
+			switch f.Kind {
+			case meshTurnFrameChunk:
+				markStarted()
+				if f.Text != "" {
+					chunkBuf.WriteString(f.Text)
+				}
+				if req.OnText != nil {
+					req.OnText(f.Text)
+				}
+			case meshTurnFrameToolUse:
+				markStarted()
+				if f.Text != "" {
+					tools = append(tools, f.Text)
+				}
+				if req.OnToolUse != nil {
+					req.OnToolUse(f.Text)
+				}
+			case meshTurnFrameToolState:
+				markStarted()
+				if req.OnToolState != nil {
+					req.OnToolState(f.OpenTools, f.ActiveTool)
+				}
+			case meshTurnFrameUsage:
+				markStarted()
+				if req.OnUsage != nil && f.ContextTokens > 0 {
+					req.OnUsage(f.ContextTokens, f.ContextWindowTokens)
+				}
+			case meshTurnFrameStatus:
+				markStarted()
+				if !sawFirstStatus {
+					sawFirstStatus = true
+					if slices.Contains(f.Caps, protocol.CapNodeMeshTurnReattach) {
+						serverSupportsReattach = true
+					}
+					if req.OnRemoteCaps != nil {
+						req.OnRemoteCaps(append([]string(nil), f.Caps...))
+					}
+				}
+				if req.OnStatus != nil {
+					req.OnStatus(f.Text)
+				}
+			case meshTurnFrameNotice:
+				if req.OnNotice != nil {
+					req.OnNotice(f.Code, f.Text, f.Details)
+				}
+			case meshTurnFrameCheckpoint:
+				if f.Text != "" && req.OnCheckpoint != nil {
+					req.OnCheckpoint(f.Text)
+				}
+			case meshTurnFramePermissionClamped:
+				if f.PermissionClamp != nil && req.OnPermissionClamped != nil {
+					info := *f.PermissionClamp
+					if id := strings.TrimSpace(info.DeviceID); id == "" || strings.EqualFold(id, "local") {
+						info.DeviceID = e.PeerID()
+					}
+					if strings.TrimSpace(info.Reason) == "" {
+						info.Reason = PermissionClampReasonDeviceCeiling
+					}
+					req.OnPermissionClamped(info)
+				}
+			case meshTurnFrameApprovalReq:
+				if f.ApprovalReq == nil {
+					continue
+				}
+				reqID, pReq := f.ReqID, *f.ApprovalReq
+				promptTrackMu.Lock()
+				if startedApprovals[reqID] {
+					promptTrackMu.Unlock()
+					continue
+				}
+				startedApprovals[reqID] = true
+				promptTrackMu.Unlock()
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					var resp harness.PermissionResponse
+					if req.OnPermission != nil {
+						if r, perr := req.OnPermission(ctx, pReq); perr != nil {
+							resp = harness.PermissionResponse{Decision: "reject", Reason: perr.Error()}
+						} else {
+							resp = r
+						}
+					} else {
+						resp = harness.PermissionResponse{Decision: "reject", Reason: "approval handler unavailable"}
+					}
+					sendResponseFrame(meshTurnFrame{Kind: meshTurnFrameApprovalResp, ReqID: reqID, TaskID: taskID, DispatchSeq: req.DispatchSeq, ApprovalResp: &resp})
+				}()
+			case meshTurnFrameQuestionReq:
+				if f.QuestionReq == nil {
+					continue
+				}
+				reqID, qReq := f.ReqID, *f.QuestionReq
+				promptTrackMu.Lock()
+				if startedQuestions[reqID] {
+					promptTrackMu.Unlock()
+					continue
+				}
+				startedQuestions[reqID] = true
+				promptTrackMu.Unlock()
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					var resp harness.QuestionResponse
+					if req.OnQuestion != nil {
+						if r, qerr := req.OnQuestion(ctx, qReq); qerr != nil {
+							resp = harness.QuestionResponse{Cancelled: true, Message: qerr.Error()}
+						} else {
+							resp = r
+						}
+					} else {
+						resp = harness.QuestionResponse{Cancelled: true, Message: "question handler unavailable"}
+					}
+					sendResponseFrame(meshTurnFrame{Kind: meshTurnFrameQuestionResp, ReqID: reqID, TaskID: taskID, DispatchSeq: req.DispatchSeq, QuestionResp: &resp})
+				}()
+			case meshTurnFrameDone:
+				markStarted()
+				e.reportDirectPathSuccess(remoteAddr)
+				if serverSupportsReattach && taskID != "" {
+					_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameAck, TaskID: taskID, DispatchSeq: req.DispatchSeq})
+				}
+				finished = true
+				if f.Result != nil {
+					res := *f.Result
+					if res.BotID == "" {
+						res.BotID = req.Bot.ID
+					}
+					if strings.TrimSpace(res.Text) == "" {
+						res.Text = strings.TrimSpace(chunkBuf.String())
+					}
+					if len(res.Tools) == 0 && len(tools) > 0 {
+						res.Tools = append([]string(nil), tools...)
+					}
+					finalRes = &res
+				} else {
+					finalRes = buildPartial()
+				}
+				break
+			}
+			if finished {
+				break
+			}
+		}
+
+		setActiveWriter(nil)
+		stopStream()
+
+		if finished {
+			return finalRes, finalErr
+		}
+		if ctx.Err() != nil {
+			if reconnecting {
+				notifyReconnect(false, reconnectAttempt, ctx.Err())
+			}
+			sendBestEffortCancel()
+			return buildPartial(), ctx.Err()
+		}
+
+		e.reportDirectPathFailure(remoteAddr, streamErr)
+		if firstReadErr == nil {
+			firstReadErr = streamErr
+		}
+		lastReadErr = streamErr
+
+		// Backward compatibility: if the peer explicitly sent an initial status
+		// frame without CapNodeMeshTurnReattach (or taskID is empty), fail fast
+		// with a clear diagnostic instead of retrying unsupported attach frames.
+		if taskID == "" || (sawFirstStatus && !serverSupportsReattach) {
+			if sawFirstStatus && !serverSupportsReattach {
+				return buildPartial(), fmt.Errorf("read mesh turn frame: %w (remote peer %q does not support stream reattach; upgrade remote node)", streamErr, e.PeerID())
+			}
+			return buildPartial(), fmt.Errorf("read mesh turn frame: %w", streamErr)
+		}
+
+		window, initialBackoff, maxBackoff := e.effectiveReconnectPolicy()
+		if !reconnecting {
+			reconnecting = true
+			reconnectAttempt = 0
+			reconnectDeadline = time.Now().Add(window)
+		}
+
+		// Bounded exponential backoff reattach loop.
+		var reattached bool
+		backoff := initialBackoff
+		for {
 			if ctx.Err() != nil {
+				notifyReconnect(false, reconnectAttempt, ctx.Err())
+				sendBestEffortCancel()
 				return buildPartial(), ctx.Err()
 			}
-			e.reportDirectPathFailure(remoteAddr, rerr)
-			return buildPartial(), fmt.Errorf("read mesh turn frame: %w", rerr)
-		}
-		e.touchActivity()
-		if req.DispatchSeq > 0 && f.DispatchSeq > 0 && f.DispatchSeq != req.DispatchSeq {
-			continue
-		}
-		switch f.Kind {
-		case meshTurnFramePing:
-			// Transport keepalive only; refresh transport liveness without
-			// marking task started or synthesizing progress.
-			e.reportDirectPathSuccess(remoteAddr)
-			continue
-		case meshTurnFrameChunk:
-			markStarted()
-			if f.Text != "" {
-				chunkBuf.WriteString(f.Text)
+			if time.Now().After(reconnectDeadline) {
+				notifyReconnect(false, reconnectAttempt, lastReadErr)
+				return buildPartial(), fmt.Errorf("read mesh turn frame: %w (reattach to peer %q timed out after %d attempt(s): %v)", firstReadErr, e.PeerID(), reconnectAttempt, lastReadErr)
 			}
-			if req.OnText != nil {
-				req.OnText(f.Text)
-			}
-		case meshTurnFrameToolUse:
-			markStarted()
-			if f.Text != "" {
-				tools = append(tools, f.Text)
-			}
-			if req.OnToolUse != nil {
-				req.OnToolUse(f.Text)
-			}
-		case meshTurnFrameUsage:
-			markStarted()
-			if req.OnUsage != nil && f.ContextTokens > 0 {
-				req.OnUsage(f.ContextTokens, f.ContextWindowTokens)
-			}
-		case meshTurnFrameStatus:
-			markStarted()
-			if !sawFirstStatus {
-				sawFirstStatus = true
-				if req.OnRemoteCaps != nil {
-					req.OnRemoteCaps(append([]string(nil), f.Caps...))
+			reconnectAttempt++
+			notifyReconnect(true, reconnectAttempt, lastReadErr)
+			if reconnectAttempt > 1 {
+				waitDur := backoff
+				if rem := time.Until(reconnectDeadline); rem < waitDur {
+					waitDur = rem
 				}
-			}
-			if req.OnStatus != nil {
-				req.OnStatus(f.Text)
-			}
-		case meshTurnFrameNotice:
-			if req.OnNotice != nil {
-				req.OnNotice(f.Code, f.Text, f.Details)
-			}
-		case meshTurnFrameCheckpoint:
-			if f.Text != "" && req.OnCheckpoint != nil {
-				req.OnCheckpoint(f.Text)
-			}
-		case meshTurnFramePermissionClamped:
-			if f.PermissionClamp != nil && req.OnPermissionClamped != nil {
-				info := *f.PermissionClamp
-				if id := strings.TrimSpace(info.DeviceID); id == "" || strings.EqualFold(id, "local") {
-					info.DeviceID = e.PeerID()
+				if waitDur > 0 {
+					timer := time.NewTimer(waitDur)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						notifyReconnect(false, reconnectAttempt, ctx.Err())
+						sendBestEffortCancel()
+						return buildPartial(), ctx.Err()
+					case <-timer.C:
+					}
 				}
-				if strings.TrimSpace(info.Reason) == "" {
-					info.Reason = PermissionClampReasonDeviceCeiling
-				}
-				req.OnPermissionClamped(info)
+				backoff = min(backoff*2, maxBackoff)
 			}
-		case meshTurnFrameApprovalReq:
-			if f.ApprovalReq == nil {
+			dialTimeout := min(10*time.Second, max(time.Second, time.Until(reconnectDeadline)))
+			dialCtx, dialCancel := context.WithTimeout(ctx, dialTimeout)
+			nextStream, nextAddr, openErr := e.openTurnStream(dialCtx)
+			dialCancel()
+			if openErr != nil {
+				if ctx.Err() == nil {
+					e.reportDirectPathFailure(nextAddr, openErr)
+				}
+				lastReadErr = openErr
 				continue
 			}
-			reqID, pReq := f.ReqID, *f.ApprovalReq
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				var resp harness.PermissionResponse
-				if req.OnPermission != nil {
-					if r, perr := req.OnPermission(ctx, pReq); perr != nil {
-						resp = harness.PermissionResponse{Decision: "reject", Reason: perr.Error()}
-					} else {
-						resp = r
-					}
-				} else {
-					resp = harness.PermissionResponse{Decision: "reject", Reason: "approval handler unavailable"}
+			nextFW := &meshTurnFrameWriter{w: nextStream}
+			attachFrame := meshTurnFrame{
+				Kind:        meshTurnFrameAttach,
+				TaskID:      taskID,
+				DispatchSeq: req.DispatchSeq,
+				AfterSeq:    lastSeq,
+			}
+			if wErr := nextFW.WriteFrame(attachFrame); wErr != nil {
+				_ = nextStream.Close()
+				if ctx.Err() == nil {
+					e.reportDirectPathFailure(nextAddr, wErr)
 				}
-				_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameApprovalResp, ReqID: reqID, TaskID: taskID, DispatchSeq: req.DispatchSeq, ApprovalResp: &resp})
-			}()
-		case meshTurnFrameQuestionReq:
-			if f.QuestionReq == nil {
+				lastReadErr = wErr
 				continue
 			}
-			reqID, qReq := f.ReqID, *f.QuestionReq
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				var resp harness.QuestionResponse
-				if req.OnQuestion != nil {
-					if r, qerr := req.OnQuestion(ctx, qReq); qerr != nil {
-						resp = harness.QuestionResponse{Cancelled: true, Message: qerr.Error()}
-					} else {
-						resp = r
-					}
-				} else {
-					resp = harness.QuestionResponse{Cancelled: true, Message: "question handler unavailable"}
-				}
-				_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameQuestionResp, ReqID: reqID, TaskID: taskID, DispatchSeq: req.DispatchSeq, QuestionResp: &resp})
-			}()
-		case meshTurnFrameDone:
-			markStarted()
-			e.reportDirectPathSuccess(remoteAddr)
-			if f.Result != nil {
-				res := *f.Result
-				if res.BotID == "" {
-					res.BotID = req.Bot.ID
-				}
-				if strings.TrimSpace(res.Text) == "" {
-					res.Text = strings.TrimSpace(chunkBuf.String())
-				}
-				if len(res.Tools) == 0 && len(tools) > 0 {
-					res.Tools = append([]string(nil), tools...)
-				}
-				return &res, nil
-			}
-			return buildPartial(), nil
-		case meshTurnFrameError:
-			if taskID != "" {
-				e.EvictTask(taskID)
-			}
-			msg := normalizeRemoteError(f.Text)
-			if strings.TrimSpace(f.ErrorCode) == protocol.ErrCodeWorkspaceNotAuthorized {
-				return buildPartial(), &protocol.WorkspaceNotAuthorizedError{Path: strings.TrimSpace(f.ErrorPath), Message: msg}
-			}
-			return buildPartial(), errors.New(msg)
+			stream, remoteAddr, fw = nextStream, nextAddr, nextFW
+			setActiveWriter(fw)
+			e.touchActivity()
+			reattached = true
+			break
+		}
+		if !reattached {
+			return buildPartial(), fmt.Errorf("read mesh turn frame: %w", firstReadErr)
 		}
 	}
 }

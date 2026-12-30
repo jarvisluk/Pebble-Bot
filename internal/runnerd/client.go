@@ -27,8 +27,9 @@ type RunCallbacks struct {
 	OnSeq        func(seq int64)
 	OnText       func(chunk string)
 	OnTextBreak  func()
-	OnThought    func(chunk string)
+	OnThought       func(chunk string)
 	OnToolUse       func(toolName string)
+	OnToolState     func(openCount int, activeTool string)
 	OnPlan          func(plan harness.PlanProgress)
 	OnUsage         func(usedTokens, windowTokens int)
 	OnSteerConsumed func()
@@ -684,6 +685,10 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 		case FrameToolUse:
 			if cbs.OnToolUse != nil && f.ToolName != "" {
 				cbs.OnToolUse(f.ToolName)
+			}
+		case FrameToolState:
+			if cbs.OnToolState != nil {
+				cbs.OnToolState(f.OpenTools, f.ToolName)
 			}
 		case FramePlan:
 			if cbs.OnPlan != nil && f.Plan != nil {

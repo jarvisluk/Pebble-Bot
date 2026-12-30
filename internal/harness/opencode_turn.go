@@ -220,6 +220,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		ensureTurnTiming(partial).SessionOpenMs = sessionOpenMs
 	}
 	timing := newTurnTimingTracker(started)
+	timing.setOnToolState(opts.OnToolState)
 	defer func() { srv.unsubscribe(partial.SessionID, sub) }()
 	sseResync, caps := srv.resyncChan(), h.MediaCapabilities()
 	var ocFiles []map[string]any
@@ -480,10 +481,11 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		case "session.tool.input.started":
 			sawTurnActivity, sawToolUse = true, true
 			h.clearPendingInterrupt(sid)
-			timing.onToolStart(cmp.Or(strings.TrimSpace(d.ID), strings.TrimSpace(d.RequestID)))
+			name := NormalizeToolDisplayName(d.Name)
+			timing.onToolStartNamed(cmp.Or(strings.TrimSpace(d.ID), strings.TrimSpace(d.RequestID)), name)
 			steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 			markStepBoundary()
-			if name := NormalizeToolDisplayName(d.Name); name != "" {
+			if name != "" {
 				tools = append(tools, name)
 				partial.Tools = tools
 				if opts.OnToolUse != nil {
