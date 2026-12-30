@@ -624,7 +624,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                         }
                         null -> {
                             val resolvedStatus = userStatus
-                                ?: if (inferredRead || !msg.botReadAt.isNullOrBlank()) UserMessageDeliveryStatus.REPLIED else UserMessageDeliveryStatus.DELIVERED
+                                ?: if (inferredRead) UserMessageDeliveryStatus.REPLIED else UserMessageDeliveryStatus.DELIVERED
                             Row(modifier = Modifier.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 when (resolvedStatus) {
                                     UserMessageDeliveryStatus.REPLIED -> {

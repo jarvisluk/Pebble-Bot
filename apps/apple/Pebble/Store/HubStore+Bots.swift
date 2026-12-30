@@ -238,6 +238,14 @@ extension HubStore {
             if messageSyncSeq[botId] == nil { messageSyncSeq[botId] = 1 }
         case let .modified(list, etag, isDelta):
             let cur = msgs[botId] ?? []; let updatedIds = collectUpdatedSince(cur, sinceVer: fetchStartUpdateSeq); let baseFetched = isDelta ? combineDeltaMessages(existing: cur, delta: list, limit: 200) : list; let pendingIds = acceptedPendingIds(for: botId); let (rawMerged, hasConcurrentDurableChange) = mergeFetchedMessages(fetched: baseFetched, current: cur, preFetchIds: preFetchIds, updatedIds: updatedIds, protectedIds: pendingIds.serverMsgIds, protectedClientMsgIds: pendingIds.clientMsgIds, serverSupportsClientMsgIDEcho: serverSupportsClientMsgIDEcho); let merged = reconcileBotOutbox(botId: botId, messages: rawMerged, queuedItems: nil); let effectiveEtag = hasConcurrentDurableChange ? "" : etag; if !effectiveEtag.isEmpty { messageEtags[botId] = effectiveEtag } else { messageEtags.removeValue(forKey: botId) }; messageGapBots.remove(botId); hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if var live = liveMessageIds[botId], !live.isEmpty { live.formIntersection(Set(merged.map(\.id))); liveMessageIds[botId] = live.isEmpty ? nil : live }; if msgs[botId] != merged { msgs[botId] = merged }; prewarmRecentMarkdown(for: botId, limit: 16)
+            if let curLive = liveTurns[botId],
+               (liveTurnHandoffTasks[botId] != nil || bot(for: botId)?.isBusy != true),
+               hasDurableReplyForLiveTurn(messages: merged, liveTurn: curLive) {
+                liveTurnHandoffTasks.removeValue(forKey: botId)?.cancel()
+                if let finished = removeLiveTurn(botId) {
+                    expandedLiveTurnIds.remove(liveTurnExpandKey(botId: botId, turnId: finished.turnId))
+                }
+            }
             if let m = pickLastPreviewMessage(from: merged) {
                 if last[botId] != m { last[botId] = m }
             } else if let curLast = last[botId], preFetchIds.contains(curLast.id) { last.removeValue(forKey: botId) }

@@ -944,6 +944,12 @@ enum ChatRoundtripInteractionTests {
         expectEqual(idleStatuses["u_1"], .replied, "CaseK: replied stays replied when idle")
         expectEqual(idleStatuses["u_2"], .delivered, "CaseK: unreplied message is delivered when idle")
 
+        var readWithoutReply = su2
+        readWithoutReply.id = "u_read_only"
+        readWithoutReply.botReadAt = "2026-12-30T14:36:46Z"
+        let readOnlyIdle = computeUserMessageStatuses(messages: [su1, sa1, readWithoutReply], botBusy: false, botCompacting: false, liveTurn: nil)
+        expectEqual(readOnlyIdle["u_read_only"], .delivered, "CaseK: botReadAt without later assistant reply must stay delivered when idle")
+
         let qPersisted = QueuedItem(id: 1, text: "working", preview: nil, kind: "user", editable: true, mode: "queue", priority: 0, source: nil, fromBotId: nil, createdAt: nil, mediaCount: nil, clientMsgId: "cid_2")
         let qStillQueued = QueuedItem(id: 2, text: "later", preview: nil, kind: "user", editable: true, mode: "queued_front", priority: 1, source: nil, fromBotId: nil, createdAt: nil, mediaCount: nil, clientMsgId: "cid_99")
         let filteredQ = filterUnpersistedQueuedItems([qPersisted, qStillQueued], durableMessages: [su1, su2, suLocal])

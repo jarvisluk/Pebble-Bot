@@ -396,6 +396,10 @@ func (b *EventLogBridge) ReplayMessageEvents(events []eventlog.Event) (ReplayMes
 	}
 	return res, nil
 }
+func ChatMessageToSyncRow(msg ChatMessage) SyncMessageRow {
+	return chatMessageToSyncRow(msg)
+}
+
 func chatMessageToSyncRow(msg ChatMessage) SyncMessageRow {
 	mediaJSON := "[]"
 	if len(msg.Media) > 0 {

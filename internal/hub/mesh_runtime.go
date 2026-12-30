@@ -811,6 +811,20 @@ func (h *Hub) StartMesh() error {
 		mn, evLog,
 		eventlog.WithPeerAuthorizer(h.isMeshPeerTrusted),
 		eventlog.WithGitPackAuthorizer(h.authorizeMeshGitPack),
+		eventlog.WithSyncErrorHandler(func(kind mesh.StreamKind, peer mesh.PeerID, serr error) {
+			if serr == nil || errors.Is(serr, context.Canceled) {
+				return
+			}
+			peerHex := peer.String()
+			if len(peerHex) > 12 {
+				peerHex = peerHex[:12]
+			}
+			log.Printf("[mesh] sync stream kind=%d peer=%s failed: %v", kind, peerHex, serr)
+			h.LogDiag("warn", "mesh", fmt.Sprintf("sync stream kind=%d peer=%s failed: %v", kind, peerHex, serr), map[string]string{
+				"kind": strconv.Itoa(int(kind)),
+				"peer": peerHex,
+			})
+		}),
 		eventlog.WithEventSyncHook(func(peer mesh.PeerID, stats eventlog.ReconcileStats) {
 			if stats.Received > 0 {
 				needSched, needEmbed, needPush, needTrash := classifyMeshEventSyncStreams(stats)

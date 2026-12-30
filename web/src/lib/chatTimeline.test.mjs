@@ -176,6 +176,24 @@ test('computeUserMessageStatuses classifies mutually exclusive durable statuses 
   );
   assert.equal(compacting.get('u1'), 'delivered');
 
+  // 4b. botReadAt without a later assistant reply must NEVER falsely show 'replied' when idle
+  const readWithoutReply = computeUserMessageStatuses(
+    [
+      {
+        id: 'u_read_only',
+        botId: 'b1',
+        role: 'user',
+        sessionId: 's1',
+        turn: 5,
+        text: 'where is my reply',
+        botReadAt: '2026-12-30T14:36:46Z',
+        createdAt: '',
+      },
+    ],
+    { botBusy: false, botCompacting: false, liveTurn: null }
+  );
+  assert.equal(readWithoutReply.get('u_read_only'), 'delivered');
+
   // 5. Explicitly skips ALL messages with sendStatus != null
   const outboxSkipped = computeUserMessageStatuses(
     [

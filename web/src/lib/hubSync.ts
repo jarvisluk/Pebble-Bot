@@ -769,3 +769,99 @@ export function hasDurableReplyForLiveTurn(
   }
   return false;
 }
+
+export const LIVE_TURN_HANDOFF_PROBE_DELAYS_MS: ReadonlyArray<number> = [1200, 2500, 5000, 10000, 15000];
+
+export interface LiveTurnHandoffOpts {
+  delaysMs?: ReadonlyArray<number>;
+  isStillHolding: () => boolean;
+  hasDurableReply: () => boolean;
+  refreshMessages?: () => Promise<void>;
+  onClear: () => void;
+  onDone?: () => void;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (id: unknown) => void;
+}
+
+/**
+ * Schedules a bounded, self-healing handoff after `bot_status(busy=false)` arrives
+ * before the durable assistant message. Instead of blindly deleting the streaming
+ * bubble after 1200ms, it probes via `refreshMessages` across backoff intervals and
+ * clears `liveTurn` as soon as the durable reply appears (or at the final safety cap
+ * so aborted/empty turns never leave a permanent zombie bubble).
+ */
+export function scheduleLiveTurnHandoff(opts: LiveTurnHandoffOpts): () => void {
+  const delays = opts.delaysMs && opts.delaysMs.length > 0 ? opts.delaysMs : LIVE_TURN_HANDOFF_PROBE_DELAYS_MS;
+  const setTimer = opts.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  const clearTimer = opts.clearTimer ?? ((id: unknown) => clearTimeout(id as ReturnType<typeof setTimeout>));
+  let cancelled = false;
+  let activeTimer: unknown = null;
+  let stepIdx = 0;
+
+  const finish = () => {
+    if (cancelled) return;
+    cancelled = true;
+    if (activeTimer !== null) {
+      clearTimer(activeTimer);
+      activeTimer = null;
+    }
+    opts.onDone?.();
+  };
+
+  const runProbe = async () => {
+    if (cancelled) return;
+    if (!opts.isStillHolding()) {
+      finish();
+      return;
+    }
+    if (opts.hasDurableReply()) {
+      opts.onClear();
+      finish();
+      return;
+    }
+    if (opts.refreshMessages) {
+      try {
+        await opts.refreshMessages();
+      } catch {}
+      if (cancelled) return;
+      if (!opts.isStillHolding()) {
+        finish();
+        return;
+      }
+      if (opts.hasDurableReply()) {
+        opts.onClear();
+        finish();
+        return;
+      }
+    }
+    scheduleNext();
+  };
+
+  const scheduleNext = () => {
+    if (cancelled) return;
+    if (stepIdx >= delays.length) {
+      if (opts.isStillHolding()) {
+        opts.onClear();
+      }
+      finish();
+      return;
+    }
+    const waitMs = Math.max(0, delays[stepIdx]);
+    stepIdx += 1;
+    activeTimer = setTimer(() => {
+      activeTimer = null;
+      void runProbe();
+    }, waitMs);
+  };
+
+  scheduleNext();
+
+  return () => {
+    if (cancelled) return;
+    cancelled = true;
+    if (activeTimer !== null) {
+      clearTimer(activeTimer);
+      activeTimer = null;
+    }
+  };
+}

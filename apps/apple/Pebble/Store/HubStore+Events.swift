@@ -603,9 +603,15 @@ extension HubStore {
             } else if m.role == "assistant" {
                 let isTurnFinal = (m.durationMs ?? 0) > 0 || (m.costUsd ?? 0) > 0 || (m.contextTokens ?? 0) > 0 || !(m.tools ?? []).isEmpty
                 if let cur = liveTurns[bid], !isBeforeLiveAnchor(m.id, cur.afterMessageId) {
-                    let sameTurn = (cur.turn ?? 0) > 0 && m.turn == cur.turn && ((cur.sessionId ?? "").isEmpty || cur.sessionId == m.sessionId)
+                    let curSid = fastTrimWhitespace(cur.sessionId ?? "")
+                    let mSid = fastTrimWhitespace(m.sessionId ?? "")
+                    let sameOrUnscopedSession = curSid.isEmpty || mSid.isEmpty || curSid == mSid
+                    let curTurn = cur.turn ?? 0
+                    let mTurn = m.turn ?? 0
+                    let sameTurn = curTurn > 0 && mTurn == curTurn && sameOrUnscopedSession
+                    let turnCompatible = sameOrUnscopedSession && (curTurn <= 0 || mTurn <= 0 || mTurn == curTurn)
                     let inHandoffGrace = liveTurnHandoffTasks[bid] != nil
-                    if (isTurnFinal && sameTurn) || inHandoffGrace {
+                    if (isTurnFinal && sameTurn) || (inHandoffGrace && turnCompatible) {
                         liveTurnHandoffTasks.removeValue(forKey: bid)?.cancel()
                         if let finished = removeLiveTurn(bid) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: finished.turnId)) }
                         setBotTool(bid, nil)
@@ -661,28 +667,41 @@ extension HubStore {
                     if let finished = removeLiveTurn(st.id) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: finished.turnId)) }
                 } else if let cur = liveTurns[st.id], liveTurnHasOutput(cur) {
                     // Cross-node end-of-turn atomic handoff: if bot_status(busy=false) races ahead of
-                    // durable assistant/agent_reply, hold liveTurn briefly (1200ms) so the bubble never flashes away.
-                    let hasDurableReply = (msgs[st.id] ?? []).reversed().contains { m in
-                        guard m.role == "assistant" || m.role == "agent_reply" else { return false }
-                        let turnMatch = (cur.turn ?? 0) > 0 && m.turn == cur.turn
-                        let sessMatch = (cur.sessionId ?? "").isEmpty || m.sessionId == cur.sessionId
-                        return turnMatch && sessMatch
-                    }
+                    // durable assistant/agent_reply, hold liveTurn and probe via loadMessages(force: true)
+                    // until the durable reply lands (or the bounded safety cap elapses).
+                    let hasDurableReply = hasDurableReplyForLiveTurn(messages: msgs[st.id] ?? [], liveTurn: cur)
                     if hasDurableReply {
                         liveTurnHandoffTasks.removeValue(forKey: st.id)?.cancel()
                         if let finished = removeLiveTurn(st.id) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: finished.turnId)) }
                     } else if liveTurnHandoffTasks[st.id] == nil {
                         let holdTurnId = cur.turnId
                         let bid = st.id
+                        let seqAtStart = connSeq
                         liveTurnHandoffTasks[bid] = Task { @MainActor [weak self] in
-                            try? await Task.sleep(for: .milliseconds(1200))
-                            guard !Task.isCancelled, let self else { return }
-                            self.liveTurnHandoffTasks.removeValue(forKey: bid)
-                            if let stillCur = self.liveTurns[bid], stillCur.turnId == holdTurnId {
-                                if let finished = self.removeLiveTurn(bid) {
-                                    self.expandedLiveTurnIds.remove(self.liveTurnExpandKey(botId: bid, turnId: finished.turnId))
-                                }
+                            guard let self else { return }
+                            defer {
+                                self.liveTurnHandoffTasks.removeValue(forKey: bid)
                             }
+                            await runLiveTurnHandoff(
+                                isStillHolding: { [weak self] in
+                                    guard let self, self.connSeq == seqAtStart else { return false }
+                                    return self.liveTurns[bid]?.turnId == holdTurnId
+                                },
+                                hasDurableReply: { [weak self] in
+                                    guard let self else { return false }
+                                    return hasDurableReplyForLiveTurn(messages: self.msgs[bid] ?? [], liveTurn: self.liveTurns[bid])
+                                },
+                                refreshMessages: { [weak self] in
+                                    guard let self, self.connSeq == seqAtStart else { return }
+                                    _ = try? await self.loadMessages(bid, force: true)
+                                },
+                                clearLiveTurn: { [weak self] in
+                                    guard let self, let stillCur = self.liveTurns[bid], stillCur.turnId == holdTurnId else { return }
+                                    if let finished = self.removeLiveTurn(bid) {
+                                        self.expandedLiveTurnIds.remove(self.liveTurnExpandKey(botId: bid, turnId: finished.turnId))
+                                    }
+                                }
+                            )
                         }
                     }
                 } else if let finished = removeLiveTurn(st.id) {
@@ -703,10 +722,10 @@ extension HubStore {
             }()
             LiveActivityManager.shared.handleBotStatus(st, bots: bots, latestSummary: latestPreview)
         case let .toolUse(payload):
-            guard let bid = payload.botId, !bid.isEmpty else { break }; flushPendingTurnChunks(for: bid); let tool = payload.tool ?? ""; setBotTool(bid, tool); let seqVal = payload.seq ?? 0; let step = LiveTurnStep(seq: seqVal, kind: "tool", tool: tool, createdAt: payload.createdAt, order: payload.order); let incoming = LiveTurn(turnId: payload.turnId ?? "", sessionId: payload.sessionId, turn: payload.turn, startedAt: payload.startedAt, afterMessageId: payload.afterMessageId, steps: tool.isEmpty && seqVal <= 0 ? nil : [step], tools: payload.tools, toolCount: payload.toolCount, lastTool: tool.isEmpty ? nil : tool, text: nil, segmentSeq: payload.segmentSeq, interimKind: payload.interimKind, interimText: payload.interimText, interimOrder: payload.interimOrder, segments: payload.segments, plan: payload.plan); mergeLiveTurn(bid, incoming: incoming)
+            guard let bid = payload.botId, !bid.isEmpty else { break }; liveTurnHandoffTasks.removeValue(forKey: bid)?.cancel(); flushPendingTurnChunks(for: bid); let tool = payload.tool ?? ""; setBotTool(bid, tool); let seqVal = payload.seq ?? 0; let step = LiveTurnStep(seq: seqVal, kind: "tool", tool: tool, createdAt: payload.createdAt, order: payload.order); let incoming = LiveTurn(turnId: payload.turnId ?? "", sessionId: payload.sessionId, turn: payload.turn, startedAt: payload.startedAt, afterMessageId: payload.afterMessageId, steps: tool.isEmpty && seqVal <= 0 ? nil : [step], tools: payload.tools, toolCount: payload.toolCount, lastTool: tool.isEmpty ? nil : tool, text: nil, segmentSeq: payload.segmentSeq, interimKind: payload.interimKind, interimText: payload.interimText, interimOrder: payload.interimOrder, segments: payload.segments, plan: payload.plan); mergeLiveTurn(bid, incoming: incoming)
             LiveActivityManager.shared.handleToolUse(botId: bid, tool: tool)
         case let .turnChunk(payload, rawSegmentsData):
-            guard let bid = payload.botId, !bid.isEmpty else { break }; let chunk = payload.chunk ?? ""; let segSeq = payload.segmentSeq; let interimKind = payload.interimKind; let interimText = payload.interimText; let interimOrder = payload.interimOrder; let hasInterim = !(interimText ?? "").isEmpty || (segSeq ?? 0) > 0; if chunk.isEmpty && !hasInterim { break }; let turnId = payload.turnId ?? ""; let startedAt = payload.startedAt; let afterMessageId = payload.afterMessageId; let sessionId = payload.sessionId; let turnNum = payload.turn; let incomingBatch = PendingTurnChunkBatch(turnId: turnId, sessionId: sessionId, turnNum: turnNum, startedAt: startedAt, afterMessageId: afterMessageId, chunk: chunk, segSeq: segSeq, interimKind: interimKind, interimText: interimText, interimOrder: interimOrder, rawSegmentsData: rawSegmentsData)
+            guard let bid = payload.botId, !bid.isEmpty else { break }; let chunk = payload.chunk ?? ""; let segSeq = payload.segmentSeq; let interimKind = payload.interimKind; let interimText = payload.interimText; let interimOrder = payload.interimOrder; let hasInterim = !(interimText ?? "").isEmpty || (segSeq ?? 0) > 0; if chunk.isEmpty && !hasInterim { break }; liveTurnHandoffTasks.removeValue(forKey: bid)?.cancel(); let turnId = payload.turnId ?? ""; let startedAt = payload.startedAt; let afterMessageId = payload.afterMessageId; let sessionId = payload.sessionId; let turnNum = payload.turn; let incomingBatch = PendingTurnChunkBatch(turnId: turnId, sessionId: sessionId, turnNum: turnNum, startedAt: startedAt, afterMessageId: afterMessageId, chunk: chunk, segSeq: segSeq, interimKind: interimKind, interimText: interimText, interimOrder: interimOrder, rawSegmentsData: rawSegmentsData)
             if let cur = liveTurns[bid],
                (cur.turnId == turnId || turnId.isEmpty || cur.turnId.isEmpty) {
                 let curSeq = pendingTurnChunks[bid]?.segSeq ?? cur.segmentSeq ?? 0; let inSeq = segSeq ?? 0

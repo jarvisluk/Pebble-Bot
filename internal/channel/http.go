@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/diaglog"
+	"bot-hub/internal/eventlog"
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/intranet"
@@ -158,7 +159,11 @@ type HTTPServer struct {
 	liveSyncReapOverride                                time.Duration
 	meshReplayMu                                        sync.Mutex
 	meshReplayLastGen                                   uint64
+	meshReplayLastRemoteGen                             uint64
 	meshReplayInit                                      bool
+	meshReplayDirty                                     bool
+	meshReplayDirtyMinHLC                               eventlog.HLC
+	meshReplayPendingMinHLC                             eventlog.HLC
 	meshReplayWantMedia                                 bool
 	meshReplayMediaDirty                                bool
 	mediaEnsureSF                                       singleflightGroup[string, bool]

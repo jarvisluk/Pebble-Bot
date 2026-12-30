@@ -285,6 +285,60 @@ internal fun filterPendingWakeups(items: List<DeferredWakeup>): List<DeferredWak
     }
     return out
 }
+internal val LIVE_TURN_HANDOFF_PROBE_DELAYS_MS = longArrayOf(1200L, 2500L, 5000L, 10000L, 15000L)
+
+internal fun hasDurableReplyForLiveTurn(messages: List<ChatMessage>, liveTurn: LiveTurn?): Boolean {
+    if (messages.isEmpty() || liveTurn == null) return false
+    val afterId = liveTurn.afterMessageId?.trim().orEmpty()
+    val ltTurn = liveTurn.turn ?: 0
+    val ltSid = liveTurn.sessionId?.trim().orEmpty()
+    for (i in messages.lastIndex downTo 0) {
+        val m = messages[i]
+        if (afterId.isNotEmpty() && m.id == afterId) return false
+        if (m.role == "context_rotation") return false
+        val mSid = m.sessionId?.trim().orEmpty()
+        val sameOrUnscopedSession = ltSid.isEmpty() || mSid.isEmpty() || mSid == ltSid
+        val mTurn = m.turn ?: 0
+        if (ltTurn > 0 && mTurn > 0 && mTurn < ltTurn && sameOrUnscopedSession) {
+            return false
+        }
+        if ((m.role == "assistant" || m.role == "agent_reply") &&
+            (ltTurn <= 0 || mTurn <= 0 || mTurn == ltTurn) &&
+            sameOrUnscopedSession
+        ) {
+            return true
+        }
+    }
+    return false
+}
+
+internal suspend fun runLiveTurnHandoff(
+    delaysMs: LongArray = LIVE_TURN_HANDOFF_PROBE_DELAYS_MS,
+    sleep: suspend (Long) -> Unit = { ms -> if (ms > 0L) delay(ms) },
+    isStillHolding: () -> Boolean,
+    hasDurableReply: () -> Boolean,
+    refreshMessages: suspend () -> Unit,
+    clearLiveTurn: () -> Unit,
+) {
+    for (delayMs in delaysMs) {
+        sleep(delayMs)
+        if (!isStillHolding()) return
+        if (hasDurableReply()) {
+            clearLiveTurn()
+            return
+        }
+        runCatching { refreshMessages() }
+        if (!isStillHolding()) return
+        if (hasDurableReply()) {
+            clearLiveTurn()
+            return
+        }
+    }
+    if (isStillHolding()) {
+        clearLiveTurn()
+    }
+}
+
 private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, tok: String, seq: Int) {
     when (type) {
         "message" -> {
@@ -315,12 +369,20 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                     (m.contextTokens ?: 0) > 0 ||
                     !m.tools.isNullOrEmpty()
                 val prevLive = liveTurns[bid]
-                val sameTurn = prevLive != null && !isBeforeLiveAnchor(m.id, prevLive.afterMessageId) && prevLive.turn != null && prevLive.turn > 0 && m.turn == prevLive.turn && (prevLive.sessionId.isNullOrEmpty() || prevLive.sessionId == m.sessionId)
-                val inHandoffGrace = liveTurnHandoffJobs[bid]?.isActive == true
-                if (prevLive != null && ((isTurnFinal && sameTurn) || inHandoffGrace)) {
-                    liveTurnHandoffJobs.remove(bid)?.cancel()
-                    clearLiveTurn(bid)
-                    tools.remove(bid)
+                if (prevLive != null && !isBeforeLiveAnchor(m.id, prevLive.afterMessageId)) {
+                    val prevSid = prevLive.sessionId?.trim().orEmpty()
+                    val mSid = m.sessionId?.trim().orEmpty()
+                    val sameOrUnscopedSession = prevSid.isEmpty() || mSid.isEmpty() || prevSid == mSid
+                    val prevTurn = prevLive.turn ?: 0
+                    val mTurn = m.turn ?: 0
+                    val sameTurn = prevTurn > 0 && mTurn == prevTurn && sameOrUnscopedSession
+                    val turnCompatible = sameOrUnscopedSession && (prevTurn <= 0 || mTurn <= 0 || mTurn == prevTurn)
+                    val inHandoffGrace = liveTurnHandoffJobs[bid]?.isActive == true
+                    if ((isTurnFinal && sameTurn) || (inHandoffGrace && turnCompatible)) {
+                        liveTurnHandoffJobs.remove(bid)?.cancel()
+                        clearLiveTurn(bid)
+                        tools.remove(bid)
+                    }
                 }
             }
             pushIncoming(bid, m)
@@ -394,26 +456,33 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                         !curLive.steps.isNullOrEmpty() ||
                         !curLive.segments.isNullOrEmpty()
                     )
-                val hasDurableReply = curLive != null && msgs[st.id].orEmpty().any { m ->
-                    (m.role == "assistant" || m.role == "agent_reply") &&
-                        (curLive.turn != null && curLive.turn > 0 && m.turn == curLive.turn) &&
-                        (curLive.sessionId.isNullOrEmpty() || m.sessionId == curLive.sessionId)
-                }
+                val hasDurableReply = hasDurableReplyForLiveTurn(msgs[st.id].orEmpty(), curLive)
                 if (liveHasOut && !hasDurableReply) {
                     if (liveTurnHandoffJobs[st.id]?.isActive != true) {
                         val holdTurnId = curLive.turnId
                         val bid = st.id
-                        liveTurnHandoffJobs[bid] = scope.launch {
-                            delay(1200L)
-                            liveTurnHandoffJobs.remove(bid)
-                            if (seq != connSeq) return@launch
-                            val stillCur = liveTurns[bid]
-                            if (stillCur != null && stillCur.turnId == holdTurnId) {
-                                stillCur.turnId.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
-                                expandedReplyKeys.remove("live_$bid")
-                                clearLiveTurn(bid)
+                        val job = scope.launch {
+                            try {
+                                runLiveTurnHandoff(
+                                    isStillHolding = { seq == connSeq && liveTurns[bid]?.turnId == holdTurnId },
+                                    hasDurableReply = { hasDurableReplyForLiveTurn(msgs[bid].orEmpty(), liveTurns[bid]) },
+                                    refreshMessages = { if (seq == connSeq) loadMessagesImpl(bid, force = true) },
+                                    clearLiveTurn = {
+                                        val stillCur = liveTurns[bid]
+                                        if (stillCur != null && stillCur.turnId == holdTurnId) {
+                                            stillCur.turnId.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
+                                            expandedReplyKeys.remove("live_$bid")
+                                            clearLiveTurn(bid)
+                                        }
+                                    },
+                                )
+                            } finally {
+                                if (liveTurnHandoffJobs[bid]?.isActive != true) {
+                                    liveTurnHandoffJobs.remove(bid)
+                                }
                             }
                         }
+                        liveTurnHandoffJobs[bid] = job
                     }
                 } else {
                     liveTurnHandoffJobs.remove(st.id)?.cancel()

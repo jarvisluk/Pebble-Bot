@@ -50,12 +50,16 @@ type ReconcileStats struct {
 	Sent,
 	Received,
 	SkippedRanges,
-	Rounds int
+	Rounds,
+	IngestBatches int
 	MinReceivedHLC HLC
 	ReceivedEvents []Event
 	// Passive is true when this reconciliation was initiated by a remote peer
 	// on an inbound stream (handleEventSyncStream) rather than locally via SyncEventLog.
 	Passive bool
+	// Partial is true when some events were committed into eventlog.db before
+	// Reconcile aborted (e.g. deadline exceeded or stream closed mid-flight).
+	Partial bool
 }
 type RangeFingerprint struct {
 	LowerKey      []byte   `cbor:"1,keyasint,omitempty"`
@@ -521,6 +525,9 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 		newlyInserted, err := s.log.appendBatchReturning(ctx, batch)
 		if err != nil {
 			return reconcileMsg{}, false, fmt.Errorf("ingest event batch: %w", err)
+		}
+		if len(newlyInserted) > 0 {
+			s.stats.IngestBatches++
 		}
 		s.stats.Received += len(newlyInserted)
 		s.stats.ReceivedEvents = append(s.stats.ReceivedEvents, newlyInserted...)

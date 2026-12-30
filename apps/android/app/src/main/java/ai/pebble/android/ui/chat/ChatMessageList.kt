@@ -394,7 +394,7 @@ internal fun computeUserMessageStatuses(
     val liveTurnNum = liveState?.turn ?: 0
     for (i in messages.lastIndex downTo 0) {
         val m = messages[i]
-        if (m.role == "assistant" || m.role == "agent_reply") {
+        if (m.role == "assistant" || m.role == "agent_reply" || m.role == "card" || m.role == "stage") {
             val sid = m.sessionId?.trim().orEmpty()
             if (sid.isNotEmpty()) seenReplySessions.add(sid) else seenReplyAnySession = true
             continue
@@ -412,7 +412,6 @@ internal fun computeUserMessageStatuses(
                 val activelyConsumed = (m.steered != true || hasBotRead) && sessionMatches && turnMatches
                 if (activelyConsumed) UserMessageDeliveryStatus.PROCESSING else UserMessageDeliveryStatus.DELIVERED
             }
-            hasBotRead -> UserMessageDeliveryStatus.REPLIED
             else -> UserMessageDeliveryStatus.DELIVERED
         }
         statuses[m.id] = status
@@ -434,7 +433,7 @@ internal fun computeUserMessageStatuses(
     val liveTurnNum = liveState?.turn ?: 0
     for (i in entries.lastIndex downTo 0) {
         val m = (entries[i] as? TimelineEntry.Message)?.msg ?: continue
-        if (m.role == "assistant" || m.role == "agent_reply") {
+        if (m.role == "assistant" || m.role == "agent_reply" || m.role == "card" || m.role == "stage") {
             val sid = m.sessionId?.trim().orEmpty()
             if (sid.isNotEmpty()) seenReplySessions.add(sid) else seenReplyAnySession = true
             continue
@@ -452,7 +451,6 @@ internal fun computeUserMessageStatuses(
                 val activelyConsumed = (m.steered != true || hasBotRead) && sessionMatches && turnMatches
                 if (activelyConsumed) UserMessageDeliveryStatus.PROCESSING else UserMessageDeliveryStatus.DELIVERED
             }
-            hasBotRead -> UserMessageDeliveryStatus.REPLIED
             else -> UserMessageDeliveryStatus.DELIVERED
         }
         statuses[m.id] = status

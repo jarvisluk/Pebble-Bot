@@ -643,8 +643,14 @@ func (s *HTTPServer) onPassiveMeshEventSync(peer mesh.PeerID, stats eventlog.Rec
 			return
 		}
 	}
+	if stats.Partial {
+		s.markMeshReplayDirty(stats.MinReceivedHLC)
+	} else {
+		s.noteMeshReplayPendingMinHLC(stats.MinReceivedHLC)
+	}
 	ctx := s.serverBaseContext()
 	if ctx.Err() != nil {
+		s.markMeshReplayDirty(stats.MinReceivedHLC)
 		return
 	}
 	s.bgWG.Add(1)
