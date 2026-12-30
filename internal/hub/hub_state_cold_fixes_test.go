@@ -288,6 +288,134 @@ func TestFix3a_HubStartupRecomputesPollutedCacheWindowProfiles(t *testing.T) {
 	tbFailIf(t, healed.EstimatedTTLSec < 300, "expected healed EstimatedTTLSec >= 300, got %+v", healed)
 }
 
+// TestHubStartupMaterializesObservationOnlyCacheWindowProfile verifies that Hub startup
+// recomputes and materializes cache_window_profiles even for profile keys that exist
+// only in cache_window_observations without an existing cache_window_profiles row.
+func TestHubStartupMaterializesObservationOnlyCacheWindowProfile(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateFile := filepath.Join(tmp, "sessions.json")
+	st, err := state.NewStore(stateFile)
+	tbFailIf(t, err != nil, "NewStore: %v", err)
+
+	target := cachewindow.NormalizeTarget("agy", "google", "gemini-4-neon-medium", "")
+	now := time.Now().UTC()
+	for _, obs := range []state.CacheWindowObservation{
+		{
+			ProfileKey: target.Key(), BotID: "forge", SessionID: "ses_obs_only_1",
+			Harness: target.Harness, Provider: target.Provider, Model: target.Model,
+			Source: cachewindow.SourcePassive, SourceKey: state.FormatTurnCacheObsSourceKey("ses_obs_only_1", 2),
+			IdleSec: 1800, Hit: true, ContextTokens: 50000, CacheReadTokens: 48000,
+			CreatedAt: now.Add(-15 * time.Minute).Format(state.FixedWidthUTCFormat),
+		},
+		{
+			ProfileKey: target.Key(), BotID: "forge", SessionID: "ses_obs_only_2",
+			Harness: target.Harness, Provider: target.Provider, Model: target.Model,
+			Source: cachewindow.SourcePassive, SourceKey: state.FormatTurnCacheObsSourceKey("ses_obs_only_2", 2),
+			IdleSec: 3362, Hit: true, ContextTokens: 60000, CacheReadTokens: 58000,
+			CreatedAt: now.Add(-5 * time.Minute).Format(state.FixedWidthUTCFormat),
+		},
+	} {
+		_, err := st.AppendCacheWindowObservation(obs)
+		tbMust(t, err)
+	}
+	// Ensure no cache_window_profiles row exists before Hub startup.
+	if _, found, err := st.GetCacheWindowProfile(target.Key()); err != nil || found {
+		t.Fatalf("expected no profile row before Hub startup, found=%v err=%v", found, err)
+	}
+
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "_shared"),
+		StateFile:   stateFile,
+		Bots:        []config.BotConfig{{ID: "forge", Name: "Forge", Harness: "agy", Model: "gemini-4-neon-medium"}},
+	}
+	reg := harness.NewRegistry()
+	reg.Register(&cacheTestHarness{kind: "agy"})
+	h := NewWithOptions(cfg, st, nil, reg, HubOptions{DisableAutoRecovery: true})
+	defer func() {
+		h.Close()
+		_ = st.Close()
+	}()
+
+	prof, found, err := st.GetCacheWindowProfile(target.Key())
+	tbFailIf(t, err != nil || !found, "expected Hub startup to materialize observation-only profile: found=%v err=%v", found, err)
+	tbFailIf(t, prof.LowerBoundSec < 3362 || prof.EstimatedTTLSec < 3600 || prof.SampleCount != 2,
+		"unexpected materialized profile: %+v", prof)
+}
+
+// TestHubPassiveObservationSourceKeyIdempotentWithSyncDelta verifies that a local passive
+// observation recorded by turn_pipeline carries turn:<sessionID>:<turn> SourceKey so
+// receiving the same turn via ImportSyncDelta never creates duplicate observations.
+func TestHubPassiveObservationSourceKeyIdempotentWithSyncDelta(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind: "claude",
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-6",
+				text:     "turn 1",
+				usage: harness.Usage{
+					ContextUsedTokens: 30000,
+					InputTokens:       2000,
+					CacheWriteTokens:  28000,
+					FirstStep:         &harness.StepUsage{InputTokens: 2000, CacheWriteTokens: 28000},
+				},
+			},
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-6",
+				text:     "turn 2 warm",
+				usage: harness.Usage{
+					ContextUsedTokens: 32000,
+					InputTokens:       2000,
+					CacheReadTokens:   30000,
+					FirstStep:         &harness.StepUsage{InputTokens: 2000, CacheReadTokens: 30000},
+				},
+			},
+		},
+	}
+	h, clock, clockMu := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-6"}}, nil)
+
+	_, err := h.HandleInput(context.Background(), "coder", "hello", SendOptions{Source: "web"})
+	tbMust(t, err)
+
+	clockMu.Lock()
+	*clock = clock.Add(120 * time.Second)
+	clockMu.Unlock()
+
+	_, err = h.HandleInput(context.Background(), "coder", "follow up", SendOptions{Source: "web"})
+	tbMust(t, err)
+
+	sess, ok := h.store.Get("coder")
+	tbFailIf(t, !ok, "active session missing")
+	target := cachewindow.NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", "")
+	obs, err := h.store.ListCacheWindowObservations(target.Key(), 10)
+	tbMust(t, err)
+	tbFailIf(t, len(obs) != 1, "expected 1 local passive observation, got %d", len(obs))
+	wantKey := state.FormatTurnCacheObsSourceKey(sess.ID, 2)
+	tbGotEq(t, obs[0].SourceKey, wantKey, "local observation source_key = %q, want %q")
+
+	// Importing a SyncDelta for the same (sess.ID, 2) must not duplicate the observation.
+	res, err := h.store.ImportSyncDelta(state.SyncDelta{
+		TurnTelemetry: []state.TurnTelemetryRow{
+			{
+				SessionID: sess.ID, Turn: 2, BotID: "coder",
+				Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-4-6",
+				FirstStepContextTokens: 32000, CacheReadTokens: 30000, CacheHitRate: 0.9375,
+				PassiveHit: 1, IdleSec: 120, DurationMs: 5000, OriginHost: "other-host",
+				CreatedAt: clock.UTC().Format(state.FixedWidthUTCFormat),
+			},
+		},
+	})
+	tbMust(t, err)
+	tbFailIf(t, res.CacheWindowProfilesUpdated != 0, "expected 0 cache profile updates for already-recorded local turn, got %d", res.CacheWindowProfilesUpdated)
+	obsAfter, err := h.store.ListCacheWindowObservations(target.Key(), 10)
+	tbMust(t, err)
+	tbFailIf(t, len(obsAfter) != 1, "expected still 1 observation after SyncDelta replay, got %d", len(obsAfter))
+}
+
 // TestFix3b_PassiveCacheLearningSkipsColdFreshRuntime verifies Fix #3b:
 // turns starting with coldFreshRuntime do not record passive cache window observations.
 func TestFix3b_PassiveCacheLearningSkipsColdFreshRuntime(t *testing.T) {

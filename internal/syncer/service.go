@@ -26,18 +26,19 @@ import (
 )
 
 type SyncSummary struct {
-	Direction         string   `json:"direction"`
-	PeerURL           string   `json:"peerUrl,omitempty"`
-	PortableBots      int      `json:"portableBots"`
-	ConfigChanged     bool     `json:"configChanged"`
-	FilesChecked      int      `json:"filesChecked"`
-	FilesSynced       int      `json:"filesSynced"`
-	MessagesSynced    int      `json:"messagesSynced"`
-	SessionsSynced    int      `json:"sessionsSynced,omitempty"`
-	RoutineRunsSynced int      `json:"routineRunsSynced"`
-	RoutineAcksSynced int      `json:"routineAcksSynced,omitempty"`
-	Conflicts         []string `json:"conflicts,omitempty"`
-	CompletedAt       string   `json:"completedAt"`
+	Direction                  string   `json:"direction"`
+	PeerURL                    string   `json:"peerUrl,omitempty"`
+	PortableBots               int      `json:"portableBots"`
+	ConfigChanged              bool     `json:"configChanged"`
+	FilesChecked               int      `json:"filesChecked"`
+	FilesSynced                int      `json:"filesSynced"`
+	MessagesSynced             int      `json:"messagesSynced"`
+	SessionsSynced             int      `json:"sessionsSynced,omitempty"`
+	RoutineRunsSynced          int      `json:"routineRunsSynced"`
+	RoutineAcksSynced          int      `json:"routineAcksSynced,omitempty"`
+	CacheWindowProfilesUpdated int      `json:"cacheWindowProfilesUpdated,omitempty"`
+	Conflicts                  []string `json:"conflicts,omitempty"`
+	CompletedAt                string   `json:"completedAt"`
 }
 // SyncOptions controls which data planes an HTTP syncer operation transfers.
 // When Mesh sync has already succeeded for a peer, callers set SkipMedia and
@@ -183,9 +184,10 @@ type Syncer struct {
 	portableFlight    *portableExportFlightCall
 	fileSyncMu        sync.Mutex
 	glueSyncedOnce    bool
-	applyPortableFn   ApplyPortableFunc
-	exportPortableFn  ExportPortableFunc
-	syncConfigFn      func() *config.SyncConfig
+	applyPortableFn                ApplyPortableFunc
+	exportPortableFn               ExportPortableFunc
+	syncConfigFn                   func() *config.SyncConfig
+	onCacheWindowProfilesUpdatedFn func()
 	lastSync          *SyncSummary
 	lastCheckpoint    string
 	lastCheckpointOK  bool
@@ -226,6 +228,19 @@ func (s *Syncer) SetSyncConfigFunc(fn func() *config.SyncConfig) {
 	s.mu.Lock()
 	s.syncConfigFn = fn
 	s.mu.Unlock()
+}
+func (s *Syncer) SetOnCacheWindowProfilesUpdatedFunc(fn func()) {
+	s.mu.Lock()
+	s.onCacheWindowProfilesUpdatedFn = fn
+	s.mu.Unlock()
+}
+func (s *Syncer) notifyCacheWindowProfilesUpdated() {
+	s.mu.Lock()
+	fn := s.onCacheWindowProfilesUpdatedFn
+	s.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 func (s *Syncer) syncConfig() *config.SyncConfig {
 	s.mu.Lock()
@@ -1157,11 +1172,12 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 		synced     int
 		conflicts  []string
 		fileErr    error
-		msgSynced  int
-		runSynced  int
-		ackSynced  int
-		sessSynced int
-		deltaErr   error
+		msgSynced           int
+		runSynced           int
+		ackSynced           int
+		sessSynced          int
+		cacheProfilesSynced int
+		deltaErr            error
 	)
 	var phaseWG sync.WaitGroup
 	phaseWG.Add(1)
@@ -1178,7 +1194,7 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 		phaseWG.Add(1)
 		go func() {
 			defer phaseWG.Done()
-			msgSynced, runSynced, ackSynced, sessSynced, deltaErr = s.pullDeltaWithOptions(ctx, cli, base, tok, remoteManifest.HostID, opts.SkipMessages)
+			msgSynced, runSynced, ackSynced, sessSynced, cacheProfilesSynced, deltaErr = s.pullDeltaWithOptions(ctx, cli, base, tok, remoteManifest.HostID, opts.SkipMessages)
 		}()
 	}
 	phaseWG.Wait()
@@ -1190,7 +1206,7 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 		s.recordErr(deltaErr)
 		return SyncSummary{}, fmt.Errorf("pull delta: %w", deltaErr)
 	}
-	summary := SyncSummary{Direction: "pull", PeerURL: sanitizePublicPeerURL(base), PortableBots: len(bundle.Bots), ConfigChanged: changed, FilesChecked: len(remoteManifest.Files), FilesSynced: synced, MessagesSynced: msgSynced, SessionsSynced: sessSynced, RoutineRunsSynced: runSynced, RoutineAcksSynced: ackSynced, Conflicts: conflicts, CompletedAt: time.Now().UTC().Format(time.RFC3339)}
+	summary := SyncSummary{Direction: "pull", PeerURL: sanitizePublicPeerURL(base), PortableBots: len(bundle.Bots), ConfigChanged: changed, FilesChecked: len(remoteManifest.Files), FilesSynced: synced, MessagesSynced: msgSynced, SessionsSynced: sessSynced, RoutineRunsSynced: runSynced, RoutineAcksSynced: ackSynced, CacheWindowProfilesUpdated: cacheProfilesSynced, Conflicts: conflicts, CompletedAt: time.Now().UTC().Format(time.RFC3339)}
 	s.recordSync(summary)
 	return summary, nil
 }
@@ -1823,11 +1839,12 @@ func (s *Syncer) syncBothWithPeer(ctx context.Context, client *http.Client, peer
 		pullSynced     int
 		pullConflicts  []string
 		pullFileErr    error
-		pullMsgSynced  int
-		pullRunSynced  int
-		pullAckSynced  int
-		pullSessSynced int
-		pullDeltaErr   error
+		pullMsgSynced       int
+		pullRunSynced       int
+		pullAckSynced       int
+		pullSessSynced      int
+		pullCacheProfiles   int
+		pullDeltaErr        error
 	)
 	var pullWG sync.WaitGroup
 	pullWG.Add(1)
@@ -1839,7 +1856,7 @@ func (s *Syncer) syncBothWithPeer(ctx context.Context, client *http.Client, peer
 		pullWG.Add(1)
 		go func() {
 			defer pullWG.Done()
-			pullMsgSynced, pullRunSynced, pullAckSynced, pullSessSynced, pullDeltaErr = s.pullDeltaWithOptions(ctx, cli, base, tok, remoteManifest.HostID, opts.SkipMessages)
+			pullMsgSynced, pullRunSynced, pullAckSynced, pullSessSynced, pullCacheProfiles, pullDeltaErr = s.pullDeltaWithOptions(ctx, cli, base, tok, remoteManifest.HostID, opts.SkipMessages)
 		}()
 	}
 	pullWG.Wait()
@@ -1855,18 +1872,19 @@ func (s *Syncer) syncBothWithPeer(ctx context.Context, client *http.Client, peer
 	}
 
 	pullSummary := SyncSummary{
-		Direction:         "pull",
-		PeerURL:           sanitizePublicPeerURL(base),
-		PortableBots:      len(remoteBundle.Bots),
-		ConfigChanged:     pullConfigChanged,
-		FilesChecked:      len(remoteManifest.Files),
-		FilesSynced:       pullSynced,
-		MessagesSynced:    pullMsgSynced,
-		SessionsSynced:    pullSessSynced,
-		RoutineRunsSynced: pullRunSynced,
-		RoutineAcksSynced: pullAckSynced,
-		Conflicts:         pullConflicts,
-		CompletedAt:       time.Now().UTC().Format(time.RFC3339),
+		Direction:                  "pull",
+		PeerURL:                    sanitizePublicPeerURL(base),
+		PortableBots:               len(remoteBundle.Bots),
+		ConfigChanged:              pullConfigChanged,
+		FilesChecked:               len(remoteManifest.Files),
+		FilesSynced:                pullSynced,
+		MessagesSynced:             pullMsgSynced,
+		SessionsSynced:             pullSessSynced,
+		RoutineRunsSynced:          pullRunSynced,
+		RoutineAcksSynced:          pullAckSynced,
+		CacheWindowProfilesUpdated: pullCacheProfiles,
+		Conflicts:                  pullConflicts,
+		CompletedAt:                time.Now().UTC().Format(time.RFC3339),
 	}
 
 	// If pull applied files or RebuildWorkspaceGlue wrote workspace files,
@@ -2004,12 +2022,13 @@ func (s *Syncer) syncBothWithPeer(ctx context.Context, client *http.Client, peer
 	return []SyncSummary{pullSummary, pushSummary}, nil
 }
 func (s *Syncer) pullDelta(ctx context.Context, cli *http.Client, base, tok, peerHost string) (int, int, int, int, error) {
-	return s.pullDeltaWithOptions(ctx, cli, base, tok, peerHost, false)
+	msgs, runs, acks, sess, _, err := s.pullDeltaWithOptions(ctx, cli, base, tok, peerHost, false)
+	return msgs, runs, acks, sess, err
 }
-func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, base, tok, peerHost string, skipMessages bool) (int, int, int, int, error) {
+func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, base, tok, peerHost string, skipMessages bool) (int, int, int, int, int, error) {
 	hostID, store := s.hostAndStore()
 	if store == nil {
-		return 0, 0, 0, 0, nil
+		return 0, 0, 0, 0, 0, nil
 	}
 	peerKey := sanitizeHostTag(peerHost)
 	if peerKey == "" {
@@ -2032,7 +2051,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	afterAckAt := store.GetMeta(ackKey)
 	afterSessionAt := store.GetMeta(sessKey)
 	afterTelemetryAt := store.GetMeta(telemetryKey)
-	totalMsgs, totalRuns, totalAcks, totalSessions := 0, 0, 0, 0
+	totalMsgs, totalRuns, totalAcks, totalSessions, totalCacheProfiles := 0, 0, 0, 0, 0
 	batchLimit := 1000
 	for round := 0; round < 200; round++ {
 		q := url.Values{}
@@ -2059,7 +2078,10 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 				batchLimit = max(1, batchLimit/2)
 				continue
 			}
-			return totalMsgs, totalRuns, totalAcks, totalSessions, err
+			if totalCacheProfiles > 0 {
+				s.notifyCacheWindowProfilesUpdated()
+			}
+			return totalMsgs, totalRuns, totalAcks, totalSessions, totalCacheProfiles, err
 		}
 		importDelta := delta
 		if skipMessages {
@@ -2067,12 +2089,16 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		}
 		impRes, err := store.ImportSyncDelta(importDelta)
 		if err != nil {
-			return totalMsgs, totalRuns, totalAcks, totalSessions, err
+			if totalCacheProfiles > 0 {
+				s.notifyCacheWindowProfilesUpdated()
+			}
+			return totalMsgs, totalRuns, totalAcks, totalSessions, totalCacheProfiles, err
 		}
 		totalSessions += impRes.SessionsSynced
 		totalMsgs += impRes.Messages.Affected
 		totalRuns += impRes.RoutineRunsInserted
 		totalAcks += impRes.RoutineAcksSynced
+		totalCacheProfiles += impRes.CacheWindowProfilesUpdated
 		metaUpdates := make(map[string]string, 5)
 		if delta.NextSessionCursor != "" && state.CompareSessionSyncCursor(delta.NextSessionCursor, afterSessionAt) > 0 {
 			afterSessionAt = delta.NextSessionCursor
@@ -2108,7 +2134,10 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			break
 		}
 	}
-	return totalMsgs, totalRuns, totalAcks, totalSessions, nil
+	if totalCacheProfiles > 0 {
+		s.notifyCacheWindowProfilesUpdated()
+	}
+	return totalMsgs, totalRuns, totalAcks, totalSessions, totalCacheProfiles, nil
 }
 func mergeReferencedSessions(store *state.Store, exported []state.SyncSessionRow, msgs []state.SyncMessageRow) []state.SyncSessionRow {
 	if store == nil || len(msgs) == 0 {

@@ -2273,7 +2273,7 @@ func (h *Hub) postTurnMaintenance(lane *botLane, bot config.BotConfig, pt *prepa
 	passiveRecorded := false
 	passiveSkipReason := ct.passiveSkipReason
 	if ct.passiveHit >= 0 && h.store != nil {
-		h.recordPassiveCacheObservation(bot.ID, pt.sess.ID, ct.target, ct.passiveIdleSec, ct.passiveHit != 0, ct.firstTotal, ct.firstCacheRead, ct.firstCacheWrite, rotateDecision)
+		h.recordPassiveCacheObservation(bot.ID, pt.sess.ID, pt.turnNum, ct.target, ct.passiveIdleSec, ct.passiveHit != 0, ct.firstTotal, ct.firstCacheRead, ct.firstCacheWrite, rotateDecision)
 		passiveRecorded = true
 	}
 	if !pt.isSlashCmd && pt.sess.ID != "" && h.store != nil {

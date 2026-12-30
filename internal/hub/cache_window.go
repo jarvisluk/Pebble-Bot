@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"sort"
 	"strings"
@@ -556,12 +555,13 @@ func (h *Hub) indexSessionTurnsAsync(botID, sessionID string) {
 		_, _ = h.memory.IndexSessionTurns(idxCtx, botID, sessionID, 32)
 	}()
 }
-func (h *Hub) recordPassiveCacheObservation(botID, sessionID string, target cachewindow.Target, idleSec int, hit bool, contextTokens, cacheRead, cacheWrite int, rotateDecision string) {
+func (h *Hub) recordPassiveCacheObservation(botID, sessionID string, turn int, target cachewindow.Target, idleSec int, hit bool, contextTokens, cacheRead, cacheWrite int, rotateDecision string) {
 	if h.store == nil {
 		return
 	}
 	now := h.now().UTC()
-	if _, err := h.store.AppendCacheWindowObservation(state.CacheWindowObservation{ProfileKey: target.Key(), BotID: botID, SessionID: sessionID, Harness: target.Harness, Provider: target.Provider, Model: target.Model, Source: cachewindow.SourcePassive, IdleSec: idleSec, Hit: hit, ContextTokens: contextTokens, CacheReadTokens: cacheRead, CacheWriteTokens: cacheWrite, RotateDecision: rotateDecision, CreatedAt: now.Format(time.RFC3339Nano)}); err != nil {
+	sourceKey := state.FormatTurnCacheObsSourceKey(sessionID, turn)
+	if _, err := h.store.AppendCacheWindowObservation(state.CacheWindowObservation{ProfileKey: target.Key(), BotID: botID, SessionID: sessionID, Harness: target.Harness, Provider: target.Provider, Model: target.Model, Source: cachewindow.SourcePassive, SourceKey: sourceKey, IdleSec: idleSec, Hit: hit, ContextTokens: contextTokens, CacheReadTokens: cacheRead, CacheWriteTokens: cacheWrite, RotateDecision: rotateDecision, CreatedAt: now.Format(state.FixedWidthUTCFormat)}); err != nil {
 		return
 	}
 	h.recomputeAndUpsertProfile(target, false, now)
@@ -570,67 +570,48 @@ func (h *Hub) recomputeAndUpsertProfile(target cachewindow.Target, markProbed bo
 	if h.store == nil {
 		return
 	}
-	rows, err := h.store.ListCacheWindowObservations(target.Key(), 0)
-	if err != nil {
-		return
+	if updated, err := h.store.RecomputeAndUpsertCacheWindowProfile(target, markProbed, false, now); err == nil && updated {
+		h.InvalidateBotStatusCache("")
 	}
-	obs := make([]cachewindow.Observation, 0, len(rows))
-	for _, row := range rows {
-		obs = append(obs, stateObsToCacheWindow(row))
-	}
-	prof := cachewindow.RecomputeProfileForTarget(target, obs, now)
-	if markProbed && prof.Status != cachewindow.StatusUnsupported && prof.LowerBoundSec > 0 {
-		if prof.Status = cachewindow.StatusProbed; prof.LastProbedAt.IsZero() {
-			prof.LastProbedAt = now
-		}
-	}
-	_ = h.store.UpsertCacheWindowProfile(cacheWindowProfileToState(prof, now))
-	h.InvalidateBotStatusCache("")
 }
 func (h *Hub) recomputeAllCacheWindowProfiles() {
 	if h == nil || h.store == nil {
 		return
 	}
-	profiles, err := h.store.ListCacheWindowProfiles()
-	if err != nil || len(profiles) == 0 {
-		return
-	}
 	now := h.now().UTC()
 	updatedAny := false
-	for _, sp := range profiles {
-		target := cachewindow.NormalizeTarget(sp.Harness, sp.Provider, sp.Model, "")
-		if target.Key() == "" {
-			continue
-		}
-		rows, err := h.store.ListCacheWindowObservations(sp.ProfileKey, 0)
-		if err != nil || len(rows) == 0 {
-			continue
-		}
-		obs := make([]cachewindow.Observation, 0, len(rows))
-		for _, row := range rows {
-			obs = append(obs, stateObsToCacheWindow(row))
-		}
-		prof := cachewindow.RecomputeProfileForTarget(target, obs, now)
-		prof.Key = sp.ProfileKey
-		if sp.Status == cachewindow.StatusProbed && prof.Status != cachewindow.StatusUnsupported && prof.LowerBoundSec > 0 {
-			prof.Status = cachewindow.StatusProbed
-			if prof.LastProbedAt.IsZero() && strings.TrimSpace(sp.LastProbedAt) != "" {
-				if ts, ok := parseTimestamp(sp.LastProbedAt); ok {
-					prof.LastProbedAt = ts
-				}
+	seen := make(map[string]struct{})
+	if profiles, err := h.store.ListCacheWindowProfiles(); err == nil {
+		for _, sp := range profiles {
+			seen[sp.ProfileKey] = struct{}{}
+			if strings.TrimSpace(sp.Harness) == "" {
+				continue
+			}
+			target := cachewindow.NormalizeTarget(sp.Harness, sp.Provider, sp.Model, "")
+			if target.Key() == "" {
+				continue
+			}
+			if updated, err := h.store.RecomputeAndUpsertCacheWindowProfileForKey(sp.ProfileKey, target, false, true, now); err == nil && updated {
+				updatedAny = true
 			}
 		}
-		next := cacheWindowProfileToState(prof, now)
-		if next.Status == sp.Status &&
-			next.LowerBoundSec == sp.LowerBoundSec &&
-			next.UpperBoundSec == sp.UpperBoundSec &&
-			next.EstimatedTTLSec == sp.EstimatedTTLSec &&
-			next.SampleCount == sp.SampleCount &&
-			math.Abs(next.Confidence-sp.Confidence) < 1e-6 {
-			continue
-		}
-		if err := h.store.UpsertCacheWindowProfile(next); err == nil {
-			updatedAny = true
+	}
+	if obsTargets, err := h.store.ListCacheWindowObservationTargets(); err == nil {
+		for _, ot := range obsTargets {
+			if _, ok := seen[ot.ProfileKey]; ok {
+				continue
+			}
+			seen[ot.ProfileKey] = struct{}{}
+			if strings.TrimSpace(ot.Harness) == "" {
+				continue
+			}
+			target := cachewindow.NormalizeTarget(ot.Harness, ot.Provider, ot.Model, "")
+			if target.Key() == "" {
+				continue
+			}
+			if updated, err := h.store.RecomputeAndUpsertCacheWindowProfileForKey(ot.ProfileKey, target, false, false, now); err == nil && updated {
+				updatedAny = true
+			}
 		}
 	}
 	if updatedAny {
@@ -714,11 +695,4 @@ func cacheWindowProfileToState(p cachewindow.Profile, now time.Time) state.Cache
 		sp.LastObservedAt = p.LastObservedAt.UTC().Format(time.RFC3339)
 	}
 	return sp
-}
-func stateObsToCacheWindow(row state.CacheWindowObservation) cachewindow.Observation {
-	obs := cachewindow.Observation{Source: row.Source, SessionID: row.SessionID, IdleSec: row.IdleSec, Hit: row.Hit, ContextTokens: row.ContextTokens, CacheReadTokens: row.CacheReadTokens, CacheWriteTokens: row.CacheWriteTokens}
-	if t, ok := parseTimestamp(row.CreatedAt); ok {
-		obs.ObservedAt = t
-	}
-	return obs
 }

@@ -75,6 +75,13 @@ func TestSyncDeltaTurnTelemetryHTTPGetAndPost(t *testing.T) {
 	if got, _ := postResp["turnTelemetrySynced"].(float64); int(got) != 2 {
 		t.Fatalf("expected turnTelemetrySynced=2, got %+v", postResp)
 	}
+	if got, _ := postResp["cacheWindowProfilesUpdated"].(float64); int(got) != 1 {
+		t.Fatalf("expected cacheWindowProfilesUpdated=1, got %+v", postResp)
+	}
+
+	profB, foundProfB, err := hB.Store().GetCacheWindowProfile("claude::anthropic::claude-sonnet-4-6")
+	tbFailIf(t, err != nil || !foundProfB, "expected Host B cache window profile hydrated via POST /api/sync/delta: found=%v err=%v", foundProfB, err)
+	tbFailIf(t, profB.LowerBoundSec < 45 || profB.SampleCount != 1, "unexpected Host B hydrated profile: %+v", profB)
 
 	statsB, err := hB.Store().GetContextStats("alpha", 7, 10)
 	tbMust(t, err)

@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bot-hub/internal/cachewindow"
 	"database/sql"
 	"errors"
 	"sort"
@@ -1086,11 +1087,12 @@ func (s *Store) importRoutineErrorAcksTx(tx *sql.Tx, acks []RoutineErrorAck) (in
 
 // ImportSyncDeltaResult summarizes a single-transaction unified SyncDelta import.
 type ImportSyncDeltaResult struct {
-	SessionsSynced      int
-	Messages            ImportMessagesResult
-	TurnTelemetrySynced int
-	RoutineRunsInserted int
-	RoutineAcksSynced   int
+	SessionsSynced             int
+	Messages                   ImportMessagesResult
+	TurnTelemetrySynced        int
+	CacheWindowProfilesUpdated int
+	RoutineRunsInserted        int
+	RoutineAcksSynced          int
 }
 
 // ImportSyncDelta applies sessions, messages, turn telemetry, routine runs, and
@@ -1115,10 +1117,21 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 			return ImportSyncDeltaResult{}, err
 		}
 	}
+	var (
+		affectedCacheTargets []cachewindow.Target
+		trimmedCacheKeys     []string
+		insertedCacheObs     map[string]int
+	)
 	if len(delta.TurnTelemetry) > 0 {
 		out.TurnTelemetrySynced, err = s.importTurnTelemetryTx(tx, delta.TurnTelemetry)
 		if err != nil {
 			return ImportSyncDeltaResult{}, err
+		}
+		if out.TurnTelemetrySynced > 0 {
+			affectedCacheTargets, trimmedCacheKeys, insertedCacheObs, err = s.importCacheWindowObsFromTelemetryTx(tx, delta.TurnTelemetry)
+			if err != nil {
+				return ImportSyncDeltaResult{}, err
+			}
 		}
 	}
 	if len(delta.Messages) > 0 {
@@ -1158,6 +1171,35 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 	}
 	if out.RoutineAcksSynced > 0 {
 		s.routineAckMapCache.bump()
+	}
+	if len(insertedCacheObs) > 0 {
+		trimmedSet := make(map[string]struct{}, len(trimmedCacheKeys))
+		for _, k := range trimmedCacheKeys {
+			trimmedSet[k] = struct{}{}
+		}
+		s.cacheWindowObsMu.Lock()
+		if s.cacheWindowObsCounts != nil {
+			for k, n := range insertedCacheObs {
+				if _, trimmed := trimmedSet[k]; trimmed {
+					s.cacheWindowObsCounts[k] = MaxCacheWindowObservationsPerProfile
+				} else if cur, known := s.cacheWindowObsCounts[k]; known {
+					s.cacheWindowObsCounts[k] = cur + n
+				}
+			}
+		}
+		s.cacheWindowObsMu.Unlock()
+	}
+	if len(affectedCacheTargets) > 0 {
+		now := time.Now().UTC()
+		for _, target := range affectedCacheTargets {
+			updated, rErr := s.RecomputeAndUpsertCacheWindowProfile(target, false, false, now)
+			if rErr != nil {
+				return out, rErr
+			}
+			if updated {
+				out.CacheWindowProfilesUpdated++
+			}
+		}
 	}
 	return out, nil
 }

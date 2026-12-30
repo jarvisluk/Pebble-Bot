@@ -92,6 +92,9 @@ func (s *HTTPServer) syncService() *syncer.Syncer {
 			})
 			s.syncSvc.SetExportPortableFunc(s.hub.ExportPortableBundle)
 			s.syncSvc.SetSyncConfigFunc(s.hub.SyncConfigSnapshot)
+			s.syncSvc.SetOnCacheWindowProfilesUpdatedFunc(func() {
+				s.hub.InvalidateBotStatusCache("")
+			})
 		}
 	})
 	return s.syncSvc
@@ -1528,7 +1531,7 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 	msgIns := msgRes.Affected
 	runIns := deltaRes.RoutineRunsInserted
 	ackIns := deltaRes.RoutineAcksSynced
-	if msgIns > 0 || runIns > 0 || sessIns > 0 || ackIns > 0 {
+	if msgIns > 0 || runIns > 0 || sessIns > 0 || ackIns > 0 || deltaRes.CacheWindowProfilesUpdated > 0 {
 		s.hub.InvalidateBotStatusCache("")
 	}
 	if runIns > 0 || ackIns > 0 {
@@ -1563,7 +1566,7 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messagesInserted": msgIns, "routineRunsInserted": runIns, "routineAcksSynced": ackIns, "sessionsSynced": sessIns, "turnTelemetrySynced": deltaRes.TurnTelemetrySynced})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messagesInserted": msgIns, "routineRunsInserted": runIns, "routineAcksSynced": ackIns, "sessionsSynced": sessIns, "turnTelemetrySynced": deltaRes.TurnTelemetrySynced, "cacheWindowProfilesUpdated": deltaRes.CacheWindowProfilesUpdated})
 }
 func (s *HTTPServer) handleSyncPeerPull(w http.ResponseWriter, r *http.Request) {
 	s.handleSyncPeer(w, r, true)
