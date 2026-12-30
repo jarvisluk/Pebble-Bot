@@ -32,19 +32,22 @@ func ParseDreamPlan(raw string) (*DreamPlan, error) {
 	return &plan, nil
 }
 func (s *Store) RebuildIndex(ctx context.Context, scope, botID string) (*IndexDoc, error) {
+	return s.RebuildIndexFor(ctx, scope, botID, "")
+}
+func (s *Store) RebuildIndexFor(ctx context.Context, scope, botID, projectID string) (*IndexDoc, error) {
 	if err := s.ensureSynced(ctx); err != nil {
 		return nil, err
 	}
-	absPath, relPath, maxLines, maxBytes, err := s.indexPathAndLimit(scope, botID, "")
+	absPath, relPath, maxLines, maxBytes, err := s.indexPathAndLimit(scope, botID, projectID)
 	if err != nil {
 		return nil, err
 	}
-	normScope, _ := NormalizeScope(scope, botID)
-	items, err := s.listActiveItemsForIndex(ctx, normScope, botID)
+	normScope, _ := NormalizeScopeWithProject(scope, botID, projectID)
+	items, err := s.listActiveItemsForIndex(ctx, normScope, botID, projectID)
 	if err != nil {
 		return nil, err
 	}
-	content := renderCuratedIndex(normScope, botID, items, maxLines, maxBytes)
+	content := renderCuratedIndex(normScope, botID, projectID, items, maxLines, maxBytes)
 	if err := s.writeAndSyncItem(ctx, absPath, content); err != nil {
 		return nil, err
 	}
@@ -79,12 +82,13 @@ func dreamOwnsItem(normScope, botID string, fm Frontmatter) bool {
 	}
 	return fm.Scope == ScopeBot && fm.BotID == botID
 }
-func (s *Store) listActiveItemsForIndex(ctx context.Context, scope, botID string) ([]Item, error) {
+func (s *Store) listActiveItemsForIndex(ctx context.Context, scope, botID, projectID string) ([]Item, error) {
 	if s.readerDB() == nil {
 		return nil, nil
 	}
 	where, args := []string{"doc_type = ?", "scope = ?", "status = ?"}, []any{DocTypeItem, scope, StatusActive}
 	zzIf(scope == ScopeBot, func() { where, args = append(where, "bot_id = ?"), append(args, botID) })
+	zzIf(scope == ScopeProject, func() { where, args = append(where, "project_id = ?"), append(args, projectID) })
 	rows, err := s.readerDB().QueryContext(
 		ctx,
 		`
@@ -109,22 +113,57 @@ func (s *Store) listActiveItemsForIndex(ctx context.Context, scope, botID string
 	}
 	return items, rows.Err()
 }
-func renderCuratedIndex(scope, botID string, items []Item, maxLines, maxBytes int) string {
-	header := "# Global Memory Index"
-	zzIf(scope == ScopeBot, func() { header = "# Memory Index (" + botID + ")" })
-	lines, kindOrder, sorted := []string{header, ""}, map[string]int{KindRule: 1, KindPreference: 2, KindProfile: 3, KindDecision: 4, KindProcedure: 5, KindFact: 6, KindReference: 7, KindEpisode: 8}, append([]Item(nil), items...)
+func indexPriorityTier(kind string, tags []string) int {
+	switch NormalizeKind(kind) {
+	case KindRule:
+		return 0
+	case KindLesson:
+		return 1
+	}
+	if HasPitfallTag(tags) {
+		return 2
+	}
+	switch NormalizeKind(kind) {
+	case KindPreference:
+		return 3
+	case KindProfile:
+		return 4
+	case KindProcedure:
+		return 5
+	case KindFact:
+		return 6
+	case KindReference:
+		return 7
+	case KindDecision:
+		return 8
+	default:
+		return 9
+	}
+}
+func sortItemsForIndexPriority(items []Item) []Item {
+	sorted := append([]Item(nil), items...)
 	sort.Slice(sorted, func(i, j int) bool {
 		if sorted[i].Pin != sorted[j].Pin {
 			return sorted[i].Pin
 		}
-		if ki, kj := kindOrder[sorted[i].Kind], kindOrder[sorted[j].Kind]; ki != kj {
-			return ki < kj
+		if ti, tj := indexPriorityTier(sorted[i].Kind, sorted[i].Tags), indexPriorityTier(sorted[j].Kind, sorted[j].Tags); ti != tj {
+			return ti < tj
 		}
 		if sorted[i].UpdatedAt != sorted[j].UpdatedAt {
 			return sorted[i].UpdatedAt > sorted[j].UpdatedAt
 		}
 		return sorted[i].ID < sorted[j].ID
 	})
+	return sorted
+}
+func renderCuratedIndex(scope, botID, projectID string, items []Item, maxLines, maxBytes int) string {
+	header := "# Global Memory Index"
+	if scope == ScopeBot {
+		header = "# Memory Index (" + botID + ")"
+	} else if scope == ScopeProject {
+		header = "# Project Memory Index (" + projectID + ")"
+	}
+	lines, sorted := []string{header, ""}, sortItemsForIndexPriority(items)
 	usedBytes := len(header) + 2
 	for _, it := range sorted {
 		if len(lines) >= maxLines {
@@ -141,7 +180,10 @@ func renderCuratedIndex(scope, botID string, items []Item, maxLines, maxBytes in
 	return strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n"
 }
 func (s *Store) appendDreamDiary(ctx context.Context, scope, botID, summary string, ops []string, res *DreamApplyResult, now time.Time) (string, error) {
-	memDir, err := s.memoryDir(scope, botID, "")
+	return s.AppendDreamDiaryFor(ctx, scope, botID, "", summary, ops, res, now)
+}
+func (s *Store) AppendDreamDiaryFor(ctx context.Context, scope, botID, projectID, summary string, ops []string, res *DreamApplyResult, now time.Time) (string, error) {
+	memDir, err := s.memoryDir(scope, botID, projectID)
 	if err != nil {
 		return "", err
 	}
@@ -162,7 +204,7 @@ func (s *Store) appendDreamDiary(ctx context.Context, scope, botID, summary stri
 	}
 	s.mu.Lock()
 	var existing string
-	if safeAbs, _, safeErr := s.resolveSafeReadPath(relPath, scope, botID, ""); safeErr != nil {
+	if safeAbs, _, safeErr := s.resolveSafeReadPath(relPath, scope, botID, projectID); safeErr != nil {
 		s.mu.Unlock()
 		return "", safeErr
 	} else if raw, err := os.ReadFile(safeAbs); err == nil {

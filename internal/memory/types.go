@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const BackendPebble, ScopeGlobal, ScopeBot, ScopeProject, ScopeAll, DocTypeItem, DocTypeIndex, DocTypeDaily, DocTypeDream, KindProfile, KindPreference, KindRule = "pebble", "global", "bot", "project", "all", "item", "index", "daily", "dream", "profile", "preference", "rule"
+const BackendPebble, ScopeGlobal, ScopeBot, ScopeProject, ScopeAll, DocTypeItem, DocTypeIndex, DocTypeDaily, DocTypeDream, KindProfile, KindPreference, KindRule, KindLesson = "pebble", "global", "bot", "project", "all", "item", "index", "daily", "dream", "profile", "preference", "rule", "lesson"
 const KindFact, KindDecision, KindProcedure, KindReference, KindEpisode, StatusActive, StatusCandidate, StatusSuperseded, StatusArchived, AuthorUser, AuthorAgent, AuthorDream = "fact", "decision", "procedure", "reference", "episode", "active", "candidate", "superseded", "archived", "user", "agent", "dream"
 const AuthorImport, AuthorMagpieImport, OriginMemory, OriginDaily, OriginDream, OriginIndex, OriginSession, CoexistenceAuto, CoexistenceIsolated, CoexistencePebbleOnly, CoexistenceDual, GlobalIndexMaxLines = "import", "magpie_import", "memory", "daily", "dream", "index", "session", "auto", "isolated", "pebble_only", "dual", 100
 const GlobalIndexMaxBytes, BotIndexMaxLines, BotIndexMaxBytes, ProjectIndexMaxLines, ProjectIndexMaxBytes, DefaultSnapshotMaxChars, DefaultConfidence = 4096, 150, 6144, 150, 6144, 6000, 0.8

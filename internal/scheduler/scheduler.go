@@ -60,6 +60,7 @@ type Scheduler struct {
 	ctx                                context.Context
 	jobs                               map[string]*scheduledJob
 	dreamJob                           *dreamScheduledJob
+	dreamNoticeJob                     *dreamScheduledJob
 	active                             map[string]bool
 	watchFailState                     map[string]watchFailBackoff
 	lastChatErrByJob                   map[string]string
@@ -242,6 +243,7 @@ func (s *Scheduler) Sync() {
 		log.Printf("[scheduler] armed %s (%s)", key, describeSchedule(want.spec))
 	}
 	s.syncDreamJobLocked(memCfg.Enabled && memCfg.Dream.Enabled, memCfg.Dream.DailyAt)
+	s.syncDreamNoticeJobLocked(memCfg.Enabled && memCfg.Dream.Enabled, hub.DefaultDreamMorningNoticeTime)
 	total, dreamArmed := len(s.jobs), s.dreamJob != nil
 	s.mu.Unlock()
 	for _, item := range completedOnceToDisable {

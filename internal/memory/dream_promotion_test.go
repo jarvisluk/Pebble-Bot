@@ -16,17 +16,18 @@ func TestDreamThreeChannelPromotionAndGuards(t *testing.T) {
 	ctx, day1 := context.Background(), time.Date(2026, 12, 1, 3, 30, 0, 0, time.UTC)
 	day2 := day1.Add(24 * time.Hour)
 	ms.clock = func() time.Time { return day1 }
-	planExplicit := &DreamPlan{Summary: "Channel A explicit checks", Operations: []DreamOp{{Action: DreamActionAdd, Scope: ScopeGlobal, Kind: KindPreference, Title: "Reply In Chinese", Text: "Always reply in Simplified Chinese by default.", Explicit: true}, {Action: DreamActionAdd, Scope: ScopeGlobal, Kind: KindRule, Title: "Never Restart Clash", Text: "Never restart Clash Verge without explicit user approval.", Explicit: true}, {Action: DreamActionAdd, Scope: ScopeGlobal, Kind: KindEpisode, Title: "Debugged Network Today", Text: "Investigated DNS issue on Mac mini.", Explicit: true}}}
-	resA, err := ms.ApplyDreamPlanWithContext(ctx, ScopeBot, "ops", planExplicit, day1, DreamApplyContext{SourceBotID: "ops", SessionIDs: []string{"sess_a1"}})
+	planExplicit := &DreamPlan{Summary: "Channel A explicit checks", Operations: []DreamOp{{Action: DreamActionAdd, Scope: ScopeGlobal, Kind: KindPreference, Title: "Reply In Chinese", Text: "Always reply in Simplified Chinese by default.", Explicit: true}, {Action: DreamActionAdd, Scope: ScopeGlobal, Kind: KindRule, Title: "Never Restart Clash", Text: "Never restart Clash Verge without explicit user approval.", Explicit: true}, {Action: DreamActionAdd, Scope: ScopeGlobal, Kind: KindRule, Title: "Low Confidence Inferred Rule", Text: "Maybe run lint before push.", Confidence: 0.70}, {Action: DreamActionAdd, Scope: ScopeGlobal, Kind: KindEpisode, Title: "Debugged Network Today", Text: "Investigated DNS issue on Mac mini.", Explicit: true}}}
+	resA, err := ms.ApplyDreamPlanWithContext(ctx, ScopeBot, "ops", planExplicit, day1, DreamApplyContext{SourceBotID: "ops", SourceProjectID: "pebble", SessionIDs: []string{"sess_a1"}})
 	tbFailIf(t, err != nil, "ApplyDreamPlanWithContext channel A failed: %v", err)
-	tbFailIf(t, resA.Added != 3, "expected 3 added, got %+v", resA)
+	tbFailIf(t, resA.Added != 4, "expected 4 added, got %+v", resA)
+	tbFailIf(t, len(resA.AutoActivatedGlobal) != 1 || resA.AutoActivatedGlobal[0].Title != "Never Restart Clash" || resA.AutoActivatedGlobal[0].SourceProjectID != "pebble", "expected explicit global rule tracked in AutoActivatedGlobal, got %+v", resA.AutoActivatedGlobal)
 	activeGlobal, err := ms.Search(ctx, SearchOpts{Scope: ScopeGlobal, Status: StatusActive})
-	tbFailIf(t, err != nil || len(activeGlobal.Items) != 1 || activeGlobal.Items[0].Title != "Reply In Chinese", "expected only explicit global preference to go active directly, got %+v err=%v", activeGlobal, err)
+	tbFailIf(t, err != nil || len(activeGlobal.Items) != 2, "expected explicit global preference and explicit global rule to go active directly, got %+v err=%v", activeGlobal, err)
 	globalIdx, err := ms.ReadIndex(ctx, ScopeGlobal, "")
-	tbFailIf(t, err != nil || !strings.Contains(globalIdx.Content, "Reply In Chinese"), "expected global MEMORY.md rebuilt with promoted item, got %+v err=%v", globalIdx, err)
+	tbFailIf(t, err != nil || !strings.Contains(globalIdx.Content, "Reply In Chinese") || !strings.Contains(globalIdx.Content, "Never Restart Clash"), "expected global MEMORY.md rebuilt with promoted items, got %+v err=%v", globalIdx, err)
 	candGlobal, err := ms.Search(ctx, SearchOpts{Scope: ScopeGlobal, Status: StatusCandidate})
-	tbFailIf(t, err != nil || len(candGlobal.Items) != 2, "expected global rule and episode to remain candidate, got %+v err=%v", candGlobal, err)
-	planRuleConfirm := &DreamPlan{Summary: "Cross-bot confirm global rule", Operations: []DreamOp{{Action: DreamActionAdd, Scope: ScopeGlobal, Kind: KindRule, Title: "Never Restart Clash", Text: "Never restart Clash Verge without explicit user approval."}}}
+	tbFailIf(t, err != nil || len(candGlobal.Items) != 2, "expected low-confidence global rule and episode to remain candidate, got %+v err=%v", candGlobal, err)
+	planRuleConfirm := &DreamPlan{Summary: "Cross-bot confirm global rule", Operations: []DreamOp{{Action: DreamActionAdd, Scope: ScopeGlobal, Kind: KindRule, Title: "Low Confidence Inferred Rule", Text: "Maybe run lint before push."}}}
 	resRule, err := ms.ApplyDreamPlanWithContext(ctx, ScopeBot, "dev", planRuleConfirm, day2, DreamApplyContext{SourceBotID: "dev", SessionIDs: []string{"sess_dev1"}})
 	tbFailIf(t, err != nil, "cross-bot rule confirm failed: %v", err)
 	tbFailIf(t, resRule.Reinforced != 0 || resRule.Promoted != 0, "expected cross-bot global rule confirmation blocked without reinforcing or promoting, got %+v", resRule)

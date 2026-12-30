@@ -33,8 +33,13 @@ type MemoryForgetRequest struct {
 	HardDelete, Dismiss bool
 }
 type MemoryDreamRequest struct {
-	BotID string
-	Force bool
+	BotID           string
+	ProjectID       string
+	Force           bool
+	Days            int
+	ClearCandidates bool
+	FlushNotices    bool
+	DryRun          bool
 }
 type MemoryImportMagpieRequest struct {
 	Mode, BotID string
@@ -164,6 +169,21 @@ func (c *Client) MemoryDream(ctx context.Context, req MemoryDreamRequest) ([]byt
 	payload := map[string]any{"force": req.Force}
 	if b := strings.TrimSpace(req.BotID); b != "" {
 		payload["botId"] = b
+	}
+	if p := strings.TrimSpace(req.ProjectID); p != "" {
+		payload["projectId"] = p
+	}
+	if req.Days > 0 {
+		payload["days"] = req.Days
+	}
+	if req.ClearCandidates {
+		payload["clearCandidates"] = true
+	}
+	if req.FlushNotices {
+		payload["flushNotices"] = true
+	}
+	if req.DryRun {
+		payload["dryRun"] = true
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/memory/dream", payload)
 }

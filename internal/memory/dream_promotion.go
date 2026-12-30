@@ -11,10 +11,11 @@ import (
 )
 
 const DreamBotPromoteMinSessions, DreamGlobalPromoteMinBots, DreamGlobalPromoteMinSessions, DreamGlobalPromoteMinDays, DreamCandidateExpireDays, DreamEpisodeDecayDays, DreamArchivedPruneDays, DreamDailyRetainDays, DreamDiaryRetainDays, DreamMaxCandidatesPerScope, DreamMaxActivePerBot, DreamMaxActiveGlobal = 2, 2, 3, 2, 30, 45, 90, 60, 30, 50, 120, 80
-const DreamReinforceConfidenceStep, DreamMaxConfidence, DreamMaxEvidenceEntries = 0.15, 0.95, 20
+const DreamReinforceConfidenceStep, DreamMaxConfidence, DreamMaxEvidenceEntries, DreamGlobalAutoActiveConfidence = 0.15, 0.95, 20, 0.85
 
 type DreamApplyContext struct {
 	SourceBotID             string
+	SourceProjectID         string
 	SessionIDs              []string
 	PrivateSessions         bool
 	DeferIndexRewrite       bool
@@ -108,18 +109,36 @@ func mergeUniqueStrings(base, extra []string, limit int) ([]string, bool) {
 }
 func isGlobalAutoPromotableKind(kind string) bool {
 	switch NormalizeKind(kind) {
-	case KindRule, KindEpisode:
+	case KindEpisode:
 		return false
 	default:
 		return true
 	}
 }
+func isAutoNotifiableGlobalKind(kind string) bool {
+	switch NormalizeKind(kind) {
+	case KindRule, KindLesson:
+		return true
+	default:
+		return false
+	}
+}
 func dreamNewItemStatus(scope, kind string, confidence float64, explicit bool) string {
-	if normKind := NormalizeKind(kind); scope == ScopeGlobal {
+	normKind := NormalizeKind(kind)
+	if scope == ScopeGlobal {
 		if !isGlobalAutoPromotableKind(normKind) {
 			return StatusCandidate
 		}
-		return zzPick(explicit && (confidence <= 0 || confidence >= 0.6), StatusActive, StatusCandidate)
+		if explicit && (confidence <= 0 || confidence >= 0.6) {
+			return StatusActive
+		}
+		if (normKind == KindRule || normKind == KindLesson) && confidence >= DreamGlobalAutoActiveConfidence {
+			return StatusActive
+		}
+		return StatusCandidate
+	}
+	if scope == ScopeProject && (normKind == KindRule || normKind == KindLesson) {
+		return StatusActive
 	}
 	if explicit {
 		return StatusActive
@@ -217,6 +236,9 @@ func shouldAutoPromoteCandidate(fm Frontmatter) (bool, string) {
 		singleOrigin := len(dedupeTrimmed(fm.EvidenceBots, DreamMaxEvidenceEntries)) <= 1
 		if fm.Explicit && (trusted || singleOrigin) {
 			return true, "explicit global memory"
+		}
+		if (NormalizeKind(fm.Kind) == KindRule || NormalizeKind(fm.Kind) == KindLesson) && (trusted || singleOrigin) && fm.Confidence >= DreamGlobalAutoActiveConfidence {
+			return true, "high-confidence global rule/lesson"
 		}
 		// Require same-bot or user-verified origin; never auto-promote across different bots.
 		if (trusted || singleOrigin) && len(dedupeTrimmed(fm.EvidenceSessions, DreamMaxEvidenceEntries)) >= DreamGlobalPromoteMinSessions && len(dedupeTrimmed(fm.EvidenceDates, DreamMaxEvidenceEntries)) >= DreamGlobalPromoteMinDays {
@@ -534,6 +556,8 @@ func itemLastActivity(fm Frontmatter) time.Time {
 func kindRetentionRank(kind string) int {
 	switch NormalizeKind(kind) {
 	case KindRule:
+		return 9
+	case KindLesson:
 		return 8
 	case KindPreference:
 		return 7
@@ -849,4 +873,212 @@ func (s *Store) pruneOldDatedFiles(ctx context.Context, scope, botID, subdir str
 		s.mu.Unlock()
 	}
 	return pruned
+}
+
+type CandidateCleanupOpts struct {
+	Scope     string `json:"scope,omitempty"`
+	BotID     string `json:"botId,omitempty"`
+	ProjectID string `json:"projectId,omitempty"`
+	DryRun    bool   `json:"dryRun,omitempty"`
+}
+
+type CandidateCleanupResult struct {
+	Scanned             int                            `json:"scanned"`
+	Promoted            int                            `json:"promoted"`
+	Archived            int                            `json:"archived"`
+	Skipped             int                            `json:"skipped"`
+	DryRun              bool                           `json:"dryRun,omitempty"`
+	AutoActivatedGlobal []DreamAutoActivatedGlobalItem `json:"autoActivatedGlobal,omitempty"`
+	Details             []string                       `json:"details,omitempty"`
+}
+
+// CleanupCandidates migrates or archives pending candidate-pool items cleanly.
+// High-confidence trusted rules/lessons/preferences promote to active; untrusted,
+// duplicate, episode, or low-confidence stale candidates are archived (pinned items untouched).
+func (s *Store) CleanupCandidates(ctx context.Context, opts CandidateCleanupOpts, now time.Time) (*CandidateCleanupResult, error) {
+	if s == nil {
+		return nil, fmt.Errorf("%w: store is nil", ErrInvalidRequest)
+	}
+	if s.readerDB() != nil {
+		if err := s.ensureSynced(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if now.IsZero() {
+		now = s.now()
+	}
+	now = now.UTC()
+	nowISO := now.Format(time.RFC3339)
+
+	where := []string{"doc_type = ?", "status = ?"}
+	args := []any{DocTypeItem, StatusCandidate}
+	if sc := strings.ToLower(strings.TrimSpace(opts.Scope)); sc != "" && sc != ScopeAll {
+		where = append(where, "scope = ?")
+		args = append(args, sc)
+	}
+	if b := strings.TrimSpace(opts.BotID); b != "" {
+		where = append(where, "(scope != ? OR bot_id = ?)")
+		args = append(args, ScopeBot, b)
+	}
+	if p := strings.TrimSpace(opts.ProjectID); p != "" {
+		where = append(where, "(scope != ? OR project_id = ?)")
+		args = append(args, ScopeProject, p)
+	}
+
+	res := &CandidateCleanupResult{DryRun: opts.DryRun}
+	if s.readerDB() == nil {
+		return res, nil
+	}
+	rows, err := s.readerDB().QueryContext(ctx, `
+		SELECT doc_id, path
+		FROM memory_docs
+		WHERE `+strings.Join(where, " AND ")+`
+		ORDER BY scope ASC, updated_at DESC, doc_id ASC
+	`, args...)
+	if err != nil {
+		return nil, err
+	}
+	type candRef struct {
+		id, path string
+	}
+	var refs []candRef
+	for rows.Next() {
+		var r candRef
+		if rows.Scan(&r.id, &r.path) == nil && r.id != "" && r.path != "" {
+			refs = append(refs, r)
+		}
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	dedupIdx := s.loadDreamDedupIndex(ctx)
+	touchedGlobal := false
+	touchedBots := make(map[string]bool)
+	touchedProjects := make(map[string]bool)
+
+	for _, ref := range refs {
+		absPath, relPath, fm, body, loadErr := s.loadItemByKnownPath(ref.path, ref.id)
+		if loadErr != nil {
+			continue
+		}
+		if NormalizeStatus(fm.Status) != StatusCandidate {
+			continue
+		}
+		res.Scanned++
+		if fm.Pin {
+			res.Skipped++
+			res.Details = append(res.Details, fmt.Sprintf("SKIP pinned %s (%s/%s): %s", fm.ID, fm.Scope, fm.Kind, fm.Title))
+			continue
+		}
+		ownerID := fm.BotID
+		if fm.Scope == ScopeProject {
+			ownerID = fm.ProjectID
+		}
+		normKind := NormalizeKind(fm.Kind)
+		fp := Fingerprint(fm.Scope, ownerID, fm.Title, body)
+		isDup := dedupIdx.activeFPs[fp]
+		if !isDup && fm.Scope == ScopeGlobal {
+			if dupID, _ := dedupIdx.matchGlobalActive(fm.Title, body); dupID != "" {
+				isDup = true
+			}
+		}
+		if !isDup && fm.Scope == ScopeBot {
+			if dupID, _ := dedupIdx.matchGlobalActive(fm.Title, body); dupID != "" {
+				isDup = true
+			}
+		}
+		isDismissed := s.IsDismissed(ctx, fm.Scope, ownerID, fm.Title, body)
+		untrusted := isUntrustedGlobalOrigin(fm)
+
+		shouldPromote := false
+		if !isDup && !isDismissed && !untrusted && normKind != KindEpisode {
+			switch fm.Scope {
+			case ScopeGlobal:
+				if normKind == KindRule || normKind == KindLesson {
+					shouldPromote = fm.Explicit || fm.Confidence >= DreamGlobalAutoActiveConfidence || fm.EvidenceCount >= 2
+				} else if normKind == KindPreference || normKind == KindProfile {
+					shouldPromote = fm.Explicit || (fm.Confidence >= DreamGlobalAutoActiveConfidence && fm.EvidenceCount >= 2)
+				}
+			case ScopeProject:
+				shouldPromote = normKind == KindRule || normKind == KindLesson || fm.Explicit || fm.Confidence >= 0.8
+			case ScopeBot:
+				shouldPromote = normKind == KindRule || normKind == KindLesson || fm.Explicit || fm.Confidence >= 0.8 || fm.EvidenceCount >= 2
+			}
+		}
+
+		if shouldPromote {
+			res.Promoted++
+			res.Details = append(res.Details, fmt.Sprintf("PROMOTE %s (%s/%s): %s", fm.ID, fm.Scope, normKind, fm.Title))
+			if fm.Scope == ScopeGlobal && isAutoNotifiableGlobalKind(normKind) {
+				srcBot := ""
+				if len(fm.EvidenceBots) > 0 {
+					srcBot = fm.EvidenceBots[0]
+				}
+				res.AutoActivatedGlobal = append(res.AutoActivatedGlobal, DreamAutoActivatedGlobalItem{
+					ID:          fm.ID,
+					Kind:        normKind,
+					Title:       fm.Title,
+					Text:        strings.TrimSpace(body),
+					Why:         fm.Why,
+					Tags:        append([]string(nil), fm.Tags...),
+					Confidence:  fm.Confidence,
+					SourceBotID: srcBot,
+					ActivatedAt: nowISO,
+				})
+			}
+			if !opts.DryRun {
+				fm.Status = StatusActive
+				fm.LastConfirmedAt = nowISO
+				fm.UpdatedAt = nowISO
+				if err := s.writeAndSyncItem(ctx, absPath, RenderMarkdownItem(fm, body)); err != nil {
+					res.Details = append(res.Details, fmt.Sprintf("WARN promote %s failed: %v", fm.ID, err))
+					continue
+				}
+				dedupIdx.recordAdded(fm.ID, fm.Scope, ownerID, StatusActive, fm.Title, body)
+				switch fm.Scope {
+				case ScopeGlobal:
+					touchedGlobal = true
+				case ScopeBot:
+					touchedBots[fm.BotID] = true
+				case ScopeProject:
+					touchedProjects[fm.ProjectID] = true
+				}
+			}
+			continue
+		}
+
+		reason := "candidate pool cleanup"
+		switch {
+		case isDismissed:
+			reason = "matches dismissed memory"
+		case isDup:
+			reason = "duplicates active memory"
+		case untrusted:
+			reason = "untrusted origin candidate"
+		case normKind == KindEpisode:
+			reason = "transient episode candidate"
+		}
+		res.Archived++
+		res.Details = append(res.Details, fmt.Sprintf("ARCHIVE %s (%s/%s, %s): %s", fm.ID, fm.Scope, normKind, reason, fm.Title))
+		if !opts.DryRun {
+			if _, fErr := s.forgetLoadedItem(ctx, absPath, relPath, fm, body, ForgetOpts{Reason: reason}); fErr != nil {
+				res.Details = append(res.Details, fmt.Sprintf("WARN archive %s failed: %v", fm.ID, fErr))
+			}
+		}
+	}
+
+	if !opts.DryRun {
+		if touchedGlobal {
+			_, _ = s.RebuildIndex(ctx, ScopeGlobal, "")
+		}
+		for b := range touchedBots {
+			_, _ = s.RebuildIndex(ctx, ScopeBot, b)
+		}
+		for p := range touchedProjects {
+			_, _ = s.RebuildIndexFor(ctx, ScopeProject, "", p)
+		}
+	}
+	return res, nil
 }

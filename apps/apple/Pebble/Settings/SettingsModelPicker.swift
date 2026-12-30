@@ -46,6 +46,7 @@ func orderedGlobalHarnesses(harnesses: [HarnessInfo], defaultHarness: String, mo
     case "fact": return hub.t("kindFact")
     case "preference": return hub.t("kindPreference")
     case "rule": return hub.t("kindRule")
+    case "lesson": return hub.t("kindLesson")
     case "decision": return hub.t("kindDecision")
     case "reference": return hub.t("kindReference")
     case "profile": return hub.t("kindProfile")

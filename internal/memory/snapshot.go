@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -233,11 +234,11 @@ func (s *Store) summarizeActiveItemsForSnapshot(ctx context.Context, scope, botI
 	rows, err := s.readerDB().QueryContext(
 		ctx,
 		`
-		SELECT doc_id, kind, title, pin
+		SELECT doc_id, kind, title, pin, tags_json, updated_at
 		FROM memory_docs
 		WHERE `+strings.Join(where, " AND ")+`
 		ORDER BY pin DESC, updated_at DESC, doc_id ASC
-		LIMIT 30
+		LIMIT 200
 	`,
 		args...,
 	)
@@ -245,17 +246,43 @@ func (s *Store) summarizeActiveItemsForSnapshot(ctx context.Context, scope, botI
 		return ""
 	}
 	defer rows.Close()
-	var lines []string
+	var items []Item
 	for rows.Next() {
-		var id, kind, title string
+		var id, kind, title, tagsJSON, updatedAt string
 		var pin int
-		if rows.Scan(&id, &kind, &title, &pin) != nil {
+		if rows.Scan(&id, &kind, &title, &pin, &tagsJSON, &updatedAt) != nil {
 			continue
 		}
-		prefix := zzPick(pin != 0, "- [pinned] ", "- ")
-		lines = append(lines, fmt.Sprintf("%s[%s] %s (%s)", prefix, kind, title, id))
+		items = append(items, Item{
+			ID:        id,
+			Kind:      kind,
+			Title:     title,
+			Pin:       pin != 0,
+			Tags:      parseTagsJSON(tagsJSON),
+			UpdatedAt: updatedAt,
+		})
+	}
+	sorted := sortItemsForIndexPriority(items)
+	if len(sorted) > 30 {
+		sorted = sorted[:30]
+	}
+	lines := make([]string, 0, len(sorted))
+	for _, it := range sorted {
+		prefix := zzPick(it.Pin, "- [pinned] ", "- ")
+		lines = append(lines, fmt.Sprintf("%s[%s] %s (%s)", prefix, it.Kind, it.Title, it.ID))
 	}
 	return strings.Join(lines, "\n")
+}
+func parseTagsJSON(raw string) []string {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "[]" {
+		return nil
+	}
+	var tags []string
+	if json.Unmarshal([]byte(s), &tags) != nil {
+		return nil
+	}
+	return NormalizeTags(tags)
 }
 func (s *Store) filterImportedGlobalLines(ctx context.Context, content string) string {
 	if s.readerDB() == nil || strings.TrimSpace(content) == "" {

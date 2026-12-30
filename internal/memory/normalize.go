@@ -72,6 +72,8 @@ func NormalizeKind(kind string) string {
 		return KindPreference
 	case KindRule, "policy", "constraint":
 		return KindRule
+	case KindLesson, "pitfall", "gotcha", "postmortem", "antipattern", "guardrail", "lessons", "pitfalls":
+		return KindLesson
 	case KindDecision:
 		return KindDecision
 	case KindProcedure, "workflow", "runbook", "howto":
@@ -181,17 +183,30 @@ func IsRecencyExempt(pin bool, kind string) bool {
 		return true
 	}
 	switch kind {
-	case KindRule, KindPreference, KindProfile:
+	case KindRule, KindLesson, KindPreference, KindProfile:
 		return true
 	case KindFact, KindEpisode, KindDecision, KindProcedure, KindReference, "":
 		return false
 	}
 	switch lowerTrimmedASCIIKey(kind) {
-	case KindRule, KindPreference, KindProfile:
+	case KindRule, KindLesson, KindPreference, KindProfile:
 		return true
 	default:
 		return false
 	}
+}
+func HasPitfallTag(tags []string) bool {
+	for _, raw := range tags {
+		switch lowerTrimmedASCIIKey(strings.TrimPrefix(raw, "#")) {
+		case "lesson", "lessons", "pitfall", "pitfalls", "gotcha", "gotchas", "postmortem", "guardrail", "anti-recurrence", "bugfix", "root-cause":
+			return true
+		}
+	}
+	return false
+}
+func IsHighPriorityLessonOrRule(kind string, tags []string) bool {
+	nk := NormalizeKind(kind)
+	return nk == KindRule || nk == KindLesson || HasPitfallTag(tags)
 }
 func Slugify(text string) string {
 	s := strings.TrimSpace(text)

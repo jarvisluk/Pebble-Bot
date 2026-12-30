@@ -180,3 +180,29 @@ test('ActionCard wiring and non-truncating takeover banner CSS remain intact', (
   assert.equal(dReasonRule.includes('nowrap'), false, '.d-takeover-reason must not use nowrap');
   assert.equal(dReasonRule.includes('ellipsis'), false, '.d-takeover-reason must not use ellipsis');
 });
+
+test('dream_global_rule card localizes badge, title, description, fields, and revert/demote actions', () => {
+  const tEn = (k) => translate('en', k);
+  const tZh = (k) => translate('zh-CN', k);
+
+  const card = {
+    id: 'card_dream_1',
+    kind: 'confirm',
+    code: 'dream_global_rule',
+    badge: 'Dream',
+    title: 'Global rule auto-activated',
+    description: 'Active by default.',
+    actions: [
+      { id: 'demote', label: 'Keep in project only', kind: 'memory_demote_to_project', style: 'secondary' },
+      { id: 'revert', label: 'Revert', kind: 'memory_revert_global', style: 'danger' },
+    ],
+    status: 'pending',
+  };
+
+  assert.equal(resolveSystemCardCopy(card, tEn).title, 'Global rule auto-activated');
+  assert.equal(resolveSystemCardCopy(card, tZh).title, '已自动生效全局规则');
+  assert.equal(resolveSystemFieldLabel('dream_global_rule', 'Rule', tZh), '规则');
+  assert.equal(resolveSystemFieldLabel('dream_global_rule', 'Project', tZh), '项目');
+  assert.equal(resolveCardActionLabel(card.actions[0], tZh), '降为仅留本项目');
+  assert.equal(resolveCardActionLabel(card.actions[1], tZh), '撤回');
+});

@@ -18,7 +18,7 @@ import type {
 } from '../types';
 import { api } from './api.ts';
 export const MEMORY_KINDS: readonly [MemoryKind, string][] = [
-  ['fact', 'kindFact'], ['preference', 'kindPreference'], ['rule', 'kindRule'], ['decision', 'kindDecision'], ['reference', 'kindReference'], ['profile', 'kindProfile'], ['procedure', 'kindProcedure'], ['episode', 'kindEpisode']
+  ['fact', 'kindFact'], ['preference', 'kindPreference'], ['rule', 'kindRule'], ['lesson', 'kindLesson'], ['decision', 'kindDecision'], ['reference', 'kindReference'], ['profile', 'kindProfile'], ['procedure', 'kindProcedure'], ['episode', 'kindEpisode']
 ] as const;
 export const MEMORY_KIND_LABEL_MAP: Record<string, string> = Object.fromEntries(MEMORY_KINDS);
 export function parseTagsInput(raw: string): string[] {

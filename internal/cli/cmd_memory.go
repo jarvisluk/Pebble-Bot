@@ -56,7 +56,7 @@ func runMemoryCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		return writeJSONOut(stdout, body)
 	case "save":
 		fs := newSubFlagSet("memory save", stderr, &co)
-		id, scope, botID, projectID, kind, title, text, textFile := fs.String("id", "", "existing memory ID to update"), fs.String("scope", "", "scope: project (default in project workers), bot (default when bot known), or global"), fs.String("bot", "", "target bot ID"), fs.String("project", "", "target project ID"), fs.String("kind", "", "kind: profile|preference|rule|fact|decision|procedure|reference|episode"), fs.String("title", "", "short title"), fs.String("text", "", "memory body text"), fs.String("text-file", "", "read memory body text from file")
+		id, scope, botID, projectID, kind, title, text, textFile := fs.String("id", "", "existing memory ID to update"), fs.String("scope", "", "scope: project (default in project workers), bot (default when bot known), or global"), fs.String("bot", "", "target bot ID"), fs.String("project", "", "target project ID"), fs.String("kind", "", "kind: profile|preference|rule|lesson|fact|decision|procedure|reference|episode"), fs.String("title", "", "short title"), fs.String("text", "", "memory body text"), fs.String("text-file", "", "read memory body text from file")
 		why := fs.String("why", "", "rationale or source context")
 		var tags multiStringFlag
 		fs.Var(&tags, "tags", "tags (comma-separated or repeatable)")
@@ -125,12 +125,26 @@ func runMemoryCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		return writeJSONOut(stdout, body)
 	case "dream":
 		fs := newSubFlagSet("memory dream", stderr, &co)
-		botID, force := fs.String("bot", "", "optional single bot ID (omit for all bots)"), fs.Bool("force", true, "run even if below minNewMessages threshold")
+		botID := fs.String("bot", "", "optional single bot ID (omit for all bots)")
+		projectID := fs.String("project", "", "optional single project ID to backfill/clean")
+		force := fs.Bool("force", true, "run even if below minNewMessages threshold")
+		days := fs.Int("days", 0, "lookback days for backfilling sub-bot/Ripple/routine troubleshooting lessons (e.g. 14)")
+		clearCandidates := fs.Bool("clear-candidates", false, "migrate high-confidence candidates and archive stale/duplicate candidates")
+		flushNotices := fs.Bool("flush-notices", false, "immediately flush pending global-rule morning notice cards")
+		dryRun := fs.Bool("dry-run", false, "preview lookback lesson counts and candidate cleanup without mutating memory")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
 		c := resolveClient(co, cwd)
-		body, err := c.MemoryDream(ctx, pebbleapi.MemoryDreamRequest{BotID: *botID, Force: *force})
+		body, err := c.MemoryDream(ctx, pebbleapi.MemoryDreamRequest{
+			BotID:           *botID,
+			ProjectID:       *projectID,
+			Force:           *force,
+			Days:            *days,
+			ClearCandidates: *clearCandidates,
+			FlushNotices:    *flushNotices,
+			DryRun:          *dryRun,
+		})
 		if err != nil {
 			return err
 		}
