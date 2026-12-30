@@ -12,12 +12,22 @@ private final class CellularPathState: @unchecked Sendable {
         Tunnel.notifyNetworkChanged()
     }
     private var _isCellularOnly = false
+    private var _hasReceivedUpdate = false
+
+    static func isPathCellularOnly(_ path: NWPath) -> Bool {
+        path.status == .satisfied
+            && path.usesInterfaceType(.cellular)
+            && !path.usesInterfaceType(.wifi)
+            && !path.usesInterfaceType(.wiredEthernet)
+    }
+
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
-            let cellularOnly = path.status == .satisfied && path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.wiredEthernet)
+            let cellularOnly = Self.isPathCellularOnly(path)
             self.lock.lock()
             self._isCellularOnly = cellularOnly
+            self._hasReceivedUpdate = true
             self.lock.unlock()
             if self.transitionTracker.observe(NetworkPathSignature.from(path: path)) {
                 self.roamDebouncer.schedule()
@@ -27,17 +37,30 @@ private final class CellularPathState: @unchecked Sendable {
     }
     static func ensureStarted() {
         _ = shared
+        _ = DesktopNetworkPathMonitor.shared
     }
     var isCellularOnly: Bool {
         lock.lock()
-        let v = _isCellularOnly
+        let hasUpdate = _hasReceivedUpdate
+        let cached = _isCellularOnly
         lock.unlock()
-        return v
+        if hasUpdate {
+            return cached
+        }
+        let current = monitor.currentPath
+        if current.status == .satisfied {
+            return Self.isPathCellularOnly(current)
+        }
+        return DesktopNetworkPathMonitor.shared.isCellularOnly
     }
 }
 
 func ensureNetworkRoamMonitorStarted() {
     CellularPathState.ensureStarted()
+}
+
+func currentNetworkIsCellularOnly() -> Bool {
+    CellularPathState.shared.isCellularOnly || DesktopNetworkPathMonitor.shared.isCellularOnly
 }
 
 // MARK: - Canonical PebbleMeshPairing & LANDiscoveryBrowser Compatibility Aliases
@@ -61,7 +84,7 @@ extension PebbleMeshJoinRequest {
 
 extension PebbleParsedMeshInviteURI {
     var candidateMeshLinks: [String] {
-        raceCandidateLinks(cellularOnly: CellularPathState.shared.isCellularOnly)
+        raceCandidateLinks(cellularOnly: currentNetworkIsCellularOnly())
     }
 }
 
@@ -268,7 +291,7 @@ extension HubStore {
     func joinMeshViaInvite(rawInvite: String, label: String = "", onPending: ((LANJoinPending) -> Void)? = nil) async throws {
         guard let parsed = parseMeshInviteURI(rawInvite) else { throw HubError(message: t("invalidQr")) }; let candidates = parsed.candidateMeshLinks; guard !candidates.isEmpty else { throw HubError(message: t("connFailed")) }; let devName = mobileClientDeviceName(); let bodyObj: [String: Any] = ["enrollToken": parsed.enrollToken, "name": devName, "os": "ios", "role": "client_only", "priorityTier": "client_only", "includeBootstrap": true]
         let raceCandidates = candidates.map { (link: $0, token: "") }
-        let tun = try await Tunnel.startRace(candidates: raceCandidates, defaultToken: "", directTimeoutMs: 900, staggerMs: 120, directOnly: false)
+        let tun = try await Tunnel.startRace(candidates: raceCandidates, defaultToken: "", directTimeoutMs: 900, staggerMs: 120, directOnly: false, onCellular: currentNetworkIsCellularOnly())
         try Task.checkCancellation()
         let usedCand = tun.matchedLink.isEmpty ? candidates[0] : tun.matchedLink
         let joinAPI = APIClient(base: tun.url, token: "")
@@ -370,7 +393,7 @@ extension HubStore {
             }
         }
         let raceCandidates = candidates.map { (link: $0, token: "") }
-        let tun = try await Tunnel.startRace(candidates: raceCandidates, defaultToken: "", directTimeoutMs: 900, staggerMs: 120, directOnly: false)
+        let tun = try await Tunnel.startRace(candidates: raceCandidates, defaultToken: "", directTimeoutMs: 900, staggerMs: 120, directOnly: false, onCellular: currentNetworkIsCellularOnly())
         try Task.checkCancellation()
         let usedCand = tun.matchedLink.isEmpty ? candidates[0] : tun.matchedLink
         let joinAPI = APIClient(base: tun.url, token: "")

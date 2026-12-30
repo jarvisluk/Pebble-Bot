@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'; import assert from 'node:assert/strict'; import test from 'node:test'; import { APIError, CLIENT_PROTOCOL, ERR_CODE_MESSAGE_TOO_LARGE, ERR_CODE_WARM_ROUTE_AMBIGUOUS, api, beginSilentReconnectGate, buildAPIError, checkAuthStatus, endSilentReconnectGate, fetchBotCommands, fetchBotMessages, fetchBotTasks, formatSendError, isAuthRevokedError, isIdempotentRequest, isLandConflictError, isPeerTokenMismatchError, isRetryableTunnelError, isRetryableUploadError, isUnsupportedCapabilityError, isWorktreeUnlandedError, patchNodePriority, retireRippleMember, safeHttpsUrl, sendBotMessage, setEndpointIdentityProvider, setSilentReconnectHandler, setUnauthorizedHandler, updateLocalNodeSettings, updateRipple, deleteStagedAttachment, mediaThumbUrl, uploadBotAttachment, withProtocolQuery } from './api.ts'; import { attachProject, checkoutProject, createProject, deleteProject, fetchProject, fetchProjectDiff, fetchProjectLog, fetchProjectStatus, fetchProjects, syncProject, updateProject } from './apiProjects.ts'; import { executeClusterJoin, fetchMeshStatus, previewClusterJoin } from './apiMesh.ts'; import { fetchTaskEvents, fetchWorkspaceFiles, landRippleMember, landTask, rollbackTask, workspaceFileRawURL } from './apiStage.ts'; import { createBot, fetchContextStats, fetchDesktopTargets, polishVoiceTranscript, transcribeVoiceAudio, updateBot } from './apiExtra.ts'; import { formatJoinCompatWarning } from './desktopSetup.ts'; import { translate } from './i18n.ts'; import { formatUploadError } from './uploadError.ts'; function mockFetch(t, impl) { const original = globalThis.fetch; globalThis.fetch = impl; t.after(() => { globalThis.fetch = original; setUnauthorizedHandler(null); setSilentReconnectHandler(null); setEndpointIdentityProvider(null); }); } function mockWindowHostname(t, hostname) { const hadWindow = 'window' in globalThis; const originalWindow = globalThis.window; globalThis.window = { location: { hostname } }; t.after(() => { if (hadWindow) { globalThis.window = originalWindow; } else { delete globalThis.window; } }); } function jsonResponse(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); }
+import { readFileSync } from 'node:fs'; import assert from 'node:assert/strict'; import test from 'node:test'; import { APIError, CLIENT_PROTOCOL, ERR_CODE_MESSAGE_TOO_LARGE, ERR_CODE_TUNNEL_RELAY_FAILED, ERR_CODE_TUNNEL_TIMEOUT, ERR_CODE_TUNNEL_TRANSIENT, ERR_CODE_TUNNEL_UNREACHABLE, ERR_CODE_WARM_ROUTE_AMBIGUOUS, api, beginSilentReconnectGate, buildAPIError, checkAuthStatus, classifyConnectionErrorKey, endSilentReconnectGate, fetchBotCommands, fetchBotMessages, fetchBotTasks, formatConnectionError, formatSendError, isAuthRevokedError, isIdempotentRequest, isLandConflictError, isPeerTokenMismatchError, isRetryableTunnelError, isRetryableUploadError, isUnsupportedCapabilityError, isWorktreeUnlandedError, patchNodePriority, retireRippleMember, safeHttpsUrl, sendBotMessage, setEndpointIdentityProvider, setSilentReconnectHandler, setUnauthorizedHandler, updateLocalNodeSettings, updateRipple, deleteStagedAttachment, mediaThumbUrl, uploadBotAttachment, withProtocolQuery } from './api.ts'; import { attachProject, checkoutProject, createProject, deleteProject, fetchProject, fetchProjectDiff, fetchProjectLog, fetchProjectStatus, fetchProjects, syncProject, updateProject } from './apiProjects.ts'; import { executeClusterJoin, fetchMeshStatus, previewClusterJoin } from './apiMesh.ts'; import { fetchTaskEvents, fetchWorkspaceFiles, landRippleMember, landTask, rollbackTask, workspaceFileRawURL } from './apiStage.ts'; import { createBot, fetchContextStats, fetchDesktopTargets, polishVoiceTranscript, transcribeVoiceAudio, updateBot } from './apiExtra.ts'; import { formatJoinCompatWarning } from './desktopSetup.ts'; import { translate } from './i18n.ts'; import { formatUploadError } from './uploadError.ts'; function mockFetch(t, impl) { const original = globalThis.fetch; globalThis.fetch = impl; t.after(() => { globalThis.fetch = original; setUnauthorizedHandler(null); setSilentReconnectHandler(null); setEndpointIdentityProvider(null); }); } function mockWindowHostname(t, hostname) { const hadWindow = 'window' in globalThis; const originalWindow = globalThis.window; globalThis.window = { location: { hostname } }; t.after(() => { if (hadWindow) { globalThis.window = originalWindow; } else { delete globalThis.window; } }); } function jsonResponse(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); }
 test('APIError and isUnsupportedCapabilityError classify protocol and capability failures', () => {
   const capErr = new APIError('missing capability', 400, 'capability_unsupported', 'tasks', 3); assert.ok(capErr instanceof Error); assert.equal(capErr.status, 400); assert.equal(capErr.code, 'capability_unsupported'); assert.equal(capErr.requiredCapability, 'tasks'); assert.equal(capErr.minProtocol, 3); assert.equal(isUnsupportedCapabilityError(capErr), true); assert.equal(isUnsupportedCapabilityError(new APIError('not found', 404)), true); assert.equal(isUnsupportedCapabilityError(new APIError('method not allowed', 405)), true); assert.equal(isUnsupportedCapabilityError(new APIError('not implemented', 501)), true); assert.equal(isUnsupportedCapabilityError(new APIError('bad request', 400)), false); assert.equal(isUnsupportedCapabilityError(new APIError('unauthorized', 401)), false); assert.equal(isUnsupportedCapabilityError(new APIError('server error', 500)), false); assert.equal(isUnsupportedCapabilityError(new Error('plain error')), false); assert.equal(isUnsupportedCapabilityError(null), false);
 });
@@ -551,4 +551,42 @@ test('warm_route_ambiguous and cross-host POST failover never auto-retry duplica
   });
   await assert.rejects(() => sendBotMessage('slate', { message: 'do', clientMsgId: 'cmsg_switch_host' }, { retryDelayMs: 0 }));
   assert.equal(postCalls, 1);
+});
+
+test('classifyConnectionErrorKey and formatConnectionError sanitize tunnel codes and raw network/Go errors', () => {
+  const tZh = (k, vars) => translate('zh-CN', k, vars);
+  const tEn = (k, vars) => translate('en', k, vars);
+
+  const transient = buildAPIError(502, {
+    error: 'mdns: mdns no matching lan peer; wan: context deadline exceeded (x2)',
+    code: ERR_CODE_TUNNEL_TRANSIENT,
+    detail: 'mdns: mdns no matching lan peer; wan: context deadline exceeded (x2)',
+  });
+  assert.equal(transient.detail, 'mdns: mdns no matching lan peer; wan: context deadline exceeded (x2)');
+  assert.equal(isRetryableTunnelError(transient), true);
+  assert.equal(isRetryableUploadError(transient), true);
+  assert.equal(classifyConnectionErrorKey(transient), 'netTunnelUnavailable');
+  assert.equal(formatConnectionError(transient, tZh), tZh('netTunnelUnavailable'));
+  assert.equal(formatConnectionError(transient, tEn), tEn('netTunnelUnavailable'));
+  assert.equal(formatUploadError(transient, tZh), tZh('uploadErrGateway'));
+
+  const timeoutErr = new APIError('timeout', 504, ERR_CODE_TUNNEL_TIMEOUT);
+  assert.equal(classifyConnectionErrorKey(timeoutErr), 'netTimeout');
+  assert.equal(formatConnectionError(timeoutErr, tZh), tZh('netTimeout'));
+
+  const relayErr = new APIError('relay rejected', 502, ERR_CODE_TUNNEL_RELAY_FAILED);
+  assert.equal(isRetryableTunnelError(relayErr), true);
+  assert.equal(classifyConnectionErrorKey(relayErr), 'netRelayFailed');
+  assert.equal(formatConnectionError(relayErr, tZh), tZh('netRelayFailed'));
+
+  const unreachErr = new APIError('no dialable candidates', 502, ERR_CODE_TUNNEL_UNREACHABLE);
+  assert.equal(isRetryableTunnelError(unreachErr), true);
+  assert.equal(classifyConnectionErrorKey(unreachErr), 'netTunnelUnavailable');
+
+  // Raw browser fetch / Go race error strings without structured error code must never leak verbatim.
+  assert.equal(classifyConnectionErrorKey(new TypeError('Failed to fetch')), 'netTunnelUnavailable');
+  assert.equal(classifyConnectionErrorKey(new Error('mdns: mdns no matching lan peer; lan: context deadline exceeded; wan: context deadline exceeded')), 'netTunnelUnavailable');
+  assert.equal(classifyConnectionErrorKey(new Error('context deadline exceeded')), 'netTimeout');
+  assert.equal(formatSendError(new TypeError('Failed to fetch'), tZh), tZh('netTunnelUnavailable'));
+  assert.equal(formatSendError(new APIError('custom server message', 400), tZh), 'custom server message');
 });

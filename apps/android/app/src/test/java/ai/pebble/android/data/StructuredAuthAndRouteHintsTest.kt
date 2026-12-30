@@ -210,4 +210,61 @@ class StructuredAuthAndRouteHintsTest {
         assertEquals("msg_predator_1", merged.messages[0].id)
         assertEquals("2026-12-28T05:11:51.000Z", merged.messages[0].botReadAt)
     }
+
+    @Test
+    fun errTextLocalizesTunnelCodesAndRawRaceChainsWithoutLeakingGoErrors() {
+        val rawRace = "mdns: mdns no matching lan peer; lan: context deadline exceeded; wan: context deadline exceeded (x2)"
+        val transient = PebbleTunnel.tunnelError(
+            TunnelStartResp(
+                error = rawRace,
+                errorCode = HubException.CODE_TUNNEL_TRANSIENT,
+                detail = rawRace,
+                retryable = true,
+            ),
+        )
+        assertTrue(transient.isTunnelTransient)
+        assertTrue(isRetryableTunnelError(transient))
+        assertEquals(rawRace, transient.detail)
+        val transientUi = errText(transient, "fallback")
+        assertEquals(ai.pebble.android.i18n.L.t("netTunnelUnavailable"), transientUi)
+        assertFalse(transientUi.contains("context deadline exceeded"))
+        assertFalse(transientUi.contains("mdns:"))
+
+        val timeout = PebbleTunnel.tunnelError(
+            TunnelStartResp(
+                error = "tailcat: context deadline exceeded; wan: context deadline exceeded (x2)",
+                errorCode = HubException.CODE_TUNNEL_TIMEOUT,
+                retryable = true,
+            ),
+        )
+        assertEquals(ai.pebble.android.i18n.L.t("netTimeout"), errText(timeout, "fallback"))
+
+        val relayFailed = PebbleTunnel.tunnelError(
+            TunnelStartResp(
+                error = "relay: handshake rejected; wan: connection refused",
+                errorCode = HubException.CODE_TUNNEL_RELAY_FAILED,
+                retryable = true,
+            ),
+        )
+        assertTrue(relayFailed.isTunnelTransient)
+        assertTrue(isRetryableTunnelError(relayFailed))
+        assertEquals(ai.pebble.android.i18n.L.t("netRelayFailed"), errText(relayFailed, "fallback"))
+
+        val unreach = PebbleTunnel.tunnelError(
+            TunnelStartResp(
+                error = "no dialable tunnel candidates",
+                errorCode = HubException.CODE_TUNNEL_UNREACHABLE,
+                retryable = true,
+            ),
+        )
+        assertTrue(unreach.isTunnelTransient)
+        assertEquals(ai.pebble.android.i18n.L.t("netTunnelUnavailable"), errText(unreach, "fallback"))
+
+        // Legacy FFI error without errorCode must still be sanitized instead of leaking raw Go chain.
+        val legacyRaw = HubException(rawRace)
+        assertEquals(ai.pebble.android.i18n.L.t("netTunnelUnavailable"), errText(legacyRaw, "fallback"))
+
+        // Ordinary domain errors stay intact.
+        assertEquals("Bot already exists", errText(HubException("Bot already exists", status = 409), "fallback"))
+    }
 }

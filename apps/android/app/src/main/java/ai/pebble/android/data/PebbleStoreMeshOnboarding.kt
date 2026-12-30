@@ -539,6 +539,7 @@ suspend fun PebbleStore.joinMeshViaInvite(rawInvite: String, label: String = "",
             directTimeoutMs = EndpointRacer.DEFAULT_DIRECT_TIMEOUT_MS,
             staggerMs = EndpointRacer.DEFAULT_LAN_STAGGER_MS.toInt(),
             directOnly = false,
+            onCellular = onCellular,
         )
     } catch (ce: CancellationException) {
         throw ce
@@ -664,6 +665,7 @@ suspend fun PebbleStore.pullHostIntoCurrentMesh(
                 directTimeoutMs = EndpointRacer.DEFAULT_DIRECT_TIMEOUT_MS,
                 staggerMs = EndpointRacer.DEFAULT_LAN_STAGGER_MS.toInt(),
                 directOnly = false,
+                onCellular = onCellular,
             )
         } catch (ce: CancellationException) {
             throw ce

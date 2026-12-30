@@ -26,16 +26,24 @@ const SidebarInner: React.FC<SidebarProps> = ({ open, view, chatViewState, setti
     const timer = window.setTimeout(() => { setShowDelayedConnecting(true); }, 800);
     return () => window.clearTimeout(timer);
   }, [connecting, connError]);
+  const connErrorText = useMemo(() => {
+    if (!connError) return '';
+    if (connError === 'failed') return translate(lang, 'netTunnelUnavailable');
+    if (connError === 'netTimeout' || connError === 'netRelayFailed' || connError === 'netTunnelUnavailable' || connError === 'netUnreachable') {
+      return translate(lang, connError);
+    }
+    return connError;
+  }, [connError, lang]);
   const listBanners = useMemo(
     () => (
       <>
-        {(connError || (connecting && showDelayedConnecting)) && (<div className={`note compat-note${connError ? ' compat-note-warn' : ''}`} data-testid="connection-banner"><div className="compat-note-row"><span>{connError ? connError === 'failed' ? translate(lang, 'offline') : connError : translate(lang, 'desktopSetupStarting')}</span>{connError && onRetryConnect && (<button type="button" className="mp" onClick={onRetryConnect}>{translate(lang, 'retryConnect')}</button>)}</div></div>)}
+        {(connError || (connecting && showDelayedConnecting)) && (<div className={`note compat-note${connError ? ' compat-note-warn' : ''}`} data-testid="connection-banner"><div className="compat-note-row"><span>{connError ? connErrorText : translate(lang, 'desktopSetupStarting')}</span>{connError && onRetryConnect && (<button type="button" className="mp" onClick={onRetryConnect}>{translate(lang, 'retryConnect')}</button>)}</div></div>)}
         {compatNotice && (<div className={`note compat-note${compatNotice.required ? ' compat-note-warn' : ''}`}><div className="compat-note-row"><span>{compatNotice.text}</span>{!compatNotice.required && onDismissCompatNotice && (<button type="button" className="mp" onClick={onDismissCompatNotice}>{translate(lang, 'dismiss')}</button>)}</div></div>)}
         {updateNotice && (<div className="note compat-note"><div className="compat-note-row"><span>{updateNotice.text}</span><div className="row-inline-sm">{safeUpdateUrl && (<a className="mp go" href={safeUpdateUrl} target="_blank" rel="noopener noreferrer">{translate(lang, 'updateBannerView')}</a>)} {onDismissUpdateNotice && (<button type="button" className="mp" onClick={onDismissUpdateNotice}>{translate(lang, 'dismiss')}</button>)}</div></div></div>)}
         {totalRoutineErrors > 0 && (<div className="note compat-note compat-note-warn" data-testid="routine-errors-banner"><div className="compat-note-row"><span>{translate(lang, 'rtBannerErrors', { n: totalRoutineErrors })}</span><button type="button" className="mp" onClick={onOpenRoutines}>{translate(lang, 'updateBannerView')}</button></div></div>)}
       </>
     ),
-    [connecting, showDelayedConnecting, connError, lang, onRetryConnect, compatNotice, onDismissCompatNotice, updateNotice, safeUpdateUrl, onDismissUpdateNotice, totalRoutineErrors, onOpenRoutines]
+    [connecting, showDelayedConnecting, connError, connErrorText, lang, onRetryConnect, compatNotice, onDismissCompatNotice, updateNotice, safeUpdateUrl, onDismissUpdateNotice, totalRoutineErrors, onOpenRoutines]
   );
   return (
     <aside id="side" className={`side${open ? ' open' : ''}`}>

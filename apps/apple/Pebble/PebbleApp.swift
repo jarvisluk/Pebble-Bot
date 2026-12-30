@@ -28,6 +28,7 @@ struct PebbleApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var hub: HubStore; @State private var router: Router
     init() {
+        ensureNetworkRoamMonitorStarted()
         let reg = RegressionLaunchConfig.fromProcessEnvironment(); self.regressionConfig = reg
         let initialTheme = reg?.initialRoute?.theme ?? reg?.theme; let initialLang = reg?.initialRoute?.lang ?? reg?.lang
         _hub = State(initialValue: HubStore(autoConnect: reg == nil, managedMode: false, ephemeralPrefs: reg != nil, initialThemePref: initialTheme, initialLangPref: initialLang))
@@ -46,6 +47,7 @@ struct PebbleApp: App {
     init() {
         let reg = RegressionLaunchConfig.fromProcessEnvironment(); self.regressionConfig = reg
         MacSingleInstanceGuard.shared.acquireOrExitExistingInstance(isRegressionMode: reg != nil)
+        ensureNetworkRoamMonitorStarted()
         if reg == nil { DesktopHostManager.shared.startDaemonIfNeeded() }
         let initialTheme = reg?.initialRoute?.theme ?? reg?.theme; let initialLang = reg?.initialRoute?.lang ?? reg?.lang
         let store = HubStore(autoConnect: false, managedMode: true, ephemeralPrefs: reg != nil, initialThemePref: initialTheme, initialLangPref: initialLang)

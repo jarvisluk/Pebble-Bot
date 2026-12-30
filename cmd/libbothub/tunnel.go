@@ -27,20 +27,65 @@ type tunnelResp struct {
 	MatchedLink string `json:"matchedLink,omitempty"`
 	Error       string `json:"error,omitempty"`
 	ErrorCode   string `json:"errorCode,omitempty"`
+	Detail      string `json:"detail,omitempty"`
 	PeerID      string `json:"peerId,omitempty"`
 	Retryable   bool   `json:"retryable,omitempty"`
 	HTTPStatus  int    `json:"httpStatus,omitempty"`
+}
+
+func isTimeoutLikeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ne net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "context deadline exceeded") ||
+		strings.Contains(lower, "deadline exceeded") ||
+		strings.Contains(lower, "i/o timeout") ||
+		strings.Contains(lower, "timed out")
+}
+
+func classifyTunnelErrorCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ae *raceAggregateError
+	if errors.As(err, &ae) && strings.TrimSpace(ae.Code) != "" {
+		return ae.Code
+	}
+	if errors.Is(err, context.Canceled) {
+		return errCodeTunnelTransient
+	}
+	if isTimeoutLikeError(err) {
+		return errCodeTunnelTimeout
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "no valid tunnel race candidates") ||
+		strings.Contains(lower, "no dialable tunnel candidates") ||
+		strings.Contains(lower, "connection refused") ||
+		strings.Contains(lower, "no route to host") ||
+		strings.Contains(lower, "network is unreachable") ||
+		strings.Contains(lower, "host is down") ||
+		strings.Contains(lower, "server unreachable") {
+		return errCodeTunnelUnreachable
+	}
+	return errCodeTunnelTransient
 }
 
 func tunnelRespFromError(err error) tunnelResp {
 	if err == nil {
 		return tunnelResp{}
 	}
+	raw := err.Error()
 	var pe *raceProbeError
 	if errors.As(err, &pe) {
 		return tunnelResp{
-			Error:      err.Error(),
+			Error:      raw,
 			ErrorCode:  pe.Code,
+			Detail:     raw,
 			PeerID:     pe.PeerID,
 			Retryable:  pe.Retryable,
 			HTTPStatus: pe.HTTPStatus,
@@ -48,8 +93,9 @@ func tunnelRespFromError(err error) tunnelResp {
 	}
 	retryable := !errors.Is(err, context.Canceled)
 	return tunnelResp{
-		Error:     err.Error(),
-		ErrorCode: errCodeTunnelTransient,
+		Error:     raw,
+		ErrorCode: classifyTunnelErrorCode(err),
+		Detail:    raw,
 		Retryable: retryable,
 	}
 }

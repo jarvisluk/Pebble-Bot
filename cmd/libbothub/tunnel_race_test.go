@@ -1177,3 +1177,126 @@ func TestDialTunnelRacePrimaryGraceDoesNotReplaceDirectLANWithPrimaryIndirect(t 
 		defer func() { _ = out.closeClient() }()
 	}
 }
+
+func TestPrepareRaceTargetsOnCellularDropsPrivateOnlyPeersWhenRemoteExists(t *testing.T) {
+	remoteID, err := mesh.GenerateIdentity()
+	tbMust(t, err)
+	cgnatOnlyID, err := mesh.GenerateIdentity()
+	tbMust(t, err)
+	lanOnlyID, err := mesh.GenerateIdentity()
+	tbMust(t, err)
+
+	remoteLink := tunnel.FormatMeshLinkWithOptions(remoteID.PeerID, "192.168.50.90:4433", mesh.PeerLinkOptions{
+		ExtraAddrs:  []string{"[2409:8a55:2ac:1730::264]:4433"},
+		TailcatAddr: "tc-remote",
+	})
+	cgnatOnlyLink := mesh.FormatPeerLink(cgnatOnlyID.PeerID, "100.68.169.107:4433")
+	lanOnlyLink := mesh.FormatPeerLink(lanOnlyID.PeerID, "192.168.50.91:4433")
+
+	cellPeers, _ := prepareRaceTargets(tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{
+			{Link: remoteLink},
+			{Link: cgnatOnlyLink},
+			{Link: lanOnlyLink},
+		},
+		OnCellular: true,
+	}, "tok")
+	tbFailIf(t, len(cellPeers) != 1, "expected only remote peer kept on cellular, got %d peers", len(cellPeers))
+	tbFailIf(t, cellPeers[0].peerID != remoteID.PeerID, "expected remote peer kept, got %s", cellPeers[0].peerID)
+	tbFailIf(t, len(cellPeers[0].directAddrs) != 1 || cellPeers[0].directAddrs[0] != "[2409:8a55:2ac:1730::264]:4433",
+		"expected only WAN IPv6 directAddr, got %+v", cellPeers[0].directAddrs)
+
+	// On Wi-Fi (OnCellular=false), all 3 peers are retained.
+	wifiPeers, _ := prepareRaceTargets(tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{
+			{Link: remoteLink},
+			{Link: cgnatOnlyLink},
+			{Link: lanOnlyLink},
+		},
+		OnCellular: false,
+	}, "tok")
+	tbFailIf(t, len(wifiPeers) != 3, "expected all 3 peers on wifi, got %d", len(wifiPeers))
+}
+
+func TestStartTunnelRaceOnCellularSkipsMDNS(t *testing.T) {
+	origBrowse := browseLANPeersForRaceFn
+	t.Cleanup(func() {
+		browseLANPeersForRaceFn = origBrowse
+		stopTunnelInternal()
+		resetLastFastPeerForTest()
+	})
+	resetLastFastPeerForTest()
+
+	mdnsCalled := make(chan struct{}, 1)
+	browseLANPeersForRaceFn = func(_ context.Context, _ time.Duration, _ string) ([]mesh.LANDiscoveredPeer, error) {
+		select {
+		case mdnsCalled <- struct{}{}:
+		default:
+		}
+		return nil, errors.New("mdns should not run on cellular")
+	}
+
+	deadID, err := mesh.GenerateIdentity()
+	tbMust(t, err)
+	deadWAN := mesh.FormatPeerLink(deadID.PeerID, "192.0.2.1:4789")
+	spec := tunnelRaceSpec{
+		Candidates:      []tunnelRaceCandidate{{Link: deadWAN, Token: "tok"}},
+		DirectTimeoutMs: 150,
+		StaggerMs:       50,
+		OnCellular:      true,
+	}
+	specBytes, err := json.Marshal(spec)
+	tbMust(t, err)
+
+	raw := startTunnelJSON(string(specBytes), "tok")
+	var resp tunnelResp
+	tbMust(t, json.Unmarshal([]byte(raw), &resp))
+	tbFailIf(t, resp.URL != "", "expected race failure, got url=%q", resp.URL)
+	select {
+	case <-mdnsCalled:
+		t.Fatal("mDNS discovery must not run when OnCellular is true")
+	default:
+	}
+	tbFailIf(t, strings.Contains(resp.Error, "mdns:"), "cellular race error must not include mdns noise, got %q", resp.Error)
+	tbFailIf(t, resp.ErrorCode != errCodeTunnelTimeout, "expected tunnel_timeout errorCode, got %q (err=%q)", resp.ErrorCode, resp.Error)
+	tbFailIf(t, resp.Detail == "", "expected non-empty technical detail in tunnelResp")
+}
+
+func TestSummarizeRaceErrorsDeduplicatesAndPrioritizesFallback(t *testing.T) {
+	entries := []mesh.RaceErrorEntry{
+		{Source: "mdns", Err: errors.New("mdns no matching lan peer")},
+		{Source: "lan", Err: context.DeadlineExceeded},
+		{Source: "wan", Err: context.DeadlineExceeded},
+		{Source: "wan", Err: context.DeadlineExceeded},
+		{Source: "cgnat", Err: context.DeadlineExceeded},
+		{Source: "tailcat", Err: errors.New("tailcat dial udp 4433: context deadline exceeded")},
+	}
+	agg := summarizeRaceErrors(entries, "all tunnel race candidates failed")
+	msg := agg.Error()
+	tbFailIf(t, !strings.HasPrefix(msg, "tailcat: "), "expected tailcat error prioritized first, got %q", msg)
+	tbFailIf(t, !strings.Contains(msg, "wan: context deadline exceeded (x2)"), "expected deduplicated wan count, got %q", msg)
+	tbFailIf(t, strings.Count(msg, "wan:") != 1, "expected exactly 1 wan summary entry, got %q", msg)
+	resp := tunnelRespFromError(agg)
+	tbFailIf(t, resp.ErrorCode != errCodeTunnelTimeout, "expected tunnel_timeout for timeout-only race (ignoring mdns), got %q", resp.ErrorCode)
+	tbFailIf(t, resp.Detail != msg, "expected Detail to preserve deduplicated summary, got %q", resp.Detail)
+
+	relayErr := summarizeRaceErrors([]mesh.RaceErrorEntry{
+		{Source: "wan", Err: errors.New("connection refused")},
+		{Source: "relay", Err: errors.New("relay handshake rejected")},
+	}, "all tunnel race candidates failed")
+	tbFailIf(t, !strings.HasPrefix(relayErr.Error(), "relay: "), "expected relay error first, got %q", relayErr.Error())
+	tbFailIf(t, tunnelRespFromError(relayErr).ErrorCode != errCodeTunnelRelayFailed, "expected tunnel_relay_failed, got %q", tunnelRespFromError(relayErr).ErrorCode)
+
+	unreachErr := summarizeRaceErrors([]mesh.RaceErrorEntry{
+		{Source: "wan", Err: errors.New("no route to host")},
+	}, "all tunnel race candidates failed")
+	tbFailIf(t, tunnelRespFromError(unreachErr).ErrorCode != errCodeTunnelUnreachable, "expected tunnel_unreachable, got %q", tunnelRespFromError(unreachErr).ErrorCode)
+}
+
+func TestIsCGNATOnlyAddrs(t *testing.T) {
+	tbFailIf(t, !isCGNATOnlyAddrs([]string{"100.68.169.107:4433"}), "single Tailscale CGNAT should be CGNAT-only")
+	tbFailIf(t, !isCGNATOnlyAddrs([]string{"100.64.0.1:4433", "100.127.255.254:4433"}), "multiple CGNAT addrs should be CGNAT-only")
+	tbFailIf(t, isCGNATOnlyAddrs([]string{"192.168.50.1:4433"}), "RFC1918 is LAN, not CGNAT-only")
+	tbFailIf(t, isCGNATOnlyAddrs([]string{"100.68.169.107:4433", "[2409:8a55::1]:4433"}), "mixed CGNAT + public IPv6 is not CGNAT-only")
+	tbFailIf(t, isCGNATOnlyAddrs(nil), "empty addrs is not CGNAT-only")
+}

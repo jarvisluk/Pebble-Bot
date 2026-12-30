@@ -152,5 +152,19 @@ enum ConnectionHintResilienceTests {
             expectTrue(pushSrc.contains("SIGTERM") && pushSrc.contains("markCleanExit()"), "macOS installs SIGTERM clean-exit handler")
             expectTrue(guardSrc.contains("markCleanExit()"), "macOS single-instance guard marks clean exit before Darwin.exit(0)")
         }
+        if let apiSrc = try? String(contentsOfFile: "\(root)/apps/apple/Pebble/API.swift", encoding: .utf8),
+           let meshOnboardSrc = try? String(contentsOfFile: "\(root)/apps/apple/Pebble/Store/HubStore+MeshOnboarding.swift", encoding: .utf8),
+           let appSrc = try? String(contentsOfFile: "\(root)/apps/apple/Pebble/PebbleApp.swift", encoding: .utf8) {
+            expectTrue(apiSrc.contains("codeTunnelTransient") && apiSrc.contains("codeTunnelUnreachable") && apiSrc.contains("codeTunnelRelayFailed"), "Apple API defines granular tunnel error codes")
+            expectTrue(apiSrc.contains("friendlyRawNetworkErrorKey("), "Apple errText sanitizes raw Go tunnel race error strings")
+            expectTrue(apiSrc.contains("netTunnelUnavailable") && apiSrc.contains("netRelayFailed"), "Apple errText maps tunnel_transient/unreachable/relay_failed to localized strings")
+            expectTrue(meshOnboardSrc.contains("func currentNetworkIsCellularOnly()") && meshOnboardSrc.contains("monitor.currentPath"), "Apple CellularPathState falls back synchronously to NWPathMonitor.currentPath on cold start")
+            expectTrue(meshOnboardSrc.contains("onCellular: currentNetworkIsCellularOnly()"), "Apple MeshOnboarding passes onCellular to Tunnel.startRace")
+            expectTrue(iosSrc.contains("onCellular: currentNetworkIsCellularOnly()"), "Apple HubStore+Connection uses unified currentNetworkIsCellularOnly()")
+            expectTrue(appSrc.contains("ensureNetworkRoamMonitorStarted()"), "Apple PebbleApp prewarms network path monitor at startup")
+        }
+        if let androidOnboardSrc = try? String(contentsOfFile: "\(root)/apps/android/app/src/main/java/ai/pebble/android/data/PebbleStoreMeshOnboarding.kt", encoding: .utf8) {
+            expectTrue(androidOnboardSrc.contains("onCellular = onCellular"), "Android MeshOnboarding passes onCellular to PebbleTunnel.startRace")
+        }
     }
 }

@@ -19,7 +19,15 @@ import (
 	"rsc.io/qr"
 	"strings"
 	"sync"
+	"tailscale.com/tailcfg"
 	"time"
+)
+
+var (
+	tailcatDERPInitialReprobeDelay = 60 * time.Second
+	tailcatDERPReprobeInterval     = 5 * time.Minute
+	tailcatProbeBetterDERPFn       = tunnel.ProbeBetterDERPRegion
+	tailcatListenHandleFn          = tunnel.ListenHandle
 )
 
 type ctxKey int
@@ -34,6 +42,7 @@ type tailcatServe struct {
 	srv              *http.Server
 	handle           *tunnel.TailcatHandle
 	stop             func()
+	reprobeCancel    context.CancelFunc
 }
 
 func (s *HTTPServer) attachTailcatMeshUnderlay(mn *mesh.Node) {
@@ -81,7 +90,7 @@ func (s *HTTPServer) startTailcat(handler http.Handler) {
 	t.mu.Unlock()
 	go func() {
 		identity := filepath.Join(filepath.Dir(s.hub.Config().StateFile), "tailcat-identity.json")
-		handle, err := tunnel.ListenHandle(s.serverBaseContext(), identity, derpMapURL)
+		handle, err := tailcatListenHandleFn(s.serverBaseContext(), identity, derpMapURL)
 		t.mu.Lock()
 		if t.state != "connecting" || t.srv != srv {
 			t.mu.Unlock()
@@ -96,12 +105,22 @@ func (s *HTTPServer) startTailcat(handler http.Handler) {
 			log.Printf("[tailcat] %v", err)
 			return
 		}
-		t.state, t.link, t.handle, t.stop = "ready", handle.Link, handle, func() { _ = handle.Close() }
+		reprobeCtx, reprobeCancel := context.WithCancel(s.serverBaseContext())
+		if t.reprobeCancel != nil {
+			t.reprobeCancel()
+		}
+		t.state, t.link, t.handle, t.stop, t.reprobeCancel = "ready", handle.Link, handle, func() { _ = handle.Close() }, reprobeCancel
 		t.mu.Unlock()
 		if s.hub != nil {
 			if mn := s.hub.MeshNode(); mn != nil {
 				s.attachTailcatMeshUnderlay(mn)
 			}
+		}
+		s.invalidateMeshEntryLinksCache()
+		if tunnel.ShouldReprobeDERPRegion(handle.Region, handle.RegionRTT) {
+			go s.monitorTailcatDERPRegion(reprobeCtx, handler, identity, derpMapURL)
+		} else {
+			reprobeCancel()
 		}
 		log.Printf("[tailcat] ready; open the Web UI (Remote Access) for the link / QR code")
 		if err := srv.Serve(handle.TCPListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -109,11 +128,116 @@ func (s *HTTPServer) startTailcat(handler http.Handler) {
 		}
 	}()
 }
+
+func (s *HTTPServer) monitorTailcatDERPRegion(ctx context.Context, handler http.Handler, identity, derpMapURL string) {
+	wait := tailcatDERPInitialReprobeDelay
+	if wait <= 0 {
+		wait = 60 * time.Second
+	}
+	interval := tailcatDERPReprobeInterval
+	if interval <= 0 {
+		interval = 5 * time.Minute
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		t := &s.tailcat
+		t.mu.Lock()
+		if t.state != "ready" || t.handle == nil {
+			t.mu.Unlock()
+			return
+		}
+		curHandle := t.handle
+		curRegion := curHandle.Region
+		curRTT := curHandle.RegionRTT
+		t.mu.Unlock()
+		if !tunnel.ShouldReprobeDERPRegion(curRegion, curRTT) {
+			return
+		}
+		better, betterRTT, switched := tailcatProbeBetterDERPFn(ctx, derpMapURL, curRegion)
+		if ctx.Err() != nil {
+			return
+		}
+		if switched && better != nil && betterRTT > 0 && (curRTT <= 0 || betterRTT < curRTT) {
+			log.Printf("[tailcat] DERP reprobe found faster region id=%d code=%s rtt=%s (was rtt=%s); rotating tailcat server",
+				better.RegionID, better.RegionCode, betterRTT.Round(time.Millisecond), curRTT.Round(time.Millisecond))
+			if s.rotateTailcatHandle(ctx, handler, curHandle, identity, derpMapURL, better, betterRTT) {
+				if !tunnel.ShouldReprobeDERPRegion(better, betterRTT) {
+					return
+				}
+			}
+		}
+		timer.Reset(interval)
+	}
+}
+
+func (s *HTTPServer) rotateTailcatHandle(ctx context.Context, handler http.Handler, expectedOld *tunnel.TailcatHandle, identity, derpMapURL string, _ *tailcfg.DERPRegion, _ time.Duration) bool {
+	newHandle, err := tailcatListenHandleFn(ctx, identity, derpMapURL)
+	if err != nil {
+		log.Printf("[tailcat] DERP rotation failed: %v", err)
+		return false
+	}
+	newSrv := &http.Server{
+		Handler: handler, ReadHeaderTimeout: 30 * time.Second, Protocols: newH2CServerProtocols(), BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() },
+		ConnContext: func(cctx context.Context, _ net.Conn) context.Context {
+			return context.WithValue(cctx, viaTailcatKey, true)
+		},
+	}
+	t := &s.tailcat
+	t.mu.Lock()
+	if t.state != "ready" || t.handle != expectedOld {
+		t.mu.Unlock()
+		_ = newHandle.Close()
+		return false
+	}
+	oldSrv, oldStop := t.srv, t.stop
+	t.srv = newSrv
+	t.handle = newHandle
+	t.link = newHandle.Link
+	t.stop = func() { _ = newHandle.Close() }
+	t.mu.Unlock()
+
+	if expectedOld != nil {
+		expectedOld.DetachMesh()
+	}
+	if s.hub != nil {
+		if mn := s.hub.MeshNode(); mn != nil {
+			s.attachTailcatMeshUnderlay(mn)
+		}
+	}
+	s.invalidateMeshEntryLinksCache()
+	go func() {
+		if err := newSrv.Serve(newHandle.TCPListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("[tailcat] serve (rotated): %v", err)
+		}
+	}()
+	go func() {
+		if oldSrv != nil {
+			sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := oldSrv.Shutdown(sctx); err != nil {
+				_ = oldSrv.Close()
+			}
+			scancel()
+		}
+		if oldStop != nil {
+			oldStop()
+		}
+	}()
+	return true
+}
 func (t *tailcatServe) shutdown(ctx context.Context) {
 	t.mu.Lock()
-	srv, stop := t.srv, t.stop
-	t.srv, t.stop, t.handle, t.state, t.link, t.err = nil, nil, nil, "disabled", "", ""
+	srv, stop, reprobeCancel := t.srv, t.stop, t.reprobeCancel
+	t.srv, t.stop, t.handle, t.reprobeCancel, t.state, t.link, t.err = nil, nil, nil, nil, "disabled", "", ""
 	t.mu.Unlock()
+	if reprobeCancel != nil {
+		reprobeCancel()
+	}
 	if srv != nil {
 		if err := srv.Shutdown(ctx); err != nil {
 			_ = srv.Close()
