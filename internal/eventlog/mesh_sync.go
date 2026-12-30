@@ -165,8 +165,9 @@ func (m *MeshSync) handleEventSyncStream(ctx context.Context, peer mesh.PeerID, 
 	}
 	stats, err := m.log.Reconcile(ctx, stream, [32]byte(peer))
 	m.reportErr(mesh.StreamEventSync, peer, err)
-	if err == nil {
+	if stats.Received > 0 {
 		stats.Passive = true
+		stats.Partial = err != nil
 		m.reportEventSync(peer, stats)
 	}
 }
@@ -388,7 +389,11 @@ func (m *MeshSync) syncEventLogOnce(ctx context.Context, peer mesh.PeerID) (Reco
 	}
 	defer func() { _ = stream.Close() }()
 	stats, err := m.log.Reconcile(ctx, stream, [32]byte(peer))
-	if err == nil {
+	if err != nil {
+		m.reportErr(mesh.StreamEventSync, peer, err)
+	}
+	if stats.Received > 0 {
+		stats.Partial = err != nil
 		m.reportEventSync(peer, stats)
 	}
 	return stats, err

@@ -471,6 +471,25 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 		}
 		s.peerMeshMu.Unlock()
 		if serr != nil {
+			r.EventsSent = stats.Sent
+			r.EventsReceived = stats.Received
+			r.SkippedRanges = stats.SkippedRanges
+			r.Rounds = stats.Rounds
+			if stats.Received > 0 {
+				stats.Partial = true
+				s.markMeshReplayDirty(stats.MinReceivedHLC)
+				if baseCtx := s.serverBaseContext(); baseCtx.Err() == nil {
+					rctx, rcancel := context.WithTimeout(baseCtx, 10*time.Second)
+					replayed, rerr := s.replayMeshEventLog(rctx, peerID, stats)
+					rcancel()
+					if rerr == nil {
+						r.ReplayedMessages = replayed.ReplayedMessages
+						r.ReplayedTaskEvents = replayed.ReplayedTaskEvents
+						r.MediaBlobsMaterialized = replayed.MediaBlobsMaterialized
+						r.MediaBlobsFetched = replayed.MediaBlobsFetched
+					}
+				}
+			}
 			if ctx.Err() == nil {
 				if mn := s.hub.MeshNode(); mn != nil {
 					addr := preSyncAddr
@@ -572,6 +591,39 @@ func (s *HTTPServer) fetchBlobFromMeshPeers(ctx context.Context, primaryPeer mes
 	}
 	return eventlog.ErrBlobNotFound
 }
+func (s *HTTPServer) markMeshReplayDirty(minHLC eventlog.HLC) {
+	if s == nil {
+		return
+	}
+	s.meshReplayMu.Lock()
+	s.meshReplayDirty = true
+	if !minHLC.IsZero() && (s.meshReplayDirtyMinHLC.IsZero() || minHLC.Compare(s.meshReplayDirtyMinHLC) < 0) {
+		s.meshReplayDirtyMinHLC = minHLC
+	}
+	s.meshReplayMu.Unlock()
+}
+
+func (s *HTTPServer) noteMeshReplayPendingMinHLC(minHLC eventlog.HLC) {
+	if s == nil || minHLC.IsZero() {
+		return
+	}
+	s.meshReplayMu.Lock()
+	if s.meshReplayPendingMinHLC.IsZero() || minHLC.Compare(s.meshReplayPendingMinHLC) < 0 {
+		s.meshReplayPendingMinHLC = minHLC
+	}
+	s.meshReplayMu.Unlock()
+}
+
+func foldMinHLC(cur, cand eventlog.HLC) eventlog.HLC {
+	if cand.IsZero() {
+		return cur
+	}
+	if cur.IsZero() || cand.Compare(cur) < 0 {
+		return cand
+	}
+	return cur
+}
+
 func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID, stats eventlog.ReconcileStats) (MeshSyncPeerResult, error) {
 	var res MeshSyncPeerResult
 	if s == nil || s.hub == nil {
@@ -587,14 +639,18 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 	ms := s.hub.MeshSync()
 	mediaDir := strings.TrimSpace(s.hub.MediaDir())
 	wantMedia := ms != nil && !peerID.IsZero() && mediaDir != ""
-	var evGen uint64
+	var (
+		evGen     uint64
+		remoteGen uint64
+	)
 	if evLog != nil {
 		evGen = evLog.LocalAppendGen()
+		remoteGen = evLog.RemoteIngestGen()
 		// Zero-SQLite fast path: when reconciliation received 0 new events and
 		// eventlog.db has had no commits since the last clean replay pass with
-		// the same media mode (and no prior failed media blobs need retry), all
-		// cursors are already caught up.
-		if stats.Received == 0 && s.meshReplayInit && s.meshReplayWantMedia == wantMedia && (!wantMedia || !s.meshReplayMediaDirty) && evGen == s.meshReplayLastGen {
+		// the same media mode (and no prior failed/partial syncs or media blobs
+		// need retry), all cursors are already caught up.
+		if stats.Received == 0 && s.meshReplayInit && !s.meshReplayDirty && s.meshReplayWantMedia == wantMedia && (!wantMedia || !s.meshReplayMediaDirty) && evGen == s.meshReplayLastGen && remoteGen == s.meshReplayLastRemoteGen {
 			return res, nil
 		}
 	}
@@ -602,9 +658,37 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 	origMsgCursor, origHasMsgCursor := loadHLCMeta(store, metaKeyEventLogMsgHLC)
 	origTaskCursor, origHasTaskCursor := loadHLCMeta(store, metaKeyEventLogTaskHLC)
 	origMediaCursor, origHasMediaCursor := loadHLCMeta(store, metaKeyEventLogMediaHLC)
-	msgCursor := replayCursorForSync(origMsgCursor, origHasMsgCursor, stats)
-	taskCursor := replayCursorForSync(origTaskCursor, origHasTaskCursor, stats)
-	mediaCursor := replayCursorForSync(origMediaCursor, origHasMediaCursor, stats)
+	mediaCursorCaughtUp := !wantMedia || (origHasMediaCursor && !s.meshReplayMediaDirty && origMediaCursor.Compare(origMsgCursor) >= 0 && origMediaCursor.Compare(origTaskCursor) >= 0)
+	canUseReceivedFastPath := len(stats.ReceivedEvents) > 0 &&
+		len(stats.ReceivedEvents) == stats.Received &&
+		!stats.Partial &&
+		s.meshReplayInit &&
+		!s.meshReplayDirty &&
+		origHasMsgCursor && origHasTaskCursor && mediaCursorCaughtUp &&
+		evLog != nil &&
+		stats.IngestBatches > 0 &&
+		remoteGen == s.meshReplayLastRemoteGen+uint64(stats.IngestBatches)
+
+	effectiveStats := stats
+	if s.meshReplayDirty && !s.meshReplayDirtyMinHLC.IsZero() {
+		effectiveStats.MinReceivedHLC = foldMinHLC(effectiveStats.MinReceivedHLC, s.meshReplayDirtyMinHLC)
+		if effectiveStats.Received == 0 {
+			effectiveStats.Received = 1
+		}
+	}
+	if !canUseReceivedFastPath && !s.meshReplayPendingMinHLC.IsZero() {
+		effectiveStats.MinReceivedHLC = foldMinHLC(effectiveStats.MinReceivedHLC, s.meshReplayPendingMinHLC)
+		if effectiveStats.Received == 0 {
+			effectiveStats.Received = 1
+		}
+	}
+	markFailed := func() {
+		s.meshReplayDirty = true
+		s.meshReplayDirtyMinHLC = foldMinHLC(s.meshReplayDirtyMinHLC, effectiveStats.MinReceivedHLC)
+	}
+	msgCursor := replayCursorForSync(origMsgCursor, origHasMsgCursor, effectiveStats)
+	taskCursor := replayCursorForSync(origTaskCursor, origHasTaskCursor, effectiveStats)
+	mediaCursor := replayCursorForSync(origMediaCursor, origHasMediaCursor, effectiveStats)
 	minCursor := msgCursor
 	if taskCursor.Compare(minCursor) < 0 {
 		minCursor = taskCursor
@@ -618,8 +702,7 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 		mediaRes state.ReplayMediaBlobsResult
 		err      error
 	)
-	mediaCursorCaughtUp := !wantMedia || (origHasMediaCursor && !s.meshReplayMediaDirty && origMediaCursor.Compare(origMsgCursor) >= 0 && origMediaCursor.Compare(origTaskCursor) >= 0)
-	if len(stats.ReceivedEvents) > 0 && origHasMsgCursor && origHasTaskCursor && mediaCursorCaughtUp {
+	if canUseReceivedFastPath {
 		sortedEvs := state.SortEventsByHLC(stats.ReceivedEvents)
 		var msgEvs, taskEvs, mediaEvs []eventlog.Event
 		for _, ev := range sortedEvs {
@@ -639,12 +722,14 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 			maxHLC = sortedEvs[len(sortedEvs)-1].HLC
 		}
 		if msgRes, err = bridge.ReplayMessageEvents(msgEvs); err != nil {
+			markFailed()
 			return res, err
 		}
 		if !maxHLC.IsZero() && maxHLC.Compare(msgRes.LastHLC) > 0 {
 			msgRes.LastHLC = maxHLC
 		}
 		if taskRes, err = bridge.ReplayTaskEventSlice(ctx, taskEvs); err != nil {
+			markFailed()
 			return res, err
 		}
 		if !maxHLC.IsZero() && maxHLC.Compare(taskRes.LastHLC) > 0 {
@@ -654,6 +739,7 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 			if mediaRes, err = bridge.ReplayMediaBlobEvents(ctx, mediaDir, mediaEvs, func(fctx context.Context, hash [32]byte) error {
 				return s.fetchBlobFromMeshPeers(fctx, peerID, hash)
 			}); err != nil {
+				markFailed()
 				return res, err
 			}
 			if mediaRes.Failed == 0 && !maxHLC.IsZero() && maxHLC.Compare(mediaRes.LastHLC) > 0 {
@@ -663,6 +749,7 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 	} else if evLog != nil {
 		allEvents, qErr := evLog.QueryAll(ctx, minCursor, 0)
 		if qErr != nil {
+			markFailed()
 			return res, qErr
 		}
 		var msgEvs, taskEvs, mediaEvs []eventlog.Event
@@ -687,12 +774,14 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 			maxHLC = allEvents[len(allEvents)-1].HLC
 		}
 		if msgRes, err = bridge.ReplayMessageEvents(msgEvs); err != nil {
+			markFailed()
 			return res, err
 		}
 		if !maxHLC.IsZero() && maxHLC.Compare(msgRes.LastHLC) > 0 {
 			msgRes.LastHLC = maxHLC
 		}
 		if taskRes, err = bridge.ReplayTaskEventSlice(ctx, taskEvs); err != nil {
+			markFailed()
 			return res, err
 		}
 		if !maxHLC.IsZero() && maxHLC.Compare(taskRes.LastHLC) > 0 {
@@ -702,6 +791,7 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 			if mediaRes, err = bridge.ReplayMediaBlobEvents(ctx, mediaDir, mediaEvs, func(fctx context.Context, hash [32]byte) error {
 				return s.fetchBlobFromMeshPeers(fctx, peerID, hash)
 			}); err != nil {
+				markFailed()
 				return res, err
 			}
 			if mediaRes.Failed == 0 && !maxHLC.IsZero() && maxHLC.Compare(mediaRes.LastHLC) > 0 {
@@ -710,15 +800,18 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 		}
 	} else {
 		if msgRes, err = bridge.ReplayMessages(ctx, "", msgCursor, 0); err != nil {
+			markFailed()
 			return res, err
 		}
 		if taskRes, err = bridge.ReplayTaskEvents(ctx, "", taskCursor, 0); err != nil {
+			markFailed()
 			return res, err
 		}
 		if wantMedia {
 			if mediaRes, err = bridge.ReplayMediaBlobs(ctx, mediaDir, mediaCursor, 0, func(fctx context.Context, hash [32]byte) error {
 				return s.fetchBlobFromMeshPeers(fctx, peerID, hash)
 			}); err != nil {
+				markFailed()
 				return res, err
 			}
 		}
@@ -745,7 +838,11 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 	}
 	if evLog != nil && mediaRes.Failed == 0 {
 		s.meshReplayLastGen = evGen
+		s.meshReplayLastRemoteGen = remoteGen
 		s.meshReplayInit = true
+		s.meshReplayDirty = false
+		s.meshReplayDirtyMinHLC = eventlog.HLC{}
+		s.meshReplayPendingMinHLC = eventlog.HLC{}
 		s.meshReplayWantMedia = wantMedia
 	}
 	if res.ReplayedTaskEvents > 0 {

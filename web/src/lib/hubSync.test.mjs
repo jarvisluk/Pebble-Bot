@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { advanceEventSeqCursor, appendBoundedTaskChunk, extractBoundedChunkDelta, extractPersistedTurnChunks, isSyntheticLocalMessage, mergeFetchedMessages, mergeMessageUpdate, mergeTaskEventsBySeq, nextSseReconnectDelayMs, parseSseEventSeq, reconcileLiveTailWithPersisted, upsertIncomingMessage } from './hubSync.ts'; import { MAX_LIVE_TEXT_CHARS, mergeLiveTurnFromStatus } from './liveTurn.ts'; function msg(id, text = id) { return { id, botId: 'bot1', role: 'assistant', text, createdAt: '2026-01-01T00:00:00Z' }; } test('mergeFetchedMessages preserves concurrently arrived SSE messages without resurrecting pre-fetch trimmed/reset messages', () => { const fetched = [msg('m2'), msg('m3')]; const current = [msg('m1'), msg('m2'), msg('m3'), msg('m4')]; const preFetchIds = new Set(['m1', 'm2']); const merged = mergeFetchedMessages(fetched, current, preFetchIds); assert.deepEqual(merged.map((m) => m.id), ['m2', 'm3', 'm4']); const noConcurrent = mergeFetchedMessages(fetched, [msg('m1'), msg('m2')], preFetchIds); assert.equal(noConcurrent, fetched); });
+import assert from 'node:assert/strict'; import test from 'node:test'; import { advanceEventSeqCursor, appendBoundedTaskChunk, extractBoundedChunkDelta, extractPersistedTurnChunks, isSyntheticLocalMessage, mergeFetchedMessages, mergeMessageUpdate, mergeTaskEventsBySeq, nextSseReconnectDelayMs, parseSseEventSeq, reconcileLiveTailWithPersisted, scheduleLiveTurnHandoff, upsertIncomingMessage } from './hubSync.ts'; import { MAX_LIVE_TEXT_CHARS, mergeLiveTurnFromStatus } from './liveTurn.ts'; function msg(id, text = id) { return { id, botId: 'bot1', role: 'assistant', text, createdAt: '2026-01-01T00:00:00Z' }; } test('mergeFetchedMessages preserves concurrently arrived SSE messages without resurrecting pre-fetch trimmed/reset messages', () => { const fetched = [msg('m2'), msg('m3')]; const current = [msg('m1'), msg('m2'), msg('m3'), msg('m4')]; const preFetchIds = new Set(['m1', 'm2']); const merged = mergeFetchedMessages(fetched, current, preFetchIds); assert.deepEqual(merged.map((m) => m.id), ['m2', 'm3', 'm4']); const noConcurrent = mergeFetchedMessages(fetched, [msg('m1'), msg('m2')], preFetchIds); assert.equal(noConcurrent, fetched); });
 test('mergeFetchedMessages preserves synthetic local command/error replies even when in preFetchIds', () => {
   const cmd = { id: 'command_1700000000_1', botId: 'bot1', role: 'system', from: 'command', text: 'Session reset.', createdAt: '2026-01-01T00:00:01Z' }; const err = { id: 'error_1700000000_2', botId: 'bot1', role: 'system', from: 'error', text: 'Network error', createdAt: '2026-01-01T00:00:02Z' }; const localPrefixed = { id: 'local-ephemeral-1', botId: 'bot1', role: 'system', text: 'Mode switched', createdAt: '2026-01-01T00:00:03Z' }; assert.equal(isSyntheticLocalMessage(cmd), true); assert.equal(isSyntheticLocalMessage(err), true); assert.equal(isSyntheticLocalMessage(localPrefixed), true); assert.equal(isSyntheticLocalMessage(msg('m1')), false); const fetched = [msg('m2')]; const current = [msg('m1'), msg('m2'), cmd, err, localPrefixed]; const preFetchIds = new Set(['m1', 'm2', cmd.id, err.id, localPrefixed.id]); const merged = mergeFetchedMessages(fetched, current, preFetchIds); assert.deepEqual(merged.map((m) => m.id), ['m2', cmd.id, err.id, localPrefixed.id]); const newerServer = { ...msg('m3', 'later'), createdAt: '2026-01-01T00:05:00Z' }; const mergedChrono = mergeFetchedMessages([msg('m2'), newerServer], [msg('m2'), cmd, newerServer], new Set(['m2', cmd.id])); assert.deepEqual(mergedChrono.map((m) => m.id), ['m2', cmd.id, 'm3']); const rot = { id: 'rot1', botId: 'bot1', sessionId: 's2', turn: 0, role: 'context_rotation', text: 'Rotated', createdAt: '2026-01-01T00:06:00Z' }; const s2Msg = { ...msg('m_s2', 'hello'), sessionId: 's2', turn: 1, createdAt: '2026-01-01T00:05:30Z' }; const mergedRot = mergeFetchedMessages([msg('m2'), s2Msg], [msg('m2'), s2Msg, rot], new Set(['m2'])); assert.deepEqual(mergedRot.map((m) => m.id), ['m2', 'm_s2', 'rot1']);
 });
@@ -125,4 +125,93 @@ test('upsertIncomingMessage and mergeFetchedMessages deduplicate cross-host dura
   assert.equal(merged.length, 1);
   assert.equal(merged[0].id, 'msg_predator_1');
   assert.equal(merged[0].botReadAt, '2026-12-28T05:11:51.000Z');
+});
+
+test('scheduleLiveTurnHandoff refreshes messages before clearing liveTurn and bounds zombie turns', async () => {
+  const runFakeClock = async (opts) => {
+    const queue = [];
+    let cleared = 0;
+    let done = 0;
+    let refreshes = 0;
+    const cancel = scheduleLiveTurnHandoff({
+      delaysMs: opts.delaysMs,
+      isStillHolding: opts.isStillHolding,
+      hasDurableReply: opts.hasDurableReply,
+      refreshMessages: async () => {
+        refreshes += 1;
+        await opts.onRefresh(refreshes);
+      },
+      onClear: () => {
+        cleared += 1;
+        opts.onClear?.();
+      },
+      onDone: () => {
+        done += 1;
+      },
+      setTimer: (fn) => {
+        const entry = { fn, cancelled: false };
+        queue.push(entry);
+        return entry;
+      },
+      clearTimer: (entry) => {
+        if (entry) entry.cancelled = true;
+      },
+    });
+    const flushAll = async () => {
+      while (queue.length > 0) {
+        const next = queue.shift();
+        if (!next.cancelled) {
+          next.fn();
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        }
+      }
+    };
+    return { cancel, flushAll, getCleared: () => cleared, getDone: () => done, getRefreshes: () => refreshes, queue };
+  };
+
+  // Case 1: Reply missing at 1200ms, arrives on probe 2 via refreshMessages -> liveTurn stays visible until probe 2 succeeds.
+  let replyArrived = false;
+  let clearedAtRefresh = -1;
+  const c1 = await runFakeClock({
+    delaysMs: [1200, 2500, 5000],
+    isStillHolding: () => true,
+    hasDurableReply: () => replyArrived,
+    onRefresh: async (n) => {
+      if (n === 2) replyArrived = true;
+    },
+    onClear: () => {
+      clearedAtRefresh = c1.getRefreshes();
+    },
+  });
+  await c1.flushAll();
+  assert.equal(c1.getRefreshes(), 2);
+  assert.equal(c1.getCleared(), 1);
+  assert.equal(clearedAtRefresh, 2);
+  assert.equal(c1.getDone(), 1);
+
+  // Case 2: Aborted turn where durable reply never arrives -> probes all steps then clears at final safety ceiling.
+  const c2 = await runFakeClock({
+    delaysMs: [1200, 2500, 5000],
+    isStillHolding: () => true,
+    hasDurableReply: () => false,
+    onRefresh: async () => {},
+  });
+  await c2.flushAll();
+  assert.equal(c2.getRefreshes(), 3);
+  assert.equal(c2.getCleared(), 1);
+  assert.equal(c2.getDone(), 1);
+
+  // Case 3: New turn starts mid-handoff (cancel called) -> never clears the new turn.
+  const c3 = await runFakeClock({
+    delaysMs: [1200, 2500],
+    isStillHolding: () => true,
+    hasDurableReply: () => false,
+    onRefresh: async () => {},
+  });
+  c3.cancel();
+  await c3.flushAll();
+  assert.equal(c3.getRefreshes(), 0);
+  assert.equal(c3.getCleared(), 0);
 });

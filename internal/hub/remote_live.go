@@ -601,6 +601,8 @@ func (h *Hub) takeoverPendingSpecForHub() remotePendingSpec[desktop.TakeoverRequ
 func IsCrossNodeLiveEvent(eventType string) bool {
 	switch eventType {
 	case "bot_status",
+		"message",
+		"message_updated",
 		"tool_use",
 		"turn_chunk",
 		"turn_plan",

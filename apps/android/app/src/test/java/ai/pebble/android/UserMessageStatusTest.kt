@@ -15,6 +15,9 @@ import ai.pebble.android.data.TakeoverRequest
 import ai.pebble.android.data.TaskPlacementView
 import ai.pebble.android.data.VaultApprovalCandidate
 import ai.pebble.android.data.decodeTakeoverEventItems
+import ai.pebble.android.data.hasDurableReplyForLiveTurn
+import ai.pebble.android.data.runLiveTurnHandoff
+import ai.pebble.android.ui.chat.TimelineEntry
 import ai.pebble.android.ui.chat.UserMessageDeliveryStatus
 import ai.pebble.android.ui.chat.UserMessageStatusGroupKey
 import ai.pebble.android.ui.chat.UserStatusVisibilityItem
@@ -30,6 +33,7 @@ import ai.pebble.android.ui.desktop.StageStateOps
 import ai.pebble.android.ui.desktop.SubBotStreamItem
 import ai.pebble.android.ui.desktop.computeSubBotUserMessageStatuses
 import ai.pebble.android.ui.nav.PebbleRouter
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -77,7 +81,21 @@ class UserMessageStatusTest {
         )
         assertEquals(UserMessageDeliveryStatus.REPLIED, idleStatuses["u1"])
         assertEquals(UserMessageDeliveryStatus.DELIVERED, idleStatuses["u2"])
-        assertEquals(UserMessageDeliveryStatus.REPLIED, idleStatuses["u_steer_2"])
+        // Even when botReadAt is populated, an idle user message with no subsequent reply must NOT show REPLIED.
+        assertEquals(UserMessageDeliveryStatus.DELIVERED, idleStatuses["u_steer_2"])
+
+        val idleEntryStatuses = computeUserMessageStatuses(
+            entries = listOf(
+                TimelineEntry.Message(u1),
+                TimelineEntry.Message(a1),
+                TimelineEntry.Message(uSteerRead),
+            ),
+            botBusy = false,
+            botCompacting = false,
+            liveState = null,
+        )
+        assertEquals(UserMessageDeliveryStatus.REPLIED, idleEntryStatuses["u1"])
+        assertEquals(UserMessageDeliveryStatus.DELIVERED, idleEntryStatuses["u_steer_2"])
 
         val compactingStatuses = computeUserMessageStatuses(
             messages = listOf(u1, a1, u2),
@@ -108,6 +126,84 @@ class UserMessageStatusTest {
         val idleMap = computeSubBotUserMessageStatuses(items, running = false)
         assertEquals(UserMessageDeliveryStatus.REPLIED, idleMap["msg_1"])
         assertEquals(UserMessageDeliveryStatus.DELIVERED, idleMap["msg_3"])
+
+        val readOnlySubItems = listOf(
+            SubBotStreamItem.UserMsg(
+                id = "msg_read_only",
+                text = "waiting",
+                media = emptyList(),
+                createdAt = null,
+                delegated = false,
+                botReadAt = "2026-12-30T14:36:46Z",
+            ),
+        )
+        assertEquals(
+            UserMessageDeliveryStatus.DELIVERED,
+            computeSubBotUserMessageStatuses(readOnlySubItems, running = false)["msg_read_only"],
+        )
+    }
+
+    @Test
+    fun liveTurnHandoffProbesRefreshBeforeClearingAndCapsZombies() = runBlocking {
+        val u1 = ChatMessage(id = "u1", role = "user", sessionId = "s1", turn = 1, text = "q1")
+        val a1 = ChatMessage(id = "a1", role = "assistant", sessionId = "s1", turn = 1, text = "r1")
+        val u2 = ChatMessage(id = "u2", role = "user", sessionId = "s1", turn = 2, text = "q2")
+        val a2 = ChatMessage(id = "a2", role = "assistant", sessionId = "s1", turn = 2, text = "r2")
+        val lt2 = LiveTurn(turnId = "s1:2", sessionId = "s1", turn = 2, afterMessageId = "u2", text = "streaming r2")
+
+        assertFalse(hasDurableReplyForLiveTurn(listOf(u1, a1, u2), lt2))
+        assertTrue(hasDurableReplyForLiveTurn(listOf(u1, a1, u2, a2), lt2))
+
+        // Reply absent on probe 1, arrives on probe 2 via refreshMessages -> clears smoothly only after probe 2.
+        val msgs = mutableListOf(u1, a1, u2)
+        var refreshes = 0
+        var cleared = 0
+        var clearedAtRefresh = -1
+        runLiveTurnHandoff(
+            delaysMs = longArrayOf(0L, 0L, 0L),
+            sleep = { },
+            isStillHolding = { true },
+            hasDurableReply = { hasDurableReplyForLiveTurn(msgs, lt2) },
+            refreshMessages = {
+                refreshes += 1
+                if (refreshes == 2) msgs.add(a2)
+            },
+            clearLiveTurn = {
+                cleared += 1
+                clearedAtRefresh = refreshes
+            },
+        )
+        assertEquals(2, refreshes)
+        assertEquals(1, cleared)
+        assertEquals(2, clearedAtRefresh)
+
+        // Aborted turn with no durable reply -> probes all intervals then clears cleanly at final ceiling.
+        var abortRefreshes = 0
+        var abortCleared = 0
+        runLiveTurnHandoff(
+            delaysMs = longArrayOf(0L, 0L, 0L),
+            sleep = { },
+            isStillHolding = { true },
+            hasDurableReply = { false },
+            refreshMessages = { abortRefreshes += 1 },
+            clearLiveTurn = { abortCleared += 1 },
+        )
+        assertEquals(3, abortRefreshes)
+        assertEquals(1, abortCleared)
+
+        // Holding stops (new turn started) -> does not clear the new turn.
+        var stoppedRefreshes = 0
+        var stoppedCleared = 0
+        runLiveTurnHandoff(
+            delaysMs = longArrayOf(0L, 0L),
+            sleep = { },
+            isStillHolding = { false },
+            hasDurableReply = { false },
+            refreshMessages = { stoppedRefreshes += 1 },
+            clearLiveTurn = { stoppedCleared += 1 },
+        )
+        assertEquals(0, stoppedRefreshes)
+        assertEquals(0, stoppedCleared)
     }
 
     @Test

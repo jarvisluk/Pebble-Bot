@@ -423,7 +423,7 @@ struct StageTaskView: View {
                                     if delegated { return UserStatusVisibilityItem(isUser: false, hasSeparatorBefore: hasSep) }
                                     let st: UserMessageDeliveryStatus = {
                                         if lastAssistantIdx > idx { return .replied }
-                                        if !botReadAt.isEmpty { return running ? .processing : .replied }
+                                        if !botReadAt.isEmpty { return running ? .processing : .delivered }
                                         if running && !steered && idx == lastUnrepliedNonSteeredUserIdx { return .processing }
                                         return .delivered
                                     }()
@@ -459,7 +459,7 @@ struct StageTaskView: View {
                                 let userImages = media.filter(\.isImage); let userFiles = media.filter { !$0.isImage }; let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let showBox = hasText || !userFiles.isEmpty; let linkInk = p.botCollab(botId, max(0, botIndex), custom: bot?.color).ink; let clock = fastFormatShortTime(createdAt); let who = delegated ? hub.t("subBotRoleDelegated") : hub.t("subBotYou"); let isBotRead = !botReadAt.isEmpty
                                 let userDeliveryStatus: UserMessageDeliveryStatus = {
                                     if lastAssistantIdx > idx { return .replied }
-                                    if isBotRead { return running ? .processing : .replied }
+                                    if isBotRead { return running ? .processing : .delivered }
                                     if running && !steered && idx == lastUnrepliedNonSteeredUserIdx { return .processing }
                                     return .delivered
                                 }()

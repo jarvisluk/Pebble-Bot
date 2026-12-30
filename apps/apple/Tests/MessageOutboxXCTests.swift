@@ -1314,4 +1314,95 @@ final class MessageOutboxXCTests: XCTestCase {
         XCTAssertEqual(resolveUserMessageStatusGroupKey(sendStatus: nil, appliedMode: nil, durableStatus: .replied), .replied)
         XCTAssertEqual(resolveUserMessageStatusGroupKey(sendStatus: nil, appliedMode: nil, durableStatus: nil), .delivered)
     }
+
+    func testBotReadAtWithoutDurableReplyNeverShowsReplied() {
+        var readOnlyUser = makeMessage(id: "m_u_read", role: "user", text: "create specialist")
+        readOnlyUser.sessionId = "s1"
+        readOnlyUser.turn = 5
+        readOnlyUser.botReadAt = "2026-12-30T14:36:46Z"
+
+        // Idle without a later assistant/card/stage reply must stay .delivered, NEVER .replied.
+        let idleStatuses = computeUserMessageStatuses(
+            messages: [readOnlyUser],
+            botBusy: false,
+            botCompacting: false,
+            liveTurn: nil
+        )
+        XCTAssertEqual(idleStatuses["m_u_read"], .delivered)
+
+        // While bot is actively working, botReadAt marks .processing.
+        let busyStatuses = computeUserMessageStatuses(
+            messages: [readOnlyUser],
+            botBusy: true,
+            botCompacting: false,
+            liveTurn: LiveTurn(turnId: "t5", sessionId: "s1", turn: 5, text: "streaming")
+        )
+        XCTAssertEqual(busyStatuses["m_u_read"], .processing)
+
+        // Once a real assistant reply arrives after the user message, status flips to .replied.
+        var reply = makeMessage(id: "m_a_5", role: "assistant", text: "done")
+        reply.sessionId = "s1"
+        reply.turn = 5
+        let repliedStatuses = computeUserMessageStatuses(
+            messages: [readOnlyUser, reply],
+            botBusy: false,
+            botCompacting: false,
+            liveTurn: nil
+        )
+        XCTAssertEqual(repliedStatuses["m_u_read"], .replied)
+    }
+
+    @MainActor
+    func testLiveTurnHandoffProbesLoadMessagesBeforeClearingAndCapsZombies() async {
+        var u1 = makeMessage(id: "u1", role: "user", text: "q1")
+        u1.sessionId = "s1"
+        u1.turn = 1
+        var a1 = makeMessage(id: "a1", role: "assistant", text: "r1")
+        a1.sessionId = "s1"
+        a1.turn = 1
+        var u2 = makeMessage(id: "u2", role: "user", text: "q2")
+        u2.sessionId = "s1"
+        u2.turn = 2
+        var a2 = makeMessage(id: "a2", role: "assistant", text: "r2")
+        a2.sessionId = "s1"
+        a2.turn = 2
+
+        let lt2 = LiveTurn(turnId: "t2", sessionId: "s1", turn: 2, afterMessageId: "u2", text: "streaming r2")
+        XCTAssertFalse(hasDurableReplyForLiveTurn(messages: [u1, a1, u2], liveTurn: lt2))
+        XCTAssertTrue(hasDurableReplyForLiveTurn(messages: [u1, a1, u2, a2], liveTurn: lt2))
+
+        // Probe 1 finds nothing -> keeps liveTurn alive; Probe 2 pulls a2 -> clears cleanly.
+        var msgs: [ChatMessage] = [u1, a1, u2]
+        var refreshes = 0
+        var cleared = 0
+        await runLiveTurnHandoff(
+            delaysMs: [0, 0, 0],
+            sleep: { _ in },
+            isStillHolding: { true },
+            hasDurableReply: { hasDurableReplyForLiveTurn(messages: msgs, liveTurn: lt2) },
+            refreshMessages: {
+                refreshes += 1
+                if refreshes == 2 {
+                    msgs.append(a2)
+                }
+            },
+            clearLiveTurn: { cleared += 1 }
+        )
+        XCTAssertEqual(refreshes, 2)
+        XCTAssertEqual(cleared, 1)
+
+        // Aborted turn with no reply ever arriving -> exhausts probes and clears at final ceiling.
+        var abortRefreshes = 0
+        var abortCleared = 0
+        await runLiveTurnHandoff(
+            delaysMs: [0, 0, 0],
+            sleep: { _ in },
+            isStillHolding: { true },
+            hasDurableReply: { false },
+            refreshMessages: { abortRefreshes += 1 },
+            clearLiveTurn: { abortCleared += 1 }
+        )
+        XCTAssertEqual(abortRefreshes, 3)
+        XCTAssertEqual(abortCleared, 1)
+    }
 }

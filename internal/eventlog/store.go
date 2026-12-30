@@ -434,9 +434,10 @@ type Log struct {
 	closeMu        sync.Mutex
 	closed         bool
 	closedAtomic   atomic.Bool
-	eventCount     atomic.Int64
-	localAppendGen atomic.Uint64
-	idIdx          idIndex
+	eventCount      atomic.Int64
+	localAppendGen  atomic.Uint64
+	remoteIngestGen atomic.Uint64
+	idIdx           idIndex
 	entityCacheMu  sync.RWMutex
 	entityCacheGen uint64
 	entityByKey    map[entityKey]cachedEntityLookup
@@ -469,6 +470,18 @@ func (l *Log) LocalAppendGen() uint64 {
 		return 0
 	}
 	return l.localAppendGen.Load()
+}
+
+// RemoteIngestGen returns a monotonically increasing generation counter that
+// increments whenever new events are committed via appendBatchReturning
+// (Reconcile or AppendBatch). Replay callers use this to guarantee that the
+// ReceivedEvents fast path never skips events committed by a prior partial
+// reconcile or a concurrent peer reconcile.
+func (l *Log) RemoteIngestGen() uint64 {
+	if l == nil {
+		return 0
+	}
+	return l.remoteIngestGen.Load()
 }
 
 func buildSQLiteDSN(dbPath string) (string, error) {
@@ -798,6 +811,7 @@ func (l *Log) AppendLocalBatch(ctx context.Context, items []LocalEventInput) ([]
 		}
 		l.eventCount.Add(int64(len(newlyInserted)))
 		l.localAppendGen.Add(1)
+		l.remoteIngestGen.Add(1)
 		ids := make([][32]byte, len(newlyInserted))
 		for i := range newlyInserted {
 			ids[i] = newlyInserted[i].ID
@@ -991,6 +1005,7 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 		}
 		l.eventCount.Add(int64(len(newlyInserted)))
 		l.localAppendGen.Add(1)
+		l.remoteIngestGen.Add(1)
 		ids := make([][32]byte, len(newlyInserted))
 		for i := range newlyInserted {
 			ids[i] = newlyInserted[i].ID

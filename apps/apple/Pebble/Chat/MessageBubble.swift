@@ -568,7 +568,7 @@ struct MessageBubble: View {
                             .frame(maxWidth: .infinity, alignment: .trailing)
                             .accessibilityIdentifier("chat.message.deliveredStatus")
                     } else {
-                        let resolvedStatus: UserMessageDeliveryStatus = deliveryStatus ?? ((inferredRead || !fastTrimWhitespace(msg.botReadAt ?? "").isEmpty) ? .replied : .delivered)
+                        let resolvedStatus: UserMessageDeliveryStatus = deliveryStatus ?? (inferredRead ? .replied : .delivered)
                         HStack(spacing: 4) {
                             switch resolvedStatus {
                             case .replied:

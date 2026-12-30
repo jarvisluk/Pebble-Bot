@@ -3061,7 +3061,7 @@ func computeUserMessageStatuses(
     var claimedActiveUnreplied = false
     for idx in stride(from: messages.count - 1, through: 0, by: -1) {
         let m = messages[idx]
-        if m.role == "assistant" || m.role == "agent_reply" {
+        if m.role == "assistant" || m.role == "agent_reply" || m.role == "card" || m.role == "stage" {
             if !seenReplyAnySession {
                 if let rawSid = m.sessionId, !rawSid.isEmpty {
                     let sid = fastTrimWhitespace(rawSid)
@@ -3084,7 +3084,7 @@ func computeUserMessageStatuses(
         }
         let hasBotRead = !(m.botReadAt ?? "").isEmpty && !fastTrimWhitespace(m.botReadAt ?? "").isEmpty
         if hasBotRead {
-            statuses[m.id] = isBotActive ? .processing : .replied
+            statuses[m.id] = isBotActive ? .processing : .delivered
             continue
         }
         if isBotActive && m.steered != true {
@@ -3120,6 +3120,68 @@ func computeReadUserMessageIds(messages: [ChatMessage], liveTurn: LiveTurn?) -> 
         readIds.insert(id)
     }
     return readIds
+}
+let liveTurnHandoffProbeDelaysMs: [Int] = [1200, 2500, 5000, 10000, 15000]
+
+func hasDurableReplyForLiveTurn(messages: [ChatMessage], liveTurn: LiveTurn?) -> Bool {
+    guard !messages.isEmpty, let lt = liveTurn else { return false }
+    let afterId = fastTrimWhitespace(lt.afterMessageId ?? "")
+    let ltTurn = lt.turn ?? 0
+    let ltSid = fastTrimWhitespace(lt.sessionId ?? "")
+    for idx in stride(from: messages.count - 1, through: 0, by: -1) {
+        let m = messages[idx]
+        if !afterId.isEmpty && m.id == afterId { return false }
+        if m.role == "context_rotation" { return false }
+        let mSid = fastTrimWhitespace(m.sessionId ?? "")
+        let sameOrUnscopedSession = ltSid.isEmpty || mSid.isEmpty || mSid == ltSid
+        let mTurn = m.turn ?? 0
+        if ltTurn > 0 && mTurn > 0 && mTurn < ltTurn && sameOrUnscopedSession {
+            return false
+        }
+        if (m.role == "assistant" || m.role == "agent_reply") &&
+            (ltTurn <= 0 || mTurn <= 0 || mTurn == ltTurn) &&
+            sameOrUnscopedSession {
+            return true
+        }
+    }
+    return false
+}
+
+@MainActor
+func runLiveTurnHandoff(
+    delaysMs: [Int] = liveTurnHandoffProbeDelaysMs,
+    sleep: @escaping @MainActor (Int) async throws -> Void = { ms in
+        if ms > 0 { try await Task.sleep(for: .milliseconds(ms)) }
+    },
+    isStillHolding: @escaping @MainActor () -> Bool,
+    hasDurableReply: @escaping @MainActor () -> Bool,
+    refreshMessages: @escaping @MainActor () async -> Void,
+    clearLiveTurn: @escaping @MainActor () -> Void
+) async {
+    for delayMs in delaysMs {
+        do {
+            try await sleep(delayMs)
+        } catch {
+            return
+        }
+        guard !Task.isCancelled else { return }
+        guard isStillHolding() else { return }
+        if hasDurableReply() {
+            clearLiveTurn()
+            return
+        }
+        await refreshMessages()
+        guard !Task.isCancelled else { return }
+        guard isStillHolding() else { return }
+        if hasDurableReply() {
+            clearLiveTurn()
+            return
+        }
+    }
+    guard !Task.isCancelled else { return }
+    if isStillHolding() {
+        clearLiveTurn()
+    }
 }
 func findLiveTurnInsertIndex(count: Int, messageAt: (Int) -> ChatMessage?, collabMessageAt: ((Int) -> ChatMessage?)? = nil, live: LiveTurn?, isBusy: Bool, queuedCount: Int, isCompacting: Bool, deterministicAnchor: Bool = false) -> Int {
     guard !isCompacting else { return count }; let queued = max(0, queuedCount)

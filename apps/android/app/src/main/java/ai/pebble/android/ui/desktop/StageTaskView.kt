@@ -735,7 +735,6 @@ internal fun computeSubBotUserMessageStatuses(
                 out[it.id] = when {
                     seenAssistant -> UserMessageDeliveryStatus.REPLIED
                     running && (!it.steered || hasBotRead) -> UserMessageDeliveryStatus.PROCESSING
-                    hasBotRead -> UserMessageDeliveryStatus.REPLIED
                     else -> UserMessageDeliveryStatus.DELIVERED
                 }
             }
@@ -782,8 +781,7 @@ internal fun computeSubBotUserMessageStatuses(
                         Text(text = store.t("msgStatusDelivered"), color = p.mute, fontSize = PebbleFont.caption)
                     }
                     null -> {
-                        val resolvedStatus = userStatus
-                            ?: if (item.botReadAt.isNotBlank()) UserMessageDeliveryStatus.REPLIED else UserMessageDeliveryStatus.DELIVERED
+                        val resolvedStatus = userStatus ?: UserMessageDeliveryStatus.DELIVERED
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             when (resolvedStatus) {
                                 UserMessageDeliveryStatus.REPLIED -> {

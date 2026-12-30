@@ -30,8 +30,9 @@ const (
 	liveSyncPushTimeout         = 2500 * time.Millisecond
 	liveSyncPeerBaseCooldown    = 2 * time.Second
 	liveSyncPeerMaxCooldown     = 15 * time.Second
-	liveSyncFailureThreshold    = 2
-	liveSyncMaxQueuedEvents     = 512
+	liveSyncFailureThreshold      = 2
+	liveSyncMaxQueuedEvents       = 512
+	liveSyncMaxInlineMessageBytes = 256 << 10
 )
 
 var liveSyncDroppedChunks atomic.Uint64
@@ -517,6 +518,34 @@ func (s *HTTPServer) enqueueLiveSyncEvent(evt hub.Event) {
 			return
 		}
 		ev = liveSyncEvent{Type: "bot_status", BotID: botID, Payload: raw, hasActive: true, active: botActive}
+	} else if evt.Type == "message" || evt.Type == "message_updated" {
+		var msg state.ChatMessage
+		switch p := evt.Payload.(type) {
+		case state.ChatMessage:
+			msg = p
+		case *state.ChatMessage:
+			if p == nil {
+				return
+			}
+			msg = *p
+		default:
+			return
+		}
+		if strings.TrimSpace(msg.ID) == "" || strings.TrimSpace(msg.BotID) == "" || msg.Role == "internal" {
+			return
+		}
+		selfHost := strings.TrimSpace(s.selfHostID())
+		if origin := strings.TrimSpace(msg.OriginHost); origin != "" && selfHost != "" && !strings.EqualFold(origin, selfHost) {
+			return
+		}
+		raw, err := json.Marshal(msg)
+		if err != nil || len(raw) > liveSyncMaxInlineMessageBytes {
+			return
+		}
+		if botID == "" {
+			botID = strings.TrimSpace(msg.BotID)
+		}
+		ev = liveSyncEvent{Type: evt.Type, BotID: botID, Payload: raw}
 	} else {
 		raw, err := hub.MarshalEventPayloadJSON(evt.Payload)
 		if err != nil {
@@ -939,6 +968,10 @@ func (s *HTTPServer) handleSyncLivePost(w http.ResponseWriter, r *http.Request) 
 			s.hub.ApplyRemoteTakeovers(origin, batch.ActiveTakeovers)
 		}
 		for _, ev := range batch.Events {
+			if ev.Type == "message" || ev.Type == "message_updated" {
+				s.applyRemoteLiveMessage(origin, ev.Payload)
+				continue
+			}
 			s.hub.ApplyRemoteLiveEvent(origin, ev.Type, ev.BotID, ev.Payload)
 		}
 		if s.hub.HasRemoteLiveStates() {
@@ -950,4 +983,37 @@ func (s *HTTPServer) handleSyncLivePost(w http.ResponseWriter, r *http.Request) 
 	h.Set("Content-Length", "12")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(syncLiveOKJSON)
+}
+
+func (s *HTTPServer) applyRemoteLiveMessage(origin string, rawPayload json.RawMessage) {
+	if s == nil || s.hub == nil || len(rawPayload) == 0 {
+		return
+	}
+	store := s.hub.Store()
+	if store == nil {
+		return
+	}
+	var msg state.ChatMessage
+	if err := json.Unmarshal(rawPayload, &msg); err != nil {
+		return
+	}
+	msg.ID = strings.TrimSpace(msg.ID)
+	msg.BotID = strings.TrimSpace(msg.BotID)
+	if msg.ID == "" || msg.BotID == "" || msg.Role == "internal" {
+		return
+	}
+	if strings.TrimSpace(msg.OriginHost) == "" {
+		msg.OriginHost = origin
+	}
+	if strings.EqualFold(strings.TrimSpace(msg.OriginHost), strings.TrimSpace(s.selfHostID())) {
+		return
+	}
+	impRes, err := store.ImportMessagesDetailed([]state.SyncMessageRow{state.ChatMessageToSyncRow(msg)})
+	if err != nil {
+		return
+	}
+	if impRes.Affected > 0 {
+		s.hub.InvalidateBotStatusCache(msg.BotID)
+		s.broadcastSyncedMessages(impRes.Inserted, impRes.Updated, impRes.TouchedBots, impRes.Affected)
+	}
 }
