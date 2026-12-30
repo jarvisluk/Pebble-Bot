@@ -50,4 +50,13 @@
     <string name="desk_stats_hud">Статистика HUD</string>
     <string name="desk_info_rtt">Задержка</string>
     <string name="desk_accessory_bar">Панель функц. клавиш</string>
+    <string name="chat_unread_divider">Непрочитанные сообщения</string>
+    <string name="chat_loading_older">Загрузка более ранних сообщений…</string>
+    <string name="chat_loading_newer">Загрузка более новых сообщений…</string>
+    <string name="chat_message_not_found">Сообщение не найдено в истории</string>
+    <string name="search_bots_and_messages">Поиск ботов и сообщений</string>
+    <string name="search_section_bots">Боты</string>
+    <string name="search_section_messages">Сообщения</string>
+    <string name="search_load_more">Загрузить ещё</string>
+    <string name="search_no_matches">Совпадающие боты и сообщения не найдены</string>
 </resources>

@@ -6,7 +6,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.WindowInsets; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.ime; import androidx.compose.foundation.layout.navigationBars; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.union; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.layout.windowInsetsPadding; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.lazy.rememberLazyListState; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.Immutable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateListOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.runtime.snapshotFlow; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.drawBehind; import androidx.compose.ui.geometry.CornerRadius; import androidx.compose.ui.draw.shadow; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.graphics.asImageBitmap; import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatStamp; import ai.pebble.android.data.parseIsoInstant; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.BotTagBadge; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.pebbleMoodFor; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.Job; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import java.time.Duration; import java.util.UUID; import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons
+import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatStamp; import ai.pebble.android.data.parseIsoInstant; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.BotTagBadge; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.pebbleMoodFor; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.Job; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import java.time.Duration; import java.util.UUID; import androidx.compose.ui.res.painterResource; import ai.pebble.android.R; import ai.pebble.android.i18n.localizedResString; import ai.pebble.android.ui.theme.PebbleIcons
 internal fun orderMessagesForDisplay(messages: List<ChatMessage>): List<ChatMessage> {
     if (messages.none { it.role == "agent_reply" }) return messages
     val n = messages.size
@@ -539,7 +539,28 @@ private fun CollabEntryPill(
         }
     }
 }
-@Composable internal fun ChatMessageList(store: PebbleStore, botId: String, bot: ai.pebble.android.data.BotStatus?, index: Int, botName: String, pal: ai.pebble.android.ui.theme.BotAccent, inDesktopSidebar: Boolean, compact: Boolean, listState: androidx.compose.foundation.lazy.LazyListState, timelineEntries: List<TimelineEntry>, botApprovals: List<ai.pebble.android.data.PendingApproval>, botQuestions: List<ai.pebble.android.data.PendingQuestion>, botSecrets: List<ai.pebble.android.data.PendingSecretRequest> = emptyList(), sendErr: String, isEmptyMessages: Boolean, isSyncingMessages: Boolean = false, showSyncIndicator: Boolean = false, onCollabClick: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onOpenStageRef: (ai.pebble.android.data.StageRef) -> Unit = {}, onOpenDesktop: ((String, String?) -> Unit)? = null, onReplyMessage: ((ChatMessage, String?) -> Unit)? = null, onForwardMessage: ((ChatMessage) -> Unit)? = null, onSelectTextMessage: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, onRetryFailedMessage: ((ChatMessage) -> Unit)? = null, onDeleteFailedMessage: ((ChatMessage) -> Unit)? = null, onDismissKeyboard: (() -> Unit)? = null, highlightEntryId: String? = null, highlightAlpha: () -> Float = { 0f }, bottomContentPadding: androidx.compose.ui.unit.Dp = 128.dp, onLayoutSettled: () -> Unit = {}, onQueueError: (String) -> Unit = {}) {
+@Composable
+private fun UnreadMessagesDivider(label: String) {
+    val p = LocalPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = p.s2)
+        Text(
+            text = label,
+            color = p.text2,
+            fontSize = PebbleFont.caption,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+        HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = p.s2)
+    }
+}
+@Composable internal fun ChatMessageList(store: PebbleStore, botId: String, bot: ai.pebble.android.data.BotStatus?, index: Int, botName: String, pal: ai.pebble.android.ui.theme.BotAccent, inDesktopSidebar: Boolean, compact: Boolean, listState: androidx.compose.foundation.lazy.LazyListState, timelineEntries: List<TimelineEntry>, botApprovals: List<ai.pebble.android.data.PendingApproval>, botQuestions: List<ai.pebble.android.data.PendingQuestion>, botSecrets: List<ai.pebble.android.data.PendingSecretRequest> = emptyList(), sendErr: String, isEmptyMessages: Boolean, isSyncingMessages: Boolean = false, showSyncIndicator: Boolean = false, isLoadingOlder: Boolean = false, isLoadingNewer: Boolean = false, unreadDividerEntryId: String? = null, onCollabClick: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onOpenStageRef: (ai.pebble.android.data.StageRef) -> Unit = {}, onOpenDesktop: ((String, String?) -> Unit)? = null, onReplyMessage: ((ChatMessage, String?) -> Unit)? = null, onForwardMessage: ((ChatMessage) -> Unit)? = null, onSelectTextMessage: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, onRetryFailedMessage: ((ChatMessage) -> Unit)? = null, onDeleteFailedMessage: ((ChatMessage) -> Unit)? = null, onDismissKeyboard: (() -> Unit)? = null, highlightEntryId: String? = null, highlightAlpha: () -> Float = { 0f }, bottomContentPadding: androidx.compose.ui.unit.Dp = 128.dp, onLayoutSettled: () -> Unit = {}, onQueueError: (String) -> Unit = {}) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
     val expandedBubbleIds = store.expandedBubbleIds
@@ -691,6 +712,9 @@ private fun CollabEntryPill(
             }
         }
     }
+    val unreadDividerLabel = if (unreadDividerEntryId != null) localizedResString(store, R.string.chat_unread_divider) else ""
+    val loadingOlderLabel = if (isLoadingOlder) localizedResString(store, R.string.chat_loading_older) else ""
+    val loadingNewerLabel = if (isLoadingNewer) localizedResString(store, R.string.chat_loading_newer) else ""
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().then(if (onDismissKeyboard != null) Modifier.pointerInput(onDismissKeyboard) { detectTapGestures(onTap = { onDismissKeyboard() }) } else Modifier), contentPadding = PaddingValues(start = hPad, end = hPad, top = 12.dp, bottom = bottomContentPadding), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         if (messagesIsEmpty) {
             item(key = "empty_state", contentType = "empty_state") {
@@ -698,10 +722,23 @@ private fun CollabEntryPill(
                     Column(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = 40.dp, bottom = 20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) { BotAvatar(id = botId, size = 72.dp, index = index, avatar = bot?.avatar, color = bot?.color, interactive = true); Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(botName, color = p.text, fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold); val heroTag = bot?.trimmedTag.orEmpty(); if (heroTag.isNotEmpty()) { BotTagBadge(tag = heroTag) } }; Text(text = bot?.description?.takeIf { it.isNotEmpty() } ?: store.t("emptyChatHint"), color = p.text2, fontSize = PebbleFont.body, textAlign = TextAlign.Center) }
                 }
             }
+        } else if (isLoadingOlder) {
+            item(key = "loading_older", contentType = "loading_older") {
+                Row(
+                    modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth().padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp, color = p.mute)
+                    Spacer(Modifier.size(8.dp))
+                    Text(text = loadingOlderLabel, color = p.mute, fontSize = PebbleFont.caption)
+                }
+            }
         }
         itemsIndexed(items = entriesBeforeLive, key = { _, e -> e.id }, contentType = { _, e -> timelineEntryContentType(e) }) { idx, entry ->
             Column(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = if (entry.switchedSide) 6.dp else 0.dp) .searchFlash(entry.id), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 overlayPlan.byRowIndex[idx]?.forEach { overlay -> TimelineOverlayRow(overlay = overlay, store = store, botId = botId, pal = pal, inDesktopSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop) }
+                if (unreadDividerEntryId != null && entry.id == unreadDividerEntryId) { UnreadMessagesDivider(label = unreadDividerLabel) }
                 if (entry.showStamp) { Text(text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) }, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = Modifier .fillMaxWidth() .padding(top = 6.dp, bottom = 2.dp)) }
                 when (entry) {
                     is TimelineEntry.Collab -> { CollabEntryPill(store = store, entry = entry, onCollabClick = onCollabClick) }
@@ -715,6 +752,7 @@ private fun CollabEntryPill(
                 val globalIdx = liveInsertIdx + idx
                 Column(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = if (entry.switchedSide) 6.dp else 0.dp) .searchFlash(entry.id), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     overlayPlan.byRowIndex[globalIdx]?.forEach { overlay -> TimelineOverlayRow(overlay = overlay, store = store, botId = botId, pal = pal, inDesktopSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop) }
+                    if (unreadDividerEntryId != null && entry.id == unreadDividerEntryId) { UnreadMessagesDivider(label = unreadDividerLabel) }
                     if (entry.showStamp) { Text(text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) }, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = Modifier .fillMaxWidth() .padding(top = 6.dp, bottom = 2.dp)) }
                     when (entry) {
                         is TimelineEntry.Collab -> { CollabEntryPill(store = store, entry = entry, onCollabClick = onCollabClick) }
@@ -726,6 +764,19 @@ private fun CollabEntryPill(
         if (isCompacting) { item(key = "compacting_indicator", contentType = "compacting") { Row(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { BotAvatar(id = botId, size = 24.dp, index = index, avatar = bot?.avatar, color = bot?.color, busy = true); Text(text = store.t("ctxCompactingStatus"), color = p.busyInk, fontSize = PebbleFont.body) } } } else if (liveAnchor != null) { if (liveInsertIdx >= timelineEntries.size) { item(key = "busy_indicator", contentType = "live_turn") { Box(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(vertical = 4.dp), contentAlignment = Alignment.CenterStart) { LiveTurnSlot(store = store, botId = botId, bot = bot, index = index, waiting = waitingHuman, inSidebar = inDesktopSidebar, compact = compact) } } } } else if (bot?.isBusy == true && liveInsertIdx >= timelineEntries.size) { item(key = "busy_indicator", contentType = "busy_fallback") { Row(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { val tool = store.tools[botId].orEmpty(); BotAvatar(id = botId, size = 24.dp, index = index, avatar = bot.avatar, color = bot.color, showBusyDot = false, mood = pebbleMoodFor(tool, "", waitingHuman)); Text(text = if (tool.isNotEmpty()) { store.t("callingTool", mapOf("tool" to tool)) } else { store.t("processing") }, color = p.busyInk, fontSize = PebbleFont.body) } } }
         overlayPlan.trailing.forEach { overlay -> item(key = overlay.key, contentType = overlay.contentType) { TimelineOverlayRow(overlay = overlay, store = store, botId = botId, pal = pal, inDesktopSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop) } }
         if (revealedQueue.hasVisible || botWakeups.isNotEmpty()) { item(key = "queued_bubbles", contentType = "queued") { Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { QueuedTray(store = store, items = userQueuedItems, queuedCount = userQueuedCount, queueHeld = queueHeld, running = bot?.isBusy == true || bot?.compacting == true, supportsSteer = bot?.supportsSteer == true, pal = pal, inSidebar = inDesktopSidebar, compact = compact, wakeups = botWakeups, onFireWakeupNow = { id -> store.fireWakeupNow(id, "bot", botId) }, onCancelWakeup = { id -> store.cancelWakeup(id, "bot", botId) }, onResume = { store.resumeBotQueue(botId) }, onSteerItem = { itemId -> store.steerBotQueueItem(botId, itemId) }, onEditItem = { itemId, text -> store.updateBotQueueItem(botId, itemId, text) }, onDeleteItem = { itemId -> store.deleteBotQueueItem(botId, itemId) }, onError = onQueueError, revealedOverride = revealedQueue) } } }
+        if (isLoadingNewer) {
+            item(key = "loading_newer", contentType = "loading_newer") {
+                Row(
+                    modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth().padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp, color = p.mute)
+                    Spacer(Modifier.size(8.dp))
+                    Text(text = loadingNewerLabel, color = p.mute, fontSize = PebbleFont.caption)
+                }
+            }
+        }
         if (sendErr.isNotEmpty()) { item(key = "send_err", contentType = "send_err") { Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { StatusTextBanner(text = sendErr, error = true) } } }
         item(key = "bottom_pad", contentType = "spacer") { Spacer(Modifier.height(4.dp)) }
     }

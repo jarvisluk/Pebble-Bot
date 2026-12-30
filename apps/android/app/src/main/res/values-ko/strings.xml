@@ -50,4 +50,13 @@
     <string name="desk_stats_hud">통계 HUD</string>
     <string name="desk_info_rtt">지연 시간</string>
     <string name="desk_accessory_bar">기능 키 바</string>
+    <string name="chat_unread_divider">읽지 않은 메시지</string>
+    <string name="chat_loading_older">이전 메시지 불러오는 중…</string>
+    <string name="chat_loading_newer">이후 메시지 불러오는 중…</string>
+    <string name="chat_message_not_found">기록에서 메시지를 찾을 수 없습니다</string>
+    <string name="search_bots_and_messages">봇 및 메시지 검색</string>
+    <string name="search_section_bots">봇</string>
+    <string name="search_section_messages">메시지</string>
+    <string name="search_load_more">더 불러오기</string>
+    <string name="search_no_matches">일치하는 봇 또는 메시지가 없습니다</string>
 </resources>

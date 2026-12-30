@@ -50,4 +50,13 @@
     <string name="desk_stats_hud">統計 HUD</string>
     <string name="desk_info_rtt">遅延</string>
     <string name="desk_accessory_bar">ファンクションキーバー</string>
+    <string name="chat_unread_divider">未読メッセージ</string>
+    <string name="chat_loading_older">以前のメッセージを読み込み中…</string>
+    <string name="chat_loading_newer">新しいメッセージを読み込み中…</string>
+    <string name="chat_message_not_found">履歴にメッセージが見つかりません</string>
+    <string name="search_bots_and_messages">Botとメッセージを検索</string>
+    <string name="search_section_bots">Bot</string>
+    <string name="search_section_messages">メッセージ</string>
+    <string name="search_load_more">さらに読み込む</string>
+    <string name="search_no_matches">一致するBotやメッセージがありません</string>
 </resources>

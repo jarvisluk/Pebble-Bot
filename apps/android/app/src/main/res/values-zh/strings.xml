@@ -50,4 +50,13 @@
     <string name="desk_stats_hud">性能浮窗</string>
     <string name="desk_info_rtt">延迟</string>
     <string name="desk_accessory_bar">功能键栏</string>
+    <string name="chat_unread_divider">以下为未读消息</string>
+    <string name="chat_loading_older">正在加载更早消息…</string>
+    <string name="chat_loading_newer">正在加载后续消息…</string>
+    <string name="chat_message_not_found">未在历史记录中找到该消息</string>
+    <string name="search_bots_and_messages">搜索机器人和聊天记录</string>
+    <string name="search_section_bots">机器人</string>
+    <string name="search_section_messages">聊天记录</string>
+    <string name="search_load_more">加载更多</string>
+    <string name="search_no_matches">未找到匹配的机器人或聊天记录</string>
 </resources>
