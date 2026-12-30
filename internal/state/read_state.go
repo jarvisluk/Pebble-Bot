@@ -36,9 +36,10 @@ type BotUnreadSummary struct {
 }
 
 type unreadSummaryCacheEntry struct {
-	msgVer  uint64
-	readVer uint64
-	summary BotUnreadSummary
+	msgVer        uint64
+	globalReadVer uint64
+	botReadVer    uint64
+	summary       BotUnreadSummary
 }
 
 // backfillBotReadStateBaseline initializes bot_read_state for legacy databases
@@ -180,15 +181,28 @@ func mergeBotReadStateValues(cur BotReadState, hasCur bool, in BotReadState) (Bo
 	return merged, changed
 }
 
+func (s *Store) readStateVersionsLocked(botID string) (globalVer, botVer uint64) {
+	globalVer = s.readStateVer.Load()
+	if s.readStateBotVer != nil {
+		botVer = s.readStateBotVer[botID]
+	}
+	return globalVer, botVer
+}
+
 func (s *Store) invalidateReadStateCache(botID string) {
 	if s == nil {
 		return
 	}
-	s.readStateVer.Add(1)
 	s.readStateMu.Lock()
 	if botID == "" {
+		s.readStateVer.Add(1)
 		clear(s.unreadSummaryCache)
+		clear(s.readStateBotVer)
 	} else {
+		if s.readStateBotVer == nil {
+			s.readStateBotVer = make(map[string]uint64, 16)
+		}
+		s.readStateBotVer[botID]++
 		delete(s.unreadSummaryCache, botID)
 	}
 	s.readStateMu.Unlock()
@@ -411,9 +425,9 @@ func (s *Store) GetBotUnreadSummary(botID string) (BotUnreadSummary, error) {
 		return BotUnreadSummary{BotID: botID}, nil
 	}
 	_, msgVer := s.BotMessageVersion(botID)
-	readVer := s.readStateVer.Load()
 	s.readStateMu.RLock()
-	if ent, ok := s.unreadSummaryCache[botID]; ok && ent.msgVer == msgVer && ent.readVer == readVer {
+	globalReadVer, botReadVer := s.readStateVersionsLocked(botID)
+	if ent, ok := s.unreadSummaryCache[botID]; ok && ent.msgVer == msgVer && ent.globalReadVer == globalReadVer && ent.botReadVer == botReadVer {
 		s.readStateMu.RUnlock()
 		return ent.summary, nil
 	}
@@ -489,18 +503,19 @@ func (s *Store) GetBotUnreadSummary(botID string) (BotUnreadSummary, error) {
 	summary.FirstUnreadMsgID = firstUnread
 
 	_, msgVerAfter := s.BotMessageVersion(botID)
-	readVerAfter := s.readStateVer.Load()
-	if msgVerAfter == msgVer && readVerAfter == readVer {
-		s.readStateMu.Lock()
+	s.readStateMu.Lock()
+	globalReadVerAfter, botReadVerAfter := s.readStateVersionsLocked(botID)
+	if msgVerAfter == msgVer && globalReadVerAfter == globalReadVer && botReadVerAfter == botReadVer {
 		if s.unreadSummaryCache == nil {
 			s.unreadSummaryCache = make(map[string]unreadSummaryCacheEntry, 16)
 		}
 		s.unreadSummaryCache[botID] = unreadSummaryCacheEntry{
-			msgVer:  msgVer,
-			readVer: readVer,
-			summary: summary,
+			msgVer:        msgVer,
+			globalReadVer: globalReadVer,
+			botReadVer:    botReadVer,
+			summary:       summary,
 		}
-		s.readStateMu.Unlock()
 	}
+	s.readStateMu.Unlock()
 	return summary, nil
 }

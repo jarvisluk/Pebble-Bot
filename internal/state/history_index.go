@@ -1,6 +1,7 @@
 package state
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -250,21 +251,22 @@ func seekBack(list []int32, cur *int, target int32) bool {
 func (s *Store) searchHistoryInMemory(idx *historySearchIndex, query, botFilter, sessionID, after, before string, allowedBots, excludedBots []string, limit, maxChars int) *HistorySearchResult {
 	s.histIdxMu.RLock()
 	defer s.histIdxMu.RUnlock()
+	const botFilterMapThreshold = 8
 	var allowedSet map[string]struct{}
-	if len(allowedBots) > 0 {
+	if len(allowedBots) > botFilterMapThreshold {
 		allowedSet = make(map[string]struct{}, len(allowedBots))
 		for _, id := range allowedBots {
 			allowedSet[id] = struct{}{}
 		}
 	}
 	var excludedSet map[string]struct{}
-	if len(excludedBots) > 0 {
+	if len(excludedBots) > botFilterMapThreshold {
 		excludedSet = make(map[string]struct{}, len(excludedBots))
 		for _, id := range excludedBots {
 			excludedSet[id] = struct{}{}
 		}
 	}
-	hasFilter := (botFilter != "" && botFilter != "*") || len(allowedSet) > 0 || len(excludedSet) > 0 || sessionID != "" || after != "" || before != ""
+	hasFilter := (botFilter != "" && botFilter != "*") || len(allowedBots) > 0 || len(excludedBots) > 0 || sessionID != "" || after != "" || before != ""
 	matchesFilter := func(m *indexedHistoryMsg) bool {
 		if !hasFilter {
 			return true
@@ -276,11 +278,15 @@ func (s *Store) searchHistoryInMemory(idx *historySearchIndex, query, botFilter,
 			if _, ok := allowedSet[m.botID]; !ok {
 				return false
 			}
+		} else if len(allowedBots) > 0 && !slices.Contains(allowedBots, m.botID) {
+			return false
 		}
 		if len(excludedSet) > 0 {
 			if _, skip := excludedSet[m.botID]; skip {
 				return false
 			}
+		} else if len(excludedBots) > 0 && slices.Contains(excludedBots, m.botID) {
+			return false
 		}
 		return zzPick(sessionID != "" && m.sessionID != sessionID || after != "" && m.createdAt < after || before != "" && m.createdAt >= before, false, true)
 	}

@@ -153,6 +153,7 @@ type Store struct {
 	readStateMu                                   sync.RWMutex
 	readStateWriteMu                              sync.Mutex
 	readStateVer                                  atomic.Uint64
+	readStateBotVer                               map[string]uint64
 	unreadSummaryCache                            map[string]unreadSummaryCacheEntry
 	taskVer                                       atomic.Uint64
 	taskCacheMu                                   sync.RWMutex
