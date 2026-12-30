@@ -75,8 +75,11 @@ const (
 	CapUpdateCheck          = "update.check"
 	CapUpdateApply          = "update.apply"
 	CapDebugLogs            = "debug.logs"
-	CapChatClientMsgIDEcho  = "chat.client_msg_id_echo"
-	CapChatLiveTurnAnchor   = "chat.live_turn_anchor"
+	CapChatClientMsgIDEcho   = "chat.client_msg_id_echo"
+	CapChatLiveTurnAnchor    = "chat.live_turn_anchor"
+	CapChatMessagePagination = "chat.message_pagination"
+	CapChatReadSync          = "chat.read_sync"
+	CapChatGlobalSearch      = "chat.global_search"
 )
 const (
 	CapNodeExecEnv            = "node.exec_env"
@@ -275,7 +278,7 @@ var (
 )
 
 func init() {
-	base := []string{CapBotBrowserIsolation, CapBotDesktopBinding, CapChatClientMsgIDEcho, CapChatLiveTurnAnchor, CapClusterAutoUpdate, CapClusterFleet, CapDesktopControlV2, CapDesktopDirectoryV2, CapDesktopFramePolling, CapDesktopGridWS, CapDesktopPermissions, CapDesktopRemoteWSVideo, CapDesktopWSH264, CapExecPlane, CapProjects, CapVault, CapQuestions, CapRoutines, CapStageFiles, CapStageTabs, CapStageTerminal, CapSyncV2, CapUpdateApply, CapUpdateCheck, CapDebugLogs}
+	base := []string{CapBotBrowserIsolation, CapBotDesktopBinding, CapChatClientMsgIDEcho, CapChatGlobalSearch, CapChatLiveTurnAnchor, CapChatMessagePagination, CapChatReadSync, CapClusterAutoUpdate, CapClusterFleet, CapDesktopControlV2, CapDesktopDirectoryV2, CapDesktopFramePolling, CapDesktopGridWS, CapDesktopPermissions, CapDesktopRemoteWSVideo, CapDesktopWSH264, CapExecPlane, CapProjects, CapVault, CapQuestions, CapRoutines, CapStageFiles, CapStageTabs, CapStageTerminal, CapSyncV2, CapUpdateApply, CapUpdateCheck, CapDebugLogs}
 	for mask := 0; mask < 8; mask++ {
 		caps := make([]string, len(base), len(base)+5)
 		copy(caps, base)

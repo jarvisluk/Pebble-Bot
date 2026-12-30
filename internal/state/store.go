@@ -150,6 +150,10 @@ type Store struct {
 	msgCacheMu                                    sync.RWMutex
 	msgListCache                                  map[msgListCacheKey]msgListCacheEntry
 	lastPreviewCache                              map[string]lastPreviewCacheEntry
+	readStateMu                                   sync.RWMutex
+	readStateWriteMu                              sync.Mutex
+	readStateVer                                  atomic.Uint64
+	unreadSummaryCache                            map[string]unreadSummaryCacheEntry
 	taskVer                                       atomic.Uint64
 	taskCacheMu                                   sync.RWMutex
 	taskListCache                                 map[taskListCacheKey]taskListCacheEntry

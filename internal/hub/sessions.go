@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/memory"
 	"bot-hub/internal/state"
 	"cmp"
@@ -296,6 +297,63 @@ func (h *Hub) trackPostRotationRecall(callerBotID, targetBotID, targetSessionID 
 	}
 	_ = h.store.MarkRecentRotationRecalled(callerBotID, active.ID)
 }
+func (h *Hub) SearchMessages(callerBotID string, restrictedDevice bool, opts state.HistorySearchOptions) (*state.HistorySearchResult, error) {
+	queryTrimmed := strings.TrimSpace(opts.Query)
+	if queryTrimmed == "" || h == nil || h.store == nil {
+		return &state.HistorySearchResult{Query: queryTrimmed, Hits: []state.HistoryHit{}}, nil
+	}
+	callerBotID = strings.TrimSpace(callerBotID)
+	botFilter := strings.TrimSpace(opts.BotID)
+
+	h.lanesMu.RLock()
+	visibleActive := make([]string, 0, len(h.order))
+	activeSet := make(map[string]config.BotConfig, len(h.order))
+	for _, id := range h.order {
+		lane := h.lanes[id]
+		if lane == nil {
+			continue
+		}
+		b := lane.bot
+		activeSet[id] = b
+		if restrictedDevice && b.PrivateSessions {
+			continue
+		}
+		if callerBotID != "" && id != callerBotID && b.PrivateSessions {
+			continue
+		}
+		visibleActive = append(visibleActive, id)
+	}
+	h.lanesMu.RUnlock()
+
+	if botFilter != "" && botFilter != "*" {
+		b, active := activeSet[botFilter]
+		if !active {
+			return &state.HistorySearchResult{Query: queryTrimmed, Hits: []state.HistoryHit{}}, nil
+		}
+		if (restrictedDevice && b.PrivateSessions) || (callerBotID != "" && botFilter != callerBotID && b.PrivateSessions) {
+			return nil, fmt.Errorf("%w: bot %q sessions are private", ErrForbidden, botFilter)
+		}
+		opts.BotID = botFilter
+		opts.AllowedBotIDs = nil
+	} else {
+		if len(visibleActive) == 0 {
+			return &state.HistorySearchResult{Query: queryTrimmed, Hits: []state.HistoryHit{}}, nil
+		}
+		opts.BotID = "*"
+		opts.AllowedBotIDs = visibleActive
+	}
+	if opts.Limit <= 0 {
+		opts.Limit = 20
+	}
+	opts.Limit = min(opts.Limit, 50)
+	if opts.MaxChars <= 0 {
+		opts.MaxChars = 140
+	}
+	opts.MaxChars = min(opts.MaxChars, 500)
+	opts.SkipRecallTrack = true
+	return h.store.SearchHistory(opts)
+}
+
 func (h *Hub) SearchHistory(callerBotID string, opts state.HistorySearchOptions) (*state.HistorySearchResult, error) {
 	queryTrimmed := strings.TrimSpace(opts.Query)
 	if h.store == nil {

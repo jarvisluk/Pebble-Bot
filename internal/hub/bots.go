@@ -61,6 +61,11 @@ type BotStatus struct {
 	LastMessage           *state.ChatMessage           `json:"lastMessage,omitempty"`
 	ComposerPrediction    *ComposerPrediction          `json:"composerPrediction,omitempty"`
 	RoutineErrorCount     int                          `json:"routineErrorCount,omitempty"`
+	UnreadCount           int                          `json:"unreadCount"`
+	LastReadAt            string                       `json:"lastReadAt,omitempty"`
+	LastReadMsgID         string                       `json:"lastReadMsgId,omitempty"`
+	FirstUnreadMsgID      string                       `json:"firstUnreadMsgId,omitempty"`
+	ManualUnread          bool                         `json:"manualUnread,omitempty"`
 }
 type BotDetail struct {
 	BotStatus
@@ -756,7 +761,13 @@ func (h *Hub) buildBotStatusFromSnapPtr(snap *botLaneSnapshot, activeTaskCount i
 		}
 		composerPred = h.getBotComposerPrediction(snap.bot.ID, activeSessID, lastMsgID)
 	}
-	st := BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, ModelOptions: config.CloneModelOptions(snap.bot.ModelOptions), SubagentHarness: snap.bot.SubagentHarness, SubagentModel: snap.bot.SubagentModel, IsPrimary: snap.isPrimary, HarnessInherited: snap.bot.HarnessInherited, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), PermissionModeInherited: snap.bot.PermissionModeInherited, WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, EffectiveCoordinatorCanApprove: snap.effectiveCoordinatorCanApprove, AllowedProjects: snap.bot.AllowedProjects, EnvRefs: snap.bot.EnvRefs, RequiresBins: snap.bot.RequiresBins, SetupCommand: strings.TrimSpace(snap.bot.SetupCommand), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, ActiveTaskCount: activeTaskCount, Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, PendingWakeups: pendingWakeups, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, ComposerPrediction: composerPred, RoutineErrorCount: routineErrorCount}
+	var unreadSum state.BotUnreadSummary
+	if h.store != nil {
+		if sum, uErr := h.store.GetBotUnreadSummary(snap.bot.ID); uErr == nil {
+			unreadSum = sum
+		}
+	}
+	st := BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, ModelOptions: config.CloneModelOptions(snap.bot.ModelOptions), SubagentHarness: snap.bot.SubagentHarness, SubagentModel: snap.bot.SubagentModel, IsPrimary: snap.isPrimary, HarnessInherited: snap.bot.HarnessInherited, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), PermissionModeInherited: snap.bot.PermissionModeInherited, WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, EffectiveCoordinatorCanApprove: snap.effectiveCoordinatorCanApprove, AllowedProjects: snap.bot.AllowedProjects, EnvRefs: snap.bot.EnvRefs, RequiresBins: snap.bot.RequiresBins, SetupCommand: strings.TrimSpace(snap.bot.SetupCommand), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, ActiveTaskCount: activeTaskCount, Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, PendingWakeups: pendingWakeups, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, ComposerPrediction: composerPred, RoutineErrorCount: routineErrorCount, UnreadCount: unreadSum.UnreadCount, LastReadAt: unreadSum.LastReadAt, LastReadMsgID: unreadSum.LastReadMsgID, FirstUnreadMsgID: unreadSum.FirstUnreadMsgID, ManualUnread: unreadSum.ManualUnread}
 	if !st.Busy && !st.Compacting && st.LiveTurn == nil && st.Queued == 0 && !st.QueueHeld {
 		if remote, ok := h.lookupRemoteBotLive(snap.bot.ID); ok {
 			st.Busy = remote.Busy

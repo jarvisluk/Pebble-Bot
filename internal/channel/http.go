@@ -177,6 +177,13 @@ type HTTPServer struct {
 	sseClosed                                           bool
 	sseConns                                            map[uint64]*sseDeadlineGuard
 	sseConnSeq                                          uint64
+	sseClientPresenceMu                                 sync.Mutex
+	sseClientPresenceCounts                             map[string]int
+	presenceSyncMu                                      sync.Mutex
+	presenceSyncTimer                                   *time.Timer
+	presenceSyncOrigin                                  string
+	presenceSyncSnap                                    []hub.ClientPresence
+	presenceSyncDebounceOverride                        time.Duration
 	virtualSupOnce                                      sync.Once
 	virtualSup                                          bool
 	hevcSupportedOverride                               *bool
@@ -403,6 +410,9 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("DELETE /api/bots/trash/{id}", s.handlePurgeTrashedBot)
 	mux.HandleFunc("GET /api/bots/{id}", s.handleBotDetail)
 	mux.HandleFunc("GET /api/bots/{id}/messages", s.handleBotMessages)
+	mux.HandleFunc("PUT /api/bots/{id}/read", s.handleBotReadPut)
+	mux.HandleFunc("PUT /api/presence", s.handlePresencePut)
+	mux.HandleFunc("GET /api/search/messages", s.handleSearchMessages)
 	mux.HandleFunc("POST /api/bots/{id}/messages/{msgId}/forward", s.handleForwardMessage)
 	mux.HandleFunc("GET /api/bots/{id}/collab/{peerId}", s.handleBotCollabMessages)
 	mux.HandleFunc("POST /api/bots/{id}/message", s.handleMessage)
@@ -758,6 +768,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/sync/delta", s.handleSyncDeltaGet)
 	mux.HandleFunc("POST /api/sync/delta", s.handleSyncDeltaPost)
 	mux.HandleFunc("POST /api/sync/live", s.handleSyncLivePost)
+	mux.HandleFunc("POST /api/sync/peer/presence", s.handleSyncPeerPresencePost)
 	mux.HandleFunc("POST /api/sync/peer/pull", s.handleSyncPeerPull)
 	mux.HandleFunc("POST /api/sync/peer/push", s.handleSyncPeerPush)
 	mux.HandleFunc("POST /api/sync/git/checkpoint", s.handleSyncGitCheckpoint)
@@ -772,6 +783,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 		h.SetOnLocalSyncChange(s.scheduleFastPeerSync)
 		h.SetPostExecutionSyncHook(s.triggerAsyncWorkspaceSync)
 		h.SetOnLocalLiveEvent(s.enqueueLiveSyncEvent)
+		h.SetOnLocalPresenceChanged(s.schedulePresencePeerSync)
 		h.SetOnMeshEventSync(s.onPassiveMeshEventSync)
 		h.SyncPortableMetaSnapshot()
 		h.SetMeshRevocationChecker(s.isMeshPeerRevoked)
@@ -1153,8 +1165,10 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	if s.hub != nil {
 		s.hub.SetOnLocalSyncChange(nil)
 		s.hub.SetOnLocalLiveEvent(nil)
+		s.hub.SetOnLocalPresenceChanged(nil)
 		s.hub.SetOnMeshEventSync(nil)
 	}
+	s.stopPresencePeerSync()
 	s.stopManifestPrewarmAndMemorySync()
 	s.cancelBaseContext()
 	s.closeAllSSE(true)
@@ -1877,6 +1891,10 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	resetCh, guard, unregisterSSE := s.registerSSE(rc)
 	defer unregisterSSE()
+	if clientID := strings.TrimSpace(queryParamFast(r.URL.RawQuery, "clientId")); clientID != "" {
+		untrackPresence := s.trackSSEClientPresence(clientID)
+		defer untrackPresence()
+	}
 	select {
 	case <-resetCh:
 		return

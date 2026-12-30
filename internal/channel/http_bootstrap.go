@@ -330,11 +330,12 @@ type bootstrapResponse struct {
 	Tailscale                 json.RawMessage            `json:"tailscale,omitempty"`
 	Update                    json.RawMessage            `json:"update,omitempty"`
 	LANJoinRequests           []lanJoinRequestView       `json:"lanJoinRequests"`
-	ActiveBotID               string                     `json:"activeBotId,omitempty"`
-	ActiveMessagesEtag        string                     `json:"activeMessagesEtag,omitempty"`
-	ActiveMessagesNotModified bool                       `json:"activeMessagesNotModified,omitempty"`
-	ActiveMessagesDelta       bool                       `json:"activeMessagesDelta,omitempty"`
-	ActiveMessages            *[]state.ChatMessage       `json:"activeMessages,omitempty"`
+	ActiveBotID                 string                     `json:"activeBotId,omitempty"`
+	ActiveMessagesEtag          string                     `json:"activeMessagesEtag,omitempty"`
+	ActiveMessagesNotModified   bool                       `json:"activeMessagesNotModified,omitempty"`
+	ActiveMessagesDelta         bool                       `json:"activeMessagesDelta,omitempty"`
+	ActiveMessagesHasMoreBefore bool                       `json:"activeMessagesHasMoreBefore,omitempty"`
+	ActiveMessages              *[]state.ChatMessage       `json:"activeMessages,omitempty"`
 	EventSeq                  uint64                     `json:"eventSeq,omitempty"`
 	EventCursor               string                     `json:"eventCursor,omitempty"`
 }
@@ -379,6 +380,7 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 		for i := range sts {
 			if s.hub.IsPrivateFor(sts[i].ID, p.BotID) {
 				sts[i].LatestStage, sts[i].LiveTurn, sts[i].LastMessage, sts[i].ComposerPrediction = nil, nil, nil, nil
+				sts[i].UnreadCount, sts[i].LastReadAt, sts[i].LastReadMsgID, sts[i].FirstUnreadMsgID, sts[i].ManualUnread = 0, "", "", "", false
 			}
 		}
 	}
@@ -502,11 +504,12 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 	}
 
 	var (
-		activeBotRespID      string
-		activeMessagesEtag   string
-		activeMessagesNotMod bool
-		activeMessagesDelta  bool
-		activeMessages       *[]state.ChatMessage
+		activeBotRespID             string
+		activeMessagesEtag          string
+		activeMessagesNotMod        bool
+		activeMessagesDelta         bool
+		activeMessagesHasMoreBefore bool
+		activeMessages              *[]state.ChatMessage
 	)
 	if activeBot != "" && !s.isBotPrivateForPrincipal(activeBot, p) {
 		wg.Add(1)
@@ -520,7 +523,9 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 					activeMessagesNotMod = true
 					return
 				}
-				if msgs, merr := s.hub.Messages(activeBot, messagesLimit); merr == nil {
+				if page, merr := s.hub.MessagesPage(activeBot, state.MessagePageOptions{Limit: messagesLimit}); merr == nil {
+					activeMessagesHasMoreBefore = page.HasMoreBefore
+					msgs := page.Messages
 					if activeBotAfterID != "" && activeBotEtag != "" {
 						if prevEpoch, prevRW, ok := parseMessagesETagRewrite(activeBotEtag, activeBot); ok && prevEpoch == epoch && prevRW == rewriteVer {
 							if tail, found := sliceMessagesAfterID(msgs, activeBotAfterID); found {
@@ -569,11 +574,12 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 		Tailscale:                 tailscaleRaw,
 		Update:                    updateRaw,
 		LANJoinRequests:           joinReqs,
-		ActiveBotID:               activeBotRespID,
-		ActiveMessagesEtag:        activeMessagesEtag,
-		ActiveMessagesNotModified: activeMessagesNotMod,
-		ActiveMessagesDelta:       activeMessagesDelta,
-		ActiveMessages:            activeMessages,
+		ActiveBotID:                 activeBotRespID,
+		ActiveMessagesEtag:          activeMessagesEtag,
+		ActiveMessagesNotModified:   activeMessagesNotMod,
+		ActiveMessagesDelta:         activeMessagesDelta,
+		ActiveMessagesHasMoreBefore: activeMessagesHasMoreBefore,
+		ActiveMessages:              activeMessages,
 		EventSeq:                  eventSeq,
 		EventCursor:               eventCursor,
 	}

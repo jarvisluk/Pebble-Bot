@@ -1309,8 +1309,9 @@ type msgListCacheKey struct {
 	limit int
 }
 type msgListCacheEntry struct {
-	ver  uint64
-	msgs []ChatMessage
+	ver           uint64
+	msgs          []ChatMessage
+	hasMoreBefore bool
 }
 
 func cloneChatMessage(m ChatMessage) ChatMessage {
@@ -1413,7 +1414,32 @@ func (s *Store) GetLastPreviewMessage(botID string) (ChatMessage, bool, error) {
 	s.msgCacheMu.Unlock()
 	return m, true, nil
 }
-func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
+const (
+	defaultMessagePageLimit = 50
+	maxMessagePageLimit     = 200
+	defaultAroundWindowHalf = 30
+)
+
+type MessagePageOptions struct {
+	Limit     int
+	BeforeID  string
+	AfterID   string
+	Direction string // "", "before", "after"
+	AroundID  string
+	Before    int
+	After     int
+}
+
+type MessagePageResult struct {
+	Messages      []ChatMessage `json:"messages"`
+	HasMoreBefore bool          `json:"hasMoreBefore"`
+	HasMoreAfter  bool          `json:"hasMoreAfter"`
+	OldestID      string        `json:"oldestId,omitempty"`
+	NewestID      string        `json:"newestId,omitempty"`
+	AnchorFound   *bool         `json:"anchorFound,omitempty"`
+}
+
+func (s *Store) listLatestMessagesWithMore(botID string, limit int) ([]ChatMessage, bool, error) {
 	if limit <= 0 {
 		limit = 200
 	}
@@ -1424,7 +1450,7 @@ func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
 	ent, ok := s.msgListCache[key]
 	s.msgCacheMu.RUnlock()
 	if ok && ent.ver == ver {
-		return cloneChatMessages(ent.msgs), nil
+		return cloneChatMessages(ent.msgs), ent.hasMoreBefore, nil
 	}
 	rows, err := s.reader().Query(
 		`
@@ -1434,22 +1460,27 @@ func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
 		ORDER BY created_at DESC, id DESC
 		LIMIT ?
 	`,
-		botID, limit,
+		botID, limit+1,
 	)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
 	out := make([]ChatMessage, 0, min(limit, 256))
+	hasMoreBefore := false
 	for rows.Next() {
 		m, err := scanMessageRow(rows)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if len(out) == limit {
+			hasMoreBefore = true
+			break
 		}
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	reverseChatMessages(out)
 	out = reorderRotationDividers(out)
@@ -1460,11 +1491,324 @@ func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
 			if s.msgListCache == nil || len(s.msgListCache) >= 64 {
 				s.msgListCache = make(map[msgListCacheKey]msgListCacheEntry, 16)
 			}
-			s.msgListCache[key] = msgListCacheEntry{ver: ver, msgs: cached}
+			s.msgListCache[key] = msgListCacheEntry{ver: ver, msgs: cached, hasMoreBefore: hasMoreBefore}
 		}
 		s.msgCacheMu.Unlock()
 	}
-	return out, nil
+	return out, hasMoreBefore, nil
+}
+
+func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
+	msgs, _, err := s.listLatestMessagesWithMore(botID, limit)
+	return msgs, err
+}
+
+func (s *Store) lookupVisibleMessageAnchor(botID, msgUID string) (int64, string, bool, error) {
+	var rowID int64
+	var createdAt string
+	err := s.reader().QueryRow(`
+		SELECT id, created_at
+		FROM messages
+		WHERE bot_id = ? AND msg_uid = ? AND role != 'internal'
+		LIMIT 1
+	`, botID, msgUID).Scan(&rowID, &createdAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", false, nil
+	}
+	if err != nil {
+		return 0, "", false, err
+	}
+	return rowID, createdAt, true, nil
+}
+
+func (s *Store) lookupVisibleMessageAnchorFull(botID, msgUID string) (int64, ChatMessage, bool, error) {
+	row := s.reader().QueryRow(`
+		SELECT id, `+messageSelectCols+`
+		FROM messages
+		WHERE bot_id = ? AND msg_uid = ? AND role != 'internal'
+		LIMIT 1
+	`, botID, msgUID)
+	var rowID int64
+	var m ChatMessage
+	var mediaJSON, stageJSON, cardJSON, nextStepsJSON, toolsJSON string
+	var cacheHitRate float64
+	var rotationJSON, replyToJSON, forwardedFromJSON string
+	var steeredInt int
+	var coldReason string
+	err := row.Scan(&rowID, &m.ID, &m.SessionID, &m.BotID, &m.Turn, &m.Role, &m.From, &m.To, &m.Text, &mediaJSON, &stageJSON, &cardJSON, &nextStepsJSON, &toolsJSON, &m.DurationMs, &m.GenerationDurationMs, &m.CostUSD, &m.InputTokens, &m.OutputTokens, &m.CacheReadTokens, &m.CacheWriteTokens, &m.ContextTokens, &m.FirstStepContextTokens, &cacheHitRate, &rotationJSON, &replyToJSON, &forwardedFromJSON, &m.ClientMsgID, &m.OriginHost, &steeredInt, &m.BotReadAt, &coldReason, &m.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ChatMessage{}, false, nil
+	}
+	if err != nil {
+		return 0, ChatMessage{}, false, err
+	}
+	m.Steered = steeredInt != 0
+	m.ColdReason = ColdReason(coldReason)
+	m.Media = decodeMediaJSON(mediaJSON)
+	m.Stage = decodeStageJSON(stageJSON)
+	m.Card = decodeCardJSON(cardJSON)
+	m.NextSteps = decodeNextStepsJSON(nextStepsJSON)
+	if m.Tools = decodeToolsJSON(toolsJSON); cacheHitRate >= 0 {
+		v := cacheHitRate
+		m.CacheHitRate = &v
+	}
+	m.Rotation = decodeRotationJSON(rotationJSON)
+	m.ReplyTo = decodeReplyToJSON(replyToJSON)
+	m.ForwardedFrom = decodeForwardedFromJSON(forwardedFromJSON)
+	return rowID, m, true, nil
+}
+
+func fillPageEdges(res *MessagePageResult) {
+	if res.Messages == nil {
+		res.Messages = []ChatMessage{}
+	}
+	if n := len(res.Messages); n > 0 {
+		res.OldestID = res.Messages[0].ID
+		res.NewestID = res.Messages[n-1].ID
+	}
+}
+
+func (s *Store) ListMessagesPage(botID string, opts MessagePageOptions) (MessagePageResult, error) {
+	if s == nil || s.reader() == nil {
+		return MessagePageResult{Messages: []ChatMessage{}}, nil
+	}
+	aroundID := strings.TrimSpace(opts.AroundID)
+	beforeID := strings.TrimSpace(opts.BeforeID)
+	afterID := strings.TrimSpace(opts.AfterID)
+	direction := strings.ToLower(strings.TrimSpace(opts.Direction))
+
+	// Mode 4: Around anchor context window.
+	if aroundID != "" {
+		before := opts.Before
+		if before <= 0 {
+			before = defaultAroundWindowHalf
+		}
+		after := opts.After
+		if after <= 0 {
+			after = defaultAroundWindowHalf
+		}
+		if before > maxMessagePageLimit-1 {
+			before = maxMessagePageLimit - 1
+		}
+		if before+after > maxMessagePageLimit-1 {
+			after = max(0, maxMessagePageLimit-1-before)
+		}
+		anchorID, anchorMsg, found, err := s.lookupVisibleMessageAnchorFull(botID, aroundID)
+		if err != nil {
+			return MessagePageResult{}, err
+		}
+		if !found {
+			f := false
+			return MessagePageResult{Messages: []ChatMessage{}, AnchorFound: &f}, nil
+		}
+		older := make([]ChatMessage, 0, min(before, 128))
+		hasMoreBefore := false
+		if before > 0 {
+			rows, err := s.reader().Query(`
+				SELECT `+messageSelectCols+`
+				FROM messages
+				WHERE bot_id = ? AND role != 'internal'
+				  AND (created_at, id) < (?, ?)
+				ORDER BY created_at DESC, id DESC
+				LIMIT ?
+			`, botID, anchorMsg.CreatedAt, anchorID, before+1)
+			if err != nil {
+				return MessagePageResult{}, err
+			}
+			for rows.Next() {
+				m, err := scanMessageRow(rows)
+				if err != nil {
+					_ = rows.Close()
+					return MessagePageResult{}, err
+				}
+				if len(older) == before {
+					hasMoreBefore = true
+					break
+				}
+				older = append(older, m)
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return MessagePageResult{}, err
+			}
+			_ = rows.Close()
+			reverseChatMessages(older)
+		}
+		newer := make([]ChatMessage, 0, min(after, 128))
+		hasMoreAfter := false
+		if after > 0 {
+			rows, err := s.reader().Query(`
+				SELECT `+messageSelectCols+`
+				FROM messages
+				WHERE bot_id = ? AND role != 'internal'
+				  AND (created_at, id) > (?, ?)
+				ORDER BY created_at ASC, id ASC
+				LIMIT ?
+			`, botID, anchorMsg.CreatedAt, anchorID, after+1)
+			if err != nil {
+				return MessagePageResult{}, err
+			}
+			for rows.Next() {
+				m, err := scanMessageRow(rows)
+				if err != nil {
+					_ = rows.Close()
+					return MessagePageResult{}, err
+				}
+				if len(newer) == after {
+					hasMoreAfter = true
+					break
+				}
+				newer = append(newer, m)
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return MessagePageResult{}, err
+			}
+			_ = rows.Close()
+		}
+		combined := make([]ChatMessage, 0, len(older)+1+len(newer))
+		combined = append(combined, older...)
+		combined = append(combined, anchorMsg)
+		combined = append(combined, newer...)
+		combined = reorderRotationDividers(combined)
+		t := true
+		res := MessagePageResult{
+			Messages:      combined,
+			HasMoreBefore: hasMoreBefore,
+			HasMoreAfter:  hasMoreAfter,
+			AnchorFound:   &t,
+		}
+		fillPageEdges(&res)
+		return res, nil
+	}
+
+	// Mode 2: Load older messages before cursor.
+	if beforeID != "" {
+		limit := opts.Limit
+		if limit <= 0 {
+			limit = defaultMessagePageLimit
+		}
+		limit = min(limit, maxMessagePageLimit)
+		anchorID, anchorTS, found, err := s.lookupVisibleMessageAnchor(botID, beforeID)
+		if err != nil {
+			return MessagePageResult{}, err
+		}
+		if !found {
+			f := false
+			return MessagePageResult{Messages: []ChatMessage{}, AnchorFound: &f}, nil
+		}
+		rows, err := s.reader().Query(`
+			SELECT `+messageSelectCols+`
+			FROM messages
+			WHERE bot_id = ? AND role != 'internal'
+			  AND (created_at, id) < (?, ?)
+			ORDER BY created_at DESC, id DESC
+			LIMIT ?
+		`, botID, anchorTS, anchorID, limit+1)
+		if err != nil {
+			return MessagePageResult{}, err
+		}
+		defer rows.Close()
+		out := make([]ChatMessage, 0, min(limit, 256))
+		hasMoreBefore := false
+		for rows.Next() {
+			m, err := scanMessageRow(rows)
+			if err != nil {
+				return MessagePageResult{}, err
+			}
+			if len(out) == limit {
+				hasMoreBefore = true
+				break
+			}
+			out = append(out, m)
+		}
+		if err := rows.Err(); err != nil {
+			return MessagePageResult{}, err
+		}
+		reverseChatMessages(out)
+		out = reorderRotationDividers(out)
+		t := true
+		res := MessagePageResult{
+			Messages:      out,
+			HasMoreBefore: hasMoreBefore,
+			HasMoreAfter:  true,
+			AnchorFound:   &t,
+		}
+		fillPageEdges(&res)
+		return res, nil
+	}
+
+	// Mode 3: Load newer messages after cursor.
+	if afterID != "" && direction == "after" {
+		limit := opts.Limit
+		if limit <= 0 {
+			limit = defaultMessagePageLimit
+		}
+		limit = min(limit, maxMessagePageLimit)
+		anchorID, anchorTS, found, err := s.lookupVisibleMessageAnchor(botID, afterID)
+		if err != nil {
+			return MessagePageResult{}, err
+		}
+		if !found {
+			f := false
+			return MessagePageResult{Messages: []ChatMessage{}, AnchorFound: &f}, nil
+		}
+		rows, err := s.reader().Query(`
+			SELECT `+messageSelectCols+`
+			FROM messages
+			WHERE bot_id = ? AND role != 'internal'
+			  AND (created_at, id) > (?, ?)
+			ORDER BY created_at ASC, id ASC
+			LIMIT ?
+		`, botID, anchorTS, anchorID, limit+1)
+		if err != nil {
+			return MessagePageResult{}, err
+		}
+		defer rows.Close()
+		out := make([]ChatMessage, 0, min(limit, 256))
+		hasMoreAfter := false
+		for rows.Next() {
+			m, err := scanMessageRow(rows)
+			if err != nil {
+				return MessagePageResult{}, err
+			}
+			if len(out) == limit {
+				hasMoreAfter = true
+				break
+			}
+			out = append(out, m)
+		}
+		if err := rows.Err(); err != nil {
+			return MessagePageResult{}, err
+		}
+		out = reorderRotationDividers(out)
+		t := true
+		res := MessagePageResult{
+			Messages:      out,
+			HasMoreBefore: true,
+			HasMoreAfter:  hasMoreAfter,
+			AnchorFound:   &t,
+		}
+		fillPageEdges(&res)
+		return res, nil
+	}
+
+	// Mode 1: Default latest window.
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+	msgs, hasMoreBefore, err := s.listLatestMessagesWithMore(botID, limit)
+	if err != nil {
+		return MessagePageResult{}, err
+	}
+	res := MessagePageResult{
+		Messages:      msgs,
+		HasMoreBefore: hasMoreBefore,
+		HasMoreAfter:  false,
+	}
+	fillPageEdges(&res)
+	return res, nil
 }
 func reorderRotationDividers(msgs []ChatMessage) []ChatMessage {
 	for i := 0; i < len(msgs); i++ {

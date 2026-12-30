@@ -247,9 +247,16 @@ func seekBack(list []int32, cur *int, target int32) bool {
 	*cur = lo - 1
 	return false
 }
-func (s *Store) searchHistoryInMemory(idx *historySearchIndex, query, botFilter, sessionID, after, before string, excludedBots []string, limit, maxChars int) *HistorySearchResult {
+func (s *Store) searchHistoryInMemory(idx *historySearchIndex, query, botFilter, sessionID, after, before string, allowedBots, excludedBots []string, limit, maxChars int) *HistorySearchResult {
 	s.histIdxMu.RLock()
 	defer s.histIdxMu.RUnlock()
+	var allowedSet map[string]struct{}
+	if len(allowedBots) > 0 {
+		allowedSet = make(map[string]struct{}, len(allowedBots))
+		for _, id := range allowedBots {
+			allowedSet[id] = struct{}{}
+		}
+	}
 	var excludedSet map[string]struct{}
 	if len(excludedBots) > 0 {
 		excludedSet = make(map[string]struct{}, len(excludedBots))
@@ -257,13 +264,18 @@ func (s *Store) searchHistoryInMemory(idx *historySearchIndex, query, botFilter,
 			excludedSet[id] = struct{}{}
 		}
 	}
-	hasFilter := (botFilter != "" && botFilter != "*") || len(excludedSet) > 0 || sessionID != "" || after != "" || before != ""
+	hasFilter := (botFilter != "" && botFilter != "*") || len(allowedSet) > 0 || len(excludedSet) > 0 || sessionID != "" || after != "" || before != ""
 	matchesFilter := func(m *indexedHistoryMsg) bool {
 		if !hasFilter {
 			return true
 		}
 		if botFilter != "" && botFilter != "*" && m.botID != botFilter {
 			return false
+		}
+		if len(allowedSet) > 0 {
+			if _, ok := allowedSet[m.botID]; !ok {
+				return false
+			}
 		}
 		if len(excludedSet) > 0 {
 			if _, skip := excludedSet[m.botID]; skip {
@@ -399,5 +411,9 @@ func (s *Store) searchHistoryInMemory(idx *historySearchIndex, query, botFilter,
 		}
 		hits = append(hits, HistoryHit{MessageID: m.msgUID, SessionID: m.sessionID, BotID: m.botID, Turn: m.turn, Role: m.role, From: m.sender, To: m.recipient, Excerpt: buildSnippetExcerpt(m.text, query, maxChars), CreatedAt: m.createdAt, Tools: tools})
 	}
-	return &HistorySearchResult{Query: query, Total: total, Returned: len(hits), HasMore: hasMore, Hits: hits}
+	nextBefore := ""
+	if hasMore && len(hits) > 0 {
+		nextBefore = hits[len(hits)-1].CreatedAt
+	}
+	return &HistorySearchResult{Query: query, Total: total, Returned: len(hits), HasMore: hasMore, NextBefore: nextBefore, Hits: hits}
 }
