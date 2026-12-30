@@ -232,28 +232,32 @@ func runVersion(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 func writeVersion(w io.Writer, jsonOut bool) error {
+	return writeVersionInfo(w, jsonOut, protocol.AppVersion, protocol.BuildCommit, protocol.BuildDate, protocol.CurrentProtocol)
+}
+
+func writeVersionInfo(w io.Writer, jsonOut bool, version, commit, buildDate string, protoVer int) error {
 	if jsonOut {
 		payload := struct {
 			Version         string `json:"version"`
 			Commit          string `json:"commit,omitempty"`
 			BuildDate       string `json:"buildDate,omitempty"`
 			ProtocolVersion int    `json:"protocolVersion"`
-		}{Version: protocol.AppVersion, Commit: protocol.BuildCommit, BuildDate: protocol.BuildDate, ProtocolVersion: protocol.CurrentProtocol}
+		}{Version: version, Commit: commit, BuildDate: buildDate, ProtocolVersion: protoVer}
 		enc := json.NewEncoder(w)
 		return enc.Encode(payload)
 	}
 	var meta []string
-	if protocol.BuildCommit != "" {
-		meta = append(meta, protocol.BuildCommit)
+	if commit != "" {
+		meta = append(meta, commit)
 	}
-	if protocol.BuildDate != "" {
-		meta = append(meta, "built "+protocol.BuildDate)
+	if buildDate != "" {
+		meta = append(meta, "built "+buildDate)
 	}
 	if len(meta) > 0 {
-		_, err := fmt.Fprintf(w, "pebble %s (%s)\n", protocol.AppVersion, strings.Join(meta, ", "))
+		_, err := fmt.Fprintf(w, "pebble %s (%s)\n", version, strings.Join(meta, ", "))
 		return err
 	}
-	_, err := fmt.Fprintf(w, "pebble %s\n", protocol.AppVersion)
+	_, err := fmt.Fprintf(w, "pebble %s\n", version)
 	return err
 }
 func runHostDaemon(args []string) {

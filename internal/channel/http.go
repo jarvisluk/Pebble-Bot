@@ -1219,6 +1219,7 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	go func() {
 		s.wsWG.Wait()
 		s.bgWG.Wait()
+		s.fleetRuntime().StatusCache().Wait(ctx)
 		close(wsDone)
 	}()
 	select {

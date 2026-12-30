@@ -220,6 +220,27 @@ func (c *StatusCache) TriggerAsyncFullRefresh(baseCtx context.Context, topoHash 
 	}()
 }
 
+// Wait blocks until any in-flight asynchronous full refresh finishes or ctx is done.
+func (c *StatusCache) Wait(ctx context.Context) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	done := c.fullDone
+	c.mu.Unlock()
+	if done == nil {
+		return
+	}
+	if ctx == nil {
+		<-done
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
 // GetOrRefreshSlow returns the cached slow sub-snapshot using:
 //   - Singleflight synchronous full refresh on cold start (no cached value yet).
 //   - Singleflight synchronous lightweight store refresh when storeGen or topoHash changed,
