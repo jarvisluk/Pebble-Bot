@@ -454,6 +454,7 @@ func (h *Hub) runProjectDreamPass(
 		DailyLogs:        projDailyLogs,
 		SessionExcerpts:  projExcerpts,
 		CompactionBlocks: projCompactionBlocks,
+		DismissedHints:   h.collectProjectDismissedHints(projectID),
 		MaxIndexLines:    memory.ProjectIndexMaxLines,
 	})
 	prompt += fmt.Sprintf("\n- Target project: %s. Store ONLY repository/project-specific architecture, conventions, file paths, and decisions in scope=%q.\n", projectID, memory.ScopeProject)
@@ -709,7 +710,12 @@ func (h *Hub) applyProjectDreamPlan(ctx context.Context, projectID string, plan 
 				res.Blocked++
 				continue
 			}
-			title := memory.DeriveTitle(op.Title, op.Text)
+			title := memory.DeriveTitle(firstNonEmpty(op.Title, got.Item.Title), op.Text)
+			if h.memory.IsDismissed(ctx, memory.ScopeProject, projectID, title, op.Text) {
+				res.Blocked++
+				res.Warnings = append(res.Warnings, fmt.Sprintf("blocked SUPERSEDE %s: replacement matches dismissed memory", targetID))
+				continue
+			}
 			conf := op.Confidence
 			if conf <= 0 {
 				conf = memory.DefaultConfidence
@@ -949,6 +955,39 @@ func (h *Hub) collectGlobalDismissedHints() []string {
 		h.logCacheDiag("error", "memory_dream_error", map[string]string{
 			"scope":  memory.ScopeGlobal,
 			"reason": "dismissed_rows_err",
+		})
+	}
+	return hints
+}
+
+func (h *Hub) collectProjectDismissedHints(projectID string) []string {
+	projectID = strings.TrimSpace(projectID)
+	if h.store == nil || h.store.DB() == nil || projectID == "" {
+		return nil
+	}
+	rows, err := h.store.DB().Query(
+		`
+		SELECT summary
+		FROM memory_dismissed
+		WHERE scope = 'project' AND bot_id = ?
+		ORDER BY dismissed_at DESC
+		LIMIT 50
+	`,
+		projectID,
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var hints []string
+	for rows.Next() {
+		var s string
+		zzIf(rows.Scan(&s) == nil && strings.TrimSpace(s) != "", func() { hints = append(hints, strings.TrimSpace(s)) })
+	}
+	if err := rows.Err(); err != nil {
+		h.logCacheDiag("error", "memory_dream_project_error", map[string]string{
+			"project": projectID,
+			"reason":  "dismissed_rows_err",
 		})
 	}
 	return hints

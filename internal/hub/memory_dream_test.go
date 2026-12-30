@@ -1031,3 +1031,193 @@ func TestApplyProjectDreamPlan_BlocksDismissedProjectMemory(t *testing.T) {
 		t.Fatalf("expected proj-b ADD allowed (Added=1, Blocked=0), got %+v", resB)
 	}
 }
+
+func TestApplyProjectDreamPlan_BlocksDismissedProjectSupersede(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	st, err := state.NewStore(filepath.Join(tmp, "state.db"))
+	if err != nil {
+		t.Fatalf("state.NewStore: %v", err)
+	}
+	defer st.Close()
+	ms, err := memory.NewStore(filepath.Join(tmp, "workspaces"), st, memory.Config{})
+	if err != nil {
+		t.Fatalf("memory.NewStore: %v", err)
+	}
+	defer ms.Close()
+
+	h := &Hub{
+		store:  st,
+		memory: ms,
+		cfg:    &config.HubConfig{},
+	}
+	ctx := context.Background()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+
+	const dismissedTitle = "Dismissed Project Rule"
+	const dismissedText = "Always use legacy build flags in this repo."
+
+	dismissedItem, err := ms.Save(ctx, memory.SaveReq{
+		Scope:     memory.ScopeProject,
+		ProjectID: "proj-a",
+		Kind:      memory.KindRule,
+		Title:     dismissedTitle,
+		Text:      dismissedText,
+		Status:    memory.StatusActive,
+	})
+	if err != nil {
+		t.Fatalf("Save dismissed proj-a memory: %v", err)
+	}
+	if _, err := ms.Forget(ctx, dismissedItem.Item.ID, memory.ForgetOpts{
+		Dismiss:    true,
+		HardDelete: true,
+		Reason:     "obsolete rule",
+	}); err != nil {
+		t.Fatalf("Forget proj-a memory: %v", err)
+	}
+
+	targetA, err := ms.Save(ctx, memory.SaveReq{
+		Scope:     memory.ScopeProject,
+		ProjectID: "proj-a",
+		Kind:      memory.KindRule,
+		Title:     "Active Target A",
+		Text:      "Current build convention for proj-a.",
+		Status:    memory.StatusActive,
+	})
+	if err != nil {
+		t.Fatalf("Save targetA: %v", err)
+	}
+	targetB, err := ms.Save(ctx, memory.SaveReq{
+		Scope:     memory.ScopeProject,
+		ProjectID: "proj-b",
+		Kind:      memory.KindRule,
+		Title:     "Active Target B",
+		Text:      "Current build convention for proj-b.",
+		Status:    memory.StatusActive,
+	})
+	if err != nil {
+		t.Fatalf("Save targetB: %v", err)
+	}
+
+	planA := &memory.DreamPlan{
+		Summary: "supersede targetA with dismissed memory",
+		Operations: []memory.DreamOp{
+			{Action: memory.DreamActionSupersede, ID: targetA.Item.ID, Scope: memory.ScopeProject, Kind: memory.KindRule, Title: dismissedTitle, Text: dismissedText},
+		},
+	}
+	resA, err := h.applyProjectDreamPlan(ctx, "proj-a", planA, "worker", []string{"sess-a"}, now)
+	if err != nil {
+		t.Fatalf("applyProjectDreamPlan proj-a: %v", err)
+	}
+	if resA.Blocked != 1 || resA.Superseded != 0 {
+		t.Fatalf("expected proj-a SUPERSEDE blocked (Blocked=1, Superseded=0), got %+v", resA)
+	}
+	var sawWarning bool
+	for _, w := range resA.Warnings {
+		if strings.Contains(w, "replacement matches dismissed memory") {
+			sawWarning = true
+			break
+		}
+	}
+	if !sawWarning {
+		t.Fatalf("expected warning containing %q, got %v", "replacement matches dismissed memory", resA.Warnings)
+	}
+	gotA, err := ms.Get(ctx, memory.GetOpts{ID: targetA.Item.ID, Scope: memory.ScopeProject, ProjectID: "proj-a"})
+	if err != nil || gotA == nil || gotA.Item == nil || gotA.Item.Status != memory.StatusActive {
+		t.Fatalf("expected targetA to remain active, got err=%v item=%+v", err, gotA)
+	}
+
+	planB := &memory.DreamPlan{
+		Summary: "supersede targetB with same title/text in proj-b",
+		Operations: []memory.DreamOp{
+			{Action: memory.DreamActionSupersede, ID: targetB.Item.ID, Scope: memory.ScopeProject, Kind: memory.KindRule, Title: dismissedTitle, Text: dismissedText},
+		},
+	}
+	resB, err := h.applyProjectDreamPlan(ctx, "proj-b", planB, "worker", []string{"sess-b"}, now)
+	if err != nil {
+		t.Fatalf("applyProjectDreamPlan proj-b: %v", err)
+	}
+	if resB.Superseded != 1 || resB.Blocked != 0 {
+		t.Fatalf("expected proj-b SUPERSEDE allowed (Superseded=1, Blocked=0), got %+v", resB)
+	}
+}
+
+func TestCollectProjectDismissedHints(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	st, err := state.NewStore(filepath.Join(tmp, "state.db"))
+	if err != nil {
+		t.Fatalf("state.NewStore: %v", err)
+	}
+	defer st.Close()
+	ms, err := memory.NewStore(filepath.Join(tmp, "workspaces"), st, memory.Config{})
+	if err != nil {
+		t.Fatalf("memory.NewStore: %v", err)
+	}
+	defer ms.Close()
+
+	h := &Hub{
+		store:  st,
+		memory: ms,
+		cfg:    &config.HubConfig{},
+	}
+	ctx := context.Background()
+
+	seedDismissed := func(req memory.SaveReq) {
+		t.Helper()
+		saved, err := ms.Save(ctx, req)
+		if err != nil {
+			t.Fatalf("Save (%s/%s/%s): %v", req.Scope, req.BotID, req.ProjectID, err)
+		}
+		if _, err := ms.Forget(ctx, saved.Item.ID, memory.ForgetOpts{
+			Dismiss:    true,
+			HardDelete: true,
+			Reason:     "test dismiss",
+		}); err != nil {
+			t.Fatalf("Forget (%s): %v", saved.Item.ID, err)
+		}
+	}
+
+	seedDismissed(memory.SaveReq{
+		Scope:     memory.ScopeProject,
+		ProjectID: "proj-a",
+		Kind:      memory.KindRule,
+		Title:     "Proj A Dismissed",
+		Text:      "Summary unique to proj-a",
+		Status:    memory.StatusActive,
+	})
+	seedDismissed(memory.SaveReq{
+		Scope:     memory.ScopeProject,
+		ProjectID: "proj-b",
+		Kind:      memory.KindRule,
+		Title:     "Proj B Dismissed",
+		Text:      "Summary unique to proj-b",
+		Status:    memory.StatusActive,
+	})
+	seedDismissed(memory.SaveReq{
+		Scope:  memory.ScopeBot,
+		BotID:  "proj-a",
+		Kind:   memory.KindRule,
+		Title:  "Bot Dismissed",
+		Text:   "Summary unique to bot scope",
+		Status: memory.StatusActive,
+	})
+	seedDismissed(memory.SaveReq{
+		Scope:  memory.ScopeGlobal,
+		Kind:   memory.KindRule,
+		Title:  "Global Dismissed",
+		Text:   "Summary unique to global scope",
+		Status: memory.StatusActive,
+	})
+
+	hints := h.collectProjectDismissedHints("proj-a")
+	if len(hints) != 1 || !strings.Contains(hints[0], "Proj A Dismissed") {
+		t.Fatalf("expected only proj-a dismissed hint, got %v", hints)
+	}
+	if emptyHints := h.collectProjectDismissedHints(""); emptyHints != nil {
+		t.Fatalf("expected nil for empty projectID, got %v", emptyHints)
+	}
+	if wsHints := h.collectProjectDismissedHints("   "); wsHints != nil {
+		t.Fatalf("expected nil for whitespace projectID, got %v", wsHints)
+	}
+}

@@ -475,15 +475,18 @@ func (h *Hub) enqueueAutoCompactJob(lane *botLane, sessionID, harnessKind string
 	return true
 }
 
-func (h *Hub) maybeEnqueueAutoCompact(lane *botLane, bot config.BotConfig, sc *config.SessionContextConfig, sessionID, runtimeSessionID string, turnNum, actualContextTokens, reportedWindow int, doRotate, isSlashCmd bool) bool {
+func (h *Hub) maybeEnqueueAutoCompact(lane *botLane, bot config.BotConfig, sc *config.SessionContextConfig, sessionID, runtimeSessionID string, turnNum, actualContextTokens, reportedWindow int, doRotate, isSlashCmd bool, resolvedModel string) bool {
 	if lane == nil || doRotate || isSlashCmd || sessionID == "" || runtimeSessionID == "" || h.IsDraining() || h.shouldSuppressNativeAutoCompact(sc) || !h.HarnessSupportsCompact(bot.Harness) || actualContextTokens <= 0 {
 		return false
 	}
-	windowTokens, thresholdPct := effectiveContextWindowTokensForModel(sc, bot.Model, reportedWindow), sc.EffectiveAutoCompactThresholdPct()
-	if runner, err := h.registry.Get(bot.Harness); err == nil && harness.HandlesNativeAutoCompact(runner, harness.RunOptions{Bot: bot, ContextWindowTokens: windowTokens, AutoCompactThresholdPct: thresholdPct}) {
+	model := firstNonEmpty(resolvedModel, bot.Model)
+	windowTokens, thresholdPct := effectiveContextWindowTokensForModel(sc, model, reportedWindow), sc.EffectiveAutoCompactThresholdPct()
+	optsBot := bot
+	optsBot.Model = model
+	if runner, err := h.registry.Get(bot.Harness); err == nil && harness.HandlesNativeAutoCompact(runner, harness.RunOptions{Bot: optsBot, ContextWindowTokens: windowTokens, AutoCompactThresholdPct: thresholdPct}) {
 		return false
 	}
-	if thresholdTokens := effectiveAutoCompactThresholdTokens(windowTokens, thresholdPct, bot.Model); thresholdTokens <= 0 || actualContextTokens < thresholdTokens {
+	if thresholdTokens := effectiveAutoCompactThresholdTokens(windowTokens, thresholdPct, model); thresholdTokens <= 0 || actualContextTokens < thresholdTokens {
 		return false
 	}
 	if lane.queued.Load() > 0 || lane.compacting.Load() {
