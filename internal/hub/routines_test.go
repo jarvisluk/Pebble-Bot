@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type isolatedTestHarness struct {
@@ -263,4 +264,51 @@ func TestRoutineHarnessOverrideAndExplicitModelIsolation(t *testing.T) {
 	taskExplicit := tbVal(h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindRoutine, Title: "Alt Explicit", Prompt: "run task explicit", Harness: "secondary", Model: "secondary-custom"}))(t, "SpawnTask explicit failed: %v")
 	finishedExplicit := tbVal(h.WaitTask(context.Background(), taskExplicit.ID))(t, "WaitTask explicit failed: %v")
 	tbFailIf(t, finishedExplicit.Harness != "secondary" || finishedExplicit.Model != "secondary-custom", "expected task harness=secondary model=secondary-custom, got harness=%q model=%q", finishedExplicit.Harness, finishedExplicit.Model)
+}
+
+type flakyIsolatedHarness struct {
+	mu       sync.Mutex
+	attempts int
+}
+
+func (f *flakyIsolatedHarness) Kind() string                             { return "flaky-iso" }
+func (f *flakyIsolatedHarness) Label() string                            { return "Flaky Iso" }
+func (f *flakyIsolatedHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (f *flakyIsolatedHarness) Close()                                   {}
+func (f *flakyIsolatedHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	f.mu.Lock()
+	f.attempts++
+	n := f.attempts
+	f.mu.Unlock()
+	if n == 1 {
+		return nil, errors.New("HTTP 503 Service Unavailable")
+	}
+	return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "iso_ok", Text: "recovered-isolated"}, nil
+}
+
+func TestRunIsolatedRetriesTransientError(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	defer store.Close()
+	flaky := &flakyIsolatedHarness{}
+	reg := harness.NewRegistry()
+	reg.Register(flaky)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "flaky-iso"}},
+	}
+	h := New(cfg, store, nil, reg)
+	h.setTurnRetryBackoff(func(int) time.Duration { return time.Millisecond })
+	defer h.Close()
+
+	res, err := h.RunIsolated(context.Background(), "ops", "dream check", IsolatedOptions{Source: "memory_dream", TextOnly: true})
+	tbFailIf(t, err != nil, "expected RunIsolated to retry and succeed, got %v", err)
+	tbFailIf(t, res == nil || res.Text != "recovered-isolated", "unexpected result: %+v", res)
+	flaky.mu.Lock()
+	gotAttempts := flaky.attempts
+	flaky.mu.Unlock()
+	tbFailIf(t, gotAttempts != 2, "expected 2 attempts, got %d", gotAttempts)
 }

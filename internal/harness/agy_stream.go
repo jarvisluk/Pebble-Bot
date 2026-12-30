@@ -14,6 +14,7 @@ import (
 func (h *AgyHarness) drop(botID string, p *agyProc) { h.pool.drop(botID, p) }
 func (h *AgyHarness) proc(bin string, opts RunOptions) (*agyProc, func(), poolAcquireInfo, error) {
 	bot, mode, effort := opts.Bot, EffectivePermissionMode(opts), agyStreamEffortArg(opts.Bot.ModelOptions)
+	resolvedModel := h.resolveStreamModel(bot.Model)
 	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
 	hostAuthFP := agyHostAuthFingerprint(opts)
 	rulesDigest := agyWorkspaceRulesDigest(opts)
@@ -24,7 +25,7 @@ func (h *AgyHarness) proc(bin string, opts RunOptions) (*agyProc, func(), poolAc
 		if p.workspace != bot.Workspace {
 			return false, "workspace_changed", ""
 		}
-		if p.model != bot.Model {
+		if p.model != resolvedModel {
 			return false, "model_changed", ""
 		}
 		if p.effort != effort {
@@ -100,7 +101,8 @@ func (h *AgyHarness) startProc(bin string, opts RunOptions, ephemeral bool) (*ag
 		return nil, err
 	}
 	args := []string{"--input-format", "stream-json", "--output-format", "stream-json"}
-	zzIf(bot.Model != "", func() { args = append(args, "--model", bot.Model) })
+	resolvedModel := h.resolveStreamModel(bot.Model)
+	zzIf(resolvedModel != "", func() { args = append(args, "--model", resolvedModel) })
 	zzIf(effort != "", func() { args = append(args, "--effort", effort) })
 	zzIf(!ephemeral && opts.SessionID != "", func() { args = append(args, "--conversation", opts.SessionID) })
 	args = append(args, modeArgs...)
@@ -111,7 +113,7 @@ func (h *AgyHarness) startProc(bin string, opts RunOptions, ephemeral bool) (*ag
 	if err != nil {
 		return nil, err
 	}
-	return &agyProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, effort: effort, sessionID: opts.SessionID, permissionMode: mode, hostAuthFP: agyHostAuthFingerprint(opts), rulesDigest: agyWorkspaceRulesDigest(opts), envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)}, nil
+	return &agyProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: resolvedModel, effort: effort, sessionID: opts.SessionID, permissionMode: mode, hostAuthFP: agyHostAuthFingerprint(opts), rulesDigest: agyWorkspaceRulesDigest(opts), envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)}, nil
 }
 func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOptions, started time.Time) (*TurnResult, error) {
 	bot := opts.Bot

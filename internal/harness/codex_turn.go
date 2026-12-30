@@ -155,7 +155,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	caps := h.MediaCapabilities()
 	inputItems, sandboxPolicy := buildCodexTurnInput(turnPrompt, opts.Attachments, caps), codexTurnSandboxPolicy(sandboxPolicyType, opts.ReadOnlyPaths)
 	turnStartParams := map[string]any{"threadId": p.threadID, "input": inputItems, "cwd": cwd, "approvalPolicy": approvalPolicy, "sandboxPolicy": sandboxPolicy}
-	codexModel, codexEffort, codexFast := resolveCodexModelOptions(bot)
+	codexModel, codexEffort, codexFast := h.resolveModelOptions(bot)
 	if codexModel != "" {
 		turnStartParams["model"] = codexModel
 	}
@@ -750,7 +750,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	}
 	mcpArgs, mcpEnvKeys := codexMCPConfigArgs(opts)
 	args = append(args, mcpArgs...)
-	execModel, execEffort, execFast := resolveCodexModelOptions(bot)
+	execModel, execEffort, execFast := h.resolveModelOptions(bot)
 	if execModel != "" {
 		args = append(args, "--model", execModel)
 	}

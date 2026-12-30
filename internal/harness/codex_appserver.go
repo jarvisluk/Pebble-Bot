@@ -144,7 +144,7 @@ func (p *codexAppProc) kill() {
 func (h *CodexHarness) appProcFor(ctx context.Context, bin string, opts RunOptions) (*codexAppProc, func(), poolAcquireInfo, error) {
 	bot, mode := opts.Bot, EffectivePermissionMode(opts)
 	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP)
-	_, effort, fastMode := resolveCodexModelOptions(bot)
+	_, effort, fastMode := h.resolveModelOptions(bot)
 	agent, explicitDefault := strings.TrimSpace(bot.Agent), strings.EqualFold(strings.TrimSpace(bot.Model), "default")
 	hostAuthFP := codexHostAuthFingerprint(opts)
 	return h.pool.acquireObserved(bot.ID, func(p *codexAppProc) (bool, string, string) {
@@ -197,7 +197,7 @@ func (h *CodexHarness) appProcFor(ctx context.Context, bin string, opts RunOptio
 }
 func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts RunOptions, ephemeral bool) (*codexAppProc, error) {
 	bot := opts.Bot
-	baseModel, effort, fastMode := resolveCodexModelOptions(bot)
+	baseModel, effort, fastMode := h.resolveModelOptions(bot)
 	iso, err := prepareCodexHome(h.stateDir, opts)
 	if err != nil {
 		return nil, err
@@ -289,6 +289,9 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 		cwd, _ = os.Getwd()
 	}
 	model, _, fastMode := resolveCodexModelOptions(bot)
+	if p.model != "" {
+		model = p.model
+	}
 	agent := strings.TrimSpace(bot.Agent)
 	var res json.RawMessage
 	var err error

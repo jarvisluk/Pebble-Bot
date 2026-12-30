@@ -484,6 +484,35 @@ func (e *acpNetworkAuthError) Error() string {
 	}
 	return fmt.Sprintf("%s session/new failed due to network error during auth/token refresh (check network/proxy; credentials may still be valid)", prefix)
 }
+
+type acpTransientCatalogError struct {
+	prefix  string
+	modelID string
+	clue    string
+	cause   error
+}
+
+func (e *acpTransientCatalogError) Error() string {
+	if e == nil {
+		return "failed to load model catalog due to transient upstream/network error"
+	}
+	prefix := strings.TrimSpace(e.prefix)
+	if prefix == "" {
+		prefix = "acp"
+	}
+	modelID := strings.TrimSpace(e.modelID)
+	clue := strings.TrimSpace(e.clue)
+	switch {
+	case modelID != "" && clue != "":
+		return fmt.Sprintf("%s failed to load model catalog due to transient upstream/network error (model %q could not be verified; check network/proxy): %s", prefix, modelID, clue)
+	case clue != "":
+		return fmt.Sprintf("%s failed to load model catalog due to transient upstream/network error (check network/proxy): %s", prefix, clue)
+	case modelID != "":
+		return fmt.Sprintf("%s returned an empty model catalog; model %q could not be verified (transient upstream/network error)", prefix, modelID)
+	default:
+		return fmt.Sprintf("%s failed to load model catalog due to transient upstream/network error (check network/proxy)", prefix)
+	}
+}
 func ClassifyError(err error, stderr string) ClassifiedError {
 	errMsg := ""
 	if err != nil {
@@ -511,6 +540,10 @@ func ClassifyError(err error, stderr string) ClassifiedError {
 	}
 	var netAuthErr *acpNetworkAuthError
 	if errors.As(err, &netAuthErr) {
+		return ClassifiedError{Kind: ErrorKindTransient, Message: msg, Retryable: true, Err: err}
+	}
+	var catErr *acpTransientCatalogError
+	if errors.As(err, &catErr) {
 		return ClassifiedError{Kind: ErrorKindTransient, Message: msg, Retryable: true, Err: err}
 	}
 	var stackBuf [512]byte

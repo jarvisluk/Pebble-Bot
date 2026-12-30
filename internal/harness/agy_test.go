@@ -1727,3 +1727,228 @@ done
 		tbFailIf(t, ce.Kind != ErrorKindTransient || !ce.Retryable, "expected ErrorKindTransient, got %+v", ce)
 	})
 }
+
+func TestAgyACPEmptyCatalogTransientErrorAndRetry(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test")
+	}
+	t.Parallel()
+
+	t.Run("recovers automatically via bounded retry when attempt 1 hits TLS handshake timeout and empty catalog", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		attemptsFile := filepath.Join(dir, "attempts.log")
+		setModelLog := filepath.Join(dir, "set_model.log")
+		script := filepath.Join(dir, "fake-agy-empty-catalog-recover.sh")
+		body := `#!/bin/sh
+gemini_dir=""
+app_dir=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--gemini-dir" ]; then gemini_dir="$arg"; fi
+  if [ "$prev" = "--app-data-dir" ]; then app_dir="$arg"; fi
+  prev="$arg"
+done
+echo "attempt" >> "` + attemptsFile + `"
+attempt=$(wc -l < "` + attemptsFile + `" | tr -d ' ')
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      if [ "$attempt" -eq 1 ]; then
+        if [ -n "$gemini_dir" ] && [ -n "$app_dir" ]; then
+          mkdir -p "$gemini_dir/$app_dir/log"
+          printf 'W1230 19:00:10.000 server.go:896] failed to get model config: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": net/http: TLS handshake timeout\n' > "$gemini_dir/$app_dir/log/acp-server-20261230_190000-1.log"
+        fi
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-empty-1"}}\n' "$id"
+      else
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-ok-2","models":{"currentModelId":"gemini-4-neon-high","availableModels":[{"modelId":"gemini-4-neon-high","name":"Gemini Neon (High)"},{"modelId":"gemini-4-neon-medium","name":"Gemini Neon (Medium)"}]}}}\n' "$id"
+      fi
+      ;;
+    *'"method":"session/set_model"'*)
+      echo "SET_MODEL:$attempt:$line" >> "` + setModelLog + `"
+      if [ "$attempt" -eq 1 ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Unknown model ID: gemini-4-neon-medium"}}\n' "$id"
+      else
+        printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      fi
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"recovered-ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
+		h := NewAgyHarness()
+		h.binary, h.acpSupported = script, map[string]bool{script: true}
+		h.catalogRetryBackoff = func(int) time.Duration { return time.Millisecond }
+		defer h.Close()
+
+		res, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "pebble", Workspace: dir, Model: "gemini-4-neon-medium", PermissionMode: config.PermissionModeAuto},
+			Prompt:    "evening closure",
+			Ephemeral: true,
+		})
+		tbFailIf(t, err != nil, "expected automatic recovery, got err=%v", err)
+		tbFailIf(t, res.Text != "recovered-ok" || res.Model != "gemini-4-neon-medium", "unexpected result: %+v", res)
+
+		rawAttempts := strings.TrimSpace(string(tbVal(os.ReadFile(attemptsFile))(t)))
+		tbFailIf(t, len(strings.Split(rawAttempts, "\n")) != 2, "expected exactly 2 attempts, got:\n%s", rawAttempts)
+		rawSetModel := string(tbVal(os.ReadFile(setModelLog))(t))
+		tbFailIf(t, strings.Contains(rawSetModel, "SET_MODEL:1:"), "must not blindly send set_model on degraded empty catalog attempt 1:\n%s", rawSetModel)
+		tbFailIf(t, !strings.Contains(rawSetModel, `SET_MODEL:2:`), "expected set_model on attempt 2:\n%s", rawSetModel)
+
+		// Live session models should also be recorded back into AgyHarness.
+		models, err := h.Models(context.Background())
+		tbFailIf(t, err != nil || len(models) != 2, "expected recorded live models, got models=%v err=%v", models, err)
+	})
+
+	t.Run("reads ephemeral acp-server log before tempDir cleanup on late set_model failure and never reports Unknown model ID", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		attemptsFile := filepath.Join(dir, "attempts.log")
+		script := filepath.Join(dir, "fake-agy-late-log-tls.sh")
+		body := `#!/bin/sh
+gemini_dir=""
+app_dir=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--gemini-dir" ]; then gemini_dir="$arg"; fi
+  if [ "$prev" = "--app-data-dir" ]; then app_dir="$arg"; fi
+  prev="$arg"
+done
+echo "attempt" >> "` + attemptsFile + `"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-late-1"}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*|*'"method":"session/set_config_option"'*)
+      if [ -n "$gemini_dir" ] && [ -n "$app_dir" ]; then
+        mkdir -p "$gemini_dir/$app_dir/log"
+        printf 'Cache(availableModels) failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": net/http: TLS handshake timeout (tok=super-secret-oauth-token)\n' > "$gemini_dir/$app_dir/log/acp-server-20261230_190001-2.log"
+      fi
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Unknown model ID: gemini-4-neon-medium"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
+		h := NewAgyHarness()
+		h.binary, h.acpSupported = script, map[string]bool{script: true}
+		h.catalogMaxRetries = 2
+		h.catalogRetryBackoff = func(int) time.Duration { return time.Millisecond }
+		defer h.Close()
+
+		_, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:           config.BotConfig{ID: "pebble", Workspace: dir, Model: "gemini-4-neon-medium", PermissionMode: config.PermissionModeAuto},
+			Prompt:        "evening closure",
+			Ephemeral:     true,
+			RedactSecrets: []string{"super-secret-oauth-token"},
+		})
+		tbFailIf(t, err == nil, "expected error after retries exhausted")
+		msg := err.Error()
+		tbFailIf(t, !strings.Contains(msg, "failed to load model catalog"), "expected transient catalog diagnostic, got %q", msg)
+		tbFailIf(t, !strings.Contains(msg, "TLS handshake timeout"), "expected TLS handshake timeout clue from ephemeral log before cleanup, got %q", msg)
+		tbFailIf(t, strings.Contains(msg, "Unknown model ID"), "must not retain misleading Unknown model ID substring: %q", msg)
+		tbFailIf(t, strings.Contains(msg, "super-secret-oauth-token"), "secret leaked into error: %q", msg)
+		ce := ClassifyError(err, "")
+		tbFailIf(t, ce.Kind != ErrorKindTransient || !ce.Retryable || !ce.IsTransientRetryable(), "expected ErrorKindTransient retryable, got %+v", ce)
+
+		rawAttempts := strings.TrimSpace(string(tbVal(os.ReadFile(attemptsFile))(t)))
+		tbFailIf(t, len(strings.Split(rawAttempts, "\n")) != 3, "expected 3 total attempts (1 initial + 2 retries), got:\n%s", rawAttempts)
+	})
+
+	t.Run("classifies empty-catalog Unknown model ID as transient when model is already known in cached catalog", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		script := filepath.Join(dir, "fake-agy-known-empty.sh")
+		body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-known-empty-1"}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*|*'"method":"session/set_config_option"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Unknown model ID: gemini-4-neon-medium"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
+		h := NewAgyHarness()
+		h.binary, h.acpSupported = script, map[string]bool{script: true}
+		h.catalogMaxRetries = -1 // single attempt to assert classification directly
+		h.models = []string{"gemini-4-neon-medium", "gemini-4-neon-high"}
+		defer h.Close()
+
+		_, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "pebble", Workspace: dir, Model: "gemini-4-neon-medium", PermissionMode: config.PermissionModeAuto},
+			Prompt:    "check",
+			Ephemeral: true,
+		})
+		tbFailIf(t, err == nil, "expected error")
+		tbFailIf(t, strings.Contains(err.Error(), "Unknown model ID"), "must not report Unknown model ID for known model on empty catalog: %q", err.Error())
+		ce := ClassifyError(err, "")
+		tbFailIf(t, ce.Kind != ErrorKindTransient || !ce.Retryable, "expected ErrorKindTransient, got %+v", ce)
+	})
+
+	t.Run("preserves non-retryable ErrorKindRuntime for genuinely unknown model without network error", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		attemptsFile := filepath.Join(dir, "attempts.log")
+		script := filepath.Join(dir, "fake-agy-real-unknown.sh")
+		body := `#!/bin/sh
+echo "attempt" >> "` + attemptsFile + `"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-real-unknown-1"}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*|*'"method":"session/set_config_option"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Unknown model ID: totally-bogus-model"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
+		h := NewAgyHarness()
+		h.binary, h.acpSupported = script, map[string]bool{script: true}
+		h.models = []string{"gemini-4-neon-medium"}
+		h.catalogRetryBackoff = func(int) time.Duration { return time.Millisecond }
+		defer h.Close()
+
+		_, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "pebble", Workspace: dir, Model: "totally-bogus-model", PermissionMode: config.PermissionModeAuto},
+			Prompt:    "check",
+			Ephemeral: true,
+		})
+		tbFailIf(t, err == nil, "expected error")
+		tbFailIf(t, !strings.Contains(err.Error(), "Unknown model ID: totally-bogus-model"), "expected original Unknown model ID error, got %q", err.Error())
+		ce := ClassifyError(err, "")
+		tbFailIf(t, ce.Kind != ErrorKindRuntime || ce.Retryable, "expected non-retryable ErrorKindRuntime, got %+v", ce)
+		rawAttempts := strings.TrimSpace(string(tbVal(os.ReadFile(attemptsFile))(t)))
+		tbFailIf(t, len(strings.Split(rawAttempts, "\n")) != 1, "must not retry genuinely unknown model, got:\n%s", rawAttempts)
+	})
+}

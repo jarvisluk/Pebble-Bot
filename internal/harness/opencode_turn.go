@@ -59,10 +59,21 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		}
 	}
 	if bot.Model != "" {
-		if cached, ok := h.modelsCache.peek(); ok && len(cached) > 0 {
+		cached, ok := h.modelsCache.peek()
+		if !ok || len(cached) == 0 {
+			mctx, mcancel := context.WithTimeout(ctx, 2*time.Second)
+			if fetched, ferr := h.fetchServerModels(mctx, srv); ferr == nil && len(fetched) > 0 {
+				h.modelsCache.set(fetched)
+				cached, ok = fetched, true
+			}
+			mcancel()
+		}
+		if ok && len(cached) > 0 {
 			if resolved := ResolveModel(bot.Model, ResolveModelOptions{
-				Available: cached,
-				Fallback:  ModelFallbackPassThrough,
+				Available:         cached,
+				ThoughtSeparators: "-:",
+				Fallback:          ModelFallbackSameFamilyOrKeepCurrent,
+				LogPrefix:         "opencode",
 			}).ModelID; resolved != "" && resolved != bot.Model {
 				bot.Model = resolved
 				opts.Bot.Model = resolved

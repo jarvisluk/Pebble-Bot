@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"sort"
@@ -563,7 +564,11 @@ func (h *DshHarness) applyConfigOptionEntries(s *dshSession, entries []acpConfig
 	}
 	s.mu.Unlock()
 	descs, thoughtID := extractACPOptionDescriptors(entries)
+	models := acpModels(entries)
 	h.mu.Lock()
+	if len(models) > 0 {
+		h.models = models
+	}
 	if len(descs) > 0 {
 		h.optionDescriptors = descs
 		if thoughtID != "" || replaceDescriptors {
@@ -709,7 +714,16 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			value, _ := json.Marshal([]string{provider, id})
 			rawCfg, err := c.request(ctx, "session/set_config_option", map[string]any{"sessionId": sid, "configId": "model", "value": string(value)})
 			if err != nil {
-				return partial, fmt.Errorf("dsh model %q: %w", reqModel, err)
+				var stderr string
+				if c.proc != nil && c.proc.stderr != nil {
+					stderr = strings.TrimSpace(c.proc.stderr.String())
+				}
+				enriched := enrichACPSetModelError("dsh", bot.ID, reqModel, err, len(availModels) == 0, false, stderr, "", opts.RedactSecrets)
+				var catErr *acpTransientCatalogError
+				if errors.As(enriched, &catErr) {
+					return partial, enriched
+				}
+				return partial, fmt.Errorf("dsh model %q: %w", reqModel, enriched)
 			}
 			var cfgRes struct {
 				ConfigOptions []acpConfigOptionEntry `json:"configOptions"`

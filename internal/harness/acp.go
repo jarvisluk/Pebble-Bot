@@ -30,6 +30,9 @@ type ACPHarness struct {
 	opts              ACPOptions
 	pool              procPool[*acpProc]
 	commands          acpCommandCache
+	modelsMu          sync.Mutex
+	liveModels        []string
+	liveModelNames    map[string]string
 	optionsMu         sync.Mutex
 	optionDescriptors []ModelOptionDescriptor
 }
@@ -164,11 +167,89 @@ func (h *ACPHarness) ListAgents(ctx context.Context, bot config.BotConfig) ([]Ag
 	}
 	return mergeAgents(local), nil
 }
+func (h *ACPHarness) recordSessionModels(avail map[string]bool, labels map[string]string) {
+	if h == nil || len(avail) == 0 {
+		return
+	}
+	list := mapKeysSlice(avail)
+	if len(list) == 0 {
+		return
+	}
+	h.modelsMu.Lock()
+	h.liveModels = list
+	if len(labels) > 0 {
+		if h.liveModelNames == nil {
+			h.liveModelNames = make(map[string]string, len(labels))
+		}
+		for id, label := range labels {
+			if id != "" && label != "" {
+				h.liveModelNames[id] = label
+			}
+		}
+	}
+	h.modelsMu.Unlock()
+}
+func (h *ACPHarness) knowsModel(modelID string) bool {
+	if h == nil {
+		return false
+	}
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		return false
+	}
+	h.modelsMu.Lock()
+	models := append([]string(nil), h.liveModels...)
+	var revNames map[string]string
+	if len(h.liveModelNames) > 0 {
+		revNames = make(map[string]string, len(h.liveModelNames))
+		for id, label := range h.liveModelNames {
+			if label = strings.TrimSpace(label); label != "" {
+				revNames[strings.ToLower(label)] = id
+			}
+		}
+	}
+	h.modelsMu.Unlock()
+	if len(models) == 0 {
+		return false
+	}
+	return ResolveModel(modelID, ResolveModelOptions{
+		Available:          models,
+		DisplayNames:       revNames,
+		AllowProviderStrip: true,
+		ThoughtSeparators:  "-:",
+		Fallback:           ModelFallbackPassThrough,
+	}).Matched
+}
 func (h *ACPHarness) Models(context.Context) ([]string, error) {
+	h.modelsMu.Lock()
+	if len(h.liveModels) > 0 {
+		out := append([]string(nil), h.liveModels...)
+		h.modelsMu.Unlock()
+		return out, nil
+	}
+	h.modelsMu.Unlock()
 	return append([]string(nil), h.opts.DefaultModels...), nil
 }
-func (h *ACPHarness) Close()  { h.pool.close() }
-func (h *ACPHarness) Reload() { h.pool.clear() }
+func (h *ACPHarness) ModelDisplayNames(context.Context) map[string]string {
+	h.modelsMu.Lock()
+	defer h.modelsMu.Unlock()
+	if len(h.liveModelNames) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(h.liveModelNames))
+	for k, v := range h.liveModelNames {
+		out[k] = v
+	}
+	return out
+}
+func (h *ACPHarness) Close() { h.pool.close() }
+func (h *ACPHarness) Reload() {
+	h.pool.clear()
+	h.modelsMu.Lock()
+	h.liveModels = nil
+	h.liveModelNames = nil
+	h.modelsMu.Unlock()
+}
 func (h *ACPHarness) CleanupSession(ctx context.Context, sessionID string) error {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" {
@@ -345,6 +426,7 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 		}
 	}
 	ap := &acpProc{acpClient: newACPClient(lp, bot.Workspace, "acp", nil), binary: bin, hostAuthFP: h.hostAuthFingerprint(bin, opts), readOnlyPaths: readOnlySet, tempDir: iso.tempDir}
+	ap.onModelsUpdate = h.recordSessionModels
 	if ap.envFP = computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP); EffectivePermissionMode(opts) == config.PermissionModeAuto {
 		ap.bypassSession = true
 	}
@@ -358,6 +440,13 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 		ap.waitDone(200 * time.Millisecond)
 		stderr := ap.stderrDetail()
 		return nil, enrichACPOpenSessionError(h.opts.Kind+" acp", bot.ID, err, stderr, "", opts.RedactSecrets)
+	}
+	if len(ap.availableModels) == 0 && ap.modelConfigID == "" {
+		if degradedErr := checkACPEmptyCatalogDegraded(h.opts.Kind+" acp", bot.ID, strings.TrimSpace(bot.Model), true, ap.stderrDetail(), "", opts.RedactSecrets); degradedErr != nil {
+			ap.kill()
+			ap.waitDone(200 * time.Millisecond)
+			return nil, degradedErr
+		}
 	}
 	if len(h.commands.get(bot.ID)) == 0 && len(ap.agentCaps.InitAvailableCommands) > 0 {
 		h.commands.set(bot.ID, ap.agentCaps.InitAvailableCommands)
@@ -459,17 +548,29 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			}
 		} else if err := p.setMode(ctx, targetMode); err != nil {
 			dropProc()
-			return nil, fmt.Errorf("%s set mode %q: %w", h.opts.Kind, targetMode, err)
+			p.waitDone(200 * time.Millisecond)
+			enriched := enrichACPControlError(h.opts.Kind+" acp", "setMode", bot.ID, err, p.stderrDetail(), "", opts.RedactSecrets)
+			return nil, fmt.Errorf("%s set mode %q: %w", h.opts.Kind, targetMode, enriched)
 		}
 	} else if targetMode != "" {
 		if err := p.setMode(ctx, targetMode); err != nil {
 			dropProc()
-			return nil, fmt.Errorf("%s set mode %q: %w", h.opts.Kind, targetMode, err)
+			p.waitDone(200 * time.Millisecond)
+			enriched := enrichACPControlError(h.opts.Kind+" acp", "setMode", bot.ID, err, p.stderrDetail(), "", opts.RedactSecrets)
+			return nil, fmt.Errorf("%s set mode %q: %w", h.opts.Kind, targetMode, enriched)
 		}
 	}
 	if err := p.setModel(ctx, bot.Model); err != nil {
+		catalogEmpty := len(p.availableModels) == 0
 		dropProc()
-		return nil, fmt.Errorf("%s set model %q: %w", h.opts.Kind, strings.TrimSpace(bot.Model), err)
+		p.waitDone(200 * time.Millisecond)
+		modelID := strings.TrimSpace(bot.Model)
+		enriched := enrichACPSetModelError(h.opts.Kind+" acp", bot.ID, modelID, err, catalogEmpty, h.knowsModel(modelID), p.stderrDetail(), "", opts.RedactSecrets)
+		var catErr *acpTransientCatalogError
+		if errors.As(enriched, &catErr) {
+			return nil, enriched
+		}
+		return nil, fmt.Errorf("%s set model %q: %w", h.opts.Kind, modelID, enriched)
 	}
 	if err := p.setAgentBestEffort(ctx, bot.Agent); err != nil {
 		dropProc()

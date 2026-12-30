@@ -379,15 +379,50 @@ func claudeCLIPermMode(mode string) string {
 	}
 }
 
-var claudeAllowedEffort = map[string]bool{"low": true, "medium": true, "high": true, "xhigh": true, "max": true}
+var (
+	claudeAllowedEffort = map[string]bool{"low": true, "medium": true, "high": true, "xhigh": true, "max": true}
+	claudeStaticModels  = []string{"sonnet", "opus", "haiku", "fable"}
+	claudeDisplayNames  = map[string]string{
+		"sonnet": "Claude Sonnet",
+		"opus":   "Claude Opus",
+		"haiku":  "Claude Haiku",
+		"fable":  "Claude Fable",
+	}
+	claudeReverseDisplayNames = map[string]string{
+		"claude sonnet": "sonnet",
+		"claude opus":   "opus",
+		"claude haiku":  "haiku",
+		"claude fable":  "fable",
+	}
+)
 
 func resolveClaudeModelOptions(bot config.BotConfig) (string, string, bool) {
-	resolved := ResolveModel(bot.Model, ResolveModelOptions{
-		ThoughtSeparators:      "-:",
-		AllowedThoughtSuffixes: claudeAllowedEffort,
-		Fallback:               ModelFallbackPassThrough,
-	})
-	baseModel, suffixEffort := resolved.BaseModel, resolved.ThoughtLevel
+	raw := strings.TrimSpace(bot.Model)
+	var baseModel, suffixEffort string
+	if raw != "" {
+		direct := ResolveModel(raw, ResolveModelOptions{
+			Available:          claudeStaticModels,
+			DisplayNames:       claudeReverseDisplayNames,
+			AllowProviderStrip: true,
+			Fallback:           ModelFallbackPassThrough,
+		})
+		if direct.Matched {
+			baseModel = direct.ModelID
+		}
+	}
+	if baseModel == "" {
+		splitBase, splitEffort := splitModelThoughtSuffix(raw, "-:", claudeAllowedEffort)
+		suffixEffort = splitEffort
+		if splitBase != "" {
+			res := ResolveModel(splitBase, ResolveModelOptions{
+				Available:          claudeStaticModels,
+				DisplayNames:       claudeReverseDisplayNames,
+				AllowProviderStrip: true,
+				Fallback:           ModelFallbackPassThrough,
+			})
+			baseModel = res.ModelID
+		}
+	}
 	effort := strings.ToLower(modelOptionValue(bot.ModelOptions, ModelOptionIDEffort, ModelOptionIDThoughtLevel))
 	if effort == "" {
 		effort = suffixEffort
@@ -421,10 +456,14 @@ func (h *ClaudeHarness) ModelOptionDescriptors() []ModelOptionDescriptor {
 	}
 }
 func (h *ClaudeHarness) Models(context.Context) ([]string, error) {
-	return []string{"sonnet", "opus", "haiku", "fable"}, nil
+	return append([]string(nil), claudeStaticModels...), nil
 }
 func (h *ClaudeHarness) ModelDisplayNames(context.Context) map[string]string {
-	return map[string]string{"sonnet": "Claude Sonnet", "opus": "Claude Opus", "haiku": "Claude Haiku", "fable": "Claude Fable"}
+	out := make(map[string]string, len(claudeDisplayNames))
+	for k, v := range claudeDisplayNames {
+		out[k] = v
+	}
+	return out
 }
 func (h *ClaudeHarness) ListCommands(ctx context.Context, bot config.BotConfig) ([]SlashCommand, error) {
 	builtins := []SlashCommand{{Name: "compact", Description: "Compact current session context", Source: "harness"}, {Name: "clear", Description: "Clear session history", Source: "harness"}, {Name: "cost", Description: "Show session cost breakdown", Source: "harness"}, {Name: "context", Description: "Inspect current context usage", Source: "harness"}, {Name: "memory", Description: "View or edit memory files", Source: "harness"}, {Name: "review", Description: "Review code changes", Source: "harness"}, {Name: "init", Description: "Initialize project CLAUDE.md", Source: "harness"}, {Name: "plan", Description: "Enter plan mode", Source: "harness"}, {Name: "mcp", Description: "Show MCP server status", Source: "harness"}, {Name: "doctor", Description: "Check runtime environment health", Source: "harness"}, {Name: "help", Description: "Show available commands", Source: "harness"}, {Name: "model", Description: "View or switch model", Source: "harness"}, {Name: "fast", Description: "Toggle fast output mode", Source: "harness"}, {Name: "export", Description: "Export current session", Source: "harness"}, {Name: "permissions", Description: "View permission settings", Source: "harness"}, {Name: "agents", Description: "View or manage subagents", Source: "harness"}, {Name: "skills", Description: "List installed skills", Source: "harness"}, {Name: "hooks", Description: "View hook configuration", Source: "harness"}, {Name: "usage", Description: "View subscription quota and usage", Source: "harness"}, {Name: "rewind", Description: "Rewind session to an earlier point", Source: "harness"}, {Name: "rename", Description: "Rename current session", Source: "harness"}}

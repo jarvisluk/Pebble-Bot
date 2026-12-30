@@ -27,11 +27,13 @@ type AgyHarness struct {
 	modelsMeta        binaryProbeMeta
 	optionsMu         sync.Mutex
 	optionDescriptors []ModelOptionDescriptor
-	acpProbeMu        sync.Mutex
-	acpSupported      map[string]bool
-	acpSupportedMeta  map[string]binaryProbeMeta
-	probeTimeout      time.Duration
-	commands         acpCommandCache
+	acpProbeMu          sync.Mutex
+	acpSupported        map[string]bool
+	acpSupportedMeta    map[string]binaryProbeMeta
+	probeTimeout        time.Duration
+	catalogMaxRetries   int
+	catalogRetryBackoff func(attempt int) time.Duration
+	commands            acpCommandCache
 }
 type agyProc struct {
 	*lineProc
@@ -325,6 +327,117 @@ func parseAgyModelList(raw string) ([]string, map[string]string) {
 		rest = rest[nl+1:]
 	}
 	return list, names
+}
+func (h *AgyHarness) effectiveCatalogMaxRetries() int {
+	if h != nil {
+		if h.catalogMaxRetries < 0 {
+			return 0
+		}
+		if h.catalogMaxRetries > 0 {
+			return h.catalogMaxRetries
+		}
+	}
+	return 2
+}
+func (h *AgyHarness) effectiveCatalogRetryBackoff(attempt int) time.Duration {
+	if h != nil && h.catalogRetryBackoff != nil {
+		return h.catalogRetryBackoff(attempt)
+	}
+	switch attempt {
+	case 0:
+		return time.Second
+	default:
+		return 2 * time.Second
+	}
+}
+func (h *AgyHarness) recordSessionModels(avail map[string]bool, labels map[string]string) {
+	if h == nil || len(avail) == 0 {
+		return
+	}
+	list := mapKeysSlice(avail)
+	if len(list) == 0 {
+		return
+	}
+	bin := h.effectiveBinary()
+	h.modelsMu.Lock()
+	h.models = list
+	if len(labels) > 0 {
+		if h.modelNames == nil {
+			h.modelNames = make(map[string]string, len(labels))
+		}
+		for id, label := range labels {
+			if id != "" && label != "" {
+				h.modelNames[id] = label
+			}
+		}
+	}
+	h.modelsMeta = newBinaryProbeMeta(bin, time.Now())
+	h.modelsMu.Unlock()
+}
+func (h *AgyHarness) knowsModel(modelID string) bool {
+	if h == nil {
+		return false
+	}
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		return false
+	}
+	h.modelsMu.Lock()
+	models := append([]string(nil), h.models...)
+	var revNames map[string]string
+	if len(h.modelNames) > 0 {
+		revNames = make(map[string]string, len(h.modelNames))
+		for id, label := range h.modelNames {
+			if label = strings.TrimSpace(label); label != "" {
+				revNames[strings.ToLower(label)] = id
+			}
+		}
+	}
+	h.modelsMu.Unlock()
+	if len(models) == 0 {
+		return false
+	}
+	res := ResolveModel(modelID, ResolveModelOptions{
+		Available:          models,
+		DisplayNames:       revNames,
+		AllowProviderStrip: true,
+		ThoughtSeparators:  "-:",
+		Fallback:           ModelFallbackPassThrough,
+	})
+	return res.Matched
+}
+func (h *AgyHarness) resolveStreamModel(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if h == nil || raw == "" {
+		return raw
+	}
+	h.modelsMu.Lock()
+	models := append([]string(nil), h.models...)
+	var revNames map[string]string
+	if len(h.modelNames) > 0 {
+		revNames = make(map[string]string, len(h.modelNames))
+		for id, label := range h.modelNames {
+			if label = strings.TrimSpace(label); label != "" {
+				revNames[strings.ToLower(label)] = id
+			}
+		}
+	}
+	h.modelsMu.Unlock()
+	if len(models) == 0 {
+		return raw
+	}
+	res := ResolveModel(raw, ResolveModelOptions{
+		Available:          models,
+		DisplayNames:       revNames,
+		AllowProviderStrip: true,
+		ThoughtSeparators:  "-:",
+		Fallback:           ModelFallbackSameFamilyOrKeepCurrent,
+		LogPrefix:          "agy stream",
+	})
+	if res.ModelID != "" {
+		return res.ModelID
+	}
+	return raw
 }
 func (h *AgyHarness) ModelDisplayNames(ctx context.Context) map[string]string {
 	h.modelsMu.Lock()

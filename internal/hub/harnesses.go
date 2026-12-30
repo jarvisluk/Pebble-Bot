@@ -302,10 +302,8 @@ func (h *Hub) ValidateModelForHarness(ctx context.Context, kind, model string) e
 		return err
 	}
 	if len(models) > 0 {
-		for _, m := range models {
-			if m == model {
-				return nil
-			}
+		if harness.ValidateModelInCatalog(kind, model, models, h.ModelDisplayNames(ctx, kind)) {
+			return nil
 		}
 		limit := 15
 		zzIf(len(models) < limit, func() { limit = len(models) })

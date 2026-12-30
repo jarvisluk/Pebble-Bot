@@ -596,10 +596,6 @@ func (h *PiHarness) resolveLocalModel(opts RunOptions, raw string) string {
 	if trimmed == "" {
 		return ""
 	}
-	modelArg, _ := splitPiModelThinking(trimmed)
-	if modelArg == "" || !strings.Contains(modelArg, "/") {
-		return trimmed
-	}
 	var avail []string
 	seen := make(map[string]struct{})
 	addBase := func(m string) {
@@ -612,9 +608,18 @@ func (h *PiHarness) resolveLocalModel(opts RunOptions, raw string) string {
 			avail = append(avail, base)
 		}
 	}
+	var revNames map[string]string
 	h.modelsMu.Lock()
 	for _, m := range h.models {
 		addBase(m)
+	}
+	if len(h.modelNames) > 0 {
+		revNames = make(map[string]string, len(h.modelNames))
+		for id, label := range h.modelNames {
+			if label = strings.TrimSpace(label); label != "" {
+				revNames[strings.ToLower(label)] = id
+			}
+		}
 	}
 	h.modelsMu.Unlock()
 	for _, m := range readPiModelsJSON(piAgentDir(opts)) {
@@ -625,10 +630,12 @@ func (h *PiHarness) resolveLocalModel(opts RunOptions, raw string) string {
 	}
 	res := ResolveModel(trimmed, ResolveModelOptions{
 		Available:                avail,
+		DisplayNames:             revNames,
 		ThoughtSeparators:        ":",
 		AllowedThoughtSuffixes:   piThinkingLevelSet,
 		PreserveThoughtSeparator: ":",
 		Fallback:                 ModelFallbackPassThrough,
+		LogPrefix:                "pi",
 	})
 	if res.ModelID == "" {
 		return trimmed
@@ -1378,10 +1385,23 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			setEvt, err := h.call(ctx, p, map[string]any{"type": "set_model", "provider": provider, "modelId": id})
 			if err != nil {
 				dropProc()
+				p.waitDone(200 * time.Millisecond)
 				if ctx.Err() != nil {
 					return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 				}
-				return partial, fmt.Errorf("pi set_model %q: %w", bot.Model, err)
+				var stderr string
+				if p.lineProc != nil && p.lineProc.stderr != nil {
+					stderr = strings.TrimSpace(p.lineProc.stderr.String())
+				}
+				h.modelsMu.Lock()
+				catalogEmpty := len(h.models) == 0
+				h.modelsMu.Unlock()
+				enriched := enrichACPSetModelError("pi", bot.ID, bot.Model, err, catalogEmpty, false, stderr, "", opts.RedactSecrets)
+				var catErr *acpTransientCatalogError
+				if errors.As(enriched, &catErr) {
+					return partial, enriched
+				}
+				return partial, fmt.Errorf("pi set_model %q: %w", bot.Model, enriched)
 			}
 			p.contextWindow, p.stateChecked = 0, false
 			if setEvt != nil {
