@@ -324,6 +324,7 @@ type Hub struct {
 	projectsMu                                                   sync.Mutex
 	projectMounts                                                map[string]*projectMountRuntime
 	meshPeerWorkspaces                                           map[string]meshPeerWorkspaceState
+	handoffPeerBreakers                                          map[string]*handoffPeerBreakerState
 	tempWorkspaceGrantsMu                                        sync.RWMutex
 	tempWorkspaceGrants                                          []*hubTempWorkspaceGrant
 	taskTempGrantTargetsMu                                       sync.Mutex

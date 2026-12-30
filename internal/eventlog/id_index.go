@@ -179,6 +179,45 @@ func (idx *idIndex) addBatch(ids [][32]byte) {
 	idx.prefixValid = false
 }
 
+func (idx *idIndex) removeBatch(ids [][32]byte) {
+	if len(ids) == 0 {
+		return
+	}
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	if !idx.initialized || len(idx.ids) == 0 {
+		return
+	}
+	rmSet := make(map[[32]byte]struct{}, len(ids))
+	for _, id := range ids {
+		rmSet[id] = struct{}{}
+	}
+	kept := idx.ids[:0]
+	removed := 0
+	for _, id := range idx.ids {
+		if _, drop := rmSet[id]; drop {
+			xorFingerprint16(&idx.fullFP, id)
+			removed++
+			continue
+		}
+		kept = append(kept, id)
+	}
+	if removed == 0 {
+		return
+	}
+	if cap(idx.ids) > 1024 && len(kept)*4 < cap(idx.ids) {
+		shrunk := make([][32]byte, len(kept))
+		copy(shrunk, kept)
+		idx.ids = shrunk
+		idx.prefixLo = nil
+		idx.prefixHi = nil
+	} else {
+		clear(idx.ids[len(kept):])
+		idx.ids = kept
+	}
+	idx.prefixValid = false
+}
+
 func (idx *idIndex) rangeBoundsLocked(lower, upper []byte) (int, int) {
 	lo := 0
 	if len(lower) == 32 {

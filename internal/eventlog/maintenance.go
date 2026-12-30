@@ -1,7 +1,10 @@
 package eventlog
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,23 +13,440 @@ import (
 )
 
 const (
-	walTruncateThresholdBytes = 8 << 20 // 8 MiB
-	staleTempBlobTTL          = time.Hour
+	// DurableLeaseEventKind matches durable.EventLogKindLease without importing
+	// internal/durable (keeping the dependency graph acyclic).
+	DurableLeaseEventKind = "durable.lease"
+
+	walTruncateThresholdBytes          = 8 << 20 // 8 MiB
+	staleTempBlobTTL                   = time.Hour
+	defaultDurableLeaseCompactMinAge   = 5 * time.Minute
+	defaultDurableLeaseVacuumMinDelete = 500
+	durableLeaseDeleteChunkSize        = 500
 )
+
+// CompactDurableLeasesOptions configures safe compaction of historical
+// superseded durable.lease events.
+type CompactDurableLeasesOptions struct {
+	// MinAge protects recently written durable.lease events (within MinAge of
+	// Now) so in-flight lease transitions are not disturbed. Zero compacts all
+	// strictly superseded durable.lease events immediately.
+	MinAge time.Duration
+	// Now overrides the current wall clock when evaluating MinAge (for tests).
+	Now time.Time
+	// Vacuum triggers a SQLite VACUUM on file-backed logs when at least
+	// VacuumMinDeleted rows are removed.
+	Vacuum           bool
+	VacuumMinDeleted int
+}
+
+// CompactDurableLeasesReport summarizes the outcome of Log.CompactDurableLeases.
+type CompactDurableLeasesReport struct {
+	StreamsScanned int  `json:"streamsScanned"`
+	EventsScanned  int  `json:"eventsScanned"`
+	EventsDeleted  int  `json:"eventsDeleted"`
+	EventsRetained int  `json:"eventsRetained"`
+	Vacuumed       bool `json:"vacuumed"`
+}
 
 // MaintenanceReport summarizes the outcome of Log.RunMaintenance.
 type MaintenanceReport struct {
-	EventCount         int64  `json:"eventCount"`
-	BlobCount          int64  `json:"blobCount"`
-	DBBytes            int64  `json:"dbBytes"`
-	WALBytes           int64  `json:"walBytes"`
-	WALCheckpointMode  string `json:"walCheckpointMode,omitempty"`
-	OrphanBlobsCleaned int    `json:"orphanBlobsCleaned"`
+	EventCount             int64  `json:"eventCount"`
+	BlobCount              int64  `json:"blobCount"`
+	DBBytes                int64  `json:"dbBytes"`
+	WALBytes               int64  `json:"walBytes"`
+	WALCheckpointMode      string `json:"walCheckpointMode,omitempty"`
+	OrphanBlobsCleaned     int    `json:"orphanBlobsCleaned"`
+	DurableLeasesCompacted int    `json:"durableLeasesCompacted"`
+	Vacuumed               bool   `json:"vacuumed,omitempty"`
 }
 
-// RunMaintenance performs periodic SQLite WAL hygiene, query-planner
-// optimization, and stale temporary blob cleanup without touching committed
-// events or blobs required by Negentropy mesh peers.
+type durableLeaseEnvelopePayload struct {
+	Lease struct {
+		OwnerPeer string `json:"ownerPeer"`
+		Epoch     uint64 `json:"epoch"`
+		Active    bool   `json:"active"`
+	} `json:"lease"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+type durableLeaseCandidate struct {
+	id         [32]byte
+	hlcMs      int64
+	hlcSeq     uint32
+	authorPeer [32]byte
+	ownerPeer  string
+	epoch      uint64
+	active     bool
+	updatedAt  time.Time
+	parsed     bool
+}
+
+func parseDurableLeaseCandidate(id [32]byte, hlcMs int64, hlcSeq uint32, authorPeer [32]byte, payload []byte) durableLeaseCandidate {
+	cand := durableLeaseCandidate{
+		id:         id,
+		hlcMs:      hlcMs,
+		hlcSeq:     hlcSeq,
+		authorPeer: authorPeer,
+	}
+	var env durableLeaseEnvelopePayload
+	if err := json.Unmarshal(payload, &env); err == nil && env.Lease.Epoch > 0 {
+		cand.ownerPeer = env.Lease.OwnerPeer
+		cand.epoch = env.Lease.Epoch
+		cand.active = env.Lease.Active
+		cand.updatedAt = env.UpdatedAt
+		cand.parsed = true
+	}
+	return cand
+}
+
+// compareDurableLeaseCandidate defines a strict deterministic total order over
+// parsed durable.lease events matching durable.EventLogStepStore.readLeaseUnlocked:
+// higher epoch > higher ownerPeer > released (!active) > later updatedAt > HLC > id.
+// Returns > 0 when a supersedes b, < 0 when b supersedes a, 0 if identical.
+func compareDurableLeaseCandidate(a, b durableLeaseCandidate) int {
+	if a.epoch != b.epoch {
+		if a.epoch > b.epoch {
+			return 1
+		}
+		return -1
+	}
+	if a.ownerPeer != b.ownerPeer {
+		if a.ownerPeer > b.ownerPeer {
+			return 1
+		}
+		return -1
+	}
+	if a.active != b.active {
+		if !a.active && b.active {
+			return 1
+		}
+		return -1
+	}
+	if !a.updatedAt.Equal(b.updatedAt) {
+		if a.updatedAt.After(b.updatedAt) {
+			return 1
+		}
+		return -1
+	}
+	if a.hlcMs != b.hlcMs {
+		if a.hlcMs > b.hlcMs {
+			return 1
+		}
+		return -1
+	}
+	if a.hlcSeq != b.hlcSeq {
+		if a.hlcSeq > b.hlcSeq {
+			return 1
+		}
+		return -1
+	}
+	if c := bytes.Compare(a.authorPeer[:], b.authorPeer[:]); c != 0 {
+		return c
+	}
+	return bytes.Compare(a.id[:], b.id[:])
+}
+
+// filterSupersededDurableLeasesTx collapses incoming durable.lease events in a
+// remote batch against both the batch itself and any existing winning
+// durable.lease event already stored in events. This prevents un-compacted or
+// older peers from re-inserting historical lease heartbeats during Negentropy
+// reconciliation while preserving every genuine epoch/owner/release transition
+// and leaving all other event kinds untouched.
+func filterSupersededDurableLeasesTx(ctx context.Context, tx *sql.Tx, events []Event) ([]Event, error) {
+	hasLease := false
+	for i := range events {
+		if events[i].Kind == DurableLeaseEventKind {
+			hasLease = true
+			break
+		}
+	}
+	if !hasLease {
+		return events, nil
+	}
+
+	type streamBatchWin struct {
+		winnerIdx int
+		winner    durableLeaseCandidate
+	}
+	byStream := make(map[string]streamBatchWin)
+	parsedIdx := make(map[int]bool)
+
+	for i := range events {
+		ev := &events[i]
+		if ev.Kind != DurableLeaseEventKind {
+			continue
+		}
+		cand := parseDurableLeaseCandidate(ev.ID, ev.HLC.PhysicalMs, ev.HLC.Logical, ev.AuthorPeer, ev.Payload)
+		if !cand.parsed {
+			continue
+		}
+		parsedIdx[i] = true
+		if cur, ok := byStream[ev.StreamID]; !ok || compareDurableLeaseCandidate(cand, cur.winner) > 0 {
+			byStream[ev.StreamID] = streamBatchWin{winnerIdx: i, winner: cand}
+		}
+	}
+	if len(byStream) == 0 {
+		return events, nil
+	}
+
+	stmt, err := tx.PrepareContext(ctx, `
+		SELECT event_id, hlc_ms, hlc_seq, author_peer, payload
+		FROM events
+		WHERE stream_id = ? AND kind = ?
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+
+	keepIdx := make(map[int]bool, len(byStream))
+	for streamID, win := range byStream {
+		rows, qerr := stmt.QueryContext(ctx, streamID, DurableLeaseEventKind)
+		if qerr != nil {
+			return nil, qerr
+		}
+		var (
+			hasExisting    bool
+			existingWinner durableLeaseCandidate
+		)
+		for rows.Next() {
+			var (
+				idBytes, peerBytes, payload []byte
+				hlcMs, hlcSeq               int64
+			)
+			if serr := rows.Scan(&idBytes, &hlcMs, &hlcSeq, &peerBytes, &payload); serr != nil {
+				_ = rows.Close()
+				return nil, serr
+			}
+			if len(idBytes) != 32 || len(peerBytes) != 32 {
+				continue
+			}
+			var id, peer [32]byte
+			copy(id[:], idBytes)
+			copy(peer[:], peerBytes)
+			cand := parseDurableLeaseCandidate(id, hlcMs, uint32(hlcSeq), peer, payload)
+			if !cand.parsed {
+				continue
+			}
+			if !hasExisting || compareDurableLeaseCandidate(cand, existingWinner) > 0 {
+				existingWinner = cand
+				hasExisting = true
+			}
+		}
+		rerr := rows.Err()
+		_ = rows.Close()
+		if rerr != nil {
+			return nil, rerr
+		}
+		if !hasExisting || compareDurableLeaseCandidate(win.winner, existingWinner) > 0 {
+			keepIdx[win.winnerIdx] = true
+		}
+	}
+
+	out := make([]Event, 0, len(events))
+	for i := range events {
+		if parsedIdx[i] && !keepIdx[i] {
+			continue
+		}
+		out = append(out, events[i])
+	}
+	return out, nil
+}
+
+// CompactDurableLeases safely removes historical superseded durable.lease
+// events while retaining the single deterministic winning durable.lease event
+// per stream (plus any unparseable events or events newer than opts.MinAge).
+// All non-lease streams and the Ed25519 signatures of all retained events
+// remain completely intact.
+func (l *Log) CompactDurableLeases(ctx context.Context, opts CompactDurableLeasesOptions) (CompactDurableLeasesReport, error) {
+	if err := l.ensureOpen(); err != nil {
+		return CompactDurableLeasesReport{}, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return CompactDurableLeasesReport{}, err
+	}
+
+	l.compactMu.Lock()
+	defer l.compactMu.Unlock()
+
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var cutoffMs int64
+	hasCutoff := opts.MinAge > 0
+	if hasCutoff {
+		cutoffMs = now.Add(-opts.MinAge).UnixMilli()
+	}
+
+	var report CompactDurableLeasesReport
+
+	// Find streams containing more than one durable.lease event.
+	streamRows, err := l.reader().QueryContext(ctx, `
+		SELECT stream_id
+		FROM events
+		WHERE kind = ?
+		GROUP BY stream_id
+		HAVING COUNT(*) > 1
+	`, DurableLeaseEventKind)
+	if err != nil {
+		return report, fmt.Errorf("scan durable.lease streams: %w", err)
+	}
+	var candidateStreams []string
+	for streamRows.Next() {
+		var streamID string
+		if serr := streamRows.Scan(&streamID); serr != nil {
+			_ = streamRows.Close()
+			return report, fmt.Errorf("scan durable.lease stream id: %w", serr)
+		}
+		candidateStreams = append(candidateStreams, streamID)
+	}
+	if rerr := streamRows.Err(); rerr != nil {
+		_ = streamRows.Close()
+		return report, fmt.Errorf("iterate durable.lease streams: %w", rerr)
+	}
+	_ = streamRows.Close()
+
+	if len(candidateStreams) == 0 {
+		return report, nil
+	}
+
+	var toDelete [][32]byte
+	for _, streamID := range candidateStreams {
+		if err := ctx.Err(); err != nil {
+			return report, err
+		}
+		report.StreamsScanned++
+		rows, qerr := l.reader().QueryContext(ctx, `
+			SELECT event_id, hlc_ms, hlc_seq, author_peer, payload
+			FROM events
+			WHERE stream_id = ? AND kind = ?
+			ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC
+		`, streamID, DurableLeaseEventKind)
+		if qerr != nil {
+			return report, fmt.Errorf("query durable.lease stream %q: %w", streamID, qerr)
+		}
+		var cands []durableLeaseCandidate
+		for rows.Next() {
+			var (
+				idBytes, peerBytes, payload []byte
+				hlcMs, hlcSeq               int64
+			)
+			if serr := rows.Scan(&idBytes, &hlcMs, &hlcSeq, &peerBytes, &payload); serr != nil {
+				_ = rows.Close()
+				return report, fmt.Errorf("scan durable.lease row in %q: %w", streamID, serr)
+			}
+			if len(idBytes) != 32 || len(peerBytes) != 32 {
+				continue
+			}
+			var id, peer [32]byte
+			copy(id[:], idBytes)
+			copy(peer[:], peerBytes)
+			cands = append(cands, parseDurableLeaseCandidate(id, hlcMs, uint32(hlcSeq), peer, payload))
+		}
+		rerr := rows.Err()
+		_ = rows.Close()
+		if rerr != nil {
+			return report, fmt.Errorf("iterate durable.lease rows in %q: %w", streamID, rerr)
+		}
+		report.EventsScanned += len(cands)
+		if len(cands) <= 1 {
+			report.EventsRetained += len(cands)
+			continue
+		}
+		winnerIdx := -1
+		for i := range cands {
+			if !cands[i].parsed {
+				continue
+			}
+			if winnerIdx < 0 || compareDurableLeaseCandidate(cands[i], cands[winnerIdx]) > 0 {
+				winnerIdx = i
+			}
+		}
+		if winnerIdx < 0 {
+			report.EventsRetained += len(cands)
+			continue
+		}
+		for i := range cands {
+			if i == winnerIdx || !cands[i].parsed {
+				report.EventsRetained++
+				continue
+			}
+			if hasCutoff && cands[i].hlcMs > cutoffMs {
+				report.EventsRetained++
+				continue
+			}
+			toDelete = append(toDelete, cands[i].id)
+		}
+	}
+
+	if len(toDelete) == 0 {
+		return report, nil
+	}
+
+	for start := 0; start < len(toDelete); start += durableLeaseDeleteChunkSize {
+		if err := ctx.Err(); err != nil {
+			return report, err
+		}
+		end := start + durableLeaseDeleteChunkSize
+		if end > len(toDelete) {
+			end = len(toDelete)
+		}
+		chunk := toDelete[start:end]
+		tx, err := l.db.BeginTx(ctx, nil)
+		if err != nil {
+			return report, fmt.Errorf("begin durable.lease compact tx: %w", err)
+		}
+		ph := strings.Repeat("?,", len(chunk))
+		ph = ph[:len(ph)-1]
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, DurableLeaseEventKind)
+		for i := range chunk {
+			args = append(args, chunk[i][:])
+		}
+		res, execErr := tx.ExecContext(ctx, `DELETE FROM events WHERE kind = ? AND event_id IN (`+ph+`)`, args...)
+		if execErr != nil {
+			_ = tx.Rollback()
+			return report, fmt.Errorf("delete superseded durable.lease events: %w", execErr)
+		}
+		affected, raErr := res.RowsAffected()
+		if raErr != nil {
+			_ = tx.Rollback()
+			return report, fmt.Errorf("durable.lease compact rows affected: %w", raErr)
+		}
+		if err := tx.Commit(); err != nil {
+			_ = tx.Rollback()
+			return report, fmt.Errorf("commit durable.lease compact tx: %w", err)
+		}
+		if affected > 0 {
+			l.eventCount.Add(-affected)
+			report.EventsDeleted += int(affected)
+		}
+		l.idIdx.removeBatch(chunk)
+	}
+
+	vacuumMin := opts.VacuumMinDeleted
+	if vacuumMin <= 0 {
+		vacuumMin = defaultDurableLeaseVacuumMinDelete
+	}
+	if opts.Vacuum && report.EventsDeleted >= vacuumMin && l.dbPath != "" && l.dbPath != ":memory:" {
+		if _, vErr := l.db.ExecContext(ctx, `VACUUM`); vErr == nil {
+			report.Vacuumed = true
+		} else if ctx.Err() != nil {
+			return report, ctx.Err()
+		}
+	}
+
+	return report, nil
+}
+
+// RunMaintenance performs historical durable.lease compaction, periodic SQLite
+// WAL hygiene, query-planner optimization, and stale temporary blob cleanup
+// without touching non-lease committed events or committed blobs required by
+// Negentropy mesh peers.
 func (l *Log) RunMaintenance(ctx context.Context) (MaintenanceReport, error) {
 	if err := l.ensureOpen(); err != nil {
 		return MaintenanceReport{}, err
@@ -39,6 +459,17 @@ func (l *Log) RunMaintenance(ctx context.Context) (MaintenanceReport, error) {
 	}
 
 	var report MaintenanceReport
+
+	if compactReport, cerr := l.CompactDurableLeases(ctx, CompactDurableLeasesOptions{
+		MinAge:           defaultDurableLeaseCompactMinAge,
+		Vacuum:           true,
+		VacuumMinDeleted: defaultDurableLeaseVacuumMinDelete,
+	}); cerr != nil {
+		return report, cerr
+	} else {
+		report.DurableLeasesCompacted = compactReport.EventsDeleted
+		report.Vacuumed = compactReport.Vacuumed
+	}
 
 	if l.dbPath != "" && l.dbPath != ":memory:" {
 		walPath := l.dbPath + "-wal"

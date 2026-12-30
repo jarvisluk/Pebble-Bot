@@ -5,9 +5,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -189,6 +192,299 @@ func TestRunMaintenanceWALCheckpointAndTempBlobCleanup(t *testing.T) {
 	if truncReport.EventCount != 50 {
 		t.Fatalf("EventCount = %d, want 50", truncReport.EventCount)
 	}
+}
+
+func makeLeaseEventPayload(t *testing.T, taskID, owner string, epoch uint64, active bool, updatedAt time.Time) []byte {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"lease": map[string]any{
+			"taskId":     taskID,
+			"ownerPeer":  owner,
+			"epoch":      epoch,
+			"acquiredAt": updatedAt.Add(-time.Minute).UTC().Format(time.RFC3339Nano),
+			"expiresAt":  updatedAt.Add(30 * time.Second).UTC().Format(time.RFC3339Nano),
+			"active":     active,
+		},
+		"updatedAt": updatedAt.UTC().Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		t.Fatalf("marshal lease payload: %v", err)
+	}
+	return raw
+}
+
+func TestCompactDurableLeasesPreservesIntegrityAndPreventsResurrection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	oldBase := time.Now().UTC().Add(-2 * time.Hour)
+	var oldClkMu sync.Mutex
+	oldNow := oldBase
+	oldClockFn := func() time.Time {
+		oldClkMu.Lock()
+		defer oldClkMu.Unlock()
+		oldNow = oldNow.Add(10 * time.Millisecond)
+		return oldNow
+	}
+
+	privA := newTestKey(t)
+	privB := newTestKey(t)
+	logA, err := Open(filepath.Join(t.TempDir(), "logA.db"), privA, WithClockNowFunc(oldClockFn))
+	if err != nil {
+		t.Fatalf("Open logA: %v", err)
+	}
+	defer logA.Close()
+	logB, err := Open(filepath.Join(t.TempDir(), "logB.db"), privB)
+	if err != nil {
+		t.Fatalf("Open logB: %v", err)
+	}
+	defer logB.Close()
+
+	// 1. Write 20 non-lease events across msg/task/step streams.
+	nonLeaseInputs := make([]LocalEventInput, 0, 20)
+	for i := 0; i < 10; i++ {
+		nonLeaseInputs = append(nonLeaseInputs,
+			LocalEventInput{StreamID: "msg:alpha", Kind: "msg.appended", Payload: []byte(fmt.Sprintf(`{"n":%d}`, i))},
+			LocalEventInput{StreamID: "task:old-task", Kind: "durable.step", Payload: []byte(fmt.Sprintf(`{"step":%d}`, i))},
+		)
+	}
+	nonLeaseEvs, err := logA.AppendLocalBatch(ctx, nonLeaseInputs)
+	if err != nil {
+		t.Fatalf("AppendLocalBatch non-lease: %v", err)
+	}
+
+	// 2. Write 600 historical durable.lease events for task:old-task:
+	// 598 epoch-1 heartbeats, 1 epoch-2 active takeover, 1 epoch-2 release (winner).
+	leaseInputs := make([]LocalEventInput, 0, 600)
+	for i := 0; i < 598; i++ {
+		leaseInputs = append(leaseInputs, LocalEventInput{
+			StreamID: "task:old-task",
+			Kind:     DurableLeaseEventKind,
+			Payload:  makeLeaseEventPayload(t, "old-task", "peer-a", 1, true, oldBase.Add(time.Duration(i)*time.Second)),
+		})
+	}
+	leaseInputs = append(leaseInputs,
+		LocalEventInput{
+			StreamID: "task:old-task",
+			Kind:     DurableLeaseEventKind,
+			Payload:  makeLeaseEventPayload(t, "old-task", "peer-b", 2, true, oldBase.Add(600*time.Second)),
+		},
+		LocalEventInput{
+			StreamID: "task:old-task",
+			Kind:     DurableLeaseEventKind,
+			Payload:  makeLeaseEventPayload(t, "old-task", "peer-b", 2, false, oldBase.Add(605*time.Second)),
+		},
+	)
+	oldLeaseEvs, err := logA.AppendLocalBatch(ctx, leaseInputs)
+	if err != nil {
+		t.Fatalf("AppendLocalBatch old leases: %v", err)
+	}
+	expectedWinnerID := oldLeaseEvs[len(oldLeaseEvs)-1].ID
+
+	// 3. Write 2 unknown-schema durable.lease events (must be retained untouched).
+	unknownInputs := []LocalEventInput{
+		{StreamID: "task:unknown-fmt", Kind: DurableLeaseEventKind, Payload: []byte(`{"futureFormat":1}`)},
+		{StreamID: "task:unknown-fmt", Kind: DurableLeaseEventKind, Payload: []byte(`{"futureFormat":2}`)},
+	}
+	if _, err := logA.AppendLocalBatch(ctx, unknownInputs); err != nil {
+		t.Fatalf("AppendLocalBatch unknown leases: %v", err)
+	}
+
+	// 4. Write 5 fresh durable.lease events near "now" (protected by MinAge).
+	nowWall := time.Now().UTC()
+	oldClkMu.Lock()
+	oldNow = nowWall.Add(-10 * time.Second)
+	oldClkMu.Unlock()
+	freshInputs := make([]LocalEventInput, 5)
+	for i := range freshInputs {
+		freshInputs[i] = LocalEventInput{
+			StreamID: "task:fresh-task",
+			Kind:     DurableLeaseEventKind,
+			Payload:  makeLeaseEventPayload(t, "fresh-task", "peer-a", 1, true, nowWall.Add(time.Duration(i)*time.Millisecond)),
+		}
+	}
+	if _, err := logA.AppendLocalBatch(ctx, freshInputs); err != nil {
+		t.Fatalf("AppendLocalBatch fresh leases: %v", err)
+	}
+
+	// Seed logB directly with ALL 600 historical oldLeaseEvs via raw insert to
+	// simulate an older un-compacted peer that still holds every historical heartbeat.
+	if err := seedRawEventsForTest(ctx, logB, oldLeaseEvs); err != nil {
+		t.Fatalf("seedRawEventsForTest logB: %v", err)
+	}
+
+	// 5. Run compaction with concurrent non-lease appends to validate race safety.
+	var appendWG sync.WaitGroup
+	appendWG.Add(1)
+	go func() {
+		defer appendWG.Done()
+		for i := 0; i < 15; i++ {
+			_, _ = logA.AppendLocal(ctx, "msg:concurrent", "msg.appended", []byte(fmt.Sprintf(`{"c":%d}`, i)))
+		}
+	}()
+
+	compactRep, err := logA.CompactDurableLeases(ctx, CompactDurableLeasesOptions{
+		MinAge:           5 * time.Minute,
+		Now:              nowWall,
+		Vacuum:           true,
+		VacuumMinDeleted: 100,
+	})
+	appendWG.Wait()
+	if err != nil {
+		t.Fatalf("CompactDurableLeases(MinAge=5m): %v", err)
+	}
+	if compactRep.EventsDeleted != 599 {
+		t.Fatalf("EventsDeleted = %d, want 599", compactRep.EventsDeleted)
+	}
+	if !compactRep.Vacuumed {
+		t.Fatalf("expected Vacuumed=true after deleting %d rows", compactRep.EventsDeleted)
+	}
+
+	// Verify task:old-task retained all 10 durable.step events + ONLY the 1 winning durable.lease.
+	oldTaskEvs, err := logA.QueryStream(ctx, "task:old-task", HLC{}, 0)
+	if err != nil {
+		t.Fatalf("QueryStream(task:old-task): %v", err)
+	}
+	var oldSteps, oldLeases int
+	var gotWinnerID [32]byte
+	for _, ev := range oldTaskEvs {
+		if verr := VerifyEvent(ev); verr != nil {
+			t.Fatalf("retained event %x failed VerifyEvent: %v", ev.ID[:4], verr)
+		}
+		switch ev.Kind {
+		case "durable.step":
+			oldSteps++
+		case DurableLeaseEventKind:
+			oldLeases++
+			gotWinnerID = ev.ID
+		}
+	}
+	if oldSteps != 10 || oldLeases != 1 || gotWinnerID != expectedWinnerID {
+		t.Fatalf("task:old-task after compact: steps=%d leases=%d winnerMatch=%v", oldSteps, oldLeases, gotWinnerID == expectedWinnerID)
+	}
+
+	// Fresh task events were protected by MinAge=5m.
+	freshEvs, err := logA.QueryStream(ctx, "task:fresh-task", HLC{}, 0)
+	if err != nil || len(freshEvs) != 5 {
+		t.Fatalf("expected 5 protected fresh lease events, got %d err=%v", len(freshEvs), err)
+	}
+	// Unknown-schema lease events were preserved untouched.
+	unkEvs, err := logA.QueryStream(ctx, "task:unknown-fmt", HLC{}, 0)
+	if err != nil || len(unkEvs) != 2 {
+		t.Fatalf("expected 2 unknown-format lease events retained, got %d err=%v", len(unkEvs), err)
+	}
+
+	// Compact with MinAge=0 compacts fresh-task down to 1 too.
+	rep2, err := logA.CompactDurableLeases(ctx, CompactDurableLeasesOptions{MinAge: 0})
+	if err != nil || rep2.EventsDeleted != 4 {
+		t.Fatalf("CompactDurableLeases(MinAge=0): rep=%+v err=%v", rep2, err)
+	}
+
+	// Verify ALL remaining events in logA pass VerifyEvent and match CountEvents / ListEventIDs.
+	allRemaining, err := logA.QueryAll(ctx, HLC{}, 0)
+	if err != nil {
+		t.Fatalf("QueryAll after compact+vacuum: %v", err)
+	}
+	for _, ev := range allRemaining {
+		if verr := VerifyEvent(ev); verr != nil {
+			t.Fatalf("event %x (%s/%s) failed VerifyEvent: %v", ev.ID[:4], ev.StreamID, ev.Kind, verr)
+		}
+	}
+	cnt, err := logA.CountEvents(ctx)
+	if err != nil || int(cnt) != len(allRemaining) {
+		t.Fatalf("CountEvents=%d != len(QueryAll)=%d (err=%v)", cnt, len(allRemaining), err)
+	}
+	ids, err := logA.ListEventIDs(ctx)
+	if err != nil || len(ids) != len(allRemaining) {
+		t.Fatalf("ListEventIDs=%d != len(QueryAll)=%d (err=%v)", len(ids), len(allRemaining), err)
+	}
+	// Verify prepared readDB GetEvent still works after VACUUM.
+	if gotEv, found, gerr := logA.GetEvent(ctx, nonLeaseEvs[0].ID); gerr != nil || !found || gotEv.ID != nonLeaseEvs[0].ID {
+		t.Fatalf("GetEvent after VACUUM failed: found=%v err=%v", found, gerr)
+	}
+
+	// 6. Reconcile compacted logA against un-compacted logB (600 old lease events):
+	// superseded lease events must NOT be resurrected into logA.
+	reconcileLogsPair := func(a, b *Log) (ReconcileStats, ReconcileStats) {
+		c1, c2 := net.Pipe()
+		defer c1.Close()
+		defer c2.Close()
+		rctx, rcancel := context.WithTimeout(ctx, 10*time.Second)
+		defer rcancel()
+		type res struct {
+			st  ReconcileStats
+			err error
+		}
+		ch := make(chan res, 1)
+		go func() {
+			st, rerr := b.Reconcile(rctx, c2, a.PeerID())
+			ch <- res{st: st, err: rerr}
+		}()
+		stA, errA := a.Reconcile(rctx, c1, b.PeerID())
+		resB := <-ch
+		if errA != nil || resB.err != nil {
+			t.Fatalf("Reconcile failed: errA=%v errB=%v", errA, resB.err)
+		}
+		return stA, resB.st
+	}
+
+	reconcileLogsPair(logA, logB)
+	afterSyncEvs, err := logA.QueryStream(ctx, "task:old-task", HLC{}, 0)
+	if err != nil {
+		t.Fatalf("QueryStream after sync: %v", err)
+	}
+	leaseCountAfterSync := 0
+	for _, ev := range afterSyncEvs {
+		if ev.Kind == DurableLeaseEventKind {
+			leaseCountAfterSync++
+		}
+	}
+	if leaseCountAfterSync != 1 {
+		t.Fatalf("superseded durable.lease events resurrected during reconcile: got %d, want 1", leaseCountAfterSync)
+	}
+
+	// 7. Once logB also compacts, both peers converge to identical fingerprints (0 sent, 0 received).
+	if _, err := logB.CompactDurableLeases(ctx, CompactDurableLeasesOptions{MinAge: 0}); err != nil {
+		t.Fatalf("logB.CompactDurableLeases: %v", err)
+	}
+	stA2, stB2 := reconcileLogsPair(logA, logB)
+	if stA2.Sent != 0 || stA2.Received != 0 || stB2.Sent != 0 || stB2.Received != 0 {
+		t.Fatalf("expected 0 delta after both peers compacted, got stA=%+v stB=%+v", stA2, stB2)
+	}
+}
+
+func seedRawEventsForTest(ctx context.Context, l *Log, events []Event) error {
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT OR IGNORE INTO events(event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	ids := make([][32]byte, 0, len(events))
+	for _, ev := range events {
+		res, execErr := stmt.ExecContext(ctx, ev.ID[:], ev.StreamID, ev.HLC.PhysicalMs, ev.HLC.Logical, ev.AuthorPeer[:], ev.Kind, ev.Payload, ev.Sig)
+		if execErr != nil {
+			return execErr
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			ids = append(ids, ev.ID)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if len(ids) > 0 {
+		l.eventCount.Add(int64(len(ids)))
+		l.idIdx.addBatch(ids)
+	}
+	return nil
 }
 
 func BenchmarkAppendLocalVsBatch(b *testing.B) {

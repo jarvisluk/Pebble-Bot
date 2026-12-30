@@ -52,11 +52,12 @@ type eventLogLeaseCursor struct {
 const maxEventLogLeaseCacheEntries = 1024
 
 type EventLogStepStore struct {
-	sink         EventLogSink
-	streamPrefix string
-	clock        func() time.Time
-	mu           sync.Mutex
-	leaseCache   map[string]eventLogLeaseCursor
+	sink          EventLogSink
+	streamPrefix  string
+	clock         func() time.Time
+	mu            sync.Mutex
+	leaseCache    map[string]eventLogLeaseCursor
+	localRenewals map[string]Lease
 }
 
 var _ StepLog = (*EventLogStepStore)(nil)
@@ -64,10 +65,11 @@ var _ LeaseFencer = (*EventLogStepStore)(nil)
 
 func NewEventLogStepStore(sink EventLogSink, opts ...EventLogOption) *EventLogStepStore {
 	s := &EventLogStepStore{
-		sink:         sink,
-		streamPrefix: DefaultEventLogStreamPrefix,
-		clock:        func() time.Time { return time.Now().UTC() },
-		leaseCache:   make(map[string]eventLogLeaseCursor),
+		sink:          sink,
+		streamPrefix:  DefaultEventLogStreamPrefix,
+		clock:         func() time.Time { return time.Now().UTC() },
+		leaseCache:    make(map[string]eventLogLeaseCursor),
+		localRenewals: make(map[string]Lease),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -120,7 +122,7 @@ func (s *EventLogStepStore) readLeaseUnlocked(ctx context.Context, taskID string
 			}
 		}
 		if len(entries) == 0 && totalLen == startIdx && hasCur {
-			return best, found, nil
+			return s.applyLocalRenewalLocked(taskID, best, found), found, nil
 		}
 		startIdx = 0
 	} else if tr, ok := s.sink.(eventLogTailReader); ok {
@@ -137,7 +139,7 @@ func (s *EventLogStepStore) readLeaseUnlocked(ctx context.Context, taskID string
 			}
 		}
 		if len(entries) == 0 && totalLen == startIdx && hasCur {
-			return best, found, nil
+			return s.applyLocalRenewalLocked(taskID, best, found), found, nil
 		}
 		startIdx = 0
 	} else {
@@ -194,7 +196,27 @@ func (s *EventLogStepStore) readLeaseUnlocked(ctx context.Context, taskID string
 		bestUp:  bestUp,
 		found:   found,
 	}
-	return best, found, nil
+	return s.applyLocalRenewalLocked(taskID, best, found), found, nil
+}
+
+func (s *EventLogStepStore) applyLocalRenewalLocked(taskID string, best Lease, found bool) Lease {
+	if !found || len(s.localRenewals) == 0 {
+		return best
+	}
+	lr, ok := s.localRenewals[taskID]
+	if !ok {
+		return best
+	}
+	if best.Active && lr.Epoch == best.Epoch && lr.OwnerPeer == best.OwnerPeer {
+		if lr.ExpiresAt.After(best.ExpiresAt) {
+			best.ExpiresAt = lr.ExpiresAt
+		}
+		return best
+	}
+	if best.Epoch > lr.Epoch || !best.Active || best.OwnerPeer != lr.OwnerPeer {
+		delete(s.localRenewals, taskID)
+	}
+	return best
 }
 func (s *EventLogStepStore) CurrentLease(ctx context.Context, taskID string) (Lease, bool, error) {
 	if taskID = strings.TrimSpace(taskID); taskID == "" {
@@ -241,6 +263,7 @@ func (s *EventLogStepStore) acquireLease(ctx context.Context, taskID, ownerPeer 
 	if err := s.sink.AppendEvent(ctx, s.streamID(taskID), EventLogKindLease, raw); err != nil {
 		return Lease{}, err
 	}
+	delete(s.localRenewals, taskID)
 	return lease, nil
 }
 func (s *EventLogStepStore) RenewLease(ctx context.Context, lease Lease, ttl time.Duration) (Lease, error) {
@@ -262,13 +285,16 @@ func (s *EventLogStepStore) RenewLease(ctx context.Context, lease Lease, ttl tim
 	renewed := cur
 	renewed.ExpiresAt = now.Add(ttl)
 	renewed.Active = true
-	raw, err := marshalLeaseEnvelopeFast(leaseEnvelope{Lease: renewed, UpdatedAt: now})
-	if err != nil {
-		return Lease{}, err
+	if s.localRenewals == nil {
+		s.localRenewals = make(map[string]Lease)
+	} else if len(s.localRenewals) >= maxEventLogLeaseCacheEntries {
+		for k, v := range s.localRenewals {
+			if !now.Before(v.ExpiresAt) {
+				delete(s.localRenewals, k)
+			}
+		}
 	}
-	if err := s.sink.AppendEvent(ctx, s.streamID(taskID), EventLogKindLease, raw); err != nil {
-		return Lease{}, err
-	}
+	s.localRenewals[taskID] = renewed
 	return renewed, nil
 }
 func (s *EventLogStepStore) ReleaseLease(ctx context.Context, lease Lease) error {
@@ -287,6 +313,7 @@ func (s *EventLogStepStore) ReleaseLease(ctx context.Context, lease Lease) error
 		return fmt.Errorf("%w: cannot release task %q epoch %d (current epoch %d)", ErrStaleLease, taskID, lease.Epoch, cur.Epoch)
 	}
 	if !cur.Active {
+		delete(s.localRenewals, taskID)
 		return nil
 	}
 	released := cur
@@ -295,7 +322,11 @@ func (s *EventLogStepStore) ReleaseLease(ctx context.Context, lease Lease) error
 	if err != nil {
 		return err
 	}
-	return s.sink.AppendEvent(ctx, s.streamID(taskID), EventLogKindLease, raw)
+	if err := s.sink.AppendEvent(ctx, s.streamID(taskID), EventLogKindLease, raw); err != nil {
+		return err
+	}
+	delete(s.localRenewals, taskID)
+	return nil
 }
 func (s *EventLogStepStore) AppendStep(ctx context.Context, record StepRecord) error {
 	if record.TaskID = strings.TrimSpace(record.TaskID); record.TaskID == "" {
@@ -444,8 +475,14 @@ func (m *MirroredStepLog) RenewLease(ctx context.Context, lease Lease, ttl time.
 	if err != nil {
 		return Lease{}, err
 	}
-	if err := m.mirrorLease(ctx, renewed); err != nil {
-		return renewed, err
+	// Volatile lease heartbeat renewals update the local durable_leases table
+	// in-place without writing immutable Ed25519 events to eventlog. Only real
+	// lease state transitions (Acquire, ForceAcquire/Epoch bump, Release) are
+	// mirrored to eventlog.
+	if renewed.Epoch != lease.Epoch || renewed.OwnerPeer != lease.OwnerPeer || renewed.Active != lease.Active {
+		if err := m.mirrorLease(ctx, renewed); err != nil {
+			return renewed, err
+		}
 	}
 	return renewed, nil
 }

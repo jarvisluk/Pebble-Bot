@@ -211,6 +211,7 @@ func (s *HTTPServer) attachMeshPeerLifecycleHooks(mn *mesh.Node) {
 					s.onMeshPeerConnected(ev.Peer, ev.RemoteAddr)
 				case mesh.PeerEventDisconnected:
 					s.peerPool().evictMeshPeer(ev.Peer)
+					s.onLiveSyncMeshPeerDisconnected(ev.Peer)
 					s.wakeFleetHeartbeat()
 				}
 			}
@@ -221,10 +222,13 @@ func (s *HTTPServer) onMeshPeerConnected(pid mesh.PeerID, remote net.Addr) {
 	if s == nil || s.hub == nil || pid.IsZero() {
 		return
 	}
+	s.hub.ResetProjectHandoffPeer(pid.String())
 	peerCfg, ok := s.findConfiguredPeerByMeshID(pid)
 	if !ok {
+		s.onLiveSyncMeshPeerConnected(pid, peerCfg, false)
 		return
 	}
+	s.hub.ResetProjectHandoffPeer(peerCfg.ID)
 	endpointChanged := false
 	if ua, isUDP := remote.(*net.UDPAddr); isUDP && ua != nil && ua.IP != nil && ua.Port > 0 && !ua.IP.IsUnspecified() {
 		if !ua.IP.IsLoopback() {
@@ -239,6 +243,7 @@ func (s *HTTPServer) onMeshPeerConnected(pid mesh.PeerID, remote net.Addr) {
 		s.wakeFleetHeartbeat()
 		s.triggerPeerReconnectSync(peerCfg)
 	}
+	s.onLiveSyncMeshPeerConnected(pid, peerCfg, true)
 }
 func addrSetsEqualIgnoreOrder(a, b []string) bool {
 	setA := make(map[string]struct{}, len(a))

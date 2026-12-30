@@ -254,6 +254,7 @@ CREATE TABLE IF NOT EXISTS events (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_events_hlc ON events(hlc_ms, hlc_seq, author_peer, event_id);
 CREATE INDEX IF NOT EXISTS idx_events_stream_hlc ON events(stream_id, hlc_ms, hlc_seq, author_peer, event_id);
+CREATE INDEX IF NOT EXISTS idx_events_durable_lease_stream ON events(stream_id, hlc_ms, hlc_seq, author_peer, event_id) WHERE kind = 'durable.lease';
 CREATE TABLE IF NOT EXISTS blobs (
   hash       BLOB PRIMARY KEY,
   mime       TEXT NOT NULL DEFAULT '',
@@ -429,6 +430,7 @@ type Log struct {
 	subMu          sync.RWMutex
 	nextID         uint64
 	subs           map[uint64]*subscriber
+	compactMu      sync.Mutex
 	closeMu        sync.Mutex
 	closed         bool
 	closedAtomic   atomic.Bool
@@ -940,6 +942,10 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 			}
 			newEvents = append(newEvents, ev)
 		}
+	}
+	newEvents, err = filterSupersededDurableLeasesTx(ctx, tx, newEvents)
+	if err != nil {
+		return nil, fmt.Errorf("filter superseded durable leases: %w", err)
 	}
 	bp := newBatchProjector(tx, false)
 	defer bp.Close()
