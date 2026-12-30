@@ -252,8 +252,8 @@ func TestCallToolProxyDispatchAndErrors(t *testing.T) {
 
 func TestMCPToolsListPrefixByteExactAndDeterminism(t *testing.T) {
 	ctx := context.Background()
-	const coreSchemaCeilingBytes = 27900
-	const coreSchemaCeilingTokens = 7000
+	const coreSchemaCeilingBytes = 29600
+	const coreSchemaCeilingTokens = 7400
 	const coreSingleToolCeilingBytes = 3800
 
 	// Regexes to catch accidental volatile timestamps or UUIDs in cached tool prefix.

@@ -142,111 +142,34 @@ func vaultToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "propose_vault_save",
-			"description": "Propose saving or rotating a credential in Pebble Vault via an interactive user confirmation card (zero plaintext in chat/card/logs). Available to all bots and sub-tasks; never writes silently. Automatically checks for existing Vault entries and highlights overwrites. After calling, stop calling tools and end this turn so you resume once the user approves or rejects.",
+			"description": "Propose saving/rotating a Pebble Vault credential via an interactive user confirmation card (zero plaintext in chat/card/logs; never writes silently; highlights overwrites). End turn after calling to resume on approval/rejection.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"title": map[string]any{
-						"type":        "string",
-						"description": "Human-readable credential title (e.g. 'OpenAI Production Key' or 'GitHub Work').",
-					},
-					"kind": map[string]any{
-						"type":        "string",
-						"enum":        []string{"website_login", "system_key", "ssh_key", "personal_info"},
-						"description": "Vault credential kind (use system_key with subkind=api_env for API keys/tokens).",
-					},
-					"subkind": map[string]any{
-						"type":        "string",
-						"enum":        []string{"api_env", "os_password"},
-						"description": "Subkind when kind=system_key (defaults to api_env).",
-					},
-					"reason": map[string]any{
-						"type":        "string",
-						"description": "Why this credential should be saved or updated (shown on the confirmation card).",
-					},
-					"source": map[string]any{
-						"type":        "string",
-						"description": "Where this credential came from (e.g. service name, script, or setup step).",
-					},
-					"targetItemId": map[string]any{
-						"type":        "string",
-						"description": "Optional existing Vault item ID (vlt_...) to explicitly rotate/overwrite.",
-					},
-					"targetNodeId": map[string]any{
-						"type":        "string",
-						"description": "Optional bound target node ID.",
-					},
-					"url": map[string]any{
-						"type":        "string",
-						"description": "Website login URL (for kind=website_login).",
-					},
-					"username": map[string]any{
-						"type":        "string",
-						"description": "Account username or email.",
-					},
-					"password": map[string]any{
-						"type":        "string",
-						"description": "Password secret (never echoed in chat or card).",
-					},
-					"env": map[string]any{
-						"type":                 "object",
-						"additionalProperties": map[string]any{"type": "string"},
-						"description":          "Environment variable KEY->VALUE map for kind=system_key (subkind=api_env).",
-					},
-					"envFile": map[string]any{
-						"type":        "string",
-						"description": "Optional local 0600 KEY=VALUE file path to read env secrets from instead of passing inline.",
-					},
-					"privateKey": map[string]any{
-						"type":        "string",
-						"description": "OpenSSH private key PEM content (for kind=ssh_key).",
-					},
-					"privateKeyFile": map[string]any{
-						"type":        "string",
-						"description": "Optional local 0600 private key file path to read instead of passing inline.",
-					},
-					"passphrase": map[string]any{
-						"type":        "string",
-						"description": "Optional SSH private key passphrase.",
-					},
-					"sshHost": map[string]any{
-						"type":        "string",
-						"description": "Optional default SSH host.",
-					},
-					"sshPort": map[string]any{
-						"type":        "integer",
-						"description": "Optional default SSH port (default 22).",
-					},
-					"totpSecret": map[string]any{
-						"type":        "string",
-						"description": "Optional Base32 TOTP secret or otpauth:// URI.",
-					},
-					"customFields": map[string]any{
-						"type":                 "object",
-						"additionalProperties": map[string]any{"type": "string"},
-						"description":          "Optional custom key-value fields.",
-					},
-					"note": map[string]any{
-						"type":        "string",
-						"description": "Optional encrypted note.",
-					},
-					"tags": map[string]any{
-						"type":        "array",
-						"items":       map[string]any{"type": "string"},
-						"description": "Optional Vault tags.",
-					},
-					"clientRequestId": map[string]any{
-						"type":        "string",
-						"description": "Optional idempotency key to avoid duplicate confirmation cards on retry.",
-					},
-					"wakeOnResolve": map[string]any{
-						"type":        "boolean",
-						"description": "Wake this bot/task when the user approves or rejects (default true).",
-					},
-					"ttlSec": map[string]any{
-						"type":        "integer",
-						"description": "Optional proposal expiry in seconds (60..3600, default 1800).",
-					},
+					"title":           map[string]any{"type": "string", "description": "Credential title."},
+					"kind":            map[string]any{"type": "string", "enum": []string{"website_login", "system_key", "ssh_key", "personal_info"}, "description": "Kind (system_key+api_env for API keys)."},
+					"subkind":         map[string]any{"type": "string", "enum": []string{"api_env", "os_password"}, "description": "For system_key (default api_env)."},
+					"reason":          map[string]any{"type": "string", "description": "Why to save/update (shown on card)."},
+					"source":          map[string]any{"type": "string", "description": "Origin service/step."},
+					"targetItemId":    map[string]any{"type": "string", "description": "Existing vlt_... ID to rotate/overwrite."},
+					"targetNodeId":    map[string]any{"type": "string", "description": "Bound target node ID."},
+					"url":             map[string]any{"type": "string", "description": "Login URL (website_login)."},
+					"username":        map[string]any{"type": "string", "description": "Username or email."},
+					"password":        map[string]any{"type": "string", "description": "Password secret."},
+					"env":             map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "KEY->VALUE env map (system_key/api_env)."},
+					"envFile":         map[string]any{"type": "string", "description": "Local 0600 KEY=VALUE file path."},
+					"privateKey":      map[string]any{"type": "string", "description": "OpenSSH private key PEM (ssh_key)."},
+					"privateKeyFile":  map[string]any{"type": "string", "description": "Local 0600 private key file path."},
+					"passphrase":      map[string]any{"type": "string", "description": "SSH key passphrase."},
+					"sshHost":         map[string]any{"type": "string", "description": "Default SSH host."},
+					"sshPort":         map[string]any{"type": "integer", "description": "SSH port (default 22)."},
+					"totpSecret":      map[string]any{"type": "string", "description": "Base32 TOTP secret or otpauth:// URI."},
+					"customFields":    map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Custom key-value fields."},
+					"note":            map[string]any{"type": "string", "description": "Encrypted note."},
+					"tags":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Vault tags."},
+					"clientRequestId": map[string]any{"type": "string", "description": "Idempotency key."},
+					"wakeOnResolve":   map[string]any{"type": "boolean", "description": "Wake on resolve (default true)."},
+					"ttlSec":          map[string]any{"type": "integer", "description": "Expiry seconds (60..3600, default 1800)."},
 				},
 				"required": []string{"title", "kind"},
 			},
