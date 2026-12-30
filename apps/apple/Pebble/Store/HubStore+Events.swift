@@ -839,9 +839,9 @@ extension HubStore {
             }()
             let rawTaskBody = task.status == "failed" ? plainPreview(task.error ?? "") : plainPreview(task.output ?? "")
             let finishedSummary: String? = rawTaskBody.isEmpty ? nil : (taskLabel.isEmpty ? rawTaskBody : "\(taskLabel): \(rawTaskBody)")
-            upsertBotTask(task, finishedSummary: finishedSummary); setTaskTool(task.id, nil); setTaskStreamText(task.id, nil)
+            upsertBotTask(task, finishedSummary: task.isCrossBotCollab ? nil : finishedSummary); setTaskTool(task.id, nil); setTaskStreamText(task.id, nil)
             let shouldNotifyFailed = task.status == "failed" && task.delivery != "receipt"
-            let shouldNotifySilentDone = task.status == "completed" && task.delivery == "silent"
+            let shouldNotifySilentDone = task.status == "completed" && task.delivery == "silent" && !task.isCrossBotCollab
             if (shouldNotifyFailed || shouldNotifySilentDone), !task.botId.isEmpty {
                 let botIdx = botIndex(for: task.botId) ?? -1
                 let botObj = botIdx >= 0 ? bots[botIdx] : nil
@@ -854,7 +854,7 @@ extension HubStore {
             pendingTaskChunks[taskId, default: ""] += chunk
             scheduleTaskChunkFlush()
         case let .taskToolUse(payload):
-            guard let taskId = payload.taskId, !taskId.isEmpty else { break }; let tool = payload.tool ?? ""; setTaskTool(taskId, tool); let bid = payload.botId ?? ""; if !bid.isEmpty { LiveActivityManager.shared.handleTaskToolUse(botId: bid, taskId: taskId, tool: tool) }
+            guard let taskId = payload.taskId, !taskId.isEmpty else { break }; let tool = payload.tool ?? ""; setTaskTool(taskId, tool); let bid = payload.botId ?? ""; let isCrossBot = tasksById[taskId]?.isCrossBotCollab == true; if !bid.isEmpty && !isCrossBot { LiveActivityManager.shared.handleTaskToolUse(botId: bid, taskId: taskId, tool: tool) }
             if let toolsList = payload.tools, !toolsList.isEmpty,
                var cached = tasksById[taskId],
                cached.tools != toolsList {

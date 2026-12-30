@@ -624,7 +624,8 @@ private fun stripTaskDisplayWrappers(raw: String): String {
 @Immutable @Serializable data class BotTask(
     val id: String, val botId: String, val kind: String, val title: String? = null, val prompt: String = "", val status: String = "queued", val deviceId: String? = null, val placement: TaskPlacementView? = null, val harness: String? = null, val model: String? = null, val permissionMode: String? = null, val permissionClamp: PermissionClampInfo? = null, val workdir: String? = null, val workspaceId: String? = null, val isolation: String? = null, val branch: String? = null, val worktreeBranch: String? = null, val baseRef: String? = null, val worktreePath: String? = null, val checkpointRef: String? = null, val delivery: String? = null, val dependsOn: List<String>? = null, val parentTaskId: String? = null, val rippleId: String? = null, val alias: String? = null, val role: String? = null, val groupName: String? = null, val lastReadSeq: Long? = null, val forkedFrom: String? = null, val routineId: String? = null, val routineName: String? = null, val trigger: String? = null, val slotKey: String? = null, val runtimeSessionId: String? = null, val output: String? = null, val liveText: String? = null, val error: String? = null, val tools: List<String>? = null, val durationMs: Double? = null, val costUsd: Double? = null, val inputTokens: Int? = null, val outputTokens: Int? = null, val createdAt: String? = null, val startedAt: String? = null, val finishedAt: String? = null, val injectedAt: String? = null, val lastProgressAt: String? = null, val currentAction: String? = null, val stalledAt: String? = null, val stallAlertCardId: String? = null, val recoveryState: String? = null, val recoverySummary: String? = null, val pendingSummary: Boolean = false, val supportsSteer: Boolean = false, val queued: Int? = null, val queueHeld: Boolean = false, val queuedItems: List<QueuedItem>? = null,
     val appliedMode: String? = null, val queueItemId: Long? = null, val deduplicated: Boolean? = null,
-    val lastContextTokens: Int? = null, val lastContextWindowTokens: Int? = null, val contextWindowTokens: Int? = null
+    val lastContextTokens: Int? = null, val lastContextWindowTokens: Int? = null, val contextWindowTokens: Int? = null,
+    val replyToBotId: String? = null, val replyDelivery: String? = null
 ) {
     val displayTitle: String
         get() {
@@ -636,6 +637,8 @@ private fun stripTaskDisplayWrappers(raw: String): String {
             val line = stripTaskDisplayWrappers(prompt).lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifEmpty { rawTitle.ifEmpty { id } }
             return if (line.length > 64) line.take(64) + "…" else line
         }
+    val isCrossBotCollab: Boolean
+        get() = !replyToBotId.isNullOrBlank()
     val isStalled: Boolean
         get() = status == "running" && !stalledAt.isNullOrBlank()
     val isPendingSummary: Boolean

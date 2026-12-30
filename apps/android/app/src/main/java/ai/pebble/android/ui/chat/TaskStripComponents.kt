@@ -32,10 +32,10 @@ private fun blockedSubBotPriority(task: BotTask): Int {
     }
 }
 internal fun blockedTasksForDock(tasks: List<BotTask>): List<BotTask> = tasks
-        .filter { isSubBotBlocked(it.status, it.stalledAt) }
+        .filter { !it.isCrossBotCollab && isSubBotBlocked(it.status, it.stalledAt) }
         .sortedWith(compareBy<BotTask> { blockedSubBotPriority(it) } .thenByDescending { it.stalledAt ?: it.startedAt ?: it.createdAt.orEmpty() })
 @Immutable internal data class SubBotHeaderSummary(val runningCount: Int, val blockedCount: Int) { val totalLiveCount: Int get() = runningCount + blockedCount }
-internal fun subBotHeaderSummary(tasks: List<BotTask>): SubBotHeaderSummary { var running = 0; var blocked = 0; for (tk in tasks) { if (isSubBotBlocked(tk.status, tk.stalledAt)) { blocked += 1 } else if (isSubBotRunning(tk.status)) { running += 1 } }; return SubBotHeaderSummary(runningCount = running, blockedCount = blocked) }; internal fun isRippleIdle(ripple: Ripple, tasks: List<BotTask>): Boolean { if (!ripple.isActive) return false; val linked = tasks.filter { it.rippleId == ripple.id }; val members = linked.ifEmpty { ripple.members.orEmpty() }; if (members.any { isSubBotLive(it.status, it.stalledAt) }) return false; if (linked.isEmpty() && (ripple.activeCount ?: 0) > 0) return false; return true }
+internal fun subBotHeaderSummary(tasks: List<BotTask>): SubBotHeaderSummary { var running = 0; var blocked = 0; for (tk in tasks) { if (tk.isCrossBotCollab) continue; if (isSubBotBlocked(tk.status, tk.stalledAt)) { blocked += 1 } else if (isSubBotRunning(tk.status)) { running += 1 } }; return SubBotHeaderSummary(runningCount = running, blockedCount = blocked) }; internal fun isRippleIdle(ripple: Ripple, tasks: List<BotTask>): Boolean { if (!ripple.isActive) return false; val linked = tasks.filter { it.rippleId == ripple.id }; val members = linked.ifEmpty { ripple.members.orEmpty() }; if (members.any { isSubBotLive(it.status, it.stalledAt) }) return false; if (linked.isEmpty() && (ripple.activeCount ?: 0) > 0) return false; return true }
 private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: String): TakeoverRequest? {
     if (task != null) {
         store.takeovers.firstOrNull { it.taskId == task.id }?.let { return it }
@@ -243,7 +243,7 @@ private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: Strin
     }
 }
 @Composable internal fun BotTasksBlock(store: PebbleStore, botId: String, onSelectTask: (BotTask) -> Unit, onError: (String) -> Unit) {
-    val p = LocalPalette.current; val scope = rememberCoroutineScope(); var filter by remember(botId) { mutableStateOf(TaskFilterKind.ALL) }; var showAll by remember(botId) { mutableStateOf(false) }; var loading by remember(botId) { mutableStateOf(false) }; val allTasks = store.tasks[botId].orEmpty(); val matching = when (filter) { TaskFilterKind.ALL -> allTasks; TaskFilterKind.WORKER -> allTasks.filter { it.kind == "worker" }; TaskFilterKind.ROUTINE -> allTasks.filter { it.kind == "routine" }; TaskFilterKind.DESKTOP -> allTasks.filter { it.kind == "desktop" } }; val filtered = if (showAll) matching else matching.take(6)
+    val p = LocalPalette.current; val scope = rememberCoroutineScope(); var filter by remember(botId) { mutableStateOf(TaskFilterKind.ALL) }; var showAll by remember(botId) { mutableStateOf(false) }; var loading by remember(botId) { mutableStateOf(false) }; val allTasks = store.tasks[botId].orEmpty().filterNot { it.isCrossBotCollab }; val matching = when (filter) { TaskFilterKind.ALL -> allTasks; TaskFilterKind.WORKER -> allTasks.filter { it.kind == "worker" }; TaskFilterKind.ROUTINE -> allTasks.filter { it.kind == "routine" }; TaskFilterKind.DESKTOP -> allTasks.filter { it.kind == "desktop" } }; val filtered = if (showAll) matching else matching.take(6)
     SectionHeader(
         title = store.t("tasksTitle"),
         trailing = {

@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { blockedTasksForDock, canSendToTask, effectiveTaskStatusKey, effectiveTaskStatusTone, findDesktopTargetMatch, findTaskTakeover, formatCloneAttributionLabel, formatTaskCurrentAction, formatTaskPlacement, formatTaskProgressAgo, isExtremeTakeoverReason, isRippleIdle, isSplitPlacementMode, isSubBotBlocked, isSubBotLive, isSubBotRunning, isTaskActive, isTaskPendingSummary, isTaskStalled, isTaskTerminal, isTaskWaiting, matchesTakeoverTarget, normalizeTakeoverTarget, resolveRemoteDeviceName, resolveTakeoverDeviceName, resolveTakeoverTarget, subBotComposerPlaceholder, subBotHeaderSummary, taskDisplayTitle, taskElapsedMs, taskRoutingModeKey, taskStatusTone, tasksForStageLauncher, upsertTaskList } from './tasks.ts'; import { translate } from './i18n.ts';
+import assert from 'node:assert/strict'; import test from 'node:test'; import { blockedTasksForDock, canSendToTask, effectiveTaskStatusKey, effectiveTaskStatusTone, findDesktopTargetMatch, findTaskTakeover, formatCloneAttributionLabel, formatTaskCurrentAction, formatTaskPlacement, formatTaskProgressAgo, isCrossBotTask, isExtremeTakeoverReason, isRippleIdle, isSplitPlacementMode, isSubBotBlocked, isSubBotLive, isSubBotRunning, isTaskActive, isTaskPendingSummary, isTaskStalled, isTaskTerminal, isTaskWaiting, matchesTakeoverTarget, normalizeTakeoverTarget, resolveRemoteDeviceName, resolveTakeoverDeviceName, resolveTakeoverTarget, subBotComposerPlaceholder, subBotHeaderSummary, taskDisplayTitle, taskElapsedMs, taskRoutingModeKey, taskStatusTone, tasksForStageLauncher, upsertTaskList } from './tasks.ts'; import { translate } from './i18n.ts';
 test('blockedTasksForDock surfaces only human-blocked sub-bots in priority order and drops terminal/running tasks immediately', () => {
   const list = [
     { id: 'done', botId: 'b1', kind: 'worker', prompt: 'p0', status: 'completed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:00:00Z', finishedAt: '2026-11-26T10:05:00Z' }, { id: 'failed', botId: 'b1', kind: 'worker', prompt: 'p1', status: 'failed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:01:00Z', finishedAt: '2026-11-26T10:02:00Z' }, { id: 'running', botId: 'b1', kind: 'worker', prompt: 'p2', status: 'running', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:02:00Z' },
@@ -111,4 +111,37 @@ test('normalizeTakeoverTarget rewrites local targets with originHostId and isExt
   assert.equal(isExtremeTakeoverReason('Line 1\nLine 2\nLine 3\nLine 4'), false);
   assert.equal(isExtremeTakeoverReason('Line 1\nLine 2\nLine 3\nLine 4\nLine 5'), true);
   assert.equal(isExtremeTakeoverReason('a'.repeat(261)), true);
+});
+test('isCrossBotTask excludes cross-bot collaboration tasks from sub-bot summary, dock, and stage launcher while keeping regular sub-tasks intact', () => {
+  assert.equal(isCrossBotTask(null), false);
+  assert.equal(isCrossBotTask(undefined), false);
+  assert.equal(isCrossBotTask({ replyToBotId: undefined }), false);
+  assert.equal(isCrossBotTask({ replyToBotId: '' }), false);
+  assert.equal(isCrossBotTask({ replyToBotId: '   ' }), false);
+  assert.equal(isCrossBotTask({ replyToBotId: 'coordinator' }), true);
+
+  const base = { botId: 'worker-bot', deviceId: 'local', delivery: 'silent', createdAt: '2026-12-30T10:00:00Z' };
+  const tasks = [
+    { ...base, id: 'cb_run', kind: 'worker', prompt: 'cross-bot run', status: 'running', replyToBotId: 'flint', replyDelivery: 'wake' },
+    { ...base, id: 'cb_blk', kind: 'worker', prompt: 'cross-bot blocked', status: 'waiting_approval', replyToBotId: 'flint', replyDelivery: 'record' },
+    { ...base, id: 'cb_done', kind: 'worker', prompt: 'cross-bot done', status: 'completed', replyToBotId: 'prism' },
+    { ...base, id: 'reg_worker', kind: 'worker', prompt: 'regular worker', status: 'running' },
+    { ...base, id: 'reg_desktop', kind: 'desktop', prompt: 'regular desktop', status: 'waiting_takeover' },
+    { ...base, id: 'reg_routine', kind: 'routine', prompt: 'nightly check', status: 'queued' },
+    { ...base, id: 'reg_ripple', kind: 'worker', rippleId: 'rpl_1', prompt: 'ripple worker', status: 'running' },
+    { ...base, id: 'reg_done', kind: 'worker', prompt: 'finished worker', status: 'completed' },
+  ];
+
+  assert.deepEqual(subBotHeaderSummary(tasks), { runningCount: 3, blockedCount: 1, totalLiveCount: 4 });
+  assert.deepEqual(blockedTasksForDock(tasks).map((x) => x.id), ['reg_desktop']);
+  assert.deepEqual(
+    tasksForStageLauncher(tasks, 8).map((x) => x.id),
+    ['reg_worker', 'reg_desktop', 'reg_routine', 'reg_ripple', 'reg_done']
+  );
+
+  // When only cross-bot tasks exist, all user-facing sub-bot views stay empty/zero.
+  const crossBotOnly = tasks.filter((x) => isCrossBotTask(x));
+  assert.deepEqual(subBotHeaderSummary(crossBotOnly), { runningCount: 0, blockedCount: 0, totalLiveCount: 0 });
+  assert.deepEqual(blockedTasksForDock(crossBotOnly), []);
+  assert.deepEqual(tasksForStageLauncher(crossBotOnly, 8), []);
 });

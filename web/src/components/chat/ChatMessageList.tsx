@@ -58,7 +58,7 @@ const QuestionCard = lazy(() =>
 const SecretRequestCard = lazy(() =>
   Promise.all([import('../SecretRequestCard'), ensureI18nNamespaces(['vault'])]).then(([m]) => ({ default: m.SecretRequestCard }))
 );
-import { isSubBotLive, isSubBotRunning } from '../../lib/tasks';
+import { isCrossBotTask, isSubBotLive, isSubBotRunning } from '../../lib/tasks';
 const loadLiveTurnCard = () => import('./LiveTurnCard').then((m) => ({ default: m.LiveTurnCard }));
 const LiveTurnCard = lazy(loadLiveTurnCard);
 import type { MessageContextMenuState } from './MessageContextMenu';
@@ -444,7 +444,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return set;
   }, [messages]);
   const trailingLiveTasks = useMemo(
-    () => tasks.filter((tk) => !tk.rippleId && isSubBotLive(tk.status) && !stageTaskIds.has(tk.id)),
+    () => tasks.filter((tk) => !tk.rippleId && !isCrossBotTask(tk) && isSubBotLive(tk.status) && !stageTaskIds.has(tk.id)),
     [tasks, stageTaskIds]
   );
   const userQueuedItems = useMemo(

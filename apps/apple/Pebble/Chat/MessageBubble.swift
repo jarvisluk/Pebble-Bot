@@ -630,31 +630,33 @@ struct MessageBubble: View {
                                 let liveCh = hub.taskLiveChannel(tid)
                                 let cardState = liveCh.cardState
                                 let liveTask = liveCh.latestTask ?? hub.task(for: tid, botId: targetBotId)
-                                let statusRaw = cardState?.status ?? (ref.subtitle ?? "completed")
-                                let vis = taskStatusVisual(statusRaw, stalled: liveTask?.isStalled == true, pendingSummary: liveTask?.isPendingSummary == true, palette: p)
-                                let label = (ref.title ?? "").isEmpty ? (cardState?.displayTitle ?? tid) : ref.title!
-                                let seed: String = {
-                                    if let st = cardState {
-                                        let key = (st.alias?.isEmpty == false ? st.alias! : st.id).trimmingCharacters(in: .whitespacesAndNewlines)
-                                        return st.botId.isEmpty ? key : "\(st.botId):\(key)"
-                                    }
-                                    return "\(targetBotId):\(tid)"
-                                }()
-                                Rectangle().fill(Color.primary.opacity(p.dark ? 0.10 : 0.08)).frame(height: 0.5)
-                                Button {
-                                    if let liveTask = liveCh.latestTask ?? hub.task(for: tid, botId: targetBotId) { router.openTask(botId: targetBotId, task: liveTask) } else { router.openStage(botId: targetBotId, ref: ref) }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        BotAvatar(id: seed, size: 16, color: parentBotColorHex(targetBotId, hub: hub), busy: isSubBotRunning(statusRaw), subBot: true)
-                                        Text(label).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
-                                        Text(taskStatusText(statusRaw, stalled: liveTask?.isStalled == true, pendingSummary: liveTask?.isPendingSummary == true, hub: hub)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                                        Spacer(minLength: 4)
-                                        HStack(spacing: 2) {
-                                            Text(hub.t("stageOpenAction"))
-                                            Image(systemName: "chevron.right").accessibilityHidden(true)
-                                        }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
-                                    }.padding(.vertical, 2).frame(maxWidth: .infinity, alignment: .leading).hubCompactPillHitTarget()
-                                }.buttonStyle(PressStyle()).accessibilityIdentifier("chat.message.taskFooter")
+                                if liveTask?.isCrossBotCollab != true {
+                                    let statusRaw = cardState?.status ?? (ref.subtitle ?? "completed")
+                                    let vis = taskStatusVisual(statusRaw, stalled: liveTask?.isStalled == true, pendingSummary: liveTask?.isPendingSummary == true, palette: p)
+                                    let label = (ref.title ?? "").isEmpty ? (cardState?.displayTitle ?? tid) : ref.title!
+                                    let seed: String = {
+                                        if let st = cardState {
+                                            let key = (st.alias?.isEmpty == false ? st.alias! : st.id).trimmingCharacters(in: .whitespacesAndNewlines)
+                                            return st.botId.isEmpty ? key : "\(st.botId):\(key)"
+                                        }
+                                        return "\(targetBotId):\(tid)"
+                                    }()
+                                    Rectangle().fill(Color.primary.opacity(p.dark ? 0.10 : 0.08)).frame(height: 0.5)
+                                    Button {
+                                        if let liveTask = liveCh.latestTask ?? hub.task(for: tid, botId: targetBotId) { router.openTask(botId: targetBotId, task: liveTask) } else { router.openStage(botId: targetBotId, ref: ref) }
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            BotAvatar(id: seed, size: 16, color: parentBotColorHex(targetBotId, hub: hub), busy: isSubBotRunning(statusRaw), subBot: true)
+                                            Text(label).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
+                                            Text(taskStatusText(statusRaw, stalled: liveTask?.isStalled == true, pendingSummary: liveTask?.isPendingSummary == true, hub: hub)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                            Spacer(minLength: 4)
+                                            HStack(spacing: 2) {
+                                                Text(hub.t("stageOpenAction"))
+                                                Image(systemName: "chevron.right").accessibilityHidden(true)
+                                            }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
+                                        }.padding(.vertical, 2).frame(maxWidth: .infinity, alignment: .leading).hubCompactPillHitTarget()
+                                    }.buttonStyle(PressStyle()).accessibilityIdentifier("chat.message.taskFooter")
+                                }
                             }
                         }.environment(\.messageActionCallbacks, actions)
                     }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.assistant")
@@ -721,8 +723,10 @@ struct MessageBubble: View {
             }
         case "stage":
             if let ref = msg.stage {
-                let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; let isSubBotRef = (ref.resolvedKind == .task && !(ref.taskId ?? "").isEmpty) || (ref.resolvedKind == .ripple && !(ref.rippleId ?? "").isEmpty)
-                if isSubBotRef && !hub.resolvedUIMode.chatFlag("subagents") {
+                let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
+                let isCrossBotStage = ref.resolvedKind == .task && !(ref.taskId ?? "").isEmpty && (hub.task(for: ref.taskId!, botId: targetBotId)?.isCrossBotCollab == true)
+                let isSubBotRef = (ref.resolvedKind == .task && !(ref.taskId ?? "").isEmpty) || (ref.resolvedKind == .ripple && !(ref.rippleId ?? "").isEmpty)
+                if isCrossBotStage || (isSubBotRef && !hub.resolvedUIMode.chatFlag("subagents")) {
                     EmptyView()
                 } else {
                     HStack {

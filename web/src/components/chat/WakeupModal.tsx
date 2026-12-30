@@ -3,7 +3,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { BotStatus, BotTask, DeferredWakeup, ResolvedLang, WakeupWaitTarget } from '../../types';
 import { createWakeup } from '../../lib/apiExtra';
 import { translate } from '../../lib/i18n';
-import { isTaskTerminal, subBotLabel } from '../../lib/tasks';
+import { isCrossBotTask, isTaskTerminal, subBotLabel } from '../../lib/tasks';
 
 export interface WakeupModalProps {
   open: boolean;
@@ -99,6 +99,7 @@ export const WakeupModal: React.FC<WakeupModalProps> = ({
       if (!Array.isArray(tasks)) continue;
       for (const tk of tasks) {
         if (!tk?.id || seenTaskIds.has(tk.id)) continue;
+        if (isCrossBotTask(tk)) continue;
         if (targetKind === 'task' && tk.id === targetId) continue;
         if (isTaskTerminal(tk.status)) continue;
         seenTaskIds.add(tk.id);

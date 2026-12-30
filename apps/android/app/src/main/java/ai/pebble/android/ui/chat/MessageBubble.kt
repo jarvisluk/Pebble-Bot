@@ -728,14 +728,17 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                             if (assistantFiles.isNotEmpty()) { MediaGrid(store = store, media = assistantFiles, hideImages = true, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = onOpenStageRef?.let { cb -> { m -> val displayName = m.name?.trim()?.takeIf { it.isNotEmpty() } ?: m.id; cb(StageRef(id = "media:${m.id}", kind = "file", title = displayName, subtitle = m.size?.takeIf { it > 0L }?.let { ai.pebble.android.data.formatByteSize(it, includeGb = false) }, path = displayName, url = m.url)) } }) }
                             if (!hasImages && metaText.isNotEmpty()) { Text(text = metaText, color = p.mute, fontSize = PebbleFont.secondary) }
                             if (taskStage != null) {
-                                val tid = taskStage.taskId.orEmpty(); val targetBotId = msg.botId.orEmpty().ifEmpty { botId }; val targetTasks = store.tasks[targetBotId]; val liveTask = remember(targetTasks, tid) { targetTasks?.firstOrNull { it.id == tid } }; val statusRaw = liveTask?.status ?: taskStage.subtitle.orEmpty().ifEmpty { "completed" }; val (fg, bg) = taskStatusColors(statusRaw, p, stalled = liveTask?.isStalled == true, pendingSummary = liveTask?.isPendingSummary == true); val label = taskStage.title.orEmpty().ifEmpty { liveTask?.displayTitle ?: tid }; androidx.compose.material3.HorizontalDivider(color = p.s2, thickness = 0.5.dp)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                        .clickable { onOpenStageRef?.invoke(taskStage) }
-                                        .padding(vertical = 6.dp).testTag("chat.message.taskFooter"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) { Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { ai.pebble.android.ui.theme.BotAvatar(id = liveTask?.let(::subBotAvatarSeed) ?: "$targetBotId:$tid", size = 18.dp, color = parentBotColorHex(targetBotId, store.bots), busy = isSubBotRunning(statusRaw), subBot = true); Text(text = label, color = p.text, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)); Surface(color = bg, shape = CircleShape) { Text(text = taskStatusText(statusRaw, store, stalled = liveTask?.isStalled == true, pendingSummary = liveTask?.isPendingSummary == true), color = fg, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) } }; Text(text = "${store.t("stageOpenAction")} ›", color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1) }
+                                val tid = taskStage.taskId.orEmpty(); val targetBotId = msg.botId.orEmpty().ifEmpty { botId }; val targetTasks = store.tasks[targetBotId]; val liveTask = remember(targetTasks, tid) { targetTasks?.firstOrNull { it.id == tid } }
+                                if (liveTask?.isCrossBotCollab != true) {
+                                    val statusRaw = liveTask?.status ?: taskStage.subtitle.orEmpty().ifEmpty { "completed" }; val (fg, bg) = taskStatusColors(statusRaw, p, stalled = liveTask?.isStalled == true, pendingSummary = liveTask?.isPendingSummary == true); val label = taskStage.title.orEmpty().ifEmpty { liveTask?.displayTitle ?: tid }; androidx.compose.material3.HorizontalDivider(color = p.s2, thickness = 0.5.dp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                            .clickable { onOpenStageRef?.invoke(taskStage) }
+                                            .padding(vertical = 6.dp).testTag("chat.message.taskFooter"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) { Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { ai.pebble.android.ui.theme.BotAvatar(id = liveTask?.let(::subBotAvatarSeed) ?: "$targetBotId:$tid", size = 18.dp, color = parentBotColorHex(targetBotId, store.bots), busy = isSubBotRunning(statusRaw), subBot = true); Text(text = label, color = p.text, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)); Surface(color = bg, shape = CircleShape) { Text(text = taskStatusText(statusRaw, store, stalled = liveTask?.isStalled == true, pendingSummary = liveTask?.isPendingSummary == true), color = fg, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) } }; Text(text = "${store.t("stageOpenAction")} ›", color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1) }
+                                }
                             }
                         }
                     }
@@ -830,9 +833,12 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
             val st = msg.stage
             if (st != null) {
                 val targetBotId = msg.botId.orEmpty().ifEmpty { botId }
+                val isCrossBotStage = st.resolvedKind == ai.pebble.android.data.StageKind.TASK &&
+                    !st.taskId.isNullOrBlank() &&
+                    store.tasks[targetBotId]?.firstOrNull { it.id == st.taskId }?.isCrossBotCollab == true
                 val isSubBotRef = (st.resolvedKind == ai.pebble.android.data.StageKind.TASK && !st.taskId.isNullOrBlank()) ||
                     (st.resolvedKind == ai.pebble.android.data.StageKind.RIPPLE && !st.rippleId.isNullOrBlank())
-                if (isSubBotRef && !store.resolvedUIMode.chatFlag("subagents")) return
+                if (isCrossBotStage || (isSubBotRef && !store.resolvedUIMode.chatFlag("subagents"))) return
                 Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) { if (isSubBotRef) { SubBotTimelineCard(store = store, botId = targetBotId, stageRef = st, inSidebar = inSidebar, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop) } else { StageJumpCard(store = store, ref = st, inSidebar = inSidebar, onOpen = { onOpenStageRef?.invoke(st) }) } }
             }
         }

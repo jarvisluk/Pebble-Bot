@@ -29,6 +29,7 @@ enum LiveActivityV2Tests {
         testToolSemanticStateE1ClassificationAndL10n()
         testTextCompactionAndRedundancyFiltering()
         testSubBotSnapshotsSortingColorAndOverflow()
+        testCrossBotCollabExcludedFromLiveActivityClones()
         testPlannerSingleAndMultiBotSubBotElevation()
         testContentStateSubBotCodableRoundTrip()
         testLiveActivityTokenRelayBufferingAndReconnectReplay()
@@ -184,6 +185,66 @@ enum LiveActivityV2Tests {
         expectEqual(res.displayed[2].statusText, "read_file push/types.go", "fallback last tool surfaced")
         for sub in res.displayed {
             expectTrue(sub.color != "#7aaa98", "sub-bot color contrasts with parent bot color")
+        }
+    }
+
+    private static func testCrossBotCollabExcludedFromLiveActivityClones() {
+        let collabJSON = """
+        {
+          "id": "tsk_cb_1",
+          "botId": "worker",
+          "kind": "worker",
+          "title": "Async collab",
+          "prompt": "Check logs",
+          "status": "running",
+          "replyToBotId": "flint",
+          "replyDelivery": "wake"
+        }
+        """
+        let blankCollabJSON = """
+        {
+          "id": "tsk_reg_1",
+          "botId": "worker",
+          "kind": "worker",
+          "prompt": "Regular subtask",
+          "status": "running",
+          "replyToBotId": "   "
+        }
+        """
+        do {
+            let collab = try JSONDecoder().decode(BotTask.self, from: Data(collabJSON.utf8))
+            expectEqual(collab.replyToBotId, "flint", "decoded replyToBotId")
+            expectEqual(collab.replyDelivery, "wake", "decoded replyDelivery")
+            expectTrue(collab.isCrossBotCollab, "non-blank replyToBotId marks cross-bot collab")
+            expectTrue(!LiveActivityCloneTracker.isActiveClone(collab), "running cross-bot task is not active clone")
+
+            var collabBlocked = collab
+            collabBlocked.id = "tsk_cb_2"
+            collabBlocked.status = "waiting_approval"
+            expectTrue(!LiveActivityCloneTracker.isActiveClone(collabBlocked), "blocked cross-bot task is not active clone")
+            expectTrue(!LiveActivityCloneTracker.isBlockedClone(collabBlocked), "blocked cross-bot task is not blocked clone")
+
+            let regular = try JSONDecoder().decode(BotTask.self, from: Data(blankCollabJSON.utf8))
+            expectTrue(!regular.isCrossBotCollab, "whitespace replyToBotId is treated as regular sub-task")
+            expectTrue(LiveActivityCloneTracker.isActiveClone(regular), "regular running sub-task remains active clone")
+
+            var regularBlocked = BotTask(id: "tsk_reg_2", botId: "worker", kind: "desktop", prompt: "Login", status: "waiting_takeover")
+            regularBlocked.alias = "desk"
+
+            let mixed = [collab, collabBlocked, regular, regularBlocked]
+            expectEqual(LiveActivityCloneTracker.activeCloneCount(in: mixed), 2, "activeCloneCount excludes cross-bot tasks")
+            expectEqual(LiveActivityCloneTracker.blockedCloneCount(in: mixed), 1, "blockedCloneCount excludes cross-bot tasks")
+
+            let snap = LiveActivityCloneTracker.buildSubBotSnapshots(tasks: mixed)
+            expectEqual(snap.totalActive, 2, "buildSubBotSnapshots totalActive excludes cross-bot tasks")
+            expectEqual(snap.blockedCount, 1, "buildSubBotSnapshots blockedCount excludes cross-bot tasks")
+            expectEqual(snap.displayed.map(\.taskId), ["tsk_reg_2", "tsk_reg_1"], "displayed sub-bots contain only regular sub-tasks")
+
+            let collabOnlySnap = LiveActivityCloneTracker.buildSubBotSnapshots(tasks: [collab, collabBlocked])
+            expectEqual(collabOnlySnap.totalActive, 0, "cross-bot only tasks produce zero active clones")
+            expectTrue(collabOnlySnap.displayed.isEmpty, "cross-bot only tasks produce empty displayed list")
+        } catch {
+            expectTrue(false, "BotTask cross-bot JSON decode failed: \(error)")
         }
     }
 

@@ -38,11 +38,11 @@ enum LiveActivityCloneTracker {
     ]
 
     static func isActiveClone(_ task: BotTask) -> Bool {
-        activeCloneStatuses.contains(task.status)
+        !task.isCrossBotCollab && activeCloneStatuses.contains(task.status)
     }
 
     static func isBlockedClone(_ task: BotTask) -> Bool {
-        blockedCloneStatuses.contains(task.status)
+        !task.isCrossBotCollab && blockedCloneStatuses.contains(task.status)
     }
 
     static func activeCloneCount(in tasks: [BotTask]) -> Int {

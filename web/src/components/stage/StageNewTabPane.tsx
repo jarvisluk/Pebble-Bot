@@ -11,6 +11,7 @@ import { fetchIntranetServices } from '../../lib/api';
 import { setIntranetPortHidden } from '../../lib/apiMesh'; import { translate } from '../../lib/i18n';
 import {
   formatTaskPlacement,
+  isCrossBotTask,
   isRippleActive,
   isTaskActive,
   resolveRemoteDeviceName,
@@ -94,10 +95,10 @@ export const StageNewTabPane: React.FC<StageNewTabPaneProps> = ({
       setTargetIn(browserDevices[0].target);
     }
   }, [browserDevices, targetIn]);
-  const orderedTasks = useMemo(
-    () => [...tasks.filter((tk) => isTaskActive(tk.status)), ...tasks.filter((tk) => !isTaskActive(tk.status))],
-    [tasks]
-  );
+  const orderedTasks = useMemo(() => {
+    const visible = tasks.filter((tk) => !isCrossBotTask(tk));
+    return [...visible.filter((tk) => isTaskActive(tk.status)), ...visible.filter((tk) => !isTaskActive(tk.status))];
+  }, [tasks]);
   const orderedRipples = useMemo(
     () => [...ripples.filter((rp) => isRippleActive(rp.status)), ...ripples.filter((rp) => !isRippleActive(rp.status))],
     [ripples]

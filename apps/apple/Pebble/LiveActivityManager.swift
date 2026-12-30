@@ -680,6 +680,13 @@ final class LiveActivityManager {
 
     func handleTaskToolUse(botId: String, taskId: String, tool: String) {
         guard !botId.isEmpty else { return }
+        if !taskId.isEmpty {
+            guard let activeList = botActiveTasks[botId], activeList.contains(where: { $0.id == taskId }) else {
+                return
+            }
+        }
+        let activeClones = botTaskCounts[botId] ?? 0
+        guard activeClones > 0 else { return }
         let cleanTool = tool.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanTool.isEmpty {
             botActiveCloneTools[botId] = cleanTool
@@ -690,8 +697,7 @@ final class LiveActivityManager {
             }
             botRecentTools[botId] = appendRecentTool(cleanTool, to: botRecentTools[botId] ?? [])
         }
-        let activeClones = botTaskCounts[botId] ?? 0
-        guard activitiesEnabled, activeClones > 0 else { return }
+        guard activitiesEnabled else { return }
         botSteps[botId] = (botSteps[botId] ?? 0) + 1
         scheduleBotSync(immediate: false)
     }
