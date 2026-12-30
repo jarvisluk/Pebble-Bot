@@ -689,6 +689,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		h.push.SetAlertDedupRelease(h.releaseMeshPushAlert)
 		h.push.SetDiagLogger(h.LogDiag)
 		h.push.SetBeforeDispatch(h.SyncMeshPushDevices)
+		h.push.SetOnTokenCleared(h.publishMeshPushTokenClear)
 	}
 	h.probeRunner = newHubProbeRunner(h)
 	if h.cacheProber = cachewindow.NewProber(h.probeRunner); h.memory != nil {
@@ -1620,23 +1621,29 @@ func (h *Hub) UpsertPushDevice(d state.PushDevice) error {
 	if h.store == nil {
 		return errors.New("state store unavailable")
 	}
-	if err := h.store.UpsertPushDevice(d); err != nil {
+	changed, err := h.store.UpsertPushDeviceChanged(d)
+	if err != nil {
 		return err
 	}
-	h.publishMeshPushDeviceUpsert(d)
+	if changed {
+		h.publishMeshPushDeviceUpsert(d)
+	}
 	return nil
 }
 func (h *Hub) SetPushActivityToken(deviceID, activityKey, token string) error {
 	if h.store == nil {
 		return errors.New("state store unavailable")
 	}
-	if err := h.store.SetPushActivityToken(deviceID, activityKey, token); err != nil {
+	changed, err := h.store.SetPushActivityTokenChanged(deviceID, activityKey, token)
+	if err != nil {
 		return err
 	}
 	if h.push != nil {
 		h.push.OnActivityTokenRegistered(deviceID, activityKey, token)
 	}
-	h.publishMeshPushActivityToken(deviceID, activityKey, token)
+	if changed {
+		h.publishMeshPushActivityToken(deviceID, activityKey, token)
+	}
 	return nil
 }
 func (h *Hub) DeletePushDevice(deviceID string) error {

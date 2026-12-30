@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"time"
 )
@@ -43,21 +44,30 @@ const pushDeviceUpsertSQL = `
 `
 
 func (s *Store) UpsertPushDevice(d PushDevice) error {
+	_, err := s.UpsertPushDeviceChanged(d)
+	return err
+}
+
+func (s *Store) UpsertPushDeviceChanged(d PushDevice) (bool, error) {
 	if s == nil || s.db == nil {
-		return nil
+		return false, nil
 	}
 	id := strings.TrimSpace(d.DeviceID)
 	if id == "" {
-		return errors.New("deviceId is required")
+		return false, errors.New("deviceId is required")
 	}
 	platform := strings.ToLower(strings.TrimSpace(d.Platform))
 	platform = cmp.Or(platform, "ios")
 	env := strings.ToLower(strings.TrimSpace(d.Env))
 	zzIf(env != "sandbox", func() { env = "production" })
 	bundleID, now := strings.TrimSpace(d.BundleID), formatFixedUTC(time.Now())
+
+	s.pushWriteMu.Lock()
+	defer s.pushWriteMu.Unlock()
+
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	row := tx.QueryRow(`SELECT `+pushDeviceSelectCols+` FROM push_devices WHERE device_id = ?`, id)
@@ -66,7 +76,7 @@ func (s *Store) UpsertPushDevice(d PushDevice) error {
 	if errors.Is(scanErr, sql.ErrNoRows) {
 		ok = false
 	} else if scanErr != nil {
-		return scanErr
+		return false, scanErr
 	}
 	var tokens map[string]string
 	if capHint := len(existing.ActivityTokens) + len(d.ActivityTokens); capHint > 0 {
@@ -93,11 +103,23 @@ func (s *Store) UpsertPushDevice(d PushDevice) error {
 	startToken := strings.TrimSpace(d.LiveActivityStartToken)
 	zzIf(startToken == "" && ok, func() { startToken = existing.LiveActivityStartToken })
 	zzIf(bundleID == "" && ok, func() { bundleID = existing.BundleID })
+
+	if ok &&
+		existing.Platform == platform &&
+		existing.Env == env &&
+		existing.BundleID == bundleID &&
+		existing.PushToken == pushToken &&
+		existing.LiveActivityStartToken == startToken &&
+		existing.Enabled == d.Enabled &&
+		maps.Equal(existing.ActivityTokens, tokens) {
+		return false, nil
+	}
+
 	tokensJSONStr := "{}"
 	if len(tokens) > 0 {
 		tokensJSON, err := json.Marshal(tokens)
 		if err != nil {
-			return err
+			return false, err
 		}
 		tokensJSONStr = string(tokensJSON)
 	}
@@ -105,15 +127,15 @@ func (s *Store) UpsertPushDevice(d PushDevice) error {
 	if _, err := tx.Exec(pushDeviceUpsertSQL,
 		id, platform, env, bundleID, pushToken, startToken, tokensJSONStr, enabledInt, now,
 	); err != nil {
-		return err
+		return false, err
 	}
 	s.pushDevicesDirty.Store(true)
 	if err := tx.Commit(); err != nil {
-		return err
+		return false, err
 	}
 	s.pushDevicesDirty.Store(true)
 	s.pushListCache.bump()
-	return nil
+	return true, nil
 }
 func (s *Store) loadPushDevicesSnapshot() (pushDevicesSnapshot, error) {
 	if snap, ver, hit := s.pushListCache.get(struct{}{}); hit {
@@ -165,49 +187,66 @@ func (s *Store) GetPushDevice(deviceID string) (PushDevice, bool, error) {
 	return clonePushDevice(d), true, nil
 }
 func (s *Store) SetPushActivityToken(deviceID, activityKey, token string) error {
+	_, err := s.SetPushActivityTokenChanged(deviceID, activityKey, token)
+	return err
+}
+
+func (s *Store) SetPushActivityTokenChanged(deviceID, activityKey, token string) (bool, error) {
 	if s == nil || s.db == nil {
-		return nil
+		return false, nil
 	}
 	id, key := strings.TrimSpace(deviceID), strings.TrimSpace(activityKey)
 	if id == "" || key == "" {
-		return errors.New("deviceId and activityKey are required")
+		return false, errors.New("deviceId and activityKey are required")
 	}
+
+	s.pushWriteMu.Lock()
+	defer s.pushWriteMu.Unlock()
+
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	row := tx.QueryRow(`SELECT `+pushDeviceSelectCols+` FROM push_devices WHERE device_id = ?`, id)
 	d, err := scanPushDevice(row)
 	if errors.Is(err, sql.ErrNoRows) {
-		return errors.New("push device not found")
+		return false, errors.New("push device not found")
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	zzIf(d.ActivityTokens == nil, func() { d.ActivityTokens = make(map[string]string) })
-	if tok := strings.TrimSpace(token); tok == "" {
+	tok := strings.TrimSpace(token)
+	cur, existed := d.ActivityTokens[key]
+	if tok == "" {
+		if !existed {
+			return false, nil
+		}
 		delete(d.ActivityTokens, key)
 	} else {
+		if existed && strings.TrimSpace(cur) == tok {
+			return false, nil
+		}
 		d.ActivityTokens[key] = tok
 	}
 	raw, err := json.Marshal(d.ActivityTokens)
 	if err != nil {
-		return err
+		return false, err
 	}
 	now := formatFixedUTC(time.Now())
 	if _, err := tx.Exec(`
 		UPDATE push_devices SET activity_tokens_json = ?, updated_at = ? WHERE device_id = ?
 	`, string(raw), now, id); err != nil {
-		return err
+		return false, err
 	}
 	s.pushDevicesDirty.Store(true)
 	if err := tx.Commit(); err != nil {
-		return err
+		return false, err
 	}
 	s.pushDevicesDirty.Store(true)
 	s.pushListCache.bump()
-	return nil
+	return true, nil
 }
 func (s *Store) UpsertPushDevicesBatch(devices []PushDevice) error {
 	if s == nil || s.db == nil || len(devices) == 0 {
@@ -348,83 +387,120 @@ func (s *Store) ListPushDevices() ([]PushDevice, error) {
 	}
 	return clonePushDevices(snap.list), nil
 }
+func (s *Store) ClearInvalidPushTokenCAS(deviceID, field, activityKey, expectedToken string) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, nil
+	}
+	id := strings.TrimSpace(deviceID)
+	expected := strings.TrimSpace(expectedToken)
+	if id == "" || expected == "" {
+		return false, nil
+	}
+	now := formatFixedUTC(time.Now())
+
+	s.pushWriteMu.Lock()
+	defer s.pushWriteMu.Unlock()
+
+	switch field {
+	case "push":
+		res, err := s.db.Exec(`UPDATE push_devices SET push_token = '', updated_at = ? WHERE device_id = ? AND push_token = ?`, now, id, expected)
+		if err != nil {
+			return false, err
+		}
+		n, _ := res.RowsAffected()
+		if n > 0 {
+			s.pushListCache.bump()
+			return true, nil
+		}
+		return false, nil
+	case "start":
+		res, err := s.db.Exec(`UPDATE push_devices SET live_activity_start_token = '', updated_at = ? WHERE device_id = ? AND live_activity_start_token = ?`, now, id, expected)
+		if err != nil {
+			return false, err
+		}
+		n, _ := res.RowsAffected()
+		if n > 0 {
+			s.pushListCache.bump()
+			return true, nil
+		}
+		return false, nil
+	case "activity":
+		key := strings.TrimSpace(activityKey)
+		if key == "" {
+			return false, nil
+		}
+		tx, err := s.db.Begin()
+		if err != nil {
+			return false, err
+		}
+		defer func() { _ = tx.Rollback() }()
+		row := tx.QueryRow(`SELECT `+pushDeviceSelectCols+` FROM push_devices WHERE device_id = ?`, id)
+		d, err := scanPushDevice(row)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if cur, ok := d.ActivityTokens[key]; !ok || strings.TrimSpace(cur) != expected {
+			return false, nil
+		}
+		delete(d.ActivityTokens, key)
+		raw, err := json.Marshal(d.ActivityTokens)
+		if err != nil {
+			return false, err
+		}
+		if _, err := tx.Exec(`
+			UPDATE push_devices SET activity_tokens_json = ?, updated_at = ? WHERE device_id = ?
+		`, string(raw), now, id); err != nil {
+			return false, err
+		}
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		s.pushListCache.bump()
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
 func (s *Store) ClearInvalidPushToken(deviceID, field, activityKey string, expectedToken ...string) error {
 	if s == nil || s.db == nil {
 		return nil
+	}
+	if len(expectedToken) > 0 {
+		_, err := s.ClearInvalidPushTokenCAS(deviceID, field, activityKey, expectedToken[0])
+		return err
 	}
 	id := strings.TrimSpace(deviceID)
 	if id == "" {
 		return nil
 	}
-	hasExpected, expected := len(expectedToken) > 0, ""
-	if hasExpected {
-		if expected = strings.TrimSpace(expectedToken[0]); expected == "" {
-			return nil
-		}
-	}
 	now := formatFixedUTC(time.Now())
 	switch field {
 	case "push":
-		var err error
-		if hasExpected {
-			_, err = s.db.Exec(`UPDATE push_devices SET push_token = '', updated_at = ? WHERE device_id = ? AND push_token = ?`, now, id, expected)
-		} else {
-			_, err = s.db.Exec(`UPDATE push_devices SET push_token = '', updated_at = ? WHERE device_id = ?`, now, id)
-		}
+		s.pushWriteMu.Lock()
+		_, err := s.db.Exec(`UPDATE push_devices SET push_token = '', updated_at = ? WHERE device_id = ?`, now, id)
 		if err == nil {
 			s.pushListCache.bump()
 		}
+		s.pushWriteMu.Unlock()
 		return err
 	case "start":
-		var err error
-		if hasExpected {
-			_, err = s.db.Exec(`UPDATE push_devices SET live_activity_start_token = '', updated_at = ? WHERE device_id = ? AND live_activity_start_token = ?`, now, id, expected)
-		} else {
-			_, err = s.db.Exec(`UPDATE push_devices SET live_activity_start_token = '', updated_at = ? WHERE device_id = ?`, now, id)
-		}
+		s.pushWriteMu.Lock()
+		_, err := s.db.Exec(`UPDATE push_devices SET live_activity_start_token = '', updated_at = ? WHERE device_id = ?`, now, id)
 		if err == nil {
 			s.pushListCache.bump()
 		}
+		s.pushWriteMu.Unlock()
 		return err
 	case "activity":
 		key := strings.TrimSpace(activityKey)
 		if key == "" {
 			return nil
 		}
-		if !hasExpected {
-			return s.SetPushActivityToken(id, key, "")
-		}
-		tx, err := s.db.Begin()
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback() }()
-		row := tx.QueryRow(`SELECT `+pushDeviceSelectCols+` FROM push_devices WHERE device_id = ?`, id)
-		d, err := scanPushDevice(row)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if cur, ok := d.ActivityTokens[key]; !ok || strings.TrimSpace(cur) != expected {
-			return nil
-		}
-		delete(d.ActivityTokens, key)
-		raw, err := json.Marshal(d.ActivityTokens)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`
-			UPDATE push_devices SET activity_tokens_json = ?, updated_at = ? WHERE device_id = ?
-		`, string(raw), now, id); err != nil {
-			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-		s.pushListCache.bump()
-		return nil
+		return s.SetPushActivityToken(id, key, "")
 	default:
 		return nil
 	}

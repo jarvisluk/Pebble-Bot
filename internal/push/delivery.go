@@ -580,6 +580,22 @@ func (m *Manager) effectiveAlertRetryBaseDelay() time.Duration {
 	return defaultAlertRetryBaseDelay
 }
 
+func (m *Manager) clearInvalidToken(deviceID, field, activityKey, expectedToken string) {
+	if m == nil || m.store == nil {
+		return
+	}
+	cleared, err := m.store.ClearInvalidPushTokenCAS(deviceID, field, activityKey, expectedToken)
+	if err != nil || !cleared {
+		return
+	}
+	m.mu.Lock()
+	cb := m.onTokenCleared
+	m.mu.Unlock()
+	if cb != nil {
+		cb(strings.TrimSpace(deviceID), strings.TrimSpace(field), strings.TrimSpace(activityKey), strings.TrimSpace(expectedToken))
+	}
+}
+
 func (m *Manager) sendAlertToDevice(parentCtx context.Context, d state.PushDevice, collapseID string, payload APNSPayload, kind, botID string) bool {
 	maxAttempts := m.effectiveAlertMaxAttempts()
 	sendTimeout := m.effectiveAlertSendTimeout()
@@ -623,7 +639,7 @@ func (m *Manager) sendAlertToDevice(parentCtx context.Context, d state.PushDevic
 		lastErr = err
 		if errors.Is(err, ErrInvalidToken) {
 			if parentCtx.Err() == nil {
-				_ = m.store.ClearInvalidPushToken(d.DeviceID, "push", "", d.PushToken)
+				m.clearInvalidToken(d.DeviceID, "push", "", d.PushToken)
 			}
 			log.Printf("[push] alert invalid token cleared kind=%s bot=%s device=%s platform=%s err=%v", kind, botID, d.DeviceID, d.Platform, err)
 			m.emitDiag("warn", "push", "push_alert_invalid_token", map[string]string{
@@ -759,7 +775,7 @@ func (m *Manager) sendSingleLiveActivity(parentCtx context.Context, d state.Push
 	cancel()
 	if err != nil {
 		if errors.Is(err, ErrInvalidToken) && parentCtx.Err() == nil {
-			_ = m.store.ClearInvalidPushToken(d.DeviceID, tokenField, activityKey, token)
+			m.clearInvalidToken(d.DeviceID, tokenField, activityKey, token)
 		}
 		if parentCtx.Err() == nil && !errors.Is(err, context.Canceled) {
 			log.Printf("[push] live activity send failed event=%s activity=%s bot=%s device=%s err=%v", sendEvent, activityKey, attrs.BotID, d.DeviceID, err)
@@ -820,7 +836,7 @@ func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttribu
 		if err := m.sendSingleLiveActivity(parentCtx, j.device, j.sendEvent, j.token, j.tokenField, activityKey, attrs, stateVal, apnsTS, j.dismissDate); errors.Is(err, ErrInvalidToken) && j.tokenField == "activity" && event == "start" && strings.TrimSpace(j.device.LiveActivityStartToken) != "" && parentCtx.Err() == nil {
 			_ = m.sendSingleLiveActivity(parentCtx, j.device, "start", j.device.LiveActivityStartToken, "start", activityKey, attrs, stateVal, apnsTS, 0)
 		}
-		zzIf(j.sendEvent == "end" && j.tokenField == "activity" && parentCtx.Err() == nil, func() { _ = m.store.ClearInvalidPushToken(j.device.DeviceID, "activity", activityKey, j.token) })
+		zzIf(j.sendEvent == "end" && j.tokenField == "activity" && parentCtx.Err() == nil, func() { m.clearInvalidToken(j.device.DeviceID, "activity", activityKey, j.token) })
 	}
 	if len(jobs) <= 1 {
 		for _, j := range jobs {

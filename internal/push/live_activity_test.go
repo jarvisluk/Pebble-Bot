@@ -460,3 +460,43 @@ func TestManagerLiveActivityMonotonicTimestampWithinSameSecond(t *testing.T) {
 		tbFailIf(t, timestamps[i] <= timestamps[i-1], "timestamps must be strictly increasing even within same wall-clock second: %v", timestamps)
 	}
 }
+
+func TestManagerLiveActivityBadDeviceTokenTriggersOnTokenClearedCallback(t *testing.T) {
+	t.Parallel()
+	store := tbVal(state.NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
+	defer store.Close()
+	tbMust(t, store.UpsertPushDevice(state.PushDevice{
+		DeviceID:               "iphone-la",
+		Platform:               "ios",
+		Env:                    "production",
+		BundleID:               "local.pebble.mobile",
+		LiveActivityStartToken: "start-ok",
+		Enabled:                true,
+	}))
+	tbMust(t, store.SetPushActivityToken("iphone-la", unifiedBotActivityKey, "dead-act-tok"))
+
+	sender := &selectiveErrorSender{failToken: "dead-act-tok", failErr: ErrInvalidToken}
+	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay = 0
+	mgr.idleEndDelay = 0
+	defer mgr.Close()
+
+	type clearedEvent struct {
+		deviceID, field, activityKey, expectedToken string
+	}
+	var mu sync.Mutex
+	var cleared []clearedEvent
+	mgr.SetOnTokenCleared(func(deviceID, field, activityKey, expectedToken string) {
+		mu.Lock()
+		cleared = append(cleared, clearedEvent{deviceID: deviceID, field: field, activityKey: activityKey, expectedToken: expectedToken})
+		mu.Unlock()
+	})
+
+	mgr.processEvent(rawEvent{Type: "bot_status", BotID: "alpha", Payload: map[string]any{"id": "alpha", "name": "Alpha", "busy": true}})
+
+	mu.Lock()
+	got := append([]clearedEvent(nil), cleared...)
+	mu.Unlock()
+	tbFailIf(t, len(got) != 1 || got[0].deviceID != "iphone-la" || got[0].field != "activity" || got[0].activityKey != unifiedBotActivityKey || got[0].expectedToken != "dead-act-tok",
+		"expected exactly 1 OnTokenCleared callback for dead Live Activity token, got %+v", got)
+}
