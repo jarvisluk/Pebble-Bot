@@ -146,13 +146,69 @@ func compareDurableLeaseCandidate(a, b durableLeaseCandidate) int {
 	return bytes.Compare(a.id[:], b.id[:])
 }
 
-// filterSupersededDurableLeasesTx collapses incoming durable.lease events in a
-// remote batch against both the batch itself and any existing winning
-// durable.lease event already stored in events. This prevents un-compacted or
-// older peers from re-inserting historical lease heartbeats during Negentropy
-// reconciliation while preserving every genuine epoch/owner/release transition
-// and leaving all other event kinds untouched.
-func filterSupersededDurableLeasesTx(ctx context.Context, tx *sql.Tx, events []Event) ([]Event, error) {
+func scanDurableLeaseWinnerRows(rows *sql.Rows) (durableLeaseCandidate, bool, error) {
+	var (
+		hasExisting    bool
+		existingWinner durableLeaseCandidate
+	)
+	for rows.Next() {
+		var (
+			idBytes, peerBytes, payload []byte
+			hlcMs, hlcSeq               int64
+		)
+		if serr := rows.Scan(&idBytes, &hlcMs, &hlcSeq, &peerBytes, &payload); serr != nil {
+			return durableLeaseCandidate{}, false, serr
+		}
+		if len(idBytes) != 32 || len(peerBytes) != 32 {
+			continue
+		}
+		var id, peer [32]byte
+		copy(id[:], idBytes)
+		copy(peer[:], peerBytes)
+		cand := parseDurableLeaseCandidate(id, hlcMs, uint32(hlcSeq), peer, payload)
+		if !cand.parsed {
+			continue
+		}
+		if !hasExisting || compareDurableLeaseCandidate(cand, existingWinner) > 0 {
+			existingWinner = cand
+			hasExisting = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return durableLeaseCandidate{}, false, err
+	}
+	return existingWinner, hasExisting, nil
+}
+
+func (l *Log) readLocalDurableLeaseWinner(ctx context.Context, streamID string) (durableLeaseCandidate, bool, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if l.readStmts.selectDurableLeaseByStr != nil {
+		rows, err = l.readStmts.selectDurableLeaseByStr.QueryContext(ctx, streamID, DurableLeaseEventKind)
+	} else {
+		rows, err = l.reader().QueryContext(ctx, `
+			SELECT event_id, hlc_ms, hlc_seq, author_peer, payload
+			FROM events
+			WHERE stream_id = ? AND kind = ?
+		`, streamID, DurableLeaseEventKind)
+	}
+	if err != nil {
+		return durableLeaseCandidate{}, false, err
+	}
+	defer rows.Close()
+	return scanDurableLeaseWinnerRows(rows)
+}
+
+// preFilterSupersededDurableLeases identifies incoming durable.lease events
+// that are already strictly superseded by a locally stored verified winner (or
+// by a newer winning lease in the same batch) BEFORE running full multi-core
+// Ed25519 verification. Superseded events still undergo cheap structural +
+// BLAKE2b content-ID checks so no forged event ID can enter the suppressed set;
+// all winning leases, unparseable leases, and non-lease events proceed to full
+// Ed25519 verification as usual.
+func (l *Log) preFilterSupersededDurableLeases(ctx context.Context, events []Event) ([]Event, [][32]byte, error) {
 	hasLease := false
 	for i := range events {
 		if events[i].Kind == DurableLeaseEventKind {
@@ -161,7 +217,95 @@ func filterSupersededDurableLeasesTx(ctx context.Context, tx *sql.Tx, events []E
 		}
 	}
 	if !hasLease {
-		return events, nil
+		return events, nil, nil
+	}
+
+	type streamBatchWin struct {
+		winnerIdx int
+		winner    durableLeaseCandidate
+	}
+	byStream := make(map[string]streamBatchWin)
+	parsedIdx := make(map[int]bool)
+
+	for i := range events {
+		ev := &events[i]
+		if ev.Kind != DurableLeaseEventKind {
+			continue
+		}
+		// Live duplicates already in events are not suppressed; let the normal
+		// verify + filterNew path handle them.
+		if exists, ready := l.idIdx.contains(ev.ID); ready && exists {
+			continue
+		}
+		cand := parseDurableLeaseCandidate(ev.ID, ev.HLC.PhysicalMs, ev.HLC.Logical, ev.AuthorPeer, ev.Payload)
+		if !cand.parsed {
+			continue
+		}
+		parsedIdx[i] = true
+		if cur, ok := byStream[ev.StreamID]; !ok || compareDurableLeaseCandidate(cand, cur.winner) > 0 {
+			byStream[ev.StreamID] = streamBatchWin{winnerIdx: i, winner: cand}
+		}
+	}
+	if len(byStream) == 0 {
+		return events, nil, nil
+	}
+
+	keepIdx := make(map[int]bool, len(byStream))
+	for streamID, win := range byStream {
+		existingWinner, hasExisting, err := l.readLocalDurableLeaseWinner(ctx, streamID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !hasExisting || compareDurableLeaseCandidate(win.winner, existingWinner) > 0 {
+			keepIdx[win.winnerIdx] = true
+		}
+	}
+
+	if len(keepIdx) == len(parsedIdx) {
+		// Nothing superseded in this batch.
+		return events, nil, nil
+	}
+
+	toVerify := make([]Event, 0, len(events)-(len(parsedIdx)-len(keepIdx)))
+	suppressed := make([][32]byte, 0, len(parsedIdx)-len(keepIdx))
+	seenSup := make(map[[32]byte]struct{}, len(parsedIdx)-len(keepIdx))
+	for i := range events {
+		if parsedIdx[i] && !keepIdx[i] {
+			if err := validateEventStructureAndID(events[i]); err != nil {
+				return nil, nil, fmt.Errorf("validate superseded lease %x: %w", events[i].ID[:4], err)
+			}
+			if _, dup := seenSup[events[i].ID]; !dup {
+				seenSup[events[i].ID] = struct{}{}
+				suppressed = append(suppressed, events[i].ID)
+			}
+			continue
+		}
+		toVerify = append(toVerify, events[i])
+	}
+	return toVerify, suppressed, nil
+}
+
+// filterSupersededDurableLeasesTx collapses incoming durable.lease events in a
+// remote batch against both the batch itself and any existing winning
+// durable.lease event already stored in events. This prevents un-compacted or
+// older peers from re-inserting historical lease heartbeats during Negentropy
+// reconciliation while preserving every genuine epoch/owner/release transition
+// and leaving all other event kinds untouched.
+func filterSupersededDurableLeasesTx(ctx context.Context, tx *sql.Tx, events []Event) ([]Event, error) {
+	out, _, err := filterSupersededDurableLeasesTxDetailed(ctx, tx, events)
+	return out, err
+}
+
+func filterSupersededDurableLeasesTxDetailed(ctx context.Context, tx *sql.Tx, events []Event) ([]Event, [][32]byte, error) {
+	hasLease := false
+	for i := range events {
+		if events[i].Kind == DurableLeaseEventKind {
+			hasLease = true
+			break
+		}
+	}
+	if !hasLease {
+		return events, nil, nil
 	}
 
 	type streamBatchWin struct {
@@ -186,7 +330,7 @@ func filterSupersededDurableLeasesTx(ctx context.Context, tx *sql.Tx, events []E
 		}
 	}
 	if len(byStream) == 0 {
-		return events, nil
+		return events, nil, nil
 	}
 
 	stmt, err := tx.PrepareContext(ctx, `
@@ -195,7 +339,7 @@ func filterSupersededDurableLeasesTx(ctx context.Context, tx *sql.Tx, events []E
 		WHERE stream_id = ? AND kind = ?
 	`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer stmt.Close()
 
@@ -203,40 +347,12 @@ func filterSupersededDurableLeasesTx(ctx context.Context, tx *sql.Tx, events []E
 	for streamID, win := range byStream {
 		rows, qerr := stmt.QueryContext(ctx, streamID, DurableLeaseEventKind)
 		if qerr != nil {
-			return nil, qerr
+			return nil, nil, qerr
 		}
-		var (
-			hasExisting    bool
-			existingWinner durableLeaseCandidate
-		)
-		for rows.Next() {
-			var (
-				idBytes, peerBytes, payload []byte
-				hlcMs, hlcSeq               int64
-			)
-			if serr := rows.Scan(&idBytes, &hlcMs, &hlcSeq, &peerBytes, &payload); serr != nil {
-				_ = rows.Close()
-				return nil, serr
-			}
-			if len(idBytes) != 32 || len(peerBytes) != 32 {
-				continue
-			}
-			var id, peer [32]byte
-			copy(id[:], idBytes)
-			copy(peer[:], peerBytes)
-			cand := parseDurableLeaseCandidate(id, hlcMs, uint32(hlcSeq), peer, payload)
-			if !cand.parsed {
-				continue
-			}
-			if !hasExisting || compareDurableLeaseCandidate(cand, existingWinner) > 0 {
-				existingWinner = cand
-				hasExisting = true
-			}
-		}
-		rerr := rows.Err()
+		existingWinner, hasExisting, rerr := scanDurableLeaseWinnerRows(rows)
 		_ = rows.Close()
 		if rerr != nil {
-			return nil, rerr
+			return nil, nil, rerr
 		}
 		if !hasExisting || compareDurableLeaseCandidate(win.winner, existingWinner) > 0 {
 			keepIdx[win.winnerIdx] = true
@@ -244,13 +360,15 @@ func filterSupersededDurableLeasesTx(ctx context.Context, tx *sql.Tx, events []E
 	}
 
 	out := make([]Event, 0, len(events))
+	var suppressed [][32]byte
 	for i := range events {
 		if parsedIdx[i] && !keepIdx[i] {
+			suppressed = append(suppressed, events[i].ID)
 			continue
 		}
 		out = append(out, events[i])
 	}
-	return out, nil
+	return out, suppressed, nil
 }
 
 // CompactDurableLeases safely removes historical superseded durable.lease

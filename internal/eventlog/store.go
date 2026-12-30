@@ -198,7 +198,7 @@ func signEventWithPeer(priv ed25519.PrivateKey, author [32]byte, streamID string
 	ev.Sig = ed25519.Sign(priv, sigIn[:])
 	return ev, nil
 }
-func VerifyEvent(ev Event) error {
+func validateEventStructureAndID(ev Event) error {
 	if strings.TrimSpace(ev.StreamID) == "" || strings.TrimSpace(ev.Kind) == "" {
 		return fmt.Errorf("%w: stream_id and kind must be non-empty", ErrInvalidEvent)
 	}
@@ -217,6 +217,12 @@ func VerifyEvent(ev Event) error {
 	}
 	if len(ev.Sig) != ed25519.SignatureSize {
 		return ErrInvalidSignature
+	}
+	return nil
+}
+func VerifyEvent(ev Event) error {
+	if err := validateEventStructureAndID(ev); err != nil {
+		return err
 	}
 	sigIn := eventSigInput(ev.ID)
 	if !ed25519.Verify(ed25519.PublicKey(ev.AuthorPeer[:]), sigIn[:], ev.Sig) {
@@ -294,6 +300,11 @@ CREATE TABLE IF NOT EXISTS project_conflicts (
 );
 CREATE INDEX IF NOT EXISTS idx_project_conflicts_project ON project_conflicts(project_id, resolved);
 CREATE INDEX IF NOT EXISTS idx_project_conflicts_resolved ON project_conflicts(resolved, project_id, conflict_id);
+CREATE TABLE IF NOT EXISTS reconcile_suppressed_ids (
+  peer_id  BLOB NOT NULL,
+  event_id BLOB NOT NULL,
+  PRIMARY KEY (peer_id, event_id)
+) WITHOUT ROWID;
 `
 
 type Option func(*openConfig)
@@ -353,6 +364,7 @@ type logReadStmts struct {
 	queryAllAfterHLCLim     *sql.Stmt
 	queryAllAfterPeer       *sql.Stmt
 	queryAllAfterPeerLim    *sql.Stmt
+	selectDurableLeaseByStr *sql.Stmt
 }
 
 const (
@@ -395,6 +407,7 @@ func (s *logReadStmts) init(rdb *sql.DB) {
 	s.queryAllAfterHLCLim = prep(sqlQueryAllAfterHLC + ` LIMIT ?`)
 	s.queryAllAfterPeer = prep(sqlQueryAllAfterPeer)
 	s.queryAllAfterPeerLim = prep(sqlQueryAllAfterPeer + ` LIMIT ?`)
+	s.selectDurableLeaseByStr = prep(`SELECT event_id, hlc_ms, hlc_seq, author_peer, payload FROM events WHERE stream_id = ? AND kind = ?`)
 }
 
 func (s *logReadStmts) close() {
@@ -408,6 +421,7 @@ func (s *logReadStmts) close() {
 		s.queryAll, s.queryAllLim,
 		s.queryAllAfterHLC, s.queryAllAfterHLCLim,
 		s.queryAllAfterPeer, s.queryAllAfterPeerLim,
+		s.selectDurableLeaseByStr,
 	} {
 		if st != nil {
 			_ = st.Close()
@@ -434,11 +448,15 @@ type Log struct {
 	closeMu        sync.Mutex
 	closed         bool
 	closedAtomic   atomic.Bool
-	eventCount      atomic.Int64
-	localAppendGen  atomic.Uint64
-	remoteIngestGen atomic.Uint64
-	idIdx           idIndex
-	entityCacheMu  sync.RWMutex
+	eventCount         atomic.Int64
+	localAppendGen     atomic.Uint64
+	remoteIngestGen    atomic.Uint64
+	ed25519VerifyCount atomic.Int64
+	idIdx              idIndex
+	suppressedMu       sync.Mutex
+	peerSuppressed     map[[32]byte]*peerSuppressedSet
+	hasSuppressedPeers atomic.Bool
+	entityCacheMu      sync.RWMutex
 	entityCacheGen uint64
 	entityByKey    map[entityKey]cachedEntityLookup
 	entityListLive map[string][]EntityState
@@ -817,6 +835,7 @@ func (l *Log) AppendLocalBatch(ctx context.Context, items []LocalEventInput) ([]
 			ids[i] = newlyInserted[i].ID
 		}
 		l.idIdx.addBatch(ids)
+		l.evictSuppressedIDsAllPeers(ids)
 		for _, ev := range newlyInserted {
 			l.notifySubscribers(ev)
 		}
@@ -898,25 +917,39 @@ func verifyEventsParallel(events []Event) error {
 	return nil
 }
 func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event, error) {
+	inserted, _, err := l.appendBatchReturningDetailed(ctx, events)
+	return inserted, err
+}
+func (l *Log) appendBatchReturningDetailed(ctx context.Context, events []Event) ([]Event, [][32]byte, error) {
 	if err := l.ensureOpen(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(events) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-	if err := verifyEventsParallel(events); err != nil {
-		return nil, err
+	toVerify, preSuppressed, err := l.preFilterSupersededDurableLeases(ctx, events)
+	if err != nil {
+		return nil, nil, fmt.Errorf("pre-filter superseded durable leases: %w", err)
 	}
-	candidates, usedIdx := l.idIdx.filterNew(events)
+	if len(toVerify) > 0 {
+		l.ed25519VerifyCount.Add(int64(len(toVerify)))
+		if err := verifyEventsParallel(toVerify); err != nil {
+			return nil, nil, err
+		}
+	}
+	if len(toVerify) == 0 {
+		return nil, preSuppressed, nil
+	}
+	candidates, usedIdx := l.idIdx.filterNew(toVerify)
 	if usedIdx && len(candidates) == 0 {
-		return nil, nil
+		return nil, preSuppressed, nil
 	}
 	if !usedIdx {
-		candidates = events
+		candidates = toVerify
 	}
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("begin event batch tx: %w", err)
+		return nil, nil, fmt.Errorf("begin event batch tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	insStmt, err := tx.PrepareContext(ctx, `
@@ -924,7 +957,7 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
-		return nil, fmt.Errorf("prepare event insert: %w", err)
+		return nil, nil, fmt.Errorf("prepare event insert: %w", err)
 	}
 	defer insStmt.Close()
 	var newEvents []Event
@@ -932,14 +965,14 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 		newEvents = make([]Event, 0, len(candidates))
 		for _, ev := range candidates {
 			if err := l.clock.ValidateDrift(ev.HLC); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			newEvents = append(newEvents, ev)
 		}
 	} else {
 		checkStmt, err := tx.PrepareContext(ctx, `SELECT 1 FROM events WHERE event_id = ? LIMIT 1`)
 		if err != nil {
-			return nil, fmt.Errorf("prepare duplicate check: %w", err)
+			return nil, nil, fmt.Errorf("prepare duplicate check: %w", err)
 		}
 		defer checkStmt.Close()
 		for _, ev := range candidates {
@@ -949,17 +982,18 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 				continue
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
-				return nil, fmt.Errorf("check duplicate event: %w", err)
+				return nil, nil, fmt.Errorf("check duplicate event: %w", err)
 			}
 			if err := l.clock.ValidateDrift(ev.HLC); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			newEvents = append(newEvents, ev)
 		}
 	}
-	newEvents, err = filterSupersededDurableLeasesTx(ctx, tx, newEvents)
+	var txSuppressed [][32]byte
+	newEvents, txSuppressed, err = filterSupersededDurableLeasesTxDetailed(ctx, tx, newEvents)
 	if err != nil {
-		return nil, fmt.Errorf("filter superseded durable leases: %w", err)
+		return nil, nil, fmt.Errorf("filter superseded durable leases: %w", err)
 	}
 	bp := newBatchProjector(tx, false)
 	defer bp.Close()
@@ -967,7 +1001,7 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 	anyProjected := false
 	for _, ev := range newEvents {
 		if _, err := l.clock.Observe(ev.HLC); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		payload := ev.Payload
 		if payload == nil {
@@ -975,18 +1009,18 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 		}
 		res, err := insStmt.ExecContext(ctx, ev.ID[:], ev.StreamID, ev.HLC.PhysicalMs, ev.HLC.Logical, ev.AuthorPeer[:], ev.Kind, payload, ev.Sig)
 		if err != nil {
-			return nil, fmt.Errorf("insert event: %w", err)
+			return nil, nil, fmt.Errorf("insert event: %w", err)
 		}
 		affected, err := res.RowsAffected()
 		if err != nil {
-			return nil, fmt.Errorf("event rows affected: %w", err)
+			return nil, nil, fmt.Errorf("event rows affected: %w", err)
 		}
 		if affected == 0 {
 			continue
 		}
 		projected, err := bp.project(ctx, ev)
 		if err != nil {
-			return nil, fmt.Errorf("project event %s: %w", ev.IDHex(), err)
+			return nil, nil, fmt.Errorf("project event %s: %w", ev.IDHex(), err)
 		}
 		if projected {
 			anyProjected = true
@@ -994,10 +1028,10 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 		newlyInserted = append(newlyInserted, ev)
 	}
 	if err := bp.flush(ctx); err != nil {
-		return nil, fmt.Errorf("flush event projections: %w", err)
+		return nil, nil, fmt.Errorf("flush event projections: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit event batch tx: %w", err)
+		return nil, nil, fmt.Errorf("commit event batch tx: %w", err)
 	}
 	if len(newlyInserted) > 0 {
 		if anyProjected {
@@ -1011,11 +1045,16 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 			ids[i] = newlyInserted[i].ID
 		}
 		l.idIdx.addBatch(ids)
+		l.evictSuppressedIDsAllPeers(ids)
 	}
 	for _, ev := range newlyInserted {
 		l.notifySubscribers(ev)
 	}
-	return newlyInserted, nil
+	suppressed := preSuppressed
+	if len(txSuppressed) > 0 {
+		suppressed = append(suppressed, txSuppressed...)
+	}
+	return newlyInserted, suppressed, nil
 }
 func (l *Log) insertEventDirect(ctx context.Context, ev Event, observeClock bool) (bool, error) {
 	if exists, ready := l.idIdx.contains(ev.ID); ready && exists {
@@ -1076,6 +1115,7 @@ func (l *Log) insertEventDirect(ctx context.Context, ev Event, observeClock bool
 	}
 	l.eventCount.Add(1)
 	l.idIdx.add(ev.ID)
+	l.evictSuppressedIDsAllPeers([][32]byte{ev.ID})
 	return true, nil
 }
 func scanEventRow(scanner interface{ Scan(...any) error }) (Event, error) {
