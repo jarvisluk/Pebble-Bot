@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.183] - 2026-12-30
+
+### Features
+- **chat**: align image preview gallery with Telegram across Web, Apple, and Android (`a6031fe55`)
+- **chat**: add cursor pagination, mesh read-sync, presence push suppression, and global search (`9702aa1a8`)
+- **ui**: exclude cross-bot collab tasks from sub-task views across Web, Apple, and Android (`9dc0bd9a3`)
+- **hub**: default cross-bot async wake, fix steer replies, exclude collab from subtask counts (`84f2ed794`)
+- **chat**: simplify user message bubble status subscripts across web, apple, and android (`6aaa9cb04`)
+
+### Bug Fixes
+- **apple**: resolve image gallery build errors and add contract tests (`bfdf07be2`)
+- **push**: sync CAS invalid push token clears across mesh and dedup identical upserts (`92500023a`)
+- **memory**: use ProjectID owner key for ScopeProject dismissal check in candidate promotion (`2ee6c165f`)
+- **hub**: pass resolved model to auto-compact cliff and window checks (`f1ff476a4`)
+- **memory**: guard project dream SUPERSEDE against dismissed items and pass DismissedHints (`82108d356`)
+- **state**: split SQLite schema init into tables, migrations, and indexes phases (`5246cd9ba`)
+- **apple**: default EquatableTimelineRow.showDeliveryStatus to true and test invalidation (`1b27140f7`)
+- **harness**: handle agy empty catalog transient errors and consolidate model resolution across harnesses (`2c81be037`)
+- **hub**: guard harness detector hooks with atomic.Pointer to eliminate data race (`70b90037c`)
+- **state**: move indexes on migrated columns out of schemaSQL (`5dd44654f`)
+- **vault**: sync pebble-kit@49f0794389f0 and enforce vault runtime lock in Hub (`6fe03ff39`)
+- **hub**: harden instance locking, CLI isolation, fenced task recovery, and update health confirmation (`2a05961fc`)
+- **hub**: make pebble status read-only and guard startup recovery against split-brain (`76921a165`)
+- **ci**: deflake Perf20261229b benchmark assertions and raise verify-apple timeout (`a637e72ad`)
+- **cache**: hydrate cache window observations and profiles from synced turn_telemetry (`f028ffebf`)
+- **scheduler**: clear stale errors on watch skip, guard isolated standby/timeouts, and enrich pi/agy diagnostics (`826fa14b2`)
+- **site**: dedupe compare FAQ analytics, persist language switch, and publish .well-known (`9bc1d8c2d`)
+
+### Performance
+- **android**: deduplicate gallery loads, evict distant caches, and avoid allocs in markdown image scan (`f6e10c361`)
+- **apple**: bound gallery caches, dedupe preload tasks, and fast-path markdown image extraction (`3f59e50ae`)
+- **web**: build chat image galleries lazily and coalesce lightbox gestures with rAF (`84e2ec6da`)
+- **network**: zero-alloc Linux proc net parsing and pool syncer gzip request buffers (`d55626777`)
+- **state**: isolate unread summary cache invalidation per bot and skip small bot filter maps (`b4b9998ad`)
+- **hub**: trim allocs in SearchMessages, badge count, and bot_read SSE (`68b014aff`)
+- **terminal**: add C++20 NEON/AVX2 SIMD ANSI sanitizer and bump pebble-kit@0614a3b (`c9299fed3`)
+- **web**: bound live-turn durable reply scan by anchor and memoize chat cards (20261230f) (`807ddbdfc`)
+- **intranet**: pool limited handshake reader, avoid ReadBytes/prefix allocs, fix ErrBufferFull alias bug (`ddd0a1dcd`)
+- **state**: batch-prefetch client_msg_id on import and coalesce dedup lookup (20261230f) (`7b5488444`)
+- **hub**: deduplicate context message queries and project context build in prepareTurnContext (20261230f) (`c6d78411e`)
+
+### Refactoring
+- **tasks**: unify three-stage stall detection, coordinator self-check, and 30m stop-loss (`74657f335`)
+- **mesh**: unify WS and Mesh peer capability discovery and worktree RPCs (`f700aa403`)
+- **sync**: short-circuit offline mesh live-sync and compact durable lease events (`fc4fcb47c`)
+- **tasks**: decouple mesh turn streams with reattach, add phase-aware stall watchdog, and consolidate task FSM (`4c0da78b6`)
+
+### Maintenance
+- **deps**: bump pebble-kit to 3dfbb18 (SIMD/DSP + mesh/desktop perf) (`b5a76d720`)
+- **deps**: bump pebble-kit to c40c1d5a21ba (fix FFmpeg stream deadlock) (`0a6fb6554`)
+- **deps**: bump pebble-kit to 2b9ddc2 (`04fc6c6c7`)
+- **ci**: fix quota SWR TempDir cleanup race and web perf benchmark flakiness (`ddca163a9`)
+- **site**: auto-sync static site versions to latest public GitHub Release (`7da3d8ac1`)
+- **browser**: move TestListLinuxProcFSProcesses to !windows build-tagged test file (`75ecf6262`)
+
 ## [v0.3.161] - 2026-12-29
 
 ### Features
