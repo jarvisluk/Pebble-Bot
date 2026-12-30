@@ -1357,6 +1357,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	partial := &TurnResult{BotID: bot.ID, SessionID: sessionID, Provider: initProv, Model: initModel}
 	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
 	timing := newTurnTimingTracker(started)
+	timing.setOnToolState(opts.OnToolState)
 	sessionOpenStart := time.Now()
 	modelArg, thinkingLevel := splitPiModelThinking(bot.Model)
 	if thinkingLevel == "" {
@@ -1819,13 +1820,14 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				}
 			case "tool_execution_start":
 				clearFirstRespTimer()
-				timing.onToolStart(evt.ToolCallID)
+				name := NormalizeToolDisplayName(evt.ToolName)
+				timing.onToolStartNamed(evt.ToolCallID, name)
 				steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 				openToolCount++
 				if len(texts) > 0 || streamedText {
 					needTextBreak = true
 				}
-				if name := NormalizeToolDisplayName(evt.ToolName); name != "" {
+				if name != "" {
 					partial.Tools = append(partial.Tools, name)
 					if opts.OnToolUse != nil {
 						opts.OnToolUse(name)
@@ -1833,6 +1835,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				}
 			case "tool_execution_update":
 				TouchTurnTimeout(ctx)
+				timing.onToolUpdate(NormalizeToolDisplayName(evt.ToolName))
 			case "tool_execution_end":
 				TouchTurnTimeout(ctx)
 				timing.onToolEnd(evt.ToolCallID)

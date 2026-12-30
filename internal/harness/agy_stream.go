@@ -155,6 +155,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 	partial := &TurnResult{BotID: bot.ID, SessionID: opts.SessionID, Provider: inferAgyProvider(bot.Model), Model: strings.TrimSpace(bot.Model)}
 	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
 	timing := newTurnTimingTracker(started)
+	timing.setOnToolState(opts.OnToolState)
 	var textTracker stepTextTracker
 	var lastStepIdx int
 	var lastStepID string
@@ -218,6 +219,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 				switch su.StepType {
 				case "agent_response":
 					if su.TextDelta != "" {
+						timing.closeAllOpenTools()
 						timing.markFirstEvent()
 						stepID := ""
 						if su.StepIndex > 0 {
@@ -235,7 +237,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 					textTracker.markBoundary()
 					if name := NormalizeToolDisplayName(su.ToolName); name != "" && !seenToolSteps[su.StepIndex] {
 						seenToolSteps[su.StepIndex] = true
-						timing.onToolStart("step-" + strconv.Itoa(su.StepIndex))
+						timing.onToolStartNamed("step-"+strconv.Itoa(su.StepIndex), name)
 						zzIf(opts.OnToolUse != nil, func() { opts.OnToolUse(name) })
 					}
 				}

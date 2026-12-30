@@ -108,6 +108,13 @@ func prepareTurnTimeout(ctx context.Context, opts RunOptions) (context.Context, 
 			origTool(toolName)
 		}
 	}
+	origToolState := opts.OnToolState
+	opts.OnToolState = func(openCount int, activeTool string) {
+		touch()
+		if origToolState != nil {
+			origToolState(openCount, activeTool)
+		}
+	}
 	origPlan := opts.OnPlan
 	opts.OnPlan = func(plan PlanProgress) {
 		touch()
@@ -322,11 +329,59 @@ type turnTimingTracker struct {
 	toolCalls     int
 	toolMs        int64
 	openTools     map[string]time.Time
+	openToolNames map[string]string
 	anonToolStart []time.Time
+	anonToolNames []string
+	onToolState   func(openCount int, activeTool string)
 }
 
 func newTurnTimingTracker(started time.Time) *turnTimingTracker {
 	return &turnTimingTracker{started: started}
+}
+
+func (t *turnTimingTracker) setOnToolState(fn func(openCount int, activeTool string)) {
+	if t == nil {
+		return
+	}
+	t.onToolState = fn
+}
+
+func (t *turnTimingTracker) openCount() int {
+	if t == nil {
+		return 0
+	}
+	return len(t.openTools) + len(t.anonToolStart)
+}
+
+func (t *turnTimingTracker) emitToolState(preferred string) {
+	if t == nil || t.onToolState == nil {
+		return
+	}
+	cnt := t.openCount()
+	active := strings.TrimSpace(preferred)
+	if cnt == 0 {
+		active = ""
+	} else if active == "" {
+		if n := len(t.anonToolNames); n > 0 {
+			active = t.anonToolNames[n-1]
+		}
+		if active == "" {
+			for _, name := range t.openToolNames {
+				if name != "" {
+					active = name
+					break
+				}
+			}
+		}
+	}
+	t.onToolState(cnt, active)
+}
+
+func (t *turnTimingTracker) onToolUpdate(name string) {
+	if t == nil {
+		return
+	}
+	t.emitToolState(name)
 }
 
 func (t *turnTimingTracker) markFirstEvent() {
@@ -344,12 +399,17 @@ func (t *turnTimingTracker) markFirstEvent() {
 }
 
 func (t *turnTimingTracker) onToolStart(id string) {
+	t.onToolStartNamed(id, "")
+}
+
+func (t *turnTimingTracker) onToolStartNamed(id, name string) {
 	if t == nil {
 		return
 	}
 	t.markFirstEvent()
 	t.toolCalls++
 	now := time.Now()
+	name = strings.TrimSpace(name)
 	if id = strings.TrimSpace(id); id != "" {
 		if t.openTools == nil {
 			t.openTools = make(map[string]time.Time)
@@ -357,9 +417,18 @@ func (t *turnTimingTracker) onToolStart(id string) {
 		if _, exists := t.openTools[id]; !exists {
 			t.openTools[id] = now
 		}
+		if name != "" {
+			if t.openToolNames == nil {
+				t.openToolNames = make(map[string]string)
+			}
+			t.openToolNames[id] = name
+		}
+		t.emitToolState(name)
 		return
 	}
 	t.anonToolStart = append(t.anonToolStart, now)
+	t.anonToolNames = append(t.anonToolNames, name)
+	t.emitToolState(name)
 }
 
 func (t *turnTimingTracker) onToolEnd(id string) {
@@ -370,19 +439,47 @@ func (t *turnTimingTracker) onToolEnd(id string) {
 	if id = strings.TrimSpace(id); id != "" {
 		if start, ok := t.openTools[id]; ok {
 			delete(t.openTools, id)
+			delete(t.openToolNames, id)
 			if ms := now.Sub(start).Milliseconds(); ms > 0 {
 				t.toolMs += ms
 			}
+			t.emitToolState("")
 		}
 		return
 	}
 	if n := len(t.anonToolStart); n > 0 {
 		start := t.anonToolStart[0]
 		t.anonToolStart = t.anonToolStart[1:]
+		if len(t.anonToolNames) > 0 {
+			t.anonToolNames = t.anonToolNames[1:]
+		}
+		if ms := now.Sub(start).Milliseconds(); ms > 0 {
+			t.toolMs += ms
+		}
+		t.emitToolState("")
+	}
+}
+
+func (t *turnTimingTracker) closeAllOpenTools() {
+	if t == nil || t.openCount() == 0 {
+		return
+	}
+	now := time.Now()
+	for id, start := range t.openTools {
+		delete(t.openTools, id)
+		delete(t.openToolNames, id)
 		if ms := now.Sub(start).Milliseconds(); ms > 0 {
 			t.toolMs += ms
 		}
 	}
+	for _, start := range t.anonToolStart {
+		if ms := now.Sub(start).Milliseconds(); ms > 0 {
+			t.toolMs += ms
+		}
+	}
+	t.anonToolStart = nil
+	t.anonToolNames = nil
+	t.emitToolState("")
 }
 
 func (t *turnTimingTracker) applyTo(ctx context.Context, res *TurnResult) {

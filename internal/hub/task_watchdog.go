@@ -15,10 +15,16 @@ import (
 
 const (
 	defaultTaskStallThreshold          = 10 * time.Minute
+	defaultTaskToolStallThreshold      = 30 * time.Minute
 	defaultTaskStallWatchdogTick       = 30 * time.Second
 	defaultTaskProgressPersistInterval = 15 * time.Second
 	defaultRemoteRecoveryGrace         = 15 * time.Second
 	defaultFencedOrphanGrace           = 30 * time.Second
+
+	taskPhaseThinking     = "thinking"
+	taskPhaseRunningTool  = "running_tool"
+	taskPhaseWaitingUser  = "waiting_user"
+	taskPhaseReconnecting = "reconnecting"
 
 	CardCodeTaskStalled         = "task_stalled"
 	CardCodeTaskRecoveryConfirm = "task_recovery_confirm"
@@ -156,74 +162,20 @@ func (h *Hub) maybeSettleFencedOrphanTask(tk state.BotTask, now time.Time) bool 
 		return false
 	}
 	const errMsg = "task runner fenced out without an active replacement runner"
-	var oldCardID string
-	h.tasksMu.Lock()
-	if h.activeTaskRunLocked(tk.ID) != nil {
-		delete(h.fencedTasks, tk.ID)
-		h.tasksMu.Unlock()
-		return false
-	}
-	latest, found, gErr := h.store.GetBotTaskFresh(tk.ID)
-	if gErr != nil || !found || !isFencedOrphanSettleableStatus(latest.Status) {
-		delete(h.fencedTasks, tk.ID)
-		h.tasksMu.Unlock()
-		return false
-	}
-	if latest.DispatchSeq != rec.observedSeq {
-		if latest.DispatchSeq > rec.observedSeq {
-			h.fencedTasks[tk.ID] = fencedTaskRecord{observedSeq: latest.DispatchSeq, fencedAt: now}
-		} else {
-			delete(h.fencedTasks, tk.ID)
-		}
-		h.tasksMu.Unlock()
-		return false
-	}
-	oldCardID = strings.TrimSpace(latest.StallAlertCardID)
-	latest.Status = state.TaskStatusFailed
-	latest.Error = errMsg
-	latest.StalledAt = ""
-	latest.StallAlertCardID = ""
-	latest.CurrentAction = ""
-	if latest.FinishedAt == "" {
-		latest.FinishedAt = now.UTC().Format(time.RFC3339Nano)
-	}
-	updated, uErr := h.store.UpdateBotTaskFenced(latest, rec.observedSeq)
-	delete(h.fencedTasks, tk.ID)
-	h.tasksMu.Unlock()
-	if uErr != nil || !updated {
-		if uErr == nil && !updated {
-			if cur2, ok2, _ := h.store.GetBotTaskFresh(tk.ID); ok2 && isFencedOrphanSettleableStatus(cur2.Status) && cur2.DispatchSeq > rec.observedSeq {
-				h.recordFencedTask(tk.ID, cur2.DispatchSeq)
-			}
-		}
-		return false
-	}
-	if oldCardID != "" {
-		h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusDismissed, "failed", "Failed", "Task ended after runner was fenced out")
-	}
-	_ = h.store.DeleteInFlightRunsByOwner(state.InFlightOwnerTask, latest.ID)
-	h.removeRemoteBridge(latest.ID)
-	h.CancelSecretsByTask(latest.ID)
-	h.cleanupTaskHarnessState(latest.ID)
-	_, _ = h.store.AppendBotTaskEvent(latest.ID, latest.BotID, state.TaskEventError, map[string]any{
-		"error":       errMsg,
-		"code":        "fenced_orphan",
-		"dispatchSeq": rec.observedSeq,
+	settled := h.settleTaskFailureFenced(&tk, taskFailureSettleOpts{
+		errMsg:             errMsg,
+		errCode:            "fenced_orphan",
+		cardSummary:        "Task ended after runner was fenced out",
+		dispatchSeq:        rec.observedSeq,
+		requireNoActiveRun: true,
+		clearInFlightRuns:  true,
+		notifyRippleFailed: true,
+		notifyWaiters:      true,
 	})
-	_, _ = h.store.AppendBotTaskEvent(latest.ID, latest.BotID, state.TaskEventStatus, map[string]any{
-		"status": state.TaskStatusFailed,
-		"error":  errMsg,
-	})
-	h.hydrateTaskLiveState(&latest)
-	h.broadcast(Event{Type: "task_completed", BotID: latest.BotID, Payload: latest})
-	if latest.RippleID != "" {
-		h.broadcastRippleUpdated(latest.RippleID)
-		h.notifyRippleWorkerFailed(latest, errMsg)
+	if settled {
+		log.Printf("[tasks] settled orphaned fenced task=%s dispatchSeq=%d", tk.ID, rec.observedSeq)
 	}
-	h.deliverTaskOutcomeOnce(nil, latest, 0, false)
-	h.notifyTaskWaiters(latest.ID)
-	log.Printf("[tasks] settled orphaned fenced task=%s dispatchSeq=%d", latest.ID, rec.observedSeq)
-	return true
+	return settled
 }
 
 // SetTaskStallWatchdogConfig overrides the stall detection threshold and poll interval (intended for tests).
@@ -234,6 +186,17 @@ func (h *Hub) SetTaskStallWatchdogConfig(threshold, tick time.Duration) {
 	h.tasksMu.Lock()
 	h.taskStallThreshold = threshold
 	h.taskStallTick = tick
+	h.tasksMu.Unlock()
+}
+
+// SetTaskToolStallThreshold overrides how long an actively executing tool call
+// may run silently before triggering a stall alert (intended for tests).
+func (h *Hub) SetTaskToolStallThreshold(threshold time.Duration) {
+	if h == nil {
+		return
+	}
+	h.tasksMu.Lock()
+	h.taskToolStallThreshold = threshold
 	h.tasksMu.Unlock()
 }
 
@@ -258,6 +221,23 @@ func (h *Hub) effectiveTaskStallThreshold() time.Duration {
 		return defaultTaskStallThreshold
 	}
 	return d
+}
+
+func (h *Hub) effectiveTaskToolStallThreshold() time.Duration {
+	if h == nil {
+		return defaultTaskToolStallThreshold
+	}
+	h.tasksMu.Lock()
+	toolD := h.taskToolStallThreshold
+	baseD := h.taskStallThreshold
+	h.tasksMu.Unlock()
+	if toolD > 0 {
+		return toolD
+	}
+	if baseD > 0 {
+		return baseD * 3
+	}
+	return defaultTaskToolStallThreshold
 }
 
 func (h *Hub) effectiveTaskStallTick() time.Duration {
@@ -336,18 +316,124 @@ func (r *activeTaskRun) progressSnapshot() (lastProgressAt, currentAction, stall
 	return lastProgressAt, currentAction, stalledAt, stallAlertCardID
 }
 
-func (r *activeTaskRun) stallCheckSnapshot() (lastProgressAt, stalledAt, snoozedUntil time.Time, currentAction, stallAlertCardID string) {
+func (r *activeTaskRun) recordToolState(now time.Time, openCount int, activeTool string, persistInterval time.Duration) (clearedStall bool, oldCardID string, shouldPersist bool, lastProgressStr, curAction, stalledAtStr, cardIDStr string) {
 	if r == nil {
-		return time.Time{}, time.Time{}, time.Time{}, "", ""
+		return false, "", false, "", "", "", ""
+	}
+	now = now.UTC()
+	if openCount < 0 {
+		openCount = 0
+	}
+	activeTool = strings.TrimSpace(activeTool)
+	r.mu.Lock()
+	r.openToolCount = openCount
+	r.lastHeartbeatAt = now
+	r.lastProgressAt = now
+	if openCount > 0 {
+		if activeTool != "" {
+			r.activeTool = activeTool
+			r.currentAction = activeTool
+		}
+		if !r.reconnecting {
+			r.phase = taskPhaseRunningTool
+		}
+	} else {
+		r.activeTool = ""
+		if !r.reconnecting {
+			r.phase = taskPhaseThinking
+		}
+	}
+	if !r.stalledAt.IsZero() {
+		clearedStall = true
+		r.stalledAt = time.Time{}
+		oldCardID = r.stallAlertCardID
+		r.stallAlertCardID = ""
+	}
+	if clearedStall || r.lastProgressPersist.IsZero() || now.Sub(r.lastProgressPersist) >= persistInterval {
+		shouldPersist = true
+		r.lastProgressPersist = now
+		lastProgressStr = r.lastProgressAt.Format(state.FixedWidthUTCFormat)
+		curAction = r.currentAction
+		if !clearedStall {
+			if !r.stalledAt.IsZero() {
+				stalledAtStr = r.stalledAt.UTC().Format(state.FixedWidthUTCFormat)
+			}
+			cardIDStr = r.stallAlertCardID
+		}
+	}
+	r.mu.Unlock()
+	return clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr
+}
+
+func (r *activeTaskRun) recordReconnectState(now time.Time, reconnecting bool, attempt int) (clearedStall bool, oldCardID, lastProgressStr, curAction string) {
+	if r == nil {
+		return false, "", "", ""
+	}
+	now = now.UTC()
+	r.mu.Lock()
+	r.reconnecting = reconnecting
+	r.lastHeartbeatAt = now
+	if reconnecting {
+		r.phase = taskPhaseReconnecting
+		if attempt < 1 {
+			attempt = 1
+		}
+		r.currentAction = fmt.Sprintf("reconnecting (%d)", attempt)
+	} else {
+		r.lastProgressAt = now
+		if r.openToolCount > 0 {
+			r.phase = taskPhaseRunningTool
+			if r.activeTool != "" {
+				r.currentAction = r.activeTool
+			}
+		} else {
+			r.phase = taskPhaseThinking
+			if strings.HasPrefix(r.currentAction, "reconnecting") {
+				r.currentAction = "working"
+			}
+		}
+		if !r.stalledAt.IsZero() {
+			clearedStall = true
+			r.stalledAt = time.Time{}
+			oldCardID = r.stallAlertCardID
+			r.stallAlertCardID = ""
+		}
+	}
+	r.lastProgressPersist = now
+	if !r.lastProgressAt.IsZero() {
+		lastProgressStr = r.lastProgressAt.Format(state.FixedWidthUTCFormat)
+	}
+	curAction = r.currentAction
+	r.mu.Unlock()
+	return clearedStall, oldCardID, lastProgressStr, curAction
+}
+
+func (r *activeTaskRun) recordHeartbeat(now time.Time) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.lastHeartbeatAt = now.UTC()
+	r.mu.Unlock()
+}
+
+func (r *activeTaskRun) stallCheckSnapshot() (lastProgressAt, lastHeartbeatAt, stalledAt, snoozedUntil time.Time, phase string, openToolCount int, reconnecting bool, currentAction, activeTool, stallAlertCardID string) {
+	if r == nil {
+		return time.Time{}, time.Time{}, time.Time{}, time.Time{}, "", 0, false, "", "", ""
 	}
 	r.mu.Lock()
 	lastProgressAt = r.lastProgressAt
+	lastHeartbeatAt = r.lastHeartbeatAt
 	stalledAt = r.stalledAt
 	snoozedUntil = r.stallSnoozedUntil
+	phase = r.phase
+	openToolCount = r.openToolCount
+	reconnecting = r.reconnecting
 	currentAction = r.currentAction
+	activeTool = r.activeTool
 	stallAlertCardID = r.stallAlertCardID
 	r.mu.Unlock()
-	return lastProgressAt, stalledAt, snoozedUntil, currentAction, stallAlertCardID
+	return lastProgressAt, lastHeartbeatAt, stalledAt, snoozedUntil, phase, openToolCount, reconnecting, currentAction, activeTool, stallAlertCardID
 }
 
 func (r *activeTaskRun) markStalled(now time.Time, cardID string) bool {
@@ -380,16 +466,7 @@ func (r *activeTaskRun) snoozeStall(now, snoozeUntil time.Time) string {
 	return oldCardID
 }
 
-func (h *Hub) recordTaskProgress(taskID, action string) {
-	if h == nil || strings.TrimSpace(taskID) == "" {
-		return
-	}
-	run := h.lookupTaskRun(taskID)
-	if run == nil {
-		return
-	}
-	now := h.now().UTC()
-	clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr := run.recordProgress(now, action, defaultTaskProgressPersistInterval)
+func (h *Hub) applyTaskProgressUpdate(taskID string, clearedStall bool, oldCardID string, shouldPersist bool, lastProgressStr, curAction, stalledAtStr, cardIDStr string) {
 	if !clearedStall && !shouldPersist {
 		return
 	}
@@ -414,6 +491,63 @@ func (h *Hub) recordTaskProgress(taskID, action string) {
 			}
 		}
 	}
+}
+
+func (h *Hub) recordTaskProgress(taskID, action string) {
+	if h == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	run := h.lookupTaskRun(taskID)
+	if run == nil {
+		return
+	}
+	now := h.now().UTC()
+	clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr := run.recordProgress(now, action, defaultTaskProgressPersistInterval)
+	h.applyTaskProgressUpdate(taskID, clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr)
+}
+
+func (h *Hub) recordTaskToolState(taskID string, openCount int, activeTool string) {
+	if h == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	run := h.lookupTaskRun(taskID)
+	if run == nil {
+		return
+	}
+	now := h.now().UTC()
+	clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr := run.recordToolState(now, openCount, activeTool, defaultTaskProgressPersistInterval)
+	h.applyTaskProgressUpdate(taskID, clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr)
+}
+
+func (h *Hub) recordTaskReconnectState(taskID string, reconnecting bool, attempt int) {
+	if h == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	run := h.lookupTaskRun(taskID)
+	if run == nil {
+		return
+	}
+	now := h.now().UTC()
+	clearedStall, oldCardID, lastProgressStr, curAction := run.recordReconnectState(now, reconnecting, attempt)
+	h.applyTaskProgressUpdate(taskID, clearedStall, oldCardID, true, lastProgressStr, curAction, "", "")
+}
+
+func (h *Hub) recordTaskHeartbeat(taskID string) {
+	if h == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	run := h.lookupTaskRun(taskID)
+	if run == nil {
+		return
+	}
+	run.recordHeartbeat(h.now().UTC())
+}
+
+func (h *Hub) effectiveStallThresholdForPhase(phase string, openToolCount int) time.Duration {
+	if phase == taskPhaseRunningTool && openToolCount > 0 {
+		return h.effectiveTaskToolStallThreshold()
+	}
+	return h.effectiveTaskStallThreshold()
 }
 
 func (h *Hub) startTaskStallWatchdog() {
@@ -475,19 +609,29 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 		}
 		var lastActivity time.Time
 		var curAction string
+		effectiveThreshold := threshold
 		if run != nil {
 			if run.isCancelled() || run.isFinishing() {
 				continue
 			}
-			lp, sa, snoozedUntil, act, _ := run.stallCheckSnapshot()
+			lp, _, sa, snoozedUntil, phase, openToolCount, reconnecting, act, activeTool, _ := run.stallCheckSnapshot()
 			if !sa.IsZero() {
 				continue
 			}
 			if !snoozedUntil.IsZero() && now.Before(snoozedUntil) {
 				continue
 			}
+			if reconnecting || phase == taskPhaseReconnecting {
+				// Remote stream reattach has its own bounded timeout window;
+				// do not emit misleading stall cards while actively reconnecting.
+				continue
+			}
+			effectiveThreshold = h.effectiveStallThresholdForPhase(phase, openToolCount)
 			lastActivity = lp
 			curAction = act
+			if curAction == "" && activeTool != "" {
+				curAction = activeTool
+			}
 		}
 		if lastActivity.IsZero() {
 			if ts, ok := parseTimestamp(tk.LastProgressAt); ok {
@@ -502,13 +646,13 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 			continue
 		}
 		silent := now.Sub(lastActivity)
-		if silent < threshold {
+		if silent < effectiveThreshold {
 			continue
 		}
 		if curAction == "" {
 			curAction = strings.TrimSpace(tk.CurrentAction)
 		}
-		h.flagTaskStalled(tk, run, now, silent, curAction)
+		h.flagTaskStalled(tk, run, now, silent, effectiveThreshold, curAction)
 	}
 }
 
@@ -532,7 +676,7 @@ func formatCompactSilentDuration(d time.Duration) string {
 	return fmt.Sprintf("%dh %dm", hrs, rem)
 }
 
-func (h *Hub) flagTaskStalled(tk state.BotTask, run *activeTaskRun, now time.Time, silent time.Duration, curAction string) {
+func (h *Hub) flagTaskStalled(tk state.BotTask, run *activeTaskRun, now time.Time, silent, threshold time.Duration, curAction string) {
 	if h == nil || h.store == nil {
 		return
 	}
@@ -542,10 +686,18 @@ func (h *Hub) flagTaskStalled(tk state.BotTask, run *activeTaskRun, now time.Tim
 		return
 	}
 	if run != nil {
-		lp, sa, snoozedUntil, _, _ := run.stallCheckSnapshot()
-		if !sa.IsZero() || (!snoozedUntil.IsZero() && now.Before(snoozedUntil)) || (!lp.IsZero() && now.Sub(lp) < h.effectiveTaskStallThreshold()) {
+		lp, _, sa, snoozedUntil, phase, openToolCount, reconnecting, _, _, _ := run.stallCheckSnapshot()
+		if reconnecting || phase == taskPhaseReconnecting {
 			return
 		}
+		effThreshold := h.effectiveStallThresholdForPhase(phase, openToolCount)
+		if !sa.IsZero() || (!snoozedUntil.IsZero() && now.Before(snoozedUntil)) || (!lp.IsZero() && now.Sub(lp) < effThreshold) {
+			return
+		}
+		threshold = effThreshold
+	}
+	if threshold <= 0 {
+		threshold = h.effectiveTaskStallThreshold()
 	}
 	stalledAtStr := now.UTC().Format(state.FixedWidthUTCFormat)
 	lastProgStr := latest.LastProgressAt
@@ -579,7 +731,7 @@ func (h *Hub) flagTaskStalled(tk state.BotTask, run *activeTaskRun, now time.Tim
 				Code:          CardCodeTaskStalled,
 				Badge:         "May be stalled",
 				Title:         "Sub-bot has no new progress",
-				Description:   "No new progress for over 10 minutes. The task is still running — choose whether to keep waiting, stop, or re-dispatch.",
+				Description:   fmt.Sprintf("No new progress for over %s. The task is still running — choose whether to keep waiting, stop, or re-dispatch.", formatCompactSilentDuration(threshold)),
 				Fields:        fields,
 				TaskID:        latest.ID,
 				WakeOnResolve: &wakeFalse,

@@ -763,6 +763,22 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 		if terminalTool {
 			a.timing.onToolEnd(u.ToolCallID)
 		}
+		if a.opts.OnToolState != nil {
+			activeTool := ""
+			if len(a.openTools) > 0 {
+				if !terminalTool && toolName != "" {
+					activeTool = toolName
+				} else {
+					for _, name := range a.openTools {
+						if strings.TrimSpace(name) != "" {
+							activeTool = name
+							break
+						}
+					}
+				}
+			}
+			a.opts.OnToolState(len(a.openTools), activeTool)
+		}
 	}
 }
 func isSilentSentinelText(text string) bool {

@@ -184,6 +184,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		tm.SessionOpenMs = p.lastSessionOpenMs
 	}
 	timing := newTurnTimingTracker(started)
+	timing.setOnToolState(opts.OnToolState)
 	var textTracker stepTextTracker
 	var fallbackMsg string
 	var tools []string
@@ -310,7 +311,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				case "userMessage", "user_message":
 					steerTracker.confirmConsumed(opts.OnSteerConsumed)
 				case "commandExecution":
-					timing.onToolStart(itemID)
+					timing.onToolStartNamed(itemID, "shell")
 					steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 					if itemID != "" {
 						openTools[itemID] = true
@@ -320,7 +321,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 						opts.OnToolUse("shell")
 					}
 				case "fileChange":
-					timing.onToolStart(itemID)
+					timing.onToolStartNamed(itemID, "file_change")
 					steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 					if itemID != "" {
 						openTools[itemID] = true
@@ -330,16 +331,16 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 						opts.OnToolUse("file_change")
 					}
 				case "mcpToolCall":
-					timing.onToolStart(itemID)
+					name := NormalizeToolDisplayName(pld.Item.Tool)
+					if name == "" {
+						name = "mcp"
+					}
+					timing.onToolStartNamed(itemID, name)
 					steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 					if itemID != "" {
 						openTools[itemID] = true
 					}
 					textTracker.markBoundary()
-					name := NormalizeToolDisplayName(pld.Item.Tool)
-					if name == "" {
-						name = "mcp"
-					}
 					if tools = append(tools, name); opts.OnToolUse != nil {
 						opts.OnToolUse(name)
 					}
@@ -347,6 +348,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			}
 		case "item/commandExecution/outputDelta", "item/fileChange/outputDelta":
 			TouchTurnTimeout(ctx)
+			timing.onToolUpdate("")
 		case "item/completed":
 			TouchTurnTimeout(ctx)
 			var pld struct {
@@ -838,6 +840,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	partial := &TurnResult{BotID: bot.ID, SessionID: opts.SessionID, Provider: codexProviderFromEnv(opts.ExtraEnv, bot.Env), Model: initModel}
 	ensureTurnTiming(partial).AcquireSpawnMs = spawnMs
 	timing := newTurnTimingTracker(started)
+	timing.setOnToolState(opts.OnToolState)
 	var lastText string
 	var texts, tools []string
 	seenToolIDs, usage := make(map[string]bool), Usage{InputIncludesCache: true}

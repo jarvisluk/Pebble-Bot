@@ -96,6 +96,7 @@ const (
 	CapNodeRemoteEnv          = "node.remote_env"
 	CapNodeRemoteSetup        = "node.remote_setup"
 	CapNodeConfigUpdate       = "node.config_update"
+	CapNodeMeshTurnReattach   = "node.mesh_turn_reattach"
 )
 
 const (
