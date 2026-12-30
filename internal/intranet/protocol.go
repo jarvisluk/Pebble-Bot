@@ -18,8 +18,48 @@ import (
 
 const ActionDial, ActionDiscover, ErrCodeIntranetDisabled, ErrCodePortBlocked, ErrCodePortUnreachable, ErrCodePortInUse, ErrCodeInvalidPort, ErrCodePeerRevoked, ErrCodePeerUntrusted, ErrCodePeerOffline, streamHandshakeTimeout, localDialTimeout = "dial", "discover", "peer_intranet_disabled", "intranet_port_blocked", "intranet_port_unreachable", "port_in_use", "invalid_port", "device_revoked", "peer_untrusted", "peer_offline", 5 * time.Second, 2500 * time.Millisecond
 
+type pooledHandshakeReader struct {
+	br *bufio.Reader
+	lr io.LimitedReader
+}
+
+func (p *pooledHandshakeReader) reset(r io.Reader) {
+	p.lr.R = nil
+	p.lr.N = 0
+	p.br.Reset(r)
+}
+
+func (p *pooledHandshakeReader) resetLimited(r io.Reader, n int64) {
+	p.lr.R = r
+	p.lr.N = n
+	p.br.Reset(&p.lr)
+}
+
+func (p *pooledHandshakeReader) release() {
+	p.lr.R = nil
+	p.lr.N = 0
+	p.br.Reset(nil)
+	handshakeReaderPool.Put(p)
+}
+
+func readHandshakeLine(br *bufio.Reader) ([]byte, error) {
+	line, err := br.ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
+		head := make([]byte, len(line))
+		copy(head, line)
+		var rest []byte
+		rest, err = br.ReadBytes('\n')
+		if err == nil {
+			line = append(head, rest...)
+		}
+	}
+	return line, err
+}
+
 var (
-	handshakeReaderPool = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 4096) }}
+	handshakeReaderPool = sync.Pool{New: func() any {
+		return &pooledHandshakeReader{br: bufio.NewReaderSize(nil, 4096)}
+	}}
 	streamRespEncPool   = sync.Pool{New: func() any {
 		var s streamRespEncoder
 		s.buf.Grow(256)
@@ -169,25 +209,18 @@ func (s *MeshServer) HandleStream(ctx context.Context, peer mesh.PeerID, stream 
 	if d, ok := stream.(interface{ SetReadDeadline(time.Time) error }); ok {
 		_ = d.SetReadDeadline(time.Now().Add(streamHandshakeTimeout))
 	}
-	br := handshakeReaderPool.Get().(*bufio.Reader)
-	br.Reset(io.LimitReader(stream, 4096))
+	pr := handshakeReaderPool.Get().(*pooledHandshakeReader)
+	pr.resetLimited(stream, 4096)
+	br := pr.br
 	brReturned := false
 	releaseBR := func() {
 		if !brReturned {
 			brReturned = true
-			br.Reset(nil)
-			handshakeReaderPool.Put(br)
+			pr.release()
 		}
 	}
 	defer releaseBR()
-	line, err := br.ReadSlice('\n')
-	if errors.Is(err, bufio.ErrBufferFull) {
-		var rest []byte
-		rest, err = br.ReadBytes('\n')
-		if err == nil {
-			line = append(append([]byte(nil), line...), rest...)
-		}
-	}
+	line, err := readHandshakeLine(br)
 	if err != nil {
 		return
 	}
@@ -249,10 +282,10 @@ func (s *MeshServer) HandleStream(ctx context.Context, peer mesh.PeerID, stream 
 			s.mu.Unlock()
 		}()
 		if buffered := br.Buffered(); buffered > 0 {
-			rest := make([]byte, buffered)
-			if n, _ := br.Read(rest); n > 0 {
+			if rest, _ := br.Peek(buffered); len(rest) > 0 {
+				_, werr := upstream.Write(rest)
 				releaseBR()
-				if _, werr := upstream.Write(rest[:n]); werr != nil {
+				if werr != nil {
 					return
 				}
 			}
@@ -289,19 +322,20 @@ func DiscoverPeerServices(ctx context.Context, node *mesh.Node, peer mesh.PeerID
 	}
 	defer func() { _ = st.Close() }()
 	_, writeErr := st.Write(discoverReqLine)
-	br := handshakeReaderPool.Get().(*bufio.Reader)
-	br.Reset(io.LimitReader(st, 256*1024))
-	line, readErr := br.ReadBytes('\n')
-	br.Reset(nil)
-	handshakeReaderPool.Put(br)
+	pr := handshakeReaderPool.Get().(*pooledHandshakeReader)
+	pr.resetLimited(st, 256*1024)
+	line, readErr := readHandshakeLine(pr.br)
 	if readErr != nil {
+		pr.release()
 		if writeErr != nil {
 			return nil, writeErr
 		}
 		return nil, readErr
 	}
 	var resp StreamResponse
-	if err := json.Unmarshal(line, &resp); err != nil {
+	err = json.Unmarshal(line, &resp)
+	pr.release()
+	if err != nil {
 		if writeErr != nil {
 			return nil, writeErr
 		}
@@ -333,13 +367,11 @@ func DialPeerPort(ctx context.Context, node *mesh.Node, peer mesh.PeerID, port i
 	reqBytes = strconv.AppendInt(reqBytes, int64(port), 10)
 	reqBytes = append(reqBytes, "}\n"...)
 	_, writeErr := st.Write(reqBytes)
-	br := handshakeReaderPool.Get().(*bufio.Reader)
-	br.Reset(st)
-	releaseBR := func() {
-		br.Reset(nil)
-		handshakeReaderPool.Put(br)
-	}
-	line, readErr := br.ReadBytes('\n')
+	pr := handshakeReaderPool.Get().(*pooledHandshakeReader)
+	pr.reset(st)
+	br := pr.br
+	releaseBR := pr.release
+	line, readErr := readHandshakeLine(br)
 	if readErr != nil {
 		releaseBR()
 		_ = st.Close()
