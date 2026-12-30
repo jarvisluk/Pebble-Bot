@@ -350,7 +350,7 @@ fi
 
 go_test_ran_all=0
 go_test_covered_pkgs=""
-if has_match '(\.go$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/archcheck/)'; then
+if has_match '(\.(go|c|cc|cpp|cxx|h|hh|hpp|hxx|m|mm)$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/archcheck/)'; then
   static_check_pkgs+=(./internal/archcheck)
 
   vet_tag_args=(${go_tag_args[@]+"${go_tag_args[@]}"})
@@ -380,7 +380,7 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/
       start_job "go-test-short" go test ${go_p_args[@]+"${go_p_args[@]}"} -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${vet_tag_args[@]+"${vet_tag_args[@]}"} "${fast_pkgs[@]}"
     fi
   else
-    go_dirs="$(printf '%s\n' "$changed_files" | grep -E '\.go$' | xargs -r -n1 dirname 2>/dev/null | grep -Ev '^internal/stress(/|$)' | sort -u || true)"
+    go_dirs="$(printf '%s\n' "$changed_files" | grep -E '\.(go|c|cc|cpp|cxx|h|hh|hpp|hxx|m|mm)$' | xargs -r -n1 dirname 2>/dev/null | grep -Ev '^internal/stress(/|$)' | sort -u || true)"
     if [[ -n "$go_dirs" ]]; then
       go_pkgs_arr=()
       while IFS= read -r dir_line; do

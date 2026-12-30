@@ -93,7 +93,7 @@ func stripANSISequences(raw string) string {
 	return b.String()
 }
 
-func isAlreadyCleanANSI(s string) bool {
+func isAlreadyCleanANSIGo(s string) bool {
 	n := len(s)
 	if n == 0 {
 		return true
@@ -312,7 +312,7 @@ func StripANSI(raw string) string {
 	return stripANSIFallback(raw)
 }
 
-func stripANSISinglePass(raw string) (string, bool) {
+func stripANSISinglePassGo(raw string) (string, bool) {
 	var out strings.Builder
 	out.Grow(len(raw))
 	var lineStack [256]byte
