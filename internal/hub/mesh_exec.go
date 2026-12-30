@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -46,11 +47,174 @@ func (h *Hub) SetDeviceMeshCapability(deviceID string, cap execplane.PeerCapabil
 		return
 	}
 	zzIf(strings.TrimSpace(cap.PeerID) == "", func() { cap.PeerID = strings.TrimSpace(deviceID) })
+	if len(cap.Capabilities) > 0 {
+		cap.Capabilities = protocol.NormalizeCapabilities(cap.Capabilities)
+	}
 	st := h.execPlaneState()
 	st.mu.Lock()
 	zzIf(st.meshDeviceCaps == nil, func() { st.meshDeviceCaps = make(map[string]execplane.PeerCapability) })
 	st.meshDeviceCaps[id] = cap
 	st.mu.Unlock()
+}
+
+const (
+	meshObservedCapsNegativeTTL = 30 * time.Second
+	meshObservedCapsDialFailTTL = 5 * time.Second
+	meshCapsProbeTimeout        = 2 * time.Second
+)
+
+func (h *Hub) recordMeshPeerCardCapabilities(peerID mesh.PeerID, caps []string) {
+	if h == nil || peerID.IsZero() {
+		return
+	}
+	norm := protocol.NormalizeCapabilities(caps)
+	st := h.execPlaneState()
+	st.mu.Lock()
+	if st.meshPeerCardCaps == nil {
+		st.meshPeerCardCaps = make(map[mesh.PeerID][]string)
+	}
+	if len(norm) == 0 {
+		delete(st.meshPeerCardCaps, peerID)
+	} else {
+		st.meshPeerCardCaps[peerID] = norm
+	}
+	st.mu.Unlock()
+}
+
+func (h *Hub) recordMeshObservedCapabilities(peerID mesh.PeerID, caps []string, probed bool) {
+	if h == nil || peerID.IsZero() {
+		return
+	}
+	norm := protocol.NormalizeCapabilities(caps)
+	st := h.execPlaneState()
+	st.mu.Lock()
+	if st.meshObservedCaps == nil {
+		st.meshObservedCaps = make(map[mesh.PeerID]meshObservedCapsEntry)
+	}
+	prev := st.meshObservedCaps[peerID]
+	if len(norm) > 0 {
+		merged := make([]string, 0, len(prev.caps)+len(norm))
+		merged = append(merged, prev.caps...)
+		merged = append(merged, norm...)
+		st.meshObservedCaps[peerID] = meshObservedCapsEntry{
+			caps:     protocol.NormalizeCapabilities(merged),
+			probedAt: time.Now(),
+			probed:   probed || prev.probed,
+		}
+	} else if probed {
+		st.meshObservedCaps[peerID] = meshObservedCapsEntry{
+			caps:     prev.caps,
+			probedAt: time.Now(),
+			probed:   true,
+		}
+	}
+	st.mu.Unlock()
+}
+
+func (h *Hub) lookupMeshPeerCapabilitySnapshot(deviceID string, peerID mesh.PeerID) (execplane.PeerCapability, bool, []string, bool) {
+	if h == nil {
+		return execplane.PeerCapability{}, false, nil, false
+	}
+	lowerID := strings.ToLower(strings.TrimSpace(deviceID))
+	lowerPeer := ""
+	if !peerID.IsZero() {
+		lowerPeer = strings.ToLower(peerID.String())
+	}
+	st := h.execPlaneState()
+	st.mu.Lock()
+	capRec, hasCap := st.meshDeviceCaps[lowerID]
+	if !hasCap && lowerPeer != "" && lowerPeer != lowerID {
+		capRec, hasCap = st.meshDeviceCaps[lowerPeer]
+	}
+	var cardCaps []string
+	var obs meshObservedCapsEntry
+	if !peerID.IsZero() {
+		if c := st.meshPeerCardCaps[peerID]; len(c) > 0 {
+			cardCaps = append([]string(nil), c...)
+		}
+		obs = st.meshObservedCaps[peerID]
+	}
+	st.mu.Unlock()
+
+	var merged []string
+	if hasCap && len(capRec.Capabilities) > 0 {
+		merged = append(merged, capRec.Capabilities...)
+	}
+	if len(cardCaps) > 0 {
+		merged = append(merged, cardCaps...)
+	}
+	if len(obs.caps) > 0 {
+		merged = append(merged, obs.caps...)
+	}
+	merged = protocol.NormalizeCapabilities(merged)
+	recentlyProbed := false
+	if obs.probed && !obs.probedAt.IsZero() {
+		ttl := meshObservedCapsNegativeTTL
+		if len(obs.caps) > 0 {
+			recentlyProbed = true
+		} else if time.Since(obs.probedAt) < ttl {
+			recentlyProbed = true
+		}
+	} else if !obs.probedAt.IsZero() && time.Since(obs.probedAt) < meshObservedCapsDialFailTTL {
+		recentlyProbed = true
+	}
+	return capRec, hasCap, merged, recentlyProbed
+}
+
+func (h *Hub) probeMeshPeerCapabilitiesIfNeeded(ctx context.Context, deviceID string, peerID mesh.PeerID) []string {
+	if h == nil || peerID.IsZero() {
+		return nil
+	}
+	_, _, merged, recentlyProbed := h.lookupMeshPeerCapabilitySnapshot(deviceID, peerID)
+	if len(merged) > 0 || recentlyProbed {
+		return merged
+	}
+	mn := h.MeshNode()
+	if mn == nil || peerID == mn.PeerID() || h.isMeshPeerRevoked(peerID) {
+		return nil
+	}
+	reachable := len(mn.PeerAddrs(peerID)) > 0
+	if !reachable {
+		for _, p := range mn.ConnectedPeers() {
+			if p == peerID {
+				reachable = true
+				break
+			}
+		}
+	}
+	if !reachable {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, err := CallMeshProjectRPC(ctx, mn, peerID, "node_capabilities", nil, meshCapsProbeTimeout)
+	if err != nil {
+		st := h.execPlaneState()
+		st.mu.Lock()
+		if st.meshObservedCaps == nil {
+			st.meshObservedCaps = make(map[mesh.PeerID]meshObservedCapsEntry)
+		}
+		cur := st.meshObservedCaps[peerID]
+		cur.probedAt = time.Now()
+		st.meshObservedCaps[peerID] = cur
+		st.mu.Unlock()
+		return nil
+	}
+	if res == nil || !res.OK {
+		h.recordMeshObservedCapabilities(peerID, nil, true)
+		return nil
+	}
+	var payload struct {
+		Capabilities []string `json:"capabilities"`
+	}
+	if strings.TrimSpace(res.Output) != "" && json.Unmarshal([]byte(res.Output), &payload) == nil {
+		h.recordMeshObservedCapabilities(peerID, payload.Capabilities, true)
+		_, _, merged, _ = h.lookupMeshPeerCapabilitySnapshot(deviceID, peerID)
+		return merged
+	}
+	h.recordMeshObservedCapabilities(peerID, nil, true)
+	return nil
 }
 func (h *Hub) UpdateDeviceMeshCapabilityWorkspaces(deviceID string, workspaces []execplane.WorkspaceCap) {
 	if h == nil {
@@ -118,14 +282,18 @@ func (h *Hub) snapshotMeshOnlyPeerCapabilities(seen map[string]bool, requestedHa
 			continue
 		}
 		online := connected[pid] || len(mn.PeerAddrs(pid)) > 0
+		_, _, mergedCaps, _ := h.lookupMeshPeerCapabilitySnapshot(lowerID, pid)
 		if explicitCap, ok := capsCopy[lowerID]; ok {
 			zzIf(strings.TrimSpace(explicitCap.PeerID) == "", func() { explicitCap.PeerID = lowerID })
 			explicitCap.IsLocal = false
 			zzIf(!explicitCap.Online && connected[pid], func() { explicitCap.Online = true })
+			if len(mergedCaps) > 0 {
+				explicitCap.Capabilities = mergedCaps
+			}
 			out = append(out, explicitCap)
 			continue
 		}
-		cap := execplane.PeerCapability{PeerID: lowerID, Name: lowerID, IsLocal: false, Online: online, PriorityTier: execplane.PriorityStandard, PriorityWeight: execplane.DefaultWeightStandard, HasAgent: true, HasShell: true, HasDesktop: true}
+		cap := execplane.PeerCapability{PeerID: lowerID, Name: lowerID, IsLocal: false, Online: online, PriorityTier: execplane.PriorityStandard, PriorityWeight: execplane.DefaultWeightStandard, HasAgent: true, HasShell: true, HasDesktop: true, Capabilities: mergedCaps}
 		if requestedHarness != "" {
 			cap.Harnesses = []execplane.HarnessCap{{Kind: requestedHarness, Installed: true, AuthStatus: "ready"}}
 		}

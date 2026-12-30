@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"log"
 	"os"
 	"reflect"
@@ -43,6 +44,11 @@ type localHarnessProbeFlight struct {
 	out  []execplane.HarnessCap
 	ok   bool
 }
+type meshObservedCapsEntry struct {
+	caps     []string
+	probedAt time.Time
+	probed   bool
+}
 type hubExecPlaneState struct {
 	mu                     sync.Mutex
 	registry               *execplane.Registry
@@ -50,6 +56,8 @@ type hubExecPlaneState struct {
 	remoteExecs            map[string]*execplane.RemoteNodeExecutor
 	meshRemoteExecs        map[string]*execplane.MeshRemoteExecutor
 	meshDeviceCaps         map[string]execplane.PeerCapability
+	meshPeerCardCaps       map[mesh.PeerID][]string
+	meshObservedCaps       map[mesh.PeerID]meshObservedCapsEntry
 	taskPlacements         map[string]cachedTaskPlacement
 	taskPlacementOrder     []taskPlacementOrderEntry
 	taskPlacementHead      int
@@ -66,7 +74,7 @@ type hubExecPlaneState struct {
 }
 
 func newHubExecPlaneState() *hubExecPlaneState {
-	return &hubExecPlaneState{remoteExecs: make(map[string]*execplane.RemoteNodeExecutor), meshRemoteExecs: make(map[string]*execplane.MeshRemoteExecutor), meshDeviceCaps: make(map[string]execplane.PeerCapability), taskPlacements: make(map[string]cachedTaskPlacement)}
+	return &hubExecPlaneState{remoteExecs: make(map[string]*execplane.RemoteNodeExecutor), meshRemoteExecs: make(map[string]*execplane.MeshRemoteExecutor), meshDeviceCaps: make(map[string]execplane.PeerCapability), meshPeerCardCaps: make(map[mesh.PeerID][]string), meshObservedCaps: make(map[mesh.PeerID]meshObservedCapsEntry), taskPlacements: make(map[string]cachedTaskPlacement)}
 }
 func (h *Hub) execPlaneState() *hubExecPlaneState {
 	h.execPlaneMu.Lock()
@@ -89,6 +97,8 @@ func (h *Hub) closeExecPlane() {
 	clear(st.remoteExecs)
 	clear(st.meshRemoteExecs)
 	clear(st.meshDeviceCaps)
+	clear(st.meshPeerCardCaps)
+	clear(st.meshObservedCaps)
 	clear(st.taskPlacements)
 	st.taskPlacementOrder, st.localHarnessesCache, st.localHarnessesCacheKey, st.localHarnessesCachedAt = nil, nil, "", time.Time{}
 	st.installedBinsCache, st.installedBinsCacheKey, st.installedBinsCachedAt = nil, "", time.Time{}
@@ -329,6 +339,53 @@ func (h *Hub) detectInstalledBinsCached(st *hubExecPlaneState) []string {
 	st.mu.Unlock()
 	return detected
 }
+// LocalNodeCapabilities returns the canonical set of node capabilities
+// advertised by this Hub when acting as a Mesh peer (used by PeerCard,
+// GET /api/cluster/status, and Mesh node_capabilities RPC).
+func (h *Hub) LocalNodeCapabilities() []string {
+	if h == nil {
+		return nil
+	}
+	tier, localPerms, localPermsKnown := h.localMeshNodePermissions()
+	isClientOnly := tier == protocol.PeerPriorityClientOnly
+	caps := []string{
+		protocol.CapNodeExecEnv,
+		protocol.CapNodeExecPlane,
+		protocol.CapNodeBrowserProfile,
+		protocol.CapNodeDesktopPermissions,
+		protocol.CapNodeDesktopPower,
+		protocol.CapNodeConfigUpdate,
+	}
+	if !isClientOnly {
+		allowAgent := (!localPermsKnown || slices.Contains(localPerms, node.PermAgent)) && h.registry != nil
+		allowFiles := !localPermsKnown || slices.Contains(localPerms, node.PermFiles)
+		allowDesktop := !localPermsKnown || slices.Contains(localPerms, node.PermDesktop)
+		if allowAgent {
+			caps = append(caps,
+				protocol.CapNodeAgentExec,
+				protocol.CapNodeWorkspaces,
+				protocol.CapNodeWorktrees,
+				protocol.CapNodeRemoteEnv,
+				protocol.CapNodeRemoteSetup,
+				protocol.CapNodeMeshTurnReattach,
+			)
+		}
+		if allowFiles {
+			caps = append(caps, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync)
+		}
+		if allowDesktop {
+			if eng := h.LocalDesktopStatusEngine(); eng != nil && eng.VirtualSupported() {
+				caps = append(caps, protocol.CapNodeVirtualSlots)
+			}
+		}
+		if h.memory != nil {
+			if embedModels, _ := h.memory.LocalEmbedCapabilities(); len(embedModels) > 0 {
+				caps = append(caps, protocol.CapNodeEmbedding)
+			}
+		}
+	}
+	return protocol.NormalizeCapabilities(caps)
+}
 func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapability {
 	h.lanesMu.RLock()
 	var nodeCfg *config.NodeConfig
@@ -395,7 +452,7 @@ func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapa
 	allowAgent := !localPermsKnown || slices.Contains(localPerms, node.PermAgent)
 	allowExec := !localPermsKnown || slices.Contains(localPerms, node.PermExec)
 	allowDesktop := !localPermsKnown || slices.Contains(localPerms, node.PermDesktop)
-	return execplane.PeerCapability{PeerID: "local", Name: name, IsLocal: true, Online: true, PriorityTier: tier, PriorityWeight: weight, OnBattery: onBattery, ActiveTasks: activeLocal, RTTMs: 0, Harnesses: harnesses, Workspaces: workspaces, RestrictWorkspaces: h.RestrictWorkspaces(), HasDesktop: !isClientOnly && allowDesktop && (h.LocalDesktopStatusEngine() != nil || hasDesktopAllow), HasShell: !isClientOnly && allowExec, HasAgent: !isClientOnly && allowAgent && h.registry != nil, HasEmbedding: !isClientOnly && len(embedModels) > 0, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm, InstalledBins: installedBins, Permissions: localPerms, PermsKnown: localPermsKnown, MaxPermissionMode: h.localNodeMaxPermissionMode(), ClusterFingerprint: clusterFP, ManifestEpoch: manifestEpoch}
+	return execplane.PeerCapability{PeerID: "local", Name: name, Version: protocol.AppVersion, ProtocolVersion: protocol.CurrentProtocol, IsLocal: true, Online: true, PriorityTier: tier, PriorityWeight: weight, OnBattery: onBattery, ActiveTasks: activeLocal, RTTMs: 0, Harnesses: harnesses, Workspaces: workspaces, RestrictWorkspaces: h.RestrictWorkspaces(), HasDesktop: !isClientOnly && allowDesktop && (h.LocalDesktopStatusEngine() != nil || hasDesktopAllow), HasShell: !isClientOnly && allowExec, HasAgent: !isClientOnly && allowAgent && h.registry != nil, HasEmbedding: !isClientOnly && len(embedModels) > 0, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm, InstalledBins: installedBins, Permissions: localPerms, PermsKnown: localPermsKnown, MaxPermissionMode: h.localNodeMaxPermissionMode(), Capabilities: h.LocalNodeCapabilities(), ClusterFingerprint: clusterFP, ManifestEpoch: manifestEpoch}
 }
 
 type execPlanePeersCtxKey struct{}

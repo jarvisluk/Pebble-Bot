@@ -186,6 +186,7 @@ type Store struct {
 	bindingCache                                  versionedCache[harnessBindingCacheKey, optVal[HarnessBinding]]
 	bindingListCache                              versionedCache[harnessBindingListKey, []HarnessBinding]
 	pushListCache                                 versionedCache[struct{}, pushDevicesSnapshot]
+	pushWriteMu                                   sync.Mutex
 	taskByIDCache                                 versionedCache[string, optVal[BotTask]]
 	rippleMembersCache                            versionedCache[string, []BotTask]
 	routineErrCache                               versionedCache[string, int]

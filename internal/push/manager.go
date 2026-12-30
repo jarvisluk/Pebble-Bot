@@ -122,6 +122,7 @@ type activeCloneInfo struct {
 type DispatchGuardFunc func(ctx context.Context) bool
 type AlertDedupFunc func(ctx context.Context, dedupKey string, window time.Duration) bool
 type AlertDedupReleaseFunc func(ctx context.Context, dedupKey string)
+type TokenClearedFunc func(deviceID, field, activityKey, expectedToken string)
 
 type syncedPushTimerEntry struct {
 	gen   uint64
@@ -135,6 +136,7 @@ type Manager struct {
 	dispatchGuard                                                                      DispatchGuardFunc
 	alertDedup                                                                         AlertDedupFunc
 	alertDedupRelease                                                                  AlertDedupReleaseFunc
+	onTokenCleared                                                                     TokenClearedFunc
 	diagLog                                                                            DiagLogFunc
 	categories                                                                         config.PushCategoriesConfig
 	beforeDispatch                                                                     func(ctx context.Context)
@@ -262,6 +264,14 @@ func (m *Manager) SetAlertDedupRelease(fn AlertDedupReleaseFunc) {
 	}
 	m.mu.Lock()
 	m.alertDedupRelease = fn
+	m.mu.Unlock()
+}
+func (m *Manager) SetOnTokenCleared(fn TokenClearedFunc) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onTokenCleared = fn
 	m.mu.Unlock()
 }
 func (m *Manager) SetDiagLogger(fn DiagLogFunc) {

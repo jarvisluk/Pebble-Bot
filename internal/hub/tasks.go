@@ -1815,12 +1815,12 @@ func (h *Hub) wakeOrDeliverTask(ctx context.Context, taskID string, spec taskWak
 			return nil, SendReceipt{}, ErrHubClosed
 		}
 		if isRemoteAgentTask(latest.Kind, latest.DeviceID) {
-			info, err := h.validateRemoteAgentNode(latest.DeviceID)
+			info, err := h.validateRemoteAgentNodeWithContext(ctx, latest.DeviceID)
 			if err != nil {
 				return nil, SendReceipt{}, err
 			}
 			if latest.Isolation == state.TaskIsolationWorktree || latest.Isolation == state.TaskIsolationTempDir {
-				if len(info.Capabilities) > 0 && !info.HasCapability(protocol.CapNodeWorktrees) {
+				if !info.HasCapability(protocol.CapNodeWorktrees) {
 					return nil, SendReceipt{}, &protocol.UpgradeError{Code: protocol.ErrCodeNodeUpgradeRequired, RequiredCapability: protocol.CapNodeWorktrees, Message: fmt.Sprintf("remote node %q is outdated and does not support isolated worktrees", latest.DeviceID)}
 				}
 				if strings.TrimSpace(latest.WorktreePath) == "" {
@@ -2045,12 +2045,12 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 		h.commitInboundAttachments(opts.MediaIDs, "", "")
 	}
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
-		info, err := h.validateRemoteAgentNode(task.DeviceID)
+		info, err := h.validateRemoteAgentNodeWithContext(ctx, task.DeviceID)
 		if err != nil {
 			return nil, SendReceipt{}, err
 		}
 		if task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir {
-			if len(info.Capabilities) > 0 && !info.HasCapability(protocol.CapNodeWorktrees) {
+			if !info.HasCapability(protocol.CapNodeWorktrees) {
 				return nil, SendReceipt{}, &protocol.UpgradeError{Code: protocol.ErrCodeNodeUpgradeRequired, RequiredCapability: protocol.CapNodeWorktrees, Message: fmt.Sprintf("remote node %q is outdated and does not support isolated worktrees", task.DeviceID)}
 			}
 			if strings.TrimSpace(task.WorktreePath) == "" {

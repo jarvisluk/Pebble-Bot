@@ -1383,7 +1383,7 @@ func (s *MeshTurnServer) executeRemoteMeshRun(
 		TaskID:      taskID,
 		DispatchSeq: start.DispatchSeq,
 		Text:        "running",
-		Caps:        []string{protocol.CapNodeRemoteEnv, protocol.CapNodeRemoteSetup, protocol.CapNodeMeshTurnReattach},
+		Caps:        []string{protocol.CapNodeRemoteEnv, protocol.CapNodeRemoteSetup, protocol.CapNodeMeshTurnReattach, protocol.CapNodeWorktrees},
 	})
 	if effPermMode != requestedPermNorm {
 		ceilingNorm := strings.TrimSpace(policy.PermissionCeiling)

@@ -17,6 +17,7 @@ const (
 	meshPushDeviceUpsertedKind        = "push.device.upserted"
 	meshPushDeviceDeletedKind         = "push.device.deleted"
 	meshPushActivityTokenKind         = "push.activity_token.updated"
+	meshPushTokenClearedKind          = "push.token.cleared"
 	meshPushDedupStreamPrefix         = "mesh:push_dedup:"
 	meshPushAlertSentKind             = "push.alert.sent"
 	meshPushAlertReleasedKind         = "push.alert.released"
@@ -32,12 +33,14 @@ type meshQuotaAlertStateEvent struct {
 }
 
 type meshPushDeviceEvent struct {
-	OriginHost  string            `json:"originHost,omitempty"`
-	UpdatedAt   string            `json:"updatedAt,omitempty"`
-	DeviceID    string            `json:"deviceId,omitempty"`
-	Device      *state.PushDevice `json:"device,omitempty"`
-	ActivityKey string            `json:"activityKey,omitempty"`
-	Token       string            `json:"token,omitempty"`
+	OriginHost    string            `json:"originHost,omitempty"`
+	UpdatedAt     string            `json:"updatedAt,omitempty"`
+	DeviceID      string            `json:"deviceId,omitempty"`
+	Device        *state.PushDevice `json:"device,omitempty"`
+	Field         string            `json:"field,omitempty"`
+	ActivityKey   string            `json:"activityKey,omitempty"`
+	Token         string            `json:"token,omitempty"`
+	ExpectedToken string            `json:"expectedToken,omitempty"`
 }
 type meshPushDedupEvent struct {
 	OriginHost string `json:"originHost,omitempty"`
@@ -240,6 +243,38 @@ func (h *Hub) publishMeshPushDeviceDelete(deviceID string) {
 		h.notifyLocalSyncChange("eventlog", "")
 	}
 }
+func (h *Hub) publishMeshPushTokenClear(deviceID, field, activityKey, expectedToken string) {
+	if h == nil {
+		return
+	}
+	id := strings.TrimSpace(deviceID)
+	f := strings.TrimSpace(field)
+	expected := strings.TrimSpace(expectedToken)
+	key := strings.TrimSpace(activityKey)
+	if id == "" || f == "" || expected == "" || (f == "activity" && key == "") {
+		return
+	}
+	evLog := h.EventLog()
+	if evLog == nil {
+		return
+	}
+	raw, err := json.Marshal(meshPushDeviceEvent{
+		OriginHost:    h.selfCanonicalScheduleID(),
+		UpdatedAt:     time.Now().UTC().Format(time.RFC3339Nano),
+		DeviceID:      id,
+		Field:         f,
+		ActivityKey:   key,
+		ExpectedToken: expected,
+	})
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := evLog.AppendLocal(ctx, meshPushDevicesStreamID, meshPushTokenClearedKind, raw); err == nil {
+		h.notifyLocalSyncChange("eventlog", "")
+	}
+}
 // classifyMeshEventSyncStreams inspects ReceivedEvents in O(k) to determine
 // which control-plane mesh streams actually received updates, avoiding full-stream
 // SQLite scans and redundant upserts on ordinary chat/task event syncs.
@@ -286,6 +321,7 @@ func (h *Hub) SyncMeshPushDevices(ctx context.Context) {
 		return
 	}
 	selfHost := h.selfCanonicalScheduleID()
+	isColdReplay := h.meshPushSyncCursor.IsZero()
 	maxHLC := h.meshPushSyncCursor
 	for _, ev := range events {
 		if ev.HLC.Compare(maxHLC) > 0 {
@@ -295,15 +331,25 @@ func (h *Hub) SyncMeshPushDevices(ctx context.Context) {
 		if json.Unmarshal(ev.Payload, &rec) != nil {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(rec.OriginHost), selfHost) {
+		isSelf := strings.EqualFold(strings.TrimSpace(rec.OriginHost), selfHost)
+		if ev.Kind == meshPushTokenClearedKind {
+			// Always apply token clear events (even self-origin) via CAS so cold
+			// replay after restart cannot resurrect a token previously cleared
+			// locally while newer tokens remain untouched.
+			if strings.TrimSpace(rec.DeviceID) != "" && strings.TrimSpace(rec.Field) != "" && strings.TrimSpace(rec.ExpectedToken) != "" {
+				_, _ = h.store.ClearInvalidPushTokenCAS(rec.DeviceID, rec.Field, rec.ActivityKey, rec.ExpectedToken)
+			}
+			continue
+		}
+		if isSelf && !isColdReplay {
 			continue
 		}
 		switch ev.Kind {
 		case meshPushDeviceUpsertedKind:
-			zzIf(rec.Device != nil && strings.TrimSpace(rec.Device.DeviceID) != "", func() { _ = h.store.UpsertPushDevice(*rec.Device) })
+			zzIf(rec.Device != nil && strings.TrimSpace(rec.Device.DeviceID) != "", func() { _, _ = h.store.UpsertPushDeviceChanged(*rec.Device) })
 		case meshPushActivityTokenKind:
 			if strings.TrimSpace(rec.DeviceID) != "" && strings.TrimSpace(rec.ActivityKey) != "" {
-				if err := h.store.SetPushActivityToken(rec.DeviceID, rec.ActivityKey, rec.Token); err == nil && h.push != nil {
+				if changed, err := h.store.SetPushActivityTokenChanged(rec.DeviceID, rec.ActivityKey, rec.Token); err == nil && changed && !isSelf && h.push != nil {
 					h.push.OnActivityTokenRegistered(rec.DeviceID, rec.ActivityKey, rec.Token)
 				}
 			}

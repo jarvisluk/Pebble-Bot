@@ -101,8 +101,12 @@ type PeerCapability struct {
 	Permissions       []string       `json:"permissions,omitempty"`
 	PermsKnown        bool           `json:"permsKnown,omitempty"`
 	MaxPermissionMode string         `json:"maxPermissionMode,omitempty"`
+	Capabilities      []string       `json:"capabilities,omitempty"`
 }
 
+func (p PeerCapability) HasCapability(capName string) bool {
+	return protocol.HasCapability(p.Capabilities, capName)
+}
 func (p PeerCapability) EffectiveTier() string { return protocol.EffectivePriorityTier(p.PriorityTier) }
 func (p PeerCapability) EffectiveWeight() int {
 	return protocol.EffectivePriorityWeight(p.PriorityTier, p.PriorityWeight)
