@@ -14,10 +14,10 @@ type Capability string
 const CapBotRead, CapBotMutate, CapBotMessage, CapBotSend, CapSettingsRead, CapSettingsMutate, CapSessionRead, CapSessionMutate, CapCacheRead, CapCacheMutate, CapRoutineRead, CapRoutineMutate Capability = "bot.read", "bot.mutate", "bot.message", "bot.send", "settings.read", "settings.mutate", "session.read", "session.mutate", "cache.read", "cache.mutate", "routine.read", "routine.mutate"
 const CapTaskRead, CapTaskMutate, CapTaskApprove, CapRippleRead, CapRippleMutate, CapWorktreeRead, CapWorktreeMutate, CapMemoryRead, CapMemoryMutate, CapNodeList, CapNodeExec, CapNodeFile Capability = "task.read", "task.mutate", "task.approve", "ripple.read", "ripple.mutate", "worktree.read", "worktree.mutate", "memory.read", "memory.mutate", "node.list", "node.exec", "node.file"
 const CapProjectRead, CapProjectFocus, CapProjectSync, CapProjectRegister, CapProjectAdmin, CapDesktopRead, CapDesktopTask, CapDesktopTakeover, CapDesktopTakeoverRevoke, CapDesktopAdmin, CapIntranetRead, CapStageOpen, CapCardSend Capability = "project.read", "project.focus", "project.sync", "project.register", "project.admin", "desktop.read", "desktop.task", "desktop.takeover", "desktop.takeover.revoke", "desktop.admin", "intranet.read", "stage.open", "card.send"
-const CapSecretRequest, CapUpdate, CapVaultList, CapVaultUse, CapVaultPasskey, CapVaultOTP, CapVaultAdmin Capability = "secret.request", "update", "vault.list", "vault.use", "vault.passkey", "vault.otp", "vault.admin"
+const CapSecretRequest, CapUpdate, CapVaultList, CapVaultUse, CapVaultPasskey, CapVaultOTP, CapVaultPropose, CapVaultAdmin Capability = "secret.request", "update", "vault.list", "vault.use", "vault.passkey", "vault.otp", "vault.propose", "vault.admin"
 
 func ComputerUseCapabilities() []Capability {
-	return []Capability{CapNodeExec, CapNodeFile, CapDesktopTakeover, CapSecretRequest, CapCardSend, CapVaultList, CapVaultUse, CapVaultPasskey, CapVaultOTP}
+	return []Capability{CapNodeExec, CapNodeFile, CapDesktopTakeover, CapSecretRequest, CapCardSend, CapVaultList, CapVaultUse, CapVaultPasskey, CapVaultOTP, CapVaultPropose}
 }
 
 const ScopedTokenPrefix = "pbl_s_"
@@ -55,7 +55,7 @@ func (p Policy) Check(cap Capability, actionLabel string) error {
 	zzSet(label == "", &label, string(cap))
 	if p.IsComputerUse() {
 		switch cap {
-		case CapNodeExec, CapNodeFile, CapDesktopTakeover, CapSecretRequest, CapCardSend, CapVaultList, CapVaultUse, CapVaultPasskey, CapVaultOTP:
+		case CapNodeExec, CapNodeFile, CapDesktopTakeover, CapSecretRequest, CapCardSend, CapVaultList, CapVaultUse, CapVaultPasskey, CapVaultOTP, CapVaultPropose:
 			return nil
 		default:
 			return fmt.Errorf("%s cannot be called from inside a computer-use worker", label)

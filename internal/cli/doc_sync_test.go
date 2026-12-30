@@ -87,8 +87,9 @@ func TestDocsAndToolSurfaceConsistency(t *testing.T) {
 		"send_card":         pebbleapi.CapCardSend,
 		"list_vault_items":  pebbleapi.CapVaultList,
 		"use_vault_item":    pebbleapi.CapVaultUse,
-		"use_vault_passkey": pebbleapi.CapVaultPasskey,
-		"get_vault_otp":     pebbleapi.CapVaultOTP,
+		"use_vault_passkey":  pebbleapi.CapVaultPasskey,
+		"get_vault_otp":      pebbleapi.CapVaultOTP,
+		"propose_vault_save": pebbleapi.CapVaultPropose,
 	}, mcp.ComputerUseToolNames(), pebbleapi.ComputerUseCapabilities()
 	tbFailIf(t, len(cuTools) != len(cuCaps), "computer_use allowlist drift: MCP tools=%v vs pebbleapi caps=%v", cuTools, cuCaps)
 	capSet := make(map[pebbleapi.Capability]bool, len(cuCaps))

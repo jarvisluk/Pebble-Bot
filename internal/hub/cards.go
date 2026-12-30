@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -1275,16 +1276,36 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 		return nil, fmt.Errorf("card has no options")
 	}
 	var nextStatus, summary string
+	var customResolvedActionID, customResolvedLabel, customWakePrompt string
+	var wakeOnDismiss bool
 	var execErr error
 	var mutatedBots, mutatedSettings bool
-	if matchedAction.Kind == "apply_settings" {
+	switch matchedAction.Kind {
+	case "apply_settings":
 		var updatedSettings []state.ChatCardSetting
 		if updatedSettings, summary, mutatedBots, mutatedSettings, execErr = h.applyCardSettings(ctx, msg.BotID, card.Settings, req.Values); execErr != nil {
 			nextStatus = state.ChatCardStatusFailed
 		} else {
 			nextStatus, card.Settings = state.ChatCardStatusConfirmed, updatedSettings
 		}
-	} else {
+	case CardActionVaultSaveApprove:
+		mergedPayload := mergeCardPayload(matchedAction.Payload, selectedOpt)
+		customResolvedActionID, customResolvedLabel, summary, customWakePrompt, execErr = h.approveVaultSaveProposal(ctx, msg.BotID, card.ID, mergedPayload)
+		if execErr != nil {
+			if errors.Is(execErr, ErrVaultProposalExpired) {
+				nextStatus = state.ChatCardStatusDismissed
+			} else {
+				nextStatus = state.ChatCardStatusFailed
+			}
+		} else {
+			nextStatus = state.ChatCardStatusConfirmed
+		}
+	case CardActionVaultSaveReject:
+		mergedPayload := mergeCardPayload(matchedAction.Payload, selectedOpt)
+		customResolvedActionID, customResolvedLabel, summary, customWakePrompt = h.rejectVaultSaveProposal(card.Title, mergedPayload)
+		nextStatus = state.ChatCardStatusDismissed
+		wakeOnDismiss = true
+	default:
 		mergedPayload := mergeCardPayload(matchedAction.Payload, selectedOpt)
 		nextStatus, summary, execErr = h.executeCardAction(ctx, msg.BotID, card.Code, *matchedAction, selectedOpt, mergedPayload)
 		if execErr == nil {
@@ -1301,6 +1322,12 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	resolvedActionID, resolvedLabel := matchedAction.ID, matchedAction.Label
+	if customResolvedActionID != "" {
+		resolvedActionID = customResolvedActionID
+	}
+	if customResolvedLabel != "" {
+		resolvedLabel = customResolvedLabel
+	}
 	if execErr == nil {
 		switch matchedAction.Kind {
 		case "takeover_resolve":
@@ -1311,6 +1338,17 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 	}
 	card.Status, card.SelectedOption, card.ResolvedActionID, card.ResolvedLabel, card.ResolvedAt = nextStatus, effectiveOptionID, resolvedActionID, resolvedLabel, now
 	if execErr != nil {
+		if errors.Is(execErr, ErrVaultProposalExpired) {
+			card.ErrorText = ""
+			card.ResultSummary = card.Title
+			if updated, ok, uerr := h.store.UpdateMessageCardWithBase(msg, card); uerr == nil && ok {
+				h.publishUpdatedMessage(updated)
+			}
+			if cardTaskID := strings.TrimSpace(card.TaskID); cardTaskID != "" {
+				h.resolveTaskCard(cardTaskID, card.ID, buildVaultSaveExpiredWakePrompt(card.Title))
+			}
+			return nil, execErr
+		}
 		card.ErrorText = execErr.Error()
 		if updated, ok, uerr := h.store.UpdateMessageCardWithBase(msg, card); uerr == nil && ok {
 			h.publishUpdatedMessage(updated)
@@ -1328,8 +1366,11 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 	h.publishUpdatedMessage(updated)
 	wokeBot, wokeTask := false, false
 	cardTaskID := strings.TrimSpace(card.TaskID)
-	if card.Status == state.ChatCardStatusConfirmed && card.WakeOnResolve {
-		wakePrompt := buildCardWakePrompt(card, selectedOpt)
+	if card.WakeOnResolve && (card.Status == state.ChatCardStatusConfirmed || (wakeOnDismiss && card.Status == state.ChatCardStatusDismissed)) {
+		wakePrompt := customWakePrompt
+		if wakePrompt == "" {
+			wakePrompt = buildCardWakePrompt(card, selectedOpt)
+		}
 		if cardTaskID != "" {
 			if h.resolveTaskCard(cardTaskID, card.ID, wakePrompt) {
 				wokeTask = true

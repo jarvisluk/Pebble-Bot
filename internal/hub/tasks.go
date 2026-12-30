@@ -2659,6 +2659,7 @@ func (h *Hub) cancelTaskWithOptions(taskID string, opts taskCancelOptions) (*sta
 	h.CancelApprovalsByTask(taskID)
 	h.CancelQuestionsByTask(taskID)
 	h.CancelSecretsByTask(taskID)
+	h.CancelVaultSaveProposalsByTask(taskID)
 	h.cancelDurableTask(taskID, firstNonEmptyTrimmed(reason, "task cancelled"))
 	h.clearTaskSessionAllow(task.BotID, taskID)
 	if h.desktop != nil {
@@ -3506,6 +3507,7 @@ func (f *taskTurnFence) exitCancelled(res taskFenceCheckResult, opts taskCancelE
 		}
 		f.h.removeRemoteBridge(f.task.ID)
 		f.h.CancelSecretsByTask(f.task.ID)
+		f.h.CancelVaultSaveProposalsByTask(f.task.ID)
 		f.h.cleanupTaskHarnessState(f.task.ID)
 		if f.durableRun != nil {
 			f.durableRun.finishCancelled("task cancelled")
@@ -4175,6 +4177,7 @@ func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req
 	h.removeRemoteBridge(task.ID)
 	h.cancelDurableTask(task.ID, "task cancelled")
 	h.CancelSecretsByTask(task.ID)
+	h.CancelVaultSaveProposalsByTask(task.ID)
 	h.cleanupTaskHarnessState(task.ID)
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusCancelled})
 	h.hydrateTaskLiveState(task)

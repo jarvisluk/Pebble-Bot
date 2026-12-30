@@ -48,6 +48,7 @@ import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.ChatCard
 import ai.pebble.android.data.ChatCardAction
 import ai.pebble.android.data.DesktopTarget
+import ai.pebble.android.data.HubException
 import ai.pebble.android.data.NodeInfo
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.TakeoverRequest
@@ -69,6 +70,47 @@ private val CompactReceiptShape = RoundedCornerShape(12.dp)
 
 internal fun payloadString(payload: JsonObject?, key: String): String =
     (payload?.get(key) as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+
+internal fun payloadBool(payload: JsonObject?, key: String): Boolean =
+    (payload?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()?.equals("true", ignoreCase = true) == true
+
+internal fun isVaultSaveCardCode(code: String?): Boolean =
+    code == "vault_save_proposal" || code == "vault_save_overwrite"
+
+internal fun resolveVaultSaveTerminalKey(code: String?, status: String, resolvedActionId: String?): Pair<String, Boolean>? {
+    if (!isVaultSaveCardCode(code)) return null
+    val st = status.trim().lowercase()
+    if (st != "confirmed" && st != "dismissed") return null
+    return when (resolvedActionId?.trim()?.lowercase().orEmpty()) {
+        "updated" -> "cardVaultStatusUpdated" to true
+        "saved" -> "cardVaultStatusSaved" to true
+        "rejected" -> "cardVaultStatusRejected" to false
+        "expired" -> "cardVaultStatusExpired" to false
+        "cancelled" -> "cardVaultStatusCancelled" to false
+        else -> if (st == "confirmed") {
+            (if (code == "vault_save_overwrite") "cardVaultStatusUpdated" else "cardVaultStatusSaved") to true
+        } else {
+            "cardVaultStatusRejected" to false
+        }
+    }
+}
+
+internal fun resolveVaultKindLabelKey(rawKind: String): String? =
+    when (rawKind.trim()) {
+        "website_login" -> "cardVaultKindWebsiteLogin"
+        "api_env" -> "cardVaultKindApiEnv"
+        "os_password" -> "cardVaultKindOsPassword"
+        "ssh_key" -> "cardVaultKindSshKey"
+        "personal_info" -> "cardVaultKindPersonalInfo"
+        else -> null
+    }
+
+internal fun resolveVaultCardErrorKey(errCode: String?): String? =
+    when (errCode?.trim().orEmpty()) {
+        "vault_proposal_expired" -> "cardVaultErrExpired"
+        "vault_system_managed_protected" -> "cardVaultErrSystemProtected"
+        else -> null
+    }
 
 internal fun resolveTakeoverProgressTerminalKey(status: String, resolvedActionId: String?): String? {
     val action = resolvedActionId?.trim()?.lowercase().orEmpty()
@@ -231,6 +273,8 @@ fun ActionCardView(
     val actions = card.actions.orEmpty()
     val isSettingsCard = card.kind == "settings" || settingsItems.isNotEmpty()
     val isTakeoverProgress = card.code == "takeover_progress"
+    val isVaultSaveProposal = isVaultSaveCardCode(card.code)
+    val isVaultSaveOverwrite = card.code == "vault_save_overwrite"
     val initialOption = card.selectedOption?.takeIf { it.isNotBlank() } ?: options.firstOrNull()?.id.orEmpty()
     var selectedOpt by remember(card.id, card.selectedOption, card.status) { mutableStateOf(initialOption) }
     var draftValues by remember(card.id, card.status) { mutableStateOf(buildInitialCardSettingValues(settingsItems)) }
@@ -245,9 +289,10 @@ fun ActionCardView(
     } else {
         null
     }
+    val vaultSaveTerminal = resolveVaultSaveTerminalKey(card.code, card.status, card.resolvedActionId)
     val isTerminal = card.status == "confirmed" || card.status == "dismissed" || takeoverTerminalKey != null
     val effectiveError = localError.ifEmpty { if (card.status == "failed") card.errorText.orEmpty() else "" }
-    val isWarnCard = isTakeoverProgress || card.code == "task_stalled" || card.code == "task_recovery_confirm" || card.code == "task_recovery_offline"
+    val isWarnCard = isTakeoverProgress || isVaultSaveOverwrite || card.code == "task_stalled" || card.code == "task_recovery_confirm" || card.code == "task_recovery_offline"
     val openDesktopAction = if (isTakeoverProgress) actions.firstOrNull { it.kind == "takeover_open_desktop" } else null
     val takeoverPayload = openDesktopAction?.payload
     val lookupTakeoverId = payloadString(takeoverPayload, "takeoverId")
@@ -281,6 +326,8 @@ fun ActionCardView(
         ""
     }
     val displayTitle = when (card.code) {
+        "vault_save_proposal" -> store.t("cardVaultSaveTitle")
+        "vault_save_overwrite" -> store.t("cardVaultOverwriteTitle")
         "takeover_progress" -> store.t("cardTakeoverTitle")
         "task_stalled" -> store.t("cardTaskStalledTitle")
         "task_recovery_confirm" -> store.t("cardTaskRecoveryConfirmTitle")
@@ -288,6 +335,7 @@ fun ActionCardView(
         else -> card.title
     }
     val displayDescription = when (card.code) {
+        "vault_save_proposal", "vault_save_overwrite" -> card.description
         "takeover_progress" -> card.description
         "task_stalled" -> store.t("cardTaskStalledDesc")
         "task_recovery_confirm" -> store.t("cardTaskRecoveryConfirmDesc")
@@ -295,6 +343,8 @@ fun ActionCardView(
         else -> card.description
     }
     val explicitBadge = when (card.code) {
+        "vault_save_proposal" -> store.t("cardVaultSaveBadge")
+        "vault_save_overwrite" -> store.t("cardVaultOverwriteBadge")
         "takeover_progress" -> listOfNotNull(
             takeoverBadgeLabel.takeIf { it.isNotEmpty() },
             takeoverDeviceName.takeIf { it.isNotEmpty() },
@@ -401,17 +451,20 @@ fun ActionCardView(
     }
 
     if (isTerminal) {
-        val isPositive = if (takeoverTerminalKey != null) {
-            takeoverTerminalKey == "cardTakeoverResolved"
-        } else {
-            card.status == "confirmed"
+        val isPositive = when {
+            vaultSaveTerminal != null -> vaultSaveTerminal.second
+            takeoverTerminalKey != null -> takeoverTerminalKey == "cardTakeoverResolved"
+            else -> card.status == "confirmed"
         }
         val statusText = when {
+            vaultSaveTerminal != null -> store.t(vaultSaveTerminal.first)
             takeoverTerminalKey != null -> store.t(takeoverTerminalKey)
             card.status == "confirmed" -> store.t(if (isSettingsCard) "cardStatusApplied" else "cardStatusConfirmed")
             else -> store.t("cardStatusDismissed")
         }
-        val detail = if (takeoverTerminalKey != null) {
+        val detail = if (vaultSaveTerminal != null) {
+            (card.resultSummary?.takeIf { it.isNotBlank() } ?: card.title).trim()
+        } else if (takeoverTerminalKey != null) {
             card.resultSummary?.trim().orEmpty()
         } else if (card.status == "confirmed") {
             val settingsDetail = if (settingsItems.isNotEmpty()) {
@@ -429,6 +482,14 @@ fun ActionCardView(
             modifier = modifier.then(if (inSidebar) Modifier.fillMaxWidth() else Modifier.widthIn(max = 400.dp)),
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (isVaultSaveProposal && eyebrowText != null) {
+                    Text(
+                        text = eyebrowText,
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (isPositive) p.sageInk else p.mute))
                     Text(
@@ -487,6 +548,13 @@ fun ActionCardView(
                             tint = p.busyInk,
                             modifier = Modifier.size(scaledIconDp(14.dp)),
                         )
+                    } else if (isVaultSaveProposal) {
+                        Icon(
+                            painter = painterResource(PebbleIcons.VpnKey),
+                            contentDescription = null,
+                            tint = if (isWarnCard) p.busyInk else p.mute,
+                            modifier = Modifier.size(scaledIconDp(14.dp)),
+                        )
                     }
                     Text(
                         text = eyebrow,
@@ -521,6 +589,35 @@ fun ActionCardView(
                     }
                 }
             }
+            if (isVaultSaveOverwrite) {
+                Surface(
+                    color = p.busy.copy(alpha = 0.14f),
+                    shape = OptionShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.75.dp, p.busy.copy(alpha = 0.45f), OptionShape),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(PebbleIcons.Warning),
+                            contentDescription = null,
+                            tint = p.busyInk,
+                            modifier = Modifier.padding(top = 1.dp).size(scaledIconDp(14.dp)),
+                        )
+                        Text(
+                            text = store.t("cardVaultOverwriteWarning"),
+                            color = p.busyInk,
+                            fontSize = PebbleFont.caption,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = PebbleFont.caption * 1.4f,
+                        )
+                    }
+                }
+            }
             displayDescription?.takeIf { it.isNotBlank() }?.let { desc ->
                 Text(
                     text = desc,
@@ -537,19 +634,36 @@ fun ActionCardView(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         fields.forEach { field ->
+                            val trimmedLbl = field.label.trim()
                             val fieldLbl = if (!card.code.isNullOrBlank()) {
-                                when (field.label.trim()) {
-                                    "Task" -> store.t("cardFieldTask")
-                                    "Silent" -> store.t("cardFieldSilent")
-                                    "Last action" -> store.t("cardFieldLastAction")
-                                    "Reason" -> store.t("cardFieldReason")
-                                    "Progress", "Summary" -> store.t("cardFieldProgress")
-                                    "Device" -> store.t("cardFieldDevice")
-                                    "App" -> store.t("cardFieldApp")
-                                    else -> field.label
+                                if (isVaultSaveProposal) {
+                                    when (trimmedLbl) {
+                                        "Item" -> store.t("cardFieldVaultItem")
+                                        "Type" -> store.t("cardFieldVaultKind")
+                                        "Source" -> store.t("cardFieldVaultSource")
+                                        "Existing item" -> store.t("cardFieldVaultTarget")
+                                        "Summary" -> store.t("cardFieldVaultSummary")
+                                        else -> field.label
+                                    }
+                                } else {
+                                    when (trimmedLbl) {
+                                        "Task" -> store.t("cardFieldTask")
+                                        "Silent" -> store.t("cardFieldSilent")
+                                        "Last action" -> store.t("cardFieldLastAction")
+                                        "Reason" -> store.t("cardFieldReason")
+                                        "Progress", "Summary" -> store.t("cardFieldProgress")
+                                        "Device" -> store.t("cardFieldDevice")
+                                        "App" -> store.t("cardFieldApp")
+                                        else -> field.label
+                                    }
                                 }
                             } else {
                                 field.label
+                            }
+                            val fieldVal = if (isVaultSaveProposal && trimmedLbl == "Type") {
+                                resolveVaultKindLabelKey(field.value)?.let { store.t(it) } ?: field.value
+                            } else {
+                                field.value
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -558,7 +672,7 @@ fun ActionCardView(
                             ) {
                                 Text(text = fieldLbl, color = p.mute, fontSize = PebbleFont.caption)
                                 Text(
-                                    text = field.value,
+                                    text = fieldVal,
                                     color = if (field.mono == true) p.text else p.text2,
                                     fontSize = PebbleFont.caption,
                                     fontFamily = if (field.mono == true) MonoFont else null,
@@ -674,6 +788,14 @@ fun ActionCardView(
                         val isOpenDesktopAct = act.kind == "takeover_open_desktop"
                         val isThisBusy = !isOpenDesktopAct && submittingActionId == act.id
                         val resolvedLabel = when {
+                            act.kind == "vault_save_approve" -> store.t(
+                                if (payloadBool(act.payload, "overwrite") || isVaultSaveOverwrite) {
+                                    "cardVaultOverwriteApproveAction"
+                                } else {
+                                    "cardVaultSaveApproveAction"
+                                },
+                            )
+                            act.kind == "vault_save_reject" -> store.t("cardVaultSaveRejectAction")
                             isOpenDesktopAct -> store.t("cardTakeoverOpenAction")
                             act.kind == "takeover_resolve" -> store.t("resumeShort")
                             act.kind == "takeover_cancel" -> store.t("cancel")
@@ -726,7 +848,8 @@ fun ActionCardView(
                                     try {
                                         store.respondCard(card.id, act.id, chosen, sendValues)
                                     } catch (t: Throwable) {
-                                        localError = errText(t, store.t("cardStatusFailed"))
+                                        val codeKey = (t as? HubException)?.let { resolveVaultCardErrorKey(it.code) }
+                                        localError = codeKey?.let { store.t(it) } ?: errText(t, store.t("cardStatusFailed"))
                                     } finally {
                                         submittingActionId = null
                                     }

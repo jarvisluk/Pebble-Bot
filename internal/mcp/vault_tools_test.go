@@ -55,7 +55,7 @@ func TestMCPVaultToolsetPasskeyAndOTP(t *testing.T) {
 		t.Fatalf("ServeStdio: %v", err)
 	}
 	byID, _ := responsesByID(t, out.String())
-	assertToolSetEquals(t, parseListedToolNames(t, byID["1"]), []string{"list_vault_items", "use_vault_item", "use_vault_passkey", "get_vault_otp"})
+	assertToolSetEquals(t, parseListedToolNames(t, byID["1"]), []string{"list_vault_items", "use_vault_item", "use_vault_passkey", "get_vault_otp", "propose_vault_save"})
 
 	if !sawPasskeyReq {
 		t.Fatalf("expected use_vault_passkey to call /api/vault/passkey/assert")
@@ -68,5 +68,51 @@ func TestMCPVaultToolsetPasskeyAndOTP(t *testing.T) {
 	}
 	if !strings.Contains(byID["3"], "123456") || !strings.Contains(byID["3"], "654321") || strings.Contains(byID["3"], `"isError":true`) {
 		t.Fatalf("unexpected get_vault_otp response: %s", byID["3"])
+	}
+}
+
+func TestMCPProposeVaultSaveAcrossToolsets(t *testing.T) {
+	t.Parallel()
+	var sawPath string
+	var sawTitle string
+	var sawKind string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost && r.URL.Path == "/api/bots/amber/vault-proposals" {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			sawPath = r.URL.Path
+			sawTitle, _ = body["title"].(string)
+			sawKind, _ = body["kind"].(string)
+			_, _ = w.Write([]byte(`{"status":"pending","async":true,"proposalId":"vsp_test1","cardId":"card_test1","title":"OpenAI Prod","kind":"system_key","isOverwrite":false,"expiresAt":"2026-12-31T01:30:00Z"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer api.Close()
+
+	// Slim toolset discovers propose_vault_save via discover_tools and invokes via call_tool.
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"discover_tools","arguments":{"query":"vault save"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"propose_vault_save","arguments":{"title":"OpenAI Prod","kind":"system_key","env":{"OPENAI_API_KEY":"sk-test-1234567890"}}}}}`,
+		"",
+	}, "\n")
+	var out bytes.Buffer
+	srv := NewServerWithOptions(ServerOptions{HubURL: api.URL, SelfBotID: "amber", Toolset: ToolsetSlim})
+	if err := srv.ServeStdio(context.Background(), strings.NewReader(input), &out); err != nil {
+		t.Fatalf("ServeStdio: %v", err)
+	}
+	byID, _ := responsesByID(t, out.String())
+	if !strings.Contains(byID["1"], "propose_vault_save") {
+		t.Fatalf("expected discover_tools('vault save') to include propose_vault_save, got %s", byID["1"])
+	}
+	if strings.Contains(byID["2"], `"isError":true`) || !strings.Contains(byID["2"], "vsp_test1") {
+		t.Fatalf("unexpected call_tool propose_vault_save response: %s", byID["2"])
+	}
+	if sawPath != "/api/bots/amber/vault-proposals" || sawTitle != "OpenAI Prod" || sawKind != "system_key" {
+		t.Fatalf("unexpected backend request: path=%q title=%q kind=%q", sawPath, sawTitle, sawKind)
 	}
 }

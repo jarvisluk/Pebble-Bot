@@ -1078,3 +1078,49 @@ func (s *HTTPServer) triggerAsyncVaultSync() {
 		wg.Wait()
 	}()
 }
+
+func (s *HTTPServer) handleBotVaultSaveProposal(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	botID := strings.TrimSpace(r.PathValue("id"))
+	if botID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing bot id"})
+		return
+	}
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalExternalAgent {
+		writeForbidden(w, "vault_forbidden", "external agent tokens cannot propose vault saves")
+		return
+	}
+	if p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot propose vault saves for another bot"})
+		return
+	}
+	var req hub.VaultSaveProposalRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	if p.Kind == principalScoped && strings.TrimSpace(p.TaskID) != "" {
+		req.TaskID = strings.TrimSpace(p.TaskID)
+	}
+	res, err := s.hub.ProposeVaultSave(r.Context(), botID, req)
+	if err != nil {
+		switch {
+		case errors.Is(err, hub.ErrBotNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		case errors.Is(err, vault.ErrItemNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "vault_item_not_found"})
+		case errors.Is(err, hub.ErrVaultSystemManagedProtected):
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "code": "vault_system_managed_protected"})
+		case errors.Is(err, hub.ErrVaultProposalInvalid):
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "vault_proposal_invalid"})
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}

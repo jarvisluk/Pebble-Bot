@@ -4,12 +4,17 @@ import test from 'node:test';
 import {
   formatVaultAutoReuseText,
   isVaultAutoReusedReceipt,
+  isVaultOverwriteCard,
+  isVaultSaveCard,
   resolveCardActionLabel,
   resolveSystemCardCopy,
   resolveSystemFieldLabel,
+  resolveSystemFieldValue,
   resolveTakeoverBadge,
   resolveTakeoverOpenDesktopInvocation,
   resolveTakeoverTerminalState,
+  resolveVaultCardErrorText,
+  resolveVaultSaveTerminalState,
 } from './actionCardModel.ts';
 import { SUPPORTED_LANGS, translate } from './i18n.ts';
 import { classifyI18nKey } from './i18nNamespaces.ts';
@@ -179,4 +184,140 @@ test('ActionCard wiring and non-truncating takeover banner CSS remain intact', (
   assert.ok(dReasonRule.includes('word-break: break-word'), '.d-takeover-reason must break long words');
   assert.equal(dReasonRule.includes('nowrap'), false, '.d-takeover-reason must not use nowrap');
   assert.equal(dReasonRule.includes('ellipsis'), false, '.d-takeover-reason must not use ellipsis');
+});
+
+const VAULT_SAVE_I18N_KEYS = [
+  'cardFieldVaultItem',
+  'cardFieldVaultKind',
+  'cardFieldVaultSource',
+  'cardFieldVaultSummary',
+  'cardFieldVaultTarget',
+  'cardVaultErrExpired',
+  'cardVaultErrSystemProtected',
+  'cardVaultKindApiEnv',
+  'cardVaultKindOsPassword',
+  'cardVaultKindPersonalInfo',
+  'cardVaultKindSshKey',
+  'cardVaultKindWebsiteLogin',
+  'cardVaultOverwriteApproveAction',
+  'cardVaultOverwriteBadge',
+  'cardVaultOverwriteTitle',
+  'cardVaultOverwriteWarning',
+  'cardVaultSaveApproveAction',
+  'cardVaultSaveBadge',
+  'cardVaultSaveRejectAction',
+  'cardVaultSaveTitle',
+  'cardVaultStatusCancelled',
+  'cardVaultStatusExpired',
+  'cardVaultStatusRejected',
+  'cardVaultStatusSaved',
+  'cardVaultStatusUpdated',
+];
+
+test('vault save proposal 9-locale i18n keys exist across all locales and classify into core', () => {
+  for (const key of VAULT_SAVE_I18N_KEYS) {
+    assert.equal(classifyI18nKey(key), 'core', `${key} should belong to core namespace`);
+    for (const loc of SUPPORTED_LANGS) {
+      const val = translate(loc, key);
+      assert.notEqual(val, key, `missing translation for ${key} in ${loc}`);
+      assert.ok(val.trim().length > 0, `empty translation for ${key} in ${loc}`);
+    }
+  }
+});
+
+test('vault_save_proposal and vault_save_overwrite cards localize copy, fields, actions, terminal states, and errors', () => {
+  const tEn = (k) => translate('en', k);
+  const tZh = (k) => translate('zh-CN', k);
+
+  const createCard = {
+    id: 'card_vs_1',
+    kind: 'confirm',
+    code: 'vault_save_proposal',
+    badge: 'Vault',
+    title: 'OpenAI Production',
+    fields: [
+      { label: 'Item', value: 'OpenAI Production' },
+      { label: 'Type', value: 'api_env' },
+      { label: 'Source', value: 'OpenAI Console' },
+      { label: 'Summary', value: 'OPENAI_API_KEY=••••9876', mono: true },
+    ],
+    actions: [
+      { id: 'reject', label: 'Reject', kind: 'vault_save_reject', style: 'secondary', payload: { proposalId: 'vsp_1' } },
+      { id: 'approve', label: 'Approve & Save', kind: 'vault_save_approve', style: 'primary', payload: { proposalId: 'vsp_1', overwrite: false } },
+    ],
+    status: 'pending',
+  };
+
+  assert.equal(isVaultSaveCard(createCard), true);
+  assert.equal(isVaultOverwriteCard(createCard), false);
+
+  const copyCreateEn = resolveSystemCardCopy(createCard, tEn);
+  assert.equal(copyCreateEn.badge, 'Vault');
+  assert.equal(copyCreateEn.title, 'Save to Vault');
+  assert.equal(copyCreateEn.isWarn, false);
+  assert.equal(copyCreateEn.isVaultSave, true);
+  assert.equal(copyCreateEn.isVaultOverwrite, false);
+
+  const copyCreateZh = resolveSystemCardCopy(createCard, tZh);
+  assert.equal(copyCreateZh.title, '存入 Vault');
+  assert.equal(resolveSystemFieldLabel('vault_save_proposal', 'Item', tZh), '条目名称');
+  assert.equal(resolveSystemFieldLabel('vault_save_proposal', 'Type', tZh), '凭据类型');
+  assert.equal(resolveSystemFieldLabel('vault_save_proposal', 'Source', tZh), '来源 / 用途');
+  assert.equal(resolveSystemFieldLabel('vault_save_proposal', 'Summary', tZh), '脱敏摘要');
+  assert.equal(resolveSystemFieldLabel('vault_save_overwrite', 'Existing item', tZh), '已有条目');
+
+  assert.equal(resolveSystemFieldValue('vault_save_proposal', 'Type', 'api_env', tZh), 'API 密钥 / 环境变量');
+  assert.equal(resolveSystemFieldValue('vault_save_proposal', 'Type', 'website_login', tEn), 'Website Login');
+  assert.equal(resolveSystemFieldValue('vault_save_proposal', 'Type', 'ssh_key', tZh), 'SSH 密钥');
+  assert.equal(resolveSystemFieldValue('vault_save_proposal', 'Type', 'os_password', tEn), 'System Password');
+  assert.equal(resolveSystemFieldValue('vault_save_proposal', 'Type', 'personal_info', tZh), '机密笔记');
+
+  assert.equal(resolveCardActionLabel(createCard.actions[0], tZh), '拒绝');
+  assert.equal(resolveCardActionLabel(createCard.actions[1], tZh), '同意存入');
+
+  const overwriteCard = {
+    ...createCard,
+    id: 'card_vs_2',
+    code: 'vault_save_overwrite',
+    actions: [
+      { id: 'reject', label: 'Reject', kind: 'vault_save_reject', style: 'secondary', payload: { proposalId: 'vsp_2' } },
+      { id: 'approve', label: 'Approve & Overwrite', kind: 'vault_save_approve', style: 'primary', payload: { proposalId: 'vsp_2', overwrite: true } },
+    ],
+  };
+  assert.equal(isVaultOverwriteCard(overwriteCard), true);
+  const copyOverwriteZh = resolveSystemCardCopy(overwriteCard, tZh);
+  assert.equal(copyOverwriteZh.isWarn, true);
+  assert.equal(copyOverwriteZh.isVaultOverwrite, true);
+  assert.equal(copyOverwriteZh.title, '覆盖更新已有 Vault 条目');
+  assert.equal(resolveCardActionLabel(overwriteCard.actions[1], tZh), '同意覆盖更新');
+
+  assert.equal(resolveVaultSaveTerminalState(createCard), null);
+  assert.deepEqual(
+    resolveVaultSaveTerminalState({ code: 'vault_save_proposal', status: 'confirmed', resolvedActionId: 'saved' }),
+    { key: 'cardVaultStatusSaved', tone: 'confirmed' },
+  );
+  assert.deepEqual(
+    resolveVaultSaveTerminalState({ code: 'vault_save_overwrite', status: 'confirmed', resolvedActionId: 'updated' }),
+    { key: 'cardVaultStatusUpdated', tone: 'confirmed' },
+  );
+  assert.deepEqual(
+    resolveVaultSaveTerminalState({ code: 'vault_save_proposal', status: 'dismissed', resolvedActionId: 'rejected' }),
+    { key: 'cardVaultStatusRejected', tone: 'dismissed' },
+  );
+  assert.deepEqual(
+    resolveVaultSaveTerminalState({ code: 'vault_save_proposal', status: 'dismissed', resolvedActionId: 'expired' }),
+    { key: 'cardVaultStatusExpired', tone: 'dismissed' },
+  );
+  assert.deepEqual(
+    resolveVaultSaveTerminalState({ code: 'vault_save_proposal', status: 'dismissed', resolvedActionId: 'cancelled' }),
+    { key: 'cardVaultStatusCancelled', tone: 'dismissed' },
+  );
+
+  assert.equal(resolveVaultCardErrorText('vault_proposal_expired', 'raw', tZh), '该保存请求已过期，请让 Bot 重新发起。');
+  assert.equal(resolveVaultCardErrorText('vault_system_managed_protected', 'raw', tEn), 'System-managed Vault items cannot be modified by bot proposals.');
+  assert.equal(resolveVaultCardErrorText('other_err', 'raw', tEn), 'raw');
+
+  const actionCardSrc = readFileSync(new URL('../components/ActionCard.tsx', import.meta.url), 'utf8');
+  assert.ok(actionCardSrc.includes('cardVaultOverwriteWarning'), 'ActionCard must render overwrite warning banner');
+  assert.ok(actionCardSrc.includes('ac-vault-terminal'), 'ActionCard must render vault terminal state');
 });

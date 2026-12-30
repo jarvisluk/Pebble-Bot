@@ -63,11 +63,39 @@ export function resolveTakeoverBadge(
   return badgeLabel;
 }
 
+export function isVaultSaveCard(card: Pick<ChatCard, 'code'>): boolean {
+  return card.code === 'vault_save_proposal' || card.code === 'vault_save_overwrite';
+}
+
+export function isVaultOverwriteCard(card: Pick<ChatCard, 'code'>): boolean {
+  return card.code === 'vault_save_overwrite';
+}
+
 export function resolveSystemCardCopy(
   card: ChatCard,
   t: (k: string) => string,
-): { badge: string; title: string; description: string; isWarn: boolean; isTakeover: boolean } {
+): { badge: string; title: string; description: string; isWarn: boolean; isTakeover: boolean; isVaultSave: boolean; isVaultOverwrite: boolean } {
   switch (card.code) {
+    case 'vault_save_proposal':
+      return {
+        badge: t('cardVaultSaveBadge'),
+        title: t('cardVaultSaveTitle'),
+        description: card.description || '',
+        isWarn: false,
+        isTakeover: false,
+        isVaultSave: true,
+        isVaultOverwrite: false,
+      };
+    case 'vault_save_overwrite':
+      return {
+        badge: t('cardVaultOverwriteBadge'),
+        title: t('cardVaultOverwriteTitle'),
+        description: card.description || '',
+        isWarn: true,
+        isTakeover: false,
+        isVaultSave: true,
+        isVaultOverwrite: true,
+      };
     case 'takeover_progress':
       return {
         badge: resolveTakeoverBadge(card, t),
@@ -75,6 +103,8 @@ export function resolveSystemCardCopy(
         description: card.description || '',
         isWarn: false,
         isTakeover: true,
+        isVaultSave: false,
+        isVaultOverwrite: false,
       };
     case 'task_stalled':
       return {
@@ -83,6 +113,8 @@ export function resolveSystemCardCopy(
         description: t('cardTaskStalledDesc'),
         isWarn: true,
         isTakeover: false,
+        isVaultSave: false,
+        isVaultOverwrite: false,
       };
     case 'task_recovery_confirm':
       return {
@@ -91,6 +123,8 @@ export function resolveSystemCardCopy(
         description: t('cardTaskRecoveryConfirmDesc'),
         isWarn: true,
         isTakeover: false,
+        isVaultSave: false,
+        isVaultOverwrite: false,
       };
     case 'task_recovery_offline':
       return {
@@ -99,6 +133,8 @@ export function resolveSystemCardCopy(
         description: t('cardTaskRecoveryOfflineDesc'),
         isWarn: true,
         isTakeover: false,
+        isVaultSave: false,
+        isVaultOverwrite: false,
       };
     default:
       return {
@@ -107,6 +143,8 @@ export function resolveSystemCardCopy(
         description: card.description || '',
         isWarn: false,
         isTakeover: false,
+        isVaultSave: false,
+        isVaultOverwrite: false,
       };
   }
 }
@@ -117,7 +155,17 @@ export function resolveSystemFieldLabel(
   t: (k: string) => string,
 ): string {
   if (!code) return rawLabel;
-  switch (rawLabel.trim()) {
+  const trimmed = rawLabel.trim();
+  if (code === 'vault_save_proposal' || code === 'vault_save_overwrite') {
+    switch (trimmed) {
+      case 'Item': return t('cardFieldVaultItem');
+      case 'Type': return t('cardFieldVaultKind');
+      case 'Source': return t('cardFieldVaultSource');
+      case 'Existing item': return t('cardFieldVaultTarget');
+      case 'Summary': return t('cardFieldVaultSummary');
+    }
+  }
+  switch (trimmed) {
     case 'Task': return t('cardFieldTask');
     case 'Silent': return t('cardFieldSilent');
     case 'Last action': return t('cardFieldLastAction');
@@ -129,8 +177,31 @@ export function resolveSystemFieldLabel(
   }
 }
 
+export function resolveSystemFieldValue(
+  code: string | undefined,
+  rawLabel: string,
+  rawValue: string,
+  t: (k: string) => string,
+): string {
+  if ((code === 'vault_save_proposal' || code === 'vault_save_overwrite') && rawLabel.trim() === 'Type') {
+    switch (rawValue.trim()) {
+      case 'website_login': return t('cardVaultKindWebsiteLogin');
+      case 'api_env': return t('cardVaultKindApiEnv');
+      case 'os_password': return t('cardVaultKindOsPassword');
+      case 'ssh_key': return t('cardVaultKindSshKey');
+      case 'personal_info': return t('cardVaultKindPersonalInfo');
+      default: return rawValue;
+    }
+  }
+  return rawValue;
+}
+
 export function resolveCardActionLabel(act: ChatCardAction, t: (k: string) => string): string {
   const lbl = act.label.trim();
+  if (act.kind === 'vault_save_approve') {
+    return act.payload?.overwrite === true ? t('cardVaultOverwriteApproveAction') : t('cardVaultSaveApproveAction');
+  }
+  if (act.kind === 'vault_save_reject') return t('cardVaultSaveRejectAction');
   if (act.kind === 'takeover_open_desktop') return t('cardTakeoverOpenAction');
   if (act.kind === 'takeover_resume') return t('resumeShort');
   if (act.kind === 'takeover_cancel') return t('cancel');
@@ -141,6 +212,45 @@ export function resolveCardActionLabel(act: ChatCardAction, t: (k: string) => st
   if (act.kind === 'task_redispatch') return t('taskActionRedispatch');
   if (act.kind === 'task_resume') return t('taskActionResume');
   return lbl;
+}
+
+export function resolveVaultSaveTerminalState(
+  card: Pick<ChatCard, 'code' | 'status' | 'resolvedActionId'>,
+): { key: string; tone: 'confirmed' | 'dismissed' } | null {
+  if (!isVaultSaveCard(card)) return null;
+  if (card.status !== 'confirmed' && card.status !== 'dismissed') return null;
+  const outcome = (card.resolvedActionId || '').trim().toLowerCase();
+  switch (outcome) {
+    case 'updated':
+      return { key: 'cardVaultStatusUpdated', tone: 'confirmed' };
+    case 'saved':
+      return { key: 'cardVaultStatusSaved', tone: 'confirmed' };
+    case 'rejected':
+      return { key: 'cardVaultStatusRejected', tone: 'dismissed' };
+    case 'expired':
+      return { key: 'cardVaultStatusExpired', tone: 'dismissed' };
+    case 'cancelled':
+      return { key: 'cardVaultStatusCancelled', tone: 'dismissed' };
+    default:
+      if (card.status === 'confirmed') {
+        return {
+          key: card.code === 'vault_save_overwrite' ? 'cardVaultStatusUpdated' : 'cardVaultStatusSaved',
+          tone: 'confirmed',
+        };
+      }
+      return { key: 'cardVaultStatusRejected', tone: 'dismissed' };
+  }
+}
+
+export function resolveVaultCardErrorText(errCode: string | undefined, fallback: string, t: (k: string) => string): string {
+  switch ((errCode || '').trim()) {
+    case 'vault_proposal_expired':
+      return t('cardVaultErrExpired');
+    case 'vault_system_managed_protected':
+      return t('cardVaultErrSystemProtected');
+    default:
+      return fallback;
+  }
 }
 
 export function resolveTakeoverTerminalState(

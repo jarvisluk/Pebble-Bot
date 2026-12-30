@@ -180,7 +180,7 @@ pebble/
     └── assistant/                   # Dedicated workspace per bot (AGENTS.md, memory/, .pebble/context.json)
 ```
 
-- **Core MCP (`pebble mcp`, `PEBBLE_MCP_TOOLSET=core`)**: `send_message`, `list_bots`, `list_devices`, `message_bot` (`hop <= 4`), `task_spawn`, `recall_memory` / `read_memory` / `save_memory`, `search_history` / `recall_session`, `compact_context` / `expand_compact` / `list_sessions`, `list_attachments` / `materialize_attachment`, `open_stage`, `send_card`, `desktop_task`, `request_takeover`, `revoke_takeover`, `request_secret`, `list_vault_items`, `wakeup_schedule` / `wakeup_list` / `wakeup_cancel`, `doc_search`, `discover_tools` / `call_tool`. Set `PEBBLE_MCP_TOOLSET=full` for all 35+ tools.
+- **Core MCP (`pebble mcp`, `PEBBLE_MCP_TOOLSET=core`)**: `send_message`, `list_bots`, `list_devices`, `message_bot` (`hop <= 4`), `task_spawn`, `recall_memory` / `read_memory` / `save_memory`, `search_history` / `recall_session`, `compact_context` / `expand_compact` / `list_sessions`, `list_attachments` / `materialize_attachment`, `open_stage`, `send_card`, `desktop_task`, `request_takeover`, `revoke_takeover`, `request_secret`, `list_vault_items`, `propose_vault_save`, `wakeup_schedule` / `wakeup_list` / `wakeup_cancel`, `doc_search`, `discover_tools` / `call_tool`. Set `PEBBLE_MCP_TOOLSET=full` for all 35+ tools.
 - **HTTP / SSE API (`127.0.0.1:3789`)**: `GET /`, `/healthz`, `/api/health`, `/api/events` (SSE with `hubEpoch`), `/api/bots`, `/api/devices`, `/api/node/workspaces`, `/api/bots/{id}/messages|message|interrupt|reset|rotate`, `/api/sessions`, `/api/memory`, `/api/projects`, `/api/settings`, `/api/models`, `POST /hooks/{id}`.
 
 </details>

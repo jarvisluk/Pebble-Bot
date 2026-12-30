@@ -535,6 +535,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/sync/vault", s.handleSyncVaultGet)
 	mux.HandleFunc("POST /api/sync/vault", s.handleSyncVaultPost)
 	mux.HandleFunc("POST /api/bots/{id}/cards", s.handleBotCardCreate)
+	mux.HandleFunc("POST /api/bots/{id}/vault-proposals", s.handleBotVaultSaveProposal)
 	mux.HandleFunc("POST /api/cards/{id}/respond", s.handleCardRespond)
 	mux.HandleFunc("POST /api/messages/{id}/next-step", s.handleMessageNextStep)
 	mux.HandleFunc("GET /api/routines", s.handleListAllRoutines)

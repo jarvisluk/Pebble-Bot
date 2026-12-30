@@ -22,7 +22,7 @@
 - For creds/OTP/SSH/`sudo`, call `request_secret` / `pebble secret`.
 - Writes `0600` temp files outside chat/LLM context (`website_login` includes autofill + `takeover_requested`).
 - Consume via stdin or `pebble secret exec --env NAME="$file" --revoke <id> -- <cmd>`, then `revoke` after use.
-- Vault discovery: `list_vault_items`, `pebble vault`. Keep secrets, tokens, and `.pebble/context.json` private.
+- Vault discovery & save proposals: `list_vault_items`, `propose_vault_save`, `pebble vault`. Keep secrets, tokens, and `.pebble/context.json` private.
 
 ## Self-Update (`pebble update`)
 

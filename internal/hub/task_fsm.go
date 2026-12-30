@@ -173,6 +173,7 @@ func (h *Hub) settleTaskFailureFenced(task *state.BotTask, opts taskFailureSettl
 	}
 	h.removeRemoteBridge(task.ID)
 	h.CancelSecretsByTask(task.ID)
+	h.CancelVaultSaveProposalsByTask(task.ID)
 	h.cleanupTaskHarnessState(task.ID)
 
 	if opts.preservedFollowUps > 0 {

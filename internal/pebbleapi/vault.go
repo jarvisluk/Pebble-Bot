@@ -49,6 +49,36 @@ type VaultOTPRequest struct {
 	CallerCwd      string `json:"callerCwd,omitempty"`
 }
 
+type VaultSaveProposalRequest struct {
+	Title           string            `json:"title"`
+	Kind            string            `json:"kind"`
+	Subkind         string            `json:"subkind,omitempty"`
+	Reason          string            `json:"reason,omitempty"`
+	Source          string            `json:"source,omitempty"`
+	TargetItemID    string            `json:"targetItemId,omitempty"`
+	TargetNodeID    string            `json:"targetNodeId,omitempty"`
+	URL             string            `json:"url,omitempty"`
+	Username        string            `json:"username,omitempty"`
+	Password        string            `json:"password,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+	PrivateKey      string            `json:"privateKey,omitempty"`
+	PrivateKeyFile  string            `json:"privateKeyFile,omitempty"`
+	EnvFile         string            `json:"envFile,omitempty"`
+	Passphrase      string            `json:"passphrase,omitempty"`
+	SSHHost         string            `json:"sshHost,omitempty"`
+	SSHPort         int               `json:"sshPort,omitempty"`
+	TOTPSecret      string            `json:"totpSecret,omitempty"`
+	CustomFields    map[string]string `json:"customFields,omitempty"`
+	Note            string            `json:"note,omitempty"`
+	Tags            []string          `json:"tags,omitempty"`
+	AutoApprove     *bool             `json:"autoApprove,omitempty"`
+	AllowedBots     []string          `json:"allowedBots,omitempty"`
+	ClientRequestID string            `json:"clientRequestId,omitempty"`
+	TaskID          string            `json:"taskId,omitempty"`
+	WakeOnResolve   *bool             `json:"wakeOnResolve,omitempty"`
+	TTLSec          int               `json:"ttlSec,omitempty"`
+}
+
 func (c *Client) VaultStatus(ctx context.Context) ([]byte, error) {
 	if err := c.Check(CapVaultAdmin, "vault status"); err != nil {
 		return nil, err
@@ -121,6 +151,19 @@ func (c *Client) GetVaultOTP(ctx context.Context, req VaultOTPRequest) ([]byte, 
 		return nil, err
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/otp", req)
+}
+func (c *Client) ProposeVaultSave(ctx context.Context, botID string, req VaultSaveProposalRequest) ([]byte, error) {
+	if err := c.Check(CapVaultPropose, "propose_vault_save"); err != nil {
+		return nil, err
+	}
+	targetBot := strings.TrimSpace(cmp.Or(botID, c.SelfBotID()))
+	if targetBot == "" {
+		return nil, os.ErrInvalid
+	}
+	if req.TaskID = cmp.Or(strings.TrimSpace(req.TaskID), c.taskID); req.TaskID == "" {
+		req.TaskID = strings.TrimSpace(c.TaskID())
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(targetBot)+"/vault-proposals", req)
 }
 func (c *Client) ImportVault(ctx context.Context, body any) ([]byte, error) {
 	if err := c.Check(CapVaultAdmin, "vault import"); err != nil {
