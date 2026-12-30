@@ -1240,4 +1240,78 @@ final class MessageOutboxXCTests: XCTestCase {
         XCTAssertTrue(makeMessage(id: "ok_1", role: "user", text: "x").isForwardable)
         XCTAssertTrue(ChatMessage(id: "med_1", role: "assistant", text: "", media: [manyMedia[0]]).isForwardable)
     }
+
+    func testComputeVisibleUserStatusFlagsCollapsesConsecutiveSameStatusAndPreservesBoundaries() {
+        // 1. Consecutive same-status user messages only show subscript on the latest bubble
+        let sameReplied: [UserStatusVisibilityItem] = [
+            UserStatusVisibilityItem(isUser: true, statusKey: .replied),
+            UserStatusVisibilityItem(isUser: true, statusKey: .replied),
+            UserStatusVisibilityItem(isUser: true, statusKey: .replied),
+            UserStatusVisibilityItem(isUser: false),
+        ]
+        XCTAssertEqual(
+            computeVisibleUserStatusFlags(count: sameReplied.count) { sameReplied[$0] },
+            [false, false, true, false]
+        )
+
+        // 2. Adjacent user messages with different statuses stay independent
+        let mixed: [UserStatusVisibilityItem] = [
+            UserStatusVisibilityItem(isUser: true, statusKey: .replied),
+            UserStatusVisibilityItem(isUser: true, statusKey: .processing),
+            UserStatusVisibilityItem(isUser: true, statusKey: .processing),
+            UserStatusVisibilityItem(isUser: true, statusKey: .queued),
+            UserStatusVisibilityItem(isUser: true, statusKey: .queuedFront),
+        ]
+        XCTAssertEqual(
+            computeVisibleUserStatusFlags(count: mixed.count) { mixed[$0] },
+            [true, false, true, true, true]
+        )
+
+        // 3. Failed status always stays visible and never merges with adjacent messages
+        let withFailed: [UserStatusVisibilityItem] = [
+            UserStatusVisibilityItem(isUser: true, statusKey: .delivered),
+            UserStatusVisibilityItem(isUser: true, alwaysShow: true, statusKey: nil),
+            UserStatusVisibilityItem(isUser: true, alwaysShow: true, statusKey: nil),
+            UserStatusVisibilityItem(isUser: true, statusKey: .delivered),
+        ]
+        XCTAssertEqual(
+            computeVisibleUserStatusFlags(count: withFailed.count) { withFailed[$0] },
+            [true, true, true, true]
+        )
+
+        // 4. Visual separators (timestamp, live turn, anchored overlay) break consecutive grouping
+        let withSeparators: [UserStatusVisibilityItem] = [
+            UserStatusVisibilityItem(isUser: true, statusKey: .delivered, hasSeparatorBefore: true),
+            UserStatusVisibilityItem(isUser: true, statusKey: .delivered, hasSeparatorBefore: false),
+            UserStatusVisibilityItem(isUser: true, statusKey: .delivered, hasSeparatorBefore: true),
+            UserStatusVisibilityItem(isUser: true, statusKey: .delivered, hasSeparatorBefore: false),
+        ]
+        XCTAssertEqual(
+            computeVisibleUserStatusFlags(count: withSeparators.count) { withSeparators[$0] },
+            [false, true, false, true]
+        )
+
+        // 5. Hidden rows do not split adjacent user bubbles unless they carry a visible separator
+        let withHidden: [UserStatusVisibilityItem] = [
+            UserStatusVisibilityItem(isUser: true, statusKey: .replied),
+            UserStatusVisibilityItem(isUser: false, hasSeparatorBefore: false, hidden: true),
+            UserStatusVisibilityItem(isUser: true, statusKey: .replied),
+            UserStatusVisibilityItem(isUser: false, hasSeparatorBefore: true, hidden: true),
+            UserStatusVisibilityItem(isUser: true, statusKey: .replied),
+        ]
+        XCTAssertEqual(
+            computeVisibleUserStatusFlags(count: withHidden.count) { withHidden[$0] },
+            [false, false, true, false, true]
+        )
+
+        // 6. resolveUserMessageStatusGroupKey parity
+        XCTAssertNil(resolveUserMessageStatusGroupKey(sendStatus: .failed, appliedMode: nil, durableStatus: nil))
+        XCTAssertEqual(resolveUserMessageStatusGroupKey(sendStatus: .sending, appliedMode: nil, durableStatus: nil), .sending)
+        XCTAssertEqual(resolveUserMessageStatusGroupKey(sendStatus: .acceptedQueued, appliedMode: "queue", durableStatus: nil), .queued)
+        XCTAssertEqual(resolveUserMessageStatusGroupKey(sendStatus: .acceptedQueued, appliedMode: "queued_front", durableStatus: nil), .queuedFront)
+        XCTAssertEqual(resolveUserMessageStatusGroupKey(sendStatus: .acceptedDurablePending, appliedMode: nil, durableStatus: nil), .delivered)
+        XCTAssertEqual(resolveUserMessageStatusGroupKey(sendStatus: nil, appliedMode: nil, durableStatus: .processing), .processing)
+        XCTAssertEqual(resolveUserMessageStatusGroupKey(sendStatus: nil, appliedMode: nil, durableStatus: .replied), .replied)
+        XCTAssertEqual(resolveUserMessageStatusGroupKey(sendStatus: nil, appliedMode: nil, durableStatus: nil), .delivered)
+    }
 }

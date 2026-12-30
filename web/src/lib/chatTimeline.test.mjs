@@ -1,4 +1,4 @@
-import test from 'node:test'; import assert from 'node:assert/strict'; import { computeUserMessageStatuses, computeUserMessageStatusesFromEntries, effectiveUserQueuedCount, filterUnpersistedQueuedItems, filterUserQueuedItems, findLiveTurnInsertIndex, findSubBotLiveInsertIndex, findTimelineOverlayInsertIndex, groupTimelineOverlays, isQueuedItemInHandoff, isUserQueuedItem, orderMessagesForDisplay, shouldDisplayAgentReply, shouldDisplayAgentReplyEntry } from './chatTimeline.ts'; test('orderMessagesForDisplay places same-turn agent_reply above assistant bubbles without crossing stage boundaries', () => { const msgs = [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'r2', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 2, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['u1', 'a1', 'st1', 'r1', 'u2', 'r2', 'a2']); const afterStage = [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(afterStage).map((m) => m.id), ['u1', 'st1', 'r1', 'a1']); });
+import { readFileSync } from 'node:fs'; import test from 'node:test'; import assert from 'node:assert/strict'; import { computeUserMessageStatuses, computeUserMessageStatusesFromEntries, computeVisibleUserStatusFlags, effectiveUserQueuedCount, filterUnpersistedQueuedItems, filterUserQueuedItems, findLiveTurnInsertIndex, findSubBotLiveInsertIndex, findTimelineOverlayInsertIndex, groupTimelineOverlays, isQueuedItemInHandoff, isUserQueuedItem, orderMessagesForDisplay, resolveUserMessageStatusGroupKey, shouldDisplayAgentReply, shouldDisplayAgentReplyEntry } from './chatTimeline.ts'; test('orderMessagesForDisplay places same-turn agent_reply above assistant bubbles without crossing stage boundaries', () => { const msgs = [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'r2', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 2, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['u1', 'a1', 'st1', 'r1', 'u2', 'r2', 'a2']); const afterStage = [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(afterStage).map((m) => m.id), ['u1', 'st1', 'r1', 'a1']); });
 test('orderMessagesForDisplay does not cross different turns or sessions', () => { const msgs = [{ id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r2', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'a3', botId: 'b1', role: 'assistant', sessionId: 's2', turn: 2, text: '', createdAt: '' }, { id: 'r3', botId: 'b1', role: 'agent_reply', sessionId: 's2', turn: 2, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['a1', 'r2', 'r3', 'a3']); }); test('findLiveTurnInsertIndex places active live turn before same-turn outbound bubbles', () => { const entries = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: '', createdAt: '' } }, { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: '', createdAt: '' } }, { kind: 'msg', msg: { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 3, text: '', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(entries, 's1', 3), 1); assert.equal(findLiveTurnInsertIndex(entries, 's1', 4), 3); });
 test('findLiveTurnInsertIndex anchors active live turn above trailing queued user messages', () => {
   const singleQueued = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } }, { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(singleQueued, 's1', 3, 1), 1); assert.equal(findLiveTurnInsertIndex(singleQueued, 's1', 3, 0), 2); const outboundThenTwoQueued = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } }, { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'interim', createdAt: '' } }, { kind: 'msg', msg: { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 3, text: '', createdAt: '' } }, { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued 1', createdAt: '' } }, { kind: 'msg', msg: { id: 'u3', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued 2', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(outboundThenTwoQueued, 's1', 3, 2), 1); const interleavedOutbound = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } }, { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'msg 1', createdAt: '' } }, { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '' } }, { kind: 'msg', msg: { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'msg 2', createdAt: '' } }];
@@ -335,4 +335,86 @@ test('findLiveTurnInsertIndex deterministicAnchor disables 100ms clock heuristic
   const withoutAfterDeterministic = findLiveTurnInsertIndex(entries, 's1', 5, 0, Date.parse('2026-12-27T10:00:00.500Z'), undefined, { deterministicAnchor: true });
   assert.equal(withoutAfterLegacy, 1);
   assert.equal(withoutAfterDeterministic, entries.length);
+});
+
+test('computeVisibleUserStatusFlags collapses consecutive same-status user bubbles while preserving transitions, failed, and visual separators', () => {
+  // 1. Consecutive same-status bubbles only show status on the bottom-most bubble
+  const sameReplied = [
+    { isUser: true, statusKey: 'replied' },
+    { isUser: true, statusKey: 'replied' },
+    { isUser: true, statusKey: 'replied' },
+    { isUser: false },
+  ];
+  assert.deepEqual(
+    computeVisibleUserStatusFlags(sameReplied.length, (i) => sameReplied[i]),
+    [false, false, true, false],
+  );
+
+  // 2. Adjacent user bubbles with different statuses each keep their own subscript
+  const mixed = [
+    { isUser: true, statusKey: 'replied' },
+    { isUser: true, statusKey: 'processing' },
+    { isUser: true, statusKey: 'processing' },
+    { isUser: true, statusKey: 'queued' },
+    { isUser: true, statusKey: 'queued_front' },
+  ];
+  assert.deepEqual(
+    computeVisibleUserStatusFlags(mixed.length, (i) => mixed[i]),
+    [true, false, true, true, true],
+  );
+
+  // 3. Failed messages ALWAYS show and NEVER merge with preceding/following user bubbles (including another failed)
+  const withFailed = [
+    { isUser: true, statusKey: 'delivered' },
+    { isUser: true, alwaysShow: true, statusKey: null },
+    { isUser: true, alwaysShow: true, statusKey: null },
+    { isUser: true, statusKey: 'delivered' },
+  ];
+  assert.deepEqual(
+    computeVisibleUserStatusFlags(withFailed.length, (i) => withFailed[i]),
+    [true, true, true, true],
+  );
+
+  // 4. Timestamp / live-turn / overlay separator above item i breaks grouping with i - 1, while stamp at index 0 does not
+  const withSeparators = [
+    { isUser: true, statusKey: 'delivered', hasSeparatorBefore: true },
+    { isUser: true, statusKey: 'delivered', hasSeparatorBefore: false },
+    { isUser: true, statusKey: 'delivered', hasSeparatorBefore: true },
+    { isUser: true, statusKey: 'delivered', hasSeparatorBefore: false },
+  ];
+  assert.deepEqual(
+    computeVisibleUserStatusFlags(withSeparators.length, (i) => withSeparators[i]),
+    [false, true, false, true],
+  );
+
+  // 5. Hidden rows (e.g. tools hidden in simplified UI mode) do not split adjacent user bubbles unless a separator is rendered
+  const withHidden = [
+    { isUser: true, statusKey: 'replied' },
+    { isUser: false, hidden: true, hasSeparatorBefore: false },
+    { isUser: true, statusKey: 'replied' },
+    { isUser: false, hidden: true, hasSeparatorBefore: true },
+    { isUser: true, statusKey: 'replied' },
+  ];
+  assert.deepEqual(
+    computeVisibleUserStatusFlags(withHidden.length, (i) => withHidden[i]),
+    [false, false, true, false, true],
+  );
+
+  // 6. resolveUserMessageStatusGroupKey aligns accepted_durable_pending with delivered, distinguishes queued vs queued_front, and returns null for failed
+  assert.equal(resolveUserMessageStatusGroupKey('failed', undefined, undefined), null);
+  assert.equal(resolveUserMessageStatusGroupKey('sending', undefined, undefined), 'sending');
+  assert.equal(resolveUserMessageStatusGroupKey('accepted_queued', 'queue', undefined), 'queued');
+  assert.equal(resolveUserMessageStatusGroupKey('accepted_queued', 'queued_front', undefined), 'queued_front');
+  assert.equal(resolveUserMessageStatusGroupKey('accepted_durable_pending', undefined, undefined), 'delivered');
+  assert.equal(resolveUserMessageStatusGroupKey(undefined, undefined, 'processing'), 'processing');
+  assert.equal(resolveUserMessageStatusGroupKey(undefined, undefined, 'replied'), 'replied');
+  assert.equal(resolveUserMessageStatusGroupKey(undefined, undefined, undefined), 'delivered');
+
+  // 7. Processing subscript renders muted text without a yellow indicator dot in both main chat and sub-bot stream rows
+  const rowSrc = readFileSync(new URL('../components/chat/MessageRow.tsx', import.meta.url), 'utf8');
+  const taskRowSrc = readFileSync(new URL('../components/stage/StageTaskStreamRow.tsx', import.meta.url), 'utf8');
+  const mainProcMatch = rowSrc.match(/msg-steer-status is-processing">[\s\S]*?<\/div>/);
+  const taskProcMatch = taskRowSrc.match(/msg-steer-status is-inline is-processing">[\s\S]*?<\/span>\s*<\/span>/);
+  assert.ok(mainProcMatch && !mainProcMatch[0].includes('dot') && mainProcMatch[0].includes("t('msgStatusProcessing')"));
+  assert.ok(taskProcMatch && !taskProcMatch[0].includes('dot') && taskProcMatch[0].includes("t('msgStatusProcessing')"));
 });

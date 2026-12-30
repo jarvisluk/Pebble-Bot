@@ -7,7 +7,10 @@ import ai.pebble.android.data.setChatDraft; import ai.pebble.android.data.setCha
 import ai.pebble.android.ui.chat.enqueueAttachmentUris; import ai.pebble.android.ui.chat.enqueuePastedTextAttachment; import ai.pebble.android.ui.chat.extractSlashQueryBounded; import ai.pebble.android.ui.chat.findActiveMentionRange; import ai.pebble.android.ui.chat.mergeRevertedTextIntoDraft; import ai.pebble.android.ui.chat.shouldConvertPastedText; import ai.pebble.android.ui.chat.TextAttachmentPreviewSheet; import ai.pebble.android.ui.chat.TextAttachmentPreviewSource; import ai.pebble.android.ui.chat.retryPendingAttachmentUpload; import ai.pebble.android.ui.chat.findActivity; import ai.pebble.android.ui.chat.insertTextAtCursor; import ai.pebble.android.ui.chat.isSubBotRunning; import ai.pebble.android.ui.chat.parentBotColorHex; import ai.pebble.android.ui.chat.rememberChatDropTarget; import ai.pebble.android.ui.chat.removeImageTokenFromDraft; import ai.pebble.android.data.LiveTurnStep; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.ui.chat.CompactRoutingBadge; import ai.pebble.android.ui.chat.formatTaskCurrentAction; import ai.pebble.android.ui.chat.formatTaskProgressAgo; import ai.pebble.android.ui.chat.formatTaskRouting; import ai.pebble.android.ui.chat.subBotAvatarSeed; import ai.pebble.android.ui.chat.subBotComposerPlaceholder; import ai.pebble.android.ui.chat.subBotComposerTargetName; import ai.pebble.android.ui.chat.subBotLabel; import ai.pebble.android.ui.chat.taskDeviceLabel; import ai.pebble.android.ui.chat.taskKindText; import ai.pebble.android.ui.chat.taskStatusColors; import ai.pebble.android.ui.chat.taskStatusText; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.jsonPrimitive; import kotlinx.serialization.json.longOrNull; import java.util.Locale
 import ai.pebble.android.ui.chat.UserMessageDeliveryStatus
+import ai.pebble.android.ui.chat.UserStatusVisibilityItem
+import ai.pebble.android.ui.chat.computeVisibleUserStatusFlags
 import ai.pebble.android.ui.chat.dashedBorder
+import ai.pebble.android.ui.chat.resolveUserMessageStatusGroupKey
 @Immutable internal data class SubBotStepEntry(val seq: Long, val toolName: String?, val text: String, val createdAt: String?)
 @Immutable internal sealed interface SubBotStreamItem {
     val id: String
@@ -146,6 +149,24 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                 Box(modifier = Modifier .weight(1f) .fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                     val subBotLiveIdx = remember(running, streamItems) { if (running) findSubBotLiveInsertIndex(streamItems) else streamItems.size }
                     val subBotUserStatuses = remember(streamItems, running) { computeSubBotUserMessageStatuses(streamItems, running) }
+                    val showSubBotUserStatusFlags = remember(streamItems, subBotUserStatuses, running, subBotLiveIdx, stampsByIndex) {
+                        computeVisibleUserStatusFlags(streamItems.size) { idx ->
+                            val it = streamItems[idx]
+                            val hasSepBefore = stampsByIndex.getOrNull(idx) != null || (running && idx == subBotLiveIdx)
+                            if (it !is SubBotStreamItem.UserMsg || it.delegated) {
+                                UserStatusVisibilityItem(isUser = false, hasSeparatorBefore = hasSepBefore)
+                            } else if (it.sendStatus == ai.pebble.android.data.MessageSendStatus.FAILED) {
+                                UserStatusVisibilityItem(isUser = true, alwaysShow = true, hasSeparatorBefore = hasSepBefore)
+                            } else {
+                                val durableStatus = if (it.sendStatus == null) (subBotUserStatuses[it.id] ?: UserMessageDeliveryStatus.DELIVERED) else null
+                                UserStatusVisibilityItem(
+                                    isUser = true,
+                                    statusKey = resolveUserMessageStatusGroupKey(it.sendStatus, it.appliedMode, durableStatus),
+                                    hasSeparatorBefore = hasSepBefore,
+                                )
+                            }
+                        }
+                    }
                     val renderSubBotLive: @Composable () -> Unit = { val liveSteps = remember(events, task?.tools, liveToolSeq) { buildLiveTaskSteps(events, task?.tools) }; val activeLastTool = liveTool.ifEmpty { liveSteps.lastOrNull()?.tool.orEmpty() }; LiveTurnCard(store = store, liveTurn = LiveTurn(turnId = "task_$taskId", startedAt = liveStartedAt, steps = liveSteps, toolCount = liveSteps.size, lastTool = activeLastTool.ifEmpty { null }, text = liveStream.ifEmpty { null }), inSidebar = false, expandKey = "task_live_$taskId", botId = avatarSeed, avatarColor = parentColorHex, subBot = true) }
                     val bottomPad = if (floatComposer) { with(density) { composerHeightPx.toDp() }.coerceAtLeast(112.dp) + 8.dp } else { 20.dp }
                     LazyColumn(state = listState, modifier = Modifier .widthIn(max = 760.dp) .fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = bottomPad), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -220,6 +241,7 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                                 item = item,
                                 collabInk = subPal.collabInk,
                                 userStatus = if (item is SubBotStreamItem.UserMsg) subBotUserStatuses[item.id] else null,
+                                showUserStatus = if (item is SubBotStreamItem.UserMsg) showSubBotUserStatusFlags[idx] else true,
                                 isStepExpanded = item.id in expandedSteps,
                                 isCopied = copiedId == item.id,
                                 onToggleSteps = { expandedSteps = if (item.id in expandedSteps) expandedSteps - item.id else expandedSteps + item.id },
@@ -654,7 +676,7 @@ internal fun computeSubBotUserMessageStatuses(
     }
     return out
 }
-@Composable private fun SubBotStreamItemRow(store: PebbleStore, item: SubBotStreamItem, collabInk: androidx.compose.ui.graphics.Color, userStatus: UserMessageDeliveryStatus? = null, isStepExpanded: Boolean, isCopied: Boolean, onToggleSteps: () -> Unit, onCopyAssistant: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onOpenMediaInStage: ((MessageMedia) -> Unit)? = null, onRetryFailed: ((String) -> Unit)? = null, onDeleteFailed: ((String) -> Unit)? = null) {
+@Composable private fun SubBotStreamItemRow(store: PebbleStore, item: SubBotStreamItem, collabInk: androidx.compose.ui.graphics.Color, userStatus: UserMessageDeliveryStatus? = null, showUserStatus: Boolean = true, isStepExpanded: Boolean, isCopied: Boolean, onToggleSteps: () -> Unit, onCopyAssistant: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onOpenMediaInStage: ((MessageMedia) -> Unit)? = null, onRetryFailed: ((String) -> Unit)? = null, onDeleteFailed: ((String) -> Unit)? = null) {
     val p = LocalPalette.current
     when (item) {
         is SubBotStreamItem.UserMsg -> {
@@ -701,7 +723,6 @@ internal fun computeSubBotUserMessageStatuses(
                                     Text(text = store.t("msgStatusReplied"), color = p.mute, fontSize = PebbleFont.caption)
                                 }
                                 UserMessageDeliveryStatus.PROCESSING -> {
-                                    Box(modifier = Modifier.size(6.dp).background(p.mute, CircleShape))
                                     Text(text = store.t("msgStatusProcessing"), color = p.mute, fontSize = PebbleFont.caption)
                                 }
                                 UserMessageDeliveryStatus.DELIVERED -> {
@@ -727,7 +748,7 @@ internal fun computeSubBotUserMessageStatuses(
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(text = who, color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
-                                if (!item.delegated) {
+                                if (!item.delegated && (isFailed || showUserStatus)) {
                                     renderStatusSlot()
                                 }
                             }
@@ -739,7 +760,7 @@ internal fun computeSubBotUserMessageStatuses(
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(text = if (ts.isEmpty()) who else "$who · $ts", color = p.mute, fontSize = PebbleFont.caption)
-                        if (!item.delegated) {
+                        if (!item.delegated && (isFailed || showUserStatus)) {
                             renderStatusSlot()
                         }
                     }

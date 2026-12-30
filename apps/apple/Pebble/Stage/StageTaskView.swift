@@ -123,7 +123,7 @@ struct StageTaskView: View {
             serverSupportsClientMsgIDEcho: hub.serverSupportsClientMsgIDEcho
         )
     }
-    @ViewBuilder private func taskOutboxRow(_ entry: OutboxEntry) -> some View {
+    @ViewBuilder private func taskOutboxRow(_ entry: OutboxEntry, showStatus: Bool = true) -> some View {
         let userImages = entry.media.filter(\.isImage)
         let userFiles = entry.media.filter { !$0.isImage }
         let hasText = !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -163,21 +163,23 @@ struct StageTaskView: View {
                             .help(hub.t("msgRetrySend"))
                         }
                         Text(hub.t("subBotYou")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2)
-                        if isSending {
-                            HStack(spacing: 4) {
-                                ProgressView().controlSize(platformInlineProgressControlSize)
-                                Text(hub.t("msgSending")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                        if isFailed || showStatus {
+                            if isSending {
+                                HStack(spacing: 4) {
+                                    ProgressView().controlSize(platformInlineProgressControlSize)
+                                    Text(hub.t("msgSending")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                                }
+                            } else if isFailed {
+                                Text(hub.t("msgSendFailed")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.danger)
+                            } else if isAcceptedQueued {
+                                let queuedKey = entry.appliedMode == "queued_front" ? "msgStatusQueuedFront" : "queueItemQueued"
+                                HStack(spacing: 5) {
+                                    Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true)
+                                    Text(hub.t(queuedKey)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                                }
+                            } else if isAcceptedDurablePending {
+                                Text(hub.t("msgStatusDelivered")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                             }
-                        } else if isFailed {
-                            Text(hub.t("msgSendFailed")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.danger)
-                        } else if isAcceptedQueued {
-                            let queuedKey = entry.appliedMode == "queued_front" ? "msgStatusQueuedFront" : "queueItemQueued"
-                            HStack(spacing: 5) {
-                                Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true)
-                                Text(hub.t(queuedKey)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
-                            }
-                        } else if isAcceptedDurablePending {
-                            Text(hub.t("msgStatusDelivered")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                         }
                         Spacer(minLength: 8)
                         if !clock.isEmpty { Text(clock).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
@@ -411,8 +413,45 @@ struct StageTaskView: View {
                             return -1
                         }()
                         let visibleStamps = visibleStampTexts(items: items, startIdx: startIdx)
+                        let outboxEntries = visibleTaskOutboxEntries
+                        let subBotStatusFlags = computeVisibleUserStatusFlags(count: visibleItems.count + outboxEntries.count) { combinedIdx in
+                            if combinedIdx < visibleItems.count {
+                                let idx = startIdx + combinedIdx
+                                let hasSep = visibleStamps[combinedIdx] != nil || (running && idx == subBotLiveIdx)
+                                switch visibleItems[combinedIdx] {
+                                case let .user(_, _, _, _, delegated, steered, botReadAt):
+                                    if delegated { return UserStatusVisibilityItem(isUser: false, hasSeparatorBefore: hasSep) }
+                                    let st: UserMessageDeliveryStatus = {
+                                        if lastAssistantIdx > idx { return .replied }
+                                        if !botReadAt.isEmpty { return running ? .processing : .replied }
+                                        if running && !steered && idx == lastUnrepliedNonSteeredUserIdx { return .processing }
+                                        return .delivered
+                                    }()
+                                    return UserStatusVisibilityItem(
+                                        isUser: true,
+                                        statusKey: resolveUserMessageStatusGroupKey(sendStatus: nil, appliedMode: nil, durableStatus: st),
+                                        hasSeparatorBefore: hasSep
+                                    )
+                                case .steps, .assistant, .error:
+                                    return UserStatusVisibilityItem(isUser: false, hasSeparatorBefore: hasSep)
+                                }
+                            } else {
+                                let outIdx = combinedIdx - visibleItems.count
+                                let entry = outboxEntries[outIdx]
+                                let hasSep = outIdx == 0 && running && subBotLiveIdx >= items.count
+                                if entry.status == .failed {
+                                    return UserStatusVisibilityItem(isUser: true, alwaysShow: true, hasSeparatorBefore: hasSep)
+                                }
+                                return UserStatusVisibilityItem(
+                                    isUser: true,
+                                    statusKey: resolveUserMessageStatusGroupKey(sendStatus: entry.status, appliedMode: entry.appliedMode, durableStatus: nil),
+                                    hasSeparatorBefore: hasSep
+                                )
+                            }
+                        }
                         ForEach(Array(visibleItems.enumerated()), id: \.element.id) { offset, item in
                             let idx = startIdx + offset
+                            let showUserStatus = subBotStatusFlags[offset]
                             if running && idx == subBotLiveIdx { SubBotLiveStatusView(taskId: taskId, avatarSeed: avatarSeed, parentColorHex: parentColorHex, scrollCtl: scrollCtl) }
                             if let stamp = visibleStamps[offset] { Text(stamp).font(AppFont.font(.caption)).foregroundStyle(p.mute).padding(.horizontal, 10).padding(.vertical, 3).background(cardFill, in: Capsule()).frame(maxWidth: .infinity) }
                             switch item {
@@ -432,14 +471,13 @@ struct StageTaskView: View {
                                         VStack(alignment: .leading, spacing: 6) {
                                             HStack(spacing: 6) {
                                                 Text(who).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2)
-                                                if !delegated {
+                                                if !delegated && showUserStatus {
                                                     HStack(spacing: 4) {
                                                         switch userDeliveryStatus {
                                                         case .replied:
                                                             Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true)
                                                             Text(hub.t("msgStatusReplied")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                                                         case .processing:
-                                                            Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true)
                                                             Text(hub.t("msgStatusProcessing")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                                                         case .delivered:
                                                             Text(hub.t("msgStatusDelivered")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
@@ -524,8 +562,8 @@ struct StageTaskView: View {
                             }
                         }
                         if running && subBotLiveIdx >= items.count { SubBotLiveStatusView(taskId: taskId, avatarSeed: avatarSeed, parentColorHex: parentColorHex, scrollCtl: scrollCtl) }
-                        ForEach(visibleTaskOutboxEntries) { outboxEntry in
-                            taskOutboxRow(outboxEntry)
+                        ForEach(Array(outboxEntries.enumerated()), id: \.element.id) { outIdx, outboxEntry in
+                            taskOutboxRow(outboxEntry, showStatus: subBotStatusFlags[visibleItems.count + outIdx])
                         }
                         if let apr = matchingApproval { ApprovalCardView(approval: apr, pal: parentPal) }
                         if let q = matchingQuestion { QuestionCardView(question: q, pal: parentPal) }

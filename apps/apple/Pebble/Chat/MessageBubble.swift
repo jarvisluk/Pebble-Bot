@@ -190,7 +190,7 @@ struct CollapsibleAssistantBody<BodyContent: View>: View {
     }
 }
 struct MessageBubble: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubVerticalCompact) private var verticalCompact; var msg: ChatMessage; var soft: Color; var bubbleText: Color? = nil; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var deliveryStatus: UserMessageDeliveryStatus? = nil; var isExpanded: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onForward: ((ChatMessage) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil; var onRetryFailed: ((ChatMessage) -> Void)? = nil; var onDeleteFailed: ((ChatMessage) -> Void)? = nil; var onSteerQueued: ((ChatMessage) -> Void)? = nil; var onDeleteQueued: ((ChatMessage) -> Void)? = nil; var steerQueuedLabel: String? = nil
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubVerticalCompact) private var verticalCompact; var msg: ChatMessage; var soft: Color; var bubbleText: Color? = nil; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var deliveryStatus: UserMessageDeliveryStatus? = nil; var showDeliveryStatus: Bool = true; var isExpanded: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onForward: ((ChatMessage) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil; var onRetryFailed: ((ChatMessage) -> Void)? = nil; var onDeleteFailed: ((ChatMessage) -> Void)? = nil; var onSteerQueued: ((ChatMessage) -> Void)? = nil; var onDeleteQueued: ((ChatMessage) -> Void)? = nil; var steerQueuedLabel: String? = nil
     static func shouldCollapseText(_ text: String) -> Bool { ChatBubbleFold.shouldCollapseText(text) }
     private var resolvedBotName: String {
         if !botName.isEmpty { return botName }
@@ -513,73 +513,74 @@ struct MessageBubble: View {
                         .accessibilityIdentifier("chat.message.user")
                     }
                 }
-                if isSending {
-                    HStack(spacing: 4) {
-                        ProgressView().controlSize(platformInlineProgressControlSize)
-                        Text(hub.t("msgSending"))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.mute)
-                    }
-                    .padding(.trailing, 4)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .accessibilityIdentifier("chat.message.sendingStatus")
-                } else if isFailed {
-                    let rawErr = fastTrimWhitespace(msg.sendError ?? "")
-                    let showErrDetail = !rawErr.isEmpty && rawErr != hub.t("msgSendFailed") && rawErr != hub.t("msgSendFailedTapRetry")
-                    let failedLabel = showErrDetail ? "\(hub.t("msgSendFailedTapRetry")) · \(rawErr)" : hub.t("msgSendFailedTapRetry")
-                    HStack(spacing: 4) {
-                        Button {
-                            onRetryFailed?(msg)
-                        } label: {
-                            Text(failedLabel)
+                if isFailed || showDeliveryStatus {
+                    if isSending {
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(platformInlineProgressControlSize)
+                            Text(hub.t("msgSending"))
                                 .font(AppFont.font(.caption))
-                                .foregroundStyle(p.danger)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.trailing)
-                                .frame(minHeight: platformMinHitTarget, alignment: .trailing)
-                                .contentShape(Rectangle())
+                                .foregroundStyle(p.mute)
                         }
-                        .buttonStyle(.borderless)
-                        .padding(.vertical, platformIsTouch ? -10 : -4)
-                        .accessibilityLabel(hub.t("msgRetrySend"))
-                        .help(showErrDetail ? rawErr : hub.t("msgSendFailedTapRetry"))
-                        .accessibilityIdentifier("chat.message.failedStatus")
-                    }
-                    .padding(.trailing, 4)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                } else if isAcceptedQueued {
-                    let queuedKey = msg.appliedMode == "queued_front" ? "msgStatusQueuedFront" : "queueItemQueued"
-                    HStack(spacing: 5) {
-                        Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true)
-                        Text(hub.t(queuedKey))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.mute)
-                    }
-                    .padding(.trailing, 4)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("chat.message.queuedStatus")
-                } else if isAcceptedDurablePending {
-                    Text(hub.t("msgStatusDelivered"))
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.mute)
                         .padding(.trailing, 4)
                         .frame(maxWidth: .infinity, alignment: .trailing)
-                        .accessibilityIdentifier("chat.message.deliveredStatus")
-                } else {
-                    let resolvedStatus: UserMessageDeliveryStatus = deliveryStatus ?? ((inferredRead || !fastTrimWhitespace(msg.botReadAt ?? "").isEmpty) ? .replied : .delivered)
-                    HStack(spacing: 4) {
-                        switch resolvedStatus {
-                        case .replied:
-                            Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true)
-                            Text(hub.t("msgStatusReplied")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
-                        case .processing:
-                            Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true)
-                            Text(hub.t("msgStatusProcessing")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
-                        case .delivered:
-                            Text(hub.t("msgStatusDelivered")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                        .accessibilityIdentifier("chat.message.sendingStatus")
+                    } else if isFailed {
+                        let rawErr = fastTrimWhitespace(msg.sendError ?? "")
+                        let showErrDetail = !rawErr.isEmpty && rawErr != hub.t("msgSendFailed") && rawErr != hub.t("msgSendFailedTapRetry")
+                        let failedLabel = showErrDetail ? "\(hub.t("msgSendFailedTapRetry")) · \(rawErr)" : hub.t("msgSendFailedTapRetry")
+                        HStack(spacing: 4) {
+                            Button {
+                                onRetryFailed?(msg)
+                            } label: {
+                                Text(failedLabel)
+                                    .font(AppFont.font(.caption))
+                                    .foregroundStyle(p.danger)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(minHeight: platformMinHitTarget, alignment: .trailing)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .padding(.vertical, platformIsTouch ? -10 : -4)
+                            .accessibilityLabel(hub.t("msgRetrySend"))
+                            .help(showErrDetail ? rawErr : hub.t("msgSendFailedTapRetry"))
+                            .accessibilityIdentifier("chat.message.failedStatus")
                         }
-                    }.padding(.trailing, 4).frame(maxWidth: .infinity, alignment: .trailing).accessibilityElement(children: .combine)
+                        .padding(.trailing, 4)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    } else if isAcceptedQueued {
+                        let queuedKey = msg.appliedMode == "queued_front" ? "msgStatusQueuedFront" : "queueItemQueued"
+                        HStack(spacing: 5) {
+                            Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true)
+                            Text(hub.t(queuedKey))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                        }
+                        .padding(.trailing, 4)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("chat.message.queuedStatus")
+                    } else if isAcceptedDurablePending {
+                        Text(hub.t("msgStatusDelivered"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .padding(.trailing, 4)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .accessibilityIdentifier("chat.message.deliveredStatus")
+                    } else {
+                        let resolvedStatus: UserMessageDeliveryStatus = deliveryStatus ?? ((inferredRead || !fastTrimWhitespace(msg.botReadAt ?? "").isEmpty) ? .replied : .delivered)
+                        HStack(spacing: 4) {
+                            switch resolvedStatus {
+                            case .replied:
+                                Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true)
+                                Text(hub.t("msgStatusReplied")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                            case .processing:
+                                Text(hub.t("msgStatusProcessing")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                            case .delivered:
+                                Text(hub.t("msgStatusDelivered")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                            }
+                        }.padding(.trailing, 4).frame(maxWidth: .infinity, alignment: .trailing).accessibilityElement(children: .combine)
+                    }
                 }
             }
         case "assistant":
