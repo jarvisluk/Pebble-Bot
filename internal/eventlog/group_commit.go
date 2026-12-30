@@ -290,6 +290,7 @@ func (g *appendGroupCommitter) commitBatch(batch []*appendGCItem) {
 			ids[i] = rec.ev.ID
 		}
 		l.idIdx.addBatch(ids)
+		l.evictSuppressedIDsAllPeers(ids)
 		for _, rec := range newlyInserted {
 			l.notifySubscribers(rec.ev)
 		}

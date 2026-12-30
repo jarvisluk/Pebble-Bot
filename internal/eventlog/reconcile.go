@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"sync"
 	"time"
 )
@@ -49,6 +50,8 @@ var (
 type ReconcileStats struct {
 	Sent,
 	Received,
+	WireReceived,
+	Suppressed,
 	SkippedRanges,
 	Rounds int
 	MinReceivedHLC HLC
@@ -471,14 +474,102 @@ func (l *Log) reconcileHandshake(rw io.ReadWriteCloser, expectedRemote [32]byte)
 }
 
 type reconcileSession struct {
-	log *Log
+	log        *Log
+	remotePeer [32]byte
+	supIdx     *idIndex
 	threshold,
 	splitFactor,
 	batchSize int
 	pendingSendQueue [][32]byte
 	queuedOrSent,
 	requestedWant map[[32]byte]struct{}
-	stats ReconcileStats
+	addedSuppressed map[[32]byte]struct{}
+	pendingPersist  [][32]byte
+	evictSuppressed [][32]byte
+	evictSeen       map[[32]byte]struct{}
+	stats           ReconcileStats
+}
+
+func (s *reconcileSession) hasActiveSuppressed() bool {
+	return s.supIdx != nil && s.supIdx.len() > 0
+}
+func (s *reconcileSession) supIDsInRange(lower, upper []byte) [][32]byte {
+	if !s.hasActiveSuppressed() {
+		return nil
+	}
+	ids, _ := s.supIdx.listInRange(lower, upper)
+	return ids
+}
+func (s *reconcileSession) effectiveRangeFingerprint(ctx context.Context, lower, upper []byte) (RangeFingerprint, error) {
+	if !s.hasActiveSuppressed() {
+		return s.log.ComputeRangeFingerprint(ctx, lower, upper)
+	}
+	if err := s.log.ensureOpen(); err != nil {
+		return RangeFingerprint{}, err
+	}
+	if err := validateRangeBounds(lower, upper); err != nil {
+		return RangeFingerprint{}, err
+	}
+	if cnt, fp, ok := combinedRangeFingerprint(&s.log.idIdx, s.supIdx, lower, upper); ok {
+		return RangeFingerprint{LowerKey: cloneBound(lower), UpperKey: cloneBound(upper), Count: cnt, Fingerprint16: fp}, nil
+	}
+	base, err := s.log.ComputeRangeFingerprint(ctx, lower, upper)
+	if err != nil {
+		return RangeFingerprint{}, err
+	}
+	if c2, fp2, ok := s.supIdx.rangeFingerprint(lower, upper); ok && c2 > 0 {
+		base.Count += c2
+		base.Fingerprint16 = xorFP16(base.Fingerprint16, fp2)
+	}
+	return base, nil
+}
+func (s *reconcileSession) markAddSuppressed(id [32]byte) {
+	if s.remotePeer == [32]byte{} {
+		return
+	}
+	if s.addedSuppressed == nil {
+		s.addedSuppressed = make(map[[32]byte]struct{})
+	}
+	if _, exists := s.addedSuppressed[id]; exists {
+		return
+	}
+	s.addedSuppressed[id] = struct{}{}
+	s.pendingPersist = append(s.pendingPersist, id)
+}
+func (s *reconcileSession) markEvictSuppressed(id [32]byte) {
+	if s.remotePeer == [32]byte{} {
+		return
+	}
+	if s.evictSeen == nil {
+		s.evictSeen = make(map[[32]byte]struct{})
+	}
+	if _, exists := s.evictSeen[id]; exists {
+		return
+	}
+	s.evictSeen[id] = struct{}{}
+	s.evictSuppressed = append(s.evictSuppressed, id)
+}
+func (s *reconcileSession) flushSuppressed(ctx context.Context, finalize bool) {
+	if s.log == nil || s.remotePeer == [32]byte{} || s.log.closedAtomic.Load() {
+		return
+	}
+	if !finalize && len(s.pendingPersist) < suppressedPersistThreshold {
+		return
+	}
+	persistCtx := ctx
+	var cancel context.CancelFunc
+	if persistCtx == nil || persistCtx.Err() != nil {
+		persistCtx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+	}
+	if len(s.pendingPersist) > 0 {
+		s.log.recordPeerSuppressed(persistCtx, s.remotePeer, s.pendingPersist)
+		s.pendingPersist = s.pendingPersist[:0]
+	}
+	if finalize && len(s.evictSuppressed) > 0 {
+		s.log.evictPeerSuppressed(persistCtx, s.remotePeer, s.evictSuppressed)
+		s.evictSuppressed = s.evictSuppressed[:0]
+	}
 }
 
 func (s *reconcileSession) enqueueSend(id [32]byte) {
@@ -518,20 +609,38 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 		for i, we := range in.Events {
 			batch[i] = fromWireEvent(we)
 		}
-		newlyInserted, err := s.log.appendBatchReturning(ctx, batch)
+		newlyInserted, suppressedIDs, err := s.log.appendBatchReturningDetailed(ctx, batch)
 		if err != nil {
 			return reconcileMsg{}, false, fmt.Errorf("ingest event batch: %w", err)
 		}
+		s.stats.WireReceived += len(in.Events)
 		s.stats.Received += len(newlyInserted)
+		s.stats.Suppressed += len(suppressedIDs)
 		s.stats.ReceivedEvents = append(s.stats.ReceivedEvents, newlyInserted...)
 		for _, ev := range newlyInserted {
 			if s.stats.MinReceivedHLC.IsZero() || ev.HLC.Compare(s.stats.MinReceivedHLC) < 0 {
 				s.stats.MinReceivedHLC = ev.HLC
 			}
 		}
+		if len(suppressedIDs) > 0 {
+			for _, id := range suppressedIDs {
+				s.markAddSuppressed(id)
+			}
+			s.flushSuppressed(ctx, false)
+		}
 	}
 	var out reconcileMsg
 	for _, wantID := range in.WantIDs {
+		if s.hasActiveSuppressed() {
+			if supHas, ready := s.supIdx.contains(wantID); ready && supHas {
+				if liveHas, liveReady := s.log.idIdx.contains(wantID); !liveReady || !liveHas {
+					// Remote peer explicitly requested an ID we only tracked as
+					// suppressed for it, proving it has since compacted/dropped it.
+					s.markEvictSuppressed(wantID)
+					continue
+				}
+			}
+		}
 		s.enqueueSend(wantID)
 	}
 	for _, idl := range in.IDLists {
@@ -542,50 +651,84 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 		if err != nil {
 			return reconcileMsg{}, false, err
 		}
-		if idsSortedAsc(idl.IDs) {
-			i, j := 0, 0
-			for i < len(localIDs) && j < len(idl.IDs) {
-				c := bytes.Compare(localIDs[i][:], idl.IDs[j][:])
-				switch {
-				case c < 0:
+		supIDs := s.supIDsInRange(idl.LowerKey, idl.UpperKey)
+		if len(supIDs) == 0 && len(s.addedSuppressed) == 0 {
+			if idsSortedAsc(idl.IDs) {
+				i, j := 0, 0
+				for i < len(localIDs) && j < len(idl.IDs) {
+					c := bytes.Compare(localIDs[i][:], idl.IDs[j][:])
+					switch {
+					case c < 0:
+						s.enqueueSend(localIDs[i])
+						i++
+					case c > 0:
+						id := idl.IDs[j]
+						if _, alreadyWanted := s.requestedWant[id]; !alreadyWanted {
+							s.requestedWant[id] = struct{}{}
+							out.WantIDs = append(out.WantIDs, id)
+						}
+						j++
+					default:
+						i++
+						j++
+					}
+				}
+				for ; i < len(localIDs); i++ {
 					s.enqueueSend(localIDs[i])
-					i++
-				case c > 0:
+				}
+				for ; j < len(idl.IDs); j++ {
 					id := idl.IDs[j]
 					if _, alreadyWanted := s.requestedWant[id]; !alreadyWanted {
 						s.requestedWant[id] = struct{}{}
 						out.WantIDs = append(out.WantIDs, id)
 					}
-					j++
-				default:
-					i++
-					j++
+				}
+				continue
+			}
+			localSet := make(map[[32]byte]struct{}, len(localIDs))
+			for _, id := range localIDs {
+				localSet[id] = struct{}{}
+			}
+			peerSet := make(map[[32]byte]struct{}, len(idl.IDs))
+			for _, id := range idl.IDs {
+				peerSet[id] = struct{}{}
+				if _, have := localSet[id]; !have {
+					if _, alreadyWanted := s.requestedWant[id]; !alreadyWanted {
+						s.requestedWant[id] = struct{}{}
+						out.WantIDs = append(out.WantIDs, id)
+					}
 				}
 			}
-			for ; i < len(localIDs); i++ {
-				s.enqueueSend(localIDs[i])
-			}
-			for ; j < len(idl.IDs); j++ {
-				id := idl.IDs[j]
-				if _, alreadyWanted := s.requestedWant[id]; !alreadyWanted {
-					s.requestedWant[id] = struct{}{}
-					out.WantIDs = append(out.WantIDs, id)
+			for _, id := range localIDs {
+				if _, peerHas := peerSet[id]; !peerHas {
+					s.enqueueSend(id)
 				}
 			}
 			continue
 		}
-		localSet := make(map[[32]byte]struct{}, len(localIDs))
+		liveSet := make(map[[32]byte]struct{}, len(localIDs))
 		for _, id := range localIDs {
-			localSet[id] = struct{}{}
+			liveSet[id] = struct{}{}
+		}
+		supSet := make(map[[32]byte]struct{}, len(supIDs))
+		for _, id := range supIDs {
+			supSet[id] = struct{}{}
 		}
 		peerSet := make(map[[32]byte]struct{}, len(idl.IDs))
 		for _, id := range idl.IDs {
 			peerSet[id] = struct{}{}
-			if _, have := localSet[id]; !have {
-				if _, alreadyWanted := s.requestedWant[id]; !alreadyWanted {
-					s.requestedWant[id] = struct{}{}
-					out.WantIDs = append(out.WantIDs, id)
-				}
+			if _, haveLive := liveSet[id]; haveLive {
+				continue
+			}
+			if _, haveSup := supSet[id]; haveSup {
+				continue
+			}
+			if _, addedSup := s.addedSuppressed[id]; addedSup {
+				continue
+			}
+			if _, alreadyWanted := s.requestedWant[id]; !alreadyWanted {
+				s.requestedWant[id] = struct{}{}
+				out.WantIDs = append(out.WantIDs, id)
 			}
 		}
 		for _, id := range localIDs {
@@ -593,12 +736,19 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 				s.enqueueSend(id)
 			}
 		}
+		for _, id := range supIDs {
+			if _, peerHas := peerSet[id]; !peerHas {
+				// Remote peer's complete leaf ID list no longer contains this
+				// suppressed ID; self-heal by evicting it.
+				s.markEvictSuppressed(id)
+			}
+		}
 	}
 	for _, r := range in.Ranges {
 		if err := validateRangeBounds(r.LowerKey, r.UpperKey); err != nil {
 			return reconcileMsg{}, false, err
 		}
-		localFPRes, err := s.log.ComputeRangeFingerprint(ctx, r.LowerKey, r.UpperKey)
+		localFPRes, err := s.effectiveRangeFingerprint(ctx, r.LowerKey, r.UpperKey)
 		if err != nil {
 			return reconcileMsg{}, false, err
 		}
@@ -614,9 +764,12 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 			for _, id := range localIDs {
 				s.enqueueSend(id)
 			}
+			for _, id := range s.supIDsInRange(r.LowerKey, r.UpperKey) {
+				s.markEvictSuppressed(id)
+			}
 			continue
 		}
-		if cnt, ids, ranges, ok := s.log.idIdx.splitOrListRange(r.LowerKey, r.UpperKey, s.threshold, s.splitFactor); ok {
+		if cnt, ids, ranges, ok := combinedSplitOrListRange(&s.log.idIdx, s.supIdx, r.LowerKey, r.UpperKey, s.threshold, s.splitFactor); ok {
 			if cnt <= uint64(s.threshold) {
 				out.IDLists = append(out.IDLists, idListRange{LowerKey: cloneBound(r.LowerKey), UpperKey: cloneBound(r.UpperKey), IDs: ids})
 			} else {
@@ -627,6 +780,9 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 		localIDs, err := s.log.listIDsInRange(ctx, r.LowerKey, r.UpperKey)
 		if err != nil {
 			return reconcileMsg{}, false, err
+		}
+		if supIDs := s.supIDsInRange(r.LowerKey, r.UpperKey); len(supIDs) > 0 {
+			localIDs = mergeSortedUniqueIDs(localIDs, supIDs)
 		}
 		if len(localIDs) <= s.threshold {
 			out.IDLists = append(out.IDLists, idListRange{LowerKey: cloneBound(r.LowerKey), UpperKey: cloneBound(r.UpperKey), IDs: localIDs})
@@ -670,7 +826,7 @@ func (l *Log) Reconcile(ctx context.Context, rw io.ReadWriteCloser, remotePeer [
 	}
 	stopWatch := watchContextDeadline(ctx, rw)
 	defer stopWatch()
-	initiator, _, compress, err := l.reconcileHandshake(rw, remotePeer)
+	initiator, actualRemotePeer, compress, err := l.reconcileHandshake(rw, remotePeer)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ReconcileStats{}, ctx.Err()
@@ -682,9 +838,26 @@ func (l *Log) Reconcile(ctx context.Context, rw io.ReadWriteCloser, remotePeer [
 	if compress {
 		batchSize = DefaultCompressedBatchSize
 	}
-	sess := &reconcileSession{log: l, threshold: DefaultRangeThreshold, splitFactor: DefaultSplitFactor, batchSize: batchSize, queuedOrSent: make(map[[32]byte]struct{}), requestedWant: make(map[[32]byte]struct{})}
+	supIdx := l.loadPeerSuppressed(ctx, actualRemotePeer)
+	sess := &reconcileSession{
+		log:           l,
+		remotePeer:    actualRemotePeer,
+		supIdx:        supIdx,
+		threshold:     DefaultRangeThreshold,
+		splitFactor:   DefaultSplitFactor,
+		batchSize:     batchSize,
+		queuedOrSent:  make(map[[32]byte]struct{}),
+		requestedWant: make(map[[32]byte]struct{}),
+	}
+	defer func() {
+		sess.flushSuppressed(ctx, true)
+		if sess.stats.Suppressed > 0 {
+			log.Printf("[eventlog] reconcile peer=%x suppressed=%d wireReceived=%d received=%d sent=%d rounds=%d",
+				actualRemotePeer[:6], sess.stats.Suppressed, sess.stats.WireReceived, sess.stats.Received, sess.stats.Sent, sess.stats.Rounds)
+		}
+	}()
 	if initiator {
-		rootFP, err := l.ComputeRangeFingerprint(ctx, nil, nil)
+		rootFP, err := sess.effectiveRangeFingerprint(ctx, nil, nil)
 		if err != nil {
 			return sess.stats, err
 		}
@@ -693,6 +866,9 @@ func (l *Log) Reconcile(ctx context.Context, rw io.ReadWriteCloser, remotePeer [
 			allIDs, err := l.listIDsInRange(ctx, nil, nil)
 			if err != nil {
 				return sess.stats, err
+			}
+			if supIDs := sess.supIDsInRange(nil, nil); len(supIDs) > 0 {
+				allIDs = mergeSortedUniqueIDs(allIDs, supIDs)
 			}
 			first.IDLists = []idListRange{{IDs: allIDs}}
 		} else {
@@ -726,6 +902,12 @@ func (l *Log) Reconcile(ctx context.Context, rw io.ReadWriteCloser, remotePeer [
 		}
 		if in.Done && finished && !out.Done {
 			return sess.stats, nil
+		}
+		if finished {
+			// Flush suppressed updates before writing the final Done frame so
+			// an immediate back-to-back sync from the peer observes the updated
+			// suppressed index without racing the deferred flush.
+			sess.flushSuppressed(ctx, true)
 		}
 		sess.stats.Rounds++
 		if err := writeFramedCBORWithCompress(rw, out, compress); err != nil {

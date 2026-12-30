@@ -70,6 +70,35 @@ func (idx *idIndex) ensurePrefixRLocked() {
 	idx.mu.RLock()
 }
 
+func (idx *idIndex) ensurePrefix() {
+	if idx == nil {
+		return
+	}
+	idx.mu.RLock()
+	need := idx.initialized && !idx.prefixValid
+	idx.mu.RUnlock()
+	if !need {
+		return
+	}
+	idx.mu.Lock()
+	if idx.initialized && !idx.prefixValid {
+		idx.rebuildPrefixLocked()
+	}
+	idx.mu.Unlock()
+}
+
+func (idx *idIndex) len() int {
+	if idx == nil {
+		return 0
+	}
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if !idx.initialized {
+		return 0
+	}
+	return len(idx.ids)
+}
+
 func (idx *idIndex) load(sorted [][32]byte) {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
@@ -366,4 +395,123 @@ func (idx *idIndex) listInRange(lower, upper []byte) ([][32]byte, bool) {
 	out := make([][32]byte, hi-lo)
 	copy(out, idx.ids[lo:hi])
 	return out, true
+}
+
+// combinedRangeFingerprint computes the Negentropy count and XOR fingerprint
+// across two disjoint sorted ID sets (live events + peer-suppressed IDs).
+// When sup is nil or empty, this is identical to live.rangeFingerprint with
+// zero extra overhead.
+func combinedRangeFingerprint(live, sup *idIndex, lower, upper []byte) (uint64, [16]byte, bool) {
+	c1, fp1, ok1 := live.rangeFingerprint(lower, upper)
+	if !ok1 {
+		return 0, [16]byte{}, false
+	}
+	if sup == nil || sup.len() == 0 {
+		return c1, fp1, true
+	}
+	c2, fp2, ok2 := sup.rangeFingerprint(lower, upper)
+	if !ok2 || c2 == 0 {
+		return c1, fp1, true
+	}
+	return c1 + c2, xorFP16(fp1, fp2), true
+}
+
+// combinedSplitOrListRange resolves a Negentropy range across disjoint live and
+// peer-suppressed ID indices in O(factor * log N) without copying IDs when
+// count exceeds threshold. Lock order is always live.mu before sup.mu.
+func combinedSplitOrListRange(live, sup *idIndex, lower, upper []byte, threshold, factor int) (uint64, [][32]byte, []RangeFingerprint, bool) {
+	if sup == nil || sup.len() == 0 {
+		return live.splitOrListRange(lower, upper, threshold, factor)
+	}
+	live.ensurePrefix()
+	sup.ensurePrefix()
+
+	live.mu.RLock()
+	defer live.mu.RUnlock()
+	if !live.initialized {
+		return 0, nil, nil, false
+	}
+	sup.mu.RLock()
+	defer sup.mu.RUnlock()
+
+	lo1, hi1 := live.rangeBoundsLocked(lower, upper)
+	n1 := hi1 - lo1
+	var lo2, hi2, n2 int
+	if sup.initialized {
+		lo2, hi2 = sup.rangeBoundsLocked(lower, upper)
+		n2 = hi2 - lo2
+	}
+	n := n1 + n2
+	if n == 0 {
+		return 0, nil, nil, true
+	}
+	if n <= threshold {
+		merged := mergeSortedUniqueIDs(live.ids[lo1:hi1], sup.ids[lo2:hi2])
+		return uint64(len(merged)), merged, nil, true
+	}
+	if factor < 2 {
+		factor = 2
+	}
+	if n < factor {
+		factor = n
+	}
+
+	a := live.ids[lo1:hi1]
+	bSlice := sup.ids[lo2:hi2]
+	ranges := make([]RangeFingerprint, 0, factor)
+	splitBounds := make([][32]byte, factor-1)
+	splitIdx := 0
+	curLower := cloneBound(lower)
+	cur1, cur2 := lo1, lo2
+	startIdx := 0
+
+	for b := 0; b < factor; b++ {
+		var endIdx int
+		var nextUpper []byte
+		var next1, next2 int
+		if b == factor-1 {
+			endIdx = n
+			nextUpper = cloneBound(upper)
+			next1, next2 = hi1, hi2
+		} else {
+			endIdx = (n * (b + 1)) / factor
+			if endIdx <= startIdx {
+				endIdx = startIdx + 1
+			}
+			if endIdx >= n {
+				endIdx = n
+				nextUpper = cloneBound(upper)
+				next1, next2 = hi1, hi2
+			} else {
+				splitKey := selectKthTwoSorted(a, bSlice, endIdx)
+				if len(curLower) == 32 && bytes.Compare(splitKey[:], curLower) <= 0 {
+					// Degenerate guard: fall back to ending the split cleanly.
+					endIdx = n
+					nextUpper = cloneBound(upper)
+					next1, next2 = hi1, hi2
+				} else {
+					splitBounds[splitIdx] = splitKey
+					nextUpper = splitBounds[splitIdx][:]
+					splitIdx++
+					next1 = lo1 + searchIDIndex(a, splitKey)
+					next2 = lo2 + searchIDIndex(bSlice, splitKey)
+				}
+			}
+		}
+		cnt := uint64((next1 - cur1) + (next2 - cur2))
+		fp := xorFP16(live.fingerprintSpanLocked(cur1, next1), sup.fingerprintSpanLocked(cur2, next2))
+		ranges = append(ranges, RangeFingerprint{
+			LowerKey:      curLower,
+			UpperKey:      nextUpper,
+			Count:         cnt,
+			Fingerprint16: fp,
+		})
+		if endIdx >= n || (next1 >= hi1 && next2 >= hi2) {
+			break
+		}
+		curLower = nextUpper
+		cur1, cur2 = next1, next2
+		startIdx = endIdx
+	}
+	return uint64(n), nil, ranges, true
 }
