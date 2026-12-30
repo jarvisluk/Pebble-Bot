@@ -791,7 +791,7 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 					h.broadcast(Event{Type: "task_completed", BotID: settled.BotID, Payload: *settled})
 				}
 			} else {
-				if _, _ = h.CancelTask(m.ID); doCleanup || m.WorktreePath != "" {
+				if _, _ = h.cancelTask(m.ID, true); doCleanup || m.WorktreePath != "" {
 					h.waitTaskRunStopped(m.ID, 5*time.Second)
 				}
 			}
@@ -1048,7 +1048,7 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 		task, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: r.BotID, Kind: state.TaskKindWorker, Title: "@" + sp.alias, Prompt: workerPrompt, DeviceID: deviceID, WorkspaceID: workspaceID, ProjectID: projectID, FromRef: req.FromRef, Branch: memberBranch, Isolation: isolation, IncludeDirty: includeDirty, SetupCmd: setupCmd, RippleID: r.ID, Alias: sp.alias, Role: role, GroupName: sp.groupName, LastReadSeq: briefPost.Seq, ForkedFrom: forkFrom, Harness: req.Harness, Model: req.Model, PermissionMode: req.PermissionMode, Workdir: workdir, Delivery: state.TaskDeliverySilent, TimeoutSec: req.TimeoutSec})
 		if err != nil {
 			for _, prev := range spawned {
-				_, _ = h.CancelTask(prev.ID)
+				_, _ = h.cancelTask(prev.ID, true)
 				h.waitTaskRunStopped(prev.ID, 5*time.Second)
 				if prev.WorktreePath != "" || prev.WorktreeBranch != "" {
 					_, _ = h.RollbackTask(ctx, prev.ID, true)
@@ -1987,7 +1987,7 @@ func (h *Hub) RetireRippleMember(ctx context.Context, rippleID, alias string, fo
 		member = fresh
 	}
 	if !state.IsTaskTerminalStatus(member.Status) && member.Status != state.TaskStatusWaiting && member.Status != state.TaskStatusPausedQuota {
-		if cancelled, cerr := h.CancelTask(member.ID); cerr == nil && cancelled != nil {
+		if cancelled, cerr := h.cancelTask(member.ID, true); cerr == nil && cancelled != nil {
 			member = *cancelled
 		}
 		h.waitTaskRunStopped(member.ID, 5*time.Second)
@@ -2121,6 +2121,29 @@ func (h *Hub) buildRippleCoordinatorMemberSummary(r state.Ripple) string {
 }
 func (h *Hub) notifyRippleWorkerFailed(task state.BotTask, errMsg string) {
 	_, _ = h.PostRippleBoard(context.Background(), task.RippleID, RipplePostRequest{AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Mentions: []string{"coordinator"}, ExplicitMentionsOnly: true, Body: fmt.Sprintf("@coordinator Member @%s failed: %s", task.Alias, firstLineSummary(errMsg, 200))})
+}
+func (h *Hub) notifyRippleWorkerCancelled(task state.BotTask, reason string) bool {
+	if h == nil || strings.TrimSpace(task.RippleID) == "" {
+		return false
+	}
+	alias := strings.TrimSpace(task.Alias)
+	if alias == "" {
+		alias = task.ID
+	}
+	body := fmt.Sprintf("@coordinator Member @%s (task=%s) was cancelled", alias, task.ID)
+	if r := strings.TrimSpace(reason); r != "" {
+		body += ": " + firstLineSummary(r, 200)
+	}
+	_, err := h.PostRippleBoard(context.Background(), task.RippleID, RipplePostRequest{
+		AuthorKind:           state.RippleAuthorSystem,
+		AuthorID:             "system",
+		AuthorAlias:          "system",
+		Kind:                 state.RipplePostKindSystem,
+		Mentions:             []string{"coordinator"},
+		ExplicitMentionsOnly: true,
+		Body:                 body,
+	})
+	return err == nil
 }
 func (h *Hub) maybeAutoPostRippleWorkerOutput(task state.BotTask, output string, turnStartedAt time.Time, turnStartBoardSeq int64) {
 	trimmed := strings.TrimSpace(output)
@@ -2268,7 +2291,7 @@ func (h *Hub) cleanupBotRipplesAndWorktrees(botID, botWorkspace string) {
 			continue
 		}
 		for _, t := range tasks {
-			_, _ = h.CancelTask(t.ID)
+			_, _ = h.cancelTask(t.ID, true)
 			h.waitTaskRunStopped(t.ID, 5*time.Second)
 		}
 	}

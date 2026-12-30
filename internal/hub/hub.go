@@ -408,6 +408,8 @@ type Hub struct {
 	tasksMu                                                      sync.RWMutex
 	tasks                                                        map[string]*taskRuntimeState
 	taskStallThreshold                                           time.Duration
+	taskStallEscalateGrace                                       time.Duration
+	taskHardStopThreshold                                        time.Duration
 	taskToolStallThreshold                                       time.Duration
 	taskStallTick                                                time.Duration
 	fencedOrphanGrace                                            time.Duration

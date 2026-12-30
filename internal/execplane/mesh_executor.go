@@ -41,7 +41,7 @@ const (
 	defaultMeshReconnectMaxBackoff     = 5 * time.Second
 	meshTurnErrCodeRunNotFound         = "run_not_found"
 )
-const meshTurnFrameStart, meshTurnFrameAttach, meshTurnFrameAck, meshTurnFrameCancel, meshTurnFrameChunk, meshTurnFrameToolUse, meshTurnFrameToolState, meshTurnFrameUsage, meshTurnFrameStatus, meshTurnFrameCheckpoint, meshTurnFrameApprovalReq, meshTurnFrameApprovalResp, meshTurnFrameQuestionReq, meshTurnFrameQuestionResp, meshTurnFrameDone, meshTurnFrameError, meshTurnFramePing, meshTurnFrameNotice, meshTurnFramePermissionClamped = "start", "attach", "ack", "cancel", "chunk", "tool_use", "tool_state", "usage", "status", "checkpoint", "approval_req", "approval_resp", "question_req", "question_resp", "done", "error", "ping", "notice", "permission_clamped"
+const meshTurnFrameStart, meshTurnFrameAttach, meshTurnFrameAck, meshTurnFrameCancel, meshTurnFrameChunk, meshTurnFrameThought, meshTurnFramePlan, meshTurnFrameToolUse, meshTurnFrameToolState, meshTurnFrameUsage, meshTurnFrameStatus, meshTurnFrameCheckpoint, meshTurnFrameApprovalReq, meshTurnFrameApprovalResp, meshTurnFrameQuestionReq, meshTurnFrameQuestionResp, meshTurnFrameDone, meshTurnFrameError, meshTurnFramePing, meshTurnFrameNotice, meshTurnFramePermissionClamped = "start", "attach", "ack", "cancel", "chunk", "thought", "plan", "tool_use", "tool_state", "usage", "status", "checkpoint", "approval_req", "approval_resp", "question_req", "question_resp", "done", "error", "ping", "notice", "permission_clamped"
 
 var meshTurnKeepaliveIntervalNs atomic.Int64
 
@@ -109,6 +109,7 @@ type meshTurnFrame struct {
 	AfterSeq            int64                       `cbor:"21,keyasint,omitempty"`
 	OpenTools           int                         `cbor:"22,keyasint,omitempty"`
 	ActiveTool          string                      `cbor:"23,keyasint,omitempty"`
+	Plan                *harness.PlanProgress       `cbor:"24,keyasint,omitempty"`
 }
 const maxPooledMeshBufBytes = 64 << 10
 
@@ -304,7 +305,7 @@ func appendFastMeshTurnFrame(dst *bytes.Buffer, f *meshTurnFrame) bool {
 		f.ContextTokens != 0 || f.ContextWindowTokens != 0 ||
 		f.ErrorCode != "" || f.ErrorPath != "" ||
 		f.Code != "" || len(f.Caps) > 0 || len(f.Details) > 0 || f.PermissionClamp != nil ||
-		f.AfterSeq != 0 || f.OpenTools != 0 || f.ActiveTool != "" {
+		f.AfterSeq != 0 || f.OpenTools != 0 || f.ActiveTool != "" || f.Plan != nil {
 		return false
 	}
 	count := byte(1) // Kind (key 1) is always encoded (no omitempty)
@@ -1452,6 +1453,10 @@ func (s *MeshTurnServer) executeRemoteMeshRun(
 		run.appendEvent(meshTurnFrame{Kind: meshTurnFrameChunk, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: chunk})
 	})
 	defer chunkBatcher.Flush()
+	thoughtBatcher := newMeshChunkBatcher(func(chunk string) {
+		run.appendEvent(meshTurnFrame{Kind: meshTurnFrameThought, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: chunk})
+	})
+	defer thoughtBatcher.Flush()
 	var reqSeq atomic.Uint64
 	filteredExtraEnv := filterMeshAgentExtraEnv(start.ExtraEnv)
 	mcpHubURL := sanitizeRemoteMCPHubURL(start.MCPHubURL)
@@ -1465,10 +1470,14 @@ func (s *MeshTurnServer) executeRemoteMeshRun(
 		OnThought: func(chunk string) {
 			if chunk != "" {
 				harness.TouchTurnTimeout(turnCtx)
+				thoughtBatcher.Append(chunk)
 			}
 		},
 		OnPlan: func(plan harness.PlanProgress) {
 			harness.TouchTurnTimeout(turnCtx)
+			thoughtBatcher.Flush()
+			cp := plan
+			run.appendEvent(meshTurnFrame{Kind: meshTurnFramePlan, TaskID: taskID, DispatchSeq: start.DispatchSeq, Plan: &cp})
 		},
 		OnToolUse: func(toolName string) {
 			if toolName == "" {
@@ -1476,6 +1485,7 @@ func (s *MeshTurnServer) executeRemoteMeshRun(
 			}
 			harness.TouchTurnTimeout(turnCtx)
 			chunkBatcher.Flush()
+			thoughtBatcher.Flush()
 			run.appendEvent(meshTurnFrame{Kind: meshTurnFrameToolUse, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: toolName})
 		},
 		OnToolState: func(openCount int, activeTool string) {
@@ -1588,6 +1598,7 @@ func (s *MeshTurnServer) executeRemoteMeshRun(
 				emitNotice(protocol.NoticeRemoteSetupFailed, fmt.Sprintf("Remote setup command failed: %s", redactedErr), map[string]any{"error": redactedErr})
 				if strings.EqualFold(filteredExtraEnv["PEBBLE_TASK_KIND"], "routine") {
 					chunkBatcher.Flush()
+					thoughtBatcher.Flush()
 					run.markFinished(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: redactedErr}, s.effectiveCompletedRunRetention())
 					return
 				}
@@ -1596,6 +1607,7 @@ func (s *MeshTurnServer) executeRemoteMeshRun(
 	}
 	res, runErr := s.local.RunTurn(turnCtx, req)
 	chunkBatcher.Flush()
+	thoughtBatcher.Flush()
 	if iso == worktree.IsolationWorktree || iso == worktree.IsolationCurrent {
 		ckptCtx, ckptCancel := worktree.DetachedGitContext(s.baseCtx, 20*time.Second)
 		ckptRef, ckptErr := worktree.CaptureCheckpoint(ckptCtx, s.wtLocker, worktree.CheckpointRequest{
@@ -2054,6 +2066,16 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 				}
 				if req.OnText != nil {
 					req.OnText(f.Text)
+				}
+			case meshTurnFrameThought:
+				markStarted()
+				if f.Text != "" && req.OnThought != nil {
+					req.OnThought(f.Text)
+				}
+			case meshTurnFramePlan:
+				markStarted()
+				if f.Plan != nil && req.OnPlan != nil {
+					req.OnPlan(*f.Plan)
 				}
 			case meshTurnFrameToolUse:
 				markStarted()

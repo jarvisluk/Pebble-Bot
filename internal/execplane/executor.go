@@ -257,12 +257,15 @@ func (b *cappedBuffer) String() string {
 	return b.buf.String()
 }
 
-const RemoteEventChunk, RemoteEventToolUse, RemoteEventUsage, RemoteEventStatus, RemoteEventDone, RemoteEventError, RemoteEventNotice, RemoteEventPermissionClamped = "chunk", "tool_use", "usage", "status", "done", "error", "notice", "permission_clamped"
+const RemoteEventChunk, RemoteEventThought, RemoteEventPlan, RemoteEventToolUse, RemoteEventToolState, RemoteEventUsage, RemoteEventStatus, RemoteEventDone, RemoteEventError, RemoteEventNotice, RemoteEventPermissionClamped = "chunk", "thought", "plan", "tool_use", "tool_state", "usage", "status", "done", "error", "notice", "permission_clamped"
 
 type RemoteTurnEvent struct {
 	TaskID                                         string
 	DispatchSeq                                    int64
 	Type, Chunk, ToolName, Status, Text, SessionID string
+	OpenTools                                      int
+	ActiveTool                                     string
+	Plan                                           *harness.PlanProgress
 	Tools                                          []string
 	DurationMs                                     int64
 	Usage                                          *harness.Usage
@@ -302,7 +305,7 @@ func (s *remoteTurnStream) push(evt RemoteTurnEvent) {
 		s.mu.Unlock()
 		return
 	}
-	if evt.Type == RemoteEventStatus || evt.Type == RemoteEventChunk || evt.Type == RemoteEventToolUse || evt.Type == RemoteEventDone {
+	if evt.Type == RemoteEventStatus || evt.Type == RemoteEventChunk || evt.Type == RemoteEventThought || evt.Type == RemoteEventPlan || evt.Type == RemoteEventToolUse || evt.Type == RemoteEventToolState || evt.Type == RemoteEventDone {
 		s.sawStart = true
 	}
 	s.queue = append(s.queue, evt)
@@ -464,12 +467,24 @@ func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 				if req.OnText != nil {
 					req.OnText(evt.Chunk)
 				}
+			case RemoteEventThought:
+				if evt.Chunk != "" && req.OnThought != nil {
+					req.OnThought(evt.Chunk)
+				}
+			case RemoteEventPlan:
+				if evt.Plan != nil && req.OnPlan != nil {
+					req.OnPlan(*evt.Plan)
+				}
 			case RemoteEventToolUse:
 				if evt.ToolName != "" {
 					tools = append(tools, evt.ToolName)
 				}
 				if req.OnToolUse != nil {
 					req.OnToolUse(evt.ToolName)
+				}
+			case RemoteEventToolState:
+				if req.OnToolState != nil {
+					req.OnToolState(evt.OpenTools, evt.ActiveTool)
 				}
 			case RemoteEventUsage:
 				if req.OnUsage != nil && evt.Usage != nil {

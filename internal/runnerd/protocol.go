@@ -21,7 +21,7 @@ var ErrRunDetached, ErrRunNotFound = errors.New("detached from runner daemon"), 
 
 const FrameHello, FramePing, FramePong, FrameListRuns, FrameRuns, FrameStartRun, FrameAttachRun, FrameSteerRun, FrameSteerResp, FrameCancelRun, FrameAckRun, FrameReloadHarness = "hello", "ping", "pong", "list_runs", "runs", "start_run", "attach_run", "steer_run", "steer_resp", "cancel_run", "ack_run", "reload_harness"
 const FrameCleanupSession, FrameRequestUpgradeDrain, FrameOK, FrameErr, FrameText, FrameTextBreak, FrameThought, FrameToolUse, FrameToolState, FramePlan, FrameUsage, FrameSteerConsumed, FrameQuestionReq, FrameQuestionResp, FramePermissionReq = "cleanup_session", "request_upgrade_drain", "ok", "err", "text", "text_break", "thought", "tool_use", "tool_state", "plan", "usage", "steer_consumed", "question_req", "question_resp", "permission_req"
-const FramePermissionResp, FrameDone, FrameRunError, FramePauseTimeout, FrameResumeTimeout, RunStatusRunning, RunStatusDone, RunStatusError = "permission_resp", "done", "run_error", "pause_timeout", "resume_timeout", "running", "done", "error"
+const FramePermissionResp, FrameDone, FrameRunError, FramePauseTimeout, FrameResumeTimeout, FrameExtendTimeout, RunStatusRunning, RunStatusDone, RunStatusError = "permission_resp", "done", "run_error", "pause_timeout", "resume_timeout", "extend_timeout", "running", "done", "error"
 const ErrorCodeSessionResumeUnavailable = "session_resume_unavailable"
 
 type Meta struct {
@@ -107,6 +107,7 @@ type Frame struct {
 	Text           string                      `json:"text,omitempty"`
 	ToolName       string                      `json:"toolName,omitempty"`
 	OpenTools      int                         `json:"openTools,omitempty"`
+	ExtendSec      int                         `json:"extendSec,omitempty"`
 	Prompt         string                      `json:"prompt,omitempty"`
 	Attachments    []harness.Attachment        `json:"attachments,omitempty"`
 	Start               *StartRunRequest            `json:"start,omitempty"`

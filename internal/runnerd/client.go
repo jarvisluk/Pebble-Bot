@@ -425,6 +425,26 @@ func (c *Client) ResumeRunTimeout(ctx context.Context, runID string) error {
 	_, err = readFrame(br)
 	return err
 }
+func (c *Client) ExtendRunTimeout(ctx context.Context, runID string, extra time.Duration) error {
+	if c == nil || strings.TrimSpace(runID) == "" || extra <= 0 {
+		return nil
+	}
+	extendSec := int(extra / time.Second)
+	if extendSec < 1 {
+		extendSec = 1
+	}
+	conn, br, fw, ok, err := c.dialFast(ctx)
+	if !ok || err != nil {
+		return err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := fw.Write(Frame{Kind: FrameExtendTimeout, RunID: strings.TrimSpace(runID), ExtendSec: extendSec}); err != nil {
+		return err
+	}
+	_, err = readFrame(br)
+	return err
+}
 func (c *Client) SteerRun(ctx context.Context, runID, prompt string, attachments []harness.Attachment) error {
 	if c == nil || strings.TrimSpace(runID) == "" {
 		return harness.ErrSteerTurnInactive

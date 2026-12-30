@@ -209,7 +209,7 @@ type AgentCancelRequest struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
-const AgentEventChunk, AgentEventToolUse, AgentEventUsage, AgentEventStatus, AgentEventDone, AgentEventError, AgentEventNotice, AgentEventPermissionClamped = "chunk", "tool_use", "usage", "status", "done", "error", "notice", "permission_clamped"
+const AgentEventChunk, AgentEventThought, AgentEventPlan, AgentEventToolUse, AgentEventToolState, AgentEventUsage, AgentEventStatus, AgentEventDone, AgentEventError, AgentEventNotice, AgentEventPermissionClamped = "chunk", "thought", "plan", "tool_use", "tool_state", "usage", "status", "done", "error", "notice", "permission_clamped"
 
 type AgentEvent struct {
 	TaskID          string                         `json:"taskId"`
@@ -217,6 +217,9 @@ type AgentEvent struct {
 	Type            string                         `json:"type"`
 	Chunk           string                         `json:"chunk,omitempty"`
 	ToolName        string                         `json:"toolName,omitempty"`
+	OpenTools       int                            `json:"openTools,omitempty"`
+	ActiveTool      string                         `json:"activeTool,omitempty"`
+	Plan            *harness.PlanProgress          `json:"plan,omitempty"`
 	Status          string                         `json:"status,omitempty"`
 	Text            string                         `json:"text,omitempty"`
 	SessionID       string                         `json:"sessionId,omitempty"`
@@ -409,7 +412,7 @@ func appendWSPingPayloadJSON(dst []byte, p WSPingPayload) ([]byte, bool) {
 }
 
 func appendAgentEventJSON(dst []byte, e AgentEvent) ([]byte, bool) {
-	if e.Usage != nil || e.Code != "" || len(e.Details) > 0 || e.PermissionClamp != nil {
+	if e.Usage != nil || e.Code != "" || len(e.Details) > 0 || e.PermissionClamp != nil || e.Plan != nil || e.OpenTools != 0 || e.ActiveTool != "" {
 		return dst, false
 	}
 	dst = append(dst, `{"taskId":`...)
@@ -3070,8 +3073,14 @@ func unmarshalAgentEvent(data []byte) (AgentEvent, error) {
 			switch string(b) {
 			case AgentEventChunk:
 				out.Type = AgentEventChunk
+			case AgentEventThought:
+				out.Type = AgentEventThought
+			case AgentEventPlan:
+				out.Type = AgentEventPlan
 			case AgentEventToolUse:
 				out.Type = AgentEventToolUse
+			case AgentEventToolState:
+				out.Type = AgentEventToolState
 			case AgentEventStatus:
 				out.Type = AgentEventStatus
 			case AgentEventDone:
@@ -3174,7 +3183,7 @@ func unmarshalAgentEvent(data []byte) (AgentEvent, error) {
 			}
 			out.DurationMs = v
 			i = end
-		case "tools", "usage", "permissionClamp":
+		case "tools", "usage", "permissionClamp", "plan", "openTools", "activeTool":
 			var evt AgentEvent
 			return evt, json.Unmarshal(data, &evt)
 		default:

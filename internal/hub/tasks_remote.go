@@ -647,6 +647,18 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 	turnReq := execplane.TurnRequest{
 		TaskID: task.ID, DispatchSeq: dispatchSeq, IsFollowUp: isFollowUp && existed && bridge.hasStartedOnNode(), Bot: remoteBot, Prompt: prompt, Attachments: attachments, SessionID: task.RuntimeSessionID, NoPool: true, SkipWorkspaceWrites: true, WorkspaceSandbox: bot.WorkspaceSandbox, PermissionMode: permMode, Workdir: task.Workdir, WorkspaceID: task.WorkspaceID, Isolation: task.Isolation, WorktreePath: task.WorktreePath, WorktreeBranch: task.WorktreeBranch, BaseRef: task.BaseRef, ContextSummary: contextSummary, SystemPromptAppend: sysPromptAppend, MCPHubURL: hubURL, TimeoutSec: bot.TimeoutSec, ExtraEnv: extraEnv, UserEnv: envPayload.userEnv, SensitiveEnvKeys: envPayload.sensitiveEnvKeys, SetupCommand: envPayload.setupCommand,
 		OnText: wrappedRedactOpts.OnText,
+		OnThought: func(chunk string) {
+			if chunk != "" {
+				harness.TouchTurnTimeout(turnCtx)
+				bridge.markStartedOnNode()
+				h.recordTaskProgress(task.ID, "")
+			}
+		},
+		OnPlan: func(plan harness.PlanProgress) {
+			harness.TouchTurnTimeout(turnCtx)
+			bridge.markStartedOnNode()
+			h.recordTaskProgress(task.ID, plan.Current)
+		},
 		OnNotice: func(code, message string, details map[string]any) {
 			redactedMsg := harness.RedactString(message, envPayload.vaultSecrets)
 			h.emitTaskNotice(task.ID, task.BotID, code, redactedMsg, details)

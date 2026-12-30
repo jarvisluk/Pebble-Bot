@@ -1177,7 +1177,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 			turnRes := &harness.TurnResult{BotID: botID, SessionID: cur.RuntimeSessionID, Provider: cur.Harness, Model: cur.Model, Text: text, Tools: cur.Tools, DurationMs: cur.DurationMs, Usage: harness.Usage{CostUSD: cur.CostUSD, InputTokens: cur.InputTokens, OutputTokens: cur.OutputTokens}}
 			return &DesktopTaskResult{Async: false, TaskID: cur.ID, Status: cur.Status, Target: target, Mode: mode, Message: msg, Task: cur, Turn: turnRes}, nil
 		}
-		_, _ = h.CancelTask(task.ID)
+		_, _ = h.cancelTask(task.ID, true)
 		turnRes := &harness.TurnResult{BotID: botID, Provider: task.Harness, Model: task.Model}
 		return &DesktopTaskResult{Async: false, TaskID: task.ID, Status: state.TaskStatusCancelled, Target: target, Mode: mode, Turn: turnRes}, waitErr
 	}

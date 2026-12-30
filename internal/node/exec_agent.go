@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-const defaultRemoteAgentTimeoutSec, minInteractiveRemoteTimeoutSec, maxOutboundQueueSize, remoteTaskIdleTTL, maxRetainedRemoteTasks = 300, 900, 128, 2 * time.Hour, 64
+const minInteractiveRemoteTimeoutSec, maxOutboundQueueSize, remoteTaskIdleTTL, maxRetainedRemoteTasks = 900, 128, 2 * time.Hour, 64
 
 type remoteAgentTask struct {
 	taskID                                                                                     string
@@ -1163,7 +1163,11 @@ func (a *Agent) cancelAllTasks(_ string) {
 func effectiveRemoteTurnTimeoutSec(requestedSec, botTimeoutSec int, permMode string) int {
 	timeoutSec := requestedSec
 	zzSet(timeoutSec <= 0, &timeoutSec, botTimeoutSec)
-	zzSet(timeoutSec <= 0, &timeoutSec, defaultRemoteAgentTimeoutSec)
+	// Do not inject a hidden 5-minute hard kill when no explicit timeout is configured;
+	// local and remote tasks share the same Hub-level stall watchdog and 30m stop-loss.
+	if timeoutSec <= 0 {
+		return 0
+	}
 	mode := strings.ToLower(strings.TrimSpace(permMode))
 	zzSet(mode != "" && mode != config.PermissionModeAuto && timeoutSec < minInteractiveRemoteTimeoutSec, &timeoutSec, minInteractiveRemoteTimeoutSec)
 	return timeoutSec
@@ -1385,11 +1389,14 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 		OnThought: func(chunk string) {
 			if chunk != "" && isCurrentTurn() {
 				harness.TouchTurnTimeout(turnCtx)
+				a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventThought, Chunk: chunk}, false)
 			}
 		},
-		OnPlan: func(_ harness.PlanProgress) {
+		OnPlan: func(plan harness.PlanProgress) {
 			if isCurrentTurn() {
 				harness.TouchTurnTimeout(turnCtx)
+				cp := plan
+				a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventPlan, Plan: &cp}, false)
 			}
 		},
 		OnToolUse: func(toolName string) {
@@ -1399,6 +1406,13 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 			harness.TouchTurnTimeout(turnCtx)
 			flushChunks()
 			a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventToolUse, ToolName: toolName}, false)
+		},
+		OnToolState: func(openCount int, activeTool string) {
+			if !isCurrentTurn() {
+				return
+			}
+			harness.TouchTurnTimeout(turnCtx)
+			a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventToolState, OpenTools: openCount, ActiveTool: activeTool}, false)
 		},
 		OnUsage: func(usedTokens, windowTokens int) {
 			if usedTokens <= 0 || !isCurrentTurn() {

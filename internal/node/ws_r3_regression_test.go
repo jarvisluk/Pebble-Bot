@@ -2,6 +2,7 @@ package node
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"context"
 	"encoding/json"
@@ -307,12 +308,12 @@ func TestOutboundQueuePriorityEvictionPreservesCriticalFrames(t *testing.T) {
 }
 func TestRemoteAgentTurnTimeoutExtendedForNonAutoMode(t *testing.T) {
 	t.Parallel()
-	if got := effectiveRemoteTurnTimeoutSec(0, 0, config.PermissionModeAuto); got != defaultRemoteAgentTimeoutSec {
-		t.Fatalf("auto default timeout = %d, want %d", got, defaultRemoteAgentTimeoutSec)
+	if got := effectiveRemoteTurnTimeoutSec(0, 0, config.PermissionModeAuto); got != 0 {
+		t.Fatalf("auto default timeout = %d, want 0 (no hidden 5m hard kill)", got)
 	}
 	tbGotEq(t, effectiveRemoteTurnTimeoutSec(60, 0, config.PermissionModeAuto), 60, "auto explicit timeout = %d, want 60")
-	if got := effectiveRemoteTurnTimeoutSec(0, 0, config.PermissionModeAsk); got != minInteractiveRemoteTimeoutSec {
-		t.Fatalf("ask default timeout = %d, want %d", got, minInteractiveRemoteTimeoutSec)
+	if got := effectiveRemoteTurnTimeoutSec(0, 0, config.PermissionModeAsk); got != 0 {
+		t.Fatalf("ask default timeout = %d, want 0 (no hidden hard kill)", got)
 	}
 	if got := effectiveRemoteTurnTimeoutSec(300, 300, config.PermissionModeAsk); got != minInteractiveRemoteTimeoutSec {
 		t.Fatalf("ask 300s timeout = %d, want %d", got, minInteractiveRemoteTimeoutSec)
@@ -570,5 +571,98 @@ func TestRemoteAgentApprovalAndQuestionPauseTurnTimeout(t *testing.T) {
 		tbFailIf(t, ev.Type != AgentEventDone || ev.Text != "allow_once:ok", "expected done allow_once:ok after >1.3s paused waits, got %+v", ev)
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for paused remote turn")
+	}
+}
+
+func TestRemoteAgentNoHidden5MinTimeoutAndPropagatesThoughtPlanToolState(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry(nil)
+	srv := newWSTestServer(t, reg)
+
+	var mu sync.Mutex
+	var gotDeadline bool
+	var gotBotTimeout int
+	var gotThought string
+	var gotPlan harness.PlanProgress
+	var toolStates []int
+	fake := &fakeRemoteHarness{
+		kind: "opencode",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			_, dl := ctx.Deadline()
+			mu.Lock()
+			gotDeadline = dl
+			gotBotTimeout = opts.Bot.TimeoutSec
+			mu.Unlock()
+			if opts.OnThought != nil {
+				opts.OnThought("analyzing build graph")
+			}
+			if opts.OnPlan != nil {
+				opts.OnPlan(harness.PlanProgress{Done: 1, Total: 3, Current: "Compile core"})
+			}
+			if opts.OnToolState != nil {
+				opts.OnToolState(1, "go_build")
+				opts.OnToolState(0, "")
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "remote ok"}, nil
+		},
+	}
+	hreg := harness.NewRegistry()
+	hreg.Register(fake)
+	agent := NewAgent(AgentOptions{
+		NodeID:          "no5m-node",
+		BaseURL:         srv.URL,
+		Permissions:     []string{PermAgent},
+		Enabled:         true,
+		HarnessRegistry: hreg,
+	})
+	defer agent.Close()
+	waitForNodeCondition(t, 5*time.Second, func() bool {
+		info, ok := reg.Get("no5m-node")
+		return ok && info.Connected
+	}, "no5m-node connected")
+
+	remoteExec := NewRemoteExecutor(reg, "no5m-node")
+	res, err := remoteExec.RunTurn(context.Background(), execplane.TurnRequest{
+		TaskID:         "tsk-no5m-progress",
+		DispatchSeq:    1,
+		Bot:            config.BotConfig{ID: "coder", Harness: "opencode"},
+		PermissionMode: config.PermissionModeAuto,
+		TimeoutSec:     0,
+		Prompt:         "run long build",
+		OnThought: func(chunk string) {
+			mu.Lock()
+			gotThought += chunk
+			mu.Unlock()
+		},
+		OnPlan: func(plan harness.PlanProgress) {
+			mu.Lock()
+			gotPlan = plan
+			mu.Unlock()
+		},
+		OnToolState: func(openCount int, _ string) {
+			mu.Lock()
+			toolStates = append(toolStates, openCount)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("remoteExec.RunTurn: %v", err)
+	}
+	if res == nil || res.Text != "remote ok" {
+		t.Fatalf("unexpected remote result: %+v", res)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if gotDeadline || gotBotTimeout != 0 {
+		t.Fatalf("expected NO hidden 5m deadline when TimeoutSec=0, gotDeadline=%v botTimeout=%d", gotDeadline, gotBotTimeout)
+	}
+	if !strings.Contains(gotThought, "analyzing build graph") {
+		t.Fatalf("expected OnThought to propagate over WS, got %q", gotThought)
+	}
+	if gotPlan.Current != "Compile core" || gotPlan.Done != 1 || gotPlan.Total != 3 {
+		t.Fatalf("expected OnPlan to propagate over WS, got %+v", gotPlan)
+	}
+	if len(toolStates) < 2 || toolStates[0] != 1 || toolStates[len(toolStates)-1] != 0 {
+		t.Fatalf("expected OnToolState [1..0] to propagate over WS, got %v", toolStates)
 	}
 }

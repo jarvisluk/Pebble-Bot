@@ -61,7 +61,12 @@ func (b *RegistryBridge) StartTurn(ctx context.Context, peerID string, req execp
 				cp := *evt.PermissionClamp
 				clampCopy = &cp
 			}
-			cb.OnEvent(execplane.RemoteTurnEvent{TaskID: evt.TaskID, DispatchSeq: evt.DispatchSeq, Type: evt.Type, Chunk: evt.Chunk, ToolName: evt.ToolName, Status: evt.Status, Text: evt.Text, SessionID: evt.SessionID, Tools: append([]string(nil), evt.Tools...), DurationMs: evt.DurationMs, Usage: evt.Usage, CheckpointRef: evt.CheckpointRef, Error: evt.Error, ErrorCode: evt.ErrorCode, ErrorPath: evt.ErrorPath, NoticeCode: evt.Code, NoticeDetails: evt.Details, PermissionClamp: clampCopy})
+			var planCopy *harness.PlanProgress
+			if evt.Plan != nil {
+				cp := *evt.Plan
+				planCopy = &cp
+			}
+			cb.OnEvent(execplane.RemoteTurnEvent{TaskID: evt.TaskID, DispatchSeq: evt.DispatchSeq, Type: evt.Type, Chunk: evt.Chunk, ToolName: evt.ToolName, OpenTools: evt.OpenTools, ActiveTool: evt.ActiveTool, Plan: planCopy, Status: evt.Status, Text: evt.Text, SessionID: evt.SessionID, Tools: append([]string(nil), evt.Tools...), DurationMs: evt.DurationMs, Usage: evt.Usage, CheckpointRef: evt.CheckpointRef, Error: evt.Error, ErrorCode: evt.ErrorCode, ErrorPath: evt.ErrorPath, NoticeCode: evt.Code, NoticeDetails: evt.Details, PermissionClamp: clampCopy})
 		},
 		OnApproval: func(pCtx context.Context, pReq AgentApprovalRequest) (harness.PermissionResponse, error) {
 			if cb.OnApproval == nil {
