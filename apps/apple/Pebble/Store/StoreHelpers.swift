@@ -117,56 +117,10 @@ enum L {
         activeCacheDict = loaded
         return loaded
     }
-    private static var localizableBundleCache: [String: [String: String]] = [:]
-    private static let lprojFolderNames: [String: String] = [
-        "en": "en",
-        "zh-CN": "zh-Hans",
-        "zh-TW": "zh-Hant",
-        "ja": "ja",
-        "ko": "ko",
-        "ru": "ru",
-        "es": "es",
-        "fr": "fr",
-        "de": "de",
-    ]
-    private static func localizableBundleStrings(for langCode: String) -> [String: String] {
-        let folder = lprojFolderNames[langCode] ?? "en"
-        os_unfair_lock_lock(stringsLock)
-        if let hit = localizableBundleCache[folder] {
-            os_unfair_lock_unlock(stringsLock)
-            return hit
-        }
-        os_unfair_lock_unlock(stringsLock)
-        let loaded: [String: String] = {
-            guard let lprojPath = Bundle.main.path(forResource: folder, ofType: "lproj"),
-                  let bundle = Bundle(path: lprojPath),
-                  let url = bundle.url(forResource: "Localizable", withExtension: "strings"),
-                  let dict = NSDictionary(contentsOf: url) as? [String: String]
-            else { return [:] }
-            return dict
-        }()
-        os_unfair_lock_lock(stringsLock)
-        localizableBundleCache[folder] = loaded
-        os_unfair_lock_unlock(stringsLock)
-        return loaded
-    }
     static func t(_ key: String, _ vars: [String: Any] = [:]) -> String {
         let activeLang = lang
         let current = stringsForLang(activeLang)
         let s = current[key] ?? enStrings[key] ?? zhStrings[key] ?? key
-        guard !vars.isEmpty else { return s }
-        return interpolate(s, vars: vars, lang: activeLang)
-    }
-    /// Looks up a localized string first in the canonical JSON strings map, then in the
-    /// active language's `.lproj/Localizable.strings` bundle (falling back to English).
-    static func loc(_ key: String, _ vars: [String: Any] = [:]) -> String {
-        let activeLang = lang
-        let current = stringsForLang(activeLang)
-        let s = current[key]
-            ?? localizableBundleStrings(for: activeLang)[key]
-            ?? enStrings[key]
-            ?? localizableBundleStrings(for: "en")[key]
-            ?? key
         guard !vars.isEmpty else { return s }
         return interpolate(s, vars: vars, lang: activeLang)
     }

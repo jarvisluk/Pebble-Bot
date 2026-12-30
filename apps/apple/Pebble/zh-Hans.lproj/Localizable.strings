@@ -1,10 +1,1 @@
 "Interrupt Task" = "中断任务";
-"unreadDividerLabel" = "以下为未读消息";
-"loadingOlderMessages" = "正在加载更早消息…";
-"loadingNewerMessages" = "正在加载后续消息…";
-"jumpTargetUnavailable" = "原消息已不可用";
-"sidebarSearchPh" = "搜索 Bot 或聊天记录";
-"sidebarSearchSectionBots" = "机器人";
-"sidebarSearchSectionMessages" = "聊天记录";
-"sidebarSearchLoading" = "正在搜索聊天记录…";
-"sidebarSearchLoadMore" = "加载更多结果";

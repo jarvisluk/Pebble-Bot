@@ -568,7 +568,7 @@ struct ChatView: View {
                         ProgressView()
                             .controlSize(platformInlineProgressControlSize)
                         if messageWindow.isLoadingBefore {
-                            Text(hub.loc("loadingOlderMessages"))
+                            Text(hub.t("chatLoadingOlder"))
                                 .font(AppFont.font(.caption))
                                 .foregroundStyle(p.mute)
                         }
@@ -615,7 +615,7 @@ struct ChatView: View {
                         Spacer(minLength: 0)
                         ProgressView()
                             .controlSize(platformInlineProgressControlSize)
-                        Text(hub.loc("loadingNewerMessages"))
+                        Text(hub.t("chatLoadingNewer"))
                             .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
                         Spacer(minLength: 0)
@@ -985,7 +985,7 @@ struct ChatView: View {
     private var unreadDividerRow: some View {
         HStack(spacing: 10) {
             Rectangle().fill(p.s2).frame(height: 0.5)
-            Text(hub.loc("unreadDividerLabel"))
+            Text(hub.t("chatUnreadDivider"))
                 .font(AppFont.font(.caption, weight: .medium))
                 .foregroundStyle(p.text2)
                 .lineLimit(1)
@@ -1335,7 +1335,7 @@ struct ChatView: View {
             return
         }
         guard hub.serverSupportsMessagePagination else {
-            hub.showToast(hub.loc("jumpTargetUnavailable"))
+            hub.showToast(hub.t("chatMessageNotFound"))
             return
         }
         let targetBot = botId
@@ -1348,7 +1348,7 @@ struct ChatView: View {
             let found = await hub.loadMessagesAround(targetBot, messageId: targetId)
             guard !Task.isCancelled, botId == targetBot else { return }
             guard found else {
-                hub.showToast(hub.loc("jumpTargetUnavailable"))
+                hub.showToast(hub.t("chatMessageNotFound"))
                 return
             }
             let updatedEntries = timelineEntries

@@ -17,7 +17,7 @@ struct BotListView: View {
     @State private var globalLoadingMore = false
     private var sortMode: BotSortMode { BotSortMode(rawValue: sortModeRaw) ?? .recent }; private var resolved: ResolvedBotList { hub.cachedResolvedBotList(layout: layout, sortMode: sortMode, query: query) }; private var allBotIds: [String] { hub.bots.map(\.id) }
     private var normalizedQuery: String { ChatSearchLogic.normalizedQuery(query) }
-    private var searchPlaceholder: String { hub.serverSupportsGlobalSearch ? hub.loc("sidebarSearchPh") : hub.t("searchBot") }
+    private var searchPlaceholder: String { hub.serverSupportsGlobalSearch ? hub.t("searchBotAndMessages") : hub.t("searchBot") }
     private var showGlobalMessagesSection: Bool { !normalizedQuery.isEmpty && hub.serverSupportsGlobalSearch && hub.isConnected }
     private func go(_ route: SheetRoute) {
         if hub.isConnected {
@@ -118,7 +118,7 @@ struct BotListView: View {
             let pinnedSet = Set(layout.pinnedIds)
             if !res.searchResults.isEmpty {
                 if showGlobalMessagesSection {
-                    sidebarSearchSectionHeader(title: hub.loc("sidebarSearchSectionBots"), count: res.searchResults.count)
+                    sidebarSearchSectionHeader(title: hub.t("searchSectionBots"), count: res.searchResults.count)
                         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 2, trailing: 16)).listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
                 ForEach(res.searchResults) { item in compactBotRow(item, pinned: pinnedSet.contains(item.id), draggablePayload: nil, dropTarget: nil) }
@@ -241,7 +241,7 @@ struct BotListView: View {
             let pinnedSet = Set(layout.pinnedIds)
             if !res.searchResults.isEmpty {
                 if showGlobalMessagesSection {
-                    sidebarSearchSectionHeader(title: hub.loc("sidebarSearchSectionBots"), count: res.searchResults.count)
+                    sidebarSearchSectionHeader(title: hub.t("searchSectionBots"), count: res.searchResults.count)
                         .padding(.horizontal, 6)
                         .padding(.top, 4)
                         .padding(.bottom, 2)
@@ -364,17 +364,17 @@ struct BotListView: View {
     }
     @ViewBuilder private var compactGlobalMessagesSection: some View {
         if globalSearchPhase == .loading && globalHits.isEmpty {
-            sidebarSearchSectionHeader(title: hub.loc("sidebarSearchSectionMessages"), count: nil)
+            sidebarSearchSectionHeader(title: hub.t("searchSectionMessages"), count: nil)
                 .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 2, trailing: 16)).listRowBackground(Color.clear).listRowSeparator(.hidden)
             HStack(spacing: 8) {
                 ProgressView().controlSize(platformInlineProgressControlSize)
-                Text(hub.loc("sidebarSearchLoading")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                Text(hub.t("sidebarSearchLoading")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 10).padding(.vertical, 8)
             .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
         } else if globalSearchPhase == .failed && globalHits.isEmpty {
-            sidebarSearchSectionHeader(title: hub.loc("sidebarSearchSectionMessages"), count: nil)
+            sidebarSearchSectionHeader(title: hub.t("searchSectionMessages"), count: nil)
                 .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 2, trailing: 16)).listRowBackground(Color.clear).listRowSeparator(.hidden)
             Text(hub.t("chatSearchFailed"))
                 .font(AppFont.font(.caption))
@@ -382,7 +382,7 @@ struct BotListView: View {
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
         } else if !globalHits.isEmpty {
-            sidebarSearchSectionHeader(title: hub.loc("sidebarSearchSectionMessages"), count: globalTotal > 0 ? globalTotal : globalHits.count)
+            sidebarSearchSectionHeader(title: hub.t("searchSectionMessages"), count: globalTotal > 0 ? globalTotal : globalHits.count)
                 .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 2, trailing: 16)).listRowBackground(Color.clear).listRowSeparator(.hidden)
             ForEach(globalHits) { hit in
                 GlobalMessageSearchRow(hit: hit, query: query) { openGlobalSearchHit(hit) }
@@ -396,23 +396,23 @@ struct BotListView: View {
     }
     @ViewBuilder private var wideGlobalMessagesSection: some View {
         if globalSearchPhase == .loading && globalHits.isEmpty {
-            sidebarSearchSectionHeader(title: hub.loc("sidebarSearchSectionMessages"), count: nil)
+            sidebarSearchSectionHeader(title: hub.t("searchSectionMessages"), count: nil)
                 .padding(.horizontal, 6).padding(.top, 10).padding(.bottom, 2)
             HStack(spacing: 8) {
                 ProgressView().controlSize(platformInlineProgressControlSize)
-                Text(hub.loc("sidebarSearchLoading")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                Text(hub.t("sidebarSearchLoading")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 10).padding(.vertical, 8)
         } else if globalSearchPhase == .failed && globalHits.isEmpty {
-            sidebarSearchSectionHeader(title: hub.loc("sidebarSearchSectionMessages"), count: nil)
+            sidebarSearchSectionHeader(title: hub.t("searchSectionMessages"), count: nil)
                 .padding(.horizontal, 6).padding(.top, 10).padding(.bottom, 2)
             Text(hub.t("chatSearchFailed"))
                 .font(AppFont.font(.caption))
                 .foregroundStyle(p.danger)
                 .padding(.horizontal, 10).padding(.vertical, 6)
         } else if !globalHits.isEmpty {
-            sidebarSearchSectionHeader(title: hub.loc("sidebarSearchSectionMessages"), count: globalTotal > 0 ? globalTotal : globalHits.count)
+            sidebarSearchSectionHeader(title: hub.t("searchSectionMessages"), count: globalTotal > 0 ? globalTotal : globalHits.count)
                 .padding(.horizontal, 6).padding(.top, 10).padding(.bottom, 2)
             ForEach(globalHits) { hit in
                 GlobalMessageSearchRow(hit: hit, query: query) { openGlobalSearchHit(hit) }
@@ -428,7 +428,7 @@ struct BotListView: View {
                 if globalLoadingMore {
                     ProgressView().controlSize(platformInlineProgressControlSize)
                 }
-                Text(hub.loc("sidebarSearchLoadMore"))
+                Text(hub.t("searchLoadMore"))
                     .font(AppFont.font(.secondary, weight: .medium))
                     .foregroundStyle(p.text2)
             }

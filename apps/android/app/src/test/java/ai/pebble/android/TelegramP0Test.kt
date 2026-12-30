@@ -34,7 +34,7 @@ import ai.pebble.android.data.shouldSendPresenceUpdate
 import ai.pebble.android.data.shouldSuppressLiveAppend
 import ai.pebble.android.data.unreadStateFromBotStatus
 import ai.pebble.android.data.unreadStateFromPayload
-import ai.pebble.android.i18n.localeForAppLang
+import ai.pebble.android.i18n.L
 import ai.pebble.android.ui.chat.ChatSearchHit
 import ai.pebble.android.ui.chat.hitPosition
 import ai.pebble.android.ui.chat.lazyIndexForEntry
@@ -46,7 +46,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Locale
 
 class TelegramP0Test {
     private fun msg(
@@ -426,8 +425,30 @@ class TelegramP0Test {
         assertEquals("message", router.pendingChatScroll?.position)
         assertEquals("msg_old_99", router.pendingChatScroll?.targetMessageId)
 
-        assertEquals(Locale.SIMPLIFIED_CHINESE, localeForAppLang("zh-CN"))
-        assertEquals(Locale.TRADITIONAL_CHINESE, localeForAppLang("zh-TW"))
-        assertEquals("en", localeForAppLang("en").language)
+        assertEquals("zh-CN", L.normalizeLangTag("zh-CN"))
+        assertEquals("zh-TW", L.normalizeLangTag("zh-Hant"))
+        assertEquals("en", L.normalizeLangTag("en"))
+        val prevLang = L.lang
+        try {
+            for (loc in L.supportedLangs) {
+                L.lang = loc
+                for (key in listOf(
+                    "chatUnreadDivider",
+                    "chatLoadingOlder",
+                    "chatLoadingNewer",
+                    "chatMessageNotFound",
+                    "searchBotAndMessages",
+                    "searchSectionBots",
+                    "searchSectionMessages",
+                    "searchLoadMore",
+                    "searchNoMatches",
+                )) {
+                    val resolved = L.t(key)
+                    assertTrue("Expected localized string for $loc:$key", resolved.isNotBlank() && resolved != key)
+                }
+            }
+        } finally {
+            L.lang = prevLang
+        }
     }
 }

@@ -1,10 +1,1 @@
 "Interrupt Task" = "中斷任務";
-"unreadDividerLabel" = "以下為未讀訊息";
-"loadingOlderMessages" = "正在載入較早訊息…";
-"loadingNewerMessages" = "正在載入後續訊息…";
-"jumpTargetUnavailable" = "原訊息已無法使用";
-"sidebarSearchPh" = "搜尋 Bot 或聊天紀錄";
-"sidebarSearchSectionBots" = "機器人";
-"sidebarSearchSectionMessages" = "聊天紀錄";
-"sidebarSearchLoading" = "正在搜尋聊天紀錄…";
-"sidebarSearchLoadMore" = "載入更多結果";

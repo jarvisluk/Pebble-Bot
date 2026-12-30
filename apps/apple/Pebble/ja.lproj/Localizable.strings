@@ -1,10 +1,1 @@
 "Interrupt Task" = "タスクを中断";
-"unreadDividerLabel" = "未読メッセージ";
-"loadingOlderMessages" = "以前のメッセージを読み込み中…";
-"loadingNewerMessages" = "新しいメッセージを読み込み中…";
-"jumpTargetUnavailable" = "元のメッセージは利用できません";
-"sidebarSearchPh" = "Botまたはメッセージを検索";
-"sidebarSearchSectionBots" = "Bot";
-"sidebarSearchSectionMessages" = "メッセージ";
-"sidebarSearchLoading" = "メッセージを検索中…";
-"sidebarSearchLoadMore" = "さらに読み込む";
