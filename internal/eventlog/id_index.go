@@ -217,6 +217,52 @@ func (idx *idIndex) removeBatch(ids [][32]byte) {
 	if !idx.initialized || len(idx.ids) == 0 {
 		return
 	}
+	if len(ids) <= 32 && len(ids)*32 < len(idx.ids) {
+		var posBuf [32]int
+		pos := posBuf[:0]
+		for _, id := range ids {
+			if i := searchIDIndex(idx.ids, id); i < len(idx.ids) && idx.ids[i] == id {
+				pos = append(pos, i)
+			}
+		}
+		if len(pos) == 0 {
+			return
+		}
+		slices.Sort(pos)
+		// Deduplicate positions in case ids contained duplicates.
+		uniquePos := pos[:0]
+		for _, p := range pos {
+			if len(uniquePos) == 0 || uniquePos[len(uniquePos)-1] != p {
+				uniquePos = append(uniquePos, p)
+			}
+		}
+		for _, p := range uniquePos {
+			xorFingerprint16(&idx.fullFP, idx.ids[p])
+		}
+		write := uniquePos[0]
+		for i, p := range uniquePos {
+			srcStart := p + 1
+			srcEnd := len(idx.ids)
+			if i+1 < len(uniquePos) {
+				srcEnd = uniquePos[i+1]
+			}
+			if srcEnd > srcStart {
+				write += copy(idx.ids[write:], idx.ids[srcStart:srcEnd])
+			}
+		}
+		if cap(idx.ids) > 1024 && write*4 < cap(idx.ids) {
+			shrunk := make([][32]byte, write)
+			copy(shrunk, idx.ids[:write])
+			idx.ids = shrunk
+			idx.prefixLo = nil
+			idx.prefixHi = nil
+		} else {
+			clear(idx.ids[write:])
+			idx.ids = idx.ids[:write]
+		}
+		idx.prefixValid = false
+		return
+	}
 	rmSet := make(map[[32]byte]struct{}, len(ids))
 	for _, id := range ids {
 		rmSet[id] = struct{}{}
@@ -349,6 +395,55 @@ func (idx *idIndex) contains(id [32]byte) (bool, bool) {
 	}
 	i := searchIDIndex(idx.ids, id)
 	return i < len(idx.ids) && idx.ids[i] == id, true
+}
+
+// matchExisting returns the subset of ids present in idx under a single read lock.
+func (idx *idIndex) matchExisting(ids [][32]byte) [][32]byte {
+	if len(ids) == 0 {
+		return nil
+	}
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if !idx.initialized || len(idx.ids) == 0 {
+		return nil
+	}
+	var matched [][32]byte
+	for _, id := range ids {
+		if i := searchIDIndex(idx.ids, id); i < len(idx.ids) && idx.ids[i] == id {
+			matched = append(matched, id)
+		}
+	}
+	return matched
+}
+
+// filterOutExisting splits sortedAscIDs into (nonOverlapping, overlapping)
+// against idx under a single read lock using an O(N+M) two-pointer sweep.
+func (idx *idIndex) filterOutExisting(sortedAscIDs [][32]byte) ([][32]byte, [][32]byte) {
+	if len(sortedAscIDs) == 0 {
+		return sortedAscIDs, nil
+	}
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if !idx.initialized || len(idx.ids) == 0 {
+		return sortedAscIDs, nil
+	}
+	var overlap [][32]byte
+	write := 0
+	j := 0
+	n := len(idx.ids)
+	for i := range sortedAscIDs {
+		id := sortedAscIDs[i]
+		for j < n && bytes.Compare(idx.ids[j][:], id[:]) < 0 {
+			j++
+		}
+		if j < n && idx.ids[j] == id {
+			overlap = append(overlap, id)
+			continue
+		}
+		sortedAscIDs[write] = id
+		write++
+	}
+	return sortedAscIDs[:write], overlap
 }
 
 func (idx *idIndex) filterNew(events []Event) ([]Event, bool) {

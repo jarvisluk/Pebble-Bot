@@ -14,8 +14,29 @@ const (
 	maxSuppressedIDsPerPeer    = 500_000
 	maxSuppressedPeers         = 64
 	suppressedSQLChunkSize     = 500
+	suppressedInsertChunkSize  = 400
 	suppressedPersistThreshold = 2048
 )
+
+var (
+	suppressedInsertFullQuery = buildSuppressedInsertQuery(suppressedInsertChunkSize)
+	suppressedDeleteFullPH    = buildPlaceholders(suppressedSQLChunkSize)
+)
+
+func buildPlaceholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.Repeat("?,", n-1) + "?"
+}
+
+func buildSuppressedInsertQuery(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return `INSERT OR IGNORE INTO reconcile_suppressed_ids(peer_id, event_id) VALUES ` +
+		strings.Repeat("(?,?),", n-1) + `(?,?)`
+}
 
 type peerSuppressedSet struct {
 	idx      idIndex
@@ -45,18 +66,7 @@ func (l *Log) loadPeerSuppressed(ctx context.Context, peer [32]byte) *idIndex {
 	}
 	// Enforce strict disjointness: any ID currently in live l.idIdx must not
 	// also live in the suppressed set (would double-count / cancel XOR).
-	var liveOverlap [][32]byte
-	if len(ids) > 0 {
-		filtered := ids[:0]
-		for _, id := range ids {
-			if exists, ready := l.idIdx.contains(id); ready && exists {
-				liveOverlap = append(liveOverlap, id)
-				continue
-			}
-			filtered = append(filtered, id)
-		}
-		ids = filtered
-	}
+	ids, liveOverlap := l.idIdx.filterOutExisting(ids)
 	if len(liveOverlap) > 0 {
 		_ = l.deletePeerSuppressedFromDB(ctx, peer, liveOverlap)
 	}
@@ -199,13 +209,7 @@ func (l *Log) evictSuppressedIDsAllPeers(ids [][32]byte) {
 		if entry == nil || !entry.loaded || entry.idx.len() == 0 {
 			continue
 		}
-		var matched [][32]byte
-		for _, id := range ids {
-			if ok, ready := entry.idx.contains(id); ready && ok {
-				matched = append(matched, id)
-			}
-		}
-		if len(matched) > 0 {
+		if matched := entry.idx.matchExisting(ids); len(matched) > 0 {
 			entry.idx.removeBatch(matched)
 			hits = append(hits, peerHit{peer: peer, ids: matched})
 		}
@@ -273,33 +277,35 @@ func (l *Log) insertPeerSuppressedToDB(ctx context.Context, peer [32]byte, ids [
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	for start := 0; start < len(ids); start += suppressedSQLChunkSize {
-		end := start + suppressedSQLChunkSize
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin suppressed insert tx: %w", err)
+	}
+	peerBytes := peer[:]
+	maxArgs := min(len(ids), suppressedInsertChunkSize) * 2
+	args := make([]any, 0, maxArgs)
+	for start := 0; start < len(ids); start += suppressedInsertChunkSize {
+		end := start + suppressedInsertChunkSize
 		if end > len(ids) {
 			end = len(ids)
 		}
 		chunk := ids[start:end]
-		tx, err := l.db.BeginTx(ctx, nil)
-		if err != nil {
-			return fmt.Errorf("begin suppressed insert tx: %w", err)
+		query := suppressedInsertFullQuery
+		if len(chunk) != suppressedInsertChunkSize {
+			query = buildSuppressedInsertQuery(len(chunk))
 		}
-		stmt, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO reconcile_suppressed_ids(peer_id, event_id) VALUES (?, ?)`)
-		if err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("prepare suppressed insert: %w", err)
-		}
+		args = args[:0]
 		for i := range chunk {
-			if _, err := stmt.ExecContext(ctx, peer[:], chunk[i][:]); err != nil {
-				_ = stmt.Close()
-				_ = tx.Rollback()
-				return fmt.Errorf("insert suppressed id: %w", err)
-			}
+			args = append(args, peerBytes, chunk[i][:])
 		}
-		_ = stmt.Close()
-		if err := tx.Commit(); err != nil {
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			_ = tx.Rollback()
-			return fmt.Errorf("commit suppressed insert tx: %w", err)
+			return fmt.Errorf("insert suppressed id: %w", err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("commit suppressed insert tx: %w", err)
 	}
 	return nil
 }
@@ -311,20 +317,25 @@ func (l *Log) deletePeerSuppressedFromDB(ctx context.Context, peer [32]byte, ids
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	peerBytes := peer[:]
+	maxArgs := min(len(ids), suppressedSQLChunkSize) + 1
+	args := make([]any, 0, maxArgs)
 	for start := 0; start < len(ids); start += suppressedSQLChunkSize {
 		end := start + suppressedSQLChunkSize
 		if end > len(ids) {
 			end = len(ids)
 		}
 		chunk := ids[start:end]
-		tx, err := l.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
+		ph := suppressedDeleteFullPH
+		if len(chunk) != suppressedSQLChunkSize {
+			ph = buildPlaceholders(len(chunk))
 		}
-		ph := strings.Repeat("?,", len(chunk))
-		ph = ph[:len(ph)-1]
-		args := make([]any, 0, len(chunk)+1)
-		args = append(args, peer[:])
+		args = args[:0]
+		args = append(args, peerBytes)
 		for i := range chunk {
 			args = append(args, chunk[i][:])
 		}
@@ -332,10 +343,10 @@ func (l *Log) deletePeerSuppressedFromDB(ctx context.Context, peer [32]byte, ids
 			_ = tx.Rollback()
 			return err
 		}
-		if err := tx.Commit(); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
+	}
+	if err := tx.Commit(); err != nil {
+		_ = tx.Rollback()
+		return err
 	}
 	return nil
 }

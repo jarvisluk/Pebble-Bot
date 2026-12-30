@@ -141,19 +141,39 @@ func indexPriorityTier(kind string, tags []string) int {
 	}
 }
 func sortItemsForIndexPriority(items []Item) []Item {
-	sorted := append([]Item(nil), items...)
-	sort.Slice(sorted, func(i, j int) bool {
-		if sorted[i].Pin != sorted[j].Pin {
-			return sorted[i].Pin
+	n := len(items)
+	if n <= 1 {
+		return append([]Item(nil), items...)
+	}
+	type rankedIndex struct {
+		idx  int
+		tier uint8
+	}
+	order := make([]rankedIndex, n)
+	for i := range items {
+		order[i] = rankedIndex{
+			idx:  i,
+			tier: uint8(indexPriorityTier(items[i].Kind, items[i].Tags)),
 		}
-		if ti, tj := indexPriorityTier(sorted[i].Kind, sorted[i].Tags), indexPriorityTier(sorted[j].Kind, sorted[j].Tags); ti != tj {
-			return ti < tj
+	}
+	sort.Slice(order, func(i, j int) bool {
+		a, b := order[i], order[j]
+		ia, ib := &items[a.idx], &items[b.idx]
+		if ia.Pin != ib.Pin {
+			return ia.Pin
 		}
-		if sorted[i].UpdatedAt != sorted[j].UpdatedAt {
-			return sorted[i].UpdatedAt > sorted[j].UpdatedAt
+		if a.tier != b.tier {
+			return a.tier < b.tier
 		}
-		return sorted[i].ID < sorted[j].ID
+		if ia.UpdatedAt != ib.UpdatedAt {
+			return ia.UpdatedAt > ib.UpdatedAt
+		}
+		return ia.ID < ib.ID
 	})
+	sorted := make([]Item, n)
+	for i, r := range order {
+		sorted[i] = items[r.idx]
+	}
 	return sorted
 }
 func renderCuratedIndex(scope, botID, projectID string, items []Item, maxLines, maxBytes int) string {
