@@ -98,7 +98,7 @@ class MemoryModelsTest {
         assertEquals(5, imp.imported); assertEquals(2, imp.skipped)
     }
     @Test fun memoryHelpersCountLinesParseTagsAndIncludeDecisionKind() {
-        assertEquals(0, countMemoryLines("")); assertEquals(0, countMemoryLines("\n\n")); assertEquals(1, countMemoryLines("hello")); assertEquals(3, countMemoryLines("a\nb\nc\n")); assertEquals(listOf("arch", "db", "ops"), parseMemoryTags(" arch, db , , ops ")); assertTrue("decision" in MEMORY_KINDS); assertEquals(8, MEMORY_KINDS.size)
+        assertEquals(0, countMemoryLines("")); assertEquals(0, countMemoryLines("\n\n")); assertEquals(1, countMemoryLines("hello")); assertEquals(3, countMemoryLines("a\nb\nc\n")); assertEquals(listOf("arch", "db", "ops"), parseMemoryTags(" arch, db , , ops ")); assertTrue("decision" in MEMORY_KINDS); assertTrue("lesson" in MEMORY_KINDS); assertEquals(9, MEMORY_KINDS.size)
         val minimal = HubJson.decodeFromString<MemoryList>("""{"items":[]}""")
         assertNull(minimal.error); assertFalse(minimal.magpie?.installed == true)
     }
