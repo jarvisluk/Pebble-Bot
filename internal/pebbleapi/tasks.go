@@ -24,6 +24,7 @@ type TaskSpawnRequest struct {
 	Isolation                                                   string
 	IncludeDirty                                                *bool
 	SetupCmd, Harness, Model, PermissionMode, Workdir, Delivery string
+	AllowNonWake                                                bool
 	DependsOn                                                   []string
 	ParentTaskID                                                string
 	TimeoutSec                                                  int
@@ -97,6 +98,7 @@ func (c *Client) SpawnTask(ctx context.Context, req TaskSpawnRequest) ([]byte, e
 	zzIf(strings.TrimSpace(req.PermissionMode) != "", func() { payload["permissionMode"] = strings.TrimSpace(req.PermissionMode) })
 	zzIf(strings.TrimSpace(req.Workdir) != "", func() { payload["workdir"] = strings.TrimSpace(req.Workdir) })
 	zzIf(strings.TrimSpace(req.Delivery) != "", func() { payload["delivery"] = strings.TrimSpace(req.Delivery) })
+	zzIf(req.AllowNonWake, func() { payload["allowNonWake"] = true })
 	zzIf(len(req.DependsOn) > 0, func() { payload["dependsOn"] = req.DependsOn })
 	zzIf(parentTaskID != "", func() { payload["parentTaskId"] = parentTaskID })
 	zzIf(req.TimeoutSec > 0, func() { payload["timeoutSec"] = req.TimeoutSec })

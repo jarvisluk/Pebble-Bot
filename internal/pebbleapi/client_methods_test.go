@@ -415,7 +415,7 @@ func TestClientWave2StructuredErrorsRipplesTasksAndWorktrees(t *testing.T) {
 		t.Fatalf("ListTasks(RippleID) path=%q err=%v", lastPath, err)
 	}
 	falseVal := false
-	if _, err := c.SpawnTask(ctx, TaskSpawnRequest{Prompt: "build", Isolation: "worktree", IncludeDirty: &falseVal, SetupCmd: "npm ci"}); err != nil || lastBody["includeDirty"] != false || lastBody["setupCmd"] != "npm ci" {
+	if _, err := c.SpawnTask(ctx, TaskSpawnRequest{Prompt: "build", Isolation: "worktree", IncludeDirty: &falseVal, SetupCmd: "npm ci", Delivery: "silent", AllowNonWake: true}); err != nil || lastBody["includeDirty"] != false || lastBody["setupCmd"] != "npm ci" || lastBody["allowNonWake"] != true {
 		t.Fatalf("SpawnTask payload=%#v err=%v", lastBody, err)
 	}
 	hName, mName, pMode := "codex", "gpt-5", "plan"

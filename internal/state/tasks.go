@@ -32,6 +32,11 @@ type PermissionClampInfo struct {
 	DeviceName    string `json:"deviceName,omitempty"`
 	Reason        string `json:"reason"`
 }
+type TaskDeliveryGuardrail struct {
+	RequestedDelivery string `json:"requestedDelivery"`
+	EffectiveDelivery string `json:"effectiveDelivery"`
+	Reason            string `json:"reason"`
+}
 type BotTask struct {
 	ID                      string               `json:"id"`
 	BotID                   string               `json:"botId"`
@@ -60,7 +65,8 @@ type BotTask struct {
 	LastReadSeq             int64              `json:"lastReadSeq,omitempty"`
 	ForkedFrom              string             `json:"forkedFrom,omitempty"`
 	DispatchSeq             int64              `json:"dispatchSeq,omitempty"`
-	Delivery                string             `json:"delivery"`
+	Delivery                string                 `json:"delivery"`
+	DeliveryGuardrail       *TaskDeliveryGuardrail `json:"deliveryGuardrail,omitempty"`
 	ReplyToBotID            string             `json:"replyToBotId,omitempty"`
 	ReplyDelivery           string             `json:"replyDelivery,omitempty"`
 	DependsOn               []string           `json:"dependsOn,omitempty"`
@@ -185,6 +191,10 @@ func cloneBotTask(t BotTask) BotTask {
 		cp := *t.PermissionClamp
 		t.PermissionClamp = &cp
 	}
+	if t.DeliveryGuardrail != nil {
+		cp := *t.DeliveryGuardrail
+		t.DeliveryGuardrail = &cp
+	}
 	return t
 }
 func cloneBotTasks(in []BotTask) []BotTask {
@@ -193,7 +203,7 @@ func cloneBotTasks(in []BotTask) []BotTask {
 	}
 	out := make([]BotTask, len(in))
 	copy(out, in)
-	var strCount, queuedCount, placementCount, clampCount int
+	var strCount, queuedCount, placementCount, clampCount, guardrailCount int
 	for i := range out {
 		strCount += len(out[i].DependsOn) + len(out[i].Tools)
 		queuedCount += len(out[i].QueuedItems)
@@ -203,8 +213,11 @@ func cloneBotTasks(in []BotTask) []BotTask {
 		if out[i].PermissionClamp != nil {
 			clampCount++
 		}
+		if out[i].DeliveryGuardrail != nil {
+			guardrailCount++
+		}
 	}
-	if strCount == 0 && queuedCount == 0 && placementCount == 0 && clampCount == 0 {
+	if strCount == 0 && queuedCount == 0 && placementCount == 0 && clampCount == 0 && guardrailCount == 0 {
 		return out
 	}
 	var strSlab []string
@@ -223,7 +236,11 @@ func cloneBotTasks(in []BotTask) []BotTask {
 	if clampCount > 0 {
 		clampSlab = make([]PermissionClampInfo, clampCount)
 	}
-	strOff, queuedOff, placementOff, clampOff := 0, 0, 0, 0
+	var guardrailSlab []TaskDeliveryGuardrail
+	if guardrailCount > 0 {
+		guardrailSlab = make([]TaskDeliveryGuardrail, guardrailCount)
+	}
+	strOff, queuedOff, placementOff, clampOff, guardrailOff := 0, 0, 0, 0, 0
 	for i := range out {
 		if n := len(out[i].DependsOn); n > 0 {
 			cp := strSlab[strOff : strOff+n : strOff+n]
@@ -252,6 +269,11 @@ func cloneBotTasks(in []BotTask) []BotTask {
 			clampSlab[clampOff] = *out[i].PermissionClamp
 			out[i].PermissionClamp = &clampSlab[clampOff]
 			clampOff++
+		}
+		if out[i].DeliveryGuardrail != nil {
+			guardrailSlab[guardrailOff] = *out[i].DeliveryGuardrail
+			out[i].DeliveryGuardrail = &guardrailSlab[guardrailOff]
+			guardrailOff++
 		}
 	}
 	return out

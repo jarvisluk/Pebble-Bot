@@ -57,6 +57,7 @@ type TaskSpawnRequest struct {
 	PermissionClamp                         *state.PermissionClampInfo `json:"-"`
 	Workdir                                 string                `json:"workdir,omitempty"`
 	Delivery                                string                `json:"delivery,omitempty"`
+	AllowNonWake                            bool                  `json:"allowNonWake,omitempty"`
 	ReplyToBotID                            string                `json:"replyToBotId,omitempty"`
 	ReplyDelivery                           string                `json:"replyDelivery,omitempty"`
 	DependsOn                               []string              `json:"dependsOn,omitempty"`
@@ -852,6 +853,28 @@ func (h *Hub) removeTaskWaiter(taskID string, target chan struct{}) {
 		}
 	}
 }
+const (
+	TaskDeliveryGuardrailReasonWorktreeOrBranch = "worktree_or_branch_task"
+	TaskDeliveryGuardrailReasonWritableProject  = "writable_project_or_workdir_task"
+	TaskDeliveryGuardrailReasonMultiStageChain  = "multistage_task_chain"
+)
+
+func shouldEnforceWakeDelivery(kind, rippleID, replyToBotID, isolation, resolvedProjectID, rawWorkspaceID, explicitBranch, effectiveFromRef, permMode string, explicitWorkdir, autoWorktree, managedDelivery, hasDeps bool) (bool, string) {
+	if managedDelivery || kind != state.TaskKindWorker || strings.TrimSpace(rippleID) != "" || strings.TrimSpace(replyToBotID) != "" {
+		return false, ""
+	}
+	if isolation == state.TaskIsolationWorktree || autoWorktree || strings.TrimSpace(explicitBranch) != "" || strings.TrimSpace(effectiveFromRef) != "" {
+		return true, TaskDeliveryGuardrailReasonWorktreeOrBranch
+	}
+	if (strings.TrimSpace(resolvedProjectID) != "" || strings.TrimSpace(rawWorkspaceID) != "" || explicitWorkdir) && permMode != config.PermissionModePlan {
+		return true, TaskDeliveryGuardrailReasonWritableProject
+	}
+	if hasDeps && permMode != config.PermissionModePlan {
+		return true, TaskDeliveryGuardrailReasonMultiStageChain
+	}
+	return false, ""
+}
+
 func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTask, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -883,7 +906,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	}
 	delivery := strings.ToLower(strings.TrimSpace(req.Delivery))
 	if delivery == "" {
-		if kind == state.TaskKindWorker && strings.TrimSpace(req.RippleID) == "" && strings.TrimSpace(req.ReplyToBotID) == "" {
+		if (kind == state.TaskKindWorker || (kind == state.TaskKindDesktop && !req.ManagedDelivery)) && strings.TrimSpace(req.RippleID) == "" && strings.TrimSpace(req.ReplyToBotID) == "" {
 			delivery = state.TaskDeliveryWake
 		} else {
 			delivery = state.TaskDeliveryReceipt
@@ -1213,12 +1236,21 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			return nil, fmt.Errorf("task spawn hop depth limit (%d) exceeded", MaxBotHopDepth)
 		}
 	}
+	var deliveryGuardrail *state.TaskDeliveryGuardrail
+	if enforceWake, guardrailReason := shouldEnforceWakeDelivery(kind, req.RippleID, replyToBotID, isolation, resolvedProjectID, rawWorkspaceID, explicitBranch, effectiveFromRef, permMode, explicitWorkdir, autoWorktree, req.ManagedDelivery, len(deps) > 0); enforceWake && delivery != state.TaskDeliveryWake && !req.AllowNonWake {
+		deliveryGuardrail = &state.TaskDeliveryGuardrail{
+			RequestedDelivery: delivery,
+			EffectiveDelivery: state.TaskDeliveryWake,
+			Reason:            guardrailReason,
+		}
+		delivery = state.TaskDeliveryWake
+	}
 	if !h.tryAddTask() {
 		cleanupSplitSnapshot()
 		return nil, ErrHubClosed
 	}
 	h.tasksMu.Lock()
-	task, err := h.store.CreateBotTask(state.BotTask{BotID: botID, Kind: kind, Title: title, Prompt: prompt, Status: state.TaskStatusQueued, DeviceID: deviceID, Harness: targetHarness, Model: targetModel, PermissionMode: permMode, PermissionClamp: req.PermissionClamp, Workdir: workdir, WorkspaceID: strings.TrimSpace(req.WorkspaceID), ProjectID: resolvedProjectID, Isolation: isolation, BaseRef: splitBaseRef, RippleID: strings.TrimSpace(req.RippleID), Alias: strings.TrimSpace(req.Alias), Role: strings.TrimSpace(req.Role), GroupName: strings.TrimSpace(req.GroupName), LastReadSeq: req.LastReadSeq, ForkedFrom: strings.TrimSpace(req.ForkedFrom), Delivery: delivery, ReplyToBotID: replyToBotID, ReplyDelivery: replyDelivery, DependsOn: deps, ParentTaskID: parentID, RoutineID: strings.TrimSpace(req.RoutineID), RoutineName: strings.TrimSpace(req.RoutineName), Trigger: strings.TrimSpace(req.Trigger), SlotKey: strings.TrimSpace(req.SlotKey), TimeoutSec: req.TimeoutSec})
+	task, err := h.store.CreateBotTask(state.BotTask{BotID: botID, Kind: kind, Title: title, Prompt: prompt, Status: state.TaskStatusQueued, DeviceID: deviceID, Harness: targetHarness, Model: targetModel, PermissionMode: permMode, PermissionClamp: req.PermissionClamp, Workdir: workdir, WorkspaceID: strings.TrimSpace(req.WorkspaceID), ProjectID: resolvedProjectID, Isolation: isolation, BaseRef: splitBaseRef, RippleID: strings.TrimSpace(req.RippleID), Alias: strings.TrimSpace(req.Alias), Role: strings.TrimSpace(req.Role), GroupName: strings.TrimSpace(req.GroupName), LastReadSeq: req.LastReadSeq, ForkedFrom: strings.TrimSpace(req.ForkedFrom), Delivery: delivery, DeliveryGuardrail: deliveryGuardrail, ReplyToBotID: replyToBotID, ReplyDelivery: replyDelivery, DependsOn: deps, ParentTaskID: parentID, RoutineID: strings.TrimSpace(req.RoutineID), RoutineName: strings.TrimSpace(req.RoutineName), Trigger: strings.TrimSpace(req.Trigger), SlotKey: strings.TrimSpace(req.SlotKey), TimeoutSec: req.TimeoutSec})
 	if err != nil {
 		h.tasksMu.Unlock()
 		cleanupSplitSnapshot()
@@ -1305,6 +1337,10 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		}
 	}
 	h.tasksMu.Unlock()
+	if deliveryGuardrail != nil {
+		cp := *deliveryGuardrail
+		task.DeliveryGuardrail = &cp
+	}
 	h.cacheTaskPlacement(task.ID, placementRec)
 	h.HydrateTaskPlacement(&task)
 	h.recordDurableTaskCreatedAndPlaced(task, placementRec)
@@ -1318,6 +1354,25 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		})
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, queuedPayload)
+	if task.DeliveryGuardrail != nil {
+		guardrailMsg := fmt.Sprintf("Delivery upgraded from %s to %s (%s) to prevent stranding unlanded dev/merge work; pass allowNonWake=true to override.", task.DeliveryGuardrail.RequestedDelivery, task.DeliveryGuardrail.EffectiveDelivery, task.DeliveryGuardrail.Reason)
+		if ev, evErr := h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventNotice, map[string]any{
+			"kind":              "delivery_guardrail",
+			"requestedDelivery": task.DeliveryGuardrail.RequestedDelivery,
+			"effectiveDelivery": task.DeliveryGuardrail.EffectiveDelivery,
+			"reason":            task.DeliveryGuardrail.Reason,
+			"message":           guardrailMsg,
+		}); evErr == nil {
+			h.broadcast(Event{Type: "task_event", BotID: task.BotID, Payload: ev})
+		}
+		h.LogDiag("info", "task", guardrailMsg, map[string]string{
+			"taskId":            task.ID,
+			"botId":             task.BotID,
+			"requestedDelivery": task.DeliveryGuardrail.RequestedDelivery,
+			"effectiveDelivery": task.DeliveryGuardrail.EffectiveDelivery,
+			"reason":            task.DeliveryGuardrail.Reason,
+		})
+	}
 	if task.PermissionClamp != nil {
 		if ev, evErr := h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventPermissionClamped, task.PermissionClamp); evErr == nil {
 			h.broadcast(Event{Type: "task_event", BotID: task.BotID, Payload: ev})
