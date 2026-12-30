@@ -383,14 +383,14 @@ func TestFreshUserTurnIgnoresStalePooledHop(t *testing.T) {
 					if _, err := h.MessageBot(ctx, "a", "b", fmt.Sprintf("sync-%d", staleHop), staleHop); err != nil {
 						return nil, fmt.Errorf("MessageBot(staleHop=%d) failed: %w", staleHop, err)
 					}
-					tkAsync, err := h.MessageBotAsync(ctx, "a", "b", fmt.Sprintf("async-%d", staleHop), staleHop)
+					tkAsync, err := h.MessageBotAsyncWithOptions(ctx, "a", "b", fmt.Sprintf("async-%d", staleHop), staleHop, MessageBotOptions{ReplyDelivery: state.TaskReplyDeliveryRecord})
 					if err != nil {
 						return nil, fmt.Errorf("MessageBotAsync(staleHop=%d) failed: %w", staleHop, err)
 					}
 					if _, err := h.WaitTask(ctx, tkAsync.ID); err != nil {
 						return nil, fmt.Errorf("WaitTask(async-%d) failed: %w", staleHop, err)
 					}
-					if _, err := h.MessageBotSteer(ctx, "a", "c", fmt.Sprintf("steer-%d", staleHop), staleHop); err != nil {
+					if _, err := h.MessageBotSteerWithOptions(ctx, "a", "c", fmt.Sprintf("steer-%d", staleHop), staleHop, MessageBotOptions{ReplyDelivery: state.TaskReplyDeliveryRecord}); err != nil {
 						return nil, fmt.Errorf("MessageBotSteer(staleHop=%d) failed: %w", staleHop, err)
 					}
 					select {
@@ -649,7 +649,7 @@ func TestBotToBotLoopStillRejectedWithSpoofedZeroHop(t *testing.T) {
 				}
 				callCtx := WithCallerTaskID(ctx, opts.ExtraEnv["PEBBLE_TASK_ID"])
 				// Deliberately spoof suppliedHop=0 on every hop.
-				tk, err := h.MessageBotAsync(callCtx, opts.Bot.ID, next, "ping", 0)
+				tk, err := h.MessageBotAsyncWithDelivery(callCtx, opts.Bot.ID, next, "ping", 0, state.TaskReplyDeliveryRecord)
 				if err != nil {
 					s := err.Error()
 					limitErr.Store(&s)

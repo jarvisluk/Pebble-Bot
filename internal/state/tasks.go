@@ -97,6 +97,11 @@ type BotTask struct {
 	RecoverySummary         string             `json:"recoverySummary,omitempty"`
 	PendingSummary          bool               `json:"pendingSummary,omitempty"`
 }
+
+func (t BotTask) IsCrossBotCollab() bool {
+	return strings.TrimSpace(t.ReplyToBotID) != ""
+}
+
 type BotTaskEvent struct {
 	Seq       int64  `json:"seq"`
 	TaskID    string `json:"taskId"`

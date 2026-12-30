@@ -446,6 +446,7 @@ type messageReq struct {
 	NotifyUser    bool                        `json:"notifyUser,omitempty"`
 	Audience      string                      `json:"audience,omitempty"`
 	Mode          string                      `json:"mode,omitempty"`
+	ReplyDelivery string                      `json:"replyDelivery,omitempty"`
 	TargetHostID  string                      `json:"targetHostId,omitempty"`
 	ClientMsgID   string                      `json:"clientMsgId,omitempty"`
 	ReplyTo       *state.MessageReplyTo       `json:"replyTo,omitempty"`
@@ -537,7 +538,7 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		if callerTaskID != "" {
 			workCtx = hub.WithCallerTaskID(workCtx, callerTaskID)
 		}
-		msgOpts := hub.MessageBotOptions{NotifyUser: req.NotifyUser, Audience: req.Audience}
+		msgOpts := hub.MessageBotOptions{NotifyUser: req.NotifyUser, Audience: req.Audience, ReplyDelivery: req.ReplyDelivery}
 		if strings.EqualFold(strings.TrimSpace(req.Mode), hub.DeliveryModeSteer) {
 			receipt, err := s.hub.MessageBotSteerWithOptions(workCtx, req.FromBotID, botID, req.Message, req.Hop, msgOpts)
 			if err != nil {

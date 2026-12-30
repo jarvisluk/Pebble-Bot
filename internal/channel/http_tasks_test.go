@@ -143,8 +143,20 @@ func TestHTTPTaskLifecycleAndCoordinatorApproval(t *testing.T) {
 	if okRec := doJSON(http.MethodPost, "/api/approvals/"+aprID+"/reply", `{"decision":"allow_once","callerBotId":"ops"}`); okRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 after enabling coordinatorCanApprove, got %d %s", okRec.Code, okRec.Body.String())
 	}
-	if asyncRec := doJSON(http.MethodPost, "/api/bots/helper/message", `{"fromBotId":"ops","message":"ping","async":true}`); asyncRec.Code != http.StatusAccepted || !strings.Contains(asyncRec.Body.String(), `"async":true`) {
-		t.Fatalf("expected 202 async message response, got %d %s", asyncRec.Code, asyncRec.Body.String())
+	if asyncRec := doJSON(http.MethodPost, "/api/bots/helper/message", `{"fromBotId":"ops","message":"ping","async":true}`); asyncRec.Code != http.StatusAccepted || !strings.Contains(asyncRec.Body.String(), `"async":true`) || !strings.Contains(asyncRec.Body.String(), `"replyDelivery":"wake"`) {
+		t.Fatalf("expected 202 async message response with default replyDelivery=wake, got %d %s", asyncRec.Code, asyncRec.Body.String())
+	}
+	if recOnly := doJSON(http.MethodPost, "/api/bots/helper/message", `{"fromBotId":"ops","message":"ping-record","async":true,"replyDelivery":"record"}`); recOnly.Code != http.StatusAccepted || !strings.Contains(recOnly.Body.String(), `"replyDelivery":"record"`) {
+		t.Fatalf("expected 202 async message response with replyDelivery=record, got %d %s", recOnly.Code, recOnly.Body.String())
+	}
+	if badRD := doJSON(http.MethodPost, "/api/bots/helper/message", `{"fromBotId":"ops","message":"ping-bad","async":true,"replyDelivery":"bogus"}`); badRD.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid replyDelivery, got %d %s", badRD.Code, badRD.Body.String())
+	}
+	if badSteerRD := doJSON(http.MethodPost, "/api/bots/helper/message", `{"fromBotId":"ops","message":"steer-bad","mode":"steer","replyDelivery":"bogus"}`); badSteerRD.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid steer replyDelivery, got %d %s", badSteerRD.Code, badSteerRD.Body.String())
+	}
+	if okSteer := doJSON(http.MethodPost, "/api/bots/helper/message", `{"fromBotId":"ops","message":"steer-ok","mode":"steer","replyDelivery":"record"}`); okSteer.Code != http.StatusAccepted || !strings.Contains(okSteer.Body.String(), `"accepted":true`) {
+		t.Fatalf("expected 202 for steer with replyDelivery=record, got %d %s", okSteer.Code, okSteer.Body.String())
 	}
 }
 func TestSSEMonotonicSeqAndSinceReplay(t *testing.T) {

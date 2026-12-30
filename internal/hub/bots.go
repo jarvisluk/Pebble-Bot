@@ -166,7 +166,7 @@ func (h *Hub) activeTaskCountForBot(botID string) int {
 	defer h.tasksMu.Unlock()
 	count := 0
 	for _, st := range h.tasks {
-		if st != nil && st.run != nil && st.run.botID == botID {
+		if st != nil && st.run != nil && st.run.botID == botID && strings.TrimSpace(st.run.replyToBotID) == "" {
 			count++
 		}
 	}
@@ -188,7 +188,7 @@ func (h *Hub) borrowActiveTaskCountsByBot() map[string]int {
 	}
 	var counts map[string]int
 	for _, st := range h.tasks {
-		if st != nil && st.run != nil && st.run.botID != "" {
+		if st != nil && st.run != nil && st.run.botID != "" && strings.TrimSpace(st.run.replyToBotID) == "" {
 			if counts == nil {
 				counts = activeTaskCountsPool.Get().(map[string]int)
 			}
@@ -218,7 +218,7 @@ func (h *Hub) activeTaskCountsByBot() map[string]int {
 	}
 	var counts map[string]int
 	for _, st := range h.tasks {
-		if st != nil && st.run != nil && st.run.botID != "" {
+		if st != nil && st.run != nil && st.run.botID != "" && strings.TrimSpace(st.run.replyToBotID) == "" {
 			if counts == nil {
 				counts = make(map[string]int, len(h.tasks))
 			}

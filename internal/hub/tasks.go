@@ -889,11 +889,15 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		return nil, fmt.Errorf("invalid delivery %q (expected wake, receipt, or silent)", req.Delivery)
 	}
 	replyToBotID, replyDelivery := strings.TrimSpace(req.ReplyToBotID), strings.ToLower(strings.TrimSpace(req.ReplyDelivery))
-	zzSet(replyToBotID != "" && replyDelivery == "", &replyDelivery, state.TaskReplyDeliveryRecord)
-	switch replyDelivery {
-	case "", state.TaskReplyDeliveryRecord, state.TaskReplyDeliveryWake:
-	default:
-		return nil, fmt.Errorf("invalid replyDelivery %q (expected record or wake)", req.ReplyDelivery)
+	if replyToBotID != "" && replyDelivery == "" {
+		replyDelivery = state.TaskReplyDeliveryWake
+	}
+	if replyDelivery != "" {
+		var rdErr error
+		replyDelivery, rdErr = NormalizeTaskReplyDelivery(replyDelivery)
+		if rdErr != nil {
+			return nil, rdErr
+		}
 	}
 	isolation, err := normalizeTaskIsolation(req.Isolation)
 	if err != nil {
@@ -5065,7 +5069,10 @@ func boundWakeOutput(text, taskID string) string {
 	if total <= maxWakeOutputRunes {
 		return trimmed
 	}
-	return fmt.Sprintf("%s\n[Output truncated to %d of %d chars; use `pebble task read %s` (`task_read`) or `recall_session` to inspect full output.]", truncateRunes(trimmed, maxWakeOutputRunes), maxWakeOutputRunes, total, taskID)
+	if tid := strings.TrimSpace(taskID); tid != "" {
+		return fmt.Sprintf("%s\n[Output truncated to %d of %d chars; use `pebble task read %s` (`task_read`) or `recall_session` to inspect full output.]", truncateRunes(trimmed, maxWakeOutputRunes), maxWakeOutputRunes, total, tid)
+	}
+	return fmt.Sprintf("%s\n[Output truncated to %d of %d chars; use `recall_session` to inspect full output.]", truncateRunes(trimmed, maxWakeOutputRunes), maxWakeOutputRunes, total)
 }
 func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
 	replyBotID := strings.TrimSpace(task.ReplyToBotID)
@@ -5075,7 +5082,14 @@ func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
 	if _, ok := h.GetBot(replyBotID); !ok {
 		return
 	}
-	replyText := strings.TrimSpace(task.Output)
+	rawOutput := strings.TrimSpace(task.Output)
+	if task.Status == state.TaskStatusCompleted && isNoReplyMarker(rawOutput) {
+		if h.store != nil {
+			_, _ = h.store.ClaimTaskReplyDelivery(task.ID)
+		}
+		return
+	}
+	replyText := rawOutput
 	zzSet(replyText == "" && strings.TrimSpace(task.Error) != "", &replyText, "Error: "+strings.TrimSpace(task.Error))
 	zzSet(replyText == "" && task.Status == state.TaskStatusFailed, &replyText, "Task failed")
 	zzSet(replyText == "" && task.Status == state.TaskStatusCancelled, &replyText, "Task cancelled")
@@ -5089,40 +5103,9 @@ func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
 		}
 	}
 	if taskBotID := strings.TrimSpace(task.BotID); taskBotID != "" && taskBotID != replyBotID {
-		var taskSessID string
-		var taskTurn int
-		if h.store != nil {
-			if rec, ok := h.store.Get(taskBotID); ok {
-				taskSessID, taskTurn = rec.ID, rec.TurnCount
-			}
-		}
-		h.appendMessage(state.ChatMessage{BotID: taskBotID, SessionID: taskSessID, Turn: taskTurn, Role: "bot_out", From: "bot:" + taskBotID, To: "bot:" + replyBotID, Text: replyText, DurationMs: task.DurationMs, CostUSD: task.CostUSD})
+		h.appendResponderBotOut(taskBotID, replyBotID, replyText, task.DurationMs, task.CostUSD)
 	}
-	replyDelivery := strings.ToLower(strings.TrimSpace(task.ReplyDelivery))
-	zzSet(replyDelivery == "", &replyDelivery, state.TaskReplyDeliveryRecord)
-	if replyDelivery == state.TaskReplyDeliveryWake {
-		if hop < MaxBotHopDepth && !h.IsDraining() && !h.isClosed() {
-			wakePrompt := fmt.Sprintf("[Async reply from bot:%s (task=%s)]\n%s\n\n[Cross-bot routing note: your ordinary plain-text reply is recorded ONLY to bot:%s (not shown as a user chat reply and triggers no user notification). Call `send_message` (or `send_card`) if you need to update or ask the user in chat; otherwise reply in plain text or `NO_REPLY`.]", task.BotID, task.ID, boundWakeOutput(replyText, task.ID), task.BotID)
-			if msgID, err := h.SendAsync(replyBotID, wakePrompt, SendOptions{Source: "bot_reply:" + task.ID, FromBotID: task.BotID, Hop: hop + 1, displayText: replyText}); err == nil {
-				if msgID != "" && (task.DurationMs > 0 || task.CostUSD > 0) {
-					h.updateMessageMeta(msgID, nil, task.DurationMs, task.CostUSD, 0, 0)
-				}
-				return
-			} else {
-				log.Printf("[tasks] wake reply bot=%s for task=%s failed (falling back to timeline record): %v", replyBotID, task.ID, err)
-			}
-		} else if hop >= MaxBotHopDepth {
-			log.Printf("[tasks] hop limit reached (%d) waking reply bot=%s for task=%s; recording bot_in instead", MaxBotHopDepth, replyBotID, task.ID)
-		}
-	}
-	var replySessID string
-	var replyTurn int
-	if h.store != nil {
-		if rec, ok := h.store.Get(replyBotID); ok {
-			replySessID, replyTurn = rec.ID, rec.TurnCount
-		}
-	}
-	h.appendMessage(state.ChatMessage{BotID: replyBotID, SessionID: replySessID, Turn: replyTurn, Role: "bot_in", From: "bot:" + task.BotID, To: "bot:" + replyBotID, Text: replyText, DurationMs: task.DurationMs, CostUSD: task.CostUSD})
+	h.deliverCrossBotReplyToCaller(task.BotID, replyBotID, task.ID, task.ID, replyText, task.ReplyDelivery, hop, task.DurationMs, task.CostUSD)
 }
 func TaskStageRef(task state.BotTask) *state.StageRef {
 	id := strings.TrimSpace(task.ID)

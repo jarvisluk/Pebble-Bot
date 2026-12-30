@@ -27,6 +27,7 @@ type BotMessageRequest struct {
 	NotifyUser     bool
 	Audience       string
 	Mode           string
+	ReplyDelivery  string
 	Hop            *int
 }
 type StageOpenRequest struct {
@@ -129,6 +130,9 @@ func (c *Client) MessageBot(ctx context.Context, req BotMessageRequest) ([]byte,
 	}
 	if mode := strings.ToLower(strings.TrimSpace(req.Mode)); mode != "" {
 		payload["mode"] = mode
+	}
+	if replyDelivery := strings.ToLower(strings.TrimSpace(req.ReplyDelivery)); replyDelivery != "" {
+		payload["replyDelivery"] = replyDelivery
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/message", payload)
 }

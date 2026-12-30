@@ -1012,6 +1012,7 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 		if pt.attachMode && attempt == 0 && rec.restoredTurnStart.IsZero() {
 			turnStartAt = ""
 		}
+		steeredRepliesSnap, steeredNotifySnap := lane.snapshotCrossBotSteerState()
 		inFlightMeta := botInFlightMeta{
 			ScopedTokenHash:      inFlightTokHash,
 			RotatedPrevSessionID: pt.rotatedPrevSessionID,
@@ -1021,7 +1022,12 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 			HandoffKind:          handoffKindMetaValue(pt.handoffKind),
 			TurnStartAt:          turnStartAt,
 			NotifyUser:           opts.NotifyUser,
+			AsyncReply:           opts.asyncReply,
+			ReplyDelivery:        opts.replyDelivery,
+			SteeredReplies:       steeredRepliesSnap,
+			SteeredNotifyUser:    steeredNotifySnap,
 		}
+		lane.setActiveInFlightMeta(pt.runID, inFlightMeta)
 		dbT0 := h.now()
 		_ = h.store.UpsertInFlightRun(serializeBotInFlightRun(pt.runID, bot, pt.sess.ID, pt.effectiveRuntimeSessionID, pt.turnNum, retryState.userMsgID, prompt, attachments, opts, h.RunnerClient() != nil, rec.recoveryCount, inFlightMeta))
 		sessionDbDur += h.now().Sub(dbT0)
@@ -1193,6 +1199,7 @@ func (h *Hub) invokeHarness(ctx context.Context, lane *botLane, bot config.BotCo
 
 	res, usedRunnerd, err := h.executeViaRunnerOrLocal(turnCtx, pt.runID, state.InFlightOwnerBot, bot.ID, pt.attachMode, pt.trackInFlight, bot.Harness, rtEnv.runner, runOpts, 0, pt.progressTracker)
 	lane.steer.end()
+	lane.clearActiveInFlightMeta()
 	if err == nil {
 		h.markLaneAllPendingRead(lane)
 	} else {
@@ -1891,9 +1898,11 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 		forceAssistantPushAlert bool
 	)
 	sentCount, steeredByUser := lane.turnSentCount.Load(), lane.turnSteeredByUser.Load()
+	steeredTargets, steeredNotifyUser := lane.snapshotCrossBotSteerState()
 	isCrossBot := opts.FromBotID != ""
-	directUserTurn := !isCrossBot && (isUserDirectSource(opts) || steeredByUser)
-	userFacing := isUserFacingTurn(opts, steeredByUser)
+	crossBotUserHandoff := isCrossBot || steeredNotifyUser
+	directUserTurn := (!isCrossBot && isUserDirectSource(opts)) || steeredByUser
+	userFacing := isUserFacingTurn(opts, steeredByUser, steeredNotifyUser)
 	lane.turnMu.Lock()
 	lastMsgID, sentTexts := lane.turnLastMsgID, append([]string(nil), lane.turnSentTexts...)
 	lane.turnMu.Unlock()
@@ -1904,11 +1913,27 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 		agentReplyTools = append([]string(nil), inv.liveSnap.Tools...)
 		agentReplyDurMs = max(int64(0), h.now().UnixMilli()-inv.liveSnap.StartedAt)
 	}
+	botOutWritten := make(map[string]bool)
 	if isCrossBot {
 		if trimmedText != "" && !quietMarker {
 			appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "bot_out", From: "bot:" + bot.ID, To: "bot:" + opts.FromBotID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
+			botOutWritten[strings.TrimSpace(opts.FromBotID)] = true
 		} else if quietMarker && trimmedText != "" {
 			appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason})
+		}
+	}
+	if !quietMarker {
+		asyncReplyTargets := mergeCrossBotReplyTargets(opts, pt.runID, steeredTargets)
+		botOutText := res.Text
+		if trimmedText == "" {
+			botOutText = "(no output)"
+		}
+		for _, target := range asyncReplyTargets {
+			if target.FromBotID == "" || target.FromBotID == bot.ID || botOutWritten[target.FromBotID] {
+				continue
+			}
+			appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "bot_out", From: "bot:" + bot.ID, To: "bot:" + target.FromBotID, Text: botOutText, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
+			botOutWritten[target.FromBotID] = true
 		}
 	}
 	if userFacing {
@@ -1916,14 +1941,14 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 			RawText:               res.Text,
 			LiveSnap:              inv.liveSnap,
 			DirectUserTurn:        directUserTurn,
-			IsCrossBot:            isCrossBot,
+			IsCrossBot:            isCrossBot || len(botOutWritten) > 0,
 			IsSlashCmd:            pt.isSlashCmd,
 			HasSentMessage:        sentCount > 0,
 			HasUserOutbound:       lane.turnUserOutbound.Load(),
 			HasWorkAfterOutbound:  lane.turnWorkAfterOutbound.Load(),
 			SentTexts:             sentTexts,
 			AgentReplyTools:       agentReplyTools,
-			DelegatedToAsyncChild: isCrossBot && (lane.turnCrossBotUserHandled.Load() || hasCrossBotDelegationTool(tools)),
+			DelegatedToAsyncChild: !directUserTurn && crossBotUserHandoff && (lane.turnCrossBotUserHandled.Load() || hasCrossBotDelegationTool(tools)),
 		})
 		if dec.SuppressedLeakedTag {
 			h.LogDiag("warn", "turn", "Suppressed leaked internal control tag fragment from user-facing delivery", map[string]string{

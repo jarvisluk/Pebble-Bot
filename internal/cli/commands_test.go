@@ -596,10 +596,15 @@ func TestCLIStageAsyncTakeoverContextDiscoveryAndComputerUseAllowlist(t *testing
 		t.Fatalf("unexpected settings card payload: %#v", gotCard)
 	}
 	t.Setenv("PEBBLE_HOP", "1")
-	if out, errOut, code := runIn(subDir, "bot", "message", "--id", "worker", "--message", "bg task", "--async"); code != 0 || !strings.Contains(out, "tsk_async_1") {
+	if out, errOut, code := runIn(subDir, "bot", "message", "--id", "worker", "--message", "bg task", "--async", "--reply-delivery", "record"); code != 0 || !strings.Contains(out, "tsk_async_1") {
 		t.Fatalf("bot message --async from subdir failed: code=%d out=%s err=%s", code, out, errOut)
 	}
-	tbFailIf(t, gotAsyncMsg["async"] != true || gotAsyncMsg["fromBotId"] != "assistant" || gotAsyncMsg["hop"] != float64(1), "unexpected async bot message payload: %#v", gotAsyncMsg)
+	tbFailIf(t, gotAsyncMsg["async"] != true || gotAsyncMsg["fromBotId"] != "assistant" || gotAsyncMsg["hop"] != float64(1) || gotAsyncMsg["replyDelivery"] != "record", "unexpected async bot message payload: %#v", gotAsyncMsg)
+	gotAsyncMsg = nil
+	if out, errOut, code := runIn(subDir, "bot", "message", "--id", "worker", "--message", "steer task", "--mode", "steer", "--reply-delivery", "wake"); code != 0 {
+		t.Fatalf("bot message --mode steer failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	tbFailIf(t, gotAsyncMsg["mode"] != "steer" || gotAsyncMsg["replyDelivery"] != "wake" || gotAsyncMsg["fromBotId"] != "assistant", "unexpected steer bot message payload: %#v", gotAsyncMsg)
 	if out, errOut, code := runIn(ws, "desktop", "focus"); code != 0 || !strings.Contains(out, `"target": "local"`) || gotFocus != "/api/desktop/viewer?botId=assistant" {
 		t.Fatalf("desktop focus failed: code=%d focus=%q out=%s err=%s", code, gotFocus, out, errOut)
 	}

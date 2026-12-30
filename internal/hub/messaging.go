@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,6 +55,76 @@ func NormalizeCrossBotAudience(raw string) (string, error) {
 	}
 }
 
+func NormalizeTaskReplyDelivery(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", state.TaskReplyDeliveryWake:
+		return state.TaskReplyDeliveryWake, nil
+	case state.TaskReplyDeliveryRecord, state.TaskDeliverySilent:
+		return state.TaskReplyDeliveryRecord, nil
+	default:
+		return "", fmt.Errorf("invalid replyDelivery %q (expected wake or record)", raw)
+	}
+}
+
+type crossBotReplyTarget struct {
+	FromBotID     string `json:"fromBotId"`
+	Hop           int    `json:"hop,omitempty"`
+	ReplyDelivery string `json:"replyDelivery,omitempty"`
+	NotifyUser    bool   `json:"notifyUser,omitempty"`
+	RefID         string `json:"refId,omitempty"`
+}
+
+func mergeCrossBotReplyTarget(dst []crossBotReplyTarget, t crossBotReplyTarget) []crossBotReplyTarget {
+	from := strings.TrimSpace(t.FromBotID)
+	if from == "" {
+		return dst
+	}
+	mode, err := NormalizeTaskReplyDelivery(t.ReplyDelivery)
+	if err != nil {
+		mode = state.TaskReplyDeliveryWake
+	}
+	t.FromBotID = from
+	t.ReplyDelivery = mode
+	t.RefID = strings.TrimSpace(t.RefID)
+	for i := range dst {
+		if dst[i].FromBotID != from {
+			continue
+		}
+		if t.Hop > dst[i].Hop {
+			dst[i].Hop = t.Hop
+		}
+		if t.ReplyDelivery == state.TaskReplyDeliveryWake {
+			dst[i].ReplyDelivery = state.TaskReplyDeliveryWake
+		}
+		dst[i].NotifyUser = dst[i].NotifyUser || t.NotifyUser
+		if t.RefID != "" {
+			dst[i].RefID = t.RefID
+		}
+		return dst
+	}
+	return append(dst, t)
+}
+
+func mergeCrossBotReplyTargets(primary SendOptions, defaultRefID string, steered []crossBotReplyTarget) []crossBotReplyTarget {
+	var out []crossBotReplyTarget
+	if primary.asyncReply && strings.TrimSpace(primary.FromBotID) != "" {
+		out = mergeCrossBotReplyTarget(out, crossBotReplyTarget{
+			FromBotID:     primary.FromBotID,
+			Hop:           primary.Hop,
+			ReplyDelivery: primary.replyDelivery,
+			NotifyUser:    primary.NotifyUser,
+			RefID:         strings.TrimSpace(defaultRefID),
+		})
+	}
+	for _, st := range steered {
+		if strings.TrimSpace(st.RefID) == "" {
+			st.RefID = strings.TrimSpace(defaultRefID)
+		}
+		out = mergeCrossBotReplyTarget(out, st)
+	}
+	return out
+}
+
 type SendOptions struct {
 	Source, FromBotID        string
 	Hop                      int
@@ -73,6 +144,8 @@ type SendOptions struct {
 	displayText              string
 	steered                  bool
 	rotateBeforeTurn         bool
+	asyncReply               bool
+	replyDelivery            string
 }
 
 func isInternalSystemWakeupSource(opts SendOptions) bool {
@@ -1504,6 +1577,11 @@ func (h *Hub) MessageBotWithOptions(ctx context.Context, fromBotID, toBotID, mes
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(opts.ReplyDelivery) != "" {
+		if _, err := NormalizeTaskReplyDelivery(opts.ReplyDelivery); err != nil {
+			return nil, err
+		}
+	}
 	if hop = h.effectiveCallerHop(fromBotID, callerTaskIDFromContext(ctx), hop); hop >= MaxBotHopDepth {
 		return nil, fmt.Errorf("bot-to-bot hop limit reached (%d); refusing to avoid runaway loop", MaxBotHopDepth)
 	}
@@ -1549,6 +1627,10 @@ func (h *Hub) MessageBotSteerWithOptions(ctx context.Context, fromBotID, toBotID
 	if err != nil {
 		return SendReceipt{}, err
 	}
+	replyMode, err := NormalizeTaskReplyDelivery(opts.ReplyDelivery)
+	if err != nil {
+		return SendReceipt{}, err
+	}
 	if hop = h.effectiveCallerHop(fromBotID, callerTaskIDFromContext(ctx), hop); hop >= MaxBotHopDepth {
 		return SendReceipt{}, fmt.Errorf("bot-to-bot hop limit reached (%d); refusing to avoid runaway loop", MaxBotHopDepth)
 	}
@@ -1571,10 +1653,10 @@ func (h *Hub) MessageBotSteerWithOptions(ctx context.Context, fromBotID, toBotID
 		}
 	}
 	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, notifyUser)
-	return h.SendAsyncWithReceipt(toBotID, wrappedPrompt, SendOptions{Source: "bot:" + fromBotID, FromBotID: fromBotID, Hop: hop + 1, NotifyUser: notifyUser, DeliveryMode: DeliveryModeSteer, displayText: message})
+	return h.SendAsyncWithReceipt(toBotID, wrappedPrompt, SendOptions{Source: "bot:" + fromBotID, FromBotID: fromBotID, Hop: hop + 1, NotifyUser: notifyUser, DeliveryMode: DeliveryModeSteer, displayText: message, asyncReply: true, replyDelivery: replyMode})
 }
 func (h *Hub) MessageBotAsync(ctx context.Context, fromBotID, toBotID, message string, hop int) (*state.BotTask, error) {
-	return h.MessageBotAsyncWithOptions(ctx, fromBotID, toBotID, message, hop, MessageBotOptions{ReplyDelivery: state.TaskReplyDeliveryRecord})
+	return h.MessageBotAsyncWithOptions(ctx, fromBotID, toBotID, message, hop, MessageBotOptions{})
 }
 func (h *Hub) MessageBotAsyncWithDelivery(ctx context.Context, fromBotID, toBotID, message string, hop int, replyDelivery string) (*state.BotTask, error) {
 	return h.MessageBotAsyncWithOptions(ctx, fromBotID, toBotID, message, hop, MessageBotOptions{ReplyDelivery: replyDelivery})
@@ -1593,12 +1675,9 @@ func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID
 	if _, ok := h.GetBot(toBotID); !ok {
 		return nil, fmt.Errorf("target bot %q not found", toBotID)
 	}
-	replyMode := strings.ToLower(strings.TrimSpace(opts.ReplyDelivery))
-	replyMode = cmp.Or(replyMode, state.TaskReplyDeliveryRecord)
-	switch replyMode {
-	case state.TaskReplyDeliveryRecord, state.TaskReplyDeliveryWake:
-	default:
-		return nil, fmt.Errorf("invalid replyDelivery %q (expected record or wake)", opts.ReplyDelivery)
+	replyMode, err := NormalizeTaskReplyDelivery(opts.ReplyDelivery)
+	if err != nil {
+		return nil, err
 	}
 	var fromSessID string
 	var fromTurn int
@@ -1630,6 +1709,110 @@ func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID
 		delivery = state.TaskDeliveryReceipt
 	}
 	return h.SpawnTask(ctx, TaskSpawnRequest{BotID: toBotID, CallerBotID: fromBotID, Kind: state.TaskKindWorker, Title: title, Prompt: wrappedPrompt, Delivery: delivery, ReplyToBotID: strings.TrimSpace(fromBotID), ReplyDelivery: replyMode, Hop: hop + 1, hopResolved: true})
+}
+
+func (h *Hub) deliverCrossBotReplyToCaller(fromBotID, toBotID, taskID, refID, replyText, replyDelivery string, hop int, durationMs int64, costUSD float64) {
+	fromBotID = strings.TrimSpace(fromBotID)
+	toBotID = strings.TrimSpace(toBotID)
+	if fromBotID == "" || toBotID == "" || fromBotID == toBotID {
+		return
+	}
+	if _, ok := h.GetBot(toBotID); !ok {
+		return
+	}
+	replyText = strings.TrimSpace(replyText)
+	if replyText == "" {
+		return
+	}
+	mode, err := NormalizeTaskReplyDelivery(replyDelivery)
+	if err != nil {
+		mode = state.TaskReplyDeliveryWake
+	}
+	srcRef := strings.TrimSpace(refID)
+	if srcRef == "" {
+		srcRef = strings.TrimSpace(taskID)
+	}
+	if srcRef == "" {
+		srcRef = fromBotID
+	}
+	if mode == state.TaskReplyDeliveryWake {
+		if hop < MaxBotHopDepth && !h.IsDraining() && !h.isClosed() {
+			header := fmt.Sprintf("[Async reply from bot:%s]", fromBotID)
+			if tid := strings.TrimSpace(taskID); tid != "" {
+				header = fmt.Sprintf("[Async reply from bot:%s (task=%s)]", fromBotID, tid)
+			}
+			wakePrompt := fmt.Sprintf("%s\n%s\n\n[Cross-bot routing note: your ordinary plain-text reply is recorded ONLY to bot:%s (not shown as a user chat reply and triggers no user notification). Call `send_message` (or `send_card`) if you need to update or ask the user in chat; otherwise reply in plain text or `NO_REPLY` if no further coordination is needed.]", header, boundWakeOutput(replyText, taskID), fromBotID)
+			if msgID, err := h.SendAsync(toBotID, wakePrompt, SendOptions{Source: "bot_reply:" + srcRef, FromBotID: fromBotID, Hop: hop + 1, displayText: replyText}); err == nil {
+				if msgID != "" && (durationMs > 0 || costUSD > 0) {
+					h.updateMessageMeta(msgID, nil, durationMs, costUSD, 0, 0)
+				}
+				return
+			} else {
+				log.Printf("[hub] wake reply bot=%s from=%s ref=%s failed (falling back to timeline record): %v", toBotID, fromBotID, srcRef, err)
+			}
+		} else if hop >= MaxBotHopDepth {
+			log.Printf("[hub] hop limit reached (%d) waking reply bot=%s from=%s ref=%s; recording bot_in instead", MaxBotHopDepth, toBotID, fromBotID, srcRef)
+		}
+	}
+	var replySessID string
+	var replyTurn int
+	if h.store != nil {
+		if rec, ok := h.store.Get(toBotID); ok {
+			replySessID, replyTurn = rec.ID, rec.TurnCount
+		}
+	}
+	h.appendMessage(state.ChatMessage{BotID: toBotID, SessionID: replySessID, Turn: replyTurn, Role: "bot_in", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: replyText, DurationMs: durationMs, CostUSD: costUSD})
+}
+
+func (h *Hub) appendResponderBotOut(responderBotID, callerBotID, text string, durationMs int64, costUSD float64) {
+	responderBotID = strings.TrimSpace(responderBotID)
+	callerBotID = strings.TrimSpace(callerBotID)
+	if responderBotID == "" || callerBotID == "" || responderBotID == callerBotID {
+		return
+	}
+	var sessID string
+	var turn int
+	if h.store != nil {
+		if rec, ok := h.store.Get(responderBotID); ok {
+			sessID, turn = rec.ID, rec.TurnCount
+		}
+	}
+	h.appendMessage(state.ChatMessage{BotID: responderBotID, SessionID: sessID, Turn: turn, Role: "bot_out", From: "bot:" + responderBotID, To: "bot:" + callerBotID, Text: text, DurationMs: durationMs, CostUSD: costUSD})
+}
+
+func (h *Hub) deliverTurnCrossBotReplies(responderBotID, defaultRefID string, opts SendOptions, steered []crossBotReplyTarget, rawText string, durationMs int64, costUSD float64) {
+	targets := mergeCrossBotReplyTargets(opts, defaultRefID, steered)
+	if len(targets) == 0 {
+		return
+	}
+	trimmed := strings.TrimSpace(rawText)
+	if isNoReplyMarker(trimmed) {
+		return
+	}
+	replyText := trimmed
+	if replyText == "" {
+		replyText = "(no output)"
+	}
+	for _, target := range targets {
+		h.deliverCrossBotReplyToCaller(responderBotID, target.FromBotID, "", target.RefID, replyText, target.ReplyDelivery, target.Hop, durationMs, costUSD)
+	}
+}
+
+func (h *Hub) deliverTurnCrossBotErrorReplies(responderBotID, defaultRefID string, opts SendOptions, steered []crossBotReplyTarget, errText string) {
+	targets := mergeCrossBotReplyTargets(opts, defaultRefID, steered)
+	if len(targets) == 0 {
+		return
+	}
+	replyText := strings.TrimSpace(errText)
+	if replyText == "" {
+		replyText = "Error: execution failed"
+	} else if !strings.HasPrefix(replyText, "Error:") {
+		replyText = "Error: " + replyText
+	}
+	for _, target := range targets {
+		h.appendResponderBotOut(responderBotID, target.FromBotID, replyText, 0, 0)
+		h.deliverCrossBotReplyToCaller(responderBotID, target.FromBotID, "", target.RefID, replyText, target.ReplyDelivery, target.Hop, 0, 0)
+	}
 }
 func (h *Hub) Send(ctx context.Context, botID, prompt string, opts SendOptions) (*harness.TurnResult, error) {
 	lane, qJob, _, err := h.enqueueOrSteerBot(ctx, botID, prompt, opts, true, true)

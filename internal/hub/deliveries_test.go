@@ -365,8 +365,8 @@ func TestMessageBotAsyncDurableReplyRecordWakeAndIdempotency(t *testing.T) {
 		tmp := cfg.ProjectRoot
 		cfg.Bots = []config.BotConfig{{ID: "alice", Name: "Alice", Workspace: filepath.Join(tmp, "workspaces", "alice"), Harness: th.Kind()}, {ID: "bob", Name: "Bob", Workspace: filepath.Join(tmp, "workspaces", "bob"), Harness: th.Kind()}}
 	})
-	recTask, err := h.MessageBotAsync(ctx, "alice", "bob", "check metrics", 0)
-	tbFailIf(t, err != nil, "MessageBotAsync: %v", err)
+	recTask, err := h.MessageBotAsyncWithDelivery(ctx, "alice", "bob", "check metrics", 0, state.TaskReplyDeliveryRecord)
+	tbFailIf(t, err != nil, "MessageBotAsyncWithDelivery record: %v", err)
 	tbFailIf(t, recTask.ReplyToBotID != "alice" || recTask.ReplyDelivery != state.TaskReplyDeliveryRecord, "expected persisted ReplyToBotID=alice ReplyDelivery=record, got %+v", recTask)
 	doneRec, err := h.WaitTask(ctx, recTask.ID)
 	tbFailIf(t, err != nil || doneRec.Status != state.TaskStatusCompleted, "WaitTask record: %+v err=%v", doneRec, err)
@@ -389,15 +389,18 @@ func TestMessageBotAsyncDurableReplyRecordWakeAndIdempotency(t *testing.T) {
 	tbFailIf(t, bobInCount != 1 || bobOutCount != 1, "expected 1 bot_in and 1 deduplicated bot_out on bob timeline, got in=%d out=%d msgs=%+v", bobInCount, bobOutCount, bobMsgs)
 	bobCollab, err := h.CollabMessages("bob", "alice", 20)
 	tbFailIf(t, err != nil || len(bobCollab) != 2 || bobCollab[0].Role != "bot_in" || bobCollab[1].Role != "bot_out", "expected bot_in + bot_out in bob collab history, got %+v err=%v", bobCollab, err)
+	silentAliasTask := tbVal(h.MessageBotAsyncWithDelivery(ctx, "alice", "bob", "silent alias metrics", 0, state.TaskDeliverySilent))(t, "MessageBotAsyncWithDelivery silent alias: %v")
+	tbFailIf(t, silentAliasTask.ReplyDelivery != state.TaskReplyDeliveryRecord, "expected silent alias normalized to record, got %+v", silentAliasTask)
+	tbMust(t, tbDrop1(h.WaitTask(ctx, silentAliasTask.ID)))
 	time.Sleep(40 * time.Millisecond)
 	mu.Lock()
 	if len(alicePrompts) != 0 {
 		mu.Unlock()
-		t.Fatalf("record mode must not wake alice, got prompts=%+v", alicePrompts)
+		t.Fatalf("record/silent mode must not wake alice, got prompts=%+v", alicePrompts)
 	}
 	mu.Unlock()
-	wakeTask := tbVal(h.MessageBotAsyncWithDelivery(ctx, "alice", "bob", "need wakeup", 0, state.TaskReplyDeliveryWake))(t, "MessageBotAsyncWithDelivery wake: %v")
-	tbFailIf(t, wakeTask.ReplyDelivery != state.TaskReplyDeliveryWake, "expected ReplyDelivery=wake, got %+v", wakeTask)
+	wakeTask := tbVal(h.MessageBotAsync(ctx, "alice", "bob", "need wakeup", 0))(t, "MessageBotAsync default wake: %v")
+	tbFailIf(t, wakeTask.ReplyToBotID != "alice" || wakeTask.ReplyDelivery != state.TaskReplyDeliveryWake, "expected default ReplyDelivery=wake, got %+v", wakeTask)
 	tbMust(t, tbDrop1(h.WaitTask(ctx, wakeTask.ID)))
 	waitCondition(t, 4*time.Second, "alice woken by async reply", func() bool {
 		mu.Lock()

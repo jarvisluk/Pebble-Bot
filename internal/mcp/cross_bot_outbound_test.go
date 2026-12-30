@@ -90,18 +90,46 @@ func TestCrossBotWorkerAllowsSendMessageAndForwardsNotifyUser(t *testing.T) {
 		}
 	})
 
-	// 4. message_bot forwards notifyUser=true to HTTP API.
-	t.Run("message_bot_forwards_notify_user", func(t *testing.T) {
+	// 4. message_bot forwards notifyUser, mode, and replyDelivery to HTTP API and advertises replyDelivery in schema.
+	t.Run("message_bot_forwards_notify_user_and_reply_delivery", func(t *testing.T) {
 		t.Setenv("PEBBLE_TASK_ID", "")
 		t.Setenv("PEBBLE_TASK_KIND", "")
 		t.Setenv("PEBBLE_REPLY_TO_BOT_ID", "")
 		t.Setenv("PEBBLE_RIPPLE_ID", "")
 		mainSrv := NewServerWithOptions(ServerOptions{HubURL: ts.URL, SelfBotID: "flint", Toolset: ToolsetCore, Cwd: t.TempDir()})
-		if _, isErr := mainSrv.callTool(context.Background(), "message_bot", json.RawMessage(`{"botId":"prism","message":"请找 Junrong 拍板","async":true,"notifyUser":true}`)); isErr {
-			t.Fatalf("message_bot with notifyUser=true failed")
+		foundSchema := false
+		for _, def := range toolDefinitions() {
+			if def["name"] != "message_bot" {
+				continue
+			}
+			schema, _ := def["inputSchema"].(map[string]any)
+			props, _ := schema["properties"].(map[string]any)
+			rdProp, ok := props["replyDelivery"].(map[string]any)
+			if !ok {
+				t.Fatalf("message_bot schema missing replyDelivery property: %#v", props)
+			}
+			enumVals, _ := rdProp["enum"].([]string)
+			if len(enumVals) != 2 || enumVals[0] != "wake" || enumVals[1] != "record" {
+				t.Fatalf("unexpected replyDelivery enum: %#v", rdProp["enum"])
+			}
+			foundSchema = true
 		}
-		if gotMessageBody["notifyUser"] != true || gotMessageBody["async"] != true {
-			t.Fatalf("expected notifyUser=true and async=true in HTTP payload, got %#v", gotMessageBody)
+		if !foundSchema {
+			t.Fatalf("message_bot schema not found in toolDefinitions()")
+		}
+		gotMessageBody = nil
+		if _, isErr := mainSrv.callTool(context.Background(), "message_bot", json.RawMessage(`{"botId":"prism","message":"请找 Junrong 拍板","async":true,"notifyUser":true,"replyDelivery":"record"}`)); isErr {
+			t.Fatalf("message_bot with notifyUser=true and replyDelivery=record failed")
+		}
+		if gotMessageBody["notifyUser"] != true || gotMessageBody["async"] != true || gotMessageBody["replyDelivery"] != "record" {
+			t.Fatalf("expected notifyUser=true, async=true, replyDelivery=record in HTTP payload, got %#v", gotMessageBody)
+		}
+		gotMessageBody = nil
+		if _, isErr := mainSrv.callTool(context.Background(), "message_bot", json.RawMessage(`{"botId":"prism","message":"插话确认状态","mode":"steer","replyDelivery":"wake"}`)); isErr {
+			t.Fatalf("message_bot with mode=steer and replyDelivery=wake failed")
+		}
+		if gotMessageBody["mode"] != "steer" || gotMessageBody["replyDelivery"] != "wake" {
+			t.Fatalf("expected mode=steer and replyDelivery=wake in HTTP payload, got %#v", gotMessageBody)
 		}
 	})
 }

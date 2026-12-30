@@ -806,6 +806,17 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 	}
 	status := strings.ToLower(strings.TrimSpace(t.Status))
 	delivery := strings.ToLower(strings.TrimSpace(t.Delivery))
+	if strings.TrimSpace(t.ReplyToBotID) != "" {
+		if evtType == "task_completed" {
+			taskLabel := cloneDisplayName(&activeCloneInfo{TaskID: taskID, Alias: strings.TrimSpace(t.Alias), Title: strings.TrimSpace(t.Title)})
+			taskBody := compactPreview(t.Output, 120)
+			if status == state.TaskStatusFailed {
+				taskBody = compactPreview(t.Error, 120)
+			}
+			m.maybeAlertTaskCompleted(botID, taskID, taskLabel, t.Kind, t.ReplyToBotID, status, delivery, taskBody)
+		}
+		return
+	}
 	active := false
 	if evtType != "task_completed" {
 		zzSet(status == "" && evtType == "task_created", &status, state.TaskStatusQueued)

@@ -225,7 +225,7 @@ func TestCrossBotAsyncSendMessagePermissionAndNotifyUserFallback(t *testing.T) {
 	tbFailIf(t, len(countAssistant("prism")) != 0, "expected 0 assistant msgs from rejected normal worker")
 
 	// 2. Async cross-bot handoff (notifyUser=false) where Prism's worker calls send_message -> reaches user chat, peer gets ack.
-	cbSend, err := h.MessageBotAsync(ctx, "flint", "prism", "CROSS_BOT_SEND_MSG 找 Junrong 拍板灰度", 0)
+	cbSend, err := h.MessageBotAsyncWithOptions(ctx, "flint", "prism", "CROSS_BOT_SEND_MSG 找 Junrong 拍板灰度", 0, MessageBotOptions{ReplyDelivery: state.TaskReplyDeliveryRecord})
 	tbMust(t, err)
 	tbMust(t, tbDrop1(h.WaitTask(ctx, cbSend.ID)))
 	asst := countAssistant("prism")
@@ -236,13 +236,13 @@ func TestCrossBotAsyncSendMessagePermissionAndNotifyUserFallback(t *testing.T) {
 	mu.Unlock()
 
 	// 3. Async cross-bot internal peer task (notifyUser=false, plain text only) -> zero user chat noise!
-	cbQuiet, err := h.MessageBotAsync(ctx, "flint", "prism", "内部查一下配置", 0)
+	cbQuiet, err := h.MessageBotAsyncWithOptions(ctx, "flint", "prism", "内部查一下配置", 0, MessageBotOptions{ReplyDelivery: state.TaskReplyDeliveryRecord})
 	tbMust(t, err)
 	tbMust(t, tbDrop1(h.WaitTask(ctx, cbQuiet.ID)))
 	tbFailIf(t, len(countAssistant("prism")) != 1, "expected no extra assistant msg for quiet async peer reply, got %+v", countAssistant("prism"))
 
 	// 4. Async cross-bot handoff with notifyUser=true where worker replies only in plain text -> deterministic receipt to user chat!
-	cbNotifyFallback, err := h.MessageBotAsyncWithOptions(ctx, "flint", "prism", "找 Junrong 拍板灰度比例", 0, MessageBotOptions{NotifyUser: true})
+	cbNotifyFallback, err := h.MessageBotAsyncWithOptions(ctx, "flint", "prism", "找 Junrong 拍板灰度比例", 0, MessageBotOptions{NotifyUser: true, ReplyDelivery: state.TaskReplyDeliveryRecord})
 	tbMust(t, err)
 	tbFailIf(t, cbNotifyFallback.Delivery != state.TaskDeliveryReceipt, "expected Delivery=receipt when NotifyUser=true, got %q", cbNotifyFallback.Delivery)
 	tbMust(t, tbDrop1(h.WaitTask(ctx, cbNotifyFallback.ID)))
@@ -250,7 +250,7 @@ func TestCrossBotAsyncSendMessagePermissionAndNotifyUserFallback(t *testing.T) {
 	tbFailIf(t, len(asst) != 2 || !strings.Contains(asst[1].Text, "灰度比例"), "expected fallback receipt in user chat for notifyUser=true async task, got %+v", asst)
 
 	// 5. Async cross-bot handoff with notifyUser=true where worker ALREADY called send_message -> no duplicate receipt!
-	cbNotifyNoDup, err := h.MessageBotAsyncWithOptions(ctx, "flint", "prism", "CROSS_BOT_SEND_MSG 再次确认灰度", 0, MessageBotOptions{NotifyUser: true})
+	cbNotifyNoDup, err := h.MessageBotAsyncWithOptions(ctx, "flint", "prism", "CROSS_BOT_SEND_MSG 再次确认灰度", 0, MessageBotOptions{NotifyUser: true, ReplyDelivery: state.TaskReplyDeliveryRecord})
 	tbMust(t, err)
 	tbMust(t, tbDrop1(h.WaitTask(ctx, cbNotifyNoDup.ID)))
 	asst = countAssistant("prism")
