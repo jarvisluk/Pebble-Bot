@@ -463,7 +463,14 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 		pt.modelSwitch.ForceFreshRuntime = (pt.prevContextTokensForSwitch > 0 && minRotate > 0 && pt.prevContextTokensForSwitch >= minRotate) ||
 			exceedsResumeContextSafetyForModel(pt.sc, pt.modelSwitch.NextTarget.Model, pt.prevContextTokensForSwitch, 0)
 	}
-	pt.effCtxWindow = effectiveContextWindowTokensForModel(pt.sc, bot.Model, pt.prevContextWindowForSwitch)
+	modelForWindow := strings.TrimSpace(bot.Model)
+	if modelForWindow == "" && (pt.sess.Harness == "" || pt.sess.Harness == bot.Harness) {
+		modelForWindow = strings.TrimSpace(pt.sess.Model)
+	}
+	if modelForWindow == "" && pt.hasBinding {
+		modelForWindow = strings.TrimSpace(pt.binding.LastModel)
+	}
+	pt.effCtxWindow = effectiveContextWindowTokensForModel(pt.sc, modelForWindow, pt.prevContextWindowForSwitch)
 	compactThresholdPct := pt.sc.EffectiveAutoCompactThresholdPct()
 	pt.runAutoCompactThresholdPct = compactThresholdPct
 	if h.shouldSuppressNativeAutoCompact(pt.sc) {
@@ -2434,7 +2441,8 @@ func (h *Hub) postTurnMaintenance(lane *botLane, bot config.BotConfig, pt *prepa
 			}
 		}
 		if !pt.isSlashCmd || ct.isCompactTurn || ct.doRotate {
-			if !h.maybeEnqueueAutoCompact(lane, bot, pt.sc, pt.sess.ID, ct.boundRuntimeID, pt.turnNum, ct.actualContextTokens, reportedWindow, ct.doRotate, pt.isSlashCmd) {
+			resolvedModel := firstNonEmpty(strings.TrimSpace(bot.Model), strings.TrimSpace(ct.target.Model), strings.TrimSpace(postSess.Model))
+			if !h.maybeEnqueueAutoCompact(lane, bot, pt.sc, pt.sess.ID, ct.boundRuntimeID, pt.turnNum, ct.actualContextTokens, reportedWindow, ct.doRotate, pt.isSlashCmd, resolvedModel) {
 				h.maybeHandlePostTurnUniversalCompact(lane, bot, pt.sc, postSess, ct.target, sessionTTLForWarm, pt.gen, ct.doRotate, pt.isSlashCmd, ct.isCompactTurn)
 			}
 		}
