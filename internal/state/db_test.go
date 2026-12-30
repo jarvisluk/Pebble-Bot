@@ -304,6 +304,87 @@ func TestLegacyMemoryDocsProjectColumnMigration(t *testing.T) {
 	var idxName string
 	tbMustf(t, st.db.QueryRow(`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_memory_docs_project'`).Scan(&idxName), "expected idx_memory_docs_project after migration: %v")
 }
+
+func TestLegacyCacheWindowObservationsMigration_SourceKey(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dbFile := filepath.Join(dir, "hub.db")
+	rawDB, err := sql.Open("sqlite", dbFile)
+	tbMust(t, err)
+	_, err = rawDB.Exec(`
+		CREATE TABLE cache_window_observations (
+			id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+			profile_key        TEXT NOT NULL,
+			harness            TEXT NOT NULL,
+			provider           TEXT NOT NULL DEFAULT '',
+			model              TEXT NOT NULL DEFAULT '',
+			source             TEXT NOT NULL DEFAULT 'passive',
+			idle_sec           INTEGER NOT NULL,
+			hit                INTEGER NOT NULL,
+			context_tokens     INTEGER NOT NULL DEFAULT 0,
+			cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+			cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+			created_at         TEXT NOT NULL
+		);
+		INSERT INTO cache_window_observations (
+			profile_key, harness, provider, model, source, idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, created_at
+		) VALUES
+			('prof_1', 'claude', 'anthropic', 'sonnet', 'passive', 120, 1, 1000, 800, 200, '2026-12-20T00:00:00.000000000Z'),
+			('prof_1', 'claude', 'anthropic', 'sonnet', 'passive', 600, 0, 1200, 0, 1200, '2026-12-20T00:10:00.000000000Z');
+	`)
+	_ = rawDB.Close()
+	tbMust(t, err)
+
+	st := tbVal(NewStore(filepath.Join(dir, "sessions.json")))(t, "NewStore on legacy cache_window_observations db: %v")
+	defer st.Close()
+
+	// Verify migrated columns exist.
+	cols := map[string]bool{}
+	rows := tbVal(st.db.Query(`PRAGMA table_info(cache_window_observations)`))(t)
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		tbMust(t, rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk))
+		cols[name] = true
+	}
+	tbMust(t, rows.Err())
+	for _, want := range []string{"bot_id", "session_id", "rotate_decision", "source_key"} {
+		tbFailIf(t, !cols[want], "expected migrated column %q on cache_window_observations", want)
+	}
+
+	// Verify indexes exist and idx_cache_window_obs_source_key is unique.
+	idxUnique := map[string]int{}
+	idxRows := tbVal(st.db.Query(`PRAGMA index_list(cache_window_observations)`))(t)
+	defer idxRows.Close()
+	for idxRows.Next() {
+		var seq, unique, partial int
+		var name, origin string
+		tbMust(t, idxRows.Scan(&seq, &name, &unique, &origin, &partial))
+		idxUnique[name] = unique
+	}
+	tbMust(t, idxRows.Err())
+	u, ok := idxUnique["idx_cache_window_obs_source_key"]
+	tbFailIf(t, !ok, "expected idx_cache_window_obs_source_key after migration")
+	tbFailIf(t, u != 1, "expected idx_cache_window_obs_source_key to be UNIQUE, got unique=%d", u)
+	for _, wantIdx := range []string{"idx_cache_window_obs_source_bot_created", "idx_cache_window_obs_source_bot_created_cover"} {
+		_, exists := idxUnique[wantIdx]
+		tbFailIf(t, !exists, "expected index %q after migration", wantIdx)
+	}
+
+	// Verify historical rows survived intact.
+	var count int
+	tbMust(t, st.db.QueryRow(`SELECT COUNT(*) FROM cache_window_observations`).Scan(&count))
+	tbFailIf(t, count != 2, "expected 2 historical rows, got %d", count)
+
+	// Verify partial unique index enforces uniqueness on non-empty source_key.
+	_, err = st.db.Exec(`INSERT INTO cache_window_observations (profile_key, harness, idle_sec, hit, source_key, created_at) VALUES ('p', 'claude', 10, 1, 'src_1', '2026-12-21T00:00:00.000000000Z')`)
+	tbMust(t, err)
+	_, err = st.db.Exec(`INSERT INTO cache_window_observations (profile_key, harness, idle_sec, hit, source_key, created_at) VALUES ('p', 'claude', 20, 1, 'src_1', '2026-12-21T00:01:00.000000000Z')`)
+	tbFailIf(t, err == nil, "expected duplicate non-empty source_key insert to fail UNIQUE constraint")
+}
+
 func TestChatCardMessagePersistenceUpdateAndSync(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "sessions.json")
