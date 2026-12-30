@@ -7,3 +7,4 @@
 "NSDownloadsFolderUsageDescription" = "Pebble needs access to your Downloads folder to read and write files when remote computer control is enabled.";
 "NSMicrophoneUsageDescription" = "Pebble uses the microphone for built-in voice input in chat.";
 "NSSpeechRecognitionUsageDescription" = "Pebble uses on-device speech recognition to convert your voice into chat messages.";
+"NSPhotoLibraryAddUsageDescription" = "Save chat images to your Photo Library.";

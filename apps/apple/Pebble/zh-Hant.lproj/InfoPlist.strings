@@ -7,3 +7,4 @@
 "NSDownloadsFolderUsageDescription" = "Pebble 需要存取您的「下載項目」資料夾，以便在開啟「遠端電腦控制」時讀寫檔案。";
 "NSMicrophoneUsageDescription" = "Pebble 使用麥克風以在對話中進行內建語音輸入。";
 "NSSpeechRecognitionUsageDescription" = "Pebble 使用裝置端語音辨識，將您的語音轉換為對話訊息。";
+"NSPhotoLibraryAddUsageDescription" = "用於將聊天中的圖片儲存到系統相簿。";

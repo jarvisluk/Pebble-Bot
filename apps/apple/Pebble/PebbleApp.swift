@@ -1056,6 +1056,7 @@ final class Router {
     var detailOpen = false
     var desktop: DesktopPresentation?
     var htmlPreview: FullscreenMediaPreviewPresentation? = nil
+    var imageGallery: ImageGalleryPresentation? = nil
     var botStages: [String: BotStageState] = [:]; var inSettings = false; var settingsTab: SettingsTab? = nil; var modelsSubTab: ModelsSubTab = .routing; var modelsHarnessScope: String = "all"; var quotaSubTab: QuotaSubTab = .buckets; var contextSubTab: ContextSubTab = .policy; var memorySubTab: MemorySubTab = .items; var botsSubTab: BotsSubTab = .active; var vaultSubTab: VaultSubTab = .credentials; var remoteSubTab: RemoteSubTab = .mesh; var pendingDeviceDetailId: String? = nil; var settingsDirty = false; var settingsSaving = false; var requestLeaveSettings = false; var pendingSettingsTab: SettingsTab? = nil; var pendingSettingsBotId: String? = nil; var settingsReturnToBotInfo: BotInfoReturnContext? = nil
     @ObservationIgnored private var settingsHandlerOwner: SettingsTab? = nil
     var pendingDeepLink: DeepLinkRoute? = nil; var pendingChatScroll: ChatScrollRequest? = nil
@@ -1917,6 +1918,16 @@ struct RootView: View {
         }
         .modifier(RootHtmlPreviewCoverModifier(palette: palette, compact: compact, verticalCompact: verticalCompact, resolvedScheme: resolvedScheme))
         #endif
+        .hubImageGalleryHost(
+            presentation: Binding(
+                get: { (platformIsMacOS || router.desktop == nil) ? router.imageGallery : nil },
+                set: { if $0 == nil { router.imageGallery = nil } }
+            ),
+            palette: palette,
+            compact: compact,
+            verticalCompact: verticalCompact,
+            hub: hub
+        )
         .onChange(of: hub.pendingStageOpen) { _, ev in
             guard let ev else { return }
             router.handleStageOpen(ev)
@@ -1926,6 +1937,7 @@ struct RootView: View {
                 router.sheet = nil
                 router.desktop = nil
                 router.htmlPreview = nil
+                router.imageGallery = nil
                 router.closeBot()
             } else {
                 applyPendingDeepLinkIfReady(compact: compact)

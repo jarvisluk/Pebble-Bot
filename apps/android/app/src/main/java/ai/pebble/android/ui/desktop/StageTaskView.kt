@@ -2,8 +2,8 @@ package ai.pebble.android.ui.desktop
 import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.PickVisualMediaRequest; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.scaleIn; import androidx.compose.animation.scaleOut; import androidx.compose.foundation.ExperimentalFoundationApi; import androidx.compose.foundation.background; import androidx.compose.foundation.border; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.ui.draganddrop.mimeTypes; import androidx.compose.ui.draganddrop.toAndroidDragEvent; import androidx.compose.foundation.draganddrop.dragAndDropTarget; import androidx.compose.foundation.text.input.TextFieldState; import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.IntrinsicSize; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.ime; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.LazyListState; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.selection.toggleable; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.AlertDialog; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.Checkbox; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.FilledTonalIconButton; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton; import androidx.compose.material3.IconButtonDefaults; import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.Immutable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableStateListOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import androidx.compose.runtime.snapshotFlow; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotTaskEvent; import ai.pebble.android.data.chatDraftSyncToken; import ai.pebble.android.data.getChatDraft; import ai.pebble.android.data.getChatDraftAttachments
-import ai.pebble.android.data.setChatDraft; import ai.pebble.android.data.setChatDraftAttachments; import ai.pebble.android.data.taskDraftKey; import ai.pebble.android.data.HubException; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.PermissionClampInfo; import ai.pebble.android.data.SessionRecord; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.TaskDiffResult; import ai.pebble.android.data.TaskLandResult; import ai.pebble.android.data.asDisplayString; import ai.pebble.android.data.encodeURIComponent; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatClockTime; import ai.pebble.android.data.formatPermissionClampBannerText; import ai.pebble.android.data.formatPermissionClampDetailText; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.data.formatStamp; import ai.pebble.android.data.parseIsoInstant; import ai.pebble.android.data.parsePermissionClampPayload; import ai.pebble.android.data.resolveTaskPermissionClamp; import ai.pebble.android.ui.chat.ApprovalCardView; import ai.pebble.android.ui.chat.ChatComposer; import ai.pebble.android.ui.chat.QueuedTray; import ai.pebble.android.ui.chat.ChatDropOverlay; import ai.pebble.android.ui.chat.LiveTurnCard; import ai.pebble.android.ui.chat.MarkdownText; import ai.pebble.android.ui.chat.MediaGrid; import ai.pebble.android.ui.chat.MediaPreviewDialog; import ai.pebble.android.ui.chat.QuestionCardView; import ai.pebble.android.ui.chat.SecretRequestCardView; import ai.pebble.android.ui.chat.UserImageThumbStrip; import ai.pebble.android.ui.chat.UserMessageInlineText; import ai.pebble.android.ui.chat.cancelAndCleanupPendingAttachment
+import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.CompositionLocalProvider; import androidx.compose.runtime.Immutable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableStateListOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import androidx.compose.runtime.snapshotFlow; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotTaskEvent; import ai.pebble.android.data.chatDraftSyncToken; import ai.pebble.android.data.getChatDraft; import ai.pebble.android.data.getChatDraftAttachments
+import ai.pebble.android.data.setChatDraft; import ai.pebble.android.data.setChatDraftAttachments; import ai.pebble.android.data.taskDraftKey; import ai.pebble.android.data.HubException; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.PermissionClampInfo; import ai.pebble.android.data.SessionRecord; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.TaskDiffResult; import ai.pebble.android.data.TaskLandResult; import ai.pebble.android.data.asDisplayString; import ai.pebble.android.data.encodeURIComponent; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatClockTime; import ai.pebble.android.data.formatPermissionClampBannerText; import ai.pebble.android.data.formatPermissionClampDetailText; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.data.formatStamp; import ai.pebble.android.data.parseIsoInstant; import ai.pebble.android.data.parsePermissionClampPayload; import ai.pebble.android.data.resolveTaskPermissionClamp; import ai.pebble.android.ui.chat.ApprovalCardView; import ai.pebble.android.ui.chat.ChatComposer; import ai.pebble.android.ui.chat.QueuedTray; import ai.pebble.android.ui.chat.ChatDropOverlay; import ai.pebble.android.ui.chat.LiveTurnCard; import ai.pebble.android.ui.chat.MarkdownText; import ai.pebble.android.ui.chat.MediaGrid; import ai.pebble.android.ui.chat.ImageGalleryDialog; import ai.pebble.android.ui.chat.ImageGalleryItem; import ai.pebble.android.ui.chat.ImageGalleryPresentation; import ai.pebble.android.ui.chat.ImageGallerySourceKind; import ai.pebble.android.ui.chat.LocalMarkdownImagePreviewHandler; import ai.pebble.android.ui.chat.LocalMarkdownMediaStore; import ai.pebble.android.ui.chat.buildStagedImageGallery; import ai.pebble.android.ui.chat.buildTaskImageGallery; import ai.pebble.android.ui.chat.deriveImageFileName; import ai.pebble.android.ui.chat.findGalleryIndexByMedia; import ai.pebble.android.ui.chat.findGalleryIndexByUrl; import ai.pebble.android.ui.chat.galleryItemFromMedia; import ai.pebble.android.ui.chat.QuestionCardView; import ai.pebble.android.ui.chat.SecretRequestCardView; import ai.pebble.android.ui.chat.UserImageThumbStrip; import ai.pebble.android.ui.chat.UserMessageInlineText; import ai.pebble.android.ui.chat.cancelAndCleanupPendingAttachment
 import ai.pebble.android.ui.chat.enqueueAttachmentUris; import ai.pebble.android.ui.chat.enqueuePastedTextAttachment; import ai.pebble.android.ui.chat.extractSlashQueryBounded; import ai.pebble.android.ui.chat.findActiveMentionRange; import ai.pebble.android.ui.chat.mergeRevertedTextIntoDraft; import ai.pebble.android.ui.chat.shouldConvertPastedText; import ai.pebble.android.ui.chat.TextAttachmentPreviewSheet; import ai.pebble.android.ui.chat.TextAttachmentPreviewSource; import ai.pebble.android.ui.chat.retryPendingAttachmentUpload; import ai.pebble.android.ui.chat.findActivity; import ai.pebble.android.ui.chat.insertTextAtCursor; import ai.pebble.android.ui.chat.isSubBotRunning; import ai.pebble.android.ui.chat.parentBotColorHex; import ai.pebble.android.ui.chat.rememberChatDropTarget; import ai.pebble.android.ui.chat.removeImageTokenFromDraft; import ai.pebble.android.data.LiveTurnStep; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.ui.chat.CompactRoutingBadge; import ai.pebble.android.ui.chat.formatTaskCurrentAction; import ai.pebble.android.ui.chat.formatTaskProgressAgo; import ai.pebble.android.ui.chat.formatTaskRouting; import ai.pebble.android.ui.chat.subBotAvatarSeed; import ai.pebble.android.ui.chat.subBotComposerPlaceholder; import ai.pebble.android.ui.chat.subBotComposerTargetName; import ai.pebble.android.ui.chat.subBotLabel; import ai.pebble.android.ui.chat.taskDeviceLabel; import ai.pebble.android.ui.chat.taskKindText; import ai.pebble.android.ui.chat.taskStatusColors; import ai.pebble.android.ui.chat.taskStatusText; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.jsonPrimitive; import kotlinx.serialization.json.longOrNull; import java.util.Locale
 import ai.pebble.android.ui.chat.UserMessageDeliveryStatus
@@ -103,9 +103,65 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
         onDismissRollback = { showRollbackConfirm = false },
         onConfirmRollback = { remove -> showRollbackConfirm = false; performRollback(removeWorktree = remove) },
     )
+    var imageGallery by remember(botId, taskId) { mutableStateOf<ImageGalleryPresentation?>(null) }
+    val taskGalleryEntries = remember(streamItems) {
+        streamItems.mapNotNull { entry ->
+            when (entry) {
+                is SubBotStreamItem.UserMsg -> Triple(entry.id, entry.text, entry.media)
+                is SubBotStreamItem.AssistantMsg -> Triple(entry.id, entry.text, entry.media)
+                else -> null
+            }
+        }
+    }
+    fun openTaskImageGallery(media: MessageMedia) {
+        val fallback = store.t("imageAltFallback")
+        val gallery = buildTaskImageGallery(taskGalleryEntries, fallbackName = fallback)
+        val idx = findGalleryIndexByMedia(gallery, media)
+        if (idx >= 0) {
+            imageGallery = ImageGalleryPresentation(items = gallery, initialIndex = idx, onForwardMessage = null)
+        } else {
+            imageGallery = ImageGalleryPresentation(
+                items = listOf(galleryItemFromMedia(media, fallbackName = fallback)),
+                initialIndex = 0,
+                onForwardMessage = null,
+            )
+        }
+    }
+    fun openTaskMarkdownImage(rawUrl: String, alt: String) {
+        val fallback = store.t("imageAltFallback")
+        val gallery = buildTaskImageGallery(taskGalleryEntries, fallbackName = fallback)
+        val idx = findGalleryIndexByUrl(gallery, rawUrl)
+        if (idx >= 0) {
+            imageGallery = ImageGalleryPresentation(items = gallery, initialIndex = idx, onForwardMessage = null)
+        } else {
+            val requiresAuth = rawUrl.startsWith("/")
+            imageGallery = ImageGalleryPresentation(
+                items = listOf(
+                    ImageGalleryItem(
+                        id = "md:task:$rawUrl",
+                        sourceKind = ImageGallerySourceKind.MARKDOWN_INLINE,
+                        url = rawUrl,
+                        thumbUrl = if (requiresAuth) "$rawUrl${if (rawUrl.contains("?")) "&" else "?"}thumb=480" else null,
+                        fileName = deriveImageFileName(rawUrl, null, alt.ifEmpty { fallback }),
+                        alt = alt.ifEmpty { null },
+                        requiresAuth = requiresAuth,
+                        canForward = false,
+                    ),
+                ),
+                initialIndex = 0,
+                onForwardMessage = null,
+            )
+        }
+    }
+    imageGallery?.let { pres ->
+        ImageGalleryDialog(store = store, presentation = pres, onDismiss = { imageGallery = null })
+    }
     previewMedia?.let { media ->
         if (media.isImage) {
-            MediaPreviewDialog(store = store, media = media, onDismiss = { previewMedia = null })
+            LaunchedEffect(media) {
+                openTaskImageGallery(media)
+                previewMedia = null
+            }
         } else {
             TextAttachmentPreviewSheet(
                 store = store,
@@ -116,7 +172,16 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
     }
     previewStagedAttachmentId?.let { targetId ->
         val att = pendingAttachments.firstOrNull { it.id == targetId }
-        if (att != null) {
+        if (att != null && (att.isImage || att.media?.isImage == true)) {
+            LaunchedEffect(targetId) {
+                val gallery = buildStagedImageGallery(pendingAttachments, fallbackName = store.t("imageAltFallback"))
+                if (gallery.isNotEmpty()) {
+                    val idx = gallery.indexOfFirst { it.id == "staged:$targetId" }.coerceAtLeast(0)
+                    imageGallery = ImageGalleryPresentation(items = gallery, initialIndex = idx, onForwardMessage = null)
+                }
+                previewStagedAttachmentId = null
+            }
+        } else if (att != null) {
             TextAttachmentPreviewSheet(
                 store = store,
                 source = TextAttachmentPreviewSource.Staged(att),
@@ -141,6 +206,8 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
     val bgColor = p.page; val stampBg = p.card; val diffCount = diff?.files?.size ?: 0
     val isInputBlank by remember(textFieldState) { derivedStateOf { textFieldState.text.isBlank() } }
     val showStop = running && isInputBlank && pendingAttachments.isEmpty()
+    val taskMdImageHandler: (String, String) -> Unit = remember(taskGalleryEntries, store.langRevision) { { rawUrl, alt -> openTaskMarkdownImage(rawUrl, alt) } }
+    CompositionLocalProvider(LocalMarkdownImagePreviewHandler provides taskMdImageHandler, LocalMarkdownMediaStore provides store) {
     Column(modifier = modifier .fillMaxSize() .background(bgColor)) {
         StageTaskHeader(store = store, task = task, avatarSeed = avatarSeed, parentColorHex = parentColorHex, running = running, displayName = displayName, liveTool = liveTool, hasWorktreeInfo = hasWorktreeInfo, diffCount = diffCount, canLand = canLand, landing = landing, cancelling = cancelling, accentColor = subPal.accent, onAccentColor = subPal.onAccent, onOpenInspector = { inspectorOpen = true }, onOpenRipple = onOpenRipple, onOpenLandConfirm = ::openLandConfirm, onCancelTask = ::cancelCurrentTask); HorizontalDivider(thickness = 0.5.dp, color = p.s2); val showComposer = task != null && task.canAcceptMessages; val floatComposer = showComposer && !inWideStage; var dragTargeted by remember(botId, taskId) { mutableStateOf(false) }; val dropActivity = remember(context) { context.findActivity() }
         val dndTarget = rememberChatDropTarget(key = "$botId:$taskId", activity = dropActivity, onTargetedChange = { dragTargeted = it }, onDropUris = { uris, permissions -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = resolvedBotId, uris = uris, forceImage = false, pendingAttachments = pendingAttachments, textFieldState = textFieldState, dropPermissions = permissions) }, onDropText = { txt -> if (shouldConvertPastedText(txt, textFieldState.text.length)) { enqueuePastedTextAttachment(scope = scope, store = store, botId = resolvedBotId, text = txt, pendingAttachments = pendingAttachments, onError = { err = it }) } else { insertTextAtCursor(textFieldState, txt) } })
@@ -500,6 +567,7 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
             }
             ChatDropOverlay(visible = dragTargeted, hint = store.t("dropFilesHint"), accent = parentPal.accent)
         }
+    }
     }
     if (inspectorOpen && task != null) { StageTaskInspectorSheet(store = store, task = task, clampInfo = clampInfo, avatarSeed = avatarSeed, parentColorHex = parentColorHex, running = running, displayName = displayName, accentColor = subPal.accent, onAccentColor = subPal.onAccent, hasWorktreeInfo = hasWorktreeInfo, diff = diff, diffLoading = diffLoading, diffErr = diffErr, landConflicts = landConflicts, landConflictBranch = landConflictBranch, landMsg = landMsg, patchOpen = patchOpen, onTogglePatch = { patchOpen = !patchOpen }, canLand = canLand, landing = landing, canRollback = canRollback, rollingBack = rollingBack, onRefreshDiff = { scope.launch { loadDiff() } }, onOpenLandConfirm = ::openLandConfirm, onOpenRollbackConfirm = ::openRollbackConfirm, onDismiss = { inspectorOpen = false }) }
 }

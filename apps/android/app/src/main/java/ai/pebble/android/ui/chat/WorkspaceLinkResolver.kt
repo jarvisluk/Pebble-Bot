@@ -12,7 +12,27 @@ enum class MarkdownHrefKind {
     @Immutable data class UnmappedFile(val path: String) : ResolvedWorkspaceLink()
 }
 @Immutable data class MarkdownMessageContext(val role: String? = null, val originHost: String? = null)
-val LocalMarkdownFileLinkHandler = compositionLocalOf<((String) -> Unit)?> { null }; val LocalMarkdownMessageContext = compositionLocalOf { MarkdownMessageContext() }; val LocalMarkdownLoopbackLinkHandler = compositionLocalOf<((String, MarkdownMessageContext) -> Unit)?> { null }
+val LocalMarkdownFileLinkHandler = compositionLocalOf<((String) -> Unit)?> { null }; val LocalMarkdownMessageContext = compositionLocalOf { MarkdownMessageContext() }; val LocalMarkdownLoopbackLinkHandler = compositionLocalOf<((String, MarkdownMessageContext) -> Unit)?> { null }; val LocalMarkdownImagePreviewHandler = compositionLocalOf<((String, String) -> Unit)?> { null }; val LocalMarkdownMediaStore = compositionLocalOf<ai.pebble.android.data.PebbleStore?> { null }
+internal fun makeMarkdownImagePreviewUri(url: String, alt: String): String {
+    val encUrl = java.net.URLEncoder.encode(url, "UTF-8")
+    val encAlt = java.net.URLEncoder.encode(alt, "UTF-8")
+    return "pebble-md-img://open?url=$encUrl&alt=$encAlt"
+}
+internal fun extractMarkdownImagePreviewUri(uri: String): Pair<String, String>? {
+    if (!uri.startsWith("pebble-md-img://")) return null
+    val query = uri.substringAfter('?', "")
+    if (query.isEmpty()) return null
+    var imgUrl = ""
+    var imgAlt = ""
+    for (part in query.split('&')) {
+        val eq = part.indexOf('=')
+        if (eq <= 0) continue
+        val k = part.substring(0, eq)
+        val v = runCatching { java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8") }.getOrDefault(part.substring(eq + 1))
+        if (k == "url") imgUrl = v else if (k == "alt") imgAlt = v
+    }
+    return if (imgUrl.isNotEmpty()) imgUrl to imgAlt else null
+}
 object WorkspaceLinkResolver {
     private fun hexNibble(c: Char): Int = when (c) {
         in '0'..'9' -> c - '0'

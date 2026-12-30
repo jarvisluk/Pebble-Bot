@@ -856,7 +856,11 @@ extension MarkdownText {
                                     flushPlain()
                                     let label = alt.isEmpty ? L.t("mdImageFallback") : L.t("mdImageFallbackAlt", ["alt": alt])
                                     var imgAttr = AttributedString(label)
-                                    if let url = URL(string: urlStr), WorkspaceLinkResolver.classifyHref(urlStr, allowMailto: false) == .external {
+                                    if ImageGalleryBuilder.isSafeMarkdownImageURL(urlStr), let previewLink = makeMarkdownImagePreviewLink(url: urlStr, alt: alt) {
+                                        imgAttr.link = previewLink
+                                        imgAttr.foregroundColor = palette.accent
+                                        imgAttr.underlineStyle = .single
+                                    } else if let url = URL(string: urlStr), WorkspaceLinkResolver.classifyHref(urlStr, allowMailto: false) == .external {
                                         imgAttr.link = url
                                         imgAttr.foregroundColor = palette.accent
                                         imgAttr.underlineStyle = .single

@@ -21,8 +21,9 @@ struct CollabPillRow: View {
 }
 struct CollabSheetView: View {
     private struct CollabLoadTaskKey: Equatable { let botId: String; let peerId: String }
-    @Environment(\.dismiss) private var dismiss; @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var peerId: String; var initialItems: [ChatMessage] = []; var onExpandedChange: ((Bool) -> Void)? = nil; var onClose: (() -> Void)? = nil; var onOpenMediaInStage: ((MessageMedia) -> Void)? = nil; @State private var history: [ChatMessage] = []; @State private var loading = false
+    @Environment(\.dismiss) private var dismiss; @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var peerId: String; var initialItems: [ChatMessage] = []; var onExpandedChange: ((Bool) -> Void)? = nil; var onClose: (() -> Void)? = nil; var onOpenMediaInStage: ((MessageMedia) -> Void)? = nil; @State private var history: [ChatMessage] = []; @State private var loading = false
     @State private var previewMedia: MessageMedia?
+    @State private var localImageGallery: ImageGalleryPresentation? = nil
     @State private var expandedIds: Set<String> = []; private var botIdx: Int { hub.botIndex(for: botId) ?? 0 }; private var peerIdx: Int { hub.botIndex(for: peerId) ?? 0 }; private var botObj: BotStatus? { hub.bot(for: botId) }; private var peerObj: BotStatus? { hub.bot(for: peerId) }; private var botName: String { botObj?.displayName ?? botId }; private var peerName: String { peerObj?.displayName ?? peerId }; private var surface: Color { p.dark ? p.card : p.page }; private var items: [ChatMessage] { let peerTag = "bot:\(peerId)"; var map: [String: ChatMessage] = [:]; for m in initialItems { map[m.id] = m }; for m in history { map[m.id] = m }; for m in (hub.msgs[botId] ?? []) where (m.role == "bot_out" || m.role == "bot_in") && (m.from == peerTag || m.to == peerTag) { map[m.id] = m }; return map.values.sorted { ($0.createdAt ?? "") < ($1.createdAt ?? "") } }; private func shouldShowStamp(at idx: Int, list: [ChatMessage]) -> String? { guard let cur = list[idx].createdAt, !cur.isEmpty else { return nil }; if idx == 0 { let s = fastFormatStamp(cur); return s.isEmpty ? nil : s }; if let prev = list[idx - 1].createdAt, let d1 = parseISO(prev), let d2 = parseISO(cur), d2.timeIntervalSince(d1) <= 300 { return nil }; let s = fastFormatStamp(cur); return s.isEmpty ? nil : s }
     var body: some View {
         let list = items; let botCollab = p.botCollab(botId, botIdx, custom: botObj?.color); let peerCollab = p.botCollab(peerId, peerIdx, custom: peerObj?.color)
@@ -55,7 +56,13 @@ struct CollabSheetView: View {
                                     onToggleExpand: {
                                         withAnimation(.easeOut(duration: 0.18)) { if expandedIds.contains(m.id) { expandedIds.remove(m.id) } else { expandedIds.insert(m.id) }; onExpandedChange?(!expandedIds.isEmpty) }
                                     },
-                                    onPreviewMedia: { previewMedia = $0 },
+                                    onPreviewMedia: { media in
+                                        if media.isImage {
+                                            openCollabImageGallery(for: media, in: list)
+                                        } else if media.isPreviewableTextAttachment {
+                                            previewMedia = media
+                                        }
+                                    },
                                     onOpenMediaInStage: onOpenMediaInStage
                                 ).id(m.id)
                             }
@@ -64,21 +71,65 @@ struct CollabSheetView: View {
                 }.onChange(of: list.count) { _, count in if count > 2, let lastId = list.last?.id { proxy.scrollTo(lastId, anchor: .bottom) } }
             }
         }
-        .hubSheetFrame(width: 520, height: 560).hubMarkdownFileLinks(botId: botId).sheet(item: $previewMedia) { media in
-            if media.isPreviewableTextAttachment {
-                TextAttachmentPreviewSheet(mode: .sent(media))
-                    .environment(\.palette, p)
-                    .environment(\.colorScheme, p.dark ? .dark : .light)
-                    .environment(\.hubCompact, compact)
-                    .hubSheetFrame(width: 680, height: 560)
-            } else {
-                MediaPreviewSheet(media: media)
-                    .environment(\.palette, p)
-                    .environment(\.colorScheme, p.dark ? .dark : .light)
-                    .hubSheetFrame(width: 720, height: 560)
-            }
+        .hubSheetFrame(width: 520, height: 560).hubMarkdownFileLinks(botId: botId)
+        .environment(\.markdownImagePreviewHandler) { rawURL, alt in
+            openCollabMarkdownImage(urlString: rawURL, alt: alt, in: list)
         }
+        .sheet(item: $previewMedia) { media in
+            TextAttachmentPreviewSheet(mode: .sent(media))
+                .environment(\.palette, p)
+                .environment(\.colorScheme, p.dark ? .dark : .light)
+                .environment(\.hubCompact, compact)
+                .hubSheetFrame(width: 680, height: 560)
+        }
+        .hubImageGalleryHost(
+            presentation: $localImageGallery,
+            palette: p,
+            compact: compact,
+            verticalCompact: false,
+            hub: hub
+        )
         .task(id: CollabLoadTaskKey(botId: botId, peerId: peerId)) { loading = true; history = (try? await hub.loadCollabMessages(botId, peerId: peerId)) ?? []; loading = false }
+    }
+    private func presentGallery(_ pres: ImageGalleryPresentation) {
+        if platformIsMacOS {
+            router.imageGallery = pres
+        } else {
+            localImageGallery = pres
+        }
+    }
+    private func openCollabImageGallery(for media: MessageMedia, in list: [ChatMessage]) {
+        let fallback = hub.t("imageAltFallback")
+        let gallery = ImageGalleryBuilder.build(messages: list, allowForward: false, fallbackName: fallback)
+        if let idx = ImageGalleryBuilder.index(in: gallery, for: media) {
+            presentGallery(ImageGalleryPresentation(items: gallery, initialIndex: idx, onForwardMessage: nil))
+        } else {
+            presentGallery(ImageGalleryPresentation(items: [ImageGalleryBuilder.item(from: media, fallbackName: fallback)], initialIndex: 0, onForwardMessage: nil))
+        }
+    }
+    private func openCollabMarkdownImage(urlString: String, alt: String, in list: [ChatMessage]) {
+        let fallback = hub.t("imageAltFallback")
+        let gallery = ImageGalleryBuilder.build(messages: list, allowForward: false, fallbackName: fallback)
+        if let idx = ImageGalleryBuilder.index(in: gallery, forURL: urlString) {
+            presentGallery(ImageGalleryPresentation(items: gallery, initialIndex: idx, onForwardMessage: nil))
+        } else {
+            let item = ImageGalleryItem(
+                id: "md:collab:\(urlString)",
+                sourceKind: .markdownInline,
+                url: urlString,
+                thumbURL: urlString.hasPrefix("/") ? "\(urlString)\(urlString.contains("?") ? "&" : "?")thumb=480" : nil,
+                localData: nil,
+                localPreviewImage: nil,
+                fileName: ImageGalleryBuilder.deriveFileName(url: urlString, name: nil, fallback: alt.isEmpty ? fallback : alt),
+                mimeType: nil,
+                alt: alt.isEmpty ? nil : alt,
+                requiresAuth: urlString.hasPrefix("/"),
+                mediaId: nil,
+                messageId: nil,
+                canForward: false
+            )
+            presentGallery(ImageGalleryPresentation(items: [item], initialIndex: 0, onForwardMessage: nil))
+        }
     }
 }
 struct CollabEntryRow: View {

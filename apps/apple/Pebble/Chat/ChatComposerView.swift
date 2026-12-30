@@ -1,7 +1,7 @@
 import SwiftUI; import UniformTypeIdentifiers
 struct ChatComposerView: View {
     private struct ModelLoadTaskKey: Equatable { let harness: String; let rawModel: String }
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact
     @ScaledMetric(relativeTo: .subheadline) private var fileChipMaxWidth: CGFloat = 180
     var botId: String; var name: String; var isBusy: Bool; var inDesktopSidebar: Bool; var pal: BotPalette; var commands: [SlashCommandItem]; var pendingDrop: (seq: Int, urls: [URL])?
     @Binding var sendErr: String
@@ -218,9 +218,18 @@ struct ChatComposerView: View {
                                 Group {
                                     if att.isImage {
                                         ZStack(alignment: .bottomLeading) {
-                                            Group {
-                                                if let img = att.previewImage { Image(platform: img).resizable().scaledToFill() } else { p.s1 }
-                                            }.frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            Button {
+                                                openStagedImageGallery(selectedId: att.id)
+                                            } label: {
+                                                Group {
+                                                    if let img = att.previewImage { Image(platform: img).resizable().scaledToFill() } else { p.s1 }
+                                                }.frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            }
+                                            .buttonStyle(.plain)
+                                            .disabled(att.previewImage == nil && att.uploadData == nil && att.imageData == nil && (att.media?.url.isEmpty ?? true))
+                                            .accessibilityLabel(att.name)
+                                            .accessibilityHint(hub.t("imgPreviewTitle"))
+                                            .help(hub.t("imgPreviewTitle"))
                                             .overlay {
                                                 if att.uploading {
                                                     ZStack {
@@ -228,15 +237,15 @@ struct ChatComposerView: View {
                                                         if let pct = att.progress, pct > 0, pct < 100 { Text("\(Int(pct))%").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(Color.white).padding(.horizontal, 4).padding(.vertical, 2).background(Color.black.opacity(0.64), in: RoundedRectangle(cornerRadius: 5, style: .continuous)) } else {
                                                             ProgressView().controlSize(platformInlineProgressControlSize).tint(.white)
                                                         }
-                                                    }.clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                                    }.clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous)).allowsHitTesting(false)
                                                 } else if att.error != nil, att.uploadData != nil {
                                                     Button { retryUpload(att.id) } label: { Image(systemName: "arrow.clockwise.circle.fill").font(AppFont.font(.cardTitle)).foregroundStyle(p.danger, p.card).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Circle()) }
                                                     .buttonStyle(.plain)
                                                     .accessibilityLabel(hub.t("retryUpload")).help(hub.t("retryUpload"))
-                                                } else if att.error != nil { Image(systemName: "exclamationmark.triangle.fill").font(AppFont.font(.secondary)).foregroundStyle(p.danger).accessibilityHidden(true) }
+                                                } else if att.error != nil { Image(systemName: "exclamationmark.triangle.fill").font(AppFont.font(.secondary)).foregroundStyle(p.danger).accessibilityHidden(true).allowsHitTesting(false) }
                                             }
                                             if imgIdx > 0 {
-                                                Text("#\(imgIdx)").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(Color.white).padding(.horizontal, 4).padding(.vertical, 1).background(Color.black.opacity(0.64), in: RoundedRectangle(cornerRadius: 5, style: .continuous)).padding(3)
+                                                Text("#\(imgIdx)").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(Color.white).padding(.horizontal, 4).padding(.vertical, 1).background(Color.black.opacity(0.64), in: RoundedRectangle(cornerRadius: 5, style: .continuous)).padding(3).allowsHitTesting(false)
                                             }
                                         }
                                     } else {
@@ -414,6 +423,13 @@ struct ChatComposerView: View {
             .environment(\.hubCompact, compact)
             .hubSheetFrame(width: 680, height: 560)
         }
+    }
+    private func openStagedImageGallery(selectedId: String) {
+        let fallback = hub.t("imageAltFallback")
+        let gallery = ImageGalleryBuilder.build(pendingAttachments: pendingAttachments, fallbackName: fallback)
+        guard !gallery.isEmpty else { return }
+        let idx = gallery.firstIndex(where: { $0.id == "staged:\(selectedId)" }) ?? 0
+        router.imageGallery = ImageGalleryPresentation(items: gallery, initialIndex: idx, onForwardMessage: nil)
     }
     private var activeGhostPrediction: String {
         guard onCustomSend == nil, onCustomSendAttachments == nil, runtimeOverride == nil, pendingForward == nil else { return "" }

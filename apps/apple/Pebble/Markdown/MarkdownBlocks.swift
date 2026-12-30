@@ -71,22 +71,114 @@ struct TableBlockView<Cell: View>: View {
         .accessibilityLabel(accessibleTableSummary)
     }
 }
+private struct MarkdownImagePreviewHandlerKey: EnvironmentKey {
+    static let defaultValue: ((String, String) -> Void)? = nil
+}
+extension EnvironmentValues {
+    var markdownImagePreviewHandler: ((String, String) -> Void)? {
+        get { self[MarkdownImagePreviewHandlerKey.self] }
+        set { self[MarkdownImagePreviewHandlerKey.self] = newValue }
+    }
+}
+func makeMarkdownImagePreviewLink(url: String, alt: String) -> URL? {
+    var comps = URLComponents()
+    comps.scheme = "pebble-md-img"
+    comps.host = "open"
+    comps.queryItems = [
+        URLQueryItem(name: "url", value: url),
+        URLQueryItem(name: "alt", value: alt)
+    ]
+    return comps.url
+}
+func extractMarkdownImagePreviewLink(_ url: URL) -> (url: String, alt: String)? {
+    guard url.scheme == "pebble-md-img",
+          let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+          let rawURL = comps.queryItems?.first(where: { $0.name == "url" })?.value,
+          !rawURL.isEmpty else { return nil }
+    let alt = comps.queryItems?.first(where: { $0.name == "alt" })?.value ?? ""
+    return (rawURL, alt)
+}
 struct MarkdownImageView: View {
-    @Environment(\.palette) private var p; var alt: String; var urlString: String
+    @Environment(\.palette) private var p
+    @Environment(\.markdownImagePreviewHandler) private var onPreviewImage
+    var alt: String
+    var urlString: String
+    private var isMediaPath: Bool {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("/api/media/") && !trimmed.contains("..")
+    }
     var body: some View {
-        if markdownHasHTTPPrefix(urlString), let url = URL(string: urlString) {
+        let cleanURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let accessLabel = alt.isEmpty ? L.t("imageAltFallback") : alt
+        if isMediaPath {
+            let thumbPath = "\(cleanURL)\(cleanURL.contains("?") ? "&" : "?")thumb=640"
+            if let onPreviewImage {
+                Button { onPreviewImage(cleanURL, alt) } label: {
+                    AuthMediaImage(path: thumbPath, placeholderHeight: 140, contentMode: .fit)
+                        .frame(maxWidth: 420, maxHeight: 280)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(PressStyle())
+                .accessibilityLabel(accessLabel)
+                .help(L.t("imgPreviewTitle"))
+            } else {
+                AuthMediaImage(path: thumbPath, placeholderHeight: 140, contentMode: .fit)
+                    .frame(maxWidth: 420, maxHeight: 280)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityLabel(accessLabel)
+            }
+        } else if markdownHasHTTPPrefix(cleanURL), let url = URL(string: cleanURL) {
             AsyncImage(url: url) { phase in
                 switch phase {
                 case let .success(image):
-                    image
-                        .resizable().scaledToFit().frame(maxHeight: 280).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)).accessibilityLabel(alt.isEmpty ? L.t("mdImageFallback") : alt)
-                case .failure: fallbackChip(link: url)
+                    if let onPreviewImage {
+                        Button { onPreviewImage(cleanURL, alt) } label: {
+                            image
+                                .resizable().scaledToFit().frame(maxHeight: 280)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(PressStyle())
+                        .accessibilityLabel(accessLabel)
+                        .help(L.t("imgPreviewTitle"))
+                    } else {
+                        image
+                            .resizable().scaledToFit().frame(maxHeight: 280)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .accessibilityLabel(accessLabel)
+                    }
+                case .failure: fallbackChip(link: url, rawURL: cleanURL)
                 default: RoundedRectangle(cornerRadius: 12, style: .continuous).fill(p.s1).frame(width: 180, height: 110).overlay(ProgressView())
                 }
             }
-        } else { fallbackChip(link: nil) }
+        } else { fallbackChip(link: nil, rawURL: cleanURL) }
     }
-    @ViewBuilder private func fallbackChip(link: URL?) -> some View { let label = alt.isEmpty ? L.t("mdImageFallback") : L.t("mdImageFallbackAlt", ["alt": alt]); if let link { Link(destination: link) { Text(label).font(AppFont.font(.secondary)).foregroundStyle(p.accent).padding(.horizontal, 10).padding(.vertical, 5).frame(minHeight: platformIsTouch ? platformMinHitTarget : 0).background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous)) } } else { Text(label).font(AppFont.font(.secondary)).foregroundStyle(p.text2).padding(.horizontal, 10).padding(.vertical, 5).background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous)) } }
+    @ViewBuilder private func fallbackChip(link: URL?, rawURL: String) -> some View {
+        let label = alt.isEmpty ? L.t("mdImageFallback") : L.t("mdImageFallbackAlt", ["alt": alt])
+        if let onPreviewImage, ImageGalleryBuilder.isSafeMarkdownImageURL(rawURL) {
+            Button { onPreviewImage(rawURL, alt) } label: {
+                Text(label).font(AppFont.font(.secondary)).foregroundStyle(p.accent)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
+                    .background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(PressStyle())
+            .accessibilityLabel(label)
+            .help(L.t("imgPreviewTitle"))
+        } else if let link {
+            Link(destination: link) {
+                Text(label).font(AppFont.font(.secondary)).foregroundStyle(p.accent)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
+                    .background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        } else {
+            Text(label).font(AppFont.font(.secondary)).foregroundStyle(p.text2)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+    }
 }
 struct RunCodeBlockHandler: Equatable {
     let id: String

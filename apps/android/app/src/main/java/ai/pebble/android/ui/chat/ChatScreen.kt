@@ -122,9 +122,69 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
     fun jumpToLatest() { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); searchJumpJob?.cancel(); searchJumpJob = null; jumpToLatestJob?.cancel(); isJumpingToLatest = true; isPinnedToBottom = true; hasUserScrolledAway = false; newBaseline = null; jumpToLatestJob = scope.launch { try { val last = listState.layoutInfo.totalItemsCount - 1; if (last >= 0) runCatching { listState.animateScrollToItem(last) } } finally { isJumpingToLatest = false } } }
     val isLayerActive = LocalIsLifecycleStarted.current
     BackHandler(enabled = searchActive && isLayerActive) { closeSearch() }
+    var imageGallery by remember(botId) { mutableStateOf<ImageGalleryPresentation?>(null) }
+    val orderedMessages = remember(messages) { orderMessagesForDisplay(messages) }
+    fun openChatImageGallery(media: MessageMedia) {
+        val fallback = store.t("imageAltFallback")
+        val allowForward = store.bots.size > 1
+        val gallery = buildChatImageGallery(orderedMessages, allowForward = allowForward, fallbackName = fallback)
+        val forwardCb: ((String) -> Unit)? = if (allowForward) {
+            { msgId -> orderedMessages.firstOrNull { it.id == msgId }?.let { forwardMessage = it } }
+        } else {
+            null
+        }
+        val idx = findGalleryIndexByMedia(gallery, media)
+        if (idx >= 0) {
+            imageGallery = ImageGalleryPresentation(items = gallery, initialIndex = idx, onForwardMessage = forwardCb)
+        } else {
+            imageGallery = ImageGalleryPresentation(
+                items = listOf(galleryItemFromMedia(media, fallbackName = fallback)),
+                initialIndex = 0,
+                onForwardMessage = null,
+            )
+        }
+    }
+    fun openChatMarkdownImage(rawUrl: String, alt: String) {
+        val fallback = store.t("imageAltFallback")
+        val allowForward = store.bots.size > 1
+        val gallery = buildChatImageGallery(orderedMessages, allowForward = allowForward, fallbackName = fallback)
+        val forwardCb: ((String) -> Unit)? = if (allowForward) {
+            { msgId -> orderedMessages.firstOrNull { it.id == msgId }?.let { forwardMessage = it } }
+        } else {
+            null
+        }
+        val idx = findGalleryIndexByUrl(gallery, rawUrl)
+        if (idx >= 0) {
+            imageGallery = ImageGalleryPresentation(items = gallery, initialIndex = idx, onForwardMessage = forwardCb)
+        } else {
+            val requiresAuth = rawUrl.startsWith("/")
+            imageGallery = ImageGalleryPresentation(
+                items = listOf(
+                    ImageGalleryItem(
+                        id = "md:chat:$rawUrl",
+                        sourceKind = ImageGallerySourceKind.MARKDOWN_INLINE,
+                        url = rawUrl,
+                        thumbUrl = if (requiresAuth) "$rawUrl${if (rawUrl.contains("?")) "&" else "?"}thumb=480" else null,
+                        fileName = deriveImageFileName(rawUrl, null, alt.ifEmpty { fallback }),
+                        alt = alt.ifEmpty { null },
+                        requiresAuth = requiresAuth,
+                        canForward = false,
+                    ),
+                ),
+                initialIndex = 0,
+                onForwardMessage = null,
+            )
+        }
+    }
+    imageGallery?.let { pres ->
+        ImageGalleryDialog(store = store, presentation = pres, onDismiss = { imageGallery = null })
+    }
     previewMedia?.let { media ->
         if (media.isImage) {
-            MediaPreviewDialog(store = store, media = media, onDismiss = { previewMedia = null })
+            LaunchedEffect(media) {
+                openChatImageGallery(media)
+                previewMedia = null
+            }
         } else {
             TextAttachmentPreviewSheet(
                 store = store,
@@ -135,7 +195,16 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
     }
     previewStagedAttachmentId?.let { targetId ->
         val att = pendingAttachments.firstOrNull { it.id == targetId }
-        if (att != null) {
+        if (att != null && (att.isImage || att.media?.isImage == true)) {
+            LaunchedEffect(targetId) {
+                val gallery = buildStagedImageGallery(pendingAttachments, fallbackName = store.t("imageAltFallback"))
+                if (gallery.isNotEmpty()) {
+                    val idx = gallery.indexOfFirst { it.id == "staged:$targetId" }.coerceAtLeast(0)
+                    imageGallery = ImageGalleryPresentation(items = gallery, initialIndex = idx, onForwardMessage = null)
+                }
+                previewStagedAttachmentId = null
+            }
+        } else if (att != null) {
             TextAttachmentPreviewSheet(
                 store = store,
                 source = TextAttachmentPreviewSource.Staged(att),
@@ -159,7 +228,8 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
     }
     val markdownFileLinkHandler: (String) -> Unit = remember(botId, bot?.workspace, onOpenStageRef, context) { { rawHref -> when (val resolved = WorkspaceLinkResolver.resolve(rawHref, botId, bot?.workspace)) { is ResolvedWorkspaceLink.File -> onOpenStageRef(botId, StageRef(id = "file:${resolved.relPath}", kind = "file", title = resolved.relPath.substringAfterLast('/').ifEmpty { resolved.relPath }, subtitle = resolved.relPath, path = resolved.relPath)); is ResolvedWorkspaceLink.Files -> onOpenStageRef(botId, StageRef(id = "files", kind = "files", title = resolved.relPath.substringAfterLast('/').ifEmpty { store.t("stageFilesTab") }, subtitle = resolved.relPath.ifEmpty { null }, path = resolved.relPath.ifEmpty { null })); is ResolvedWorkspaceLink.UnmappedFile -> { copyToClipboard(context, resolved.path); android.widget.Toast.makeText(context, store.t("filePathCopied"), android.widget.Toast.LENGTH_SHORT).show() }; null -> Unit } } }
     val markdownLoopbackLinkHandler: (String, MarkdownMessageContext) -> Unit = remember(store, botId, onOpenStageRef, scope) { { rawHref, msgCtx -> scope.launch { val tab = store.resolveLoopbackBrowserTab(rawHref = rawHref, botId = botId, messageRole = msgCtx.role, messageOriginHost = msgCtx.originHost); if (tab != null) { onOpenStageRef(botId, StageRef(id = tab.id, kind = "browser", title = tab.title, subtitle = tab.subtitle, path = tab.path, url = tab.url, target = tab.target)) } } } }
-    CompositionLocalProvider(LocalMarkdownFileLinkHandler provides markdownFileLinkHandler, LocalMarkdownLoopbackLinkHandler provides markdownLoopbackLinkHandler) {
+    val markdownImageHandler: (String, String) -> Unit = remember(orderedMessages, store.bots.size, store.langRevision) { { rawUrl, alt -> openChatMarkdownImage(rawUrl, alt) } }
+    CompositionLocalProvider(LocalMarkdownFileLinkHandler provides markdownFileLinkHandler, LocalMarkdownLoopbackLinkHandler provides markdownLoopbackLinkHandler, LocalMarkdownImagePreviewHandler provides markdownImageHandler, LocalMarkdownMediaStore provides store) {
     collabPeerId?.let { peerId -> val collabSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(onDismissRequest = { collabPeerId = null }, sheetState = collabSheetState, containerColor = if (p.dark) p.card else p.page) {
             CollabSheetView(

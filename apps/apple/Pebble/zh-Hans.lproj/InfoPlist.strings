@@ -7,3 +7,4 @@
 "NSDownloadsFolderUsageDescription" = "Pebble 需要访问下载文件夹，以便在开启「允许主电脑操控本机」后读写文件。";
 "NSMicrophoneUsageDescription" = "Pebble 需要访问麦克风以在对话中使用内置语音输入。";
 "NSSpeechRecognitionUsageDescription" = "Pebble 需要语音识别权限以将你的语音转换为对话消息。";
+"NSPhotoLibraryAddUsageDescription" = "用于将聊天中的图片保存到系统相册。";

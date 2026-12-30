@@ -345,8 +345,24 @@ internal fun BoxScope.ChatComposer(
                                 val borderColor = if (att.error != null) p.danger else p.s2
                                 if (att.isImage) {
                                     val thumb by produceState<ImageBitmap?>(initialValue = null, key1 = att.id, key2 = att.previewBytes != null) { val bytes = att.previewBytes ?: return@produceState; value = withContext(Dispatchers.IO) { runCatching { val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds); val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1); var sample = 1; while (maxSide / (sample * 2) >= 192) sample *= 2; val opts = BitmapFactory.Options().apply { inSampleSize = sample }; BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap() }.getOrNull() } }
-                                    Box(modifier = Modifier 
-.size(54.dp) .clip(RoundedCornerShape(10.dp)) .background(p.s1) .border(1.dp, borderColor, RoundedCornerShape(10.dp))) {
+                                    val canPreviewImage = onPreviewAttachment != null && (att.previewBytes != null || att.uploadBytes != null || att.media != null)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(p.s1)
+                                            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+                                            .then(
+                                                if (canPreviewImage) {
+                                                    Modifier.clickable(
+                                                        role = androidx.compose.ui.semantics.Role.Button,
+                                                        onClickLabel = store.t("imgPreviewTitle"),
+                                                    ) { onPreviewAttachment?.invoke(att) }
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                    ) {
                                         if (thumb != null) { Image(bitmap = thumb!!, contentDescription = att.name, contentScale = ContentScale.Crop, modifier = Modifier.size(54.dp)) }
                                         if (att.uploading) {
 Box(modifier = Modifier .align(Alignment.Center) .clip(RoundedCornerShape(6.dp)) .background(Color.Black.copy(alpha = 0.64f)) .padding(horizontal = 4.dp, vertical = 2.dp)) {

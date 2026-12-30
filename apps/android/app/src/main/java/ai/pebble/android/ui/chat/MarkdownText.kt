@@ -99,10 +99,20 @@ fun MarkdownText(
     val parentUriHandler = LocalUriHandler.current
     val fileLinkHandler = LocalMarkdownFileLinkHandler.current
     val loopbackLinkHandler = LocalMarkdownLoopbackLinkHandler.current
+    val imagePreviewHandler = LocalMarkdownImagePreviewHandler.current
     val msgCtx = LocalMarkdownMessageContext.current
-    val interceptingUriHandler = remember(parentUriHandler, fileLinkHandler, loopbackLinkHandler, msgCtx) {
+    val interceptingUriHandler = remember(parentUriHandler, fileLinkHandler, loopbackLinkHandler, imagePreviewHandler, msgCtx) {
         object : UriHandler {
             override fun openUri(uri: String) {
+                val imgRef = extractMarkdownImagePreviewUri(uri)
+                if (imgRef != null) {
+                    if (imagePreviewHandler != null) {
+                        imagePreviewHandler.invoke(imgRef.first, imgRef.second)
+                    } else if (isSafeUrl(imgRef.first)) {
+                        runCatching { parentUriHandler.openUri(imgRef.first) }
+                    }
+                    return
+                }
                 if (WorkspaceLinkResolver.classifyHref(uri, allowMailto = true) == MarkdownHrefKind.FILE) {
                     fileLinkHandler?.invoke(uri)
                     return
@@ -470,17 +480,56 @@ private fun TableBlockView(
 private fun MarkdownImageView(alt: String, url: String) {
     val p = LocalPalette.current
     val uriHandler = LocalUriHandler.current
+    val imagePreviewHandler = LocalMarkdownImagePreviewHandler.current
+    val mediaStore = LocalMarkdownMediaStore.current
+    val cleanUrl = url.trim()
     val label = if (alt.isEmpty()) L.t("mdImageFallback") else L.t("mdImageFallbackAlt", mapOf("alt" to alt))
-    val safeUrl = remember(url) { isSafeUrl(url) }
-    if (safeUrl) {
-        SubcomposeAsyncImage(
-            model = url,
-            contentDescription = alt.ifEmpty { null },
+    val isAuthMedia = remember(cleanUrl) { cleanUrl.startsWith("/api/media/") && !cleanUrl.contains("..") }
+    val safeUrl = remember(cleanUrl) { isSafeUrl(cleanUrl) }
+    val clickLabel = L.t("imgPreviewTitle")
+    if (isAuthMedia && mediaStore != null) {
+        val thumbPath = remember(cleanUrl) {
+            val sep = if (cleanUrl.contains("?")) "&" else "?"
+            "$cleanUrl${sep}thumb=640"
+        }
+        AuthMediaImage(
+            store = mediaStore,
+            path = thumbPath,
             contentScale = ContentScale.Fit,
             modifier = Modifier
                 .widthIn(max = 320.dp)
                 .heightIn(max = 280.dp)
-                .clip(RoundedCornerShape(12.dp)),
+                .clip(RoundedCornerShape(12.dp))
+                .then(
+                    if (imagePreviewHandler != null) {
+                        Modifier.clickable(
+                            role = androidx.compose.ui.semantics.Role.Button,
+                            onClickLabel = clickLabel,
+                        ) { imagePreviewHandler.invoke(cleanUrl, alt) }
+                    } else {
+                        Modifier
+                    },
+                ),
+        )
+    } else if (safeUrl) {
+        SubcomposeAsyncImage(
+            model = cleanUrl,
+            contentDescription = alt.ifEmpty { L.t("imageAltFallback") },
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .heightIn(max = 280.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .then(
+                    if (imagePreviewHandler != null) {
+                        Modifier.clickable(
+                            role = androidx.compose.ui.semantics.Role.Button,
+                            onClickLabel = clickLabel,
+                        ) { imagePreviewHandler.invoke(cleanUrl, alt) }
+                    } else {
+                        Modifier
+                    },
+                ),
             loading = {
                 Box(
                     modifier = Modifier
@@ -498,7 +547,13 @@ private fun MarkdownImageView(alt: String, url: String) {
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(p.s1)
-                        .clickable { runCatching { uriHandler.openUri(url) } }
+                        .clickable {
+                            if (imagePreviewHandler != null) {
+                                imagePreviewHandler.invoke(cleanUrl, alt)
+                            } else {
+                                runCatching { uriHandler.openUri(cleanUrl) }
+                            }
+                        }
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                     contentAlignment = Alignment.Center,
                 ) {

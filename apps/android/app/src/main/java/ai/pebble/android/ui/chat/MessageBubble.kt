@@ -1116,7 +1116,8 @@ internal fun clearAuthMediaCache() { authMediaCache.evictAll() }
 @Composable private fun FileAttachmentRow(store: PebbleStore, file: MessageMedia, onUserBubble: Boolean = false, onOpenInStage: ((MessageMedia) -> Unit)? = null, onPreviewText: ((MessageMedia) -> Unit)? = null) {
     val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var loading by remember { mutableStateOf(false) }; var errMsg by remember { mutableStateOf("") }; val displayName = file.name?.trim()?.takeIf { it.isNotEmpty() } ?: file.id
     val opensInStage = file.isHtmlAttachment && onOpenInStage != null
-    val opensTextPreview = !opensInStage && file.isPreviewableTextAttachment && onPreviewText != null
+    val opensImagePreview = !opensInStage && file.isImage && onPreviewText != null
+    val opensTextPreview = !opensInStage && !opensImagePreview && file.isPreviewableTextAttachment && onPreviewText != null
     val sizeLabel = remember(file.size) { ai.pebble.android.data.formatByteSize(file.size ?: 0L, includeGb = false) }
     val onDarkUserBubble = onUserBubble && p.dark
     val rowBg = if (onDarkUserBubble) Color.Black.copy(alpha = 0.22f) else if (onUserBubble) Color.Black.copy(alpha = 0.06f) else p.s1
@@ -1128,13 +1129,17 @@ internal fun clearAuthMediaCache() { authMediaCache.evictAll() }
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(rowBg)
                 .clickable(
                     enabled = !loading,
-                    onClickLabel = if (opensTextPreview) store.t("attachmentPreview") else null,
+                    onClickLabel = when {
+                        opensImagePreview -> store.t("imgPreviewTitle")
+                        opensTextPreview -> store.t("attachmentPreview")
+                        else -> null
+                    },
                 ) {
                     if (opensInStage) {
                         onOpenInStage?.invoke(file)
                         return@clickable
                     }
-                    if (opensTextPreview) {
+                    if (opensImagePreview || opensTextPreview) {
                         onPreviewText?.invoke(file)
                         return@clickable
                     }
@@ -1156,30 +1161,7 @@ internal fun clearAuthMediaCache() { authMediaCache.evictAll() }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) { Icon(painterResource(if (opensInStage) PebbleIcons.Code else PebbleIcons.Description), contentDescription = null, tint = iconFg, modifier = Modifier.size(18.dp)); Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) { Text(text = displayName, color = titleFg, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (sizeLabel.isNotEmpty()) { Text(sizeLabel, color = subFg, fontSize = PebbleFont.caption) } }; if (loading) { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = subFg) } else { Icon(painterResource(when { opensInStage -> PebbleIcons.ArrowOutward; opensTextPreview -> PebbleIcons.Visibility; else -> PebbleIcons.ArrowCircleDown }), contentDescription = null, tint = subFg, modifier = Modifier.size(20.dp)) } }
+        ) { Icon(painterResource(when { opensInStage -> PebbleIcons.Code; opensImagePreview -> PebbleIcons.Image; else -> PebbleIcons.Description }), contentDescription = null, tint = iconFg, modifier = Modifier.size(18.dp)); Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) { Text(text = displayName, color = titleFg, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (sizeLabel.isNotEmpty()) { Text(sizeLabel, color = subFg, fontSize = PebbleFont.caption) } }; if (loading) { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = subFg) } else { Icon(painterResource(when { opensInStage -> PebbleIcons.ArrowOutward; opensImagePreview || opensTextPreview -> PebbleIcons.Visibility; else -> PebbleIcons.ArrowCircleDown }), contentDescription = null, tint = subFg, modifier = Modifier.size(20.dp)) } }
         if (errMsg.isNotEmpty()) { Text(errMsg, color = p.danger, fontSize = PebbleFont.caption) }
-    }
-}
-@OptIn(ExperimentalMaterial3Api::class) @Composable
-fun MediaPreviewDialog(store: PebbleStore, media: MessageMedia, onDismiss: () -> Unit) {
-    var scale by remember { mutableFloatStateOf(1f) }; var offset by remember { mutableStateOf(Offset.Zero) }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Scaffold(
-            containerColor = Color.Black,
-            topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black.copy(alpha = 0.7f), titleContentColor = Color.White),
-                    title = { Text(text = media.name ?: store.t("imageAltFallback"), fontSize = PebbleFont.body, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    navigationIcon = {
-                        IconButton(onClick = onDismiss) { Icon(painterResource(PebbleIcons.Close), contentDescription = store.t("close"), tint = Color.White) }
-                    },
-                )
-            },
-        ) { inner -> Box(
-                modifier = Modifier.fillMaxSize().padding(inner).background(Color.Black)
-                    .pointerInput(Unit) { detectTransformGestures { _, pan, zoom, _ -> val nextScale = (scale * zoom).coerceIn(1f, 5f); scale = nextScale; offset = if (nextScale > 1f) offset + pan else Offset.Zero } },
-                contentAlignment = Alignment.Center,
-            ) { AuthMediaImage(store = store, path = media.url, contentScale = ContentScale.Fit, modifier = Modifier .fillMaxSize() .padding(12.dp) .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y)) }
-        }
     }
 }
