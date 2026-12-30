@@ -90,7 +90,9 @@ import ai.pebble.android.data.sanitizeTempFileName
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -312,6 +314,8 @@ fun ImageGalleryDialog(
     val pageStates = remember { mutableStateMapOf<String, GalleryPageState>() }
     val rawBytesMap = remember { mutableStateMapOf<String, ByteArray>() }
     val retryMap = remember { mutableStateMapOf<String, Int>() }
+    val inFlightBytes = remember { HashMap<String, Deferred<ByteArray>>() }
+    val inFlightPages = remember { HashSet<String>() }
 
     fun showFeedback(msg: String, isError: Boolean = false) {
         feedback = GalleryFeedback(msg, isError)
@@ -327,6 +331,9 @@ fun ImageGalleryDialog(
 
     DisposableEffect(Unit) {
         onDispose {
+            inFlightBytes.values.forEach { it.cancel() }
+            inFlightBytes.clear()
+            inFlightPages.clear()
             pageStates.clear()
             rawBytesMap.clear()
         }
@@ -338,9 +345,13 @@ fun ImageGalleryDialog(
             rawBytesMap[item.id] = it
             return it
         }
+        val existing = inFlightBytes[item.id]
+        if (existing != null && existing.isActive) {
+            return existing.await()
+        }
         val rawUrl = item.url?.trim().orEmpty()
         if (rawUrl.isEmpty()) error("missing_url")
-        val bytes = withContext(Dispatchers.IO) {
+        val deferred = scope.async(Dispatchers.IO) {
             if (item.requiresAuth) {
                 store.fetchMediaBytes(rawUrl)
             } else {
@@ -351,30 +362,53 @@ fun ImageGalleryDialog(
                 }
             }
         }
-        rawBytesMap[item.id] = bytes
-        return bytes
+        inFlightBytes[item.id] = deferred
+        return try {
+            val bytes = deferred.await()
+            rawBytesMap[item.id] = bytes
+            bytes
+        } finally {
+            if (inFlightBytes[item.id] === deferred) {
+                inFlightBytes.remove(item.id)
+            }
+        }
     }
 
     suspend fun loadPage(item: ImageGalleryItem) {
         val currentState = pageStates[item.id]
         if (currentState is GalleryPageState.Loaded) return
+        if (!inFlightPages.add(item.id)) return
         pageStates[item.id] = GalleryPageState.Loading
-        val bmp = runCatching {
-            val bytes = fetchItemBytes(item)
-            withContext(Dispatchers.IO) { decodeFullResolutionImageBitmap(bytes) }
-        }.getOrNull()
-        pageStates[item.id] = if (bmp != null) GalleryPageState.Loaded(bmp) else GalleryPageState.Error
+        try {
+            val bmp = runCatching {
+                val bytes = fetchItemBytes(item)
+                withContext(Dispatchers.IO) { decodeFullResolutionImageBitmap(bytes) }
+            }.getOrNull()
+            pageStates[item.id] = if (bmp != null) GalleryPageState.Loaded(bmp) else GalleryPageState.Error
+        } finally {
+            inFlightPages.remove(item.id)
+        }
     }
 
     val currentItem = items[pagerState.currentPage.coerceIn(0, items.lastIndex)]
 
-    LaunchedEffect(pagerState.currentPage) {
+    LaunchedEffect(pagerState.currentPage, items.size) {
         currentZoom = GALLERY_MIN_ZOOM
         dismissDragY = 0f
         val idx = pagerState.currentPage
+        collectEvictableGalleryIds(items, idx, pageStates.keys, GALLERY_BITMAP_KEEP_RADIUS).forEach { evictId ->
+            if (evictId !in inFlightPages) {
+                pageStates.remove(evictId)
+            }
+        }
+        collectEvictableGalleryIds(items, idx, rawBytesMap.keys, GALLERY_BYTES_KEEP_RADIUS).forEach { evictId ->
+            if (evictId !in inFlightBytes && evictId !in inFlightPages) {
+                rawBytesMap.remove(evictId)
+            }
+        }
         listOf(idx - 1, idx + 1).filter { it in items.indices }.forEach { neighborIdx ->
             val neighbor = items[neighborIdx]
-            if (pageStates[neighbor.id] == null) {
+            if (pageStates[neighbor.id] == null && neighbor.id !in inFlightPages) {
                 launch { loadPage(neighbor) }
             }
         }
@@ -471,7 +505,13 @@ fun ImageGalleryDialog(
         }
     }
 
-    val dismissThresholdPx = with(density) { 120.dp.toPx() }
+    val dismissThresholdPx = remember(density) { with(density) { 120.dp.toPx() } }
+    val topChromeBrush = remember {
+        Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent))
+    }
+    val bottomChromeBrush = remember {
+        Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)))
+    }
     val backdropAlpha = if (dismissDragY > 0f) (1f - dismissDragY / (dismissThresholdPx * 3f)).coerceIn(0.25f, 1f) else 1f
     val dismissScale = if (dismissDragY > 0f) (1f - dismissDragY / (dismissThresholdPx * 11f)).coerceIn(0.86f, 1f) else 1f
 
@@ -532,11 +572,7 @@ fun ImageGalleryDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent),
-                            ),
-                        )
+                        .background(topChromeBrush)
                         .statusBarsPadding()
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -605,11 +641,7 @@ fun ImageGalleryDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
-                            ),
-                        )
+                        .background(bottomChromeBrush)
                         .navigationBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,

@@ -1,5 +1,6 @@
 package ai.pebble.android.ui.chat
 
+import androidx.compose.runtime.Immutable
 import ai.pebble.android.data.ChatMessage
 import ai.pebble.android.data.MessageMedia
 import ai.pebble.android.data.PendingAttachment
@@ -10,6 +11,7 @@ enum class ImageGallerySourceKind {
     COMPOSER_STAGED,
 }
 
+@Immutable
 data class ImageGalleryItem(
     val id: String,
     val sourceKind: ImageGallerySourceKind,
@@ -39,12 +41,14 @@ data class ImageGalleryItem(
     }
 }
 
+@Immutable
 data class ImageGalleryPresentation(
     val items: List<ImageGalleryItem>,
     val initialIndex: Int,
     val onForwardMessage: ((String) -> Unit)? = null,
 )
 
+@Immutable
 data class ExtractedMarkdownImage(
     val url: String,
     val alt: String,
@@ -53,6 +57,31 @@ data class ExtractedMarkdownImage(
 internal const val GALLERY_MIN_ZOOM = 1f
 internal const val GALLERY_MAX_ZOOM = 5f
 internal const val GALLERY_DOUBLE_TAP_ZOOM = 2.5f
+internal const val GALLERY_BITMAP_KEEP_RADIUS = 2
+internal const val GALLERY_BYTES_KEEP_RADIUS = 3
+
+internal fun collectEvictableGalleryIds(
+    items: List<ImageGalleryItem>,
+    currentIndex: Int,
+    existingIds: Set<String>,
+    keepRadius: Int,
+): List<String> {
+    if (existingIds.isEmpty()) return emptyList()
+    if (items.isEmpty()) return existingIds.toList()
+    val safeIdx = currentIndex.coerceIn(0, items.lastIndex)
+    val radius = keepRadius.coerceAtLeast(0)
+    val start = (safeIdx - radius).coerceAtLeast(0)
+    val end = (safeIdx + radius).coerceAtMost(items.lastIndex)
+    val keep = HashSet<String>((end - start + 1) * 2)
+    for (i in start..end) {
+        keep.add(items[i].id)
+    }
+    val evict = ArrayList<String>()
+    for (id in existingIds) {
+        if (id !in keep) evict.add(id)
+    }
+    return evict
+}
 
 internal fun isSafeMarkdownImageUrl(raw: String): Boolean {
     val trimmed = raw.trim()
@@ -75,62 +104,99 @@ internal fun deriveImageFileName(url: String?, name: String?, fallback: String =
     return fallback
 }
 
+private fun findBacktickRun(text: String, fromIndex: Int, endExclusive: Int, runLen: Int): Int {
+    var pos = fromIndex
+    while (pos <= endExclusive - runLen) {
+        val hit = text.indexOf('`', pos)
+        if (hit < 0 || hit > endExclusive - runLen) return -1
+        var matched = true
+        for (j in 1 until runLen) {
+            if (text[hit + j] != '`') {
+                matched = false
+                pos = hit + j + 1
+                break
+            }
+        }
+        if (matched) return hit
+    }
+    return -1
+}
+
+private fun isRangeBlank(text: String, start: Int, endExclusive: Int): Boolean {
+    for (i in start until endExclusive) {
+        if (!text[i].isWhitespace()) return false
+    }
+    return true
+}
+
 internal fun extractMarkdownImages(text: String): List<ExtractedMarkdownImage> {
     if (text.isEmpty() || !text.contains("![")) return emptyList()
     val out = ArrayList<ExtractedMarkdownImage>()
-    val lines = text.split('\n')
+    val totalLen = text.length
+    var lineStart = 0
     var inFence = false
     var fenceChar = '`'
     var fenceLen = 0
 
-    for (rawLine in lines) {
-        val line = rawLine.trimEnd('\r')
-        val trimmed = line.trimStart(' ', '\t')
+    while (lineStart <= totalLen) {
+        val nlIdx = text.indexOf('\n', lineStart)
+        val rawLineEnd = if (nlIdx >= 0) nlIdx else totalLen
+        var lineEnd = rawLineEnd
+        while (lineEnd > lineStart && text[lineEnd - 1] == '\r') lineEnd--
+
+        var trimStart = lineStart
+        while (trimStart < lineEnd && (text[trimStart] == ' ' || text[trimStart] == '\t')) trimStart++
+
         if (!inFence) {
-            if (trimmed.isNotEmpty() && (trimmed[0] == '`' || trimmed[0] == '~')) {
-                val fc = trimmed[0]
-                var count = 0
-                while (count < trimmed.length && trimmed[count] == fc) count++
-                if (count >= 3) {
-                    inFence = true
-                    fenceChar = fc
-                    fenceLen = count
-                    continue
+            if (trimStart < lineEnd) {
+                val fc = text[trimStart]
+                if (fc == '`' || fc == '~') {
+                    var count = 0
+                    while (trimStart + count < lineEnd && text[trimStart + count] == fc) count++
+                    if (count >= 3) {
+                        inFence = true
+                        fenceChar = fc
+                        fenceLen = count
+                        if (nlIdx < 0) break
+                        lineStart = nlIdx + 1
+                        continue
+                    }
                 }
             }
         } else {
             var count = 0
-            while (count < trimmed.length && trimmed[count] == fenceChar) count++
-            if (count >= fenceLen && trimmed.substring(count).isBlank()) {
+            while (trimStart + count < lineEnd && text[trimStart + count] == fenceChar) count++
+            if (count >= fenceLen && isRangeBlank(text, trimStart + count, lineEnd)) {
                 inFence = false
             }
+            if (nlIdx < 0) break
+            lineStart = nlIdx + 1
             continue
         }
 
-        var i = 0
-        val n = line.length
-        while (i < n) {
-            if (line[i] == '`') {
+        var i = lineStart
+        while (i < lineEnd) {
+            val ch = text[i]
+            if (ch == '`') {
                 var ticks = 0
-                while (i + ticks < n && line[i + ticks] == '`') ticks++
-                val marker = "`".repeat(ticks)
-                val end = line.indexOf(marker, i + ticks)
+                while (i + ticks < lineEnd && text[i + ticks] == '`') ticks++
+                val end = findBacktickRun(text, i + ticks, lineEnd, ticks)
                 i = if (end != -1) end + ticks else i + ticks
                 continue
             }
-            if (line[i] == '!' && i + 1 < n && line[i + 1] == '[') {
-                val closeB = line.indexOf(']', i + 2)
-                if (closeB != -1 && closeB + 1 < n && line[closeB + 1] == '(') {
+            if (ch == '!' && i + 1 < lineEnd && text[i + 1] == '[') {
+                val closeB = text.indexOf(']', i + 2)
+                if (closeB != -1 && closeB < lineEnd && closeB + 1 < lineEnd && text[closeB + 1] == '(') {
                     var depth = 0
                     var closeP = -1
                     var k = closeB + 1
-                    while (k < n) {
-                        if (line[k] == '\\' && k + 1 < n) {
+                    while (k < lineEnd) {
+                        if (text[k] == '\\' && k + 1 < lineEnd) {
                             k += 2
                             continue
                         }
-                        if (line[k] == '(') depth++
-                        else if (line[k] == ')') {
+                        if (text[k] == '(') depth++
+                        else if (text[k] == ')') {
                             depth--
                             if (depth == 0) {
                                 closeP = k
@@ -140,8 +206,8 @@ internal fun extractMarkdownImages(text: String): List<ExtractedMarkdownImage> {
                         k++
                     }
                     if (closeP != -1) {
-                        val alt = line.substring(i + 2, closeB).trim()
-                        var rawTarget = line.substring(closeB + 2, closeP).trim()
+                        val alt = text.substring(i + 2, closeB).trim()
+                        var rawTarget = text.substring(closeB + 2, closeP).trim()
                         val titleSpace = rawTarget.indexOf(" \"").takeIf { it >= 0 } ?: rawTarget.indexOf(" '")
                         if (titleSpace >= 0) {
                             rawTarget = rawTarget.substring(0, titleSpace).trim()
@@ -159,6 +225,8 @@ internal fun extractMarkdownImages(text: String): List<ExtractedMarkdownImage> {
             }
             i++
         }
+        if (nlIdx < 0) break
+        lineStart = nlIdx + 1
     }
     return out
 }
