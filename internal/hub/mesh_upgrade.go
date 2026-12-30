@@ -14,6 +14,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/paths"
 
 	"bot-hub/internal/config"
+	"bot-hub/internal/protocol"
 )
 
 const meshUpgradeStatusCacheTTL = 2 * time.Second
@@ -42,6 +43,13 @@ func (h *Hub) ensureMeshUpgradeReady() (*upgrade.Migrator, *upgrade.PeerCardStor
 		_, _ = m.Run(h.meshConfigPath(), nil)
 		h.meshMigrator = m
 		h.peerCardStore, h.meshUpgradeErr = upgrade.NewPeerCardStore(stateDir)
+		if h.peerCardStore != nil {
+			for _, card := range h.peerCardStore.List() {
+				if pid, parseErr := mesh.ParsePeerID(card.PeerID); parseErr == nil && !pid.IsZero() && len(card.Capabilities) > 0 {
+					h.recordMeshPeerCardCapabilities(pid, card.Capabilities)
+				}
+			}
+		}
 	})
 	return h.meshMigrator, h.peerCardStore, h.meshUpgradeErr
 }
@@ -80,12 +88,14 @@ func (h *Hub) buildLocalPeerCard() *upgrade.PeerCard {
 		}
 	}
 	opts := upgrade.PeerCardBuildOptions{
-		DeviceName:  hostname,
-		CardSeq:     1,
-		ListenPort:  port,
-		Endpoints:   st.ListenAddrs,
-		TailcatAddr: st.TailcatAddr,
-		RelayAddr:   st.RelayAddr,
+		DeviceName:      hostname,
+		CardSeq:         1,
+		ProtocolVersion: protocol.CurrentProtocol,
+		Capabilities:    h.LocalNodeCapabilities(),
+		ListenPort:      port,
+		Endpoints:       st.ListenAddrs,
+		TailcatAddr:     st.TailcatAddr,
+		RelayAddr:       st.RelayAddr,
 	}
 	var (
 		card upgrade.PeerCard
@@ -191,6 +201,9 @@ func (h *Hub) ApplyPeerCard(card upgrade.PeerCard) (updated bool, canonicalURL s
 	}
 
 	if pid, parseErr := mesh.ParsePeerID(card.PeerID); parseErr == nil {
+		if len(card.Capabilities) > 0 {
+			h.recordMeshPeerCardCapabilities(pid, card.Capabilities)
+		}
 		if mn := h.MeshNode(); mn != nil && pid != mn.PeerID() && len(card.Endpoints) > 0 {
 			mn.AddPeer(pid, card.Endpoints...)
 		}

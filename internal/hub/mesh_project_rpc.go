@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/worktree"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -35,14 +36,15 @@ type MeshProjectRPCRequest struct {
 }
 
 type meshProjectRPCServer struct {
-	hub    *Hub
-	mu     sync.Mutex
-	node   *mesh.Node
-	closed bool
+	hub      *Hub
+	wtLocker *worktree.Locker
+	mu       sync.Mutex
+	node     *mesh.Node
+	closed   bool
 }
 
 func newMeshProjectRPCServer(h *Hub) *meshProjectRPCServer {
-	return &meshProjectRPCServer{hub: h}
+	return &meshProjectRPCServer{hub: h, wtLocker: worktree.NewLocker()}
 }
 
 func (s *meshProjectRPCServer) AttachToNode(n *mesh.Node) {
@@ -223,6 +225,37 @@ func (s *meshProjectRPCServer) handleStream(ctx context.Context, peer mesh.PeerI
 		res = s.rpcWorkspaceGrantOnce(peer, req.Args)
 	case "workspace_revoke_task":
 		res = s.rpcWorkspaceRevokeTask(req.Args)
+	case "node_capabilities":
+		res = meshJSONRPCResult(map[string]any{
+			"capabilities":    s.hub.LocalNodeCapabilities(),
+			"protocolVersion": protocol.CurrentProtocol,
+			"version":         protocol.AppVersion,
+		})
+	case "worktree_prepare", "worktree_checkpoint", "worktree_diff", "worktree_land", "worktree_rollback", "worktree_remove", "worktree_ensure_target", "worktree_cleanup_target", "worktree_list":
+		if err := s.authorizePeerPerm(node.PermAgent); err != nil {
+			writeResp(node.Result{OK: false, Error: err.Error()})
+			return
+		}
+		switch action {
+		case "worktree_prepare":
+			res = s.rpcWorktreePrepare(execCtx, peer, req.Args)
+		case "worktree_checkpoint":
+			res = s.rpcWorktreeCheckpoint(execCtx, peer, req.Args)
+		case "worktree_diff":
+			res = s.rpcWorktreeDiff(execCtx, peer, req.Args)
+		case "worktree_land":
+			res = s.rpcWorktreeLand(execCtx, peer, req.Args)
+		case "worktree_rollback":
+			res = s.rpcWorktreeRollback(execCtx, peer, req.Args)
+		case "worktree_remove":
+			res = s.rpcWorktreeRemove(execCtx, peer, req.Args)
+		case "worktree_ensure_target":
+			res = s.rpcWorktreeEnsureTarget(execCtx, peer, req.Args)
+		case "worktree_cleanup_target":
+			res = s.rpcWorktreeCleanupTarget(execCtx, peer, req.Args)
+		case "worktree_list":
+			res = s.rpcWorktreeList(execCtx, peer, req.Args)
+		}
 	default:
 		res = node.Result{OK: false, Error: fmt.Sprintf("unsupported mesh project rpc action %q", req.Action)}
 	}

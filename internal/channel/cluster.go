@@ -72,6 +72,7 @@ type clusterHostView struct {
 	RestrictWorkspaces  bool                    `json:"restrictWorkspaces"`
 	Permissions         *[]string               `json:"permissions,omitempty"`
 	MaxPermissionMode   string                  `json:"maxPermissionMode,omitempty"`
+	Capabilities        []string                `json:"capabilities,omitempty"`
 	ActiveBots          []clusterBotBadge       `json:"activeBots,omitempty"`
 }
 type clusterBotBadge struct {
@@ -424,6 +425,7 @@ type peerProbeResult struct {
 	permissions        []string
 	permsKnown         bool
 	maxPermissionMode  string
+	capabilities       []string
 }
 
 func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPeerConfig) peerProbeResult {
@@ -485,6 +487,7 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			RestrictWorkspaces  bool                    `json:"restrictWorkspaces"`
 			Permissions         *[]string               `json:"permissions"`
 			MaxPermissionMode   string                  `json:"maxPermissionMode"`
+			Capabilities        []string                `json:"capabilities"`
 		} `json:"hosts"`
 		Peers []struct {
 			ID                string   `json:"id"`
@@ -500,6 +503,7 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			InstalledBins      []string `json:"installedBins"`
 			RestrictWorkspaces bool     `json:"restrictWorkspaces"`
 			MaxPermissionMode  string   `json:"maxPermissionMode"`
+			Capabilities       []string `json:"capabilities"`
 		} `json:"peers"`
 		Mesh struct {
 			Enabled     bool     `json:"enabled"`
@@ -587,6 +591,9 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			if strings.TrimSpace(h.MaxPermissionMode) != "" {
 				res.maxPermissionMode = strings.TrimSpace(h.MaxPermissionMode)
 			}
+			if len(h.Capabilities) > 0 {
+				res.capabilities = protocol.NormalizeCapabilities(h.Capabilities)
+			}
 		}
 	}
 	for _, peer := range payload.Peers {
@@ -628,6 +635,9 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 		}
 		if res.maxPermissionMode == "" && strings.TrimSpace(peer.MaxPermissionMode) != "" {
 			res.maxPermissionMode = strings.TrimSpace(peer.MaxPermissionMode)
+		}
+		if len(res.capabilities) == 0 && len(peer.Capabilities) > 0 {
+			res.capabilities = protocol.NormalizeCapabilities(peer.Capabilities)
 		}
 	}
 	if !res.activeHostOnline && activeID != "" && activeID == p.ID && role == cluster.RoleActive {
@@ -693,7 +703,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 	var recoveredPeers []config.SyncPeerConfig
 	for i, p := range filtered {
 		pr := probeResults[i]
-		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, ArtifactRelaySupported: pr.artifactRelaySupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...), RestrictWorkspaces: pr.restrictWorkspaces, Permissions: pr.permissions, PermsKnown: pr.permsKnown, MaxPermissionMode: pr.maxPermissionMode}
+		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, ArtifactRelaySupported: pr.artifactRelaySupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...), RestrictWorkspaces: pr.restrictWorkspaces, Permissions: pr.permissions, PermsKnown: pr.permsKnown, MaxPermissionMode: pr.maxPermissionMode, Capabilities: append([]string(nil), pr.capabilities...)}
 		if pr.online {
 			obs.LastSeenAt = now
 			compat := protocol.EvaluatePeerCompat(pr.version, pr.minPeerVersion, selfVersion, protocol.MinPeerVersion)
@@ -727,6 +737,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 				obs.Permissions = append([]string{}, prev.Permissions...)
 			}
 			obs.MaxPermissionMode = prev.MaxPermissionMode
+			obs.Capabilities = append([]string(nil), prev.Capabilities...)
 		}
 		nextObs[p.ID] = obs
 		if prev, hadPrev := prevObs[p.ID]; hadPrev && !prev.Online && obs.Online && !obs.Incompatible {
@@ -780,6 +791,8 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			s.hub.SetDeviceMeshCapability(p.ID, execplane.PeerCapability{
 				PeerID:           p.ID,
 				Name:             peerName,
+				Version:          obs.Version,
+				ProtocolVersion:  obs.ProtocolVersion,
 				IsLocal:          false,
 				Online:           obs.Online,
 				PriorityTier:     tier,
@@ -798,6 +811,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 				Permissions:      obs.Permissions,
 				PermsKnown:       obs.PermsKnown,
 				MaxPermissionMode: obs.MaxPermissionMode,
+				Capabilities:      append([]string(nil), obs.Capabilities...),
 			})
 		}
 	}
@@ -1174,6 +1188,10 @@ func (s *HTTPServer) collectClusterStatusFastState(rt *cluster.FleetRuntime) clu
 		sh.writeInt(len(obs.Harnesses))
 		sh.writeInt(len(obs.InstalledBins))
 		sh.writeInt(len(obs.Workspaces))
+		sh.writeInt(len(obs.Capabilities))
+		for _, capName := range obs.Capabilities {
+			sh.writeString(capName)
+		}
 	}
 	s.fleetObsMu.Unlock()
 	sh.writeString(f.schedSnap.UpdatedAt)
@@ -1442,6 +1460,10 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 			selfPermsPtr = nil
 		}
 	}
+	selfCaps := append([]string(nil), slow.localCap.Capabilities...)
+	if len(selfCaps) == 0 && s.hub != nil {
+		selfCaps = s.hub.LocalNodeCapabilities()
+	}
 	hosts := make([]clusterHostView, 0, 1+len(f.configuredPeers))
 	hosts = append(hosts, clusterHostView{
 		HostID:              f.selfHostID,
@@ -1474,6 +1496,7 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 		RestrictWorkspaces:  selfRestrictWS,
 		Permissions:         selfPermsPtr,
 		MaxPermissionMode:   selfMaxPerm,
+		Capabilities:        selfCaps,
 		ActiveBots:          slow.botsByDevice[f.selfHostID],
 	})
 	peerIDs := make(map[string]bool, len(f.configuredPeers))
@@ -1541,6 +1564,7 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 			RestrictWorkspaces:  obs.RestrictWorkspaces,
 			Permissions:         peerPermsPtr,
 			MaxPermissionMode:   obs.MaxPermissionMode,
+			Capabilities:        append([]string(nil), obs.Capabilities...),
 			ActiveBots:          slow.botsByDevice["host:"+p.ID],
 		})
 	}

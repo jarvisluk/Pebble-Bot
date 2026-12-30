@@ -259,6 +259,7 @@ type PeerObservation struct {
 	Permissions         []string        `json:"permissions,omitempty"`
 	PermsKnown          bool            `json:"permsKnown,omitempty"`
 	MaxPermissionMode   string          `json:"maxPermissionMode,omitempty"`
+	Capabilities        []string        `json:"capabilities,omitempty"`
 	LastSeenAt          time.Time       `json:"lastSeenAt"`
 }
 type PeerWorkspace struct {

@@ -101,6 +101,9 @@ func isRemoteAgentTask(kind, deviceID string) bool {
 	return id != "" && !strings.EqualFold(id, "local")
 }
 func (h *Hub) validateRemoteAgentNode(deviceID string) (node.NodeInfo, error) {
+	return h.validateRemoteAgentNodeWithContext(nil, deviceID)
+}
+func (h *Hub) validateRemoteAgentNodeWithContext(ctx context.Context, deviceID string) (node.NodeInfo, error) {
 	id := strings.TrimSpace(deviceID)
 	if id == "" || strings.EqualFold(id, "local") {
 		return node.NodeInfo{}, nil
@@ -121,10 +124,80 @@ func (h *Hub) validateRemoteAgentNode(deviceID string) (node.NodeInfo, error) {
 					if !slices.Contains(info.Permissions, node.PermAgent) {
 						return node.NodeInfo{}, fmt.Errorf("remote device %q does not have %q permission enabled", id, node.PermLabel(node.PermAgent))
 					}
+					_, _, meshCaps, _ := h.lookupMeshPeerCapabilitySnapshot(id, peerID)
+					if len(meshCaps) > 0 {
+						merged := make([]string, 0, len(info.Capabilities)+len(meshCaps))
+						merged = append(merged, info.Capabilities...)
+						merged = append(merged, meshCaps...)
+						info.Capabilities = protocol.NormalizeCapabilities(merged)
+					}
 					return info, nil
 				}
 			}
-			return node.NodeInfo{ID: id, Name: id, Connected: true, Transport: "mesh", PriorityTier: protocol.PeerPriorityStandard, Permissions: []string{node.PermAgent, node.PermExec, node.PermFiles}, MeshPeerID: peerID.String()}, nil
+			capRec, hasCap, caps, _ := h.lookupMeshPeerCapabilitySnapshot(id, peerID)
+			if len(caps) == 0 && ctx != nil {
+				if probed := h.probeMeshPeerCapabilitiesIfNeeded(ctx, id, peerID); len(probed) > 0 {
+					caps = probed
+				}
+			}
+			tier := protocol.PeerPriorityStandard
+			weight := protocol.DefaultWeightStandard
+			name := id
+			perms := []string{node.PermAgent, node.PermExec, node.PermFiles}
+			var workspaces []node.NodeWorkspace
+			var restrictWS bool
+			var maxPerm, ver string
+			var protoVer int
+			if hasCap {
+				tier = capRec.EffectiveTier()
+				weight = capRec.EffectiveWeight()
+				if tier == protocol.PeerPriorityClientOnly {
+					return node.NodeInfo{}, fmt.Errorf("remote device %q has priorityTier %q and cannot run agent tasks", id, protocol.PeerPriorityClientOnly)
+				}
+				if capRec.PermsKnown {
+					perms = append([]string(nil), capRec.Permissions...)
+					if !slices.Contains(perms, node.PermAgent) {
+						return node.NodeInfo{}, fmt.Errorf("remote device %q does not have %q permission enabled", id, node.PermLabel(node.PermAgent))
+					}
+				}
+				if n := strings.TrimSpace(capRec.Name); n != "" {
+					name = n
+				}
+				restrictWS = capRec.RestrictWorkspaces
+				maxPerm = strings.TrimSpace(capRec.MaxPermissionMode)
+				ver = strings.TrimSpace(capRec.Version)
+				protoVer = capRec.ProtocolVersion
+				if len(capRec.Workspaces) > 0 {
+					workspaces = make([]node.NodeWorkspace, 0, len(capRec.Workspaces))
+					for _, ws := range capRec.Workspaces {
+						syncEnabled := ws.SyncEnabled
+						workspaces = append(workspaces, node.NodeWorkspace{
+							ID:          ws.ID,
+							Name:        ws.Name,
+							Path:        ws.Path,
+							IsGit:       ws.IsGit,
+							ProjectID:   ws.ProjectID,
+							SyncEnabled: &syncEnabled,
+						})
+					}
+				}
+			}
+			return node.NodeInfo{
+				ID:                 id,
+				Name:               name,
+				Connected:          true,
+				Transport:          "mesh",
+				PriorityTier:       tier,
+				PriorityWeight:     weight,
+				Permissions:        perms,
+				ProtocolVersion:    protoVer,
+				Capabilities:       caps,
+				Version:            ver,
+				Workspaces:         workspaces,
+				RestrictWorkspaces: restrictWS,
+				MaxPermissionMode:  maxPerm,
+				MeshPeerID:         peerID.String(),
+			}, nil
 		}
 	}
 	if h.nodes == nil {
@@ -436,7 +509,7 @@ type remoteTaskEnvPayload struct {
 	setupCommand     string
 }
 
-func (h *Hub) prepareRemoteTaskEnvAndSetup(task *state.BotTask, bot config.BotConfig, req TaskSpawnRequest, brainNodeID string, nodeInfo node.NodeInfo, isMeshExec bool) remoteTaskEnvPayload {
+func (h *Hub) prepareRemoteTaskEnvAndSetup(task *state.BotTask, bot config.BotConfig, req TaskSpawnRequest, brainNodeID string, nodeInfo node.NodeInfo) remoteTaskEnvPayload {
 	var out remoteTaskEnvPayload
 	if h == nil || task == nil {
 		return out
@@ -491,20 +564,17 @@ func (h *Hub) prepareRemoteTaskEnvAndSetup(task *state.BotTask, bot config.BotCo
 
 	setupCmd := firstNonEmptyTrimmed(req.RuntimeSetupCommand, bot.SetupCommand)
 
-	// Check known WS capabilities before dispatching.
-	// Never transmit secrets to a WS node that explicitly lacks CapNodeRemoteEnv.
-	knownCaps := len(nodeInfo.Capabilities) > 0
-	if !isMeshExec || knownCaps {
-		if len(filteredUserEnv) > 0 && !nodeInfo.HasCapability(protocol.CapNodeRemoteEnv) {
-			h.emitTaskNotice(task.ID, task.BotID, protocol.NoticeRemoteNodeEnvUnsupported, fmt.Sprintf("Remote node %q does not support remote environment variable injection; upgrade the node to enable it.", brainNodeID), map[string]any{"nodeId": brainNodeID})
-			clear(filteredUserEnv)
-			filteredUserEnv = nil
-			sensitiveKeys = nil
-		}
-		if setupCmd != "" && !nodeInfo.HasCapability(protocol.CapNodeRemoteSetup) {
-			h.emitTaskNotice(task.ID, task.BotID, protocol.NoticeRemoteSetupSkippedUnsupported, fmt.Sprintf("Remote node %q does not support remote setup commands; upgrade the node to enable it.", brainNodeID), map[string]any{"nodeId": brainNodeID})
-			setupCmd = ""
-		}
+	// Enforce unified capability checks across both WS nodes and Mesh peers.
+	// Never transmit secrets to a remote node that lacks CapNodeRemoteEnv.
+	if len(filteredUserEnv) > 0 && !nodeInfo.HasCapability(protocol.CapNodeRemoteEnv) {
+		h.emitTaskNotice(task.ID, task.BotID, protocol.NoticeRemoteNodeEnvUnsupported, fmt.Sprintf("Remote node %q does not support remote environment variable injection; upgrade the node to enable it.", brainNodeID), map[string]any{"nodeId": brainNodeID})
+		clear(filteredUserEnv)
+		filteredUserEnv = nil
+		sensitiveKeys = nil
+	}
+	if setupCmd != "" && !nodeInfo.HasCapability(protocol.CapNodeRemoteSetup) {
+		h.emitTaskNotice(task.ID, task.BotID, protocol.NoticeRemoteSetupSkippedUnsupported, fmt.Sprintf("Remote node %q does not support remote setup commands; upgrade the node to enable it.", brainNodeID), map[string]any{"nodeId": brainNodeID})
+		setupCmd = ""
 	}
 
 	out.userEnv = filteredUserEnv
@@ -520,14 +590,13 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 	if hasPlacement && !placementRec.Decision.BrainIsLocal && strings.TrimSpace(placementRec.Decision.BrainPeerID) != "" {
 		brainNodeID = strings.TrimSpace(placementRec.Decision.BrainPeerID)
 	}
-	nodeInfo, err := h.validateRemoteAgentNode(brainNodeID)
+	nodeInfo, err := h.validateRemoteAgentNodeWithContext(ctx, brainNodeID)
 	if err != nil {
 		return nil, remoteTaskReceiptMeta{}, err
 	}
 	bridge, existed := h.getOrCreateRemoteBridge(task.ID, brainNodeID, bot, permMode, dispatchSeq)
 	remoteExec := h.remoteExecutorForExecution(brainNodeID)
-	_, isMeshExec := remoteExec.(*execplane.MeshRemoteExecutor)
-	envPayload := h.prepareRemoteTaskEnvAndSetup(task, bot, req, brainNodeID, nodeInfo, isMeshExec)
+	envPayload := h.prepareRemoteTaskEnvAndSetup(task, bot, req, brainNodeID, nodeInfo)
 	defer clear(envPayload.userEnv)
 	if !existed || !bridge.hasStartedOnNode() {
 		if tracker, ok := remoteExec.(meshRemoteTaskTracker); ok {
@@ -652,6 +721,9 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 			h.emitTaskNotice(task.ID, task.BotID, code, redactedMsg, details)
 		},
 		OnRemoteCaps: func(caps []string) {
+			if peerID, ok := h.ResolveDeviceMeshPeer(brainNodeID); ok && !peerID.IsZero() && len(caps) > 0 {
+				h.recordMeshObservedCapabilities(peerID, caps, false)
+			}
 			if sentUserEnv && !slices.Contains(caps, protocol.CapNodeRemoteEnv) {
 				h.emitTaskNotice(task.ID, task.BotID, protocol.NoticeRemoteNodeEnvUnsupported, fmt.Sprintf("Remote node %q did not confirm remote environment variable support; upgrade the node to enable it.", brainNodeID), map[string]any{"nodeId": brainNodeID})
 			}
