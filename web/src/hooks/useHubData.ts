@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'; import type React from 'react'; import type { ActiveDesktopTarget, BotDetail, BotStatus, BotTask, BotTaskEvent, ChatMessage, DesktopTarget, NodeInfo, PendingApproval, PendingQuestion, PendingSecretRequest, Ripple, ServerInfo, SettingsData, TakeoverRequest } from '../types'; import { api, fetchBootstrap, fetchBotMessages, fetchBotRipples, fetchBotTasks, fetchNodes, isUnsupportedCapabilityError, type BootstrapResp } from '../lib/api'; import { areMessageListsEquivalent, chatHistoryCache, mergeCachedWithInMemory, resolveWebCacheScope, writeCachedBotsSnapshot } from '../lib/chatCache'; import { chatOutboxStore } from '../lib/chatOutbox'; import { findFallbackMatchedLocalIndices, isSyntheticLocalMessage, mergeFetchedMessages, normalizedLocalClientMsgId } from '../lib/hubSync'; import { clearLiveTurn, hydrateLiveTurnsFromBots } from '../lib/liveTurn'; import { liveTurnStore } from '../lib/liveTurnStore'; import { isAgentReplyShadowedByAssistant, pickLastPreviewMessage } from '../lib/messagePreview'; import type { BotStageState } from '../lib/stageTabs';
+import { useCallback, useEffect, useRef, useState } from 'react'; import type React from 'react'; import type { ActiveDesktopTarget, BotDetail, BotStatus, BotTask, BotTaskEvent, ChatMessage, DesktopTarget, NodeInfo, PendingApproval, PendingQuestion, PendingSecretRequest, Ripple, ServerInfo, SettingsData, TakeoverRequest } from '../types'; import { api, fetchBootstrap, fetchBotMessages, fetchBotMessagesPage, fetchBotRipples, fetchBotTasks, fetchNodes, isUnsupportedCapabilityError, type BootstrapResp } from '../lib/api'; import { areMessageListsEquivalent, chatHistoryCache, mergeCachedWithInMemory, resolveWebCacheScope, writeCachedBotsSnapshot } from '../lib/chatCache'; import { chatOutboxStore } from '../lib/chatOutbox'; import { appendNewerMessages, DEFAULT_AROUND_AFTER, DEFAULT_AROUND_BEFORE, DEFAULT_PAGE_LIMIT, firstDurableMessageId, INITIAL_PAGINATION_STATE, lastDurableMessageId, prependOlderMessages, resolvePaginationFromAround, resolvePaginationFromLatest, type BotPaginationState } from '../lib/chatPagination'; import { areBotReadStatesEqual, readStateFromBotStatus, type BotReadCursorState } from '../lib/chatReadSync'; import { findFallbackMatchedLocalIndices, isSyntheticLocalMessage, mergeFetchedMessages, normalizedLocalClientMsgId } from '../lib/hubSync'; import { clearLiveTurn, hydrateLiveTurnsFromBots } from '../lib/liveTurn'; import { liveTurnStore } from '../lib/liveTurnStore'; import { isAgentReplyShadowedByAssistant, pickLastPreviewMessage } from '../lib/messagePreview'; import type { BotStageState } from '../lib/stageTabs';
 export interface UseHubDataOpts {
-  t: (k: string, vars?: Record<string, string | number>) => string; showToast: (msg: string) => void; botsRef?: React.MutableRefObject<BotStatus[]>; msgsMapRef?: React.MutableRefObject<Record<string, ChatMessage[]>>; lastMapRef?: React.MutableRefObject<Record<string, ChatMessage>>; tasksMapRef?: React.MutableRefObject<Record<string, BotTask[]>>; sseOnlineRef?: React.MutableRefObject<boolean>; sseGenRef?: React.MutableRefObject<number>; serverSupportsClientMsgIDEchoRef?: React.MutableRefObject<boolean>; activeBotIdRef: React.MutableRefObject<string | null>; activeBotDesktopTargetRef: React.MutableRefObject<string>; activeDeskTargetRef: React.MutableRefObject<ActiveDesktopTarget>; deskOpenRef?: React.MutableRefObject<boolean>; deskTargetRef?: React.MutableRefObject<string>; panelOpenRef: React.MutableRefObject<boolean>; panelDetailRef: React.MutableRefObject<BotDetail | null>; seenIdsRef: React.MutableRefObject<Set<string>>; modelsRef: React.MutableRefObject<Record<string, string[]>>; modelNamesRef: React.MutableRefObject<Record<string, Record<string, string>>>; modelsInFlightRef: React.MutableRefObject<Record<string, Promise<string[]> | undefined>>; setBots: React.Dispatch<React.SetStateAction<BotStatus[]>>;
-  setTasksMap: React.Dispatch<React.SetStateAction<Record<string, BotTask[]>>>; setTaskChunksMap?: React.Dispatch<React.SetStateAction<Record<string, string>>>; setTaskToolMap?: React.Dispatch<React.SetStateAction<Record<string, string>>>; setTaskEventSeqMap?: React.Dispatch<React.SetStateAction<Record<string, number>>>; setTaskLiveEventsMap?: React.Dispatch<React.SetStateAction<Record<string, BotTaskEvent[]>>>; setBotStages?: React.Dispatch<React.SetStateAction<Record<string, BotStageState>>>; setRipplesMap: React.Dispatch<React.SetStateAction<Record<string, Ripple[]>>>; setNodes: React.Dispatch<React.SetStateAction<NodeInfo[]>>; setActiveBotId: React.Dispatch<React.SetStateAction<string | null>>; setMsgsMap: React.Dispatch<React.SetStateAction<Record<string, ChatMessage[]>>>; setLastMap: React.Dispatch<React.SetStateAction<Record<string, ChatMessage>>>; setUnreadMap: React.Dispatch<React.SetStateAction<Record<string, number>>>; setToolMap: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  t: (k: string, vars?: Record<string, string | number>) => string; showToast: (msg: string) => void; botsRef?: React.MutableRefObject<BotStatus[]>; msgsMapRef?: React.MutableRefObject<Record<string, ChatMessage[]>>; lastMapRef?: React.MutableRefObject<Record<string, ChatMessage>>; tasksMapRef?: React.MutableRefObject<Record<string, BotTask[]>>; sseOnlineRef?: React.MutableRefObject<boolean>; sseGenRef?: React.MutableRefObject<number>; serverSupportsClientMsgIDEchoRef?: React.MutableRefObject<boolean>; serverSupportsPaginationRef?: React.MutableRefObject<boolean>; serverSupportsReadSyncRef?: React.MutableRefObject<boolean>; activeBotIdRef: React.MutableRefObject<string | null>; activeBotDesktopTargetRef: React.MutableRefObject<string>; activeDeskTargetRef: React.MutableRefObject<ActiveDesktopTarget>; deskOpenRef?: React.MutableRefObject<boolean>; deskTargetRef?: React.MutableRefObject<string>; panelOpenRef: React.MutableRefObject<boolean>; panelDetailRef: React.MutableRefObject<BotDetail | null>; seenIdsRef: React.MutableRefObject<Set<string>>; modelsRef: React.MutableRefObject<Record<string, string[]>>; modelNamesRef: React.MutableRefObject<Record<string, Record<string, string>>>; modelsInFlightRef: React.MutableRefObject<Record<string, Promise<string[]> | undefined>>; setBots: React.Dispatch<React.SetStateAction<BotStatus[]>>;
+  setTasksMap: React.Dispatch<React.SetStateAction<Record<string, BotTask[]>>>; setTaskChunksMap?: React.Dispatch<React.SetStateAction<Record<string, string>>>; setTaskToolMap?: React.Dispatch<React.SetStateAction<Record<string, string>>>; setTaskEventSeqMap?: React.Dispatch<React.SetStateAction<Record<string, number>>>; setTaskLiveEventsMap?: React.Dispatch<React.SetStateAction<Record<string, BotTaskEvent[]>>>; setBotStages?: React.Dispatch<React.SetStateAction<Record<string, BotStageState>>>; setRipplesMap: React.Dispatch<React.SetStateAction<Record<string, Ripple[]>>>; setNodes: React.Dispatch<React.SetStateAction<NodeInfo[]>>; setActiveBotId: React.Dispatch<React.SetStateAction<string | null>>; setMsgsMap: React.Dispatch<React.SetStateAction<Record<string, ChatMessage[]>>>; setLastMap: React.Dispatch<React.SetStateAction<Record<string, ChatMessage>>>; setUnreadMap: React.Dispatch<React.SetStateAction<Record<string, number>>>; setReadStateMap?: React.Dispatch<React.SetStateAction<Record<string, BotReadCursorState>>>; setToolMap: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   setSettings: React.Dispatch<React.SetStateAction<SettingsData | null>>; setModelsMap: React.Dispatch<React.SetStateAction<Record<string, string[]>>>; setModelNamesMap: React.Dispatch<React.SetStateAction<Record<string, Record<string, string>>>>; setTakeovers: React.Dispatch<React.SetStateAction<TakeoverRequest[]>>; setApprovals: React.Dispatch<React.SetStateAction<PendingApproval[]>>; setQuestions: React.Dispatch<React.SetStateAction<PendingQuestion[]>>; setSecrets: React.Dispatch<React.SetStateAction<PendingSecretRequest[]>>; setServerInfo: React.Dispatch<React.SetStateAction<ServerInfo | null>>; setActiveDeskTarget: React.Dispatch<React.SetStateAction<ActiveDesktopTarget>>; setDesktopTargets?: React.Dispatch<React.SetStateAction<DesktopTarget[]>>; setDeskTarget: React.Dispatch<React.SetStateAction<string>>; setPanelOpen: React.Dispatch<React.SetStateAction<boolean>>;
 }
 export interface BootstrapHydrationSnapshot {
@@ -17,7 +17,7 @@ export interface BootstrapHydrationSnapshot {
   eventCursor?: string;
 }
 export function useHubData(opts: UseHubDataOpts) {
-  const { t, showToast, botsRef, msgsMapRef, lastMapRef, tasksMapRef, sseOnlineRef, sseGenRef, serverSupportsClientMsgIDEchoRef, activeBotIdRef, activeBotDesktopTargetRef, activeDeskTargetRef, deskOpenRef, deskTargetRef, panelOpenRef, panelDetailRef, seenIdsRef, modelsRef, modelNamesRef, modelsInFlightRef, setBots, setTasksMap, setTaskChunksMap, setTaskToolMap, setTaskEventSeqMap, setTaskLiveEventsMap, setBotStages, setRipplesMap, setNodes, setActiveBotId, setMsgsMap, setLastMap, setUnreadMap, setToolMap, setSettings, setModelsMap, setModelNamesMap, setTakeovers, setApprovals, setQuestions, setSecrets, setServerInfo, setActiveDeskTarget, setDesktopTargets, setDeskTarget, setPanelOpen } = opts; const msgLoadSeqRef = useRef<Record<string, number>>({}); const [messageSyncSeqMap, setMessageSyncSeqMap] = useState<Record<string, number>>({}); const [loadingMessagesMap, setLoadingMessagesMap] = useState<Record<string, boolean>>({}); const previewLoadSeqRef = useRef<Record<string, number>>({}); const taskLoadSeqRef = useRef<Record<string, number>>({}); const rippleLoadSeqRef = useRef<Record<string, number>>({});
+  const { t, showToast, botsRef, msgsMapRef, lastMapRef, tasksMapRef, sseOnlineRef, sseGenRef, serverSupportsClientMsgIDEchoRef, serverSupportsPaginationRef, serverSupportsReadSyncRef, activeBotIdRef, activeBotDesktopTargetRef, activeDeskTargetRef, deskOpenRef, deskTargetRef, panelOpenRef, panelDetailRef, seenIdsRef, modelsRef, modelNamesRef, modelsInFlightRef, setBots, setTasksMap, setTaskChunksMap, setTaskToolMap, setTaskEventSeqMap, setTaskLiveEventsMap, setBotStages, setRipplesMap, setNodes, setActiveBotId, setMsgsMap, setLastMap, setUnreadMap, setReadStateMap, setToolMap, setSettings, setModelsMap, setModelNamesMap, setTakeovers, setApprovals, setQuestions, setSecrets, setServerInfo, setActiveDeskTarget, setDesktopTargets, setDeskTarget, setPanelOpen } = opts; const msgLoadSeqRef = useRef<Record<string, number>>({}); const [messageSyncSeqMap, setMessageSyncSeqMap] = useState<Record<string, number>>({}); const [loadingMessagesMap, setLoadingMessagesMap] = useState<Record<string, boolean>>({}); const [paginationMap, setPaginationMap] = useState<Record<string, BotPaginationState>>({}); const paginationMapRef = useRef<Record<string, BotPaginationState>>(paginationMap); paginationMapRef.current = paginationMap; const updatePagination = useCallback((botId: string, updater: (prev: BotPaginationState) => BotPaginationState) => { setPaginationMap((prev) => { const cur = prev[botId] || INITIAL_PAGINATION_STATE; const next = updater(cur); if (next === cur) return prev; const copy = { ...prev, [botId]: next }; paginationMapRef.current = copy; return copy; }); }, []); const previewLoadSeqRef = useRef<Record<string, number>>({}); const taskLoadSeqRef = useRef<Record<string, number>>({}); const rippleLoadSeqRef = useRef<Record<string, number>>({});
   const tasksInFlightRef = useRef<Map<string, Promise<void>>>(new Map()); const tasksFetchedAtRef = useRef<Map<string, number>>(new Map()); const ripplesInFlightRef = useRef<Map<string, Promise<void>>>(new Map()); const ripplesFetchedAtRef = useRef<Map<string, number>>(new Map()); const msgUpdateSeqRef = useRef(0); const msgUpdatedVerRef = useRef<Map<string, number>>(new Map()); const cacheScopeRef = useRef<string>(''); const hydratedBotsRef = useRef<Set<string>>(new Set()); const syncedBotsRef = useRef<Set<string>>(new Set()); const syncedTasksBotsRef = useRef<Set<string>>(new Set()); const syncedRipplesBotsRef = useRef<Set<string>>(new Set()); const etagMapRef = useRef<Map<string, string>>(new Map()); const persistTimersRef = useRef<Map<string, number>>(new Map()); const clearPersistTimer = useCallback((botId: string) => { const tId = persistTimersRef.current.get(botId); if (tId !== undefined) { window.clearTimeout(tId); persistTimersRef.current.delete(botId); } }, []);
   const clearAllPersistTimers = useCallback(() => { persistTimersRef.current.forEach((tId) => window.clearTimeout(tId)); persistTimersRef.current.clear(); }, []); useEffect(() => clearAllPersistTimers, [clearAllPersistTimers]); const invalidateSyncedBots = useCallback((clearEtags = false) => { syncedBotsRef.current.clear(); if (clearEtags) { etagMapRef.current.clear(); } syncedTasksBotsRef.current.clear(); syncedRipplesBotsRef.current.clear(); tasksFetchedAtRef.current.clear(); ripplesFetchedAtRef.current.clear(); }, []); const persistBotCacheImmediate = useCallback((botId: string, messages: ChatMessage[], etag: string) => { const scope = cacheScopeRef.current; if (!scope || !botId) return; clearPersistTimer(botId); void chatHistoryCache.writeBot(scope, botId, messages, etag); }, [clearPersistTimer]);
   const onBotMessagesMutated = useCallback((botId: string) => { if (!botId) return; etagMapRef.current.delete(botId); if (!hydratedBotsRef.current.has(botId)) return; const scope = cacheScopeRef.current; if (!scope) return; clearPersistTimer(botId); const timerId = window.setTimeout(() => { persistTimersRef.current.delete(botId); if (cacheScopeRef.current !== scope || !hydratedBotsRef.current.has(botId)) return; const latest = msgsMapRef?.current[botId]; if (!latest) return; void chatHistoryCache.writeBot(scope, botId, latest, etagMapRef.current.get(botId) || ''); }, 300); persistTimersRef.current.set(botId, timerId); }, [clearPersistTimer, msgsMapRef]);
@@ -58,7 +58,7 @@ export function useHubData(opts: UseHubDataOpts) {
   const markMessageUpdated = useCallback((msgId: string) => { if (!msgId) return; const ver = ++msgUpdateSeqRef.current; const map = msgUpdatedVerRef.current; map.delete(msgId); map.set(msgId, ver); if (map.size > 2000) { const oldest = map.keys().next().value; if (oldest) map.delete(oldest); } }, []); const collectUpdatedSince = useCallback((items: ChatMessage[], sinceVer: number): Set<string> | undefined => { if (msgUpdateSeqRef.current <= sinceVer || items.length === 0) return undefined; let updated: Set<string> | undefined; const map = msgUpdatedVerRef.current; for (const m of items) { if (m.id && (map.get(m.id) ?? 0) > sinceVer) { if (!updated) updated = new Set<string>(); updated.add(m.id); } } return updated; }, []);
   const loadMessages = useCallback(
     async (id: string, initial = false, opts?: { force?: boolean; }) => {
-      if (!id) return; await ensureBotHydratedFromCache(id); if (!opts?.force && sseOnlineRef?.current && syncedBotsRef.current.has(id) && hydratedBotsRef.current.has(id)) { return; } const seq = (msgLoadSeqRef.current[id] || 0) + 1; msgLoadSeqRef.current[id] = seq; const scopeAtStart = cacheScopeRef.current; const sseOnlineAtStart = Boolean(sseOnlineRef?.current); const sseGenAtStart = sseGenRef?.current ?? 0; const sentEtag = etagMapRef.current.get(id) || ''; const cachedForDelta = msgsMapRef?.current[id] || []; let sentAfterId = '';
+      if (!id) return; await ensureBotHydratedFromCache(id); if (!opts?.force && paginationMapRef.current[id]?.detached) { return; } if (!opts?.force && sseOnlineRef?.current && syncedBotsRef.current.has(id) && hydratedBotsRef.current.has(id)) { return; } const seq = (msgLoadSeqRef.current[id] || 0) + 1; msgLoadSeqRef.current[id] = seq; const scopeAtStart = cacheScopeRef.current; const sseOnlineAtStart = Boolean(sseOnlineRef?.current); const sseGenAtStart = sseGenRef?.current ?? 0; const sentEtag = opts?.force && paginationMapRef.current[id]?.detached ? '' : (etagMapRef.current.get(id) || ''); const cachedForDelta = msgsMapRef?.current[id] || []; let sentAfterId = '';
 if (sentEtag && hydratedBotsRef.current.has(id)) {
   for (let i = cachedForDelta.length - 1; i >= 0; i -= 1) {
     const candidate = cachedForDelta[i];
@@ -69,8 +69,8 @@ if (sentEtag && hydratedBotsRef.current.has(id)) {
   }
 } const fetchStartUpdateSeq = msgUpdateSeqRef.current; const preFetchIds = new Set<string>(); for (let i = 0; i < cachedForDelta.length; i += 1) { const mid = cachedForDelta[i]?.id; if (mid) preFetchIds.add(mid); } setLoadingMessagesMap((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
       try {
-        const res = await fetchBotMessages(id, { limit: 200, etag: sentEtag, afterId: sentAfterId }); if (msgLoadSeqRef.current[id] !== seq || cacheScopeRef.current !== scopeAtStart) return; const strictEcho = Boolean(serverSupportsClientMsgIDEchoRef?.current); if (res.notModified) { hydratedBotsRef.current.add(id); if (sseOnlineAtStart && sseOnlineRef?.current && (sseGenRef?.current ?? 0) === sseGenAtStart) { syncedBotsRef.current.add(id); } const curSnap = msgsMapRef?.current[id] || []; chatOutboxStore.reconcileBotDurableMessages(id, curSnap, { scope: scopeAtStart, serverSupportsClientMsgIDEcho: strictEcho }); const lastVisible = pickLastPreviewMessage(curSnap); if (lastVisible) { setLastMap((prev) => (prev[id] ? prev : { ...prev, [id]: lastVisible })); } setMessageSyncSeqMap((prev) => (prev[id] ? prev : { ...prev, [id]: 1 })); return; } const rawList = res.messages || []; const combineDelta = (base: ChatMessage[], incoming: ChatMessage[]) => { if (incoming.length === 0) return base; const incomingClientIds = new Set<string>(); for (const m of incoming) { if (!isSyntheticLocalMessage(m) && m.clientMsgId) incomingClientIds.add(m.clientMsgId); } const fallbackMatchedBase = findFallbackMatchedLocalIndices(base, incoming, { serverSupportsClientMsgIDEcho: strictEcho }); const seen = new Set<string>(); const out: ChatMessage[] = []; for (let i = 0; i < base.length; i += 1) { const m = base[i]; if (isSyntheticLocalMessage(m)) { const cid = normalizedLocalClientMsgId(m); if ((cid && incomingClientIds.has(cid)) || fallbackMatchedBase.has(i)) continue; } if (m.id) seen.add(m.id); out.push(m); } for (const m of incoming) { if (m.id && seen.has(m.id)) continue; if (m.id) seen.add(m.id); out.push(m); } return out.length > 200 ? out.slice(out.length - 200) : out; }; const list = res.delta ? combineDelta(msgsMapRef?.current[id] || [], rawList) : rawList; chatOutboxStore.reconcileBotDurableMessages(id, list, { scope: scopeAtStart, serverSupportsClientMsgIDEcho: strictEcho }); const pendingProtected = chatOutboxStore.getAcceptedPendingIds(id, scopeAtStart); const mergeOpts = { serverSupportsClientMsgIDEcho: strictEcho, protectedIds: pendingProtected.serverMsgIds, protectedClientMsgIds: pendingProtected.clientMsgIds }; let mergedResult: ChatMessage[] = list; let curListRef: ChatMessage[] | null = null; let hasConcurrentDurableChange = false;
-        setMsgsMap((prev) => { const curList = prev[id] || []; curListRef = curList; const updatedIds = collectUpdatedSince(curList, fetchStartUpdateSeq); const merged = mergeFetchedMessages(list, curList, preFetchIds, updatedIds, mergeOpts); mergedResult = merged; if (updatedIds && updatedIds.size > 0) { hasConcurrentDurableChange = true; } else if (merged.length > list.length) { for (let i = list.length; i < merged.length; i++) { if (!isSyntheticLocalMessage(merged[i])) { hasConcurrentDurableChange = true; break; } } } if (areMessageListsEquivalent(curList, merged)) { return prev; } return { ...prev, [id]: merged }; }); const curSnap = msgsMapRef?.current[id] || []; const mergedForPreview = curListRef !== null && curSnap === curListRef && msgUpdateSeqRef.current === fetchStartUpdateSeq ? mergedResult : (() => { const snapUpdatedIds = collectUpdatedSince(curSnap, fetchStartUpdateSeq); const nextMerged = mergeFetchedMessages(list, curSnap, preFetchIds, snapUpdatedIds, mergeOpts); if (snapUpdatedIds && snapUpdatedIds.size > 0) { hasConcurrentDurableChange = true; } else if (nextMerged.length > list.length) { for (let i = list.length; i < nextMerged.length; i++) { if (!isSyntheticLocalMessage(nextMerged[i])) { hasConcurrentDurableChange = true; break; } } } return nextMerged; })(); const effectiveEtag = hasConcurrentDurableChange ? '' : res.etag || ''; if (effectiveEtag) etagMapRef.current.set(id, effectiveEtag); else etagMapRef.current.delete(id); hydratedBotsRef.current.add(id); if (sseOnlineAtStart && sseOnlineRef?.current && (sseGenRef?.current ?? 0) === sseGenAtStart) { syncedBotsRef.current.add(id); } setMessageSyncSeqMap((prev) => ({ ...prev, [id]: (prev[id] || 0) + 1 })); persistBotCacheImmediate(id, mergedForPreview.length >= mergedResult.length ? mergedForPreview : mergedResult, effectiveEtag); const lastVisible = pickLastPreviewMessage(mergedForPreview);
+        const res = await fetchBotMessages(id, { limit: 200, etag: sentEtag, afterId: sentAfterId }); if (msgLoadSeqRef.current[id] !== seq || cacheScopeRef.current !== scopeAtStart) return; const strictEcho = Boolean(serverSupportsClientMsgIDEchoRef?.current); const supportsPag = Boolean(serverSupportsPaginationRef?.current); if (res.notModified) { hydratedBotsRef.current.add(id); if (sseOnlineAtStart && sseOnlineRef?.current && (sseGenRef?.current ?? 0) === sseGenAtStart) { syncedBotsRef.current.add(id); } const curSnap = msgsMapRef?.current[id] || []; chatOutboxStore.reconcileBotDurableMessages(id, curSnap, { scope: scopeAtStart, serverSupportsClientMsgIDEcho: strictEcho }); const lastVisible = pickLastPreviewMessage(curSnap); if (lastVisible) { setLastMap((prev) => (prev[id] ? prev : { ...prev, [id]: lastVisible })); } if (!paginationMapRef.current[id] && curSnap.length > 0) { updatePagination(id, () => resolvePaginationFromLatest(curSnap, { hasMoreBefore: supportsPag && curSnap.length >= 200, hasMoreAfter: false }, supportsPag)); } setMessageSyncSeqMap((prev) => (prev[id] ? prev : { ...prev, [id]: 1 })); return; } const rawList = res.messages || []; const combineDelta = (base: ChatMessage[], incoming: ChatMessage[]) => { if (incoming.length === 0) return base; const incomingClientIds = new Set<string>(); for (const m of incoming) { if (!isSyntheticLocalMessage(m) && m.clientMsgId) incomingClientIds.add(m.clientMsgId); } const fallbackMatchedBase = findFallbackMatchedLocalIndices(base, incoming, { serverSupportsClientMsgIDEcho: strictEcho }); const seen = new Set<string>(); const out: ChatMessage[] = []; for (let i = 0; i < base.length; i += 1) { const m = base[i]; if (isSyntheticLocalMessage(m)) { const cid = normalizedLocalClientMsgId(m); if ((cid && incomingClientIds.has(cid)) || fallbackMatchedBase.has(i)) continue; } if (m.id) seen.add(m.id); out.push(m); } for (const m of incoming) { if (m.id && seen.has(m.id)) continue; if (m.id) seen.add(m.id); out.push(m); } return !supportsPag && out.length > 200 ? out.slice(out.length - 200) : out; }; const list = res.delta ? combineDelta(msgsMapRef?.current[id] || [], rawList) : rawList; chatOutboxStore.reconcileBotDurableMessages(id, list, { scope: scopeAtStart, serverSupportsClientMsgIDEcho: strictEcho }); const pendingProtected = chatOutboxStore.getAcceptedPendingIds(id, scopeAtStart); const mergeOpts = { serverSupportsClientMsgIDEcho: strictEcho, protectedIds: pendingProtected.serverMsgIds, protectedClientMsgIds: pendingProtected.clientMsgIds }; let mergedResult: ChatMessage[] = list; let curListRef: ChatMessage[] | null = null; let hasConcurrentDurableChange = false;
+        setMsgsMap((prev) => { const curList = prev[id] || []; curListRef = curList; const updatedIds = collectUpdatedSince(curList, fetchStartUpdateSeq); const merged = mergeFetchedMessages(list, curList, preFetchIds, updatedIds, mergeOpts); mergedResult = merged; if (updatedIds && updatedIds.size > 0) { hasConcurrentDurableChange = true; } else if (merged.length > list.length) { for (let i = list.length; i < merged.length; i++) { if (!isSyntheticLocalMessage(merged[i])) { hasConcurrentDurableChange = true; break; } } } if (areMessageListsEquivalent(curList, merged)) { return prev; } return { ...prev, [id]: merged }; }); const curSnap = msgsMapRef?.current[id] || []; const mergedForPreview = curListRef !== null && curSnap === curListRef && msgUpdateSeqRef.current === fetchStartUpdateSeq ? mergedResult : (() => { const snapUpdatedIds = collectUpdatedSince(curSnap, fetchStartUpdateSeq); const nextMerged = mergeFetchedMessages(list, curSnap, preFetchIds, snapUpdatedIds, mergeOpts); if (snapUpdatedIds && snapUpdatedIds.size > 0) { hasConcurrentDurableChange = true; } else if (nextMerged.length > list.length) { for (let i = list.length; i < nextMerged.length; i++) { if (!isSyntheticLocalMessage(nextMerged[i])) { hasConcurrentDurableChange = true; break; } } } return nextMerged; })(); const effectiveEtag = hasConcurrentDurableChange ? '' : res.etag || ''; if (effectiveEtag) etagMapRef.current.set(id, effectiveEtag); else etagMapRef.current.delete(id); hydratedBotsRef.current.add(id); if (sseOnlineAtStart && sseOnlineRef?.current && (sseGenRef?.current ?? 0) === sseGenAtStart) { syncedBotsRef.current.add(id); } if (res.delta) { updatePagination(id, (prev) => ({ ...prev, hasMoreAfter: false, detached: false, newestId: lastDurableMessageId(mergedForPreview) || prev.newestId, oldestId: prev.oldestId || firstDurableMessageId(mergedForPreview), loadingBefore: false, loadingAfter: false, loadingAround: false })); } else { updatePagination(id, () => resolvePaginationFromLatest(mergedForPreview, res, supportsPag)); } setMessageSyncSeqMap((prev) => ({ ...prev, [id]: (prev[id] || 0) + 1 })); persistBotCacheImmediate(id, mergedForPreview.length >= mergedResult.length ? mergedForPreview : mergedResult, effectiveEtag); const lastVisible = pickLastPreviewMessage(mergedForPreview);
         if (lastVisible) { setLastMap((prev) => { const cur = prev[id]; if (cur?.id && !preFetchIds.has(cur.id) && !list.some((m) => m.id === cur.id) && cur.id !== lastVisible.id) { return prev; } if (cur?.id && cur.id === lastVisible.id && (msgUpdatedVerRef.current.get(cur.id) ?? 0) > fetchStartUpdateSeq) { return prev; } if (cur && cur.id === lastVisible.id && cur.text === lastVisible.text && cur.createdAt === lastVisible.createdAt) { return prev; } return { ...prev, [id]: lastVisible }; }); } else { setLastMap((prev) => { const cur = prev[id]; if (!cur) return prev; if (cur.id && !preFetchIds.has(cur.id)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); } if (initial) { list.forEach((m) => { if (m.id) seenIdsRef.current.add(m.id); }); }
       } catch (e) {
         if (msgLoadSeqRef.current[id] !== seq) return; if (e instanceof Error && e.message !== 'unauthorized') showToast(e.message);
@@ -78,7 +78,169 @@ if (sentEtag && hydratedBotsRef.current.has(id)) {
         if (msgLoadSeqRef.current[id] === seq && cacheScopeRef.current === scopeAtStart) { setLoadingMessagesMap((prev) => { if (!prev[id]) return prev; const next = { ...prev }; delete next[id]; return next; }); }
       }
     },
-    [collectUpdatedSince, ensureBotHydratedFromCache, msgsMapRef, persistBotCacheImmediate, seenIdsRef, setLastMap, setMsgsMap, showToast, sseGenRef, sseOnlineRef]
+    [collectUpdatedSince, ensureBotHydratedFromCache, msgsMapRef, persistBotCacheImmediate, seenIdsRef, serverSupportsClientMsgIDEchoRef, serverSupportsPaginationRef, setLastMap, setMsgsMap, showToast, sseGenRef, sseOnlineRef, updatePagination]
+  );
+  const loadOlderMessages = useCallback(
+    async (id: string, limit = DEFAULT_PAGE_LIMIT): Promise<number> => {
+      if (!id || !serverSupportsPaginationRef?.current) return 0;
+      const curPag = paginationMapRef.current[id] || INITIAL_PAGINATION_STATE;
+      if (!curPag.hasMoreBefore || curPag.loadingBefore || curPag.loadingAround) return 0;
+      const beforeId = curPag.oldestId || firstDurableMessageId(msgsMapRef?.current[id]);
+      if (!beforeId) {
+        updatePagination(id, (prev) => (prev.hasMoreBefore ? { ...prev, hasMoreBefore: false } : prev));
+        return 0;
+      }
+      const seqAtStart = msgLoadSeqRef.current[id] || 0;
+      const scopeAtStart = cacheScopeRef.current;
+      updatePagination(id, (prev) => ({ ...prev, loadingBefore: true }));
+      try {
+        const page = await fetchBotMessagesPage(id, { beforeId, limit });
+        if ((msgLoadSeqRef.current[id] || 0) !== seqAtStart || cacheScopeRef.current !== scopeAtStart) return 0;
+        const incoming = page.messages || [];
+        for (let i = 0; i < incoming.length; i += 1) {
+          if (incoming[i]?.id) seenIdsRef.current.add(incoming[i].id);
+        }
+        let addedCount = 0;
+        let nextOldest = page.oldestId || '';
+        setMsgsMap((prev) => {
+          const cur = prev[id] || [];
+          const res = prependOlderMessages(cur, incoming);
+          addedCount = res.addedCount;
+          if (!nextOldest) nextOldest = firstDurableMessageId(res.messages);
+          if (res.addedCount === 0) return prev;
+          const next = { ...prev, [id]: res.messages };
+          if (msgsMapRef) msgsMapRef.current = next;
+          return next;
+        });
+        updatePagination(id, (prev) => ({
+          ...prev,
+          hasMoreBefore: page.hasMoreBefore && incoming.length > 0 && addedCount > 0,
+          oldestId: nextOldest || prev.oldestId,
+          loadingBefore: false,
+        }));
+        return addedCount;
+      } catch (e) {
+        if ((msgLoadSeqRef.current[id] || 0) === seqAtStart && cacheScopeRef.current === scopeAtStart) {
+          updatePagination(id, (prev) => ({ ...prev, loadingBefore: false }));
+          if (e instanceof Error && e.message !== 'unauthorized' && !isUnsupportedCapabilityError(e)) {
+            showToast(e.message);
+          }
+        }
+        return 0;
+      }
+    },
+    [msgsMapRef, seenIdsRef, serverSupportsPaginationRef, setMsgsMap, showToast, updatePagination]
+  );
+  const loadNewerMessages = useCallback(
+    async (id: string, limit = DEFAULT_PAGE_LIMIT): Promise<number> => {
+      if (!id || !serverSupportsPaginationRef?.current) return 0;
+      const curPag = paginationMapRef.current[id] || INITIAL_PAGINATION_STATE;
+      if (!curPag.hasMoreAfter || curPag.loadingAfter || curPag.loadingAround) return 0;
+      const afterId = curPag.newestId || lastDurableMessageId(msgsMapRef?.current[id]);
+      if (!afterId) {
+        updatePagination(id, (prev) => ({ ...prev, hasMoreAfter: false, detached: false }));
+        return 0;
+      }
+      const seqAtStart = msgLoadSeqRef.current[id] || 0;
+      const scopeAtStart = cacheScopeRef.current;
+      updatePagination(id, (prev) => ({ ...prev, loadingAfter: true }));
+      try {
+        const page = await fetchBotMessagesPage(id, { afterId, direction: 'after', limit });
+        if ((msgLoadSeqRef.current[id] || 0) !== seqAtStart || cacheScopeRef.current !== scopeAtStart) return 0;
+        const incoming = page.messages || [];
+        for (let i = 0; i < incoming.length; i += 1) {
+          if (incoming[i]?.id) seenIdsRef.current.add(incoming[i].id);
+        }
+        let addedCount = 0;
+        let nextNewest = page.newestId || '';
+        setMsgsMap((prev) => {
+          const cur = prev[id] || [];
+          const res = appendNewerMessages(cur, incoming);
+          addedCount = res.addedCount;
+          if (!nextNewest) nextNewest = lastDurableMessageId(res.messages);
+          if (res.addedCount === 0) return prev;
+          const next = { ...prev, [id]: res.messages };
+          if (msgsMapRef) msgsMapRef.current = next;
+          return next;
+        });
+        const stillHasAfter = Boolean(page.hasMoreAfter && incoming.length > 0 && addedCount > 0);
+        updatePagination(id, (prev) => ({
+          ...prev,
+          hasMoreAfter: stillHasAfter,
+          detached: stillHasAfter,
+          newestId: nextNewest || prev.newestId,
+          loadingAfter: false,
+        }));
+        return addedCount;
+      } catch (e) {
+        if ((msgLoadSeqRef.current[id] || 0) === seqAtStart && cacheScopeRef.current === scopeAtStart) {
+          updatePagination(id, (prev) => ({ ...prev, loadingAfter: false }));
+          if (e instanceof Error && e.message !== 'unauthorized' && !isUnsupportedCapabilityError(e)) {
+            showToast(e.message);
+          }
+        }
+        return 0;
+      }
+    },
+    [msgsMapRef, seenIdsRef, serverSupportsPaginationRef, setMsgsMap, showToast, updatePagination]
+  );
+  const loadMessagesAround = useCallback(
+    async (id: string, messageId: string, opts?: { before?: number; after?: number; }): Promise<{ found: boolean; detached: boolean }> => {
+      if (!id || !messageId || !serverSupportsPaginationRef?.current) {
+        return { found: false, detached: false };
+      }
+      const seq = (msgLoadSeqRef.current[id] || 0) + 1;
+      msgLoadSeqRef.current[id] = seq;
+      const scopeAtStart = cacheScopeRef.current;
+      updatePagination(id, (prev) => ({ ...prev, loadingAround: true, loadingBefore: false, loadingAfter: false }));
+      try {
+        const page = await fetchBotMessagesPage(id, {
+          aroundId: messageId,
+          before: opts?.before ?? DEFAULT_AROUND_BEFORE,
+          after: opts?.after ?? DEFAULT_AROUND_AFTER,
+        });
+        if (msgLoadSeqRef.current[id] !== seq || cacheScopeRef.current !== scopeAtStart) {
+          return { found: false, detached: false };
+        }
+        const incoming = page.messages || [];
+        const found = page.anchorFound !== false && incoming.length > 0;
+        if (!found) {
+          updatePagination(id, (prev) => ({ ...prev, loadingAround: false }));
+          return { found: false, detached: false };
+        }
+        for (let i = 0; i < incoming.length; i += 1) {
+          if (incoming[i]?.id) seenIdsRef.current.add(incoming[i].id);
+        }
+        const nextPag = resolvePaginationFromAround(page);
+        hydratedBotsRef.current.add(id);
+        etagMapRef.current.delete(id);
+        setMsgsMap((prev) => {
+          const next = { ...prev, [id]: incoming };
+          if (msgsMapRef) msgsMapRef.current = next;
+          return next;
+        });
+        updatePagination(id, () => nextPag);
+        return { found: true, detached: nextPag.detached };
+      } catch (e) {
+        if (msgLoadSeqRef.current[id] === seq && cacheScopeRef.current === scopeAtStart) {
+          updatePagination(id, (prev) => ({ ...prev, loadingAround: false }));
+          if (e instanceof Error && e.message !== 'unauthorized' && !isUnsupportedCapabilityError(e)) {
+            showToast(e.message);
+          }
+        }
+        return { found: false, detached: false };
+      }
+    },
+    [msgsMapRef, seenIdsRef, serverSupportsPaginationRef, setMsgsMap, showToast, updatePagination]
+  );
+  const jumpToLatestMessages = useCallback(
+    async (id: string): Promise<void> => {
+      if (!id) return;
+      etagMapRef.current.delete(id);
+      updatePagination(id, (prev) => ({ ...prev, hasMoreAfter: false, detached: false, loadingAfter: false, loadingAround: false }));
+      await loadMessages(id, true, { force: true });
+    },
+    [loadMessages, updatePagination]
   );
   const loadBotTasks = useCallback(
     async (id: string, opts?: { force?: boolean; }) => { if (!id) return; if (!opts?.force) { if (sseOnlineRef?.current && syncedTasksBotsRef.current.has(id)) { return; } const inflight = tasksInFlightRef.current.get(id); if (inflight) { return inflight; } const lastAt = tasksFetchedAtRef.current.get(id) ?? 0; if (Date.now() - lastAt < 2500) { return; } } const seq = (taskLoadSeqRef.current[id] || 0) + 1; taskLoadSeqRef.current[id] = seq; const sseOnlineAtStart = Boolean(sseOnlineRef?.current); const sseGenAtStart = sseGenRef?.current ?? 0; const run = (async () => { try { const list = await fetchBotTasks(id, { limit: 50 }); if (taskLoadSeqRef.current[id] !== seq) return; for (const tk of list) { chatOutboxStore.reconcileTaskServerQueue(tk.id, tk.queuedItems, { queuedCount: tk.queued }); } tasksFetchedAtRef.current.set(id, Date.now()); if (sseOnlineAtStart && sseOnlineRef?.current && (sseGenRef?.current ?? 0) === sseGenAtStart) { syncedTasksBotsRef.current.add(id); } setTasksMap((prev) => (list.length === 0 && (!prev[id] || prev[id].length === 0) ? prev : { ...prev, [id]: list })); } catch {} })().finally(() => { if (tasksInFlightRef.current.get(id) === run) { tasksInFlightRef.current.delete(id); } }); tasksInFlightRef.current.set(id, run); return run; },
@@ -114,10 +276,19 @@ if (sentEtag && hydratedBotsRef.current.has(id)) {
       eventCursor: boot?.eventCursor,
     };
     setServerInfo(data.server ?? null);
-    const strictEcho = Boolean(data.server?.capabilities?.includes('chat.client_msg_id_echo'));
+    const caps = data.server?.capabilities;
+    const strictEcho = Boolean(caps?.includes('chat.client_msg_id_echo'));
+    const supportsPagination = Boolean(caps?.includes('chat.message_pagination'));
+    const supportsReadSync = Boolean(caps?.includes('chat.read_sync'));
     if (serverSupportsClientMsgIDEchoRef) {
       serverSupportsClientMsgIDEchoRef.current = strictEcho;
-    } const list = data.bots || []; const previewsIncluded = data.botPreviewsIncluded === true; const nextScope = resolveWebCacheScope(data.server); const scopeChanged = Boolean(cacheScopeRef.current && cacheScopeRef.current !== nextScope); if (scopeChanged) { clearAllPersistTimers(); hydratedBotsRef.current.clear(); syncedBotsRef.current.clear(); syncedTasksBotsRef.current.clear(); syncedRipplesBotsRef.current.clear(); etagMapRef.current.clear(); setMsgsMap({}); setLastMap({}); if (msgsMapRef) msgsMapRef.current = {}; if (lastMapRef) lastMapRef.current = {}; } else { syncedBotsRef.current.clear(); syncedTasksBotsRef.current.clear(); syncedRipplesBotsRef.current.clear(); } cacheScopeRef.current = nextScope; chatOutboxStore.setActiveScope(nextScope); const validBotIds = new Set(list.map((b) => b.id)); const cachedEntries = await chatHistoryCache.readScope(nextScope);
+    }
+    if (serverSupportsPaginationRef) {
+      serverSupportsPaginationRef.current = supportsPagination;
+    }
+    if (serverSupportsReadSyncRef) {
+      serverSupportsReadSyncRef.current = supportsReadSync;
+    } const list = data.bots || []; const previewsIncluded = data.botPreviewsIncluded === true; const nextScope = resolveWebCacheScope(data.server); const scopeChanged = Boolean(cacheScopeRef.current && cacheScopeRef.current !== nextScope); if (scopeChanged) { clearAllPersistTimers(); hydratedBotsRef.current.clear(); syncedBotsRef.current.clear(); syncedTasksBotsRef.current.clear(); syncedRipplesBotsRef.current.clear(); etagMapRef.current.clear(); setMsgsMap({}); setLastMap({}); setPaginationMap({}); paginationMapRef.current = {}; if (msgsMapRef) msgsMapRef.current = {}; if (lastMapRef) lastMapRef.current = {}; } else { syncedBotsRef.current.clear(); syncedTasksBotsRef.current.clear(); syncedRipplesBotsRef.current.clear(); } cacheScopeRef.current = nextScope; chatOutboxStore.setActiveScope(nextScope); const validBotIds = new Set(list.map((b) => b.id)); const cachedEntries = await chatHistoryCache.readScope(nextScope);
     if (boot) {
       if (boot.tasksByBot) { const nowMs = Date.now(); const nextTasks: Record<string, BotTask[]> = {}; for (const [bid, tl] of Object.entries(boot.tasksByBot)) { if (validBotIds.has(bid)) { for (const tk of tl) { chatOutboxStore.reconcileTaskServerQueue(tk.id, tk.queuedItems, { queuedCount: tk.queued, scope: nextScope }); } nextTasks[bid] = tl; tasksFetchedAtRef.current.set(bid, nowMs); if (sseOnlineRef?.current) syncedTasksBotsRef.current.add(bid); } } setTasksMap(nextTasks); }
       if (boot.ripplesByBot) { const nowMs = Date.now(); const nextRipples: Record<string, Ripple[]> = {}; for (const [bid, rl] of Object.entries(boot.ripplesByBot)) { if (validBotIds.has(bid)) { nextRipples[bid] = rl; ripplesFetchedAtRef.current.set(bid, nowMs); if (sseOnlineRef?.current) syncedRipplesBotsRef.current.add(bid); } } setRipplesMap(nextRipples); }
@@ -155,7 +326,7 @@ if (sentEtag && hydratedBotsRef.current.has(id)) {
       }
       if (Object.keys(hydratedMsgs).length > 0) { setMsgsMap((prev) => { let next: Record<string, ChatMessage[]> | null = null; for (const [bid, merged] of Object.entries(hydratedMsgs)) { const cur = prev[bid] || []; const reconciled = cur.length > 0 ? mergeCachedWithInMemory(merged, cur).messages : merged; if (!areMessageListsEquivalent(cur, reconciled) || !(bid in prev)) { if (!next) next = { ...prev }; next[bid] = reconciled; } } return next ?? prev; }); if (msgsMapRef) { msgsMapRef.current = { ...msgsMapRef.current, ...hydratedMsgs }; } } if (Object.keys(hydratedLast).length > 0) { setLastMap((prev) => { let next: Record<string, ChatMessage> | null = null; for (const [bid, m] of Object.entries(hydratedLast)) { if (!prev[bid]) { if (!next) next = { ...prev }; next[bid] = m; } } return next ?? prev; }); if (lastMapRef) { lastMapRef.current = { ...hydratedLast, ...lastMapRef.current }; } } for (const item of dirtyPersist) { persistBotCacheImmediate(item.botId, item.messages, ''); }
     }
-    void chatHistoryCache.pruneScope(nextScope, validBotIds); for (const b of list) { chatOutboxStore.reconcileBotServerQueue(b.id, b.queuedItems, { queuedCount: b.queued, scope: nextScope }); } setBots(list); if (previewsIncluded) { const nextPreviews: Record<string, ChatMessage> = {}; for (const b of list) { if (b.lastMessage) { nextPreviews[b.id] = b.lastMessage; } } if (Object.keys(nextPreviews).length > 0) { setLastMap((prev) => { let next: Record<string, ChatMessage> | null = null; for (const [bid, m] of Object.entries(nextPreviews)) { const cur = prev[bid]; if (cur?.createdAt && m.createdAt && cur.createdAt > m.createdAt) continue; if (cur && cur.id === m.id && cur.text === m.text && cur.createdAt === m.createdAt) continue; if (!next) next = { ...prev }; next[bid] = m; } if (next && lastMapRef) { lastMapRef.current = next; } return next ?? prev; }); } } writeCachedBotsSnapshot(list, lastMapRef?.current || {}); liveTurnStore.update((prev) => hydrateLiveTurnsFromBots(prev, list));
+    void chatHistoryCache.pruneScope(nextScope, validBotIds); for (const b of list) { chatOutboxStore.reconcileBotServerQueue(b.id, b.queuedItems, { queuedCount: b.queued, scope: nextScope }); } setBots(list); if (supportsReadSync && setReadStateMap) { setReadStateMap((prev) => { let changed = false; const next: Record<string, BotReadCursorState> = {}; for (const b of list) { const rs = readStateFromBotStatus(b); next[b.id] = rs; if (!areBotReadStatesEqual(prev[b.id], rs)) changed = true; } if (!changed && Object.keys(prev).length === Object.keys(next).length) return prev; return next; }); } if (previewsIncluded) { const nextPreviews: Record<string, ChatMessage> = {}; for (const b of list) { if (b.lastMessage) { nextPreviews[b.id] = b.lastMessage; } } if (Object.keys(nextPreviews).length > 0) { setLastMap((prev) => { let next: Record<string, ChatMessage> | null = null; for (const [bid, m] of Object.entries(nextPreviews)) { const cur = prev[bid]; if (cur?.createdAt && m.createdAt && cur.createdAt > m.createdAt) continue; if (cur && cur.id === m.id && cur.text === m.text && cur.createdAt === m.createdAt) continue; if (!next) next = { ...prev }; next[bid] = m; } if (next && lastMapRef) { lastMapRef.current = next; } return next ?? prev; }); } } writeCachedBotsSnapshot(list, lastMapRef?.current || {}); liveTurnStore.update((prev) => hydrateLiveTurnsFromBots(prev, list));
     setToolMap((prev) => { let next: Record<string, string> | null = null; for (const b of list) { if (!b.busy || b.compacting) { if (b.id in prev) { if (!next) next = { ...prev }; delete next[b.id]; } } else if (b.liveTurn?.lastTool && prev[b.id] !== b.liveTurn.lastTool) { if (!next) next = { ...prev }; next[b.id] = b.liveTurn.lastTool; } } for (const bid of Object.keys(prev)) { if (!validBotIds.has(bid)) { if (!next) next = { ...prev }; delete next[bid]; } } return next ?? prev; }); let requestedBot: string | null = null; try { requestedBot = new URLSearchParams(window.location.search).get('bot')?.trim() || null; } catch {} let saved: string | null = null; try { saved = localStorage.getItem('bothub.active'); } catch {} let nextActive = activeBotIdRef.current; if (!list.some((b) => b.id === nextActive)) { if (requestedBot && list.some((b) => b.id === requestedBot)) { nextActive = requestedBot; } else { nextActive = list.some((b) => b.id === saved) ? saved : list[0]?.id || null; } setActiveBotId(nextActive); }
       if (nextActive) { await Promise.all([loadMessages(nextActive, true, { force: true }), boot?.tasksByBot?.[nextActive] ? Promise.resolve() : loadBotTasks(nextActive, { force: true }), boot?.ripplesByBot?.[nextActive] ? Promise.resolve() : loadBotRipples(nextActive, { force: true })]); }
     if (!boot) {
@@ -191,7 +362,7 @@ if (sentEtag && hydratedBotsRef.current.has(id)) {
   const removeBotLocally = useCallback(
     (id: string) => {
       const remaining = (botsRef?.current || []).filter((b) => b.id !== id); const removedTaskIds = new Set((tasksMapRef?.current[id] || []).map((task) => task.id)); setBots((prev) => prev.filter((b) => b.id !== id)); if (panelDetailRef.current?.id === id && panelOpenRef.current) { setPanelOpen(false); } if (activeBotIdRef.current === id) { const nextActive = remaining[0]?.id || null; setActiveBotId(nextActive); try { if (nextActive) localStorage.setItem('bothub.active', nextActive); else localStorage.removeItem('bothub.active'); } catch {} if (nextActive) void loadMessages(nextActive, true); } clearPersistTimer(id); hydratedBotsRef.current.delete(id); syncedBotsRef.current.delete(id); syncedTasksBotsRef.current.delete(id); syncedRipplesBotsRef.current.delete(id); etagMapRef.current.delete(id); chatOutboxStore.clearBot(id, cacheScopeRef.current || undefined); if (cacheScopeRef.current) { void chatHistoryCache.deleteBot(cacheScopeRef.current, id); } setMsgsMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; });
-      setLastMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); setUnreadMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); setToolMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); liveTurnStore.update((prev) => clearLiveTurn(prev, id)); setTasksMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); setRipplesMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); setBotStages?.((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; });
+      setLastMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); setUnreadMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); setReadStateMap?.((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); setPaginationMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; paginationMapRef.current = copy; return copy; }); setToolMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); liveTurnStore.update((prev) => clearLiveTurn(prev, id)); setTasksMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); setRipplesMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); setBotStages?.((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; });
       if (removedTaskIds.size > 0) {
         const omitTaskIds = <T,>(prev: Record<string, T>): Record<string, T> => {
           let copy: Record<string, T> | null = null;
@@ -242,8 +413,19 @@ if (sentEtag && hydratedBotsRef.current.has(id)) {
         if (next && msgsMapRef) msgsMapRef.current = next;
         return next ?? prev;
       });
+      setPaginationMap((prev) => {
+        let next: Record<string, BotPaginationState> | null = null;
+        for (const bid of toEvict) {
+          if (bid in prev) {
+            if (!next) next = { ...prev };
+            delete next[bid];
+          }
+        }
+        if (next) paginationMapRef.current = next;
+        return next ?? prev;
+      });
     },
     [botsRef, clearPersistTimer, msgsMapRef, setMsgsMap]
   );
-  return { loadMessages, messageSyncSeqMap, loadingMessagesMap, markMessageUpdated, onBotMessagesMutated, invalidateSyncedBots, evictInactiveMessages, loadBotTasks, loadBotRipples, loadBots, loadSettings, loadModels, resetModels, refreshNodes, refreshTakeovers, applyActiveDesktopTarget, refreshActiveDesktopTarget, selectDesktopTarget, refreshQuestions, refreshApprovals, refreshSecrets, removeBotLocally };
+  return { loadMessages, loadOlderMessages, loadNewerMessages, loadMessagesAround, jumpToLatestMessages, paginationMap, paginationMapRef, messageSyncSeqMap, loadingMessagesMap, markMessageUpdated, onBotMessagesMutated, invalidateSyncedBots, evictInactiveMessages, loadBotTasks, loadBotRipples, loadBots, loadSettings, loadModels, resetModels, refreshNodes, refreshTakeovers, applyActiveDesktopTarget, refreshActiveDesktopTarget, selectDesktopTarget, refreshQuestions, refreshApprovals, refreshSecrets, removeBotLocally };
 }

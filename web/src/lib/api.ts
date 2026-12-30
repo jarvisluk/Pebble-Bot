@@ -1,4 +1,4 @@
-import type { ActiveDesktopTarget, AttachProjectRequest, BotStatus, BotTask, BotTaskEvent, BotUpdate, CacheProbeJob, CacheWindowsResponse, ChatMessage, CheckoutProjectRequest, ClusterJoinPreviewRequest, ClusterJoinPreviewResponse, ClusterJoinRequest, ClusterJoinResponse, ContextStatsSummary, CreateBotRequest, CreateProjectRequest, DesktopTarget, IntranetCreateSessionResponse, IntranetForwardView, IntranetServicesResponse, MentionCandidate, MeshStatus, MessageMedia, MessageReplyTo, NodeInfo, PendingApproval, PendingQuestion, PendingSecretRequest, PriorityTier, ProjectCheckoutResult, ProjectDiffResult, ProjectLogResponse, ProjectStatus, ProjectSummary, ProjectSyncResponse, Ripple, RipplePost, RoutineItem, ServerInfo, SettingsData, SlashCommandItem, SpawnTaskRequest, SyncProjectRequest, TakeoverRequest, TaskDiffResult, TaskLandResult, TaskRollbackResult, TerminalSession, TerminalTarget, HandbackTerminalResponse, UpdateProjectRequest, UpdateStatus, VoicePolishResult, VoiceTranscribeResult, WorkspaceFileContent, WorkspaceListResult } from '../types'; export const CLIENT_PROTOCOL = 2; const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/; const HTTPS_PREFIX_RE = /^https:\/\//i; const UNLANDED_ERR_RE = /unlanded|force=true/i; const DEFAULT_GET_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'X-Pebble-App': 'pebble' }); const DEFAULT_JSON_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'X-Pebble-App': 'pebble', 'Content-Type': 'application/json' });
+import type { ActiveDesktopTarget, AttachProjectRequest, BotReadPayload, BotStatus, BotTask, BotTaskEvent, BotUpdate, CacheProbeJob, CacheWindowsResponse, ChatMessage, CheckoutProjectRequest, ClusterJoinPreviewRequest, ClusterJoinPreviewResponse, ClusterJoinRequest, ClusterJoinResponse, ContextStatsSummary, CreateBotRequest, CreateProjectRequest, DesktopTarget, IntranetCreateSessionResponse, IntranetForwardView, IntranetServicesResponse, MentionCandidate, MeshStatus, MessageMedia, MessagePageResult, MessageReplyTo, NodeInfo, PendingApproval, PendingQuestion, PendingSecretRequest, PresencePutRequest, PriorityTier, ProjectCheckoutResult, ProjectDiffResult, ProjectLogResponse, ProjectStatus, ProjectSummary, ProjectSyncResponse, Ripple, RipplePost, RoutineItem, ServerInfo, SettingsData, SlashCommandItem, SpawnTaskRequest, SyncProjectRequest, TakeoverRequest, TaskDiffResult, TaskLandResult, TaskRollbackResult, TerminalSession, TerminalTarget, HandbackTerminalResponse, UpdateProjectRequest, UpdateStatus, VoicePolishResult, VoiceTranscribeResult, WorkspaceFileContent, WorkspaceListResult } from '../types'; import { globalSearchPath, type HistorySearchResult } from './chatSearch.ts'; export const CLIENT_PROTOCOL = 2; const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/; const HTTPS_PREFIX_RE = /^https:\/\//i; const UNLANDED_ERR_RE = /unlanded|force=true/i; const DEFAULT_GET_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'X-Pebble-App': 'pebble' }); const DEFAULT_JSON_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'X-Pebble-App': 'pebble', 'Content-Type': 'application/json' });
 const SAFE_HTTPS_URL_CACHE_MAX = 256;
 const safeHttpsUrlCache = new Map<string, string>();
 
@@ -435,7 +435,7 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
   let data: unknown = undefined;
   try { data = await res.json(); } catch { data = undefined; }
   return (data ?? {}) as T;
-} export type FetchBotMessagesResult = | { notModified: true; etag: string; } | { notModified: false; messages: ChatMessage[]; etag: string; delta?: boolean; };
+} export type FetchBotMessagesResult = | { notModified: true; etag: string; } | { notModified: false; messages: ChatMessage[]; etag: string; delta?: boolean; hasMoreBefore?: boolean; hasMoreAfter?: boolean; oldestId?: string; newestId?: string; };
 export interface BootstrapResp {
   bots?: BotStatus[];
   server?: ServerInfo;
@@ -454,6 +454,7 @@ export interface BootstrapResp {
   activeMessagesEtag?: string;
   activeMessagesNotModified?: boolean;
   activeMessagesDelta?: boolean;
+  activeMessagesHasMoreBefore?: boolean;
   eventSeq?: number;
   eventCursor?: string;
 }
@@ -473,7 +474,80 @@ export async function fetchBotMessages(
 ): Promise<FetchBotMessagesResult> {
   const limit = opts.limit ?? 200; const afterPart = opts.afterId && opts.etag ? `&afterId=${encodeURIComponent(opts.afterId)}` : ''; const path = `/api/bots/${encodeURIComponent(botId)}/messages?limit=${limit}${afterPart}`; const headers: Record<string, string> = { 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web' }; if (opts.etag) { headers['If-None-Match'] = opts.etag; }
   const { res } = await fetchWithUnifiedMiddleware(path, 'GET', () => ({ method: 'GET', headers, cache: 'no-store', signal: opts.signal }), { signal: opts.signal });
-  const responseEtag = res.headers?.get?.('ETag') || res.headers?.get?.('etag') || ''; if (res.status === 304) { return { notModified: true, etag: responseEtag || opts.etag || '' }; } let data: unknown = undefined; try { data = await res.json(); } catch { data = undefined; } const obj = data && typeof data === 'object' && !Array.isArray(data) ? (data as { messages?: ChatMessage[]; delta?: boolean; }) : {}; return { notModified: false, messages: Array.isArray(obj.messages) ? obj.messages : [], etag: responseEtag, delta: obj.delta === true };
+  const responseEtag = res.headers?.get?.('ETag') || res.headers?.get?.('etag') || ''; if (res.status === 304) { return { notModified: true, etag: responseEtag || opts.etag || '' }; } let data: unknown = undefined; try { data = await res.json(); } catch { data = undefined; } const obj = data && typeof data === 'object' && !Array.isArray(data) ? (data as { messages?: ChatMessage[]; delta?: boolean; hasMoreBefore?: boolean; hasMoreAfter?: boolean; oldestId?: string; newestId?: string; }) : {}; return { notModified: false, messages: Array.isArray(obj.messages) ? obj.messages : [], etag: responseEtag, delta: obj.delta === true, hasMoreBefore: typeof obj.hasMoreBefore === 'boolean' ? obj.hasMoreBefore : undefined, hasMoreAfter: typeof obj.hasMoreAfter === 'boolean' ? obj.hasMoreAfter : undefined, oldestId: typeof obj.oldestId === 'string' ? obj.oldestId : undefined, newestId: typeof obj.newestId === 'string' ? obj.newestId : undefined };
+}
+export async function fetchBotMessagesPage(
+  botId: string,
+  opts: { beforeId?: string; afterId?: string; direction?: 'before' | 'after'; aroundId?: string; limit?: number; before?: number; after?: number; signal?: AbortSignal; } = {}
+): Promise<MessagePageResult> {
+  const qs = new URLSearchParams();
+  if (opts.aroundId) {
+    qs.set('aroundId', opts.aroundId);
+    if (opts.before && opts.before > 0) qs.set('before', String(opts.before));
+    if (opts.after && opts.after > 0) qs.set('after', String(opts.after));
+  } else if (opts.beforeId) {
+    qs.set('beforeId', opts.beforeId);
+    if (opts.limit && opts.limit > 0) qs.set('limit', String(opts.limit));
+  } else if (opts.afterId) {
+    qs.set('afterId', opts.afterId);
+    qs.set('direction', opts.direction || 'after');
+    if (opts.limit && opts.limit > 0) qs.set('limit', String(opts.limit));
+  } else if (opts.limit && opts.limit > 0) {
+    qs.set('limit', String(opts.limit));
+  }
+  const q = qs.toString();
+  const data = await api<Partial<MessagePageResult>>(`/api/bots/${encodeURIComponent(botId)}/messages${q ? `?${q}` : ''}`, { signal: opts.signal });
+  return {
+    messages: Array.isArray(data.messages) ? data.messages : [],
+    hasMoreBefore: Boolean(data.hasMoreBefore),
+    hasMoreAfter: Boolean(data.hasMoreAfter),
+    oldestId: typeof data.oldestId === 'string' ? data.oldestId : undefined,
+    newestId: typeof data.newestId === 'string' ? data.newestId : undefined,
+    anchorFound: typeof data.anchorFound === 'boolean' ? data.anchorFound : undefined,
+  };
+}
+export async function markBotRead(
+  botId: string,
+  body?: { lastReadMsgId?: string; lastReadAt?: string; unread?: boolean; },
+  opts?: { signal?: AbortSignal; }
+): Promise<BotReadPayload> {
+  return api<BotReadPayload>(`/api/bots/${encodeURIComponent(botId)}/read`, {
+    method: 'PUT',
+    body: body ?? {},
+    signal: opts?.signal,
+  });
+}
+export async function reportPresence(
+  req: PresencePutRequest,
+  opts?: { keepalive?: boolean; signal?: AbortSignal; }
+): Promise<void> {
+  if (opts?.keepalive) {
+    try {
+      await fetch('/api/presence', {
+        method: 'PUT',
+        headers: DEFAULT_JSON_HEADERS as Record<string, string>,
+        body: JSON.stringify(req),
+        keepalive: true,
+        credentials: 'same-origin',
+      });
+    } catch {}
+    return;
+  }
+  await api<{ ok?: boolean }>('/api/presence', { method: 'PUT', body: req, signal: opts?.signal });
+}
+export async function searchGlobalMessages(
+  query: string,
+  opts?: { botId?: string; before?: string; limit?: number; maxChars?: number; signal?: AbortSignal; }
+): Promise<HistorySearchResult> {
+  const data = await api<Partial<HistorySearchResult>>(globalSearchPath(query, opts), { signal: opts?.signal });
+  return {
+    query: typeof data.query === 'string' ? data.query : query,
+    total: typeof data.total === 'number' ? data.total : 0,
+    returned: typeof data.returned === 'number' ? data.returned : (Array.isArray(data.hits) ? data.hits.length : 0),
+    hasMore: Boolean(data.hasMore),
+    nextBefore: typeof data.nextBefore === 'string' ? data.nextBefore : undefined,
+    hits: Array.isArray(data.hits) ? data.hits : [],
+  };
 }
  const BOT_COMMANDS_TTL_MS = 15_000; interface BotCommandsCacheEntry { commands: SlashCommandItem[]; etag: string; expiresAt: number; } const botCommandsCache = new Map<string, BotCommandsCacheEntry>(); const botCommandsInFlight = new Map<string, Promise<SlashCommandItem[]>>(); export function clearBotCommandsCache(botId?: string): void { if (!botId) { botCommandsCache.clear(); botCommandsInFlight.clear(); return; } botCommandsCache.delete(botId); botCommandsInFlight.delete(botId); }
 export async function fetchBotCommands(
