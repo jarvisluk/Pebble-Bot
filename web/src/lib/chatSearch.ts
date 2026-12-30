@@ -1,4 +1,4 @@
-import type { ChatMessage } from '../types'; export interface HistoryHit { messageId: string; sessionId: string; botId?: string; turn: number; role: string; from?: string; to?: string; excerpt: string; createdAt: string; tools?: string[]; } export interface HistorySearchResult { query: string; total: number; returned: number; hasMore: boolean; hits: HistoryHit[]; } export interface ChatSearchHit extends HistoryHit { loaded: boolean; } export const CHAT_SEARCH_LIMIT = 50; export const CHAT_SEARCH_MAX_CHARS = 160; export function chatSearchPath(botId: string, query: string): string { const q = new URLSearchParams({ query, limit: String(CHAT_SEARCH_LIMIT), maxChars: String(CHAT_SEARCH_MAX_CHARS) }); return `/api/bots/${encodeURIComponent(botId)}/history?${q.toString()}`; }
+import type { ChatMessage } from '../types'; export interface HistoryHit { messageId: string; sessionId: string; botId?: string; turn: number; role: string; from?: string; to?: string; excerpt: string; createdAt: string; tools?: string[]; } export interface HistorySearchResult { query: string; total: number; returned: number; hasMore: boolean; nextBefore?: string; hits: HistoryHit[]; } export interface ChatSearchHit extends HistoryHit { loaded: boolean; } export const CHAT_SEARCH_LIMIT = 50; export const GLOBAL_SEARCH_LIMIT = 20; export const CHAT_SEARCH_MAX_CHARS = 160; export function chatSearchPath(botId: string, query: string): string { const q = new URLSearchParams({ query, limit: String(CHAT_SEARCH_LIMIT), maxChars: String(CHAT_SEARCH_MAX_CHARS) }); return `/api/bots/${encodeURIComponent(botId)}/history?${q.toString()}`; } export function globalSearchPath(query: string, opts?: { botId?: string; before?: string; limit?: number; maxChars?: number; }): string { const q = new URLSearchParams({ q: query, limit: String(opts?.limit ?? GLOBAL_SEARCH_LIMIT), maxChars: String(opts?.maxChars ?? CHAT_SEARCH_MAX_CHARS) }); if (opts?.botId) q.set('botId', opts.botId); if (opts?.before) q.set('before', opts.before); return `/api/search/messages?${q.toString()}`; }
 const loadedMessageIdsCache = new WeakMap<ChatMessage[], { len: number; lastId: string; ids: Set<string> }>();
 function getLoadedMessageIds(messages: ChatMessage[]): Set<string> {
   const len = messages.length;
@@ -18,13 +18,14 @@ export function annotateHits(hits: HistoryHit[], messages: ChatMessage[]): ChatS
   const ids = getLoadedMessageIds(messages);
   return hits.map((h) => ({ ...h, loaded: ids.has(h.messageId) }));
 }
-export function stepHit(hits: ChatSearchHit[], current: number, dir: 'older' | 'newer'): number { const step = dir === 'older' ? 1 : -1; let i = current < 0 ? (dir === 'older' ? -1 : hits.length) : current; for (;;) { i += step; if (i < 0 || i >= hits.length) return current >= 0 && hits[current]?.loaded ? current : -1; if (hits[i].loaded) return i; } }
+export function stepHit(hits: ChatSearchHit[], current: number, dir: 'older' | 'newer', opts?: { allowUnloaded?: boolean; }): number { const allowUnloaded = Boolean(opts?.allowUnloaded); const canJump = (h: ChatSearchHit | undefined) => Boolean(h && (allowUnloaded || h.loaded)); const step = dir === 'older' ? 1 : -1; let i = current < 0 ? (dir === 'older' ? -1 : hits.length) : current; for (;;) { i += step; if (i < 0 || i >= hits.length) return current >= 0 && canJump(hits[current]) ? current : -1; if (canJump(hits[i])) return i; } }
 
-export function hitPosition(hits: ChatSearchHit[], current: number): { index: number; total: number; } {
+export function hitPosition(hits: ChatSearchHit[], current: number, opts?: { allowUnloaded?: boolean; }): { index: number; total: number; } {
+  const allowUnloaded = Boolean(opts?.allowUnloaded);
   let total = 0;
   let index = 0;
   for (let i = 0; i < hits.length; i += 1) {
-    if (!hits[i].loaded) continue;
+    if (!allowUnloaded && !hits[i].loaded) continue;
     total += 1;
     if (i === current) index = total;
   }

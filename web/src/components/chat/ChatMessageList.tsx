@@ -48,6 +48,7 @@ import {
   findIndexAtOffset,
   updatePrefixOffsetsFrom,
 } from '../../lib/chatVirtualWindow';
+import { computePrependScrollTop, type BotPaginationState } from '../../lib/chatPagination';
 const ApprovalCard = lazy(() =>
   import('../ApprovalCard').then((m) => ({ default: m.ApprovalCard }))
 );
@@ -99,6 +100,8 @@ interface ChatMessageListProps {
   messages: ChatMessage[];
   messagesLoading?: boolean;
   showSyncIndicator?: boolean;
+  pagination?: BotPaginationState;
+  unreadDividerMsgId?: string | null;
   serverSupportsLiveTurnAnchor?: boolean;
   tasks?: BotTask[];
   ripples?: Ripple[];
@@ -237,6 +240,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   messages,
   messagesLoading = false,
   showSyncIndicator = false,
+  pagination,
+  unreadDividerMsgId = null,
   serverSupportsLiveTurnAnchor = false,
   tasks = EMPTY_TASKS,
   ripples = EMPTY_RIPPLES,
@@ -434,6 +439,27 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return flags;
   }, [renderEntries]);
 
+  const unreadDividerRenderIdx = useMemo(() => {
+    if (!unreadDividerMsgId || renderEntries.length === 0) return -1;
+    for (let i = 0; i < renderEntries.length; i += 1) {
+      const entry = renderEntries[i].entry;
+      if (entry.kind === 'msg') {
+        if (entry.msg.id === unreadDividerMsgId) return i;
+      } else if (entry.items.some((it) => it.id === unreadDividerMsgId)) {
+        return i;
+      }
+    }
+    return -1;
+  }, [renderEntries, unreadDividerMsgId]);
+
+  const prevPrependTrackRef = useRef<{
+    botId: string;
+    firstKey: string;
+    count: number;
+    scrollHeight: number;
+    scrollTop: number;
+  }>({ botId: '', firstKey: '', count: 0, scrollHeight: 0, scrollTop: 0 });
+
   const stageTaskIds = useMemo(() => {
     const set = new Set<string>();
     for (const m of messages) {
@@ -583,10 +609,13 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
         const liveH = ovCache.get(liveMeasureKey) ?? 64;
         totalH += liveH + DEFAULT_VIRTUAL_GAP_PX;
       }
+      if (i === unreadDividerRenderIdx) {
+        totalH += 36 + DEFAULT_VIRTUAL_GAP_PX;
+      }
       out[i] = totalH;
     }
     return { itemHeights: out, rowBaseHeights: baseOut };
-  }, [renderEntries, showStampFlags, expandedReplies, expandedLongBubbles, rawOverlayPlan, liveMeasureKey, mappedLiveInsertIdx, measureRev]);
+  }, [renderEntries, showStampFlags, expandedReplies, expandedLongBubbles, rawOverlayPlan, liveMeasureKey, mappedLiveInsertIdx, unreadDividerRenderIdx, measureRev]);
 
   const itemHeightsRef = useRef(itemHeights);
   const rowBaseHeightsRef = useRef(rowBaseHeights);
@@ -796,6 +825,11 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   );
 
   const handleListScroll = useCallback(() => {
+    const scImmediate = scrollRef.current;
+    if (scImmediate) {
+      prevPrependTrackRef.current.scrollTop = scImmediate.scrollTop;
+      prevPrependTrackRef.current.scrollHeight = scImmediate.scrollHeight;
+    }
     onScroll?.();
     if (scrollSyncRafRef.current) return;
     scrollSyncRafRef.current = window.requestAnimationFrame(() => {
@@ -857,7 +891,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
         const sc = scrollRef.current;
         if (!sc) return;
         const sel = CSS.escape(id);
-        const el = sc.querySelector<HTMLElement>(`[data-mid="${sel}"], [data-mids~="${sel}"]`);
+        const targetDivider = !flash && align === 'start' && unreadDividerMsgId === id
+          ? sc.querySelector<HTMLElement>('[data-testid="chat.unreadDivider"]')
+          : null;
+        const el = targetDivider || sc.querySelector<HTMLElement>(`[data-mid="${sel}"], [data-mids~="${sel}"]`);
         if (!el) return;
         const reduce = prefersReducedMotion();
         el.scrollIntoView({ block: align === 'start' ? 'start' : 'center', behavior: !flash || reduce ? 'auto' : 'smooth' });
@@ -1222,14 +1259,59 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     [renderEntries, virtualWindow.startIndex, virtualWindow.endIndex]
   );
 
+  // Preserve scroll position stably when older messages are prepended at the top
+  useLayoutEffect(() => {
+    const sc = scrollRef.current;
+    const botId = activeBot?.id || '';
+    const firstKey = renderEntries[0]?.key || '';
+    const count = renderEntries.length;
+    const prev = prevPrependTrackRef.current;
+    if (
+      sc &&
+      botId &&
+      prev.botId === botId &&
+      prev.firstKey &&
+      prev.firstKey !== firstKey &&
+      count > prev.count
+    ) {
+      let anchorMovedDown = false;
+      for (let i = 1; i < Math.min(count, prev.count + 200); i += 1) {
+        if (renderEntries[i]?.key === prev.firstKey) {
+          anchorMovedDown = true;
+          break;
+        }
+      }
+      if (anchorMovedDown) {
+        const nextTop = computePrependScrollTop(prev.scrollTop, prev.scrollHeight, sc.scrollHeight);
+        if (Math.abs(nextTop - sc.scrollTop) >= 1) {
+          sc.scrollTop = nextTop;
+          const nextState = {
+            scrollTop: nextTop,
+            viewportHeight: sc.clientHeight || scrollStateRef.current.viewportHeight || 720,
+            atBottom: false,
+          };
+          scrollStateRef.current = nextState;
+          setScrollState(nextState);
+        }
+      }
+    }
+    prevPrependTrackRef.current = {
+      botId,
+      firstKey,
+      count,
+      scrollHeight: sc?.scrollHeight ?? 0,
+      scrollTop: sc?.scrollTop ?? 0,
+    };
+  }, [activeBot?.id, renderEntries, scrollRef]);
+
   // Keep scroll pinned to bottom if new messages arrive while anchored at bottom
   useLayoutEffect(() => {
     const sc = scrollRef.current;
-    if (!sc || !scrollStateRef.current.atBottom) return;
+    if (!sc || !scrollStateRef.current.atBottom || pagination?.hasMoreAfter) return;
     if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 96) {
       sc.scrollTop = sc.scrollHeight;
     }
-  }, [virtualWindow.startIndex, virtualWindow.endIndex, scrollRef]);
+  }, [virtualWindow.startIndex, virtualWindow.endIndex, pagination?.hasMoreAfter, scrollRef]);
 
   const msgById = useMemo(() => {
     const map = new Map<string, ChatMessage>();
@@ -1269,7 +1351,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     void navigator.clipboard?.writeText(text).catch(() => {});
   }, []);
 
-  const showTrailingLive = Boolean(liveTurnEl && mappedLiveInsertIdx >= virtualWindow.endIndex);
+  const isDetachedHistory = Boolean(pagination?.hasMoreAfter);
+  const showTrailingLive = Boolean(!isDetachedHistory && liveTurnEl && mappedLiveInsertIdx >= virtualWindow.endIndex);
 
   return (
     <div ref={scrollRef} id={inDesktopSidebar ? undefined : 'scroll'} className="scroll" onScroll={handleListScroll}>
@@ -1301,8 +1384,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           secrets.length === 0 &&
           !queueHeld &&
           !wakeups.some((w) => !w.status || w.status === 'pending') ? (
-          messagesLoading ? (
-            showSyncIndicator ? (
+          messagesLoading || Boolean(pagination?.loadingAround) ? (
+            showSyncIndicator || Boolean(pagination?.loadingAround) ? (
               <div className="hello chat-loading" role="status" aria-live="polite">
                 <span className="cset-spin" aria-hidden="true" />
                 <span>{t('loading')}</span>
@@ -1322,13 +1405,25 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           )
         ) : (
           <>
+            {pagination?.loadingBefore && (
+              <div className="chat-history-loader" role="status" aria-live="polite" data-testid="chat.loadingOlder">
+                <span className="cset-spin" aria-hidden="true" />
+                <span>{t('chatLoadingOlder')}</span>
+              </div>
+            )}
             {virtualWindow.topSpacerPx > 0 && (
               <div className="chat-virt-spacer" style={{ height: virtualWindow.topSpacerPx }} aria-hidden="true" />
             )}
             {visibleRenderEntries.map((item, localIdx) => {
               const globalIdx = virtualWindow.startIndex + localIdx;
               const entry = item.entry;
-              const anchoredOverlays = overlayPlan.byRenderIndex.get(globalIdx);
+              const unreadDividerBefore =
+                globalIdx === unreadDividerRenderIdx ? (
+                  <div className="unread-divider" role="separator" aria-label={t('chatUnreadDivider')} data-testid="chat.unreadDivider">
+                    <span className="unread-divider-pill">{t('chatUnreadDivider')}</span>
+                  </div>
+                ) : null;
+              const anchoredOverlays = isDetachedHistory ? undefined : overlayPlan.byRenderIndex.get(globalIdx);
               const overlaysBefore =
                 anchoredOverlays && anchoredOverlays.length > 0
                   ? anchoredOverlays.map((ov) => (
@@ -1342,6 +1437,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                     ))
                   : null;
               const liveBefore =
+                !isDetachedHistory &&
                 liveTurnEl &&
                 (globalIdx === mappedLiveInsertIdx ||
                   (localIdx === 0 && virtualWindow.startIndex === 0 && mappedLiveInsertIdx < 0))
@@ -1364,6 +1460,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                 const midsAttr = entry.items.map((it) => it.id).join(' ');
                 return (
                   <React.Fragment key={item.key}>
+                    {unreadDividerBefore}
                     {liveBefore}
                     {overlaysBefore}
                     <div
@@ -1417,6 +1514,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
 
               return (
                 <React.Fragment key={item.key}>
+                  {unreadDividerBefore}
                   {liveBefore}
                   {overlaysBefore}
                   <div
@@ -1480,15 +1578,21 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
             {virtualWindow.bottomSpacerPx > 0 && (
               <div className="chat-virt-spacer" style={{ height: virtualWindow.bottomSpacerPx }} aria-hidden="true" />
             )}
+            {pagination?.loadingAfter && (
+              <div className="chat-history-loader" role="status" aria-live="polite" data-testid="chat.loadingNewer">
+                <span className="cset-spin" aria-hidden="true" />
+                <span>{t('chatLoadingNewer')}</span>
+              </div>
+            )}
             {showTrailingLive ? liveTurnEl : null}
-            {activeBot.compacting && (
+            {!isDetachedHistory && activeBot.compacting && (
               <div className="live">
                 <BotAvatar id={activeBot.id} bots={bots} />
                 <span className="shimmer">{t('compactingContext')}</span>
               </div>
             )}
-            {overlayPlan.trailing.map(renderOverlayItem)}
-            {(userQueuedItems.length > 0 || effectiveQueuedCount > 0 || queueHeld || wakeups.length > 0) && (
+            {!isDetachedHistory && overlayPlan.trailing.map(renderOverlayItem)}
+            {!isDetachedHistory && (userQueuedItems.length > 0 || effectiveQueuedCount > 0 || queueHeld || wakeups.length > 0) && (
               <Suspense fallback={null}>
                 <QueuedTray
                   items={userQueuedItems}
