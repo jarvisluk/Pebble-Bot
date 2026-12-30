@@ -456,7 +456,11 @@ func (s *Store) reinforceOrPromoteCandidate(ctx context.Context, candidateID str
 	if loadErr != nil {
 		return false, false, "", Frontmatter{}, loadErr
 	}
-	if NormalizeStatus(fm.Status) != StatusCandidate || s.IsDismissed(ctx, fm.Scope, fm.BotID, fm.Title, body) {
+	ownerID := fm.BotID
+	if fm.Scope == ScopeProject {
+		ownerID = fm.ProjectID
+	}
+	if NormalizeStatus(fm.Status) != StatusCandidate || s.IsDismissed(ctx, fm.Scope, ownerID, fm.Title, body) {
 		return false, false, "", fm, nil
 	}
 	if !canReinforceGlobalCandidate(fm, applyCtx.SourceBotID) {

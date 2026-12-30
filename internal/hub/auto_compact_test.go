@@ -330,3 +330,52 @@ func TestAutoCompactUnsupportedHarnessFallsBackToSafeRotation(t *testing.T) {
 	stats, err := h.store.GetContextStats("coder", 30, 10)
 	tbFailIf(t, err != nil || len(stats.RecentRotations) != 1 || stats.RecentRotations[0].Reason != "context_limit_fallback", "expected context_limit_fallback rotation record, got err=%v stats=%+v", err, stats)
 }
+
+func TestMaybeEnqueueAutoCompact_ResolvedModelFallback(t *testing.T) {
+	t.Parallel()
+	reg := harness.NewRegistry()
+	reg.Register(&cacheTestHarness{kind: "agy"})
+	h := &Hub{registry: reg}
+	sc := &config.SessionContextConfig{ContextWindowTokens: 200000, AutoCompactThresholdPct: 75}
+
+	tests := []struct {
+		name          string
+		botModel      string
+		resolvedModel string
+		want          bool
+	}{
+		{
+			name:          "empty bot model falls back to resolved haiku cliff",
+			botModel:      "",
+			resolvedModel: "claude-haiku-5.5",
+			want:          true,
+		},
+		{
+			name:          "empty bot and resolved model uses raw 150K threshold",
+			botModel:      "",
+			resolvedModel: "",
+			want:          false,
+		},
+		{
+			name:          "sonnet has no cliff and stays below 150K threshold",
+			botModel:      "claude-sonnet-5.5",
+			resolvedModel: "claude-sonnet-5.5",
+			want:          false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lane := &botLane{wakeCh: make(chan struct{}, 1)}
+			bot := config.BotConfig{ID: "coder", Harness: "agy", Model: tc.botModel}
+			got := h.maybeEnqueueAutoCompact(lane, bot, sc, "sess-1", "rt-1", 1, 95000, 200000, false, false, tc.resolvedModel)
+			tbFailIf(t, got != tc.want, "maybeEnqueueAutoCompact(bot.Model=%q, resolvedModel=%q) = %v, want %v", tc.botModel, tc.resolvedModel, got, tc.want)
+			if tc.want {
+				tbGotEq(t, lane.queued.Load(), int64(1), "expected 1 queued auto-compact job, got %d")
+			} else {
+				tbGotEq(t, lane.queued.Load(), int64(0), "expected 0 queued auto-compact jobs, got %d")
+			}
+		})
+	}
+}

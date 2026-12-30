@@ -194,3 +194,66 @@ func TestDreamAntiBloatExpiryDecayCapAndPrune(t *testing.T) {
 		t.Fatalf("expected high-priority rule retained over episodes, got %+v err=%v", got, err)
 	}
 }
+
+func TestReinforceOrPromoteCandidate_BlocksDismissedProjectCandidate(t *testing.T) {
+	t.Parallel()
+	ms, _, _ := newTestStore(t, Config{})
+	ctx, now := context.Background(), time.Date(2026, 12, 30, 4, 30, 0, 0, time.UTC)
+	ms.clock = func() time.Time { return now }
+
+	const (
+		title = "Use Go Test Race"
+		text  = "Always run go test -race for memory package changes."
+	)
+
+	orig, err := ms.Save(ctx, SaveReq{
+		Scope:     ScopeProject,
+		ProjectID: "proj-a",
+		Kind:      KindFact,
+		Title:     title,
+		Text:      text,
+	})
+	tbMust(t, err)
+	_, err = ms.Forget(ctx, orig.Item.ID, ForgetOpts{Dismiss: true, HardDelete: true})
+	tbMust(t, err)
+
+	candA, err := ms.Save(ctx, SaveReq{
+		Scope:     ScopeProject,
+		ProjectID: "proj-a",
+		Kind:      KindFact,
+		Status:    StatusCandidate,
+		Title:     title,
+		Text:      text,
+	})
+	tbMust(t, err)
+	tbFailIf(t, candA.Item.BotID != "", "expected empty BotID on project candidate, got %q", candA.Item.BotID)
+
+	op := DreamOp{
+		Action: DreamActionAdd,
+		Scope:  ScopeProject,
+		Kind:   KindFact,
+		Title:  title,
+		Text:   text,
+	}
+	applyCtx := DreamApplyContext{SourceBotID: "ops", SessionIDs: []string{"sess_1"}}
+
+	promotedA, reinforcedA, _, _, err := ms.reinforceOrPromoteCandidate(ctx, candA.Item.ID, op, applyCtx, now)
+	tbFailIf(t, promotedA || reinforcedA || err != nil, "expected dismissed proj-a candidate blocked, got promoted=%v reinforced=%v err=%v", promotedA, reinforcedA, err)
+
+	gotA, err := ms.Get(ctx, GetOpts{ID: candA.Item.ID})
+	tbFailIf(t, err != nil || gotA.Item.Status != StatusCandidate, "expected proj-a candidate to remain candidate, got %+v err=%v", gotA, err)
+
+	candB, err := ms.Save(ctx, SaveReq{
+		Scope:     ScopeProject,
+		ProjectID: "proj-b",
+		Kind:      KindFact,
+		Status:    StatusCandidate,
+		Title:     title,
+		Text:      text,
+	})
+	tbMust(t, err)
+
+	promotedB, reinforcedB, _, _, err := ms.reinforceOrPromoteCandidate(ctx, candB.Item.ID, op, applyCtx, now)
+	tbFailIf(t, !(promotedB || reinforcedB) || err != nil, "expected non-dismissed proj-b candidate to reinforce or promote, got promoted=%v reinforced=%v err=%v", promotedB, reinforcedB, err)
+}
+
