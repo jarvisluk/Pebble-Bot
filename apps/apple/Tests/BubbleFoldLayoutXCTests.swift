@@ -972,6 +972,112 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         XCTAssertNotEqual(optA, optB, "Changing bot accent color must invalidate ModelOptionRowView")
     }
 
+    func testEquatableTimelineRowInvalidatesOnShowDeliveryStatusChange() {
+        let userMsg = ChatMessage(
+            id: "delivery-status-vis-1",
+            botId: "flint",
+            sessionId: "ses-status",
+            turn: 1,
+            role: "user",
+            from: nil,
+            to: nil,
+            text: "Consecutive user message",
+            media: nil,
+            stage: nil,
+            createdAt: "2026-12-30T12:00:00Z",
+            tools: nil,
+            durationMs: nil,
+            costUsd: nil,
+            contextTokens: nil,
+            cacheReadTokens: nil,
+            cacheWriteTokens: nil,
+            cacheHitRate: nil,
+            rotation: nil
+        )
+        let cachedRow = CachedTimelineRow(entry: .message(userMsg), stampVisible: false, stampText: "", switchedSide: false)
+        let actions = ChatRowActions()
+        let uiMode = ResolvedUIMode(mode: "standard", showDeveloperSettings: false, chatDetail: "standard", chatFlags: [:], chatCustom: false, categories: [:], isOverridden: false, legacyAutoDetected: false)
+        let pal = Palette.light.bot("flint", 4, custom: "#5b8bb5")
+
+        let defaultRow = EquatableTimelineRow(
+            row: cachedRow,
+            isDark: false,
+            soft: pal.bubbleBg,
+            bubbleText: pal.bubbleText,
+            accentColor: pal.ink,
+            botId: "flint",
+            botName: "Flint",
+            botColor: "#5b8bb5",
+            parentColorHex: "#5b8bb5",
+            inSidebar: false,
+            hasLaterTurn: false,
+            isBotBusy: false,
+            deliveryStatus: .replied,
+            isExpanded: false,
+            suppressedFooterTaskId: nil,
+            isFlashing: false,
+            flashVisible: false,
+            lang: "en",
+            uiMode: uiMode,
+            showCtxStats: false,
+            canForward: false,
+            actions: actions
+        )
+        let visibleRow = EquatableTimelineRow(
+            row: cachedRow,
+            isDark: false,
+            soft: pal.bubbleBg,
+            bubbleText: pal.bubbleText,
+            accentColor: pal.ink,
+            botId: "flint",
+            botName: "Flint",
+            botColor: "#5b8bb5",
+            parentColorHex: "#5b8bb5",
+            inSidebar: false,
+            hasLaterTurn: false,
+            isBotBusy: false,
+            deliveryStatus: .replied,
+            showDeliveryStatus: true,
+            isExpanded: false,
+            suppressedFooterTaskId: nil,
+            isFlashing: false,
+            flashVisible: false,
+            lang: "en",
+            uiMode: uiMode,
+            showCtxStats: false,
+            canForward: false,
+            actions: actions
+        )
+        let hiddenRow = EquatableTimelineRow(
+            row: cachedRow,
+            isDark: false,
+            soft: pal.bubbleBg,
+            bubbleText: pal.bubbleText,
+            accentColor: pal.ink,
+            botId: "flint",
+            botName: "Flint",
+            botColor: "#5b8bb5",
+            parentColorHex: "#5b8bb5",
+            inSidebar: false,
+            hasLaterTurn: false,
+            isBotBusy: false,
+            deliveryStatus: .replied,
+            showDeliveryStatus: false,
+            isExpanded: false,
+            suppressedFooterTaskId: nil,
+            isFlashing: false,
+            flashVisible: false,
+            lang: "en",
+            uiMode: uiMode,
+            showCtxStats: false,
+            canForward: false,
+            actions: actions
+        )
+
+        XCTAssertEqual(defaultRow, visibleRow, "EquatableTimelineRow.showDeliveryStatus must default to true")
+        XCTAssertNotEqual(visibleRow, hiddenRow, "Changing showDeliveryStatus must invalidate EquatableTimelineRow")
+    }
+
     @Observable
     final class ThemeToggleModel {
         var isDark = false

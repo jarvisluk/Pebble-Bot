@@ -1139,7 +1139,7 @@ internal struct EquatableTimelineRow: View, Equatable {
     let hasLaterTurn: Bool
     let isBotBusy: Bool
     let deliveryStatus: UserMessageDeliveryStatus?
-    let showDeliveryStatus: Bool
+    var showDeliveryStatus: Bool = true
     let isExpanded: Bool
     let suppressedFooterTaskId: String?
     let isFlashing: Bool
