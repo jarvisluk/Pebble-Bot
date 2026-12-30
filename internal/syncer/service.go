@@ -2657,8 +2657,22 @@ var syncerGzipWriterPool = sync.Pool{
 }
 
 func maybeGzipBytes(raw []byte) ([]byte, bool) {
-	if len(raw) < syncerGzipMinBodyBytes {
+	gz, buf, ok := maybeGzipBytesPooled(raw)
+	if !ok {
 		return raw, false
+	}
+	out := make([]byte, len(gz))
+	copy(out, gz)
+	putSyncerBodyBuf(buf)
+	return out, true
+}
+
+// maybeGzipBytesPooled compresses raw into a pooled bytes.Buffer without copying.
+// When ok is true, callers must invoke putSyncerBodyBuf(pooled) once finished
+// reading the returned slice.
+func maybeGzipBytesPooled(raw []byte) ([]byte, *bytes.Buffer, bool) {
+	if len(raw) < syncerGzipMinBodyBytes {
+		return raw, nil, false
 	}
 	buf := syncerBodyBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
@@ -2667,11 +2681,8 @@ func maybeGzipBytes(raw []byte) ([]byte, bool) {
 		var err error
 		gz, err = gzip.NewWriterLevel(buf, gzip.BestSpeed)
 		if err != nil {
-			if buf.Cap() <= 256<<10 {
-				buf.Reset()
-				syncerBodyBufPool.Put(buf)
-			}
-			return raw, false
+			putSyncerBodyBuf(buf)
+			return raw, nil, false
 		}
 	} else {
 		gz.Reset(buf)
@@ -2679,21 +2690,11 @@ func maybeGzipBytes(raw []byte) ([]byte, bool) {
 	_, wErr := gz.Write(raw)
 	cErr := gz.Close()
 	syncerGzipWriterPool.Put(gz)
-	var out []byte
-	var ok bool
 	if wErr == nil && cErr == nil && buf.Len() > 0 && buf.Len() < len(raw) {
-		out = make([]byte, buf.Len())
-		copy(out, buf.Bytes())
-		ok = true
+		return buf.Bytes(), buf, true
 	}
-	if buf.Cap() <= 256<<10 {
-		buf.Reset()
-		syncerBodyBufPool.Put(buf)
-	}
-	if !ok {
-		return raw, false
-	}
-	return out, true
+	putSyncerBodyBuf(buf)
+	return raw, nil, false
 }
 func isSyncerPrecompressedPath(relPath string) bool {
 	switch strings.ToLower(path.Ext(strings.TrimSpace(relPath))) {
@@ -2715,6 +2716,7 @@ func (s *Syncer) doPeerJSON(ctx context.Context, cli *http.Client, base, method,
 }
 func doJSONRequestWithOptions(ctx context.Context, cli *http.Client, method, targetURL, token string, body any, out any, compressBody bool, onResp func(*http.Response)) error {
 	var bodyReader io.Reader
+	var gzBuf *bytes.Buffer
 	var gzipped bool
 	if body != nil {
 		var raw []byte
@@ -2728,12 +2730,13 @@ func doJSONRequestWithOptions(ctx context.Context, cli *http.Client, method, tar
 			}
 		}
 		if compressBody {
-			raw, gzipped = maybeGzipBytes(raw)
+			raw, gzBuf, gzipped = maybeGzipBytesPooled(raw)
 		}
 		bodyReader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
 	if err != nil {
+		putSyncerBodyBuf(gzBuf)
 		return err
 	}
 	if body != nil {
@@ -2746,6 +2749,7 @@ func doJSONRequestWithOptions(ctx context.Context, cli *http.Client, method, tar
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := cli.Do(req)
+	putSyncerBodyBuf(gzBuf)
 	if err != nil {
 		return err
 	}
@@ -2820,12 +2824,14 @@ func pushPeerFileWithGzip(ctx context.Context, cli *http.Client, base, token, ho
 	}
 	u := ub.String()
 	payload := data
+	var gzBuf *bytes.Buffer
 	var gzipped bool
 	if allowGzip && !entry.Deleted && !isSyncerPrecompressedPath(entry.Path) {
-		payload, gzipped = maybeGzipBytes(data)
+		payload, gzBuf, gzipped = maybeGzipBytesPooled(data)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(payload))
 	if err != nil {
+		putSyncerBodyBuf(gzBuf)
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
@@ -2836,6 +2842,7 @@ func pushPeerFileWithGzip(ctx context.Context, cli *http.Client, base, token, ho
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := cli.Do(req)
+	putSyncerBodyBuf(gzBuf)
 	if err != nil {
 		return "", err
 	}
