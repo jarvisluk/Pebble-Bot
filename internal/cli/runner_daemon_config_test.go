@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bot-hub/internal/harness"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -60,7 +61,7 @@ func TestLoadWithRunnerInfersProjectRootFromConfigPath(t *testing.T) {
   ]
 }`
 	tbMust(t, os.WriteFile(cfgPath, []byte(cfgJSON), 0o600))
-	h, loadedPath := tbVal2(loadWithRunner(string(filepath.Separator), cfgPath, false))(t, "loadWithRunner: %v")
+	h, loadedPath := tbVal2(loadWithRunner(context.Background(), string(filepath.Separator), cfgPath, false))(t, "loadWithRunner: %v")
 	defer h.Close()
 	tbFailIf(t, loadedPath != cfgPath, "loadedPath = %q, want %q", loadedPath, cfgPath)
 	if h.Config().ProjectRoot != root {

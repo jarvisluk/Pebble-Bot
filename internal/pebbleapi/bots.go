@@ -132,6 +132,23 @@ func (c *Client) MessageBot(ctx context.Context, req BotMessageRequest) ([]byte,
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/message", payload)
 }
+
+// ChatBot sends a direct user/CLI message to a bot via the running Hub HTTP API.
+func (c *Client) ChatBot(ctx context.Context, botID, message, source string) ([]byte, error) {
+	if err := c.Check(CapBotMessage, "chat"); err != nil {
+		return nil, err
+	}
+	target := strings.TrimSpace(botID)
+	if target == "" || strings.TrimSpace(message) == "" {
+		return nil, errors.New("botId and message are required")
+	}
+	src := strings.TrimSpace(source)
+	if src == "" {
+		src = "cli"
+	}
+	payload := map[string]any{"message": message, "source": src}
+	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/message", payload)
+}
 func (c *Client) SendMessage(ctx context.Context, req SendMessageRequest) ([]byte, error) {
 	if !c.CanSendOutboundMessage() {
 		return nil, errors.New("send_message is unavailable in sub-bot sessions; reply directly in ordinary text or post updates via ripple_post")

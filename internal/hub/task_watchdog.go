@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/runnerd"
 	"bot-hub/internal/state"
 	"context"
 	"errors"
@@ -78,6 +79,20 @@ func (h *Hub) recordFencedTask(taskID string, observedSeq int64) {
 	h.tasksMu.Unlock()
 }
 
+func isFencedOrphanSettleableStatus(status string) bool {
+	switch status {
+	case state.TaskStatusRunning,
+		state.TaskStatusQueued,
+		state.TaskStatusWaitingApproval,
+		state.TaskStatusWaitingQuestion,
+		state.TaskStatusWaitingSecret,
+		state.TaskStatusWaitingTakeover:
+		return true
+	default:
+		return false
+	}
+}
+
 func (h *Hub) hasLiveRunnerTaskRun(taskID string) bool {
 	rc := h.RunnerClient()
 	if rc == nil || strings.TrimSpace(taskID) == "" {
@@ -90,20 +105,21 @@ func (h *Hub) hasLiveRunnerTaskRun(taskID string) bool {
 		return false
 	}
 	for _, r := range runs {
-		if r.OwnerKind == state.InFlightOwnerTask && r.OwnerID == taskID {
+		if r.OwnerKind == state.InFlightOwnerTask && r.OwnerID == taskID && r.Status == runnerd.RunStatusRunning {
 			return true
 		}
 	}
 	return false
 }
 
-// maybeSettleFencedOrphanTask checks whether a DB-running task with no local
-// activeTaskRun was previously fenced out at the same dispatch_seq and has no
-// active replacement runner (neither in-process nor in runnerd). If so, after
-// the orphan grace window it transitions the task to failed using a fenced
-// write so it never stays permanently stranded as a zombie running task.
+// maybeSettleFencedOrphanTask checks whether a non-terminal active DB task
+// with no local activeTaskRun was previously fenced out at the same
+// dispatch_seq and has no active replacement runner (neither in-process nor in
+// runnerd). If so, after the orphan grace window it transitions the task to
+// failed using a fenced write so it never stays permanently stranded as a
+// zombie task.
 func (h *Hub) maybeSettleFencedOrphanTask(tk state.BotTask, now time.Time) bool {
-	if h == nil || h.store == nil || tk.Status != state.TaskStatusRunning {
+	if h == nil || h.store == nil || !isFencedOrphanSettleableStatus(tk.Status) {
 		return false
 	}
 	h.tasksMu.RLock()
@@ -115,7 +131,11 @@ func (h *Hub) maybeSettleFencedOrphanTask(tk state.BotTask, now time.Time) bool 
 	if tk.DispatchSeq != rec.observedSeq {
 		h.tasksMu.Lock()
 		if cur, exists := h.fencedTasks[tk.ID]; exists && cur.observedSeq == rec.observedSeq {
-			delete(h.fencedTasks, tk.ID)
+			if tk.DispatchSeq > rec.observedSeq {
+				h.fencedTasks[tk.ID] = fencedTaskRecord{observedSeq: tk.DispatchSeq, fencedAt: now}
+			} else {
+				delete(h.fencedTasks, tk.ID)
+			}
 		}
 		h.tasksMu.Unlock()
 		return false
@@ -124,8 +144,14 @@ func (h *Hub) maybeSettleFencedOrphanTask(tk state.BotTask, now time.Time) bool 
 		return false
 	}
 	if h.hasLiveRunnerTaskRun(tk.ID) {
+		// Keep watching: if the detached runnerd run finishes or dies without
+		// a local consumer attaching, subsequent watchdog ticks must re-check
+		// rather than abandoning the task permanently.
 		h.tasksMu.Lock()
-		delete(h.fencedTasks, tk.ID)
+		if cur, exists := h.fencedTasks[tk.ID]; exists && cur.observedSeq == rec.observedSeq {
+			cur.fencedAt = now
+			h.fencedTasks[tk.ID] = cur
+		}
 		h.tasksMu.Unlock()
 		return false
 	}
@@ -137,9 +163,18 @@ func (h *Hub) maybeSettleFencedOrphanTask(tk state.BotTask, now time.Time) bool 
 		h.tasksMu.Unlock()
 		return false
 	}
-	latest, found, gErr := h.store.GetBotTask(tk.ID)
-	if gErr != nil || !found || latest.Status != state.TaskStatusRunning || latest.DispatchSeq != rec.observedSeq {
+	latest, found, gErr := h.store.GetBotTaskFresh(tk.ID)
+	if gErr != nil || !found || !isFencedOrphanSettleableStatus(latest.Status) {
 		delete(h.fencedTasks, tk.ID)
+		h.tasksMu.Unlock()
+		return false
+	}
+	if latest.DispatchSeq != rec.observedSeq {
+		if latest.DispatchSeq > rec.observedSeq {
+			h.fencedTasks[tk.ID] = fencedTaskRecord{observedSeq: latest.DispatchSeq, fencedAt: now}
+		} else {
+			delete(h.fencedTasks, tk.ID)
+		}
 		h.tasksMu.Unlock()
 		return false
 	}
@@ -156,6 +191,11 @@ func (h *Hub) maybeSettleFencedOrphanTask(tk state.BotTask, now time.Time) bool 
 	delete(h.fencedTasks, tk.ID)
 	h.tasksMu.Unlock()
 	if uErr != nil || !updated {
+		if uErr == nil && !updated {
+			if cur2, ok2, _ := h.store.GetBotTaskFresh(tk.ID); ok2 && isFencedOrphanSettleableStatus(cur2.Status) && cur2.DispatchSeq > rec.observedSeq {
+				h.recordFencedTask(tk.ID, cur2.DispatchSeq)
+			}
+		}
 		return false
 	}
 	if oldCardID != "" {
@@ -404,19 +444,30 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 	}
 	now = now.UTC()
 	threshold := h.effectiveTaskStallThreshold()
-	runningTasks, err := h.store.ListBotTasks("", state.TaskListFilter{Status: state.TaskStatusRunning, Limit: 200})
-	if err != nil || len(runningTasks) == 0 {
+	activeTasks, err := h.store.ListBotTasks("", state.TaskListFilter{
+		Statuses: []string{
+			state.TaskStatusRunning,
+			state.TaskStatusQueued,
+			state.TaskStatusWaitingApproval,
+			state.TaskStatusWaitingQuestion,
+			state.TaskStatusWaitingSecret,
+			state.TaskStatusWaitingTakeover,
+		},
+		Limit:       200,
+		BypassCache: true,
+	})
+	if err != nil || len(activeTasks) == 0 {
 		return
 	}
-	for _, tk := range runningTasks {
+	for _, tk := range activeTasks {
 		if h.isClosed() || h.IsDraining() {
 			return
 		}
-		if tk.Status != state.TaskStatusRunning {
-			continue
-		}
 		run := h.lookupTaskRun(tk.ID)
 		if run == nil && h.maybeSettleFencedOrphanTask(tk, now) {
+			continue
+		}
+		if tk.Status != state.TaskStatusRunning {
 			continue
 		}
 		if strings.TrimSpace(tk.StalledAt) != "" {

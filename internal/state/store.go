@@ -179,6 +179,8 @@ type Store struct {
 	syncFilesCache                                versionedCache[struct{}, syncFilesSnapshot]
 	portableMetaCache                             versionedCache[struct{}, portableMetaSnapshot]
 	activeSessionCache                            versionedCache[string, optVal[SessionRecord]]
+	protectedSessionsMu                           sync.RWMutex
+	protectedSessions                             map[string]int
 	archivedCountMu                               sync.RWMutex
 	archivedCountCache                            map[string]versionedCacheEntry[int]
 	bindingCache                                  versionedCache[harnessBindingCacheKey, optVal[HarnessBinding]]
@@ -300,6 +302,48 @@ func (s *Store) reader() *sql.DB {
 }
 func (s *Store) ReadDB() *sql.DB { return s.reader() }
 func (s *Store) DBPath() string  { return s.dbPath }
+
+// ProtectActiveSession registers an in-process turn-preparation guard on
+// sessionID so concurrent sync imports or active-session reconciliation cannot
+// archive, supersede, or overwrite the session before UpsertInFlightRun runs.
+// The returned release function is idempotent.
+func (s *Store) ProtectActiveSession(sessionID string) func() {
+	id := strings.TrimSpace(sessionID)
+	if s == nil || id == "" {
+		return func() {}
+	}
+	s.protectedSessionsMu.Lock()
+	if s.protectedSessions == nil {
+		s.protectedSessions = make(map[string]int, 8)
+	}
+	s.protectedSessions[id]++
+	s.protectedSessionsMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.protectedSessionsMu.Lock()
+			if cur := s.protectedSessions[id]; cur <= 1 {
+				delete(s.protectedSessions, id)
+			} else {
+				s.protectedSessions[id] = cur - 1
+			}
+			s.protectedSessionsMu.Unlock()
+		})
+	}
+}
+
+// IsSessionProtected reports whether sessionID is currently protected by an
+// active in-process turn (including Stage 1 preparation prior to UpsertInFlightRun).
+func (s *Store) IsSessionProtected(sessionID string) bool {
+	id := strings.TrimSpace(sessionID)
+	if s == nil || id == "" {
+		return false
+	}
+	s.protectedSessionsMu.RLock()
+	n := s.protectedSessions[id]
+	s.protectedSessionsMu.RUnlock()
+	return n > 0
+}
 func (s *Store) HostID() string {
 	if s == nil {
 		return ""

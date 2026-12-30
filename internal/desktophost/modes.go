@@ -293,6 +293,15 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 		}(base, cfg.HTTP.APIToken)
 	}
 	myPID := strconv.Itoa(os.Getpid())
+	// Probe for an already-running, healthy, same-origin local Pebble service BEFORE
+	// launching ServeLocal so we never open hub.db/Mesh/Vault or tear down an online
+	// service's Vault socket when attaching to an existing instance.
+	if pid, hostID, ok := h.probeReusableLocalService(ctx, warmClient, base, cfg.HTTP.APIToken); ok {
+		log.Printf("[desktophost] local port already served by healthy Pebble instance (pid=%s hostId=%s); reusing %s", pid, hostID, base)
+		warmSettingsAsync()
+		go h.watchReusedLocalService(ctx, p, base, cfg.HTTP.APIToken, pid, done)
+		return base + "/", cfg.HTTP.APIToken, nil
+	}
 	retryStarted := time.Now()
 	maxHandoverDeadline := retryStarted.Add(localDrainRetryTimeout + localStartReadyTimeout)
 	for {
@@ -303,7 +312,7 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 		readyDeadline := startedAt.Add(localStartReadyTimeout)
 		retryAddrInUse := false
 		handleServeExit := func(serveErr error) (string, string, error, bool) {
-			if isAddrInUseError(serveErr) {
+			if isAddrInUseError(serveErr) || errors.Is(serveErr, hub.ErrHubInstanceLocked) {
 				if h.waitForPortReleaseOnAddrInUse(ctx, warmClient, base, cfg.HTTP.APIToken, myPID, retryStarted) {
 					return "", "", nil, true
 				}
@@ -312,6 +321,10 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 					warmSettingsAsync()
 					go h.watchReusedLocalService(ctx, p, base, cfg.HTTP.APIToken, pid, done)
 					return base + "/", cfg.HTTP.APIToken, nil, false
+				}
+				if errors.Is(serveErr, hub.ErrHubInstanceLocked) {
+					close(done)
+					return "", "", fmt.Errorf("local state directory is already locked by another Pebble process: %w", serveErr), false
 				}
 				addr := strings.TrimPrefix(strings.TrimPrefix(base, "http://"), "https://")
 				close(done)
@@ -525,6 +538,18 @@ func (h *Host) applyJoinedBootstrapAndStart(devName, tier string, bootstrap tunn
 	}); err != nil {
 		return err
 	}
+	stateDir := config.StateDir(cfg, "")
+	if stateDir == "" && strings.TrimSpace(cfg.StateFile) != "" {
+		stateDir = filepath.Dir(cfg.StateFile)
+	}
+	var joinLock *hub.InstanceLock
+	if stateDir != "" {
+		var lockErr error
+		joinLock, lockErr = hub.TryAcquireInstanceLock(stateDir)
+		if lockErr != nil {
+			return fmt.Errorf("acquire hub instance lock before join: %w", lockErr)
+		}
+	}
 	if st, serr := state.NewStore(cfg.StateFile); serr == nil {
 		if skipLocalUnbox {
 			_ = st.SetMeta("local_setup_completed", "1")
@@ -538,6 +563,9 @@ func (h *Host) applyJoinedBootstrapAndStart(devName, tier string, bootstrap tunn
 			_ = st.SetMeta("pending_initial_mesh_sync", "1")
 		}
 		_ = st.Close()
+	}
+	if joinLock != nil {
+		joinLock.Close()
 	}
 	h.mu.Lock()
 	if bootstrap.Compat != nil {

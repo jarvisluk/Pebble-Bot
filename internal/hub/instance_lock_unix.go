@@ -3,38 +3,48 @@
 package hub
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
-type hubInstanceLock struct {
+// InstanceLock represents an OS-level exclusive advisory lock on
+// <stateDir>/hub.instance.lock.
+type InstanceLock struct {
 	file *os.File
+	path string
 }
 
-// tryAcquireHubInstanceLock attempts a non-blocking exclusive advisory lock on
-// <stateDir>/hub.instance.lock so only one live Hub instance owns startup
-// crash-recovery and task settlement for a given state directory.
-func tryAcquireHubInstanceLock(stateDir string) (*hubInstanceLock, bool) {
+// TryAcquireInstanceLock attempts a non-blocking exclusive advisory lock on
+// <stateDir>/hub.instance.lock. It is fail-closed: directory creation, open,
+// and flock errors are returned rather than ignored.
+func TryAcquireInstanceLock(stateDir string) (*InstanceLock, error) {
+	stateDir = strings.TrimSpace(stateDir)
 	if stateDir == "" {
-		return nil, true
+		return nil, nil
 	}
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
-		return nil, true
+		return nil, fmt.Errorf("create state dir for hub instance lock: %w", err)
 	}
 	lockPath := filepath.Join(stateDir, "hub.instance.lock")
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, true
+		return nil, fmt.Errorf("open hub instance lock %s: %w", lockPath, err)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
-		return nil, false
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return nil, fmt.Errorf("%w: %s", ErrHubInstanceLocked, stateDir)
+		}
+		return nil, fmt.Errorf("lock hub instance lock %s: %w", lockPath, err)
 	}
-	return &hubInstanceLock{file: f}, true
+	return &InstanceLock{file: f, path: lockPath}, nil
 }
 
-func (l *hubInstanceLock) Close() {
+func (l *InstanceLock) Close() {
 	if l == nil || l.file == nil {
 		return
 	}

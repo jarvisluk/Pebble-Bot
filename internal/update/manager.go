@@ -67,6 +67,7 @@ type Options struct {
 	SkipCodesignVerify                                            bool
 	ExpectedBundleID, ExpectedTeamID, CodesignRequirement         string
 	AllowPrivateHosts                                             bool
+	SkipRollbackGuard                                             bool
 	RestartGrace                                                  time.Duration
 }
 type persistedConfig struct {
@@ -184,12 +185,15 @@ func NewManager(opts Options) *Manager {
 	}
 	envTarget := strings.TrimSpace(os.Getenv("PEBBLE_SELF_UPDATE_TARGET"))
 	ver, target := cmp.Or(strings.TrimSpace(opts.CurrentVersion), "0.1.0"), DetectInstallTarget(opts.InstallTargetPath)
-	rbEvent := RollbackGuard(opts.StateDir, ver)
-	if target.Supported && target.Kind == InstallKindBinary {
-		if mp := pendingHealthMarkerPath(opts.StateDir); mp == "" {
-			CleanupStaleBackup(target.Path)
-		} else if _, err := os.Stat(mp); os.IsNotExist(err) {
-			CleanupStaleBackup(target.Path)
+	var rbEvent *RollbackEvent
+	if !opts.SkipRollbackGuard {
+		rbEvent = RollbackGuard(opts.StateDir, ver)
+		if target.Supported && target.Kind == InstallKindBinary {
+			if mp := pendingHealthMarkerPath(opts.StateDir); mp == "" {
+				CleanupStaleBackup(target.Path)
+			} else if _, err := os.Stat(mp); os.IsNotExist(err) {
+				CleanupStaleBackup(target.Path)
+			}
 		}
 	}
 	m := &Manager{statePath: statePath, currentVersion: ver, currentBuild: opts.CurrentBuild, installID: strings.TrimSpace(opts.InstallID), rollbackEvent: rbEvent, checker: &Checker{Repo: opts.Repo, ManifestURL: opts.ManifestURL, WebBase: opts.WebBase, APIBase: opts.APIBase, CurrentVersion: ver, CurrentBuild: opts.CurrentBuild, ManifestPublicKeys: opts.ManifestPublicKeys, RequireManifestSignature: opts.RequireManifestSignature, FallbackURLs: opts.FallbackURLs, AllowPrivateHosts: opts.AllowPrivateHosts}, initialDelay: initDelay, onChange: opts.OnChange, installTargetPath: opts.InstallTargetPath, drainHooks: opts.Drain, onRestart: opts.OnRestart, skipCodesignVerify: opts.SkipCodesignVerify, codesignPolicy: codesignPolicy{BundleID: strings.TrimSpace(opts.ExpectedBundleID), TeamID: strings.TrimSpace(opts.ExpectedTeamID), Requirement: strings.TrimSpace(opts.CodesignRequirement)}, restartGrace: restartGrace, cfg: DefaultConfig(), state: StateIdle, installTarget: target, installTargetEnv: envTarget, wakeCh: make(chan struct{}, 1)}

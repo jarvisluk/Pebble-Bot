@@ -425,6 +425,19 @@ func (c *Client) GetUpdateStatus(ctx context.Context) ([]byte, error) {
 	}
 	return c.DoJSON(ctx, http.MethodGet, "/api/update", nil)
 }
+func (c *Client) CheckUpdate(ctx context.Context, channel, proxy string) ([]byte, error) {
+	if err := c.Check(CapUpdate, "update"); err != nil {
+		return nil, err
+	}
+	body := map[string]any{}
+	if ch := strings.TrimSpace(channel); ch != "" {
+		body["channel"] = ch
+	}
+	if p := strings.TrimSpace(proxy); p != "" {
+		body["proxy"] = p
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/update/check", body)
+}
 func (c *Client) ApplyUpdate(ctx context.Context, body any) ([]byte, error) {
 	if err := c.Check(CapUpdate, "update"); err != nil {
 		return nil, err

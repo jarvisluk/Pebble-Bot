@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -1572,6 +1573,10 @@ func (h *Hub) appendTaskWakeStuckNotice(botID string, entries []pendingTaskWakeE
 	return true
 }
 func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry) {
+	h.flushTaskWakeEntriesWithAttempt(botID, entries, 0)
+}
+
+func (h *Hub) flushTaskWakeEntriesWithAttempt(botID string, entries []pendingTaskWakeEntry, attempt int) {
 	if len(entries) == 0 || h.isClosed() || h.IsDraining() {
 		return
 	}
@@ -1608,10 +1613,27 @@ func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry)
 			prompt, source = strings.Join(parts, "\n\n"), "task:batch"
 		}
 		var (
-			noticeOnce   sync.Once
-			emitNotice   = func() { noticeOnce.Do(func() { _ = h.appendTaskWakeStuckNotice(botID, entries) }) }
-			wakeStarted  = make(chan struct{})
-			startOnce    sync.Once
+			noticeOnce    sync.Once
+			emitNotice    = func() { noticeOnce.Do(func() { _ = h.appendTaskWakeStuckNotice(botID, entries) }) }
+			wakeStarted   = make(chan struct{})
+			startedFlag   atomic.Bool
+			startOnce     sync.Once
+			clearWakeOnce sync.Once
+			clearPendingWakes = func() {
+				clearWakeOnce.Do(func() {
+					if h.store == nil {
+						return
+					}
+					_ = h.store.DeletePendingTaskWakesByTaskIDs(botID, taskIDs)
+					_ = h.store.MarkReceiptsInjected(taskIDs)
+					for _, tid := range taskIDs {
+						if latest, ok, gErr := h.store.GetBotTask(tid); gErr == nil && ok {
+							h.hydrateTaskLiveState(&latest)
+							h.broadcast(Event{Type: "task_updated", BotID: latest.BotID, Payload: latest})
+						}
+					}
+				})
+			}
 			sendDone     = make(chan struct{})
 			watchdogDone chan struct{}
 		)
@@ -1631,34 +1653,50 @@ func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry)
 			}()
 		}
 		_, err := h.Send(ctx, botID, prompt, SendOptions{
-			Source:      source,
-			Hop:         maxHop,
-			Stage:       stage,
-			onTurnStart: func() { startOnce.Do(func() { close(wakeStarted) }) },
+			Source: source,
+			Hop:    maxHop,
+			Stage:  stage,
+			onTurnStart: func() {
+				startOnce.Do(func() {
+					startedFlag.Store(true)
+					close(wakeStarted)
+				})
+			},
 		})
 		close(sendDone)
 		if watchdogDone != nil {
 			<-watchdogDone
 		}
 		if err != nil {
-			if errors.Is(err, ErrBotNotFound) && h.store != nil {
-				_ = h.store.DeletePendingTaskWakesByTaskIDs(botID, taskIDs)
+			if errors.Is(err, ErrBotNotFound) {
+				clearPendingWakes()
+				return
 			}
-			if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrHubClosed) && !errors.Is(err, ErrBotNotFound) && !errors.Is(err, ErrHubDraining) {
+			// If the wake turn had already started and was cancelled (e.g. user clicked Stop)
+			// while the hub is still running, clear the row so PendingSummary doesn't stay stuck.
+			if startedFlag.Load() && errors.Is(err, context.Canceled) && !h.isClosed() && !h.IsDraining() {
+				clearPendingWakes()
+				return
+			}
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrHubClosed) && !errors.Is(err, ErrHubDraining) {
 				log.Printf("[tasks] wake bot=%s for tasks=%v failed: %v", botID, taskIDs, err)
 				emitNotice()
+				if attempt < 3 && !h.isClosed() && !h.IsDraining() {
+					delay := h.taskWakeRetryDelay(attempt)
+					h.startTimer(delay, func() {
+						if h.isClosed() || h.IsDraining() {
+							return
+						}
+						h.flushTaskWakeEntriesWithAttempt(botID, entries, attempt+1)
+					})
+				}
 			}
 			return
 		}
-		if h.store != nil {
-			_ = h.store.DeletePendingTaskWakesByTaskIDs(botID, taskIDs)
-			_ = h.store.MarkReceiptsInjected(taskIDs)
-			for _, tid := range taskIDs {
-				if latest, ok, gErr := h.store.GetBotTask(tid); gErr == nil && ok {
-					h.hydrateTaskLiveState(&latest)
-					h.broadcast(Event{Type: "task_updated", BotID: latest.BotID, Payload: latest})
-				}
-			}
-		}
+		clearPendingWakes()
 	}()
+}
+
+func (h *Hub) taskWakeRetryDelay(attempt int) time.Duration {
+	return time.Duration(attempt+1) * 5 * time.Second
 }

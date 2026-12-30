@@ -40,6 +40,7 @@ type turnRetryState struct {
 	fatalSessionRetried bool
 	transientRetries    int
 	retryColdReason     state.ColdReason
+	protectSession      func(string)
 }
 
 type preparedTurn struct {
@@ -250,6 +251,9 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 		pt.sess, sErr = h.store.EnsureActiveSession(bot.ID, bot.Harness, bot.Model)
 		if sErr != nil {
 			return nil, sErr
+		}
+		if retryState != nil && retryState.protectSession != nil {
+			retryState.protectSession(pt.sess.ID)
 		}
 		h.onActiveSessionEnsured(bot.ID, pt.sess, bot.Harness, bot.Model)
 		if retryState.userMsgID != "" && (pt.sess.ID != retryState.queuedSessionID || retryState.queuedTurn != pt.sess.TurnCount+1) {
@@ -577,6 +581,9 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 				newSess, sErr := h.store.EnsureActiveSession(bot.ID, bot.Harness, bot.Model)
 				if sErr != nil {
 					return nil, sErr
+				}
+				if retryState != nil && retryState.protectSession != nil {
+					retryState.protectSession(newSess.ID)
 				}
 				h.InvalidateBotStatusCache(bot.ID)
 				pt.sess, pt.binding, pt.hasBinding, pt.effectiveRuntimeSessionID = newSess, state.HarnessBinding{}, false, ""

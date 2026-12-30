@@ -256,7 +256,7 @@ func TestLoadWithRunnerNonServeSkipsStartupSettlement(t *testing.T) {
 	tbMust(t, st.Close())
 
 	// Non-serve loadWithRunner (e.g. `pebble chat`) must NOT settle or bump dispatch_seq.
-	h, _, err := loadWithRunner(root, cfgPath, false)
+	h, _, err := loadWithRunner(context.Background(), root, cfgPath, false)
 	tbMust(t, err)
 	h.Close()
 

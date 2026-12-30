@@ -17,7 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
+	"sync/atomic"
 	"time"
 )
 
@@ -249,6 +249,9 @@ type Server struct {
 	network, address, token               string
 	meta                                  Meta
 	ln                                    net.Listener
+	instanceLockMu                        sync.Mutex
+	instanceLock                          *runnerInstanceLock
+	serving                               atomic.Bool
 	mu                                    sync.Mutex
 	closed, drainingForUpgrade            bool
 	runs                                  map[string]*managedRun
@@ -325,20 +328,22 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, err
 	}
+	instLock, err := acquireRunnerInstanceLock(stateDir)
+	if err != nil {
+		return nil, err
+	}
 	tok, err := generateToken()
 	if err != nil {
+		instLock.Close()
 		return nil, err
 	}
 	netKind, addr := resolveSocketAddress(stateDir)
 	if netKind == "unix" {
-		if conn, derr := net.DialTimeout(netKind, addr, 150*time.Millisecond); derr == nil {
-			_ = conn.Close()
-			return nil, fmt.Errorf("listen runnerd %s %s: %w", netKind, addr, syscall.EADDRINUSE)
-		}
 		_ = os.Remove(addr)
 	}
 	ln, err := net.Listen(netKind, addr)
 	if err != nil {
+		instLock.Close()
 		return nil, fmt.Errorf("listen runnerd %s %s: %w", netKind, addr, err)
 	}
 	actualAddr := ln.Addr().String()
@@ -355,13 +360,15 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		if _ = ln.Close(); netKind == "unix" {
 			_ = os.Remove(actualAddr)
 		}
+		instLock.Close()
 		return nil, err
 	}
-	s := &Server{stateDir: stateDir, version: meta.Version, commit: meta.Commit, binaryPath: meta.BinaryPath, registry: opts.Registry, network: netKind, address: actualAddr, token: tok, meta: meta, ln: ln, runs: make(map[string]*managedRun), stopCh: make(chan struct{})}
+	s := &Server{stateDir: stateDir, version: meta.Version, commit: meta.Commit, binaryPath: meta.BinaryPath, registry: opts.Registry, network: netKind, address: actualAddr, token: tok, meta: meta, ln: ln, instanceLock: instLock, runs: make(map[string]*managedRun), stopCh: make(chan struct{})}
 	return s, nil
 }
 func (s *Server) Meta() Meta { return s.meta }
 func (s *Server) Serve(ctx context.Context) error {
+	s.serving.Store(true)
 	defer s.cleanupOwnedFiles()
 	go func() {
 		select {
@@ -412,6 +419,9 @@ func (s *Server) Close() {
 		for _, fn := range cancels {
 			fn(errors.New("runner daemon shutting down"))
 		}
+		if !s.serving.Load() {
+			s.cleanupOwnedFiles()
+		}
 	})
 }
 func (s *Server) cleanupOwnedFiles() {
@@ -419,6 +429,19 @@ func (s *Server) cleanupOwnedFiles() {
 		if _ = os.Remove(MetaPath(s.stateDir)); s.network == "unix" && cur.Address == s.address {
 			_ = os.Remove(s.address)
 		}
+	}
+	s.releaseInstanceLock()
+}
+func (s *Server) releaseInstanceLock() {
+	if s == nil {
+		return
+	}
+	s.instanceLockMu.Lock()
+	lock := s.instanceLock
+	s.instanceLock = nil
+	s.instanceLockMu.Unlock()
+	if lock != nil {
+		lock.Close()
 	}
 }
 func (s *Server) reapLoop() {

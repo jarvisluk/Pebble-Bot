@@ -3,40 +3,50 @@
 package hub
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/windows"
 )
 
-type hubInstanceLock struct {
+// InstanceLock represents an OS-level exclusive advisory lock on
+// <stateDir>/hub.instance.lock.
+type InstanceLock struct {
 	file *os.File
+	path string
 }
 
-// tryAcquireHubInstanceLock attempts a non-blocking exclusive advisory lock on
-// <stateDir>/hub.instance.lock so only one live Hub instance owns startup
-// crash-recovery and task settlement for a given state directory.
-func tryAcquireHubInstanceLock(stateDir string) (*hubInstanceLock, bool) {
+// TryAcquireInstanceLock attempts a non-blocking exclusive advisory lock on
+// <stateDir>/hub.instance.lock. It is fail-closed: directory creation, open,
+// and LockFileEx errors are returned rather than ignored.
+func TryAcquireInstanceLock(stateDir string) (*InstanceLock, error) {
+	stateDir = strings.TrimSpace(stateDir)
 	if stateDir == "" {
-		return nil, true
+		return nil, nil
 	}
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
-		return nil, true
+		return nil, fmt.Errorf("create state dir for hub instance lock: %w", err)
 	}
 	lockPath := filepath.Join(stateDir, "hub.instance.lock")
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, true
+		return nil, fmt.Errorf("open hub instance lock %s: %w", lockPath, err)
 	}
 	var ol windows.Overlapped
 	if err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ol); err != nil {
 		_ = f.Close()
-		return nil, false
+		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+			return nil, fmt.Errorf("%w: %s", ErrHubInstanceLocked, stateDir)
+		}
+		return nil, fmt.Errorf("lock hub instance lock %s: %w", lockPath, err)
 	}
-	return &hubInstanceLock{file: f}, true
+	return &InstanceLock{file: f, path: lockPath}, nil
 }
 
-func (l *hubInstanceLock) Close() {
+func (l *InstanceLock) Close() {
 	if l == nil || l.file == nil {
 		return
 	}

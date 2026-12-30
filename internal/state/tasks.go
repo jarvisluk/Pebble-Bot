@@ -109,6 +109,7 @@ type TaskListFilter struct {
 	Kind, Status, RippleID string
 	Statuses               []string
 	Limit                  int
+	BypassCache            bool
 }
 type taskListCacheKey struct {
 	botID, kind, status, statusesKey, rippleID string
@@ -400,6 +401,30 @@ func (s *Store) GetBotTask(taskID string) (BotTask, bool, error) {
 		return BotTask{}, false, err
 	}
 	s.taskByIDCache.put(id, ver, optVal[BotTask]{val: cloneBotTask(t), ok: true}, 256)
+	return t, true, nil
+}
+
+// GetBotTaskFresh reads a bot task directly from SQLite, bypassing the
+// in-process taskByIDCache. Use this in fencing, watchdog, and recovery paths
+// where another process may have mutated dispatch_seq or status.
+func (s *Store) GetBotTaskFresh(taskID string) (BotTask, bool, error) {
+	if s == nil || s.reader() == nil {
+		return BotTask{}, false, errors.New("state store unavailable")
+	}
+	id := strings.TrimSpace(taskID)
+	var row *sql.Row
+	if st := s.getLazyStmt(lazyStmtGetBotTask); st != nil {
+		row = st.QueryRow(id)
+	} else {
+		row = s.reader().QueryRow(`SELECT `+botTaskSelectCols+` FROM bot_tasks WHERE id = ?`, id)
+	}
+	t, err := scanBotTaskRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return BotTask{}, false, nil
+	}
+	if err != nil {
+		return BotTask{}, false, err
+	}
 	return t, true, nil
 }
 func (s *Store) UpdateBotTask(t BotTask) error {
@@ -710,11 +735,14 @@ func (s *Store) UpdateBotTaskFenced(t BotTask, expectedDispatchSeq int64) (bool,
 	if err != nil {
 		return false, err
 	}
-	zzIf(n > 0, func() { s.bumpTaskVersion() })
+	// Always bump task cache version — even when n == 0 (fenced out by an
+	// external writer) — so subsequent GetBotTask/ListBotTasks calls see the
+	// updated dispatch_seq/status rather than stale in-process cache entries.
+	s.bumpTaskVersion()
 	return n > 0, nil
 }
 func (s *Store) ListBotTasks(botID string, filter TaskListFilter) ([]BotTask, error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.reader() == nil {
 		return []BotTask{}, nil
 	}
 	limit := filter.Limit
@@ -728,11 +756,13 @@ func (s *Store) ListBotTasks(botID string, filter TaskListFilter) ([]BotTask, er
 		statusesKey = ""
 	}
 	ver, key := s.taskVer.Load()+1, taskListCacheKey{botID: b, kind: k, status: st, statusesKey: statusesKey, rippleID: rid, limit: limit}
-	s.taskCacheMu.RLock()
-	ent, ok := s.taskListCache[key]
-	s.taskCacheMu.RUnlock()
-	if ok && ent.ver == ver {
-		return cloneBotTasks(ent.tasks), nil
+	if !filter.BypassCache {
+		s.taskCacheMu.RLock()
+		ent, ok := s.taskListCache[key]
+		s.taskCacheMu.RUnlock()
+		if ok && ent.ver == ver {
+			return cloneBotTasks(ent.tasks), nil
+		}
 	}
 	var where []string
 	var args []any
@@ -769,7 +799,7 @@ func (s *Store) ListBotTasks(botID string, filter TaskListFilter) ([]BotTask, er
 	if err != nil {
 		return nil, err
 	}
-	if s.taskVer.Load()+1 == ver {
+	if !filter.BypassCache && s.taskVer.Load()+1 == ver {
 		cached := cloneBotTasks(out)
 		s.taskCacheMu.Lock()
 		if s.taskVer.Load()+1 == ver {

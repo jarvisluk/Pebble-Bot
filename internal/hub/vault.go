@@ -23,6 +23,9 @@ func (h *Hub) EnsureVault() (*vault.Service, error) {
 	if h == nil || h.store == nil {
 		return nil, errors.New("hub state store unavailable")
 	}
+	if !h.ownsStateDir {
+		return nil, ErrHubInstanceLocked
+	}
 	h.vaultMu.Lock()
 	defer h.vaultMu.Unlock()
 	if h.vaultSvc != nil {

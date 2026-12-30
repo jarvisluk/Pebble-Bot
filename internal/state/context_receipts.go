@@ -386,7 +386,7 @@ func (s *Store) ClaimWakeupForDelivery(id string, leaseDuration time.Duration, t
 	`, WakeupStatusDelivering, leaseUntilStr, triggerReason, triggerReason, nowStr, id, WakeupStatusPending, nowStr).Scan(
 		&w.ID, &w.TargetKind, &w.TargetID, &waitJSON, &w.WaitMode,
 		&w.FireAt, &w.TimeoutAt, &w.Prompt, &passSummary, &w.Status, &w.TriggerReason,
-		&w.Hop, &w.CreatedByBotID, &w.CreatedByTaskID, &w.CreatedAt, &w.UpdatedAt,
+		&w.Hop, &w.CreatedByBotID, &w.CreatedByTaskID, &w.NextRetryAt, &w.CreatedAt, &w.UpdatedAt,
 		&attemptCount,
 	)
 	if err != nil {
@@ -499,6 +499,63 @@ func (s *Store) MarkWakeupDeliveryFailed(id, errMsg string, maxAttempts int, now
 		s.wakeupIdx.mu.Unlock()
 	}
 	return false, nextRetry, nil
+}
+
+// RecoverAllDeliveringWakeupsOnStartup unconditionally resets every 'delivering'
+// wakeup back to 'pending' (or 'failed' if attempt_count >= maxAttempts) when a
+// newly started Hub owns the state directory lock and no prior process can finish
+// those in-flight deliveries.
+func (s *Store) RecoverAllDeliveringWakeupsOnStartup(now time.Time, maxAttempts int) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	if maxAttempts <= 0 {
+		maxAttempts = DefaultWakeupMaxAttempts
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := formatFixedUTC(now.UTC())
+	res1, err := s.db.Exec(`
+		UPDATE deferred_wakeups
+		SET status = ?,
+		    lease_until = '',
+		    last_error = CASE WHEN last_error = '' THEN 'interrupted during delivery after max attempts' ELSE last_error END,
+		    updated_at = ?
+		WHERE status = ? AND attempt_count >= ?
+	`, WakeupStatusFailed, nowStr, WakeupStatusDelivering, maxAttempts)
+	if err != nil {
+		return 0, err
+	}
+	n1, _ := res1.RowsAffected()
+	rows, err := s.db.Query(`
+		UPDATE deferred_wakeups
+		SET status = ?,
+		    lease_until = '',
+		    next_retry_at = ?,
+		    updated_at = ?
+		WHERE status = ? AND attempt_count < ?
+		RETURNING `+deferredWakeupSelectCols+`
+	`, WakeupStatusPending, nowStr, nowStr, WakeupStatusDelivering, maxAttempts)
+	if err != nil {
+		return n1, err
+	}
+	var pending []DeferredWakeup
+	for rows.Next() {
+		if w, sErr := scanDeferredWakeupRow(rows); sErr == nil {
+			pending = append(pending, w)
+		}
+	}
+	_ = rows.Close()
+	n2 := int64(len(pending))
+	if len(pending) > 0 {
+		s.wakeupIdx.mu.Lock()
+		for _, w := range pending {
+			s.wakeupIdx.addPendingLocked(w)
+		}
+		s.wakeupIdx.mu.Unlock()
+	}
+	return n1 + n2, nil
 }
 
 // SweepExpiredWakeupLeases resets 'delivering' wakeups whose lease_until has expired back to 'pending'

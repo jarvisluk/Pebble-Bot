@@ -3242,7 +3242,7 @@ func (f *taskTurnFence) checkCancelOrFenced(taskCtx context.Context, hasClaimed 
 	var latest state.BotTask
 	var hasLatest bool
 	if f.h.store != nil {
-		latest, hasLatest, _ = f.h.store.GetBotTask(f.task.ID)
+		latest, hasLatest, _ = f.h.store.GetBotTaskFresh(f.task.ID)
 	}
 	if hasLatest && latest.DispatchSeq != f.dispatchSeq {
 		if !state.IsTaskTerminalStatus(latest.Status) && latest.DispatchSeq > f.dispatchSeq {
@@ -3282,7 +3282,7 @@ func (f *taskTurnFence) commitFenced(stage string, clearRunOnSuccess bool, hasCl
 	var cur state.BotTask
 	var hasCur bool
 	if f.h.store != nil {
-		cur, hasCur, _ = f.h.store.GetBotTask(f.task.ID)
+		cur, hasCur, _ = f.h.store.GetBotTaskFresh(f.task.ID)
 	}
 	if hasCur && cur.DispatchSeq != f.dispatchSeq {
 		if !state.IsTaskTerminalStatus(cur.Status) && cur.DispatchSeq > f.dispatchSeq {
@@ -3314,7 +3314,7 @@ func (f *taskTurnFence) commitFenced(stage string, clearRunOnSuccess bool, hasCl
 	f.h.tasksMu.Unlock()
 	if uErr != nil || !updated {
 		if uErr == nil && !updated && f.h.store != nil {
-			if cur2, ok2, _ := f.h.store.GetBotTask(f.task.ID); ok2 && !state.IsTaskTerminalStatus(cur2.Status) && cur2.DispatchSeq > f.dispatchSeq {
+			if cur2, ok2, _ := f.h.store.GetBotTaskFresh(f.task.ID); ok2 && !state.IsTaskTerminalStatus(cur2.Status) && cur2.DispatchSeq > f.dispatchSeq {
 				f.h.recordFencedTask(f.task.ID, cur2.DispatchSeq)
 			}
 		}
@@ -3538,6 +3538,10 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		if bumpErr != nil {
 			h.tasksMu.Unlock()
 			log.Printf("[tasks] failed to bump dispatch_seq task=%s: %v", task.ID, bumpErr)
+			errMsg := fmt.Sprintf("failed to advance task dispatch sequence: %v", bumpErr)
+			if h.finalizeTaskFailed(&task, errMsg, run, req, run.hop, fence.dispatchSeq, 0) {
+				durableRun.finishFailed(errMsg)
+			}
 			_ = run.markFinishing()
 			return
 		}
@@ -3552,6 +3556,10 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			if claimed, cErr = h.store.ClaimPendingDeliveries(state.DeliveryTargetTask, task.ID, fence.dispatchSeq, claimLimit); cErr != nil {
 				h.tasksMu.Unlock()
 				log.Printf("[tasks] claim pending deliveries failed task=%s: %v", task.ID, cErr)
+				errMsg := fmt.Sprintf("failed to claim pending task deliveries: %v", cErr)
+				if h.finalizeTaskFailed(&task, errMsg, run, req, run.hop, fence.dispatchSeq, 0) {
+					durableRun.finishFailed(errMsg)
+				}
 				_ = run.markFinishing()
 				return
 			}
@@ -3974,7 +3982,15 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req TaskSpawnRequest, dispatchSeq int64) {
 	var cancelledAlertCardID string
 	h.tasksMu.Lock()
-	if cur, ok, _ := h.store.GetBotTask(task.ID); ok {
+	if cur, ok, _ := h.store.GetBotTaskFresh(task.ID); ok {
+		if cur.DispatchSeq != dispatchSeq {
+			if !state.IsTaskTerminalStatus(cur.Status) && cur.DispatchSeq > dispatchSeq {
+				h.recordFencedTaskLocked(task.ID, cur.DispatchSeq)
+			}
+			h.tasksMu.Unlock()
+			log.Printf("[tasks] fenced out persisting cancelled task=%s dispatchSeq=%d currentSeq=%d", task.ID, dispatchSeq, cur.DispatchSeq)
+			return
+		}
 		mergeExternalTaskFields(task, cur)
 		cancelledAlertCardID = strings.TrimSpace(cur.StallAlertCardID)
 	}
@@ -3985,12 +4001,17 @@ func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req
 	}
 	updated, uErr := h.store.UpdateBotTaskFenced(*task, dispatchSeq)
 	h.tasksMu.Unlock()
-	if cancelledAlertCardID != "" {
-		h.resolveTaskSystemCard(cancelledAlertCardID, state.ChatCardStatusConfirmed, "stop", "Stop", "Task cancelled")
-	}
 	if uErr != nil || !updated {
+		if uErr == nil && !updated && h.store != nil {
+			if cur2, ok2, _ := h.store.GetBotTaskFresh(task.ID); ok2 && !state.IsTaskTerminalStatus(cur2.Status) && cur2.DispatchSeq > dispatchSeq {
+				h.recordFencedTask(task.ID, cur2.DispatchSeq)
+			}
+		}
 		log.Printf("[tasks] fenced out persisting cancelled task=%s dispatchSeq=%d err=%v", task.ID, dispatchSeq, uErr)
 		return
+	}
+	if cancelledAlertCardID != "" {
+		h.resolveTaskSystemCard(cancelledAlertCardID, state.ChatCardStatusConfirmed, "stop", "Stop", "Task cancelled")
 	}
 	if h.store != nil {
 		_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, task.ID)
@@ -4021,8 +4042,11 @@ func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req
 }
 func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispatchSeq int64, preservedFollowUps int) func() {
 	h.tasksMu.Lock()
-	if cur, ok, _ := h.store.GetBotTask(task.ID); ok {
+	if cur, ok, _ := h.store.GetBotTaskFresh(task.ID); ok {
 		if cur.DispatchSeq != dispatchSeq {
+			if !state.IsTaskTerminalStatus(cur.Status) && cur.DispatchSeq > dispatchSeq {
+				h.recordFencedTaskLocked(task.ID, cur.DispatchSeq)
+			}
 			h.tasksMu.Unlock()
 			log.Printf("[tasks] fenced out persisting paused_quota task=%s dispatchSeq=%d currentSeq=%d", task.ID, dispatchSeq, cur.DispatchSeq)
 			return nil
@@ -4037,6 +4061,11 @@ func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispat
 	updated, uErr := h.store.UpdateBotTaskFenced(*task, dispatchSeq)
 	h.tasksMu.Unlock()
 	if uErr != nil || !updated {
+		if uErr == nil && !updated && h.store != nil {
+			if cur2, ok2, _ := h.store.GetBotTaskFresh(task.ID); ok2 && !state.IsTaskTerminalStatus(cur2.Status) && cur2.DispatchSeq > dispatchSeq {
+				h.recordFencedTask(task.ID, cur2.DispatchSeq)
+			}
+		}
 		log.Printf("[tasks] fenced out persisting paused_quota task=%s dispatchSeq=%d err=%v", task.ID, dispatchSeq, uErr)
 		return nil
 	}
@@ -4063,8 +4092,11 @@ func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispat
 func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *activeTaskRun, req TaskSpawnRequest, hop int, dispatchSeq int64, preservedFollowUps int) bool {
 	var failedAlertCardID string
 	h.tasksMu.Lock()
-	if cur, ok, _ := h.store.GetBotTask(task.ID); ok {
+	if cur, ok, _ := h.store.GetBotTaskFresh(task.ID); ok {
 		if cur.DispatchSeq != dispatchSeq {
+			if !state.IsTaskTerminalStatus(cur.Status) && cur.DispatchSeq > dispatchSeq {
+				h.recordFencedTaskLocked(task.ID, cur.DispatchSeq)
+			}
 			h.tasksMu.Unlock()
 			log.Printf("[tasks] fenced out persisting failed task=%s dispatchSeq=%d currentSeq=%d", task.ID, dispatchSeq, cur.DispatchSeq)
 			return false
@@ -4088,12 +4120,17 @@ func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *active
 	task.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	updated, uErr := h.store.UpdateBotTaskFenced(*task, dispatchSeq)
 	h.tasksMu.Unlock()
-	if failedAlertCardID != "" {
-		h.resolveTaskSystemCard(failedAlertCardID, state.ChatCardStatusDismissed, "failed", "Failed", "Task ended with error")
-	}
 	if uErr != nil || !updated {
+		if uErr == nil && !updated && h.store != nil {
+			if cur2, ok2, _ := h.store.GetBotTaskFresh(task.ID); ok2 && !state.IsTaskTerminalStatus(cur2.Status) && cur2.DispatchSeq > dispatchSeq {
+				h.recordFencedTask(task.ID, cur2.DispatchSeq)
+			}
+		}
 		log.Printf("[tasks] fenced out persisting failed task=%s dispatchSeq=%d err=%v", task.ID, dispatchSeq, uErr)
 		return false
+	}
+	if failedAlertCardID != "" {
+		h.resolveTaskSystemCard(failedAlertCardID, state.ChatCardStatusDismissed, "failed", "Failed", "Task ended with error")
 	}
 	h.LogDiag("error", "task", fmt.Sprintf("Background task failed: %s", errMsg), map[string]string{
 		"botId":   task.BotID,

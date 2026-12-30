@@ -221,7 +221,7 @@ func (s *Store) SwitchActiveSessionHarness(botID, prevHarness, nextHarness, next
 		return SessionRecord{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := reconcileActiveSessionsTx(tx, botID, now); err != nil {
+	if _, err := reconcileActiveSessionsTxWithGuard(tx, botID, now, s.IsSessionProtected); err != nil {
 		return SessionRecord{}, false, err
 	}
 	row := tx.QueryRow(`
@@ -423,7 +423,7 @@ func (s *Store) EnsureActiveSession(botID, harness, model string) (SessionRecord
 		return SessionRecord{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := reconcileActiveSessionsTx(tx, botID, now); err != nil {
+	if _, err := reconcileActiveSessionsTxWithGuard(tx, botID, now, s.IsSessionProtected); err != nil {
 		return SessionRecord{}, err
 	}
 	row := tx.QueryRow(`
@@ -531,7 +531,7 @@ func (s *Store) RecordTurn(botID, runtimeSessionID string, costUSD float64) (Ses
 		return SessionRecord{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := reconcileActiveSessionsTx(tx, botID, now); err != nil {
+	if _, err := reconcileActiveSessionsTxWithGuard(tx, botID, now, s.IsSessionProtected); err != nil {
 		return SessionRecord{}, err
 	}
 	row := tx.QueryRow(`
@@ -1249,7 +1249,7 @@ func (s *Store) importSessionsTx(tx *sql.Tx, rows []SyncSessionRow) (int, error)
 		if scanErr != nil {
 			return 0, scanErr
 		}
-		localHasInFlight := hasInFlightInt != 0
+		localHasInFlight := hasInFlightInt != 0 || s.IsSessionProtected(id)
 		localWarm := strings.TrimSpace(lRuntime) != "" || hasLocalBindingInt != 0
 		lCreated := NormalizeTimestampUTC(lCreatedRaw)
 		lLast := NormalizeTimestampUTC(lLastRaw)
@@ -1379,7 +1379,7 @@ func (s *Store) importSessionsTx(tx *sql.Tx, rows []SyncSessionRow) (int, error)
 		}
 		sort.Strings(bots)
 		for _, botID := range bots {
-			if _, err := reconcileActiveSessionsTx(tx, botID, now); err != nil {
+			if _, err := reconcileActiveSessionsTxWithGuard(tx, botID, now, s.IsSessionProtected); err != nil {
 				return 0, err
 			}
 		}

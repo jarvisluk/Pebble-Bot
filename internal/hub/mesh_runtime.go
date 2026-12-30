@@ -651,6 +651,9 @@ func (h *Hub) StartMesh() error {
 	if h == nil {
 		return errors.New("hub is nil")
 	}
+	if !h.ownsStateDir {
+		return ErrHubInstanceLocked
+	}
 	if h.isClosed() {
 		return ErrHubClosed
 	}

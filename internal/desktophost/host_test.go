@@ -814,3 +814,53 @@ func TestStartLocalTakesOverWhenReusedServiceExits(t *testing.T) {
 	}
 	t.Fatalf("expected healthy ActiveURL after watchdog takeover, got %+v", h.Snapshot())
 }
+
+func TestStartLocalPreProbesReusableServiceWithoutInvokingServeLocal(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	tbMust(t, EnsureConfig(dir))
+	tbMust(t, os.MkdirAll(filepath.Join(dir, "state"), 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(dir, "state", "cluster-identity.json"), []byte(`{"hostId":"host-preprobe-1"}`), 0o600))
+
+	extLn, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	port := extLn.Addr().(*net.TCPAddr).Port
+	cfg, _ := tbVal2(config.Load(dir, ""))(t)
+	tbMust(t, config.UpdateRaw(cfg, func(raw *config.HubConfig) error {
+		raw.HTTP.Host, raw.HTTP.Port = "127.0.0.1", port
+		return nil
+	}))
+
+	extMux := http.NewServeMux()
+	extMux.HandleFunc("/api/meta", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Pebble-PID", "999994")
+		WriteJSON(w, map[string]any{"protocolVersion": 2, "hostId": "host-preprobe-1"})
+	})
+	extMux.HandleFunc("/api/settings", func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, map[string]any{"ok": true})
+	})
+	extSrv := &http.Server{Handler: extMux}
+	extDone := make(chan struct{})
+	go func() {
+		_ = extSrv.Serve(extLn)
+		close(extDone)
+	}()
+	defer func() {
+		_ = extSrv.Close()
+		<-extDone
+	}()
+
+	var serveLocalCalls atomic.Int32
+	h := New(dir, Hooks{ServeLocal: func(ctx context.Context, d string) error {
+		serveLocalCalls.Add(1)
+		return syscall.EADDRINUSE
+	}})
+	defer h.Halt()
+
+	h.Start(Prefs{Mode: "local"})
+	snap := h.Snapshot()
+	tbFailIf(t, snap.ActiveURL == "" || snap.StatusState != "", "expected reuse of healthy external service, got %+v", snap)
+	if n := serveLocalCalls.Load(); n != 0 {
+		t.Fatalf("expected ServeLocal NOT to be invoked when healthy same-origin service is already listening, got calls=%d", n)
+	}
+}

@@ -704,12 +704,38 @@ func (h *Hub) onTaskSettled(task state.BotTask) {
 	}
 }
 
+const defaultWakeupSweepTick = 20 * time.Second
+
+func (h *Hub) SetWakeupSweepTick(d time.Duration) {
+	if h == nil {
+		return
+	}
+	h.wakeupsMu.Lock()
+	h.wakeupSweepTick = d
+	h.wakeupsMu.Unlock()
+}
+
+func (h *Hub) effectiveWakeupSweepTick() time.Duration {
+	if h == nil {
+		return defaultWakeupSweepTick
+	}
+	h.wakeupsMu.Lock()
+	d := h.wakeupSweepTick
+	h.wakeupsMu.Unlock()
+	if d <= 0 {
+		return defaultWakeupSweepTick
+	}
+	return d
+}
+
 func (h *Hub) startWakeupRecovery() {
 	if h == nil || h.store == nil {
 		return
 	}
-	if _, err := h.store.SweepExpiredWakeupLeases(h.now().UTC(), state.DefaultWakeupMaxAttempts); err != nil {
-		log.Printf("[wakeups] failed to sweep expired leases: %v", err)
+	// Since this Hub holds hub.instance.lock, no prior Hub process can finish any
+	// wakeup left in 'delivering' state — recover them unconditionally on startup.
+	if _, err := h.store.RecoverAllDeliveringWakeupsOnStartup(h.now().UTC(), state.DefaultWakeupMaxAttempts); err != nil {
+		log.Printf("[wakeups] failed to recover delivering wakeups on startup: %v", err)
 	}
 	pending, err := h.store.ListDeferredWakeups(state.WakeupListFilter{
 		Status: state.WakeupStatusPending,
@@ -722,10 +748,56 @@ func (h *Hub) startWakeupRecovery() {
 	if err != nil {
 		pendingTaskWakes = nil
 	}
-	if len(pending) == 0 && len(pendingTaskWakes) == 0 {
+	if len(pending) > 0 || len(pendingTaskWakes) > 0 {
+		h.GoBackground(func() { h.recoverPendingWakeups(pending, pendingTaskWakes) })
+	}
+	h.startWakeupSweeperLoop()
+}
+
+func (h *Hub) startWakeupSweeperLoop() {
+	if h == nil || h.store == nil {
 		return
 	}
-	h.GoBackground(func() { h.recoverPendingWakeups(pending, pendingTaskWakes) })
+	h.bgWG.Add(1)
+	go func() {
+		defer h.bgWG.Done()
+		ticker := time.NewTicker(h.effectiveWakeupSweepTick())
+		defer ticker.Stop()
+		for {
+			select {
+			case <-h.bgCtx.Done():
+				return
+			case <-ticker.C:
+				h.SweepWakeupsAt(h.now().UTC())
+			}
+		}
+	}()
+}
+
+// SweepWakeupsAt reclaims expired 'delivering' wakeup leases and re-evaluates
+// any recovered pending wakeups so no wakeup stays stranded in 'delivering' or
+// loses its retry timer.
+func (h *Hub) SweepWakeupsAt(now time.Time) {
+	if h == nil || h.isClosed() || h.IsDraining() || h.store == nil {
+		return
+	}
+	now = now.UTC()
+	swept, err := h.store.SweepExpiredWakeupLeases(now, state.DefaultWakeupMaxAttempts)
+	if err != nil {
+		log.Printf("[wakeups] periodic lease sweep failed: %v", err)
+		return
+	}
+	if swept <= 0 {
+		return
+	}
+	pending, pErr := h.store.ListDeferredWakeups(state.WakeupListFilter{
+		Status: state.WakeupStatusPending,
+		Limit:  500,
+	})
+	if pErr != nil || len(pending) == 0 {
+		return
+	}
+	h.recoverPendingWakeups(pending, nil)
 }
 
 func (h *Hub) recoverPendingWakeups(pending []state.DeferredWakeup, pendingTaskWakes []state.PendingTaskWakeRow) {
@@ -740,6 +812,12 @@ func (h *Hub) recoverPendingWakeups(pending []state.DeferredWakeup, pendingTaskW
 	for _, w := range pending {
 		if h.isClosed() || h.IsDraining() || (h.bgCtx != nil && h.bgCtx.Err() != nil) {
 			return
+		}
+		if w.NextRetryAt != "" {
+			if retryAt, rErr := parseWakeupTime(w.NextRetryAt); rErr == nil && retryAt.After(now) {
+				h.armWakeupRetryTimer(w.ID, w.NextRetryAt, cmp.Or(strings.TrimSpace(w.TriggerReason), "retry"))
+				continue
+			}
 		}
 		if len(w.WaitTargets) > 0 {
 			changed := false

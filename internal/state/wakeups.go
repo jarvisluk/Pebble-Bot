@@ -55,6 +55,7 @@ type DeferredWakeup struct {
 	Hop             int                `json:"hop,omitempty"`
 	CreatedByBotID  string             `json:"createdByBotId,omitempty"`
 	CreatedByTaskID string             `json:"createdByTaskId,omitempty"`
+	NextRetryAt     string             `json:"nextRetryAt,omitempty"`
 	CreatedAt       string             `json:"createdAt"`
 	UpdatedAt       string             `json:"updatedAt"`
 }
@@ -92,7 +93,7 @@ type wakeupPendingIndex struct {
 const deferredWakeupSelectCols = `
 	id, target_kind, target_id, wait_targets_json, wait_mode,
 	fire_at, timeout_at, prompt, pass_summary, status, trigger_reason,
-	hop, created_by_bot_id, created_by_task_id, created_at, updated_at
+	hop, created_by_bot_id, created_by_task_id, next_retry_at, created_at, updated_at
 `
 
 func encodeWakeupWaitTargetsJSON(targets []WakeupWaitTarget) string {
@@ -422,7 +423,7 @@ func scanDeferredWakeupRow(r rowScanner) (DeferredWakeup, error) {
 	err := r.Scan(
 		&w.ID, &w.TargetKind, &w.TargetID, &waitJSON, &w.WaitMode,
 		&w.FireAt, &w.TimeoutAt, &w.Prompt, &passSummary, &w.Status, &w.TriggerReason,
-		&w.Hop, &w.CreatedByBotID, &w.CreatedByTaskID, &w.CreatedAt, &w.UpdatedAt,
+		&w.Hop, &w.CreatedByBotID, &w.CreatedByTaskID, &w.NextRetryAt, &w.CreatedAt, &w.UpdatedAt,
 	)
 	if err != nil {
 		return DeferredWakeup{}, err

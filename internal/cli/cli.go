@@ -110,10 +110,21 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 	if sub == "open" {
 		return runOpenMain(args[1:], cwd, stdout, stderr)
 	}
+	if sub == "chat" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := runChatViaAPI(ctx, args[1:], cwd, stdin, stdout, stderr); err != nil {
+			if !errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintf(stderr, "chat error: %v\n", err)
+			}
+			return 1
+		}
+		return 0
+	}
 	switch sub {
 	case "bot", "stage", "terminal", "card", "secret", "vault", "settings", "session", "cache", "routine", "workload", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
 		return runCommand(context.Background(), args, cwd, stdout, stderr)
-	case "serve", "chat", "status":
+	case "serve", "status":
 	default:
 		fmt.Fprintf(stderr, "unknown command: %s\n", sub)
 		fmt.Fprintln(stdout, usageText())
@@ -132,7 +143,6 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		}
 		return 2
 	}
-	rest := fs.Args()
 	if cwd == "" {
 		var err error
 		cwd, err = os.Getwd()
@@ -147,35 +157,26 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		}
 		return 0
 	}
-	h, cfgPath, err := loadWithRunner(cwd, *cfgFlag, sub == "serve")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	h, cfgPath, err := loadWithRunner(ctx, cwd, *cfgFlag, true)
+	if err != nil {
+		fmt.Fprintf(stderr, "serve error: %v\n", err)
+		return 1
+	}
+	if (autoDesktop != nil && *autoDesktop) || h.Config().Desktop.AutoInstall {
+		go maybeAutoSetupDesktop(ctx, h)
+	}
+	restartReq, err := runServe(ctx, h, cfgPath)
+	h.Close()
 	if err != nil {
 		log.Fatal(err)
 	}
-	switch sub {
-	case "serve":
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		if (autoDesktop != nil && *autoDesktop) || h.Config().Desktop.AutoInstall {
-			go maybeAutoSetupDesktop(ctx, h)
+	if restartReq != nil && restartReq.Exec != nil {
+		log.Printf("[update] restarting pebble into v%s", restartReq.NewVersion)
+		if execErr := restartReq.Exec(); execErr != nil {
+			log.Fatalf("[update] restart failed: %v", execErr)
 		}
-		restartReq, err := runServe(ctx, h, cfgPath)
-		h.Close()
-		if err != nil {
-			log.Fatal(err)
-		}
-		if restartReq != nil && restartReq.Exec != nil {
-			log.Printf("[update] restarting pebble into v%s", restartReq.NewVersion)
-			if execErr := restartReq.Exec(); execErr != nil {
-				log.Fatalf("[update] restart failed: %v", execErr)
-			}
-		}
-	case "chat":
-		defer h.Close()
-		botID := h.Config().Bots[0].ID
-		if len(rest) > 0 {
-			botID = rest[0]
-		}
-		runChat(h, botID)
 	}
 	return 0
 }
@@ -495,9 +496,6 @@ func runMCP(args []string, cwd string, stdin io.Reader, stdout, stderr io.Writer
 	defer stop()
 	return runMCPWithContext(ctx, args, cwd, stdin, stdout, stderr)
 }
-func load(root, cfgFlag string) (*hub.Hub, string, error) {
-	return loadWithRunner(root, cfgFlag, false)
-}
 func isFilesystemRoot(p string) bool {
 	p = strings.TrimSpace(p)
 	if p == "" {
@@ -587,7 +585,9 @@ func resolveConfigRootAndPath(root, cfgFlag string) (string, string) {
 	}
 	return root, cfgFlag
 }
-func loadWithRunner(root, cfgFlag string, enableRunnerDaemon bool) (*hub.Hub, string, error) {
+var hubInstanceLockWaitTimeout = 10 * time.Second
+
+func loadWithRunner(ctx context.Context, root, cfgFlag string, enableRunnerDaemon bool) (*hub.Hub, string, error) {
 	root, cfgFlag = resolveConfigRootAndPath(root, cfgFlag)
 	if cfgFlag == "" {
 		if _, err := config.ResolvePath(root, ""); err != nil {
@@ -600,20 +600,40 @@ func loadWithRunner(root, cfgFlag string, enableRunnerDaemon bool) (*hub.Hub, st
 	if err != nil {
 		return nil, "", fmt.Errorf("load config: %w", err)
 	}
+	stateDir := config.StateDir(cfg, "")
+	if stateDir == "" && strings.TrimSpace(cfg.StateFile) != "" {
+		stateDir = filepath.Dir(cfg.StateFile)
+	}
+	var instLock *hub.InstanceLock
+	if stateDir != "" {
+		instLock, err = hub.AcquireInstanceLockWithRetry(ctx, stateDir, hubInstanceLockWaitTimeout)
+		if err != nil {
+			return nil, "", fmt.Errorf("acquire hub instance lock: %w", err)
+		}
+	}
 	store, err := state.NewStore(cfg.StateFile)
 	if err != nil {
+		if instLock != nil {
+			instLock.Close()
+		}
 		return nil, "", fmt.Errorf("load state: %w", err)
 	}
 	msgStore, err := state.NewMessageStore(cfg.MessagesDir)
 	if err != nil {
+		_ = store.Close()
+		if instLock != nil {
+			instLock.Close()
+		}
 		return nil, "", fmt.Errorf("load message store: %w", err)
 	}
 	hubOpts := hub.HubOptions{
 		SkipStartupSettlement: !enableRunnerDaemon,
+		InstanceLock:          instLock,
 	}
 	if enableRunnerDaemon && strings.TrimSpace(os.Getenv("PEBBLE_RUNNER_DAEMON")) != "0" {
-		stateDir := config.StateDir(cfg, store.DBPath())
-		zzSet(stateDir == "" && cfg.StateFile != "", &stateDir, filepath.Dir(cfg.StateFile))
+		if stateDir == "" {
+			stateDir = config.StateDir(cfg, store.DBPath())
+		}
 		if stateDir != "" {
 			exePath, _ := os.Executable()
 			hubOpts.RunnerClient = runnerd.NewClient(runnerd.ClientOptions{StateDir: stateDir, ConfigPath: cfgPath, BinaryPath: exePath, Version: protocol.AppVersion, Commit: protocol.BuildCommit, AutoSpawn: true})
@@ -657,7 +677,7 @@ func runRunnerDaemon(args []string, cwd string, stderr io.Writer) int {
 }
 func Serve(ctx context.Context, root string) error { return ServeWithRestart(ctx, root, nil) }
 func ServeWithRestart(ctx context.Context, root string, onRestart func(update.RestartRequest)) error {
-	h, cfgPath, err := loadWithRunner(root, "", true)
+	h, cfgPath, err := loadWithRunner(ctx, root, "", true)
 	if err != nil {
 		return err
 	}
@@ -836,6 +856,9 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 			}
 		}()
 	}
+	if err := upd.ConfirmHealthy(); err != nil {
+		log.Printf("[update] confirm healthy warning: %v", err)
+	}
 	<-ctx.Done()
 	log.Printf("[pebble] shutting down...")
 	restartMu.Lock()
@@ -931,41 +954,101 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 		return pendingRestart, nil
 	}
 }
-func runChat(h *hub.Hub, botID string) {
-	bot, ok := h.GetBot(botID)
-	if !ok {
-		log.Fatalf("bot %q not found", botID)
+func runChatViaAPI(ctx context.Context, args []string, cwd string, stdin io.Reader, stdout, stderr io.Writer) error {
+	var co connOpts
+	fs := newSubFlagSet("chat", stderr, &co)
+	if err := fs.Parse(args); err != nil {
+		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	fmt.Printf("Connected to bot %q (%s)\n", bot.Name, bot.ID)
-	fmt.Printf("Workspace: %s\n", bot.Workspace)
-	fmt.Printf("Commands: /status, /reset, /bots, /ask <bot> <msg>, /exit\n\n")
-	sc := bufio.NewScanner(os.Stdin)
+	rest := fs.Args()
+	client := resolveClient(co, cwd)
+	botID := strings.TrimSpace(co.botID)
+	if len(rest) > 0 && strings.TrimSpace(rest[0]) != "" {
+		botID = strings.TrimSpace(rest[0])
+	}
+	listCtx, cancelList := context.WithTimeout(ctx, 5*time.Second)
+	rawBots, err := client.ListBots(listCtx)
+	cancelList()
+	if err != nil {
+		return fmt.Errorf("connect to running Pebble hub (start `pebble serve` first): %w", err)
+	}
+	var listDoc struct {
+		Bots []struct {
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			Workspace string `json:"workspace"`
+		} `json:"bots"`
+	}
+	if err := json.Unmarshal(rawBots, &listDoc); err != nil {
+		return fmt.Errorf("parse bots list: %w", err)
+	}
+	if len(listDoc.Bots) == 0 {
+		return errors.New("no bots configured on running Pebble hub")
+	}
+	var selectedName, selectedWorkspace string
+	if botID == "" {
+		botID = listDoc.Bots[0].ID
+		selectedName = listDoc.Bots[0].Name
+		selectedWorkspace = listDoc.Bots[0].Workspace
+	} else {
+		found := false
+		for _, b := range listDoc.Bots {
+			if b.ID == botID {
+				selectedName = b.Name
+				selectedWorkspace = b.Workspace
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("bot %q not found on running Pebble hub", botID)
+		}
+	}
+	fmt.Fprintf(stdout, "Connected to bot %q (%s)\n", cmp.Or(selectedName, botID), botID)
+	if selectedWorkspace != "" {
+		fmt.Fprintf(stdout, "Workspace: %s\n", selectedWorkspace)
+	}
+	fmt.Fprintf(stdout, "Commands: /status, /reset, /bots, /ask <bot> <msg>, /exit\n\n")
+	sc := bufio.NewScanner(stdin)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for {
-		fmt.Printf("[%s] > ", bot.ID)
+		fmt.Fprintf(stdout, "[%s] > ", botID)
 		if !sc.Scan() {
-			fmt.Println()
-			return
+			fmt.Fprintln(stdout)
+			return nil
 		}
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
 			continue
 		}
 		if line == "/exit" || line == "/quit" {
-			return
+			return nil
 		}
-		res, err := h.HandleInput(ctx, bot.ID, line, hub.SendOptions{Source: "cli", OnToolUse: func(tool string) { fmt.Fprintf(os.Stderr, "  [tool] %s\n", tool) }})
+		raw, err := client.ChatBot(ctx, botID, line, "cli")
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n\n", err)
+			if ctx.Err() != nil {
+				return nil
+			}
+			fmt.Fprintf(stderr, "Error: %v\n\n", err)
 			continue
 		}
-		fmt.Printf("\n%s\n", res.Text)
-		if res.DurationMs > 0 {
-			fmt.Printf("  (session=%s | %dms | $%.4f)\n", res.SessionID, res.DurationMs, res.Usage.CostUSD)
+		var res struct {
+			Text       string `json:"text"`
+			SessionID  string `json:"sessionId"`
+			DurationMs int64  `json:"durationMs"`
+			Usage      struct {
+				CostUSD float64 `json:"costUsd"`
+			} `json:"usage"`
 		}
-		fmt.Println()
+		if json.Unmarshal(raw, &res) == nil {
+			fmt.Fprintf(stdout, "\n%s\n", res.Text)
+			if res.DurationMs > 0 {
+				fmt.Fprintf(stdout, "  (session=%s | %dms | $%.4f)\n", res.SessionID, res.DurationMs, res.Usage.CostUSD)
+			}
+			fmt.Fprintln(stdout)
+		} else {
+			fmt.Fprintf(stdout, "\n%s\n\n", strings.TrimSpace(string(raw)))
+		}
 	}
 }
 func runStatusReadOnly(root, cfgFlag string, stdout io.Writer) error {

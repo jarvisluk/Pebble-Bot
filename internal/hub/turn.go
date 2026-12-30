@@ -2245,11 +2245,29 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 	}
 	defer cleanup()
 
+	var releaseProtectedSession func()
+	defer func() {
+		if releaseProtectedSession != nil {
+			releaseProtectedSession()
+		}
+	}()
+	protectSession := func(sessionID string) {
+		if h.store == nil || strings.TrimSpace(sessionID) == "" {
+			return
+		}
+		nextRelease := h.store.ProtectActiveSession(sessionID)
+		prevRelease := releaseProtectedSession
+		releaseProtectedSession = nextRelease
+		if prevRelease != nil {
+			prevRelease()
+		}
+	}
 	retryState := &turnRetryState{
 		userMsgID:       userMsgID,
 		queuedSessionID: queuedSessionID,
 		queuedTurn:      queuedTurn,
 		rec:             rec,
+		protectSession:  protectSession,
 	}
 	maxTotalAttempts := maxTransientTurnRetries + 2
 	for attempt := 0; attempt < maxTotalAttempts; attempt++ {

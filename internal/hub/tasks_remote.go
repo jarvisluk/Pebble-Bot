@@ -1015,7 +1015,7 @@ func (h *Hub) settleOrphanedRemoteTask(taskID, errMsg string) {
 		h.tasksMu.Unlock()
 		return
 	}
-	t, ok, err := h.store.GetBotTask(taskID)
+	t, ok, err := h.store.GetBotTaskFresh(taskID)
 	if err != nil || !ok || state.IsTaskTerminalStatus(t.Status) {
 		h.tasksMu.Unlock()
 		return
@@ -1033,6 +1033,11 @@ func (h *Hub) settleOrphanedRemoteTask(taskID, errMsg string) {
 	updated, uErr := h.store.UpdateBotTaskFenced(t, t.DispatchSeq)
 	h.tasksMu.Unlock()
 	if uErr != nil || !updated {
+		if uErr == nil && !updated {
+			if cur2, ok2, _ := h.store.GetBotTaskFresh(t.ID); ok2 && !state.IsTaskTerminalStatus(cur2.Status) && cur2.DispatchSeq > t.DispatchSeq {
+				h.recordFencedTask(t.ID, cur2.DispatchSeq)
+			}
+		}
 		log.Printf("[tasks] fenced out settling orphaned remote task=%s dispatchSeq=%d err=%v", t.ID, t.DispatchSeq, uErr)
 		return
 	}

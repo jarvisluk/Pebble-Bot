@@ -28,6 +28,7 @@ type HubOptions struct {
 	RunnerClient          *runnerd.Client
 	DisableAutoRecovery   bool
 	SkipStartupSettlement bool
+	InstanceLock          *InstanceLock
 }
 
 func randomRunSuffix() string {
@@ -332,7 +333,7 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 	for _, b := range h.cfg.Bots {
 		botConfigured[b.ID] = true
 	}
-	protectedTaskIDs, now := make(map[string]bool), h.now().UTC()
+	protectedTaskIDs, attachProtectedTaskIDs, now := make(map[string]bool), make(map[string]bool), h.now().UTC()
 	var actions []inFlightRecoveryAction
 	rows, err := h.store.ListRunningInFlightRuns()
 	if err == nil && len(rows) > 0 {
@@ -354,7 +355,9 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 			if _, liveInRunner := runnerRuns[row.RunID]; liveInRunner {
 				if row.OwnerKind == state.InFlightOwnerTask {
 					if tk, ok, _ := h.store.GetBotTask(row.OwnerID); ok && tk.Status != state.TaskStatusCancelled && tk.Status != state.TaskStatusCompleted && tk.Status != state.TaskStatusFailed {
-						protectedTaskIDs[row.OwnerID], actions = true, append(actions, inFlightRecoveryAction{row: row, attachMode: true})
+						protectedTaskIDs[row.OwnerID] = true
+						attachProtectedTaskIDs[row.OwnerID] = true
+						actions = append(actions, inFlightRecoveryAction{row: row, attachMode: true})
 					} else {
 						h.clearInFlightRun(row.RunID, true)
 					}
@@ -409,7 +412,7 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 		}
 	}
 	settledTasks, _ := h.store.SettleInterruptedTasksReturningExcept(protectedTaskIDs, "interrupted by hub restart")
-	_, _ = h.store.RecoverInFlightDeliveries()
+	_, _ = h.store.RecoverInFlightDeliveriesExcept(attachProtectedTaskIDs)
 	return startupRecoveryPlan{actions: actions, queuedTasks: queuedTasks, settledTasks: settledTasks}
 }
 func (h *Hub) dispatchInFlightRecoveryActions(plan startupRecoveryPlan) {

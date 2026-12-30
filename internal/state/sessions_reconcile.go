@@ -87,6 +87,10 @@ func supersededEndedAt(winnerLastActive, loserCreated, loserLastActive, now stri
 }
 
 func reconcileActiveSessionsTx(tx *sql.Tx, botID, now string) (int, error) {
+	return reconcileActiveSessionsTxWithGuard(tx, botID, now, nil)
+}
+
+func reconcileActiveSessionsTxWithGuard(tx *sql.Tx, botID, now string, isProtected func(string) bool) (int, error) {
 	botID = strings.TrimSpace(botID)
 	if tx == nil || botID == "" {
 		return 0, nil
@@ -150,7 +154,7 @@ func reconcileActiveSessionsTx(tx *sql.Tx, botID, now string) (int, error) {
 		if c.lastActiveAt == "" {
 			c.lastActiveAt = c.createdAt
 		}
-		c.hasInFlight = hasInFlightInt != 0
+		c.hasInFlight = hasInFlightInt != 0 || (isProtected != nil && isProtected(c.id))
 		c.localWarm = strings.TrimSpace(runtimeID) != "" || hasLocalBindingInt != 0
 		c.lastHost = strings.TrimSpace(lastHost)
 		cands = append(cands, c)

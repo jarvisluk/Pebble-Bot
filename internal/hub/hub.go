@@ -491,6 +491,7 @@ type Hub struct {
 	cacheExploreCounts                                           map[string]int
 	wakeupsMu                                                    sync.Mutex
 	wakeupTimers                                                 map[string]hubTimer
+	wakeupSweepTick                                              time.Duration
 	nowFunc                                                      atomic.Pointer[func() time.Time]
 	afterFunc                                                    atomic.Pointer[func(d time.Duration, cb func()) hubTimer]
 	idleCompactGraceOverride                                     atomic.Int64
@@ -506,8 +507,9 @@ type Hub struct {
 	activeSchedulerRoutines                                      atomic.Int64
 	disableAutoRecovery                                          bool
 	skipStartupSettlement                                        bool
+	ownsStateDir                                                 bool
 	instanceLockMu                                               sync.Mutex
-	instanceLock                                                 *hubInstanceLock
+	instanceLock                                                 *InstanceLock
 	durableMu                                                    sync.Mutex
 	durableClosed                                                bool
 	durableStepDB                                                *durable.SQLiteStepStore
@@ -611,7 +613,27 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	}
 	deskCfg, dbPath := desktop.VirtualConfig{Mode: cfg.Desktop.EffectiveMode(), AutoInstall: cfg.Desktop.AutoInstall, Resolution: cfg.Desktop.EffectiveResolution(), IdleFreeze: time.Duration(cfg.Desktop.EffectiveIdleFreezeMinutes()) * time.Minute, IdleStop: time.Duration(cfg.Desktop.EffectiveIdleStopMinutes()) * time.Minute, StopOnlyWhenNoWindows: cfg.Desktop.ShouldStopOnlyWhenNoWindows()}, ""
 	if store != nil {
-		dbPath = store.DBPath()
+		dbPath = strings.TrimSpace(store.DBPath())
+	}
+	instLock := opts.InstanceLock
+	skipStartupSettlement := opts.SkipStartupSettlement
+	ownsStateDir := true
+	if store != nil && dbPath != "" && dbPath != ":memory:" {
+		if instLock != nil {
+			ownsStateDir = true
+		} else if skipStartupSettlement {
+			ownsStateDir = false
+		} else {
+			lock, lockErr := TryAcquireInstanceLock(filepath.Dir(dbPath))
+			if lockErr == nil {
+				instLock = lock
+				ownsStateDir = true
+			} else {
+				log.Printf("[hub] state directory %s lock unavailable (%v); disabling startup settlement, background loops, mesh, and vault", filepath.Dir(dbPath), lockErr)
+				ownsStateDir = false
+				skipStartupSettlement = true
+			}
+		}
 	}
 	mediaDir, localEmbedDir := config.MediaDirWithDB(cfg, dbPath), filepath.Join(os.TempDir(), "pebble-local-embed")
 	if sd := config.StateDir(cfg, dbPath); sd != "" {
@@ -619,15 +641,17 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	}
 	bgCtx, bgCancel := context.WithCancelCause(context.Background())
 	var memStore *memory.Store
-	if wsDir := resolveWorkspacesDir(cfg); wsDir != "" {
-		if ms, err := memory.NewStore(wsDir, store, buildMemoryEngineConfig(cfg.Memory, localEmbedDir)); err == nil {
-			memStore = ms
+	if ownsStateDir {
+		if wsDir := resolveWorkspacesDir(cfg); wsDir != "" {
+			if ms, err := memory.NewStore(wsDir, store, buildMemoryEngineConfig(cfg.Memory, localEmbedDir)); err == nil {
+				memStore = ms
+			}
 		}
 	}
 	taskBaseCtx, taskBaseCancel := context.WithCancel(context.Background())
 	h := &Hub{
 		cfg: cfg, store: store, messages: messages, memory: memStore, mediaDir: mediaDir, registry: reg, localDeskCfg: deskCfg, bgCtx: bgCtx, bgCancel: bgCancel, bgModelSem: make(chan struct{}, 2), dreamActive: make(map[string]bool), lanes: make(map[string]*botLane, len(cfg.Bots)), msgVerEpoch: generateHubEpoch(), msgVers: make(map[string]*atomic.Uint64), order: make([]string, 0, len(cfg.Bots)), pendingReload: make(map[string]bool), activeEphemeral: make(map[string]int), isolatedCancels: make(map[string]map[uint64]context.CancelFunc), activeDesktopTasks: make(map[string]string), subs: make(map[uint64]chan Event),
-		sseSubs: make(map[uint64]*sseSubscription), hubEpoch: generateHubEpoch(), eventRingCap: 2048, taskBaseCtx: taskBaseCtx, taskBaseCancel: taskBaseCancel, runnerClient: opts.RunnerClient, detachCh: make(chan struct{}), disableAutoRecovery: opts.DisableAutoRecovery, skipStartupSettlement: opts.SkipStartupSettlement, projectMounts: make(map[string]*projectMountRuntime), projectUpstreamState: make(map[string]*projectUpstreamSyncState), projectSyncWake: make(chan struct{}, 1), tasks: make(map[string]*taskRuntimeState), fencedTasks: make(map[string]fencedTaskRecord),
+		sseSubs: make(map[uint64]*sseSubscription), hubEpoch: generateHubEpoch(), eventRingCap: 2048, taskBaseCtx: taskBaseCtx, taskBaseCancel: taskBaseCancel, runnerClient: opts.RunnerClient, detachCh: make(chan struct{}), disableAutoRecovery: opts.DisableAutoRecovery, skipStartupSettlement: skipStartupSettlement, ownsStateDir: ownsStateDir, instanceLock: instLock, projectMounts: make(map[string]*projectMountRuntime), projectUpstreamState: make(map[string]*projectUpstreamSyncState), projectSyncWake: make(chan struct{}, 1), tasks: make(map[string]*taskRuntimeState), fencedTasks: make(map[string]fencedTaskRecord),
 		inFlightWorktreeDirs: make(map[string]int), startupGCDone: make(chan struct{}), repoLocks: make(map[string]*sync.Mutex), rippleStallNotified: make(map[string]int64), hops: make(map[string]int), taskHops: make(map[string]int), activeSyncCalls: make(map[string]map[string]int), scopedTokens: make(map[[32]byte]ScopedTokenClaims), botScopedTokens: make(map[string]string), questions: make(map[string]*pendingQuestionEntry), approvals: make(map[string]*pendingApprovalEntry),
 		secrets: make(map[string]*pendingSecretEntry), secretNodes: make(map[string]string), taskSecrets: make(map[string]map[string]struct{}), secretTasks: make(map[string]string), recentSecretReqs: make(map[string]time.Time), resolvingCards: make(map[string]bool), sessionAllow: make(map[string]map[string]bool), inboundAtts: make(map[string]inboundAttEntry), chunkUploads: make(map[string]*ChunkedUploadSession), latestStages: make(map[string]*state.StageRef), stageGen: make(map[string]uint64), botStats: make(map[string]botStatusStats), botStatsGen: make(map[string]uint64), botStatsLoading: make(map[string]chan struct{}), probeJobs: make(map[string]CacheProbeJob), probeRuns: make(map[string]*activeHubProbe), push: push.NewManager(cfg, store),
 		drainNotify: make(chan struct{}, 1), execPlane: newHubExecPlaneState(), durableLeases: make(map[string]durable.Lease), trackedBrowserSessions: make(map[string]struct{}),
@@ -637,8 +661,10 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	h.rebuildMeshTrustSnapshot()
 	h.mirrors = project.NewMirrorManagerFromStateDir(h.stateDir())
 	diagPath := ""
-	if sd := h.stateDir(); sd != "" {
-		diagPath = filepath.Join(sd, "debug-logs.jsonl")
+	if ownsStateDir {
+		if sd := h.stateDir(); sd != "" {
+			diagPath = filepath.Join(sd, "debug-logs.jsonl")
+		}
 	}
 	if h.diagLogs = diaglog.NewStore(diagPath, diaglog.DefaultCapacity); h.push != nil {
 		h.push.SetBotLookup(func(botID string) (push.BotProfile, bool) {
@@ -675,15 +701,17 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 			h.memory.LocalLlama().SetOnChange(func(st memory.LocalEmbedStatus) { h.broadcast(Event{Type: "local_embed_status", Payload: st}) })
 		}
 	}
-	h.migrateLegacyQuotaAndPushConfig()
+	if ownsStateDir {
+		h.migrateLegacyQuotaAndPushConfig()
+	}
 	if cfg != nil {
-		if !cfg.GlobalPermissionModeMigrated {
+		if ownsStateDir && !cfg.GlobalPermissionModeMigrated {
 			if _, merr := config.MigrateGlobalPermissionMode(cfg); merr != nil {
 				log.Printf("[hub] WARN: global permission mode migration persist failed: %v", merr)
 			}
 		}
 		defH := h.DefaultHarness()
-		if strings.TrimSpace(cfg.ConfigPath) != "" && !cfg.GlobalModelHarnessMigrated {
+		if ownsStateDir && strings.TrimSpace(cfg.ConfigPath) != "" && !cfg.GlobalModelHarnessMigrated {
 			if _, merr := config.MigrateGlobalModelHarness(cfg, defH); merr != nil {
 				log.Printf("[hub] WARN: global model/harness migration persist failed: %v", merr)
 			}
@@ -710,17 +738,6 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	if store != nil {
 		h.loadPersistedBotTokens()
 		if !h.skipStartupSettlement {
-			dbPath := strings.TrimSpace(store.DBPath())
-			if dbPath != "" && dbPath != ":memory:" {
-				if lock, acquired := tryAcquireHubInstanceLock(filepath.Dir(dbPath)); acquired {
-					h.instanceLock = lock
-				} else {
-					log.Printf("[hub] state directory %s is already owned by another live Hub instance; skipping startup recovery/settlement", filepath.Dir(dbPath))
-					h.skipStartupSettlement = true
-				}
-			}
-		}
-		if !h.skipStartupSettlement {
 			startupRecoveryPlan = h.prepareInFlightStartupSettlement()
 		}
 	}
@@ -735,38 +752,44 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	})
 	for i := range cfg.Bots {
 		h.startLaneLocked(cfg.Bots[i])
-		h.syncBotWorkspaceTokenLocked(&cfg.Bots[i])
-	}
-	h.initDurableRuntime()
-	h.recomputeAllCacheWindowProfiles()
-	if !h.skipStartupSettlement {
-		h.dispatchInFlightRecoveryActions(startupRecoveryPlan)
-	}
-	if cfg != nil && cfg.Mesh != nil && cfg.Mesh.IsEnabled() {
-		if err := h.StartMesh(); err != nil {
-			log.Printf("[mesh] startup failed: %v", err)
+		if ownsStateDir {
+			h.syncBotWorkspaceTokenLocked(&cfg.Bots[i])
 		}
 	}
-	if store != nil && !isTempVaultPath(h.stateDir()) {
-		if _, err := h.EnsureVault(); err != nil {
-			log.Printf("[vault] startup init failed: %v", err)
+	if ownsStateDir {
+		h.initDurableRuntime()
+		h.recomputeAllCacheWindowProfiles()
+		if !h.skipStartupSettlement {
+			h.dispatchInFlightRecoveryActions(startupRecoveryPlan)
 		}
+		if cfg != nil && cfg.Mesh != nil && cfg.Mesh.IsEnabled() {
+			if err := h.StartMesh(); err != nil {
+				log.Printf("[mesh] startup failed: %v", err)
+			}
+		}
+		if store != nil && !isTempVaultPath(h.stateDir()) {
+			if _, err := h.EnsureVault(); err != nil {
+				log.Printf("[vault] startup init failed: %v", err)
+			}
+		}
+		if !h.skipStartupSettlement {
+			h.startRippleWatchdog()
+			h.startTaskStallWatchdog()
+			h.startPendingDeliveryRecovery()
+			h.startWakeupRecovery()
+			h.startWorktreeGC()
+		}
+		h.startAttachmentGCLoop()
+		if store != nil {
+			store.StartMaintenanceLoop(h.bgCtx, time.Hour)
+		}
+		h.startBotTrashGCLoop()
+		h.startProjectSyncLoops()
+		h.startQuotaAlertsLoop()
+		h.initConfigSnapshots()
+	} else {
+		close(h.startupGCDone)
 	}
-	if !h.skipStartupSettlement {
-		h.startRippleWatchdog()
-		h.startTaskStallWatchdog()
-		h.startPendingDeliveryRecovery()
-		h.startWakeupRecovery()
-		h.startWorktreeGC()
-	}
-	h.startAttachmentGCLoop()
-	if store != nil {
-		store.StartMaintenanceLoop(h.bgCtx, time.Hour)
-	}
-	h.startBotTrashGCLoop()
-	h.startProjectSyncLoops()
-	h.startQuotaAlertsLoop()
-	h.initConfigSnapshots()
 	return h
 }
 func (h *Hub) repoMutex(repoRoot string) *sync.Mutex {

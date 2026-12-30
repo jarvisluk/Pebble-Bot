@@ -76,6 +76,21 @@ func runInitCmd(_ context.Context, args []string, cwd string, stdout, stderr io.
 	if err != nil {
 		return err
 	}
+	stateDir := config.StateDir(cfg, "")
+	if stateDir == "" && strings.TrimSpace(cfg.StateFile) != "" {
+		stateDir = filepath.Dir(cfg.StateFile)
+	}
+	if stateDir == "" {
+		stateDir = filepath.Join(dir, "state")
+	}
+	if instLock, lockErr := hub.TryAcquireInstanceLock(stateDir); lockErr != nil {
+		if errors.Is(lockErr, hub.ErrHubInstanceLocked) {
+			return fmt.Errorf("cannot init while a local Pebble Hub is running on %s; stop `pebble serve` first", stateDir)
+		}
+		return fmt.Errorf("acquire hub instance lock: %w", lockErr)
+	} else if instLock != nil {
+		defer instLock.Close()
+	}
 	if err := config.UpdateRaw(cfg, func(raw *config.HubConfig) error {
 		zzIf(raw.Node == nil, func() { raw.Node = &config.NodeConfig{} })
 		raw.Node.Name, raw.Node.PriorityTier = devName, tier
@@ -86,7 +101,6 @@ func runInitCmd(_ context.Context, args []string, cwd string, stdout, stderr io.
 	}); err != nil {
 		return err
 	}
-	stateDir := filepath.Join(dir, "state")
 	id, err := mesh.LoadOrCreateIdentity(stateDir)
 	if err != nil {
 		return err
@@ -218,6 +232,21 @@ func persistJoinedPeerConfig(dir, devName, tier string, bootstrap tunnel.MeshBoo
 	cfg, _, err := config.Load(dir, cfgPath)
 	if err != nil {
 		return err
+	}
+	stateDir := config.StateDir(cfg, "")
+	if stateDir == "" && strings.TrimSpace(cfg.StateFile) != "" {
+		stateDir = filepath.Dir(cfg.StateFile)
+	}
+	var instLock *hub.InstanceLock
+	if stateDir != "" {
+		instLock, err = hub.TryAcquireInstanceLock(stateDir)
+		if err != nil {
+			if errors.Is(err, hub.ErrHubInstanceLocked) {
+				return fmt.Errorf("cannot join while a local Pebble Hub is running on %s; stop `pebble serve` first", stateDir)
+			}
+			return fmt.Errorf("acquire hub instance lock: %w", err)
+		}
+		defer instLock.Close()
 	}
 	if err := config.UpdateRaw(cfg, func(raw *config.HubConfig) error {
 		zzIf(raw.Node == nil, func() { raw.Node = &config.NodeConfig{} })

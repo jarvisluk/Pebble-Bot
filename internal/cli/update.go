@@ -94,7 +94,12 @@ func resolveUpdateStateDir(co connOpts, cwd string) string {
 var cliUpdateAllowPrivateHostsForTest bool
 
 func newCLIUpdateManager(co connOpts, cwd string) *update.Manager {
-	return update.NewManager(update.Options{StateDir: resolveUpdateStateDir(co, cwd), CurrentVersion: protocol.AppVersion, AllowPrivateHosts: cliUpdateAllowPrivateHostsForTest})
+	return update.NewManager(update.Options{
+		StateDir:          resolveUpdateStateDir(co, cwd),
+		CurrentVersion:    protocol.AppVersion,
+		AllowPrivateHosts: cliUpdateAllowPrivateHostsForTest,
+		SkipRollbackGuard: true,
+	})
 }
 func isHubAuthOrPermissionError(err error) bool {
 	var httpErr *pebbleapi.HTTPStatusError
@@ -148,13 +153,25 @@ func runUpdateCheckCmd(ctx context.Context, args []string, cwd string, stdout, s
 	if _, err := update.ValidateProxyURL(*proxy); err != nil {
 		return err
 	}
-	if _, _, authErr := fetchRunningHubUpdateStatus(ctx, co, cwd); authErr != nil {
-		return authErr
-	}
-	mgr := newCLIUpdateManager(co, cwd)
+	var st update.Status
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	st := mgr.CheckNow(cctx, *ch, *proxy)
+	usedLiveHub := false
+	if strings.TrimSpace(os.Getenv("PEBBLE_UPDATE_STATE_DIR")) == "" || strings.TrimSpace(co.hubURL) != "" {
+		c := resolveClient(co, cwd)
+		raw, err := c.CheckUpdate(cctx, *ch, *proxy)
+		if err != nil {
+			if isHubAuthOrPermissionError(err) {
+				return err
+			}
+		} else if json.Unmarshal(raw, &st) == nil {
+			usedLiveHub = true
+		}
+	}
+	if !usedLiveHub {
+		mgr := newCLIUpdateManager(co, cwd)
+		st = mgr.CheckNow(cctx, *ch, *proxy)
+	}
 	if *jsonOut {
 		b, err := json.MarshalIndent(st, "", "  ")
 		if err != nil {

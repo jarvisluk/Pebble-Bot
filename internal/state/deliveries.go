@@ -579,6 +579,10 @@ func (s *Store) ListPendingDeliveriesBatch(targetKind string, targetIDs []string
 	return out, nil
 }
 func (s *Store) RecoverInFlightDeliveries() (int64, error) {
+	return s.RecoverInFlightDeliveriesExcept(nil)
+}
+
+func (s *Store) RecoverInFlightDeliveriesExcept(protectedTaskIDs map[string]bool) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
 	}
@@ -609,14 +613,41 @@ func (s *Store) RecoverInFlightDeliveries() (int64, error) {
 		return 0, err
 	}
 	deadN, _ := deadRes.RowsAffected()
-	resetRes, err := tx.Exec(
-		`
-		UPDATE agent_deliveries
-		SET status = 'pending', dispatch_seq = 0, updated_at = ?
-		WHERE status = 'in_flight'
-	`,
-		now,
+	var (
+		resetRes sql.Result
 	)
+	var excludeIDs []string
+	for id, keep := range protectedTaskIDs {
+		if keep && strings.TrimSpace(id) != "" {
+			excludeIDs = append(excludeIDs, strings.TrimSpace(id))
+		}
+	}
+	if len(excludeIDs) == 0 {
+		resetRes, err = tx.Exec(
+			`
+			UPDATE agent_deliveries
+			SET status = 'pending', dispatch_seq = 0, updated_at = ?
+			WHERE status = 'in_flight'
+		`,
+			now,
+		)
+	} else {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(excludeIDs)), ",")
+		args := make([]any, 0, len(excludeIDs)+1)
+		args = append(args, now)
+		for _, id := range excludeIDs {
+			args = append(args, id)
+		}
+		resetRes, err = tx.Exec(
+			`
+			UPDATE agent_deliveries
+			SET status = 'pending', dispatch_seq = 0, updated_at = ?
+			WHERE status = 'in_flight'
+			  AND NOT (target_kind = 'task' AND target_id IN (`+placeholders+`))
+		`,
+			args...,
+		)
+	}
 	if err != nil {
 		return 0, err
 	}
