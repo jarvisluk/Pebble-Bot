@@ -1578,6 +1578,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		h.CancelApprovalsByBot(rem.botID)
 		h.CancelQuestionsByBot(rem.botID)
 		h.CancelSecretsByBot(rem.botID)
+		h.CancelVaultSaveProposalsByBot(rem.botID)
 		h.clearSessionAllow(rem.botID)
 		h.RevokeBotToken(rem.botID)
 		if pool := h.PeekLocalDesktopPool(); pool != nil {

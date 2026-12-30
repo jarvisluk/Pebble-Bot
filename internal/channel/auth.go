@@ -747,7 +747,7 @@ func isMCPRoute(method, reqPath string) bool {
 				return method == http.MethodGet
 			case "tasks", "ripples":
 				return method == http.MethodGet || method == http.MethodPost
-			case "outbound", "message", "stage", "cards", "rotate", "checkpoint", "secrets", "bootstrap":
+			case "outbound", "message", "stage", "cards", "vault-proposals", "rotate", "checkpoint", "secrets", "bootstrap":
 				return method == http.MethodPost
 			default:
 				return false
@@ -1187,7 +1187,7 @@ func scopedTokenAllowsRequestForHost(p authPrincipal, method, reqPath, selfHostI
 		if cp == "/api/desktop/window/borrowed" && method == http.MethodGet {
 			return true
 		}
-		if botID, rest, ok := splitBotRoute(cp); ok && len(rest) == 1 && (rest[0] == "secrets" || rest[0] == "cards") && method == http.MethodPost {
+		if botID, rest, ok := splitBotRoute(cp); ok && len(rest) == 1 && (rest[0] == "secrets" || rest[0] == "cards" || rest[0] == "vault-proposals") && method == http.MethodPost {
 			return p.BotID == "" || botID == p.BotID
 		}
 		if strings.HasPrefix(cp, "/api/secrets/") && method == http.MethodDelete {

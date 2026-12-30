@@ -916,6 +916,7 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 		h.CancelApprovalsByTask(tid)
 		h.CancelQuestionsByTask(tid)
 		h.CancelSecretsByTask(tid)
+		h.CancelVaultSaveProposalsByTask(tid)
 		if h.desktop != nil {
 			h.desktop.CancelTakeoversByTask(tid)
 		}
@@ -945,6 +946,7 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 				h.CancelApprovalsByTask(t.ID)
 				h.CancelQuestionsByTask(t.ID)
 				h.CancelSecretsByTask(t.ID)
+				h.CancelVaultSaveProposalsByTask(t.ID)
 				if h.desktop != nil {
 					h.desktop.CancelTakeoversByTask(t.ID)
 				}

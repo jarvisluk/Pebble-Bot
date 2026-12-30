@@ -2,14 +2,18 @@ import '../styles/features/cards.css';
 import React, { useEffect, useState } from 'react';
 import type { ChatCard, ChatCardAction, HarnessInfo, ResolvedLang, SettingsData } from '../types';
 import { translate } from '../lib/i18n';
+import { APIError } from '../lib/api';
 import {
   formatVaultAutoReuseText,
   isVaultAutoReusedReceipt,
   resolveCardActionLabel,
   resolveSystemCardCopy,
   resolveSystemFieldLabel,
+  resolveSystemFieldValue,
   resolveTakeoverOpenDesktopInvocation,
   resolveTakeoverTerminalState,
+  resolveVaultCardErrorText,
+  resolveVaultSaveTerminalState,
 } from '../lib/actionCardModel';
 import { ActionCardSettings, buildInitialSettingValues, formatAppliedSettingsSummary } from './ActionCardSettings';
 
@@ -77,6 +81,7 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
   }, [card.id, card.selectedOption, card.status, card.errorText]);
 
   const takeoverTerminal = resolveTakeoverTerminalState(card);
+  const vaultSaveTerminal = resolveVaultSaveTerminalState(card);
   const isTerminal = card.status === 'confirmed' || card.status === 'dismissed' || takeoverTerminal !== null;
   const busy = submittingActionId !== null;
   const effectiveError = localError || (card.status === 'failed' ? card.errorText || '' : '');
@@ -102,7 +107,9 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
       const sendValues = act.kind === 'apply_settings' && settingsItems.length > 0 ? draftValues : undefined;
       await onRespond(card.id, act.id, options.length > 0 ? selectedOpt : undefined, sendValues);
     } catch (e) {
-      setLocalError(e instanceof Error ? e.message : String(e));
+      const code = e instanceof APIError ? e.code : undefined;
+      const fallback = e instanceof Error ? e.message : String(e);
+      setLocalError(resolveVaultCardErrorText(code, fallback, t));
     } finally {
       setSubmittingActionId(null);
     }
@@ -146,6 +153,20 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
   }
 
   if (isTerminal) {
+    if (vaultSaveTerminal) {
+      const detail = (card.resultSummary || card.title || '').trim();
+      return (
+        <div className="ac-card is-terminal ac-vault-terminal" role="region" aria-label={displayTitle} data-card-code={card.code}>
+          {eyebrow ? <div className="ac-eyebrow">{eyebrow}</div> : null}
+          <div className="ac-term-hd">
+            <span className={`ac-dot ${vaultSaveTerminal.tone}`} aria-hidden="true" />
+            <span className="ac-term-title">{displayTitle}</span>
+            <span className={`ac-term-status ${vaultSaveTerminal.tone}`}>{t(vaultSaveTerminal.key)}</span>
+          </div>
+          {detail ? <div className="ac-term-detail">{detail}</div> : null}
+        </div>
+      );
+    }
     if (takeoverTerminal) {
       const detail = (card.resultSummary || card.description || '').trim();
       return (
@@ -186,13 +207,19 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
       data-card-code={card.code || undefined}
     >
       {eyebrow ? (
-        <div className={`ac-eyebrow${sysCopy.isTakeover ? ' is-takeover' : ''}`}>
+        <div className={`ac-eyebrow${sysCopy.isTakeover ? ' is-takeover' : ''}${sysCopy.isVaultSave ? ' is-vault' : ''}${sysCopy.isVaultOverwrite ? ' is-warn' : ''}`}>
           {sysCopy.isTakeover ? (
             <svg className="ac-takeover-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M18 11V6a2 2 0 0 0-4 0v4" />
               <path d="M14 10V4a2 2 0 0 0-4 0v6" />
               <path d="M10 10.5V6a2 2 0 0 0-4 0v8" />
               <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.7-2.8L3.4 14a2 2 0 0 1 3.1-2.5L6 12" />
+            </svg>
+          ) : sysCopy.isVaultSave ? (
+            <svg className="ac-vault-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              <circle cx="12" cy="11" r="2" />
+              <path d="M12 13v3" />
             </svg>
           ) : null}
           <span>{eyebrow}</span>
@@ -209,6 +236,17 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
         ) : null}
       </div>
 
+      {sysCopy.isVaultOverwrite ? (
+        <div className="ac-warn-banner" role="note">
+          <svg className="ac-warn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+            <line x1="12" y1="9" x2="12" y2="13" />
+            <line x1="12" y1="17" x2="12.01" y2="17" />
+          </svg>
+          <span>{t('cardVaultOverwriteWarning')}</span>
+        </div>
+      ) : null}
+
       {displayDesc ? <p className="ac-desc">{displayDesc}</p> : null}
 
       {fields.length > 0 ? (
@@ -216,7 +254,7 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
           {fields.map((field, idx) => (
             <div key={`${field.label}-${idx}`} className="ac-field-row">
               <dt className="ac-field-lbl">{resolveSystemFieldLabel(card.code, field.label, t)}</dt>
-              <dd className={`ac-field-val${field.mono ? ' mono' : ''}`}>{field.value}</dd>
+              <dd className={`ac-field-val${field.mono ? ' mono' : ''}`}>{resolveSystemFieldValue(card.code, field.label, field.value, t)}</dd>
             </div>
           ))}
         </dl>

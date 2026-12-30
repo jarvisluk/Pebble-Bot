@@ -10,10 +10,14 @@ import ai.pebble.android.data.NodeInfo
 import ai.pebble.android.data.TakeoverRequest
 import ai.pebble.android.data.TaskPlacementView
 import ai.pebble.android.i18n.L
+import ai.pebble.android.ui.chat.isVaultSaveCardCode
 import ai.pebble.android.ui.chat.resolveTakeoverActionBotId
 import ai.pebble.android.ui.chat.resolveTakeoverActionDesktopTarget
 import ai.pebble.android.ui.chat.resolveTakeoverCardDeviceName
 import ai.pebble.android.ui.chat.resolveTakeoverProgressTerminalKey
+import ai.pebble.android.ui.chat.resolveVaultCardErrorKey
+import ai.pebble.android.ui.chat.resolveVaultKindLabelKey
+import ai.pebble.android.ui.chat.resolveVaultSaveTerminalKey
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
@@ -65,6 +69,80 @@ class TakeoverCardAndVaultReceiptTest {
         assertEquals("Superseded by newer takeover", L.t("cardTakeoverSuperseded"))
         assertEquals("Takeover cancelled", L.t("cardTakeoverCancelled"))
         assertEquals("App", L.t("cardFieldApp"))
+    }
+
+    @Test
+    fun vaultSaveProposalKeysExistAcrossAllNineLocales() {
+        val keys = listOf(
+            "cardFieldVaultItem",
+            "cardFieldVaultKind",
+            "cardFieldVaultSource",
+            "cardFieldVaultSummary",
+            "cardFieldVaultTarget",
+            "cardVaultErrExpired",
+            "cardVaultErrSystemProtected",
+            "cardVaultKindApiEnv",
+            "cardVaultKindOsPassword",
+            "cardVaultKindPersonalInfo",
+            "cardVaultKindSshKey",
+            "cardVaultKindWebsiteLogin",
+            "cardVaultOverwriteApproveAction",
+            "cardVaultOverwriteBadge",
+            "cardVaultOverwriteTitle",
+            "cardVaultOverwriteWarning",
+            "cardVaultSaveApproveAction",
+            "cardVaultSaveBadge",
+            "cardVaultSaveRejectAction",
+            "cardVaultSaveTitle",
+            "cardVaultStatusCancelled",
+            "cardVaultStatusExpired",
+            "cardVaultStatusRejected",
+            "cardVaultStatusSaved",
+            "cardVaultStatusUpdated",
+        )
+        for (loc in L.supportedLangs) {
+            L.lang = loc
+            for (key in keys) {
+                val value = L.t(key)
+                assertTrue("key $key should be non-blank in $loc", value.isNotBlank())
+                assertNotEquals("key $key should be translated in $loc", key, value)
+            }
+        }
+        L.lang = "zh-CN"
+        assertEquals("同意存入", L.t("cardVaultSaveApproveAction"))
+        assertEquals("同意覆盖更新", L.t("cardVaultOverwriteApproveAction"))
+        assertEquals("拒绝", L.t("cardVaultSaveRejectAction"))
+    }
+
+    @Test
+    fun vaultSaveProposalCardHelpersAndActionDeserialization() {
+        assertTrue(isVaultSaveCardCode("vault_save_proposal"))
+        assertTrue(isVaultSaveCardCode("vault_save_overwrite"))
+        assertEquals(false, isVaultSaveCardCode("takeover_progress"))
+
+        assertNull(resolveVaultSaveTerminalKey("vault_save_proposal", "pending", null))
+        assertEquals("cardVaultStatusSaved" to true, resolveVaultSaveTerminalKey("vault_save_proposal", "confirmed", "saved"))
+        assertEquals("cardVaultStatusUpdated" to true, resolveVaultSaveTerminalKey("vault_save_overwrite", "confirmed", "updated"))
+        assertEquals("cardVaultStatusRejected" to false, resolveVaultSaveTerminalKey("vault_save_proposal", "dismissed", "rejected"))
+        assertEquals("cardVaultStatusExpired" to false, resolveVaultSaveTerminalKey("vault_save_proposal", "dismissed", "expired"))
+        assertEquals("cardVaultStatusCancelled" to false, resolveVaultSaveTerminalKey("vault_save_proposal", "dismissed", "cancelled"))
+
+        assertEquals("cardVaultKindWebsiteLogin", resolveVaultKindLabelKey("website_login"))
+        assertEquals("cardVaultKindApiEnv", resolveVaultKindLabelKey("api_env"))
+        assertEquals("cardVaultKindOsPassword", resolveVaultKindLabelKey("os_password"))
+        assertEquals("cardVaultKindSshKey", resolveVaultKindLabelKey("ssh_key"))
+        assertEquals("cardVaultKindPersonalInfo", resolveVaultKindLabelKey("personal_info"))
+        assertNull(resolveVaultKindLabelKey("unknown"))
+
+        assertEquals("cardVaultErrExpired", resolveVaultCardErrorKey("vault_proposal_expired"))
+        assertEquals("cardVaultErrSystemProtected", resolveVaultCardErrorKey("vault_system_managed_protected"))
+        assertNull(resolveVaultCardErrorKey("other"))
+
+        val act = HubJson.decodeFromString<ChatCardAction>(
+            """{"id":"approve","label":"Approve & Overwrite","style":"primary","kind":"vault_save_approve","payload":{"proposalId":"vsp_123","overwrite":true}}""",
+        )
+        assertEquals("vault_save_approve", act.kind)
+        assertEquals("true", act.payload?.get("overwrite")?.toString())
     }
 
     @Test

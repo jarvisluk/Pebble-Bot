@@ -65,8 +65,8 @@ func (s *HTTPServer) handleBotCardCreate(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"message": msg, "card": msg.Card})
 }
 func (s *HTTPServer) handleCardRespond(w http.ResponseWriter, r *http.Request) {
-	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot tokens cannot respond to interactive cards"})
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped || p.IsChief {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot tokens cannot respond to interactive cards"})
 		return
 	}
 	cardID := r.PathValue("id")
@@ -87,6 +87,7 @@ func (s *HTTPServer) handleCardRespond(w http.ResponseWriter, r *http.Request) {
 	res, err := s.hub.RespondChatCard(r.Context(), cardID, req)
 	if err != nil {
 		status := http.StatusBadRequest
+		code := ""
 		switch {
 		case errors.Is(err, hub.ErrCardNotFound):
 			status = http.StatusNotFound
@@ -94,8 +95,18 @@ func (s *HTTPServer) handleCardRespond(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusConflict
 		case errors.Is(err, hub.ErrBotNotFound):
 			status = http.StatusNotFound
+		case errors.Is(err, hub.ErrVaultProposalExpired):
+			status = http.StatusGone
+			code = "vault_proposal_expired"
+		case errors.Is(err, hub.ErrVaultSystemManagedProtected):
+			status = http.StatusForbidden
+			code = "vault_system_managed_protected"
 		}
-		writeJSON(w, status, map[string]any{"error": err.Error()})
+		payload := map[string]any{"error": err.Error()}
+		if code != "" {
+			payload["code"] = code
+		}
+		writeJSON(w, status, payload)
 		return
 	}
 	if res != nil && res.MutatedMemory {

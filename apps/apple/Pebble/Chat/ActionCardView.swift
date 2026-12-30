@@ -2,6 +2,8 @@ import SwiftUI
 struct ActionCardView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var card: ChatCard; var botId: String = ""; var inSidebar: Bool = false; @State private var selectedOpt: String = ""; @State private var draftValues: [String: JSONValue] = [:]; @State private var submittingActionID: String? = nil; @State private var localError: String = ""; @State private var selectSeq: Int = 0; @State private var confirmSeq: Int = 0; @State private var errorSeq: Int = 0; private var options: [ChatCardOption] { card.options ?? [] }; private var fields: [ChatCardField] { card.fields ?? [] }; private var settingsItems: [ChatCardSetting] { card.settings ?? [] }; private var actions: [ChatCardAction] { card.actions ?? [] }; private var isSettingsCard: Bool { card.kind == "settings" || !settingsItems.isEmpty }
     private var isVaultAutoReused: Bool { card.kind == "secret_receipt" && card.code == "vault_auto_reused" }
+    private var isVaultSaveProposal: Bool { card.code == "vault_save_proposal" || card.code == "vault_save_overwrite" }
+    private var isVaultSaveOverwrite: Bool { card.code == "vault_save_overwrite" }
     private var isTakeoverProgress: Bool { card.code == "takeover_progress" }
     private var takeoverOpenAction: ChatCardAction? { actions.first(where: { $0.kind == "takeover_open_desktop" }) }
     private var effectiveSelectedOpt: String { if !selectedOpt.isEmpty { return selectedOpt }; if let explicit = card.selectedOption, !explicit.isEmpty { return explicit }; return options.first?.id ?? "" }
@@ -65,6 +67,10 @@ struct ActionCardView: View {
     }
     private var sysCardCopy: (badge: String?, title: String, description: String?, isWarn: Bool) {
         switch card.code {
+        case "vault_save_proposal":
+            return (hub.t("cardVaultSaveBadge"), hub.t("cardVaultSaveTitle"), card.description, false)
+        case "vault_save_overwrite":
+            return (hub.t("cardVaultOverwriteBadge"), hub.t("cardVaultOverwriteTitle"), card.description, true)
         case "task_stalled":
             return (hub.t("cardTaskStalledBadge"), hub.t("cardTaskStalledTitle"), hub.t("cardTaskStalledDesc"), true)
         case "task_recovery_confirm":
@@ -92,8 +98,28 @@ struct ActionCardView: View {
     }
     private var accessibilityCardLabel: String {
         if isVaultAutoReused { return vaultAutoReceiptText }
-        if isTakeoverProgress { return displayTitle }
+        if isTakeoverProgress || isVaultSaveProposal { return displayTitle }
         return card.title
+    }
+    private var vaultSaveTerminalStatus: (key: String, positive: Bool) {
+        let actionId = (card.resolvedActionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch actionId {
+        case "updated":
+            return ("cardVaultStatusUpdated", true)
+        case "saved":
+            return ("cardVaultStatusSaved", true)
+        case "rejected":
+            return ("cardVaultStatusRejected", false)
+        case "expired":
+            return ("cardVaultStatusExpired", false)
+        case "cancelled":
+            return ("cardVaultStatusCancelled", false)
+        default:
+            if card.status == "confirmed" {
+                return (isVaultSaveOverwrite ? "cardVaultStatusUpdated" : "cardVaultStatusSaved", true)
+            }
+            return ("cardVaultStatusRejected", false)
+        }
     }
     private var takeoverTerminalStatus: (key: String, positive: Bool) {
         let actionId = (card.resolvedActionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -116,6 +142,12 @@ struct ActionCardView: View {
     }
     private var eyebrowText: String? { let alias = (card.taskAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let origin = !alias.isEmpty ? "@\(alias)" : (card.taskTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let parts = [origin.isEmpty ? nil : origin, explicitBadge].compactMap { $0 }; return parts.isEmpty ? nil : parts.joined(separator: " · ") }; private var botPalette: BotPalette { let idx = hub.botIndex(for: botId) ?? 0; let botObj = hub.bot(for: botId); return p.bot(botId, idx, custom: botObj?.color) }
     private var terminalDetail: String? {
+        if isVaultSaveProposal {
+            let summary = (card.resultSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !summary.isEmpty { return summary }
+            let fallback = card.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return fallback.isEmpty ? nil : fallback
+        }
         if isTakeoverProgress {
             let summary = (card.resultSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !summary.isEmpty { return summary }
@@ -129,6 +161,11 @@ struct ActionCardView: View {
     }
     private func resolvedActionLabel(_ act: ChatCardAction) -> String {
         let lbl = act.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if act.kind == "vault_save_approve" {
+            let overwrite = act.payload?["overwrite"]?.boolValue == true || isVaultSaveOverwrite
+            return hub.t(overwrite ? "cardVaultOverwriteApproveAction" : "cardVaultSaveApproveAction")
+        }
+        if act.kind == "vault_save_reject" { return hub.t("cardVaultSaveRejectAction") }
         if act.kind == "takeover_open_desktop" { return hub.t("cardTakeoverOpenAction") }
         if act.kind == "apply_settings" && lbl == "Apply" { return hub.t("cardApplyAction") }
         if act.kind == "dismiss" && lbl == "Dismiss" { return hub.t("cardDismissAction") }
@@ -142,7 +179,18 @@ struct ActionCardView: View {
     }
     private func resolvedFieldLabel(_ raw: String) -> String {
         guard let code = card.code, !code.isEmpty else { return raw }
-        switch raw.trimmingCharacters(in: .whitespacesAndNewlines) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isVaultSaveProposal {
+            switch trimmed {
+            case "Item": return hub.t("cardFieldVaultItem")
+            case "Type": return hub.t("cardFieldVaultKind")
+            case "Source": return hub.t("cardFieldVaultSource")
+            case "Existing item": return hub.t("cardFieldVaultTarget")
+            case "Summary": return hub.t("cardFieldVaultSummary")
+            default: break
+            }
+        }
+        switch trimmed {
         case "Task": return hub.t("cardFieldTask")
         case "Silent": return hub.t("cardFieldSilent")
         case "Last action": return hub.t("cardFieldLastAction")
@@ -154,6 +202,19 @@ struct ActionCardView: View {
         case "Source": return hub.t("cardFieldSource")
         case "Project": return hub.t("cardFieldProject")
         default: return raw
+        }
+    }
+    private func resolvedFieldValue(_ field: ChatCardField) -> String {
+        guard isVaultSaveProposal, field.label.trimmingCharacters(in: .whitespacesAndNewlines) == "Type" else {
+            return field.value
+        }
+        switch field.value.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "website_login": return hub.t("cardVaultKindWebsiteLogin")
+        case "api_env": return hub.t("cardVaultKindApiEnv")
+        case "os_password": return hub.t("cardVaultKindOsPassword")
+        case "ssh_key": return hub.t("cardVaultKindSshKey")
+        case "personal_info": return hub.t("cardVaultKindPersonalInfo")
+        default: return field.value
         }
     }
     var body: some View {
@@ -187,21 +248,23 @@ struct ActionCardView: View {
                     Text(hub.t(receiptKey)).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(saved ? p.sageInk : p.mute).fixedSize()
                 }.padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading).background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             } else if isTerminal {
-                let resolvedStatus: (key: String, positive: Bool) = isTakeoverProgress
-                    ? takeoverTerminalStatus
-                    : (key: card.status == "confirmed"
-                        ? (isSettingsCard ? "cardStatusApplied" : "cardStatusConfirmed")
-                        : "cardStatusDismissed",
-                       positive: card.status == "confirmed")
+                let resolvedStatus: (key: String, positive: Bool) = isVaultSaveProposal
+                    ? vaultSaveTerminalStatus
+                    : (isTakeoverProgress
+                        ? takeoverTerminalStatus
+                        : (key: card.status == "confirmed"
+                            ? (isSettingsCard ? "cardStatusApplied" : "cardStatusConfirmed")
+                            : "cardStatusDismissed",
+                           positive: card.status == "confirmed"))
                 VStack(alignment: .leading, spacing: 4) {
-                    if isTakeoverProgress, let eyebrow = eyebrowText {
+                    if (isTakeoverProgress || isVaultSaveProposal), let eyebrow = eyebrowText {
                         Text(eyebrow).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute)
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Circle().fill(resolvedStatus.positive ? p.sageInk : p.mute).frame(width: 6, height: 6).accessibilityHidden(true)
                         Text(displayTitle).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
-                        if isTakeoverProgress { Spacer(minLength: 4) }
-                        Text(hub.t(resolvedStatus.key)).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(resolvedStatus.positive ? p.sageInk : p.mute).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true).padding(.leading, isTakeoverProgress ? 0 : 4)
+                        if isTakeoverProgress || isVaultSaveProposal { Spacer(minLength: 4) }
+                        Text(hub.t(resolvedStatus.key)).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(resolvedStatus.positive ? p.sageInk : p.mute).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true).padding(.leading, (isTakeoverProgress || isVaultSaveProposal) ? 0 : 4)
                     }
                     if let detail = terminalDetail { Text(detail).font(AppFont.font(.caption)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).padding(.leading, 14) }
                 }.padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading).background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -213,6 +276,8 @@ struct ActionCardView: View {
                         HStack(alignment: .center, spacing: 5) {
                             if isTakeoverProgress {
                                 Image(systemName: "hand.raised.fill").font(AppFont.font(.caption)).foregroundStyle(p.busyInk).accessibilityHidden(true)
+                            } else if isVaultSaveProposal {
+                                Image(systemName: "lock.shield.fill").font(AppFont.font(.caption)).foregroundStyle(isWarn ? p.busyInk : p.mute).accessibilityHidden(true)
                             }
                             Text(eyebrow).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(isWarn ? p.busyInk : p.mute)
                         }
@@ -227,6 +292,17 @@ struct ActionCardView: View {
                             }
                         }
                     }
+                    if isVaultSaveOverwrite {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill").font(AppFont.font(.caption)).foregroundStyle(p.busyInk).accessibilityHidden(true)
+                            Text(hub.t("cardVaultOverwriteWarning")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(p.busy.opacity(p.dark ? 0.18 : 0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.busy.opacity(0.45), lineWidth: 0.75))
+                    }
                     if let desc = displayDescription, !desc.isEmpty {
                         Text(desc).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
@@ -239,7 +315,7 @@ struct ActionCardView: View {
                                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                                         Text(resolvedFieldLabel(field.label)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                                         Spacer(minLength: 8)
-                                        Text(field.value).font(field.mono == true ? AppFont.font(.caption, design: .monospaced) : AppFont.font(.caption)).foregroundStyle(field.mono == true ? p.text : p.text2).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+                                        Text(resolvedFieldValue(field)).font(field.mono == true ? AppFont.font(.caption, design: .monospaced) : AppFont.font(.caption)).foregroundStyle(field.mono == true ? p.text : p.text2).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
                                     }
                                 }
                             }.padding(.vertical, 6)
@@ -348,6 +424,25 @@ struct ActionCardView: View {
         if act.kind != "dismiss" { confirmSeq += 1 }
         let chosenOpt = options.isEmpty ? nil : effectiveSelectedOpt
         let payloadValues: [String: JSONValue]? = (act.kind == "apply_settings" && !settingsItems.isEmpty) ? draftValues : nil
-        Task { defer { submittingActionID = nil }; do { try await hub.respondCard(cardID: card.id, actionID: act.id, selectedOption: chosenOpt, values: payloadValues) } catch { localError = error.localizedDescription; errorSeq += 1 } }
+        Task {
+            defer { submittingActionID = nil }
+            do {
+                try await hub.respondCard(cardID: card.id, actionID: act.id, selectedOption: chosenOpt, values: payloadValues)
+            } catch {
+                if let hubErr = error as? HubError {
+                    switch hubErr.code {
+                    case "vault_proposal_expired":
+                        localError = hub.t("cardVaultErrExpired")
+                    case "vault_system_managed_protected":
+                        localError = hub.t("cardVaultErrSystemProtected")
+                    default:
+                        localError = error.localizedDescription
+                    }
+                } else {
+                    localError = error.localizedDescription
+                }
+                errorSeq += 1
+            }
+        }
     }
 }

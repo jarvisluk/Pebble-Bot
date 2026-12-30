@@ -269,6 +269,7 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 	h.CancelApprovalsByBot(botID)
 	h.CancelQuestionsByBot(botID)
 	h.CancelSecretsByBot(botID)
+	h.CancelVaultSaveProposalsByBot(botID)
 	h.clearSessionAllow(botID)
 	h.RevokeBotToken(botID)
 	if pool := h.PeekLocalDesktopPool(); pool != nil {

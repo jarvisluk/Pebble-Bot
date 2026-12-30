@@ -26,6 +26,7 @@ func runVaultCmd(ctx context.Context, args []string, cwd string, stdout, stderr 
   pebble vault status
   pebble vault list [--kind all|system_key|ssh_key|website_login|passkey] [--query <text>]
   pebble vault add --kind <system_key|ssh_key|website_login|passkey> [--subkind os_password|api_env] [--title <title>] [--url <url>] [--username <user>] [--password <pw>] [--env KEY=VAL ...] [--generate-ssh] [--private-key-file <path>] [--ssh-host <host>] [--ssh-port N] [--totp <secret>] [--node <id>] [--note <text>] [--auto-approve=true|false]
+  pebble vault propose-save [--bot <id>] --kind <system_key|ssh_key|website_login|personal_info> --title <title> [--subkind api_env|os_password] [--reason <text>] [--source <text>] [--target-item <vlt_id>] [--url <url>] [--username <user>] [--password <pw>] [--env KEY=VAL ...] [--env-file <path>] [--private-key-file <path>] [--passphrase <pw>] [--ssh-host <host>] [--ssh-port N] [--totp <secret>] [--node <id>] [--note <text>] [--ttl N] [--no-wake]
   pebble vault delete <itemId>
   pebble vault reveal <itemId>
   pebble vault checkout [--item <id-or-name>] [--url <url>] [--kind <kind>] [--node <id>] [--ssh-agent]
@@ -71,6 +72,8 @@ func runVaultCmd(ctx context.Context, args []string, cwd string, stdout, stderr 
 		return writeJSONOut(stdout, raw)
 	case "add":
 		return runVaultAddCmd(ctx, rest, cwd, stdout, stderr)
+	case "propose-save":
+		return runVaultProposeSaveCmd(ctx, rest, cwd, stdout, stderr)
 	case "delete", "rm":
 		var co connOpts
 		fs := newSubFlagSet("vault delete", stderr, &co)
@@ -187,6 +190,83 @@ func runVaultAddCmd(ctx context.Context, args []string, cwd string, stdout, stde
 		in.Note = &nt
 	}
 	raw, err := resolveClient(co, cwd).CreateVaultItem(ctx, in)
+	if err != nil {
+		return err
+	}
+	return writeJSONOut(stdout, raw)
+}
+func runVaultProposeSaveCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
+	var co connOpts
+	fs := newSubFlagSet("vault propose-save", stderr, &co)
+	botID := fs.String("bot", "", "target bot id (defaults to self bot)")
+	kind := fs.String("kind", "", "website_login|system_key|ssh_key|personal_info")
+	subkind := fs.String("subkind", "", "api_env|os_password")
+	title := fs.String("title", "", "credential title")
+	reason := fs.String("reason", "", "reason for saving or updating")
+	source := fs.String("source", "", "credential source or origin")
+	targetItem := fs.String("target-item", "", "optional existing vault item id (vlt_...) to overwrite")
+	rawURL := fs.String("url", "", "website login URL")
+	username := fs.String("username", "", "username or email")
+	password := fs.String("password", "", "password or secret")
+	var envPairs stringSliceFlag
+	fs.Var(&envPairs, "env", "KEY=VALUE environment variable (repeatable)")
+	envFile := fs.String("env-file", "", "path to KEY=VALUE file")
+	privKeyFile := fs.String("private-key-file", "", "path to OpenSSH private key file")
+	passphrase := fs.String("passphrase", "", "SSH private key passphrase")
+	sshHost := fs.String("ssh-host", "", "default SSH host")
+	sshPort := fs.Int("ssh-port", 0, "default SSH port")
+	totp := fs.String("totp", "", "TOTP Base32 or otpauth:// URI")
+	nodeID := fs.String("node", "", "bound target node ID")
+	note := fs.String("note", "", "optional note")
+	ttlSec := fs.Int("ttl", 0, "proposal expiry in seconds (60..3600)")
+	noWake := fs.Bool("no-wake", false, "do not wake bot/task after user resolves card")
+	clientReqID := fs.String("client-request-id", "", "optional idempotency key")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	req := pebbleapi.VaultSaveProposalRequest{
+		Title:           strings.TrimSpace(*title),
+		Kind:            strings.TrimSpace(*kind),
+		Subkind:         strings.TrimSpace(*subkind),
+		Reason:          strings.TrimSpace(*reason),
+		Source:          strings.TrimSpace(*source),
+		TargetItemID:    strings.TrimSpace(*targetItem),
+		TargetNodeID:    strings.TrimSpace(*nodeID),
+		URL:             strings.TrimSpace(*rawURL),
+		Username:        strings.TrimSpace(*username),
+		Password:        *password,
+		Passphrase:      *passphrase,
+		SSHHost:         strings.TrimSpace(*sshHost),
+		SSHPort:         *sshPort,
+		TOTPSecret:      strings.TrimSpace(*totp),
+		Note:            *note,
+		TTLSec:          *ttlSec,
+		ClientRequestID: strings.TrimSpace(*clientReqID),
+	}
+	if *noWake {
+		f := false
+		req.WakeOnResolve = &f
+	}
+	if len(envPairs) > 0 {
+		envMap := make(map[string]string, len(envPairs))
+		for _, spec := range envPairs {
+			k, v, ok := strings.Cut(spec, "=")
+			if !ok || strings.TrimSpace(k) == "" {
+				return fmt.Errorf("invalid --env %q (expected KEY=VALUE)", spec)
+			}
+			envMap[strings.TrimSpace(k)] = v
+		}
+		req.Env = envMap
+	}
+	if p := strings.TrimSpace(*envFile); p != "" {
+		zzSet(!filepath.IsAbs(p) && cwd != "", &p, filepath.Join(cwd, p))
+		req.EnvFile = p
+	}
+	if p := strings.TrimSpace(*privKeyFile); p != "" {
+		zzSet(!filepath.IsAbs(p) && cwd != "", &p, filepath.Join(cwd, p))
+		req.PrivateKeyFile = p
+	}
+	raw, err := resolveClient(co, cwd).ProposeVaultSave(ctx, strings.TrimSpace(*botID), req)
 	if err != nil {
 		return err
 	}
