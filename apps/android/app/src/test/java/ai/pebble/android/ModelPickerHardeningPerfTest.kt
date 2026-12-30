@@ -3,8 +3,18 @@ package ai.pebble.android
 import ai.pebble.android.data.BotStatus
 import ai.pebble.android.data.CompactModelDisplay
 import ai.pebble.android.data.HarnessInfo
+import ai.pebble.android.data.HubJson
 import ai.pebble.android.data.ModelOptionChoice
 import ai.pebble.android.data.ModelOptionDescriptor
+import ai.pebble.android.data.formatCompactModelSummary
+import ai.pebble.android.data.formatThinkingLevelLabel
+import ai.pebble.android.data.normalizeThinkingLevel
+import ai.pebble.android.data.resolveActiveThinkingOption
+import ai.pebble.android.data.resolveMatchedOptionChoice
+import ai.pebble.android.data.splitCompactModelDisplay
+import ai.pebble.android.data.stripParenthesizedThinkingLevel
+import ai.pebble.android.i18n.L
+import ai.pebble.android.ui.chat.resolveComposerThinkingLabel
 import ai.pebble.android.data.SettingsData
 import ai.pebble.android.data.asciiLowercase
 import ai.pebble.android.data.buildModelCatalogIndexUncached
@@ -614,5 +624,83 @@ class ModelPickerHardeningPerfTest {
         assertNull(splitThinkingLevelSuffix("model-"))
         assertNull(splitThinkingLevelSuffix("   "))
         assertNull(splitThinkingLevelSuffix(null))
+    }
+
+    @Test
+    fun thinkingLevelLocalizationOptionsDecodingAndUnloadedCatalogFallback() {
+        val prevLang = L.lang
+        try {
+            // Normalization covers aliases, separators, and case
+            assertEquals("off", normalizeThinkingLevel("none"))
+            assertEquals("off", normalizeThinkingLevel("DISABLED"))
+            assertEquals("auto", normalizeThinkingLevel("Auto"))
+            assertEquals("default", normalizeThinkingLevel("default"))
+            assertEquals("minimal", normalizeThinkingLevel("MINIMAL"))
+            assertEquals("medium", normalizeThinkingLevel("med"))
+            assertEquals("xhigh", normalizeThinkingLevel("extra_high"))
+            assertEquals("xhigh", normalizeThinkingLevel("extra-high"))
+            assertEquals("xhigh", normalizeThinkingLevel("Extra High"))
+            assertEquals("max", normalizeThinkingLevel("MAX"))
+            assertNull(normalizeThinkingLevel("custom_unknown"))
+
+            // zh-CN
+            L.lang = "zh-CN"
+            assertEquals("关闭", formatThinkingLevelLabel("off"))
+            assertEquals("关闭", formatThinkingLevelLabel("none"))
+            assertEquals("自动", formatThinkingLevelLabel("auto"))
+            assertEquals("默认", formatThinkingLevelLabel("default"))
+            assertEquals("极低", formatThinkingLevelLabel("minimal"))
+            assertEquals("低", formatThinkingLevelLabel("low"))
+            assertEquals("中", formatThinkingLevelLabel("MEDIUM"))
+            assertEquals("高", formatThinkingLevelLabel("High"))
+            assertEquals("极高", formatThinkingLevelLabel("extra_high"))
+            assertEquals("极高", formatThinkingLevelLabel("Extra High"))
+            assertEquals("最高", formatThinkingLevelLabel("max"))
+            assertEquals("极高", formatThinkingLevelLabel("tier_3", fallbackLabel = "Extra High"))
+            assertEquals("极高", resolveComposerThinkingLabel(null, mapOf("reasoningEffort" to "extra-high"), L::t))
+            assertEquals("自动", resolveComposerThinkingLabel(null, mapOf("variant" to "auto"), L::t))
+            assertEquals("Gemini 4 Neon · 极高", formatCompactModelSummary("gemini-4-neon-xhigh", emptyList(), null))
+
+            // zh-TW (Traditional Chinese)
+            L.lang = "zh-TW"
+            assertEquals("關閉", formatThinkingLevelLabel("off"))
+            assertEquals("關閉", formatThinkingLevelLabel("none"))
+            assertEquals("自動", formatThinkingLevelLabel("auto"))
+            assertEquals("預設", formatThinkingLevelLabel("default"))
+            assertEquals("極低", formatThinkingLevelLabel("minimal"))
+            assertEquals("極高", formatThinkingLevelLabel("xhigh"))
+            assertEquals("極高", formatThinkingLevelLabel("extra_high"))
+            assertEquals("最高", formatThinkingLevelLabel("max"))
+            assertEquals("關閉", resolveComposerThinkingLabel(null, mapOf("Effort" to "none"), L::t))
+            assertEquals("Gemini 4 Neon · 高", formatCompactModelSummary("gemini-4-neon-high", emptyList(), null))
+
+            // en
+            L.lang = "en"
+            assertEquals("Auto", formatThinkingLevelLabel("auto"))
+            assertEquals("Extra", formatThinkingLevelLabel("extra_high"))
+            assertEquals("Off", formatThinkingLevelLabel("none"))
+
+            // Go backend JSON uses "options", legacy uses "choices"
+            val fromGo = HubJson.decodeFromString<ModelOptionDescriptor>(
+                """{"id":"effort","kind":"select","label":"Thinking level","options":[{"value":"low","label":"Low"},{"value":"xhigh","label":"Extra High"}]}""",
+            )
+            assertEquals(2, fromGo.effectiveChoices.size)
+            assertEquals("xhigh", resolveMatchedOptionChoice("extra_high", fromGo.effectiveChoices, isThinking = true)?.value)
+            assertEquals("extra_high", resolveActiveThinkingOption(mapOf("Effort" to "extra_high"), listOf(fromGo)))
+
+            // Unloaded catalog splits suffixed models & parenthesized display names without false positives on -max/-auto
+            assertEquals("Gemini 4 Neon", splitCompactModelDisplay("gemini-4-neon-high", emptyList(), "Default").label)
+            assertEquals("high", splitCompactModelDisplay("gemini-4-neon-high", emptyList(), "Default").thinkingLevel)
+            assertEquals("Opus", splitCompactModelDisplay("opus:max", emptyList(), "Default").label)
+            assertEquals("max", splitCompactModelDisplay("opus:max", emptyList(), "Default").thinkingLevel)
+            assertEquals("Gemini Neon", splitCompactModelDisplay("custom-id", emptyList(), "Default", mapOf("custom-id" to "Gemini Neon (Extra High)")).label)
+            assertEquals("xhigh", splitCompactModelDisplay("custom-id", emptyList(), "Default", mapOf("custom-id" to "Gemini Neon (Extra High)")).thinkingLevel)
+            assertNull(splitCompactModelDisplay("qwen-max", emptyList(), "Default").thinkingLevel)
+            assertNull(splitCompactModelDisplay("router-auto", emptyList(), "Default").thinkingLevel)
+            assertEquals("Claude Opus 4.6", stripParenthesizedThinkingLevel("Claude Opus 4.6 (Extra High)"))
+            assertEquals("Gemini 4 Neon", stripParenthesizedThinkingLevel("Gemini 4 Neon (Auto)"))
+        } finally {
+            L.lang = prevLang
+        }
     }
 }

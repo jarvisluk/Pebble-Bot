@@ -4,6 +4,7 @@ import type { HarnessInfo, ResolvedLang, SettingsData } from '../types';
 import {
   formatCompactModelSummary,
   formatModelDisplayName,
+  formatThinkingLevelLabel,
   getModelCatalogIndex,
   pickModelVariant,
   resolveActiveThinkingMatch,
@@ -601,7 +602,7 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
                 >
                   {thinkingGroup.variants.map((v) => (
                     <option key={v.modelId} value={v.modelId}>
-                      {v.level ? t(`thinkingLevel_${v.level}`) : defaultLabel}
+                      {v.level ? formatThinkingLevelLabel(v.level, t) : defaultLabel}
                     </option>
                   ))}
                 </select>

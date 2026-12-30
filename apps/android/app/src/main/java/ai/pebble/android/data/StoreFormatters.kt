@@ -597,42 +597,207 @@ fun pickModelVariant(group: GroupedModel, preferredLevel: String?, query: String
 fun splitCompactModelDisplay(rawModel: String?, catalogModels: List<String>?, fallback: String, displayNames: Map<String, String>? = null): CompactModelDisplay {
     val trimmed = fastTrim(rawModel.orEmpty())
     if (trimmed.isEmpty()) return CompactModelDisplay(fallback, null)
+    var matchedInCatalog = false
     if (!catalogModels.isNullOrEmpty()) {
         val index = getModelCatalogIndex(catalogModels, displayNames)
         index.compactDisplayByModelId[trimmed]?.let { return it }
         val matched = index.match(trimmed)
-        if (matched != null && matched.group.hasVariants && matched.variant.level.isNotEmpty()) {
+        if (matched != null) {
+            matchedInCatalog = true
+            if (matched.group.hasVariants && matched.variant.level.isNotEmpty()) {
+                val label = resolveGroupDisplayName(matched.group, displayNames).ifEmpty { fallback }
+                return CompactModelDisplay(label = label, thinkingLevel = matched.variant.level)
+            }
             val label = resolveGroupDisplayName(matched.group, displayNames).ifEmpty { fallback }
-            return CompactModelDisplay(label = label, thinkingLevel = matched.variant.level)
+            return CompactModelDisplay(label = label, thinkingLevel = null)
+        }
+    }
+    if (!matchedInCatalog) {
+        val directName = displayNames?.get(trimmed)?.let(::fastTrim).orEmpty()
+        val unmatchedSuffix = splitUnmatchedThinkingSuffix(trimmed)
+        if (unmatchedSuffix != null) {
+            val label = if (directName.isNotEmpty()) {
+                stripParenthesizedThinkingLevel(directName)
+            } else {
+                formatModelDisplayName(unmatchedSuffix.first, displayNames, stripThinking = true)
+            }.ifEmpty { fallback }
+            return CompactModelDisplay(label = label, thinkingLevel = unmatchedSuffix.second)
+        }
+        if (directName.isNotEmpty()) {
+            val paren = extractParenthesizedThinkingLevel(directName)
+            if (paren != null && paren.second != "default") {
+                return CompactModelDisplay(label = paren.first.ifEmpty { fallback }, thinkingLevel = paren.second)
+            }
         }
     }
     val label = formatModelDisplayName(trimmed, displayNames, stripThinking = false).ifEmpty { fallback }
     return CompactModelDisplay(label, null)
 }
-fun formatCompactModelSummary(rawModel: String?, catalogModels: List<String>?, displayNames: Map<String, String>? = null, fallback: String = "", t: (String) -> String = { L.t(it) }): String { val split = splitCompactModelDisplay(rawModel, catalogModels, fallback, displayNames); val lvl = split.thinkingLevel; return if (!lvl.isNullOrEmpty()) { "${split.label} · ${t("thinkingLevel_$lvl")}" } else { split.label } }
+fun formatCompactModelSummary(rawModel: String?, catalogModels: List<String>?, displayNames: Map<String, String>? = null, fallback: String = "", t: (String) -> String = { L.t(it) }): String { val split = splitCompactModelDisplay(rawModel, catalogModels, fallback, displayNames); val lvl = split.thinkingLevel; return if (!lvl.isNullOrEmpty()) { "${split.label} · ${formatThinkingLevelLabel(lvl, translate = t)}" } else { split.label } }
 data class ResolvedModelCatalog(val catalog: List<String>, val displayNames: Map<String, String>?, val matchedHarnessId: String?)
 fun resolveCatalogForModel(rawModel: String?, harness: String?, harnesses: List<HarnessInfo>, models: Map<String, List<String>>, modelNames: Map<String, Map<String, String>>): ResolvedModelCatalog { val h = fastTrim(harness.orEmpty()); if (h.isNotEmpty()) { return ResolvedModelCatalog(catalog = models[h].orEmpty(), displayNames = modelNames[h], matchedHarnessId = h) }; val trimmed = fastTrim(rawModel.orEmpty()); if (trimmed.isNotEmpty()) { for (i in 0 until harnesses.size) { val info = harnesses[i]; val cat = models[info.id].orEmpty(); if (cat.isNotEmpty() && getModelCatalogIndex(cat, modelNames[info.id]).match(trimmed) != null) { return ResolvedModelCatalog(catalog = cat, displayNames = modelNames[info.id], matchedHarnessId = info.id) } } }; val first = harnesses.firstOrNull(); return if (first != null) { ResolvedModelCatalog(catalog = models[first.id].orEmpty(), displayNames = modelNames[first.id], matchedHarnessId = first.id) } else { ResolvedModelCatalog(emptyList(), null, null) } }
 private val modelBrandTokens = mapOf("gpt" to "GPT", "oss" to "OSS", "glm" to "GLM", "deepseek" to "DeepSeek", "minimax" to "MiniMax", "chatgpt" to "ChatGPT", "openai" to "OpenAI", "ai" to "AI", "it" to "IT", "vl" to "VL", "o1" to "o1", "o3" to "o3", "o4" to "o4", "xhigh" to "Extra")
-private fun isThinkingLevelWord(s: String, start: Int, end: Int): Boolean = when (end - start) {
-    3 -> s.regionMatches(start, "off", 0, 3, ignoreCase = true) ||
-        s.regionMatches(start, "low", 0, 3, ignoreCase = true) ||
-        s.regionMatches(start, "max", 0, 3, ignoreCase = true)
-    4 -> s.regionMatches(start, "high", 0, 4, ignoreCase = true)
-    5 -> s.regionMatches(start, "xhigh", 0, 5, ignoreCase = true) ||
-        s.regionMatches(start, "extra", 0, 5, ignoreCase = true)
-    6 -> s.regionMatches(start, "medium", 0, 6, ignoreCase = true)
-    7 -> s.regionMatches(start, "minimal", 0, 7, ignoreCase = true)
-    else -> false
+private val THINKING_OPTION_ID_SET = setOf("effort", "reasoningeffort", "reasoning_effort", "thought_level", "thinking", "thinking_level", "variant")
+private val THINKING_OPTION_PREFERRED_KEYS = arrayOf("effort", "thought_level", "reasoning_effort", "reasoningeffort", "thinking_level", "thinking", "variant")
+
+fun isThinkingOptionIdCanonical(id: String?): Boolean {
+    if (id.isNullOrBlank()) return false
+    return asciiLowercase(fastTrim(id)) in THINKING_OPTION_ID_SET
 }
-fun stripParenthesizedThinkingLevel(label: String): String {
+
+fun normalizeThinkingLevel(raw: String?): String? {
+    if (raw.isNullOrBlank()) return null
+    val trimmed = fastTrim(raw)
+    if (trimmed.isEmpty()) return null
+    val sb = StringBuilder(trimmed.length)
+    var prevSep = false
+    for (i in 0 until trimmed.length) {
+        val ch = trimmed[i]
+        if (ch.isWhitespace() || ch == '-' || ch == '_') {
+            if (!prevSep && sb.isNotEmpty()) {
+                sb.append('_')
+                prevSep = true
+            }
+        } else {
+            sb.append(if (ch in 'A'..'Z') (ch.code or 0x20).toChar() else ch.lowercaseChar())
+            prevSep = false
+        }
+    }
+    if (sb.isNotEmpty() && sb[sb.length - 1] == '_') sb.setLength(sb.length - 1)
+    return when (sb.toString()) {
+        "off", "none", "disabled", "false", "0" -> "off"
+        "auto", "adaptive" -> "auto"
+        "default" -> "default"
+        "minimal", "min", "lowest" -> "minimal"
+        "low" -> "low"
+        "medium", "med", "moderate", "normal", "standard" -> "medium"
+        "high" -> "high"
+        "xhigh", "extra_high", "extrahigh", "extra", "x_high", "very_high", "veryhigh" -> "xhigh"
+        "max", "maximum", "highest", "ultra" -> "max"
+        else -> null
+    }
+}
+
+fun formatThinkingLevelLabel(
+    raw: String?,
+    fallbackLabel: String? = null,
+    translate: (String) -> String = { L.t(it) },
+): String {
+    val trimmed = fastTrim(raw.orEmpty())
+    val norm = normalizeThinkingLevel(trimmed) ?: normalizeThinkingLevel(fallbackLabel)
+    if (norm != null) {
+        return if (norm == "default") translate("defaultModelLabel") else translate("thinkingLevel_$norm")
+    }
+    val fb = fastTrim(fallbackLabel.orEmpty())
+    return fb.ifEmpty { trimmed }
+}
+
+fun resolveActiveThinkingOption(
+    modelOptions: Map<String, String>?,
+    descriptors: List<ModelOptionDescriptor>? = null,
+): String? {
+    if (modelOptions.isNullOrEmpty()) return null
+    if (!descriptors.isNullOrEmpty()) {
+        for (i in 0 until descriptors.size) {
+            val d = descriptors[i]
+            if (!isThinkingOptionIdCanonical(d.id)) continue
+            val direct = modelOptions[d.id]?.let(::fastTrim)
+            if (!direct.isNullOrEmpty()) return direct
+            val targetLow = asciiLowercase(fastTrim(d.id))
+            for ((k, v) in modelOptions) {
+                if (asciiLowercase(fastTrim(k)) == targetLow) {
+                    val tv = fastTrim(v)
+                    if (tv.isNotEmpty()) return tv
+                }
+            }
+        }
+    }
+    for (pk in THINKING_OPTION_PREFERRED_KEYS) {
+        val direct = modelOptions[pk]?.let(::fastTrim)
+        if (!direct.isNullOrEmpty()) return direct
+    }
+    for (pk in THINKING_OPTION_PREFERRED_KEYS) {
+        for ((k, v) in modelOptions) {
+            if (asciiLowercase(fastTrim(k)) == pk) {
+                val tv = fastTrim(v)
+                if (tv.isNotEmpty()) return tv
+            }
+        }
+    }
+    return null
+}
+
+fun resolveMatchedOptionChoice(
+    curVal: String,
+    choices: List<ModelOptionChoice>,
+    isThinking: Boolean,
+): ModelOptionChoice? {
+    val trimmed = fastTrim(curVal)
+    if (trimmed.isEmpty() || choices.isEmpty()) return null
+    choices.firstOrNull { it.value == trimmed }?.let { return it }
+    choices.firstOrNull { fastTrim(it.value).equals(trimmed, ignoreCase = true) }?.let { return it }
+    if (isThinking) {
+        val norm = normalizeThinkingLevel(trimmed)
+        if (norm != null) {
+            choices.firstOrNull { (normalizeThinkingLevel(it.value) ?: normalizeThinkingLevel(it.label)) == norm }?.let { return it }
+        }
+    }
+    return null
+}
+
+fun extractParenthesizedThinkingLevel(label: String): Pair<String, String>? {
     val s = fastTrim(label)
     val len = s.length
-    if (len < 5 || s[len - 1] != ')') return s
+    if (len < 5 || s[len - 1] != ')') return null
     val openIdx = s.lastIndexOf('(', len - 2)
-    if (openIdx < 0 || !isThinkingLevelWord(s, openIdx + 1, len - 1)) return s
+    if (openIdx <= 0) return null
+    val inside = s.substring(openIdx + 1, len - 1)
+    if (inside.length < 2 || inside.length > 20) return null
+    val level = normalizeThinkingLevel(inside) ?: return null
     var end = openIdx
     while (end > 0 && s[end - 1].isWhitespace()) end -= 1
-    return if (end > 0) s.substring(0, end) else s
+    if (end <= 0) return null
+    return s.substring(0, end) to level
+}
+
+private fun splitUnmatchedThinkingSuffix(rawModel: String): Pair<String, String>? {
+    val s = fastTrim(rawModel)
+    if (s.length < 4) return null
+    val lower = asciiLowercase(s)
+    val compoundSuffixes = arrayOf("-extra-high", "-extra_high", "-very-high", "-very_high")
+    for (suf in compoundSuffixes) {
+        if (lower.endsWith(suf) && s.length > suf.length) {
+            val base = fastTrim(s.substring(0, s.length - suf.length))
+            if (base.isNotEmpty() && !base.endsWith("/")) return base to "xhigh"
+        }
+    }
+    val colonIdx = s.lastIndexOf(':')
+    if (colonIdx > 0 && colonIdx < s.length - 1 && s[colonIdx - 1] != '/') {
+        val norm = normalizeThinkingLevel(s.substring(colonIdx + 1))
+        if (norm != null && norm != "default") {
+            val base = fastTrim(s.substring(0, colonIdx))
+            if (base.isNotEmpty()) return base to norm
+        }
+    }
+    val dashIdx = s.lastIndexOf('-')
+    if (dashIdx > 0 && dashIdx < s.length - 1 && s[dashIdx - 1] != '/') {
+        val rawSuf = asciiLowercase(s.substring(dashIdx + 1))
+        // Avoid false positives on dash-suffixed model names like qwen-max / deepseek-v4.1-flash-max / router-auto.
+        val allowedDash = rawSuf == "off" || rawSuf == "none" || rawSuf == "minimal" ||
+            rawSuf == "low" || rawSuf == "medium" || rawSuf == "high" ||
+            rawSuf == "xhigh" || rawSuf == "extra_high" || rawSuf == "extrahigh"
+        if (allowedDash) {
+            val norm = normalizeThinkingLevel(rawSuf)
+            val base = fastTrim(s.substring(0, dashIdx))
+            if (norm != null && base.isNotEmpty()) return base to norm
+        }
+    }
+    return null
+}
+
+fun stripParenthesizedThinkingLevel(label: String): String {
+    val s = fastTrim(label)
+    return extractParenthesizedThinkingLevel(s)?.first ?: s
 }
 private fun isSizeToken(tok: String): Boolean {
     val n = tok.length

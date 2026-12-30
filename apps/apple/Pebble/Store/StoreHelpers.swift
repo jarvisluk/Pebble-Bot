@@ -686,6 +686,200 @@ func resolveActiveThinkingMatch(
 }
 func formatCompactModelName(_ rawModel: String, fallback: String) -> String { var s = rawModel.trimmingCharacters(in: .whitespacesAndNewlines); if s.isEmpty { return fallback }; if let slashIdx = s.lastIndex(of: "/") { let tail = String(s[s.index(after: slashIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines); if !tail.isEmpty { s = tail } }; let stripped = stripTrailingDateSuffix(s); if !stripped.isEmpty { s = stripped }; return s.isEmpty ? fallback : s }
 let thinkingLevelOrder = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]; private let thinkingLevelSet = Set(thinkingLevelOrder); private let thinkingLevelDefaultPreference = ["high", "medium", "low", "xhigh", "max", "minimal", "off"]
+let thinkingOptionIDs: Set<String> = ["effort", "reasoningeffort", "reasoning_effort", "thought_level", "thinking", "thinking_level", "variant"]
+let defaultThinkingOptionDescriptor = ModelOptionDescriptor(
+    id: "effort",
+    label: "Thinking level",
+    kind: "select",
+    choices: thinkingLevelOrder.map { ModelOptionChoice(value: $0, label: nil) },
+    defaultValue: nil
+)
+
+func isThinkingOptionId(_ id: String?) -> Bool {
+    guard let id else { return false }
+    return thinkingOptionIDs.contains(fastTrimASCII(id).lowercased())
+}
+
+func normalizeThinkingLevel(_ raw: String?) -> String? {
+    guard let raw else { return nil }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    var norm = ""
+    norm.reserveCapacity(trimmed.count)
+    var prevSep = false
+    for ch in trimmed.lowercased() {
+        if ch.isWhitespace || ch == "-" || ch == "_" {
+            if !prevSep && !norm.isEmpty {
+                norm.append("_")
+                prevSep = true
+            }
+        } else {
+            norm.append(ch)
+            prevSep = false
+        }
+    }
+    if norm.hasSuffix("_") { norm.removeLast() }
+    switch norm {
+    case "off", "none", "disabled", "false", "0":
+        return "off"
+    case "auto", "adaptive":
+        return "auto"
+    case "default":
+        return "default"
+    case "minimal", "min", "lowest":
+        return "minimal"
+    case "low":
+        return "low"
+    case "medium", "med", "moderate", "normal", "standard":
+        return "medium"
+    case "high":
+        return "high"
+    case "xhigh", "extra_high", "extrahigh", "extra", "x_high", "very_high", "veryhigh":
+        return "xhigh"
+    case "max", "maximum", "highest", "ultra":
+        return "max"
+    default:
+        return nil
+    }
+}
+
+func formatThinkingLevelLabel(_ raw: String?, fallbackLabel: String? = nil, translate: (String) -> String = { L.t($0) }) -> String {
+    let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if let norm = normalizeThinkingLevel(trimmed) ?? normalizeThinkingLevel(fallbackLabel) {
+        if norm == "default" { return translate("defaultModelLabel") }
+        return translate("thinkingLevel_\(norm)")
+    }
+    let fb = (fallbackLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    return fb.isEmpty ? trimmed : fb
+}
+
+func resolveActiveThinkingOption(_ modelOptions: [String: String]?, descriptors: [ModelOptionDescriptor]? = nil) -> String? {
+    guard let modelOptions, !modelOptions.isEmpty else { return nil }
+    if let descriptors {
+        for desc in descriptors where isThinkingOptionId(desc.id) {
+            if let direct = modelOptions[desc.id]?.trimmingCharacters(in: .whitespacesAndNewlines), !direct.isEmpty {
+                return direct
+            }
+            let targetLow = desc.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            for (k, v) in modelOptions where k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == targetLow {
+                let tv = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !tv.isEmpty { return tv }
+            }
+        }
+    }
+    let preferredKeys = ["effort", "thought_level", "reasoning_effort", "reasoningeffort", "thinking_level", "thinking", "variant"]
+    for pk in preferredKeys {
+        if let direct = modelOptions[pk]?.trimmingCharacters(in: .whitespacesAndNewlines), !direct.isEmpty {
+            return direct
+        }
+    }
+    for pk in preferredKeys {
+        for (k, v) in modelOptions where k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == pk {
+            let tv = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tv.isEmpty { return tv }
+        }
+    }
+    return nil
+}
+
+func resolveComposerThinkingLabel(
+    compactThinkingLevel: String?,
+    modelOptions: [String: String]?,
+    descriptors: [ModelOptionDescriptor]? = nil,
+    translate: (String) -> String = { L.t($0) }
+) -> String? {
+    if let lvl = compactThinkingLevel?.trimmingCharacters(in: .whitespacesAndNewlines), !lvl.isEmpty {
+        return formatThinkingLevelLabel(lvl, translate: translate)
+    }
+    if let optVal = resolveActiveThinkingOption(modelOptions, descriptors: descriptors) {
+        return formatThinkingLevelLabel(optVal, translate: translate)
+    }
+    return nil
+}
+
+func resolveMatchedOptionChoiceValue(_ curVal: String, choices: [ModelOptionChoice], isThinking: Bool) -> String {
+    let trimmed = curVal.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    if let exact = choices.first(where: { $0.value == trimmed }) { return exact.value }
+    if let ci = choices.first(where: { $0.value.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(trimmed) == .orderedSame }) {
+        return ci.value
+    }
+    if isThinking, let norm = normalizeThinkingLevel(trimmed) {
+        if let matched = choices.first(where: { (normalizeThinkingLevel($0.value) ?? normalizeThinkingLevel($0.label)) == norm }) {
+            return matched.value
+        }
+    }
+    return trimmed
+}
+
+func preserveThinkingOptionsForHarness(_ prevOptions: [String: String]?, nextDescriptors: [ModelOptionDescriptor]?) -> [String: String] {
+    guard let activeLevel = resolveActiveThinkingOption(prevOptions), !activeLevel.isEmpty else { return [:] }
+    let targetDesc = (nextDescriptors ?? []).first(where: { isThinkingOptionId($0.id) }) ?? defaultThinkingOptionDescriptor
+    let choices = targetDesc.choices ?? []
+    if !choices.isEmpty {
+        if let ci = choices.first(where: { $0.value.caseInsensitiveCompare(activeLevel) == .orderedSame }) {
+            return [targetDesc.id: ci.value]
+        }
+        if let norm = normalizeThinkingLevel(activeLevel),
+           let matched = choices.first(where: { (normalizeThinkingLevel($0.value) ?? normalizeThinkingLevel($0.label)) == norm }) {
+            return [targetDesc.id: matched.value]
+        }
+        return [:]
+    }
+    return [targetDesc.id: activeLevel]
+}
+
+func extractParenthesizedThinkingLevel(_ label: String) -> (stripped: String, level: String)? {
+    let s = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard s.hasSuffix(")"), let openIdx = s.lastIndex(of: "("), openIdx > s.startIndex else { return nil }
+    let innerStart = s.index(after: openIdx)
+    let innerEnd = s.index(before: s.endIndex)
+    guard innerStart < innerEnd else { return nil }
+    let inner = String(s[innerStart..<innerEnd])
+    guard inner.count >= 2 && inner.count <= 20, let level = normalizeThinkingLevel(inner) else { return nil }
+    let stripped = String(s[..<openIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !stripped.isEmpty else { return nil }
+    return (stripped, level)
+}
+
+private func splitUnmatchedThinkingSuffix(_ rawModel: String) -> (base: String, level: String)? {
+    let s = fastTrimASCII(rawModel)
+    guard s.count >= 4 else { return nil }
+    let lower = s.lowercased()
+    for suf in ["-extra-high", "-extra_high", "-very-high", "-very_high"] {
+        if lower.hasSuffix(suf), s.count > suf.count {
+            let base = String(s.dropLast(suf.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !base.isEmpty && !base.hasSuffix("/") { return (base, "xhigh") }
+        }
+    }
+    if let colonIdx = s.lastIndex(of: ":"), colonIdx > s.startIndex, s.index(after: colonIdx) < s.endIndex {
+        let prev = s[s.index(before: colonIdx)]
+        if prev != "/" {
+            let rawSuf = String(s[s.index(after: colonIdx)...])
+            if let norm = normalizeThinkingLevel(rawSuf), norm != "default" {
+                let base = String(s[..<colonIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !base.isEmpty { return (base, norm) }
+            }
+        }
+    }
+    if let dashIdx = s.lastIndex(of: "-"), dashIdx > s.startIndex, s.index(after: dashIdx) < s.endIndex {
+        let prev = s[s.index(before: dashIdx)]
+        if prev != "/" {
+            let rawSuf = String(s[s.index(after: dashIdx)...]).lowercased()
+            // Avoid false positives on dash-suffixed model names like qwen-max / deepseek-v4.1-flash-max / router-auto.
+            switch rawSuf {
+            case "off", "none", "minimal", "low", "medium", "high", "xhigh", "extra_high", "extrahigh":
+                if let norm = normalizeThinkingLevel(rawSuf) {
+                    let base = String(s[..<dashIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !base.isEmpty { return (base, norm) }
+                }
+            default:
+                break
+            }
+        }
+    }
+    return nil
+}
 struct ModelVariant: Equatable, Hashable { let level: String; let modelId: String }
 struct GroupedModel: Identifiable, Equatable { let id: String; let hasVariants: Bool; let variants: [ModelVariant]; let defaultModelId: String }
 @inline(__always)
@@ -958,28 +1152,55 @@ func pickModelVariant(_ group: GroupedModel, preferredLevel: String?, query: Str
 }
 func splitCompactModelDisplay(_ rawModel: String, catalogModels: [String]?, displayNames: [String: String]? = nil, fallback: String, precomputedGroups: [GroupedModel]? = nil, precomputedIndex: ModelCatalogIndex? = nil) -> (label: String, thinkingLevel: String?) {
     let trimmed = fastTrimASCII(rawModel); guard !trimmed.isEmpty else { return (fallback, nil) }
+    var matchedInCatalog = false
     if let idx = precomputedIndex, !idx.isEmpty {
-        if let match = idx.match(trimmed),
-           match.group.hasVariants,
-           !match.variant.level.isEmpty {
+        if let match = idx.match(trimmed) {
+            matchedInCatalog = true
+            if match.group.hasVariants, !match.variant.level.isEmpty {
+                let label = idx.displayNameByGroupId[match.group.id] ?? resolveGroupDisplayName(match.group, displayNames: displayNames)
+                return (label.isEmpty ? fallback : label, match.variant.level)
+            }
             let label = idx.displayNameByGroupId[match.group.id] ?? resolveGroupDisplayName(match.group, displayNames: displayNames)
-            return (label.isEmpty ? fallback : label, match.variant.level)
+            return (label.isEmpty ? fallback : label, nil)
         }
     } else if let groups = precomputedGroups, !groups.isEmpty {
-        if let match = findGroupedModel(groups, rawModel: trimmed),
-           match.group.hasVariants,
-           !match.variant.level.isEmpty { let label = resolveGroupDisplayName(match.group, displayNames: displayNames); return (label.isEmpty ? fallback : label, match.variant.level) }
+        if let match = findGroupedModel(groups, rawModel: trimmed) {
+            matchedInCatalog = true
+            if match.group.hasVariants, !match.variant.level.isEmpty {
+                let label = resolveGroupDisplayName(match.group, displayNames: displayNames)
+                return (label.isEmpty ? fallback : label, match.variant.level)
+            }
+            let label = resolveGroupDisplayName(match.group, displayNames: displayNames)
+            return (label.isEmpty ? fallback : label, nil)
+        }
     } else if let catalogModels, !catalogModels.isEmpty {
         let groups = groupModelVariants(catalogModels)
-        if let match = findGroupedModel(groups, rawModel: trimmed),
-           match.group.hasVariants,
-           !match.variant.level.isEmpty { let label = resolveGroupDisplayName(match.group, displayNames: displayNames); return (label.isEmpty ? fallback : label, match.variant.level) }
+        if let match = findGroupedModel(groups, rawModel: trimmed) {
+            matchedInCatalog = true
+            if match.group.hasVariants, !match.variant.level.isEmpty {
+                let label = resolveGroupDisplayName(match.group, displayNames: displayNames)
+                return (label.isEmpty ? fallback : label, match.variant.level)
+            }
+            let label = resolveGroupDisplayName(match.group, displayNames: displayNames)
+            return (label.isEmpty ? fallback : label, nil)
+        }
+    }
+    if !matchedInCatalog {
+        let directName = displayNames?[trimmed]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let suffix = splitUnmatchedThinkingSuffix(trimmed) {
+            let label = directName.isEmpty
+                ? formatModelDisplayName(suffix.base, displayNames: displayNames, stripThinking: true)
+                : stripParenthesizedThinkingLevel(directName)
+            return (label.isEmpty ? fallback : label, suffix.level)
+        }
+        if !directName.isEmpty, let paren = extractParenthesizedThinkingLevel(directName), paren.level != "default" {
+            return (paren.stripped.isEmpty ? fallback : paren.stripped, paren.level)
+        }
     }
     let label = formatModelDisplayName(trimmed, displayNames: displayNames, stripThinking: false); return (label.isEmpty ? fallback : label, nil)
 }
-func formatCompactModelSummary(_ rawModel: String, catalogModels: [String]?, displayNames: [String: String]? = nil, fallback: String = "", precomputedGroups: [GroupedModel]? = nil, precomputedIndex: ModelCatalogIndex? = nil) -> String { let split = splitCompactModelDisplay(rawModel, catalogModels: catalogModels, displayNames: displayNames, fallback: fallback, precomputedGroups: precomputedGroups, precomputedIndex: precomputedIndex); if let lvl = split.thinkingLevel, !lvl.isEmpty { return "\(split.label) · \(L.t("thinkingLevel_\(lvl)"))" }; return split.label }
+func formatCompactModelSummary(_ rawModel: String, catalogModels: [String]?, displayNames: [String: String]? = nil, fallback: String = "", precomputedGroups: [GroupedModel]? = nil, precomputedIndex: ModelCatalogIndex? = nil) -> String { let split = splitCompactModelDisplay(rawModel, catalogModels: catalogModels, displayNames: displayNames, fallback: fallback, precomputedGroups: precomputedGroups, precomputedIndex: precomputedIndex); if let lvl = split.thinkingLevel, !lvl.isEmpty { return "\(split.label) · \(formatThinkingLevelLabel(lvl))" }; return split.label }
 func resolveCatalogForModel(_ rawModel: String, harness: String?, harnesses: [HarnessInfo], models: [String: [String]], modelNames: [String: [String: String]]) -> (catalog: [String], displayNames: [String: String]?, matchedHarnessId: String?) { let h = (harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !h.isEmpty { return (models[h] ?? [], modelNames[h], h) }; let trimmed = rawModel.trimmingCharacters(in: .whitespacesAndNewlines); if !trimmed.isEmpty { for info in harnesses { let cat = models[info.id] ?? []; if !cat.isEmpty, findGroupedModel(groupModelVariants(cat), rawModel: trimmed) != nil { return (cat, modelNames[info.id], info.id) } } }; if let first = harnesses.first { return (models[first.id] ?? [], modelNames[first.id], first.id) }; return ([], nil, nil) }
-private let parenThinkingLevels: Set<String> = ["off", "minimal", "low", "medium", "high", "xhigh", "extra", "max"]
 private let modelBrandTokens: [String: String] = ["gpt": "GPT", "oss": "OSS", "glm": "GLM", "deepseek": "DeepSeek", "minimax": "MiniMax", "chatgpt": "ChatGPT", "openai": "OpenAI", "ai": "AI", "it": "IT", "vl": "VL", "o1": "o1", "o3": "o3", "o4": "o4", "xhigh": "Extra"]
 
 private func isSizeToken(_ s: String) -> Bool {
@@ -1039,14 +1260,7 @@ private func isShortIntToken(_ s: String) -> Bool {
 
 func stripParenthesizedThinkingLevel(_ label: String) -> String {
     let s = label.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard s.hasSuffix(")"), let openIdx = s.lastIndex(of: "(") else { return s }
-    let innerStart = s.index(after: openIdx)
-    let innerEnd = s.index(before: s.endIndex)
-    guard innerStart < innerEnd else { return s }
-    let inner = s[innerStart..<innerEnd].lowercased()
-    guard parenThinkingLevels.contains(inner) else { return s }
-    let stripped = String(s[..<openIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
-    return stripped.isEmpty ? s : stripped
+    return extractParenthesizedThinkingLevel(s)?.stripped ?? s
 }
 func splitModelRoutePrefix(_ rawModel: String) -> (prefix: String, tail: String) { let s = rawModel.trimmingCharacters(in: .whitespacesAndNewlines); guard let slashIdx = s.lastIndex(of: "/"), slashIdx > s.startIndex, s.index(after: slashIdx) < s.endIndex else { return ("", s) }; return (String(s[..<slashIdx]).trimmingCharacters(in: .whitespacesAndNewlines), String(s[s.index(after: slashIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)) }
 func humanizeModelSlug(_ rawModel: String) -> String {

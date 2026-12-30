@@ -4,6 +4,7 @@ import type { HarnessInfo, ResolvedLang, SettingsData } from '../types';
 import {
   formatCompactModelLabelWithLogo,
   formatCompactModelSummary,
+  formatThinkingLevelLabel,
   resolveCatalogForModel,
   splitCompactModelDisplay,
 } from '../lib/composerModel';
@@ -327,7 +328,7 @@ export const ModelPickerField: React.FC<ModelPickerFieldProps> = ({
                       <span className="mpick-label">{compactDisplay.label}</span>
                     )}
                     {compactDisplay.thinkingLevel && (
-                      <span className="mpick-level">{t(`thinkingLevel_${compactDisplay.thinkingLevel}`)}</span>
+                      <span className="mpick-level">{formatThinkingLevelLabel(compactDisplay.thinkingLevel, t)}</span>
                     )}
                   </>
                 ) : (
@@ -347,7 +348,7 @@ export const ModelPickerField: React.FC<ModelPickerFieldProps> = ({
             <>
               <span className="mpick-label">{compactDisplay.label}</span>
               {compactDisplay.thinkingLevel && (
-                <span className="mpick-level">{t(`thinkingLevel_${compactDisplay.thinkingLevel}`)}</span>
+                <span className="mpick-level">{formatThinkingLevelLabel(compactDisplay.thinkingLevel, t)}</span>
               )}
             </>
           ) : (

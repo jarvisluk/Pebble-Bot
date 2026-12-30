@@ -2695,6 +2695,7 @@ export const zhTW: Record<string, string> = {
   themeLight: '淺色',
   thinking: '正在思考…',
   thinkingLevel: '思考深度',
+  thinkingLevel_auto: '自動',
   thinkingLevel_high: '高',
   thinkingLevel_low: '低',
   thinkingLevel_max: '最高',

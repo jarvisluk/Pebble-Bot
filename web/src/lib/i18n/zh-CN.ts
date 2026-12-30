@@ -2695,6 +2695,7 @@ export const zhCN: Record<string, string> = {
   themeLight: '浅色',
   thinking: '正在思考…',
   thinkingLevel: '思考程度',
+  thinkingLevel_auto: '自动',
   thinkingLevel_high: '高',
   thinkingLevel_low: '低',
   thinkingLevel_max: '最高',

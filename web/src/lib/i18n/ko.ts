@@ -2695,6 +2695,7 @@ export const ko: Record<string, string> = {
   themeLight: '라이트',
   thinking: '생각 중…',
   thinkingLevel: '추론 수준',
+  thinkingLevel_auto: '자동',
   thinkingLevel_high: '높음',
   thinkingLevel_low: '낮음',
   thinkingLevel_max: '최대',

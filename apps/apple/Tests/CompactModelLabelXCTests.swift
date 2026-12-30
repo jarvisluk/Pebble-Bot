@@ -118,4 +118,99 @@ final class CompactModelLabelXCTests: XCTestCase {
         XCTAssertEqual(split.thinkingLevel, "medium")
         XCTAssertEqual(formatCompactModelLabelWithLogo(split.label, harnessId: "agy"), "Neon")
     }
+
+    func testThinkingLevelLocalizationOptionsDecodingAndUnloadedCatalogFallback() throws {
+        // Normalization covers aliases, separators, and case
+        XCTAssertEqual(normalizeThinkingLevel("off"), "off")
+        XCTAssertEqual(normalizeThinkingLevel("none"), "off")
+        XCTAssertEqual(normalizeThinkingLevel("DISABLED"), "off")
+        XCTAssertEqual(normalizeThinkingLevel("Auto"), "auto")
+        XCTAssertEqual(normalizeThinkingLevel("default"), "default")
+        XCTAssertEqual(normalizeThinkingLevel("minimal"), "minimal")
+        XCTAssertEqual(normalizeThinkingLevel("med"), "medium")
+        XCTAssertEqual(normalizeThinkingLevel("extra_high"), "xhigh")
+        XCTAssertEqual(normalizeThinkingLevel("extra-high"), "xhigh")
+        XCTAssertEqual(normalizeThinkingLevel("Extra High"), "xhigh")
+        XCTAssertEqual(normalizeThinkingLevel("MAX"), "max")
+        XCTAssertNil(normalizeThinkingLevel("custom_unknown"))
+
+        // Verify zh-CN, zh-TW, and en dictionaries produce localized labels with zero English leakage
+        let zhCNMap: [String: String] = [
+            "defaultModelLabel": "默认",
+            "thinkingLevel_off": "关闭",
+            "thinkingLevel_auto": "自动",
+            "thinkingLevel_minimal": "极低",
+            "thinkingLevel_low": "低",
+            "thinkingLevel_medium": "中",
+            "thinkingLevel_high": "高",
+            "thinkingLevel_xhigh": "极高",
+            "thinkingLevel_max": "最高",
+        ]
+        let zhTWMap: [String: String] = [
+            "defaultModelLabel": "預設",
+            "thinkingLevel_off": "關閉",
+            "thinkingLevel_auto": "自動",
+            "thinkingLevel_minimal": "極低",
+            "thinkingLevel_low": "低",
+            "thinkingLevel_medium": "中",
+            "thinkingLevel_high": "高",
+            "thinkingLevel_xhigh": "極高",
+            "thinkingLevel_max": "最高",
+        ]
+        let enMap: [String: String] = [
+            "defaultModelLabel": "Default",
+            "thinkingLevel_off": "Off",
+            "thinkingLevel_auto": "Auto",
+            "thinkingLevel_minimal": "Minimal",
+            "thinkingLevel_low": "Low",
+            "thinkingLevel_medium": "Medium",
+            "thinkingLevel_high": "High",
+            "thinkingLevel_xhigh": "Extra",
+            "thinkingLevel_max": "Max",
+        ]
+        let tCN: (String) -> String = { zhCNMap[$0] ?? $0 }
+        let tTW: (String) -> String = { zhTWMap[$0] ?? $0 }
+        let tEN: (String) -> String = { enMap[$0] ?? $0 }
+
+        XCTAssertEqual(formatThinkingLevelLabel("none", translate: tCN), "关闭")
+        XCTAssertEqual(formatThinkingLevelLabel("auto", translate: tCN), "自动")
+        XCTAssertEqual(formatThinkingLevelLabel("default", translate: tCN), "默认")
+        XCTAssertEqual(formatThinkingLevelLabel("extra_high", translate: tCN), "极高")
+        XCTAssertEqual(formatThinkingLevelLabel("tier_3", fallbackLabel: "Extra High", translate: tCN), "极高")
+        XCTAssertEqual(resolveComposerThinkingLabel(compactThinkingLevel: nil, modelOptions: ["reasoningEffort": "extra-high"], translate: tCN), "极高")
+        XCTAssertEqual(resolveComposerThinkingLabel(compactThinkingLevel: nil, modelOptions: ["variant": "auto"], translate: tCN), "自动")
+
+        XCTAssertEqual(formatThinkingLevelLabel("none", translate: tTW), "關閉")
+        XCTAssertEqual(formatThinkingLevelLabel("auto", translate: tTW), "自動")
+        XCTAssertEqual(formatThinkingLevelLabel("default", translate: tTW), "預設")
+        XCTAssertEqual(formatThinkingLevelLabel("minimal", translate: tTW), "極低")
+        XCTAssertEqual(formatThinkingLevelLabel("Extra High", translate: tTW), "極高")
+        XCTAssertEqual(resolveComposerThinkingLabel(compactThinkingLevel: nil, modelOptions: ["Effort": "none"], translate: tTW), "關閉")
+
+        XCTAssertEqual(formatThinkingLevelLabel("auto", translate: tEN), "Auto")
+        XCTAssertEqual(formatThinkingLevelLabel("extra_high", translate: tEN), "Extra")
+        XCTAssertEqual(formatThinkingLevelLabel("none", translate: tEN), "Off")
+
+        // ModelOptionDescriptor decodes Go backend "options" as well as "choices"
+        let goJSON = Data(#"{"id":"effort","kind":"select","label":"Thinking level","options":[{"value":"low","label":"Low"},{"value":"xhigh","label":"Extra High"}]}"#.utf8)
+        let decoded = try JSONDecoder().decode(ModelOptionDescriptor.self, from: goJSON)
+        XCTAssertEqual(decoded.choices?.count, 2)
+        XCTAssertEqual(resolveMatchedOptionChoiceValue("extra_high", choices: decoded.choices ?? [], isThinking: true), "xhigh")
+        XCTAssertEqual(preserveThinkingOptionsForHarness(["effort": "extra_high"], nextDescriptors: [decoded]), ["effort": "xhigh"])
+
+        // Unloaded catalog splits suffixed models cleanly while avoiding false positives on qwen-max / router-auto
+        let unloadedHigh = splitCompactModelDisplay("gemini-4-neon-high", catalogModels: nil, displayNames: nil, fallback: "Default")
+        XCTAssertEqual(unloadedHigh.label, "Gemini 4 Neon")
+        XCTAssertEqual(unloadedHigh.thinkingLevel, "high")
+        let colonMax = splitCompactModelDisplay("opus:max", catalogModels: [], displayNames: nil, fallback: "Default")
+        XCTAssertEqual(colonMax.label, "Opus")
+        XCTAssertEqual(colonMax.thinkingLevel, "max")
+        let parenExtra = splitCompactModelDisplay("custom-id", catalogModels: [], displayNames: ["custom-id": "Gemini Neon (Extra High)"], fallback: "Default")
+        XCTAssertEqual(parenExtra.label, "Gemini Neon")
+        XCTAssertEqual(parenExtra.thinkingLevel, "xhigh")
+        XCTAssertNil(splitCompactModelDisplay("qwen-max", catalogModels: [], displayNames: nil, fallback: "Default").thinkingLevel)
+        XCTAssertNil(splitCompactModelDisplay("router-auto", catalogModels: [], displayNames: nil, fallback: "Default").thinkingLevel)
+        XCTAssertEqual(stripParenthesizedThinkingLevel("Claude Opus 4.6 (Extra High)"), "Claude Opus 4.6")
+        XCTAssertEqual(stripParenthesizedThinkingLevel("Gemini 4 Neon (Auto)"), "Gemini 4 Neon")
+    }
 }

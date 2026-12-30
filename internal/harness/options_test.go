@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bot-hub/internal/config"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -277,5 +278,46 @@ func TestResolveOpenCodeAnthropicProvider(t *testing.T) {
 	writeFile(filepath.Join(ws, "opencode.json"), `{"provider":{"anthropic":{"options":{"baseURL":":::"}}}}`)
 	if got := resolveOpenCodeAnthropicProvider(ws, ""); got != "custom" {
 		t.Fatalf("malformed baseURL = %q, want custom", got)
+	}
+}
+
+func TestModelOptionDescriptorJSONCompatibilityAndSorting(t *testing.T) {
+	desc := ModelOptionDescriptor{
+		ID:    ModelOptionIDEffort,
+		Kind:  ModelOptionKindSelect,
+		Label: "Thinking level",
+		Options: SortThinkingChoices([]OptionChoice{
+			{Value: "extra-high", Label: "Extra High"},
+			{Value: "low", Label: "Low"},
+			{Value: "auto", Label: "Auto"},
+			{Value: "none", Label: "None"},
+		}),
+	}
+	wantOrder := []string{"none", "auto", "low", "extra-high"}
+	for i, want := range wantOrder {
+		if desc.Options[i].Value != want {
+			t.Fatalf("sorted[%d] = %q, want %q", i, desc.Options[i].Value, want)
+		}
+	}
+	raw, err := json.Marshal(desc)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		t.Fatalf("unmarshal map: %v", err)
+	}
+	if _, ok := obj["options"]; !ok {
+		t.Fatalf("expected options key in JSON: %s", string(raw))
+	}
+	if _, ok := obj["choices"]; !ok {
+		t.Fatalf("expected choices key in JSON for client compatibility: %s", string(raw))
+	}
+	var roundTrip ModelOptionDescriptor
+	if err := json.Unmarshal([]byte(`{"id":"effort","kind":"select","choices":[{"value":"high","label":"High"}]}`), &roundTrip); err != nil {
+		t.Fatalf("unmarshal choices-only: %v", err)
+	}
+	if len(roundTrip.Options) != 1 || roundTrip.Options[0].Value != "high" {
+		t.Fatalf("roundTrip.Options = %+v, want [high]", roundTrip.Options)
 	}
 }

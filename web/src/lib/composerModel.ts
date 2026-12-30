@@ -1,14 +1,127 @@
-import type { BotPermissionModeValue, BotStatus, HarnessInfo, ModelOptionDescriptor, PermissionMode, SessionContextConfig, SettingsData } from '../types';
+import type { BotPermissionModeValue, BotStatus, HarnessInfo, ModelOptionChoice, ModelOptionDescriptor, PermissionMode, SessionContextConfig, SettingsData } from '../types';
 
 export const ALL_PERMISSION_MODES: PermissionMode[] = ['auto', 'ask', 'plan'];
 export const THINKING_LEVEL_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ThinkingLevel = (typeof THINKING_LEVEL_ORDER)[number];
+export type NormalizedThinkingLevel = ThinkingLevel | 'auto' | 'default';
 
 const THINKING_LEVEL_RANK: Record<string, number> = Object.fromEntries(
   THINKING_LEVEL_ORDER.map((lvl, idx) => [lvl, idx])
 );
 const DEFAULT_LEVEL_PREFERENCE: ThinkingLevel[] = ['high', 'medium', 'low', 'xhigh', 'max', 'minimal', 'off'];
-const PAREN_THINKING_LABELS = new Set<string>(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'extra', 'max']);
+
+export function normalizeThinkingLevel(raw?: string | null): NormalizedThinkingLevel | null {
+  const trimmed = fastTrim(raw);
+  if (!trimmed) return null;
+  const norm = trimmed
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_')
+    .replace(/_+/g, '_');
+  switch (norm) {
+    case 'off':
+    case 'none':
+    case 'disabled':
+    case 'false':
+    case '0':
+      return 'off';
+    case 'auto':
+    case 'adaptive':
+      return 'auto';
+    case 'default':
+      return 'default';
+    case 'minimal':
+    case 'min':
+    case 'lowest':
+      return 'minimal';
+    case 'low':
+      return 'low';
+    case 'medium':
+    case 'med':
+    case 'moderate':
+    case 'normal':
+    case 'standard':
+      return 'medium';
+    case 'high':
+      return 'high';
+    case 'xhigh':
+    case 'extra_high':
+    case 'extrahigh':
+    case 'extra':
+    case 'x_high':
+    case 'very_high':
+    case 'veryhigh':
+      return 'xhigh';
+    case 'max':
+    case 'maximum':
+    case 'highest':
+    case 'ultra':
+      return 'max';
+    default:
+      return null;
+  }
+}
+
+export function extractParenthesizedThinkingLevel(
+  label: string
+): { stripped: string; level: NormalizedThinkingLevel } | null {
+  const s = fastTrim(label);
+  const len = s.length;
+  if (len < 5 || s.charCodeAt(len - 1) !== 41) return null; // ')'
+  const openIdx = s.lastIndexOf('(');
+  if (openIdx <= 0) return null;
+  const inside = s.slice(openIdx + 1, len - 1);
+  if (inside.length < 2 || inside.length > 20) return null;
+  const level = normalizeThinkingLevel(inside);
+  if (!level) return null;
+  const stripped = fastTrim(s.slice(0, openIdx));
+  if (!stripped) return null;
+  return { stripped, level };
+}
+
+function splitUnmatchedThinkingSuffix(
+  rawModel: string | null | undefined
+): { base: string; level: NormalizedThinkingLevel } | null {
+  const s = fastTrim(rawModel);
+  if (s.length < 4) return null;
+  const lower = s.toLowerCase();
+  const compoundDashSuffixes = ['-extra-high', '-extra_high', '-very-high', '-very_high'];
+  for (let i = 0; i < compoundDashSuffixes.length; i++) {
+    const suf = compoundDashSuffixes[i];
+    if (lower.endsWith(suf) && s.length > suf.length) {
+      const base = fastTrim(s.slice(0, s.length - suf.length));
+      if (base && !base.endsWith('/')) return { base, level: 'xhigh' };
+    }
+  }
+  const colonIdx = s.lastIndexOf(':');
+  if (colonIdx > 0 && colonIdx < s.length - 1 && s.charCodeAt(colonIdx - 1) !== 47) {
+    const norm = normalizeThinkingLevel(s.slice(colonIdx + 1));
+    if (norm && norm !== 'default') {
+      const base = fastTrim(s.slice(0, colonIdx));
+      if (base) return { base, level: norm };
+    }
+  }
+  const dashIdx = s.lastIndexOf('-');
+  if (dashIdx > 0 && dashIdx < s.length - 1 && s.charCodeAt(dashIdx - 1) !== 47) {
+    const rawSuf = s.slice(dashIdx + 1).toLowerCase();
+    // Avoid false-positives on dash-suffixed model names like qwen-max / deepseek-v4.1-flash-max / router-auto.
+    if (
+      rawSuf === 'off' ||
+      rawSuf === 'none' ||
+      rawSuf === 'minimal' ||
+      rawSuf === 'low' ||
+      rawSuf === 'medium' ||
+      rawSuf === 'high' ||
+      rawSuf === 'xhigh' ||
+      rawSuf === 'extra_high' ||
+      rawSuf === 'extrahigh'
+    ) {
+      const norm = normalizeThinkingLevel(rawSuf);
+      const base = fastTrim(s.slice(0, dashIdx));
+      if (norm && base) return { base, level: norm };
+    }
+  }
+  return null;
+}
 
 export interface ModelVariant {
   level: ThinkingLevel | '';
@@ -429,7 +542,7 @@ export function splitCompactModelDisplay(
   catalogModels: readonly string[] | null | undefined,
   fallbackLabel = '',
   displayNames?: Readonly<Record<string, string>> | null
-): { label: string; thinkingLevel: ThinkingLevel | null } {
+): { label: string; thinkingLevel: NormalizedThinkingLevel | null } {
   const trimmed = fastTrim(rawModel);
   if (!trimmed) {
     return { label: fallbackLabel, thinkingLevel: null };
@@ -446,6 +559,23 @@ export function splitCompactModelDisplay(
         const label = index.displayNameByGroupId.get(matched.group.id) || fallbackLabel;
         return { label, thinkingLevel: null };
       }
+      const label = index.displayNameByGroupId.get(matched.group.id) || fallbackLabel;
+      return { label, thinkingLevel: null };
+    }
+  }
+  const directName = displayNames ? fastTrim(displayNames[trimmed]) : '';
+  const unmatchedSuffix = splitUnmatchedThinkingSuffix(trimmed);
+  if (unmatchedSuffix) {
+    const label =
+      (directName
+        ? stripParenthesizedThinkingLevel(directName)
+        : formatModelDisplayName(unmatchedSuffix.base, displayNames, true)) || fallbackLabel;
+    return { label, thinkingLevel: unmatchedSuffix.level };
+  }
+  if (directName) {
+    const paren = extractParenthesizedThinkingLevel(directName);
+    if (paren && paren.level !== 'default') {
+      return { label: paren.stripped || fallbackLabel, thinkingLevel: paren.level };
     }
   }
   return { label: formatModelDisplayName(trimmed, displayNames, false) || fallbackLabel, thinkingLevel: null };
@@ -460,7 +590,7 @@ export function formatCompactModelSummary(
 ): string {
   const split = splitCompactModelDisplay(rawModel, catalogModels, fallbackLabel, displayNames);
   if (split.thinkingLevel) {
-    const levelLabel = t ? t(`thinkingLevel_${split.thinkingLevel}`) : split.thinkingLevel;
+    const levelLabel = t ? formatThinkingLevelLabel(split.thinkingLevel, t) : split.thinkingLevel;
     return `${split.label} · ${levelLabel}`;
   }
   return split.label;
@@ -503,16 +633,7 @@ export function resolveCatalogForModel(
 
 export function stripParenthesizedThinkingLevel(label: string): string {
   const s = fastTrim(label);
-  const len = s.length;
-  if (len < 5 || s.charCodeAt(len - 1) !== 41) return s; // ')'
-  const openIdx = s.lastIndexOf('(');
-  if (openIdx < 0) return s;
-  const insideLen = len - 2 - openIdx;
-  if (insideLen < 3 || insideLen > 7) return s;
-  const inside = s.slice(openIdx + 1, len - 1).toLowerCase();
-  if (!PAREN_THINKING_LABELS.has(inside)) return s;
-  const stripped = fastTrim(s.slice(0, openIdx));
-  return stripped || s;
+  return extractParenthesizedThinkingLevel(s)?.stripped ?? s;
 }
 
 export function splitModelRoutePrefix(rawModel: string | null | undefined): { prefix: string; tail: string } {
@@ -1094,10 +1215,52 @@ export function resolveRoutineModelContext(params: {
   return { effectiveHarness, isFollowingBot, resolvedDefaultModel };
 }
 
-const THINKING_OPTION_IDS = new Set(['effort', 'thought_level', 'reasoning_effort', 'thinking_level', 'thinking']);
+const THINKING_OPTION_IDS = new Set([
+  'effort',
+  'reasoningeffort',
+  'reasoning_effort',
+  'thought_level',
+  'thinking',
+  'thinking_level',
+  'variant',
+]);
 
 export function isThinkingOptionId(id?: string | null): boolean {
   return THINKING_OPTION_IDS.has(fastTrim(id).toLowerCase());
+}
+
+export function resolveModelOptionChoices(opt?: ModelOptionDescriptor | null): ModelOptionChoice[] {
+  if (!opt) return [];
+  if (opt.choices && opt.choices.length > 0) return opt.choices;
+  if (opt.options && opt.options.length > 0) return opt.options;
+  return [];
+}
+
+export function resolveMatchedOptionChoiceValue(
+  curVal: string | null | undefined,
+  choices: readonly ModelOptionChoice[],
+  isThinking: boolean
+): string {
+  const trimmed = fastTrim(curVal);
+  if (!trimmed) return '';
+  for (let i = 0; i < choices.length; i++) {
+    if (choices[i].value === trimmed) return choices[i].value;
+  }
+  const low = trimmed.toLowerCase();
+  for (let i = 0; i < choices.length; i++) {
+    if (fastTrim(choices[i].value).toLowerCase() === low) return choices[i].value;
+  }
+  if (isThinking) {
+    const norm = normalizeThinkingLevel(trimmed);
+    if (norm) {
+      for (let i = 0; i < choices.length; i++) {
+        if ((normalizeThinkingLevel(choices[i].value) ?? normalizeThinkingLevel(choices[i].label)) === norm) {
+          return choices[i].value;
+        }
+      }
+    }
+  }
+  return trimmed;
 }
 
 export function resolveHarnessModelOptions(harnessId?: string, harnesses?: HarnessInfo[]): ModelOptionDescriptor[] {
@@ -1173,8 +1336,15 @@ export function resolveActiveThinkingOption(
     for (let i = 0; i < descriptors.length; i++) {
       const d = descriptors[i];
       if (isThinkingOptionId(d.id)) {
-        const v = fastTrim(modelOptions[d.id]);
-        if (v) return v;
+        const direct = fastTrim(modelOptions[d.id]);
+        if (direct) return direct;
+        const targetLow = fastTrim(d.id).toLowerCase();
+        for (const [k, v] of Object.entries(modelOptions)) {
+          if (fastTrim(k).toLowerCase() === targetLow) {
+            const trimmed = fastTrim(v);
+            if (trimmed) return trimmed;
+          }
+        }
       }
     }
   }
@@ -1187,12 +1357,16 @@ export function resolveActiveThinkingOption(
   return '';
 }
 
-export function formatThinkingLevelLabel(level: string, t: (key: string) => string): string {
+export function formatThinkingLevelLabel(
+  level: string | null | undefined,
+  t: (key: string) => string,
+  fallbackLabel?: string | null
+): string {
   const trimmed = fastTrim(level);
-  if (!trimmed) return '';
-  const low = trimmed.toLowerCase();
-  if (low in THINKING_LEVEL_RANK) return t(`thinkingLevel_${low}`);
-  return trimmed;
+  const norm = normalizeThinkingLevel(trimmed) ?? normalizeThinkingLevel(fallbackLabel);
+  if (norm === 'default') return t('defaultModelLabel');
+  if (norm) return t(`thinkingLevel_${norm}`);
+  return fastTrim(fallbackLabel) || trimmed;
 }
 
 export const DEFAULT_THINKING_OPTION_DESCRIPTOR: ModelOptionDescriptor = {
@@ -1219,10 +1393,15 @@ export function preserveThinkingOptionForHarness(
   if (!activeLevel) return {};
   const nextDescriptors = ensureThinkingOptionDescriptors(resolveHarnessModelOptions(nextHarnessId, harnesses));
   const targetDesc = nextDescriptors.find((d) => isThinkingOptionId(d.id)) ?? DEFAULT_THINKING_OPTION_DESCRIPTOR;
-  const choices = targetDesc.choices || [];
+  const choices = resolveModelOptionChoices(targetDesc);
   const activeLow = activeLevel.toLowerCase();
+  const activeNorm = normalizeThinkingLevel(activeLevel);
   if (choices.length > 0) {
-    const matchedChoice = choices.find((c) => c.value.toLowerCase() === activeLow);
+    const matchedChoice =
+      choices.find((c) => fastTrim(c.value).toLowerCase() === activeLow) ??
+      (activeNorm
+        ? choices.find((c) => (normalizeThinkingLevel(c.value) ?? normalizeThinkingLevel(c.label)) === activeNorm)
+        : undefined);
     if (!matchedChoice) return {};
     return { [targetDesc.id]: matchedChoice.value };
   }

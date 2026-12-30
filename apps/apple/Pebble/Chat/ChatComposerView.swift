@@ -588,18 +588,12 @@ struct ChatComposerView: View {
                 Spacer(minLength: 6)
                 if hub.resolvedUIMode.chatFlag("contextCache"), let fill = ringFillState { ContextRingButton(fill: fill, session: runtimeOverride == nil ? currentBot?.session : nil, botId: botId, inSidebar: inDesktopSidebar, isBusyOverride: runtimeOverride != nil ? isBusy : nil, onCustomCompact: onCustomCompact, allowRotate: runtimeOverride == nil && allowRotate) }
                 let modelDisplay = compactModelDisplay
-                let activeThinkingLabel: String? = {
-                    if let lvl = modelDisplay.thinkingLevel, !lvl.isEmpty { return hub.t("thinkingLevel_\(lvl)") }
-                    if let opts = currentBot?.modelOptions {
-                        for k in ["effort", "thought_level", "reasoning_effort", "thinking_level", "thinking"] {
-                            if let v = opts[k]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
-                                let low = v.lowercased()
-                                return ["off", "minimal", "low", "medium", "high", "xhigh", "max"].contains(low) ? hub.t("thinkingLevel_\(low)") : v
-                            }
-                        }
-                    }
-                    return nil
-                }()
+                let activeThinkingLabel = resolveComposerThinkingLabel(
+                    compactThinkingLevel: modelDisplay.thinkingLevel,
+                    modelOptions: currentBot?.modelOptions,
+                    descriptors: hub.harnessInfo(effectiveHarness)?.modelOptions,
+                    translate: { hub.t($0) }
+                )
                 let fullModelLabel = modelDisplay.label
                 let shortModelLabel = formatCompactModelLabelWithLogo(fullModelLabel, harnessId: effectiveHarness)
                 let hasShortModelLabel = shortModelLabel != fullModelLabel
