@@ -139,12 +139,12 @@ enum ChatSearchTests {
         expectEqual(ChatPaginationLogic.firstDurableServerMessageId(in: withSynthetic), "m1", "first durable skips synthetic local")
         expectEqual(ChatPaginationLogic.lastDurableServerMessage(in: withSynthetic)?.id, "m2", "last durable skips synthetic local")
 
-        var win = ChatMessageWindowState(hasMoreBefore: true, hasMoreAfter: false)
-        expectEqual(ChatPaginationLogic.shouldTriggerServerLoadOlder(supportsPagination: true, hasHiddenEarlierLocally: true, window: win), false, "local slice expands before server fetch")
-        expectEqual(ChatPaginationLogic.shouldTriggerServerLoadOlder(supportsPagination: true, hasHiddenEarlierLocally: false, window: win), true, "server load older triggers once local slice reaches start")
-        expectEqual(ChatPaginationLogic.shouldTriggerServerLoadOlder(supportsPagination: false, hasHiddenEarlierLocally: false, window: win), false, "legacy server without pagination cap never triggers server load older")
-        win.hasMoreAfter = true
-        expectEqual(ChatPaginationLogic.shouldTriggerServerLoadNewer(supportsPagination: true, window: win), true, "detached window triggers load newer at bottom")
+        var pageWin = ChatMessageWindowState(hasMoreBefore: true, hasMoreAfter: false)
+        expectEqual(ChatPaginationLogic.shouldTriggerServerLoadOlder(supportsPagination: true, hasHiddenEarlierLocally: true, window: pageWin), false, "local slice expands before server fetch")
+        expectEqual(ChatPaginationLogic.shouldTriggerServerLoadOlder(supportsPagination: true, hasHiddenEarlierLocally: false, window: pageWin), true, "server load older triggers once local slice reaches start")
+        expectEqual(ChatPaginationLogic.shouldTriggerServerLoadOlder(supportsPagination: false, hasHiddenEarlierLocally: false, window: pageWin), false, "legacy server without pagination cap never triggers server load older")
+        pageWin.hasMoreAfter = true
+        expectEqual(ChatPaginationLogic.shouldTriggerServerLoadNewer(supportsPagination: true, window: pageWin), true, "detached window triggers load newer at bottom")
 
         // Unread divider resolution & mark-read guards
         let conv = [
