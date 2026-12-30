@@ -110,8 +110,9 @@ func (h *Hub) buildUnclosedDeliverablesCarryover(ctx context.Context, bot config
 	defer cancel()
 
 	pendingTasks, extraTasks, activeTaskIDs, seenBranches := h.collectCarryoverPendingTasks(bot.ID)
-	unlandedWorktrees, extraWorktrees := h.collectCarryoverUnlandedWorktrees(gCtx, bot.ID, activeTaskIDs, seenBranches)
-	unmergedBranches, extraBranches := h.collectCarryoverUnmergedBranches(gCtx, bot, seenBranches)
+	repoCache := newCarryoverRepoCache()
+	unlandedWorktrees, extraWorktrees := h.collectCarryoverUnlandedWorktreesCached(gCtx, bot.ID, activeTaskIDs, seenBranches, repoCache)
+	unmergedBranches, extraBranches := h.collectCarryoverUnmergedBranchesCached(gCtx, bot, seenBranches, repoCache)
 	activeRipples, extraRipples := h.collectCarryoverActiveRipples(bot.ID)
 	backlogItems, extraBacklog := h.collectCarryoverBacklogItems(gCtx, bot)
 
@@ -218,7 +219,72 @@ func isGitBranchMergedIntoRef(ctx context.Context, repoRoot, branch, targetRef s
 	return err == nil
 }
 
+type carryoverBranchRef struct {
+	ref   string
+	label string
+	ok    bool
+}
+
+type carryoverRepoCache struct {
+	mainRepoRoot map[string]struct {
+		root string
+		ok   bool
+	}
+	mainBranch map[string]carryoverBranchRef
+}
+
+func newCarryoverRepoCache() *carryoverRepoCache {
+	return &carryoverRepoCache{
+		mainRepoRoot: make(map[string]struct {
+			root string
+			ok   bool
+		}),
+		mainBranch: make(map[string]carryoverBranchRef),
+	}
+}
+
+func (c *carryoverRepoCache) resolveMainRepoRoot(ctx context.Context, dir string) (string, bool) {
+	key := strings.TrimSpace(dir)
+	if key == "" {
+		return "", false
+	}
+	if c != nil {
+		if cached, ok := c.mainRepoRoot[key]; ok {
+			return cached.root, cached.ok
+		}
+	}
+	root, ok := gitMainRepoRoot(ctx, key)
+	if c != nil && ctx.Err() == nil {
+		c.mainRepoRoot[key] = struct {
+			root string
+			ok   bool
+		}{root: root, ok: ok}
+	}
+	return root, ok
+}
+
+func (c *carryoverRepoCache) resolveMainBranchRef(ctx context.Context, repoRoot string) (ref, label string, ok bool) {
+	key := strings.TrimSpace(repoRoot)
+	if key == "" {
+		return "", "", false
+	}
+	if c != nil {
+		if cached, found := c.mainBranch[key]; found {
+			return cached.ref, cached.label, cached.ok
+		}
+	}
+	ref, label, ok = resolveRepoMainBranchRef(ctx, key)
+	if c != nil && ctx.Err() == nil {
+		c.mainBranch[key] = carryoverBranchRef{ref: ref, label: label, ok: ok}
+	}
+	return ref, label, ok
+}
+
 func (h *Hub) collectCarryoverUnlandedWorktrees(ctx context.Context, botID string, activeTaskIDs, seenBranches map[string]bool) ([]string, int) {
+	return h.collectCarryoverUnlandedWorktreesCached(ctx, botID, activeTaskIDs, seenBranches, newCarryoverRepoCache())
+}
+
+func (h *Hub) collectCarryoverUnlandedWorktreesCached(ctx context.Context, botID string, activeTaskIDs, seenBranches map[string]bool, repoCache *carryoverRepoCache) ([]string, int) {
 	if h == nil || h.store == nil {
 		return nil, 0
 	}
@@ -228,19 +294,14 @@ func (h *Hub) collectCarryoverUnlandedWorktrees(ctx context.Context, botID strin
 	}
 	var items []string
 	extra := 0
-	repoMainRefCache := make(map[string]string)
 	getMainRef := func(repoRoot string) string {
 		if repoRoot == "" {
 			return ""
 		}
-		if cached, ok := repoMainRefCache[repoRoot]; ok {
-			return cached
-		}
-		ref, _, ok := resolveRepoMainBranchRef(ctx, repoRoot)
+		ref, _, ok := repoCache.resolveMainBranchRef(ctx, repoRoot)
 		if !ok {
-			ref = ""
+			return ""
 		}
-		repoMainRefCache[repoRoot] = ref
 		return ref
 	}
 
@@ -276,10 +337,10 @@ func (h *Hub) collectCarryoverUnlandedWorktrees(ctx context.Context, botID strin
 
 		var taskRepo string
 		if t.Workdir != "" {
-			taskRepo, _ = gitMainRepoRoot(ctx, t.Workdir)
+			taskRepo, _ = repoCache.resolveMainRepoRoot(ctx, t.Workdir)
 		}
 		if taskRepo == "" && t.WorktreePath != "" {
-			taskRepo, _ = gitMainRepoRoot(ctx, t.WorktreePath)
+			taskRepo, _ = repoCache.resolveMainRepoRoot(ctx, t.WorktreePath)
 		}
 		mainRef := getMainRef(taskRepo)
 		branch := strings.TrimSpace(t.WorktreeBranch)
@@ -293,13 +354,11 @@ func (h *Hub) collectCarryoverUnlandedWorktrees(ctx context.Context, botID strin
 			}
 		}
 		if wtExists {
-			if _, isGit := gitRepoTopLevel(ctx, t.WorktreePath); !isGit {
+			raw, _, rerr := runGitRaw(ctx, t.WorktreePath, nil, 64<<10, "status", "--porcelain", "-unormal", "-z")
+			if rerr != nil {
 				continue
 			}
-			uncommitted := 0
-			if raw, _, rerr := runGitRaw(ctx, t.WorktreePath, nil, 64<<10, "status", "--porcelain", "-unormal", "-z"); rerr == nil {
-				uncommitted = countPorcelainZDirtyPaths(raw)
-			}
+			uncommitted := countPorcelainZDirtyPaths(raw)
 			if uncommitted > 0 {
 				unlandedCount = uncommitted
 				unlandedKind = "uncommitted"
@@ -346,7 +405,7 @@ func (h *Hub) collectCarryoverUnlandedWorktrees(ctx context.Context, botID strin
 	return items, extra
 }
 
-func (h *Hub) collectCarryoverLocalRepos(ctx context.Context, bot config.BotConfig) []struct{ label, root string } {
+func (h *Hub) collectCarryoverLocalRepos(ctx context.Context, bot config.BotConfig, repoCache *carryoverRepoCache) []struct{ label, root string } {
 	type repoTarget struct{ label, root string }
 	var out []repoTarget
 	seen := make(map[string]bool)
@@ -357,7 +416,7 @@ func (h *Hub) collectCarryoverLocalRepos(ctx context.Context, bot config.BotConf
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 			return
 		}
-		root, ok := gitMainRepoRoot(ctx, dir)
+		root, ok := repoCache.resolveMainRepoRoot(ctx, dir)
 		if !ok || root == "" || seen[root] {
 			return
 		}
@@ -403,7 +462,11 @@ func (h *Hub) collectCarryoverLocalRepos(ctx context.Context, bot config.BotConf
 }
 
 func (h *Hub) collectCarryoverUnmergedBranches(ctx context.Context, bot config.BotConfig, seenBranches map[string]bool) ([]string, int) {
-	repos := h.collectCarryoverLocalRepos(ctx, bot)
+	return h.collectCarryoverUnmergedBranchesCached(ctx, bot, seenBranches, newCarryoverRepoCache())
+}
+
+func (h *Hub) collectCarryoverUnmergedBranchesCached(ctx context.Context, bot config.BotConfig, seenBranches map[string]bool, repoCache *carryoverRepoCache) ([]string, int) {
+	repos := h.collectCarryoverLocalRepos(ctx, bot, repoCache)
 	if len(repos) == 0 {
 		return nil, 0
 	}
@@ -413,7 +476,7 @@ func (h *Hub) collectCarryoverUnmergedBranches(ctx context.Context, bot config.B
 		if ctx.Err() != nil {
 			break
 		}
-		mainRef, mainLabel, ok := resolveRepoMainBranchRef(ctx, repo.root)
+		mainRef, mainLabel, ok := repoCache.resolveMainBranchRef(ctx, repo.root)
 		if !ok {
 			continue
 		}
@@ -422,6 +485,11 @@ func (h *Hub) collectCarryoverUnmergedBranches(ctx context.Context, bot config.B
 			for _, line := range strings.Split(rawOut, "\n") {
 				br := strings.TrimSpace(line)
 				if br == "" || br == mainLabel || seenBranches[br] {
+					continue
+				}
+				if len(items) >= maxCarryoverBranches {
+					seenBranches[br] = true
+					extra++
 					continue
 				}
 				cntOut, cerr := runGit(ctx, repo.root, nil, "rev-list", "--count", mainRef+"..refs/heads/"+br)
@@ -433,10 +501,6 @@ func (h *Hub) collectCarryoverUnmergedBranches(ctx context.Context, bot config.B
 					continue
 				}
 				seenBranches[br] = true
-				if len(items) >= maxCarryoverBranches {
-					extra++
-					continue
-				}
 				items = append(items, fmt.Sprintf("%s: %s (+%d ahead of %s)", repo.label, carryoverCleanLabel(br, 48), ahead, carryoverCleanLabel(mainLabel, 24)))
 			}
 		}

@@ -249,16 +249,35 @@ func hasReservedSystemVaultTags(tags []string) bool {
 	return false
 }
 
+func (h *Hub) isVaultItemIDInActiveConfigSlots(itemID string) bool {
+	if h == nil || itemID == "" {
+		return false
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	if h.cfg == nil {
+		return false
+	}
+	if h.cfg.BackgroundModel != nil && parseConfigVaultItemID(h.cfg.BackgroundModel.APIKeyVaultRef) == itemID {
+		return true
+	}
+	if h.cfg.VoicePolishModel != nil && parseConfigVaultItemID(h.cfg.VoicePolishModel.APIKeyVaultRef) == itemID {
+		return true
+	}
+	if h.cfg.VoiceASR != nil && parseConfigVaultItemID(h.cfg.VoiceASR.APIKeyVaultRef) == itemID {
+		return true
+	}
+	if h.cfg.Memory != nil && h.cfg.Memory.Embedding != nil && parseConfigVaultItemID(h.cfg.Memory.Embedding.APIKeyVaultRef) == itemID {
+		return true
+	}
+	return false
+}
+
 func (h *Hub) isRecordSystemManagedProtected(rec vault.StoredRecord) bool {
-	if h == nil || h.store == nil {
-		return isHardKitProtected(rec) || systemConfigSlotByTitle(rec.Title) != ""
+	if systemManagedSlotForRecord(rec, nil) != "" {
+		return true
 	}
-	allActive, err := h.store.ListVaultRecords(false)
-	if err != nil {
-		return isHardKitProtected(rec) || systemConfigSlotByTitle(rec.Title) != ""
-	}
-	inv := h.collectVaultRefInventory(allActive)
-	return systemManagedSlotForRecord(rec, inv.activeConfigSlots) != ""
+	return h.isVaultItemIDInActiveConfigSlots(rec.ID)
 }
 
 func maskEnvSecretValue(val string) string {
