@@ -83,7 +83,6 @@ internal fun ContextPolicySection(
     val harnesses = settingsHarnessList(store)
 
     fun currentBaseAutoRotate(): Boolean = store.settings?.sessionContext?.autoRotate ?: false
-    fun currentBaseShowContextStats(): Boolean = store.settings?.sessionContext?.showContextStats == true
     fun currentBaseRecentMessages(): Int = (store.settings?.sessionContext?.recentMessages ?: 16).coerceIn(0, 100)
     fun currentBaseMinRotateTokens(): Int = (store.settings?.sessionContext?.minRotateTokens ?: 24000).coerceAtLeast(0)
     fun currentBaseSeedMaxChars(): Int = (store.settings?.sessionContext?.seedMaxChars ?: 28000).coerceAtLeast(0)
@@ -95,7 +94,6 @@ internal fun ContextPolicySection(
         ?.coerceIn(MIN_AUTO_COMPACT_THRESHOLD_PCT, MAX_AUTO_COMPACT_THRESHOLD_PCT) ?: DEFAULT_AUTO_COMPACT_THRESHOLD_PCT
 
     var autoRotate by remember { mutableStateOf(currentBaseAutoRotate()) }
-    var showContextStats by remember { mutableStateOf(currentBaseShowContextStats()) }
     var recentMessagesText by remember { mutableStateOf(currentBaseRecentMessages().toString()) }
     var minRotateTokensText by remember { mutableStateOf(currentBaseMinRotateTokens().toString()) }
     var seedMaxCharsText by remember { mutableStateOf(currentBaseSeedMaxChars().toString()) }
@@ -148,7 +146,6 @@ internal fun ContextPolicySection(
         if (store.settings == null) return
         if (!formTouched) {
             autoRotate = currentBaseAutoRotate()
-            showContextStats = currentBaseShowContextStats()
             recentMessagesText = currentBaseRecentMessages().toString()
             minRotateTokensText = currentBaseMinRotateTokens().toString()
             seedMaxCharsText = currentBaseSeedMaxChars().toString()
@@ -161,7 +158,6 @@ internal fun ContextPolicySection(
     val dirty = run {
         if (store.settings == null || !formTouched) return@run false
         autoRotate != currentBaseAutoRotate() ||
-            showContextStats != currentBaseShowContextStats() ||
             recentMessagesText.trim() != currentBaseRecentMessages().toString() ||
             minRotateTokensText.trim() != currentBaseMinRotateTokens().toString() ||
             seedMaxCharsText.trim() != currentBaseSeedMaxChars().toString() ||
@@ -183,7 +179,6 @@ internal fun ContextPolicySection(
         val patch = mutableMapOf<String, Any?>()
 
         if (autoRotate != currentBaseAutoRotate()) patch["autoRotate"] = autoRotate
-        if (showContextStats != currentBaseShowContextStats()) patch["showContextStats"] = showContextStats
 
         val rmRaw = recentMessagesText.trim()
         if (rmRaw != baseRecent.toString()) {
@@ -412,28 +407,6 @@ internal fun ContextPolicySection(
                         }
                     }
                 }
-            }
-            CardDivider()
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(text = store.t("sessionCtxShowStats"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                    PebbleSwitch(
-                        checked = showContextStats,
-                        enabled = !saving,
-                        onCheckedChange = { next ->
-                            if (next != showContextStats) {
-                                showContextStats = next
-                                formTouched = true
-                                onSaved("")
-                            }
-                        },
-                    )
-                }
-                Text(text = store.t("sessionCtxShowStatsDesc"), color = p.mute, fontSize = PebbleFont.caption)
             }
             CardDivider()
             TextButton(

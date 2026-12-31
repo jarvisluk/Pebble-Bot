@@ -502,7 +502,7 @@ struct BotInfoSheet: View {
                         ContextFillBadgeView(session: session, botId: botId, sessionContextOverride: active?.sessionContext, compactMode: false)
                     }
                     ContextFillBarView(state: fillState)
-                    if hub.showContextStatsInChat(for: botId) {
+                    if hub.resolvedUIMode.chatFlag("contextCache") {
                         ContextThermalStatusRow(session: session, botId: botId)
                     }
                 }

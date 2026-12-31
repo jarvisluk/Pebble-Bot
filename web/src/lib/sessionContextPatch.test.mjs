@@ -66,20 +66,21 @@ test('buildBotSessionContextPatch keeps explicit zero recentMessages', () => {
   });
 });
 
-test('buildSessionContextSettingsPatch emits only changed scalar fields and ignores removed legacy preExpiryWarmCompact', () => {
+test('buildSessionContextSettingsPatch emits only changed scalar fields and ignores removed legacy preExpiryWarmCompact and showContextStats', () => {
   const baseline = resolveSessionContextBaseline({
     autoRotate: false,
-    showContextStats: false,
+    showContextStats: true,
     recentMessages: 16,
     minRotateTokens: 24000,
     seedMaxChars: 28000,
     fallbackTtlSec: 300,
     contextWindowTokens: 200000,
     autoCompactThresholdPct: 75,
-    // Legacy field from older servers must be safely ignored.
+    // Legacy fields from older servers/configs must be safely ignored.
     preExpiryWarmCompact: true,
   });
   assert.equal('scPreExpiryWarmCompact' in baseline, false);
+  assert.equal('scShowContextStats' in baseline, false);
 
   const unchanged = buildSessionContextSettingsPatch(baseline, { ...baseline });
   assert.equal(unchanged.ok, true);
@@ -94,14 +95,12 @@ test('buildSessionContextSettingsPatch emits only changed scalar fields and igno
 
   const multiEdit = buildSessionContextSettingsPatch(baseline, {
     ...baseline,
-    scShowContextStats: true,
     scRecentMessages: '24',
     scContextWindowTokens: '',
     scAutoCompactThresholdPct: '80',
   });
   assert.equal(multiEdit.ok, true);
   assert.deepEqual(multiEdit.patch, {
-    showContextStats: true,
     recentMessages: 24,
     contextWindowTokens: 0,
     autoCompactThresholdPct: 80,

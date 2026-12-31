@@ -2802,7 +2802,7 @@ private struct ChatThreadContentListView: View {
         let bot = hub.bot(for: botId)
         let botIndex = hub.botIndex(for: botId) ?? -1
         let lang = L.lang
-        let showCtxStats = hub.showContextStatsInChat(for: botId)
+        let showCtxStats = uiMode.chatFlag("contextCache")
         let isDetachedHistoryWindow = messageWindow.isDetachedHistoryWindow
         let showTopLoader = plan.hasHiddenEarlier || messageWindow.isLoadingBefore
         let firstRowId = plan.beforeRows.first?.id ?? plan.afterRows.first?.id

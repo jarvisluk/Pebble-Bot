@@ -576,6 +576,12 @@ data class HostSettingsPatch(
         }
     }
 }
+internal object ChatDetailVisibility {
+    fun showContextCache(uiMode: ResolvedUIMode): Boolean = uiMode.chatFlag("contextCache")
+    fun showRotationDividerMetrics(uiMode: ResolvedUIMode): Boolean = uiMode.chatFlag("contextCache")
+    fun showRotationDebugTelemetry(uiMode: ResolvedUIMode): Boolean = uiMode.chatFlag("devChips")
+    fun showThinking(uiMode: ResolvedUIMode): Boolean = uiMode.chatFlag("thinking")
+}
 @Immutable @Serializable data class RoutineTimezoneCount(val timezone: String = "", val count: Int = 0, val utcOffsetSec: Int = 0)
 @Immutable @Serializable data class RoutineTimezoneSummary(val totalClockRoutines: Int = 0, val inheritCount: Int = 0, val pinned: List<RoutineTimezoneCount> = emptyList(), val defaultTimezoneOffsetSec: Int = 0)
 @Immutable @Serializable data class SharedUserMDStats(val chars: Int = 0, val recommendedMax: Int = 4000, val estimatedTokens: Int = 0, val overLimit: Boolean = false)

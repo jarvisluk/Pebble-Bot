@@ -1175,16 +1175,41 @@ internal fun resolveLiveTurnTimeline(
     return out
 }
 
+internal fun filterLiveTimelineItems(
+    items: List<LiveTimelineItem>,
+    showThinking: Boolean,
+): List<LiveTimelineItem> {
+    if (showThinking) return items
+    var hasThought = false
+    for (i in items.indices) {
+        val item = items[i]
+        if (item is LiveTimelineItem.Segment && item.kind == "thought") {
+            hasThought = true
+            break
+        }
+    }
+    if (!hasThought) return items
+    val out = ArrayList<LiveTimelineItem>(items.size)
+    for (i in items.indices) {
+        val item = items[i]
+        if (item is LiveTimelineItem.Segment && item.kind == "thought") continue
+        out.add(item)
+    }
+    return out
+}
+
 internal fun visibleLiveTimelineItems(
     items: List<LiveTimelineItem>,
     expanded: Boolean,
+    showThinking: Boolean = true,
 ): List<LiveTimelineItem> {
-    if (expanded || items.size <= 1) return items
-    val lastIdx = items.lastIndex
+    val scoped = filterLiveTimelineItems(items, showThinking = showThinking)
+    if (expanded || scoped.size <= 1) return scoped
+    val lastIdx = scoped.lastIndex
     var pairedThoughtIdx = -1
-    if (items[lastIdx] is LiveTimelineItem.ToolBurst) {
+    if (scoped[lastIdx] is LiveTimelineItem.ToolBurst) {
         for (i in lastIdx - 1 downTo 0) {
-            val item = items[i]
+            val item = scoped[i]
             if (item is LiveTimelineItem.Segment) {
                 if (item.kind == "thought") {
                     pairedThoughtIdx = i
@@ -1195,17 +1220,17 @@ internal fun visibleLiveTimelineItems(
     }
     var allVisible = true
     for (idx in 0 until lastIdx) {
-        val item = items[idx]
+        val item = scoped[idx]
         val isProse = item is LiveTimelineItem.Segment && item.kind != "thought"
         if (!isProse && idx != pairedThoughtIdx) {
             allVisible = false
             break
         }
     }
-    if (allVisible) return items
-    val out = ArrayList<LiveTimelineItem>(items.size)
+    if (allVisible) return scoped
+    val out = ArrayList<LiveTimelineItem>(scoped.size)
     for (idx in 0..lastIdx) {
-        val item = items[idx]
+        val item = scoped[idx]
         val isProse = item is LiveTimelineItem.Segment && item.kind != "thought"
         if (isProse || idx == lastIdx || idx == pairedThoughtIdx) {
             out.add(item)

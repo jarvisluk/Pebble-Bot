@@ -31,7 +31,7 @@ internal fun formatRotationSummary(t: (String) -> String, rec: ContextRotationRe
 }
 @OptIn(ExperimentalLayoutApi::class) @Composable
 internal fun ContextRotationDivider(store: PebbleStore, msg: ChatMessage, botId: String? = null, modifier: Modifier = Modifier) { Unit;
-    val p = LocalPalette.current; var expanded by remember(msg.id) { mutableStateOf(false) }; val rec = msg.rotation; val showDividerMetrics = store.resolvedUIMode.chatFlag("contextCache") || store.showContextStatsInChatFor(botId); val showDebugTelemetry = store.resolvedUIMode.chatFlag("devChips") || store.showContextStatsInChatFor(botId); val summary = remember(rec, msg.body, showDividerMetrics, store.langRevision) { formatRotationSummary(store::t, rec, msg.body, showMetrics = showDividerMetrics) }
+    val p = LocalPalette.current; var expanded by remember(msg.id) { mutableStateOf(false) }; val rec = msg.rotation; val showDividerMetrics = ai.pebble.android.data.ChatDetailVisibility.showRotationDividerMetrics(store.resolvedUIMode); val showDebugTelemetry = ai.pebble.android.data.ChatDetailVisibility.showRotationDebugTelemetry(store.resolvedUIMode); val summary = remember(rec, msg.body, showDividerMetrics, store.langRevision) { formatRotationSummary(store::t, rec, msg.body, showMetrics = showDividerMetrics) }
     Column(modifier = modifier .fillMaxWidth() .padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
             HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = p.s2)

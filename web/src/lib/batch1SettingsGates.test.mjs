@@ -211,7 +211,7 @@ test('all 32 batch-1 shared i18n keys exist across all 9 locales and preExpiryWa
   }
 });
 
-test('ContextTab no longer renders preExpiryWarmCompact switch', async () => {
+test('ContextTab no longer renders preExpiryWarmCompact or duplicate showContextStats switches', async () => {
   const { ContextTab } = await loadComponentModule('components/settings/ContextTab.tsx');
   const html = renderToStaticMarkup(
     React.createElement(ContextTab, {
@@ -221,7 +221,7 @@ test('ContextTab no longer renders preExpiryWarmCompact switch', async () => {
       showDeveloperSettings: false,
       settings: {
         ...SAMPLE_SETTINGS,
-        sessionContext: { autoRotate: true, showContextStats: false },
+        sessionContext: { autoRotate: true, showContextStats: true },
       },
       models: {},
       cacheProbeEvent: null,
@@ -239,6 +239,7 @@ test('ContextTab no longer renders preExpiryWarmCompact switch', async () => {
   );
   assert.ok(html.includes('sCtxAutoRotate'));
   assert.equal(html.includes('sCtxPreExpiryWarmCompact'), false);
+  assert.equal(html.includes('sCtxShowStats'), false);
 });
 
 test('ModelsTab renders coordinatorCanApprove switch, custom-harness overrides, and sends defaultModelsPatch', async (t) => {

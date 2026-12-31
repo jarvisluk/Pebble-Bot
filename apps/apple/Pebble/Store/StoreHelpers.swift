@@ -4178,26 +4178,34 @@ func buildLiveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]? = nil
     }
     return items
 }
-func visibleLiveTimelineItems(from items: [LiveTimelineItem], expanded: Bool) -> [LiveTimelineItem] {
-    guard !expanded, items.count > 1 else { return items }
-    let lastIdx = items.count - 1
+func filterLiveTimelineItems(_ items: [LiveTimelineItem], showThinking: Bool) -> [LiveTimelineItem] {
+    guard !showThinking else { return items }
+    return items.filter { item in
+        if case .thought = item { return false }
+        return true
+    }
+}
+func visibleLiveTimelineItems(from items: [LiveTimelineItem], expanded: Bool, showThinking: Bool = true) -> [LiveTimelineItem] {
+    let scoped = filterLiveTimelineItems(items, showThinking: showThinking)
+    guard !expanded, scoped.count > 1 else { return scoped }
+    let lastIdx = scoped.count - 1
     var pairedThoughtIdx = -1
-    if case .toolBurst = items[lastIdx] {
+    if case .toolBurst = scoped[lastIdx] {
         var i = lastIdx - 1
         while i >= 0 {
-            if case .thought = items[i] {
+            if case .thought = scoped[i] {
                 pairedThoughtIdx = i
                 break
             }
-            if case .prose = items[i] {
+            if case .prose = scoped[i] {
                 break
             }
             i -= 1
         }
     }
     var visible: [LiveTimelineItem] = []
-    visible.reserveCapacity(items.count)
-    for (idx, item) in items.enumerated() {
+    visible.reserveCapacity(scoped.count)
+    for (idx, item) in scoped.enumerated() {
         switch item {
         case .prose:
             visible.append(item)

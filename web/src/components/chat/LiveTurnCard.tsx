@@ -32,6 +32,7 @@ interface LiveTurnCardProps {
   botId?: string;
   bots?: BotStatus[];
   waiting?: boolean;
+  showThinking?: boolean;
   lang: ResolvedLang;
   expanded: boolean;
   onToggle: () => void;
@@ -456,6 +457,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
   botId,
   bots,
   waiting = false,
+  showThinking = true,
   lang,
   expanded,
   onToggle,
@@ -572,9 +574,13 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
     liveTurn.interimOrder,
     liveTurn.startedAt,
   ]);
+  const displayTimeline = useMemo(
+    () => (showThinking ? timeline : timeline.filter((item) => item.kind !== 'thought')),
+    [timeline, showThinking]
+  );
   const visibleTimeline = useMemo(
-    () => visibleLiveTimelineItems(timeline, expanded),
-    [timeline, expanded]
+    () => visibleLiveTimelineItems(displayTimeline, expanded),
+    [displayTimeline, expanded]
   );
   const toolChips = useMemo(() => aggregateToolChips(liveTurn.steps), [liveTurn.steps]);
   const semanticSummary = useMemo(
@@ -590,12 +596,15 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
   const mood = pebbleMoodFor(liveTurn.lastTool, liveTurn.interimKind, waiting);
 
   const drawerHistory = useMemo(() => {
-    if (!expanded || timeline.length > 0) return EMPTY_DRAWER_HISTORY;
-    const items = [...liveTurn.segments];
+    if (!expanded || displayTimeline.length > 0) return EMPTY_DRAWER_HISTORY;
+    const items = showThinking
+      ? [...liveTurn.segments]
+      : liveTurn.segments.filter((seg) => seg.kind !== 'thought');
     const active = liveTurn.interimText.trim();
     if (
       active &&
       liveTurn.interimKind &&
+      (showThinking || liveTurn.interimKind !== 'thought') &&
       (items.length === 0 || items[items.length - 1].text !== active)
     ) {
       items.push({
@@ -606,9 +615,14 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
       });
     }
     return items;
-  }, [expanded, timeline.length, liveTurn.segments, liveTurn.interimText, liveTurn.interimKind, liveTurn.segmentSeq, liveTurn.startedAt]);
+  }, [expanded, displayTimeline.length, showThinking, liveTurn.segments, liveTurn.interimText, liveTurn.interimKind, liveTurn.segmentSeq, liveTurn.startedAt]);
 
-  const hasRawText = expanded && drawerHistory.length === 0 && Boolean(liveTurn.text && liveTurn.text.trim());
+  const hasRawText =
+    expanded &&
+    timeline.length === 0 &&
+    drawerHistory.length === 0 &&
+    Boolean(liveTurn.text && liveTurn.text.trim()) &&
+    (showThinking || liveTurn.interimKind !== 'thought');
   const showRawTextHtml = hasRawText;
   const rawTextHtml = useMemo(
     () =>
@@ -625,7 +639,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
 
   const lastItem = visibleTimeline.length > 0 ? visibleTimeline[visibleTimeline.length - 1] : undefined;
   const tailHasActiveProse = Boolean(lastItem && lastItem.kind === 'prose' && lastItem.isActive);
-  const footerLabel = lastItem?.kind === 'thought' ? t('thinking') : shimmerLabel;
+  const footerLabel = showThinking && lastItem?.kind === 'thought' ? t('thinking') : shimmerLabel;
   const liveTurnKey = liveProseTurnKey(liveTurn.turnId, botId);
 
   return (
@@ -672,7 +686,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
               </span>
             )}
           </summary>
-          {expanded && timeline.length === 0 && (
+          {expanded && displayTimeline.length === 0 && (
             <div className="agent-reply-body">
               {toolChips.length > 0 && (
                 <div className="agent-reply-tools">
@@ -718,6 +732,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
           <div className="live-timeline">
             {visibleTimeline.map((item) => {
               if (item.kind === 'thought') {
+                if (!showThinking) return null;
                 return (
                   <LiveThoughtItem
                     key={item.id}

@@ -129,7 +129,6 @@ interface ChatMessageListProps {
   approvals: PendingApproval[];
   questions: PendingQuestion[];
   secrets: PendingSecretRequest[];
-  showContextStats?: boolean;
   resolvedUiMode?: ResolvedUIMode;
   liveTurn?: LiveTurnState;
   canUseTerminal?: boolean;
@@ -203,6 +202,7 @@ interface LiveTurnSlotProps {
   liveTurnOverride?: LiveTurnState;
   bots: BotStatus[];
   waiting: boolean;
+  showThinking: boolean;
   lang: ResolvedLang;
   expanded: boolean;
   onToggle: () => void;
@@ -213,6 +213,7 @@ const LiveTurnSlot: React.FC<LiveTurnSlotProps> = React.memo(({
   liveTurnOverride,
   bots,
   waiting,
+  showThinking,
   lang,
   expanded,
   onToggle,
@@ -243,6 +244,7 @@ const LiveTurnSlot: React.FC<LiveTurnSlotProps> = React.memo(({
         botId={botId}
         bots={bots}
         waiting={waiting}
+        showThinking={showThinking}
         lang={lang}
         expanded={expanded}
         onToggle={onToggle}
@@ -279,7 +281,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   approvals,
   questions,
   secrets,
-  showContextStats = false,
   resolvedUiMode,
   liveTurn,
   canUseTerminal = false,
@@ -1209,6 +1210,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     [timelineItems, activeBot?.busy, activeBot?.compacting, liveMeta, hasLiveStatusMeta, liveStatusSession, liveStatusTurn, liveStatusAfterId]
   );
   const showToolsFlag = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.tools ?? true);
+  const showThinkingFlag = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.thinking ?? true);
   const showSubagentsFlag = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.subagents ?? true);
   const hasInlineLiveSeparator = hasInlineLive || (hasInlineFallbackBusy && Boolean(activeBot));
   const showUserStatusFlags = useMemo(
@@ -1366,6 +1368,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       liveTurnOverride={liveTurn}
       bots={bots}
       waiting={waitingHuman}
+      showThinking={showThinkingFlag}
       lang={lang}
       expanded={liveExpanded}
       onToggle={handleToggleLiveTurn}
@@ -1708,7 +1711,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       activeBotId={activeBot.id}
                       activeBotName={activeBot.name}
                       activeBotColor={activeBotColor}
-                      showContextStats={showContextStats}
                       resolvedUiMode={resolvedUiMode}
                       canUseTerminal={canUseTerminal}
                       lang={lang}

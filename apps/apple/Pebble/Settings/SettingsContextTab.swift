@@ -20,10 +20,6 @@ struct SettingsContextTab: View {
         get { draft.scAutoRotate }
         nonmutating set { draft.scAutoRotate = newValue }
     }
-    private var scShowContextStats: Bool {
-        get { draft.scShowContextStats }
-        nonmutating set { draft.scShowContextStats = newValue }
-    }
     private var scRecentMessages: String {
         get { draft.scRecentMessages }
         nonmutating set { draft.scRecentMessages = newValue }
@@ -86,7 +82,6 @@ struct SettingsContextTab: View {
         return installedHarnesses.first?.id ?? ""
     }
     private var baseScAutoRotate: Bool { hub.settings?.sessionContext?.autoRotate ?? false }
-    private var baseScShowContextStats: Bool { hub.settings?.sessionContext?.showContextStats ?? false }
     private var baseScRecentMessages: Int { hub.settings?.sessionContext?.recentMessages ?? 16 }
     private var baseScMinRotateTokens: Int { hub.settings?.sessionContext?.minRotateTokens ?? 24000 }
     private var baseScSeedMaxChars: Int { hub.settings?.sessionContext?.seedMaxChars ?? 28000 }
@@ -115,7 +110,6 @@ struct SettingsContextTab: View {
     private var dirty: Bool {
         guard hub.settings != nil, scTouched else { return false }
         return scAutoRotate != baseScAutoRotate
-            || scShowContextStats != baseScShowContextStats
             || scRecentMessages.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScRecentMessages)"
             || scMinRotateTokens.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScMinRotateTokens)"
             || scSeedMaxChars.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScSeedMaxChars)"
@@ -225,7 +219,6 @@ struct SettingsContextTab: View {
                     }
                 }
             }
-            Toggle(hub.t("sessionContextShowStats"), isOn: scBinding(\.scShowContextStats)).tint(p.sageInk)
             DisclosureGroup(hub.t("ctxAdvancedSettings"), isExpanded: showAdvancedBinding) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(hub.t("ctxAdvancedSettingsDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
@@ -269,7 +262,6 @@ struct SettingsContextTab: View {
         guard hub.settings != nil else { return }
         if !scTouched {
             scAutoRotate = baseScAutoRotate
-            scShowContextStats = baseScShowContextStats
             scRecentMessages = "\(baseScRecentMessages)"
             scMinRotateTokens = "\(baseScMinRotateTokens)"
             scSeedMaxChars = "\(baseScSeedMaxChars)"
@@ -297,7 +289,6 @@ struct SettingsContextTab: View {
         let pctStr = scAutoCompactThresholdPct.trimmingCharacters(in: .whitespacesAndNewlines)
         var payload: [String: Any] = [:]
         if scAutoRotate != baseScAutoRotate { payload["autoRotate"] = scAutoRotate }
-        if scShowContextStats != baseScShowContextStats { payload["showContextStats"] = scShowContextStats }
         if rmStr != "\(baseScRecentMessages)" {
             guard let rm = rmStr.isEmpty ? baseScRecentMessages : Int(rmStr), rm >= 0 else { self.error = hub.t("sessionContextInvalidNumber"); return false }
             let clamped = min(100, rm)

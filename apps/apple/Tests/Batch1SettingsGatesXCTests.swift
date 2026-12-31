@@ -377,4 +377,121 @@ final class Batch1SettingsGatesXCTests: XCTestCase {
         XCTAssertNil(inheritBot.coordinatorCanApprove)
         XCTAssertEqual(inheritBot.effectiveCoordinatorCanApprove, true)
     }
+
+    // MARK: - 1.4 Chat Detail Single Gate (contextCache / devChips / thinking)
+
+    @MainActor
+    func testContextCacheSingleGateIgnoresLegacyShowContextStats() throws {
+        // Legacy configs with showContextStats must continue decoding cleanly.
+        let legacyCfg = try JSONDecoder().decode(
+            SessionContextConfig.self,
+            from: Data(#"{"autoRotate":true,"showContextStats":true}"#.utf8)
+        )
+        XCTAssertEqual(legacyCfg.showContextStats, true)
+        XCTAssertTrue(legacyCfg.hasAnyField)
+
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialLangPref: "en")
+        let botOverrideOn = SessionContextConfig(showContextStats: true)
+        let botOverrideOff = SessionContextConfig(showContextStats: false)
+        hub.bots = [BotStatus(id: "bot-a", name: "Alpha", sessionContext: botOverrideOn)]
+
+        // Case 1: contextCache=true must show stats even when legacy showContextStats=false globally and per-bot.
+        let standardMode = ResolvedUIMode(mode: "focus", chatDetail: "standard")
+        hub.settings = SettingsData(
+            sessionContext: SessionContextConfig(showContextStats: false),
+            resolvedUiMode: standardMode
+        )
+        XCTAssertTrue(ChatDetailVisibility.showContextCache(uiMode: standardMode))
+        XCTAssertTrue(ChatDetailVisibility.showRotationDividerMetrics(uiMode: standardMode))
+        XCTAssertFalse(ChatDetailVisibility.showRotationDebugTelemetry(uiMode: standardMode))
+        XCTAssertTrue(hub.showContextStatsInChat)
+        XCTAssertTrue(hub.showContextStatsInChat(for: "bot-a", override: botOverrideOff))
+
+        // Case 2: contextCache=false must hide stats even when legacy showContextStats=true globally and per-bot.
+        let compactMode = ResolvedUIMode(mode: "focus", chatDetail: "compact")
+        hub.settings = SettingsData(
+            sessionContext: SessionContextConfig(showContextStats: true),
+            resolvedUiMode: compactMode
+        )
+        XCTAssertFalse(ChatDetailVisibility.showContextCache(uiMode: compactMode))
+        XCTAssertFalse(ChatDetailVisibility.showRotationDividerMetrics(uiMode: compactMode))
+        XCTAssertFalse(ChatDetailVisibility.showRotationDebugTelemetry(uiMode: compactMode))
+        XCTAssertFalse(hub.showContextStatsInChat)
+        XCTAssertFalse(hub.showContextStatsInChat(for: "bot-a", override: botOverrideOn))
+
+        // Case 3: rotation debug telemetry is gated strictly by devChips.
+        let detailedMode = ResolvedUIMode(mode: "developer", chatDetail: "detailed")
+        XCTAssertTrue(ChatDetailVisibility.showContextCache(uiMode: detailedMode))
+        XCTAssertTrue(ChatDetailVisibility.showRotationDividerMetrics(uiMode: detailedMode))
+        XCTAssertTrue(ChatDetailVisibility.showRotationDebugTelemetry(uiMode: detailedMode))
+
+        let customDevOnly = ResolvedUIMode(
+            mode: "focus",
+            chatDetail: "compact",
+            chatFlags: ["tools": true, "thinking": false, "subagents": true, "usageMetrics": false, "contextCache": false, "devChips": true],
+            chatCustom: true
+        )
+        XCTAssertFalse(ChatDetailVisibility.showRotationDividerMetrics(uiMode: customDevOnly))
+        XCTAssertTrue(ChatDetailVisibility.showRotationDebugTelemetry(uiMode: customDevOnly))
+    }
+
+    func testThinkingFlagFiltersLiveTurnThoughtsPreservingProseAndTools() {
+        let minimalMode = ResolvedUIMode(mode: "focus", chatDetail: "minimal")
+        let compactMode = ResolvedUIMode(mode: "focus", chatDetail: "compact")
+        let standardMode = ResolvedUIMode(mode: "focus", chatDetail: "standard")
+        let detailedMode = ResolvedUIMode(mode: "developer", chatDetail: "detailed")
+        let customThinkingOn = ResolvedUIMode(
+            mode: "focus",
+            chatDetail: "compact",
+            chatFlags: ["tools": true, "thinking": true, "subagents": true, "usageMetrics": false, "contextCache": false, "devChips": false],
+            chatCustom: true
+        )
+        let customThinkingOff = ResolvedUIMode(
+            mode: "focus",
+            chatDetail: "standard",
+            chatFlags: ["tools": true, "thinking": false, "subagents": true, "usageMetrics": true, "contextCache": true, "devChips": false],
+            chatCustom: true
+        )
+
+        XCTAssertFalse(ChatDetailVisibility.showThinking(uiMode: minimalMode))
+        XCTAssertFalse(ChatDetailVisibility.showThinking(uiMode: compactMode))
+        XCTAssertTrue(ChatDetailVisibility.showThinking(uiMode: standardMode))
+        XCTAssertTrue(ChatDetailVisibility.showThinking(uiMode: detailedMode))
+        XCTAssertTrue(ChatDetailVisibility.showThinking(uiMode: customThinkingOn))
+        XCTAssertFalse(ChatDetailVisibility.showThinking(uiMode: customThinkingOff))
+
+        let live = LiveTurn(
+            turnId: "turn-think-1",
+            startedAt: 1000,
+            steps: [
+                LiveTurnStep(seq: 1, kind: "tool", tool: "read_file", createdAt: 1010, order: 2),
+                LiveTurnStep(seq: 2, kind: "tool", tool: "edit_file", createdAt: 1040, order: 5),
+            ],
+            segmentSeq: 4,
+            interimKind: "thought",
+            interimText: "Checking edge cases...",
+            interimOrder: 6,
+            segments: [
+                LiveTurnSegment(seq: 1, kind: "thought", text: "Inspecting files", createdAt: 1005, order: 1),
+                LiveTurnSegment(seq: 2, kind: "prose", text: "Applying patch now.", createdAt: 1020, order: 3),
+                LiveTurnSegment(seq: 3, kind: "thought", text: "Verifying imports", createdAt: 1030, order: 4),
+            ]
+        )
+        let rawTimeline = buildLiveTimeline(for: live)
+
+        let shown = filterLiveTimelineItems(rawTimeline, showThinking: ChatDetailVisibility.showThinking(uiMode: standardMode))
+        XCTAssertEqual(shown.count, 6)
+        XCTAssertTrue(shown.contains { if case .thought = $0 { return true }; return false })
+
+        let hidden = filterLiveTimelineItems(rawTimeline, showThinking: ChatDetailVisibility.showThinking(uiMode: compactMode))
+        XCTAssertEqual(hidden.count, 3)
+        XCTAssertFalse(hidden.contains { if case .thought = $0 { return true }; return false })
+        XCTAssertEqual(hidden.map(\.id), ["tools-1", "seg-2-prose", "tools-2"])
+
+        let collapsedHidden = visibleLiveTimelineItems(from: rawTimeline, expanded: false, showThinking: false)
+        XCTAssertEqual(collapsedHidden.map(\.id), ["seg-2-prose", "tools-2"])
+
+        let expandedHidden = visibleLiveTimelineItems(from: rawTimeline, expanded: true, showThinking: false)
+        XCTAssertEqual(expandedHidden.map(\.id), ["tools-1", "seg-2-prose", "tools-2"])
+    }
 }

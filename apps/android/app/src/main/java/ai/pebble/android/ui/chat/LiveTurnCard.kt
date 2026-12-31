@@ -1,5 +1,6 @@
 package ai.pebble.android.ui.chat
 
+import ai.pebble.android.data.ChatDetailVisibility
 import ai.pebble.android.data.LiveTimelineItem
 import ai.pebble.android.data.LiveTurn
 import ai.pebble.android.data.LiveTurnPlan
@@ -7,6 +8,7 @@ import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.StreamTelemetryProbe
 import ai.pebble.android.data.aggregateToolChips
 import ai.pebble.android.data.buildLiveTurnStaticTimeline
+import ai.pebble.android.data.filterLiveTimelineItems
 import ai.pebble.android.data.formatDurationMs
 import ai.pebble.android.data.formatToolChipLabel
 import ai.pebble.android.data.formatToolSummary
@@ -833,6 +835,7 @@ internal fun LiveTurnCard(
     avatarColor: String? = null,
     subBot: Boolean = false,
     waiting: Boolean = false,
+    showThinking: Boolean = ChatDetailVisibility.showThinking(store.resolvedUIMode),
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
@@ -850,13 +853,16 @@ internal fun LiveTurnCard(
     ) {
         buildLiveTurnStaticTimeline(liveTurn)
     }
-    val timeline = remember(staticTimeline, liveTurn.interimText, liveTurn.text) {
+    val rawTimeline = remember(staticTimeline, liveTurn.interimText, liveTurn.text) {
         resolveLiveTurnTimeline(staticTimeline, liveTurn.interimText, liveTurn.text)
+    }
+    val displayTimeline = remember(rawTimeline, showThinking) {
+        filterLiveTimelineItems(rawTimeline, showThinking = showThinking)
     }
     val resolvedExpandKey = expandKey.ifEmpty { liveTurn.turnId.ifEmpty { "live_$botId" } }
     val expanded = store.expandedReplyKeys[resolvedExpandKey] == true
-    val canToggle = timeline.isNotEmpty()
-    val visibleTimeline = remember(timeline, expanded) { visibleLiveTimelineItems(timeline, expanded) }
+    val canToggle = displayTimeline.isNotEmpty()
+    val visibleTimeline = remember(displayTimeline, expanded) { visibleLiveTimelineItems(displayTimeline, expanded) }
     val steps = liveTurn.steps.orEmpty()
     val toolChips = remember(steps, liveTurn.tools) { aggregateToolChips(steps, liveTurn.tools) }
     val semanticSummary = remember(toolChips, store.langRevision) { formatToolSummary(toolChips, store::t) }
@@ -866,14 +872,14 @@ internal fun LiveTurnCard(
     val pillLabel = when {
         semanticSummary.isNotEmpty() -> semanticSummary
         compactLastTool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to compactLastTool))
-        activeKind == "thought" -> store.t("thinking")
+        showThinking && activeKind == "thought" -> store.t("thinking")
         else -> store.t("processing")
     }
     val lastTimelineItem = visibleTimeline.lastOrNull()
     val shimmerLabel = when {
-        (lastTimelineItem as? LiveTimelineItem.Segment)?.kind == "thought" -> store.t("thinking")
+        showThinking && (lastTimelineItem as? LiveTimelineItem.Segment)?.kind == "thought" -> store.t("thinking")
         compactLastTool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to compactLastTool))
-        else -> store.t("thinking")
+        else -> store.t(if (showThinking) "thinking" else "processing")
     }
     val mood = pebbleMoodFor(lastTool, activeKind, waiting)
     val plan = liveTurn.plan?.takeIf { it.total > 0 }
@@ -955,7 +961,9 @@ internal fun LiveTurnCard(
                     when (item) {
                         is LiveTimelineItem.Segment -> {
                             if (item.kind == "thought") {
-                                ThoughtTimelineBlock(store = store, text = item.text, expanded = expanded)
+                                if (showThinking) {
+                                    ThoughtTimelineBlock(store = store, text = item.text, expanded = expanded)
+                                }
                             } else {
                                 val proseExpandKey = remember(resolvedExpandKey, item.id) {
                                     liveProseBubbleExpandKey(resolvedExpandKey, item.id)

@@ -142,7 +142,7 @@ fun BotDetailScreen(store: PebbleStore, botId: String, desktopStream: DesktopStr
                     }
                 }
             }
-            val detailFill = computeContextFillState(session = detailBot?.session, fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, detailBot?.sessionContext)); val detailThermal = if (store.showContextStatsInChatFor(botId, detailBot?.sessionContext)) { rememberContextThermal(session = detailBot?.session, fallbackTtlSec = store.effectiveFallbackTtlSecFor(botId, detailBot?.sessionContext)) } else { null }; if (detailFill != null) { SectionCard { ContextUsageDetailBlock(store = store, fill = detailFill, thermal = detailThermal, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) } }
+            val detailFill = computeContextFillState(session = detailBot?.session, fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, detailBot?.sessionContext)); val detailThermal = if (ai.pebble.android.data.ChatDetailVisibility.showContextCache(store.resolvedUIMode)) { rememberContextThermal(session = detailBot?.session, fallbackTtlSec = store.effectiveFallbackTtlSecFor(botId, detailBot?.sessionContext)) } else { null }; if (detailFill != null) { SectionCard { ContextUsageDetailBlock(store = store, fill = detailFill, thermal = detailThermal, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) } }
             if (store.isConnected) {
                 val previewThumb = previewBitmap
                 val displayPreviewErr = when (previewState) {

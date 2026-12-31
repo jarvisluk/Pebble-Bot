@@ -810,7 +810,7 @@ fun BotInfoSheet(
                             session = active?.session,
                             fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, active?.sessionContext),
                         )
-                        val infoThermal = if (store.showContextStatsInChatFor(botId, active?.sessionContext)) {
+                        val infoThermal = if (ai.pebble.android.data.ChatDetailVisibility.showContextCache(store.resolvedUIMode)) {
                             rememberContextThermal(
                                 session = active?.session,
                                 fallbackTtlSec = store.effectiveFallbackTtlSecFor(botId, active?.sessionContext),
