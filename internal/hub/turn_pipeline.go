@@ -610,9 +610,15 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 				if lt, ok := parseRotateTouch(); ok {
 					coldIdleSec = int(pt.turnStart.Sub(lt).Seconds())
 				}
-			} else if lastAct := strings.TrimSpace(pt.sess.LastActiveAt); lastAct != "" {
-				if lt, ok := parseTimestamp(lastAct); ok {
-					coldIdleSec = int(pt.turnStart.Sub(lt).Seconds())
+			} else {
+				lastAct := strings.TrimSpace(pt.sess.LastActiveAt)
+				if attempt == 0 && retryState != nil && retryState.rec.prevSessionLastActiveAt != "" && (retryState.queuedSessionID == "" || pt.sess.ID == retryState.queuedSessionID) {
+					lastAct = strings.TrimSpace(retryState.rec.prevSessionLastActiveAt)
+				}
+				if lastAct != "" {
+					if lt, ok := parseTimestamp(lastAct); ok {
+						coldIdleSec = int(pt.turnStart.Sub(lt).Seconds())
+					}
 				}
 			}
 			if hasStagedOnCold && coldIdleSec > 0 && !pt.modelSwitch.ForceFreshRuntime && !staleRemoteOwner {

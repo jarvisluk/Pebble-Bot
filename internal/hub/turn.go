@@ -40,6 +40,7 @@ type turnRecoveryMeta struct {
 	restoredScopedTokenHash                    string
 	restoredMeta                               botInFlightMeta
 	restoredTurnStart                          time.Time
+	prevSessionLastActiveAt                    string
 }
 type turnJob struct {
 	ctx                        context.Context
@@ -47,6 +48,7 @@ type turnJob struct {
 	attachments                []harness.Attachment
 	opts                       SendOptions
 	userMsgID, queuedSessionID string
+	prevSessionLastActiveAt    string
 	queuedTurn                 int
 	countsAsUserQueued         bool
 	queuedHarness              string
@@ -629,9 +631,12 @@ func (h *Hub) runLane(lane *botLane) {
 				}
 				job.opts.rotateBeforeTurn = false
 			}
-			userMsg, sessID, internalWakeup := h.persistUserMessageForTurn(bot.ID, bot, job.prompt, qJob.media, job.opts, "", 0, minCreatedAt)
+			userMsg, sessID, prevLastActiveAt, internalWakeup := h.persistUserMessageForTurn(bot.ID, bot, job.prompt, qJob.media, job.opts, "", 0, minCreatedAt)
 			if job.queuedSessionID == "" {
 				job.queuedSessionID = sessID
+			}
+			if job.prevSessionLastActiveAt == "" {
+				job.prevSessionLastActiveAt = prevLastActiveAt
 			}
 			if !internalWakeup {
 				job.userMsgID, job.queuedTurn = userMsg.ID, userMsg.Turn
@@ -672,7 +677,7 @@ func (h *Hub) runLane(lane *botLane) {
 		case isPebbleCompactSource(job.opts):
 			res, err = h.runPebbleCompactTurn(ctx, lane, bot, job)
 		default:
-			res, err = h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, turnRecoveryMeta{overridePrompt: job.overridePrompt, attachRunID: job.attachRunID, inFlightRunID: job.inFlightRunID, recoveryCount: job.recoveryCount, restoredScopedTokenHash: job.restoredScopedTokenHash, restoredMeta: job.restoredMeta, restoredTurnStart: job.restoredTurnStart})
+			res, err = h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, turnRecoveryMeta{overridePrompt: job.overridePrompt, attachRunID: job.attachRunID, inFlightRunID: job.inFlightRunID, recoveryCount: job.recoveryCount, restoredScopedTokenHash: job.restoredScopedTokenHash, restoredMeta: job.restoredMeta, restoredTurnStart: job.restoredTurnStart, prevSessionLastActiveAt: job.prevSessionLastActiveAt})
 		}
 		if job.onTurnDone != nil {
 			job.onTurnDone()
