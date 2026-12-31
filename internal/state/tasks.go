@@ -64,10 +64,11 @@ type BotTask struct {
 	WorkspaceID             string             `json:"workspaceId,omitempty"`
 	ProjectID               string             `json:"projectId,omitempty"`
 	Isolation               string             `json:"isolation,omitempty"`
-	WorktreeBranch          string             `json:"worktreeBranch,omitempty"`
-	WorktreePath            string             `json:"worktreePath,omitempty"`
-	CheckpointRef           string             `json:"checkpointRef,omitempty"`
-	BaseRef                 string             `json:"baseRef,omitempty"`
+	WorktreeBranch          string              `json:"worktreeBranch,omitempty"`
+	WorktreePath            string              `json:"worktreePath,omitempty"`
+	CheckpointRef           string              `json:"checkpointRef,omitempty"`
+	BaseRef                 string              `json:"baseRef,omitempty"`
+	WorktreeSync            *WorktreeSyncStatus `json:"worktreeSync,omitempty"`
 	TargetBranch            string             `json:"targetBranch,omitempty"`
 	LandToMain              bool               `json:"landToMain,omitempty"`
 	RippleID                string             `json:"rippleId,omitempty"`
@@ -216,6 +217,9 @@ func cloneBotTask(t BotTask) BotTask {
 		cp := *t.DeliveryGuardrail
 		t.DeliveryGuardrail = &cp
 	}
+	if t.WorktreeSync != nil {
+		t.WorktreeSync = CloneWorktreeSyncStatus(t.WorktreeSync)
+	}
 	return t
 }
 func cloneBotTasks(in []BotTask) []BotTask {
@@ -307,6 +311,9 @@ func cloneBotTasks(in []BotTask) []BotTask {
 			guardrailSlab[guardrailOff] = *out[i].DeliveryGuardrail
 			out[i].DeliveryGuardrail = &guardrailSlab[guardrailOff]
 			guardrailOff++
+		}
+		if out[i].WorktreeSync != nil {
+			out[i].WorktreeSync = CloneWorktreeSyncStatus(out[i].WorktreeSync)
 		}
 	}
 	return out

@@ -603,7 +603,7 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 	}
 	var resp ProjectSyncResponse
 	if direction == "push" || direction == "both" {
-		pushRes, perr := project.PushNodeRefs(ctx, project.PushOptions{Dir: dir, NodeID: a.nodeID, RemoteName: remoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: effectiveCred, ShadowWIP: shadowWIP, IncludeUntracked: includeUntracked, ExpectedRoot: strings.TrimSpace(args.ExpectedRoot)})
+		pushRes, perr := project.PushNodeRefs(ctx, project.PushOptions{Dir: dir, NodeID: a.nodeID, RemoteName: remoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: effectiveCred, ShadowWIP: shadowWIP, IncludeUntracked: includeUntracked, SyncWorktrees: true, ExpectedRoot: strings.TrimSpace(args.ExpectedRoot)})
 		if perr != nil {
 			return projectErrorResult(perr)
 		}
@@ -1049,7 +1049,7 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 		lastWIPDigest, pendingWIPDigest := st.lastWIPDigest, st.pendingWIPDigest
 		pendingSince := st.pendingSince
 		dueReconcile := st.lastReconcile.IsZero() || now.Sub(st.lastReconcile) >= reconcileInterval
-		dueWIPCheck := shadowWIP && (st.lastWIPCheck.IsZero() || now.Sub(st.lastWIPCheck) >= wipInterval)
+		dueWIPCheck := st.lastWIPCheck.IsZero() || now.Sub(st.lastWIPCheck) >= wipInterval
 		a.projSyncMu.Unlock()
 		if (needFetch || dueReconcile) && meta.isAutoFetch() {
 			if busy, op := project.IsRepoBusy(ws.Path); busy {
@@ -1077,37 +1077,35 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 			continue
 		}
 		dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
-		digest, derr := project.ComputeRefsDigest(dctx, ws.Path)
+		digest, derr := project.ComputeSyncRefsDigest(dctx, ws.Path, true)
 		dcancel()
 		if derr != nil || digest == "" {
 			continue
 		}
 		effectiveWIPDigest := lastWIPDigest
-		if shadowWIP {
-			if dueWIPCheck {
-				if busy, op := project.IsRepoBusy(ws.Path); busy {
-					a.recordWorkspaceBusyOp(projectID, ws.Path, op)
-					continue
-				}
-				wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
-				wipDigest, werr := computeNodeWIPDigest(wctx, ws.Path)
-				wcancel()
-				if werr == nil && wipDigest != "" {
-					a.projSyncMu.Lock()
-					st.lastWIPCheck = now
-					if st.lastWIPDigest == "" && wipDigest == wipCleanDigest {
-						st.lastWIPDigest = wipCleanDigest
-						lastWIPDigest = wipCleanDigest
-					}
-					a.projSyncMu.Unlock()
-					effectiveWIPDigest = wipDigest
-				}
-			} else if pendingWIPDigest != "" {
-				effectiveWIPDigest = pendingWIPDigest
+		if dueWIPCheck {
+			if busy, op := project.IsRepoBusy(ws.Path); busy {
+				a.recordWorkspaceBusyOp(projectID, ws.Path, op)
+				continue
 			}
+			wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+			wipDigest, werr := project.ComputeWorktreesWIPDigest(wctx, ws.Path, shadowWIP, true)
+			wcancel()
+			if werr == nil && wipDigest != "" {
+				a.projSyncMu.Lock()
+				st.lastWIPCheck = now
+				if st.lastWIPDigest == "" && wipDigest == wipCleanDigest {
+					st.lastWIPDigest = wipCleanDigest
+					lastWIPDigest = wipCleanDigest
+				}
+				a.projSyncMu.Unlock()
+				effectiveWIPDigest = wipDigest
+			}
+		} else if pendingWIPDigest != "" {
+			effectiveWIPDigest = pendingWIPDigest
 		}
 		refsChanged := digest != lastDigest
-		wipChanged := shadowWIP && effectiveWIPDigest != "" && effectiveWIPDigest != lastWIPDigest
+		wipChanged := effectiveWIPDigest != "" && effectiveWIPDigest != lastWIPDigest
 		shouldPush := false
 		if refsChanged || wipChanged {
 			if pendingDigest != digest || pendingWIPDigest != effectiveWIPDigest {
@@ -1130,7 +1128,7 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 			continue
 		}
 		pctx, pcancel := context.WithTimeout(ctx, 60*time.Second)
-		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: a.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: credEnv, ShadowWIP: shadowWIP, IncludeUntracked: shadowWIP && meta.isShadowWIPUntracked(), ExpectedRoot: expectedRoot})
+		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: a.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: credEnv, ShadowWIP: shadowWIP, IncludeUntracked: shadowWIP && meta.isShadowWIPUntracked(), SyncWorktrees: true, ExpectedRoot: expectedRoot})
 		pcancel()
 		if perr != nil || pres == nil {
 			continue
@@ -1139,10 +1137,7 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 			a.recordWorkspaceBusyOp(projectID, ws.Path, pres.BusyOp)
 			continue
 		}
-		pushedWIP := ""
-		if shadowWIP {
-			pushedWIP = effectiveWIPDigest
-		}
+		pushedWIP := effectiveWIPDigest
 		a.recordWorkspacePush(projectID, ws.Path, pres.RefsDigest, pushedWIP, now)
 		if pres.Pushed && mode == project.RelayModeExternal {
 			a.emitExternalProjectPushed(projectID, ws.ID, pres)

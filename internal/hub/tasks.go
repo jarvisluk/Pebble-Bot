@@ -750,6 +750,7 @@ func (h *Hub) hydrateTaskLiveState(t *state.BotTask) {
 	h.hydrateTaskStallAlert(t, false)
 	h.hydrateTaskPendingSummary(t)
 	h.hydrateTaskContextWindow(t)
+	h.hydrateTaskWorktreeSync(t)
 }
 func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
 	if len(tasks) == 0 {
@@ -783,6 +784,9 @@ func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
 	}
 	h.hydrateTasksPendingSummary(tasks)
 	h.hydrateTasksContextWindow(tasks)
+	for i := range tasks {
+		h.hydrateTaskWorktreeSync(&tasks[i])
+	}
 }
 func (r *activeTaskRun) isCancelled() bool {
 	r.mu.Lock()
@@ -2136,9 +2140,21 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
 		info, err := h.validateRemoteAgentNodeWithContext(ctx, task.DeviceID)
 		if err != nil {
-			return nil, SendReceipt{}, err
-		}
-		if task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir {
+			if isOfflineNodeError(err) && task.Isolation == state.TaskIsolationWorktree {
+				if takeoverRes, tErr := h.TakeoverTaskWorktree(ctx, task.ID); tErr == nil && takeoverRes != nil {
+					if latest, found, gerr := h.store.GetBotTask(task.ID); gerr == nil && found {
+						task = latest
+					}
+					if takeoverRes.WorktreeSync != nil && takeoverRes.WorktreeSync.Warning != "" {
+						message = "[Worktree Failover Notice: " + takeoverRes.WorktreeSync.Warning + "]\n\n" + message
+					}
+				} else {
+					return nil, SendReceipt{}, err
+				}
+			} else {
+				return nil, SendReceipt{}, err
+			}
+		} else if task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir {
 			if !info.HasCapability(protocol.CapNodeWorktrees) {
 				return nil, SendReceipt{}, &protocol.UpgradeError{Code: protocol.ErrCodeNodeUpgradeRequired, RequiredCapability: protocol.CapNodeWorktrees, Message: fmt.Sprintf("remote node %q is outdated and does not support isolated worktrees", task.DeviceID)}
 			}
@@ -2179,10 +2195,35 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 	wantsSteer := !slash && reqMode == DeliveryModeSteer
 	if !isRemoteAgentTask(task.Kind, task.DeviceID) && (task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir) {
 		if strings.TrimSpace(task.WorktreePath) == "" {
-			return nil, SendReceipt{}, errors.New("cannot send follow-up message to task whose isolated workspace was removed")
-		}
-		if info, statErr := os.Stat(task.WorktreePath); statErr != nil || !info.IsDir() {
-			return nil, SendReceipt{}, errors.New("cannot send follow-up message: isolated task workspace is missing")
+			if task.Isolation == state.TaskIsolationWorktree && strings.TrimSpace(task.WorktreeBranch) != "" {
+				if takeoverRes, tErr := h.TakeoverTaskWorktree(ctx, task.ID); tErr == nil && takeoverRes != nil {
+					if latest, found, gerr := h.store.GetBotTask(task.ID); gerr == nil && found {
+						task = latest
+					}
+					if takeoverRes.WorktreeSync != nil && takeoverRes.WorktreeSync.Warning != "" {
+						message = "[Worktree Failover Notice: " + takeoverRes.WorktreeSync.Warning + "]\n\n" + message
+					}
+				} else {
+					return nil, SendReceipt{}, errors.New("cannot send follow-up message to task whose isolated workspace was removed")
+				}
+			} else {
+				return nil, SendReceipt{}, errors.New("cannot send follow-up message to task whose isolated workspace was removed")
+			}
+		} else if info, statErr := os.Stat(task.WorktreePath); statErr != nil || !info.IsDir() {
+			if task.Isolation == state.TaskIsolationWorktree {
+				if takeoverRes, tErr := h.TakeoverTaskWorktree(ctx, task.ID); tErr == nil && takeoverRes != nil {
+					if latest, found, gerr := h.store.GetBotTask(task.ID); gerr == nil && found {
+						task = latest
+					}
+					if takeoverRes.WorktreeSync != nil && takeoverRes.WorktreeSync.Warning != "" {
+						message = "[Worktree Failover Notice: " + takeoverRes.WorktreeSync.Warning + "]\n\n" + message
+					}
+				} else {
+					return nil, SendReceipt{}, errors.New("cannot send follow-up message: isolated task workspace is missing")
+				}
+			} else {
+				return nil, SendReceipt{}, errors.New("cannot send follow-up message: isolated task workspace is missing")
+			}
 		}
 	}
 	enqueued := false

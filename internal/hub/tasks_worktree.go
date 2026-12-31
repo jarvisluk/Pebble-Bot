@@ -37,13 +37,14 @@ type TaskDiffFile struct {
 	Binary    bool   `json:"binary,omitempty"`
 }
 type TaskDiffResult struct {
-	TaskID        string         `json:"taskId"`
-	Branch        string         `json:"branch,omitempty"`
-	WorktreePath  string         `json:"worktreePath,omitempty"`
-	CheckpointRef string         `json:"checkpointRef,omitempty"`
-	Files         []TaskDiffFile `json:"files"`
-	Patch         string         `json:"patch"`
-	Truncated     bool           `json:"truncated,omitempty"`
+	TaskID        string                    `json:"taskId"`
+	Branch        string                    `json:"branch,omitempty"`
+	WorktreePath  string                    `json:"worktreePath,omitempty"`
+	CheckpointRef string                    `json:"checkpointRef,omitempty"`
+	Files         []TaskDiffFile            `json:"files"`
+	Patch         string                    `json:"patch"`
+	Truncated     bool                      `json:"truncated,omitempty"`
+	WorktreeSync  *state.WorktreeSyncStatus `json:"worktreeSync,omitempty"`
 }
 type TaskRollbackResult struct {
 	TaskID          string `json:"taskId"`
@@ -56,17 +57,18 @@ type TaskRollbackResult struct {
 var ErrLandConflict = errors.New("worktree changes conflict with main workspace")
 
 type TaskLandResult struct {
-	TaskID          string   `json:"taskId"`
-	Landed          bool     `json:"landed"`
-	Clean           bool     `json:"clean,omitempty"`
-	Branch          string   `json:"branch,omitempty"`
-	TargetBranch    string   `json:"targetBranch,omitempty"`
-	CommitSHA       string   `json:"commitSha,omitempty"`
-	AppliedFiles    []string `json:"appliedFiles,omitempty"`
-	Conflicts       []string `json:"conflicts,omitempty"`
-	RemovedWorktree bool     `json:"removedWorktree,omitempty"`
-	PreservedBranch bool     `json:"preservedBranch,omitempty"`
-	Error           string   `json:"error,omitempty"`
+	TaskID          string                    `json:"taskId"`
+	Landed          bool                      `json:"landed"`
+	Clean           bool                      `json:"clean,omitempty"`
+	Branch          string                    `json:"branch,omitempty"`
+	TargetBranch    string                    `json:"targetBranch,omitempty"`
+	CommitSHA       string                    `json:"commitSha,omitempty"`
+	AppliedFiles    []string                  `json:"appliedFiles,omitempty"`
+	Conflicts       []string                  `json:"conflicts,omitempty"`
+	RemovedWorktree bool                      `json:"removedWorktree,omitempty"`
+	PreservedBranch bool                      `json:"preservedBranch,omitempty"`
+	Error           string                    `json:"error,omitempty"`
+	WorktreeSync    *state.WorktreeSyncStatus `json:"worktreeSync,omitempty"`
 }
 type TaskLandOptions struct {
 	RemoveWorktree bool   `json:"removeWorktree,omitempty"`
@@ -531,6 +533,7 @@ func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, aut
 				return fmt.Errorf("worktree setup command failed: %w", err)
 			}
 		}
+		h.triggerBestEffortProjectPush(firstNonEmptyTrimmed(task.ProjectID, projectID), task.DeviceID, task.WorkspaceID, task.Workdir)
 	case state.TaskIsolationCurrent:
 		baseDir := strings.TrimSpace(task.Workdir)
 		if repoRoot, ok := gitRepoTopLevel(ctx, baseDir); ok {
@@ -657,8 +660,12 @@ func (h *Hub) captureTaskCheckpoint(ctx context.Context, task *state.BotTask) er
 		return nil
 	}
 	unlockRepo := h.lockRepos(mainRepo)
-	defer unlockRepo()
-	return h.captureTaskCheckpointLockedRepo(ctx, task, repoRoot)
+	err = h.captureTaskCheckpointLockedRepo(ctx, task, repoRoot)
+	unlockRepo()
+	if err == nil {
+		h.triggerBestEffortProjectPush(task.ProjectID, task.DeviceID, task.WorkspaceID, task.Workdir)
+	}
+	return err
 }
 func resolveCheckpointTargetRepo(ctx context.Context, task state.BotTask) (repoRoot, mainRepo string, err error) {
 	switch task.Isolation {
@@ -853,11 +860,25 @@ func (h *Hub) GetTaskDiff(ctx context.Context, taskID string) (*TaskDiffResult, 
 		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
-		return h.getRemoteTaskDiff(ctx, task)
+		diffRes, derr := h.getRemoteTaskDiff(ctx, task)
+		if derr == nil {
+			return diffRes, nil
+		}
+		if isOfflineNodeError(derr) && (task.Isolation == state.TaskIsolationWorktree || strings.TrimSpace(task.WorktreeBranch) != "") {
+			if syncedDiff, serr := h.getSyncedTaskDiff(ctx, task); serr == nil {
+				return syncedDiff, nil
+			}
+		}
+		return nil, derr
 	}
 	res := &TaskDiffResult{TaskID: task.ID, Branch: task.WorktreeBranch, WorktreePath: task.WorktreePath, CheckpointRef: task.CheckpointRef, Files: []TaskDiffFile{}}
 	repoDir, err := h.resolveTaskGitRepo(ctx, task)
 	if err != nil {
+		if task.Isolation == state.TaskIsolationWorktree || strings.TrimSpace(task.WorktreeBranch) != "" {
+			if syncedDiff, serr := h.getSyncedTaskDiff(ctx, task); serr == nil {
+				return syncedDiff, nil
+			}
+		}
 		return res, err
 	}
 	baseRefName := taskBaseRefName(task.ID)
@@ -1398,21 +1419,8 @@ func (h *Hub) LandTaskWithOptions(ctx context.Context, taskID string, opts TaskL
 				landToMain = true
 			} else if strings.TrimSpace(r.TargetWorktreePath) != "" && strings.TrimSpace(r.TargetBranch) == effTargetBranch && h.isSameRippleTargetRepo(ctx, task, r) {
 				targetDir = strings.TrimSpace(r.TargetWorktreePath)
-			} else if task.Isolation == state.TaskIsolationWorktree && strings.TrimSpace(task.WorktreePath) != "" {
-				if isRemoteAgentTask(task.Kind, task.DeviceID) {
-					suffix := rippleTargetWorktreeSuffix(firstNonEmpty(task.Workdir, task.WorkspaceID, task.ID), effTargetBranch)
-					ensured, wtErr := h.ensureRemoteRippleTargetWorktree(ctx, task.DeviceID, task.WorkspaceID, task.Workdir, h.effectiveTaskPermissionMode(task), r.ID+"-"+suffix, effTargetBranch, r.Title, false, "")
-					if wtErr != nil {
-						return nil, wtErr
-					}
-					if ensured != nil && strings.TrimSpace(ensured.TargetWorktreePath) != "" {
-						targetDir = strings.TrimSpace(ensured.TargetWorktreePath)
-						repoHint := firstNonEmpty(ensured.RepoRoot, task.Workdir)
-						cleanupEphemeralTarget = func() {
-							_ = h.cleanupRemoteRippleTargetWorktree(ctx, task.DeviceID, task.WorkspaceID, repoHint, targetDir, effTargetBranch, false)
-						}
-					}
-				} else {
+			} else if task.Isolation == state.TaskIsolationWorktree && (strings.TrimSpace(task.WorktreePath) != "" || strings.TrimSpace(task.WorktreeBranch) != "") {
+				ensureLocalEphemeralTarget := func() error {
 					var memberRepo string
 					if strings.TrimSpace(task.Workdir) != "" {
 						memberRepo, _ = gitMainRepoRoot(ctx, task.Workdir)
@@ -1421,19 +1429,48 @@ func (h *Hub) LandTaskWithOptions(ctx context.Context, taskID string, opts TaskL
 						memberRepo, _ = gitMainRepoRoot(ctx, task.WorktreePath)
 					}
 					if memberRepo == "" {
-						return nil, fmt.Errorf("member workdir %q is not a git repository", task.Workdir)
+						if _, localMount, ok := h.resolveProjectAndLocalMountForTask(task); ok && localMount != "" {
+							memberRepo, _ = gitMainRepoRoot(ctx, localMount)
+						}
+					}
+					if memberRepo == "" {
+						return fmt.Errorf("member workdir %q is not a git repository", task.Workdir)
 					}
 					suffix := rippleTargetWorktreeSuffix(memberRepo, effTargetBranch)
 					releaseInFlight := h.acquireInFlightManagedDir("ripple-" + sanitizeTaskPathSegment(r.ID) + "-" + suffix)
 					wtPath, _, wtErr := h.EnsureRippleTargetWorktreeForRepo(ctx, memberRepo, r.ID, effTargetBranch, suffix)
 					if wtErr != nil {
 						releaseInFlight()
-						return nil, wtErr
+						return wtErr
 					}
 					targetDir = wtPath
 					cleanupEphemeralTarget = func() {
 						defer releaseInFlight()
 						_ = h.CleanupRippleTargetWorktreeForDevice(ctx, "local", "", memberRepo, wtPath, effTargetBranch, false)
+					}
+					return nil
+				}
+				if isRemoteAgentTask(task.Kind, task.DeviceID) {
+					suffix := rippleTargetWorktreeSuffix(firstNonEmpty(task.Workdir, task.WorkspaceID, task.ID), effTargetBranch)
+					ensured, wtErr := h.ensureRemoteRippleTargetWorktree(ctx, task.DeviceID, task.WorkspaceID, task.Workdir, h.effectiveTaskPermissionMode(task), r.ID+"-"+suffix, effTargetBranch, r.Title, false, "")
+					if wtErr != nil {
+						if isOfflineNodeError(wtErr) {
+							if localErr := ensureLocalEphemeralTarget(); localErr != nil {
+								return nil, wtErr
+							}
+						} else {
+							return nil, wtErr
+						}
+					} else if ensured != nil && strings.TrimSpace(ensured.TargetWorktreePath) != "" {
+						targetDir = strings.TrimSpace(ensured.TargetWorktreePath)
+						repoHint := firstNonEmpty(ensured.RepoRoot, task.Workdir)
+						cleanupEphemeralTarget = func() {
+							_ = h.cleanupRemoteRippleTargetWorktree(ctx, task.DeviceID, task.WorkspaceID, repoHint, targetDir, effTargetBranch, false)
+						}
+					}
+				} else {
+					if err := ensureLocalEphemeralTarget(); err != nil {
+						return nil, err
 					}
 				}
 			}
@@ -1468,14 +1505,35 @@ func (h *Hub) landTaskToTargetOpts(ctx context.Context, taskID string, removeWor
 	}
 	switch task.Status {
 	case state.TaskStatusWaiting, state.TaskStatusCompleted, state.TaskStatusPausedQuota:
+	case state.TaskStatusWaitingConfirm, state.TaskStatusFailed:
+		if task.RecoveryState != state.TaskRecoveryDeviceOffline {
+			return nil, fmt.Errorf("cannot land task in status %q (must be waiting, paused_quota, or completed)", task.Status)
+		}
 	default:
 		return nil, fmt.Errorf("cannot land task in status %q (must be waiting, paused_quota, or completed)", task.Status)
 	}
-	if task.Isolation != state.TaskIsolationWorktree || strings.TrimSpace(task.WorktreePath) == "" {
+	if task.Isolation != state.TaskIsolationWorktree || (strings.TrimSpace(task.WorktreePath) == "" && strings.TrimSpace(task.WorktreeBranch) == "") {
 		return nil, errors.New("task does not have an isolated worktree to land")
 	}
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
 		res, stateUpd, lerr := h.landRemoteTask(ctx, task, removeWorktree, targetDir, commitMessage, landToMain)
+		if lerr != nil && isOfflineNodeError(lerr) {
+			repRes, repErr := h.landTaskFromSyncedReplica(ctx, &task, removeWorktree, targetDir, commitMessage, landToMain)
+			if repErr != nil {
+				if errors.Is(repErr, ErrLandConflict) && repRes != nil {
+					return repRes, repErr
+				}
+				return repRes, fmt.Errorf("%v (synced replica failover: %w)", lerr, repErr)
+			}
+			releaseOp()
+			zzIf(removeWorktree && repRes.Landed && strings.TrimSpace(task.RippleID) != "", func() { h.completeRippleMemberAfterWorktreeRemoval(task.ID, task.RippleID) })
+			if latest, ok, gerr := h.store.GetBotTask(task.ID); gerr == nil && ok {
+				task = latest
+			}
+			h.hydrateTaskLiveState(&task)
+			h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
+			return repRes, nil
+		}
 		zzIf(stateUpd.CheckpointRef != "" && stateUpd.CheckpointRef != task.CheckpointRef, func() { _ = h.store.UpdateBotTaskCheckpoint(task.ID, stateUpd.CheckpointRef) })
 		if lerr != nil {
 			return res, lerr
@@ -1493,7 +1551,20 @@ func (h *Hub) landTaskToTargetOpts(ctx context.Context, taskID string, removeWor
 		zzIf(res.Landed, func() { h.triggerBestEffortProjectPush("", task.DeviceID, task.WorkspaceID, task.Workdir) })
 		return res, nil
 	}
-	if info, statErr := os.Stat(task.WorktreePath); statErr != nil || !info.IsDir() {
+	if info, statErr := os.Stat(task.WorktreePath); task.WorktreePath == "" || statErr != nil || !info.IsDir() {
+		if repRes, repErr := h.landTaskFromSyncedReplica(ctx, &task, removeWorktree, targetDir, commitMessage, landToMain); repErr == nil || (errors.Is(repErr, ErrLandConflict) && repRes != nil) {
+			if repErr != nil {
+				return repRes, repErr
+			}
+			releaseOp()
+			zzIf(removeWorktree && repRes.Landed && strings.TrimSpace(task.RippleID) != "", func() { h.completeRippleMemberAfterWorktreeRemoval(task.ID, task.RippleID) })
+			if latest, ok, gerr := h.store.GetBotTask(task.ID); gerr == nil && ok {
+				task = latest
+			}
+			h.hydrateTaskLiveState(&task)
+			h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
+			return repRes, nil
+		}
 		return nil, fmt.Errorf("isolated worktree directory %q is missing", task.WorktreePath)
 	}
 	wtRepo, ok := gitRepoTopLevel(ctx, task.WorktreePath)
