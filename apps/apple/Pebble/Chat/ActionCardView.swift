@@ -93,7 +93,16 @@ struct ActionCardView: View {
     private var displayDescription: String? { sysCardCopy.description }
     private func eyebrowText(badge: String?) -> String? {
         let alias = (card.taskAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let origin = !alias.isEmpty ? "@\(alias)" : (card.taskTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let taskField = fields.first(where: { $0.label.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("Task") == .orderedSame })
+        var origin = ""
+        if !alias.isEmpty {
+            let atAlias = "@\(alias)"
+            if taskField == nil || taskField!.value.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(atAlias) != .orderedSame {
+                origin = atAlias
+            }
+        } else if taskField == nil {
+            origin = (card.taskTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         let parts = [origin.isEmpty ? nil : origin, badge].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -270,7 +279,7 @@ struct ActionCardView: View {
                            positive: card.status == "confirmed"))
                 VStack(alignment: .leading, spacing: 4) {
                     if (isTakeoverProgress || isVaultSaveProposal), let eyebrow = cardEyebrow {
-                        Text(eyebrow).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute)
+                        Text(eyebrow).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).lineLimit(1).truncationMode(.tail)
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Circle().fill(resolvedStatus.positive ? p.sageInk : p.mute).frame(width: 6, height: 6).accessibilityHidden(true)
@@ -291,7 +300,7 @@ struct ActionCardView: View {
                             } else if isVaultSaveProposal {
                                 Image(systemName: "lock.shield.fill").font(AppFont.font(.caption)).foregroundStyle(isWarn ? p.busyInk : p.mute).accessibilityHidden(true)
                             }
-                            Text(eyebrow).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(isWarn ? p.busyInk : p.mute)
+                            Text(eyebrow).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(isWarn ? p.busyInk : p.mute).lineLimit(1).truncationMode(.tail)
                         }
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -324,10 +333,15 @@ struct ActionCardView: View {
                             VStack(spacing: 4) {
                                 ForEach(fields.indices, id: \.self) { idx in
                                     let field = fields[idx]
-                                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                        Text(resolvedFieldLabel(field.label)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                                    let isTaskField = field.label.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("Task") == .orderedSame
+                                    HStack(alignment: .top, spacing: 12) {
+                                        Text(resolvedFieldLabel(field.label)).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                                         Spacer(minLength: 8)
-                                        Text(resolvedFieldValue(field)).font(field.mono == true ? AppFont.font(.caption, design: .monospaced) : AppFont.font(.caption)).foregroundStyle(field.mono == true ? p.text : p.text2).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+                                        if isTaskField {
+                                            Text(resolvedFieldValue(field)).font(field.mono == true ? AppFont.font(.caption, design: .monospaced) : AppFont.font(.caption)).foregroundStyle(field.mono == true ? p.text : p.text2).multilineTextAlignment(.trailing).lineLimit(2).truncationMode(.tail)
+                                        } else {
+                                            Text(resolvedFieldValue(field)).font(field.mono == true ? AppFont.font(.caption, design: .monospaced) : AppFont.font(.caption)).foregroundStyle(field.mono == true ? p.text : p.text2).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+                                        }
                                     }
                                 }
                             }.padding(.vertical, 6)

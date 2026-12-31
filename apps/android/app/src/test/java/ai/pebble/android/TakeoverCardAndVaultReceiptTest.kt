@@ -11,6 +11,7 @@ import ai.pebble.android.data.TakeoverRequest
 import ai.pebble.android.data.TaskPlacementView
 import ai.pebble.android.i18n.L
 import ai.pebble.android.ui.chat.isVaultSaveCardCode
+import ai.pebble.android.ui.chat.resolveCardEyebrow
 import ai.pebble.android.ui.chat.resolveTakeoverActionBotId
 import ai.pebble.android.ui.chat.resolveTakeoverActionDesktopTarget
 import ai.pebble.android.ui.chat.resolveTakeoverCardDeviceName
@@ -358,5 +359,46 @@ class TakeoverCardAndVaultReceiptTest {
                 localizedBadge = "Takeover",
             ),
         )
+    }
+
+    @Test
+    fun stallCardEyebrowDeduplicatesTaskTitleAndProgressLabelIsNonMisleading() {
+        val stalled = ChatCard(
+            id = "c_stall",
+            kind = "confirm",
+            code = "task_stalled",
+            badge = "May be stalled",
+            title = "Sub-bot has no new progress",
+            taskTitle = "Long task title that should only appear once",
+            fields = listOf(
+                ChatCardField(label = "Task", value = "Long task title that should only appear once"),
+                ChatCardField(label = "Silent", value = "11m"),
+                ChatCardField(label = "Summary", value = "Waiting for sub-agent"),
+            ),
+            status = "pending",
+        )
+        assertEquals("May be stalled", resolveCardEyebrow(stalled, "May be stalled"))
+        assertEquals("@builder · May be stalled", resolveCardEyebrow(stalled.copy(taskAlias = "builder"), "May be stalled"))
+        assertEquals(
+            "May be stalled",
+            resolveCardEyebrow(
+                stalled.copy(taskAlias = "builder", fields = listOf(ChatCardField(label = "Task", value = "@builder"))),
+                "May be stalled",
+            ),
+        )
+        assertEquals(
+            "Browser Checkout · Takeover",
+            resolveCardEyebrow(
+                stalled.copy(taskTitle = "Browser Checkout", fields = listOf(ChatCardField(label = "Device", value = "mac"))),
+                "Takeover",
+            ),
+        )
+
+        L.lang = "en"
+        assertEquals("Recent progress", L.t("cardFieldProgress"))
+        L.lang = "zh-CN"
+        assertEquals("最近进展", L.t("cardFieldProgress"))
+        L.lang = "zh-TW"
+        assertEquals("最近進展", L.t("cardFieldProgress"))
     }
 }

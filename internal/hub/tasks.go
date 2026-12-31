@@ -145,6 +145,8 @@ type activeTaskRun struct {
 	phase                         string
 	openToolCount                 int
 	activeTool                    string
+	subagentDelegatedAt           time.Time
+	subagentTool                  string
 	reconnecting                  bool
 	currentAction                 string
 	stalledAt                     time.Time
@@ -4325,6 +4327,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	}
 	h.recordTaskHop(bot.ID, task.ID, hop)
 	defer h.clearTaskHop(bot.ID, task.ID)
+	if run := h.lookupTaskRun(task.ID); run != nil {
+		run.resetTurnDelegationState()
+	}
 	placementRec, hasPlacement := h.getTaskPlacementRecord(task.ID)
 	isRemoteBrain, role := isRemoteBrainPlacement(task, placementRec, hasPlacement), strings.TrimSpace(req.MCPRole)
 	isComputerUse, canApprove, scopedDeviceID := strings.EqualFold(role, "computer_use") || task.Kind == state.TaskKindDesktop, false, strings.TrimSpace(task.DeviceID)

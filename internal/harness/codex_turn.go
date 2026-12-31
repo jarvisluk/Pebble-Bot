@@ -344,6 +344,20 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 					if tools = append(tools, name); opts.OnToolUse != nil {
 						opts.OnToolUse(name)
 					}
+				case "collabAgentToolCall", "collab_agent_tool_call", "subagent":
+					name := NormalizeToolDisplayName(pld.Item.Tool)
+					if name == "" {
+						name = "subagent"
+					}
+					timing.onToolStartNamed(itemID, name)
+					steerTracker.onAgentActivity("", opts.OnSteerConsumed)
+					if itemID != "" {
+						openTools[itemID] = true
+					}
+					textTracker.markBoundary()
+					if tools = append(tools, name); opts.OnToolUse != nil {
+						opts.OnToolUse(name)
+					}
 				}
 			}
 		case "item/commandExecution/outputDelta", "item/fileChange/outputDelta":
@@ -369,7 +383,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 						textTracker.markBoundary()
 					}
 					steerTracker.markStepBoundary()
-				case "commandExecution", "fileChange", "mcpToolCall":
+				case "commandExecution", "fileChange", "mcpToolCall", "collabAgentToolCall", "collab_agent_tool_call", "subagent":
 					itemID := strings.TrimSpace(pld.Item.ID)
 					delete(openTools, itemID)
 					timing.onToolEnd(itemID)
@@ -902,17 +916,19 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 							if evt.Item.ID != "" {
 								if !seenToolIDs[evt.Item.ID] {
 									seenToolIDs[evt.Item.ID] = true
-									timing.onToolStart(evt.Item.ID)
+									timing.onToolStartNamed(evt.Item.ID, "shell")
 									if tools = append(tools, "shell"); opts.OnToolUse != nil {
 										opts.OnToolUse("shell")
 									}
+								} else if evt.Type == "item.updated" {
+									timing.onToolUpdate("shell")
 								}
 								if evt.Type == "item.completed" {
 									timing.onToolEnd(evt.Item.ID)
 								}
 								break
 							}
-							timing.onToolStart("")
+							timing.onToolStartNamed("", "shell")
 							if evt.Type == "item.completed" {
 								timing.onToolEnd("")
 							}
@@ -923,42 +939,50 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 							if evt.Item.ID != "" {
 								if !seenToolIDs[evt.Item.ID] {
 									seenToolIDs[evt.Item.ID] = true
-									timing.onToolStart(evt.Item.ID)
+									timing.onToolStartNamed(evt.Item.ID, "file_change")
 									if tools = append(tools, "file_change"); opts.OnToolUse != nil {
 										opts.OnToolUse("file_change")
 									}
+								} else if evt.Type == "item.updated" {
+									timing.onToolUpdate("file_change")
 								}
 								if evt.Type == "item.completed" {
 									timing.onToolEnd(evt.Item.ID)
 								}
 								break
 							}
-							timing.onToolStart("")
+							timing.onToolStartNamed("", "file_change")
 							if evt.Type == "item.completed" {
 								timing.onToolEnd("")
 							}
 							if tools = append(tools, "file_change"); opts.OnToolUse != nil {
 								opts.OnToolUse("file_change")
 							}
-						case "mcp_tool_call":
+						case "mcp_tool_call", "collab_agent_tool_call", "collabAgentToolCall", "subagent":
 							name := NormalizeToolDisplayName(evt.Item.Tool)
 							if name == "" {
-								name = "mcp"
+								if evt.Item.Type == "mcp_tool_call" {
+									name = "mcp"
+								} else {
+									name = "subagent"
+								}
 							}
 							if evt.Item.ID != "" {
 								if !seenToolIDs[evt.Item.ID] {
 									seenToolIDs[evt.Item.ID] = true
-									timing.onToolStart(evt.Item.ID)
+									timing.onToolStartNamed(evt.Item.ID, name)
 									if tools = append(tools, name); opts.OnToolUse != nil {
 										opts.OnToolUse(name)
 									}
+								} else if evt.Type == "item.updated" {
+									timing.onToolUpdate(name)
 								}
 								if evt.Type == "item.completed" {
 									timing.onToolEnd(evt.Item.ID)
 								}
 								break
 							}
-							timing.onToolStart("")
+							timing.onToolStartNamed("", name)
 							if evt.Type == "item.completed" {
 								timing.onToolEnd("")
 							}

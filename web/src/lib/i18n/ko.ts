@@ -214,7 +214,7 @@ export const ko: Record<string, string> = {
   cardFieldApp: '앱',
   cardFieldDevice: '기기',
   cardFieldLastAction: '최근 작업',
-  cardFieldProgress: '중단 전 진행',
+  cardFieldProgress: '최근 진행',
   cardFieldProject: '프로젝트',
   cardFieldReason: '사유',
   cardFieldRule: '규칙',

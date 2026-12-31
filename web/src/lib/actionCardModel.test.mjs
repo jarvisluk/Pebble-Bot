@@ -7,6 +7,7 @@ import {
   isVaultOverwriteCard,
   isVaultSaveCard,
   resolveCardActionLabel,
+  resolveCardEyebrow,
   resolveSystemCardCopy,
   resolveSystemFieldLabel,
   resolveSystemFieldValue,
@@ -346,4 +347,65 @@ test('vault_save_proposal and vault_save_overwrite cards localize copy, fields, 
   const actionCardSrc = readFileSync(new URL('../components/ActionCard.tsx', import.meta.url), 'utf8');
   assert.ok(actionCardSrc.includes('cardVaultOverwriteWarning'), 'ActionCard must render overwrite warning banner');
   assert.ok(actionCardSrc.includes('ac-vault-terminal'), 'ActionCard must render vault terminal state');
+});
+
+test('task_stalled and recovery cards deduplicate Task title in eyebrow and use Recent progress wording', () => {
+  const tEn = (k) => translate('en', k);
+  const tZhCN = (k) => translate('zh-CN', k);
+  const tZhTW = (k) => translate('zh-TW', k);
+
+  const stalledCard = {
+    id: 'card_stall_1',
+    kind: 'confirm',
+    code: 'task_stalled',
+    badge: 'May be stalled',
+    title: 'Sub-bot has no new progress',
+    taskTitle: 'Very long sub-task title that should not be repeated twice in the card',
+    fields: [
+      { label: 'Task', value: 'Very long sub-task title that should not be repeated twice in the card' },
+      { label: 'Silent', value: '11m' },
+      { label: 'Last action', value: 'Sub-agent' },
+      { label: 'Summary', value: 'Waiting for sub-agent' },
+    ],
+    status: 'pending',
+  };
+
+  // When a Task field is present without a taskAlias, eyebrow MUST omit taskTitle to avoid duplication.
+  assert.equal(resolveCardEyebrow(stalledCard, resolveSystemCardCopy(stalledCard, tZhCN).badge), '疑似卡住');
+  assert.equal(resolveCardEyebrow(stalledCard, resolveSystemCardCopy(stalledCard, tEn).badge), 'May be stalled');
+
+  // When a short Ripple @alias is set and differs from Task value, eyebrow keeps "@alias · badge".
+  assert.equal(
+    resolveCardEyebrow({ ...stalledCard, taskAlias: 'builder' }, resolveSystemCardCopy(stalledCard, tZhCN).badge),
+    '@builder · 疑似卡住',
+  );
+  // If Task value itself is already "@builder", do not duplicate it in eyebrow.
+  assert.equal(
+    resolveCardEyebrow(
+      { ...stalledCard, taskAlias: 'builder', fields: [{ label: 'Task', value: '@builder' }] },
+      resolveSystemCardCopy(stalledCard, tZhCN).badge,
+    ),
+    '疑似卡住',
+  );
+
+  // Cards without a Task field retain taskTitle in eyebrow.
+  assert.equal(
+    resolveCardEyebrow({ taskTitle: 'Browser Checkout', fields: [{ label: 'Device', value: 'mac' }] }, 'Takeover'),
+    'Browser Checkout · Takeover',
+  );
+
+  // Summary/Progress field label MUST say Recent progress / 最近进展 / 最近進展 (never "中断前进度" / "中斷前進度").
+  assert.equal(resolveSystemFieldLabel('task_stalled', 'Summary', tEn), 'Recent progress');
+  assert.equal(resolveSystemFieldLabel('task_stalled', 'Summary', tZhCN), '最近进展');
+  assert.equal(resolveSystemFieldLabel('task_stalled', 'Summary', tZhTW), '最近進展');
+  for (const loc of SUPPORTED_LANGS) {
+    const lbl = translate(loc, 'cardFieldProgress');
+    assert.ok(lbl.trim().length > 0 && lbl !== 'cardFieldProgress', `cardFieldProgress missing in ${loc}`);
+    assert.equal(lbl.includes('中断前'), false, `cardFieldProgress in ${loc} must not say 中断前`);
+    assert.equal(lbl.includes('中斷前'), false, `cardFieldProgress in ${loc} must not say 中斷前`);
+  }
+
+  const cardsCss = readFileSync(new URL('../styles/features/cards.css', import.meta.url), 'utf8');
+  assert.ok(cardsCss.includes('.ac-eyebrow-txt') && cardsCss.includes('text-overflow: ellipsis'), 'cards.css must truncate long eyebrow text');
+  assert.ok(cardsCss.includes('.ac-field-val.is-clamp') && cardsCss.includes('-webkit-line-clamp: 2'), 'cards.css must clamp long Task field values');
 });

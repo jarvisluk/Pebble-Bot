@@ -214,7 +214,7 @@ export const en: Record<string, string> = {
   cardFieldApp: 'App',
   cardFieldDevice: 'Device',
   cardFieldLastAction: 'Last action',
-  cardFieldProgress: 'Progress',
+  cardFieldProgress: 'Recent progress',
   cardFieldProject: 'Project',
   cardFieldReason: 'Reason',
   cardFieldRule: 'Rule',

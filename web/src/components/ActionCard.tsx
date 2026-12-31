@@ -7,6 +7,7 @@ import {
   formatVaultAutoReuseText,
   isVaultAutoReusedReceipt,
   resolveCardActionLabel,
+  resolveCardEyebrow,
   resolveSystemCardCopy,
   resolveSystemFieldLabel,
   resolveSystemFieldValue,
@@ -90,7 +91,7 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
   const displayTitle = sysCopy.title;
   const displayDesc = sysCopy.description;
   const taskOrigin = card.taskAlias?.trim() ? `@${card.taskAlias.trim()}` : (card.taskTitle?.trim() || '');
-  const eyebrow = [taskOrigin, explicitBadge].filter(Boolean).join(' · ');
+  const eyebrow = resolveCardEyebrow(card, explicitBadge);
 
   const handleAction = async (act: ChatCardAction) => {
     if (isTerminal) return;
@@ -222,7 +223,7 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
               <path d="M12 13v3" />
             </svg>
           ) : null}
-          <span>{eyebrow}</span>
+          <span className="ac-eyebrow-txt" title={eyebrow}>{eyebrow}</span>
         </div>
       ) : null}
 
@@ -251,12 +252,21 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
 
       {fields.length > 0 ? (
         <dl className="ac-fields">
-          {fields.map((field, idx) => (
-            <div key={`${field.label}-${idx}`} className="ac-field-row">
-              <dt className="ac-field-lbl">{resolveSystemFieldLabel(card.code, field.label, t)}</dt>
-              <dd className={`ac-field-val${field.mono ? ' mono' : ''}`}>{resolveSystemFieldValue(card.code, field.label, field.value, t)}</dd>
-            </div>
-          ))}
+          {fields.map((field, idx) => {
+            const val = resolveSystemFieldValue(card.code, field.label, field.value, t);
+            const isTaskField = field.label.trim().toLowerCase() === 'task';
+            return (
+              <div key={`${field.label}-${idx}`} className="ac-field-row">
+                <dt className="ac-field-lbl">{resolveSystemFieldLabel(card.code, field.label, t)}</dt>
+                <dd
+                  className={`ac-field-val${field.mono ? ' mono' : ''}${isTaskField ? ' is-clamp' : ''}`}
+                  title={isTaskField ? val : undefined}
+                >
+                  {val}
+                </dd>
+              </div>
+            );
+          })}
         </dl>
       ) : null}
 

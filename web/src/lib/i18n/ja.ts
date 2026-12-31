@@ -214,7 +214,7 @@ export const ja: Record<string, string> = {
   cardFieldApp: 'アプリ',
   cardFieldDevice: 'デバイス',
   cardFieldLastAction: '最後の操作',
-  cardFieldProgress: '中断前の進捗',
+  cardFieldProgress: '最近の進捗',
   cardFieldProject: 'プロジェクト',
   cardFieldReason: '理由',
   cardFieldRule: 'ルール',
