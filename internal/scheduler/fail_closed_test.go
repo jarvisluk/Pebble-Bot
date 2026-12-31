@@ -20,11 +20,12 @@ import (
 
 func TestUnknownSchemeConfigErrorVetoesWithoutAccumulatingOffline(t *testing.T) {
 	t.Parallel()
-	h := newTestFailoverHub(t, "standby", 60)
-	h.Config().Sync.Priority = 20
-	h.Config().Sync.Peers = []config.SyncPeerConfig{
-		{ID: "predator", URL: "pebble://future-v2/12D3KooWTest@10.0.0.1:43237", Priority: 10},
-	}
+	h := newTestFailoverHub(t, "standby", 60, func(cfg *config.HubConfig) {
+		cfg.Sync.Priority = 20
+		cfg.Sync.Peers = []config.SyncPeerConfig{
+			{ID: "predator", URL: "pebble://future-v2/12D3KooWTest@10.0.0.1:43237", Priority: 10},
+		}
+	})
 	s := New(h)
 	now := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
 	s.nowFn = func() time.Time { return now }
@@ -68,9 +69,10 @@ func TestNewerHigherPriorityVersionConfigVetoes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			h := newTestFailoverHub(t, "standby", 1)
-			h.Config().Sync.Priority = 20
-			h.Config().Sync.Peers = []config.SyncPeerConfig{tc.peer}
+			h := newTestFailoverHub(t, "standby", 1, func(cfg *config.HubConfig) {
+				cfg.Sync.Priority = 20
+				cfg.Sync.Peers = []config.SyncPeerConfig{tc.peer}
+			})
 			s := New(h)
 			now := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
 			s.nowFn = func() time.Time { return now }
@@ -146,9 +148,10 @@ func TestTransportAliveHandshakeFailureBlocksTakeover(t *testing.T) {
 				t.Fatalf("expected detail containing %q, got %q", tc.wantSub, res.detail)
 			}
 
-			h := newTestFailoverHub(t, "standby", 1)
-			h.Config().Sync.Priority = 20
-			h.Config().Sync.Peers = []config.SyncPeerConfig{{ID: "predator", URL: srv.URL, Priority: 10}}
+			h := newTestFailoverHub(t, "standby", 1, func(cfg *config.HubConfig) {
+				cfg.Sync.Priority = 20
+				cfg.Sync.Peers = []config.SyncPeerConfig{{ID: "predator", URL: srv.URL, Priority: 10}}
+			})
 			s := New(h)
 			now := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
 			s.nowFn = func() time.Time { return now }
