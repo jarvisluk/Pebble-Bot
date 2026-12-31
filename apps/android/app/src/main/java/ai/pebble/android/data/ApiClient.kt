@@ -1303,13 +1303,59 @@ private class TurnChunkAcc(
     val interimText: StringBuilder,
     var interimOrder: Long,
     var segments: ArrayList<JsonElement>?,
+    var textOffset: Int?,
+    var textEndOffset: Int?,
+    var interimOffset: Int?,
+    var interimEndOffset: Int?,
 ) {
+    fun canCoalesce(obj: JsonObject): Boolean {
+        val curChunk = obj.strField("chunk")
+        val curInterim = obj.strField("interimText")
+        val curTextOff = obj.optNonNegIntField("textOffset")
+        val curInterimOff = obj.optNonNegIntField("interimOffset")
+        if (curChunk.isNotEmpty()) {
+            if ((textOffset == null) != (curTextOff == null)) return false
+            val curTextEnd = textEndOffset
+            if (curTextOff != null && curTextEnd != null && curTextOff > curTextEnd) return false
+        }
+        if (curInterim.isEmpty() && curChunk.isNotEmpty() && (interimKind.isEmpty() || interimKind == "prose")) {
+            if ((interimOffset == null) != (curInterimOff == null)) return false
+            val curIntEnd = interimEndOffset
+            if (curInterimOff != null && curIntEnd != null && curInterimOff > curIntEnd) return false
+            val curTextEnd = textEndOffset
+            if (curTextOff != null && curTextEnd != null && curInterimOff != null && curIntEnd != null) {
+                val textOverlap = (curTextEnd - curTextOff).coerceIn(0, curChunk.length)
+                val interimOverlap = (curIntEnd - curInterimOff).coerceIn(0, curChunk.length)
+                if (textOverlap != interimOverlap) return false
+            }
+        }
+        return true
+    }
+
     fun append(obj: JsonObject) {
         val curChunk = obj.strField("chunk")
+        val curTextOff = obj.optNonNegIntField("textOffset")
+        val curInterimOff = obj.optNonNegIntField("interimOffset")
         if (curChunk.isNotEmpty()) {
-            chunk.append(curChunk)
-            if (chunk.length > MAX_LIVE_TEXT_CHARS) {
-                chunk.delete(0, chunk.length - MAX_LIVE_TEXT_CHARS)
+            val tOff = textOffset
+            val tEnd = textEndOffset
+            if (tOff != null && tEnd != null && curTextOff != null) {
+                val incomingEnd = curTextOff + curChunk.length
+                if (incomingEnd > tEnd) {
+                    val overlap = (tEnd - curTextOff).coerceIn(0, curChunk.length)
+                    chunk.append(curChunk, overlap, curChunk.length)
+                    textEndOffset = incomingEnd
+                    if (chunk.length > MAX_LIVE_TEXT_CHARS) {
+                        val drop = chunk.length - MAX_LIVE_TEXT_CHARS
+                        chunk.delete(0, drop)
+                        textOffset = tOff + drop
+                    }
+                }
+            } else {
+                chunk.append(curChunk)
+                if (chunk.length > MAX_LIVE_TEXT_CHARS) {
+                    chunk.delete(0, chunk.length - MAX_LIVE_TEXT_CHARS)
+                }
             }
         }
         val curKind = obj.strField("interimKind")
@@ -1319,11 +1365,36 @@ private class TurnChunkAcc(
             curInterim.isNotEmpty() -> {
                 interimText.setLength(0)
                 interimText.append(curInterim)
+                interimOffset = curInterimOff
+                interimEndOffset = curInterimOff?.let { maxOf(it, curInterim.length) }
             }
             interimText.isNotEmpty() && interimKind == "prose" && curChunk.isNotEmpty() -> {
-                interimText.append(curChunk)
-                if (interimText.length > MAX_LIVE_TEXT_CHARS) {
-                    interimText.delete(0, interimText.length - MAX_LIVE_TEXT_CHARS)
+                val iOff = interimOffset
+                val iEnd = interimEndOffset
+                if (iOff != null && iEnd != null && curInterimOff != null) {
+                    val incomingEnd = curInterimOff + curChunk.length
+                    if (incomingEnd > iEnd) {
+                        val overlap = (iEnd - curInterimOff).coerceIn(0, curChunk.length)
+                        interimText.append(curChunk, overlap, curChunk.length)
+                        interimEndOffset = incomingEnd
+                        if (interimText.length > MAX_LIVE_TEXT_CHARS) {
+                            val drop = interimText.length - MAX_LIVE_TEXT_CHARS
+                            interimText.delete(0, drop)
+                            interimOffset = iOff + drop
+                        }
+                    }
+                } else {
+                    interimText.append(curChunk)
+                    if (interimText.length > MAX_LIVE_TEXT_CHARS) {
+                        interimText.delete(0, interimText.length - MAX_LIVE_TEXT_CHARS)
+                    }
+                }
+            }
+            curChunk.isNotEmpty() && (interimKind.isEmpty() || interimKind == "prose") -> {
+                val iEnd = interimEndOffset
+                if (interimOffset != null && iEnd != null && curInterimOff != null) {
+                    val incomingEnd = curInterimOff + curChunk.length
+                    if (incomingEnd > iEnd) interimEndOffset = incomingEnd
                 }
             }
         }
@@ -1332,7 +1403,7 @@ private class TurnChunkAcc(
         val curOrder = obj.numField("interimOrder", 0L)
         if (curOrder > interimOrder) interimOrder = curOrder
         for ((k, v) in obj) {
-            if (k == "sessionId" || k == "interimKind" || k == "interimText" || k == "interimOrder" || k == "chunk" || k == "segments") continue
+            if (k == "sessionId" || k == "interimKind" || k == "interimText" || k == "interimOrder" || k == "chunk" || k == "segments" || k == "textOffset" || k == "interimOffset") continue
             fields[k] = v
         }
         val curSegs = obj["segments"] as? JsonArray
@@ -1351,6 +1422,8 @@ private class TurnChunkAcc(
         if (interimKind.isNotEmpty()) fields["interimKind"] = JsonPrimitive(interimKind)
         if (interimText.isNotEmpty()) fields["interimText"] = JsonPrimitive(interimText.toString())
         if (interimOrder > 0L) fields["interimOrder"] = JsonPrimitive(interimOrder)
+        textOffset?.let { fields["textOffset"] = JsonPrimitive(it) } ?: fields.remove("textOffset")
+        interimOffset?.let { fields["interimOffset"] = JsonPrimitive(it) } ?: fields.remove("interimOffset")
         segments?.let { fields["segments"] = JsonArray(it) }
         return JsonObject(fields)
     }
@@ -1389,17 +1462,18 @@ internal fun coalesceChunkBatch(batch: List<Pair<String, JsonObject>>): List<Pai
             val segSeq = obj.numField("segmentSeq", 0L)
             val prevIdx = if (botId.isNotEmpty() && turnId.isNotEmpty()) lastTurnIdxByBot[botId] else null
             val existingAcc = if (prevIdx != null) turnAccs?.get(prevIdx) else null
-            if (existingAcc != null && existingAcc.turnId == turnId && existingAcc.segSeq == segSeq) {
+            if (existingAcc != null && existingAcc.turnId == turnId && existingAcc.segSeq == segSeq && existingAcc.canCoalesce(obj)) {
                 existingAcc.append(obj)
             } else if (prevIdx != null && existingAcc == null) {
                 val prevObj = out[prevIdx].second
                 if (prevObj.strField("turnId") == turnId && prevObj.numField("segmentSeq", 0L) == segSeq) {
-                    val accMap = turnAccs ?: HashMap<Int, TurnChunkAcc>().also { turnAccs = it }
-                    val fields = LinkedHashMap<String, JsonElement>(prevObj.size + obj.size)
-                    fields.putAll(prevObj)
                     val prevChunk = prevObj.strField("chunk")
                     val prevInterim = prevObj.strField("interimText")
+                    val prevTextOff = prevObj.optNonNegIntField("textOffset")
+                    val prevInterimOff = prevObj.optNonNegIntField("interimOffset")
                     val prevSegs = prevObj["segments"] as? JsonArray
+                    val fields = LinkedHashMap<String, JsonElement>(prevObj.size + obj.size)
+                    fields.putAll(prevObj)
                     val acc = TurnChunkAcc(
                         turnId = turnId,
                         segSeq = segSeq,
@@ -1410,9 +1484,21 @@ internal fun coalesceChunkBatch(batch: List<Pair<String, JsonObject>>): List<Pai
                         interimText = StringBuilder(prevInterim.length + 64).append(prevInterim),
                         interimOrder = prevObj.numField("interimOrder", 0L),
                         segments = prevSegs?.let { ArrayList(it) },
+                        textOffset = prevTextOff,
+                        textEndOffset = prevTextOff?.let { it + prevChunk.length },
+                        interimOffset = prevInterimOff,
+                        interimEndOffset = prevInterimOff?.let {
+                            if (prevInterim.isNotEmpty()) maxOf(it, prevInterim.length) else it + prevChunk.length
+                        },
                     )
-                    acc.append(obj)
-                    accMap[prevIdx] = acc
+                    if (acc.canCoalesce(obj)) {
+                        val accMap = turnAccs ?: HashMap<Int, TurnChunkAcc>().also { turnAccs = it }
+                        acc.append(obj)
+                        accMap[prevIdx] = acc
+                    } else {
+                        if (botId.isNotEmpty() && turnId.isNotEmpty()) lastTurnIdxByBot[botId] = out.size
+                        out.add(ev to obj)
+                    }
                 } else {
                     if (botId.isNotEmpty() && turnId.isNotEmpty()) lastTurnIdxByBot[botId] = out.size
                     out.add(ev to obj)
@@ -1479,6 +1565,13 @@ internal fun coalesceSseEventBatch(batch: List<Pair<String, JsonObject>>): List<
     flushChunkRun(batch.size)
     return out
 }
+private data class QueuedSseFrame(
+    val event: String,
+    val payload: JsonObject,
+    val epoch: String,
+    val seq: Long,
+)
+
 class EventStream {
     private val lock = Any(); private var job: Job? = null; private var activeCall: Call? = null; private var storedBase: String = ""; private var storedCursor = SseCursorTracker(); @Volatile private var streamGen: Long = 0L
     private fun cursorForBase(base: String): SseCursorTracker = synchronized(lock) { if (storedBase != base) { storedBase = base; storedCursor = SseCursorTracker() }; storedCursor }
@@ -1495,14 +1588,101 @@ class EventStream {
     @OptIn(ExperimentalCoroutinesApi::class) fun start(scope: CoroutineScope, base: String, token: String, clientId: String = "", onStatus: (Boolean) -> Unit, onUnauthorized: (HubException?) -> Unit, onResyncNeeded: () -> Unit = {}, onConsecutiveFailure: (Int) -> Unit = {}, onEvent: (String, JsonObject) -> Unit) {
         stop(); if (base.isBlank()) return; val myGen = synchronized(lock) { ++streamGen }; val cursor = cursorForBase(base)
         val newJob = scope.launch(Dispatchers.IO) {
-            val eventQueue = Channel<Pair<String, JsonObject>>(capacity = 512)
+            val eventQueue = Channel<QueuedSseFrame>(capacity = 512)
             val dispatchJob = launch(Dispatchers.Default) {
-                val pendingChunks = ArrayList<Pair<String, JsonObject>>(24); var flushDeadlineNs = 0L
-                suspend fun flushPendingChunks() { if (pendingChunks.isEmpty()) return; val coalesced = coalesceChunkBatch(pendingChunks); pendingChunks.clear(); flushDeadlineNs = 0L; if (streamGen != myGen || coalesced.isEmpty()) return; withContext(Dispatchers.Main) { if (streamGen != myGen) return@withContext; Snapshot.withMutableSnapshot { for ((ev, obj) in coalesced) { onEvent(ev, obj) } } } }
+                val pendingChunks = ArrayList<QueuedSseFrame>(24); var flushDeadlineNs = 0L
+                suspend fun dispatchFrames(frames: List<QueuedSseFrame>, isChunkOnly: Boolean) {
+                    if (frames.isEmpty()) return
+                    val fresh = ArrayList<QueuedSseFrame>(frames.size)
+                    for (i in frames.indices) {
+                        val f = frames[i]
+                        if (f.event == "resync_required" || !cursor.isStaleBelowBootstrap(f.epoch, f.seq)) {
+                            fresh.add(f)
+                        }
+                    }
+                    if (fresh.isEmpty() || streamGen != myGen) return
+                    var allSequenced = true
+                    var sharedEpoch: String? = null
+                    var maxSeq = 0L
+                    for (i in fresh.indices) {
+                        val f = fresh[i]
+                        if (f.event == "resync_required" || f.seq <= 0L) {
+                            allSequenced = false
+                            break
+                        }
+                        if (sharedEpoch == null) {
+                            sharedEpoch = f.epoch
+                        } else if (sharedEpoch != f.epoch) {
+                            allSequenced = false
+                            break
+                        }
+                        if (f.seq > maxSeq) maxSeq = f.seq
+                    }
+                    val pairs = ArrayList<Pair<String, JsonObject>>(fresh.size)
+                    for (i in fresh.indices) {
+                        val f = fresh[i]
+                        pairs.add(f.event to f.payload)
+                    }
+                    val coalesced = if (isChunkOnly) coalesceChunkBatch(pairs) else coalesceSseEventBatch(pairs)
+                    if (streamGen != myGen || coalesced.isEmpty()) return
+                    withContext(Dispatchers.Main) {
+                        if (streamGen != myGen) return@withContext
+                        if (allSequenced && maxSeq > 0L && cursor.isStaleBelowBootstrap(sharedEpoch.orEmpty(), maxSeq)) {
+                            return@withContext
+                        }
+                        Snapshot.withMutableSnapshot {
+                            for ((ev, obj) in coalesced) {
+                                onEvent(ev, obj)
+                            }
+                        }
+                    }
+                }
+                suspend fun flushPendingChunks() {
+                    if (pendingChunks.isEmpty()) return
+                    val batch = ArrayList(pendingChunks)
+                    pendingChunks.clear()
+                    flushDeadlineNs = 0L
+                    dispatchFrames(batch, isChunkOnly = true)
+                }
                 while (isActive && streamGen == myGen) {
-                    val next = if (pendingChunks.isEmpty()) { eventQueue.receiveCatching().getOrNull() ?: break } else { val remainingMs = ((flushDeadlineNs - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L); var timedOut = false; val received = select<ChannelResult<Pair<String, JsonObject>>?> { eventQueue.onReceiveCatching { it }; onTimeout(remainingMs) { timedOut = true; null } }; if (timedOut) { flushPendingChunks(); continue }; received?.getOrNull() ?: break }
-                    val (ev, obj) = next; if (streamGen != myGen) break
-                    if (ev == "turn_chunk" || ev == "task_chunk") { if (pendingChunks.isEmpty()) { flushDeadlineNs = System.nanoTime() + 50_000_000L }; pendingChunks.add(ev to obj); if (pendingChunks.size >= 24) { flushPendingChunks() } } else { val burst = ArrayList<Pair<String, JsonObject>>(pendingChunks.size + 8); if (pendingChunks.isNotEmpty()) { burst.addAll(pendingChunks); pendingChunks.clear(); flushDeadlineNs = 0L }; burst.add(ev to obj); while (burst.size < 64) { val more = eventQueue.tryReceive().getOrNull() ?: break; burst.add(more) }; val coalesced = coalesceSseEventBatch(burst); if (streamGen != myGen) break; withContext(Dispatchers.Main) { if (streamGen != myGen) return@withContext; Snapshot.withMutableSnapshot { for ((cev, cobj) in coalesced) { onEvent(cev, cobj) } } } }
+                    val next = if (pendingChunks.isEmpty()) {
+                        eventQueue.receiveCatching().getOrNull() ?: break
+                    } else {
+                        val remainingMs = ((flushDeadlineNs - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
+                        var timedOut = false
+                        val received = select<ChannelResult<QueuedSseFrame>?> {
+                            eventQueue.onReceiveCatching { it }
+                            onTimeout(remainingMs) { timedOut = true; null }
+                        }
+                        if (timedOut) {
+                            flushPendingChunks()
+                            continue
+                        }
+                        received?.getOrNull() ?: break
+                    }
+                    if (streamGen != myGen) break
+                    if (next.event == "turn_chunk" || next.event == "task_chunk") {
+                        if (pendingChunks.isEmpty()) {
+                            flushDeadlineNs = System.nanoTime() + 50_000_000L
+                        }
+                        pendingChunks.add(next)
+                        if (pendingChunks.size >= 24) {
+                            flushPendingChunks()
+                        }
+                    } else {
+                        val burst = ArrayList<QueuedSseFrame>(pendingChunks.size + 8)
+                        if (pendingChunks.isNotEmpty()) {
+                            burst.addAll(pendingChunks)
+                            pendingChunks.clear()
+                            flushDeadlineNs = 0L
+                        }
+                        burst.add(next)
+                        while (burst.size < 64) {
+                            val more = eventQueue.tryReceive().getOrNull() ?: break
+                            burst.add(more)
+                        }
+                        dispatchFrames(burst, isChunkOnly = false)
+                    }
                 }
                 flushPendingChunks()
             }
@@ -1527,7 +1707,7 @@ class EventStream {
                                 isStillActive = { isActive && streamGen == myGen },
                                 onReady = { sawReady = true; consecutiveFailures = 0; delayMs = EventStreamReconnectPolicy.INITIAL_DELAY_MS; openedCount += 1; if (streamGen == myGen) { withContext(Dispatchers.Main) { onStatus(true); if (openedCount > 1 && lastEventId.isEmpty()) { onResyncNeeded() } } } },
                                 onResyncNeeded = { if (streamGen == myGen) { withContext(Dispatchers.Main) { onResyncNeeded() } } },
-                                onEvent = { ev, obj -> if (streamGen == myGen) { eventQueue.send(ev to obj) } },
+                                onEvent = { ev, obj, epoch, seq -> if (streamGen == myGen) { eventQueue.send(QueuedSseFrame(ev, obj, epoch, seq)) } },
                             )
                         }
                     } catch (ce: CancellationException) { throw ce } catch (_: Throwable) {} finally { if (call != null) { synchronized(lock) { if (activeCall === call) { activeCall = null } } } }
@@ -1545,7 +1725,7 @@ class EventStream {
         val keep = synchronized(lock) { if (streamGen == myGen) { job = newJob; true } else { false } }
         if (!keep) { newJob.cancel() }
     }
-    private suspend fun readSseLoop(source: BufferedSource, cursor: SseCursorTracker, isStillActive: () -> Boolean, onReady: suspend () -> Unit, onResyncNeeded: suspend () -> Unit, onEvent: suspend (String, JsonObject) -> Unit) {
+    private suspend fun readSseLoop(source: BufferedSource, cursor: SseCursorTracker, isStillActive: () -> Boolean, onReady: suspend () -> Unit, onResyncNeeded: suspend () -> Unit, onEvent: suspend (String, JsonObject, String, Long) -> Unit) {
         var event = "message"; var eventId = ""
         var singleData: String? = null
         val dataBuilder = StringBuilder(256)
@@ -1565,9 +1745,12 @@ class EventStream {
                             val payloadSeq = (obj["seq"] as? JsonPrimitive)?.longOrNull ?: obj["seq"]?.asDisplayString()?.toLongOrNull()
                             val payloadEpoch = if (event == "resync_required") payload["epoch"]?.asDisplayString() else null
                             val payloadLatestSeq = if (event == "resync_required") ((payload["latestSeq"] as? JsonPrimitive)?.longOrNull ?: payload["latestSeq"]?.asDisplayString()?.toLongOrNull()) else null
-                            val needsResync = cursor.observe(event = event, eventId = eventId, payloadSeq = payloadSeq, payloadEpoch = payloadEpoch, payloadLatestSeq = payloadLatestSeq)
-                            onEvent(event, payload)
-                            if (needsResync) { onResyncNeeded() }
+                            val action = cursor.observeEvent(event = event, eventId = eventId, payloadSeq = payloadSeq, payloadEpoch = payloadEpoch, payloadLatestSeq = payloadLatestSeq)
+                            if (action != SseObserveAction.DROP_STALE) {
+                                val resolved = SseCursorTracker.resolveEventCursor(eventId, payloadSeq)
+                                onEvent(event, payload, resolved?.first.orEmpty(), resolved?.second ?: 0L)
+                                if (action == SseObserveAction.DELIVER_AND_RESYNC) { onResyncNeeded() }
+                            }
                         }
                     }
                     event = "message"; eventId = ""; singleData = null; hasMultiData = false; dataBuilder.setLength(0)

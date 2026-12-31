@@ -934,6 +934,7 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
     var activeHandled = false
     val activeBot = boot.activeBotId?.takeIf { it.isNotBlank() && it == activeChat && it in validIds }
     var persistActivePair: Pair<String, Pair<List<ChatMessage>, String>>? = null
+    var convergedIdleBotId: String? = null
     Snapshot.withMutableSnapshot {
         boot.tasksByBot?.forEach { (bid, list) ->
             if (bid in validIds) {
@@ -983,6 +984,9 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
                     messageEtags[activeBot] = etag
                 }
                 if (messageSyncSeq[activeBot] == null) messageSyncSeq[activeBot] = 1
+                if (reconcileLiveTurnWithDurableMessages(activeBot, cur, notifySideEffects = false)) {
+                    convergedIdleBotId = activeBot
+                }
                 activeHandled = true
             } else if (boot.activeMessages != null) {
                 val (protServerIds, protClientIds) = acceptedPendingIds(activeBot)
@@ -1013,7 +1017,17 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
                 val nextHasMoreBefore = if (keptOlderPrefix || boot.activeMessagesDelta == true) (curWin?.hasMoreBefore ?: bootHasMoreBefore) else bootHasMoreBefore
                 messageWindows[activeBot] = MessageWindowState(hasMoreBefore = nextHasMoreBefore, hasMoreAfter = false, loadingOlder = false, loadingNewer = false, loadingAround = false)
                 detachedNewCount.remove(activeBot)
-                if (msgs[activeBot] != reconciledMsgs) setBotMessagesDirect(activeBot, reconciledMsgs)
+                if (msgs[activeBot] != reconciledMsgs) {
+                    val curLivePre = liveTurns[activeBot]
+                    if (curLivePre != null && hasDurableReplyForLiveTurn(reconciledMsgs, curLivePre)) {
+                        val durableAssistant = findDurableAssistantForLiveTurn(reconciledMsgs, curLivePre)
+                        carryOverLiveProseExpandedState(expandedBubbleIds, activeBot, curLivePre, durableAssistant, clearLiveKeys = true)
+                    }
+                    setBotMessagesDirect(activeBot, reconciledMsgs)
+                }
+                if (reconcileLiveTurnWithDurableMessages(activeBot, reconciledMsgs, notifySideEffects = false)) {
+                    convergedIdleBotId = activeBot
+                }
                 val nextPreview = pickLastPreviewMessage(reconciledMsgs)
                 if (nextPreview != null) {
                     if (last[activeBot] != nextPreview) last[activeBot] = nextPreview
@@ -1027,6 +1041,10 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
         }
     }
     persistActivePair?.let { (bid, pair) -> persistBotCacheImmediate(bid, pair.first, pair.second) }
+    convergedIdleBotId?.let { bid ->
+        val steps = botSteps.remove(bid) ?: 0
+        syncBotActivityNotification(bid, completedSteps = steps)
+    }
     val bgClient = api
     if (boot.settings == null) scope.launch { runCatching { bgClient.call<SettingsData>("/api/settings") }.getOrNull()?.let { s -> if (seq == connSeq) Snapshot.withMutableSnapshot { applySettingsFromServer(s) } } }
     if (boot.nodes == null) scope.launch { runCatching { bgClient.call<NodesResp>("/api/nodes") }.getOrNull()?.nodes?.let { if (seq == connSeq) nodes = it } }
@@ -1094,7 +1112,7 @@ private suspend fun PebbleStore.connectEndpoint(profile: ServerProfile, rawAddre
     } catch (err: Throwable) { throw err }
 }
 private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, url: String, tok: String, isStandby: Boolean, data: BotsResp, boot: BootstrapResp?, messageFetchSnapshot: BootstrapMessageFetchSnapshot? = null, nextScope: String?, seq: Int, connectStartedAtMs: Long? = null) {
-        isTailcat = norm.isTailcat || norm.isMesh; isTailscale = norm.isTailscale || isTailscaleHTTPEndpoint(url); baseURL = url; authToken = tok; val client = ApiClient(url, tok); serverInfo = data.server; unsupportedCaps = emptySet(); val list = data.bots.orEmpty(); val prevScope = activeCacheScope; val sameScope = nextScope != null && nextScope == prevScope; val switchingScope = prevScope != null && prevScope != nextScope; val validIds = list.mapTo(HashSet(list.size)) { it.id }
+        isTailcat = norm.isTailcat || norm.isMesh; isTailscale = norm.isTailscale || isTailscaleHTTPEndpoint(url); baseURL = url; authToken = tok; val client = ApiClient(url, tok); serverInfo = data.server; unsupportedCaps = emptySet(); val rawList = data.bots.orEmpty(); val prevScope = activeCacheScope; val sameScope = nextScope != null && nextScope == prevScope; val switchingScope = prevScope != null && prevScope != nextScope; val list = if (sameScope) reconcileBotsAgainstTerminalReplies(rawList, msgs) else rawList; val validIds = list.mapTo(HashSet(list.size)) { it.id }
         Snapshot.withMutableSnapshot {
             bots = list
             if (switchingScope) { composerPredEpochs.clear(); composerPredTrigger.resetAll(); pendingPinnedSync = null; pinnedSyncJob?.cancel(); pinnedSyncJob = null; settings = null; applyLocalBotListLayout(botListLayout.copy(pinnedIds = emptyList()), persist = false) } else { settings?.let { reconcilePinnedBotsFromSettings(it) } }
@@ -1186,10 +1204,6 @@ internal suspend fun PebbleStore.resumeImpl() {
                 activeChat?.takeIf { it.isNotBlank() }?.let { bid ->
                     scope.launch { if (seq == connSeq) runCatching { loadMessagesWithRetry(bid, force = true) } }
                 }
-                if (!online) {
-                    sseGen += 1
-                    startStream(url, tok)
-                }
                 val isLanHttp = isPrivateLANHTTPAddress(url)
                 val cachedBootEtag = if (bots.isNotEmpty()) bootstrapEtag else ""
                 val (d, boot, msgSnapshot) = if (cachedBootEtag.isNotEmpty()) {
@@ -1231,13 +1245,14 @@ internal suspend fun PebbleStore.resumeImpl() {
                     fetchBootstrapOrBots(client, activeCacheScope, fastTimeout = true)
                 }
                 if (seq != connSeq) return
+                boot?.let { stream.seedBootstrapCursor(url, it.eventCursor, it.eventSeq) }
                 val learnedDirect = boot?.directMeshLink.orEmpty().trim()
                 if (learnedDirect.isNotEmpty()) {
                     val addr = normalizeAddress(if (usingStandby) activeCur.standbyAddress.orEmpty().ifBlank { activeCur.address } else activeCur.address).cleanAddress
                     saveDirectMeshHintForProfile(learnedDirect, activeCur, addr, true)
                 }
                 saveMeshEntryHints(boot?.meshEntryLinks, boot?.directMeshLink, activeCur)
-                serverInfo = d.server; val botList = reconcileBotsComposerPredictions(d.bots.orEmpty(), composerPredEpochs); val previewsIncluded = d.botPreviewsIncluded == true; val validIds = botList.mapTo(HashSet(botList.size)) { it.id }; bots = botList; syncUnreadFromBots(botList); syncPresenceImpl(force = true); if (applyBotPreviews(botList)) scheduleBotSnapshotPersist()
+                serverInfo = d.server; val botList = reconcileBotsAgainstTerminalReplies(reconcileBotsComposerPredictions(d.bots.orEmpty(), composerPredEpochs), msgs); val previewsIncluded = d.botPreviewsIncluded == true; val validIds = botList.mapTo(HashSet(botList.size)) { it.id }; bots = botList; syncUnreadFromBots(botList); syncPresenceImpl(force = true); if (applyBotPreviews(botList)) scheduleBotSnapshotPersist()
                 botList.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
                 syncLiveTurnsFromBots(botList); syncBackgroundService(); if (!inForeground) { for (bid in cloneActivity.activeBotIds()) { syncBotActivityNotification(bid, immediate = true) } }; if (!online) { sseGen += 1; invalidateSyncedMessages(); startStream(url, tok) }
                 if (boot != null) {
@@ -1284,6 +1299,7 @@ internal fun PebbleStore.requestResyncSnapshot(url: String, tok: String, seq: In
 internal suspend fun PebbleStore.resyncSnapshotImpl(url: String, tok: String, seq: Int) { if (url.isEmpty() || seq != connSeq) return; if (resyncInFlight) { resyncPending = true; return }; resyncInFlight = true; try { do { resyncPending = false; if (url.isEmpty() || seq != connSeq) break; resyncSnapshotPass(url, tok, seq) } while (resyncPending && seq == connSeq && url.isNotEmpty()) } finally { resyncInFlight = false; resyncPending = false } }
 private suspend fun PebbleStore.resyncSnapshotPass(url: String, tok: String, seq: Int) {
     val client = ApiClient(url, tok); val (d, boot, msgSnapshot) = runCatching { fetchBootstrapOrBots(client, activeCacheScope) }.getOrNull() ?: return; if (seq != connSeq) return
+    boot?.let { stream.seedBootstrapCursor(url, it.eventCursor, it.eventSeq) }
     activeServer?.let { cur ->
         val learnedDirect = boot?.directMeshLink.orEmpty().trim()
         if (learnedDirect.isNotEmpty()) {
@@ -1292,7 +1308,7 @@ private suspend fun PebbleStore.resyncSnapshotPass(url: String, tok: String, seq
         }
         saveMeshEntryHints(boot?.meshEntryLinks, boot?.directMeshLink, cur)
     }
-    serverInfo = d.server; val botList = reconcileBotsComposerPredictions(d.bots.orEmpty(), composerPredEpochs); val previewsIncluded = d.botPreviewsIncluded == true; val validIds = botList.mapTo(HashSet(botList.size)) { it.id }; bots = botList; syncUnreadFromBots(botList); if (applyBotPreviews(botList)) scheduleBotSnapshotPersist()
+    serverInfo = d.server; val botList = reconcileBotsAgainstTerminalReplies(reconcileBotsComposerPredictions(d.bots.orEmpty(), composerPredEpochs), msgs); val previewsIncluded = d.botPreviewsIncluded == true; val validIds = botList.mapTo(HashSet(botList.size)) { it.id }; bots = botList; syncUnreadFromBots(botList); if (applyBotPreviews(botList)) scheduleBotSnapshotPersist()
     botList.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
     syncLiveTurnsFromBots(botList); syncBackgroundService(); if (!inForeground) { for (bid in cloneActivity.activeBotIds()) { syncBotActivityNotification(bid, immediate = true) } }; sseGen += 1; invalidateSyncedMessages()
     if (boot != null) {
