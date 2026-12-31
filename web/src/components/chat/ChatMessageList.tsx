@@ -23,6 +23,7 @@ import { ensureI18nNamespaces, translate } from '../../lib/i18n';
 import { bubbleExpandStore, useExpandedLongBubbles } from '../../lib/bubbleExpandStore';
 import type { LiveTurnState } from '../../lib/liveTurn';
 import { useLiveTurn, useLiveTurnMeta, type LiveTurnMeta } from '../../lib/liveTurnStore';
+import { useTaskToolsMap } from '../../lib/taskStreamStore';
 import { prefersReducedMotion } from '../../lib/reducedMotion';
 import { botColor, formatStamp, parseIsoMs } from '../../lib/theme';
 import {
@@ -282,7 +283,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   tasks = EMPTY_TASKS,
   tasksMap = EMPTY_TASKS_MAP,
   ripples = EMPTY_RIPPLES,
-  taskToolMap = EMPTY_TASK_TOOL_MAP,
+  taskToolMap,
   takeovers,
   desktopTargets,
   nodes,
@@ -386,6 +387,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
 
   const storeLiveMeta = useLiveTurnMeta(liveTurn ? undefined : activeBot?.id);
   const searchLiveTurn = useLiveTurn(searchQuery && !liveTurn ? activeBot?.id : undefined);
+  const storeTaskToolMap = useTaskToolsMap();
+  const effectiveTaskToolMap = taskToolMap ?? storeTaskToolMap;
   const liveMeta = useMemo<LiveTurnMeta | undefined>(() => {
     if (!liveTurn) return storeLiveMeta;
     return {
@@ -1983,7 +1986,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                   ? ''
                   : ' fresh';
               const stageLiveTool = !isRippleStageRow && isSubStageRow && m.stage?.taskId && stageTask && isSubBotRunning(stageTask.status)
-                ? (taskToolMap[m.stage.taskId] || '')
+                ? (effectiveTaskToolMap[m.stage.taskId] || '')
                 : undefined;
               const hasNextSteps = m.role === 'assistant' && Boolean(m.nextSteps);
               const isLatestActiveAssistant = hasNextSteps && m.id === latestActiveAssistantId;
@@ -2043,7 +2046,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       desktopTargets={isSubStageRow ? desktopTargets : undefined}
                       nodes={isSubStageRow ? nodes : undefined}
                       selfDeviceName={isSubStageRow ? selfDeviceName : undefined}
-                      taskToolMap={isRippleStageRow ? taskToolMap : undefined}
+                      taskToolMap={isRippleStageRow ? effectiveTaskToolMap : undefined}
                       stageLiveTool={stageLiveTool}
                       onInspectTask={isSubStageRow ? onInspectTask : undefined}
                       onInspectRipple={isSubStageRow ? onInspectRipple : undefined}
