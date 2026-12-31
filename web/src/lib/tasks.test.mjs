@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { blockedTasksForDock, canSendToTask, effectiveTaskStatusKey, effectiveTaskStatusTone, findDesktopTargetMatch, findTaskTakeover, formatCloneAttributionLabel, formatTaskCurrentAction, formatTaskPlacement, formatTaskProgressAgo, formatWaitingOnDepsText, isCrossBotTask, isExtremeTakeoverReason, isMemberWaitingOnDeps, isRippleIdle, isSplitPlacementMode, isSubBotBlocked, isSubBotLive, isSubBotRunning, isTaskActive, isTaskPendingSummary, isTaskStalled, isTaskTerminal, isTaskWaiting, matchesTakeoverTarget, normalizeTakeoverTarget, resolveRemoteDeviceName, resolveSubtaskMessageOrigin, resolveTakeoverDeviceName, resolveTakeoverTarget, rippleMemberRepoBadge, subBotComposerPlaceholder, subBotHeaderSummary, taskDisplayTitle, taskElapsedMs, taskRoutingModeKey, taskStatusTone, tasksForStageLauncher, upsertTaskList } from './tasks.ts'; import { translate } from './i18n.ts';
+import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs'; import test from 'node:test'; import { blockedTasksForDock, buildChatTakeoverBannerModel, canSendToTask, effectiveTaskStatusKey, effectiveTaskStatusTone, findDesktopTargetMatch, findTaskTakeover, formatCloneAttributionLabel, formatTaskCurrentAction, formatTaskPlacement, formatTaskProgressAgo, formatWaitingOnDepsText, isCrossBotTask, isExtremeTakeoverReason, isMemberWaitingOnDeps, isRippleIdle, isSplitPlacementMode, isSubBotBlocked, isSubBotLive, isSubBotRunning, isTaskActive, isTaskCoveredByTopTakeover, isTaskPendingSummary, isTaskStalled, isTaskTerminal, isTaskWaiting, matchesTakeoverTarget, normalizeTakeoverTarget, resolveRemoteDeviceName, resolveSubtaskMessageOrigin, resolveTakeoverDeviceName, resolveTakeoverTarget, rippleMemberRepoBadge, selectChatBannerTakeover, subBotComposerPlaceholder, subBotHeaderSummary, taskDisplayTitle, taskElapsedMs, taskRoutingModeKey, taskStatusTone, tasksForStageLauncher, upsertTaskList, visibleBlockedTasksForDock } from './tasks.ts'; import { translate } from './i18n.ts';
 test('blockedTasksForDock surfaces only human-blocked sub-bots in priority order and drops terminal/running tasks immediately', () => {
   const list = [
     { id: 'done', botId: 'b1', kind: 'worker', prompt: 'p0', status: 'completed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:00:00Z', finishedAt: '2026-11-26T10:05:00Z' }, { id: 'failed', botId: 'b1', kind: 'worker', prompt: 'p1', status: 'failed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:01:00Z', finishedAt: '2026-11-26T10:02:00Z' }, { id: 'running', botId: 'b1', kind: 'worker', prompt: 'p2', status: 'running', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:02:00Z' },
@@ -215,4 +215,148 @@ test('isMemberWaitingOnDeps, formatWaitingOnDepsText, and rippleMemberRepoBadge 
   assert.equal(rippleMemberRepoBadge({ workdir: '/srv/pebble-kit/' }, ripple), 'pebble-kit');
   // Same repo with custom targetBranch override
   assert.equal(rippleMemberRepoBadge({ workdir: '/srv/bot-hub', targetBranch: 'feat/custom' }, ripple), 'feat/custom');
+});
+
+test('visibleBlockedTasksForDock hides same-source waiting_takeover task when top takeover banner is active while preserving other blocked tasks', () => {
+  const base = { botId: 'b1', deviceId: 'host:mac:virtual:1', delivery: 'wake', createdAt: '2026-12-31T10:00:00Z' };
+  const takeoverTask = { ...base, id: 'tsk_to_1', kind: 'desktop', prompt: 'Login on virtual screen', status: 'waiting_takeover' };
+  const secondTakeoverTask = { ...base, id: 'tsk_to_2', kind: 'desktop', prompt: 'Second takeover', status: 'waiting_takeover' };
+  const desktopApprovalTask = { ...base, id: 'tsk_appr', kind: 'desktop', prompt: 'Approve action', status: 'waiting_approval' };
+  const topTakeover = { id: 'to_1', botId: 'b1', taskId: 'tsk_to_1', target: 'host:mac:virtual:1', reason: 'Complete CAPTCHA at https://example.com/login' };
+  const otherBotTakeover = { id: 'to_other', botId: 'b2', taskId: 'tsk_other', target: 'local', reason: 'Other bot' };
+
+  // Prefer active bot's takeover for top banner selection
+  assert.equal(selectChatBannerTakeover([otherBotTakeover, topTakeover], 'b1')?.id, 'to_1');
+  assert.equal(selectChatBannerTakeover([otherBotTakeover], 'b1')?.id, 'to_other');
+  assert.equal(selectChatBannerTakeover([], 'b1'), null);
+
+  // Same-source taskId match hides bottom dock completely when no other blocked task exists
+  assert.equal(isTaskCoveredByTopTakeover(takeoverTask, topTakeover, [topTakeover], 'b1'), true);
+  assert.deepEqual(visibleBlockedTasksForDock([takeoverTask], [topTakeover], 'b1'), []);
+
+  // Non-takeover desktop task (waiting_approval) stays visible when same-source takeover task is hidden
+  assert.deepEqual(
+    visibleBlockedTasksForDock([takeoverTask, desktopApprovalTask], [topTakeover], 'b1').map((tk) => tk.id),
+    ['tsk_appr'],
+  );
+
+  // Distinct waiting_takeover task not shown in top banner stays visible
+  const secondTakeover = { id: 'to_2', botId: 'b1', taskId: 'tsk_to_2', target: 'host:mac:virtual:2', reason: '2FA' };
+  assert.deepEqual(
+    visibleBlockedTasksForDock([takeoverTask, secondTakeoverTask], [topTakeover, secondTakeover], 'b1').map((tk) => tk.id),
+    ['tsk_to_2'],
+  );
+
+  // Bot-level takeover without taskId covers same-bot waiting_takeover task, unless another takeover owns that taskId
+  const botLevelTakeover = { id: 'to_bot', botId: 'b1', target: 'host:mac:virtual:1', reason: 'Manual login' };
+  assert.deepEqual(visibleBlockedTasksForDock([takeoverTask], [botLevelTakeover], 'b1'), []);
+  assert.deepEqual(
+    visibleBlockedTasksForDock([takeoverTask], [botLevelTakeover, topTakeover], 'b1').map((tk) => tk.id),
+    ['tsk_to_1'],
+  );
+
+  // No top takeover or unrelated bot takeover never hides current bot's waiting_takeover task
+  assert.deepEqual(visibleBlockedTasksForDock([takeoverTask], [], 'b1').map((tk) => tk.id), ['tsk_to_1']);
+  assert.deepEqual(visibleBlockedTasksForDock([takeoverTask], [otherBotTakeover], 'b1').map((tk) => tk.id), ['tsk_to_1']);
+});
+
+test('buildChatTakeoverBannerModel enforces slim default-collapsed single-row bar on mobile and wide desktop and full details on expand', () => {
+  const longReason = 'Please finish login at https://console.example.com/auth/callback?next=/srv/pebble/state/worktrees/very/long/path\nLine 2\nLine 3';
+
+  // Mobile collapsed (default): only title, hides device/reason/Cancel, keeps Resume + Handle
+  const mobileCollapsed = buildChatTakeoverBannerModel({
+    titleBase: '人工接管',
+    deviceName: 'Mac mini 虚拟屏',
+    botName: 'OpsBot',
+    takeoverBotId: 'ops',
+    activeBotId: 'ops',
+    reason: longReason,
+    compact: true,
+    expanded: false,
+  });
+  assert.equal(mobileCollapsed.headerTitle, '人工接管');
+  assert.equal(mobileCollapsed.canExpand, true);
+  assert.equal(mobileCollapsed.showExpandedDetails, false);
+  assert.equal(mobileCollapsed.showExpandedDeviceInfo, false);
+  assert.equal(mobileCollapsed.showReason, false);
+  assert.equal(mobileCollapsed.showHeaderActions, true);
+  assert.equal(mobileCollapsed.showHeaderCancel, false);
+  assert.equal(mobileCollapsed.showExpandedActions, false);
+
+  // Mobile collapsed with empty reason still allows expanding so Cancel remains reachable
+  const mobileEmptyReason = buildChatTakeoverBannerModel({
+    titleBase: '人工接管',
+    deviceName: '',
+    reason: '',
+    compact: true,
+    expanded: false,
+  });
+  assert.equal(mobileEmptyReason.canExpand, true);
+  assert.equal(mobileEmptyReason.showHeaderCancel, false);
+
+  // Mobile expanded: reveals full device/screen info, multi-line reason, and all 3 actions including Cancel
+  const mobileExpanded = buildChatTakeoverBannerModel({
+    titleBase: '人工接管',
+    deviceName: 'Mac mini 虚拟屏',
+    botName: 'OtherBot',
+    takeoverBotId: 'other',
+    activeBotId: 'ops',
+    reason: longReason,
+    compact: true,
+    expanded: true,
+  });
+  assert.equal(mobileExpanded.headerTitle, '人工接管');
+  assert.equal(mobileExpanded.deviceInfo, 'Mac mini 虚拟屏 · OtherBot');
+  assert.equal(mobileExpanded.showExpandedDetails, true);
+  assert.equal(mobileExpanded.showExpandedDeviceInfo, true);
+  assert.equal(mobileExpanded.showReason, true);
+  assert.equal(mobileExpanded.reason, longReason);
+  assert.equal(mobileExpanded.showHeaderActions, false);
+  assert.equal(mobileExpanded.showExpandedActions, true);
+
+  // Desktop wide collapsed (default): single-line title + device name, hides reason, keeps all 3 actions
+  const wideCollapsed = buildChatTakeoverBannerModel({
+    titleBase: '人工接管',
+    deviceName: 'Mac mini 虚拟屏',
+    botName: 'OpsBot',
+    takeoverBotId: 'ops',
+    activeBotId: 'ops',
+    reason: longReason,
+    compact: false,
+    expanded: false,
+  });
+  assert.equal(wideCollapsed.headerTitle, '人工接管 · Mac mini 虚拟屏');
+  assert.equal(wideCollapsed.canExpand, true);
+  assert.equal(wideCollapsed.showExpandedDetails, false);
+  assert.equal(wideCollapsed.showReason, false);
+  assert.equal(wideCollapsed.showHeaderActions, true);
+  assert.equal(wideCollapsed.showHeaderCancel, true);
+  assert.equal(wideCollapsed.showExpandedActions, false);
+
+  // Desktop wide expanded: reveals full reason while keeping all 3 actions in top row
+  const wideExpanded = buildChatTakeoverBannerModel({
+    titleBase: '人工接管',
+    deviceName: 'Mac mini 虚拟屏',
+    botName: 'OpsBot',
+    takeoverBotId: 'ops',
+    activeBotId: 'ops',
+    reason: longReason,
+    compact: false,
+    expanded: true,
+  });
+  assert.equal(wideExpanded.showExpandedDetails, true);
+  assert.equal(wideExpanded.showExpandedDeviceInfo, false);
+  assert.equal(wideExpanded.showReason, true);
+  assert.equal(wideExpanded.showHeaderActions, true);
+  assert.equal(wideExpanded.showHeaderCancel, true);
+  assert.equal(wideExpanded.showExpandedActions, false);
+
+  // Wiring guard for ChatHeader, TaskStrip, and single-row narrow CSS
+  const chatHeaderSrc = readFileSync(new URL('../components/chat/ChatHeader.tsx', import.meta.url), 'utf8');
+  assert.ok(chatHeaderSrc.includes('selectChatBannerTakeover'), 'ChatHeader must select active-bot takeover consistently');
+  assert.ok(chatHeaderSrc.includes('buildChatTakeoverBannerModel'), 'ChatHeader must use buildChatTakeoverBannerModel');
+  const taskStripSrc = readFileSync(new URL('../components/chat/TaskStrip.tsx', import.meta.url), 'utf8');
+  assert.ok(taskStripSrc.includes('visibleBlockedTasksForDock'), 'TaskStrip must deduplicate against active top takeover');
+  const layoutCss = readFileSync(new URL('../styles/layout.css', import.meta.url), 'utf8');
+  assert.ok(layoutCss.includes('.to-banner.is-takeover .to-banner-row { flex-direction: row; align-items: center; flex-wrap: nowrap;'), 'Mobile takeover row must stay single-row');
 });

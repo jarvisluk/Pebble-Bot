@@ -40,6 +40,44 @@ private fun blockedSubBotPriority(task: BotTask): Int {
 internal fun blockedTasksForDock(tasks: List<BotTask>): List<BotTask> = tasks
         .filter { !it.isCrossBotCollab && isSubBotBlocked(it.status, it.stalledAt) }
         .sortedWith(compareBy<BotTask> { blockedSubBotPriority(it) } .thenByDescending { it.stalledAt ?: it.startedAt ?: it.createdAt.orEmpty() })
+internal fun selectChatBannerTakeover(takeovers: List<TakeoverRequest>, botId: String): TakeoverRequest? {
+    if (takeovers.isEmpty()) return null
+    val bid = botId.trim()
+    if (bid.isNotEmpty()) {
+        takeovers.firstOrNull { it.botId.orEmpty().trim() == bid }?.let { return it }
+    }
+    return takeovers.firstOrNull()
+}
+internal fun isTaskCoveredByTopTakeover(
+    task: BotTask,
+    topTakeover: TakeoverRequest?,
+    allTakeovers: List<TakeoverRequest>,
+    botId: String,
+): Boolean {
+    if (topTakeover == null || task.status != "waiting_takeover") return false
+    val topTaskId = topTakeover.taskId.orEmpty().trim()
+    if (topTaskId.isNotEmpty()) {
+        return topTaskId == task.id
+    }
+    val topBotId = topTakeover.botId.orEmpty().trim()
+    val taskBotId = task.botId.trim().ifEmpty { botId.trim() }
+    if (topBotId.isNotEmpty() && taskBotId.isNotEmpty() && topBotId != taskBotId) {
+        return false
+    }
+    val ownedByOther = allTakeovers.any { it.id != topTakeover.id && it.taskId.orEmpty().trim() == task.id }
+    return !ownedByOther
+}
+internal fun visibleBlockedTasksForDock(
+    tasks: List<BotTask>,
+    takeovers: List<TakeoverRequest>,
+    botId: String,
+): List<BotTask> {
+    val blocked = blockedTasksForDock(tasks)
+    if (blocked.isEmpty()) return blocked
+    val effectiveBotId = botId.trim().ifEmpty { blocked.first().botId.trim() }
+    val topTakeover = selectChatBannerTakeover(takeovers, effectiveBotId) ?: return blocked
+    return blocked.filterNot { isTaskCoveredByTopTakeover(it, topTakeover, takeovers, effectiveBotId) }
+}
 @Immutable internal data class SubBotHeaderSummary(val runningCount: Int, val blockedCount: Int) { val totalLiveCount: Int get() = runningCount + blockedCount }
 internal fun subBotHeaderSummary(tasks: List<BotTask>): SubBotHeaderSummary { var running = 0; var blocked = 0; for (tk in tasks) { if (tk.isCrossBotCollab) continue; if (isSubBotBlocked(tk.status, tk.stalledAt)) { blocked += 1 } else if (isSubBotRunning(tk.status)) { running += 1 } }; return SubBotHeaderSummary(runningCount = running, blockedCount = blocked) }; internal fun isRippleIdle(ripple: Ripple, tasks: List<BotTask>): Boolean { if (!ripple.isActive) return false; val linked = tasks.filter { it.rippleId == ripple.id }; val members = linked.ifEmpty { ripple.members.orEmpty() }; if (members.any { isSubBotLive(it.status, it.stalledAt) }) return false; if (linked.isEmpty() && (ripple.activeCount ?: 0) > 0) return false; return true }
 private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: String): TakeoverRequest? {
@@ -53,7 +91,7 @@ private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: Strin
     return null
 }
 @Composable fun BotChatTaskStrip(store: PebbleStore, botId: String, pal: BotAccent, onSelectTask: (BotTask) -> Unit, onSelectRipple: (Ripple) -> Unit = {}, onOpenDesktop: ((String, String?) -> Unit)? = null) {
-    val p = LocalPalette.current; val blocked = blockedTasksForDock(store.tasks[botId].orEmpty()); val top = blocked.firstOrNull() ?: return; val topLabel = subBotLabel(top); val statusLabel = taskStatusText(top.status, store, stalled = top.isStalled, pendingSummary = top.isPendingSummary)
+    val p = LocalPalette.current; val blocked = visibleBlockedTasksForDock(store.tasks[botId].orEmpty(), store.takeovers, botId); val top = blocked.firstOrNull() ?: return; val topLabel = subBotLabel(top); val statusLabel = taskStatusText(top.status, store, stalled = top.isStalled, pendingSummary = top.isPendingSummary)
     val isTakeover = top.status == "waiting_takeover"
     val matchedTakeover = if (isTakeover) findTakeoverForTask(store, top, botId) else null
     val deviceName = if (isTakeover) {
