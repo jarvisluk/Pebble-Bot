@@ -136,6 +136,7 @@ type activeTaskRun struct {
 	done                          chan struct{}
 	mu                            sync.Mutex
 	started, cancelled, finishing bool
+	queued                        atomic.Bool
 	followUps                     []taskFollowUp
 	liveText                      string
 	liveTools                     []string
@@ -788,6 +789,14 @@ func (r *activeTaskRun) isCancelled() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.cancelled
+}
+func (r *activeTaskRun) isQueued() bool {
+	return r != nil && r.queued.Load()
+}
+func (r *activeTaskRun) setQueued(v bool) {
+	if r != nil {
+		r.queued.Store(v)
+	}
 }
 func (r *activeTaskRun) isFinishing() bool {
 	r.mu.Lock()
@@ -1590,6 +1599,7 @@ func (h *Hub) registerTaskRunLocked(task state.BotTask, hop int, req TaskSpawnRe
 		replyToBotID: strings.TrimSpace(task.ReplyToBotID),
 		hop: hop, cancel: cancel, done: make(chan struct{}), started: true, req: req,
 	}
+	run.setQueued(task.Status == state.TaskStatusQueued)
 	h.taskStateLocked(task.ID).run = run
 	delete(h.fencedTasks, task.ID)
 	return run
@@ -2035,6 +2045,7 @@ func (h *Hub) wakeOrDeliverTask(ctx context.Context, taskID string, spec taskWak
 			return nil, SendReceipt{}, errors.New(spec.cancelledIdleErr)
 		}
 		latest.Status, latest.Error, latest.FinishedAt, latest.InjectedAt, latest.CheckpointRef = state.TaskStatusQueued, "", "", "", ""
+		run.setQueued(true)
 		updated, uerr := h.store.UpdateBotTaskIfNotCancelled(latest)
 		if uerr != nil {
 			rollbackRun(latest.ID, run)
@@ -2953,8 +2964,11 @@ func (h *Hub) setTaskWaitingState(taskID, botID, waitingStatus, eventType string
 		return
 	}
 	t.Status = waitingStatus
-	if run != nil && isTaskWaitingForUserStatus(waitingStatus) {
-		run.enterWaitingUser(h.now().UTC())
+	if run != nil {
+		run.setQueued(false)
+		if isTaskWaitingForUserStatus(waitingStatus) {
+			run.enterWaitingUser(h.now().UTC())
+		}
 	}
 	_ = h.store.UpdateBotTask(t)
 	h.tasksMu.Unlock()
@@ -3027,6 +3041,9 @@ func (h *Hub) restoreTaskRunningState(taskID, botID, fromWaitingStatus string) {
 	}
 	t.Status = nextStatus
 	var oldStallCardID string
+	if run := h.activeTaskRunLocked(taskID); run != nil {
+		run.setQueued(false)
+	}
 	if nextStatus == state.TaskStatusRunning {
 		now := h.now().UTC()
 		t.LastProgressAt = now.Format(state.FixedWidthUTCFormat)
@@ -3801,6 +3818,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 				clearedStallCardID = strings.TrimSpace(task.StallAlertCardID)
 			}
 			task.Status = state.TaskStatusRunning
+			run.setQueued(false)
 			zzSet(task.StartedAt == "", &task.StartedAt, now)
 			task.LastProgressAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
 			task.CurrentAction = "working"

@@ -4400,7 +4400,7 @@ struct RippleMembersSnapshot {
     }
 
     private static func isRunningStatus(_ status: String) -> Bool {
-        status == "running" || status == "queued"
+        status == "running"
     }
 
     private static func isBlockedStatus(_ status: String) -> Bool {

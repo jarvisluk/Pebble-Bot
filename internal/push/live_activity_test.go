@@ -3,6 +3,7 @@ package push
 import (
 	"bot-hub/internal/state"
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -226,9 +227,9 @@ func TestManagerLiveActivitySubBotRowsOverflowAndBlockedElevation(t *testing.T) 
 	cs := latestState()
 	tbFailIf(t, cs == nil, "expected live activity content state")
 	tbGotEq(t, cs.Phase, "running", "expected running phase, got %q")
-	tbGotEq(t, cs.ActiveTaskCount, 4, "expected ActiveTaskCount=4, got %d")
-	tbGotEq(t, cs.OverflowSubBotCount, 1, "expected OverflowSubBotCount=1, got %d")
-	tbGotEq(t, len(cs.SubBots), 3, "expected 3 displayed sub-bots, got %d")
+	tbGotEq(t, cs.ActiveTaskCount, 3, "expected ActiveTaskCount=3 (excluding queued t3), got %d")
+	tbGotEq(t, cs.OverflowSubBotCount, 0, "expected OverflowSubBotCount=0, got %d")
+	tbGotEq(t, len(cs.SubBots), 3, "expected 3 displayed running sub-bots, got %d")
 	tbGotEq(t, cs.SubBots[0].Label, "@swift-ui", "expected @swift-ui first, got %q")
 	tbGotEq(t, cs.SubBots[0].StatusText, "edit_file LiveActivityView", "expected live tool on sub-bot t1, got %q")
 	tbFailIf(t, cs.SubBots[0].Color == "#7aaa98", "sub-bot pebble color must contrast with parent bot #7aaa98, got %q", cs.SubBots[0].Color)
@@ -248,12 +249,57 @@ func TestManagerLiveActivitySubBotRowsOverflowAndBlockedElevation(t *testing.T) 
 	cs = latestState()
 	tbFailIf(t, cs == nil, "expected approval content state")
 	tbGotEq(t, cs.Phase, "approval", "expected phase elevated to approval when sub-bot blocked, got %q")
+	tbGotEq(t, cs.ActiveTaskCount, 4, "expected ActiveTaskCount=4 once t3 enters waiting_approval, got %d")
+	tbGotEq(t, cs.OverflowSubBotCount, 1, "expected OverflowSubBotCount=1 once 4 sub-bots active, got %d")
 	tbGotEq(t, cs.BlockedSubBotCount, 1, "expected BlockedSubBotCount=1, got %d")
 	tbGotEq(t, cs.SubBots[0].TaskID, "t3", "expected blocked sub-bot t3 sorted first, got %q")
 	tbGotEq(t, cs.SubBots[0].Phase, "approval", "expected blocked sub-bot phase=approval, got %q")
 	tbGotEq(t, cs.SubBots[0].StatusText, "bash: systemctl restart", "expected task approval summary on t3, got %q")
 	// Main bot is still running go test, so main statusText stays main bot's work rather than swallowing sub-bots.
 	tbGotEq(t, cs.StatusText, "Running go test ./internal/mesh", "expected main status preserved while sub-bot awaits approval, got %q")
+}
+
+func TestManagerLiveActivityExcludesQueuedWaitingDepsTasks(t *testing.T) {
+	t.Parallel()
+	store := tbVal(state.NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
+	defer store.Close()
+	tbMust(t, store.UpsertPushDevice(state.PushDevice{
+		DeviceID: "iphone-1", Platform: "ios", Env: "sandbox", BundleID: "local.pebble.mobile",
+		PushToken: "push-tok", LiveActivityStartToken: "start-tok", Enabled: true,
+	}))
+	tbMust(t, store.SetPushActivityToken("iphone-1", unifiedBotActivityKey, "act-unified"))
+	sender := &mockSender{}
+	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay, mgr.idleEndDelay = 0, 0
+	defer mgr.Close()
+	clock := time.Date(2027, 1, 1, 1, 46, 0, 0, time.UTC)
+	mgr.nowFunc = func() time.Time { return clock }
+
+	// 8 queued (waiting_deps) tasks alone must NOT start a Live Activity or count as active sub-bots.
+	for i := 1; i <= 8; i++ {
+		mgr.processEvent(rawEvent{Type: "task_created", BotID: "forge", Payload: map[string]any{
+			"id":            fmt.Sprintf("q%d", i),
+			"botId":         "forge",
+			"title":         fmt.Sprintf("Queued %d", i),
+			"status":        state.TaskStatusQueued,
+			"currentAction": "waiting_deps",
+		}})
+	}
+	tbGotEq(t, len(sender.list()), 0, "queued waiting_deps tasks alone must not trigger Live Activity, got %d pushes")
+
+	// Start 2 genuinely running tasks alongside the 8 queued tasks -> ActiveTaskCount must be 2 (not 10).
+	mgr.processEvent(rawEvent{Type: "task_updated", BotID: "forge", Payload: map[string]any{
+		"id": "r1", "botId": "forge", "alias": "merge", "status": state.TaskStatusRunning,
+	}})
+	mgr.processEvent(rawEvent{Type: "task_updated", BotID: "forge", Payload: map[string]any{
+		"id": "r2", "botId": "forge", "alias": "ripple", "status": state.TaskStatusRunning,
+	}})
+	_, cs, activeBots := mgr.buildUnifiedBotActivitySnapshot()
+	tbGotEq(t, activeBots, 1, "expected 1 active bot, got %d")
+	tbGotEq(t, cs.ActiveTaskCount, 2, "expected ActiveTaskCount=2 (excluding 8 queued waiting_deps), got %d")
+	tbGotEq(t, cs.OverflowSubBotCount, 0, "expected OverflowSubBotCount=0, got %d")
+	tbGotEq(t, len(cs.SubBots), 2, "expected only 2 running sub-bots displayed, got %d")
+	tbGotEq(t, cs.StatusText, "2 sub-bots working", "expected StatusText='2 sub-bots working', got %q")
 }
 
 func TestManagerLiveActivityExcludesCrossBotTasks(t *testing.T) {

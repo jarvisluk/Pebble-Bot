@@ -793,9 +793,11 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 						if cur.Status = st; dispatchSeq > 0 {
 							if updated, uErr := h.store.UpdateBotTaskFenced(cur, dispatchSeq); uErr == nil && updated {
 								updatedTask, didUpdate = cur, true
+								run.setQueued(st == state.TaskStatusQueued)
 							}
 						} else if h.store.UpdateBotTask(cur) == nil {
 							updatedTask, didUpdate = cur, true
+							run.setQueued(st == state.TaskStatusQueued)
 						}
 					}
 				}

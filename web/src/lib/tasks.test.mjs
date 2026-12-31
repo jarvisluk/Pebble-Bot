@@ -134,7 +134,7 @@ test('isCrossBotTask excludes cross-bot collaboration tasks from sub-bot summary
     { ...base, id: 'reg_done', kind: 'worker', prompt: 'finished worker', status: 'completed' },
   ];
 
-  assert.deepEqual(subBotHeaderSummary(tasks), { runningCount: 3, blockedCount: 1, totalLiveCount: 4 });
+  assert.deepEqual(subBotHeaderSummary(tasks), { runningCount: 2, blockedCount: 1, totalLiveCount: 3 });
   assert.deepEqual(blockedTasksForDock(tasks).map((x) => x.id), ['reg_desktop']);
   assert.deepEqual(
     tasksForStageLauncher(tasks, 8).map((x) => x.id),
@@ -146,6 +146,34 @@ test('isCrossBotTask excludes cross-bot collaboration tasks from sub-bot summary
   assert.deepEqual(subBotHeaderSummary(crossBotOnly), { runningCount: 0, blockedCount: 0, totalLiveCount: 0 });
   assert.deepEqual(blockedTasksForDock(crossBotOnly), []);
   assert.deepEqual(tasksForStageLauncher(crossBotOnly, 8), []);
+});
+
+test('subBotHeaderSummary and isSubBotRunning strictly exclude queued/waiting_deps tasks while keeping them visible', () => {
+  const base = { botId: 'forge', kind: 'worker', deviceId: 'local', delivery: 'silent', createdAt: '2027-01-01T01:46:00Z' };
+  const tasks = [
+    { ...base, id: 'r1', prompt: 'Batch merge', status: 'running' },
+    { ...base, id: 'r2', prompt: 'Ripple fix', status: 'running' },
+    ...Array.from({ length: 8 }, (_, i) => ({
+      ...base,
+      id: `q${i + 1}`,
+      prompt: `Queued dep ${i + 1}`,
+      status: 'queued',
+      currentAction: 'waiting_deps',
+      dependsOn: ['r1'],
+      waitingOnDeps: ['r1'],
+    })),
+  ];
+
+  assert.equal(isSubBotRunning('running'), true);
+  assert.equal(isSubBotRunning('queued'), false);
+  assert.equal(isSubBotLive('queued'), false);
+  assert.deepEqual(subBotHeaderSummary(tasks), { runningCount: 2, blockedCount: 0, totalLiveCount: 2 });
+  assert.equal(tasksForStageLauncher(tasks, 12).length, 10);
+
+  // A ripple whose members are queued waiting_deps must not be marked idle.
+  const queuedRipple = { id: 'r_dep', botId: 'forge', title: 'Dep Ripple', status: 'active', activeCount: 0, waitingDepsCount: 2, createdAt: '2027-01-01T01:46:00Z' };
+  assert.equal(isRippleIdle(queuedRipple, [{ ...base, id: 'q_m1', prompt: 'm1', status: 'queued', currentAction: 'waiting_deps', rippleId: 'r_dep' }]), false);
+  assert.equal(isRippleIdle(queuedRipple, []), false);
 });
 
 test('resolveSubtaskMessageOrigin matches only subtask assistant bubbles and excludes normal, card, stage, user, and cross-bot messages', () => {

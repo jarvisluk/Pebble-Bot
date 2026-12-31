@@ -20,7 +20,6 @@ enum LiveActivityCloneTracker {
     ]
     static let activeCloneStatuses: Set<String> = [
         "running",
-        "queued",
         "waiting_approval",
         "waiting_question",
         "waiting_secret",

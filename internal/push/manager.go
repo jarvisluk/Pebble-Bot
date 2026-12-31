@@ -666,7 +666,7 @@ func (m *Manager) processEvent(evt rawEvent) {
 }
 func isActiveCloneStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case state.TaskStatusQueued, state.TaskStatusRunning, state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover:
+	case state.TaskStatusRunning, state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover:
 		return true
 	default:
 		return false

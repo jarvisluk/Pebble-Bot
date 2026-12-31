@@ -364,6 +364,8 @@ func (h *Hub) hydrateRipple(r state.Ripple, includeMembers bool) state.Ripple {
 				r.PausedCount++
 			case state.TaskStatusCompleted, state.TaskStatusFailed, state.TaskStatusCancelled:
 				r.RetiredCount++
+			case state.TaskStatusQueued:
+				// Queued tasks (including waiting_deps) are not yet running and must not inflate ActiveCount.
 			default:
 				r.ActiveCount++
 			}
@@ -2955,7 +2957,7 @@ func (h *Hub) checkStalledRipplesAt(now time.Time) {
 		timeoutSec := r.StallTimeoutSec
 		zzSet(timeoutSec <= 0, &timeoutSec, state.DefaultRippleStallTimeoutSec)
 		hydrated := h.hydrateRipple(r, false)
-		if hydrated.ActiveCount > 0 || (hydrated.WaitingCount == 0 && hydrated.PausedCount == 0) {
+		if hydrated.ActiveCount > 0 || hydrated.WaitingDepsCount > 0 || (hydrated.WaitingCount == 0 && hydrated.PausedCount == 0) {
 			continue
 		}
 		if hydrated.LatestPost == nil {
