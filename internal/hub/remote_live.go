@@ -87,6 +87,15 @@ type remoteLiveBotEntry struct {
 	interimDirty bool
 }
 
+type remoteLiveSettledMark struct {
+	originHost      string
+	sessionID       string
+	turn            int
+	turnID          string
+	lastUpdatedAtMs int64
+	expiresAt       time.Time
+}
+
 type remoteLiveTaskEntry struct {
 	originHost    string
 	task          state.BotTask
@@ -711,8 +720,72 @@ func (h *Hub) ClearRemoteLiveBot(botID string) {
 	}
 	h.remoteLiveMu.Lock()
 	delete(h.remoteLiveBots, botID)
+	delete(h.remoteLiveSettled, botID)
 	h.remoteLiveBotCount.Store(int32(len(h.remoteLiveBots)))
 	h.remoteLiveMu.Unlock()
+}
+
+func isStaleAfterRemoteLiveSettled(mark remoteLiveSettledMark, incoming RemoteBotLiveState) bool {
+	if mark.originHost != "" && incoming.OriginHost != "" && !strings.EqualFold(mark.originHost, incoming.OriginHost) {
+		return false
+	}
+	if incoming.Compacting || incoming.Queued > 0 || incoming.QueueHeld {
+		return false
+	}
+	if lt := incoming.LiveTurn; lt != nil {
+		if mark.turnID != "" && lt.TurnID != "" && lt.TurnID == mark.turnID {
+			return true
+		}
+		if mark.sessionID != "" && lt.SessionID != "" && lt.SessionID != mark.sessionID {
+			return false
+		}
+		if mark.turn > 0 && lt.Turn > 0 {
+			return lt.Turn <= mark.turn
+		}
+		return mark.lastUpdatedAtMs > 0 && incoming.UpdatedAt > 0 && incoming.UpdatedAt <= mark.lastUpdatedAtMs
+	}
+	if incoming.Session != nil {
+		if mark.sessionID != "" && incoming.Session.ID != "" && incoming.Session.ID != mark.sessionID {
+			return false
+		}
+		if mark.turn > 0 && incoming.Session.TurnCount > mark.turn {
+			return false
+		}
+		if mark.sessionID != "" && incoming.Session.ID == mark.sessionID && mark.turn > 0 && incoming.Session.TurnCount <= mark.turn {
+			return true
+		}
+	}
+	return mark.lastUpdatedAtMs > 0 && incoming.UpdatedAt > 0 && incoming.UpdatedAt <= mark.lastUpdatedAtMs
+}
+
+func (h *Hub) isRemoteTurnSettledLocked(botID, origin, turnID, sessionID string, turn int, now time.Time) bool {
+	mark, ok := h.remoteLiveSettled[botID]
+	if !ok {
+		return false
+	}
+	if now.After(mark.expiresAt) {
+		delete(h.remoteLiveSettled, botID)
+		return false
+	}
+	if mark.originHost != "" && origin != "" && !strings.EqualFold(mark.originHost, origin) {
+		delete(h.remoteLiveSettled, botID)
+		return false
+	}
+	if mark.turnID != "" && turnID != "" && turnID == mark.turnID {
+		return true
+	}
+	if mark.sessionID != "" && sessionID != "" && sessionID != mark.sessionID {
+		delete(h.remoteLiveSettled, botID)
+		return false
+	}
+	if mark.turn > 0 && turn > 0 {
+		if turn <= mark.turn {
+			return true
+		}
+		delete(h.remoteLiveSettled, botID)
+		return false
+	}
+	return false
 }
 
 func remoteLiveMatchesSyncedAssistant(st RemoteBotLiveState, msg state.ChatMessage) bool {
@@ -762,13 +835,35 @@ func (h *Hub) ClearRemoteLiveBotForSyncedMessage(msg state.ChatMessage) bool {
 		return false
 	}
 	botID := strings.TrimSpace(msg.BotID)
-	if botID == "" || h.remoteLiveBotCount.Load() == 0 {
+	if botID == "" {
 		return false
 	}
+	now := h.now()
 	cleared := false
 	h.remoteLiveMu.Lock()
-	if entry := h.remoteLiveBots[botID]; entry != nil && remoteLiveMatchesSyncedAssistant(entry.state, msg) {
+	entry := h.remoteLiveBots[botID]
+	if entry != nil && remoteLiveMatchesSyncedAssistant(entry.state, msg) {
 		if !entry.state.Compacting && entry.state.Queued == 0 && !entry.state.QueueHeld {
+			mark := remoteLiveSettledMark{
+				originHost:      cmp.Or(strings.TrimSpace(entry.state.OriginHost), strings.TrimSpace(msg.OriginHost)),
+				sessionID:       strings.TrimSpace(msg.SessionID),
+				turn:            msg.Turn,
+				lastUpdatedAtMs: entry.state.UpdatedAt,
+				expiresAt:       now.Add(remoteBotLiveTTL),
+			}
+			if lt := entry.state.LiveTurn; lt != nil {
+				mark.turnID = strings.TrimSpace(lt.TurnID)
+				if mark.sessionID == "" {
+					mark.sessionID = strings.TrimSpace(lt.SessionID)
+				}
+				if mark.turn <= 0 {
+					mark.turn = lt.Turn
+				}
+			}
+			if h.remoteLiveSettled == nil {
+				h.remoteLiveSettled = make(map[string]remoteLiveSettledMark)
+			}
+			h.remoteLiveSettled[botID] = mark
 			delete(h.remoteLiveBots, botID)
 			h.remoteLiveBotCount.Store(int32(len(h.remoteLiveBots)))
 		} else {
@@ -777,6 +872,19 @@ func (h *Hub) ClearRemoteLiveBotForSyncedMessage(msg state.ChatMessage) bool {
 			entry.state.Busy = false
 		}
 		cleared = true
+	} else if entry == nil && strings.TrimSpace(msg.OriginHost) != "" && (strings.TrimSpace(msg.SessionID) != "" || msg.Turn > 0) {
+		if h.remoteLiveSettled == nil {
+			h.remoteLiveSettled = make(map[string]remoteLiveSettledMark)
+		}
+		prev, hasPrev := h.remoteLiveSettled[botID]
+		if !hasPrev || now.After(prev.expiresAt) || prev.sessionID != strings.TrimSpace(msg.SessionID) || msg.Turn >= prev.turn {
+			h.remoteLiveSettled[botID] = remoteLiveSettledMark{
+				originHost: strings.TrimSpace(msg.OriginHost),
+				sessionID:  strings.TrimSpace(msg.SessionID),
+				turn:       msg.Turn,
+				expiresAt:  now.Add(remoteBotLiveTTL),
+			}
+		}
 	}
 	h.remoteLiveMu.Unlock()
 	if cleared && !h.isLocalBotActive(botID) {
@@ -982,6 +1090,16 @@ func (h *Hub) applyRemoteLiveBotState(incoming RemoteBotLiveState, quietIfUnchan
 	}
 	cur := h.remoteLiveBots[botID]
 	if incoming.IsActive() {
+		if mark, ok := h.remoteLiveSettled[botID]; ok {
+			if now.After(mark.expiresAt) {
+				delete(h.remoteLiveSettled, botID)
+			} else if isStaleAfterRemoteLiveSettled(mark, incoming) {
+				h.remoteLiveMu.Unlock()
+				return
+			} else {
+				delete(h.remoteLiveSettled, botID)
+			}
+		}
 		if cur != nil && strings.EqualFold(cur.state.OriginHost, origin) && cur.state.IsActive() && incoming.UpdatedAt < cur.state.UpdatedAt {
 			cur.expiresAt = now.Add(remoteBotLiveTTL)
 			h.remoteLiveMu.Unlock()
@@ -1218,6 +1336,11 @@ func (h *Hub) clearRemoteLiveHostWithTaskText(originHost string) ([]string, []st
 		}
 	}
 	h.remoteLiveBotCount.Store(int32(len(h.remoteLiveBots)))
+	for botID, mark := range h.remoteLiveSettled {
+		if strings.EqualFold(mark.originHost, origin) {
+			delete(h.remoteLiveSettled, botID)
+		}
+	}
 	for taskID, entry := range h.remoteLiveTasks {
 		if entry != nil && strings.EqualFold(entry.originHost, origin) {
 			liveTxt := entry.task.LiveText
@@ -1294,6 +1417,11 @@ func (h *Hub) ReapExpiredRemoteLiveStates() int {
 		}
 	}
 	h.remoteLiveBotCount.Store(int32(len(h.remoteLiveBots)))
+	for botID, mark := range h.remoteLiveSettled {
+		if now.After(mark.expiresAt) {
+			delete(h.remoteLiveSettled, botID)
+		}
+	}
 	for taskID, entry := range h.remoteLiveTasks {
 		if entry == nil || now.After(entry.expiresAt) {
 			delete(h.remoteLiveTasks, taskID)
@@ -1870,6 +1998,10 @@ func (h *Hub) applyRemoteToolUse(origin, botID string, rawPayload json.RawMessag
 
 	now := h.now()
 	h.remoteLiveMu.Lock()
+	if h.isRemoteTurnSettledLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, now) {
+		h.remoteLiveMu.Unlock()
+		return
+	}
 	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
 	if entry.state.LiveTurn.ApplyToolUseDelta(p, now.UnixMilli()) {
 		entry.clearInterimBuffer()
@@ -1902,6 +2034,10 @@ func (h *Hub) applyRemoteTurnChunk(origin, botID string, rawPayload json.RawMess
 
 	now := h.now()
 	h.remoteLiveMu.Lock()
+	if h.isRemoteTurnSettledLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, now) {
+		h.remoteLiveMu.Unlock()
+		return
+	}
 	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
 	entry.state.LiveTurn.applyTurnChunkDeltaWithHooks(p, entry.appendLiveText, entry.appendInterimText, entry.clearInterimBuffer, entry.currentTextUTF16Len, entry.currentInterimUTF16Len)
 	h.remoteLiveMu.Unlock()
@@ -1932,6 +2068,10 @@ func (h *Hub) applyRemoteTurnPlan(origin, botID string, rawPayload json.RawMessa
 
 	now := h.now()
 	h.remoteLiveMu.Lock()
+	if h.isRemoteTurnSettledLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, now) {
+		h.remoteLiveMu.Unlock()
+		return
+	}
 	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
 	entry.state.LiveTurn.ApplyTurnPlanDelta(p)
 	h.remoteLiveMu.Unlock()

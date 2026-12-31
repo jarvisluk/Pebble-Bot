@@ -177,3 +177,100 @@ func TestApplyRemoteLiveMessageDuplicateStillClearsStaleRemoteLive(t *testing.T)
 		t.Fatalf("expected duplicate applyRemoteLiveMessage to clear stale remoteLiveBots, got busy=%v liveTurn=%+v", sts[0].Busy, sts[0].LiveTurn)
 	}
 }
+
+func TestSettledRemoteLiveBlocksStaleBusyResurrectionAndAllowsNextTurn(t *testing.T) {
+	t.Parallel()
+	rawCfg := `{
+  "primaryBotId": "alpha",
+  "bots": [
+    {"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}
+  ],
+  "sync": {"autoSync": false}
+}`
+	h, srv, _ := setupRealtimeSyncNode(t, "node-b", rawCfg)
+	startedAt := time.Now().UTC().Add(-2 * time.Second)
+	startedMs := startedAt.UnixMilli()
+
+	// Seed active remote live turn 1 on node-b.
+	h.ApplyRemoteLiveBotState(hub.RemoteBotLiveState{
+		OriginHost: "node-a",
+		BotID:      "alpha",
+		Busy:       true,
+		UpdatedAt:  startedMs,
+		Session:    &state.SessionRecord{ID: "ses-race", TurnCount: 1},
+		LiveTurn: &hub.LiveTurnStatus{
+			TurnID:    "ses-race:1:100",
+			SessionID: "ses-race",
+			Turn:      1,
+			StartedAt: startedMs,
+			Text:      "working",
+		},
+	})
+
+	// Synced terminal assistant message clears remoteLiveBots and records settled mark.
+	finalMsg := state.ChatMessage{
+		ID:         "m_race_1",
+		BotID:      "alpha",
+		Role:       "assistant",
+		From:       "bot:alpha",
+		OriginHost: "node-a",
+		SessionID:  "ses-race",
+		Turn:       1,
+		Text:       "done",
+		CreatedAt:  startedAt.Add(time.Second).Format(time.RFC3339Nano),
+	}
+	srv.broadcastSyncedMessages([]state.ChatMessage{finalMsg}, nil, []string{"alpha"}, 1)
+
+	// Late out-of-order teardown status (Busy=true, LiveTurn=nil) for the settled turn must NOT resurrect busy.
+	h.ApplyRemoteLiveBotState(hub.RemoteBotLiveState{
+		OriginHost: "node-a",
+		BotID:      "alpha",
+		Busy:       true,
+		UpdatedAt:  startedMs + 500,
+		Session:    &state.SessionRecord{ID: "ses-race", TurnCount: 1},
+		LiveTurn:   nil,
+	})
+	// Late out-of-order live status with the settled turn's LiveTurn must also NOT resurrect busy.
+	h.ApplyRemoteLiveBotState(hub.RemoteBotLiveState{
+		OriginHost: "node-a",
+		BotID:      "alpha",
+		Busy:       true,
+		UpdatedAt:  startedMs + 600,
+		Session:    &state.SessionRecord{ID: "ses-race", TurnCount: 1},
+		LiveTurn: &hub.LiveTurnStatus{
+			TurnID:    "ses-race:1:100",
+			SessionID: "ses-race",
+			Turn:      1,
+			StartedAt: startedMs,
+			Text:      "working",
+		},
+	})
+
+	stsIdle, err := h.Status("alpha")
+	tbMust(t, err)
+	if len(stsIdle) != 1 || stsIdle[0].Busy || stsIdle[0].LiveTurn != nil {
+		t.Fatalf("expected stale teardown/live statuses for settled turn to be dropped, got busy=%v liveTurn=%+v", stsIdle[0].Busy, stsIdle[0].LiveTurn)
+	}
+
+	// Genuine next turn (turn 2) MUST clear the settled mark and activate normally.
+	h.ApplyRemoteLiveBotState(hub.RemoteBotLiveState{
+		OriginHost: "node-a",
+		BotID:      "alpha",
+		Busy:       true,
+		UpdatedAt:  startedMs + 1500,
+		Session:    &state.SessionRecord{ID: "ses-race", TurnCount: 2},
+		LiveTurn: &hub.LiveTurnStatus{
+			TurnID:    "ses-race:2:200",
+			SessionID: "ses-race",
+			Turn:      2,
+			StartedAt: startedMs + 1500,
+			Text:      "turn 2 started",
+		},
+	})
+
+	stsNext, err := h.Status("alpha")
+	tbMust(t, err)
+	if len(stsNext) != 1 || !stsNext[0].Busy || stsNext[0].LiveTurn == nil || stsNext[0].LiveTurn.Turn != 2 {
+		t.Fatalf("expected turn 2 to activate after turn 1 settled, got %+v", stsNext[0])
+	}
+}
