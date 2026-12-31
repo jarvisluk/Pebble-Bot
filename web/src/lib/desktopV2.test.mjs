@@ -67,3 +67,27 @@ test('Transient target_offline during startup/reconnecting retries before enteri
   assert.equal(tr.snapshot.state, 'streaming');
   assert.equal(tr.snapshot.transientOfflineRetries, 0);
 });
+test('screen_locked and display_asleep stop immediately without tier step-down or polling retries', () => {
+  for (const code of ['screen_locked', 'display_asleep']) {
+    const fsm = new DesktopSessionFSM(['v2-hevc', 'v2-h264', 'v2-jpeg', 'degraded_polling'], () => 0.5);
+    let tr = fsm.dispatch({ type: 'open' });
+    tr = fsm.dispatch({ type: 'ws_error', attemptId: tr.snapshot.attemptId, code, retryable: true });
+    assert.equal(tr.snapshot.state, 'error', `${code} ws_error enters error immediately`);
+    assert.equal(tr.snapshot.errorCode, code);
+    assert.equal(tr.effect, 'stop_streams');
+    tr = fsm.dispatch({ type: 'switch_compat' });
+    tr = fsm.dispatch({ type: 'poll_error', attemptId: tr.snapshot.attemptId, code });
+    assert.equal(tr.snapshot.state, 'error', `${code} poll_error enters error immediately`);
+    assert.equal(tr.snapshot.errorCode, code);
+    assert.equal(tr.effect, 'stop_streams');
+  }
+  const fsm2 = new DesktopSessionFSM(['v2-hevc', 'degraded_polling'], () => 0.5);
+  fsm2.dispatch({ type: 'open' });
+  let tr = fsm2.dispatch({ type: 'target_state', state: 'locked' });
+  assert.equal(tr.snapshot.state, 'error');
+  assert.equal(tr.snapshot.errorCode, 'screen_locked');
+  fsm2.dispatch({ type: 'manual_retry' });
+  tr = fsm2.dispatch({ type: 'target_state', state: 'asleep' });
+  assert.equal(tr.snapshot.state, 'error');
+  assert.equal(tr.snapshot.errorCode, 'display_asleep');
+});

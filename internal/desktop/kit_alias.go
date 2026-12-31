@@ -146,8 +146,10 @@ var (
 	ErrAudioUnavailable        = kitdesktop.ErrAudioUnavailable
 	ErrCaptureInterrupted      = kitdesktop.ErrCaptureInterrupted
 	ErrCaptureStalled          = kitdesktop.ErrCaptureStalled
+	ErrDisplayAsleep           = kitdesktop.ErrDisplayAsleep
 	ErrInputDisabled           = kitdesktop.ErrInputDisabled
 	ErrMaxVirtualSlots         = kitdesktop.ErrMaxVirtualSlots
+	ErrScreenLocked            = kitdesktop.ErrScreenLocked
 	ErrScreenRecordingDenied   = kitdesktop.ErrScreenRecordingDenied
 	ErrSessionNotAttached      = kitdesktop.ErrSessionNotAttached
 	ErrVirtualScreenAsleep     = kitdesktop.ErrVirtualScreenAsleep
@@ -192,7 +194,12 @@ var (
 	IsAccessibilityDeniedError         = kitdesktop.IsAccessibilityDeniedError
 	IsCaptureInterruptedError          = kitdesktop.IsCaptureInterruptedError
 	IsCaptureStalledError              = kitdesktop.IsCaptureStalledError
+	IsDisplayAsleep                    = kitdesktop.IsDisplayAsleep
+	IsDisplayAsleepError               = kitdesktop.IsDisplayAsleepError
+	IsDisplayAsleepOrLockedError       = kitdesktop.IsDisplayAsleepOrLockedError
 	IsInputDisabledError               = kitdesktop.IsInputDisabledError
+	IsScreenLocked                     = kitdesktop.IsScreenLocked
+	IsScreenLockedError                = kitdesktop.IsScreenLockedError
 	IsScreenRecordingDeniedError       = kitdesktop.IsScreenRecordingDeniedError
 	ListPermissions                    = kitdesktop.ListPermissions
 	LoadAXState                        = kitdesktop.LoadAXState
@@ -224,6 +231,7 @@ var (
 	ParseCodecStringFromHVCC           = kitdesktop.ParseCodecStringFromHVCC
 	ParseTarget                        = kitdesktop.ParseTarget
 	ParseTransportClass                = kitdesktop.ParseTransportClass
+	PhysicalDisplayUnavailableError    = kitdesktop.PhysicalDisplayUnavailableError
 	PhysicalUserIdleDuration           = kitdesktop.PhysicalUserIdleDuration
 	PresetBitrateBounds                = kitdesktop.PresetBitrateBounds
 	PresetBitrateBoundsForTransport    = kitdesktop.PresetBitrateBoundsForTransport

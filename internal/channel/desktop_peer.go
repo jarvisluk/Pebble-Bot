@@ -1441,18 +1441,40 @@ func (s *HTTPServer) fetchPeerGridThumb(ctx context.Context, hostID, slot string
 	zzIf(quality > 0, func() { q.Set("quality", strconv.Itoa(quality)) })
 	zzIf(ifNoneMatchHash != "", func() { q.Set("ifNoneMatchHash", ifNoneMatchHash) })
 	var resp struct {
+		Locked     bool   `json:"locked"`
 		Asleep     bool   `json:"asleep"`
 		Unchanged  bool   `json:"unchanged"`
 		PowerState string `json:"powerState"`
+		Code       string `json:"code"`
+		Error      string `json:"error"`
 		Hash       string `json:"hash"`
 		JPEGBase64 string `json:"jpegBase64"`
 	}
 	if err = s.callPeerDesktopJSON(ctx, hostID, http.MethodGet, "/api/peer/desktop/thumb?"+q.Encode(), nil, &resp); err != nil {
 		var pe *peerHTTPError
-		if errors.As(err, &pe) && (pe.Code == "peer_view_disabled" || pe.Code == "screen_recording_denied") {
-			return nil, "", "permission_denied", false, err
+		if errors.As(err, &pe) {
+			switch pe.Code {
+			case "peer_view_disabled", "screen_recording_denied":
+				return nil, "", "permission_denied", false, err
+			case ErrCodeScreenLocked:
+				return nil, "", "locked", false, err
+			case ErrCodeDisplayAsleep:
+				return nil, "", "asleep", false, err
+			}
+		}
+		if desktop.IsScreenLockedError(err) {
+			return nil, "", "locked", false, err
+		}
+		if desktop.IsDisplayAsleepError(err) {
+			return nil, "", "asleep", false, err
 		}
 		return nil, "", "offline", false, err
+	}
+	if resp.Locked || resp.Code == ErrCodeScreenLocked {
+		return nil, "", "locked", false, nil
+	}
+	if resp.Code == ErrCodeDisplayAsleep {
+		return nil, "", "asleep", false, nil
 	}
 	if resp.Asleep {
 		st := resp.PowerState
@@ -1493,12 +1515,16 @@ func (s *HTTPServer) handlePeerDesktopThumb(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusOK, map[string]any{"asleep": true, "powerState": string(pState)})
 		return
 	}
+	if desktop.IsScreenLockedError(err) {
+		writeJSON(w, http.StatusOK, map[string]any{"locked": true, "asleep": false, "code": ErrCodeScreenLocked, "error": err.Error()})
+		return
+	}
+	if desktop.IsDisplayAsleepError(err) {
+		writeJSON(w, http.StatusOK, map[string]any{"asleep": true, "powerState": "asleep", "code": ErrCodeDisplayAsleep, "error": err.Error()})
+		return
+	}
 	if err != nil {
-		status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
-		if desktop.IsScreenRecordingDeniedError(err) {
-			status, payload["code"] = http.StatusForbidden, "screen_recording_denied"
-		}
-		writeJSON(w, status, payload)
+		writeDesktopFrameError(w, err)
 		return
 	}
 	if ifNone != "" && hash == ifNone {
@@ -1791,14 +1817,22 @@ func (s *HTTPServer) handlePeerDesktopFrame(w http.ResponseWriter, r *http.Reque
 		triedFallbackFirst := false
 		if slot == "" && !hasHop && winID == "" && s.shouldFallbackToRemoteDesktop(fctx, true, false) {
 			triedFallbackFirst = true
-			if raw, ok := s.tryFallbackRemoteDesktopFrameRawWithHop(fctx, hasHop, maxDim, quality); ok {
+			raw, ok, ferr := s.tryFallbackRemoteDesktopFrameRawWithHop(fctx, hasHop, maxDim, quality)
+			if ferr != nil {
+				return nil, ferr
+			}
+			if ok {
 				return newCachedDesktopFrameFromRawJPEG(raw, time.Now().UnixNano()), nil
 			}
 		}
 		fr, ferr := eng.Frame(fctx, winID, maxDim, quality)
 		if ferr != nil {
-			if slot == "" && !triedFallbackFirst && winID == "" {
-				if raw, ok := s.tryFallbackRemoteDesktopFrameRawWithHop(fctx, hasHop, maxDim, quality); ok {
+			if !desktop.IsDisplayAsleepOrLockedError(ferr) && slot == "" && !triedFallbackFirst && winID == "" {
+				raw, ok, fallbackErr := s.tryFallbackRemoteDesktopFrameRawWithHop(fctx, hasHop, maxDim, quality)
+				if fallbackErr != nil {
+					return nil, fallbackErr
+				}
+				if ok {
 					return newCachedDesktopFrameFromRawJPEG(raw, time.Now().UnixNano()), nil
 				}
 			}
@@ -1810,11 +1844,7 @@ func (s *HTTPServer) handlePeerDesktopFrame(w http.ResponseWriter, r *http.Reque
 		return newCachedDesktopFrameFromResult(*fr, time.Now().UnixNano()), nil
 	})
 	if err != nil {
-		status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
-		if desktop.IsScreenRecordingDeniedError(err) {
-			status, payload["code"] = http.StatusForbidden, "screen_recording_denied"
-		}
-		writeJSON(w, status, payload)
+		writeDesktopFrameError(w, err)
 		return
 	}
 	if throttled != "" {

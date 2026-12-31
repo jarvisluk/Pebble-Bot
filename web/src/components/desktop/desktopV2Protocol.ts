@@ -74,6 +74,11 @@ export function desktopErrorCodeToI18nKey(code: string): string | null {
   return DESKTOP_ERROR_I18N_KEYS[normalized] ?? null;
 }
 
+export function isDisplayUnavailableError(code?: string | null): boolean {
+  const normalized = (code || '').trim().toLowerCase();
+  return normalized === 'screen_locked' || normalized === 'display_asleep';
+}
+
 
 /**
  * Zero-allocation strict hot-path parser for 60fps Desktop V2 frames.
@@ -866,6 +871,34 @@ export class DesktopSessionFSM {
             'stop_streams'
           );
         }
+        if (ev.state === 'locked') {
+          return this.commitSnap(
+            {
+              ...this.snap,
+              state: 'error',
+              attemptId: this.snap.attemptId + 1,
+              errorCode: ev.code || 'screen_locked',
+              errorMessage: ev.error || '',
+              streamingSinceMs: null,
+              lastReconnectDelayMs: null,
+            },
+            'stop_streams'
+          );
+        }
+        if (ev.state === 'asleep') {
+          return this.commitSnap(
+            {
+              ...this.snap,
+              state: 'error',
+              attemptId: this.snap.attemptId + 1,
+              errorCode: ev.code || 'display_asleep',
+              errorMessage: ev.error || '',
+              streamingSinceMs: null,
+              lastReconnectDelayMs: null,
+            },
+            'stop_streams'
+          );
+        }
         if (ev.state === 'frozen' || ev.state === 'stopped') {
           return this.commitSnap(
             {
@@ -926,7 +959,10 @@ export class DesktopSessionFSM {
         ) {
           return this.handleTransientOffline(ev.code, ev.error || '');
         }
-        const retryable = ev.retryable !== false && !isTerminalV2Error(ev.code);
+        const retryable =
+          ev.retryable !== false &&
+          !isTerminalV2Error(ev.code) &&
+          !isDisplayUnavailableError(ev.code);
         return this.handleTransportFailure(ev.code || '', ev.error || '', retryable);
       }
       case 'poll_error': {
@@ -943,6 +979,20 @@ export class DesktopSessionFSM {
         }
         if (this.snap.state !== 'degraded_polling') {
           return this.unchangedTransition();
+        }
+        if (isDisplayUnavailableError(ev.code) || isTerminalV2Error(ev.code)) {
+          return this.commitSnap(
+            {
+              ...this.snap,
+              state: 'error',
+              attemptId: this.snap.attemptId + 1,
+              errorCode: ev.code || 'stream_timeout',
+              errorMessage: ev.error || '',
+              streamingSinceMs: null,
+              lastReconnectDelayMs: null,
+            },
+            'stop_streams'
+          );
         }
         const nextErrors = this.snap.consecutivePollErrors + 1;
         if (nextErrors >= FRAME_POLL_MAX_CONSEC_ERRORS) {

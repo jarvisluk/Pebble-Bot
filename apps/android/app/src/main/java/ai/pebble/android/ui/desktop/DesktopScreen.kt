@@ -149,7 +149,27 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
     val audioActive = audioEnabled && activeKind == StageKind.DESKTOP && isStarted && streaming && store.supports("desktop.v2")
     LaunchedEffect(audioActive, target, store.baseURL, store.authToken) { audioClient.sync(url = DesktopAudioProtocol.makeAudioWsUrl(store.baseURL, target), token = store.authToken, active = audioActive) }
     LaunchedEffect(controlClient.screenRecordingDenied) { if (controlClient.screenRecordingDenied && fsm.currentState != DesktopSessionState.BlockedPermission) { syncFsm(fsm.onPermissionDenied(eventAttemptId = -1L, code = DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED)) } }
-    LaunchedEffect(controlClient.targetState) { val st = controlClient.targetState.trim().lowercase(); if (st == "live" && fsm.currentState == DesktopSessionState.Error && fsmSnap.errorCode == DesktopV2Protocol.ERR_TARGET_OFFLINE) { ai.pebble.android.data.ClientDiagnosticsLogger.log("info", "desktop", "auto retrying after control target recovered live", mapOf("target" to target)); val nextLadder = buildDesktopLadder(store, target); currentLadder = nextLadder; syncFsm(fsm.resetLadder(nextLadder, SystemClock.elapsedRealtime())) } }
+    LaunchedEffect(controlClient.targetState) {
+        val st = controlClient.targetState.trim().lowercase()
+        when {
+            st == "locked" && fsm.currentState != DesktopSessionState.Disconnected -> {
+                syncFsm(fsm.onTargetState(st, DesktopV2Protocol.ERR_SCREEN_LOCKED))
+            }
+            st == "asleep" && fsm.currentState != DesktopSessionState.Disconnected -> {
+                syncFsm(fsm.onTargetState(st, DesktopV2Protocol.ERR_DISPLAY_ASLEEP))
+            }
+            st == "live" && fsm.currentState == DesktopSessionState.Error && (
+                fsmSnap.errorCode == DesktopV2Protocol.ERR_TARGET_OFFLINE ||
+                    fsmSnap.errorCode == DesktopV2Protocol.ERR_SCREEN_LOCKED ||
+                    fsmSnap.errorCode == DesktopV2Protocol.ERR_DISPLAY_ASLEEP
+                ) -> {
+                ai.pebble.android.data.ClientDiagnosticsLogger.log("info", "desktop", "auto retrying after control target recovered live", mapOf("target" to target))
+                val nextLadder = buildDesktopLadder(store, target)
+                currentLadder = nextLadder
+                syncFsm(fsm.resetLadder(nextLadder, SystemClock.elapsedRealtime()))
+            }
+        }
+    }
     LaunchedEffect(controlClient.displayMetrics) { val metrics = controlClient.displayMetrics ?: return@LaunchedEffect; if (streamMeta == null) { metrics.toStreamMeta()?.let { streamMeta = it } } }
     LaunchedEffect(store.isConnected, isStarted, activeKind, target, resolvedBotId, targets) {
         if (!store.isConnected || !isStarted) return@LaunchedEffect

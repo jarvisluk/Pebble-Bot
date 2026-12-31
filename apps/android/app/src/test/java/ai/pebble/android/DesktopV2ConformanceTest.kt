@@ -265,6 +265,25 @@ class DesktopV2ConformanceTest {
         assertEquals(DesktopTransportTier.DEGRADED_POLLING, s.tier); s = fsm.onPollingError("", "timeout 1"); assertEquals(DesktopSessionState.DegradedPolling, s.state); s = fsm.onPollingError("stream_timeout", "timeout 2"); assertEquals(DesktopSessionState.Error, s.state); assertEquals("stream_timeout", s.errorCode); s = fsm.manualRetry(nowMs = 20_000L); assertEquals(DesktopSessionState.Connecting, s.state); assertEquals(DesktopTransportTier.V2_HEVC, s.tier); val a1 = s.attemptId; s = fsm.onWsOpen(a1); s = fsm.onFrameRendered(a1, nowMs = 20_100L); assertEquals(DesktopSessionState.Streaming, s.state); assertTrue(s.hasRenderedFrame); s = fsm.onDecodeError(a1, "err1", nowMs = 21_000L); assertEquals(DesktopSessionState.Streaming, s.state); s = fsm.onDecodeError(a1, "err2", nowMs = 21_100L); assertEquals(DesktopSessionState.Streaming, s.state); s = fsm.onDecodeError(a1, "err3", nowMs = 21_200L)
         assertEquals(DesktopSessionState.Reconnecting, s.state); assertEquals(500L, s.reconnectDelayMs); val r1 = s.attemptId; s = fsm.onFrameRendered(r1, nowMs = 21_800L); assertEquals(DesktopSessionState.Streaming, s.state); s = fsm.onTickStreamingStable(nowMs = 31_800L); assertEquals(0, s.backoffIndex); assertEquals(0, s.totalReconnectAttempts); s = fsm.onStreamingDrop(r1, "", "closed", nowMs = 32_000L); assertEquals(DesktopSessionState.Reconnecting, s.state); assertEquals(500L, s.reconnectDelayMs); s = fsm.onPreFirstFrameFailure(s.attemptId, "", "fail1", nowMs = 32_600L); assertEquals(DesktopSessionState.Reconnecting, s.state); assertEquals(1_000L, s.reconnectDelayMs); s = fsm.onPreFirstFrameFailure(s.attemptId, "", "fail2", nowMs = 33_700L); assertEquals(DesktopSessionState.Reconnecting, s.state); assertEquals(2_000L, s.reconnectDelayMs); s = fsm.onPreFirstFrameFailure(s.attemptId, "", "fail3", nowMs = 35_800L)
         assertEquals(DesktopSessionState.Connecting, s.state); assertEquals(DesktopTransportTier.V2_H264, s.tier); s = fsm.pause(); assertEquals(DesktopSessionState.Paused, s.state); s = fsm.resume(nowMs = 36_000L); assertEquals(DesktopSessionState.Connecting, s.state); s = fsm.onPermissionDenied(s.attemptId, DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED, "denied"); assertEquals(DesktopSessionState.BlockedPermission, s.state); s = fsm.open(nowMs = 40_000L); s = fsm.onPreFirstFrameFailure(s.attemptId, DesktopV2Protocol.ERR_TARGET_OFFLINE, "offline", nowMs = 40_100L); assertEquals(DesktopSessionState.Error, s.state); assertEquals("target_offline", s.errorCode); s = fsm.switchToCompatMode(nowMs = 40_200L); assertEquals(DesktopSessionState.DegradedPolling, s.state); assertEquals(DesktopTransportTier.DEGRADED_POLLING, s.tier)
+        for (unavailableCode in listOf(DesktopV2Protocol.ERR_SCREEN_LOCKED, DesktopV2Protocol.ERR_DISPLAY_ASLEEP)) {
+            assertTrue("$unavailableCode must be terminal", DesktopV2Protocol.isTerminalSessionError(unavailableCode))
+            s = fsm.open(nowMs = 50_000L)
+            s = fsm.onPreFirstFrameFailure(s.attemptId, unavailableCode, unavailableCode, nowMs = 50_100L)
+            assertEquals(DesktopSessionState.Error, s.state)
+            assertEquals(unavailableCode, s.errorCode)
+            s = fsm.switchToCompatMode(nowMs = 50_200L)
+            s = fsm.onPollingError(unavailableCode, unavailableCode)
+            assertEquals(DesktopSessionState.Error, s.state)
+            assertEquals(unavailableCode, s.errorCode)
+        }
+        s = fsm.open(nowMs = 60_000L)
+        s = fsm.onTargetState("locked")
+        assertEquals(DesktopSessionState.Error, s.state)
+        assertEquals(DesktopV2Protocol.ERR_SCREEN_LOCKED, s.errorCode)
+        s = fsm.open(nowMs = 61_000L)
+        s = fsm.onTargetState("asleep")
+        assertEquals(DesktopSessionState.Error, s.state)
+        assertEquals(DesktopV2Protocol.ERR_DISPLAY_ASLEEP, s.errorCode)
     }
     @Test fun targetResolutionServerInfoAndNetworkGuardsMatchSpec() {
         val info = HubJson.decodeFromString<ServerInfo>(

@@ -144,7 +144,7 @@ enum P15ContractTests {
         if let joinResp = decode(ClusterJoinResponse.self, joinJSON, "ClusterJoinResponse") { expectEqual(joinResp.peer?.label, "Studio Mac", "join.peer.label"); expectEqual((joinResp.pull?.messagesSynced ?? 0) + (joinResp.push?.messagesSynced ?? 0), 16, "total messages synced"); expectEqual((joinResp.pull?.filesSynced ?? 0) + (joinResp.push?.filesSynced ?? 0), 4, "total files synced") }
     }
     private static func testDesktopControlHeldMapping() {
-        expectEqual(DesktopV2ErrorMapper.i18nKey(for: "control_held"), "deskControlHeld", "DesktopV2ErrorMapper maps control_held"); expectEqual(DesktopV2ErrorMapper.allErrorCodes.count, 13, "v2 13-code table preserved")
+        expectEqual(DesktopV2ErrorMapper.i18nKey(for: "control_held"), "deskControlHeld", "DesktopV2ErrorMapper maps control_held"); expectTrue(DesktopV2ErrorMapper.allErrorCodes.count >= 13, "v2 error-code table preserved")
         if let screen = decode(
             ScreenState.self,
             """

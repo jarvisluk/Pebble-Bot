@@ -530,7 +530,12 @@ func (s *HTTPServer) serveRemoteDesktopWS(parentCtx context.Context, conn *webso
 		if ferr != nil {
 			code := mapDesktopErrorCode(ferr)
 			zzIf(code == "" && stateStr == "permission_denied", func() { code = ErrCodeScreenRecordingDenied })
+			zzIf(code == "" && stateStr == "locked", func() { code = ErrCodeScreenLocked })
+			zzIf(code == "" && stateStr == "asleep", func() { code = ErrCodeDisplayAsleep })
 			_ = writeText(map[string]any{"type": "target_state", "target": target, "state": stateStr, "code": code, "error": ferr.Error()})
+		} else if stateStr == "locked" || stateStr == "asleep" {
+			code := zzPick(stateStr == "locked", ErrCodeScreenLocked, ErrCodeDisplayAsleep)
+			_ = writeText(map[string]any{"type": "target_state", "target": target, "state": stateStr, "code": code, "error": V2ErrorMessage(code)})
 		} else {
 			if !sentMeta {
 				sentMeta = true

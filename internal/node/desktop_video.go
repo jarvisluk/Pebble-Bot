@@ -450,6 +450,12 @@ func nodeDesktopErrorCode(err error) string {
 	if desktop.IsScreenRecordingDeniedError(err) {
 		return "screen_recording_denied"
 	}
+	if desktop.IsScreenLockedError(err) {
+		return "screen_locked"
+	}
+	if desktop.IsDisplayAsleepError(err) {
+		return "display_asleep"
+	}
 	low := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(low, "accessibility"):
@@ -767,10 +773,13 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 		if subErr != nil {
 			code := nodeDesktopErrorCode(subErr)
 			a.emitDiag("error", "desktop", "video tunnel capture error", map[string]string{"streamId": streamID, "code": code, "codec": reqCodec, "preset": preset, "err": subErr.Error()})
-			_ = pw.writeRawText(ctx, marshalVideoErrorMsg(code, subErr.Error(), code != "screen_recording_denied"))
+			retryable := code != "screen_recording_denied" && code != "screen_locked" && code != "display_asleep"
+			_ = pw.writeRawText(ctx, marshalVideoErrorMsg(code, subErr.Error(), retryable))
 			closeStatus := websocket.StatusInternalError
 			if code == "screen_recording_denied" {
 				closeStatus = websocket.StatusPolicyViolation
+			} else if code == "screen_locked" || code == "display_asleep" {
+				closeStatus = websocket.StatusGoingAway
 			}
 			_ = conn.Close(closeStatus, code)
 			return
