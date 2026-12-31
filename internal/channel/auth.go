@@ -745,7 +745,7 @@ func isMCPRoute(method, reqPath string) bool {
 			switch rest[0] {
 			case "messages", "commands", "mentions", "files", "attachments", "sessions", "history", "routines", "routine-runs", "preflight", "context-status", "compaction-blocks", "context-receipts":
 				return method == http.MethodGet
-			case "tasks", "ripples":
+			case "tasks", "ripples", "pinned-artifacts":
 				return method == http.MethodGet || method == http.MethodPost
 			case "outbound", "message", "stage", "cards", "vault-proposals", "rotate", "checkpoint", "secrets", "bootstrap":
 				return method == http.MethodPost
@@ -758,6 +758,8 @@ func isMCPRoute(method, reqPath string) bool {
 				return method == http.MethodGet && isSingleSegment(rest[1])
 			case "sessions":
 				return method == http.MethodGet && isSingleSegment(rest[1])
+			case "pinned-artifacts":
+				return rest[1] == "unpin" && method == http.MethodPost
 			case "files":
 				switch rest[1] {
 				case "content", "raw":
@@ -1085,6 +1087,19 @@ func isBotRoutineMutationRoute(method, cp string) (string, bool) {
 	}
 	return "", false
 }
+func isBotPinnedArtifactsRoute(method, cp string) (string, bool) {
+	botID, rest, ok := splitBotRoute(cp)
+	if !ok || strings.EqualFold(botID, "trash") {
+		return "", false
+	}
+	if len(rest) == 1 && rest[0] == "pinned-artifacts" {
+		return botID, method == http.MethodGet || method == http.MethodPost
+	}
+	if len(rest) == 2 && rest[0] == "pinned-artifacts" && rest[1] == "unpin" {
+		return botID, method == http.MethodPost
+	}
+	return "", false
+}
 func isBotCompactionOrRotateRoute(method, cp string) (string, bool) {
 	botID, rest, ok := splitBotRoute(cp)
 	if !ok || strings.EqualFold(botID, "trash") {
@@ -1138,6 +1153,11 @@ func scopedTokenDenialReasonForHost(p authPrincipal, method, reqPath, selfHostID
 	}
 	if p.TaskID != "" && isPrimaryBotManageRoute(method, cp) {
 		return fmt.Sprintf("sub-task token (taskId=%s) cannot manage bots on %s %s; delegate to the coordinator bot or Chief", p.TaskID, method, cp)
+	}
+	if targetBotID, ok := isBotPinnedArtifactsRoute(method, cp); ok {
+		if p.BotID != "" && targetBotID != p.BotID {
+			return fmt.Sprintf("bot-scoped token (botId=%s) cannot access pinned artifacts for bot %q; requires Chief (Primary Bot) or admin/owner privileges", p.BotID, targetBotID)
+		}
 	}
 	if targetBotID, ok := isBotCompactionOrRotateRoute(method, cp); ok {
 		if p.TaskID != "" {
@@ -1204,6 +1224,12 @@ func scopedTokenAllowsRequestForHost(p authPrincipal, method, reqPath, selfHostI
 	isWatchProbe := strings.EqualFold(strings.TrimSpace(p.Role), "watch_probe")
 	if (p.TaskID != "" || isWatchProbe) && isCoordinatorOnlyScopedRoute(method, cp) {
 		return false
+	}
+	if targetBotID, ok := isBotPinnedArtifactsRoute(method, cp); ok {
+		if p.BotID == "" || targetBotID != p.BotID {
+			return false
+		}
+		return !isWatchProbe || method == http.MethodGet
 	}
 	if targetBotID, ok := isBotCompactionOrRotateRoute(method, cp); ok {
 		return p.BotID != "" && targetBotID == p.BotID && p.TaskID == "" && !isWatchProbe
