@@ -12,7 +12,6 @@ export const MAX_AUTO_COMPACT_THRESHOLD_PCT = 95;
 
 export interface SessionContextSettingsBaseline {
   scAutoRotate: boolean;
-  scShowContextStats: boolean;
   scRecentMessages: string;
   scMinRotateTokens: string;
   scSeedMaxChars: string;
@@ -43,7 +42,6 @@ export function resolveSessionContextBaseline(
 ): SessionContextSettingsBaseline {
   return {
     scAutoRotate: sc?.autoRotate === true,
-    scShowContextStats: sc?.showContextStats === true,
     scRecentMessages:
       typeof sc?.recentMessages === 'number'
         ? String(sc.recentMessages)
@@ -79,9 +77,6 @@ export function buildSessionContextSettingsPatch(
 
   if (draft.scAutoRotate !== baseline.scAutoRotate) {
     patch.autoRotate = draft.scAutoRotate;
-  }
-  if (draft.scShowContextStats !== baseline.scShowContextStats) {
-    patch.showContextStats = draft.scShowContextStats;
   }
 
   const rawRecent = draft.scRecentMessages.trim();

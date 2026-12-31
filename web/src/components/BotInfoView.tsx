@@ -12,6 +12,7 @@ import type {
   NodeInfo,
   ProjectSummary,
   ResolvedLang,
+  ResolvedUIMode,
   RoutineItem,
   SettingsData,
   SettingsTab,
@@ -54,6 +55,7 @@ import {
 import { translate } from '../lib/i18n';
 import { shallowPropsEqual } from '../lib/reactMemo';
 import { buildBotSessionContextPatch } from '../lib/sessionContextPatch';
+import { resolveClientUIMode } from '../lib/uiMode';
 import { botColor, botThemeVars } from '../lib/theme';
 import { BotAppearancePicker } from './BotAppearancePicker';
 import { BotAvatar } from './BotAvatar';
@@ -85,6 +87,7 @@ interface BotInfoViewProps {
   tasks: BotTask[];
   nodes: NodeInfo[];
   settings: SettingsData | null;
+  resolvedUiMode?: ResolvedUIMode;
   models: Record<string, string[]>;
   modelNames?: Record<string, Record<string, string>>;
   routineRefreshSeq: number;
@@ -120,6 +123,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   tasks,
   nodes,
   settings,
+  resolvedUiMode,
   models,
   modelNames = EMPTY_MODEL_NAMES,
   routineRefreshSeq,
@@ -191,7 +195,8 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
 
   const liveBot = detail ? bots.find((b) => b.id === detail.id) : undefined;
   const botSC = detail?.sessionContext ?? liveBot?.sessionContext;
-  const showContextStats = botSC?.showContextStats ?? Boolean(settings?.sessionContext?.showContextStats);
+  const effectiveUiMode = resolvedUiMode ?? (settings ? resolveClientUIMode(settings) : undefined);
+  const showContextCache = !effectiveUiMode || Boolean(effectiveUiMode.chatFlags?.contextCache ?? effectiveUiMode.categories.usageCost);
   const fallbackTtlSec =
     botSC?.fallbackTtlSec && botSC.fallbackTtlSec > 0
       ? botSC.fallbackTtlSec
@@ -202,7 +207,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
       : settings?.sessionContext?.contextWindowTokens || DEFAULT_CONTEXT_WINDOW_TOKENS;
   const liveSession = pickLatestSession(liveBot?.session, detail?.session);
   const fill = open ? computeContextFillState(liveSession, effectiveContextWindow) : null;
-  const hasDetailThermal = open && showContextStats && Boolean(fill);
+  const hasDetailThermal = open && showContextCache && Boolean(fill);
 
   useEffect(() => {
     if (!hasDetailThermal) return;

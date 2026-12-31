@@ -8,6 +8,7 @@ import type {
   NodeInfo,
   PinnedArtifact,
   ResolvedLang,
+  ResolvedUIMode,
   SettingsData,
 } from '../types';
 import {
@@ -21,6 +22,7 @@ import {
 import { harnessSelectionLabel } from '../lib/harnesses';
 import { translate } from '../lib/i18n';
 import { shallowPropsEqual } from '../lib/reactMemo';
+import { resolveClientUIMode } from '../lib/uiMode';
 import { botColor, botThemeVars } from '../lib/theme';
 import { BotAvatar } from './BotAvatar';
 import { BotPinnedArtifactsSection } from './bot-detail/BotPinnedArtifactsSection';
@@ -35,6 +37,7 @@ interface BotDetailPanelProps {
   pinnedArtifacts?: PinnedArtifact[];
   nodes: NodeInfo[];
   settings: SettingsData | null;
+  resolvedUiMode?: ResolvedUIMode;
   models: Record<string, string[]>;
   modelNames?: Record<string, Record<string, string>>;
   routineRefreshSeq: number;
@@ -63,6 +66,7 @@ const BotDetailPanelInner: React.FC<BotDetailPanelProps> = ({
   pinnedArtifacts = EMPTY_ARTIFACTS,
   nodes,
   settings,
+  resolvedUiMode,
   models,
   modelNames = EMPTY_MODEL_NAMES,
   routineRefreshSeq,
@@ -84,7 +88,8 @@ const BotDetailPanelInner: React.FC<BotDetailPanelProps> = ({
 
   const liveBot = detail ? bots.find((b) => b.id === detail.id) : undefined;
   const botSC = detail?.sessionContext ?? liveBot?.sessionContext;
-  const showContextStats = botSC?.showContextStats ?? Boolean(settings?.sessionContext?.showContextStats);
+  const effectiveUiMode = resolvedUiMode ?? (settings ? resolveClientUIMode(settings) : undefined);
+  const showContextCache = !effectiveUiMode || Boolean(effectiveUiMode.chatFlags?.contextCache ?? effectiveUiMode.categories.usageCost);
   const fallbackTtlSec =
     botSC?.fallbackTtlSec && botSC.fallbackTtlSec > 0
       ? botSC.fallbackTtlSec
@@ -95,7 +100,7 @@ const BotDetailPanelInner: React.FC<BotDetailPanelProps> = ({
       : settings?.sessionContext?.contextWindowTokens || DEFAULT_CONTEXT_WINDOW_TOKENS;
   const liveSession = pickLatestSession(liveBot?.session, detail?.session);
   const fill = open ? computeContextFillState(liveSession, effectiveContextWindow) : null;
-  const hasDetailThermal = open && showContextStats && Boolean(fill);
+  const hasDetailThermal = open && showContextCache && Boolean(fill);
 
   useEffect(() => {
     if (!hasDetailThermal) return;
