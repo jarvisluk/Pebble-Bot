@@ -251,6 +251,38 @@ enum PastedTextAttachmentTests {
         let tooFarMention = "@" + String(repeating: "x", count: 300)
         expectEqual(PastedTextAttachmentPolicy.activeMentionRange(in: tooFarMention)?.query, nil, "bounded mention scan stops after 256 chars")
 
+        // 6. CRLF / CR / mixed line-ending format detection regression tests
+        expectEqual(
+            PastedTextAttachmentPolicy.detectPastedTextFormat("# Overview\r\nIntro text.\r\n## Details\r\nMore details."),
+            .markdown,
+            "CRLF markdown headings detect as md"
+        )
+        expectEqual(
+            PastedTextAttachmentPolicy.detectPastedTextFormat("| Col A | Col B |\r\n| --- | ---: |\r\n| 1 | 2 |"),
+            .markdown,
+            "CRLF markdown table detects as md"
+        )
+        expectEqual(
+            PastedTextAttachmentPolicy.detectPastedTextFormat("---\r\ntitle: Release Notes\r\nauthor: Forge\r\n---\r\nBody text here."),
+            .markdown,
+            "CRLF YAML frontmatter detects as md"
+        )
+        expectEqual(
+            PastedTextAttachmentPolicy.detectPastedTextFormat("# Plan\r- [x] Ship iOS\r\n- [ ] Ship macOS\nDone."),
+            .markdown,
+            "mixed CR/CRLF/LF markdown detects as md"
+        )
+        expectEqual(
+            PastedTextAttachmentPolicy.detectPastedTextFormat("2027-01-01 08:30:00 INFO ok\r\n2027-01-01 08:30:01 WARN check\r\n# Heading"),
+            .plainText,
+            "CRLF log-heavy text triggers negative guard and stays txt"
+        )
+        expectEqual(
+            PastedTextAttachmentPolicy.detectPastedTextFormat("Just plain prose.\r\nSecond plain line.\rThird plain line."),
+            .plainText,
+            "CRLF/CR plain prose stays txt"
+        )
+
         if failed > 0 {
             fputs("PastedTextAttachmentTests: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)

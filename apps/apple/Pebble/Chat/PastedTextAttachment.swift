@@ -101,31 +101,33 @@ enum PastedTextAttachmentPolicy {
         let sample = text[sampleStart...].prefix(detectMaxSampleChars)
         guard !sample.isEmpty else { return .plainText }
 
-        // Single-pass line slicing handling \r\n, \r, and \n without intermediate String replacements.
+        // Single-pass UTF-8 line slicing handling \r\n, \r, and \n without Character grapheme-cluster issues.
         var allLines: [Substring] = []
         allLines.reserveCapacity(min(detectMaxSampleLines, 64))
-        var lineStart = sample.startIndex
-        var scanIdx = sample.startIndex
-        let sampleEnd = sample.endIndex
-        while scanIdx < sampleEnd && allLines.count < detectMaxSampleLines {
-            let ch = sample[scanIdx]
-            if ch == "\n" || ch == "\r" {
+        let utf8 = sample.utf8
+        var lineStart = utf8.startIndex
+        var scanIdx = utf8.startIndex
+        let utf8End = utf8.endIndex
+        while scanIdx < utf8End && allLines.count < detectMaxSampleLines {
+            let b = utf8[scanIdx]
+            if b == 0x0A /* \n */ || b == 0x0D /* \r */ {
                 allLines.append(sample[lineStart..<scanIdx])
-                let nextIdx = sample.index(after: scanIdx)
-                if ch == "\r" && nextIdx < sampleEnd && sample[nextIdx] == "\n" {
-                    scanIdx = sample.index(after: nextIdx)
+                let nextIdx = utf8.index(after: scanIdx)
+                if b == 0x0D && nextIdx < utf8End && utf8[nextIdx] == 0x0A {
+                    scanIdx = utf8.index(after: nextIdx)
                 } else {
                     scanIdx = nextIdx
                 }
                 lineStart = scanIdx
                 continue
             }
-            scanIdx = sample.index(after: scanIdx)
+            scanIdx = utf8.index(after: scanIdx)
         }
-        if allLines.count < detectMaxSampleLines && lineStart <= sampleEnd {
-            allLines.append(sample[lineStart..<sampleEnd])
+        if allLines.count < detectMaxSampleLines && lineStart <= utf8End {
+            allLines.append(sample[lineStart..<utf8End])
         }
         guard !allLines.isEmpty else { return .plainText }
+        let sampleEnd = sample.endIndex
 
         // Inspect only the first 16 non-whitespace characters for negative guards.
         var negStart = sample.startIndex
