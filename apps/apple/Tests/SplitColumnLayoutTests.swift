@@ -198,6 +198,23 @@ enum SplitColumnLayoutTests {
         expectEqual(CompactTransitionPolicy.shouldKeepDetailColumnOnFold(wasCompact: false, isCompact: true, selectedBotId: "b1", inSettings: false, botInfoBotId: nil), true, "fold_keeps_active_bot_chat_pushed")
         expectEqual(CompactTransitionPolicy.shouldKeepDetailColumnOnFold(wasCompact: false, isCompact: true, selectedBotId: nil, inSettings: true, botInfoBotId: nil), false, "fold_in_settings_does_not_force_chat_detail")
 
+        // 10. ChatHeaderTitleLayoutPolicy caps leading iOS/iPadOS chat title cleanly across task states.
+        let compactIdle375 = ChatHeaderTitleLayoutPolicy.maxWidth(containerWidth: 375, compact: true, hasRunningTasks: false, hasBlockedTasks: false)
+        let compactRunning375 = ChatHeaderTitleLayoutPolicy.maxWidth(containerWidth: 375, compact: true, hasRunningTasks: true, hasBlockedTasks: false)
+        let compactBlocked375 = ChatHeaderTitleLayoutPolicy.maxWidth(containerWidth: 375, compact: true, hasRunningTasks: false, hasBlockedTasks: true)
+        expectTrue(compactIdle375 >= 180, "compact_375_idle_title_cap_generous")
+        expectTrue(compactRunning375 < compactIdle375 && compactRunning375 >= 160, "compact_375_running_title_cap_reserves_task_pill")
+        expectTrue(compactBlocked375 < compactRunning375 && compactBlocked375 >= 116, "compact_375_blocked_title_cap_reserves_blocked_pill")
+        expectEqual(
+            ChatHeaderTitleLayoutPolicy.maxWidth(containerWidth: 0, compact: true, hasRunningTasks: false, hasBlockedTasks: false),
+            compactIdle375,
+            "compact_zero_width_falls_back_to_375"
+        )
+        let wide768Idle = ChatHeaderTitleLayoutPolicy.maxWidth(containerWidth: 768, compact: false, hasRunningTasks: false, hasBlockedTasks: false)
+        let wide460Blocked = ChatHeaderTitleLayoutPolicy.maxWidth(containerWidth: 460, compact: false, hasRunningTasks: false, hasBlockedTasks: true)
+        expectEqual(wide768Idle, 420, "wide_768_idle_caps_at_420")
+        expectTrue(wide460Blocked >= 140 && wide460Blocked < wide768Idle, "wide_460_blocked_clamps_safely")
+
         if failed > 0 {
             fputs("SplitColumnLayoutTests: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)

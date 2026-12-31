@@ -509,6 +509,8 @@ struct BotInfoSheet: View {
             }
         }
 
+        BotPinnedArtifactsSection(botId: botId)
+
         Section {
             BotTasksSection(botId: botId, isActive: true, onSelectTask: { task in
                 router.openTask(botId: botId, task: task)
@@ -856,6 +858,7 @@ struct BotInfoSheet: View {
         loading = !alreadyHydrated
         Task { _ = try? await hub.refreshDesktopTargets() }
         Task { _ = try? await hub.fetchRoutines(botId) }
+        Task { _ = try? await hub.fetchPinnedArtifacts(botId) }
         Task { if hub.projectsSupported { _ = try? await hub.refreshProjects(quiet: true) } }
         Task {
             if hub.settings == nil { _ = try? await hub.loadSettings() }
