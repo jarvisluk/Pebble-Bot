@@ -395,7 +395,67 @@ func (s *Store) CountStorageMediaRefs(storageID string) (int, error) {
 			AttachmentStatusDeleted, storageID, pattern,
 		)
 	}
-	return count, row.Scan(&count)
+	if err := row.Scan(&count); err != nil {
+		return 0, err
+	}
+	if count > 0 {
+		return count, nil
+	}
+	// Also check committed chat messages (including messages synced from remote hosts
+	// whose attachments table rows live on the origin host) so GC never deletes a
+	// deduplicated media file that is still referenced by any message.
+	var msgRefs int
+	urlPattern := `%/api/media/` + storageID + `%`
+	idPattern := `%"id":"` + storageID + `"%`
+	if err := s.reader().QueryRow(
+		`SELECT COUNT(*) FROM messages WHERE media_json != '[]' AND (media_json LIKE ? OR media_json LIKE ?)`,
+		urlPattern, idPattern,
+	).Scan(&msgRefs); err == nil {
+		count += msgRefs
+	}
+	return count, nil
+}
+
+// FindMediaBlobHash looks up a content-addressed BLAKE2b blob hash for mediaID
+// across local attachment records and synced chat messages so a surviving host
+// can materialize deduplicated media from local EventLog CAS even when the
+// original uploading host is offline.
+func (s *Store) FindMediaBlobHash(mediaID string) (blobHash string, originHost string) {
+	if s == nil || s.reader() == nil {
+		return "", ""
+	}
+	id := strings.TrimSpace(mediaID)
+	if id == "" {
+		return "", ""
+	}
+	if rec, ok, err := s.GetAttachment(id); err == nil && ok && strings.TrimSpace(rec.BlobHash) != "" {
+		return strings.TrimSpace(rec.BlobHash), strings.TrimSpace(rec.OriginHost)
+	}
+	urlPattern := `%/api/media/` + id + `%`
+	idPattern := `%"id":"` + id + `"%`
+	rows, err := s.reader().Query(
+		`SELECT media_json, origin_host FROM messages WHERE media_json != '[]' AND (media_json LIKE ? OR media_json LIKE ?) ORDER BY created_at DESC, id DESC LIMIT 16`,
+		urlPattern, idPattern,
+	)
+	if err != nil {
+		return "", ""
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var mediaJSON, host string
+		if rows.Scan(&mediaJSON, &host) != nil {
+			continue
+		}
+		for _, m := range decodeMediaJSON(mediaJSON) {
+			if strings.TrimSpace(m.BlobHash) == "" {
+				continue
+			}
+			if strings.TrimSpace(m.ID) == id || strings.HasSuffix(strings.TrimSpace(m.URL), "/api/media/"+id) {
+				return strings.TrimSpace(m.BlobHash), strings.TrimSpace(host)
+			}
+		}
+	}
+	return "", ""
 }
 func (s *Store) CountBlobHashRefs(blobHash string) (int, error) {
 	if s == nil || s.reader() == nil {

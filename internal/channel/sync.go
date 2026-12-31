@@ -107,6 +107,30 @@ func (s *HTTPServer) syncService() *syncer.Syncer {
 					s.hub.BroadcastPinnedArtifacts(bid)
 				}
 			})
+			s.syncSvc.SetOnFilesSyncedFunc(func(paths []string) {
+				hasMemory := false
+				for _, p := range paths {
+					if isSyncedMemoryFile(p) {
+						hasMemory = true
+						break
+					}
+				}
+				if hasMemory {
+					baseCtx := s.serverBaseContext()
+					if baseCtx.Err() == nil {
+						syncCtx, cancel := context.WithTimeout(baseCtx, memoryDiskSyncTimeout)
+						_ = s.hub.SyncMemoryFromDisk(syncCtx)
+						cancel()
+					}
+				}
+			})
+			s.syncSvc.SetOnMessagesSyncedFunc(func(count int) {
+				if count > 0 {
+					if mem := s.hub.Memory(); mem != nil {
+						mem.TriggerEmbedBackfill()
+					}
+				}
+			})
 		}
 	})
 	return s.syncSvc
@@ -1415,13 +1439,15 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		hasTelemetryParam bool
 		afterReadStateAt  string
 		hasReadStateParam bool
-		afterPredAt       string
-		hasPredParam      bool
-		afterPinnedAt     string
-		hasPinnedParam    bool
-		afterWatchStateAt string
+		afterPredAt        string
+		hasPredParam       bool
+		afterPinnedAt      string
+		hasPinnedParam     bool
+		afterCompactionAt  string
+		hasCompactionParam bool
+		afterWatchStateAt  string
 		hasWatchStateParam bool
-		excludeOrigin     string
+		excludeOrigin      string
 		skipMessages      bool
 	)
 	limit := 1000
@@ -1453,6 +1479,9 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		var rawPinnedAt string
 		rawPinnedAt, hasPinnedParam = queryParamFastOK(rawQ, "afterPinnedArtifactAt")
 		afterPinnedAt = strings.TrimSpace(rawPinnedAt)
+		var rawCompAt string
+		rawCompAt, hasCompactionParam = queryParamFastOK(rawQ, "afterCompactionBlockAt")
+		afterCompactionAt = strings.TrimSpace(rawCompAt)
 		var rawWatchStateAt string
 		rawWatchStateAt, hasWatchStateParam = queryParamFastOK(rawQ, "afterWatchStateAt")
 		afterWatchStateAt = strings.TrimSpace(rawWatchStateAt)
@@ -1537,10 +1566,12 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	var (
-		composerPreds   []state.ComposerPredictionRecord
-		nextPred        string
-		pinnedArtifacts []state.PinnedArtifact
-		nextPinned      string
+		composerPreds    []state.ComposerPredictionRecord
+		nextPred         string
+		pinnedArtifacts  []state.PinnedArtifact
+		nextPinned       string
+		compactionBlocks []state.CompactionBlock
+		nextCompaction   string
 	)
 	if hasPredParam || afterMsgID == 0 {
 		if composerPreds, nextPred, err = store.ExportComposerPredictionsSinceExcludingOrigin(afterPredAt, limit, excludeOrigin); err != nil {
@@ -1550,6 +1581,12 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 	}
 	if hasPinnedParam {
 		if pinnedArtifacts, nextPinned, err = store.ExportPinnedArtifactsSinceExcludingOrigin(afterPinnedAt, limit, excludeOrigin); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if hasCompactionParam {
+		if compactionBlocks, nextCompaction, err = store.ExportCompactionBlocksSince(afterCompactionAt, limit); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
@@ -1565,24 +1602,26 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	writeJSON(w, http.StatusOK, state.SyncDelta{
-		Messages:                 msgs,
-		NextMsgCursor:            nextMsg,
-		RoutineRuns:              runs,
-		NextRunCursor:            nextRun,
-		RoutineErrorAcks:         acks,
-		NextAckCursor:            nextAck,
-		RoutineWatchStates:       watchStates,
-		NextWatchStateCursor:     nextWatchState,
-		Sessions:                 sessions,
-		NextSessionCursor:        nextSession,
-		TurnTelemetry:            turnTelemetry,
-		NextTelemetryCursor:      nextTelemetry,
-		BotReadStates:            botReadStates,
-		NextReadStateCursor:      nextReadState,
-		ComposerPredictions:      composerPreds,
-		NextComposerPredCursor:   nextPred,
-		PinnedArtifacts:          pinnedArtifacts,
-		NextPinnedArtifactCursor: nextPinned,
+		Messages:                  msgs,
+		NextMsgCursor:             nextMsg,
+		RoutineRuns:               runs,
+		NextRunCursor:             nextRun,
+		RoutineErrorAcks:          acks,
+		NextAckCursor:             nextAck,
+		RoutineWatchStates:        watchStates,
+		NextWatchStateCursor:      nextWatchState,
+		Sessions:                  sessions,
+		NextSessionCursor:         nextSession,
+		TurnTelemetry:             turnTelemetry,
+		NextTelemetryCursor:       nextTelemetry,
+		BotReadStates:             botReadStates,
+		NextReadStateCursor:       nextReadState,
+		ComposerPredictions:       composerPreds,
+		NextComposerPredCursor:    nextPred,
+		PinnedArtifacts:           pinnedArtifacts,
+		NextPinnedArtifactCursor:  nextPinned,
+		CompactionBlocks:          compactionBlocks,
+		NextCompactionBlockCursor: nextCompaction,
 	})
 }
 func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request) {
@@ -1611,8 +1650,13 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 	ackIns := deltaRes.RoutineAcksSynced
 	watchIns := deltaRes.RoutineWatchStatesSynced
 	predIns := deltaRes.ComposerPredictionsSynced
-	if msgIns > 0 || runIns > 0 || sessIns > 0 || ackIns > 0 || watchIns > 0 || deltaRes.CacheWindowProfilesUpdated > 0 || deltaRes.BotReadStatesSynced > 0 || predIns > 0 {
+	if msgIns > 0 || runIns > 0 || sessIns > 0 || ackIns > 0 || watchIns > 0 || deltaRes.CacheWindowProfilesUpdated > 0 || deltaRes.BotReadStatesSynced > 0 || predIns > 0 || deltaRes.CompactionBlocksSynced > 0 {
 		s.hub.InvalidateBotStatusCache("")
+	}
+	if msgIns > 0 {
+		if mem := s.hub.Memory(); mem != nil {
+			mem.TriggerEmbedBackfill()
+		}
 	}
 	if runIns > 0 || ackIns > 0 || watchIns > 0 {
 		seenBots := make(map[string]struct{})
@@ -1677,7 +1721,7 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messagesInserted": msgIns, "routineRunsInserted": runIns, "routineAcksSynced": ackIns, "sessionsSynced": sessIns, "turnTelemetrySynced": deltaRes.TurnTelemetrySynced, "cacheWindowProfilesUpdated": deltaRes.CacheWindowProfilesUpdated, "botReadStatesSynced": deltaRes.BotReadStatesSynced, "composerPredictionsSynced": predIns, "pinnedArtifactsSynced": deltaRes.PinnedArtifactsSynced})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messagesInserted": msgIns, "routineRunsInserted": runIns, "routineAcksSynced": ackIns, "sessionsSynced": sessIns, "turnTelemetrySynced": deltaRes.TurnTelemetrySynced, "cacheWindowProfilesUpdated": deltaRes.CacheWindowProfilesUpdated, "botReadStatesSynced": deltaRes.BotReadStatesSynced, "composerPredictionsSynced": predIns, "pinnedArtifactsSynced": deltaRes.PinnedArtifactsSynced, "compactionBlocksSynced": deltaRes.CompactionBlocksSynced})
 }
 func (s *HTTPServer) handleSyncPeerPull(w http.ResponseWriter, r *http.Request) {
 	s.handleSyncPeer(w, r, true)

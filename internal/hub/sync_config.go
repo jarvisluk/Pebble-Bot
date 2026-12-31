@@ -312,7 +312,12 @@ func stateMetaToConfigMeta(st state.PortableMetaState) map[string]config.Portabl
 	}
 	out := make(map[string]config.PortableBotMeta, len(st.Bots))
 	for botID, bm := range st.Bots {
-		cm := config.PortableBotMeta{UpdatedAt: bm.UpdatedAt, UpdatedBy: bm.UpdatedBy, Deleted: bm.Deleted}
+		cm := config.PortableBotMeta{
+			UpdatedAt:      bm.UpdatedAt,
+			UpdatedBy:      bm.UpdatedBy,
+			Deleted:        bm.Deleted,
+			FieldUpdatedAt: maps.Clone(bm.FieldUpdatedAt),
+		}
 		if len(bm.Schedules) > 0 {
 			var delAt map[string]string
 			var delIDs []string
@@ -354,9 +359,10 @@ type precomputedScheduleDigest struct {
 	digest string
 }
 type precomputedBotDigest struct {
-	id        string
-	digest    string
-	schedules []precomputedScheduleDigest
+	id           string
+	digest       string
+	fieldDigests map[string]string
+	schedules    []precomputedScheduleDigest
 }
 type precomputedProjectDigest struct {
 	id        string
@@ -383,9 +389,10 @@ func precomputePortableReconcileDigests(bots []config.BotConfig, projects []proj
 			}
 		}
 		botDigests = append(botDigests, precomputedBotDigest{
-			id:        id,
-			digest:    config.PortableBotDigest(b),
-			schedules: scheds,
+			id:           id,
+			digest:       config.PortableBotDigest(b),
+			fieldDigests: config.PortableBotFieldDigests(b),
+			schedules:    scheds,
 		})
 	}
 	projDigests := make([]precomputedProjectDigest, 0, len(projects))
@@ -487,7 +494,14 @@ func reconcilePortableMetaInStoreWithDigestsScoped(store *state.Store, botDigest
 				if !existed && !scope.allowBot(bd.id) {
 					botTS = ""
 				}
+				baseTS := prev.UpdatedAt
+				if !existed || prev.Deleted {
+					baseTS = botTS
+				}
+				prev.FieldDigests, prev.FieldUpdatedAt, _ = config.ReconcileFieldMeta(prev.FieldDigests, prev.FieldUpdatedAt, bd.fieldDigests, baseTS, botTS)
 				prev.Deleted, prev.DeletedAt, prev.Digest, prev.UpdatedAt, prev.UpdatedBy = false, "", bd.digest, botTS, hostID
+			} else if len(prev.FieldDigests) == 0 && len(bd.fieldDigests) > 0 {
+				prev.FieldDigests, prev.FieldUpdatedAt, _ = config.ReconcileFieldMeta(prev.FieldDigests, prev.FieldUpdatedAt, bd.fieldDigests, prev.UpdatedAt, prev.UpdatedAt)
 			}
 			meta.Bots[bd.id] = prev
 		}
@@ -553,7 +567,7 @@ func portableMetaMatchesDigests(st state.PortableMetaState, botDigests []precomp
 	}
 	for _, bd := range botDigests {
 		prev, existed := st.Bots[bd.id]
-		if !existed || prev.Deleted || prev.Digest != bd.digest {
+		if !existed || prev.Deleted || prev.Digest != bd.digest || (len(prev.FieldDigests) == 0 && len(bd.fieldDigests) > 0) {
 			return false
 		}
 		activeSchedCount := 0
@@ -796,6 +810,7 @@ func (h *Hub) syncPortableMetaSnapshotWithScope(scope portableResurrectScope) {
 	h.portableMetaMu.Lock()
 	h.setPortableMetaCacheLocked(st)
 	h.portableMetaMu.Unlock()
+	h.reconcileCurrentSettingsFieldMeta(time.Now())
 	h.InvalidateAppliedPortableHashes()
 }
 
@@ -808,6 +823,14 @@ func (h *Hub) SyncSingleBotPortableMeta(botID string) {
 }
 
 func (h *Hub) syncSingleBotPortableMetaWithNotify(botID string, onCacheReady func()) {
+	h.syncSingleBotPortableMetaMode(botID, onCacheReady, false)
+}
+
+func (h *Hub) syncSingleBotPortableMetaInMemoryAndPersistAsync(botID string, onCacheReady func()) {
+	h.syncSingleBotPortableMetaMode(botID, onCacheReady, true)
+}
+
+func (h *Hub) syncSingleBotPortableMetaMode(botID string, onCacheReady func(), asyncPersist bool) {
 	if h == nil || h.store == nil {
 		if onCacheReady != nil {
 			onCacheReady()
@@ -837,6 +860,16 @@ func (h *Hub) syncSingleBotPortableMetaWithNotify(botID string, onCacheReady fun
 	}
 	h.lanesMu.RUnlock()
 	if !found {
+		if asyncPersist {
+			h.markPortableEntitiesDirty()
+			h.GoBackground(func() {
+				h.SyncPortableMetaSnapshot()
+				if onCacheReady != nil {
+					onCacheReady()
+				}
+			})
+			return
+		}
 		h.SyncPortableMetaSnapshot()
 		if onCacheReady != nil {
 			onCacheReady()
@@ -845,6 +878,7 @@ func (h *Hub) syncSingleBotPortableMetaWithNotify(botID string, onCacheReady fun
 	}
 	hostID := strings.TrimSpace(h.HostID())
 	digest := config.PortableBotDigest(bot)
+	fieldDigests := config.PortableBotFieldDigests(bot)
 
 	applyToMeta := func(meta *state.PortableMetaState, nowStr string) {
 		if meta.Bots == nil {
@@ -888,15 +922,22 @@ func (h *Hub) syncSingleBotPortableMetaWithNotify(botID string, onCacheReady fun
 			}
 		}
 		if !existed || prev.Deleted || prev.Digest != digest || schedChanged {
+			baseTS := prev.UpdatedAt
+			if !existed || prev.Deleted {
+				baseTS = nowStr
+			}
+			prev.FieldDigests, prev.FieldUpdatedAt, _ = config.ReconcileFieldMeta(prev.FieldDigests, prev.FieldUpdatedAt, fieldDigests, baseTS, nowStr)
 			prev.Deleted, prev.DeletedAt, prev.Digest, prev.UpdatedAt, prev.UpdatedBy = false, "", digest, nowStr, hostID
+		} else if len(prev.FieldDigests) == 0 && len(fieldDigests) > 0 {
+			prev.FieldDigests, prev.FieldUpdatedAt, _ = config.ReconcileFieldMeta(prev.FieldDigests, prev.FieldUpdatedAt, fieldDigests, prev.UpdatedAt, nowStr)
 		}
 		meta.Bots[id] = prev
 	}
 
-	// Update in-memory portableMeta cache first so fast peer push starts immediately.
-	// Generate a strictly monotonic timestamp under portableMetaMu so rapid back-to-back
-	// updates on the same host never collide or invert LWW ordering on peers.
+	// Update in-memory portableMeta cache synchronously so any immediate export
+	// or fast peer push observes fresh per-field timestamps without race windows.
 	h.portableMetaMu.Lock()
+	canFastApply := h.portableMetaHasBase
 	nowStr := time.Now().UTC().Format(state.FixedWidthUTCFormat)
 	if prev, ok := h.portableMetaCached.Bots[id]; ok && prev.UpdatedAt != "" && nowStr <= prev.UpdatedAt {
 		if prevT, err := time.Parse(state.FixedWidthUTCFormat, prev.UpdatedAt); err == nil {
@@ -904,26 +945,54 @@ func (h *Hub) syncSingleBotPortableMetaWithNotify(botID string, onCacheReady fun
 		}
 	}
 	applyToMeta(&h.portableMetaCached, nowStr)
+	var snapBot state.PortableBotMeta
+	if canFastApply {
+		curBot := h.portableMetaCached.Bots[id]
+		snapBot = curBot
+		snapBot.Schedules = maps.Clone(curBot.Schedules)
+		snapBot.FieldDigests = maps.Clone(curBot.FieldDigests)
+		snapBot.FieldUpdatedAt = maps.Clone(curBot.FieldUpdatedAt)
+	}
 	h.setPortableMetaCacheLocked(h.portableMetaCached)
 	expectedGen := h.portableMetaGen
 	h.portableMetaMu.Unlock()
 	h.InvalidateAppliedPortableHashes()
 
-	if onCacheReady != nil {
-		onCacheReady()
-	}
-
-	st, err := h.store.UpdatePortableMeta(func(meta *state.PortableMetaState) error {
-		applyToMeta(meta, nowStr)
-		return nil
-	})
-	if err == nil {
-		h.portableMetaMu.Lock()
-		if h.portableMetaGen == expectedGen {
-			h.setPortableMetaCacheLocked(st)
+	persistFn := func() {
+		if onCacheReady != nil {
+			onCacheReady()
 		}
-		h.portableMetaMu.Unlock()
+		st, err := h.store.UpdatePortableMeta(func(meta *state.PortableMetaState) error {
+			if canFastApply {
+				if meta.Bots == nil {
+					meta.Bots = make(map[string]state.PortableBotMeta)
+				}
+				if cur, ok := meta.Bots[id]; ok && !cur.Deleted && cur.UpdatedAt != "" && cur.UpdatedAt > snapBot.UpdatedAt {
+					return nil
+				}
+				cp := snapBot
+				cp.Schedules = maps.Clone(snapBot.Schedules)
+				cp.FieldDigests = maps.Clone(snapBot.FieldDigests)
+				cp.FieldUpdatedAt = maps.Clone(snapBot.FieldUpdatedAt)
+				meta.Bots[id] = cp
+				return nil
+			}
+			applyToMeta(meta, nowStr)
+			return nil
+		})
+		if err == nil && !canFastApply {
+			h.portableMetaMu.Lock()
+			if h.portableMetaGen == expectedGen {
+				h.setPortableMetaCacheLocked(st)
+			}
+			h.portableMetaMu.Unlock()
+		}
 	}
+	if asyncPersist {
+		h.GoBackground(persistFn)
+		return
+	}
+	persistFn()
 }
 func (h *Hub) RecordProjectDeletionTombstone(projectID string) {
 	if h == nil || h.store == nil {
@@ -999,66 +1068,200 @@ func (h *Hub) ConfigSnapshotForJoin() *config.HubConfig {
 	}
 }
 
-// ExportPortableSettingsBundle exports a lightweight settings-only PortableBundle
-// (< 500 B) without touching SQLite portableMeta or hashing bots/projects.
-func (h *Hub) ExportPortableSettingsBundle(sourceHost string) config.PortableBundle {
+// snapshotSettingsConfig clones only portable global settings fields under lanesMu.
+func (h *Hub) snapshotSettingsConfig() *config.HubConfig {
 	if h == nil {
-		return config.PortableBundle{Version: 1, SettingsOnly: true}
+		return nil
 	}
 	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
 	if h.cfg == nil {
-		h.lanesMu.RUnlock()
-		return config.PortableBundle{Version: 1, SettingsOnly: true}
+		return nil
 	}
-	cfgSnap := &config.HubConfig{
-		PinnedBots:                      append([]string(nil), h.cfg.PinnedBots...),
-		PinnedBotsUpdatedAt:             h.cfg.PinnedBotsUpdatedAt,
-		DefaultHarness:                  h.cfg.DefaultHarness,
-		DefaultHarnessUpdatedAt:         h.cfg.DefaultHarnessUpdatedAt,
-		CustomHarnesses:                 config.CloneCustomHarnesses(h.cfg.CustomHarnesses),
-		CustomHarnessesUpdatedAt:        h.cfg.CustomHarnessesUpdatedAt,
-		DefaultModel:                    h.cfg.DefaultModel,
-		DefaultModels:                   maps.Clone(h.cfg.DefaultModels),
-		DefaultModelsUpdatedAt:          h.cfg.DefaultModelsUpdatedAt,
-		DesktopHarness:                  h.cfg.DesktopHarness,
-		DesktopModel:                    h.cfg.DesktopModel,
-		DesktopWorkerUpdatedAt:          h.cfg.DesktopWorkerUpdatedAt,
-		SubagentHarness:                 h.cfg.SubagentHarness,
-		SubagentModel:                   h.cfg.SubagentModel,
-		SubagentWorkerUpdatedAt:         h.cfg.SubagentWorkerUpdatedAt,
-		DefaultPermissionMode:           h.cfg.DefaultPermissionMode,
-		DefaultPermissionModeUpdatedAt:  h.cfg.DefaultPermissionModeUpdatedAt,
-		DefaultRunningSendMode:          h.cfg.DefaultRunningSendMode,
-		DefaultRunningSendModeUpdatedAt: h.cfg.DefaultRunningSendModeUpdatedAt,
+	return &config.HubConfig{
+		PinnedBots:                          append([]string(nil), h.cfg.PinnedBots...),
+		PinnedBotsUpdatedAt:                 h.cfg.PinnedBotsUpdatedAt,
+		DefaultHarness:                      h.cfg.DefaultHarness,
+		DefaultHarnessUpdatedAt:             h.cfg.DefaultHarnessUpdatedAt,
+		CustomHarnesses:                     config.CloneCustomHarnesses(h.cfg.CustomHarnesses),
+		CustomHarnessesUpdatedAt:            h.cfg.CustomHarnessesUpdatedAt,
+		DefaultModel:                        h.cfg.DefaultModel,
+		DefaultModels:                       maps.Clone(h.cfg.DefaultModels),
+		DefaultModelsUpdatedAt:              h.cfg.DefaultModelsUpdatedAt,
+		DesktopHarness:                      h.cfg.DesktopHarness,
+		DesktopModel:                        h.cfg.DesktopModel,
+		DesktopWorkerUpdatedAt:              h.cfg.DesktopWorkerUpdatedAt,
+		SubagentHarness:                     h.cfg.SubagentHarness,
+		SubagentModel:                       h.cfg.SubagentModel,
+		SubagentWorkerUpdatedAt:             h.cfg.SubagentWorkerUpdatedAt,
+		DefaultPermissionMode:               h.cfg.DefaultPermissionMode,
+		DefaultPermissionModeUpdatedAt:      h.cfg.DefaultPermissionModeUpdatedAt,
+		DefaultRunningSendMode:              h.cfg.DefaultRunningSendMode,
+		DefaultRunningSendModeUpdatedAt:     h.cfg.DefaultRunningSendModeUpdatedAt,
 		DefaultTimezone:                     h.cfg.DefaultTimezone,
 		DefaultTimezoneUpdatedAt:            h.cfg.DefaultTimezoneUpdatedAt,
 		CoordinatorCanApprove:               cloneBoolPtrHub(h.cfg.CoordinatorCanApprove),
 		CoordinatorCanApproveUpdatedAt:      h.cfg.CoordinatorCanApproveUpdatedAt,
 		ComposerPredictionsEnabled:          cloneBoolPtrHub(h.cfg.ComposerPredictionsEnabled),
 		ComposerPredictionsEnabledUpdatedAt: h.cfg.ComposerPredictionsEnabledUpdatedAt,
-		SessionContext:                  cloneSessionContextConfig(h.cfg.SessionContext),
-		Memory:                          cloneMemoryConfig(h.cfg.Memory),
-		BackgroundModel:                 config.CloneBackgroundModelConfig(h.cfg.BackgroundModel),
-		VoicePolishModel:                config.CloneBackgroundModelConfig(h.cfg.VoicePolishModel),
-		VoiceASR:                        config.CloneVoiceASRConfig(h.cfg.VoiceASR),
-		VoicePrefs:                      config.CloneVoicePrefsConfig(h.cfg.VoicePrefs),
-		VaultSecurity:                   config.CloneVaultSecurityConfig(h.cfg.VaultSecurity),
-		UIMode:                          config.CloneUIModeConfig(h.cfg.UIMode),
-		QuotaAlerts:                     config.CloneQuotaAlertsConfig(h.cfg.QuotaAlerts),
-		Push:                            config.PushConfig{Categories: config.ClonePushCategoriesConfig(h.cfg.Push.Categories)},
-		PushCategoriesUpdatedAt:         h.cfg.PushCategoriesUpdatedAt,
-		PushCategoriesUpdatedBy:         h.cfg.PushCategoriesUpdatedBy,
-		MCPAllow:                        slices.Clone(h.cfg.MCPAllow),
-		MCPDeny:                         slices.Clone(h.cfg.MCPDeny),
-		MCPPolicyUpdatedAt:              h.cfg.MCPPolicyUpdatedAt,
-		Mesh:                            config.CloneMeshConfig(h.cfg.Mesh),
+		SessionContext:                      cloneSessionContextConfig(h.cfg.SessionContext),
+		Memory:                              cloneMemoryConfig(h.cfg.Memory),
+		BackgroundModel:                     config.CloneBackgroundModelConfig(h.cfg.BackgroundModel),
+		VoicePolishModel:                    config.CloneBackgroundModelConfig(h.cfg.VoicePolishModel),
+		VoiceASR:                            config.CloneVoiceASRConfig(h.cfg.VoiceASR),
+		VoicePrefs:                          config.CloneVoicePrefsConfig(h.cfg.VoicePrefs),
+		VaultSecurity:                       config.CloneVaultSecurityConfig(h.cfg.VaultSecurity),
+		UIMode:                              config.CloneUIModeConfig(h.cfg.UIMode),
+		QuotaAlerts:                         config.CloneQuotaAlertsConfig(h.cfg.QuotaAlerts),
+		Push:                                config.PushConfig{Categories: config.ClonePushCategoriesConfig(h.cfg.Push.Categories)},
+		PushCategoriesUpdatedAt:             h.cfg.PushCategoriesUpdatedAt,
+		PushCategoriesUpdatedBy:             h.cfg.PushCategoriesUpdatedBy,
+		MCPAllow:                            slices.Clone(h.cfg.MCPAllow),
+		MCPDeny:                             slices.Clone(h.cfg.MCPDeny),
+		MCPPolicyUpdatedAt:                  h.cfg.MCPPolicyUpdatedAt,
+		Mesh:                                config.CloneMeshConfig(h.cfg.Mesh),
 	}
-	h.lanesMu.RUnlock()
+}
+
+func (h *Hub) reconcileCurrentSettingsFieldMeta(now time.Time) {
+	if h == nil || h.store == nil {
+		return
+	}
+	if cfgSnap := h.snapshotSettingsConfig(); cfgSnap != nil {
+		_ = h.reconcileSettingsFieldMeta(cfgSnap, now)
+	}
+}
+
+// ExportPortableSettingsBundle exports a lightweight settings-only PortableBundle
+// (< 500 B) without touching SQLite portableMeta or hashing bots/projects.
+func (h *Hub) ExportPortableSettingsBundle(sourceHost string) config.PortableBundle {
+	if h == nil {
+		return config.PortableBundle{Version: 1, SettingsOnly: true}
+	}
+	cfgSnap := h.snapshotSettingsConfig()
+	if cfgSnap == nil {
+		return config.PortableBundle{Version: 1, SettingsOnly: true}
+	}
 	host := strings.TrimSpace(sourceHost)
 	if host == "" {
 		host = h.HostID()
 	}
-	return config.ExportPortableSettings(cfgSnap, host)
+	settingsFieldTS := h.reconcileSettingsFieldMeta(cfgSnap, time.Now())
+	return config.ExportPortableSettingsWithOptions(cfgSnap, host, config.PortableExportOptions{
+		SettingsFieldUpdatedAt: settingsFieldTS,
+	})
+}
+
+func (h *Hub) reconcileSettingsFieldMeta(cfgSnap *config.HubConfig, now time.Time) map[string]string {
+	if h == nil || h.store == nil || cfgSnap == nil {
+		return nil
+	}
+	curDigests := config.PortableSettingsFieldDigests(cfgSnap)
+	if len(curDigests) == 0 {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowStr := now.UTC().Format(state.FixedWidthUTCFormat)
+	seedBaseTS := func(k string) string {
+		switch {
+		case k == "defaultModel" || strings.HasPrefix(k, "defaultModels."):
+			return strings.TrimSpace(cfgSnap.DefaultModelsUpdatedAt)
+		case k == "desktopHarness" || k == "desktopModel":
+			return strings.TrimSpace(cfgSnap.DesktopWorkerUpdatedAt)
+		case k == "subagentHarness" || k == "subagentModel":
+			return strings.TrimSpace(cfgSnap.SubagentWorkerUpdatedAt)
+		case strings.HasPrefix(k, "sessionContext.") && cfgSnap.SessionContext != nil:
+			return strings.TrimSpace(cfgSnap.SessionContext.UpdatedAt)
+		case strings.HasPrefix(k, "memory.") && cfgSnap.Memory != nil:
+			return strings.TrimSpace(cfgSnap.Memory.UpdatedAt)
+		case strings.HasPrefix(k, "vaultSecurity.") && cfgSnap.VaultSecurity != nil:
+			return strings.TrimSpace(cfgSnap.VaultSecurity.UpdatedAt)
+		case strings.HasPrefix(k, "uiMode.") && cfgSnap.UIMode != nil:
+			return strings.TrimSpace(cfgSnap.UIMode.UpdatedAt)
+		case strings.HasPrefix(k, "voicePrefs.") && cfgSnap.VoicePrefs != nil:
+			return strings.TrimSpace(cfgSnap.VoicePrefs.UpdatedAt)
+		case k == "mcpAllow" || k == "mcpDeny":
+			return strings.TrimSpace(cfgSnap.MCPPolicyUpdatedAt)
+		case strings.HasPrefix(k, "meshSchedule.") && cfgSnap.Mesh != nil:
+			return strings.TrimSpace(cfgSnap.Mesh.DeviceOrderUpdatedAt)
+		case strings.HasPrefix(k, "pushCategories."):
+			return strings.TrimSpace(cfgSnap.PushCategoriesUpdatedAt)
+		default:
+			return ""
+		}
+	}
+	applySettingsReconcile := func(meta *state.PortableMetaState) bool {
+		if len(meta.SettingsFieldDigests) == 0 {
+			nextUpdatedAt := maps.Clone(meta.SettingsFieldUpdatedAt)
+			if nextUpdatedAt == nil {
+				nextUpdatedAt = make(map[string]string, len(curDigests))
+			}
+			for k := range curDigests {
+				if strings.TrimSpace(nextUpdatedAt[k]) == "" {
+					if base := seedBaseTS(k); base != "" {
+						nextUpdatedAt[k] = base
+					}
+				}
+			}
+			meta.SettingsFieldDigests = maps.Clone(curDigests)
+			meta.SettingsFieldUpdatedAt = nextUpdatedAt
+			return true
+		}
+		changed := false
+		if meta.SettingsFieldUpdatedAt == nil {
+			meta.SettingsFieldUpdatedAt = make(map[string]string, len(curDigests))
+		}
+		for k, v := range curDigests {
+			prevV, existed := meta.SettingsFieldDigests[k]
+			if !existed || prevV != v {
+				ts := cmp.Or(seedBaseTS(k), nowStr)
+				meta.SettingsFieldUpdatedAt[k] = ts
+				changed = true
+			} else if strings.TrimSpace(meta.SettingsFieldUpdatedAt[k]) == "" {
+				if base := seedBaseTS(k); base != "" {
+					meta.SettingsFieldUpdatedAt[k] = base
+					changed = true
+				}
+			}
+		}
+		for k := range meta.SettingsFieldDigests {
+			if _, exists := curDigests[k]; !exists {
+				ts := cmp.Or(seedBaseTS(k), nowStr)
+				meta.SettingsFieldUpdatedAt[k] = ts
+				changed = true
+			}
+		}
+		if changed {
+			meta.SettingsFieldDigests = maps.Clone(curDigests)
+		}
+		return changed
+	}
+
+	h.portableMetaMu.RLock()
+	if h.portableMetaHasBase && len(h.portableMetaCached.SettingsFieldDigests) > 0 && maps.Equal(h.portableMetaCached.SettingsFieldDigests, curDigests) {
+		out := maps.Clone(h.portableMetaCached.SettingsFieldUpdatedAt)
+		h.portableMetaMu.RUnlock()
+		return out
+	}
+	h.portableMetaMu.RUnlock()
+
+	var result map[string]string
+	st, err := h.store.UpdatePortableMeta(func(meta *state.PortableMetaState) error {
+		applySettingsReconcile(meta)
+		result = maps.Clone(meta.SettingsFieldUpdatedAt)
+		return nil
+	})
+	if err == nil {
+		h.portableMetaMu.Lock()
+		if h.portableMetaHasBase {
+			h.portableMetaCached.SettingsFieldDigests = maps.Clone(st.SettingsFieldDigests)
+			h.portableMetaCached.SettingsFieldUpdatedAt = maps.Clone(st.SettingsFieldUpdatedAt)
+		}
+		h.portableMetaMu.Unlock()
+	}
+	return result
 }
 
 // ExportPortableBotsBundle exports a lightweight PortableBundle containing only
@@ -1104,7 +1307,12 @@ func (h *Hub) ExportPortableBotsBundle(sourceHost string, botIDs []string) confi
 		botMeta = make(map[string]config.PortableBotMeta, len(bots))
 		for _, b := range bots {
 			if bm, ok := st.Bots[b.ID]; ok {
-				cm := config.PortableBotMeta{UpdatedAt: bm.UpdatedAt, UpdatedBy: bm.UpdatedBy, Deleted: bm.Deleted}
+				cm := config.PortableBotMeta{
+					UpdatedAt:      bm.UpdatedAt,
+					UpdatedBy:      bm.UpdatedBy,
+					Deleted:        bm.Deleted,
+					FieldUpdatedAt: maps.Clone(bm.FieldUpdatedAt),
+				}
 				if len(bm.Schedules) > 0 {
 					var delIDs []string
 					delAt := make(map[string]string)
@@ -1194,17 +1402,25 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		host = h.HostID()
 	}
 	var (
-		botMeta             map[string]config.PortableBotMeta
-		projectMeta         map[string]config.PortableProjectMeta
-		primaryBotUpdatedAt string
+		botMeta                map[string]config.PortableBotMeta
+		projectMeta            map[string]config.PortableProjectMeta
+		primaryBotUpdatedAt    string
+		settingsFieldUpdatedAt map[string]string
 	)
 	if h.store != nil {
-		conv := h.getOrReconcilePortableMetaConverted(cfgSnap.Bots, cfgSnap.Projects, host, time.Now())
+		now := time.Now()
+		conv := h.getOrReconcilePortableMetaConverted(cfgSnap.Bots, cfgSnap.Projects, host, now)
 		botMeta = conv.botMeta
 		projectMeta = conv.projMeta
 		primaryBotUpdatedAt = conv.primaryBotUpdatedAt
+		settingsFieldUpdatedAt = h.reconcileSettingsFieldMeta(cfgSnap, now)
 	}
-	b := config.ExportPortableWithOptions(cfgSnap, host, config.PortableExportOptions{BotMeta: botMeta, ProjectMeta: projectMeta, PrimaryBotUpdatedAt: primaryBotUpdatedAt})
+	b := config.ExportPortableWithOptions(cfgSnap, host, config.PortableExportOptions{
+		BotMeta:                botMeta,
+		ProjectMeta:            projectMeta,
+		PrimaryBotUpdatedAt:    primaryBotUpdatedAt,
+		SettingsFieldUpdatedAt: settingsFieldUpdatedAt,
+	})
 	if meshID, explicit := h.GenesisMeshIDWithAuthority(); meshID != "" {
 		b.MeshIdentity = &config.PortableMeshIdentity{MeshID: meshID, Explicit: explicit}
 		b.ContentHash = config.ComputePortableContentHash(&b)
@@ -1296,6 +1512,9 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		if opts.LocalPrimaryBotUpdatedAt == "" {
 			opts.LocalPrimaryBotUpdatedAt = conv.primaryBotUpdatedAt
 		}
+	}
+	if h.store != nil && len(bundle.SettingsFieldUpdatedAt) > 0 && opts.LocalSettingsFieldUpdatedAt == nil {
+		opts.LocalSettingsFieldUpdatedAt = h.reconcileSettingsFieldMeta(h.cfg, now)
 	}
 	pendingInit := h.isPendingInitialMeshSync()
 	if !settingsOnlyFast && pendingInit && len(bundle.Bots) > 0 && len(h.cfg.Bots) == 1 && config.IsUnmodifiedStarterBot(h.cfg.Bots[0]) {
@@ -1567,7 +1786,15 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		h.cfgPersist.enqueue(cfgPath, projectRoot, "", plan.ApplyToRaw)
 	}
 	if h.store != nil && res.Changed && plan.MetaDelta.HasUpdates() {
-		h.applyPortableMetaDelta(plan.MetaDelta, cfgByID, nowStr, selfHost)
+		var postSettingsDigests map[string]string
+		if len(plan.MetaDelta.SettingsFieldUpdatedAt) > 0 {
+			h.lanesMu.RLock()
+			if h.cfg != nil {
+				postSettingsDigests = config.PortableSettingsFieldDigests(h.cfg)
+			}
+			h.lanesMu.RUnlock()
+		}
+		h.applyPortableMetaDelta(plan.MetaDelta, cfgByID, postSettingsDigests, nowStr, selfHost)
 	}
 	if pendingInit && len(bundle.Bots) > 0 {
 		h.clearPendingInitialMeshSync()
@@ -1718,8 +1945,9 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	return res, cfgSnap, nil
 }
 
-func (h *Hub) applyPortableMetaDelta(delta config.PortableMetaDelta, cfgByID map[string]config.BotConfig, nowStr, selfHost string) {
+func (h *Hub) applyPortableMetaDelta(delta config.PortableMetaDelta, cfgByID map[string]config.BotConfig, postSettingsDigests map[string]string, nowStr, selfHost string) {
 	botDigests := make(map[string]string, len(delta.Bots))
+	botFieldDigests := make(map[string]map[string]string, len(delta.Bots))
 	schedDigests := make(map[string][]precomputedScheduleDigest, len(delta.Bots))
 	for _, bd := range delta.Bots {
 		if !bd.Upsert && !bd.ResurrectLocal {
@@ -1730,6 +1958,7 @@ func (h *Hub) applyPortableMetaDelta(delta config.PortableMetaDelta, cfgByID map
 			bot = curBot
 		}
 		botDigests[bd.BotID] = config.PortableBotDigest(bot)
+		botFieldDigests[bd.BotID] = config.PortableBotFieldDigests(bot)
 		if bd.Upsert && len(bot.Schedules) > 0 {
 			sList := make([]precomputedScheduleDigest, 0, len(bot.Schedules))
 			for _, sc := range bot.Schedules {
@@ -1758,6 +1987,19 @@ func (h *Hub) applyPortableMetaDelta(delta config.PortableMetaDelta, cfgByID map
 			meta.PrimaryBotID = delta.PrimaryBotID
 			meta.PrimaryBotUpdatedAt = cmp.Or(state.NormalizeTimestampUTC(delta.PrimaryBotUpdatedAt), nowStr)
 		}
+		if len(delta.SettingsFieldUpdatedAt) > 0 {
+			if meta.SettingsFieldUpdatedAt == nil {
+				meta.SettingsFieldUpdatedAt = make(map[string]string, len(delta.SettingsFieldUpdatedAt))
+			}
+			for k, v := range delta.SettingsFieldUpdatedAt {
+				if strings.TrimSpace(v) != "" {
+					meta.SettingsFieldUpdatedAt[k] = v
+				}
+			}
+			if len(postSettingsDigests) > 0 {
+				meta.SettingsFieldDigests = maps.Clone(postSettingsDigests)
+			}
+		}
 		for _, bd := range delta.Bots {
 			ts := cmp.Or(state.NormalizeTimestampUTC(bd.UpdatedAt), nowStr)
 			by := cmp.Or(strings.TrimSpace(bd.UpdatedBy), selfHost)
@@ -1766,10 +2008,19 @@ func (h *Hub) applyPortableMetaDelta(delta config.PortableMetaDelta, cfgByID map
 			case bd.ResurrectLocal:
 				bm.Deleted, bm.DeletedAt = false, ""
 				bm.Digest = botDigests[bd.BotID]
+				bm.FieldDigests, bm.FieldUpdatedAt, _ = config.ReconcileFieldMeta(bm.FieldDigests, bm.FieldUpdatedAt, botFieldDigests[bd.BotID], nowStr, nowStr)
 				bm.UpdatedAt, bm.UpdatedBy = nowStr, selfHost
 			case bd.Deleted:
 				bm.Deleted, bm.DeletedAt, bm.UpdatedAt, bm.UpdatedBy, bm.Digest = true, ts, ts, by, ""
+				bm.FieldDigests, bm.FieldUpdatedAt = nil, nil
 			case bd.Upsert:
+				nextTS := ts
+				if bd.UseLocalClock {
+					nextTS = nowStr
+				}
+				if !bm.Deleted && bm.UpdatedAt != "" && bm.UpdatedAt > nextTS {
+					continue
+				}
 				if bm.Schedules == nil {
 					bm.Schedules = make(map[string]state.PortableScheduleMeta)
 				}
@@ -1782,6 +2033,16 @@ func (h *Hub) applyPortableMetaDelta(delta config.PortableMetaDelta, cfgByID map
 					bm.Schedules[sd.id] = state.PortableScheduleMeta{UpdatedAt: ts, UpdatedBy: by, Deleted: false, Digest: sd.digest}
 				}
 				bm.Deleted, bm.DeletedAt, bm.Digest = false, "", botDigests[bd.BotID]
+				bm.FieldDigests = maps.Clone(botFieldDigests[bd.BotID])
+				if len(bd.FieldUpdatedAt) > 0 {
+					bm.FieldUpdatedAt = maps.Clone(bd.FieldUpdatedAt)
+				} else {
+					baseTS := ts
+					if bd.UseLocalClock {
+						baseTS = nowStr
+					}
+					_, bm.FieldUpdatedAt, _ = config.ReconcileFieldMeta(nil, nil, bm.FieldDigests, baseTS, baseTS)
+				}
 				if bd.UseLocalClock {
 					bm.UpdatedAt, bm.UpdatedBy = nowStr, selfHost
 				} else {
@@ -1824,9 +2085,9 @@ func (h *Hub) applyPortableMetaDelta(delta config.PortableMetaDelta, cfgByID map
 	}
 	h.portableMetaMu.Unlock()
 	persistMeta := func() {
-		if updatedMeta, merr := h.store.UpdatePortableMeta(applyFn); merr == nil {
+		if updatedMeta, merr := h.store.UpdatePortableMeta(applyFn); merr == nil && !canFastApply {
 			h.portableMetaMu.Lock()
-			if !canFastApply || h.portableMetaGen == expectedGen {
+			if h.portableMetaGen == expectedGen {
 				h.setPortableMetaCacheLocked(updatedMeta)
 			}
 			h.portableMetaMu.Unlock()

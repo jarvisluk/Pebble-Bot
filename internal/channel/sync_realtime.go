@@ -38,11 +38,13 @@ type fastPeerSyncTask struct {
 	portableRaw    []byte
 	portableHash   string
 	portableKind   string
-	doMessages     bool
-	doEventLog     bool
-	doReadState    bool
-	doFiles        bool
-	msgUIDs        []string
+	doMessages        bool
+	doEventLog        bool
+	doReadState       bool
+	doCompaction      bool
+	doPinnedArtifacts bool
+	doFiles           bool
+	msgUIDs           []string
 }
 
 func mergeFastPeerSyncTask(prev, next fastPeerSyncTask) fastPeerSyncTask {
@@ -51,6 +53,8 @@ func mergeFastPeerSyncTask(prev, next fastPeerSyncTask) fastPeerSyncTask {
 	out.doMessages = prev.doMessages || next.doMessages
 	out.doEventLog = prev.doEventLog || next.doEventLog
 	out.doReadState = prev.doReadState || next.doReadState
+	out.doCompaction = prev.doCompaction || next.doCompaction
+	out.doPinnedArtifacts = prev.doPinnedArtifacts || next.doPinnedArtifacts
 	out.doFiles = prev.doFiles || next.doFiles
 
 	// Latest portable snapshot supersedes previous pending portable payload.
@@ -168,6 +172,8 @@ func (s *HTTPServer) stopFastPeerSyncContext(ctx context.Context) {
 	s.fastSyncMessages = false
 	s.fastSyncEventLog = false
 	s.fastSyncReadState = false
+	s.fastSyncCompaction = false
+	s.fastSyncPinnedArtifacts = false
 	s.fastSyncFiles = false
 	s.fastSyncBotIDs = nil
 	s.fastSyncMsgUIDs = nil
@@ -224,7 +230,7 @@ func (s *HTTPServer) scheduleFastPeerSync(kind, msgID string) {
 	if s == nil || s.hub == nil {
 		return
 	}
-	if kind == "files" {
+	if kind == "files" || kind == "pinned_artifacts" {
 		s.syncService().InvalidateManifestCache()
 		s.scheduleManifestPrewarmDebounced(defaultManifestPrewarmDebounce)
 	} else if kind == "portable" || kind == "settings" {
@@ -288,6 +294,15 @@ func (s *HTTPServer) scheduleFastPeerSync(kind, msgID string) {
 	case "read_state":
 		s.fastSyncEventLog = true
 		s.fastSyncReadState = true
+		isLeadingRealtime = true
+	case "compaction_blocks":
+		s.fastSyncEventLog = true
+		s.fastSyncCompaction = true
+		isLeadingRealtime = true
+	case "pinned_artifacts":
+		s.fastSyncEventLog = true
+		s.fastSyncPinnedArtifacts = true
+		s.fastSyncFiles = true
 		isLeadingRealtime = true
 	case "files":
 		s.fastSyncFiles = true
@@ -364,7 +379,7 @@ func (s *HTTPServer) startFastPeerSyncWorker() {
 	}
 	ctx := s.serverBaseContext()
 	s.fastSyncMu.Lock()
-	if s.fastSyncTimer = nil; ctx.Err() != nil || s.fastSyncRunning || (!s.fastSyncPortable && !s.fastSyncSettingsOnly && len(s.fastSyncBotIDs) == 0 && !s.fastSyncMessages && !s.fastSyncEventLog && !s.fastSyncReadState && !s.fastSyncFiles) {
+	if s.fastSyncTimer = nil; ctx.Err() != nil || s.fastSyncRunning || (!s.fastSyncPortable && !s.fastSyncSettingsOnly && len(s.fastSyncBotIDs) == 0 && !s.fastSyncMessages && !s.fastSyncEventLog && !s.fastSyncReadState && !s.fastSyncCompaction && !s.fastSyncPinnedArtifacts && !s.fastSyncFiles) {
 		s.fastSyncMu.Unlock()
 		return
 	}
@@ -379,7 +394,7 @@ func (s *HTTPServer) runFastPeerSyncWorkerLoop(ctx context.Context) {
 		s.fastSyncMu.Lock()
 		s.fastSyncRunning = false
 		hasPortable := s.fastSyncPortable || s.fastSyncSettingsOnly || len(s.fastSyncBotIDs) > 0
-		hasOther := s.fastSyncMessages || s.fastSyncEventLog || s.fastSyncReadState || s.fastSyncFiles
+		hasOther := s.fastSyncMessages || s.fastSyncEventLog || s.fastSyncReadState || s.fastSyncCompaction || s.fastSyncPinnedArtifacts || s.fastSyncFiles
 		if ctx.Err() == nil && (hasPortable || hasOther) && s.fastSyncTimer == nil {
 			var wait time.Duration
 			if hasPortable {
@@ -411,6 +426,8 @@ func (s *HTTPServer) runFastPeerSyncWorkerLoop(ctx context.Context) {
 		doMessages := s.fastSyncMessages
 		doEventLog := s.fastSyncEventLog
 		doReadState := s.fastSyncReadState
+		doCompaction := s.fastSyncCompaction
+		doPinnedArtifacts := s.fastSyncPinnedArtifacts
 		doFiles := s.fastSyncFiles
 		var msgUIDs []string
 		if len(s.fastSyncMsgUIDs) > 0 {
@@ -425,23 +442,25 @@ func (s *HTTPServer) runFastPeerSyncWorkerLoop(ctx context.Context) {
 		s.fastSyncMessages = false
 		s.fastSyncEventLog = false
 		s.fastSyncReadState = false
+		s.fastSyncCompaction = false
+		s.fastSyncPinnedArtifacts = false
 		s.fastSyncFiles = false
 		s.fastSyncMsgUIDs = nil
 		s.fastSyncMu.Unlock()
-		if !doPortable && !doSettingsOnly && len(botIDs) == 0 && !doMessages && !doEventLog && !doReadState && !doFiles {
+		if !doPortable && !doSettingsOnly && len(botIDs) == 0 && !doMessages && !doEventLog && !doReadState && !doCompaction && !doPinnedArtifacts && !doFiles {
 			return
 		}
-		s.runFastPeerSyncBatch(ctx, doPortable, doSettingsOnly, botIDs, doMessages, doEventLog, doReadState, doFiles, msgUIDs)
+		s.runFastPeerSyncBatch(ctx, doPortable, doSettingsOnly, botIDs, doMessages, doEventLog, doReadState, doCompaction, doPinnedArtifacts, doFiles, msgUIDs)
 		now := time.Now()
 		s.fastSyncMu.Lock()
 		if doPortable || doSettingsOnly || len(botIDs) > 0 {
 			s.fastSyncLastPortableDone = now
 		}
-		if doMessages || doEventLog || doReadState {
+		if doMessages || doEventLog || doReadState || doCompaction || doPinnedArtifacts {
 			s.fastSyncLastMsgDone = now
 		}
 		morePortable := s.fastSyncPortable || s.fastSyncSettingsOnly || len(s.fastSyncBotIDs) > 0
-		moreMsg := s.fastSyncMessages || s.fastSyncEventLog || s.fastSyncReadState
+		moreMsg := s.fastSyncMessages || s.fastSyncEventLog || s.fastSyncReadState || s.fastSyncCompaction || s.fastSyncPinnedArtifacts
 		moreFiles := s.fastSyncFiles
 		s.fastSyncMu.Unlock()
 		if (morePortable || moreMsg) && !moreFiles {
@@ -468,7 +487,7 @@ func (s *HTTPServer) incompatiblePeerIDs(peers []config.SyncPeerConfig) map[stri
 	return incompatible
 }
 
-func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doSettingsOnly bool, botIDs []string, doMessages, doEventLog, doReadState, doFiles bool, msgUIDs []string) {
+func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doSettingsOnly bool, botIDs []string, doMessages, doEventLog, doReadState, doCompaction, doPinnedArtifacts, doFiles bool, msgUIDs []string) {
 	if s == nil || s.hub == nil || ctx.Err() != nil {
 		return
 	}
@@ -533,11 +552,13 @@ func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doSet
 			portableRaw:    portableRaw,
 			portableHash:   portableHash,
 			portableKind:   portableKind,
-			doMessages:     doMessages,
-			doEventLog:     doEventLog,
-			doReadState:    doReadState,
-			doFiles:        doFiles,
-			msgUIDs:        msgUIDs,
+			doMessages:        doMessages,
+			doEventLog:        doEventLog,
+			doReadState:       doReadState,
+			doCompaction:      doCompaction,
+			doPinnedArtifacts: doPinnedArtifacts,
+			doFiles:           doFiles,
+			msgUIDs:           msgUIDs,
 		})
 	}
 }
@@ -562,7 +583,7 @@ func (s *HTTPServer) deliverFastPeerSyncTask(pctx context.Context, _ string, tas
 
 	svc := s.syncService()
 	meshSynced := false
-	if (task.doMessages || task.doEventLog || task.doReadState) && s.hub.MeshSync() != nil && hasMeshID {
+	if (task.doMessages || task.doEventLog || task.doReadState || task.doCompaction || task.doPinnedArtifacts) && s.hub.MeshSync() != nil && hasMeshID {
 		if mn == nil || meshConnected {
 			evLog := s.hub.EventLog()
 			// Flush the async eventlog mirror worker before capturing genBefore so
@@ -618,7 +639,7 @@ func (s *HTTPServer) deliverFastPeerSyncTask(pctx context.Context, _ string, tas
 			needPortablePush = false
 		}
 	}
-	needDeltaHTTP := (task.doMessages || task.doReadState) && !meshSynced
+	needDeltaHTTP := (task.doMessages || task.doReadState || task.doCompaction || task.doPinnedArtifacts) && !meshSynced
 	if needHTTP := needPortablePush || task.doFiles || needDeltaHTTP; !needHTTP {
 		return nil
 	}
@@ -632,7 +653,7 @@ func (s *HTTPServer) deliverFastPeerSyncTask(pctx context.Context, _ string, tas
 			SkipPortable: !wantPortable,
 			SkipMedia:    meshSynced,
 			SkipMessages: meshSynced,
-			SkipDelta:    !task.doMessages && !task.doEventLog && !task.doReadState,
+			SkipDelta:    !task.doMessages && !task.doEventLog && !task.doReadState && !task.doCompaction && !task.doPinnedArtifacts,
 		}
 		_, err = svc.PushToPeerWithOptions(pctx, cli, base, tok, pushOpts)
 		return err

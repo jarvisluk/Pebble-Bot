@@ -308,6 +308,80 @@ func (h *Hub) ResolveWorkspacePath(botID, relPath string) (absPath, cleanRel str
 	}
 	return resolveWorkspacePathForDir(ws, relPath)
 }
+
+// ResolveWorkspaceTargetPath validates and resolves a target file path inside a
+// bot's workspace (or its _shared directory) without requiring the target file
+// or missing intermediate directories to already exist on disk. Existing
+// ancestor symlinks are still checked to prevent root escape or sensitive-path access.
+func (h *Hub) ResolveWorkspaceTargetPath(botID, relPath string) (absPath, cleanRel string, isShared bool, err error) {
+	ws, ok := h.botWorkspaceDir(botID)
+	if !ok {
+		return "", "", false, ErrBotNotFound
+	}
+	if ws = strings.TrimSpace(ws); ws == "" {
+		return "", "", false, ErrWorkspaceNotFound
+	}
+	if cleanRel, err = cleanWorkspaceRelPath(relPath); err != nil {
+		return "", "", false, err
+	}
+	if cleanRel == "" {
+		return evalSymlinksOrClean(ws), "", false, nil
+	}
+	var rootReal, subRel string
+	if isSharedRel(cleanRel) {
+		isShared = true
+		sharedReal, sErr := filepath.EvalSymlinks(filepath.Join(ws, "_shared"))
+		if sErr != nil || sharedReal == "" {
+			return "", "", false, ErrWorkspaceNotFound
+		}
+		rootReal = sharedReal
+		subRel = strings.TrimPrefix(strings.TrimPrefix(cleanRel, "_shared"), "/")
+	} else {
+		rootReal = evalSymlinksOrClean(ws)
+		subRel = cleanRel
+	}
+	if subRel == "" {
+		return rootReal, cleanRel, isShared, nil
+	}
+	cur := rootReal
+	parts := strings.Split(subRel, "/")
+	for i, seg := range parts {
+		next := filepath.Join(cur, seg)
+		info, lerr := os.Lstat(next)
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrNotExist) {
+				// Remaining path segments do not exist yet; append them cleanly
+				// under the already-verified real directory cur.
+				tail := append([]string{cur}, parts[i:]...)
+				target := filepath.Join(tail...)
+				if !isWithinRoot(rootReal, target) || isResolvedPathSensitive(rootReal, target) {
+					return "", "", false, ErrWorkspacePathBlocked
+				}
+				return target, cleanRel, isShared, nil
+			}
+			return "", "", false, ErrWorkspacePathBlocked
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			resolved, rErr := filepath.EvalSymlinks(next)
+			if rErr != nil {
+				if errors.Is(rErr, os.ErrNotExist) {
+					return "", "", false, ErrWorkspacePathBlocked
+				}
+				return "", "", false, ErrWorkspacePathBlocked
+			}
+			if !isWithinRoot(rootReal, resolved) || isResolvedPathSensitive(rootReal, resolved) {
+				return "", "", false, ErrWorkspacePathBlocked
+			}
+			cur = resolved
+			continue
+		}
+		cur = next
+	}
+	if !isWithinRoot(rootReal, cur) || isResolvedPathSensitive(rootReal, cur) {
+		return "", "", false, ErrWorkspacePathBlocked
+	}
+	return cur, cleanRel, isShared, nil
+}
 func (h *Hub) ListWorkspaceFiles(botID, relPath string, showHidden bool) (*WorkspaceListResult, error) {
 	absDir, cleanRel, dirShared, err := h.ResolveWorkspacePath(botID, relPath)
 	if err != nil {

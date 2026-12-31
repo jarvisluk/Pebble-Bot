@@ -676,6 +676,51 @@ type ReplayMediaBlobsResult struct {
 	LastHLC      eventlog.HLC
 }
 
+func resolveMediaStorageID(store *Store, m MessageMedia) string {
+	if rawURL := strings.TrimSpace(m.URL); rawURL != "" {
+		if after, ok := strings.CutPrefix(rawURL, "/api/media/"); ok {
+			if q := strings.IndexByte(after, '?'); q >= 0 {
+				after = after[:q]
+			}
+			if cand := strings.TrimSpace(after); IsSafeMediaBlobID(cand) {
+				return cand
+			}
+		}
+	}
+	if store != nil && strings.TrimSpace(m.ID) != "" {
+		if rec, ok, err := store.GetAttachment(m.ID); err == nil && ok {
+			if sid := rec.StorageMediaID(); IsSafeMediaBlobID(sid) {
+				return sid
+			}
+		}
+	}
+	return strings.TrimSpace(m.ID)
+}
+
+func (b *EventLogBridge) recordSingleMediaBlobAlias(ctx context.Context, mediaID, hashHex, mimeType string, size int64) (eventlog.Event, bool, error) {
+	if !IsSafeMediaBlobID(mediaID) {
+		return eventlog.Event{}, false, fmt.Errorf("unsafe media id %q", mediaID)
+	}
+	if strings.EqualFold(strings.TrimSpace(b.store.GetMeta(mediaBlobMetaPrefix+mediaID)), hashHex) {
+		return eventlog.Event{}, false, nil
+	}
+	rec := MediaBlobRecord{MediaID: mediaID, BlobHash: hashHex, MimeType: mimeType, Size: size, OriginHost: b.originHost}
+	recJSON, err := json.Marshal(rec)
+	if err != nil {
+		return eventlog.Event{}, false, fmt.Errorf("marshal media blob record: %w", err)
+	}
+	payload, err := eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: mediaID, OriginHost: b.originHost, Data: recJSON})
+	if err != nil {
+		return eventlog.Event{}, false, fmt.Errorf("encode media blob payload: %w", err)
+	}
+	ev, err := b.log.AppendLocal(ctx, MediaStreamID(mediaID), EventKindMediaBlob, payload)
+	if err != nil {
+		return eventlog.Event{}, false, err
+	}
+	_ = b.store.SetMeta(mediaBlobMetaPrefix+mediaID, hashHex)
+	return ev, true, nil
+}
+
 func (b *EventLogBridge) RecordMediaBlob(ctx context.Context, mediaDir string, m MessageMedia) (eventlog.Event, bool, error) {
 	if b == nil || b.store == nil || b.log == nil {
 		return eventlog.Event{}, false, errors.New("eventlog bridge unavailable")
@@ -684,10 +729,11 @@ func (b *EventLogBridge) RecordMediaBlob(ctx context.Context, mediaDir string, m
 	if dir == "" {
 		return eventlog.Event{}, false, errors.New("mediaDir is required")
 	}
-	if !IsSafeMediaBlobID(m.ID) {
+	storageID := resolveMediaStorageID(b.store, m)
+	if !IsSafeMediaBlobID(storageID) {
 		return eventlog.Event{}, false, fmt.Errorf("unsafe media id %q", m.ID)
 	}
-	target := filepath.Join(dir, m.ID)
+	target := filepath.Join(dir, storageID)
 	info, err := os.Lstat(target)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -696,7 +742,7 @@ func (b *EventLogBridge) RecordMediaBlob(ctx context.Context, mediaDir string, m
 		return eventlog.Event{}, false, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || info.IsDir() || !info.Mode().IsRegular() {
-		return eventlog.Event{}, false, fmt.Errorf("unsafe media file %q", m.ID)
+		return eventlog.Event{}, false, fmt.Errorf("unsafe media file %q", storageID)
 	}
 	if info.Size() > maxEventLogMediaBytes {
 		return eventlog.Event{}, false, nil
@@ -713,27 +759,20 @@ func (b *EventLogBridge) RecordMediaBlob(ctx context.Context, mediaDir string, m
 		return eventlog.Event{}, false, err
 	}
 	hashHex := ref.Hex()
-	if strings.EqualFold(strings.TrimSpace(b.store.GetMeta(mediaBlobMetaPrefix+m.ID)), hashHex) {
-		return eventlog.Event{}, false, nil
+	mimeType := strings.TrimSpace(m.MimeType)
+	if mimeType == "" {
+		mimeType = ref.Mime
 	}
-	rec := MediaBlobRecord{MediaID: m.ID, BlobHash: hashHex, MimeType: strings.TrimSpace(m.MimeType), Size: ref.Size, OriginHost: b.originHost}
-	if rec.MimeType == "" {
-		rec.MimeType = ref.Mime
-	}
-	recJSON, err := json.Marshal(rec)
-	if err != nil {
-		return eventlog.Event{}, false, fmt.Errorf("marshal media blob record: %w", err)
-	}
-	payload, err := eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: m.ID, OriginHost: b.originHost, Data: recJSON})
-	if err != nil {
-		return eventlog.Event{}, false, fmt.Errorf("encode media blob payload: %w", err)
-	}
-	ev, err := b.log.AppendLocal(ctx, MediaStreamID(m.ID), EventKindMediaBlob, payload)
+	primaryEv, primaryCreated, err := b.recordSingleMediaBlobAlias(ctx, storageID, hashHex, mimeType, ref.Size)
 	if err != nil {
 		return eventlog.Event{}, false, err
 	}
-	_ = b.store.SetMeta(mediaBlobMetaPrefix+m.ID, hashHex)
-	return ev, true, nil
+	if aliasID := strings.TrimSpace(m.ID); aliasID != "" && aliasID != storageID && IsSafeMediaBlobID(aliasID) {
+		if aliasEv, aliasCreated, aErr := b.recordSingleMediaBlobAlias(ctx, aliasID, hashHex, mimeType, ref.Size); aErr == nil && aliasCreated && !primaryCreated {
+			return aliasEv, true, nil
+		}
+	}
+	return primaryEv, primaryCreated, nil
 }
 func (b *EventLogBridge) ReplayMediaBlobs(
 	ctx context.Context,
@@ -931,6 +970,11 @@ func (b *EventLogBridge) RecordCompactionBlock(ctx context.Context, block Compac
 		block.CreatedAt = formatFixedUTC(time.Now())
 	} else {
 		block.CreatedAt = NormalizeTimestampUTC(block.CreatedAt)
+	}
+	if strings.TrimSpace(block.UpdatedAt) == "" {
+		block.UpdatedAt = block.CreatedAt
+	} else {
+		block.UpdatedAt = NormalizeTimestampUTC(block.UpdatedAt)
 	}
 	blockJSON, err := json.Marshal(block)
 	if err != nil {

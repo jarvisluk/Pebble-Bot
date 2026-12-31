@@ -1,9 +1,11 @@
 package channel
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/state"
+	"bot-hub/internal/syncer"
 	"bytes"
 	"cmp"
 	"context"
@@ -325,6 +327,35 @@ func (s *HTTPServer) ensureMediaFileOnDemand(ctx context.Context, mediaID string
 			}
 		}
 
+		// Step 1b: Check local attachment records & synced messages for a content-addressed
+		// BlobHash (e.g. deduplicated attachments) and materialize from local CAS or Mesh peers
+		// even when the original uploading host is offline.
+		if evLog := s.hub.EventLog(); evLog != nil && s.hub.Store() != nil {
+			if blobHashHex, originHost := s.hub.Store().FindMediaBlobHash(id); blobHashHex != "" {
+				if hash, herr := eventlog.ParseBlobHash(blobHashHex); herr == nil {
+					rc, _, gerr := evLog.GetBlob(fetchCtx, hash)
+					if errors.Is(gerr, eventlog.ErrBlobNotFound) {
+						var preferredPeer mesh.PeerID
+						if host := strings.TrimSpace(originHost); host != "" {
+							if pid, resolved := s.hub.ResolveDeviceMeshPeer(host); resolved && !pid.IsZero() {
+								preferredPeer = pid
+							}
+						}
+						if ferr := s.fetchBlobFromMeshPeers(fetchCtx, preferredPeer, hash); ferr == nil {
+							rc, _, gerr = evLog.GetBlob(fetchCtx, hash)
+						}
+					}
+					if gerr == nil && rc != nil {
+						werr := state.WriteMediaBlobAtomic(mediaDir, target, rc)
+						_ = rc.Close()
+						if werr == nil {
+							return true, nil
+						}
+					}
+				}
+			}
+		}
+
 		// Step 2: Peer HTTP fallback (with ?localOnly=1 to prevent proxy loops) when
 		// the message arrived ahead of eventlog media.blob reconciliation.
 		if !allowPeerHTTP {
@@ -578,6 +609,170 @@ func (s *HTTPServer) handleBotFilesList(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, res)
 }
+func (s *HTTPServer) ensureWorkspaceFileOnDemand(ctx context.Context, botID, relPath string, allowPeerHTTP bool) bool {
+	if s == nil || s.hub == nil {
+		return false
+	}
+	absPath, cleanRel, _, err := s.hub.ResolveWorkspaceTargetPath(botID, relPath)
+	if err != nil || cleanRel == "" {
+		return false
+	}
+	if info, serr := os.Stat(absPath); serr == nil && !info.IsDir() {
+		return true
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sfKey := strings.TrimSpace(botID) + "\x00" + cleanRel
+	ok, _, _ := s.wsFileEnsureSF.Do(ctx, sfKey, func() (bool, error) {
+		if info, serr := os.Stat(absPath); serr == nil && !info.IsDir() {
+			return true, nil
+		}
+		fetchCtx, cancel := context.WithTimeout(ctx, onDemandMediaFetchTimeout)
+		defer cancel()
+
+		var preferredHost string
+		// Step 1: Try EventLog CAS if this workspace file was pinned with a BlobHash.
+		if blobHashHex, originHost := s.hub.FindPinnedArtifactBlobHash(fetchCtx, botID, cleanRel); blobHashHex != "" || originHost != "" {
+			preferredHost = originHost
+			if blobHashHex != "" {
+				if evLog := s.hub.EventLog(); evLog != nil {
+					if hash, herr := eventlog.ParseBlobHash(blobHashHex); herr == nil {
+						rc, _, gerr := evLog.GetBlob(fetchCtx, hash)
+						if errors.Is(gerr, eventlog.ErrBlobNotFound) {
+							var preferredPeer mesh.PeerID
+							if originHost != "" {
+								if pid, resolved := s.hub.ResolveDeviceMeshPeer(originHost); resolved && !pid.IsZero() {
+									preferredPeer = pid
+								}
+							}
+							if ferr := s.fetchBlobFromMeshPeers(fetchCtx, preferredPeer, hash); ferr == nil {
+								rc, _, gerr = evLog.GetBlob(fetchCtx, hash)
+							}
+						}
+						if gerr == nil && rc != nil {
+							werr := writeWorkspaceFileAtomic(absPath, rc)
+							_ = rc.Close()
+							if werr == nil {
+								s.syncService().InvalidateManifestCache()
+								return true, nil
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if !allowPeerHTTP {
+			return false, nil
+		}
+
+		peers := s.configuredPeerHosts()
+		if len(peers) == 0 {
+			return false, nil
+		}
+		if preferredHost == "" && s.hub.Store() != nil {
+			if items, lerr := s.hub.Store().ListPinnedArtifacts(botID); lerr == nil {
+				for _, it := range items {
+					if it.Path == cleanRel && strings.TrimSpace(it.OriginHost) != "" {
+						preferredHost = strings.TrimSpace(it.OriginHost)
+						break
+					}
+				}
+			}
+		}
+		orderedPeers := make([]config.SyncPeerConfig, 0, len(peers))
+		if preferredHost != "" {
+			for _, p := range peers {
+				if strings.EqualFold(strings.TrimSpace(p.ID), preferredHost) {
+					orderedPeers = append(orderedPeers, p)
+				}
+			}
+		}
+		for _, p := range peers {
+			if preferredHost != "" && strings.EqualFold(strings.TrimSpace(p.ID), preferredHost) {
+				continue
+			}
+			orderedPeers = append(orderedPeers, p)
+		}
+
+		for _, peer := range orderedPeers {
+			if fetchCtx.Err() != nil {
+				break
+			}
+			cli, base, tok, cleanup, derr := s.dialPeerHTTP(fetchCtx, peer, onDemandMediaFetchTimeout)
+			if derr != nil {
+				continue
+			}
+			reqURL := strings.TrimRight(base, "/") + "/api/bots/" + url.PathEscape(botID) + "/files/raw?path=" + url.QueryEscape(cleanRel) + "&localOnly=1"
+			req, rerr := http.NewRequestWithContext(fetchCtx, http.MethodGet, reqURL, nil)
+			if rerr != nil {
+				cleanup()
+				continue
+			}
+			if tok != "" {
+				req.Header.Set("Authorization", "Bearer "+tok)
+			}
+			resp, serr := cli.Do(req)
+			if serr != nil {
+				cleanup()
+				continue
+			}
+			if resp.StatusCode == http.StatusOK {
+				limited := io.LimitReader(resp.Body, syncer.MaxSyncFileSize+1)
+				data, readErr := io.ReadAll(limited)
+				_ = resp.Body.Close()
+				cleanup()
+				if readErr == nil && int64(len(data)) <= syncer.MaxSyncFileSize {
+					if werr := writeWorkspaceFileAtomic(absPath, bytes.NewReader(data)); werr == nil {
+						s.syncService().InvalidateManifestCache()
+						return true, nil
+					}
+				}
+				continue
+			}
+			_ = resp.Body.Close()
+			cleanup()
+		}
+		return false, nil
+	})
+	return ok
+}
+
+func writeWorkspaceFileAtomic(absPath string, src io.Reader) error {
+	dir := filepath.Dir(absPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".ws-fetch-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := io.Copy(tmp, src); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, absPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
 func (s *HTTPServer) handleBotFileContent(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && s.hub.IsPrivateFor(botID, p.BotID) {
@@ -619,6 +814,11 @@ func (s *HTTPServer) handleBotFileContent(w http.ResponseWriter, r *http.Request
 	}
 
 	res, err := s.hub.ReadWorkspaceFile(botID, relPath, maxBytes)
+	if errors.Is(err, hub.ErrWorkspaceNotFound) && queryParamFast(rawQ, "localOnly") != "1" {
+		if s.ensureWorkspaceFileOnDemand(r.Context(), botID, relPath, true) {
+			res, err = s.hub.ReadWorkspaceFile(botID, relPath, maxBytes)
+		}
+	}
 	if err != nil {
 		writeWorkspaceFileErr(w, err)
 		return
@@ -668,6 +868,11 @@ func (s *HTTPServer) handleBotFileTicket(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	absPath, cleanRel, _, err := s.hub.ResolveWorkspacePath(botID, req.Path)
+	if errors.Is(err, hub.ErrWorkspaceNotFound) && queryParamFast(r.URL.RawQuery, "localOnly") != "1" {
+		if s.ensureWorkspaceFileOnDemand(r.Context(), botID, req.Path, true) {
+			absPath, cleanRel, _, err = s.hub.ResolveWorkspacePath(botID, req.Path)
+		}
+	}
 	if err != nil {
 		writeWorkspaceFileErr(w, err)
 		return
@@ -677,6 +882,11 @@ func (s *HTTPServer) handleBotFileTicket(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	info, err := os.Stat(absPath)
+	if errors.Is(err, os.ErrNotExist) && queryParamFast(r.URL.RawQuery, "localOnly") != "1" {
+		if s.ensureWorkspaceFileOnDemand(r.Context(), botID, cleanRel, true) {
+			info, err = os.Stat(absPath)
+		}
+	}
 	if err != nil {
 		writeWorkspaceFileErr(w, hub.ErrWorkspaceNotFound)
 		return
@@ -713,6 +923,11 @@ func (s *HTTPServer) handleBotFileRaw(w http.ResponseWriter, r *http.Request) {
 	rawQ := r.URL.RawQuery
 	relPath := queryParamFast(rawQ, "path")
 	absPath, cleanRel, _, err := s.hub.ResolveWorkspacePath(botID, relPath)
+	if errors.Is(err, hub.ErrWorkspaceNotFound) && queryParamFast(rawQ, "localOnly") != "1" {
+		if s.ensureWorkspaceFileOnDemand(r.Context(), botID, relPath, true) {
+			absPath, cleanRel, _, err = s.hub.ResolveWorkspacePath(botID, relPath)
+		}
+	}
 	if err != nil {
 		writeWorkspaceFileErr(w, err)
 		return
@@ -722,6 +937,11 @@ func (s *HTTPServer) handleBotFileRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f, err := os.Open(absPath)
+	if errors.Is(err, os.ErrNotExist) && queryParamFast(rawQ, "localOnly") != "1" {
+		if s.ensureWorkspaceFileOnDemand(r.Context(), botID, cleanRel, true) {
+			f, err = os.Open(absPath)
+		}
+	}
 	if err != nil {
 		writeWorkspaceFileErr(w, hub.ErrWorkspaceNotFound)
 		return
@@ -804,6 +1024,24 @@ func (s *HTTPServer) handleListPinnedArtifacts(w http.ResponseWriter, r *http.Re
 	if err != nil {
 		writeWorkspaceFileErr(w, err)
 		return
+	}
+	if queryParamFast(r.URL.RawQuery, "localOnly") != "1" {
+		fetchedAny := false
+		fetchedCount := 0
+		for _, it := range items {
+			if !it.Missing || fetchedCount >= 5 {
+				continue
+			}
+			fetchedCount++
+			if s.ensureWorkspaceFileOnDemand(r.Context(), botID, it.Path, true) {
+				fetchedAny = true
+			}
+		}
+		if fetchedAny {
+			if refreshed, rerr := s.hub.ListPinnedArtifacts(botID); rerr == nil {
+				items = refreshed
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"botId": botID, "artifacts": items})
 }
@@ -901,6 +1139,11 @@ func (s *HTTPServer) handleBotStageOpen(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	out, err := s.hub.OpenBotStage(botID, req)
+	if errors.Is(err, hub.ErrWorkspaceNotFound) && strings.TrimSpace(req.Path) != "" {
+		if s.ensureWorkspaceFileOnDemand(r.Context(), botID, req.Path, true) {
+			out, err = s.hub.OpenBotStage(botID, req)
+		}
+	}
 	if err != nil {
 		writeWorkspaceFileErr(w, err)
 		return

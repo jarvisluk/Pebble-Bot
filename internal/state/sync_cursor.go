@@ -103,8 +103,10 @@ type SyncDelta struct {
 	NextReadStateCursor      string                     `json:"nextReadStateCursor,omitempty"`
 	ComposerPredictions      []ComposerPredictionRecord `json:"composerPredictions,omitempty"`
 	NextComposerPredCursor   string                     `json:"nextComposerPredCursor,omitempty"`
-	PinnedArtifacts          []PinnedArtifact           `json:"pinnedArtifacts,omitempty"`
-	NextPinnedArtifactCursor string                     `json:"nextPinnedArtifactCursor,omitempty"`
+	PinnedArtifacts           []PinnedArtifact           `json:"pinnedArtifacts,omitempty"`
+	NextPinnedArtifactCursor  string                     `json:"nextPinnedArtifactCursor,omitempty"`
+	CompactionBlocks          []CompactionBlock          `json:"compactionBlocks,omitempty"`
+	NextCompactionBlockCursor string                     `json:"nextCompactionBlockCursor,omitempty"`
 }
 
 func (s *Store) GetMeta(key string) string {
@@ -351,11 +353,19 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 	return out, next, nil
 }
 
+type historyIndexInsert struct {
+	rowID int64
+	msg   ChatMessage
+}
+
 type ImportMessagesResult struct {
 	Affected int
 	Inserted,
 	Updated []ChatMessage
 	TouchedBots []string
+
+	histInserts []historyIndexInsert
+	histBulk    bool
 }
 
 func (r SyncMessageRow) ToChatMessage() ChatMessage {
@@ -573,11 +583,32 @@ func (s *Store) ImportMessagesDetailed(rows []SyncMessageRow) (ImportMessagesRes
 	if err := tx.Commit(); err != nil {
 		return out, err
 	}
+	s.applyImportedMessagesPostCommit(out)
+	return out, nil
+}
+
+func (s *Store) applyImportedMessagesPostCommit(out ImportMessagesResult) {
+	if s == nil {
+		return
+	}
+	if out.Affected > 0 {
+		if out.histBulk {
+			s.invalidateHistoryIndex()
+		} else {
+			for _, ins := range out.histInserts {
+				s.appendToHistoryIndex(ins.rowID, ins.msg)
+			}
+			for _, upd := range out.Updated {
+				s.updateHistoryIndexSession(upd.ID, upd.SessionID, upd.Turn)
+				s.updateHistoryIndexTools(upd.ID, upd.Tools)
+			}
+		}
+		s.compactionCache.clearMessages()
+	}
 	for _, bid := range out.TouchedBots {
 		s.clearInteractiveMsgCache(bid)
 		s.bumpBotMessageVersion(bid)
 	}
-	return out, nil
 }
 
 func (s *Store) importMessagesDetailedTx(tx *sql.Tx, rows []SyncMessageRow) (ImportMessagesResult, error) {
@@ -587,6 +618,7 @@ func (s *Store) importMessagesDetailedTx(tx *sql.Tx, rows []SyncMessageRow) (Imp
 	}
 	const maxDetailedImportRows = 128
 	trackDetailed := len(rows) <= maxDetailedImportRows
+	out.histBulk = !trackDetailed
 	existingUIDs := make(map[string]struct{})
 	if trackDetailed {
 		validUIDs := make([]any, 0, len(rows))
@@ -765,7 +797,12 @@ func (s *Store) importMessagesDetailedTx(tx *sql.Tx, rows []SyncMessageRow) (Imp
 					r.ToolsJSON = toolsJSON
 					r.CacheHitRate = cacheHitRate
 					if r.CreatedAt = normCreated; r.Role != "internal" {
-						out.Inserted = append(out.Inserted, r.ToChatMessage())
+						chatMsg := r.ToChatMessage()
+						out.Inserted = append(out.Inserted, chatMsg)
+						if chatMsg.Role != "context_rotation" {
+							rowID, _ := res.LastInsertId()
+							out.histInserts = append(out.histInserts, historyIndexInsert{rowID: rowID, msg: chatMsg})
+						}
 					}
 				}
 			}
@@ -1316,18 +1353,20 @@ type ImportSyncDeltaResult struct {
 	AppliedComposerPredictions []ComposerPredictionRecord
 	PinnedArtifactsSynced      int
 	PinnedArtifactsChangedBots []string
+	CompactionBlocksSynced     int
 }
 
 // ImportSyncDelta applies sessions, messages, turn telemetry, routine runs,
-// routine error acks, bot read states, and composer predictions from a SyncDelta inside a single
-// atomic SQLite transaction, skipping empty slices with zero SQL work and
-// preserving exact per-table semantics.
+// routine error acks, bot read states, composer predictions, pinned artifacts,
+// and compaction blocks from a SyncDelta inside a single atomic SQLite
+// transaction, skipping empty slices with zero SQL work and preserving exact
+// per-table semantics.
 func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) {
 	var out ImportSyncDeltaResult
 	if s == nil || s.db == nil {
 		return out, nil
 	}
-	if len(delta.Sessions) == 0 && len(delta.Messages) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.RoutineWatchStates) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 && len(delta.PinnedArtifacts) == 0 {
+	if len(delta.Sessions) == 0 && len(delta.Messages) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.RoutineWatchStates) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 && len(delta.PinnedArtifacts) == 0 && len(delta.CompactionBlocks) == 0 {
 		return out, nil
 	}
 	if len(delta.BotReadStates) > 0 {
@@ -1411,15 +1450,23 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 		}
 		out.PinnedArtifactsSynced = len(out.PinnedArtifactsChangedBots)
 	}
+	var appliedCompactionBlocks []importedCompactionBlock
+	if len(delta.CompactionBlocks) > 0 {
+		appliedCompactionBlocks, err = s.importCompactionBlocksTx(tx, delta.CompactionBlocks)
+		if err != nil {
+			return ImportSyncDeltaResult{}, err
+		}
+		out.CompactionBlocksSynced = len(appliedCompactionBlocks)
+	}
 	if err := tx.Commit(); err != nil {
 		return ImportSyncDeltaResult{}, err
 	}
 	if len(delta.Sessions) > 0 {
 		s.activeSessionCache.bump()
 	}
-	for _, bid := range out.Messages.TouchedBots {
-		s.clearInteractiveMsgCache(bid)
-		s.bumpBotMessageVersion(bid)
+	s.applyImportedMessagesPostCommit(out.Messages)
+	if len(appliedCompactionBlocks) > 0 {
+		s.applyImportedCompactionBlocksToCache(appliedCompactionBlocks)
 	}
 	for _, bid := range out.BotReadStatesChangedBots {
 		s.invalidateReadStateCache(bid)

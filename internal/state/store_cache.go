@@ -242,14 +242,22 @@ func cloneVaultRecords(in []vault.StoredRecord) []vault.StoredRecord {
 
 func clonePortableMetaState(st PortableMetaState) PortableMetaState {
 	out := PortableMetaState{
-		PrimaryBotID:        st.PrimaryBotID,
-		PrimaryBotUpdatedAt: st.PrimaryBotUpdatedAt,
-		Bots:                make(map[string]PortableBotMeta, len(st.Bots)),
-		Projects:            make(map[string]PortableProjectMeta, len(st.Projects)),
+		PrimaryBotID:           st.PrimaryBotID,
+		PrimaryBotUpdatedAt:    st.PrimaryBotUpdatedAt,
+		Bots:                   make(map[string]PortableBotMeta, len(st.Bots)),
+		Projects:               make(map[string]PortableProjectMeta, len(st.Projects)),
+		SettingsFieldUpdatedAt: maps.Clone(st.SettingsFieldUpdatedAt),
+		SettingsFieldDigests:   maps.Clone(st.SettingsFieldDigests),
 	}
 	for k, v := range st.Bots {
 		if v.Schedules != nil {
 			v.Schedules = maps.Clone(v.Schedules)
+		}
+		if v.FieldUpdatedAt != nil {
+			v.FieldUpdatedAt = maps.Clone(v.FieldUpdatedAt)
+		}
+		if v.FieldDigests != nil {
+			v.FieldDigests = maps.Clone(v.FieldDigests)
 		}
 		out.Bots[k] = v
 	}

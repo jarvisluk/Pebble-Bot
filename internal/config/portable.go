@@ -49,6 +49,7 @@ type PortableBotConfig struct {
 	DeletedSchedules      []string              `json:"deletedSchedules,omitempty"`
 	UpdatedAt             string                `json:"updatedAt,omitempty"`
 	UpdatedBy             string                `json:"updatedBy,omitempty"`
+	FieldUpdatedAt        map[string]string     `json:"fieldUpdatedAt,omitempty"`
 }
 type PortableBotMeta struct {
 	UpdatedAt         string            `json:"updatedAt,omitempty"`
@@ -56,6 +57,7 @@ type PortableBotMeta struct {
 	Deleted           bool              `json:"deleted,omitempty"`
 	DeletedSchedules  []string          `json:"deletedSchedules,omitempty"`
 	DeletedScheduleAt map[string]string `json:"deletedScheduleAt,omitempty"`
+	FieldUpdatedAt    map[string]string `json:"fieldUpdatedAt,omitempty"`
 }
 type PortableProjectMeta struct {
 	UpdatedAt string `json:"updatedAt,omitempty"`
@@ -68,10 +70,11 @@ type PortableDeletedProject struct {
 	UpdatedBy string `json:"updatedBy,omitempty"`
 }
 type PortableExportOptions struct {
-	BotMeta             map[string]PortableBotMeta
-	ProjectMeta         map[string]PortableProjectMeta
-	PrimaryBotUpdatedAt string
-	Now                 time.Time
+	BotMeta                map[string]PortableBotMeta
+	ProjectMeta            map[string]PortableProjectMeta
+	PrimaryBotUpdatedAt    string
+	SettingsFieldUpdatedAt map[string]string
+	Now                    time.Time
 }
 type ProjectCollision struct {
 	ProjectID        string `json:"projectId"`
@@ -83,6 +86,7 @@ type PortableApplyOptions struct {
 	LocalBotMeta                                       map[string]PortableBotMeta
 	LocalProjectMeta                                   map[string]PortableProjectMeta
 	LocalPrimaryBotUpdatedAt                           string
+	LocalSettingsFieldUpdatedAt                        map[string]string
 	LocalHost                                          string
 	SkipDiskPersist                                    bool
 	SkipBots, ForceRemoteBots, MergeBots, SkipProjects map[string]bool
@@ -186,6 +190,7 @@ type PortableBundle struct {
 	MCPAllow                        []string                 `json:"mcpAllow,omitempty"`
 	MCPDeny                         []string                 `json:"mcpDeny,omitempty"`
 	MCPPolicyUpdatedAt              string                   `json:"mcpPolicyUpdatedAt,omitempty"`
+	SettingsFieldUpdatedAt          map[string]string        `json:"settingsFieldUpdatedAt,omitempty"`
 	Projects                        []project.ProjectConfig  `json:"projects,omitempty"`
 	DeletedProjects                 []PortableDeletedProject `json:"deletedProjects,omitempty"`
 	Bots                            []PortableBotConfig      `json:"bots,omitempty"`
@@ -980,6 +985,10 @@ func ComputePortableContentHash(b *PortableBundle) string {
 // ExportPortableSettings exports a lightweight settings-only PortableBundle (< 500 B)
 // containing only top-level global settings and omitting Bots/Projects.
 func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
+	return ExportPortableSettingsWithOptions(cfg, sourceHost, PortableExportOptions{})
+}
+
+func ExportPortableSettingsWithOptions(cfg *HubConfig, sourceHost string, opts PortableExportOptions) PortableBundle {
 	nowStr, host := time.Now().UTC().Format(time.RFC3339), strings.TrimSpace(sourceHost)
 	if cfg == nil {
 		b := PortableBundle{Version: 1, SettingsOnly: true, UpdatedAt: nowStr, SourceHost: host}
@@ -1048,6 +1057,7 @@ func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
 		MCPAllow:                        SanitizePortableMCPPolicyList(cfg.MCPAllow),
 		MCPDeny:                         SanitizePortableMCPPolicyList(cfg.MCPDeny),
 		MCPPolicyUpdatedAt:              strings.TrimSpace(cfg.MCPPolicyUpdatedAt),
+		SettingsFieldUpdatedAt:          maps.Clone(opts.SettingsFieldUpdatedAt),
 	}
 	b.ContentHash = ComputePortableContentHash(&b)
 	return b
@@ -1102,6 +1112,9 @@ func ExportPortableBotsSubset(bots []BotConfig, sourceHost string, opts Portable
 		}
 		snap := exportPortableBotSnapshotWithSchedules(b, scheds, host, false)
 		snap.DeletedSchedules, snap.UpdatedAt, snap.UpdatedBy = delScheds, updatedAt, updatedBy
+		if len(meta.FieldUpdatedAt) > 0 {
+			snap.FieldUpdatedAt = maps.Clone(meta.FieldUpdatedAt)
+		}
 		out.Bots = append(out.Bots, snap)
 	}
 	out.ContentHash = ComputePortableContentHash(&out)
@@ -1185,6 +1198,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		MCPAllow:                        SanitizePortableMCPPolicyList(cfg.MCPAllow),
 		MCPDeny:                         SanitizePortableMCPPolicyList(cfg.MCPDeny),
 		MCPPolicyUpdatedAt:              strings.TrimSpace(cfg.MCPPolicyUpdatedAt),
+		SettingsFieldUpdatedAt:          maps.Clone(opts.SettingsFieldUpdatedAt),
 		Projects:                        exportPortableProjects(cfg.Projects),
 		Bots:                            make([]PortableBotConfig, 0, len(cfg.Bots)),
 	}
@@ -1230,6 +1244,9 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		}
 		snap := exportPortableBotSnapshotWithSchedules(b, scheds, host, false)
 		snap.DeletedSchedules, snap.UpdatedAt, snap.UpdatedBy = delScheds, updatedAt, updatedBy
+		if len(meta.FieldUpdatedAt) > 0 {
+			snap.FieldUpdatedAt = maps.Clone(meta.FieldUpdatedAt)
+		}
 		out.Bots = append(out.Bots, snap)
 	}
 	if len(opts.BotMeta) > 0 {

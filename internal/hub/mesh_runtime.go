@@ -939,6 +939,9 @@ func (h *Hub) StartMesh() error {
 	h.SyncMeshBotReadState(context.Background())
 	h.SyncMeshComposerPredictions(context.Background())
 	h.SyncMeshPinnedArtifacts(context.Background())
+	if bridge := h.EventLogBridge(); bridge != nil {
+		_, _ = bridge.ReplayCompactionBlocks(context.Background(), "", eventlog.HLC{}, 0)
+	}
 	h.SyncMeshLedger(context.Background())
 	addrStr := ""
 	if la := mn.LocalAddr(); la != nil {

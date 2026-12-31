@@ -214,12 +214,45 @@ func (h *Hub) materializeBlobToPath(ctx context.Context, originPeerStr, blobHash
 		if ms == nil {
 			return "", errors.New("mesh sync unavailable to fetch remote attachment blob")
 		}
-		peer, perr := mesh.ParsePeerID(originPeerStr)
-		if perr != nil || peer.IsZero() {
-			return "", errors.New("invalid origin peer for remote attachment blob")
+		fetched := false
+		var lastErr error
+		tried := make(map[mesh.PeerID]struct{}, 4)
+		tryPeer := func(p mesh.PeerID) bool {
+			if p.IsZero() {
+				return false
+			}
+			if _, seen := tried[p]; seen {
+				return false
+			}
+			tried[p] = struct{}{}
+			if _, ferr := ms.FetchBlob(ctx, p, hash); ferr == nil {
+				fetched = true
+				return true
+			} else {
+				lastErr = ferr
+				return false
+			}
 		}
-		if _, ferr := ms.FetchBlob(ctx, peer, hash); ferr != nil {
-			return "", fmt.Errorf("fetch blob %s from %s: %w", blobHashHex[:min(12, len(blobHashHex))], peer.ShortString(), ferr)
+		if peer, perr := mesh.ParsePeerID(originPeerStr); perr == nil && !peer.IsZero() {
+			tryPeer(peer)
+		}
+		if !fetched {
+			if mn := h.MeshNode(); mn != nil {
+				for _, peer := range mn.ConnectedPeers() {
+					if ctx.Err() != nil {
+						return "", ctx.Err()
+					}
+					if tryPeer(peer) {
+						break
+					}
+				}
+			}
+		}
+		if !fetched {
+			if lastErr != nil {
+				return "", fmt.Errorf("fetch blob %s: %w", blobHashHex[:min(12, len(blobHashHex))], lastErr)
+			}
+			return "", errors.New("no reachable peer for remote attachment blob")
 		}
 	}
 	if blobDisk := evLog.BlobPath(hash); blobDisk != "" {

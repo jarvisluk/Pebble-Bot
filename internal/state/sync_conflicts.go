@@ -243,12 +243,14 @@ type PortableScheduleMeta struct {
 	Digest    string `json:"digest,omitempty"`
 }
 type PortableBotMeta struct {
-	UpdatedAt string                          `json:"updatedAt,omitempty"`
-	UpdatedBy string                          `json:"updatedBy,omitempty"`
-	Deleted   bool                            `json:"deleted,omitempty"`
-	DeletedAt string                          `json:"deletedAt,omitempty"`
-	Digest    string                          `json:"digest,omitempty"`
-	Schedules map[string]PortableScheduleMeta `json:"schedules,omitempty"`
+	UpdatedAt      string                          `json:"updatedAt,omitempty"`
+	UpdatedBy      string                          `json:"updatedBy,omitempty"`
+	Deleted        bool                            `json:"deleted,omitempty"`
+	DeletedAt      string                          `json:"deletedAt,omitempty"`
+	Digest         string                          `json:"digest,omitempty"`
+	Schedules      map[string]PortableScheduleMeta `json:"schedules,omitempty"`
+	FieldUpdatedAt map[string]string               `json:"fieldUpdatedAt,omitempty"`
+	FieldDigests   map[string]string               `json:"fieldDigests,omitempty"`
 }
 type PortableProjectMeta struct {
 	UpdatedAt string `json:"updatedAt,omitempty"`
@@ -258,10 +260,12 @@ type PortableProjectMeta struct {
 	Digest    string `json:"digest,omitempty"`
 }
 type PortableMetaState struct {
-	Bots                map[string]PortableBotMeta     `json:"bots,omitempty"`
-	Projects            map[string]PortableProjectMeta `json:"projects,omitempty"`
-	PrimaryBotID        string                         `json:"primaryBotId,omitempty"`
-	PrimaryBotUpdatedAt string                         `json:"primaryBotUpdatedAt,omitempty"`
+	Bots                   map[string]PortableBotMeta     `json:"bots,omitempty"`
+	Projects               map[string]PortableProjectMeta `json:"projects,omitempty"`
+	PrimaryBotID           string                         `json:"primaryBotId,omitempty"`
+	PrimaryBotUpdatedAt    string                         `json:"primaryBotUpdatedAt,omitempty"`
+	SettingsFieldUpdatedAt map[string]string              `json:"settingsFieldUpdatedAt,omitempty"`
+	SettingsFieldDigests   map[string]string              `json:"settingsFieldDigests,omitempty"`
 }
 
 func (st *PortableMetaState) ensureMaps() {

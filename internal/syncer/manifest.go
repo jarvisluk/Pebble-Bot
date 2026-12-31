@@ -1512,11 +1512,64 @@ func applyRemoteFileEntryWithBatch(
 				return false, "", nil
 			}
 		}
+		if IsDailyLogRelPath(remote.Path) {
+			if localData, rErr := os.ReadFile(abs); rErr == nil {
+				merged := MergeDailyLogMarkdown(localData, data, remote.Path)
+				mergedSum := sha256.Sum256(merged)
+				mergedSHA := encodeSHA256Hex(mergedSum)
+				nextMTime := rec.MTimeUnix
+				if remote.ModTimeUnix > nextMTime {
+					nextMTime = remote.ModTimeUnix
+				}
+				if nextMTime <= 0 {
+					nextMTime = nowUnix()
+				}
+				nextVC := mergedVC
+				localMatchesMerged := bytes.Equal(localData, merged)
+				remoteMatchesMerged := bytes.Equal(data, merged)
+				if !remoteMatchesMerged {
+					// Advance local VC clock and mtime (+1s if tied) so both new VC peers
+					// and legacy mtime-only peers immediately adopt the merged superset on push.
+					nextVC.Increment(localHostID)
+					if remote.ModTimeUnix > 0 && nextMTime <= remote.ModTimeUnix {
+						nextMTime = remote.ModTimeUnix + 1
+					}
+				}
+				if localMatchesMerged {
+					rec.VCJSON = nextVC.MarshalJSONString()
+					rec.MTimeUnix = nextMTime
+					upsertRec(rec)
+					return false, "", nil
+				}
+				if err := ensureParentDir(filepath.Dir(abs)); err != nil {
+					return false, "", err
+				}
+				if err := atomicWriteFile(abs, merged, 0o644, time.Unix(nextMTime, 0)); err != nil {
+					return false, "", err
+				}
+				upsertRec(state.SyncFileRecord{
+					Path:      remote.Path,
+					SHA256:    mergedSHA,
+					Size:      int64(len(merged)),
+					MTimeUnix: nextMTime,
+					Deleted:   false,
+					VCJSON:    nextVC.MarshalJSONString(),
+					UpdatedBy: localHostID,
+					UpdatedAt: nowRFC3339(),
+				})
+				return true, "", nil
+			}
+		}
+		isCoreMemItem := IsCoreMemoryItemRelPath(remote.Path)
 		if remoteWinsConflict(rec, localVC, remote, remoteVC) {
 			if localData, rErr := os.ReadFile(abs); rErr == nil {
 				conflictRel := conflictRelPath(remote.Path, sanitizeHostTag(rec.UpdatedBy))
 				if conflictAbs, cErr := safeJoin(projectRoot, conflictRel); cErr == nil {
-					_ = atomicWriteFile(conflictAbs, localData, 0o644, time.Unix(rec.MTimeUnix, 0))
+					conflictBytes := localData
+					if isCoreMemItem {
+						conflictBytes = TagCoreMemoryConflictCopy(localData, remote.Path, rec.UpdatedBy, time.Now().UTC())
+					}
+					_ = atomicWriteFile(conflictAbs, conflictBytes, 0o644, time.Unix(rec.MTimeUnix, 0))
 					conflictPath = conflictRel
 				}
 			}
@@ -1534,7 +1587,11 @@ func applyRemoteFileEntryWithBatch(
 		}
 		conflictRel := conflictRelPath(remote.Path, sanitizeHostTag(remote.UpdatedBy))
 		if conflictAbs, cErr := safeJoin(projectRoot, conflictRel); cErr == nil {
-			if err := atomicWriteFile(conflictAbs, data, 0o644, time.Unix(remote.ModTimeUnix, 0)); err != nil {
+			conflictBytes := data
+			if isCoreMemItem {
+				conflictBytes = TagCoreMemoryConflictCopy(data, remote.Path, remote.UpdatedBy, time.Now().UTC())
+			}
+			if err := atomicWriteFile(conflictAbs, conflictBytes, 0o644, time.Unix(remote.ModTimeUnix, 0)); err != nil {
 				return false, "", err
 			}
 			conflictPath = conflictRel
@@ -1791,13 +1848,40 @@ func WriteSyncedFile(projectRoot, relPath, sourceHost string, data []byte, remot
 				}
 			}
 		}
+		if IsDailyLogRelPath(relPath) {
+			if !haveLocalData {
+				if rawLocal, rErr := os.ReadFile(abs); rErr == nil {
+					localData = rawLocal
+					haveLocalData = true
+				}
+			}
+			if haveLocalData {
+				merged := MergeDailyLogMarkdown(localData, data, relPath)
+				nextMTime := fi.ModTime()
+				if !remoteModTime.IsZero() && remoteModTime.After(nextMTime) {
+					nextMTime = remoteModTime
+				}
+				if !bytes.Equal(data, merged) && !remoteModTime.IsZero() && !nextMTime.After(remoteModTime) {
+					nextMTime = remoteModTime.Add(time.Second)
+				}
+				if err := atomicWriteFile(abs, merged, 0o644, nextMTime); err != nil {
+					return "", err
+				}
+				return "", nil
+			}
+		}
+		isCoreMemItem := IsCoreMemoryItemRelPath(relPath)
 		if hostTag := sanitizeHostTag(sourceHost); !remoteModTime.IsZero() && fi.ModTime().After(remoteModTime) {
 			conflictRel := conflictRelPath(relPath, hostTag)
 			conflictAbs, cErr := safeJoin(projectRoot, conflictRel)
 			if cErr != nil {
 				return "", cErr
 			}
-			if err := atomicWriteFile(conflictAbs, data, 0o644, remoteModTime); err != nil {
+			conflictBytes := data
+			if isCoreMemItem {
+				conflictBytes = TagCoreMemoryConflictCopy(data, relPath, sourceHost, time.Now().UTC())
+			}
+			if err := atomicWriteFile(conflictAbs, conflictBytes, 0o644, remoteModTime); err != nil {
 				return "", err
 			}
 			return conflictRel, nil
@@ -1811,7 +1895,11 @@ func WriteSyncedFile(projectRoot, relPath, sourceHost string, data []byte, remot
 		if haveLocalData {
 			conflictRel := conflictRelPath(relPath, "local")
 			if conflictAbs, cErr := safeJoin(projectRoot, conflictRel); cErr == nil {
-				_ = atomicWriteFile(conflictAbs, localData, 0o644, fi.ModTime())
+				conflictBytes := localData
+				if isCoreMemItem {
+					conflictBytes = TagCoreMemoryConflictCopy(localData, relPath, "local", time.Now().UTC())
+				}
+				_ = atomicWriteFile(conflictAbs, conflictBytes, 0o644, fi.ModTime())
 				conflictPath = conflictRel
 			}
 		}
