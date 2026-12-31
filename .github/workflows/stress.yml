@@ -56,7 +56,20 @@ jobs:
         run: |
           set -euo pipefail
           GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
-          go test -race -count=1 -timeout=12m -tags="$GO_TAGS" ./internal/stress/...
+          mkdir -p build/sync-stress-report
+          SYNC_STRESS_REPORT_DIR=build/sync-stress-report \
+            go test -race -count=1 -timeout=12m -tags="$GO_TAGS" ./internal/stress/...
+          if [ -f build/sync-stress-report/sync-stress-report.md ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            cat build/sync-stress-report/sync-stress-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload sync stress report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sync-stress-report
+          path: bot-hub/build/sync-stress-report/
+          if-no-files-found: ignore
 
       - name: Cleanup ephemeral pebble-kit SSH key
         if: always()
