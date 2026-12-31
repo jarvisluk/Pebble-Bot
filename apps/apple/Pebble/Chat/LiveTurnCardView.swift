@@ -121,7 +121,7 @@ private final class LiveProseTargetBox {
     }
 }
 
-private struct LiveProseBubbleView: View {
+struct LiveProseBubbleView: View {
     @Environment(\.palette) private var p
     @Environment(\.hubWindowVisible) private var windowVisible
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -130,6 +130,8 @@ private struct LiveProseBubbleView: View {
     var isStreaming: Bool
     var inSidebar: Bool
     var compact: Bool
+    var isExpanded: Bool = false
+    var onToggleExpand: (() -> Void)? = nil
 
     @State private var displayedText: String
     @State private var carry: Double = 0
@@ -137,11 +139,20 @@ private struct LiveProseBubbleView: View {
     @State private var riseOpacity: Double = 1
     @State private var targetBox: LiveProseTargetBox
 
-    init(text: String, isStreaming: Bool, inSidebar: Bool, compact: Bool) {
+    init(
+        text: String,
+        isStreaming: Bool,
+        inSidebar: Bool,
+        compact: Bool,
+        isExpanded: Bool = false,
+        onToggleExpand: (() -> Void)? = nil
+    ) {
         self.text = text
         self.isStreaming = isStreaming
         self.inSidebar = inSidebar
         self.compact = compact
+        self.isExpanded = isExpanded
+        self.onToggleExpand = onToggleExpand
         _displayedText = State(initialValue: isStreaming ? "" : text)
         _targetBox = State(initialValue: LiveProseTargetBox(text))
     }
@@ -156,11 +167,19 @@ private struct LiveProseBubbleView: View {
         let hasVisibleText = !fastTrimWhitespace(renderText).isEmpty
         Group {
             if hasVisibleText {
+                let canFold = ChatBubbleFold.shouldCollapse(role: "assistant", text: renderText, isLive: isStreaming)
+                let bodyView = MarkdownText(text: renderText, isStreaming: isStreaming)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .opacity(riseOpacity)
+                    .offset(y: riseOffset)
                 VStack(alignment: .leading, spacing: 6) {
-                    MarkdownText(text: renderText, isStreaming: isStreaming)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .opacity(riseOpacity)
-                        .offset(y: riseOffset)
+                    if canFold {
+                        CollapsibleBubbleBody(isExpanded: isExpanded, onToggle: onToggleExpand) {
+                            bodyView
+                        }
+                    } else {
+                        bodyView
+                    }
                     if isStreaming {
                         LiveProseTailDot()
                             .frame(height: 10, alignment: .leading)
@@ -519,6 +538,7 @@ struct LiveTurnCardView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     @Environment(\.hubCompact) private var compact
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var botId: String
     var avatarIndex: Int = -1
     var avatar: String? = nil
@@ -623,7 +643,7 @@ struct LiveTurnCardView: View {
                     if !visibleItems.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(visibleItems) { item in
-                                timelineItemView(item, expanded: expanded)
+                                timelineItemView(item, expanded: expanded, turnId: live.turnId)
                             }
                         }
                     }
@@ -651,7 +671,7 @@ struct LiveTurnCardView: View {
     }
 
     @ViewBuilder
-    private func timelineItemView(_ item: LiveTimelineItem, expanded: Bool) -> some View {
+    private func timelineItemView(_ item: LiveTimelineItem, expanded: Bool, turnId: String) -> some View {
         switch item {
         case let .thought(_, _, text, isStreaming, _):
             VStack(alignment: .leading, spacing: 4) {
@@ -714,8 +734,24 @@ struct LiveTurnCardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-        case let .prose(_, _, text, isStreaming, _):
-            LiveProseBubbleView(text: text, isStreaming: isStreaming, inSidebar: inSidebar, compact: compact)
+        case let .prose(_, seq, text, isStreaming, _):
+            let foldKey = hub.liveProseExpandKey(botId: botId, turnId: turnId, seq: seq)
+            LiveProseBubbleView(
+                text: text,
+                isStreaming: isStreaming,
+                inSidebar: inSidebar,
+                compact: compact,
+                isExpanded: hub.expandedBubbleIds.contains(foldKey),
+                onToggleExpand: {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                        if hub.expandedBubbleIds.contains(foldKey) {
+                            hub.expandedBubbleIds.remove(foldKey)
+                        } else {
+                            hub.expandedBubbleIds.insert(foldKey)
+                        }
+                    }
+                }
+            )
         }
     }
 

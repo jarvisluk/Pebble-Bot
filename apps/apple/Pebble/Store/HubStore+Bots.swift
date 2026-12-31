@@ -244,7 +244,8 @@ extension HubStore {
                hasDurableReplyForLiveTurn(messages: merged, liveTurn: curLive) {
                 liveTurnHandoffTasks.removeValue(forKey: botId)?.cancel()
                 if let finished = removeLiveTurn(botId) {
-                    expandedLiveTurnIds.remove(liveTurnExpandKey(botId: botId, turnId: finished.turnId))
+                    let assistantId = durableAssistantIdForLiveTurn(messages: merged, liveTurn: finished)
+                    finalizeRemovedLiveTurn(botId: botId, finished: finished, settledAssistantId: assistantId)
                 }
             }
             if let m = pickLastPreviewMessage(from: merged) {

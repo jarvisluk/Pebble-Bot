@@ -1775,4 +1775,343 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
             )
         )
     }
+
+    func testLiveProseBubbleClampsStreamingAndArchivedHeightWithTailDotOutsideClip() {
+        let longMarkdown = Self.richTaskMarkdown
+        XCTAssertTrue(ChatBubbleFold.shouldCollapse(role: "assistant", text: longMarkdown, isLive: true))
+        XCTAssertTrue(ChatBubbleFold.shouldCollapse(role: "assistant", text: longMarkdown, isLive: false))
+
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let maxBody = CGFloat(ChatBubbleFold.collapsedMaxHeight)
+        // Bubble vertical chrome: vPad (20pt) + spacing (6pt) + LiveProseTailDot (10pt) + small margin.
+        let maxBubbleHeight = maxBody + 48
+
+        for isStreaming in [true, false] {
+            for (width, compact, label) in [(CGFloat(540), false, "desktop"), (CGFloat(340), true, "compact")] {
+                let collapsedHost = NSHostingView(
+                    rootView: LiveProseBubbleView(
+                        text: longMarkdown,
+                        isStreaming: isStreaming,
+                        inSidebar: false,
+                        compact: compact,
+                        isExpanded: false
+                    )
+                    .frame(width: width, alignment: .leading)
+                    .environment(hub)
+                    .environment(\.palette, Palette.dark)
+                    .environment(\.hubCompact, compact)
+                    .environment(\.hubWindowVisible, false)
+                )
+                collapsedHost.frame = NSRect(x: 0, y: 0, width: width, height: 1400)
+                collapsedHost.layoutSubtreeIfNeeded()
+                let collapsedH = collapsedHost.fittingSize.height
+
+                let expandedHost = NSHostingView(
+                    rootView: LiveProseBubbleView(
+                        text: longMarkdown,
+                        isStreaming: isStreaming,
+                        inSidebar: false,
+                        compact: compact,
+                        isExpanded: true
+                    )
+                    .frame(width: width, alignment: .leading)
+                    .environment(hub)
+                    .environment(\.palette, Palette.dark)
+                    .environment(\.hubCompact, compact)
+                    .environment(\.hubWindowVisible, false)
+                )
+                expandedHost.frame = NSRect(x: 0, y: 0, width: width, height: 1400)
+                expandedHost.layoutSubtreeIfNeeded()
+                let expandedH = expandedHost.fittingSize.height
+
+                XCTAssertGreaterThan(
+                    expandedH,
+                    maxBubbleHeight + 120,
+                    "[\(label), streaming=\(isStreaming)] expanded live prose must exceed collapsed budget (expanded=\(expandedH))"
+                )
+                XCTAssertLessThanOrEqual(
+                    collapsedH,
+                    maxBubbleHeight,
+                    "[\(label), streaming=\(isStreaming)] collapsed live prose must stay clamped to <= \(maxBubbleHeight)pt (got \(collapsedH))"
+                )
+                XCTAssertGreaterThan(
+                    collapsedH,
+                    maxBody,
+                    "[\(label), streaming=\(isStreaming)] collapsed live prose must include full 240pt body + chrome (got \(collapsedH))"
+                )
+            }
+        }
+
+        // Streaming tail dot sits outside the 240pt clip region, so streaming collapsed height
+        // exceeds archived collapsed height by spacing (6pt) + dot height (10pt) = 16pt.
+        let streamingCollapsed = NSHostingView(
+            rootView: LiveProseBubbleView(
+                text: longMarkdown,
+                isStreaming: true,
+                inSidebar: false,
+                compact: false,
+                isExpanded: false
+            )
+            .frame(width: 500, alignment: .leading)
+            .environment(hub)
+            .environment(\.palette, Palette.dark)
+            .environment(\.hubWindowVisible, false)
+        )
+        streamingCollapsed.frame = NSRect(x: 0, y: 0, width: 500, height: 1000)
+        streamingCollapsed.layoutSubtreeIfNeeded()
+
+        let archivedCollapsed = NSHostingView(
+            rootView: LiveProseBubbleView(
+                text: longMarkdown,
+                isStreaming: false,
+                inSidebar: false,
+                compact: false,
+                isExpanded: false
+            )
+            .frame(width: 500, alignment: .leading)
+            .environment(hub)
+            .environment(\.palette, Palette.dark)
+            .environment(\.hubWindowVisible, false)
+        )
+        archivedCollapsed.frame = NSRect(x: 0, y: 0, width: 500, height: 1000)
+        archivedCollapsed.layoutSubtreeIfNeeded()
+
+        let tailDotDelta = streamingCollapsed.fittingSize.height - archivedCollapsed.fittingSize.height
+        XCTAssertGreaterThanOrEqual(tailDotDelta, 12, "LiveProseTailDot must occupy visible layout height below the 240pt clip region (delta=\(tailDotDelta))")
+        XCTAssertLessThanOrEqual(tailDotDelta, 22, "LiveProseTailDot should add only its compact footer height (delta=\(tailDotDelta))")
+    }
+
+    func testLiveProseExpandCarryoverOnMessageSSEArrival() {
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let longText = Self.richTaskMarkdown
+        let turn1 = LiveTurn(
+            turnId: "turn_sse_1",
+            sessionId: "ses_1",
+            turn: 1,
+            afterMessageId: "u_1",
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: longText
+        )
+        hub.msgs["alpha"] = [ChatMessage(id: "u_1", botId: "alpha", sessionId: "ses_1", turn: 1, role: "user", text: "analyze")]
+        hub.setLiveTurn("alpha", turn1)
+
+        // User manually expands streaming prose before settlement.
+        let liveKey = hub.liveProseExpandKey(botId: "alpha", turnId: turn1.turnId, seq: 1)
+        hub.expandedBubbleIds.insert(liveKey)
+
+        let settled = ChatMessage(
+            id: "a_1",
+            botId: "alpha",
+            sessionId: "ses_1",
+            turn: 1,
+            role: "assistant",
+            text: longText,
+            durationMs: 1200
+        )
+        hub.handleEvent(.message(botId: "alpha", message: settled))
+
+        XCTAssertNil(hub.liveTurns["alpha"], "final assistant SSE must clear liveTurn")
+        XCTAssertFalse(hub.expandedBubbleIds.contains(liveKey), "temporary live-prose expand key must be cleaned up")
+        XCTAssertTrue(hub.expandedBubbleIds.contains("a_1"), "settled assistant id must inherit expanded state atomically")
+
+        // When user did NOT expand the streaming prose, settled assistant stays collapsed (not in expandedBubbleIds).
+        let turn2 = LiveTurn(
+            turnId: "turn_sse_2",
+            sessionId: "ses_1",
+            turn: 2,
+            afterMessageId: "u_2",
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: longText
+        )
+        hub.msgs["alpha"]?.append(ChatMessage(id: "u_2", botId: "alpha", sessionId: "ses_1", turn: 2, role: "user", text: "next"))
+        hub.setLiveTurn("alpha", turn2)
+        let settled2 = ChatMessage(
+            id: "a_2",
+            botId: "alpha",
+            sessionId: "ses_1",
+            turn: 2,
+            role: "assistant",
+            text: longText,
+            durationMs: 900
+        )
+        hub.handleEvent(.message(botId: "alpha", message: settled2))
+
+        XCTAssertNil(hub.liveTurns["alpha"])
+        XCTAssertFalse(hub.expandedBubbleIds.contains("a_2"), "unexpanded live prose must settle collapsed at 240pt")
+        XCTAssertTrue(hub.expandedBubbleIds.contains("a_1"), "prior settled expanded bubble must remain expanded")
+    }
+
+    func testLiveProseExpandCarryoverOnBotStatusHandoffPaths() {
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let longText = Self.richTaskMarkdown
+
+        // Path A: durable assistant (without turn-final metrics) already in msgs when bot_status(busy=false) arrives.
+        let turnA = LiveTurn(
+            turnId: "turn_status_a",
+            sessionId: "ses_a",
+            turn: 1,
+            afterMessageId: "u_a",
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: longText
+        )
+        let userA = ChatMessage(id: "u_a", botId: "alpha", sessionId: "ses_a", turn: 1, role: "user", text: "go")
+        let asstA = ChatMessage(id: "a_a", botId: "alpha", sessionId: "ses_a", turn: 1, role: "assistant", text: longText)
+        hub.msgs["alpha"] = [userA, asstA]
+        hub.setLiveTurn("alpha", turnA)
+        let keyA = hub.liveProseExpandKey(botId: "alpha", turnId: turnA.turnId, seq: 1)
+        hub.expandedBubbleIds.insert(keyA)
+
+        let idleBot = BotStatus(id: "alpha", name: "Alpha", busy: false)
+        hub.handleEvent(.botStatus(idleBot))
+
+        XCTAssertNil(hub.liveTurns["alpha"], "bot_status(busy=false) with durable reply must clear liveTurn immediately")
+        XCTAssertFalse(hub.expandedBubbleIds.contains(keyA))
+        XCTAssertTrue(hub.expandedBubbleIds.contains("a_a"), "bot_status(busy=false) immediate handoff must carry over expanded state")
+
+        // Path B: bot_status(busy=false) arrives BEFORE message SSE -> enters handoff grace -> message SSE lands.
+        let seg1Text = longText + "\n\nIntermediate segment 1."
+        let seg2Text = longText + "\n\nTrailing segment 2."
+        let turnB = LiveTurn(
+            turnId: "turn_status_b",
+            sessionId: "ses_a",
+            turn: 2,
+            afterMessageId: "u_b",
+            segmentSeq: 2,
+            interimKind: "prose",
+            interimText: seg2Text,
+            segments: [LiveTurnSegment(seq: 1, kind: "prose", text: seg1Text, createdAt: 100, order: 1)]
+        )
+        XCTAssertEqual(LiveProseFoldState.trailingProseSeq(for: turnB), 2)
+        let userB = ChatMessage(id: "u_b", botId: "alpha", sessionId: "ses_a", turn: 2, role: "user", text: "go 2")
+        hub.msgs["alpha"]?.append(userB)
+        hub.setLiveTurn("alpha", turnB)
+        let keyB2 = hub.liveProseExpandKey(botId: "alpha", turnId: turnB.turnId, seq: 2)
+        hub.expandedBubbleIds.insert(keyB2)
+
+        hub.handleEvent(.botStatus(idleBot))
+        XCTAssertNotNil(hub.liveTurns["alpha"], "bot_status(busy=false) ahead of durable reply holds liveTurn in handoff grace")
+        XCTAssertNotNil(hub.liveTurnHandoffTasks["alpha"])
+
+        let asstB = ChatMessage(id: "a_b", botId: "alpha", sessionId: "ses_a", turn: 2, role: "assistant", text: seg2Text)
+        hub.handleEvent(.message(botId: "alpha", message: asstB))
+
+        XCTAssertNil(hub.liveTurns["alpha"], "message SSE arriving in handoff grace clears liveTurn")
+        XCTAssertNil(hub.liveTurnHandoffTasks["alpha"])
+        XCTAssertFalse(hub.expandedBubbleIds.contains(keyB2))
+        XCTAssertTrue(hub.expandedBubbleIds.contains("a_b"), "handoff grace message arrival must carry over trailing prose expansion")
+
+        // Path C: empty turnId upgrades to real turnId mid-turn before settlement.
+        let turnCInitial = LiveTurn(
+            turnId: "",
+            sessionId: "ses_a",
+            turn: 3,
+            afterMessageId: "u_c",
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: longText
+        )
+        let userC = ChatMessage(id: "u_c", botId: "alpha", sessionId: "ses_a", turn: 3, role: "user", text: "go 3")
+        hub.msgs["alpha"]?.append(userC)
+        hub.setLiveTurn("alpha", turnCInitial)
+        let emptyKeyC = hub.liveProseExpandKey(botId: "alpha", turnId: "", seq: 1)
+        hub.expandedBubbleIds.insert(emptyKeyC)
+
+        hub.mergeLiveTurn("alpha", incoming: LiveTurn(
+            turnId: "turn_status_c",
+            sessionId: "ses_a",
+            turn: 3,
+            afterMessageId: "u_c",
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: longText + "\nextra"
+        ))
+        let migratedKeyC = hub.liveProseExpandKey(botId: "alpha", turnId: "turn_status_c", seq: 1)
+        XCTAssertFalse(hub.expandedBubbleIds.contains(emptyKeyC))
+        XCTAssertTrue(hub.expandedBubbleIds.contains(migratedKeyC), "empty turnId key must migrate when turnId arrives")
+
+        let asstC = ChatMessage(id: "a_c", botId: "alpha", sessionId: "ses_a", turn: 3, role: "assistant", text: longText + "\nextra", durationMs: 800)
+        hub.handleEvent(.message(botId: "alpha", message: asstC))
+        XCTAssertFalse(hub.expandedBubbleIds.contains(migratedKeyC))
+        XCTAssertTrue(hub.expandedBubbleIds.contains("a_c"), "migrated live-prose key must carry over to settled assistant id")
+    }
+
+    func testLiveProseExpandCarryoverOnDelayedHandoffRefreshAndLiveTurnCardLayout() async {
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let longText = Self.richTaskMarkdown
+        let seg1Text = longText + "\n\nIntermediate segment 1."
+        let seg2Text = longText + "\n\nTrailing segment 2."
+        let turnD = LiveTurn(
+            turnId: "turn_handoff_d",
+            sessionId: "ses_d",
+            turn: 4,
+            afterMessageId: "u_d",
+            steps: [LiveTurnStep(seq: 1, kind: "tool", tool: "read_file", createdAt: 1002, order: 2)],
+            segmentSeq: 2,
+            interimKind: "prose",
+            interimText: seg2Text,
+            interimOrder: 3,
+            segments: [LiveTurnSegment(seq: 1, kind: "prose", text: seg1Text, createdAt: 1001, order: 1)]
+        )
+        XCTAssertEqual(LiveProseFoldState.trailingProseSeq(for: turnD), 2)
+        let userD = ChatMessage(id: "u_d", botId: "alpha", sessionId: "ses_d", turn: 4, role: "user", text: "report")
+        hub.msgs["alpha"] = [userD]
+        hub.setLiveTurn("alpha", turnD)
+
+        // Verify LiveTurnCardView clamps both intermediate archived prose (seq 1) and active streaming prose (seq 2)
+        // when collapsed, and expands only the segment toggled in hub.expandedBubbleIds.
+        let cardCollapsed = NSHostingView(
+            rootView: LiveTurnCardView(botId: "alpha", inSidebar: false)
+                .frame(width: 600, alignment: .leading)
+                .environment(hub)
+                .environment(\.palette, Palette.dark)
+                .environment(\.hubCompact, false)
+                .environment(\.hubWindowVisible, false)
+        )
+        cardCollapsed.frame = NSRect(x: 0, y: 0, width: 600, height: 2200)
+        cardCollapsed.layoutSubtreeIfNeeded()
+        let collapsedCardH = cardCollapsed.fittingSize.height
+
+        let keyD2 = hub.liveProseExpandKey(botId: "alpha", turnId: turnD.turnId, seq: 2)
+        hub.expandedBubbleIds.insert(keyD2)
+        let cardExpandedTail = NSHostingView(
+            rootView: LiveTurnCardView(botId: "alpha", inSidebar: false)
+                .frame(width: 600, alignment: .leading)
+                .environment(hub)
+                .environment(\.palette, Palette.dark)
+                .environment(\.hubCompact, false)
+                .environment(\.hubWindowVisible, false)
+        )
+        cardExpandedTail.frame = NSRect(x: 0, y: 0, width: 600, height: 2200)
+        cardExpandedTail.layoutSubtreeIfNeeded()
+        let expandedTailCardH = cardExpandedTail.fittingSize.height
+        XCTAssertGreaterThan(
+            expandedTailCardH - collapsedCardH,
+            180,
+            "Expanding trailing live prose in LiveTurnCardView must grow card height cleanly (collapsed=\(collapsedCardH), expanded=\(expandedTailCardH))"
+        )
+
+        // Simulate delayed handoff refresh pulling the durable assistant reply then clearing liveTurn.
+        let asstD = ChatMessage(id: "a_d", botId: "alpha", sessionId: "ses_d", turn: 4, role: "assistant", text: longText)
+        await runLiveTurnHandoff(
+            delaysMs: [0, 0],
+            sleep: { _ in },
+            isStillHolding: { hub.liveTurns["alpha"]?.turnId == turnD.turnId },
+            hasDurableReply: { hasDurableReplyForLiveTurn(messages: hub.msgs["alpha"] ?? [], liveTurn: hub.liveTurns["alpha"]) },
+            refreshMessages: {
+                hub.msgs["alpha"]?.append(asstD)
+            },
+            clearLiveTurn: {
+                guard let finished = hub.removeLiveTurn("alpha") else { return }
+                let assistantId = durableAssistantIdForLiveTurn(messages: hub.msgs["alpha"] ?? [], liveTurn: finished)
+                hub.finalizeRemovedLiveTurn(botId: "alpha", finished: finished, settledAssistantId: assistantId)
+            }
+        )
+
+        XCTAssertNil(hub.liveTurns["alpha"], "delayed handoff refresh must clear liveTurn once durable reply lands")
+        XCTAssertFalse(hub.expandedBubbleIds.contains(keyD2), "temporary live-prose key must be removed on handoff clear")
+        XCTAssertTrue(hub.expandedBubbleIds.contains("a_d"), "delayed handoff refresh must carry over expanded state to durable assistant id")
+    }
 }
