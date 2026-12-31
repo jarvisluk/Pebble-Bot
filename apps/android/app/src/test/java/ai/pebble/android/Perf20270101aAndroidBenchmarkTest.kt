@@ -56,6 +56,13 @@ class Perf20270101aAndroidBenchmarkTest {
             listOf(collabMsg("8", "   ***   ___   ~~~   ###   ")),
             listOf(collabMsg("9", "Plain summary text without any markdown symbols at all.")),
             listOf(collabMsg("10", "[Message from bot:a]\n[Async reply from bot:b]\nNested *headers* with [ref](https://example.com/r)")),
+            // Nested image-in-link cases (exact regex pass-order parity).
+            listOf(collabMsg("11", "[![alt](img.png)](https://example.com)")),
+            listOf(collabMsg("12", "[![](img.png)](https://example.com)")),
+            listOf(collabMsg("13", "[a![b](c.png)](d)")),
+            listOf(collabMsg("14", "prefix [![badge](<https://img.example.com/a b.svg> \"t\") tail](https://ci.example.com/1 \"link\") suffix")),
+            listOf(collabMsg("15", "!![](u.png)[x](y.png)")),
+            listOf(collabMsg("16", "[![a](1.png) ![b](2.png)](https://example.com) and [![c](3.png)](https://example.com/2)")),
         )
         for ((idx, items) in cases.withIndex()) {
             val expected = referenceSummarizeCollabGroup(items, fallback = "Bot collaboration")

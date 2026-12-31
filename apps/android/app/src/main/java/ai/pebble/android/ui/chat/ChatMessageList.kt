@@ -296,45 +296,67 @@ private fun appendCleanedCollabRange(
 }
 
 /**
+ * Single-pass zero-regex equivalent of `COLLAB_MD_IMAGE_REGEX.replace(s, "$1")`.
+ * Returns `s` unchanged (zero allocation) if no valid `![alt](target)` image span is matched.
+ */
+private fun stripCollabMdImages(s: String): String {
+    val n = s.length
+    var i = s.indexOf("![")
+    if (i < 0) return s
+    var sb: StringBuilder? = null
+    var lastCopied = 0
+    while (i >= 0 && i + 2 < n) {
+        val closeB = s.indexOf(']', i + 2)
+        if (closeB >= 0 && closeB + 1 < n && s[closeB + 1] == '(') {
+            val targetEnd = matchCollabMdTargetEnd(s, closeB + 1, n)
+            if (targetEnd >= 0) {
+                val out = sb ?: StringBuilder(n).also { sb = it }
+                if (i > lastCopied) out.append(s, lastCopied, i)
+                if (closeB > i + 2) out.append(s, i + 2, closeB)
+                lastCopied = targetEnd
+                i = s.indexOf("![", targetEnd)
+                continue
+            }
+        }
+        i = s.indexOf("![", i + 2)
+    }
+    val out = sb ?: return s
+    if (lastCopied < n) out.append(s, lastCopied, n)
+    return out.toString()
+}
+
+/**
  * Single-pass zero-regex cleaner equivalent to the 5-pass collab markdown summary pipeline:
  * images `![alt](url) -> alt`, links `[label](url) -> label`, code fences ` ```lang -> ' '`,
  * inline markers `[#>*`_~[]] -> ''`, and whitespace collapsing/trimming.
+ *
+ * When `"!["` is present, images are stripped first (matching the exact pass order of the
+ * original regex chain) so nested image-in-link cases like `[![alt](img)](url)` stay
+ * 100% character-for-character identical.
  */
 internal fun cleanCollabSummaryText(stripped: String): String {
-    val n = stripped.length
+    val src = if (stripped.indexOf("![") >= 0) stripCollabMdImages(stripped) else stripped
+    val n = src.length
     if (n == 0) return ""
     val sb = StringBuilder(minOf(n, 256))
     var space = false
     var i = 0
     while (i < n) {
-        val c = stripped[i]
-        if (c == '!' && i + 1 < n && stripped[i + 1] == '[') {
-            val closeB = stripped.indexOf(']', i + 2)
-            if (closeB >= 0 && closeB + 1 < n && stripped[closeB + 1] == '(') {
-                val targetEnd = matchCollabMdTargetEnd(stripped, closeB + 1, n)
-                if (targetEnd >= 0) {
-                    if (closeB > i + 2) {
-                        space = appendCleanedCollabRange(stripped, i + 2, closeB, sb, space)
-                    }
-                    i = targetEnd
-                    continue
-                }
-            }
-        }
+        val c = src[i]
         if (c == '[') {
-            val closeB = stripped.indexOf(']', i + 1)
-            if (closeB > i + 1 && closeB + 1 < n && stripped[closeB + 1] == '(') {
-                val targetEnd = matchCollabMdTargetEnd(stripped, closeB + 1, n)
+            val closeB = src.indexOf(']', i + 1)
+            if (closeB > i + 1 && closeB + 1 < n && src[closeB + 1] == '(') {
+                val targetEnd = matchCollabMdTargetEnd(src, closeB + 1, n)
                 if (targetEnd >= 0) {
-                    space = appendCleanedCollabRange(stripped, i + 1, closeB, sb, space)
+                    space = appendCleanedCollabRange(src, i + 1, closeB, sb, space)
                     i = targetEnd
                     continue
                 }
             }
         }
-        if (c == '`' && i + 2 < n && stripped[i + 1] == '`' && stripped[i + 2] == '`') {
+        if (c == '`' && i + 2 < n && src[i + 1] == '`' && src[i + 2] == '`') {
             i += 3
-            while (i < n && isCollabFenceLangChar(stripped[i])) i += 1
+            while (i < n && isCollabFenceLangChar(src[i])) i += 1
             space = true
             continue
         }
