@@ -17,7 +17,10 @@ internal suspend fun PebbleStore.setTailcatImpl(body: Map<String, Any?>, peerId:
 internal suspend fun PebbleStore.fetchTailcatQRImpl(peerId: String? = null): ByteArray = api.rawBytes(appendPeerIdParam("/api/tailcat/qr.png", peerId))
 internal suspend fun PebbleStore.fetchHostTailscaleImpl(peerId: String? = null): HostTailscaleStatus {
     val res = api.call<HostTailscaleStatus>(appendPeerIdParam("/api/tailscale", peerId))
-    if (peerId.isNullOrBlank() || peerId == effectiveSelfHostId) hostTailscale = res
+    if (peerId.isNullOrBlank() || peerId == effectiveSelfHostId) {
+        hostTailscale = res
+        saveHostTailscaleHint(res, activeServer)
+    }
     return res
 }
 internal suspend fun PebbleStore.refreshHostTailscaleImpl(peerId: String? = null) { if (baseURL.isBlank()) return; fetchHostTailscaleImpl(peerId) }
@@ -25,15 +28,70 @@ internal suspend fun PebbleStore.setHostTailscaleImpl(body: Map<String, Any?>, p
     val res = api.call<HostTailscaleStatus>(appendPeerIdParam("/api/tailscale", peerId), method = "POST", body = body)
     if (peerId.isNullOrBlank() || peerId == effectiveSelfHostId) {
         hostTailscale = res
+        saveHostTailscaleHint(res, activeServer)
         applyRotatedAPIToken(res.apiToken)
     }
     return res
 }
-internal suspend fun PebbleStore.fetchHostTailscaleQRImpl(peerId: String? = null): ByteArray = api.rawBytes(appendPeerIdParam("/api/tailscale/qr.png", peerId)); internal suspend fun PebbleStore.refreshMobileTailscaleImpl(includePeers: Boolean = true) { val st = PebbleTunnel.tailscaleStatus(includePeers); mobileTailscale = st; if (st.state == "running" && !tsBound) { tsBound = true; prefs.edit().putBoolean("pebble.tsBound", true).apply() } }
-internal suspend fun PebbleStore.bindTailscaleImpl(authKey: String = "", controlUrl: String = "") {
-    tsBinding = true; try { val ctrl = controlUrl.trim(); val key = authKey.trim(); var st = PebbleTunnel.tailscaleStart(appContext, controlUrl = ctrl, authKey = key); mobileTailscale = st; var openedAuth = ""; val auth = st.authUrl; if (st.state == "needs_login" && !auth.isNullOrBlank()) { openedAuth = auth; onOpenExternalUrl?.invoke(openedAuth) }; val deadline = System.currentTimeMillis() + 180_000L; while ((st.state == "starting" || st.state == "needs_login") && System.currentTimeMillis() < deadline) { delay(1500); st = PebbleTunnel.tailscaleStatus(includePeers = true); mobileTailscale = st; val nextAuth = st.authUrl; if (st.state == "needs_login" && !nextAuth.isNullOrBlank() && nextAuth != openedAuth) { openedAuth = nextAuth; onOpenExternalUrl?.invoke(openedAuth) } }; if (st.state == "running") { tsBound = true; tsControlUrl = ctrl; prefs.edit().putBoolean("pebble.tsBound", true).putString("pebble.tsControlUrl", ctrl).apply(); if (st.peers.isNullOrEmpty()) { refreshMobileTailscale(includePeers = true) } } } finally { tsBinding = false }
+internal suspend fun PebbleStore.fetchHostTailscaleQRImpl(peerId: String? = null): ByteArray = api.rawBytes(appendPeerIdParam("/api/tailscale/qr.png", peerId))
+internal suspend fun PebbleStore.refreshMobileTailscaleImpl(includePeers: Boolean = false) {
+    val st = PebbleTunnel.tailscaleStatus(includePeers)
+    mobileTailscale = st
+    if (st.state == "running" && !tsBound) {
+        tsBound = true
+        prefs.edit().putBoolean("pebble.tsBound", true).apply()
+    }
 }
-internal suspend fun PebbleStore.logoutTailscaleImpl() { PebbleTunnel.tailscaleLogout(); tsBound = false; tsControlUrl = ""; prefs.edit().putBoolean("pebble.tsBound", false).putString("pebble.tsControlUrl", "").apply(); mobileTailscale = null }; internal suspend fun PebbleStore.refreshDesktopTargetsImpl(): List<DesktopTarget> { val d = api.call<TargetsResp>("/api/desktop/targets"); desktopTargets = d.targets.orEmpty(); d.activeTarget?.let { activeDesktopTarget = it }; takeovers = d.takeovers.orEmpty(); return desktopTargets }; internal suspend fun PebbleStore.setActiveDesktopTargetImpl(target: String) { val res = api.call<ActiveTargetResp>("/api/desktop/target", method = "PUT", body = mapOf("target" to target)); res.activeTarget?.let { activeDesktopTarget = it } }; internal suspend fun PebbleStore.fetchDesktopStateImpl(target: String): DesktopState { val d = api.call<DesktopState>("/api/desktop/state?target=${encodeURIComponent(target)}"); takeovers = d.takeovers.orEmpty(); return d }; internal suspend fun PebbleStore.fetchDesktopPermissionsImpl(target: String): DesktopPermissionsResp = api.call("/api/desktop/permissions?target=${encodeURIComponent(target)}")
+internal suspend fun PebbleStore.bindTailscaleImpl(authKey: String = "", controlUrl: String = "") {
+    tsBinding = true
+    try {
+        val ctrl = controlUrl.trim()
+        val key = authKey.trim()
+        var st = PebbleTunnel.tailscaleStart(appContext, controlUrl = ctrl, authKey = key)
+        mobileTailscale = st
+        var openedAuth = ""
+        val auth = st.authUrl
+        if (st.state == "needs_login" && !auth.isNullOrBlank()) {
+            openedAuth = auth
+            onOpenExternalUrl?.invoke(openedAuth)
+        }
+        val deadline = System.currentTimeMillis() + 180_000L
+        while ((st.state == "starting" || st.state == "needs_login") && System.currentTimeMillis() < deadline) {
+            delay(1500)
+            st = PebbleTunnel.tailscaleStatus(includePeers = false)
+            mobileTailscale = st
+            val nextAuth = st.authUrl
+            if (st.state == "needs_login" && !nextAuth.isNullOrBlank() && nextAuth != openedAuth) {
+                openedAuth = nextAuth
+                onOpenExternalUrl?.invoke(openedAuth)
+            }
+        }
+        if (st.state == "running") {
+            tsBound = true
+            tsControlUrl = ctrl
+            prefs.edit().putBoolean("pebble.tsBound", true).putString("pebble.tsControlUrl", ctrl).apply()
+            if (connState == ConnState.ERROR || (connState == ConnState.IDLE && activeServer != null)) {
+                scope.launch { reconnect() }
+            } else if (connState == ConnState.CONNECTED && hostTailscale == null) {
+                scope.launch { runCatching { refreshHostTailscale() } }
+            }
+        }
+    } finally {
+        tsBinding = false
+    }
+}
+internal suspend fun PebbleStore.logoutTailscaleImpl() {
+    val wasUsingTailscale = isTailscale
+    PebbleTunnel.tailscaleLogout()
+    tsBound = false
+    tsControlUrl = ""
+    prefs.edit().putBoolean("pebble.tsBound", false).putString("pebble.tsControlUrl", "").apply()
+    mobileTailscale = null
+    if (wasUsingTailscale && activeServer != null) {
+        scope.launch { reconnect() }
+    }
+}
+internal suspend fun PebbleStore.refreshDesktopTargetsImpl(): List<DesktopTarget> { val d = api.call<TargetsResp>("/api/desktop/targets"); desktopTargets = d.targets.orEmpty(); d.activeTarget?.let { activeDesktopTarget = it }; takeovers = d.takeovers.orEmpty(); return desktopTargets }; internal suspend fun PebbleStore.setActiveDesktopTargetImpl(target: String) { val res = api.call<ActiveTargetResp>("/api/desktop/target", method = "PUT", body = mapOf("target" to target)); res.activeTarget?.let { activeDesktopTarget = it } }; internal suspend fun PebbleStore.fetchDesktopStateImpl(target: String): DesktopState { val d = api.call<DesktopState>("/api/desktop/state?target=${encodeURIComponent(target)}"); takeovers = d.takeovers.orEmpty(); return d }; internal suspend fun PebbleStore.fetchDesktopPermissionsImpl(target: String): DesktopPermissionsResp = api.call("/api/desktop/permissions?target=${encodeURIComponent(target)}")
 internal suspend fun PebbleStore.requestDesktopPermissionImpl(target: String, permission: String, openSettings: Boolean = false, reset: Boolean = false): DesktopPermissionRequestResp =
     api.call("/api/desktop/permissions/request", method = "POST", body = buildMap { put("target", target); put("permission", permission); put("openSettings", openSettings); if (reset) put("reset", true) })
 internal suspend fun PebbleStore.fetchDesktopFrameImpl(target: String): DesktopFrame = api.call("/api/desktop/frame?target=${encodeURIComponent(target)}&windowId=&maxDim=1280&quality=72", framePollTimeout = true)

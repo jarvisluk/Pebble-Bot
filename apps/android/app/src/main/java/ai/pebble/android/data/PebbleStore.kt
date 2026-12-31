@@ -368,7 +368,7 @@ class PebbleStore(context: Context) {
                 connState = ConnState.CONNECTING
             }
             if (tsBound) {
-                scope.launch { runCatching { PebbleTunnel.tailscaleStart(appContext, controlUrl = tsControlUrl); refreshMobileTailscale(includePeers = true) } }
+                scope.launch { runCatching { PebbleTunnel.tailscaleStart(appContext, controlUrl = tsControlUrl); refreshMobileTailscale(includePeers = false) } }
             }
             connectProfile(target)
         }

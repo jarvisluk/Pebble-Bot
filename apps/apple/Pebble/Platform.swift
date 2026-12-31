@@ -460,6 +460,13 @@ var platformIsTouch: Bool {
     return false
     #endif
 }
+var platformSupportsEmbeddedTailscale: Bool {
+    #if os(iOS)
+    return true
+    #else
+    return false
+    #endif
+}
 var platformControlSize: ControlSize {
     return .regular
 }

@@ -1070,8 +1070,8 @@ struct SettingsData: Codable {
 }
 struct TailcatStatus: Codable { var state: String?; var link: String?; var error: String?; var hasToken: Bool?; var tokenEnvRef: String?; var apiToken: String? }
 struct TailscalePeer: Codable, Identifiable, Hashable { var id: String; var hostname: String; var dnsName: String?; var ip: String?; var os: String?; var address: String; var online: Bool; var isBotHub: Bool }
-struct MobileTailscaleStatus: Codable { var state: String; var authUrl: String?; var hostname: String?; var dnsName: String?; var ip: String?; var tailnet: String?; var link: String?; var error: String?; var peers: [TailscalePeer]? }
-struct HostTailscaleStatus: Codable { var enabled: Bool?; var state: String?; var authUrl: String?; var hostname: String?; var dnsName: String?; var ip: String?; var tailnet: String?; var link: String?; var controlUrl: String?; var error: String?; var hasToken: Bool?; var tokenEnvRef: String?; var apiToken: String?; var authKeyEnvRef: String? }
+struct MobileTailscaleStatus: Codable { var state: String; var authUrl: String?; var hostname: String?; var dnsName: String?; var ip: String?; var tailnet: String?; var account: String?; var link: String?; var error: String?; var peers: [TailscalePeer]? }
+struct HostTailscaleStatus: Codable { var mode: String?; var installed: Bool?; var enabled: Bool?; var state: String?; var authUrl: String?; var hostname: String?; var dnsName: String?; var ip: String?; var tailnet: String?; var account: String?; var link: String?; var installUrl: String?; var controlUrl: String?; var error: String?; var hasToken: Bool?; var tokenEnvRef: String?; var apiToken: String?; var authKeyEnvRef: String? }
 struct NodeHarnessInfo: Codable, Hashable, Identifiable {
     var kind: String; var label: String?; var installed: Bool?; var authStatus: String?; var authDetail: String?; var permissionCapabilities: PermissionCapabilities?
     var id: String { kind }; var title: String { (label ?? "").isEmpty ? kind : label! }

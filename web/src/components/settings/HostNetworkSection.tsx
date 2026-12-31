@@ -8,7 +8,7 @@ import type {
   TailcatStatus,
   TailscaleStatus,
 } from '../../types';
-import { fetchTailcat, fetchTailscale, saveTailcat, saveTailscale } from '../../lib/api';
+import { fetchTailcat, fetchTailscale, saveTailcat } from '../../lib/api';
 import { translate } from '../../lib/i18n';
 import { buildPairingLink, maskedPairingLink, stripLinkFragment } from '../../lib/pairing';
 import { IntranetForwardsCard } from './IntranetForwardsCard';
@@ -47,11 +47,6 @@ export const HostNetworkSection: React.FC<HostNetworkSectionProps> = ({
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
   const [tailcat, setTailcat] = useState<TailcatStatus | null>(null);
   const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null);
-  const [tsHostnameIn, setTsHostnameIn] = useState('');
-  const [tsControlUrlIn, setTsControlUrlIn] = useState('');
-  const [tsAuthKeyIn, setTsAuthKeyIn] = useState('');
-  const [tsBusy, setTsBusy] = useState(false);
-  const [tsErr, setTsErr] = useState('');
   const [remoteTokenIn, setRemoteTokenIn] = useState('');
   const [remoteTokenVal, setRemoteTokenVal] = useState('');
   const [remoteTokenShow, setRemoteTokenShow] = useState(false);
@@ -60,16 +55,11 @@ export const HostNetworkSection: React.FC<HostNetworkSectionProps> = ({
   const [pairCopyBusy, setPairCopyBusy] = useState(false);
 
   const remoteTimerRef = useRef<number | null>(null);
-  const tsTimerRef = useRef<number | null>(null);
 
   const clearTimers = useCallback(() => {
     if (remoteTimerRef.current) {
       window.clearTimeout(remoteTimerRef.current);
       remoteTimerRef.current = null;
-    }
-    if (tsTimerRef.current) {
-      window.clearTimeout(tsTimerRef.current);
-      tsTimerRef.current = null;
     }
   }, []);
 
@@ -90,24 +80,9 @@ export const HostNetworkSection: React.FC<HostNetworkSectionProps> = ({
     [active, hostId],
   );
 
-  const applyTailscaleState = useCallback(
-    (ts: TailscaleStatus) => {
-      setTailscale(ts);
-      if (ts.hostname !== undefined) setTsHostnameIn((prev) => prev || ts.hostname || '');
-      if (ts.controlUrl !== undefined) setTsControlUrlIn((prev) => prev || ts.controlUrl || '');
-      if (ts.apiToken) setRemoteTokenVal(ts.apiToken);
-      else if (!ts.hasToken || ts.tokenEnvRef) setRemoteTokenVal('');
-      if (tsTimerRef.current) window.clearTimeout(tsTimerRef.current);
-      if ((ts.state === 'starting' || ts.state === 'needs_login') && active) {
-        tsTimerRef.current = window.setTimeout(async () => {
-          try {
-            applyTailscaleState(await fetchTailscale(hostId));
-          } catch {}
-        }, 2000);
-      }
-    },
-    [active, hostId],
-  );
+  const applyTailscaleState = useCallback((ts: TailscaleStatus) => {
+    setTailscale(ts);
+  }, []);
 
   useEffect(() => {
     if (!active || !hostId || readOnly) {
@@ -115,13 +90,9 @@ export const HostNetworkSection: React.FC<HostNetworkSectionProps> = ({
       return;
     }
     setRemoteErr('');
-    setTsErr('');
     setRemoteTokenIn('');
     setRemoteTokenVal('');
     setRemoteTokenShow(false);
-    setTsHostnameIn('');
-    setTsControlUrlIn('');
-    setTsAuthKeyIn('');
     fetchTailcat(hostId)
       .then(applyTailcatState)
       .catch((err) => applyTailcatState({ state: 'error', error: err instanceof Error ? err.message : '' }));
@@ -409,188 +380,72 @@ export const HostNetworkSection: React.FC<HostNetworkSectionProps> = ({
       </section>
 
       <section className="set-card" id="tailscaleBox">
-        <div className="set-card-hd">
-          <h2>
-            <span>{t('tsTitle')}</span>{' '}
-            <em>
-              ·{' '}
-              <span id="tsState">
-                {tailscale
-                  ? {
-                      disabled: t('disabled'),
-                      starting: t('tsStarting'),
-                      needs_login: t('tsNeedsLogin'),
-                      running: t('tsRunning'),
-                      error: t('remoteError'),
-                    }[tailscale.state] || tailscale.state
-                  : t('unreadState')}
-              </span>
-            </em>
-          </h2>
-          {(() => {
-            const tsOn = !!tailscale && tailscale.state !== 'disabled' && tailscale.state !== 'error';
-            return (
-              <button
-                type="button"
-                role="switch"
-                aria-checked={tsOn}
-                aria-label={t('tsTitle')}
-                id="tsToggle"
-                className={`sw${tsOn ? ' on' : ''}`}
-                disabled={tsBusy || readOnly}
-                onClick={async () => {
-                  const enable = !tsOn;
-                  setTsBusy(true);
-                  setTsErr('');
-                  try {
-                    const body: Record<string, unknown> = { enabled: enable };
-                    if (enable) {
-                      if (tsHostnameIn.trim()) body.hostname = tsHostnameIn.trim();
-                      if (tsControlUrlIn.trim()) body.controlUrl = tsControlUrlIn.trim();
-                      if (tsAuthKeyIn.trim()) body.authKey = tsAuthKeyIn.trim();
-                      if (remoteTokenIn.trim()) body.apiToken = remoteTokenIn.trim();
-                    }
-                    const res = await saveTailscale(body, hostId);
-                    setTsAuthKeyIn('');
-                    applyTailscaleState(res);
-                    onToast(enable ? t('tsEnabledToast') : t('tsDisabledToast'));
-                  } catch (e) {
-                    if (e instanceof Error && e.message !== 'unauthorized') setTsErr(e.message);
-                  } finally {
-                    setTsBusy(false);
-                  }
-                }}
-              />
-            );
-          })()}
-        </div>
-
-        {tailscale?.state === 'needs_login' && tailscale.authUrl && (
-          <div className="note">
-            <div className="row-inline-sm row-wrap">
-              <a href={tailscale.authUrl} target="_blank" rel="noopener noreferrer" className="mp go" id="tsOpenLogin">
-                {t('tsOpenLogin')}
-              </a>
-              <button
-                type="button"
-                className="mp"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(tailscale.authUrl || '');
-                    onToast(t('tsLoginUrlCopied'));
-                  } catch {
-                    onToast(t('copyFailed'));
-                  }
-                }}
-              >
-                {t('tsCopyLoginUrl')}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {tailscale?.state === 'running' && (
-          <>
-            <div className="row-between">
-              <span className="set-card-desc">
-                {(tailscale.dnsName || tailscale.ip) && (
-                  <>
-                    <code className="mono">{tailscale.dnsName || tailscale.ip}</code>
-                    {tailscale.dnsName && tailscale.ip ? ` (${tailscale.ip})` : ''}
-                  </>
+        {(() => {
+          const tsState = tailscale?.state || 'not_installed';
+          const tsInstalled = tailscale?.installed ?? (tsState === 'running' || tsState === 'stopped' || tsState === 'starting' || tsState === 'needs_login');
+          const tsRunning = tsState === 'running';
+          const tsStateText = !tailscale
+            ? t('unreadState')
+            : tsRunning
+              ? t('tsHostSystemReused')
+              : tsState === 'error'
+                ? t('remoteError')
+                : tsInstalled
+                  ? tsState === 'needs_login'
+                    ? t('tsNeedsLogin')
+                    : tsState === 'starting'
+                      ? t('tsStarting')
+                      : t('tsHostSystemStopped')
+                  : t('tsHostNotInstalled');
+          const tsInstallHref = tailscale?.installUrl || 'https://tailscale.com/download';
+          const tsHostAddr = tailscale?.dnsName || tailscale?.ip || '';
+          const tsAccountOrTailnet = tailscale?.account || tailscale?.tailnet || '';
+          return (
+            <>
+              <div className="set-card-hd">
+                <h2>
+                  <span>{t('tsHostStatus')}</span>{' '}
+                  <em>
+                    · <span id="tsState">{tsStateText}</span>
+                  </em>
+                </h2>
+                {tailscale && !tsInstalled && tsState !== 'error' && (
+                  <a
+                    href={tsInstallHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mp"
+                    id="tsInstallLink"
+                  >
+                    {t('tsHostInstallBtn')}
+                  </a>
                 )}
-              </span>
-              <button
-                type="button"
-                className="mp bad"
-                disabled={tsBusy || readOnly}
-                onClick={() =>
-                  onConfirm({
-                    title: t('tsLogoutTitle'),
-                    text: t('tsLogoutDesc'),
-                    okText: t('tsConfirmLogout'),
-                    onOk: async () => {
-                      setTsBusy(true);
-                      try {
-                        const res = await saveTailscale({ logout: true }, hostId);
-                        applyTailscaleState(res);
-                        onToast(t('tsLoggedOutToast'));
-                      } finally {
-                        setTsBusy(false);
-                      }
-                    },
-                  })
-                }
-              >
-                {t('tsLogout')}
-              </button>
-            </div>
-            {tailscale.link &&
-              renderPairingLinkBox({
-                boxId: 'tsLinkFld',
-                codeId: 'tsLink',
-                baseLink: tailscale.link,
-                hasToken: tailscale.hasToken ?? !!tailcat?.hasToken,
-                envRef: tailscale.tokenEnvRef ?? tailcat?.tokenEnvRef ?? '',
-              })}
-          </>
-        )}
+              </div>
 
-        <p className="set-card-desc">
-          {tailscale?.state === 'running'
-            ? t('tsHelpReady', { tailnet: tailscale.tailnet || 'Tailscale' })
-            : tailscale?.state === 'needs_login'
-              ? t('tsHelpLogin')
-              : tailscale?.state === 'starting'
-                ? t('tsHelpStarting')
-                : tailscale?.error || tsErr || t('tsHelpOff')}
-        </p>
-
-        <details className="ts-adv">
-          <summary className="set-card-desc">{t('tsAdvanced')}</summary>
-          <div className="ts-adv-body">
-            <div className="fld">
-              <label htmlFor="netTsHostname">{t('tsHostname')}</label>
-              <input
-                id="netTsHostname"
-                className="mono"
-                placeholder="bothub-mac"
-                disabled={readOnly}
-                value={tsHostnameIn}
-                onChange={(e) => setTsHostnameIn(e.target.value)}
-              />
-            </div>
-            <div className="fld">
-              <label htmlFor="netTsAuthKey">{t('tsAuthKey')}</label>
-              {tailscale?.authKeyEnvRef ? (
-                <div className="set-card-desc">{t('tsAuthKeyEnvHint', { ref: tailscale.authKeyEnvRef })}</div>
-              ) : (
-                <input
-                  id="netTsAuthKey"
-                  type="password"
-                  className="mono"
-                  placeholder={t('tsAuthKeyPh')}
-                  autoComplete="off"
-                  disabled={readOnly}
-                  value={tsAuthKeyIn}
-                  onChange={(e) => setTsAuthKeyIn(e.target.value)}
-                />
+              {tsRunning && (tsHostAddr || tsAccountOrTailnet) && (
+                <div className="row-between row-wrap">
+                  {tsHostAddr && (
+                    <span className="set-card-desc">
+                      <code className="mono">{tsHostAddr}</code>
+                      {tailscale?.dnsName && tailscale?.ip ? ` (${tailscale.ip})` : ''}
+                    </span>
+                  )}
+                  {tsAccountOrTailnet && <span className="set-card-desc">{tsAccountOrTailnet}</span>}
+                </div>
               )}
-            </div>
-            <div className="fld">
-              <label htmlFor="netTsControlUrl">{t('tsControlUrl')}</label>
-              <input
-                id="netTsControlUrl"
-                className="mono"
-                placeholder={t('tsControlUrlPh')}
-                autoComplete="off"
-                disabled={readOnly}
-                value={tsControlUrlIn}
-                onChange={(e) => setTsControlUrlIn(e.target.value)}
-              />
-            </div>
-          </div>
-        </details>
+
+              <p className="set-card-desc">
+                {tsRunning
+                  ? t('tsHostSystemReusedDesc')
+                  : tsState === 'error'
+                    ? tailscale?.error || t('remoteHelpFallback')
+                    : tsInstalled
+                      ? t('tsHostSystemStoppedDesc')
+                      : t('tsHostNotInstalledDesc')}
+              </p>
+            </>
+          );
+        })()}
       </section>
 
       <IntranetForwardsCard

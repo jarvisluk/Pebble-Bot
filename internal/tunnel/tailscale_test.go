@@ -2,6 +2,8 @@ package tunnel
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -114,4 +116,79 @@ func TestTailscaleNodeWaitAndLogoutLifecycle(t *testing.T) {
 	}
 	tbMustf(t, node.Close(), "idempotent Close: %v")
 	tbFailNowIf(t, node.Start() == nil, "expected Start after Close to fail")
+}
+
+func TestExtractTailscaleAccountAndSystemProbe(t *testing.T) {
+	v4 := netip.MustParseAddr("100.119.227.117")
+	uid := tailcfg.UserID(42)
+	raw := &ipnstate.Status{
+		BackendState:   "Running",
+		TailscaleIPs:   []netip.Addr{v4},
+		CurrentTailnet: &ipnstate.TailnetStatus{Name: "junrong.ts.net"},
+		Self: &ipnstate.PeerStatus{
+			ID:       tailcfg.StableNodeID("self-42"),
+			UserID:   uid,
+			HostName: "predator",
+			DNSName:  "predator.junrong.ts.net.",
+		},
+		User: map[tailcfg.UserID]tailcfg.UserProfile{
+			uid: {ID: uid, LoginName: "alice@example.com", DisplayName: "Alice"},
+		},
+	}
+	tbGotEq(t, ExtractTailscaleAccount(raw), "alice@example.com", "ExtractTailscaleAccount = %q")
+
+	node := NewTailscaleNode(TailscaleOptions{Hostname: "pebble-mobile"})
+	node.mu.Lock()
+	node.applyStatusLocked(raw)
+	st := node.state
+	node.mu.Unlock()
+	tbGotEq(t, st.Account, "alice@example.com", "TailscaleNode account = %q")
+
+	origProbe := probeSystemTailscaleStatusFn
+	origDetect := detectSystemTailscaleInstalledFn
+	t.Cleanup(func() {
+		probeSystemTailscaleStatusFn = origProbe
+		detectSystemTailscaleInstalledFn = origDetect
+	})
+
+	// 1. System Tailscale running -> auto-detected & reusable
+	probeSystemTailscaleStatusFn = func(context.Context) (*ipnstate.Status, error) { return raw, nil }
+	detectSystemTailscaleInstalledFn = func() bool { return true }
+	got := ProbeSystemTailscale(context.Background())
+	tbFailIf(t, !got.Installed || got.State != "running" || got.IP != "100.119.227.117" || got.DNSName != "predator.junrong.ts.net" || got.Account != "alice@example.com", "unexpected running system probe: %+v", got)
+
+	// 2. System Tailscale installed, needs login
+	probeSystemTailscaleStatusFn = func(context.Context) (*ipnstate.Status, error) {
+		return &ipnstate.Status{BackendState: "NeedsLogin"}, nil
+	}
+	got = ProbeSystemTailscale(context.Background())
+	tbFailIf(t, !got.Installed || got.State != "needs_login", "unexpected needs_login system probe: %+v", got)
+
+	// 3. System Tailscale installed, daemon stopped
+	probeSystemTailscaleStatusFn = func(context.Context) (*ipnstate.Status, error) {
+		return nil, errors.New("tailscaled socket unavailable")
+	}
+	detectSystemTailscaleInstalledFn = func() bool { return true }
+	got = ProbeSystemTailscale(context.Background())
+	tbFailIf(t, !got.Installed || got.State != "stopped", "unexpected stopped system probe: %+v", got)
+
+	// 4. Non-Tailscale host control case: not installed
+	detectSystemTailscaleInstalledFn = func() bool { return false }
+	got = ProbeSystemTailscale(context.Background())
+	tbFailIf(t, got.Installed || got.State != "not_installed", "unexpected not_installed system probe: %+v", got)
+}
+
+func TestIsTailscaleCGNATDualPathClassification(t *testing.T) {
+	t.Parallel()
+	// Tailscale CGNAT addresses
+	for _, addr := range []string{"100.64.0.1", "100.119.227.117:3789", "100.127.255.254:443"} {
+		tbFailIf(t, !IsTailscaleCGNATAddr(addr), "expected Tailscale CGNAT addr %q to match", addr)
+	}
+	tbFailIf(t, !IsTailscaleCGNATIP(net.ParseIP("100.100.100.100")), "expected 100.100.100.100 to match")
+
+	// Non-Tailscale control paths: loopback, RFC1918 LAN, public WAN
+	for _, addr := range []string{"127.0.0.1:3789", "192.168.1.42:3789", "10.0.0.5:3789", "172.16.0.9:3789", "8.8.8.8:443", "100.63.255.255:3789", "100.128.0.1:3789"} {
+		tbFailIf(t, IsTailscaleCGNATAddr(addr), "expected non-Tailscale addr %q NOT to match CGNAT", addr)
+	}
+	tbFailIf(t, IsTailscaleCGNATIP(net.ParseIP("192.168.31.86")), "expected LAN IP not to match CGNAT")
 }

@@ -184,12 +184,34 @@ extension HubStore {
         if includeDirectHint, let d = routeHintsRecord(for: profile)?.directMeshLink {
             addCandidate(d, token: profile.token, isExplicitToken: false)
         }
+        if platformSupportsEmbeddedTailscale && (tsBound || mobileTailscale?.state == "running"),
+           let tsLink = routeHintsRecord(for: profile)?.tailscaleLink,
+           !tsLink.isEmpty {
+            addCandidate(tsLink, token: profile.token, isExplicitToken: false)
+        }
         addCandidate(profile.address, token: profile.token, isExplicitToken: !profile.token.isEmpty)
         for item in fallbackCandidates {
             let tok = item.1.trimmingCharacters(in: .whitespacesAndNewlines)
             addCandidate(item.0, token: tok.isEmpty ? profile.token : tok, isExplicitToken: !tok.isEmpty)
         }
         return out
+    }
+    func saveHostTailscaleHint(_ status: HostTailscaleStatus?, for profile: ServerProfile?) {
+        guard !ephemeralPrefs, let pid = profile?.id, !pid.isEmpty, let status else { return }
+        if status.state == "running", let link = status.link, link.lowercased().hasPrefix("tailscale://") {
+            ProfileRouteHintsStore.shared.saveTailscaleLink(profileId: pid, link: link)
+        } else if status.state == "not_installed" || status.state == "disabled" || status.state == "stopped" {
+            ProfileRouteHintsStore.shared.saveTailscaleLink(profileId: pid, link: nil)
+        }
+    }
+    private func isTailscaleHTTPEndpoint(_ rawURL: String) -> Bool {
+        guard let u = URL(string: rawURL), let host = u.host?.lowercased(), !host.isEmpty else { return false }
+        if host.hasSuffix(".ts.net") { return true }
+        let parts = host.split(separator: ".")
+        if parts.count == 4, let b0 = Int(parts[0]), let b1 = Int(parts[1]), b0 == 100, (64...127).contains(b1) {
+            return true
+        }
+        return false
     }
     private func isPrivateLANHTTPAddress(_ cleanAddress: String) -> Bool {
         guard let u = URL(string: cleanAddress),
@@ -811,7 +833,7 @@ extension HubStore {
         if let s = boot.settings { applySettings(s) } else { Task { guard seq == self.connSeq else { return }; if let s: SettingsData = try? await self.callAPI("/api/settings"), seq == self.connSeq { self.applySettings(s) } } }
         if let n = boot.nodes { nodes = n } else { Task { guard seq == self.connSeq else { return }; if let n: NodesResp = try? await self.callAPI("/api/nodes"), seq == self.connSeq { self.nodes = n.nodes ?? [] } } }
         if let t = boot.tailcat { tailcat = t } else { Task { guard seq == self.connSeq else { return }; if let t: TailcatStatus = try? await self.callAPI("/api/tailcat"), seq == self.connSeq { self.tailcat = t } } }
-        if let ts = boot.tailscale { hostTailscale = ts } else { Task { guard seq == self.connSeq else { return }; if let ts: HostTailscaleStatus = try? await self.callAPI("/api/tailscale"), seq == self.connSeq { self.hostTailscale = ts } } }
+        if let ts = boot.tailscale { hostTailscale = ts; saveHostTailscaleHint(ts, for: activeServer) } else { Task { guard seq == self.connSeq else { return }; if let ts: HostTailscaleStatus = try? await self.callAPI("/api/tailscale"), seq == self.connSeq { self.hostTailscale = ts; self.saveHostTailscaleHint(ts, for: self.activeServer) } } }
         if let items = boot.takeovers { takeovers = items; LiveActivityManager.shared.handleTakeovers(items) } else { Task { guard seq == self.connSeq else { return }; if let t: TakeoversResp = try? await self.callAPI("/api/desktop/takeovers"), seq == self.connSeq { let items = t.items ?? []; self.takeovers = items; LiveActivityManager.shared.handleTakeovers(items) } } }
         if let d = boot.desktopTargets {
             desktopTargets = d.targets ?? []
@@ -944,7 +966,7 @@ extension HubStore {
         } catch { guard seq == connSeq else { throw error }; throw error }
     }
     private func finishConnectedProfile(profile: ServerProfile, norm: NormalizedAddress, url: String, tok: String, isStandby: Bool, data: BotsResp, boot: BootstrapResp?, messageFetchSnapshot: BootstrapMessageFetchSnapshot? = nil, nextScope: String?, seq: Int, connectStartedAt: CFAbsoluteTime? = nil) async {
-        isTailcat = norm.isTailcat; isTailscale = norm.isTailscale; baseURL = url; authToken = tok; serverInfo = data.server; unsupportedCaps = []; let list = data.bots ?? []; let prevScope = activeCacheScope; let sameScope = (nextScope != nil && nextScope == prevScope); let switchingScope = (prevScope != nil && prevScope != nextScope); let validIds = Set(list.map(\.id)); bots = list
+        isTailcat = norm.isTailcat; isTailscale = norm.isTailscale || isTailscaleHTTPEndpoint(url); baseURL = url; authToken = tok; serverInfo = data.server; unsupportedCaps = []; let list = data.bots ?? []; let prevScope = activeCacheScope; let sameScope = (nextScope != nil && nextScope == prevScope); let switchingScope = (prevScope != nil && prevScope != nextScope); let validIds = Set(list.map(\.id)); bots = list
         if switchingScope { pendingPinnedSync = nil; pinnedSyncTask?.cancel(); pinnedSyncTask = nil; pinnedBotIds = []; settings = nil } else if let s = settings { reconcilePinnedBotsFromSettings(s) }
         if !sameScope { cancelAllPersistTasks(); resetInMemoryOutbox(); derivedCache.resetAll(); msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; messageGapBots = []; messageEtags = [:] } else { for key in Array(msgs.keys) where !validIds.contains(key) { msgs.removeValue(forKey: key) }; for key in Array(messageSyncSeq.keys) where !validIds.contains(key) { messageSyncSeq.removeValue(forKey: key) }; loadingMessageBots = loadingMessageBots.intersection(validIds); for key in Array(last.keys) where !validIds.contains(key) { last.removeValue(forKey: key) }; hydratedMessageBots = hydratedMessageBots.intersection(validIds); messageGapBots = messageGapBots.intersection(validIds); messageEtags = messageEtags.filter { validIds.contains($0.key) } }
         sseGen += 1; syncedMessageBots = []; activeCacheScope = nextScope
@@ -1055,7 +1077,7 @@ extension HubStore {
         Task { guard seq == self.connSeq else { return }; if let s: SettingsData = try? await self.callAPI("/api/settings"), seq == self.connSeq { self.applySettings(s) } }
         Task { guard seq == self.connSeq else { return }; if let n: NodesResp = try? await self.callAPI("/api/nodes"), seq == self.connSeq { self.nodes = n.nodes ?? [] } }
         Task { guard seq == self.connSeq else { return }; if let t: TailcatStatus = try? await self.callAPI("/api/tailcat"), seq == self.connSeq { self.tailcat = t } }
-        Task { guard seq == self.connSeq else { return }; if let ts: HostTailscaleStatus = try? await self.callAPI("/api/tailscale"), seq == self.connSeq { self.hostTailscale = ts } }
+        Task { guard seq == self.connSeq else { return }; if let ts: HostTailscaleStatus = try? await self.callAPI("/api/tailscale"), seq == self.connSeq { self.hostTailscale = ts; self.saveHostTailscaleHint(ts, for: self.activeServer) } }
         Task { guard seq == self.connSeq else { return }; if let t: TakeoversResp = try? await self.callAPI("/api/desktop/takeovers"), seq == self.connSeq { let items = t.items ?? []; self.takeovers = items; LiveActivityManager.shared.handleTakeovers(items) } }
         Task { guard seq == self.connSeq else { return }; if let d: TargetsResp = try? await self.callAPI("/api/desktop/targets"), seq == self.connSeq { self.desktopTargets = d.targets ?? []; if let activeHost = d.clusterActiveHostId { self.clusterActiveHostId = activeHost }; if let same = d.clientSameHost { self.desktopClientSameHost = same }; if let at = d.activeTarget { self.activeDesktopTarget = at } } }
         Task { guard seq == self.connSeq else { return }; if let q: QuestionsResp = try? await self.callAPI("/api/questions"), seq == self.connSeq { self.questions = q.items ?? [] } }

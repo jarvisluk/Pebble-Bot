@@ -7,6 +7,7 @@ struct SettingsSystemTab: View {
 
     @State private var biometricToggleGate = PebbleBiometricToggleGate()
     @State private var biometricAuthError = ""
+    @State private var confirm: ConfirmItem?
 
     @AppStorage("pebble.desktop.qualityPreset") private var qualityPresetRaw = DesktopQualityPreset.auto.rawValue
     @AppStorage("pebble.desktop.targetFps") private var targetFps: Int = 0
@@ -39,26 +40,19 @@ struct SettingsSystemTab: View {
         }
     }
 
-    private var mobileTailscaleText: String {
-        guard let t = hub.mobileTailscale else { return hub.t("tsNotBound") }
-        switch t.state {
-        case "running": return t.tailnet ?? hub.t("tailcatReady")
-        case "starting": return hub.t("tsBinding")
-        case "needs_login": return hub.t("tsNeedsLogin")
-        case "disabled": return hub.t("tsNotBound")
-        default: return (t.error ?? "").isEmpty ? hub.t("tailcatErr") : t.error!
-        }
-    }
-
     var body: some View {
         appearanceSection
         if hub.managedMode {
             PlatformDesktopHostModeSection()
         }
+        if platformSupportsEmbeddedTailscale && !hub.managedMode {
+            SettingsMobileTailscaleSection(confirm: $confirm)
+        }
         localNotificationsSection
         biometricSecuritySection
         remoteDesktopPrefsSection
         localClientAppSection
+            .confirmAlert($confirm)
     }
 
     private var appearanceSection: some View {
@@ -275,9 +269,9 @@ struct SettingsSystemTab: View {
                     HStack(spacing: 6) {
                         StatusIndicator(text: hub.online ? hub.t("streamConnected") : hub.t("reconnecting"), color: hub.online ? p.sageInk : p.mute)
                         Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute)
-                        Text(hub.isTailscale ? hub.t("tailscaleE2E") : hub.isTailcat ? hub.t("tailcatE2E") : hub.t("httpLan"))
+                        Text(hub.isTailscale ? hub.t("tailscaleVia") : hub.isTailcat ? hub.t("tailcatE2E") : hub.t("httpLan"))
                             .font(AppFont.font(.caption))
-                            .foregroundStyle(p.text2)
+                            .foregroundStyle(hub.isTailscale ? p.sageInk : p.text2)
                             .lineLimit(1)
                     }
                     if hub.isClientOutdated {
@@ -288,10 +282,6 @@ struct SettingsSystemTab: View {
                 } else {
                     Text(hub.t("notConnectedHost")).foregroundStyle(.secondary)
                     Button(hub.t("manageConn")) { router.sheet = .connect(scan: false) }
-                }
-                LabeledContent(hub.t("tsMobileStatus")) {
-                    Text(mobileTailscaleText)
-                        .foregroundStyle(hub.mobileTailscale?.state == "running" ? p.sageInk : .secondary)
                 }
             }
 
@@ -346,9 +336,117 @@ struct SettingsSystemTab: View {
             Text(hub.t("openSourceDesc"))
         }
         .task {
-            if !hub.managedMode {
+            if platformSupportsEmbeddedTailscale && !hub.managedMode {
                 await hub.refreshMobileTailscale(includePeers: false)
             }
+        }
+    }
+}
+
+struct SettingsMobileTailscaleSection: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    @Binding var confirm: ConfirmItem?
+
+    private var state: String {
+        hub.mobileTailscale?.state ?? (hub.tsBinding ? "starting" : "disabled")
+    }
+
+    private var isRunning: Bool {
+        state == "running"
+    }
+
+    private var isSigningIn: Bool {
+        hub.tsBinding || state == "starting" || state == "needs_login"
+    }
+
+    private var accountDisplay: String {
+        let acct = (hub.mobileTailscale?.account ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !acct.isEmpty { return acct }
+        return (hub.mobileTailscale?.tailnet ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        Section {
+            if isRunning {
+                LabeledContent("Tailscale") {
+                    HStack(spacing: 6) {
+                        StatusIndicator(text: hub.t("tsMobileLoggedIn"), color: p.sageInk)
+                        if hub.isTailscale {
+                            Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                            Text(hub.t("tailscaleVia"))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.sageInk)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                if !accountDisplay.isEmpty {
+                    LabeledContent(hub.t("tsAccountLabel")) {
+                        Text(accountDisplay)
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                Button(hub.t("tsLogout"), role: .destructive) {
+                    confirm = ConfirmItem(title: hub.t("tsLogoutTitle"), message: hub.t("tsLogoutDesc")) {
+                        await hub.logoutTailscale()
+                    }
+                }
+                .accessibilityIdentifier("settings.local.ts_logout")
+            } else if isSigningIn {
+                HStack(spacing: 8) {
+                    Text("Tailscale").foregroundStyle(p.text)
+                    Spacer()
+                    ProgressView().controlSize(platformInlineProgressControlSize)
+                    Text(state == "needs_login" ? hub.t("tsNeedsLogin") : hub.t("tsBinding"))
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.busyInk)
+                }
+                if let auth = hub.mobileTailscale?.authUrl, !auth.isEmpty, let url = validatedExternalWebURL(auth) {
+                    Button(hub.t("tsOpenLogin")) {
+                        openExternalURL(url)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.accent)
+                    .hubProminentForeground()
+                    .controlSize(platformControlSize)
+                }
+                Button(hub.t("cancel"), role: .destructive) {
+                    Task { await hub.logoutTailscale() }
+                }
+            } else {
+                LabeledContent("Tailscale") {
+                    if state == "error", let err = hub.mobileTailscale?.error, !err.isEmpty {
+                        Text(err)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.danger)
+                            .lineLimit(2)
+                    } else {
+                        Text(hub.t("tsNotLoggedIn"))
+                            .foregroundStyle(p.text2)
+                    }
+                }
+                Button(hub.t("tsSignInBtn")) {
+                    Task { await hub.bindTailscale() }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.accent)
+                .hubProminentForeground()
+                .controlSize(platformControlSize)
+                .accessibilityIdentifier("settings.local.ts_signin")
+            }
+        } header: {
+            Text(hub.t("localNetworkSection"))
+        } footer: {
+            Text(hub.t("tsMobileLocalNetFooter"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+        }
+        .task {
+            await hub.refreshMobileTailscale(includePeers: false)
         }
     }
 }

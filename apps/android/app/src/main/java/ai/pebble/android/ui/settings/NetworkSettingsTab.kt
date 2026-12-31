@@ -57,6 +57,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.ClientDiagnosticsLogger
@@ -83,6 +84,7 @@ import ai.pebble.android.data.stripLinkFragment
 import ai.pebble.android.data.upsertIntranetForward
 import ai.pebble.android.ui.nav.PebbleRouter
 import ai.pebble.android.ui.theme.CardDivider
+import ai.pebble.android.ui.theme.StatusIndicator
 import ai.pebble.android.ui.theme.ConfirmItem
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
@@ -770,10 +772,6 @@ private fun HostNetworkSubTabSection(
     var tcTokenIn by remember(peerId) { mutableStateOf("") }
     var tcTokenVal by remember(peerId) { mutableStateOf("") }
     var tcTokenShow by remember(peerId) { mutableStateOf(false) }
-    var tsAdvOpen by remember(peerId) { mutableStateOf(false) }
-    var tsHostnameIn by remember(peerId) { mutableStateOf("") }
-    var tsAuthKeyIn by remember(peerId) { mutableStateOf("") }
-    var tsControlUrlIn by remember(peerId) { mutableStateOf("") }
     var busy by remember(peerId) { mutableStateOf("") }
 
     LaunchedEffect(peerId, store.isConnected, readOnly) {
@@ -781,19 +779,15 @@ private fun HostNetworkSubTabSection(
         runCatching { store.fetchTailcat(peerId) }.onSuccess { tailcatStatus = it }
         runCatching { store.fetchHostTailscale(peerId) }.onSuccess { ts ->
             hostTsStatus = ts
-            if (tsHostnameIn.isEmpty()) ts.hostname?.takeIf { it.isNotEmpty() }?.let { tsHostnameIn = it }
-            if (tsControlUrlIn.isEmpty()) ts.controlUrl?.takeIf { it.isNotEmpty() }?.let { tsControlUrlIn = it }
         }
     }
 
-    LaunchedEffect(tailcatStatus?.state, hostTsStatus?.state, peerId, readOnly) {
+    LaunchedEffect(tailcatStatus?.state, peerId, readOnly) {
         val tcBusy = tailcatStatus?.state == "connecting"
-        val tsBusy = hostTsStatus?.state == "starting" || hostTsStatus?.state == "needs_login"
-        if (!store.isConnected || readOnly || (!tcBusy && !tsBusy)) return@LaunchedEffect
+        if (!store.isConnected || readOnly || !tcBusy) return@LaunchedEffect
         while (true) {
             delay(1500)
-            if (tcBusy) runCatching { store.fetchTailcat(peerId) }.onSuccess { tailcatStatus = it }
-            if (tsBusy) runCatching { store.fetchHostTailscale(peerId) }.onSuccess { hostTsStatus = it }
+            runCatching { store.fetchTailcat(peerId) }.onSuccess { tailcatStatus = it }
         }
     }
 
@@ -1005,192 +999,109 @@ private fun HostNetworkSubTabSection(
     }
     SectionFooter(tcFooter)
 
-    // Host Tailscale
-    val tsState = hostTsStatus?.state ?: "disabled"
-    val tsIsOn = tsState == "running" || tsState == "starting" || tsState == "needs_login"
-    val authEnv = hostTsStatus?.authKeyEnvRef.orEmpty()
-    val tsStatusPair = when (tsState) {
-        "running" -> (hostTsStatus?.tailnet ?: store.t("tailcatReady")) to p.sageInk
-        "starting" -> store.t("tsBinding") to p.busyInk
-        "needs_login" -> store.t("tsNeedsLogin") to p.busyInk
-        "disabled" -> store.t("tailcatDisabled") to p.text2
-        "error" -> (hostTsStatus?.error?.takeIf { it.isNotEmpty() } ?: store.t("tailcatErr")) to p.danger
-        else -> store.t("tailcatUnknown") to p.text2
+    // Host System Tailscale (auto-detected & reused, no duplicate embedded device)
+    val tsState = hostTsStatus?.state ?: "not_installed"
+    val tsInstalled = hostTsStatus?.installed ?: (tsState == "running" || tsState == "stopped" || tsState == "starting" || tsState == "needs_login")
+    val tsRunning = tsState == "running"
+    val tsStatusPair = when {
+        hostTsStatus == null -> store.t("tailcatUnknown") to p.text2
+        tsRunning -> store.t("tsHostSystemReused") to p.sageInk
+        tsState == "starting" -> store.t("tsStarting") to p.busyInk
+        tsState == "needs_login" -> store.t("tsNeedsLogin") to p.busyInk
+        tsState == "error" -> (hostTsStatus?.error?.takeIf { it.isNotEmpty() } ?: store.t("tailcatErr")) to p.danger
+        tsInstalled -> store.t("tsHostSystemStopped") to p.text2
+        else -> store.t("tsHostNotInstalled") to p.text2
     }
-    val tsFooter = when (tsState) {
-        "running" -> store.t("tsHelpReady", mapOf("tailnet" to (hostTsStatus?.tailnet ?: "Tailscale")))
-        "needs_login" -> store.t("tsHelpLogin")
-        "starting" -> store.t("tsHelpStarting")
-        "error" -> hostTsStatus?.error?.takeIf { it.isNotEmpty() } ?: store.t("tailcatErr")
-        else -> store.t("tsHelpOff")
+    val tsFooter = when {
+        tsRunning -> store.t("tsHostSystemReusedDesc")
+        tsState == "error" -> hostTsStatus?.error?.takeIf { it.isNotEmpty() } ?: store.t("tailcatErr")
+        tsInstalled -> store.t("tsHostSystemStoppedDesc")
+        else -> store.t("tsHostNotInstalledDesc")
     }
+    val tsInstallUrl = hostTsStatus?.installUrl?.takeIf { it.isNotBlank() } ?: "https://tailscale.com/download"
     SectionHeader(store.t("tsHostStatus"))
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(store.t("tsNetwork"), color = p.text, fontSize = PebbleFont.body)
-                Text("·", color = p.mute, fontSize = PebbleFont.body)
-                Text(tsStatusPair.first, color = tsStatusPair.second, fontSize = PebbleFont.body, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (busy == "ts:toggle") {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = p.accent)
-                }
-                PebbleSwitch(
-                    checked = tsIsOn,
-                    enabled = !readOnly && store.isConnected && busy.isEmpty(),
-                    onCheckedChange = { next ->
-                        if (next) {
-                            runOp("ts:toggle", "opFailed") {
-                                val body = mutableMapOf<String, Any?>("enabled" to true)
-                                val hn = tsHostnameIn.trim()
-                                val cu = tsControlUrlIn.trim()
-                                val ak = tsAuthKeyIn.trim()
-                                val tok = tcTokenIn.trim()
-                                if (hn.isNotEmpty()) body["hostname"] = hn
-                                if (cu.isNotEmpty()) body["controlUrl"] = cu
-                                if (ak.isNotEmpty()) body["authKey"] = ak
-                                if (tok.isNotEmpty()) body["apiToken"] = tok
-                                val res = store.setHostTailscale(body, peerId)
-                                hostTsStatus = res
-                                tsAuthKeyIn = ""
-                                res.apiToken?.takeIf { it.isNotEmpty() }?.let { issued -> tcTokenVal = issued; tcTokenShow = true }
-                                null
-                            }
-                        } else {
-                            runOp("ts:toggle", "opFailed") {
-                                hostTsStatus = store.setHostTailscale(mapOf("enabled" to false), peerId)
-                                null
-                            }
-                        }
-                    },
-                )
+                Text(store.t("tsHostStatus"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                StatusIndicator(text = tsStatusPair.first, color = tsStatusPair.second)
             }
-            if (tsState == "needs_login") {
-                val auth = hostTsStatus?.authUrl.orEmpty()
-                if (auth.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { ai.pebble.android.data.openExternalHttpUrl(context, auth) },
-                            colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        ) {
-                            Text(store.t("tsOpenLogin"), fontSize = PebbleFont.secondary)
-                        }
-                        OutlinedButton(
-                            onClick = { copyToClipboard(context, auth); onSaved(store.t("tsLoginUrlCopied")) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        ) {
-                            Text(store.t("tsCopyLoginUrl"), fontSize = PebbleFont.secondary, color = p.text)
-                        }
-                    }
-                }
-            }
-            if (tsState == "running") {
+            if (tsRunning) {
                 val dns = hostTsStatus?.dnsName.orEmpty()
                 val ip = hostTsStatus?.ip.orEmpty()
                 val hostDesc = dns.ifEmpty { ip }
+                if (hostDesc.isNotEmpty()) {
+                    CardDivider()
+                    val suffix = if (dns.isNotEmpty() && ip.isNotEmpty()) " ($ip)" else ""
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(store.t("connAddr"), color = p.text2, fontSize = PebbleFont.secondary)
+                        SelectionContainer(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = hostDesc + suffix,
+                                color = p.text2,
+                                fontSize = PebbleFont.caption,
+                                fontFamily = MonoFont,
+                                maxLines = 1,
+                                overflow = TextOverflow.MiddleEllipsis,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+                val accountOrTailnet = hostTsStatus?.account?.takeIf { it.isNotBlank() }
+                    ?: hostTsStatus?.tailnet?.takeIf { it.isNotBlank() }
+                if (!accountOrTailnet.isNullOrEmpty()) {
+                    CardDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(store.t("tsAccountLabel"), color = p.text2, fontSize = PebbleFont.secondary)
+                        Text(
+                            text = accountOrTailnet,
+                            color = p.text2,
+                            fontSize = PebbleFont.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.MiddleEllipsis,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            } else if (hostTsStatus != null && !tsInstalled && tsState != "error") {
+                CardDivider()
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(PebbleDimens.rowShape)
+                        .clickable { ai.pebble.android.data.openExternalHttpUrl(context, tsInstallUrl) }
+                        .padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (hostDesc.isNotEmpty()) {
-                        val suffix = if (dns.isNotEmpty() && ip.isNotEmpty()) " ($ip)" else ""
-                        SelectionContainer(modifier = Modifier.weight(1f)) {
-                            Text(hostDesc + suffix, color = p.text2, fontSize = PebbleFont.caption, fontFamily = MonoFont)
-                        }
-                    } else {
-                        Spacer(Modifier.weight(1f))
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            onConfirm(
-                                ConfirmItem(title = store.t("tsLogoutTitle"), message = store.t("tsLogoutDesc")) {
-                                    runOp("ts:logout", "opFailed") {
-                                        hostTsStatus = store.setHostTailscale(mapOf("logout" to true), peerId)
-                                        null
-                                    }
-                                },
-                            )
-                        },
-                        enabled = !readOnly && busy != "ts:logout",
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    ) {
-                        Text(store.t("tsLogout"), color = p.danger, fontSize = PebbleFont.secondary)
-                    }
-                }
-                hostTsStatus?.link?.takeIf { it.isNotEmpty() }?.let { link ->
-                    val tsHasTok = hostTsStatus?.hasToken ?: (tailcatStatus?.hasToken == true)
-                    val tsEnvRef = hostTsStatus?.tokenEnvRef ?: tailcatStatus?.tokenEnvRef.orEmpty()
-                    CardDivider()
-                    PairingLinkBlock(
-                        store = store,
-                        baseLink = link,
-                        hasToken = tsHasTok,
-                        envRef = tsEnvRef,
-                        tokenVal = tcTokenVal,
-                        tokenShow = tcTokenShow,
-                        busy = busy,
-                        busyKey = "ts:copyLink",
-                        onToggleReveal = { toggleTokenReveal() },
-                        onCopyLink = { copyFullPairingLink(link, "ts:copyLink") },
+                    Text(
+                        text = store.t("tsHostInstallBtn"),
+                        color = p.accent,
+                        fontSize = PebbleFont.body,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
                     )
-                }
-            }
-            CardDivider()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(PebbleDimens.rowShape)
-                    .clickable { tsAdvOpen = !tsAdvOpen }
-                    .padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(store.t("tsAdvanced"), color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.weight(1f))
-                Icon(painterResource(if (tsAdvOpen) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute)
-            }
-            AnimatedVisibility(visible = tsAdvOpen) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = tsHostnameIn,
-                        onValueChange = { tsHostnameIn = it },
-                        enabled = !readOnly,
-                        label = { Text(store.t("tsHostname"), fontSize = PebbleFont.caption) },
-                        placeholder = { Text(store.t("tsHostnamePh"), fontFamily = MonoFont, fontSize = PebbleFont.secondary) },
-                        singleLine = true,
-                        textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary),
-                        shape = PebbleDimens.rowShape,
-                        colors = pebbleFieldColors(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = tsAuthKeyIn,
-                        onValueChange = { tsAuthKeyIn = it },
-                        enabled = !readOnly && authEnv.isEmpty(),
-                        visualTransformation = PasswordVisualTransformation(),
-                        label = { Text("Auth Key", fontSize = PebbleFont.caption) },
-                        placeholder = { Text(store.t("tsAuthKeyPh"), fontFamily = MonoFont, fontSize = PebbleFont.secondary) },
-                        singleLine = true,
-                        textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary),
-                        shape = PebbleDimens.rowShape,
-                        colors = pebbleFieldColors(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = tsControlUrlIn,
-                        onValueChange = { tsControlUrlIn = it },
-                        enabled = !readOnly,
-                        label = { Text("Control URL", fontSize = PebbleFont.caption) },
-                        placeholder = { Text(store.t("tsControlUrlPh"), fontFamily = MonoFont, fontSize = PebbleFont.secondary) },
-                        singleLine = true,
-                        textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary),
-                        shape = PebbleDimens.rowShape,
-                        colors = pebbleFieldColors(),
-                        modifier = Modifier.fillMaxWidth(),
+                    Icon(
+                        painter = painterResource(PebbleIcons.ArrowOutward),
+                        contentDescription = null,
+                        tint = p.mute,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }

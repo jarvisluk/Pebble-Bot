@@ -42,6 +42,7 @@ type TailscaleState struct {
 	DNSName  string          `json:"dnsName,omitempty"`
 	IP       string          `json:"ip,omitempty"`
 	Tailnet  string          `json:"tailnet,omitempty"`
+	Account  string          `json:"account,omitempty"`
 	Link     string          `json:"link,omitempty"`
 	Error    string          `json:"error,omitempty"`
 	Peers    []TailscalePeer `json:"peers,omitempty"`
@@ -261,11 +262,27 @@ func (n *TailscaleNode) refreshRunningStatus(ctx context.Context, lc *local.Clie
 	n.state.State, n.state.AuthURL, n.state.Error, n.loginAsked = "running", "", "", false
 	n.broadcastLocked()
 }
+func ExtractTailscaleAccount(st *ipnstate.Status) string {
+	if st == nil || st.Self == nil || len(st.User) == 0 {
+		return ""
+	}
+	prof, ok := st.User[st.Self.UserID]
+	if !ok {
+		return ""
+	}
+	if login := strings.TrimSpace(prof.LoginName); login != "" {
+		return login
+	}
+	return strings.TrimSpace(prof.DisplayName)
+}
 func (n *TailscaleNode) applyStatusLocked(st *ipnstate.Status) {
 	if st == nil {
 		return
 	}
 	zzIf(st.CurrentTailnet != nil, func() { n.state.Tailnet = st.CurrentTailnet.Name })
+	if acct := ExtractTailscaleAccount(st); acct != "" {
+		n.state.Account = acct
+	}
 	if st.Self != nil {
 		if h := strings.TrimSpace(st.Self.HostName); h != "" {
 			n.state.Hostname = h
