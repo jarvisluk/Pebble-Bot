@@ -26,7 +26,6 @@ interface ContextTabProps {
   embedded?: boolean;
   subTab: ContextSubTab;
   onSubTabChange: (sub: ContextSubTab) => void;
-  showDeveloperSettings: boolean;
   settings: SettingsData | null;
   models: Record<string, string[]>;
   modelNames?: Record<string, Record<string, string>>;
@@ -53,7 +52,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   embedded = false,
   subTab,
   onSubTabChange,
-  showDeveloperSettings,
   settings,
   models,
   modelNames = {},
@@ -318,7 +316,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
     };
   }, [saveRef, resetRef, saveAll, resetDrafts]);
 
-  const canShowDiagnosticsSubTab = !embedded && (showDeveloperSettings || subTab === 'diagnostics');
+  const canShowDiagnosticsSubTab = !embedded;
   const showDiagnostics = !embedded && subTab === 'diagnostics' && canShowDiagnosticsSubTab;
 
   return (
@@ -479,7 +477,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
               />
             </div>
             <div className="hint">{t('sessionContextShowStatsHint')}</div>
-            {showDeveloperSettings && (
             <details className="ctx-advanced">
               <summary>{t('ctxAdvancedSettings')}</summary>
               <div className="ctx-advanced-body">
@@ -553,7 +550,6 @@ export const ContextTab: React.FC<ContextTabProps> = ({
                 <div className="hint">{t('sessionContextHint')}</div>
               </div>
             </details>
-            )}
           </section>
         </>
       )}

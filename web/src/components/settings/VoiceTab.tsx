@@ -118,7 +118,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
   return (
     <div id="sTabVoice" className="tab-pane tab-anim">
-      <p className="set-scope-hint">{t('voicePrefsGlobalScopeHint')}</p>
+      <p className="set-scope-hint">{t('scopeHintGlobal')}</p>
 
       <div className="set-group">
         <div className="set-group-hd">

@@ -1,18 +1,21 @@
 import React, { useCallback, useState } from 'react';
-import type { ConfirmOptions, LangPref, ResolvedLang, ServerInfo, SettingsData, ThemePref } from '../../types';
-import { api, CLIENT_PROTOCOL } from '../../lib/api';
+import type { ConfirmOptions, LangPref, NodeInfo, ResolvedLang, ResolvedUIMode, ServerInfo, SettingsData, ThemePref, UIModeConfig } from '../../types';
+import { api } from '../../lib/api';
 import { normalizeDesktopQualityPreset, type DesktopQualityPreset } from '../desktop/desktopV2Protocol';
 import { resolveInitialDesktopGestureMode, type DesktopGestureMode } from '../desktop/desktopInteraction';
 import type { DesktopKeyMapMode } from '../desktop/desktopShortcutMapper';
 import { LANG_OPTIONS, translate } from '../../lib/i18n';
+import { UIModeCard } from './UIModeCard';
 
 interface LocalPrefsTabProps {
   lang: ResolvedLang;
   langPref: LangPref;
   themePref: ThemePref;
-  showDeveloperSettings: boolean;
   settings: SettingsData | null;
   serverInfo: ServerInfo | null;
+  resolvedUiMode: ResolvedUIMode;
+  nodes: NodeInfo[];
+  onSaveUIMode: (next: UIModeConfig) => Promise<void>;
   onThemeChange: (pref: ThemePref) => void;
   onLangChange: (pref: LangPref) => void;
   onReopenUnbox: () => void;
@@ -48,9 +51,11 @@ export const LocalPrefsTab: React.FC<LocalPrefsTabProps> = ({
   lang,
   langPref,
   themePref,
-  showDeveloperSettings,
   settings,
   serverInfo,
+  resolvedUiMode,
+  nodes,
+  onSaveUIMode,
   onThemeChange,
   onLangChange,
   onReopenUnbox,
@@ -218,6 +223,16 @@ export const LocalPrefsTab: React.FC<LocalPrefsTabProps> = ({
           </div>
         </section>
       </div>
+
+      <UIModeCard
+        lang={lang}
+        uiMode={settings?.uiMode}
+        resolved={resolvedUiMode}
+        nodes={nodes}
+        onSaveUIMode={onSaveUIMode}
+        onConfirm={onConfirm}
+        onToast={onToast}
+      />
 
       <div className="set-group">
         <div className="set-group-hd">
@@ -471,24 +486,6 @@ export const LocalPrefsTab: React.FC<LocalPrefsTabProps> = ({
               </button>
             </div>
           </div>
-          {showDeveloperSettings && (
-            <>
-              <div className="set-row">
-                <span className="set-row-lbl">{t('clientVersionLbl')}</span>
-                <span className="set-row-val">v{CLIENT_PROTOCOL}</span>
-              </div>
-              <div className="set-row">
-                <span className="set-row-lbl">{t('serverVersionLbl')}</span>
-                <span className="set-row-val">
-                  {serverInfo?.version
-                    ? serverInfo.commit && serverInfo.commit !== 'unknown'
-                      ? `${serverInfo.version} (${serverInfo.commit.slice(0, 8)})`
-                      : serverInfo.version
-                    : '—'}
-                </span>
-              </div>
-            </>
-          )}
           <div className="set-row">
             <a
               id="sOpenGitHub"

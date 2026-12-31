@@ -64,7 +64,6 @@ fun ModelsSettingsTab(
     val scope = rememberCoroutineScope()
     val installedHarnesses = installedHarnessList(store)
     val allHarnesses = settingsHarnessList(store)
-    val showDev = store.resolvedUIMode.showDeveloperSettings
 
     fun currentBaseDefaultHarness(): String {
         val primary = installedHarnessList(store).firstOrNull()?.id.orEmpty()
@@ -339,9 +338,6 @@ fun ModelsSettingsTab(
     if (router.modelsSubTab == ModelsSubTab.USAGE) {
         QuotaBucketsSection(store = store, router = router, onError = onError)
         ContextStatsCard(store = store, onError = onError)
-        if (showDev) {
-            HarnessEvalCard(store = store, harnesses = allHarnesses, onError = onError)
-        }
         return
     }
 
@@ -629,26 +625,24 @@ fun ModelsSettingsTab(
         }
     }
 
-    if (showDev) {
-        val strictIso = store.settings?.strictHarnessIsolation ?: true
-        SectionHeader(store.t("strictHarnessIsolationLabel"))
-        SectionCard {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(text = store.t("strictHarnessIsolationLabel"), color = p.text, fontSize = PebbleFont.body)
-                    Text(text = store.t("strictHarnessIsolationSub"), color = p.mute, fontSize = PebbleFont.caption)
-                }
-                PebbleSwitch(
-                    checked = strictIso,
-                    onCheckedChange = { next ->
-                        scope.launch { runCatching { store.setStrictHarnessIsolation(next) } }
-                    },
-                )
+    val strictIso = store.settings?.strictHarnessIsolation ?: true
+    SectionHeader(store.t("strictHarnessIsolationLabel"))
+    SectionCard {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(text = store.t("strictHarnessIsolationLabel"), color = p.text, fontSize = PebbleFont.body)
+                Text(text = store.t("strictHarnessIsolationSub"), color = p.mute, fontSize = PebbleFont.caption)
             }
+            PebbleSwitch(
+                checked = strictIso,
+                onCheckedChange = { next ->
+                    scope.launch { runCatching { store.setStrictHarnessIsolation(next) } }
+                },
+            )
         }
     }
 }

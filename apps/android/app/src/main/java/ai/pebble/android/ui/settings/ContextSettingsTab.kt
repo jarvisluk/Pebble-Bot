@@ -81,7 +81,6 @@ internal fun ContextPolicySection(
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
     val harnesses = settingsHarnessList(store)
-    val showDev = store.resolvedUIMode.showDeveloperSettings
 
     fun currentBaseAutoRotate(): Boolean = store.settings?.sessionContext?.autoRotate ?: false
     fun currentBaseShowContextStats(): Boolean = store.settings?.sessionContext?.showContextStats == true
@@ -436,33 +435,32 @@ internal fun ContextPolicySection(
                 }
                 Text(text = store.t("sessionCtxShowStatsDesc"), color = p.mute, fontSize = PebbleFont.caption)
             }
-            if (showDev) {
-                CardDivider()
-                TextButton(
-                    onClick = { advancedExpanded = !advancedExpanded },
-                    colors = ButtonDefaults.textButtonColors(contentColor = p.text2),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = store.t("ctxAdvancedSettings"),
-                        color = p.text2,
-                        fontSize = PebbleFont.secondary,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Icon(
-                        painter = painterResource(if (advancedExpanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore),
-                        contentDescription = null,
-                        tint = p.mute,
-                        modifier = Modifier.size(scaledIconDp(18.dp)),
-                    )
-                }
-                AnimatedVisibility(visible = advancedExpanded) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(text = store.t("ctxAdvancedSettingsDesc"), color = p.mute, fontSize = PebbleFont.caption)
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(text = store.t("sessionCtxRecentMessages"), color = p.text2, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+            CardDivider()
+            TextButton(
+                onClick = { advancedExpanded = !advancedExpanded },
+                colors = ButtonDefaults.textButtonColors(contentColor = p.text2),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = store.t("ctxAdvancedSettings"),
+                    color = p.text2,
+                    fontSize = PebbleFont.secondary,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    painter = painterResource(if (advancedExpanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore),
+                    contentDescription = null,
+                    tint = p.mute,
+                    modifier = Modifier.size(scaledIconDp(18.dp)),
+                )
+            }
+            AnimatedVisibility(visible = advancedExpanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(text = store.t("ctxAdvancedSettingsDesc"), color = p.mute, fontSize = PebbleFont.caption)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(text = store.t("sessionCtxRecentMessages"), color = p.text2, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
                             OutlinedTextField(
                                 value = recentMessagesText,
                                 onValueChange = { next ->
@@ -554,7 +552,6 @@ internal fun ContextPolicySection(
                         }
                     }
                 }
-            }
         }
     }
 }

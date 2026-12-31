@@ -194,6 +194,7 @@ CONTRACT_TESTS=(
   "QuotaAccountMergeTests|apps/apple/Tests/QuotaAccountMergeTests.swift apps/apple/Pebble/Settings/QuotaAccountMerge.swift apps/apple/Pebble/Settings/QuotaCycleCurve.swift apps/apple/Pebble/Models.swift @LAN @ISO"
   "QuotaAnalyticsTests|apps/apple/Tests/QuotaAnalyticsTests.swift apps/apple/Pebble/Settings/QuotaCycleCurve.swift"
   "RoutineContractTests|apps/apple/Tests/RoutineContractTests.swift apps/apple/Pebble/Models.swift @LAN @ISO"
+  "SettingsPlanATests|apps/apple/Tests/SettingsPlanATests.swift apps/apple/Pebble/Models.swift @LAN @ISO"
   "SplitColumnLayoutTests|apps/apple/Tests/SplitColumnLayoutTests.swift apps/apple/Pebble/SplitColumnLayoutPolicy.swift apps/apple/Pebble/MacWindowFrameStore.swift"
   "StreamSyncTests|apps/apple/Tests/StreamSyncTests.swift apps/apple/Pebble/Store/StreamSyncHelpers.swift"
   "TailscaleMobileTests|apps/apple/Tests/TailscaleMobileTests.swift apps/apple/Pebble/Store/TailscaleMobileHelpers.swift"

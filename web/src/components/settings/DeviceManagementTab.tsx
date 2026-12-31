@@ -40,7 +40,6 @@ export type DevicesRequestedSubTab = 'overview' | DevicesHostSubTab;
 interface DeviceManagementTabProps {
   active: boolean;
   requestedSubTab?: { seq: number; sub: DevicesRequestedSubTab; hostId?: string } | null;
-  showDeveloperSettings: boolean;
   settings: SettingsData | null;
   serverInfo: ServerInfo | null;
   updateStatus: UpdateStatus | null;
@@ -71,7 +70,6 @@ const PRIORITY_TIERS: readonly { id: PriorityTier; labelKey: string }[] = [
 export const DeviceManagementTab: React.FC<DeviceManagementTabProps> = ({
   active,
   requestedSubTab,
-  showDeveloperSettings,
   settings,
   serverInfo,
   updateStatus,
@@ -653,8 +651,6 @@ export const DeviceManagementTab: React.FC<DeviceManagementTabProps> = ({
               hostName={selectedHostName}
               isSelf={selectedIsSelf}
               readOnly={selectedOffline}
-              showDeveloperSettings={showDeveloperSettings}
-              peerCount={hostOptions.length}
               settings={settings}
               hostSettings={hostSettings}
               serverInfo={serverInfo}
@@ -668,7 +664,6 @@ export const DeviceManagementTab: React.FC<DeviceManagementTabProps> = ({
               onHostSettingsUpdated={setHostSettings}
               onSettingsUpdated={onSettingsUpdated}
               onReloadSettings={onReloadSettings}
-              onReloadBots={onReloadBots}
             />
           )}
         </div>

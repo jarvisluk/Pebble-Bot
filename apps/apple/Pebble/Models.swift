@@ -1296,6 +1296,35 @@ struct UIModeConfig: Codable, Equatable {
     var updatedAt: String? = nil
     var updatedBy: String? = nil
 }
+struct LocalChatDetailPref: Codable, Equatable {
+    var chatDetail: String
+    var chatFlags: [String: Bool]? = nil
+    var baseGlobalUpdatedAt: String = ""
+}
+
+enum LocalChatDetailStore {
+    static let storageKey = "pebble.chatDetail.local.v1"
+
+    static func load(defaults: UserDefaults = .standard) -> LocalChatDetailPref? {
+        guard let data = defaults.data(forKey: storageKey),
+              let pref = try? JSONDecoder().decode(LocalChatDetailPref.self, from: data),
+              ResolvedUIMode.allChatDetailLevels.contains(pref.chatDetail) else {
+            return nil
+        }
+        return pref
+    }
+
+    static func save(_ pref: LocalChatDetailPref, defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(pref) {
+            defaults.set(data, forKey: storageKey)
+        }
+    }
+
+    static func clear(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: storageKey)
+    }
+}
+
 struct ResolvedUIMode: Codable, Equatable {
     var mode: String
     var showDeveloperSettings: Bool
@@ -1305,8 +1334,12 @@ struct ResolvedUIMode: Codable, Equatable {
     var categories: [String: Bool]
     var isOverridden: Bool
     var legacyAutoDetected: Bool
+    var globalUpdatedAt: String?
+    var isLocalOverride: Bool
 
     static let allChatDetailLevels: [String] = ["minimal", "compact", "standard", "detailed"]
+
+    static let allChatDetailFlags: [String] = ["tools", "thinking", "subagents", "usageMetrics", "contextCache", "devChips"]
 
     static let allCategories: [String] = [
         "chat",
@@ -1331,6 +1364,68 @@ struct ResolvedUIMode: Codable, Equatable {
         }
     }
 
+    static func isGlobalTimestampNewer(_ serverUpdatedAt: String, than baseGlobalUpdatedAt: String) -> Bool {
+        let srv = serverUpdatedAt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = baseGlobalUpdatedAt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if srv.isEmpty { return false }
+        if base.isEmpty { return true }
+        if srv == base { return false }
+        func parseTimestamp(_ raw: String) -> (TimeInterval, String)? {
+            let fFrac = ISO8601DateFormatter()
+            fFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let fPlain = ISO8601DateFormatter()
+            fPlain.formatOptions = [.withInternetDateTime]
+            let fracPart: String = {
+                if let dot = raw.firstIndex(of: ".") {
+                    let after = raw[raw.index(after: dot)...]
+                    let digits = after.prefix { $0.isNumber }
+                    return String(digits).padding(toLength: 9, withPad: "0", startingAt: 0)
+                }
+                return "000000000"
+            }()
+            if let d = fFrac.date(from: raw) ?? fPlain.date(from: raw) {
+                return (floor(d.timeIntervalSince1970), fracPart)
+            }
+            return nil
+        }
+        if let s = parseTimestamp(srv), let b = parseTimestamp(base) {
+            if s.0 != b.0 { return s.0 > b.0 }
+            return s.1 > b.1
+        }
+        return srv > base
+    }
+
+    func applyingLocalOverride(_ pref: LocalChatDetailPref?) -> ResolvedUIMode {
+        guard let pref, Self.allChatDetailLevels.contains(pref.chatDetail) else { return self }
+        let serverAt = (globalUpdatedAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.isGlobalTimestampNewer(serverAt, than: pref.baseGlobalUpdatedAt) {
+            return self
+        }
+        var nextFlags = Self.presetChatFlags(for: pref.chatDetail)
+        if let overrides = pref.chatFlags {
+            for k in Self.allChatDetailFlags {
+                if let v = overrides[k] { nextFlags[k] = v }
+            }
+        }
+        let preset = Self.presetChatFlags(for: pref.chatDetail)
+        let custom = Self.allChatDetailFlags.contains { nextFlags[$0] != preset[$0] }
+        var nextCats = categories
+        nextCats["usageCost"] = (nextFlags["usageMetrics"] == true) || (nextFlags["contextCache"] == true)
+        nextCats["chat"] = nextFlags["devChips"] == true
+        return ResolvedUIMode(
+            mode: mode,
+            showDeveloperSettings: showDeveloperSettings,
+            chatDetail: pref.chatDetail,
+            chatFlags: nextFlags,
+            chatCustom: custom,
+            categories: nextCats,
+            isOverridden: isOverridden,
+            legacyAutoDetected: legacyAutoDetected,
+            globalUpdatedAt: globalUpdatedAt,
+            isLocalOverride: true
+        )
+    }
+
     static let focusDefault = ResolvedUIMode(
         mode: "focus",
         showDeveloperSettings: false,
@@ -1339,7 +1434,9 @@ struct ResolvedUIMode: Codable, Equatable {
         chatCustom: false,
         categories: Dictionary(uniqueKeysWithValues: allCategories.map { ($0, false) }),
         isOverridden: false,
-        legacyAutoDetected: false
+        legacyAutoDetected: false,
+        globalUpdatedAt: nil,
+        isLocalOverride: false
     )
 
     func enabled(_ key: String) -> Bool {
@@ -1359,7 +1456,9 @@ struct ResolvedUIMode: Codable, Equatable {
         chatCustom: Bool = false,
         categories: [String: Bool] = [:],
         isOverridden: Bool = false,
-        legacyAutoDetected: Bool = false
+        legacyAutoDetected: Bool = false,
+        globalUpdatedAt: String? = nil,
+        isLocalOverride: Bool = false
     ) {
         self.mode = mode
         let resolvedDetail = chatDetail ?? (mode == "developer" ? "detailed" : "compact")
@@ -1370,10 +1469,12 @@ struct ResolvedUIMode: Codable, Equatable {
         self.showDeveloperSettings = showDeveloperSettings ?? (mode == "developer" || categories["devDiag"] == true)
         self.isOverridden = isOverridden
         self.legacyAutoDetected = legacyAutoDetected
+        self.globalUpdatedAt = globalUpdatedAt
+        self.isLocalOverride = isLocalOverride
     }
 
     enum CodingKeys: String, CodingKey {
-        case mode, showDeveloperSettings, chatDetail, chatFlags, chatCustom, categories, isOverridden, legacyAutoDetected
+        case mode, showDeveloperSettings, chatDetail, chatFlags, chatCustom, categories, isOverridden, legacyAutoDetected, globalUpdatedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -1401,6 +1502,8 @@ struct ResolvedUIMode: Codable, Equatable {
         showDeveloperSettings = (try? c.decodeIfPresent(Bool.self, forKey: .showDeveloperSettings)) ?? (decodedMode == "developer" || decodedCats["devDiag"] == true)
         isOverridden = (try? c.decodeIfPresent(Bool.self, forKey: .isOverridden)) ?? false
         legacyAutoDetected = (try? c.decodeIfPresent(Bool.self, forKey: .legacyAutoDetected)) ?? false
+        globalUpdatedAt = try? c.decodeIfPresent(String.self, forKey: .globalUpdatedAt)
+        isLocalOverride = false
     }
 }
 struct RoutineTimezoneCount: Codable, Hashable {

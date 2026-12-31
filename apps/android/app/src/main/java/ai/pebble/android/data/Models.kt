@@ -507,6 +507,12 @@ data class HostSettingsPatch(
         updatedBy?.takeIf { it.isNotBlank() }?.let { put("updatedBy", it) }
     }
 }
+@Immutable @Serializable data class LocalChatDetailPref(
+    val chatDetail: String,
+    val chatFlags: Map<String, Boolean>? = null,
+    val baseGlobalUpdatedAt: String = "",
+)
+
 @Immutable @Serializable data class ResolvedUIMode(
     val mode: String = "focus",
     val showDeveloperSettings: Boolean = false,
@@ -516,18 +522,56 @@ data class HostSettingsPatch(
     val categories: Map<String, Boolean> = emptyMap(),
     val isOverridden: Boolean = false,
     val legacyAutoDetected: Boolean = false,
+    val globalUpdatedAt: String? = null,
+    val isLocalOverride: Boolean = false,
 ) {
     fun chatFlag(key: String): Boolean {
         chatFlags[key]?.let { return it }
         return presetChatFlags(chatDetail)[key] == true
     }
 
+    fun applyingLocalOverride(pref: LocalChatDetailPref?): ResolvedUIMode {
+        if (pref == null || pref.chatDetail !in ALL_CHAT_DETAIL_LEVELS) return this
+        val serverAt = globalUpdatedAt.orEmpty().trim()
+        if (isGlobalTimestampNewer(serverAt, pref.baseGlobalUpdatedAt)) return this
+        val nextFlags = LinkedHashMap<String, Boolean>(presetChatFlags(pref.chatDetail))
+        pref.chatFlags?.forEach { (k, v) -> if (k in nextFlags) nextFlags[k] = v }
+        val preset = presetChatFlags(pref.chatDetail)
+        val custom = preset.any { (k, v) -> nextFlags[k] != v }
+        val nextCats = LinkedHashMap(categories)
+        nextCats["usageCost"] = (nextFlags["usageMetrics"] == true) || (nextFlags["contextCache"] == true)
+        nextCats["chat"] = nextFlags["devChips"] == true
+        return copy(
+            chatDetail = pref.chatDetail,
+            chatFlags = nextFlags,
+            chatCustom = custom,
+            categories = nextCats,
+            isLocalOverride = true,
+        )
+    }
+
     companion object {
+        val ALL_CHAT_DETAIL_LEVELS = setOf("minimal", "compact", "standard", "detailed")
+
         fun presetChatFlags(level: String): Map<String, Boolean> = when (level) {
             "minimal" -> mapOf("tools" to false, "thinking" to false, "subagents" to false, "usageMetrics" to false, "contextCache" to false, "devChips" to false)
             "standard" -> mapOf("tools" to true, "thinking" to true, "subagents" to true, "usageMetrics" to true, "contextCache" to true, "devChips" to false)
             "detailed" -> mapOf("tools" to true, "thinking" to true, "subagents" to true, "usageMetrics" to true, "contextCache" to true, "devChips" to true)
             else -> mapOf("tools" to true, "thinking" to false, "subagents" to true, "usageMetrics" to false, "contextCache" to false, "devChips" to false)
+        }
+
+        fun isGlobalTimestampNewer(serverUpdatedAt: String, baseGlobalUpdatedAt: String): Boolean {
+            val srv = serverUpdatedAt.trim()
+            val base = baseGlobalUpdatedAt.trim()
+            if (srv.isEmpty()) return false
+            if (base.isEmpty()) return true
+            if (srv == base) return false
+            val srvInst = runCatching { java.time.Instant.parse(srv) }.getOrNull()
+            val baseInst = runCatching { java.time.Instant.parse(base) }.getOrNull()
+            if (srvInst != null && baseInst != null) {
+                return srvInst.isAfter(baseInst)
+            }
+            return srv > base
         }
     }
 }
