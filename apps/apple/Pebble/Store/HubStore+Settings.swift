@@ -241,6 +241,17 @@ extension HubStore {
 
         let latest = ComposerPredictionLogic.findLatestVisibleMessage(msgs[trimmed])
         let pendingOutbox = !(botOutbox[trimmed] ?? []).isEmpty
+        let targetBot = bot(for: trimmed)
+        let pendingInteraction = ComposerPredictionLogic.hasPendingInteraction(
+            botId: trimmed,
+            sessionId: ComposerPredictionLogic.resolveSessionId(bot: targetBot, fallbackSessionId: latest?.sessionId),
+            messages: msgs[trimmed],
+            latestVisibleMessage: latest,
+            approvals: approvals,
+            questions: questions,
+            secrets: secrets,
+            takeovers: takeovers
+        )
         guard let key = ComposerPredictionLogic.evaluateTrigger(
             isConnected: isConnected,
             isAppActive: isAppActive,
@@ -248,9 +259,10 @@ extension HubStore {
             visibleActiveBotId: effectiveVisibleActiveChatId,
             isDetachedHistoryWindow: messageWindow(for: trimmed).isDetachedHistoryWindow,
             settings: settings,
-            bot: bot(for: trimmed),
+            bot: targetBot,
             hasLiveTurn: liveTurns[trimmed] != nil,
             hasPendingOutbox: pendingOutbox,
+            hasPendingInteraction: pendingInteraction,
             isComposerEmpty: isComposerInputEmpty(for: trimmed),
             latestVisibleMessage: latest,
             tracker: composerPredTriggerTracker

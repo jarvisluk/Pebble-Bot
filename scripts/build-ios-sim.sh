@@ -80,7 +80,7 @@ if [ -n "${PEBBLE_XCODE_JOBS:-}" ]; then
 fi
 CAS_LIMIT_MB="${PEBBLE_CAS_LIMIT_MB:-2048}"; CAS_LIMIT_BYTES=$(( CAS_LIMIT_MB * 1024 * 1024 ))
 mkdir -p "$XCODE_SHARED_CACHE" "$XCODE_SHARED_CACHE/ModuleCache.noindex" "$SPM_CACHE_PATH"
-nice -n 10 xcodebuild ${xcode_jobs_args[@]+"${xcode_jobs_args[@]}"} -project apps/apple/Pebble.xcodeproj -scheme Pebble -configuration Debug \
+"$ROOT/scripts/heavy-slot.sh" --label ios-sim -- nice -n 10 xcodebuild ${xcode_jobs_args[@]+"${xcode_jobs_args[@]}"} -project apps/apple/Pebble.xcodeproj -scheme Pebble -configuration Debug \
   -derivedDataPath build/apple-ios-sim \
   -clonedSourcePackagesDirPath "$SPM_CACHE_PATH" \
   -destination "generic/platform=iOS Simulator" \

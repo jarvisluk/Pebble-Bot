@@ -75,6 +75,76 @@ enum ComposerPredictionLogic {
         return !(cfg.effectiveLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    static func isPendingInteractiveChatCard(_ card: ChatCard?) -> Bool {
+        guard let card else { return false }
+        let status = card.status.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !status.isEmpty && status != "pending" { return false }
+        return !(card.actions ?? []).isEmpty ||
+            !(card.options ?? []).isEmpty ||
+            !(card.settings ?? []).isEmpty ||
+            !(card.items ?? []).isEmpty
+    }
+
+    static func hasPendingNextSteps(_ msg: ChatMessage?) -> Bool {
+        guard let ns = msg?.nextSteps, !ns.options.isEmpty else { return false }
+        return (ns.selectedOptionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    static func hasPendingChatCardInCurrentTurn(_ messages: [ChatMessage]?, sessionId: String?) -> Bool {
+        guard let messages, !messages.isEmpty else { return false }
+        let sid = (sessionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        for msg in messages.reversed() {
+            if msg.role == "internal" || msg.role == "context_rotation" { continue }
+            let msgSid = (msg.sessionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !sid.isEmpty && !msgSid.isEmpty && msgSid != sid { continue }
+            if msg.role == "user" { break }
+            if msg.role == "card" && isPendingInteractiveChatCard(msg.card) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func hasPendingInteraction(
+        botId: String,
+        sessionId: String?,
+        messages: [ChatMessage]?,
+        latestVisibleMessage: ChatMessage?,
+        approvals: [PendingApproval],
+        questions: [PendingQuestion],
+        secrets: [PendingSecretRequest],
+        takeovers: [TakeoverRequest]
+    ) -> Bool {
+        let bid = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !bid.isEmpty {
+            if approvals.contains(where: { $0.botId.trimmingCharacters(in: .whitespacesAndNewlines) == bid }) { return true }
+            if questions.contains(where: { $0.botId.trimmingCharacters(in: .whitespacesAndNewlines) == bid }) { return true }
+            if secrets.contains(where: { $0.botId.trimmingCharacters(in: .whitespacesAndNewlines) == bid }) { return true }
+            if takeovers.contains(where: { ($0.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == bid }) { return true }
+        }
+        if latestVisibleMessage?.role == "card" && isPendingInteractiveChatCard(latestVisibleMessage?.card) {
+            return true
+        }
+        if hasPendingNextSteps(latestVisibleMessage) {
+            return true
+        }
+        return hasPendingChatCardInCurrentTurn(messages, sessionId: sessionId)
+    }
+
+    @discardableResult
+    static func clearForBots(_ botIds: [String], in bots: inout [BotStatus]) -> Bool {
+        let targets = Set(botIds.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        guard !targets.isEmpty else { return false }
+        var changed = false
+        for idx in bots.indices {
+            if bots[idx].composerPrediction != nil && targets.contains(bots[idx].id) {
+                bots[idx].composerPrediction = nil
+                changed = true
+            }
+        }
+        return changed
+    }
+
     static func findLatestVisibleMessage(_ messages: [ChatMessage]?) -> ChatMessage? {
         guard let messages, !messages.isEmpty else { return nil }
         for msg in messages.reversed() {
@@ -152,6 +222,7 @@ enum ComposerPredictionLogic {
         bot: BotStatus?,
         hasLiveTurn: Bool,
         hasPendingOutbox: Bool,
+        hasPendingInteraction: Bool = false,
         isComposerEmpty: Bool,
         latestVisibleMessage: ChatMessage?,
         tracker: ComposerPredictionTriggerTracker
@@ -160,6 +231,7 @@ enum ComposerPredictionLogic {
               isAppActive,
               isMainWindowOpen,
               !isDetachedHistoryWindow,
+              !hasPendingInteraction,
               let bot
         else { return nil }
 
@@ -183,7 +255,8 @@ enum ComposerPredictionLogic {
               (bot.queuedItems ?? []).isEmpty
         else { return nil }
 
-        guard let key = triggerKey(bot: bot, latestVisibleMessage: latestVisibleMessage) else {
+        guard !hasPendingNextSteps(latestVisibleMessage),
+              let key = triggerKey(bot: bot, latestVisibleMessage: latestVisibleMessage) else {
             return nil
         }
 
@@ -295,12 +368,14 @@ enum ComposerPredictionLogic {
         isBusy: Bool,
         queuedCount: Int,
         voiceBusy: Bool,
+        hasPendingInteraction: Bool = false,
         latestVisibleMessage: ChatMessage?
     ) -> String {
         guard enabled,
               draft.isEmpty,
               attachmentCount == 0,
               !voiceBusy,
+              !hasPendingInteraction,
               let bot,
               !isBusy,
               !bot.isBusy,
@@ -320,7 +395,7 @@ enum ComposerPredictionLogic {
         }
 
         if let latest = latestVisibleMessage {
-            guard latest.role == "assistant" else { return "" }
+            guard latest.role == "assistant", !hasPendingNextSteps(latest) else { return "" }
             let predMsgId = (pred.messageId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !predMsgId.isEmpty && !latest.id.isEmpty && latest.id != predMsgId {
                 return ""

@@ -126,7 +126,7 @@ build_slice() {
   CGO_ENABLED=1 GOOS=ios GOARCH="$goarch" CC="$CLANG" \
     CGO_CFLAGS="-isysroot $sdk -target $target" \
     CGO_LDFLAGS="-isysroot $sdk -target $target" \
-    nice -n 10 go build -p "$SLICE_JOBS" -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="-s -w" -buildmode=c-archive \
+    "$ROOT/scripts/heavy-slot.sh" --label "ios-tunnel-$goarch" -- nice -n 10 go build -p "$SLICE_JOBS" -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="-s -w" -buildmode=c-archive \
     -o "$dir/libbothub.a" "$ROOT/cmd/libbothub"
 }
 write_modulemap() {

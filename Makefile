@@ -38,6 +38,7 @@ FORCE_REBUILD ?= 0
 PEBBLE_GO_JOBS ?=
 GO_JOBS_FLAG = $(if $(strip $(PEBBLE_GO_JOBS)),-p "$(PEBBLE_GO_JOBS)")
 PEBBLE_GO_NICE ?=
+HEAVY_SLOT ?= ./scripts/heavy-slot.sh
 AUTO_RELEASE_THRESHOLD ?= 30
 
 define _PEBBLE_L1_HELPERS
@@ -99,7 +100,7 @@ ensure-web-deps:
 		   { [ -n "$$lock_hash" ] && [ -f "$$stamp" ] && [ "$$(cat "$$stamp" 2>/dev/null)" != "$$lock_hash" ]; } || \
 		   { [ ! -f "$$stamp" ] && [ web/package-lock.json -nt web/node_modules/.package-lock.json ]; }; then \
 			echo "web/node_modules missing or out of sync with web/package-lock.json; installing via 'cd web && npm ci'..." >&2; \
-			(cd web && npm ci); \
+			$(HEAVY_SLOT) --label web-npm-ci -- sh -c 'cd web && npm ci'; \
 		fi; \
 	fi; \
 	if [ -n "$$lock_hash" ] && [ -d web/node_modules ] && [ "$$(cat "$$stamp" 2>/dev/null)" != "$$lock_hash" ]; then \
@@ -133,7 +134,7 @@ _web-slow:
 		exit 0; \
 	fi; \
 	$(MAKE) ensure-web-deps; \
-	(cd web && npm run build); \
+	$(HEAVY_SLOT) --label web-build -- sh -c 'cd web && npm run build'; \
 	key=$$(cat "$$key_file" 2>/dev/null || true); \
 	FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store --namespace web-dist $${key:+--key "$$key"} --git-path web --salt "node=$$node_ver" --output internal/web/dist --stamp build/.stamps/web-dist.stamp --sentinel index.html --max-entries 3 --l1-env-sig "$(_WEB_L1_ENV_SIG)"
 
@@ -172,7 +173,7 @@ _build-slow:
 		--extra-path internal/web/dist \
 		--salt "go=$$go_meta" --salt "cgo_flags=$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}" --salt "tags=$(GO_TAGS)" --salt "ldflags=$(GO_LDFLAGS)" \
 		--output "$(BIN)" --stamp "$$stamp" --executable --key-out "$$key_file" --l1-env-sig "$(_BUILD_L1_ENV_SIG)"; then \
-		$(PEBBLE_GO_NICE) go build $(GO_JOBS_FLAG) -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$(BIN)" ./cmd/pebble; \
+		$(HEAVY_SLOT) --label go-build -- $(PEBBLE_GO_NICE) go build $(GO_JOBS_FLAG) -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$(BIN)" ./cmd/pebble; \
 		key=$$(cat "$$key_file" 2>/dev/null || true); \
 		FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store --namespace go-pebble \
 			$${key:+--key "$$key"} \
@@ -228,7 +229,7 @@ _desktop-slow:
 		--extra-path internal/web/dist \
 		--salt "go=$$go_meta" --salt "cgo_flags=$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}" --salt "tags=$$tags" --salt "ldflags=$(GO_LDFLAGS)" \
 		--output "$(DESKTOP_BIN)" --stamp "$$stamp" --executable --key-out "$$key_file" --l1-env-sig "$(_DESKTOP_L1_ENV_SIG)"; then \
-		$(PEBBLE_GO_NICE) go build $(GO_JOBS_FLAG) -trimpath $${tags:+-tags="$$tags"} -ldflags="$(GO_LDFLAGS)" -o "$(DESKTOP_BIN)" ./cmd/bot-hub-desktop; \
+		$(HEAVY_SLOT) --label go-desktop -- $(PEBBLE_GO_NICE) go build $(GO_JOBS_FLAG) -trimpath $${tags:+-tags="$$tags"} -ldflags="$(GO_LDFLAGS)" -o "$(DESKTOP_BIN)" ./cmd/bot-hub-desktop; \
 		key=$$(cat "$$key_file" 2>/dev/null || true); \
 		FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store --namespace go-desktop \
 			$${key:+--key "$$key"} \
@@ -364,20 +365,24 @@ vet:
 	if [ "$$(uname -s)" = "Linux" ] && { ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists gtk4 webkitgtk-6.0 x11 2>/dev/null; }; then \
 		tags="$${tags:+$${tags},}purego"; \
 	fi; \
-	go vet $${tags:+-tags="$$tags"} ./...
+	$(HEAVY_SLOT) --label go-vet -- go vet $${tags:+-tags="$$tags"} ./...
 
 test:
 	@tags="$(GO_TAGS)"; \
 	if [ "$$(uname -s)" = "Linux" ] && { ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists gtk4 webkitgtk-6.0 x11 2>/dev/null; }; then \
 		tags="$${tags:+$${tags},}purego"; \
 	fi; \
-	go test $(GO_JOBS_FLAG) $${tags:+-tags="$$tags"} ./...
+	$(HEAVY_SLOT) --label go-test -- go test $(GO_JOBS_FLAG) $${tags:+-tags="$$tags"} ./...
 
 build-fast:
 	@$(MAKE) --no-print-directory build BIN="$(BIN)" PEBBLE_GO_JOBS="$(PEBBLE_GO_JOBS)"
 
 test-fast:
-	@pkgs="$(GO_TEST_PKGS)"; 	if [ -z "$$pkgs" ]; then 		pkgs="./internal/... ./cmd/pebble ./cmd/libbothub"; 	fi; 	go test $(GO_JOBS_FLAG) -short $(GO_TAG_FLAGS) $$pkgs
+	@pkgs="$(GO_TEST_PKGS)"; \
+	if [ -z "$$pkgs" ]; then \
+		pkgs="./internal/... ./cmd/pebble ./cmd/libbothub"; \
+	fi; \
+	$(HEAVY_SLOT) --label go-test-fast -- go test $(GO_JOBS_FLAG) -short $(GO_TAG_FLAGS) $$pkgs
 
 sync-icons:
 	python3 scripts/sync_icons.py
@@ -427,7 +432,7 @@ check:
 	exit "$$rc"
 
 test-web: ensure-web-deps
-	cd web && npm test
+	$(HEAVY_SLOT) --label web-test -- sh -c 'cd web && npm test'
 
 test-ios-ui:
 	./scripts/run-ios-ui-tests.sh $(IOS_UI_TEST_ARGS)
@@ -548,7 +553,7 @@ test-stream-lab-fast:
 	python3 scripts/streamlab/run.py --targets web,macos --mode dual --dry-run $(STREAMLAB_FAST_ARGS)
 
 test-voice-contracts:
-	go test $(GO_JOBS_FLAG) -race -count=1 ./internal/nativecheck ./internal/hub -run 'TestVoicePermissions|TestVoicePolishGoldenContract'
+	$(HEAVY_SLOT) --label go-test-voice -- go test $(GO_JOBS_FLAG) -race -count=1 ./internal/nativecheck ./internal/hub -run 'TestVoicePermissions|TestVoicePolishGoldenContract'
 
 test-voice-fast:
 	@set -e; \

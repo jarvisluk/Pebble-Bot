@@ -58,6 +58,7 @@ export interface ComposerPredictionTriggerBridgeProps {
   fallbackLastMessage?: ChatMessage;
   detached?: boolean;
   messagesLoading?: boolean;
+  hasPendingInteraction?: boolean;
 }
 
 const ComposerPredictionTriggerBridgeInner: React.FC<ComposerPredictionTriggerBridgeProps> = ({
@@ -70,6 +71,7 @@ const ComposerPredictionTriggerBridgeInner: React.FC<ComposerPredictionTriggerBr
   fallbackLastMessage,
   detached = false,
   messagesLoading = false,
+  hasPendingInteraction = false,
 }) => {
   const botId = activeBot?.id;
   const draftKey = botDraftKey(botId);
@@ -129,6 +131,7 @@ const ComposerPredictionTriggerBridgeInner: React.FC<ComposerPredictionTriggerBr
       activeBot,
       latestVisibleMessage,
       hasPendingOutbox,
+      hasPendingInteraction,
     });
   }, [
     controller,
@@ -140,6 +143,7 @@ const ComposerPredictionTriggerBridgeInner: React.FC<ComposerPredictionTriggerBr
     activeBot,
     latestVisibleMessage,
     hasPendingOutbox,
+    hasPendingInteraction,
   ]);
 
   useEffect(() => {

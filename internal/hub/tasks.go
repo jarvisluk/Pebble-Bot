@@ -1464,6 +1464,9 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	run.mu.Lock()
 	run.started = true
 	run.mu.Unlock()
+	if isBackgroundTaskRelevantForPrediction(task.Kind, task.Delivery, task.ReplyToBotID) {
+		h.clearComposerPredictionIfActive(task.BotID)
+	}
 	h.broadcast(Event{Type: "task_created", BotID: task.BotID, Payload: task})
 	taskSnapshot := task
 	go func(t state.BotTask) {

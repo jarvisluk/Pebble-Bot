@@ -194,6 +194,7 @@ func (h *Hub) AskQuestionForTask(ctx context.Context, bot config.BotConfig, task
 		items = h.listQuestionsLocked("")
 		h.questionsMu.Unlock()
 	}
+	h.clearComposerPredictionIfActive(bot.ID)
 	h.broadcastQuestions(items)
 	defer func() {
 		h.questionsMu.Lock()
@@ -585,6 +586,7 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 		items = h.listApprovalsLocked("")
 		h.approvalsMu.Unlock()
 	}
+	h.clearComposerPredictionIfActive(bot.ID)
 	h.broadcastApprovals(items)
 	defer func() {
 		h.approvalsMu.Lock()

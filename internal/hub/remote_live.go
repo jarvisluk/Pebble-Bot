@@ -1399,6 +1399,11 @@ func mergeRemotePending[T any](h *Hub, store *remotePendingStore[T], spec remote
 
 func (h *Hub) ApplyRemoteSecrets(originHost string, items []PendingSecretRequest) {
 	applyRemotePending(h, &h.remoteLiveSecrets, secretPendingSpec, originHost, items, h.broadcastMergedSecretsLocal)
+	for _, it := range items {
+		if bid := strings.TrimSpace(it.BotID); bid != "" {
+			h.clearLocalComposerPredictionForRemoteBusy(bid)
+		}
+	}
 }
 
 func (h *Hub) LookupRemoteSecretOrigin(secretID string) (string, bool) {
@@ -1426,6 +1431,11 @@ func (h *Hub) broadcastMergedSecretsLocal() {
 
 func (h *Hub) ApplyRemoteQuestions(originHost string, items []PendingQuestion) {
 	applyRemotePending(h, &h.remoteLiveQuestions, questionPendingSpec, originHost, items, h.broadcastMergedQuestionsLocal)
+	for _, it := range items {
+		if bid := strings.TrimSpace(it.BotID); bid != "" {
+			h.clearLocalComposerPredictionForRemoteBusy(bid)
+		}
+	}
 }
 
 func (h *Hub) LookupRemoteQuestionOrigin(questionID string) (string, bool) {
@@ -1453,6 +1463,11 @@ func (h *Hub) broadcastMergedQuestionsLocal() {
 
 func (h *Hub) ApplyRemoteApprovals(originHost string, items []PendingApproval) {
 	applyRemotePending(h, &h.remoteLiveApprovals, approvalPendingSpec, originHost, items, h.broadcastMergedApprovalsLocal)
+	for _, it := range items {
+		if bid := strings.TrimSpace(it.BotID); bid != "" {
+			h.clearLocalComposerPredictionForRemoteBusy(bid)
+		}
+	}
 }
 
 func (h *Hub) LookupRemoteApprovalOrigin(approvalID string) (string, bool) {
@@ -1504,6 +1519,11 @@ func (h *Hub) broadcastTakeovers(items []desktop.TakeoverRequest) {
 	if items == nil {
 		items = []desktop.TakeoverRequest{}
 	}
+	for _, it := range items {
+		if bid := strings.TrimSpace(it.BotID); bid != "" {
+			h.clearComposerPredictionIfActive(bid)
+		}
+	}
 	h.reconcileActiveTakeoverCards(items)
 	h.notifyLocalLiveEvent(Event{Type: "takeover", Payload: TakeoverPayload{Items: items}})
 	merged := h.mergeRemoteTakeovers(items)
@@ -1519,6 +1539,11 @@ func (h *Hub) broadcastTakeovers(items []desktop.TakeoverRequest) {
 
 func (h *Hub) ApplyRemoteTakeovers(originHost string, items []desktop.TakeoverRequest) {
 	applyRemotePending(h, &h.remoteLiveTakeovers, h.takeoverPendingSpecForHub(), originHost, items, h.broadcastMergedTakeoversLocal)
+	for _, it := range items {
+		if bid := strings.TrimSpace(it.BotID); bid != "" {
+			h.clearLocalComposerPredictionForRemoteBusy(bid)
+		}
+	}
 }
 
 func (h *Hub) LookupRemoteTakeoverOrigin(key string) (string, bool) {
