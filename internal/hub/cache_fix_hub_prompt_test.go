@@ -350,8 +350,9 @@ func TestFix5_UpdateBotInstructionsEditCancelsTimersAndSetsColdReason(t *testing
 	tbFailIf(t, prChanged != state.ColdReasonInstructionsUpdated, "expected PendingColdReason=%q, got %q", state.ColdReasonInstructionsUpdated, prChanged)
 }
 
-// Scheme A: CheckpointSession defaults to timing="after_turn" when Timing=="" and Defer==false,
-// while explicit Timing="on_cold" preserves active session and stages onColdHandoffNote.
+// 3-tier default strategy: CheckpointSession with omitted Timing defaults to "on_cold"
+// when context < 65% and auto-upgrades to "after_turn" when context >= 65%, while respecting
+// explicit Timing overrides.
 func TestFix6_CheckpointSessionDefaultsToAfterTurnAndRespectsExplicitOnCold(t *testing.T) {
 	t.Parallel()
 	th := &cacheTestHarness{kind: "claude"}
@@ -361,17 +362,17 @@ func TestFix6_CheckpointSessionDefaultsToAfterTurnAndRespectsExplicitOnCold(t *t
 	sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
 	tbMust(t, err)
 
-	// Explicit timing="on_cold" preserves active session and stages onColdHandoffNote.
+	// 1. Default timing="" at <65% context stages on_cold without rotating active session.
 	onColdRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
-		Topic:   "Explicit on_cold check",
+		Topic:   "Default low-watermark on_cold",
 		Summary: "Should stage on_cold without rotating active session.",
-		Timing:  "on_cold",
 	})
 	tbMust(t, err)
-	tbFailIf(t, onColdRes.Rotated || onColdRes.Deferred || onColdRes.Block.ID == "", "expected timing='on_cold' (Rotated=false, Deferred=false), got %+v", onColdRes)
+	tbFailIf(t, onColdRes.EffectiveTiming != "on_cold" || onColdRes.TimingSource != "auto_watermark" || onColdRes.Rotated || onColdRes.Deferred || onColdRes.Block.ID == "",
+		"expected auto on_cold at <65%% (Rotated=false, Deferred=false), got %+v", onColdRes)
 
 	active, ok := h.store.Get("coder")
-	tbFailIf(t, !ok || active.ID != sess.ID || active.Status != "active", "active session must remain intact on explicit on_cold checkpoint, got %+v", active)
+	tbFailIf(t, !ok || active.ID != sess.ID || active.Status != "active", "active session must remain intact on on_cold checkpoint, got %+v", active)
 
 	h.lanesMu.RLock()
 	lane := h.lanes["coder"]
@@ -379,27 +380,51 @@ func TestFix6_CheckpointSessionDefaultsToAfterTurnAndRespectsExplicitOnCold(t *t
 	lane.compact.mu.Lock()
 	staged := lane.compact.onColdHandoffNote
 	lane.compact.mu.Unlock()
-	tbFailIf(t, !strings.Contains(staged, "Explicit on_cold check"), "expected staged onColdHandoffNote, got %q", staged)
+	tbFailIf(t, !strings.Contains(staged, "Default low-watermark on_cold"), "expected staged onColdHandoffNote, got %q", staged)
 
-	// Default timing="" while busy defers rotation to end of turn (timing="after_turn").
+	// 2. Push context to 65% (130K/200K): default timing="" auto-upgrades to after_turn.
+	_, err = h.store.CommitTurnOutcome(state.TurnOutcomeCommit{
+		BotID:     "coder",
+		SessionID: sess.ID,
+		TurnUpdate: &state.TurnRecordUpdate{
+			ContextTokens:       130000,
+			ContextWindowTokens: 200000,
+			IncrementTurn:       true,
+		},
+	})
+	tbMust(t, err)
+
+	// While busy at >=65%, default timing="" defers rotation to end of turn.
 	lane.busy.Store(true)
 	busyRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
-		Topic:   "Default busy after_turn",
+		Topic:   "Default high-watermark busy after_turn",
 		Summary: "Should defer rotation until end of current turn.",
 	})
 	lane.busy.Store(false)
 	tbMust(t, err)
-	tbFailIf(t, !busyRes.Deferred || busyRes.Rotated || busyRes.Block.ID == "", "expected default timing='after_turn' while busy (Deferred=true, Rotated=false), got %+v", busyRes)
+	tbFailIf(t, busyRes.EffectiveTiming != "after_turn" || busyRes.TimingSource != "auto_watermark" || busyRes.WatermarkZone != "high" || !busyRes.Deferred || busyRes.Rotated || busyRes.Block.ID == "",
+		"expected auto timing='after_turn' while busy at >=65%%, got %+v", busyRes)
 	pending, _, pendingStatus, _ := lane.compact.takePendingRotate()
 	tbFailIf(t, !pending || pendingStatus != "compacted", "expected pendingRotate=true status='compacted', got pending=%v status=%q", pending, pendingStatus)
 
-	// Default timing="" while idle rotates immediately with status="compacted".
-	idleRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
-		Topic:   "Default idle after_turn",
-		Summary: "Should rotate immediately when idle.",
+	// Explicit timing="on_cold" at >=65% is respected without rotating.
+	explicitColdRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+		Topic:   "Explicit on_cold override at high watermark",
+		Summary: "Respect explicit on_cold even at >=65%.",
+		Timing:  "on_cold",
 	})
 	tbMust(t, err)
-	tbFailIf(t, !idleRes.Rotated || idleRes.Deferred || idleRes.Block.ID == "", "expected default timing='after_turn' while idle (Rotated=true, Deferred=false), got %+v", idleRes)
+	tbFailIf(t, explicitColdRes.EffectiveTiming != "on_cold" || explicitColdRes.TimingSource != "explicit" || explicitColdRes.Rotated || explicitColdRes.Deferred,
+		"expected explicit timing='on_cold' honored at >=65%%, got %+v", explicitColdRes)
+
+	// While idle at >=65%, default timing="" rotates immediately with status="compacted".
+	idleRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+		Topic:   "Default high-watermark idle after_turn",
+		Summary: "Should rotate immediately when idle at >=65%.",
+	})
+	tbMust(t, err)
+	tbFailIf(t, idleRes.EffectiveTiming != "after_turn" || !idleRes.Rotated || idleRes.Deferred || idleRes.Block.ID == "",
+		"expected auto timing='after_turn' while idle at >=65%%, got %+v", idleRes)
 	prev, hasPrev := h.store.LatestArchivedSession("coder")
 	tbFailIf(t, !hasPrev || prev.ID != sess.ID || prev.Status != "compacted", "expected archived compacted session %s, got hasPrev=%v prev=%+v", sess.ID, hasPrev, prev)
 }

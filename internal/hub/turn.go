@@ -776,8 +776,8 @@ func (h *Hub) buildTurnPromptForSessionWithMetricsAndProjCtx(ctx context.Context
 				}
 				strippedHandoff := stripCarryoverBlock(prev.HandoffNote)
 				handoffBlock := ""
-				if bid := compactionHandoffBlockID(strippedHandoff); bid == "" || formattedBlocks == "" || !strings.Contains(formattedBlocks, `<pebble_compacted_block id="`+bid+`"`) {
-					handoffBlock = formatHandoffNoteBlock(strippedHandoff)
+				if remaining := filterUnrenderedCompactionHandoff(strippedHandoff, formattedBlocks); remaining != "" {
+					handoffBlock = formatHandoffNoteBlock(remaining)
 				}
 				var carryoverBlock string
 				if prev.Status != "cleared" {

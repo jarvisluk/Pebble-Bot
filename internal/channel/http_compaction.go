@@ -213,5 +213,6 @@ func isCompactionValidationError(err error) bool {
 	msg := err.Error()
 	return strings.Contains(msg, "is required") ||
 		strings.Contains(msg, "invalid blockId") ||
-		strings.Contains(msg, "invalid expand mode")
+		strings.Contains(msg, "invalid expand mode") ||
+		strings.Contains(msg, "invalid timing")
 }

@@ -259,7 +259,7 @@ func isValidCompactionBlockID(id string) bool {
 }
 
 const pebbleCompactionSystemDoctrine = `Compacted blocks (<pebble_compacted_block>) summarize archived turns.
-When context is high ([Context: >=50%] or a long multi-topic session), call compact_context(topic, summary, keyFiles, openTasks) with timing="after_turn" to rotate cleanly; at low context (<50%), do NOT hot-rotate a warm cache for small milestones (use timing="on_cold" if you want to stage a checkpoint for when the cache cools).
+After a milestone, call compact_context(topic, summary, keyFiles, openTasks) omitting timing so Pebble auto-selects: <65% stages timing="on_cold" (keeps warm cache and rotates once cache cools), >=65% upgrades to timing="after_turn" (rotates cleanly before the 75% hard compact).
 Whenever you need exact code, stack traces, config values, or verbatim quotes, locate them with search_history and read the source via expand_compact(blockId="...", mode="file") or recall_session.`
 
 const (
@@ -556,7 +556,10 @@ type CompactionGateResult struct {
 	GrowthTokens          int    `json:"growthTokens"`
 	MinGrowthTokens       int    `json:"minGrowthTokens"`
 	ContextWindowTokens   int    `json:"contextWindowTokens"`
+	EffectiveBudgetTokens int    `json:"effectiveBudgetTokens,omitempty"`
+	ContextFillPct        int    `json:"contextFillPct,omitempty"`
 	SoftCompactTokens     int    `json:"softCompactTokens"`
+	HotCompactTokens      int    `json:"hotCompactTokens,omitempty"`
 	HardCompactTokens     int    `json:"hardCompactTokens"`
 }
 
@@ -570,16 +573,23 @@ type CheckpointSessionInput struct {
 	ActiveErrors       []string `json:"activeErrors,omitempty"`
 	OpenTasks          []string `json:"openTasks,omitempty"`
 	Defer              bool     `json:"defer"`
-	Timing             string   `json:"timing,omitempty"` // "", "on_cold", "after_turn", "now"
+	Timing             string   `json:"timing,omitempty"` // "", "auto", "on_cold", "after_turn", "now"
 }
 
 // CheckpointSessionResult is returned by (*Hub).CheckpointSession.
 type CheckpointSessionResult struct {
-	Block        state.CompactionBlock `json:"block"`
-	Deferred     bool                  `json:"deferred"`
-	Rotated      bool                  `json:"rotated"`
-	NewSessionID string                `json:"newSessionId,omitempty"`
-	Carryover    string                `json:"carryover,omitempty"`
+	Block                 state.CompactionBlock `json:"block"`
+	EffectiveTiming       string                `json:"effectiveTiming,omitempty"`
+	TimingSource          string                `json:"timingSource,omitempty"`
+	WatermarkZone         string                `json:"watermarkZone,omitempty"`
+	ContextTokens         int                   `json:"contextTokens"`
+	EffectiveBudgetTokens int                   `json:"effectiveBudgetTokens,omitempty"`
+	ContextFillPct        int                   `json:"contextFillPct"`
+	HotThresholdTokens    int                   `json:"hotThresholdTokens,omitempty"`
+	Deferred              bool                  `json:"deferred"`
+	Rotated               bool                  `json:"rotated"`
+	NewSessionID          string                `json:"newSessionId,omitempty"`
+	Carryover             string                `json:"carryover,omitempty"`
 }
 
 // ContextStatusResult is returned by (*Hub).GetContextStatus.
@@ -713,16 +723,7 @@ func (h *Hub) EvaluateCompactionGate(botID, harnessName string, sess state.Sessi
 }
 
 func computeCompactionGateThresholds(windowTokens, softPct, hardPct int, modelName string) (softTokens, hardTokens int) {
-	softTokens = windowTokens * softPct / 100
-	hardTokens = effectiveAutoCompactThresholdTokens(windowTokens, hardPct, modelName)
-	if hardTokens > 0 && softTokens >= hardTokens {
-		if hardPct > 0 && softPct > 0 && softPct < hardPct {
-			softTokens = hardTokens * softPct / hardPct
-		}
-		if softTokens >= hardTokens && hardTokens > 1 {
-			softTokens = hardTokens - 1
-		}
-	}
+	_, softTokens, _, hardTokens = computeCompactionThresholds(windowTokens, softPct, hardPct, modelName)
 	return softTokens, hardTokens
 }
 
@@ -738,7 +739,7 @@ func (h *Hub) evaluateCompactionGateWithLane(lane *botLane, harnessName string, 
 	minGrowth := cfg.EffectiveMinCompactGrowthTokens()
 	softPct := cfg.EffectiveSoftCompactThresholdPct()
 	hardPct := cfg.EffectiveAutoCompactThresholdPct()
-	softTokens, hardTokens := computeCompactionGateThresholds(windowTokens, softPct, hardPct, modelName)
+	effectiveBudget, softTokens, hotTokens, hardTokens := computeCompactionThresholds(windowTokens, softPct, hardPct, modelName)
 
 	contextTokens := sess.LastContextTokens
 	lastCompactAfter := 0
@@ -773,7 +774,7 @@ func (h *Hub) evaluateCompactionGateWithLane(lane *botLane, harnessName string, 
 				windowUpdated = true
 			}
 			if modelBackfilled || windowUpdated {
-				softTokens, hardTokens = computeCompactionGateThresholds(windowTokens, softPct, hardPct, modelName)
+				effectiveBudget, softTokens, hotTokens, hardTokens = computeCompactionThresholds(windowTokens, softPct, hardPct, modelName)
 			}
 		}
 	}
@@ -811,6 +812,10 @@ func (h *Hub) evaluateCompactionGateWithLane(lane *botLane, harnessName string, 
 			gateState = CompactionGateSoftNudge
 		}
 	}
+	fillPct := 0
+	if effectiveBudget > 0 && contextTokens > 0 {
+		fillPct = contextTokens * 100 / effectiveBudget
+	}
 
 	return CompactionGateResult{
 		State:                 gateState,
@@ -820,7 +825,10 @@ func (h *Hub) evaluateCompactionGateWithLane(lane *botLane, harnessName string, 
 		GrowthTokens:          growth,
 		MinGrowthTokens:       minGrowth,
 		ContextWindowTokens:   windowTokens,
+		EffectiveBudgetTokens: effectiveBudget,
+		ContextFillPct:        fillPct,
 		SoftCompactTokens:     softTokens,
+		HotCompactTokens:      hotTokens,
 		HardCompactTokens:     hardTokens,
 	}
 }
@@ -1477,6 +1485,8 @@ func (h *Hub) fallbackPebbleCompactionSummary(ctx context.Context, bot config.Bo
 	return buildDeterministicCompactionSummary(msgs)
 }
 
+const maxStagedOnColdHandoffRunes = 4000
+
 func formatCompactionHandoffNote(block state.CompactionBlock) string {
 	var b strings.Builder
 	b.WriteString(pebbleCompactOpenTrustedTag)
@@ -1500,6 +1510,216 @@ func formatCompactionHandoffNote(block state.CompactionBlock) string {
 	}
 	b.WriteString(pebbleCompactCloseTag)
 	return strings.TrimSpace(b.String())
+}
+
+// splitCompactionHandoffSegments splits a handoff note into ordered segments, keeping
+// each <pebble_compact_summary ...>...</pebble_compact_summary> block intact alongside
+// any non-empty plain-text notes outside tags.
+func splitCompactionHandoffSegments(body string) []string {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return nil
+	}
+	var segs []string
+	pos := 0
+	n := len(body)
+	for pos < n {
+		relOpen := strings.Index(body[pos:], pebbleCompactOpenTagPrefix)
+		if relOpen < 0 {
+			if tail := strings.TrimSpace(body[pos:]); tail != "" {
+				segs = append(segs, tail)
+			}
+			break
+		}
+		openIdx := pos + relOpen
+		afterPrefix := openIdx + len(pebbleCompactOpenTagPrefix)
+		if afterPrefix >= n {
+			if tail := strings.TrimSpace(body[pos:]); tail != "" {
+				segs = append(segs, tail)
+			}
+			break
+		}
+		ch := body[afterPrefix]
+		if ch != '>' && !isCompactTagWS(ch) {
+			nextPos := afterPrefix
+			if before := strings.TrimSpace(body[pos:nextPos]); before != "" {
+				segs = append(segs, before)
+			}
+			pos = nextPos
+			continue
+		}
+		relGT := strings.IndexByte(body[afterPrefix:], '>')
+		if relGT < 0 {
+			if tail := strings.TrimSpace(body[pos:]); tail != "" {
+				segs = append(segs, tail)
+			}
+			break
+		}
+		openEnd := afterPrefix + relGT + 1
+		relClose := strings.Index(body[openEnd:], pebbleCompactCloseTag)
+		if relClose < 0 {
+			if tail := strings.TrimSpace(body[pos:]); tail != "" {
+				segs = append(segs, tail)
+			}
+			break
+		}
+		if before := strings.TrimSpace(body[pos:openIdx]); before != "" {
+			segs = append(segs, before)
+		}
+		closeEnd := openEnd + relClose + len(pebbleCompactCloseTag)
+		if seg := strings.TrimSpace(body[openIdx:closeEnd]); seg != "" {
+			segs = append(segs, seg)
+		}
+		pos = closeEnd
+	}
+	return segs
+}
+
+func compactHandoffSegment(seg string, maxRunes int) string {
+	seg = strings.TrimSpace(seg)
+	if seg == "" || maxRunes <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(seg) <= maxRunes {
+		return seg
+	}
+	if strings.HasPrefix(seg, pebbleCompactOpenTagPrefix) && strings.HasSuffix(seg, pebbleCompactCloseTag) {
+		closeOpen := strings.IndexByte(seg, '>')
+		if closeOpen > 0 && closeOpen+1 < len(seg)-len(pebbleCompactCloseTag) {
+			openTag := seg[:closeOpen+1]
+			inner := strings.TrimSpace(seg[closeOpen+1 : len(seg)-len(pebbleCompactCloseTag)])
+			overhead := utf8.RuneCountInString(openTag) + len(pebbleCompactCloseTag) + 2
+			innerBudget := maxRunes - overhead
+			if innerBudget < 24 {
+				return ""
+			}
+			trimmed := strings.TrimSpace(truncateRunes(inner, innerBudget))
+			if trimmed == "" {
+				return ""
+			}
+			return openTag + "\n" + trimmed + "\n" + pebbleCompactCloseTag
+		}
+	}
+	return strings.TrimSpace(truncateRunes(seg, maxRunes))
+}
+
+// mergeStagedOnColdHandoff merges an existing staged on_cold handoff note with a newly
+// staged milestone note in chronological order (oldest -> newest), deduplicating by
+// block ID or exact segment text, keeping total length bounded within
+// maxStagedOnColdHandoffRunes without breaking XML envelopes, and attaching carryover once.
+func mergeStagedOnColdHandoff(existing, incoming, carryover string) string {
+	var rawSegs []string
+	if ex := strings.TrimSpace(stripCarryoverBlock(existing)); ex != "" {
+		rawSegs = append(rawSegs, splitCompactionHandoffSegments(ex)...)
+	}
+	if inc := strings.TrimSpace(stripCarryoverBlock(incoming)); inc != "" {
+		rawSegs = append(rawSegs, splitCompactionHandoffSegments(inc)...)
+	}
+	if len(rawSegs) == 0 {
+		return appendCarryoverToHandoffNote("", carryover)
+	}
+	dedup := make([]string, 0, len(rawSegs))
+	indexByKey := make(map[string]int, len(rawSegs))
+	for _, seg := range rawSegs {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		key := "text:" + seg
+		if bid := compactionHandoffBlockID(seg); bid != "" {
+			key = "block:" + bid
+		}
+		if prevIdx, exists := indexByKey[key]; exists {
+			dedup[prevIdx] = seg
+			continue
+		}
+		indexByKey[key] = len(dedup)
+		dedup = append(dedup, seg)
+	}
+	if len(dedup) == 0 {
+		return appendCarryoverToHandoffNote("", carryover)
+	}
+
+	mergedBody := strings.Join(dedup, "\n\n")
+	if utf8.RuneCountInString(mergedBody) > maxStagedOnColdHandoffRunes {
+		n := len(dedup)
+		newest := dedup[n-1]
+		newestRunes := utf8.RuneCountInString(newest)
+		newestBudget := maxStagedOnColdHandoffRunes
+		if n > 1 {
+			reserveForOlder := (n - 1) * 240
+			preferredNewest := maxStagedOnColdHandoffRunes - reserveForOlder
+			if preferredNewest < maxStagedOnColdHandoffRunes/2 {
+				preferredNewest = maxStagedOnColdHandoffRunes / 2
+			}
+			if newestRunes < preferredNewest {
+				newestBudget = newestRunes
+			} else {
+				newestBudget = preferredNewest
+			}
+		}
+		compactedNewest := compactHandoffSegment(newest, newestBudget)
+		selectedRev := make([]string, 0, n)
+		remaining := maxStagedOnColdHandoffRunes
+		if compactedNewest != "" {
+			selectedRev = append(selectedRev, compactedNewest)
+			remaining -= utf8.RuneCountInString(compactedNewest)
+		}
+		for i := n - 2; i >= 0; i-- {
+			avail := remaining - 2
+			if avail < 120 {
+				break
+			}
+			share := avail / (i + 1)
+			if share < 240 && avail >= 240 {
+				share = 240
+			}
+			segRunes := utf8.RuneCountInString(dedup[i])
+			budget := segRunes
+			if budget > share {
+				budget = share
+			}
+			if budget > avail {
+				budget = avail
+			}
+			comp := compactHandoffSegment(dedup[i], budget)
+			if comp == "" {
+				break
+			}
+			selectedRev = append(selectedRev, comp)
+			remaining -= utf8.RuneCountInString(comp) + 2
+		}
+		for i, j := 0, len(selectedRev)-1; i < j; i, j = i+1, j-1 {
+			selectedRev[i], selectedRev[j] = selectedRev[j], selectedRev[i]
+		}
+		mergedBody = strings.Join(selectedRev, "\n\n")
+	}
+	return appendCarryoverToHandoffNote(mergedBody, carryover)
+}
+
+// filterUnrenderedCompactionHandoff strips any <pebble_compact_summary> segments whose
+// block ID is already rendered inside formattedBlocks (directly or folded into a T2 block),
+// preventing duplicate injection while preserving unrendered blocks and custom handoff notes.
+func filterUnrenderedCompactionHandoff(strippedHandoff, formattedBlocks string) string {
+	trimmed := strings.TrimSpace(strippedHandoff)
+	if trimmed == "" {
+		return ""
+	}
+	segs := splitCompactionHandoffSegments(trimmed)
+	if len(segs) == 0 {
+		return ""
+	}
+	var kept []string
+	for _, seg := range segs {
+		if bid := compactionHandoffBlockID(seg); bid != "" && formattedBlocks != "" {
+			if strings.Contains(formattedBlocks, `<pebble_compacted_block id="`+bid+`"`) ||
+				strings.Contains(formattedBlocks, "["+bid+" | ") {
+				continue
+			}
+		}
+		kept = append(kept, seg)
+	}
+	return strings.Join(kept, "\n\n")
 }
 
 func (h *Hub) maybeDistillCompactionBlocks(botID string) {
@@ -1653,22 +1873,36 @@ func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess
 		return state.CompactionBlock{}, err
 	}
 	carryover := h.buildUnclosedDeliverablesCarryover(context.Background(), bot)
-	handoffNote := appendCarryoverToHandoffNote(formatCompactionHandoffNote(block), carryover)
+	rawBlockNote := formatCompactionHandoffNote(block)
+	handoffNote := appendCarryoverToHandoffNote(rawBlockNote, carryover)
 	now := h.now().UTC()
 	nowStr := now.Format(time.RFC3339Nano)
 	lowGain := beforeTokens > 0 && (beforeTokens-block.TokenAfter)*100/beforeTokens < autoCompactMinReductionPct
 	if stageOnCold {
+		mergedHandoff := handoffNote
 		if lane != nil {
 			h.cancelIdleCompactTimer(lane, "pebble_compact_staged")
-			lane.compact.recordStageOnCold(handoffNote, sess.ID, bot.Harness, sess.TurnCount, now, block.TokenAfter, lowGain)
+			mergedHandoff = lane.compact.recordMergeStageOnCold(sess.HandoffNote, rawBlockNote, carryover, sess.ID, bot.Harness, sess.TurnCount, now, block.TokenAfter, lowGain)
+		} else {
+			mergedHandoff = mergeStagedOnColdHandoff(sess.HandoffNote, rawBlockNote, carryover)
 		}
-		_ = h.store.SetActiveSessionHandoffNote(sess.ID, handoffNote)
+		_ = h.store.SetActiveSessionHandoffNote(sess.ID, mergedHandoff)
 		_ = h.store.RecordHarnessCompactOutcome(state.HarnessBindingOwnerSession, sess.ID, bot.Harness, sess.TurnCount, nowStr, block.TokenAfter, false, lowGain)
 		h.InvalidateBotStatusCache(bot.ID)
 		if lane != nil {
 			h.emitStatus(lane)
 		}
 		return block, nil
+	}
+	var existingOnCold string
+	if lane != nil {
+		existingOnCold = lane.compact.peekOnColdHandoffForSession(sess.ID)
+	}
+	if strings.TrimSpace(existingOnCold) == "" {
+		existingOnCold = sess.HandoffNote
+	}
+	if strings.TrimSpace(existingOnCold) != "" {
+		handoffNote = mergeStagedOnColdHandoff(existingOnCold, rawBlockNote, carryover)
 	}
 	// Leave ActualFirstTurnContextTokens/SavedTokens/CompletedAt empty until the next
 	// session's first turn reports real token usage (block.TokenAfter only measures the
@@ -2261,11 +2495,9 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 	if !ok {
 		return nil, fmt.Errorf("bot %q not found: %w", targetBotID, ErrBotNotFound)
 	}
-	timing := strings.ToLower(strings.TrimSpace(in.Timing))
-	switch timing {
-	case "":
-		timing = "after_turn"
-	case "on_cold", "after_turn", "now":
+	rawTiming := strings.ToLower(strings.TrimSpace(in.Timing))
+	switch rawTiming {
+	case "", "auto", "on_cold", "after_turn", "now":
 	default:
 		return nil, fmt.Errorf("invalid timing %q: must be 'on_cold', 'after_turn', or 'now'", in.Timing)
 	}
@@ -2329,6 +2561,23 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 	}
 
 	gate := h.EvaluateCompactionGate(bot.ID, bot.Harness, sess, *sc)
+	autoTiming, watermarkZone, fillPct := resolveDefaultCheckpointTiming(gate)
+	timing := rawTiming
+	timingSource := "explicit"
+	switch rawTiming {
+	case "":
+		if in.Defer {
+			timing = "after_turn"
+			timingSource = "legacy_defer"
+		} else {
+			timing = autoTiming
+			timingSource = "auto_watermark"
+		}
+	case "auto":
+		timing = autoTiming
+		timingSource = "auto_watermark"
+	}
+
 	parsed := parsedCompactionSummary{
 		Topic:              topic,
 		Goal:               goal,
@@ -2344,30 +2593,39 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 		return nil, err
 	}
 	carryover := h.buildUnclosedDeliverablesCarryover(context.Background(), bot)
-	handoffNote := appendCarryoverToHandoffNote(formatCompactionHandoffNote(block), carryover)
+	rawBlockNote := formatCompactionHandoffNote(block)
+
+	baseResult := CheckpointSessionResult{
+		Block:                 block,
+		EffectiveTiming:       timing,
+		TimingSource:          timingSource,
+		WatermarkZone:         watermarkZone,
+		ContextTokens:         gate.ContextTokens,
+		EffectiveBudgetTokens: gate.EffectiveBudgetTokens,
+		ContextFillPct:        fillPct,
+		HotThresholdTokens:    gate.HotCompactTokens,
+		Carryover:             carryover,
+	}
 
 	if timing == "on_cold" {
-		lane.compact.setOnColdHandoffForSession(sess.ID, handoffNote)
+		mergedHandoff := lane.compact.mergeOnColdHandoffForSession(sess.ID, sess.HandoffNote, rawBlockNote, carryover)
 		if lane.busy.Load() {
 			lane.compact.setPendingFinalizeBlock(sess.ID, block.ID)
 		}
-		_ = h.store.SetActiveSessionHandoffNote(sess.ID, handoffNote)
-		return &CheckpointSessionResult{
-			Block:     block,
-			Deferred:  false,
-			Rotated:   false,
-			Carryover: carryover,
-		}, nil
+		_ = h.store.SetActiveSessionHandoffNote(sess.ID, mergedHandoff)
+		return &baseResult, nil
 	}
+
+	existingOnCold := lane.compact.peekOnColdHandoffForSession(sess.ID)
+	if strings.TrimSpace(existingOnCold) == "" {
+		existingOnCold = sess.HandoffNote
+	}
+	handoffNote := mergeStagedOnColdHandoff(existingOnCold, rawBlockNote, carryover)
 
 	if timing == "after_turn" && lane.busy.Load() {
 		lane.compact.setPendingRotateWithBlock(handoffNote, "compacted", gate.ContextTokens, sess.ID, block.ID)
-		return &CheckpointSessionResult{
-			Block:     block,
-			Deferred:  true,
-			Rotated:   false,
-			Carryover: carryover,
-		}, nil
+		baseResult.Deferred = true
+		return &baseResult, nil
 	}
 
 	prev, existed, err := h.store.ArchiveActive(targetBotID, "compacted", "", handoffNote)
@@ -2399,12 +2657,8 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 	h.InvalidateBotStatusCache(targetBotID)
 	h.emitStatus(lane)
 
-	return &CheckpointSessionResult{
-		Block:     block,
-		Deferred:  false,
-		Rotated:   existed,
-		Carryover: carryover,
-	}, nil
+	baseResult.Rotated = existed
+	return &baseResult, nil
 }
 
 // GetContextStatus returns the current compaction gate evaluation, token metrics, and active compaction blocks for targetBotID.

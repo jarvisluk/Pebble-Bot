@@ -53,8 +53,6 @@ func (c *Client) CheckpointSession(ctx context.Context, req CheckpointSessionReq
 	}
 	if req.Defer != nil {
 		payload["defer"] = *req.Defer
-	} else if strings.TrimSpace(req.Timing) == "" {
-		payload["defer"] = true
 	}
 	zzIf(len(req.ConfirmedDecisions) > 0, func() { payload["confirmedDecisions"] = req.ConfirmedDecisions })
 	zzIf(len(req.KeyFiles) > 0, func() { payload["keyFiles"] = req.KeyFiles })
