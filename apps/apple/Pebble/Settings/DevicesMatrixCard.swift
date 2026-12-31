@@ -1,11 +1,23 @@
 import SwiftUI; import UniformTypeIdentifiers
 struct DevicesMatrixCard: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Binding var saved: String; @Binding var error: String; @Binding var confirm: ConfirmItem?; var onPeersUpdated: (([MeshPeerItem]) -> Void)? = nil; var onManageHarnesses: ((String) -> Void)? = nil; var onSelectHost: ((String) -> Void)? = nil; var onMeshLeft: (() -> Void)? = nil
+    private enum ActiveSheet: Identifiable {
+        case peer(MeshPeerItem)
+        case conflicts
+        case join
+        var id: String {
+            switch self {
+            case let .peer(item): return "peer:\(item.id)"
+            case .conflicts: return "conflicts"
+            case .join: return "join"
+            }
+        }
+    }
     @State private var status: ClusterStatus?
     @State private var conflicts: [SyncConflictDetail] = []
-    @State private var selectedPeer: MeshPeerItem?
+    @State private var activeSheet: ActiveSheet?
     @State private var peerRemoveError = ""
-    @State private var showConflictsSheet = false; @State private var showJoinSheet = false; @State private var busy = false; @State private var feedbackSeq = 0
+    @State private var busy = false; @State private var feedbackSeq = 0
     @State private var autoOrderOverride: [MeshPeerItem]?
     @State private var draggedPeerId: String?
     @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 7
@@ -26,7 +38,7 @@ struct DevicesMatrixCard: View {
                     Spacer()
                     Button(hub.t("clusterJoinBtn")) {
                         feedbackSeq += 1
-                        showJoinSheet = true
+                        activeSheet = .join
                     }.buttonStyle(.bordered)
                     .controlSize(platformControlSize)
                     .disabled(busy)
@@ -46,71 +58,75 @@ struct DevicesMatrixCard: View {
         .onChange(of: router.pendingDeviceDetailId) { _, _ in
             consumePendingDeviceDetailIfNeeded()
         }
-        .sheet(item: $selectedPeer) { peer in
-            let currentPeers = status.map { resolvedPeers(from: $0) } ?? []; let autoPeers = resolvedAutoPeers(from: currentPeers); let livePeer = currentPeers.first { $0.id == peer.id } ?? peer; let selfPeer = currentPeers.first { $0.isSelf }; let selfVer = status?.version ?? selfPeer?.version ?? ""; let selfCanUpdate = selfPeer?.selfBundleSupported ?? false; let onlineExecHosts = DeviceGatesPolicy.countOnlineExecutableHosts(currentPeers)
-            PeerDetailSheet(
-                peer: livePeer,
-                autoIndex: autoPeers.firstIndex { $0.id == livePeer.id } ?? -1,
-                autoTotal: autoPeers.count,
-                onlineExecutableHostCount: onlineExecHosts,
-                selfVersion: selfVer,
-                selfCanUpdate: selfCanUpdate,
-                minPeerVersion: status?.minPeerVersion,
-                minNodeVersion: status?.minNodeVersion,
-                busy: busy,
-                actionError: peerRemoveError,
-                onClose: {
-                    peerRemoveError = ""
-                    selectedPeer = nil
-                },
-                onMoveAutoPeer: { id, delta in
-                    feedbackSeq += 1
-                    Task { await moveAutoPeer(id, delta: delta) }
-                },
-                onChangeScheduleMode: { id, mode in
-                    feedbackSeq += 1
-                    Task { await changeScheduleMode(id, mode: mode) }
-                },
-                onOpenDesktopTarget: { target in router.openDesktop(target) },
-                onManageHarnesses: onManageHarnesses,
-                onPullUpdate: { targetPeer in
-                    feedbackSeq += 1
-                    Task { await pullUpdateFromPeer(targetPeer) }
-                },
-                onRemovePeer: { targetPeer in
-                    feedbackSeq += 1
-                    Task { await authenticateAndRemovePeer(targetPeer) }
-                },
-                onWorkspacesChanged: {
-                    Task { await refresh() }
-                },
-                onGatesChanged: {
-                    Task {
-                        saved = hub.t("settingsSaved")
-                        await refresh()
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case let .peer(peer):
+                let currentPeers = status.map { resolvedPeers(from: $0) } ?? []; let autoPeers = resolvedAutoPeers(from: currentPeers); let livePeer = currentPeers.first { $0.id == peer.id } ?? peer; let selfPeer = currentPeers.first { $0.isSelf }; let selfVer = status?.version ?? selfPeer?.version ?? ""; let selfCanUpdate = selfPeer?.selfBundleSupported ?? false; let onlineExecHosts = DeviceGatesPolicy.countOnlineExecutableHosts(currentPeers)
+                PeerDetailSheet(
+                    peer: livePeer,
+                    autoIndex: autoPeers.firstIndex { $0.id == livePeer.id } ?? -1,
+                    autoTotal: autoPeers.count,
+                    onlineExecutableHostCount: onlineExecHosts,
+                    selfVersion: selfVer,
+                    selfCanUpdate: selfCanUpdate,
+                    minPeerVersion: status?.minPeerVersion,
+                    minNodeVersion: status?.minNodeVersion,
+                    busy: busy,
+                    actionError: peerRemoveError,
+                    onClose: {
+                        peerRemoveError = ""
+                        activeSheet = nil
+                    },
+                    onMoveAutoPeer: { id, delta in
+                        feedbackSeq += 1
+                        Task { await moveAutoPeer(id, delta: delta) }
+                    },
+                    onChangeScheduleMode: { id, mode in
+                        feedbackSeq += 1
+                        Task { await changeScheduleMode(id, mode: mode) }
+                    },
+                    onOpenDesktopTarget: { target in router.openDesktop(target) },
+                    onManageHarnesses: onManageHarnesses,
+                    onPullUpdate: { targetPeer in
+                        feedbackSeq += 1
+                        Task { await pullUpdateFromPeer(targetPeer) }
+                    },
+                    onRemovePeer: { targetPeer in
+                        feedbackSeq += 1
+                        Task { await authenticateAndRemovePeer(targetPeer) }
+                    },
+                    onWorkspacesChanged: {
+                        Task { await refresh() }
+                    },
+                    onGatesChanged: {
+                        Task {
+                            saved = hub.t("settingsSaved")
+                            await refresh()
+                        }
                     }
-                }
-            )
-            .hubSheetFrame(width: 520, height: 620)
-        }
-        .sheet(isPresented: $showConflictsSheet) { conflictsSheet }
-        .sheet(isPresented: $showJoinSheet) {
-            ClusterJoinSheet(
-                onJoined: { toastMsg in
-                    showJoinSheet = false
-                    saved = toastMsg
-                    Task { await refresh(); try? await hub.refreshBots(); if hub.projectsSupported { _ = try? await hub.refreshProjects(quiet: true) }; _ = try? await hub.refreshNodes() }
-                },
-                onClose: { showJoinSheet = false }
-            )
-            .hubSheetFrame(width: 540, height: 620)
+                )
+                .hubSheetFrame(width: 520, height: 620)
+            case .conflicts:
+                conflictsSheet
+                    .hubSheetFrame(width: 480, height: 520)
+            case .join:
+                ClusterJoinSheet(
+                    onJoined: { toastMsg in
+                        activeSheet = nil
+                        saved = toastMsg
+                        Task { await refresh(); try? await hub.refreshBots(); if hub.projectsSupported { _ = try? await hub.refreshProjects(quiet: true) }; _ = try? await hub.refreshNodes() }
+                    },
+                    onClose: { activeSheet = nil }
+                )
+                .hubSheetFrame(width: 540, height: 620)
+            }
         }.sensoryFeedback(.selection, trigger: feedbackSeq)
     }
     @ViewBuilder private func headerRow(_ st: ClusterStatus) -> some View {
         FlowLayout(spacing: 8) {
             Button(hub.t("clusterJoinBtn")) {
                 feedbackSeq += 1
-                showJoinSheet = true
+                activeSheet = .join
             }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: busy)
             .controlSize(platformControlSize)
             .disabled(busy)
@@ -163,7 +179,7 @@ struct DevicesMatrixCard: View {
                             Text(hub.t("devicesConflictBanner", ["n": "\(unresolvedCount)"])).font(AppFont.font(.secondary)).foregroundStyle(p.text).lineLimit(3)
                         }
                     } actions: {
-                        Button(hub.t("devicesViewConflict")) { showConflictsSheet = true }.buttonStyle(.bordered)
+                        Button(hub.t("devicesViewConflict")) { activeSheet = .conflicts }.buttonStyle(.bordered)
                         .controlSize(platformControlSize)
                     }
                 }
@@ -182,7 +198,7 @@ struct DevicesMatrixCard: View {
     }
     private func autoPeerRow(_ st: ClusterStatus, peer: MeshPeerItem, rank: Int, total: Int) -> some View {
         let isDragging = draggedPeerId == peer.id
-        return HStack(spacing: 8) { Image(systemName: "line.3.horizontal").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).frame(width: 24, height: 28).accessibilityHidden(true); Text("#\(rank)").font(AppFont.font(.caption, weight: .medium, design: .monospaced)).foregroundStyle(peer.online ? p.text2 : p.mute).frame(minWidth: 22, alignment: .center); Button { feedbackSeq += 1; if let onSelectHost, peer.scheduleMode != "client_only" { onSelectHost(peer.id) } else { selectedPeer = peer } } label: { peerRowContent(st, peer: peer) }.buttonStyle(HubListRowButtonStyle(selected: false, cornerRadius: 12)) }.opacity(isDragging ? 0.5 : 1.0)
+        return HStack(spacing: 8) { Image(systemName: "line.3.horizontal").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).frame(width: 24, height: 28).accessibilityHidden(true); Text("#\(rank)").font(AppFont.font(.caption, weight: .medium, design: .monospaced)).foregroundStyle(peer.online ? p.text2 : p.mute).frame(minWidth: 22, alignment: .center); Button { feedbackSeq += 1; if let onSelectHost, peer.scheduleMode != "client_only" { onSelectHost(peer.id) } else { activeSheet = .peer(peer) } } label: { peerRowContent(st, peer: peer) }.buttonStyle(HubListRowButtonStyle(selected: false, cornerRadius: 12)) }.opacity(isDragging ? 0.5 : 1.0)
         .onDrag { draggedPeerId = peer.id; if autoOrderOverride == nil { autoOrderOverride = resolvedAutoPeers(from: resolvedPeers(from: st)) }; return NSItemProvider(object: peer.id as NSString) }.onDrop(of: [UTType.text], delegate: MeshPeerDropDelegate(targetId: peer.id, draggedPeerId: $draggedPeerId, autoOrderOverride: $autoOrderOverride, onCommit: { Task { await commitAutoOrderOverride() } })).accessibilityAction(named: Text(hub.t("meshMoveUp"))) { if rank > 1 { Task { await moveAutoPeer(peer.id, delta: -1) } } }.accessibilityAction(named: Text(hub.t("meshMoveDown"))) { if rank < total { Task { await moveAutoPeer(peer.id, delta: 1) } } }
     }
     @ViewBuilder private func onDemandGroup(_ st: ClusterStatus, onDemandPeers: [MeshPeerItem]) -> some View {
@@ -196,7 +212,7 @@ struct DevicesMatrixCard: View {
                             if let onSelectHost, peer.scheduleMode != "client_only" {
                                 onSelectHost(peer.id)
                             } else {
-                                selectedPeer = peer
+                                activeSheet = .peer(peer)
                             }
                         } label: { peerRowContent(st, peer: peer) }.buttonStyle(HubListRowButtonStyle(selected: false, cornerRadius: 12))
                         Button(hub.t("meshMoveToAuto")) {
@@ -219,7 +235,7 @@ struct DevicesMatrixCard: View {
                 ForEach(clientOnlyPeers) { peer in
                     Button {
                         feedbackSeq += 1
-                        selectedPeer = peer
+                        activeSheet = .peer(peer)
                     } label: { StatusIndicator(text: "\(peer.name) · \(hub.t("meshScheduleClientOnly"))", color: peer.online ? p.sageInk : p.mute) }.buttonStyle(.borderless)
                 }
                 ForEach(st.mobileClients) { m in Text(m.name).font(AppFont.font(.caption)).foregroundStyle(p.text2) }
@@ -231,7 +247,7 @@ struct DevicesMatrixCard: View {
         }
     }
     private var conflictsSheet: some View {
-        HubSheetScaffold(title: hub.t("devicesConflictTitle"), onClose: { showConflictsSheet = false }) {
+        HubSheetScaffold(title: hub.t("devicesConflictTitle"), onClose: { activeSheet = nil }) {
             Form {
                 ForEach(conflicts.filter { $0.status != "resolved" }) { c in
                     Section {
@@ -279,7 +295,7 @@ struct DevicesMatrixCard: View {
               let st = status else { return }
         let peers = resolvedPeers(from: st)
         if let matched = peers.first(where: { $0.id == targetId || (targetId == "local" && $0.isSelf) }) {
-            selectedPeer = matched
+            activeSheet = .peer(matched)
             router.pendingDeviceDetailId = nil
         }
     }
@@ -296,7 +312,7 @@ struct DevicesMatrixCard: View {
                 try await hub.removeClusterHost(peer.id, confirmLocalAuth: true, pinScope: .peerDetail)
             }
             peerRemoveError = ""
-            selectedPeer = nil
+            activeSheet = nil
             await refresh()
             saved = hub.t("devicesRemoved")
         } catch {

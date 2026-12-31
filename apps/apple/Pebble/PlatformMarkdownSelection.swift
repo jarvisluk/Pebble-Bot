@@ -229,8 +229,101 @@ struct HubSelectablePlainText: View {
         #endif
     }
 }
+private struct HubMessageBubblePrimaryMenuItems: View {
+    let onRetry: (() -> Void)?
+    let onSteerQueued: (() -> Void)?
+    let steerQueuedLabel: String?
+    let onReply: (() -> Void)?
+    let onForward: (() -> Void)?
+    let onStartMultiSelect: (() -> Void)?
+    let onCopy: (() -> Void)?
+    let onSelectText: (() -> Void)?
+
+    var body: some View {
+        if let onRetry { Button { onRetry() } label: { Label(L.t("msgRetrySend"), systemImage: "arrow.clockwise") } }
+        if let onSteerQueued { Button { onSteerQueued() } label: { Label(steerQueuedLabel ?? L.t("queueSteerNow"), systemImage: "arrow.up") } }
+        if let onReply { Button { onReply() } label: { Label(L.t("msgReply"), systemImage: "arrowshape.turn.up.left") } }
+        if let onForward { Button { onForward() } label: { Label(L.t("msgForward"), systemImage: "arrowshape.turn.up.right") } }
+        if let onStartMultiSelect { Button { onStartMultiSelect() } label: { Label(L.t("msgMultiSelect"), systemImage: "checkmark.circle") } }
+        if let onCopy { Button { onCopy() } label: { Label(L.t("copy"), systemImage: "doc.on.doc") } }
+        #if !os(macOS)
+        if let onSelectText { Button { onSelectText() } label: { Label(L.t("msgSelectText"), systemImage: "text.cursor") } }
+        #endif
+    }
+}
+
+private struct HubMessageBubbleTrailingMenuItems: View {
+    let onDeleteQueued: (() -> Void)?
+    let onDeleteFailed: (() -> Void)?
+    let onViewSubsession: (() -> Void)?
+    let viewSubsessionSubtitle: String?
+
+    var body: some View {
+        if let onDeleteQueued { Button(role: .destructive) { onDeleteQueued() } label: { Label(L.t("queueDelete"), systemImage: "trash") } }
+        if let onDeleteFailed { Button(role: .destructive) { onDeleteFailed() } label: { Label(L.t("msgDeleteFailed"), systemImage: "trash") } }
+        if let onViewSubsession {
+            Divider()
+            Button {
+                onViewSubsession()
+            } label: {
+                Text(L.t("msgViewSubsession"))
+                if let sub = viewSubsessionSubtitle, !sub.isEmpty {
+                    Text(sub)
+                }
+                Image(systemName: "arrow.triangle.branch")
+            }
+        }
+    }
+}
+
+private struct HubMessageBubbleContextMenuModifier: ViewModifier {
+    let onReply: (() -> Void)?
+    let onForward: (() -> Void)?
+    let onStartMultiSelect: (() -> Void)?
+    let onCopy: (() -> Void)?
+    let onSelectText: (() -> Void)?
+    let onRetry: (() -> Void)?
+    let onDeleteFailed: (() -> Void)?
+    let onSteerQueued: (() -> Void)?
+    let steerQueuedLabel: String?
+    let onDeleteQueued: (() -> Void)?
+    let onViewSubsession: (() -> Void)?
+    let viewSubsessionSubtitle: String?
+
+    private var hasAnyAction: Bool {
+        onRetry != nil || onReply != nil || onForward != nil || onStartMultiSelect != nil ||
+        onCopy != nil || onSelectText != nil || onDeleteFailed != nil ||
+        onSteerQueued != nil || onDeleteQueued != nil || onViewSubsession != nil
+    }
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if hasAnyAction {
+            content.contextMenu {
+                HubMessageBubblePrimaryMenuItems(
+                    onRetry: onRetry,
+                    onSteerQueued: onSteerQueued,
+                    steerQueuedLabel: steerQueuedLabel,
+                    onReply: onReply,
+                    onForward: onForward,
+                    onStartMultiSelect: onStartMultiSelect,
+                    onCopy: onCopy,
+                    onSelectText: onSelectText
+                )
+                HubMessageBubbleTrailingMenuItems(
+                    onDeleteQueued: onDeleteQueued,
+                    onDeleteFailed: onDeleteFailed,
+                    onViewSubsession: onViewSubsession,
+                    viewSubsessionSubtitle: viewSubsessionSubtitle
+                )
+            }
+        } else {
+            content
+        }
+    }
+}
+
 extension View {
-    @ViewBuilder func hubMessageBubbleContextMenu(
+    func hubMessageBubbleContextMenu(
         onReply: (() -> Void)?,
         onForward: (() -> Void)? = nil,
         onStartMultiSelect: (() -> Void)? = nil,
@@ -244,33 +337,20 @@ extension View {
         onViewSubsession: (() -> Void)? = nil,
         viewSubsessionSubtitle: String? = nil
     ) -> some View {
-        if onRetry != nil || onReply != nil || onForward != nil || onStartMultiSelect != nil || onCopy != nil || onSelectText != nil || onDeleteFailed != nil || onSteerQueued != nil || onDeleteQueued != nil || onViewSubsession != nil {
-            self.contextMenu {
-                if let onRetry { Button { onRetry() } label: { Label(L.t("msgRetrySend"), systemImage: "arrow.clockwise") } }
-                if let onSteerQueued { Button { onSteerQueued() } label: { Label(steerQueuedLabel ?? L.t("queueSteerNow"), systemImage: "arrow.up") } }
-                if let onReply { Button { onReply() } label: { Label(L.t("msgReply"), systemImage: "arrowshape.turn.up.left") } }
-                if let onForward { Button { onForward() } label: { Label(L.t("msgForward"), systemImage: "arrowshape.turn.up.right") } }
-                if let onStartMultiSelect { Button { onStartMultiSelect() } label: { Label(L.t("msgMultiSelect"), systemImage: "checkmark.circle") } }
-                if let onCopy { Button { onCopy() } label: { Label(L.t("copy"), systemImage: "doc.on.doc") } }
-                #if !os(macOS)
-                if let onSelectText { Button { onSelectText() } label: { Label(L.t("msgSelectText"), systemImage: "text.cursor") } }
-                #endif
-                if let onDeleteQueued { Button(role: .destructive) { onDeleteQueued() } label: { Label(L.t("queueDelete"), systemImage: "trash") } }
-                if let onDeleteFailed { Button(role: .destructive) { onDeleteFailed() } label: { Label(L.t("msgDeleteFailed"), systemImage: "trash") } }
-                if let onViewSubsession {
-                    Divider()
-                    Button {
-                        onViewSubsession()
-                    } label: {
-                        Text(L.t("msgViewSubsession"))
-                        if let sub = viewSubsessionSubtitle, !sub.isEmpty {
-                            Text(sub)
-                        }
-                        Image(systemName: "arrow.triangle.branch")
-                    }
-                }
-            }
-        } else { self }
+        modifier(HubMessageBubbleContextMenuModifier(
+            onReply: onReply,
+            onForward: onForward,
+            onStartMultiSelect: onStartMultiSelect,
+            onCopy: onCopy,
+            onSelectText: onSelectText,
+            onRetry: onRetry,
+            onDeleteFailed: onDeleteFailed,
+            onSteerQueued: onSteerQueued,
+            steerQueuedLabel: steerQueuedLabel,
+            onDeleteQueued: onDeleteQueued,
+            onViewSubsession: onViewSubsession,
+            viewSubsessionSubtitle: viewSubsessionSubtitle
+        ))
     }
 }
 struct HubFreeSelectTextView: View {

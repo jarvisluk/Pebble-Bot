@@ -381,15 +381,44 @@ extension HubStore {
     }
 
     private func seedMediaCacheForOutbox(media: MessageMedia, data: Data, previewImage: PlatformImage? = nil) {
-        let paths = [media.url, media.thumbURL(320), media.thumbURL(480)]
-        let decodedImage: PlatformImage? = media.isImage ? (previewImage ?? decodePlatformImageSync(from: data, maxPixelSize: 1024)) : nil
-        for path in paths where !path.isEmpty {
-            if let target = try? api.resolveRequestTarget(path, requireSameOrigin: true) {
-                let key = target.url.absoluteString as NSString
+        let canonicalPath = media.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !canonicalPath.isEmpty else { return }
+
+        // Seed raw bytes once under the canonical original URL so mediaCache cost is charged 1x
+        // rather than 3x across thumbnail aliases.
+        if !data.isEmpty,
+           let target = try? api.resolveRequestTarget(canonicalPath, requireSameOrigin: true) {
+            let key = target.url.absoluteString as NSString
+            if mediaCache.object(forKey: key) == nil {
                 mediaCache.setObject(data as NSData, forKey: key, cost: data.count)
             }
-            if let decodedImage {
-                AuthMediaImageCache.insert(decodedImage, forKey: "\(baseURL)|\(path)")
+        }
+
+        guard media.isImage else { return }
+
+        let cacheBaseURL = baseURL
+        let thumb320Path = media.thumbURL(320)
+        let thumb480Path = media.thumbURL(480)
+
+        // Never seed a 160px composer preview under the original `media.url` key (or large thumb key);
+        // restrict it strictly to the small thumbnail key when distinct from `media.url`.
+        if let previewImage, !thumb320Path.isEmpty, thumb320Path != canonicalPath {
+            let smallKey = "\(cacheBaseURL)|\(thumb320Path)"
+            if AuthMediaImageCache.image(forKey: smallKey) == nil {
+                AuthMediaImageCache.insert(previewImage, forKey: smallKey)
+            }
+        }
+
+        guard !data.isEmpty, !thumb480Path.isEmpty, thumb480Path != canonicalPath else { return }
+        let thumb480Key = "\(cacheBaseURL)|\(thumb480Path)"
+        guard AuthMediaImageCache.image(forKey: thumb480Key) == nil else { return }
+
+        // Decode off @MainActor so sending photos never blocks main-thread UI interaction.
+        Task(priority: .utility) { @MainActor [weak self] in
+            guard let decoded = await decodePlatformImage(from: data, maxPixelSize: 480) else { return }
+            guard let self, self.baseURL == cacheBaseURL else { return }
+            if AuthMediaImageCache.image(forKey: thumb480Key) == nil {
+                AuthMediaImageCache.insert(decoded, forKey: thumb480Key)
             }
         }
     }

@@ -1,15 +1,13 @@
 import SwiftUI; import UniformTypeIdentifiers
 struct ChatComposerView: View {
-    private struct ModelLoadTaskKey: Equatable { let harness: String; let rawModel: String }
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact
-    @ScaledMetric(relativeTo: .subheadline) private var fileChipMaxWidth: CGFloat = 180
     var botId: String; var name: String; var isBusy: Bool; var inDesktopSidebar: Bool; var pal: BotPalette; var commands: [SlashCommandItem]; var pendingDrop: (seq: Int, urls: [URL])?
     @Binding var sendErr: String
     @Binding var replyTo: MessageReplyTo?
     var runtimeOverride: ChatRuntimeOverride? = nil; var draftKeyOverride: String? = nil; var placeholderOverride: String? = nil; var openSettingsTrigger: Int = 0; var supportsSteerOverride: Bool? = nil; var queuedCountOverride: Int? = nil; var queueHeldOverride: Bool? = nil; var queuedItemsOverride: [QueuedItem]? = nil; var wakeupTargetKind: String = "bot"; var wakeupTargetId: String? = nil; var contextTokensOverride: Int? = nil; var contextWindowTokensOverride: Int? = nil; var onCustomCompact: (() async throws -> Void)? = nil; var allowRotate: Bool = true; var onCustomSend: ((String, [String], String?) async throws -> Void)? = nil; var onCustomSendAttachments: ((String, [PendingAttachment], String?) -> Void)? = nil; var onCustomStop: (() async throws -> Void)? = nil; var onCustomResumeQueue: (() async throws -> Void)? = nil; var onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil; var onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil; var onWillSend: (() -> Void)? = nil; @State private var input = ""; @State private var hydratedDraftKey = ""; @State private var sending = false
     @State private var mentions: [MentionCandidate] = []
     @State private var mentionTask: Task<Void, Never>?
-    @State private var acDismissed = false; @State private var previewingPendingAttachment: PendingAttachment? = nil; @State private var showChatSettings = false; @State private var showWakeupSheet = false; @State private var composerDropTargeted = false; @State private var focusRequestSeq = 0; @State private var pendingCursorOffset: Int? = nil; @State private var sendFeedbackSeq = 0; @State private var stopFeedbackSeq = 0; @State private var stopGuardActive = false
+    @State private var acDismissed = false; @State private var activeSheet: ComposerSheetRoute? = nil; @State private var showChatSettings = false; @State private var composerDropTargeted = false; @State private var focusRequestSeq = 0; @State private var pendingCursorOffset: Int? = nil; @State private var sendFeedbackSeq = 0; @State private var stopFeedbackSeq = 0; @State private var stopGuardActive = false
     @State private var stopGuardTask: Task<Void, Never>?
     @State private var draftSyncTask: Task<Void, Never>?
     @State private var commandModifierHeld = false
@@ -151,192 +149,56 @@ struct ChatComposerView: View {
     private var activeMentionRange: (range: Range<String.Index>, query: String)? {
         activeMentionRange(slashQuery: slashQuery)
     }
+    private var resolvedAutocompleteMode: ComposerAutocompleteMode? {
+        let currentSlashQuery = slashQuery
+        let matchedCommands = filteredCommands(for: currentSlashQuery)
+        if currentSlashQuery != nil && !matchedCommands.isEmpty {
+            return .slash(Array(matchedCommands.prefix(12)))
+        }
+        if let mRange = activeMentionRange(slashQuery: currentSlashQuery), !mentions.isEmpty {
+            return .mention(mRange.range, Array(mentions.prefix(12)))
+        }
+        return nil
+    }
     var body: some View {
-        let uploadSnapshots = pendingAttachments.map(attachmentUploadSnapshot); let hasBlockingLoad = HubComposerAttachmentUploadGate.hasBlockingLoad(uploadSnapshots); let sendableCount = HubComposerAttachmentUploadGate.sendableAttachmentCount(uploadSnapshots); let hasText = hasNonWhitespaceInput; let activePendingForward = pendingForward; let hasContent = hasText || sendableCount > 0 || activePendingForward != nil; let currentSlashQuery = slashQuery; let matchedCommands = filteredCommands(for: currentSlashQuery); let currentMentionRange = activeMentionRange(slashQuery: currentSlashQuery); let showSlashAC = currentSlashQuery != nil && !matchedCommands.isEmpty; let showMentionAC = currentMentionRange != nil && !mentions.isEmpty
+        let uploadSnapshots = pendingAttachments.map(attachmentUploadSnapshot)
+        let hasBlockingLoad = HubComposerAttachmentUploadGate.hasBlockingLoad(uploadSnapshots)
+        let sendableCount = HubComposerAttachmentUploadGate.sendableAttachmentCount(uploadSnapshots)
+        let activePendingForward = pendingForward
+        let hasContent = hasNonWhitespaceInput || sendableCount > 0 || activePendingForward != nil
+        let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)
+
         VStack(spacing: 8) {
-            if showSlashAC || showMentionAC {
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        if showSlashAC {
-                            ForEach(matchedCommands.prefix(12)) { cmd in
-                                Button {
-                                    let immediate: Set<String> = ["status", "bots", "reset", "new", "compact", "clear", "cost", "context"]; acDismissed = true; input = (immediate.contains(cmd.name) && (cmd.argumentHint ?? "").isEmpty) ? "/\(cmd.name)" : "/\(cmd.name) "
-                                    focusRequestSeq += 1
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text("/\(cmd.name)" + ((cmd.argumentHint ?? "").isEmpty ? "" : " \(cmd.argumentHint!)")).font(AppFont.font(.body, weight: .medium, design: .monospaced)).foregroundStyle(p.text)
-                                            if let d = cmd.description, !d.isEmpty { Text(d).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1) }
-                                        }
-                                        Spacer()
-                                        Text(sourceLabel(cmd.source)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2).fixedSize().padding(.horizontal, 8).padding(.vertical, 3).background(p.s1, in: Capsule())
-                                    }.padding(.horizontal, 12).padding(.vertical, 6).frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
-                                }.buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
-                            }
-                        } else if let mRange = currentMentionRange {
-                            let visibleMentions = Array(mentions.prefix(12))
-                            let collabMentions = visibleMentions.filter { $0.kind != "file" }
-                            let fileMentions = visibleMentions.filter { $0.kind == "file" }
-                            if !collabMentions.isEmpty {
-                                Text(hub.t("mentionGroupCollab"))
-                                    .font(AppFont.font(.caption, weight: .semibold))
-                                    .foregroundStyle(p.mute)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 2)
-                                ForEach(collabMentions) { item in
-                                    Button {
-                                        acDismissed = true
-                                        input.replaceSubrange(mRange.range, with: "@\(item.value) ")
-                                        focusRequestSeq += 1
-                                    } label: {
-                                        HStack(spacing: 10) {
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text("@\(item.value)").font(AppFont.font(.body, weight: .medium, design: .monospaced)).foregroundStyle(p.text).lineLimit(1)
-                                                if let d = item.description, !d.isEmpty, d != item.value { Text(d).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1) }
-                                            }
-                                            Spacer()
-                                            Text("\(mentionLabel(item.kind)) · \(hub.t("mentionActionCollab"))").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2).fixedSize().padding(.horizontal, 8).padding(.vertical, 3).background(p.s1, in: Capsule())
-                                        }.padding(.horizontal, 12).padding(.vertical, 6).frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
-                                    }.buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
-                                }
-                            }
-                            if !fileMentions.isEmpty {
-                                if !collabMentions.isEmpty {
-                                    Divider().padding(.horizontal, 10).padding(.vertical, 4)
-                                }
-                                Text(hub.t("mentionGroupFiles"))
-                                    .font(AppFont.font(.caption, weight: .semibold))
-                                    .foregroundStyle(p.mute)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 2)
-                                ForEach(fileMentions) { item in
-                                    Button {
-                                        acDismissed = true
-                                        input.replaceSubrange(mRange.range, with: "@\(item.value) ")
-                                        focusRequestSeq += 1
-                                    } label: {
-                                        HStack(spacing: 10) {
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(item.value).font(AppFont.font(.body, weight: .medium, design: .monospaced)).foregroundStyle(p.text).lineLimit(1)
-                                                if let d = item.description, !d.isEmpty, d != item.value { Text(d).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1) }
-                                            }
-                                            Spacer()
-                                            Text(hub.t("mentionActionFile")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2).fixedSize().padding(.horizontal, 8).padding(.vertical, 3).background(p.s1, in: Capsule())
-                                        }.padding(.horizontal, 12).padding(.vertical, 6).frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
-                                    }.buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
-                                }
-                            }
-                        }
-                    }.padding(6)
-                }.frame(maxHeight: 220).background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(p.card).shadow(color: .black.opacity(0.12), radius: 12, y: 4)).overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(p.s2, lineWidth: 1)).transition(.opacity)
+            if let autocompleteMode = resolvedAutocompleteMode {
+                ComposerAutocompleteOverlay(
+                    mode: autocompleteMode,
+                    onSelectCommand: { selectSlashCommand($0) },
+                    onSelectMention: { item, range in selectMention(item, in: range) }
+                )
+                .transition(.opacity)
             }
             if !pendingAttachments.isEmpty {
-                let imageIds = pendingAttachments.filter(\.isImage).map(\.id)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(pendingAttachments) { att in
-                            let imgIdx = att.isImage ? ((imageIds.firstIndex(of: att.id) ?? -1) + 1) : 0
-                            ZStack(alignment: .topTrailing) {
-                                Group {
-                                    if att.isImage {
-                                        ZStack(alignment: .bottomLeading) {
-                                            Button {
-                                                openStagedImageGallery(selectedId: att.id)
-                                            } label: {
-                                                Group {
-                                                    if let img = att.previewImage { Image(platform: img).resizable().scaledToFill() } else { p.s1 }
-                                                }.frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                            }
-                                            .buttonStyle(.plain)
-                                            .disabled(att.previewImage == nil && att.uploadData == nil && att.imageData == nil && (att.media?.url.isEmpty ?? true))
-                                            .accessibilityLabel(att.name)
-                                            .accessibilityHint(hub.t("imgPreviewTitle"))
-                                            .help(hub.t("imgPreviewTitle"))
-                                            .overlay {
-                                                if att.uploading {
-                                                    ZStack {
-                                                        Color.black.opacity(0.45)
-                                                        if let pct = att.progress, pct > 0, pct < 100 { Text("\(Int(pct))%").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(Color.white).padding(.horizontal, 4).padding(.vertical, 2).background(Color.black.opacity(0.64), in: RoundedRectangle(cornerRadius: 5, style: .continuous)) } else {
-                                                            ProgressView().controlSize(platformInlineProgressControlSize).tint(.white)
-                                                        }
-                                                    }.clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous)).allowsHitTesting(false)
-                                                } else if att.error != nil, att.uploadData != nil {
-                                                    Button { retryUpload(att.id) } label: { Image(systemName: "arrow.clockwise.circle.fill").font(AppFont.font(.cardTitle)).foregroundStyle(p.danger, p.card).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Circle()) }
-                                                    .buttonStyle(.plain)
-                                                    .accessibilityLabel(hub.t("retryUpload")).help(hub.t("retryUpload"))
-                                                } else if att.error != nil { Image(systemName: "exclamationmark.triangle.fill").font(AppFont.font(.secondary)).foregroundStyle(p.danger).accessibilityHidden(true).allowsHitTesting(false) }
-                                            }
-                                            if imgIdx > 0 {
-                                                Text("#\(imgIdx)").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(Color.white).padding(.horizontal, 4).padding(.vertical, 1).background(Color.black.opacity(0.64), in: RoundedRectangle(cornerRadius: 5, style: .continuous)).padding(3).allowsHitTesting(false)
-                                            }
-                                        }
-                                    } else {
-                                        let isPreviewableText = att.isPreviewableTextAttachment && (att.pastedText != nil || att.uploadData != nil)
-                                        let chipMeta = compactAttachmentMeta(for: att)
-                                        let docIcon = att.error != nil ? "exclamationmark.triangle.fill" : (att.isMarkdownAttachment ? "doc.richtext" : (isPreviewableText ? "doc.text" : "doc"))
-                                        HStack(spacing: 6) {
-                                            if isPreviewableText {
-                                                Button {
-                                                    previewingPendingAttachment = att
-                                                } label: {
-                                                    HStack(spacing: 6) {
-                                                        Image(systemName: docIcon).font(AppFont.font(.secondary)).foregroundStyle(att.error != nil ? p.danger : p.text2).accessibilityHidden(true)
-                                                        VStack(alignment: .leading, spacing: 1) {
-                                                            Text(att.name).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).lineLimit(1).truncationMode(.middle)
-                                                            if let chipMeta {
-                                                                Text(chipMeta).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1)
-                                                            }
-                                                        }
-                                                    }
-                                                    .contentShape(Rectangle())
-                                                }
-                                                .buttonStyle(.plain)
-                                                .accessibilityLabel(att.name)
-                                                .accessibilityValue(att.error ?? (chipMeta ?? ""))
-                                                .accessibilityHint(hub.t("attachmentPreview"))
-                                                .help(hub.t("attachmentPreview"))
-                                            } else {
-                                                Image(systemName: docIcon).font(AppFont.font(.secondary)).foregroundStyle(att.error != nil ? p.danger : p.text2).accessibilityHidden(true)
-                                                Text(att.name).font(AppFont.font(.secondary)).foregroundStyle(p.text).lineLimit(1)
-                                            }
-                                            if att.uploading {
-                                                if let pct = att.progress, pct > 0, pct < 100 { Text("\(Int(pct))%").font(AppFont.font(.caption)).foregroundStyle(p.text2).monospacedDigit() } else {
-                                                    ProgressView().controlSize(platformInlineProgressControlSize)
-                                                }
-                                            } else if att.error != nil, att.uploadData != nil {
-                                                Button { retryUpload(att.id) } label: { Image(systemName: "arrow.clockwise").font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.danger).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Circle()) }
-                                                .buttonStyle(.plain)
-                                                .padding(platformIsTouch ? -10 : -4).accessibilityLabel(hub.t("retryUpload")).help(hub.t("retryUpload"))
-                                            }
-                                        }.padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: platformMinHitTarget).frame(maxWidth: min(fileChipMaxWidth + 40, 260)).background(p.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    }
-                                }.overlay(RoundedRectangle(cornerRadius: 12, style: .continuous) .stroke(att.error != nil ? p.danger : p.s2, lineWidth: 1))
-                                Button { removePendingAttachment(att.id, imgIdx: imgIdx) } label: { Image(systemName: "xmark.circle.fill").font(AppFont.font(.cardTitle)).foregroundStyle(p.text, p.card).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Circle()) }
-                                .buttonStyle(.plain)
-                                .padding(platformIsTouch ? -10 : -4).offset(x: 6, y: -6).accessibilityLabel(hub.t("removeBtn")).help(hub.t("removeBtn"))
-                            }.padding(.top, 10).padding(.trailing, 10)
-                        }
-                    }
-                }.transition(.opacity)
+                ComposerPendingAttachmentsBar(
+                    attachments: pendingAttachments,
+                    onOpenImageGallery: { openStagedImageGallery(selectedId: $0) },
+                    onPreviewTextAttachment: { activeSheet = .attachmentPreview($0) },
+                    onRetryUpload: { retryUpload($0) },
+                    onRemoveAttachment: { id, imgIdx in removePendingAttachment(id, imgIdx: imgIdx) }
+                )
+                .transition(.opacity)
             }
-            if let fwd = activePendingForward {
-                ComposerForwardPreviewBar(
-                    forward: fwd,
-                    accentColor: pal.ink,
-                    onCancel: {
-                        withAnimation(.easeOut(duration: 0.14)) { clearPendingForward() }
-                    }
-                ).transition(.opacity)
-            } else if let reply = replyTo {
-                ComposerReplyPreviewBar(
-                    reply: reply,
-                    botName: name,
-                    accentColor: pal.ink,
-                    onCancel: {
-                        withAnimation(.easeOut(duration: 0.14)) { replyTo = nil }
-                    }
-                ).transition(.opacity)
-            }
+            ComposerReferencePreviewSlot(
+                pendingForward: activePendingForward,
+                replyTo: replyTo,
+                botName: name,
+                accentColor: pal.ink,
+                onCancelForward: {
+                    withAnimation(.easeOut(duration: 0.14)) { clearPendingForward() }
+                },
+                onCancelReply: {
+                    withAnimation(.easeOut(duration: 0.14)) { replyTo = nil }
+                }
+            )
             ComposerVoiceOverlaySlot(
                 voiceController: voiceController,
                 accent: pal.accent,
@@ -347,143 +209,214 @@ struct ChatComposerView: View {
                 onDone: { Task { await commitVoiceDictation() } }
             )
             if showBgModelHint {
-                HStack(alignment: .center, spacing: 8) {
-                    Text(hub.t("composerPredictionComposerHint"))
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.text2)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    Button(hub.t("bgModelOpenModelsSettings")) {
-                        router.modelsSubTab = .routing
-                        router.openSettingsTab(.models, compact: compact)
+                ComposerBgModelHintBanner(onDismiss: { bgModelHintDismissed = true })
+                    .transition(.opacity)
+            }
+            composerInputCard(hasContent: hasContent, hasUploading: hasBlockingLoad)
+        }
+        .frame(maxWidth: ChatThreadMetrics.maxContentWidth)
+        .padding(EdgeInsets(
+            top: inDesktopSidebar ? 8 : 6,
+            leading: hPad,
+            bottom: inDesktopSidebar ? 10 : 8,
+            trailing: hPad
+        ))
+        .frame(maxWidth: .infinity)
+        .modifier(ComposerInteractionModifier(
+            sendFeedbackSeq: sendFeedbackSeq,
+            stopFeedbackSeq: stopFeedbackSeq,
+            voiceFeedbackSeq: voiceFeedbackSeq,
+            commandModifierHeld: $commandModifierHeld,
+            onEscape: { handleEscapeKey() }
+        ))
+        .modifier(ComposerLifecycleModifier(
+            resolvedDraftKey: resolvedDraftKey,
+            input: input,
+            replyTo: replyTo,
+            activePendingForward: activePendingForward,
+            openSettingsTrigger: openSettingsTrigger,
+            pendingDropSeq: pendingDrop?.seq,
+            showStop: showStop,
+            onHydrateDraft: { hydrateDraftForCurrentKey() },
+            onInputChanged: { handleInputChanged($0) },
+            onExternalDraftChanged: { handleExternalDraftChanged() },
+            onFocusRequested: { focusRequestSeq += 1 },
+            onOpenSettingsTriggered: {
+                acDismissed = true
+                showChatSettings = true
+            },
+            onPendingChatInsertChanged: { handlePendingChatInsert($0) },
+            onPendingDropChanged: {
+                if let urls = pendingDrop?.urls { importFileURLs(urls) }
+            },
+            onShowStopChanged: { wasStop, isNowStop in
+                handleShowStopChanged(wasStop: wasStop, isNowStop: isNowStop)
+            },
+            onDisappearCleanup: { handleDisappear() }
+        ))
+        .sheet(item: $activeSheet) { route in
+            ComposerSheetContent(
+                route: route,
+                botId: botId,
+                wakeupTargetKind: wakeupTargetKind,
+                wakeupTargetId: wakeupTargetId,
+                inputText: input,
+                pendingAttachments: pendingAttachments,
+                onRevertAttachment: { att in
+                    revertPendingAttachmentToInput(att)
+                    activeSheet = nil
+                },
+                onRemoveAttachment: { id in
+                    removePendingAttachment(id, imgIdx: 0)
+                    activeSheet = nil
+                },
+                onWakeupScheduled: {
+                    if !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        input = ""
+                        hub.setChatDraft("", for: resolvedDraftKey)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(platformControlSize)
-                    .accessibilityIdentifier("chat.composer.bgModelHintOpen")
-                    Button {
-                        bgModelHintDismissed = true
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(AppFont.font(.caption, weight: .semibold))
-                            .foregroundStyle(p.mute)
-                            .hubTouchTarget()
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(hub.t("composerPredictionHintDismiss"))
-                    .help(hub.t("composerPredictionHintDismiss"))
-                    .accessibilityIdentifier("chat.composer.bgModelHintDismiss")
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.s2, lineWidth: 1))
-                .accessibilityIdentifier("chat.composer.bgModelHint")
-                .transition(.opacity)
-            }
-            composerInputBar(hasContent: hasContent, hasUploading: hasBlockingLoad)
-        }.onChange(of: replyTo) { _, next in
-            if next != nil { focusRequestSeq += 1 }
-        }.onChange(of: activePendingForward) { _, next in
-            if next != nil { focusRequestSeq += 1 }
-        }
-        .onKeyPress(.escape) {
-            if voiceController.isBusy { Task { await voiceController.cancel() }; return .handled }
-            if pendingForward != nil { clearPendingForward(); return .handled }
-            if replyTo != nil { replyTo = nil; return .handled }
-            if !activeGhostPrediction.isEmpty { dismissGhostPrediction(); return .handled }
-            return .ignored
-        }.frame(maxWidth: ChatThreadMetrics.maxContentWidth).padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)).padding(.top, inDesktopSidebar ? 8 : 6).padding(.bottom, inDesktopSidebar ? 10 : 8).frame(maxWidth: .infinity)
-        .task(id: resolvedDraftKey) {
-            draftSyncTask?.cancel()
-            draftSyncTask = nil
-            stopGuardTask?.cancel()
-            stopGuardTask = nil; if stopGuardActive { stopGuardActive = false }; if pendingCursorOffset != nil { pendingCursorOffset = nil }; if composerDropTargeted { composerDropTargeted = false }
-            if !hydratedDraftKey.isEmpty, hydratedDraftKey != resolvedDraftKey {
-                hub.setChatDraft(input, for: hydratedDraftKey)
-                let prevSession = hub.composerSession(for: hydratedDraftKey)
-                hub.setChatDraftAttachments(prevSession.pendingAttachments, for: hydratedDraftKey)
-            }
-            let key = resolvedDraftKey; hydratedDraftKey = ""; let nextInput = hub.chatDraft(for: key); if input != nextInput { input = nextInput }
-            let session = hub.composerSession(for: key)
-            if session.pendingAttachments.isEmpty {
-                let storedAttachments = hub.chatDraftAttachments(for: key)
-                if !storedAttachments.isEmpty { session.pendingAttachments = storedAttachments }
-            }
-            hydratedDraftKey = key; reconcileRestoredPendingAttachments(); if !mentions.isEmpty { mentions = [] }; if acDismissed { acDismissed = false }
-            if supportsPendingForward && hub.chatDraftPendingForward(for: key) != nil { focusRequestSeq += 1 }
-            if showChatSettings { showChatSettings = false }
-            if previewingPendingAttachment != nil { previewingPendingAttachment = nil }
-            voiceController.prewarmIfAuthorized()
-        }.onChange(of: input) { _, next in
-            guard hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty else { return }; let key = resolvedDraftKey
-            draftSyncTask?.cancel()
-            if next.isEmpty {
-                draftSyncTask = nil
-                hub.setChatDraft("", for: key)
-            } else {
-                draftSyncTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(450))
-                    guard !Task.isCancelled, hydratedDraftKey == key else { return }; draftSyncTask = nil
-                    hub.setChatDraft(next, for: key)
-                }
-            }
-        }.onChange(of: hub.draftChannel(resolvedDraftKey).externalRevision) { _, _ in
-            guard hydratedDraftKey == resolvedDraftKey, draftSyncTask == nil else { return }; let val = hub.chatDraft(for: resolvedDraftKey)
-            if input != val { input = val }
-        }
-        .onDisappear {
-            draftSyncTask?.cancel()
-            draftSyncTask = nil
-            if hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty {
-                hub.setChatDraft(input, for: resolvedDraftKey)
-                hub.setChatDraftAttachments(pendingAttachments, for: resolvedDraftKey)
-            }
-        }.onChange(of: openSettingsTrigger) { _, n in
-            if n > 0 { acDismissed = true; showChatSettings = true }
-        }.onChange(of: hub.pendingChatInsert?.seq, initial: true) { _, seq in
-            guard onCustomSend == nil && onCustomSendAttachments == nil else { return }; guard seq != nil, let insert = hub.pendingChatInsert, !insert.text.isEmpty else { return }
-            if let targetBot = insert.botId, !targetBot.isEmpty, targetBot != botId { return }
-            let needsSpace = !input.isEmpty && !(input.last?.isWhitespace ?? false); input += (needsSpace ? " " : "") + insert.text; focusRequestSeq += 1
-            hub.consumePendingChatInsert(seq: insert.seq)
-        }.onChange(of: pendingDrop?.seq) { _, _ in
-            if let urls = pendingDrop?.urls { importFileURLs(urls) }
-        }.sensoryFeedback(.impact(weight: .light), trigger: sendFeedbackSeq).sensoryFeedback(.impact(weight: .medium), trigger: stopFeedbackSeq).hubTrackCommandModifier($commandModifierHeld).onChange(of: showStop) { wasStop, isNowStop in
-            stopGuardTask?.cancel()
-            if isNowStop && !wasStop {
-                stopGuardActive = true
-                stopGuardTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(500))
-                    if !Task.isCancelled { stopGuardActive = false }
-                }
-            } else if !isNowStop { stopGuardActive = false }
-        }
-        .onDisappear {
-            stopGuardTask?.cancel()
-            voiceHoldActive = false
-        }
-        .sensoryFeedback(.impact(weight: .medium), trigger: voiceFeedbackSeq)
-        .sheet(item: $previewingPendingAttachment) { att in
-            let liveAtt = pendingAttachments.first(where: { $0.id == att.id }) ?? att
-            TextAttachmentPreviewSheet(
-                mode: .staged(
-                    liveAtt,
-                    currentDraftLength: input.count,
-                    onRevert: {
-                        revertPendingAttachmentToInput(liveAtt)
-                        previewingPendingAttachment = nil
-                    },
-                    onRemove: {
-                        removePendingAttachment(liveAtt.id, imgIdx: 0)
-                        previewingPendingAttachment = nil
-                    }
-                )
             )
             .environment(\.palette, p)
             .environment(\.colorScheme, p.dark ? .dark : .light)
             .environment(\.hubCompact, compact)
-            .hubSheetFrame(width: 680, height: 560)
+            .hubSheetFrame(width: route.sheetWidth, height: route.sheetHeight)
         }
+    }
+    private func selectSlashCommand(_ cmd: SlashCommandItem) {
+        let immediate: Set<String> = ["status", "bots", "reset", "new", "compact", "clear", "cost", "context"]
+        acDismissed = true
+        input = (immediate.contains(cmd.name) && (cmd.argumentHint ?? "").isEmpty) ? "/\(cmd.name)" : "/\(cmd.name) "
+        focusRequestSeq += 1
+    }
+    private func selectMention(_ item: MentionCandidate, in range: Range<String.Index>) {
+        acDismissed = true
+        input.replaceSubrange(range, with: "@\(item.value) ")
+        focusRequestSeq += 1
+    }
+    private func handleEscapeKey() -> KeyPress.Result {
+        if voiceController.isBusy {
+            Task { await voiceController.cancel() }
+            return .handled
+        }
+        if pendingForward != nil {
+            clearPendingForward()
+            return .handled
+        }
+        if replyTo != nil {
+            replyTo = nil
+            return .handled
+        }
+        if !activeGhostPrediction.isEmpty {
+            dismissGhostPrediction()
+            return .handled
+        }
+        return .ignored
+    }
+    @MainActor
+    private func hydrateDraftForCurrentKey() {
+        draftSyncTask?.cancel()
+        draftSyncTask = nil
+        mentionTask?.cancel()
+        mentionTask = nil
+        stopGuardTask?.cancel()
+        stopGuardTask = nil
+        if stopGuardActive { stopGuardActive = false }
+        if pendingCursorOffset != nil { pendingCursorOffset = nil }
+        if composerDropTargeted { composerDropTargeted = false }
+        if !hydratedDraftKey.isEmpty, hydratedDraftKey != resolvedDraftKey {
+            hub.setChatDraft(input, for: hydratedDraftKey)
+            let prevSession = hub.composerSession(for: hydratedDraftKey)
+            hub.setChatDraftAttachments(prevSession.pendingAttachments, for: hydratedDraftKey)
+        }
+        let key = resolvedDraftKey
+        hydratedDraftKey = ""
+        let nextInput = hub.chatDraft(for: key)
+        if input != nextInput { input = nextInput }
+        let session = hub.composerSession(for: key)
+        if session.pendingAttachments.isEmpty {
+            let storedAttachments = hub.chatDraftAttachments(for: key)
+            if !storedAttachments.isEmpty { session.pendingAttachments = storedAttachments }
+        }
+        hydratedDraftKey = key
+        reconcileRestoredPendingAttachments()
+        if !mentions.isEmpty { mentions = [] }
+        if acDismissed { acDismissed = false }
+        if supportsPendingForward && hub.chatDraftPendingForward(for: key) != nil { focusRequestSeq += 1 }
+        if showChatSettings { showChatSettings = false }
+        if activeSheet != nil { activeSheet = nil }
+        voiceController.prewarmIfAuthorized()
+    }
+    private func handleInputChanged(_ next: String) {
+        acDismissed = false
+        mentionTask?.cancel()
+        if let m = activeMentionRange {
+            let q = m.query
+            let targetBot = botId
+            mentionTask = Task {
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                guard !Task.isCancelled else { return }
+                if let items = try? await hub.fetchMentions(targetBot, query: q) {
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run { mentions = items }
+                }
+            }
+        } else if !mentions.isEmpty {
+            mentions = []
+        }
+        guard hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty else { return }
+        let key = resolvedDraftKey
+        draftSyncTask?.cancel()
+        if next.isEmpty {
+            draftSyncTask = nil
+            hub.setChatDraft("", for: key)
+        } else {
+            draftSyncTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(450))
+                guard !Task.isCancelled, hydratedDraftKey == key else { return }
+                draftSyncTask = nil
+                hub.setChatDraft(next, for: key)
+            }
+        }
+    }
+    private func handleExternalDraftChanged() {
+        guard hydratedDraftKey == resolvedDraftKey, draftSyncTask == nil else { return }
+        let val = hub.chatDraft(for: resolvedDraftKey)
+        if input != val { input = val }
+    }
+    private func handlePendingChatInsert(_ seq: Int?) {
+        guard onCustomSend == nil && onCustomSendAttachments == nil else { return }
+        guard seq != nil, let insert = hub.pendingChatInsert, !insert.text.isEmpty else { return }
+        if let targetBot = insert.botId, !targetBot.isEmpty, targetBot != botId { return }
+        let needsSpace = !input.isEmpty && !(input.last?.isWhitespace ?? false)
+        input += (needsSpace ? " " : "") + insert.text
+        focusRequestSeq += 1
+        hub.consumePendingChatInsert(seq: insert.seq)
+    }
+    private func handleShowStopChanged(wasStop: Bool, isNowStop: Bool) {
+        stopGuardTask?.cancel()
+        if isNowStop && !wasStop {
+            stopGuardActive = true
+            stopGuardTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(500))
+                if !Task.isCancelled { stopGuardActive = false }
+            }
+        } else if !isNowStop {
+            stopGuardActive = false
+        }
+    }
+    private func handleDisappear() {
+        draftSyncTask?.cancel()
+        draftSyncTask = nil
+        mentionTask?.cancel()
+        mentionTask = nil
+        stopGuardTask?.cancel()
+        stopGuardTask = nil
+        if hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty {
+            hub.setChatDraft(input, for: resolvedDraftKey)
+            hub.setChatDraftAttachments(pendingAttachments, for: resolvedDraftKey)
+        }
+        voiceHoldActive = false
     }
     private func openStagedImageGallery(selectedId: String) {
         let fallback = hub.t("imageAltFallback")
@@ -536,347 +469,208 @@ struct ChatComposerView: View {
         guard !activeGhostPrediction.isEmpty else { return }
         hub.dismissComposerPrediction(botId)
     }
-    @ViewBuilder private func composerInputBar(hasContent: Bool, hasUploading: Bool) -> some View {
-        let effectiveHarness = effectiveHarnessId
-        let botPerm: String = {
-            if let ov = runtimeOverride {
-                return hub.clampPermissionMode(ov.permissionMode, harnessId: effectiveHarness)
-            }
-            return hub.resolveEffectiveBotPermissionMode(currentBot, harnessId: effectiveHarness)
-        }()
-        let ghost = activeGhostPrediction
-        VStack(spacing: 4) {
-            HubComposerTextView(
-                text: $input,
-                placeholder: pendingForward != nil ? hub.t("msgForwardCommentPh") : (placeholderOverride ?? hub.t("msgBotPh", ["name": name])),
-                focusTrigger: focusRequestSeq,
-                pendingCursorOffset: $pendingCursorOffset,
-                ghostPrediction: ghost,
-                ghostAcceptLabel: hub.t("composerPredictionAccept"),
-                ghostDismissLabel: hub.t("composerPredictionDismiss"),
-                onAcceptGhostPrediction: ghost.isEmpty ? nil : { acceptGhostPrediction() },
-                onDismissGhostPrediction: ghost.isEmpty ? nil : { dismissGhostPrediction() },
-                canSubmit: { showStop || showResume || !hasUploading },
-                onSubmit: { altModifier in
-                    if showStop {
-                        if !stopGuardActive { interrupt() }
-                    } else if showResume { resumeQueue() } else if isBusy && !isImmediateSlashDraft {
-                        let flipped = altModifier || commandModifierHeld
-                        let mode = isSlashDraft
-                            ? "queue"
-                            : (flipped ? (defaultRunningSendMode == "steer" ? "queue" : "steer") : defaultRunningSendMode)
-                        submit(mode: mode)
-                    } else { submit() }
-                },
-                onPasteAttachments: { urls, images, cursor in
-                    if !urls.isEmpty { importFileURLs(urls) }
-                    if !images.isEmpty { uploadPastedImages(images, atOffset: cursor) }
-                },
-                onPasteText: { plainText in
-                    handlePastedText(plainText)
-                },
-                isUnfocusedLongPressEnabled: {
-                    VoiceSettings.shared.unfocusedLongPressEnabled && !voiceController.isBusy
-                },
-                onUnfocusedLongPressStart: {
-                    guard !voiceController.isBusy else { return }
-                    voiceHoldActive = true
-                    voiceFeedbackSeq &+= 1
-                    configureVoiceHandlers()
-                    if let startTask = voiceController.beginStart(hotwords: mergedVoiceHotwords(), mode: .holdToTalk) {
-                        Task {
-                            await startTask.value
-                            if !voiceController.isBusy {
-                                voiceHoldActive = false
-                            }
-                        }
-                    } else {
-                        voiceHoldActive = false
-                    }
-                },
-                onUnfocusedLongPressDrag: { dy in
-                    guard voiceHoldActive else { return }
-                    voiceController.isCancelPending = dy < -60
-                },
-                onUnfocusedLongPressEnd: { dy, gestureCancelled in
-                    guard voiceHoldActive else { return }
+    private func handleTextSubmit(altModifier: Bool) {
+        if showStop {
+            if !stopGuardActive { interrupt() }
+        } else if showResume {
+            resumeQueue()
+        } else if isBusy && !isImmediateSlashDraft {
+            let flipped = altModifier || commandModifierHeld
+            let mode = isSlashDraft
+                ? "queue"
+                : (flipped ? (defaultRunningSendMode == "steer" ? "queue" : "steer") : defaultRunningSendMode)
+            submit(mode: mode)
+        } else {
+            submit()
+        }
+    }
+    private func handleUnfocusedLongPressStart() {
+        guard !voiceController.isBusy else { return }
+        voiceHoldActive = true
+        voiceFeedbackSeq &+= 1
+        configureVoiceHandlers()
+        if let startTask = voiceController.beginStart(hotwords: mergedVoiceHotwords(), mode: .holdToTalk) {
+            Task {
+                await startTask.value
+                if !voiceController.isBusy {
                     voiceHoldActive = false
-                    let shouldCancel = gestureCancelled || dy < -60 || voiceController.isCancelPending
-                    if shouldCancel {
-                        Task {
-                            let wasBusy = voiceController.isBusy
-                            await voiceController.cancel()
-                            if wasBusy {
-                                hub.showToast(hub.t("voiceCancelled"))
-                            }
-                        }
-                    } else {
-                        Task {
-                            await commitVoiceDictation()
-                        }
-                    }
                 }
-            ).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            .onChange(of: input) { _, _ in
-                    acDismissed = false
-                    mentionTask?.cancel()
-                    if let m = activeMentionRange {
-                        let q = m.query
-                        mentionTask = Task {
-                            try? await Task.sleep(nanoseconds: 120_000_000)
-                            guard !Task.isCancelled else { return }
-                            if let items = try? await hub.fetchMentions(botId, query: q) {
-                                await MainActor.run { mentions = items }
-                            }
-                        }
-                    } else { mentions = [] }
+            }
+        } else {
+            voiceHoldActive = false
+        }
+    }
+    private func handleUnfocusedLongPressDrag(_ dy: CGFloat) {
+        guard voiceHoldActive else { return }
+        voiceController.isCancelPending = dy < -60
+    }
+    private func handleUnfocusedLongPressEnd(dy: CGFloat, gestureCancelled: Bool) {
+        guard voiceHoldActive else { return }
+        voiceHoldActive = false
+        let shouldCancel = gestureCancelled || dy < -60 || voiceController.isCancelPending
+        if shouldCancel {
+            Task {
+                let wasBusy = voiceController.isBusy
+                await voiceController.cancel()
+                if wasBusy {
+                    hub.showToast(hub.t("voiceCancelled"))
                 }
-            HStack(alignment: .center, spacing: 6) {
-                HubAttachmentMenuButton(
-                    inDesktopSidebar: inDesktopSidebar,
-                    accentColor: pal.accent,
-                    accentTextColor: pal.text,
-                    attachLabel: hub.t("composerMoreActions"),
-                    helpLabel: hub.t("composerMoreActions"),
-                    photosCardLabel: hub.t("attachPhotosCard"),
-                    cameraCardLabel: hub.t("attachCameraCard"),
-                    chooseFileLabel: hub.t("chooseFile"),
-                    chooseFileDesc: hub.t("chooseFileDesc"),
-                    pasteClipboardLabel: hub.t("pasteClipboard"),
-                    pasteClipboardDesc: hub.t("pasteClipboardDesc"),
-                    wakeupLabel: hub.t("wakeupMenuLabel"),
-                    wakeupDesc: hub.t("wakeupMenuDesc"),
-                    onPickPhotos: { anchor in
-                        if !sendErr.isEmpty { sendErr = "" }
-                        hubPresentPhotoPicker(from: anchor, maxSelectionCount: 5, onStarted: { placeholders in beginPickedPhotoPlaceholders(placeholders) }, onItemReady: { localId, photo, preview in completeLoadedAttachment(localId: localId, data: photo.data, filename: photo.filename, mimeType: photo.mimeType, preview: preview) }, onItemFailed: { localId, msg in failLoadedAttachment(localId: localId, message: msg) }, onError: { msg in sendErr = msg })
-                    },
-                    onTakePhoto: { anchor in
-                        if !sendErr.isEmpty { sendErr = "" }
-                        hubPresentCameraPicker(from: anchor, onStarted: { placeholders in beginPickedPhotoPlaceholders(placeholders) }, onItemReady: { localId, photo, preview in completeLoadedAttachment(localId: localId, data: photo.data, filename: photo.filename, mimeType: photo.mimeType, preview: preview) }, onItemFailed: { localId, msg in failLoadedAttachment(localId: localId, message: msg) }, onError: { msg in sendErr = msg })
-                    },
-                    onPickFiles: { anchor in
-                        if !sendErr.isEmpty { sendErr = "" }
-                        hubPresentFilePicker(from: anchor, allowsMultipleSelection: true) { urls in importFileURLs(urls) } onError: { msg in sendErr = msg }
-                    },
-                    onPasteClipboard: { pasteFromClipboard() },
-                    onScheduleWakeup: { showWakeupSheet = true },
-                    onRecentPhotosStarted: { placeholders in
-                        if !sendErr.isEmpty { sendErr = "" }
-                        beginPickedPhotoPlaceholders(placeholders)
-                    },
-                    onRecentPhotoReady: { localId, photo, preview in
+            }
+        } else {
+            Task {
+                await commitVoiceDictation()
+            }
+        }
+    }
+    private func handleVoicePressStart() {
+        guard !voiceController.isBusy else { return }
+        voiceFeedbackSeq &+= 1
+        configureVoiceHandlers()
+        voiceController.beginStart(hotwords: mergedVoiceHotwords(), mode: .holdToTalk)
+    }
+    private func handleVoicePromoteToHold() {
+        voiceFeedbackSeq &+= 1
+        voiceController.promoteToHoldMode()
+    }
+    private func handleVoiceTapLocked() {
+        voiceController.promoteToLockedMode()
+    }
+    private func handleVoiceTapStop() {
+        Task {
+            if voiceController.isRecording || voiceController.isStarting {
+                await commitVoiceDictation()
+            } else if !voiceController.isBusy {
+                voiceFeedbackSeq &+= 1
+                configureVoiceHandlers()
+                await voiceController.start(hotwords: mergedVoiceHotwords(), mode: .lockedTap)
+            }
+        }
+    }
+    private func handleVoiceHoldEnd(shouldCancel: Bool) {
+        Task {
+            if shouldCancel {
+                let wasBusy = voiceController.isBusy
+                await voiceController.cancel()
+                if wasBusy {
+                    hub.showToast(hub.t("voiceCancelled"))
+                }
+            } else {
+                await commitVoiceDictation()
+            }
+        }
+    }
+    private func composerInputCard(hasContent: Bool, hasUploading: Bool) -> ComposerInputCardView {
+        let placeholder = pendingForward != nil
+            ? hub.t("msgForwardCommentPh")
+            : (placeholderOverride ?? hub.t("msgBotPh", ["name": name]))
+        return ComposerInputCardView(
+            botId: botId,
+            isBusy: isBusy,
+            inDesktopSidebar: inDesktopSidebar,
+            pal: pal,
+            placeholder: placeholder,
+            focusRequestSeq: focusRequestSeq,
+            ghostPrediction: activeGhostPrediction,
+            runtimeOverride: runtimeOverride,
+            currentBot: currentBot,
+            effectiveHarness: effectiveHarnessId,
+            effectiveRawModel: effectiveRawModel,
+            compactModelDisplay: compactModelDisplay,
+            ringFillState: ringFillState,
+            allowRotate: allowRotate,
+            hasContent: hasContent,
+            hasUploading: hasUploading,
+            sending: sending,
+            showStop: showStop,
+            stopGuardActive: stopGuardActive,
+            showResume: showResume,
+            isSlashDraft: isSlashDraft,
+            isImmediateSlashDraft: isImmediateSlashDraft,
+            effectiveRunningMode: effectiveRunningMode,
+            effectiveSupportsSteer: effectiveSupportsSteer,
+            voiceController: voiceController,
+            input: $input,
+            pendingCursorOffset: $pendingCursorOffset,
+            sendErr: $sendErr,
+            showChatSettings: $showChatSettings,
+            composerDropTargeted: $composerDropTargeted,
+            onCustomCompact: onCustomCompact,
+            onCustomUpdateRuntime: onCustomUpdateRuntime,
+            onAcceptGhostPrediction: { acceptGhostPrediction() },
+            onDismissGhostPrediction: { dismissGhostPrediction() },
+            canSubmit: { showStop || showResume || !hasUploading },
+            onTextSubmit: { handleTextSubmit(altModifier: $0) },
+            onPasteAttachments: { urls, images, cursor in
+                if !urls.isEmpty { importFileURLs(urls) }
+                if !images.isEmpty { uploadPastedImages(images, atOffset: cursor) }
+            },
+            onPasteText: { handlePastedText($0) },
+            isUnfocusedLongPressEnabled: {
+                VoiceSettings.shared.unfocusedLongPressEnabled && !voiceController.isBusy
+            },
+            onUnfocusedLongPressStart: { handleUnfocusedLongPressStart() },
+            onUnfocusedLongPressDrag: { handleUnfocusedLongPressDrag($0) },
+            onUnfocusedLongPressEnd: { dy, cancelled in
+                handleUnfocusedLongPressEnd(dy: dy, gestureCancelled: cancelled)
+            },
+            onPickPhotos: { anchor in
+                if !sendErr.isEmpty { sendErr = "" }
+                hubPresentPhotoPicker(
+                    from: anchor,
+                    maxSelectionCount: 5,
+                    onStarted: { placeholders in beginPickedPhotoPlaceholders(placeholders) },
+                    onItemReady: { localId, photo, preview in
                         completeLoadedAttachment(localId: localId, data: photo.data, filename: photo.filename, mimeType: photo.mimeType, preview: preview)
                     },
-                    onRecentPhotoFailed: { localId, msg in
-                        failLoadedAttachment(localId: localId, message: msg)
-                    }
+                    onItemFailed: { localId, msg in failLoadedAttachment(localId: localId, message: msg) },
+                    onError: { msg in sendErr = msg }
                 )
-                .sheet(isPresented: $showWakeupSheet) {
-                    WakeupSheetView(
-                        targetKind: wakeupTargetKind,
-                        targetId: wakeupTargetId ?? botId,
-                        currentBotId: botId,
-                        initialPrompt: input.trimmingCharacters(in: .whitespacesAndNewlines),
-                        onScheduled: {
-                            if !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                input = ""
-                                hub.setChatDraft("", for: resolvedDraftKey)
-                            }
-                        }
-                    )
-                    .environment(\.palette, p)
-                    .environment(\.colorScheme, p.dark ? .dark : .light)
-                    .environment(\.hubCompact, compact)
-                    .hubSheetFrame(width: 500, height: 560)
-                }
-                Spacer(minLength: 6)
-                if hub.resolvedUIMode.chatFlag("contextCache"), let fill = ringFillState { ContextRingButton(fill: fill, session: runtimeOverride == nil ? currentBot?.session : nil, botId: botId, inSidebar: inDesktopSidebar, isBusyOverride: runtimeOverride != nil ? isBusy : nil, onCustomCompact: onCustomCompact, allowRotate: runtimeOverride == nil && allowRotate) }
-                let modelDisplay = compactModelDisplay
-                let activeThinkingLabel = resolveComposerThinkingLabel(
-                    compactThinkingLevel: modelDisplay.thinkingLevel,
-                    modelOptions: currentBot?.modelOptions,
-                    descriptors: hub.harnessInfo(effectiveHarness)?.modelOptions,
-                    translate: { hub.t($0) }
+            },
+            onTakePhoto: { anchor in
+                if !sendErr.isEmpty { sendErr = "" }
+                hubPresentCameraPicker(
+                    from: anchor,
+                    onStarted: { placeholders in beginPickedPhotoPlaceholders(placeholders) },
+                    onItemReady: { localId, photo, preview in
+                        completeLoadedAttachment(localId: localId, data: photo.data, filename: photo.filename, mimeType: photo.mimeType, preview: preview)
+                    },
+                    onItemFailed: { localId, msg in failLoadedAttachment(localId: localId, message: msg) },
+                    onError: { msg in sendErr = msg }
                 )
-                let fullModelLabel = modelDisplay.label
-                let shortModelLabel = formatCompactModelLabelWithLogo(fullModelLabel, harnessId: effectiveHarness)
-                let hasShortModelLabel = shortModelLabel != fullModelLabel
-                let preferShortModelLabel = hasShortModelLabel && (compact || inDesktopSidebar)
-                let primaryModelLabel = preferShortModelLabel ? shortModelLabel : fullModelLabel
-                let compactNoThinkingLabel = hasShortModelLabel ? shortModelLabel : fullModelLabel
-                let modelHelpText = [fullModelLabel, activeThinkingLabel].compactMap { $0 }.joined(separator: " · ")
-                let defaultPerm = hub.resolveGlobalPermissionMode(harnessId: effectiveHarness, fallbackMode: runtimeOverride?.permissionMode ?? currentBot?.permissionMode)
-                let isPermModeInherited = runtimeOverride == nil && currentBot != nil && hub.resolveExplicitBotPermissionMode(currentBot).isEmpty
-                let showNonDefaultPerm = botPerm == "plan" || (!isPermModeInherited && botPerm != defaultPerm) || (botPerm == "ask" && defaultPerm != "ask")
-                Button { showChatSettings = true } label: {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 6) {
-                            if !effectiveHarness.isEmpty { HarnessIconView(id: effectiveHarness, size: 16) }
-                            Text(primaryModelLabel).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize()
-                            if let lvlLabel = activeThinkingLabel { Text(lvlLabel).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).fixedSize() }
-                            if showNonDefaultPerm { Text(hub.t("permMode_\(botPerm)")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(botPerm == "plan" ? p.lilacInk : p.text2).padding(.horizontal, 6).padding(.vertical, 2).background(botPerm == "plan" ? p.lilac : p.s1, in: Capsule()).fixedSize() }
-                            Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true)
-                        }
-                        if !preferShortModelLabel && hasShortModelLabel {
-                            HStack(spacing: 6) {
-                                if !effectiveHarness.isEmpty { HarnessIconView(id: effectiveHarness, size: 16) }
-                                Text(shortModelLabel).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize()
-                                if let lvlLabel = activeThinkingLabel { Text(lvlLabel).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).fixedSize() }
-                                if showNonDefaultPerm { Text(hub.t("permMode_\(botPerm)")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(botPerm == "plan" ? p.lilacInk : p.text2).padding(.horizontal, 6).padding(.vertical, 2).background(botPerm == "plan" ? p.lilac : p.s1, in: Capsule()).fixedSize() }
-                                Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true)
-                            }
-                        }
-                        if activeThinkingLabel != nil {
-                            HStack(spacing: 6) {
-                                if !effectiveHarness.isEmpty { HarnessIconView(id: effectiveHarness, size: 16) }
-                                Text(compactNoThinkingLabel).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize()
-                                if showNonDefaultPerm { Text(hub.t("permMode_\(botPerm)")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(botPerm == "plan" ? p.lilacInk : p.text2).padding(.horizontal, 6).padding(.vertical, 2).background(botPerm == "plan" ? p.lilac : p.s1, in: Capsule()).fixedSize() }
-                                Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true)
-                            }
-                        }
-                        Group {
-                            if !effectiveHarness.isEmpty {
-                                HarnessIconView(id: effectiveHarness, size: 16)
-                            } else {
-                                Image(systemName: "cpu").font(AppFont.font(.secondary, weight: .medium)).accessibilityHidden(true)
-                            }
-                        }
-                    }
-                }.composerModelTriggerButton(onCard: inDesktopSidebar).help(modelHelpText.isEmpty ? hub.t("chatSettings") : modelHelpText).accessibilityLabel(hub.t("chatSettings")).accessibilityValue(modelHelpText.isEmpty ? fullModelLabel : modelHelpText).accessibilityIdentifier("chat.composer.modelTrigger")
-                .task(id: ModelLoadTaskKey(harness: effectiveHarness, rawModel: effectiveRawModel)) {
-                    guard hub.isConnected,
-                          !effectiveHarness.isEmpty,
-                          !effectiveRawModel.isEmpty,
-                          (hub.models[effectiveHarness] ?? []).isEmpty else { return }
-                    _ = try? await hub.loadModels(effectiveHarness)
-                }
-                .popover(isPresented: $showChatSettings, arrowEdge: .bottom) {
-                    ChatSettingsSheet(botId: botId, sendErr: $sendErr, runtimeOverride: runtimeOverride, onCustomSave: onCustomUpdateRuntime).environment(\.palette, p).environment(\.colorScheme, p.dark ? .dark : .light).environment(\.hubCompact, compact)
-                        .presentationCompactAdaptation(.sheet)
-                }
-                let runningWithContent = isBusy && hasContent && !isImmediateSlashDraft; let canFlipMode = runningWithContent && !isSlashDraft
-                let sendModeIcon: String = {
-                    if showStop { return "stop.fill" }
-                    if showResume { return "play.fill" }
-                    if runningWithContent && effectiveRunningMode == "queue" { return "text.badge.plus" }
-                    return "arrow.up"
-                }()
-                let sendAccent: Color = {
-                    if showStop { return p.danger }
-                    if runningWithContent && effectiveRunningMode == "queue" { return p.text2 }
-                    return pal.accent
-                }()
-                let sendLabel: String = {
-                    if showStop { return hub.t("stopOutput") }
-                    if showResume { return hub.t("sendResume") }
-                    if runningWithContent {
-                        if effectiveRunningMode == "queue" { return hub.t("sendQueue") }
-                        return effectiveSupportsSteer ? hub.t("sendSteer") : hub.t("sendSteerQueuedFront")
-                    }
-                    return hub.t("sendMsg")
-                }()
-                let sendHelp: String = {
-                    if !canFlipMode { return sendLabel }
-                    let opp = effectiveRunningMode == "queue"
-                        ? hub.t("runningSendModeSteer")
-                        : hub.t("runningSendModeQueue")
-                    return "\(sendLabel) · \(hub.t("steerModifierHint", ["mode": opp]))"
-                }()
-                ComposerVoiceButton(
-                    voiceController: voiceController,
-                    accent: pal.accent,
-                    onPressStart: {
-                        guard !voiceController.isBusy else { return }
-                        voiceFeedbackSeq &+= 1
-                        configureVoiceHandlers()
-                        voiceController.beginStart(hotwords: mergedVoiceHotwords(), mode: .holdToTalk)
-                    },
-                    onPromoteToHold: {
-                        voiceFeedbackSeq &+= 1
-                        voiceController.promoteToHoldMode()
-                    },
-                    onTapLocked: {
-                        voiceController.promoteToLockedMode()
-                    },
-                    onTapStop: {
-                        Task {
-                            if voiceController.isRecording || voiceController.isStarting {
-                                await commitVoiceDictation()
-                            } else if !voiceController.isBusy {
-                                voiceFeedbackSeq &+= 1
-                                configureVoiceHandlers()
-                                await voiceController.start(hotwords: mergedVoiceHotwords(), mode: .lockedTap)
-                            }
-                        }
-                    },
-                    onHoldEnd: { shouldCancel in
-                        Task {
-                            if shouldCancel {
-                                let wasBusy = voiceController.isBusy
-                                await voiceController.cancel()
-                                if wasBusy {
-                                    hub.showToast(hub.t("voiceCancelled"))
-                                }
-                            } else {
-                                await commitVoiceDictation()
-                            }
-                        }
-                    }
-                )
-                Button {
-                    if showStop {
-                        if !stopGuardActive { interrupt() }
-                    } else if showResume { resumeQueue() } else if runningWithContent { submit(mode: effectiveRunningMode) } else { submit() }
-                } label: { Image(systemName: sendModeIcon).font(AppFont.font(showStop || showResume ? .secondary : .cardTitle, weight: .bold)).accessibilityHidden(true) }.composerInlineSendButton(accent: sendAccent).disabled(showStop ? stopGuardActive : !(showResume || (hasContent && !hasUploading && !sending))).keyboardShortcut(.return, modifiers: .command).accessibilityLabel(sendLabel).help(sendHelp).accessibilityIdentifier("chat.composer.send")
-                .contextMenu {
-                    if canFlipMode {
-                        Button { submit(mode: "steer") } label: { Label(effectiveSupportsSteer ? hub.t("sendSteer") : hub.t("sendSteerQueuedFront"), systemImage: "arrow.up") }
-                        Button { submit(mode: "queue") } label: { Label(hub.t("sendQueue"), systemImage: "text.badge.plus") }
-                    }
-                }
-            }.dynamicTypeSize(...DynamicTypeSize.xxLarge).padding(.horizontal, 10).padding(.bottom, 8)
-        }.composerCardSurface(onCard: inDesktopSidebar).hubDropAttachments(isTargeted: $composerDropTargeted) { urls in importFileURLs(urls) }
-        .overlay {
-            if composerDropTargeted {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous).fill(p.card.opacity(0.94))
-                    RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(pal.ink, lineWidth: 1.5)
-                    Text(hub.t("dropFilesHint")).font(AppFont.font(.body, weight: .medium)).foregroundStyle(pal.ink)
-                }.padding(2).allowsHitTesting(false)
-            }
-        }
-    }
-    private func sourceLabel(_ source: String?) -> String {
-        switch source {
-        case "hub": return hub.t("cmdSourceHub")
-        case "skill": return hub.t("cmdSourceSkill")
-        case "workflow": return hub.t("cmdSourceWorkflow")
-        default: return hub.t("cmdSourceHarness")
-        }
-    }
-    private func mentionLabel(_ kind: String) -> String {
-        switch kind {
-        case "bot": return hub.t("mentionBot")
-        case "agent": return hub.t("mentionAgent")
-        default: return hub.t("mentionFile")
-        }
+            },
+            onPickFiles: { anchor in
+                if !sendErr.isEmpty { sendErr = "" }
+                hubPresentFilePicker(from: anchor, allowsMultipleSelection: true) { urls in
+                    importFileURLs(urls)
+                } onError: { msg in sendErr = msg }
+            },
+            onPasteClipboard: { pasteFromClipboard() },
+            onScheduleWakeup: { activeSheet = .wakeup },
+            onRecentPhotosStarted: { placeholders in
+                if !sendErr.isEmpty { sendErr = "" }
+                beginPickedPhotoPlaceholders(placeholders)
+            },
+            onRecentPhotoReady: { localId, photo, preview in
+                completeLoadedAttachment(localId: localId, data: photo.data, filename: photo.filename, mimeType: photo.mimeType, preview: preview)
+            },
+            onRecentPhotoFailed: { localId, msg in
+                failLoadedAttachment(localId: localId, message: msg)
+            },
+            onVoicePressStart: { handleVoicePressStart() },
+            onVoicePromoteToHold: { handleVoicePromoteToHold() },
+            onVoiceTapLocked: { handleVoiceTapLocked() },
+            onVoiceTapStop: { handleVoiceTapStop() },
+            onVoiceHoldEnd: { handleVoiceHoldEnd(shouldCancel: $0) },
+            onInterrupt: { interrupt() },
+            onResumeQueue: { resumeQueue() },
+            onSubmit: { submit(mode: $0) },
+            onImportFileURLs: { importFileURLs($0) }
+        )
     }
     private static let maxAttachmentBytes = 50 * 1024 * 1024
     @MainActor private func syncDraftAttachments() {
         guard hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty else { return }
         hub.setChatDraftAttachments(pendingAttachments, for: resolvedDraftKey)
-    }
-    private func compactAttachmentMeta(for att: PendingAttachment) -> String? {
-        let badge = att.isMarkdownAttachment ? PastedTextFormat.markdown.badgeLabel : (att.pastedText != nil ? PastedTextFormat.plainText.badgeLabel : nil)
-        if let chars = att.charCount, chars > 0 {
-            let compactChars = PastedTextAttachmentPolicy.formatCompactCharCount(chars)
-            return badge.map { "\($0) · \(compactChars)" } ?? compactChars
-        }
-        if let bytes = att.uploadData?.count, bytes > 0 {
-            let size = fastFormatByteCount(Int64(bytes))
-            return badge.map { "\($0) · \(size)" } ?? size
-        }
-        return badge
     }
     @MainActor
     private func handlePastedText(_ plainText: String) -> Bool {
@@ -1077,7 +871,7 @@ struct ChatComposerView: View {
         }
         if imgIdx > 0 { input = removeImageTokenFromDraft(input, removedIndex: imgIdx) }
         pendingAttachments.removeAll { $0.id == id }
-        if previewingPendingAttachment?.id == id { previewingPendingAttachment = nil }
+        if case let .attachmentPreview(cur) = activeSheet, cur.id == id { activeSheet = nil }
         syncDraftAttachments()
     }
     @MainActor private func retryUpload(_ localId: String) {
@@ -1211,7 +1005,7 @@ struct ChatComposerView: View {
         voiceController.cancelBackgroundPolish()
         input = ""
         pendingAttachments.removeAll { sentIds.contains($0.id) }
-        if let cur = previewingPendingAttachment, sentIds.contains(cur.id) { previewingPendingAttachment = nil }
+        if case let .attachmentPreview(cur) = activeSheet, sentIds.contains(cur.id) { activeSheet = nil }
         if sentReply != nil { replyTo = nil }
         if sentForward != nil { clearPendingForward() }
         sendErr = ""
@@ -1361,6 +1155,1174 @@ struct ChatComposerView: View {
     }
     private func openVoiceSystemSettings() {
         platformOpenVoicePrivacySettings()
+    }
+}
+
+private enum ComposerSheetRoute: Identifiable {
+    case attachmentPreview(PendingAttachment)
+    case wakeup
+
+    var id: String {
+        switch self {
+        case let .attachmentPreview(att): return "attachment:\(att.id)"
+        case .wakeup: return "wakeup"
+        }
+    }
+
+    var sheetWidth: CGFloat {
+        switch self {
+        case .attachmentPreview: return 680
+        case .wakeup: return 500
+        }
+    }
+
+    var sheetHeight: CGFloat { 560 }
+}
+
+private struct ComposerSheetContent: View {
+    let route: ComposerSheetRoute
+    let botId: String
+    let wakeupTargetKind: String
+    let wakeupTargetId: String?
+    let inputText: String
+    let pendingAttachments: [PendingAttachment]
+    let onRevertAttachment: (PendingAttachment) -> Void
+    let onRemoveAttachment: (String) -> Void
+    let onWakeupScheduled: () -> Void
+
+    var body: some View {
+        switch route {
+        case let .attachmentPreview(att):
+            let liveAtt = pendingAttachments.first(where: { $0.id == att.id }) ?? att
+            TextAttachmentPreviewSheet(
+                mode: .staged(
+                    liveAtt,
+                    currentDraftLength: inputText.count,
+                    onRevert: { onRevertAttachment(liveAtt) },
+                    onRemove: { onRemoveAttachment(liveAtt.id) }
+                )
+            )
+        case .wakeup:
+            WakeupSheetView(
+                targetKind: wakeupTargetKind,
+                targetId: wakeupTargetId ?? botId,
+                currentBotId: botId,
+                initialPrompt: inputText.trimmingCharacters(in: .whitespacesAndNewlines),
+                onScheduled: onWakeupScheduled
+            )
+        }
+    }
+}
+
+private struct ComposerInteractionModifier: ViewModifier {
+    let sendFeedbackSeq: Int
+    let stopFeedbackSeq: Int
+    let voiceFeedbackSeq: Int
+    @Binding var commandModifierHeld: Bool
+    let onEscape: () -> KeyPress.Result
+
+    func body(content: Content) -> some View {
+        content
+            .onKeyPress(.escape) { onEscape() }
+            .sensoryFeedback(.impact(weight: .light), trigger: sendFeedbackSeq)
+            .sensoryFeedback(.impact(weight: .medium), trigger: stopFeedbackSeq)
+            .sensoryFeedback(.impact(weight: .medium), trigger: voiceFeedbackSeq)
+            .hubTrackCommandModifier($commandModifierHeld)
+    }
+}
+
+private struct ComposerLifecycleModifier: ViewModifier {
+    @Environment(HubStore.self) private var hub
+    let resolvedDraftKey: String
+    let input: String
+    let replyTo: MessageReplyTo?
+    let activePendingForward: PendingForward?
+    let openSettingsTrigger: Int
+    let pendingDropSeq: Int?
+    let showStop: Bool
+    let onHydrateDraft: @MainActor () -> Void
+    let onInputChanged: (String) -> Void
+    let onExternalDraftChanged: () -> Void
+    let onFocusRequested: () -> Void
+    let onOpenSettingsTriggered: () -> Void
+    let onPendingChatInsertChanged: (Int?) -> Void
+    let onPendingDropChanged: () -> Void
+    let onShowStopChanged: (Bool, Bool) -> Void
+    let onDisappearCleanup: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: resolvedDraftKey) {
+                onHydrateDraft()
+            }
+            .onChange(of: input) { _, next in
+                onInputChanged(next)
+            }
+            .onChange(of: hub.draftChannel(resolvedDraftKey).externalRevision) { _, _ in
+                onExternalDraftChanged()
+            }
+            .onChange(of: replyTo) { _, next in
+                if next != nil { onFocusRequested() }
+            }
+            .onChange(of: activePendingForward) { _, next in
+                if next != nil { onFocusRequested() }
+            }
+            .onChange(of: openSettingsTrigger) { _, n in
+                if n > 0 { onOpenSettingsTriggered() }
+            }
+            .onChange(of: hub.pendingChatInsert?.seq, initial: true) { _, seq in
+                onPendingChatInsertChanged(seq)
+            }
+            .onChange(of: pendingDropSeq) { _, _ in
+                onPendingDropChanged()
+            }
+            .onChange(of: showStop) { wasStop, isNowStop in
+                onShowStopChanged(wasStop, isNowStop)
+            }
+            .onDisappear {
+                onDisappearCleanup()
+            }
+    }
+}
+
+private enum ComposerAutocompleteMode {
+    case slash([SlashCommandItem])
+    case mention(Range<String.Index>, [MentionCandidate])
+}
+
+private struct ComposerAutocompleteOverlay: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+
+    let mode: ComposerAutocompleteMode
+    let onSelectCommand: (SlashCommandItem) -> Void
+    let onSelectMention: (MentionCandidate, Range<String.Index>) -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 2) {
+                switch mode {
+                case let .slash(commands):
+                    ForEach(commands) { cmd in
+                        ComposerSlashCommandRow(
+                            cmd: cmd,
+                            sourceLabel: sourceLabel(cmd.source),
+                            onSelect: { onSelectCommand(cmd) }
+                        )
+                    }
+                case let .mention(range, visibleMentions):
+                    let collabMentions = visibleMentions.filter { $0.kind != "file" }
+                    let fileMentions = visibleMentions.filter { $0.kind == "file" }
+                    if !collabMentions.isEmpty {
+                        Text(hub.t("mentionGroupCollab"))
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(p.mute)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 6)
+                            .padding(.bottom, 2)
+                        ForEach(collabMentions) { item in
+                            ComposerMentionRow(
+                                title: "@\(item.value)",
+                                description: item.description,
+                                rawValue: item.value,
+                                badge: "\(mentionLabel(item.kind)) · \(hub.t("mentionActionCollab"))",
+                                onSelect: { onSelectMention(item, range) }
+                            )
+                        }
+                    }
+                    if !fileMentions.isEmpty {
+                        if !collabMentions.isEmpty {
+                            Divider().padding(.horizontal, 10).padding(.vertical, 4)
+                        }
+                        Text(hub.t("mentionGroupFiles"))
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(p.mute)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 4)
+                            .padding(.bottom, 2)
+                        ForEach(fileMentions) { item in
+                            ComposerMentionRow(
+                                title: item.value,
+                                description: item.description,
+                                rawValue: item.value,
+                                badge: hub.t("mentionActionFile"),
+                                onSelect: { onSelectMention(item, range) }
+                            )
+                        }
+                    }
+                }
+            }
+            .padding(6)
+        }
+        .frame(maxHeight: 220)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(p.card)
+                .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(p.s2, lineWidth: 1)
+        )
+    }
+
+    private func sourceLabel(_ source: String?) -> String {
+        switch source {
+        case "hub": return hub.t("cmdSourceHub")
+        case "skill": return hub.t("cmdSourceSkill")
+        case "workflow": return hub.t("cmdSourceWorkflow")
+        default: return hub.t("cmdSourceHarness")
+        }
+    }
+
+    private func mentionLabel(_ kind: String) -> String {
+        switch kind {
+        case "bot": return hub.t("mentionBot")
+        case "agent": return hub.t("mentionAgent")
+        default: return hub.t("mentionFile")
+        }
+    }
+}
+
+private struct ComposerSlashCommandRow: View {
+    @Environment(\.palette) private var p
+
+    let cmd: SlashCommandItem
+    let sourceLabel: String
+    let onSelect: () -> Void
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("/\(cmd.name)" + ((cmd.argumentHint ?? "").isEmpty ? "" : " \(cmd.argumentHint!)"))
+                        .font(AppFont.font(.body, weight: .medium, design: .monospaced))
+                        .foregroundStyle(p.text)
+                    if let d = cmd.description, !d.isEmpty {
+                        Text(d)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                Text(sourceLabel)
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(p.text2)
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(p.s1, in: Capsule())
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
+    }
+}
+
+private struct ComposerMentionRow: View {
+    @Environment(\.palette) private var p
+
+    let title: String
+    let description: String?
+    let rawValue: String
+    let badge: String
+    let onSelect: () -> Void
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(AppFont.font(.body, weight: .medium, design: .monospaced))
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                    if let d = description, !d.isEmpty, d != rawValue {
+                        Text(d)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                Text(badge)
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(p.text2)
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(p.s1, in: Capsule())
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
+    }
+}
+
+private struct ComposerPendingAttachmentsBar: View {
+    let attachments: [PendingAttachment]
+    let onOpenImageGallery: (String) -> Void
+    let onPreviewTextAttachment: (PendingAttachment) -> Void
+    let onRetryUpload: (String) -> Void
+    let onRemoveAttachment: (String, Int) -> Void
+
+    var body: some View {
+        let imageIds = attachments.filter(\.isImage).map(\.id)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(attachments) { att in
+                    let imgIdx = att.isImage ? ((imageIds.firstIndex(of: att.id) ?? -1) + 1) : 0
+                    ComposerPendingAttachmentChip(
+                        att: att,
+                        imgIdx: imgIdx,
+                        onOpenImageGallery: { onOpenImageGallery(att.id) },
+                        onPreviewTextAttachment: { onPreviewTextAttachment(att) },
+                        onRetryUpload: { onRetryUpload(att.id) },
+                        onRemove: { onRemoveAttachment(att.id, imgIdx) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+private struct ComposerPendingAttachmentChip: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+
+    let att: PendingAttachment
+    let imgIdx: Int
+    let onOpenImageGallery: () -> Void
+    let onPreviewTextAttachment: () -> Void
+    let onRetryUpload: () -> Void
+    let onRemove: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Group {
+                if att.isImage {
+                    ComposerPendingImageChip(
+                        att: att,
+                        imgIdx: imgIdx,
+                        onOpenGallery: onOpenImageGallery,
+                        onRetryUpload: onRetryUpload
+                    )
+                } else {
+                    ComposerPendingFileChip(
+                        att: att,
+                        onPreview: onPreviewTextAttachment,
+                        onRetryUpload: onRetryUpload
+                    )
+                }
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(att.error != nil ? p.danger : p.s2, lineWidth: 1)
+            )
+            Button(action: onRemove) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(AppFont.font(.cardTitle))
+                    .foregroundStyle(p.text, p.card)
+                    .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(platformIsTouch ? -10 : -4)
+            .offset(x: 6, y: -6)
+            .accessibilityLabel(hub.t("removeBtn"))
+            .help(hub.t("removeBtn"))
+        }
+        .padding(.top, 10)
+        .padding(.trailing, 10)
+    }
+}
+
+private struct ComposerPendingImageChip: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+
+    let att: PendingAttachment
+    let imgIdx: Int
+    let onOpenGallery: () -> Void
+    let onRetryUpload: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            Button(action: onOpenGallery) {
+                Group {
+                    if let img = att.previewImage {
+                        Image(platform: img).resizable().scaledToFill()
+                    } else {
+                        p.s1
+                    }
+                }
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(att.previewImage == nil && att.uploadData == nil && att.imageData == nil && (att.media?.url.isEmpty ?? true))
+            .accessibilityLabel(att.name)
+            .accessibilityHint(hub.t("imgPreviewTitle"))
+            .help(hub.t("imgPreviewTitle"))
+            .overlay {
+                if att.uploading {
+                    ZStack {
+                        Color.black.opacity(0.45)
+                        if let pct = att.progress, pct > 0, pct < 100 {
+                            Text("\(Int(pct))%")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 2)
+                                .background(Color.black.opacity(0.64), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        } else {
+                            ProgressView()
+                                .controlSize(platformInlineProgressControlSize)
+                                .tint(.white)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .allowsHitTesting(false)
+                } else if att.error != nil, att.uploadData != nil {
+                    Button(action: onRetryUpload) {
+                        Image(systemName: "arrow.clockwise.circle.fill")
+                            .font(AppFont.font(.cardTitle))
+                            .foregroundStyle(p.danger, p.card)
+                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(hub.t("retryUpload"))
+                    .help(hub.t("retryUpload"))
+                } else if att.error != nil {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.danger)
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                }
+            }
+            if imgIdx > 0 {
+                Text("#\(imgIdx)")
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(Color.black.opacity(0.64), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .padding(3)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+private struct ComposerPendingFileChip: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    @ScaledMetric(relativeTo: .subheadline) private var fileChipMaxWidth: CGFloat = 180
+
+    let att: PendingAttachment
+    let onPreview: () -> Void
+    let onRetryUpload: () -> Void
+
+    var body: some View {
+        let isPreviewableText = att.isPreviewableTextAttachment && (att.pastedText != nil || att.uploadData != nil)
+        let chipMeta = compactAttachmentMeta(for: att)
+        let docIcon = att.error != nil ? "exclamationmark.triangle.fill" : (att.isMarkdownAttachment ? "doc.richtext" : (isPreviewableText ? "doc.text" : "doc"))
+        HStack(spacing: 6) {
+            if isPreviewableText {
+                Button(action: onPreview) {
+                    HStack(spacing: 6) {
+                        Image(systemName: docIcon)
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(att.error != nil ? p.danger : p.text2)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(att.name)
+                                .font(AppFont.font(.secondary, weight: .medium))
+                                .foregroundStyle(p.text)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            if let chipMeta {
+                                Text(chipMeta)
+                                    .font(AppFont.font(.caption))
+                                    .foregroundStyle(p.mute)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(att.name)
+                .accessibilityValue(att.error ?? (chipMeta ?? ""))
+                .accessibilityHint(hub.t("attachmentPreview"))
+                .help(hub.t("attachmentPreview"))
+            } else {
+                Image(systemName: docIcon)
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(att.error != nil ? p.danger : p.text2)
+                    .accessibilityHidden(true)
+                Text(att.name)
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+            }
+            if att.uploading {
+                if let pct = att.progress, pct > 0, pct < 100 {
+                    Text("\(Int(pct))%")
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.text2)
+                        .monospacedDigit()
+                } else {
+                    ProgressView().controlSize(platformInlineProgressControlSize)
+                }
+            } else if att.error != nil, att.uploadData != nil {
+                Button(action: onRetryUpload) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(AppFont.font(.secondary, weight: .semibold))
+                        .foregroundStyle(p.danger)
+                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .padding(platformIsTouch ? -10 : -4)
+                .accessibilityLabel(hub.t("retryUpload"))
+                .help(hub.t("retryUpload"))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(minHeight: platformMinHitTarget)
+        .frame(maxWidth: min(fileChipMaxWidth + 40, 260))
+        .background(p.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func compactAttachmentMeta(for att: PendingAttachment) -> String? {
+        let badge = att.isMarkdownAttachment ? PastedTextFormat.markdown.badgeLabel : (att.pastedText != nil ? PastedTextFormat.plainText.badgeLabel : nil)
+        if let chars = att.charCount, chars > 0 {
+            let compactChars = PastedTextAttachmentPolicy.formatCompactCharCount(chars)
+            return badge.map { "\($0) · \(compactChars)" } ?? compactChars
+        }
+        if let bytes = att.uploadData?.count, bytes > 0 {
+            let size = fastFormatByteCount(Int64(bytes))
+            return badge.map { "\($0) · \(size)" } ?? size
+        }
+        return badge
+    }
+}
+
+private struct ComposerReferencePreviewSlot: View {
+    let pendingForward: PendingForward?
+    let replyTo: MessageReplyTo?
+    let botName: String
+    let accentColor: Color
+    let onCancelForward: () -> Void
+    let onCancelReply: () -> Void
+
+    var body: some View {
+        if let fwd = pendingForward {
+            ComposerForwardPreviewBar(
+                forward: fwd,
+                accentColor: accentColor,
+                onCancel: onCancelForward
+            )
+            .transition(.opacity)
+        } else if let reply = replyTo {
+            ComposerReplyPreviewBar(
+                reply: reply,
+                botName: botName,
+                accentColor: accentColor,
+                onCancel: onCancelReply
+            )
+            .transition(.opacity)
+        }
+    }
+}
+
+private struct ComposerBgModelHintBanner: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
+    @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
+
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text(hub.t("composerPredictionComposerHint"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.text2)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button(hub.t("bgModelOpenModelsSettings")) {
+                router.modelsSubTab = .routing
+                router.openSettingsTab(.models, compact: compact)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(platformControlSize)
+            .accessibilityIdentifier("chat.composer.bgModelHintOpen")
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(p.mute)
+                    .hubTouchTarget()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(hub.t("composerPredictionHintDismiss"))
+            .help(hub.t("composerPredictionHintDismiss"))
+            .accessibilityIdentifier("chat.composer.bgModelHintDismiss")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.s2, lineWidth: 1))
+        .accessibilityIdentifier("chat.composer.bgModelHint")
+    }
+}
+
+private struct ComposerInputCardView: View {
+    @Environment(HubStore.self) private var hub
+
+    let botId: String
+    let isBusy: Bool
+    let inDesktopSidebar: Bool
+    let pal: BotPalette
+    let placeholder: String
+    let focusRequestSeq: Int
+    let ghostPrediction: String
+    let runtimeOverride: ChatRuntimeOverride?
+    let currentBot: BotStatus?
+    let effectiveHarness: String
+    let effectiveRawModel: String
+    let compactModelDisplay: (label: String, thinkingLevel: String?)
+    let ringFillState: ContextFillState?
+    let allowRotate: Bool
+    let hasContent: Bool
+    let hasUploading: Bool
+    let sending: Bool
+    let showStop: Bool
+    let stopGuardActive: Bool
+    let showResume: Bool
+    let isSlashDraft: Bool
+    let isImmediateSlashDraft: Bool
+    let effectiveRunningMode: String
+    let effectiveSupportsSteer: Bool
+    let voiceController: VoiceInputController
+
+    @Binding var input: String
+    @Binding var pendingCursorOffset: Int?
+    @Binding var sendErr: String
+    @Binding var showChatSettings: Bool
+    @Binding var composerDropTargeted: Bool
+
+    let onCustomCompact: (() async throws -> Void)?
+    let onCustomUpdateRuntime: (([String: Any]) async throws -> Void)?
+    let onAcceptGhostPrediction: () -> Void
+    let onDismissGhostPrediction: () -> Void
+    let canSubmit: () -> Bool
+    let onTextSubmit: (Bool) -> Void
+    let onPasteAttachments: ([URL], [HubPasteboardImageInput], Int?) -> Void
+    let onPasteText: (String) -> Bool
+    let isUnfocusedLongPressEnabled: () -> Bool
+    let onUnfocusedLongPressStart: () -> Void
+    let onUnfocusedLongPressDrag: (CGFloat) -> Void
+    let onUnfocusedLongPressEnd: (CGFloat, Bool) -> Void
+    let onPickPhotos: @MainActor (HubPickerAnchor) -> Void
+    let onTakePhoto: @MainActor (HubPickerAnchor) -> Void
+    let onPickFiles: @MainActor (HubPickerAnchor) -> Void
+    let onPasteClipboard: @MainActor () -> Void
+    let onScheduleWakeup: @MainActor () -> Void
+    let onRecentPhotosStarted: @MainActor ([HubPickedPhotoPlaceholder]) -> Void
+    let onRecentPhotoReady: @MainActor (String, HubPickedPhoto, PlatformImage?) -> Void
+    let onRecentPhotoFailed: @MainActor (String, String) -> Void
+    let onVoicePressStart: () -> Void
+    let onVoicePromoteToHold: () -> Void
+    let onVoiceTapLocked: () -> Void
+    let onVoiceTapStop: () -> Void
+    let onVoiceHoldEnd: (Bool) -> Void
+    let onInterrupt: () -> Void
+    let onResumeQueue: () -> Void
+    let onSubmit: (String?) -> Void
+    let onImportFileURLs: ([URL]) -> Void
+
+    var body: some View {
+        VStack(spacing: 4) {
+            HubComposerTextView(
+                text: $input,
+                placeholder: placeholder,
+                focusTrigger: focusRequestSeq,
+                pendingCursorOffset: $pendingCursorOffset,
+                ghostPrediction: ghostPrediction,
+                ghostAcceptLabel: hub.t("composerPredictionAccept"),
+                ghostDismissLabel: hub.t("composerPredictionDismiss"),
+                onAcceptGhostPrediction: ghostPrediction.isEmpty ? nil : onAcceptGhostPrediction,
+                onDismissGhostPrediction: ghostPrediction.isEmpty ? nil : onDismissGhostPrediction,
+                canSubmit: canSubmit,
+                onSubmit: onTextSubmit,
+                onPasteAttachments: onPasteAttachments,
+                onPasteText: onPasteText,
+                isUnfocusedLongPressEnabled: isUnfocusedLongPressEnabled,
+                onUnfocusedLongPressStart: onUnfocusedLongPressStart,
+                onUnfocusedLongPressDrag: onUnfocusedLongPressDrag,
+                onUnfocusedLongPressEnd: onUnfocusedLongPressEnd
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+
+            ComposerActionToolbar(
+                botId: botId,
+                isBusy: isBusy,
+                inDesktopSidebar: inDesktopSidebar,
+                pal: pal,
+                runtimeOverride: runtimeOverride,
+                currentBot: currentBot,
+                effectiveHarness: effectiveHarness,
+                effectiveRawModel: effectiveRawModel,
+                compactModelDisplay: compactModelDisplay,
+                ringFillState: ringFillState,
+                allowRotate: allowRotate,
+                hasContent: hasContent,
+                hasUploading: hasUploading,
+                sending: sending,
+                showStop: showStop,
+                stopGuardActive: stopGuardActive,
+                showResume: showResume,
+                isSlashDraft: isSlashDraft,
+                isImmediateSlashDraft: isImmediateSlashDraft,
+                effectiveRunningMode: effectiveRunningMode,
+                effectiveSupportsSteer: effectiveSupportsSteer,
+                voiceController: voiceController,
+                sendErr: $sendErr,
+                showChatSettings: $showChatSettings,
+                onCustomCompact: onCustomCompact,
+                onCustomUpdateRuntime: onCustomUpdateRuntime,
+                onPickPhotos: onPickPhotos,
+                onTakePhoto: onTakePhoto,
+                onPickFiles: onPickFiles,
+                onPasteClipboard: onPasteClipboard,
+                onScheduleWakeup: onScheduleWakeup,
+                onRecentPhotosStarted: onRecentPhotosStarted,
+                onRecentPhotoReady: onRecentPhotoReady,
+                onRecentPhotoFailed: onRecentPhotoFailed,
+                onVoicePressStart: onVoicePressStart,
+                onVoicePromoteToHold: onVoicePromoteToHold,
+                onVoiceTapLocked: onVoiceTapLocked,
+                onVoiceTapStop: onVoiceTapStop,
+                onVoiceHoldEnd: onVoiceHoldEnd,
+                onInterrupt: onInterrupt,
+                onResumeQueue: onResumeQueue,
+                onSubmit: onSubmit
+            )
+        }
+        .composerCardSurface(onCard: inDesktopSidebar)
+        .hubDropAttachments(isTargeted: $composerDropTargeted, onDrop: onImportFileURLs)
+        .overlay {
+            ComposerDropTargetOverlay(isTargeted: composerDropTargeted, accentColor: pal.ink)
+        }
+    }
+}
+
+private struct ComposerDropTargetOverlay: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+
+    let isTargeted: Bool
+    let accentColor: Color
+
+    var body: some View {
+        if isTargeted {
+            ZStack {
+                RoundedRectangle(cornerRadius: 24, style: .continuous).fill(p.card.opacity(0.94))
+                RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(accentColor, lineWidth: 1.5)
+                Text(hub.t("dropFilesHint"))
+                    .font(AppFont.font(.body, weight: .medium))
+                    .foregroundStyle(accentColor)
+            }
+            .padding(2)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct ComposerActionToolbar: View {
+    @Environment(HubStore.self) private var hub
+
+    let botId: String
+    let isBusy: Bool
+    let inDesktopSidebar: Bool
+    let pal: BotPalette
+    let runtimeOverride: ChatRuntimeOverride?
+    let currentBot: BotStatus?
+    let effectiveHarness: String
+    let effectiveRawModel: String
+    let compactModelDisplay: (label: String, thinkingLevel: String?)
+    let ringFillState: ContextFillState?
+    let allowRotate: Bool
+    let hasContent: Bool
+    let hasUploading: Bool
+    let sending: Bool
+    let showStop: Bool
+    let stopGuardActive: Bool
+    let showResume: Bool
+    let isSlashDraft: Bool
+    let isImmediateSlashDraft: Bool
+    let effectiveRunningMode: String
+    let effectiveSupportsSteer: Bool
+    let voiceController: VoiceInputController
+
+    @Binding var sendErr: String
+    @Binding var showChatSettings: Bool
+
+    let onCustomCompact: (() async throws -> Void)?
+    let onCustomUpdateRuntime: (([String: Any]) async throws -> Void)?
+    let onPickPhotos: @MainActor (HubPickerAnchor) -> Void
+    let onTakePhoto: @MainActor (HubPickerAnchor) -> Void
+    let onPickFiles: @MainActor (HubPickerAnchor) -> Void
+    let onPasteClipboard: @MainActor () -> Void
+    let onScheduleWakeup: @MainActor () -> Void
+    let onRecentPhotosStarted: @MainActor ([HubPickedPhotoPlaceholder]) -> Void
+    let onRecentPhotoReady: @MainActor (String, HubPickedPhoto, PlatformImage?) -> Void
+    let onRecentPhotoFailed: @MainActor (String, String) -> Void
+    let onVoicePressStart: () -> Void
+    let onVoicePromoteToHold: () -> Void
+    let onVoiceTapLocked: () -> Void
+    let onVoiceTapStop: () -> Void
+    let onVoiceHoldEnd: (Bool) -> Void
+    let onInterrupt: () -> Void
+    let onResumeQueue: () -> Void
+    let onSubmit: (String?) -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 6) {
+            HubAttachmentMenuButton(
+                inDesktopSidebar: inDesktopSidebar,
+                accentColor: pal.accent,
+                accentTextColor: pal.text,
+                attachLabel: hub.t("composerMoreActions"),
+                helpLabel: hub.t("composerMoreActions"),
+                photosCardLabel: hub.t("attachPhotosCard"),
+                cameraCardLabel: hub.t("attachCameraCard"),
+                chooseFileLabel: hub.t("chooseFile"),
+                chooseFileDesc: hub.t("chooseFileDesc"),
+                pasteClipboardLabel: hub.t("pasteClipboard"),
+                pasteClipboardDesc: hub.t("pasteClipboardDesc"),
+                wakeupLabel: hub.t("wakeupMenuLabel"),
+                wakeupDesc: hub.t("wakeupMenuDesc"),
+                onPickPhotos: onPickPhotos,
+                onTakePhoto: onTakePhoto,
+                onPickFiles: onPickFiles,
+                onPasteClipboard: onPasteClipboard,
+                onScheduleWakeup: onScheduleWakeup,
+                onRecentPhotosStarted: onRecentPhotosStarted,
+                onRecentPhotoReady: onRecentPhotoReady,
+                onRecentPhotoFailed: onRecentPhotoFailed
+            )
+            Spacer(minLength: 6)
+            if hub.resolvedUIMode.chatFlag("contextCache"), let fill = ringFillState {
+                ContextRingButton(
+                    fill: fill,
+                    session: runtimeOverride == nil ? currentBot?.session : nil,
+                    botId: botId,
+                    inSidebar: inDesktopSidebar,
+                    isBusyOverride: runtimeOverride != nil ? isBusy : nil,
+                    onCustomCompact: onCustomCompact,
+                    allowRotate: runtimeOverride == nil && allowRotate
+                )
+            }
+            ComposerModelTriggerButton(
+                botId: botId,
+                inDesktopSidebar: inDesktopSidebar,
+                runtimeOverride: runtimeOverride,
+                currentBot: currentBot,
+                effectiveHarness: effectiveHarness,
+                effectiveRawModel: effectiveRawModel,
+                compactModelDisplay: compactModelDisplay,
+                sendErr: $sendErr,
+                showChatSettings: $showChatSettings,
+                onCustomUpdateRuntime: onCustomUpdateRuntime
+            )
+            ComposerVoiceButton(
+                voiceController: voiceController,
+                accent: pal.accent,
+                onPressStart: onVoicePressStart,
+                onPromoteToHold: onVoicePromoteToHold,
+                onTapLocked: onVoiceTapLocked,
+                onTapStop: onVoiceTapStop,
+                onHoldEnd: onVoiceHoldEnd
+            )
+            ComposerSendActionButton(
+                isBusy: isBusy,
+                hasContent: hasContent,
+                hasUploading: hasUploading,
+                sending: sending,
+                showStop: showStop,
+                stopGuardActive: stopGuardActive,
+                showResume: showResume,
+                isSlashDraft: isSlashDraft,
+                isImmediateSlashDraft: isImmediateSlashDraft,
+                effectiveRunningMode: effectiveRunningMode,
+                effectiveSupportsSteer: effectiveSupportsSteer,
+                accent: pal.accent,
+                onInterrupt: onInterrupt,
+                onResumeQueue: onResumeQueue,
+                onSubmit: onSubmit
+            )
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 8)
+    }
+}
+
+private struct ComposerModelTriggerButton: View {
+    private struct ModelLoadTaskKey: Equatable {
+        let harness: String
+        let rawModel: String
+    }
+
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
+
+    let botId: String
+    let inDesktopSidebar: Bool
+    let runtimeOverride: ChatRuntimeOverride?
+    let currentBot: BotStatus?
+    let effectiveHarness: String
+    let effectiveRawModel: String
+    let compactModelDisplay: (label: String, thinkingLevel: String?)
+    @Binding var sendErr: String
+    @Binding var showChatSettings: Bool
+    let onCustomUpdateRuntime: (([String: Any]) async throws -> Void)?
+
+    var body: some View {
+        let botPerm: String = {
+            if let ov = runtimeOverride {
+                return hub.clampPermissionMode(ov.permissionMode, harnessId: effectiveHarness)
+            }
+            return hub.resolveEffectiveBotPermissionMode(currentBot, harnessId: effectiveHarness)
+        }()
+        let activeThinkingLabel = resolveComposerThinkingLabel(
+            compactThinkingLevel: compactModelDisplay.thinkingLevel,
+            modelOptions: currentBot?.modelOptions,
+            descriptors: hub.harnessInfo(effectiveHarness)?.modelOptions,
+            translate: { hub.t($0) }
+        )
+        let fullModelLabel = compactModelDisplay.label
+        let shortModelLabel = formatCompactModelLabelWithLogo(fullModelLabel, harnessId: effectiveHarness)
+        let hasShortModelLabel = shortModelLabel != fullModelLabel
+        let preferShortModelLabel = hasShortModelLabel && (compact || inDesktopSidebar)
+        let primaryModelLabel = preferShortModelLabel ? shortModelLabel : fullModelLabel
+        let compactNoThinkingLabel = hasShortModelLabel ? shortModelLabel : fullModelLabel
+        let modelHelpText = [fullModelLabel, activeThinkingLabel].compactMap { $0 }.joined(separator: " · ")
+        let defaultPerm = hub.resolveGlobalPermissionMode(
+            harnessId: effectiveHarness,
+            fallbackMode: runtimeOverride?.permissionMode ?? currentBot?.permissionMode
+        )
+        let isPermModeInherited = runtimeOverride == nil && currentBot != nil && hub.resolveExplicitBotPermissionMode(currentBot).isEmpty
+        let showNonDefaultPerm = botPerm == "plan" || (!isPermModeInherited && botPerm != defaultPerm) || (botPerm == "ask" && defaultPerm != "ask")
+
+        Button {
+            showChatSettings = true
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                ComposerModelTriggerLabelRow(
+                    effectiveHarness: effectiveHarness,
+                    modelLabel: primaryModelLabel,
+                    thinkingLabel: activeThinkingLabel,
+                    botPerm: botPerm,
+                    showNonDefaultPerm: showNonDefaultPerm
+                )
+                if !preferShortModelLabel && hasShortModelLabel {
+                    ComposerModelTriggerLabelRow(
+                        effectiveHarness: effectiveHarness,
+                        modelLabel: shortModelLabel,
+                        thinkingLabel: activeThinkingLabel,
+                        botPerm: botPerm,
+                        showNonDefaultPerm: showNonDefaultPerm
+                    )
+                }
+                if activeThinkingLabel != nil {
+                    ComposerModelTriggerLabelRow(
+                        effectiveHarness: effectiveHarness,
+                        modelLabel: compactNoThinkingLabel,
+                        thinkingLabel: nil,
+                        botPerm: botPerm,
+                        showNonDefaultPerm: showNonDefaultPerm
+                    )
+                }
+                Group {
+                    if !effectiveHarness.isEmpty {
+                        HarnessIconView(id: effectiveHarness, size: 16)
+                    } else {
+                        Image(systemName: "cpu")
+                            .font(AppFont.font(.secondary, weight: .medium))
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+        }
+        .composerModelTriggerButton(onCard: inDesktopSidebar)
+        .help(modelHelpText.isEmpty ? hub.t("chatSettings") : modelHelpText)
+        .accessibilityLabel(hub.t("chatSettings"))
+        .accessibilityValue(modelHelpText.isEmpty ? fullModelLabel : modelHelpText)
+        .accessibilityIdentifier("chat.composer.modelTrigger")
+        .task(id: ModelLoadTaskKey(harness: effectiveHarness, rawModel: effectiveRawModel)) {
+            guard hub.isConnected,
+                  !effectiveHarness.isEmpty,
+                  !effectiveRawModel.isEmpty,
+                  (hub.models[effectiveHarness] ?? []).isEmpty else { return }
+            _ = try? await hub.loadModels(effectiveHarness)
+        }
+        .popover(isPresented: $showChatSettings, arrowEdge: .bottom) {
+            ChatSettingsSheet(
+                botId: botId,
+                sendErr: $sendErr,
+                runtimeOverride: runtimeOverride,
+                onCustomSave: onCustomUpdateRuntime
+            )
+            .environment(\.palette, p)
+            .environment(\.colorScheme, p.dark ? .dark : .light)
+            .environment(\.hubCompact, compact)
+            .presentationCompactAdaptation(.sheet)
+        }
+    }
+}
+
+private struct ComposerModelTriggerLabelRow: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+
+    let effectiveHarness: String
+    let modelLabel: String
+    let thinkingLabel: String?
+    let botPerm: String
+    let showNonDefaultPerm: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if !effectiveHarness.isEmpty {
+                HarnessIconView(id: effectiveHarness, size: 16)
+            }
+            Text(modelLabel)
+                .font(AppFont.font(.secondary, weight: .medium))
+                .foregroundStyle(p.text)
+                .fixedSize()
+            if let lvlLabel = thinkingLabel {
+                Text(lvlLabel)
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .foregroundStyle(p.mute)
+                    .fixedSize()
+            }
+            if showNonDefaultPerm {
+                Text(hub.t("permMode_\(botPerm)"))
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .foregroundStyle(botPerm == "plan" ? p.lilacInk : p.text2)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(botPerm == "plan" ? p.lilac : p.s1, in: Capsule())
+                    .fixedSize()
+            }
+            Image(systemName: "chevron.down")
+                .font(AppFont.font(.caption, weight: .medium))
+                .foregroundStyle(p.mute)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct ComposerSendActionButton: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+
+    let isBusy: Bool
+    let hasContent: Bool
+    let hasUploading: Bool
+    let sending: Bool
+    let showStop: Bool
+    let stopGuardActive: Bool
+    let showResume: Bool
+    let isSlashDraft: Bool
+    let isImmediateSlashDraft: Bool
+    let effectiveRunningMode: String
+    let effectiveSupportsSteer: Bool
+    let accent: Color
+    let onInterrupt: () -> Void
+    let onResumeQueue: () -> Void
+    let onSubmit: (String?) -> Void
+
+    var body: some View {
+        let runningWithContent = isBusy && hasContent && !isImmediateSlashDraft
+        let canFlipMode = runningWithContent && !isSlashDraft
+        let sendModeIcon: String = {
+            if showStop { return "stop.fill" }
+            if showResume { return "play.fill" }
+            if runningWithContent && effectiveRunningMode == "queue" { return "text.badge.plus" }
+            return "arrow.up"
+        }()
+        let sendAccent: Color = {
+            if showStop { return p.danger }
+            if runningWithContent && effectiveRunningMode == "queue" { return p.text2 }
+            return accent
+        }()
+        let sendLabel: String = {
+            if showStop { return hub.t("stopOutput") }
+            if showResume { return hub.t("sendResume") }
+            if runningWithContent {
+                if effectiveRunningMode == "queue" { return hub.t("sendQueue") }
+                return effectiveSupportsSteer ? hub.t("sendSteer") : hub.t("sendSteerQueuedFront")
+            }
+            return hub.t("sendMsg")
+        }()
+        let sendHelp: String = {
+            if !canFlipMode { return sendLabel }
+            let opp = effectiveRunningMode == "queue"
+                ? hub.t("runningSendModeSteer")
+                : hub.t("runningSendModeQueue")
+            return "\(sendLabel) · \(hub.t("steerModifierHint", ["mode": opp]))"
+        }()
+
+        Button {
+            if showStop {
+                if !stopGuardActive { onInterrupt() }
+            } else if showResume {
+                onResumeQueue()
+            } else if runningWithContent {
+                onSubmit(effectiveRunningMode)
+            } else {
+                onSubmit(nil)
+            }
+        } label: {
+            Image(systemName: sendModeIcon)
+                .font(AppFont.font(showStop || showResume ? .secondary : .cardTitle, weight: .bold))
+                .accessibilityHidden(true)
+        }
+        .composerInlineSendButton(accent: sendAccent)
+        .disabled(showStop ? stopGuardActive : !(showResume || (hasContent && !hasUploading && !sending)))
+        .keyboardShortcut(.return, modifiers: .command)
+        .accessibilityLabel(sendLabel)
+        .help(sendHelp)
+        .accessibilityIdentifier("chat.composer.send")
+        .contextMenu {
+            if canFlipMode {
+                Button { onSubmit("steer") } label: {
+                    Label(effectiveSupportsSteer ? hub.t("sendSteer") : hub.t("sendSteerQueuedFront"), systemImage: "arrow.up")
+                }
+                Button { onSubmit("queue") } label: {
+                    Label(hub.t("sendQueue"), systemImage: "text.badge.plus")
+                }
+            }
+        }
     }
 }
 
