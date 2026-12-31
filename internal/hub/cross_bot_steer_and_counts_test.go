@@ -28,6 +28,9 @@ func (f *crossBotSteerFakeHarness) Models(context.Context) ([]string, error) { r
 func (f *crossBotSteerFakeHarness) Close()                                   {}
 func (f *crossBotSteerFakeHarness) SupportsSteer() bool                      { return f.steerEnabled }
 func (f *crossBotSteerFakeHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	if f == nil || f.fn == nil {
+		return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: opts.SessionID}, nil
+	}
 	return f.fn(ctx, opts)
 }
 

@@ -381,7 +381,7 @@ func TestSendToTaskAtomicAndCancelStateTransitions(t *testing.T) {
 		t.Fatal("depTask did not start")
 	}
 	onFinCh := make(chan state.BotTask, 2)
-	child := tbVal(h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "waits on dep", DependsOn: []string{depTask.ID}, Delivery: state.TaskDeliverySilent, OnFinished: func(bt state.BotTask) { onFinCh <- bt }}))(t)
+	child := tbVal(h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "waits on dep", DependsOn: []string{depTask.ID}, Delivery: state.TaskDeliverySilent, AllowNonWake: true, OnFinished: func(bt state.BotTask) { onFinCh <- bt }}))(t)
 	time.Sleep(30 * time.Millisecond)
 	tbMustf(t, tbDrop1(h.CancelTask(child.ID)), "CancelTask(child) failed: %v")
 	select {

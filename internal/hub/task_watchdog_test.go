@@ -661,12 +661,13 @@ func TestOfflineRemoteTaskSettlementWakesDependentTask(t *testing.T) {
 		t.Fatalf("CreateBotTask parent: %v", err)
 	}
 	child, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID:     "forge",
-		Kind:      state.TaskKindWorker,
-		Title:     "Dependent child task",
-		Prompt:    "wait for parent",
-		DependsOn: []string{depTask.ID},
-		Delivery:  state.TaskDeliverySilent,
+		BotID:        "forge",
+		Kind:         state.TaskKindWorker,
+		Title:        "Dependent child task",
+		Prompt:       "wait for parent",
+		DependsOn:    []string{depTask.ID},
+		Delivery:     state.TaskDeliverySilent,
+		AllowNonWake: true,
 	})
 	if err != nil {
 		t.Fatalf("SpawnTask child: %v", err)

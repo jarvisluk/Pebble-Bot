@@ -187,6 +187,7 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 	runGitCmdR3(t, repo, "add", "-A")
 	runGitCmdR3(t, repo, "commit", "--no-verify", "-m", "chore: initial")
 	baseSHA, blockRun, runStarted, binaryPayload := runGitCmdR3(t, repo, "rev-parse", "HEAD"), make(chan struct{}), make(chan struct{}), []byte{0x00, 0x01, 0x02, 0xff, 'P', 'N', 'G', 0x0d, 0x0a, 0x00, 0x7f}
+	var runStartedOnce sync.Once
 	th := &taskTestHarness{
 		kind: "wt3",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
@@ -214,7 +215,7 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 				}
 				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "edited"}, nil
 			case "hold-active":
-				close(runStarted)
+				runStartedOnce.Do(func() { close(runStarted) })
 				<-blockRun
 				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "held"}, nil
 			}
@@ -222,7 +223,7 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 		},
 	}
 	h, store := newTaskTestHub(t, th, nil)
-	wtTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "commit-in-worktree", Workdir: repo, Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	wtTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "commit-in-worktree", Workdir: repo, Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbFailIf(t, err != nil, "SpawnTask worktree: %v", err)
 	doneWT, err := h.WaitTask(context.Background(), wtTask.ID)
 	tbFailIf(t, err != nil || doneWT.Status != state.TaskStatusCompleted, "WaitTask worktree: %+v err=%v", doneWT, err)
@@ -240,7 +241,7 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 	tbFailNowIf(t, tbDrop1(h.SendToTask(context.Background(), wtTask.ID, "followup after remove")) == nil, "expected SendToTask rejected after worktree removal")
 	dirtyContent := []byte("pre-existing user draft\n")
 	tbMust(t, os.WriteFile(filepath.Join(repo, "user.txt"), dirtyContent, 0o644))
-	curTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "current-binary-and-crlf", Workdir: repo, Isolation: state.TaskIsolationCurrent, Delivery: state.TaskDeliverySilent})
+	curTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "current-binary-and-crlf", Workdir: repo, Isolation: state.TaskIsolationCurrent, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbFailIf(t, err != nil, "SpawnTask current: %v", err)
 	doneCur, err := h.WaitTask(context.Background(), curTask.ID)
 	tbFailIf(t, err != nil || doneCur.Status != state.TaskStatusCompleted, "WaitTask current: %+v err=%v", doneCur, err)
@@ -279,7 +280,7 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 	tbFailNowIf(t, tbDrop1(h.RollbackTask(context.Background(), badTask.ID, false)) == nil, "expected RollbackTask to propagate error on inaccessible git workspace")
 	badAfter, _, _ := store.GetBotTask(badTask.ID)
 	tbFailNowIf(t, badAfter.CheckpointRef == "", "expected CheckpointRef preserved on rollback error")
-	activeTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "hold-active", Workdir: repo, Delivery: state.TaskDeliverySilent})
+	activeTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "hold-active", Workdir: repo, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
 	<-runStarted
 	if _, err := h.RollbackTask(context.Background(), activeTask.ID, false); err == nil {

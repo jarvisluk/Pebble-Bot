@@ -64,7 +64,7 @@ func TestLandTaskHappyPathDoubleLandAndTempDirRejection(t *testing.T) {
 		},
 	}
 	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) { cfg.Bots[0].Workspace = repo })
-	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "edit-files", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "edit-files", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbFailIf(t, err != nil, "SpawnTask: %v", err)
 	tbMust(t, tbDrop1(h.WaitTask(context.Background(), tk.ID)))
 	diff, err := h.GetTaskDiff(context.Background(), tk.ID)
@@ -92,7 +92,7 @@ func TestLandTaskHappyPathDoubleLandAndTempDirRejection(t *testing.T) {
 	tbFailNowIf(t, tbDrop1(h.LandTask(context.Background(), tk.ID, false)) == nil, "expected second LandTask after removal to fail")
 	tbFailNowIf(t, tbDrop1(h.GetTaskDiff(context.Background(), tk.ID)) == nil, "expected GetTaskDiff after worktree removal to fail (must not fall back to main repo)")
 	tbFailNowIf(t, tbDrop1(h.RollbackTask(context.Background(), tk.ID, false)) == nil, "expected RollbackTask(false) after worktree removal to fail")
-	noopTk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "noop", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	noopTk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "noop", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
 	tbMust(t, tbDrop1(h.WaitTask(context.Background(), noopTk.ID)))
 	noopRes, err := h.LandTask(context.Background(), noopTk.ID, true)
@@ -122,9 +122,9 @@ func TestLandTaskThreeWayFallbackAndTrueConflictWithSpaces(t *testing.T) {
 		},
 	}
 	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) { cfg.Bots[0].Workspace = repo })
-	tkClean3Way, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "edit-line4", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	tkClean3Way, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "edit-line4", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
-	tkConflict, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "conflict-line2", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	tkConflict, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "conflict-line2", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
 	tbMust(t, tbDrop1(h.WaitTask(context.Background(), tkClean3Way.ID)))
 	tbMust(t, tbDrop1(h.WaitTask(context.Background(), tkConflict.ID)))
@@ -151,6 +151,7 @@ func TestLandTaskThreeWayFallbackAndTrueConflictWithSpaces(t *testing.T) {
 func TestLandTaskMultiTurnWithGitGCPruneNowAndActiveDiff(t *testing.T) {
 	t.Parallel()
 	repo, turn2Hold, turn2Started := initWorktreeTestRepo(t, map[string][]byte{"app.txt": []byte("v0\n")}), make(chan struct{}), make(chan struct{})
+	var turn2StartedOnce sync.Once
 	th := &taskTestHarness{
 		kind: "multiturn",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
@@ -164,7 +165,7 @@ func TestLandTaskMultiTurnWithGitGCPruneNowAndActiveDiff(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "t2.txt"), []byte("turn2\n"), 0o644); err != nil {
 					return nil, err
 				}
-				close(turn2Started)
+				turn2StartedOnce.Do(func() { close(turn2Started) })
 				<-turn2Hold
 				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "mt-1", Text: "t2"}, nil
 			}
@@ -172,7 +173,7 @@ func TestLandTaskMultiTurnWithGitGCPruneNowAndActiveDiff(t *testing.T) {
 		},
 	}
 	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) { cfg.Bots[0].Workspace = repo })
-	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "turn-1", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "turn-1", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
 	tbMust(t, tbDrop1(h.WaitTask(context.Background(), tk.ID)))
 	land1, err := h.LandTaskWithOptions(context.Background(), tk.ID, TaskLandOptions{RemoveWorktree: false, LandToMain: true})
@@ -219,7 +220,7 @@ func TestLandTaskConcurrentRaceAndTaskOpMutualExclusion(t *testing.T) {
 	const workers = 6
 	taskIDs := make([]string, workers)
 	for i := 0; i < workers; i++ {
-		tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: fmt.Sprintf("w%d", i), Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+		tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: fmt.Sprintf("w%d", i), Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 		tbFailIf(t, err != nil, "spawn worker %d: %v", i, err)
 		taskIDs[i] = tk.ID
 	}
@@ -248,7 +249,7 @@ func TestLandTaskConcurrentRaceAndTaskOpMutualExclusion(t *testing.T) {
 			t.Fatalf("missing or corrupted %s: %q err=%v", wantFile, string(got), rerr)
 		}
 	}
-	tkBusy, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "busy", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	tkBusy, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "busy", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
 	tbMust(t, tbDrop1(h.WaitTask(context.Background(), tkBusy.ID)))
 	release, err := h.AcquireTaskOp(tkBusy.ID, "retire", true)
@@ -317,7 +318,7 @@ func TestGitConfigPollutionAndEnvScrubbingImmunity(t *testing.T) {
 		},
 	}
 	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) { cfg.Bots[0].Workspace = repo })
-	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "edit", Isolation: state.TaskIsolationWorktree, IncludeDirty: true, Delivery: state.TaskDeliverySilent})
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "edit", Isolation: state.TaskIsolationWorktree, IncludeDirty: true, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbFailIf(t, err != nil, "SpawnTask failed under polluted gitconfig: %v", err)
 	tbMust(t, tbDrop1(h.WaitTask(context.Background(), tk.ID)))
 	if got, err := os.ReadFile(filepath.Join(tk.WorktreePath, "dirty_untracked.txt")); err != nil || string(got) != "wip  \n" {
@@ -356,7 +357,7 @@ func TestPebbleSecretFilesExcludedFromIncludeDirtyDiffAndLand(t *testing.T) {
 		},
 	}
 	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) { cfg.Bots[0].Workspace = repo })
-	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "work", Isolation: state.TaskIsolationWorktree, IncludeDirty: true, Delivery: state.TaskDeliverySilent})
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "work", Isolation: state.TaskIsolationWorktree, IncludeDirty: true, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbFailIf(t, err != nil, "SpawnTask: %v", err)
 	tbMust(t, tbDrop1(h.WaitTask(context.Background(), tk.ID)))
 	for _, secretRel := range []string{"opencode.json", ".agents/mcp_config.json", ".pi/mcp.json", "_shared/USER.md", ".agents/rules/pebble.md"} {
@@ -388,6 +389,7 @@ func TestCancelTaskAndRollbackOnCurrentIsolation(t *testing.T) {
 	repo := initWorktreeTestRepo(t, map[string][]byte{"tracked.txt": []byte("original\n"), "user.txt": []byte("base\n")})
 	tbMust(t, os.WriteFile(filepath.Join(repo, "user.txt"), []byte("user draft\n"), 0o644))
 	edited := make(chan struct{})
+	var editedOnce sync.Once
 	th := &taskTestHarness{
 		kind: "curcancel",
 		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
@@ -397,7 +399,7 @@ func TestCancelTaskAndRollbackOnCurrentIsolation(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "partial_new.txt"), []byte("half written\n"), 0o644); err != nil {
 				return nil, err
 			}
-			close(edited)
+			editedOnce.Do(func() { close(edited) })
 			<-ctx.Done()
 			return nil, ctx.Err()
 		},
@@ -499,12 +501,12 @@ func TestWorktreeSetupCmdSuccessFailureAndCancelRace(t *testing.T) {
 		},
 	}
 	h, store := newTaskTestHub(t, th, func(cfg *config.HubConfig) { cfg.Bots[0].Workspace = repo })
-	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "with-setup", Isolation: state.TaskIsolationWorktree, SetupCmd: "printf 'bootstrapped' > .setup_marker", Delivery: state.TaskDeliverySilent})
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "with-setup", Isolation: state.TaskIsolationWorktree, SetupCmd: "printf 'bootstrapped' > .setup_marker", Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbFailIf(t, err != nil, "SpawnTask with SetupCmd: %v", err)
 	done, err := h.WaitTask(context.Background(), tk.ID)
 	tbFailIf(t, err != nil || done.Status != state.TaskStatusCompleted || done.Output != "saw:bootstrapped", "unexpected task with setup cmd: %+v err=%v", done, err)
 	branchesBefore, _ := runGit(context.Background(), repo, nil, "for-each-ref", "--format=%(refname:short)", "refs/heads/pebble/")
-	_, err = h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "failing-setup", Isolation: state.TaskIsolationWorktree, SetupCmd: "echo setup-boom >&2; exit 42", Delivery: state.TaskDeliverySilent})
+	_, err = h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "failing-setup", Isolation: state.TaskIsolationWorktree, SetupCmd: "echo setup-boom >&2; exit 42", Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbFailIf(t, err == nil || !strings.Contains(err.Error(), "setup-boom"), "expected setup failure error containing setup-boom, got %v", err)
 	branchesAfter, _ := runGit(context.Background(), repo, nil, "for-each-ref", "--format=%(refname:short)", "refs/heads/pebble/")
 	tbFailIf(t, branchesAfter != branchesBefore, "failed setup_cmd leaked branch: before=%q after=%q", branchesBefore, branchesAfter)
@@ -515,7 +517,7 @@ func TestWorktreeSetupCmdSuccessFailureAndCancelRace(t *testing.T) {
 	var spawnErr error
 	go func() {
 		defer close(spawnDone)
-		spawnTask, spawnErr = h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "cancel-during-prepare", Isolation: state.TaskIsolationWorktree, SetupCmd: fmt.Sprintf("touch %q && sleep 0.4", markerFile), Delivery: state.TaskDeliverySilent})
+		spawnTask, spawnErr = h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "cancel-during-prepare", Isolation: state.TaskIsolationWorktree, SetupCmd: fmt.Sprintf("touch %q && sleep 0.4", markerFile), Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	}()
 	waitForHubCondition(t, 5*time.Second, func() bool {
 		_, err := os.Stat(markerFile)
@@ -571,9 +573,9 @@ func TestWorktreeInventoryPruneRemoveAndStartupGC(t *testing.T) {
 	}
 	h, store := newTaskTestHub(t, th, func(cfg *config.HubConfig) { cfg.Bots[0].Workspace = repo })
 	h.waitStartupGC()
-	cleanTk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "clean-task", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	cleanTk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "clean-task", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
-	dirtyTk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "dirty-task", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	dirtyTk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "dirty-task", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
 	tbMust(t, tbDrop1(h.WaitTask(context.Background(), cleanTk.ID)))
 	tbMust(t, tbDrop1(h.WaitTask(context.Background(), dirtyTk.ID)))
@@ -638,7 +640,7 @@ func TestWorktreeSecurityBoundariesAndHelpers(t *testing.T) {
 	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) {
 		cfg.Bots = []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: pubWS, Harness: "secfake"}, {ID: "secret", Name: "Secret", Workspace: privWS, Harness: "secfake", PrivateSessions: true}}
 	})
-	if _, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", CallerBotID: "ops", Prompt: "peek", Workdir: filepath.Join(privWS, "nested"), Delivery: state.TaskDeliverySilent}); !errors.Is(err, ErrForbidden) {
+	if _, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", CallerBotID: "ops", Prompt: "peek", Workdir: filepath.Join(privWS, "nested"), Delivery: state.TaskDeliverySilent, AllowNonWake: true}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("expected ErrForbidden when callerBot accesses private bot workspace, got %v", err)
 	}
 	for _, bad := range []string{"foo..bar", "evil.lock", "a..b.lock", "...lock", "-leading"} {
@@ -698,7 +700,7 @@ func TestLandTaskRejectsGitlinkSubmodule(t *testing.T) {
 		},
 	}
 	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) { cfg.Bots[0].Workspace = repo })
-	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "submod", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "submod", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
 	tbMust(t, tbDrop1(h.WaitTask(context.Background(), tk.ID)))
 	if _, err := h.LandTask(context.Background(), tk.ID, false); err == nil || !strings.Contains(err.Error(), "submodule/gitlink") {
@@ -748,7 +750,7 @@ func TestLandTaskStreamsBeyondDiffPreviewCap(t *testing.T) {
 		},
 	}
 	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) { cfg.Bots[0].Workspace = repo })
-	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "big", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "big", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
 	tbMust(t, tbDrop1(h.WaitTask(context.Background(), tk.ID)))
 	origCap := maxTaskDiffBytes
@@ -779,9 +781,9 @@ func TestPeriodicWorktreeGCAndTempDirTTL(t *testing.T) {
 	}
 	h, store := newTaskTestHub(t, th, func(cfg *config.HubConfig) { cfg.Bots[0].Workspace = repo })
 	ctx := context.Background()
-	cleanTk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "clean-wt", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	cleanTk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "clean-wt", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
-	dirtyTk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "dirty-wt", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	dirtyTk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "dirty-wt", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
 	tempFilesTk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "temp-with-files", Isolation: state.TaskIsolationTempDir, Delivery: state.TaskDeliverySilent})
 	tbMust(t, err)

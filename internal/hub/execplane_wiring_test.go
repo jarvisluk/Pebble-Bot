@@ -71,7 +71,7 @@ func TestHubExecPlaneBrainHandsSplitRemoteShellAndZeroProxyRefusal(t *testing.T)
 		return ok1 && p1.Connected && ok2 && p2.Connected
 	}, "desktop-primary and linux-gpu connected")
 	time.Sleep(20 * time.Millisecond)
-	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "run nvidia-smi on linux-gpu", DeviceID: "linux-gpu", WorkspaceID: "gpu-ws", Workdir: "/srv/gpu-repo", Harness: "codex", RequireTargetEnv: true, Delivery: state.TaskDeliverySilent})
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "run nvidia-smi on linux-gpu", DeviceID: "linux-gpu", WorkspaceID: "gpu-ws", Workdir: "/srv/gpu-repo", Harness: "codex", RequireTargetEnv: true, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbFailIf(t, err != nil, "SpawnTask split_remote_shell failed: %v", err)
 	doneTk, err := h.WaitTask(context.Background(), tk.ID)
 	tbFailIf(t, err != nil || doneTk.Status != state.TaskStatusCompleted || doneTk.Output != "primary-brain-ok", "unexpected split task completion: %+v err=%v", doneTk, err)
@@ -186,7 +186,7 @@ func TestHubExecPlaneSplitGitSyncAndAutoPriorityFailover(t *testing.T) {
 		"all test nodes connected",
 	)
 	time.Sleep(20 * time.Millisecond)
-	tkSync, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "refactor handler in sync-app", DeviceID: "laptop-no-codex", ProjectID: "sync-app", WorkspaceID: "ws-laptop-app", Harness: "codex", Delivery: state.TaskDeliverySilent})
+	tkSync, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "refactor handler in sync-app", DeviceID: "laptop-no-codex", ProjectID: "sync-app", WorkspaceID: "ws-laptop-app", Harness: "codex", Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbFailIf(t, err != nil, "SpawnTask split_git_sync failed: %v", err)
 	doneSync, err := h.WaitTask(context.Background(), tkSync.ID)
 	tbFailIf(t, err != nil || doneSync.Status != state.TaskStatusCompleted || doneSync.Output != "git-sync-brain-ok", "split_git_sync task failed: %+v err=%v", doneSync, err)

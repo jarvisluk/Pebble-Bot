@@ -298,6 +298,9 @@ func (r *retryFuncHarness) Label() string                            { return r.
 func (r *retryFuncHarness) Models(context.Context) ([]string, error) { return nil, nil }
 func (r *retryFuncHarness) Close()                                   {}
 func (r *retryFuncHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	if r == nil || r.fn == nil {
+		return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: opts.SessionID}, nil
+	}
 	return r.fn(ctx, opts)
 }
 func TestDefaultTurnRetryBackoffBounds(t *testing.T) {

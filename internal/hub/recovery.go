@@ -292,6 +292,9 @@ func (h *Hub) executeViaRunnerOrLocal(ctx context.Context, runID, ownerKind, own
 		zzIf(tracker != nil, func() { tracker.onTool(toolName) })
 		zzIf(origOnTool != nil, func() { origOnTool(toolName) })
 	}
+	if runner == nil {
+		return nil, false, errors.New("harness runner unavailable")
+	}
 	res, err := runner.RunTurn(ctx, wrappedOpts)
 	res, err = finalizeRedact(res, err)
 	return res, false, err

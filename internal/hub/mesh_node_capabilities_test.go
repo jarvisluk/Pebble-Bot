@@ -220,14 +220,15 @@ func TestPureMeshPeerIsolatedWorktreeEndToEnd(t *testing.T) {
 	})
 
 	tk, err := hubA.SpawnTask(ctx, TaskSpawnRequest{
-		BotID:       "ops",
-		Title:       "Pure mesh isolated worktree",
-		Prompt:      "edit file in worktree",
-		DeviceID:    "mac-mini-mesh",
-		WorkspaceID: "repo-b",
-		Isolation:   state.TaskIsolationWorktree,
-		Harness:     "claude",
-		Delivery:    state.TaskDeliverySilent,
+		BotID:        "ops",
+		Title:        "Pure mesh isolated worktree",
+		Prompt:       "edit file in worktree",
+		DeviceID:     "mac-mini-mesh",
+		WorkspaceID:  "repo-b",
+		Isolation:    state.TaskIsolationWorktree,
+		Harness:      "claude",
+		Delivery:     state.TaskDeliverySilent,
+		AllowNonWake: true,
 	})
 	tbMust(t, err)
 	done1, err := hubA.WaitTask(ctx, tk.ID)

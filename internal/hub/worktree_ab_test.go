@@ -38,7 +38,7 @@ func TestPlanALocalStandaloneAutoWorktreeAndPreservedBranchDelivery(t *testing.T
 	}
 	h, _ := newTaskTestHub(t, th, nil)
 	ctx := context.Background()
-	tk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Title: "Add table sorting", Prompt: "Add table sorting support", Workdir: extRepo, Delivery: state.TaskDeliverySilent})
+	tk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Title: "Add table sorting", Prompt: "Add table sorting support", Workdir: extRepo, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbFailIf(t, err != nil, "SpawnTask auto-worktree failed: %v", err)
 	tbFailIf(t, tk.Isolation != state.TaskIsolationWorktree || tk.WorktreePath == "", "expected auto worktree isolation, got %+v", tk)
 	tbLazyF(t, !strings.HasPrefix(tk.WorktreeBranch, "pebble/add-table-sorting-"), "expected readable branch name, got %q", func() []any { return []any{tk.WorktreeBranch} })
@@ -63,11 +63,11 @@ func TestPlanALocalStandaloneAutoWorktreeAndPreservedBranchDelivery(t *testing.T
 	if _, err := runGit(ctx, extRepo, nil, "show-ref", "--verify", "refs/heads/"+tk.WorktreeBranch); err != nil {
 		t.Fatalf("expected delivered branch %q protected from prune, err=%v", tk.WorktreeBranch, err)
 	}
-	tkCustom, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "custom branch edit", Workdir: extRepo, Branch: "feat/custom-sort", Delivery: state.TaskDeliverySilent})
+	tkCustom, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "custom branch edit", Workdir: extRepo, Branch: "feat/custom-sort", Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbFailIf(t, err != nil, "SpawnTask explicit branch failed: %v", err)
 	tbFailIf(t, tkCustom.WorktreeBranch != "feat/custom-sort", "expected branch feat/custom-sort, got %q", tkCustom.WorktreeBranch)
 	tbMust(t, tbDrop1(h.WaitTask(ctx, tkCustom.ID)))
-	if _, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "duplicate branch", Workdir: extRepo, Branch: "feat/custom-sort", Delivery: state.TaskDeliverySilent}); err == nil || !strings.Contains(err.Error(), "already exists") {
+	if _, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "duplicate branch", Workdir: extRepo, Branch: "feat/custom-sort", Delivery: state.TaskDeliverySilent, AllowNonWake: true}); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("expected duplicate branch error, got %v", err)
 	}
 }
@@ -152,7 +152,7 @@ func TestPlanBRemoteNodeWorktreeAndRippleEndToEnd(t *testing.T) {
 		return ok && info.Connected
 	}, "macbook-pro connected")
 	ctx := context.Background()
-	tk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Title: "Refactor table parser", Prompt: "Refactor table parser", DeviceID: "macbook-pro", WorkspaceID: "ws-table", Delivery: state.TaskDeliverySilent})
+	tk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Title: "Refactor table parser", Prompt: "Refactor table parser", DeviceID: "macbook-pro", WorkspaceID: "ws-table", Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbFailIf(t, err != nil, "SpawnTask remote auto-worktree failed: %v", err)
 	tbFailIf(t, tk.Isolation != state.TaskIsolationWorktree || tk.WorktreePath == "", "expected remote worktree isolation, got %+v", tk)
 	tbLazyF(t, !strings.HasPrefix(tk.WorktreeBranch, "pebble/refactor-table-parser-"), "expected readable remote branch, got %q", func() []any { return []any{tk.WorktreeBranch} })
@@ -188,7 +188,7 @@ func TestPlanBRemoteNodeWorktreeAndRippleEndToEnd(t *testing.T) {
 	if got, err := runGit(ctx, remoteRepo, nil, "show", tk.WorktreeBranch+":parser.go"); err != nil || got != "package remote" {
 		t.Fatalf("expected parser.go committed on remote preserved branch %q, got %q err=%v", tk.WorktreeBranch, got, err)
 	}
-	tkRB, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Title: "Discardable remote experiment", Prompt: "edit then rollback", DeviceID: "macbook-pro", WorkspaceID: "ws-table", Delivery: state.TaskDeliverySilent})
+	tkRB, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Title: "Discardable remote experiment", Prompt: "edit then rollback", DeviceID: "macbook-pro", WorkspaceID: "ws-table", Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbFailIf(t, err != nil, "SpawnTask rollback candidate failed: %v", err)
 	tbMust(t, tbDrop1(h.WaitTask(ctx, tkRB.ID)))
 	if rbRes, err := h.RollbackTask(ctx, tkRB.ID, true); err != nil || !rbRes.RolledBack || !rbRes.RemovedWorktree {

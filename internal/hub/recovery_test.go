@@ -25,6 +25,9 @@ func (r *recoveryTestHarness) Label() string                            { return
 func (r *recoveryTestHarness) Models(context.Context) ([]string, error) { return []string{"m1"}, nil }
 func (r *recoveryTestHarness) Close()                                   {}
 func (r *recoveryTestHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	if r == nil || r.fn == nil {
+		return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: opts.SessionID}, nil
+	}
 	return r.fn(ctx, opts)
 }
 func waitUntil(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
