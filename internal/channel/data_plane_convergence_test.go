@@ -263,7 +263,7 @@ func TestPinnedArtifactsWorkspaceOnDemandAndDedupAttachmentsOfflineNo404(t *test
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	hostA, _, tsA, memA := newDataPlaneMeshTestServer(t, "host-a", "tok-a")
+	hostA, srvA, tsA, memA := newDataPlaneMeshTestServer(t, "host-a", "tok-a")
 	hostB, srvB, tsB, memB := newDataPlaneMeshTestServer(t, "host-b", "tok-b")
 
 	// Connect Host A <-> Host B.
@@ -287,6 +287,7 @@ func TestPinnedArtifactsWorkspaceOnDemandAndDedupAttachmentsOfflineNo404(t *test
 	tbMust(t, os.MkdirAll(filepath.Dir(memFileA), 0o755))
 	tbMust(t, os.WriteFile(memFileA, []byte("---\nid: mem_nebula01\ntitle: Nebula Sync Fact\nkind: fact\ntags:\n  - sync\nupdated_at: 2026-12-31T05:00:00Z\n---\nThe nebula-index-token is automatically reindexed on sync.\n"), 0o644))
 	_, _ = memA.SyncFromDisk(ctx)
+	srvA.syncService().InvalidateManifestCache()
 
 	// --- 3. Deduplicated attachment offline 404 protection ---
 	sharedPayload := []byte("%PDF-1.4\n%deduplicated-attachment-offline-safety-payload-2026\n")

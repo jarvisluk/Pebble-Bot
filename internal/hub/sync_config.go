@@ -823,6 +823,14 @@ func (h *Hub) SyncSingleBotPortableMeta(botID string) {
 }
 
 func (h *Hub) syncSingleBotPortableMetaWithNotify(botID string, onCacheReady func()) {
+	h.syncSingleBotPortableMetaMode(botID, onCacheReady, false)
+}
+
+func (h *Hub) syncSingleBotPortableMetaInMemoryAndPersistAsync(botID string, onCacheReady func()) {
+	h.syncSingleBotPortableMetaMode(botID, onCacheReady, true)
+}
+
+func (h *Hub) syncSingleBotPortableMetaMode(botID string, onCacheReady func(), asyncPersist bool) {
 	if h == nil || h.store == nil {
 		if onCacheReady != nil {
 			onCacheReady()
@@ -852,6 +860,16 @@ func (h *Hub) syncSingleBotPortableMetaWithNotify(botID string, onCacheReady fun
 	}
 	h.lanesMu.RUnlock()
 	if !found {
+		if asyncPersist {
+			h.markPortableEntitiesDirty()
+			h.GoBackground(func() {
+				h.SyncPortableMetaSnapshot()
+				if onCacheReady != nil {
+					onCacheReady()
+				}
+			})
+			return
+		}
 		h.SyncPortableMetaSnapshot()
 		if onCacheReady != nil {
 			onCacheReady()
@@ -916,10 +934,10 @@ func (h *Hub) syncSingleBotPortableMetaWithNotify(botID string, onCacheReady fun
 		meta.Bots[id] = prev
 	}
 
-	// Update in-memory portableMeta cache first so fast peer push starts immediately.
-	// Generate a strictly monotonic timestamp under portableMetaMu so rapid back-to-back
-	// updates on the same host never collide or invert LWW ordering on peers.
+	// Update in-memory portableMeta cache synchronously so any immediate export
+	// or fast peer push observes fresh per-field timestamps without race windows.
 	h.portableMetaMu.Lock()
+	canFastApply := h.portableMetaHasBase
 	nowStr := time.Now().UTC().Format(state.FixedWidthUTCFormat)
 	if prev, ok := h.portableMetaCached.Bots[id]; ok && prev.UpdatedAt != "" && nowStr <= prev.UpdatedAt {
 		if prevT, err := time.Parse(state.FixedWidthUTCFormat, prev.UpdatedAt); err == nil {
@@ -927,26 +945,54 @@ func (h *Hub) syncSingleBotPortableMetaWithNotify(botID string, onCacheReady fun
 		}
 	}
 	applyToMeta(&h.portableMetaCached, nowStr)
+	var snapBot state.PortableBotMeta
+	if canFastApply {
+		curBot := h.portableMetaCached.Bots[id]
+		snapBot = curBot
+		snapBot.Schedules = maps.Clone(curBot.Schedules)
+		snapBot.FieldDigests = maps.Clone(curBot.FieldDigests)
+		snapBot.FieldUpdatedAt = maps.Clone(curBot.FieldUpdatedAt)
+	}
 	h.setPortableMetaCacheLocked(h.portableMetaCached)
 	expectedGen := h.portableMetaGen
 	h.portableMetaMu.Unlock()
 	h.InvalidateAppliedPortableHashes()
 
-	if onCacheReady != nil {
-		onCacheReady()
-	}
-
-	st, err := h.store.UpdatePortableMeta(func(meta *state.PortableMetaState) error {
-		applyToMeta(meta, nowStr)
-		return nil
-	})
-	if err == nil {
-		h.portableMetaMu.Lock()
-		if h.portableMetaGen == expectedGen {
-			h.setPortableMetaCacheLocked(st)
+	persistFn := func() {
+		if onCacheReady != nil {
+			onCacheReady()
 		}
-		h.portableMetaMu.Unlock()
+		st, err := h.store.UpdatePortableMeta(func(meta *state.PortableMetaState) error {
+			if canFastApply {
+				if meta.Bots == nil {
+					meta.Bots = make(map[string]state.PortableBotMeta)
+				}
+				if cur, ok := meta.Bots[id]; ok && !cur.Deleted && cur.UpdatedAt != "" && cur.UpdatedAt > snapBot.UpdatedAt {
+					return nil
+				}
+				cp := snapBot
+				cp.Schedules = maps.Clone(snapBot.Schedules)
+				cp.FieldDigests = maps.Clone(snapBot.FieldDigests)
+				cp.FieldUpdatedAt = maps.Clone(snapBot.FieldUpdatedAt)
+				meta.Bots[id] = cp
+				return nil
+			}
+			applyToMeta(meta, nowStr)
+			return nil
+		})
+		if err == nil && !canFastApply {
+			h.portableMetaMu.Lock()
+			if h.portableMetaGen == expectedGen {
+				h.setPortableMetaCacheLocked(st)
+			}
+			h.portableMetaMu.Unlock()
+		}
 	}
+	if asyncPersist {
+		h.GoBackground(persistFn)
+		return
+	}
+	persistFn()
 }
 func (h *Hub) RecordProjectDeletionTombstone(projectID string) {
 	if h == nil || h.store == nil {
@@ -1968,6 +2014,13 @@ func (h *Hub) applyPortableMetaDelta(delta config.PortableMetaDelta, cfgByID map
 				bm.Deleted, bm.DeletedAt, bm.UpdatedAt, bm.UpdatedBy, bm.Digest = true, ts, ts, by, ""
 				bm.FieldDigests, bm.FieldUpdatedAt = nil, nil
 			case bd.Upsert:
+				nextTS := ts
+				if bd.UseLocalClock {
+					nextTS = nowStr
+				}
+				if !bm.Deleted && bm.UpdatedAt != "" && bm.UpdatedAt > nextTS {
+					continue
+				}
 				if bm.Schedules == nil {
 					bm.Schedules = make(map[string]state.PortableScheduleMeta)
 				}
@@ -2032,9 +2085,9 @@ func (h *Hub) applyPortableMetaDelta(delta config.PortableMetaDelta, cfgByID map
 	}
 	h.portableMetaMu.Unlock()
 	persistMeta := func() {
-		if updatedMeta, merr := h.store.UpdatePortableMeta(applyFn); merr == nil {
+		if updatedMeta, merr := h.store.UpdatePortableMeta(applyFn); merr == nil && !canFastApply {
 			h.portableMetaMu.Lock()
-			if !canFastApply || h.portableMetaGen == expectedGen {
+			if h.portableMetaGen == expectedGen {
 				h.setPortableMetaCacheLocked(updatedMeta)
 			}
 			h.portableMetaMu.Unlock()

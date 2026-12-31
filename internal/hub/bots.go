@@ -1656,10 +1656,8 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		h.clearSessionAllow(botID)
 	}
 	h.broadcast(Event{Type: "bot_status", BotID: botID, Payload: st})
-	h.GoBackground(func() {
-		h.syncSingleBotPortableMetaWithNotify(botID, func() {
-			h.notifyLocalSyncChange("portable", "bot:"+botID)
-		})
+	h.syncSingleBotPortableMetaInMemoryAndPersistAsync(botID, func() {
+		h.notifyLocalSyncChange("portable", "bot:"+botID)
 	})
 	return &st, nil
 }
