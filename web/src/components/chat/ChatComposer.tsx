@@ -23,14 +23,16 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
   const activeHarnessId = resolveEffectiveBotHarness(activeBot, settings); const activeHarnessInfo = effectiveHarnesses?.find((h) => h.id === activeHarnessId); const activeHarnessLabel = activeHarnessInfo?.label || activeHarnessId || t('defaultModelLabel'); const effectiveRawModel = resolveEffectiveBotModel(activeBot, settings); const activeCatalog = models[activeHarnessId]; const activeModelNames = modelNames[activeHarnessId]; const compactDisplay = splitCompactModelDisplay(effectiveRawModel, activeCatalog, activeHarnessLabel, activeModelNames); const fullModelLabel = compactDisplay.label; const shortModelLabel = formatCompactModelLabelWithLogo(fullModelLabel, { harnessId: activeHarnessId }); const hasShortModelLabel = shortModelLabel !== fullModelLabel; const [isNarrowViewport, setIsNarrowViewport] = useState(() => typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 820px)').matches : false); useEffect(() => { if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return; const mq = window.matchMedia('(max-width: 820px)'); const sync = () => setIsNarrowViewport(mq.matches); sync(); mq.addEventListener('change', sync); return () => mq.removeEventListener('change', sync); }, []); const preferShortModelLabel = hasShortModelLabel && (inDesktopSidebar || isNarrowViewport); const activeThinkingValue = compactDisplay.thinkingLevel || resolveActiveThinkingOption(activeBot?.modelOptions, activeHarnessInfo?.modelOptions); const activeThinkingLabel = activeThinkingValue ? formatThinkingLevelLabel(activeThinkingValue, t) : ''; useEffect(() => { if (activeHarnessId && effectiveRawModel && (!activeCatalog || activeCatalog.length === 0) && onLoadModels) { void onLoadModels(activeHarnessId, false); } }, [activeHarnessId, effectiveRawModel, activeCatalog, onLoadModels]);
   const permTriggerText = isPermModeInherited ? t('permModeFollowGlobal', { mode: t(`permMode_${currentMode}`) }) : t(`permMode_${currentMode}`); const modelTriggerTitle = activeBot ? [activeHarnessLabel, fullModelLabel && fullModelLabel !== activeHarnessLabel ? fullModelLabel : (effectiveRawModel && effectiveRawModel !== activeHarnessLabel ? effectiveRawModel : ''), activeThinkingLabel ? `${t('thinkingLevel')}: ${activeThinkingLabel}` : '', `${t('permMode')}: ${permTriggerText}`] .filter(Boolean) .join(' · ') : t('chatSettings'); const CTX_RING_R = 7; const ctxCircumference = 2 * Math.PI * CTX_RING_R; const ctxRingRatio = ringFill ? (ringFill.fillRatio > 0 ? Math.max(ringFill.fillRatio, 0.04) : 0) : 0; const ctxDashOffset = ctxCircumference * (1 - ctxRingRatio); const ctxRingClass = ringFill ? ringFill.level === 'high' ? 'ctx-ring-high' : ringFill.level === 'warn' ? 'ctx-ring-warn' : 'ctx-ring-normal' : 'ctx-ring-normal';
   const ctxTitle = thermal && fill ? thermal.isHot ? t('ctxFillThermalHotTitle', { used: formatTokenCount(fill.usedTokens), window: formatTokenCount(fill.windowTokens), pct: fill.pct, rem: formatDurationSec(thermal.remainingSec), ttl: formatDurationSec(thermal.ttlSec) }) : t('ctxFillThermalColdTitle', { used: formatTokenCount(fill.usedTokens), window: formatTokenCount(fill.windowTokens), pct: fill.pct, ttl: formatDurationSec(thermal.ttlSec) }) : ringFill ? t('ctxFillTitle', { used: formatTokenCount(ringFill.usedTokens), window: formatTokenCount(ringFill.windowTokens), pct: ringFill.pct }) : '';
+  const hostedAsrConfigured = Boolean(activeBot && settings?.voiceAsr?.configured);
+  const hostedAsrHostOffline = Boolean(activeBot && settings?.voiceAsr?.hostOffline);
   const hostedAsrAvailable = Boolean(
     activeBot &&
       (settings?.voiceAsr?.available !== undefined
         ? settings.voiceAsr.available
         : settings?.voiceAsr?.configured),
   );
-  const voiceAsrReady = Boolean(activeBot && (hostedAsrAvailable || isBrowserSpeechRecognitionSupported()));
-  const voiceSupported = isWebVoiceSupported(hostedAsrAvailable);
+  const voiceAsrReady = Boolean(activeBot && (hostedAsrAvailable || hostedAsrConfigured || isBrowserSpeechRecognitionSupported()));
+  const voiceSupported = isWebVoiceSupported(hostedAsrAvailable || hostedAsrConfigured);
   useEffect(() => {
     const vp = settings?.voicePrefs;
     if (!vp) return;
@@ -305,6 +307,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
             <ChatVoiceBar
               enabled={voiceAsrReady}
               hostedAsrAvailable={hostedAsrAvailable}
+              hostedAsrConfigured={hostedAsrConfigured}
+              hostOffline={hostedAsrHostOffline}
               contextualHotwords={voiceHotwords}
               lang={lang}
               startSeq={voiceStartSeq}

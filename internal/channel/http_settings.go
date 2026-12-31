@@ -1499,6 +1499,10 @@ func (s *HTTPServer) handleVoiceTranscribe(w http.ResponseWriter, r *http.Reques
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "voice_asr_not_configured"})
 			return
 		}
+		if errors.Is(err, hub.ErrVoiceASRTimeout) {
+			writeJSON(w, http.StatusGatewayTimeout, map[string]any{"error": err.Error(), "code": "voice_asr_timeout"})
+			return
+		}
 		if errors.Is(err, hub.ErrVoiceASRHostOffline) || errors.Is(err, hub.ErrLocalASRNotReady) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "voice_asr_host_offline"})
 			return

@@ -113,6 +113,8 @@ type HTTPServer struct {
 	warmConfirmTimeoutOverride                                                                                                                                                 time.Duration
 	warmConfirmBackoffOverride                                                                                                                                                 time.Duration
 	warmControlTimeoutOverride                                                                                                                                                 time.Duration
+	voiceASRForwardTimeoutOverride                                                                                                                                             time.Duration
+	voiceASRFailoverTimeoutOverride                                                                                                                                            time.Duration
 	fastSyncMu                                                                                                                                                                 sync.Mutex
 	fastSyncTimer                                                                                                                                                              *time.Timer
 	fastSyncRunning, fastSyncPortable, fastSyncSettingsOnly, fastSyncMessages, fastSyncEventLog, fastSyncReadState, fastSyncCompaction, fastSyncPinnedArtifacts, fastSyncFiles bool

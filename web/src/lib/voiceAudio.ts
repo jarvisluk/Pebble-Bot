@@ -352,3 +352,229 @@ export async function blobToWav16kHz(
     }
   }
 }
+
+export type VoiceASRErrorKind =
+  | 'host_offline'
+  | 'timeout'
+  | 'network'
+  | 'audio_too_large'
+  | 'not_configured'
+  | 'no_speech'
+  | 'permission'
+  | 'generic';
+
+export function classifyVoiceASRError(err: unknown): VoiceASRErrorKind {
+  if (!err) return 'generic';
+  const obj = err as { code?: unknown; status?: unknown; name?: unknown; message?: unknown };
+  const code = typeof obj.code === 'string' ? obj.code.trim().toLowerCase() : '';
+  const status = typeof obj.status === 'number' ? obj.status : 0;
+  const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+  const msg = typeof obj.message === 'string' ? obj.message.trim().toLowerCase() : '';
+
+  if (code === 'voice_asr_host_offline' || status === 503) return 'host_offline';
+  if (code === 'voice_asr_timeout' || status === 408 || status === 504 || name === 'TimeoutError') return 'timeout';
+  if (code === 'voice_asr_not_configured') return 'not_configured';
+  if (code === 'voice_asr_audio_too_large' || status === 413) return 'audio_too_large';
+  if (code === 'voice_asr_audio_empty' || msg.includes('no speech')) return 'no_speech';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || code === 'permission_denied') return 'permission';
+  if (
+    status === 502 ||
+    code === 'tunnel_timeout' ||
+    code === 'tunnel_unreachable' ||
+    code === 'tunnel_transient' ||
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network error') ||
+    msg.includes('load failed') ||
+    msg.includes('offline')
+  ) {
+    return 'network';
+  }
+  if (msg.includes('timed out') || msg.includes('timeout')) return 'timeout';
+  return 'generic';
+}
+
+export function isOfflineOrTimeoutVoiceError(kind: VoiceASRErrorKind): boolean {
+  return kind === 'host_offline' || kind === 'timeout' || kind === 'network' || kind === 'not_configured';
+}
+
+export function voiceASRErrorI18nKey(kind: VoiceASRErrorKind): string {
+  switch (kind) {
+    case 'host_offline':
+      return 'voiceErrHostOffline';
+    case 'timeout':
+      return 'voiceErrTimeout';
+    case 'network':
+      return 'voiceErrNetwork';
+    case 'audio_too_large':
+      return 'voiceErrAudioTooLarge';
+    case 'not_configured':
+      return 'voiceAsrNotConfigured';
+    case 'no_speech':
+      return 'voiceNoSpeechDetected';
+    case 'permission':
+      return 'voicePermissionRequired';
+    default:
+      return 'voiceErrGeneric';
+  }
+}
+
+export function formatVoiceDuration(durationSec: number): string {
+  const rounded = Math.max(1, Math.round(Number.isFinite(durationSec) ? durationSec : 1));
+  if (rounded < 60) return `${rounded}s`;
+  const mins = Math.floor(rounded / 60);
+  const secs = rounded % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+export function estimateWavDurationSec(blob: Blob, fallbackSec = 1): number {
+  if (blob.type.toLowerCase().includes('wav') && blob.size > 44) {
+    // 16 kHz mono 16-bit PCM = 32,000 bytes/sec
+    return Math.max(0.5, (blob.size - 44) / 32000);
+  }
+  return Math.max(0.5, fallbackSec);
+}
+
+export interface PendingVoiceRecording {
+  id: string;
+  blob: Blob;
+  filename: string;
+  durationSec: number;
+  language: WebVoiceLanguage;
+  hotwords: string[];
+  createdAt: number;
+  errorKind: VoiceASRErrorKind;
+}
+
+export interface PendingVoiceRecordingMeta {
+  id: string;
+  durationSec: number;
+  errorKind: VoiceASRErrorKind;
+  createdAt: number;
+}
+
+export const PENDING_VOICE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const PENDING_VOICE_DB_NAME = 'pebble-voice-pending';
+const PENDING_VOICE_STORE_NAME = 'recordings';
+const PENDING_VOICE_SINGLETON_KEY = 'latest';
+
+function openPendingVoiceDB(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(PENDING_VOICE_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(PENDING_VOICE_STORE_NAME)) {
+          db.createObjectStore(PENDING_VOICE_STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function persistPendingVoiceRecording(rec: PendingVoiceRecording): Promise<void> {
+  const db = await openPendingVoiceDB();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(PENDING_VOICE_STORE_NAME, 'readwrite');
+      tx.objectStore(PENDING_VOICE_STORE_NAME).put(rec, PENDING_VOICE_SINGLETON_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
+
+export async function clearPersistedPendingVoiceRecording(): Promise<void> {
+  const db = await openPendingVoiceDB();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(PENDING_VOICE_STORE_NAME, 'readwrite');
+      tx.objectStore(PENDING_VOICE_STORE_NAME).delete(PENDING_VOICE_SINGLETON_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
+
+export async function loadPersistedPendingVoiceRecording(
+  nowMs = Date.now(),
+): Promise<PendingVoiceRecording | null> {
+  const db = await openPendingVoiceDB();
+  if (!db) return null;
+  const rec = await new Promise<PendingVoiceRecording | null>((resolve) => {
+    try {
+      const tx = db.transaction(PENDING_VOICE_STORE_NAME, 'readonly');
+      const req = tx.objectStore(PENDING_VOICE_STORE_NAME).get(PENDING_VOICE_SINGLETON_KEY);
+      req.onsuccess = () => {
+        db.close();
+        resolve((req.result as PendingVoiceRecording | undefined) ?? null);
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+  if (!rec || !(rec.blob instanceof Blob) || rec.blob.size === 0) {
+    return null;
+  }
+  if (nowMs - rec.createdAt > PENDING_VOICE_MAX_AGE_MS) {
+    await clearPersistedPendingVoiceRecording();
+    return null;
+  }
+  return rec;
+}
+
+export interface PendingVoiceStore {
+  get: (nowMs?: number) => PendingVoiceRecording | null;
+  save: (rec: PendingVoiceRecording) => void;
+  clear: () => void;
+}
+
+export function createPendingVoiceMemoryStore(): PendingVoiceStore {
+  let current: PendingVoiceRecording | null = null;
+  return {
+    get(nowMs = Date.now()) {
+      if (!current) return null;
+      if (nowMs - current.createdAt > PENDING_VOICE_MAX_AGE_MS) {
+        current = null;
+        return null;
+      }
+      return current;
+    },
+    save(rec: PendingVoiceRecording) {
+      current = rec;
+    },
+    clear() {
+      current = null;
+    },
+  };
+}

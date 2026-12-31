@@ -13,7 +13,7 @@ func TestSchedulerDreamTimerSyncAndFailover(t *testing.T) {
 	h := newTestFailoverHub(t, "standby", 60)
 	s := New(h)
 	var clockMu sync.Mutex
-	now := time.Date(2026, 11, 27, 5, 15, 0, 0, time.UTC)
+	now := time.Date(2026, 11, 27, 10, 0, 0, 0, time.Local)
 	s.nowFn = func() time.Time {
 		clockMu.Lock()
 		defer clockMu.Unlock()
@@ -81,7 +81,7 @@ func TestSchedulerDreamMorningNoticeScheduleAndSilenceWhenEmpty(t *testing.T) {
 	h := newTestFailoverHub(t, "primary", 60)
 	s := New(h)
 	var clockMu sync.Mutex
-	now := time.Date(2026, 12, 30, 0, 30, 0, 0, time.UTC) // 08:30 Asia/Taipei
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.Local)
 	s.nowFn = func() time.Time {
 		clockMu.Lock()
 		defer clockMu.Unlock()

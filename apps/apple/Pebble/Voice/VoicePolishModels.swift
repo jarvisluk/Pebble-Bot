@@ -102,6 +102,7 @@ struct VoiceASRConfig: Codable, Equatable {
     var mirrorUrl: String?
     var configured: Bool?
     var available: Bool?
+    var hostOffline: Bool?
     var effectiveLabel: String?
     var routePeerId: String?
     var routePeerName: String?
@@ -130,4 +131,5 @@ struct VoiceTranscribeResult: Codable, Equatable {
     var routePeerId: String?
     var routePeerName: String?
     var routeIsLocal: Bool?
+    var fallbackUsed: Bool?
 }

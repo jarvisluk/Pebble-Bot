@@ -272,6 +272,15 @@ func (m *LocalWhisperManager) IsModelInstalled(modelID string) bool {
 	return m.isModelFilePresent(preset) && m.IsRuntimeInstalled()
 }
 
+func (m *LocalWhisperManager) SetTranscribeHook(fn func(ctx context.Context, modelID string, req VoiceTranscribeRequest) (*VoiceTranscribeResult, error)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.transcribeHook = fn
+	m.mu.Unlock()
+}
+
 func (m *LocalWhisperManager) InstalledModelIDs() []string {
 	if m == nil || !m.IsRuntimeInstalled() {
 		return nil
