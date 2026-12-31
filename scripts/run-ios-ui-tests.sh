@@ -186,4 +186,4 @@ if [ -n "$RESULT_BUNDLE" ]; then
 fi
 
 echo "[ios-ui-tests] Running PebbleUITests (suite=$SUITE, assert_mode=$ASSERT_MODE) on $SIM_NAME ($SIM_UDID)..."
-TEST_RUNNER_PEBBLE_PERF_ASSERT_MODE="$ASSERT_MODE" nice -n 10 xcodebuild "${xcode_args[@]}" test
+"$ROOT/scripts/heavy-slot.sh" --label ios-ui-tests -- env TEST_RUNNER_PEBBLE_PERF_ASSERT_MODE="$ASSERT_MODE" nice -n 10 xcodebuild "${xcode_args[@]}" test

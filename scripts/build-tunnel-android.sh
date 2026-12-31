@@ -289,7 +289,7 @@ build_abi() {
     env_args+=("GOARM=$goarm")
   fi
   env "${env_args[@]}" \
-    nice -n 10 go build -p "$PER_ABI_JOBS" -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="-s -w" -buildmode=c-shared \
+    "$ROOT/scripts/heavy-slot.sh" --label "android-tunnel-$abi" -- nice -n 10 go build -p "$PER_ABI_JOBS" -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="-s -w" -buildmode=c-shared \
     -o "$OUT_BASE/$abi/libbothub.so" "$ROOT/cmd/libbothub"
   printf '%s\n' "${BASE_HASH}_${abi}" > "$OUT_BASE/$abi/.build-hash"
 }
