@@ -28,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,13 +61,8 @@ import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader
 import ai.pebble.android.ui.theme.TagPill
 import ai.pebble.android.ui.theme.pebbleFieldColors
-import ai.pebble.android.voice.DeviceVoiceCapabilities
 import ai.pebble.android.voice.VoiceEngineMode
 import ai.pebble.android.voice.VoiceLanguage
-import ai.pebble.android.voice.VoiceModelAvailability
-import ai.pebble.android.voice.VoiceModelCatalog
-import ai.pebble.android.voice.VoiceModelDownloadState
-import ai.pebble.android.voice.VoiceModelManager
 import ai.pebble.android.voice.VoiceSettingsStore
 import ai.pebble.android.voice.customVocabularyTerms
 import kotlinx.coroutines.launch
@@ -93,10 +89,13 @@ fun VoiceSettingsTab(
     val p = LocalPalette.current
     val context = LocalContext.current
     val voiceSettingsStore = voiceSettingsStoreOverride ?: remember(context) { VoiceSettingsStore.fromContext(context) }
-    val modelManager = remember(context) { VoiceModelManager.fromContext(context) }
-    val capabilities = remember(context) { DeviceVoiceCapabilities.detect(context) }
     val settings by voiceSettingsStore.settings.collectAsState()
-    val modelStates by modelManager.states.collectAsState()
+
+    LaunchedEffect(settings.engineMode) {
+        if (settings.engineMode == VoiceEngineMode.LOCAL) {
+            voiceSettingsStore.update { it.copy(engineMode = VoiceEngineMode.SYSTEM) }
+        }
+    }
 
     SectionHeader(store.t("voiceRecognitionSection"))
     SectionCard {
@@ -104,20 +103,23 @@ fun VoiceSettingsTab(
             Text(store.t("voiceEngineLabel"), color = p.text2, fontSize = PebbleFont.secondary)
             val engines = listOf(
                 VoiceEngineMode.SYSTEM to store.t("voiceEngineSystem"),
-                VoiceEngineMode.LOCAL to store.t("voiceEngineLocal"),
                 VoiceEngineMode.CUSTOM_API to store.t("voiceEngineCustomApi"),
             )
+            val effectiveEngine = if (settings.engineMode == VoiceEngineMode.CUSTOM_API) {
+                VoiceEngineMode.CUSTOM_API
+            } else {
+                VoiceEngineMode.SYSTEM
+            }
             ai.pebble.android.ui.theme.PebbleSegmentedSelector(
                 options = engines,
-                selected = settings.engineMode,
+                selected = effectiveEngine,
                 onSelect = { mode -> voiceSettingsStore.update { it.copy(engineMode = mode) } },
             )
             Text(
                 text = store.t(
-                    when (settings.engineMode) {
-                        VoiceEngineMode.LOCAL -> "voiceEngineLocalDesc"
+                    when (effectiveEngine) {
                         VoiceEngineMode.CUSTOM_API -> "voiceEngineCustomApiDesc"
-                        VoiceEngineMode.SYSTEM -> "voiceEngineSystemDesc"
+                        else -> "voiceEngineSystemDesc"
                     },
                 ),
                 color = p.mute,
@@ -288,164 +290,6 @@ fun VoiceSettingsTab(
                 color = p.mute,
                 fontSize = PebbleFont.caption,
             )
-        }
-    }
-
-    SectionHeader(store.t("voiceLocalModelsTitle"))
-    SectionCard {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            VoiceModelCatalog.ALL.forEachIndexed { idx, spec ->
-                if (idx > 0) CardDivider()
-                val dlState = modelStates[spec.id] ?: VoiceModelDownloadState.Idle
-                val availability = VoiceModelCatalog.evaluateAvailability(spec, capabilities)
-                val isSelected = settings.selectedLocalModelId == spec.id
-                val isInstalled = dlState is VoiceModelDownloadState.Installed
-
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = store.t(spec.nameKey),
-                                    color = p.text,
-                                    fontSize = PebbleFont.body,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                if (spec.recommended) {
-                                    TagPill(text = store.t("voiceModelRecommended"), bg = p.sage, fg = p.sageInk)
-                                }
-                                if (isInstalled && isSelected) {
-                                    TagPill(text = store.t("voiceModelActive"), bg = p.s1, fg = p.accent)
-                                } else if (isInstalled) {
-                                    TagPill(text = store.t("voiceModelInstalled"), bg = p.s1, fg = p.text2)
-                                }
-                            }
-                            Text(
-                                text = store.t(spec.descKey),
-                                color = p.mute,
-                                fontSize = PebbleFont.caption,
-                            )
-                        }
-                    }
-
-                    when (availability) {
-                        is VoiceModelAvailability.UnsupportedRam -> {
-                            Text(
-                                text = store.t("voiceModelUnsupported"),
-                                color = p.danger,
-                                fontSize = PebbleFont.caption,
-                            )
-                        }
-                        is VoiceModelAvailability.LowDisk -> {
-                            if (!isInstalled) {
-                                Text(
-                                    text = store.t(
-                                        "voiceModelLowDisk",
-                                        mapOf("gb" to VoiceModelCatalog.formatRequiredStorageGb(availability.minFreeStorageGb)),
-                                    ),
-                                    color = p.danger,
-                                    fontSize = PebbleFont.caption,
-                                )
-                            }
-                        }
-                        VoiceModelAvailability.Available -> Unit
-                    }
-
-                    when (dlState) {
-                        is VoiceModelDownloadState.Downloading -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                LinearProgressIndicator(
-                                    progress = { dlState.progressPct / 100f },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    color = p.accent,
-                                    trackColor = p.s2,
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = store.t("voiceModelDownloading", mapOf("pct" to dlState.progressPct)),
-                                        color = p.text2,
-                                        fontSize = PebbleFont.caption,
-                                    )
-                                    TextButton(onClick = { modelManager.cancelDownload(spec.id) }) {
-                                        Text(store.t("voiceModelCancel"), color = p.danger, fontSize = PebbleFont.caption)
-                                    }
-                                }
-                            }
-                        }
-                        is VoiceModelDownloadState.Installed -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (!isSelected) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            voiceSettingsStore.update {
-                                                it.copy(
-                                                    selectedLocalModelId = spec.id,
-                                                    engineMode = VoiceEngineMode.LOCAL,
-                                                )
-                                            }
-                                        },
-                                    ) {
-                                        Text(store.t("voiceModelUse"), fontSize = PebbleFont.secondary)
-                                    }
-                                }
-                                TextButton(
-                                    onClick = {
-                                        modelManager.deleteModel(spec.id)
-                                        if (settings.selectedLocalModelId == spec.id && settings.engineMode == VoiceEngineMode.LOCAL) {
-                                            voiceSettingsStore.update { it.copy(engineMode = VoiceEngineMode.SYSTEM) }
-                                        }
-                                    },
-                                ) {
-                                    Text(store.t("voiceModelDelete"), color = p.danger, fontSize = PebbleFont.secondary)
-                                }
-                            }
-                        }
-                        is VoiceModelDownloadState.Error -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = dlState.message,
-                                    color = p.danger,
-                                    fontSize = PebbleFont.caption,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedButton(
-                                    enabled = availability is VoiceModelAvailability.Available,
-                                    onClick = { modelManager.startDownload(spec.id) },
-                                ) {
-                                    Text(store.t("voiceModelDownload"), fontSize = PebbleFont.secondary)
-                                }
-                            }
-                        }
-                        VoiceModelDownloadState.Idle -> {
-                            OutlinedButton(
-                                enabled = availability is VoiceModelAvailability.Available,
-                                onClick = { modelManager.startDownload(spec.id) },
-                            ) {
-                                Text(store.t("voiceModelDownload"), fontSize = PebbleFont.secondary)
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }

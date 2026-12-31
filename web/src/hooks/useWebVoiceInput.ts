@@ -8,23 +8,34 @@ import {
 } from '../lib/voiceAudio';
 
 export type WebVoiceState = 'idle' | 'recording' | 'transcribing' | 'polishing';
+export type WebVoiceRecordingMode = 'hold' | 'locked';
+
+const WEB_TAIL_FLUSH_MS = 180;
+const WEB_RECORDER_TIMESLICE_MS = 250;
 
 interface UseWebVoiceInputOptions {
   enabled: boolean;
   contextualHotwords: string[];
   onTranscript: (text: string) => void;
+  onPolishReplacement?: (rawText: string, polishedText: string) => void;
   permissionErrorText: string;
   noSpeechText: string;
 }
 
 export interface WebVoiceController {
   state: WebVoiceState;
+  recordingMode: WebVoiceRecordingMode;
+  isCancelPending: boolean;
+  polishingInBackground: boolean;
   error: string;
   notice: string;
   supported: boolean;
-  start: () => Promise<void>;
+  start: (mode?: WebVoiceRecordingMode) => Promise<void>;
   stop: () => void;
   cancel: () => void;
+  cancelBackgroundPolish: () => void;
+  setRecordingMode: (mode: WebVoiceRecordingMode) => void;
+  setCancelPending: (pending: boolean) => void;
   dismissError: () => void;
 }
 
@@ -48,23 +59,36 @@ export function useWebVoiceInput({
   enabled,
   contextualHotwords,
   onTranscript,
+  onPolishReplacement,
   permissionErrorText,
   noSpeechText,
 }: UseWebVoiceInputOptions): WebVoiceController {
   const [state, setState] = useState<WebVoiceState>('idle');
+  const [recordingMode, setRecordingModeState] = useState<WebVoiceRecordingMode>('locked');
+  const [isCancelPending, setIsCancelPending] = useState(false);
+  const [polishingInBackground, setPolishingInBackground] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  const stateRef = useRef<WebVoiceState>('idle');
+  stateRef.current = state;
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const cancelledRef = useRef(false);
+  const stopRequestedRef = useRef(false);
+  const tailTimerRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const polishAbortRef = useRef<AbortController | null>(null);
+  const polishGenRef = useRef(0);
   const sessionIdRef = useRef(0);
   const mountedRef = useRef(true);
 
   const onTranscriptRef = useRef(onTranscript);
   onTranscriptRef.current = onTranscript;
+  const onPolishReplacementRef = useRef(onPolishReplacement);
+  onPolishReplacementRef.current = onPolishReplacement;
   const hotwordsRef = useRef(contextualHotwords);
   hotwordsRef.current = contextualHotwords;
   const noSpeechRef = useRef(noSpeechText);
@@ -75,7 +99,15 @@ export function useWebVoiceInput({
     Boolean(navigator.mediaDevices?.getUserMedia) &&
     typeof MediaRecorder !== 'undefined';
 
+  const clearTailTimer = useCallback(() => {
+    if (tailTimerRef.current !== null) {
+      window.clearTimeout(tailTimerRef.current);
+      tailTimerRef.current = null;
+    }
+  }, []);
+
   const cleanupMedia = useCallback(() => {
+    clearTailTimer();
     const rec = recorderRef.current;
     recorderRef.current = null;
     if (rec && rec.state !== 'inactive') {
@@ -96,21 +128,33 @@ export function useWebVoiceInput({
         }
       }
     }
+  }, [clearTailTimer]);
+
+  const cancelBackgroundPolish = useCallback(() => {
+    polishGenRef.current += 1;
+    polishAbortRef.current?.abort();
+    polishAbortRef.current = null;
+    if (mountedRef.current) {
+      setPolishingInBackground(false);
+    }
   }, []);
 
   const cancel = useCallback(() => {
     sessionIdRef.current += 1;
     cancelledRef.current = true;
+    stopRequestedRef.current = false;
     abortRef.current?.abort();
     abortRef.current = null;
+    cancelBackgroundPolish();
     chunksRef.current = [];
     cleanupMedia();
     if (mountedRef.current) {
       setState('idle');
+      setIsCancelPending(false);
       setError('');
       setNotice('');
     }
-  }, [cleanupMedia]);
+  }, [cancelBackgroundPolish, cleanupMedia]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -118,6 +162,7 @@ export function useWebVoiceInput({
       mountedRef.current = false;
       cancelledRef.current = true;
       abortRef.current?.abort();
+      polishAbortRef.current?.abort();
       cleanupMedia();
     };
   }, [cleanupMedia]);
@@ -128,170 +173,259 @@ export function useWebVoiceInput({
     }
   }, [enabled, state, cancel]);
 
-  const start = useCallback(async () => {
-    if (!enabled || !supported || state !== 'idle') return;
-    sessionIdRef.current += 1;
-    const sid = sessionIdRef.current;
-    cancelledRef.current = false;
-    chunksRef.current = [];
-    setError('');
-    setNotice('');
-
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch (e) {
-      if (!mountedRef.current || sessionIdRef.current !== sid) return;
-      const name = e instanceof Error ? e.name : '';
-      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-        setError(permissionErrorText);
-      } else {
-        setError(e instanceof Error && e.message ? e.message : permissionErrorText);
-      }
-      return;
-    }
-
-    if (!mountedRef.current || sessionIdRef.current !== sid || cancelledRef.current) {
-      for (const t of stream.getTracks()) t.stop();
-      return;
-    }
-
-    streamRef.current = stream;
-    const mimeType = pickRecorderMimeType();
-    let recorder: MediaRecorder;
-    try {
-      recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-    } catch (e) {
-      cleanupMedia();
-      setError(e instanceof Error && e.message ? e.message : permissionErrorText);
-      return;
-    }
-
-    recorderRef.current = recorder;
-    recorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) {
-        chunksRef.current.push(ev.data);
-      }
-    };
-    recorder.onerror = () => {
-      if (!mountedRef.current || sessionIdRef.current !== sid) return;
-      cleanupMedia();
-      setState('idle');
-      setError(permissionErrorText);
-    };
-    recorder.onstop = () => {
-      const streamNow = streamRef.current;
-      streamRef.current = null;
-      if (streamNow) {
-        for (const t of streamNow.getTracks()) {
+  const stopRecorderAfterTail = useCallback(
+    (rec: MediaRecorder, sid: number) => {
+      clearTailTimer();
+      tailTimerRef.current = window.setTimeout(() => {
+        tailTimerRef.current = null;
+        if (sessionIdRef.current !== sid || cancelledRef.current) return;
+        if (rec.state === 'recording') {
           try {
-            t.stop();
-          } catch {}
-        }
-      }
-      recorderRef.current = null;
-
-      if (cancelledRef.current || !mountedRef.current || sessionIdRef.current !== sid) {
-        chunksRef.current = [];
-        return;
-      }
-
-      const rawBlob = new Blob(chunksRef.current, {
-        type: recorder.mimeType || mimeType || 'audio/webm',
-      });
-      chunksRef.current = [];
-      if (rawBlob.size === 0) {
-        setState('idle');
-        setError(noSpeechRef.current);
-        return;
-      }
-
-      setState('transcribing');
-      const ctrl = new AbortController();
-      abortRef.current = ctrl;
-
-      void (async () => {
-        try {
-          const prefs = loadWebVoicePrefs();
-          const mergedHotwords = mergeVoiceHotwords(
-            parseVoiceVocabularyTerms(prefs.customVocabularyRaw),
-            hotwordsRef.current,
-          );
-          const { blob, filename } = await blobToWav16kHz(rawBlob);
-          if (ctrl.signal.aborted || !mountedRef.current || sessionIdRef.current !== sid) return;
-
-          const res = await transcribeVoiceAudio(blob, {
-            filename,
-            language: prefs.language,
-            hotwords: mergedHotwords,
-            signal: ctrl.signal,
-          });
-          if (ctrl.signal.aborted || !mountedRef.current || sessionIdRef.current !== sid) return;
-
-          let finalText = (res.text || '').trim();
-          if (!finalText) {
-            setState('idle');
-            setError(noSpeechRef.current);
-            return;
+            rec.requestData();
+          } catch {
+            // Ignore requestData errors on browsers that flush automatically on stop.
           }
+          try {
+            rec.stop();
+          } catch {
+            cleanupMedia();
+            if (mountedRef.current) setState('idle');
+          }
+        }
+      }, WEB_TAIL_FLUSH_MS);
+    },
+    [cleanupMedia, clearTailTimer],
+  );
 
-          if (prefs.polishEnabled) {
-            setState('polishing');
+  const start = useCallback(
+    async (mode: WebVoiceRecordingMode = 'locked') => {
+      if (!enabled || !supported || stateRef.current !== 'idle') return;
+      sessionIdRef.current += 1;
+      const sid = sessionIdRef.current;
+      cancelledRef.current = false;
+      stopRequestedRef.current = false;
+      chunksRef.current = [];
+      setRecordingModeState(mode);
+      setIsCancelPending(false);
+      setError('');
+      setNotice('');
+      setState('recording');
+
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch (e) {
+        if (!mountedRef.current || sessionIdRef.current !== sid) return;
+        setState('idle');
+        const name = e instanceof Error ? e.name : '';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          setError(permissionErrorText);
+        } else {
+          setError(e instanceof Error && e.message ? e.message : permissionErrorText);
+        }
+        return;
+      }
+
+      if (!mountedRef.current || sessionIdRef.current !== sid || cancelledRef.current) {
+        for (const t of stream.getTracks()) t.stop();
+        return;
+      }
+
+      streamRef.current = stream;
+      const mimeType = pickRecorderMimeType();
+      let recorder: MediaRecorder;
+      try {
+        recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      } catch (e) {
+        cleanupMedia();
+        setState('idle');
+        setError(e instanceof Error && e.message ? e.message : permissionErrorText);
+        return;
+      }
+
+      recorderRef.current = recorder;
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          chunksRef.current.push(ev.data);
+        }
+      };
+      recorder.onerror = () => {
+        if (!mountedRef.current || sessionIdRef.current !== sid) return;
+        cleanupMedia();
+        setState('idle');
+        setError(permissionErrorText);
+      };
+      recorder.onstop = () => {
+        clearTailTimer();
+        const streamNow = streamRef.current;
+        streamRef.current = null;
+        if (streamNow) {
+          for (const t of streamNow.getTracks()) {
             try {
-              const polished = await polishVoiceTranscript(finalText, {
-                language: prefs.language,
-                hotwords: mergedHotwords,
-              });
-              if (ctrl.signal.aborted || !mountedRef.current || sessionIdRef.current !== sid) return;
-              const trimmed = (polished.text || '').trim();
-              if (trimmed) finalText = trimmed;
-            } catch {
-              if (!mountedRef.current || sessionIdRef.current !== sid) return;
-              setNotice('polish_fallback');
+              t.stop();
+            } catch {}
+          }
+        }
+        recorderRef.current = null;
+
+        if (cancelledRef.current || !mountedRef.current || sessionIdRef.current !== sid) {
+          chunksRef.current = [];
+          return;
+        }
+
+        const rawBlob = new Blob(chunksRef.current, {
+          type: recorder.mimeType || mimeType || 'audio/webm',
+        });
+        chunksRef.current = [];
+        if (rawBlob.size === 0) {
+          setState('idle');
+          setError(noSpeechRef.current);
+          return;
+        }
+
+        setState('transcribing');
+        const ctrl = new AbortController();
+        abortRef.current = ctrl;
+
+        void (async () => {
+          try {
+            const prefs = loadWebVoicePrefs();
+            const mergedHotwords = mergeVoiceHotwords(
+              parseVoiceVocabularyTerms(prefs.customVocabularyRaw),
+              hotwordsRef.current,
+            );
+            const { blob, filename } = await blobToWav16kHz(rawBlob);
+            if (ctrl.signal.aborted || !mountedRef.current || sessionIdRef.current !== sid) return;
+
+            const res = await transcribeVoiceAudio(blob, {
+              filename,
+              language: prefs.language,
+              hotwords: mergedHotwords,
+              signal: ctrl.signal,
+            });
+            if (ctrl.signal.aborted || !mountedRef.current || sessionIdRef.current !== sid) return;
+
+            const rawText = (res.text || '').trim();
+            if (!rawText) {
+              setState('idle');
+              setError(noSpeechRef.current);
+              return;
+            }
+
+            // Insert raw transcript immediately (0ms wait) so user can edit or send right away.
+            setState('idle');
+            setIsCancelPending(false);
+            onTranscriptRef.current(rawText);
+
+            // Run AI polish non-blockingly in the background and backfill smoothly if unchanged.
+            if (prefs.polishEnabled && onPolishReplacementRef.current) {
+              polishAbortRef.current?.abort();
+              const polishCtrl = new AbortController();
+              polishAbortRef.current = polishCtrl;
+              polishGenRef.current += 1;
+              const polishGen = polishGenRef.current;
+              setPolishingInBackground(true);
+
+              void (async () => {
+                try {
+                  const polished = await polishVoiceTranscript(rawText, {
+                    language: prefs.language,
+                    hotwords: mergedHotwords,
+                    signal: polishCtrl.signal,
+                  });
+                  if (polishCtrl.signal.aborted || !mountedRef.current || polishGenRef.current !== polishGen) {
+                    return;
+                  }
+                  const trimmed = (polished.text || '').trim();
+                  if (trimmed && trimmed !== rawText) {
+                    onPolishReplacementRef.current?.(rawText, trimmed);
+                  }
+                } catch {
+                  if (polishCtrl.signal.aborted || !mountedRef.current || polishGenRef.current !== polishGen) {
+                    return;
+                  }
+                  setNotice('polish_fallback');
+                } finally {
+                  if (polishAbortRef.current === polishCtrl) {
+                    polishAbortRef.current = null;
+                  }
+                  if (mountedRef.current && polishGenRef.current === polishGen) {
+                    setPolishingInBackground(false);
+                  }
+                }
+              })();
+            }
+          } catch (err) {
+            if (ctrl.signal.aborted || !mountedRef.current || sessionIdRef.current !== sid) return;
+            setState('idle');
+            if (err instanceof Error && err.message !== 'unauthorized') {
+              setError(err.message);
+            }
+          } finally {
+            if (abortRef.current === ctrl) {
+              abortRef.current = null;
             }
           }
+        })();
+      };
 
-          setState('idle');
-          onTranscriptRef.current(finalText);
-        } catch (err) {
-          if (ctrl.signal.aborted || !mountedRef.current || sessionIdRef.current !== sid) return;
-          setState('idle');
-          if (err instanceof Error && err.message !== 'unauthorized') {
-            setError(err.message);
-          }
-        } finally {
-          if (abortRef.current === ctrl) {
-            abortRef.current = null;
-          }
+      try {
+        recorder.start(WEB_RECORDER_TIMESLICE_MS);
+        setState('recording');
+        if (stopRequestedRef.current) {
+          stopRequestedRef.current = false;
+          stopRecorderAfterTail(recorder, sid);
         }
-      })();
-    };
-
-    try {
-      recorder.start();
-      setState('recording');
-    } catch (e) {
-      cleanupMedia();
-      setError(e instanceof Error && e.message ? e.message : permissionErrorText);
-    }
-  }, [cleanupMedia, enabled, permissionErrorText, state, supported]);
+      } catch (e) {
+        cleanupMedia();
+        setState('idle');
+        setError(e instanceof Error && e.message ? e.message : permissionErrorText);
+      }
+    },
+    [cleanupMedia, clearTailTimer, enabled, permissionErrorText, stopRecorderAfterTail, supported],
+  );
 
   const stop = useCallback(() => {
     const rec = recorderRef.current;
     if (rec && rec.state === 'recording') {
-      try {
-        rec.stop();
-      } catch {
-        cleanupMedia();
-        setState('idle');
-      }
+      setState('transcribing');
+      stopRecorderAfterTail(rec, sessionIdRef.current);
+    } else if (stateRef.current === 'recording') {
+      // User released while getUserMedia() is still opening: defer stop cleanly instead of dropping.
+      stopRequestedRef.current = true;
     }
-  }, [cleanupMedia]);
+  }, [stopRecorderAfterTail]);
+
+  const setRecordingMode = useCallback((mode: WebVoiceRecordingMode) => {
+    setRecordingModeState(mode);
+    if (mode === 'locked') {
+      setIsCancelPending(false);
+    }
+  }, []);
+
+  const setCancelPending = useCallback((pending: boolean) => {
+    setIsCancelPending(pending);
+  }, []);
 
   const dismissError = useCallback(() => {
     setError('');
     setNotice('');
   }, []);
 
-  return { state, error, notice, supported, start, stop, cancel, dismissError };
+  return {
+    state,
+    recordingMode,
+    isCancelPending,
+    polishingInBackground,
+    error,
+    notice,
+    supported,
+    start,
+    stop,
+    cancel,
+    cancelBackgroundPolish,
+    setRecordingMode,
+    setCancelPending,
+    dismissError,
+  };
 }

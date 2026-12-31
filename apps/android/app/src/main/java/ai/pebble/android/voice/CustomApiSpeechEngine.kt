@@ -6,14 +6,17 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
 
 /**
@@ -45,8 +48,8 @@ fun encodePcm16ToWav(pcmBytes: ByteArray, sampleRate: Int = 16_000): ByteArray {
 }
 
 /**
- * Captures 16 kHz mono 16-bit PCM audio and forwards a WAV payload to Hub's
- * `/api/voice/transcribe` proxy (OpenAI-compatible custom ASR endpoint).
+ * Captures 16 kHz mono 16-bit PCM audio with tail-buffer flush and VAD silence-boundary
+ * progressive chunking, forwarding WAV segments to Hub's `/api/voice/transcribe` proxy.
  */
 class CustomApiSpeechEngine(
     private val isConfiguredProvider: () -> Boolean,
@@ -59,10 +62,13 @@ class CustomApiSpeechEngine(
     ) -> String,
     private val pcmSourceFactory: (() -> PcmAudioSource)? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val tailFlushMs: Long = DEFAULT_TAIL_FLUSH_MS,
+    private val vadChunker: VoicePcmVadChunker = VoicePcmVadChunker(),
 ) : VoiceRecognitionEngine {
     private var captureJob: Job? = null
     private val isRecording = AtomicBoolean(false)
     private val isCancelled = AtomicBoolean(false)
+    private val stopRequestedAtMs = AtomicLong(0L)
     private var activeListener: VoiceEngineListener? = null
     private var audioRecord: AudioRecord? = null
 
@@ -86,53 +92,104 @@ class CustomApiSpeechEngine(
         activeListener = listener
         isCancelled.set(false)
         isRecording.set(true)
+        stopRequestedAtMs.set(0L)
+        vadChunker.reset()
 
         captureJob = scope.launch {
-            val pcmBytes = if (pcmSourceFactory != null) {
-                captureFromSource(pcmSourceFactory, listener)
+            val inFlightSegments = Collections.synchronizedList(mutableListOf<Deferred<String?>>())
+            val completedPartials = Collections.synchronizedList(mutableListOf<String>())
+
+            fun enqueueSegment(pcmSegment: ByteArray) {
+                val wavBytes = encodePcm16ToWav(pcmSegment, SAMPLE_RATE_HZ)
+                val deferred = scope.async {
+                    try {
+                        val text = transcribeHandler(
+                            wavBytes,
+                            "dictation.wav",
+                            "audio/wav",
+                            language.storageKey,
+                            hotwords,
+                        ).trim()
+                        if (!isCancelled.get() && text.isNotEmpty()) {
+                            val combinedPartial = synchronized(completedPartials) {
+                                completedPartials.add(text)
+                                VoicePcmVadChunker.joinTranscriptSegments(completedPartials)
+                            }
+                            listener.onPartialText(combinedPartial)
+                            text
+                        } else {
+                            null
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                inFlightSegments.add(deferred)
+            }
+
+            val captureOk = if (pcmSourceFactory != null) {
+                captureFromSource(pcmSourceFactory, listener, ::enqueueSegment)
             } else {
-                captureFromMicrophone(listener)
-            } ?: return@launch
+                captureFromMicrophone(listener, ::enqueueSegment)
+            }
+            if (!captureOk || isCancelled.get()) return@launch
+
+            val hadStreamedSegments = synchronized(inFlightSegments) { inFlightSegments.isNotEmpty() }
+            val tailBytes = vadChunker.flushRemaining(requireSpeech = hadStreamedSegments)
+
+            val orderedSegments = mutableListOf<String>()
+            val snapshot = synchronized(inFlightSegments) { inFlightSegments.toList() }
+            for (d in snapshot) {
+                val seg = d.await()
+                if (!seg.isNullOrEmpty()) orderedSegments.add(seg)
+            }
 
             if (isCancelled.get()) return@launch
-            if (pcmBytes.size < MIN_AUDIO_BYTES) {
+
+            if (tailBytes != null && tailBytes.size >= MIN_AUDIO_BYTES) {
+                val wavBytes = encodePcm16ToWav(tailBytes, SAMPLE_RATE_HZ)
+                try {
+                    val transcript = transcribeHandler(
+                        wavBytes,
+                        "dictation.wav",
+                        "audio/wav",
+                        language.storageKey,
+                        hotwords,
+                    ).trim()
+                    if (isCancelled.get()) return@launch
+                    if (transcript.isNotEmpty()) {
+                        orderedSegments.add(transcript)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    if (!isCancelled.get()) {
+                        if (orderedSegments.isEmpty()) {
+                            listener.onError(
+                                code = VoiceEngineErrorCode.UNAVAILABLE,
+                                message = t.message ?: "Custom ASR transcription failed.",
+                                recoverable = false,
+                            )
+                            return@launch
+                        }
+                    } else {
+                        return@launch
+                    }
+                }
+            }
+
+            val combined = VoicePcmVadChunker.joinTranscriptSegments(orderedSegments)
+            if (isCancelled.get()) return@launch
+            if (combined.isEmpty()) {
                 listener.onError(
                     code = VoiceEngineErrorCode.NO_SPEECH,
                     message = "No speech detected.",
                     recoverable = false,
                 )
-                return@launch
-            }
-
-            val wavBytes = encodePcm16ToWav(pcmBytes, SAMPLE_RATE_HZ)
-            try {
-                val transcript = transcribeHandler(
-                    wavBytes,
-                    "dictation.wav",
-                    "audio/wav",
-                    language.storageKey,
-                    hotwords,
-                ).trim()
-                if (isCancelled.get()) return@launch
-                if (transcript.isEmpty()) {
-                    listener.onError(
-                        code = VoiceEngineErrorCode.NO_SPEECH,
-                        message = "No speech detected.",
-                        recoverable = false,
-                    )
-                } else {
-                    listener.onFinalText(transcript)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                if (!isCancelled.get()) {
-                    listener.onError(
-                        code = VoiceEngineErrorCode.UNAVAILABLE,
-                        message = t.message ?: "Custom ASR transcription failed.",
-                        recoverable = false,
-                    )
-                }
+            } else {
+                listener.onFinalText(combined)
             }
         }
     }
@@ -140,8 +197,8 @@ class CustomApiSpeechEngine(
     private fun captureFromSource(
         factory: () -> PcmAudioSource,
         listener: VoiceEngineListener,
-    ): ByteArray? {
-        val pcmBuffer = ByteArrayOutputStream()
+        onChunk: (ByteArray) -> Unit,
+    ): Boolean {
         val readBuf = ShortArray(CHUNK_SAMPLES)
         val byteChunk = ByteArray(CHUNK_SAMPLES * 2)
         try {
@@ -158,9 +215,9 @@ class CustomApiSpeechEngine(
                         byteChunk[byteOffset] = (sample and 0xFF).toByte()
                         byteChunk[byteOffset + 1] = ((sample shr 8) and 0xFF).toByte()
                     }
-                    pcmBuffer.write(byteChunk, 0, count * 2)
                     val rms = sqrt(sumSq / count) / Short.MAX_VALUE.toDouble()
                     listener.onAudioLevel((rms * 4.5).toFloat().coerceIn(0f, 1f))
+                    vadChunker.append(readBuf, count, byteChunk)?.let(onChunk)
                 }
             }
         } catch (t: Throwable) {
@@ -171,15 +228,18 @@ class CustomApiSpeechEngine(
                     recoverable = true,
                 )
             }
-            return null
+            return false
         } finally {
             isRecording.set(false)
         }
-        return pcmBuffer.toByteArray()
+        return true
     }
 
     @SuppressLint("MissingPermission")
-    private fun captureFromMicrophone(listener: VoiceEngineListener): ByteArray? {
+    private fun captureFromMicrophone(
+        listener: VoiceEngineListener,
+        onChunk: (ByteArray) -> Unit,
+    ): Boolean {
         val sampleRate = SAMPLE_RATE_HZ
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate,
@@ -193,19 +253,11 @@ class CustomApiSpeechEngine(
                 message = "Unable to initialize 16 kHz mono AudioRecord buffer.",
                 recoverable = true,
             )
-            return null
+            return false
         }
 
-        val record = runCatching {
-            AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBuf, sampleRate * 2 / 4),
-            )
-        }.getOrNull()
-
+        val bufferBytes = maxOf(minBuf, sampleRate * 2 / 4)
+        val record = createAudioRecord(sampleRate, bufferBytes)
         if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
             record?.release()
             isRecording.set(false)
@@ -214,17 +266,22 @@ class CustomApiSpeechEngine(
                 message = "AudioRecord failed to initialize.",
                 recoverable = true,
             )
-            return null
+            return false
         }
 
         audioRecord = record
-        val pcmBuffer = ByteArrayOutputStream()
         val readBuf = ShortArray(CHUNK_SAMPLES)
         val byteChunk = ByteArray(CHUNK_SAMPLES * 2)
         try {
             record.startRecording()
             listener.onReady()
-            while (isRecording.get() && !isCancelled.get()) {
+            while (!isCancelled.get()) {
+                if (!isRecording.get()) {
+                    val stoppedAt = stopRequestedAtMs.get()
+                    if (tailFlushMs <= 0L || stoppedAt == 0L || (System.currentTimeMillis() - stoppedAt) >= tailFlushMs) {
+                        break
+                    }
+                }
                 val count = record.read(readBuf, 0, readBuf.size)
                 if (count > 0) {
                     var sumSq = 0.0
@@ -235,9 +292,9 @@ class CustomApiSpeechEngine(
                         byteChunk[byteOffset] = (sample and 0xFF).toByte()
                         byteChunk[byteOffset + 1] = ((sample shr 8) and 0xFF).toByte()
                     }
-                    pcmBuffer.write(byteChunk, 0, count * 2)
                     val rms = sqrt(sumSq / count) / Short.MAX_VALUE.toDouble()
                     listener.onAudioLevel((rms * 4.5).toFloat().coerceIn(0f, 1f))
+                    vadChunker.append(readBuf, count, byteChunk)?.let(onChunk)
                 } else if (count < 0) {
                     break
                 }
@@ -250,7 +307,7 @@ class CustomApiSpeechEngine(
                     recoverable = true,
                 )
             }
-            return null
+            return false
         } finally {
             runCatching { record.stop() }
             runCatching { record.release() }
@@ -259,10 +316,31 @@ class CustomApiSpeechEngine(
             }
             isRecording.set(false)
         }
-        return pcmBuffer.toByteArray()
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createAudioRecord(sampleRate: Int, bufferBytes: Int): AudioRecord? {
+        for (source in intArrayOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC)) {
+            val rec = runCatching {
+                AudioRecord(
+                    source,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferBytes,
+                )
+            }.getOrNull()
+            if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
+                return rec
+            }
+            rec?.release()
+        }
+        return null
     }
 
     override fun stop() {
+        stopRequestedAtMs.compareAndSet(0L, System.currentTimeMillis())
         isRecording.set(false)
     }
 
@@ -277,9 +355,11 @@ class CustomApiSpeechEngine(
     private fun cancelInternal() {
         isCancelled.set(true)
         isRecording.set(false)
+        stopRequestedAtMs.set(0L)
         captureJob?.cancel()
         captureJob = null
         activeListener = null
+        vadChunker.reset()
         audioRecord?.let { rec ->
             runCatching { rec.stop() }
             runCatching { rec.release() }
@@ -289,7 +369,8 @@ class CustomApiSpeechEngine(
 
     companion object {
         const val SAMPLE_RATE_HZ = 16_000
-        private const val CHUNK_SAMPLES = 1_600
+        const val DEFAULT_TAIL_FLUSH_MS = 200L
+        private const val CHUNK_SAMPLES = 1_600 // 100 ms
         private const val MIN_AUDIO_BYTES = 3_200 // 100 ms of PCM16
     }
 }

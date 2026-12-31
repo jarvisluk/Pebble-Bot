@@ -2,8 +2,9 @@ import AVFAudio
 import Foundation
 import Speech
 
-protocol VoiceRecognitionEngine: AnyObject {
+protocol VoiceRecognitionEngine: AnyObject, Sendable {
     var engineBadgeLabel: String { get }
+    func prewarm(language: VoiceLanguageOption) async
     func start(
         language: VoiceLanguageOption,
         hotwords: [String],
@@ -12,6 +13,10 @@ protocol VoiceRecognitionEngine: AnyObject {
     ) async throws
     func stopAndFinalize() async throws -> String
     func cancel() async
+}
+
+extension VoiceRecognitionEngine {
+    func prewarm(language: VoiceLanguageOption) async {}
 }
 
 enum VoiceRecognitionError: LocalizedError, Sendable {
@@ -73,12 +78,116 @@ enum VoiceAudioMeter {
     }
 }
 
+/// Thread-safe FIFO pre-roll buffer that captures early PCM audio frames while the
+/// speech recognizer is initializing, then atomically drains every buffered frame
+/// in order once the recognizer sink attaches so the opening syllable is never clipped.
+final class VoiceAudioPreRollBuffer<Frame>: @unchecked Sendable {
+    private let lock = NSLock()
+    private let maxBufferedFrames: Int
+    private var pending: [Frame] = []
+    private var sink: ((Frame) -> Void)?
+    private var isClosed = false
+
+    init(maxBufferedFrames: Int = 256) {
+        self.maxBufferedFrames = max(1, maxBufferedFrames)
+    }
+
+    func append(_ frame: Frame) {
+        lock.lock()
+        if isClosed {
+            lock.unlock()
+            return
+        }
+        if let activeSink = sink {
+            lock.unlock()
+            activeSink(frame)
+            return
+        }
+        if pending.count >= maxBufferedFrames {
+            pending.removeFirst(pending.count - maxBufferedFrames + 1)
+        }
+        pending.append(frame)
+        lock.unlock()
+    }
+
+    func attachSink(_ newSink: @escaping (Frame) -> Void) {
+        lock.lock()
+        if isClosed {
+            lock.unlock()
+            return
+        }
+        let drained = pending
+        pending.removeAll(keepingCapacity: false)
+        sink = newSink
+        lock.unlock()
+        for frame in drained {
+            newSink(frame)
+        }
+    }
+
+    func close() {
+        lock.lock()
+        isClosed = true
+        sink = nil
+        pending.removeAll(keepingCapacity: false)
+        lock.unlock()
+    }
+}
+
+/// One-shot async signal used to wait for event-driven recognition finalization
+/// without hardcoded blind sleeps that truncate short or slower utterances.
+final class VoiceFinalizeSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resolved = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func signal() {
+        lock.lock()
+        if resolved {
+            lock.unlock()
+            return
+        }
+        resolved = true
+        let pending = waiters
+        waiters.removeAll()
+        lock.unlock()
+        for cont in pending {
+            cont.resume()
+        }
+    }
+
+    func wait(timeoutMs: Int) async {
+        let alreadyResolved: Bool = lock.withLock { resolved }
+        if alreadyResolved { return }
+
+        let timeoutTask = Task {
+            try? await Task.sleep(for: .milliseconds(max(1, timeoutMs)))
+            self.signal()
+        }
+        defer { timeoutTask.cancel() }
+
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if resolved {
+                lock.unlock()
+                cont.resume()
+            } else {
+                waiters.append(cont)
+                lock.unlock()
+            }
+        }
+    }
+}
+
 final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
     private enum ModernAssetCacheState {
         case installed
         case downloading
         case unsupported
     }
+
+    static let defaultTailFlushMs: Int = 220
+    static let defaultFinalizeTimeoutMs: Int = 2500
 
     private static let audioQueue = DispatchQueue(label: "ai.pebble.voice.audio", qos: .userInteractive)
     private static let cacheLock = NSLock()
@@ -144,17 +253,76 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
         return "Speech"
     }
 
+    private let tailFlushMs: Int
+    private let finalizeTimeoutMs: Int
+
     private var audioEngine: AVAudioEngine?
+    private var preRollBuffer: VoiceAudioPreRollBuffer<AVAudioPCMBuffer>?
     private var legacyRequest: SFSpeechAudioBufferRecognitionRequest?
     private var legacyTask: SFSpeechRecognitionTask?
+    private var legacyFinalSignal: VoiceFinalizeSignal?
+    private let transcriptLock = NSLock()
     private var latestTranscript: String = ""
     private var isActive = false
+    private var activeRunGeneration: UInt64 = 0
 
     #if canImport(Speech)
     private var modernInputContinuation: Any?
     private var modernAnalyzer: Any?
     private var modernResultTask: Task<Void, Never>?
+    private var modernFinalSignal: VoiceFinalizeSignal?
     #endif
+
+    init(
+        tailFlushMs: Int = SystemSpeechEngine.defaultTailFlushMs,
+        finalizeTimeoutMs: Int = SystemSpeechEngine.defaultFinalizeTimeoutMs
+    ) {
+        self.tailFlushMs = max(0, tailFlushMs)
+        self.finalizeTimeoutMs = max(100, finalizeTimeoutMs)
+    }
+
+    private func updateTranscript(_ text: String) {
+        transcriptLock.lock()
+        latestTranscript = text
+        transcriptLock.unlock()
+    }
+
+    private func readTranscript() -> String {
+        transcriptLock.lock()
+        let copy = latestTranscript
+        transcriptLock.unlock()
+        return copy
+    }
+
+    func prewarm(language: VoiceLanguageOption) async {
+        await Self.runOnAudioQueue {
+            platformPrewarmVoiceAudioSession()
+        }
+        let locale = language.resolvedLocale
+        _ = Self.legacyRecognizer(for: locale)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            guard SpeechTranscriber.isAvailable else { return }
+            let cacheKey = locale.identifier
+            let alreadyCached: Bool = Self.cacheLock.withLock {
+                Self.cachedModernAssetState[cacheKey] != nil
+            }
+            if alreadyCached { return }
+            let targetLocale = (await SpeechTranscriber.supportedLocale(equivalentTo: locale)) ?? locale
+            let transcriber = SpeechTranscriber(locale: targetLocale, preset: .progressiveTranscription)
+            let status = await AssetInventory.status(forModules: [transcriber])
+            Self.cacheLock.lock()
+            Self.cachedModernLocale[cacheKey] = targetLocale
+            switch status {
+            case .installed:
+                Self.cachedModernAssetState[cacheKey] = .installed
+            case .unsupported:
+                Self.cachedModernAssetState[cacheKey] = .unsupported
+            default:
+                break
+            }
+            Self.cacheLock.unlock()
+        }
+    }
 
     nonisolated static func convertOrCopyPCMBuffer(
         _ buffer: AVAudioPCMBuffer,
@@ -241,6 +409,44 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
         }
     }
 
+    /// Starts AVAudioEngine immediately into a thread-safe pre-roll buffer so audio capture
+    /// begins at t=0 before SpeechAnalyzer / SFSpeechRecognizer finish preparing.
+    private func startAudioCaptureWithPreRoll(
+        onLevel: @escaping @Sendable (Double) -> Void
+    ) async throws -> (AVAudioEngine, AVAudioFormat, VoiceAudioPreRollBuffer<AVAudioPCMBuffer>) {
+        let preRoll = VoiceAudioPreRollBuffer<AVAudioPCMBuffer>(maxBufferedFrames: 256)
+        let (engine, inputFormat) = try await Self.runOnAudioQueue { () throws -> (AVAudioEngine, AVAudioFormat) in
+            try platformActivateVoiceAudioSession()
+            let engine = AVAudioEngine()
+            let inputNode = engine.inputNode
+            let inputFormat = inputNode.outputFormat(forBus: 0)
+            guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+                throw VoiceRecognitionError.audioEngineFailed("No microphone input available.")
+            }
+            inputNode.removeTap(onBus: 0)
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { buffer, _ in
+                onLevel(VoiceAudioMeter.rmsLevel(from: buffer))
+                if let copied = SystemSpeechEngine.convertOrCopyPCMBuffer(
+                    buffer,
+                    converter: nil,
+                    targetFormat: inputFormat
+                ) {
+                    preRoll.append(copied)
+                }
+            }
+            engine.prepare()
+            do {
+                try engine.start()
+            } catch {
+                inputNode.removeTap(onBus: 0)
+                preRoll.close()
+                throw VoiceRecognitionError.audioEngineFailed(error.localizedDescription)
+            }
+            return (engine, inputFormat)
+        }
+        return (engine, inputFormat, preRoll)
+    }
+
     func start(
         language: VoiceLanguageOption,
         hotwords: [String],
@@ -248,34 +454,49 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
         onLevel: @escaping @Sendable (Double) -> Void
     ) async throws {
         await cancel()
-        latestTranscript = ""
+        activeRunGeneration &+= 1
+        updateTranscript("")
+
+        // Begin capturing live mic audio immediately into the pre-roll buffer so opening syllables
+        // are preserved while the speech recognizer initializes.
+        let (engine, inputFormat, preRoll) = try await startAudioCaptureWithPreRoll(onLevel: onLevel)
+        self.audioEngine = engine
+        self.preRollBuffer = preRoll
+        self.isActive = true
 
         let locale = language.resolvedLocale
         if #available(iOS 26.0, macOS 26.0, *) {
             do {
-                try await startModernAnalyzer(
+                try await attachModernAnalyzer(
                     locale: locale,
-                    onPartial: onPartial,
-                    onLevel: onLevel
+                    inputFormat: inputFormat,
+                    preRoll: preRoll,
+                    onPartial: onPartial
                 )
                 return
             } catch {
-                // Fall back to SFSpeechRecognizer if SpeechAnalyzer asset isn't available yet.
+                // Fall back seamlessly to SFSpeechRecognizer using the SAME live pre-roll buffer!
             }
         }
-        try await startLegacyRecognizer(
-            locale: locale,
-            hotwords: hotwords,
-            onPartial: onPartial,
-            onLevel: onLevel
-        )
+        do {
+            try attachLegacyRecognizer(
+                locale: locale,
+                hotwords: hotwords,
+                preRoll: preRoll,
+                onPartial: onPartial
+            )
+        } catch {
+            await cancel()
+            throw error
+        }
     }
 
     @available(iOS 26.0, macOS 26.0, *)
-    private func startModernAnalyzer(
+    private func attachModernAnalyzer(
         locale: Locale,
-        onPartial: @escaping @Sendable (String) -> Void,
-        onLevel: @escaping @Sendable (Double) -> Void
+        inputFormat: AVAudioFormat,
+        preRoll: VoiceAudioPreRollBuffer<AVAudioPCMBuffer>,
+        onPartial: @escaping @Sendable (String) -> Void
     ) async throws {
         guard SpeechTranscriber.isAvailable else {
             throw VoiceRecognitionError.recognizerUnavailable
@@ -322,7 +543,6 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
                 Self.cacheLock.unlock()
 
                 if shouldStartDownload {
-                    // Do not block live dictation on asset download; warm it once in background and fall back immediately.
                     Task.detached(priority: .background) {
                         if let installRequest = try? await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
                             try? await installRequest.downloadAndInstall()
@@ -348,17 +568,6 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
             Self.cacheLock.unlock()
         }
 
-        // Activate AVAudioSession and inspect hardware format off @MainActor on dedicated serial audio queue.
-        let (engine, inputFormat) = try await Self.runOnAudioQueue { () throws -> (AVAudioEngine, AVAudioFormat) in
-            try platformActivateVoiceAudioSession()
-            let engine = AVAudioEngine()
-            let inputFormat = engine.inputNode.outputFormat(forBus: 0)
-            guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
-                throw VoiceRecognitionError.audioEngineFailed("No microphone input available.")
-            }
-            return (engine, inputFormat)
-        }
-
         let targetFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) ?? inputFormat
         let converter: AVAudioConverter? = (inputFormat != targetFormat)
             ? AVAudioConverter(from: inputFormat, to: targetFormat)
@@ -368,44 +577,13 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         try await analyzer.prepareToAnalyze(in: targetFormat)
 
-        self.audioEngine = engine
+        let finalSignal = VoiceFinalizeSignal()
         self.modernInputContinuation = continuation
         self.modernAnalyzer = analyzer
-        self.isActive = true
-
-        do {
-            try await Self.runOnAudioQueue {
-                let inputNode = engine.inputNode
-                inputNode.removeTap(onBus: 0)
-                inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { buffer, _ in
-                    let level = VoiceAudioMeter.rmsLevel(from: buffer)
-                    onLevel(level)
-                    if let safeBuffer = SystemSpeechEngine.convertOrCopyPCMBuffer(
-                        buffer,
-                        converter: converter,
-                        targetFormat: targetFormat
-                    ) {
-                        continuation.yield(AnalyzerInput(buffer: safeBuffer))
-                    }
-                }
-                engine.prepare()
-                do {
-                    try engine.start()
-                } catch {
-                    inputNode.removeTap(onBus: 0)
-                    continuation.finish()
-                    throw VoiceRecognitionError.audioEngineFailed(error.localizedDescription)
-                }
-            }
-        } catch {
-            self.isActive = false
-            self.audioEngine = nil
-            self.modernInputContinuation = nil
-            self.modernAnalyzer = nil
-            throw error
-        }
+        self.modernFinalSignal = finalSignal
 
         self.modernResultTask = Task { [weak self] in
+            defer { finalSignal.signal() }
             var finalizedPrefix = ""
             do {
                 for try await result in transcriber.results {
@@ -413,11 +591,11 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
                     if result.isFinal {
                         finalizedPrefix += chunk
                         let text = finalizedPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
-                        self?.latestTranscript = text
+                        self?.updateTranscript(text)
                         onPartial(text)
                     } else {
                         let text = (finalizedPrefix + chunk).trimmingCharacters(in: .whitespacesAndNewlines)
-                        self?.latestTranscript = text
+                        self?.updateTranscript(text)
                         onPartial(text)
                     }
                 }
@@ -426,15 +604,26 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
             }
         }
 
+        // Drain all pre-rolled opening frames and stream subsequent live frames to SpeechAnalyzer.
+        preRoll.attachSink { buffer in
+            if let converted = SystemSpeechEngine.convertOrCopyPCMBuffer(
+                buffer,
+                converter: converter,
+                targetFormat: targetFormat
+            ) {
+                continuation.yield(AnalyzerInput(buffer: converted))
+            }
+        }
+
         try await analyzer.start(inputSequence: inputStream)
     }
 
-    private func startLegacyRecognizer(
+    private func attachLegacyRecognizer(
         locale: Locale,
         hotwords: [String],
-        onPartial: @escaping @Sendable (String) -> Void,
-        onLevel: @escaping @Sendable (Double) -> Void
-    ) async throws {
+        preRoll: VoiceAudioPreRollBuffer<AVAudioPCMBuffer>,
+        onPartial: @escaping @Sendable (String) -> Void
+    ) throws {
         guard let recognizer = Self.legacyRecognizer(for: locale) else {
             throw VoiceRecognitionError.recognizerUnavailable
         }
@@ -451,54 +640,57 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
             request.contextualStrings = Array(hotwords.prefix(32))
         }
 
-        // Activate AVAudioSession, install tap, prepare and start AVAudioEngine off @MainActor.
-        let engine = try await Self.runOnAudioQueue { () throws -> AVAudioEngine in
-            try platformActivateVoiceAudioSession()
-            let engine = AVAudioEngine()
-            let inputNode = engine.inputNode
-            let format = inputNode.outputFormat(forBus: 0)
-            guard format.sampleRate > 0, format.channelCount > 0 else {
-                throw VoiceRecognitionError.audioEngineFailed("No microphone input available.")
-            }
+        let finalSignal = VoiceFinalizeSignal()
+        self.legacyRequest = request
+        self.legacyFinalSignal = finalSignal
 
-            inputNode.removeTap(onBus: 0)
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-                request.append(buffer)
-                onLevel(VoiceAudioMeter.rmsLevel(from: buffer))
+        self.legacyTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            if let result {
+                let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty {
+                    self?.updateTranscript(text)
+                    onPartial(text)
+                }
+                if result.isFinal {
+                    finalSignal.signal()
+                }
+            } else if error != nil {
+                // Preserve any transcript already received; unblock finalize waiter immediately.
+                finalSignal.signal()
             }
-
-            engine.prepare()
-            do {
-                try engine.start()
-            } catch {
-                inputNode.removeTap(onBus: 0)
-                throw VoiceRecognitionError.audioEngineFailed(error.localizedDescription)
-            }
-            return engine
         }
 
-        self.audioEngine = engine
-        self.legacyRequest = request
-        self.isActive = true
-
-        self.legacyTask = recognizer.recognitionTask(with: request) { [weak self] result, _ in
-            guard let self, let result else { return }
-            let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
-            self.latestTranscript = text
-            onPartial(text)
+        // Atomically drain all pre-rolled opening frames into SFSpeechAudioBufferRecognitionRequest
+        // and switch to direct live passthrough.
+        preRoll.attachSink { buffer in
+            request.append(buffer)
         }
     }
 
     func stopAndFinalize() async throws -> String {
-        guard isActive else { return latestTranscript }
+        guard isActive else { return readTranscript().trimmingCharacters(in: .whitespacesAndNewlines) }
+        let runGen = activeRunGeneration
+
+        // Keep microphone tap active briefly after finger release so the trailing syllable
+        // and hardware audio buffers flush into the recognizer before endAudio().
+        if tailFlushMs > 0 {
+            try? await Task.sleep(for: .milliseconds(tailFlushMs))
+        }
+        guard isActive, activeRunGeneration == runGen else {
+            return readTranscript().trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
         isActive = false
         let engineToStop = audioEngine
         audioEngine = nil
+        let preRollToClose = preRollBuffer
+        preRollBuffer = nil
         await Self.runOnAudioQueue {
             if let engineToStop {
                 engineToStop.inputNode.removeTap(onBus: 0)
                 engineToStop.stop()
             }
+            preRollToClose?.close()
         }
 
         if #available(iOS 26.0, macOS 26.0, *) {
@@ -510,36 +702,49 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
                 try? await analyzer.finalizeAndFinishThroughEndOfInput()
             }
             modernAnalyzer = nil
-            // Allow final result event to flush briefly
-            try? await Task.sleep(for: .milliseconds(120))
+            // Wait event-driven for SpeechTranscriber's results stream to drain completely,
+            // bounded by finalizeTimeoutMs instead of blindly killing after 120ms.
+            if let signal = modernFinalSignal {
+                await signal.wait(timeoutMs: finalizeTimeoutMs)
+            }
+            modernFinalSignal = nil
             modernResultTask?.cancel()
             modernResultTask = nil
         }
 
-        legacyRequest?.endAudio()
-        if legacyTask != nil {
-            try? await Task.sleep(for: .milliseconds(150))
+        if legacyRequest != nil || legacyTask != nil {
+            legacyRequest?.endAudio()
+            if let signal = legacyFinalSignal {
+                // Event-driven wait for result.isFinal == true (fast when recognizer finishes
+                // in <100ms, never truncates short utterances at 150ms!).
+                await signal.wait(timeoutMs: finalizeTimeoutMs)
+            }
             legacyTask?.finish()
+            legacyFinalSignal = nil
+            legacyTask = nil
+            legacyRequest = nil
         }
-        legacyTask = nil
-        legacyRequest = nil
 
         await Self.runOnAudioQueue {
             platformDeactivateVoiceAudioSession()
         }
 
-        return latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        return readTranscript().trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func cancel() async {
+        activeRunGeneration &+= 1
         isActive = false
         let engineToStop = audioEngine
         audioEngine = nil
+        let preRollToClose = preRollBuffer
+        preRollBuffer = nil
         await Self.runOnAudioQueue {
             if let engineToStop {
                 engineToStop.inputNode.removeTap(onBus: 0)
                 engineToStop.stop()
             }
+            preRollToClose?.close()
         }
 
         if #available(iOS 26.0, macOS 26.0, *) {
@@ -551,15 +756,19 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
                 await analyzer.cancelAndFinishNow()
             }
             modernAnalyzer = nil
+            modernFinalSignal?.signal()
+            modernFinalSignal = nil
             modernResultTask?.cancel()
             modernResultTask = nil
         }
 
         legacyRequest?.endAudio()
         legacyTask?.cancel()
+        legacyFinalSignal?.signal()
+        legacyFinalSignal = nil
         legacyTask = nil
         legacyRequest = nil
-        latestTranscript = ""
+        updateTranscript("")
 
         await Self.runOnAudioQueue {
             platformDeactivateVoiceAudioSession()
