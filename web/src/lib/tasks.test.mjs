@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { blockedTasksForDock, canSendToTask, effectiveTaskStatusKey, effectiveTaskStatusTone, findDesktopTargetMatch, findTaskTakeover, formatCloneAttributionLabel, formatTaskCurrentAction, formatTaskPlacement, formatTaskProgressAgo, isCrossBotTask, isExtremeTakeoverReason, isRippleIdle, isSplitPlacementMode, isSubBotBlocked, isSubBotLive, isSubBotRunning, isTaskActive, isTaskPendingSummary, isTaskStalled, isTaskTerminal, isTaskWaiting, matchesTakeoverTarget, normalizeTakeoverTarget, resolveRemoteDeviceName, resolveSubtaskMessageOrigin, resolveTakeoverDeviceName, resolveTakeoverTarget, subBotComposerPlaceholder, subBotHeaderSummary, taskDisplayTitle, taskElapsedMs, taskRoutingModeKey, taskStatusTone, tasksForStageLauncher, upsertTaskList } from './tasks.ts'; import { translate } from './i18n.ts';
+import assert from 'node:assert/strict'; import test from 'node:test'; import { blockedTasksForDock, canSendToTask, effectiveTaskStatusKey, effectiveTaskStatusTone, findDesktopTargetMatch, findTaskTakeover, formatCloneAttributionLabel, formatTaskCurrentAction, formatTaskPlacement, formatTaskProgressAgo, formatWaitingOnDepsText, isCrossBotTask, isExtremeTakeoverReason, isMemberWaitingOnDeps, isRippleIdle, isSplitPlacementMode, isSubBotBlocked, isSubBotLive, isSubBotRunning, isTaskActive, isTaskPendingSummary, isTaskStalled, isTaskTerminal, isTaskWaiting, matchesTakeoverTarget, normalizeTakeoverTarget, resolveRemoteDeviceName, resolveSubtaskMessageOrigin, resolveTakeoverDeviceName, resolveTakeoverTarget, rippleMemberRepoBadge, subBotComposerPlaceholder, subBotHeaderSummary, taskDisplayTitle, taskElapsedMs, taskRoutingModeKey, taskStatusTone, tasksForStageLauncher, upsertTaskList } from './tasks.ts'; import { translate } from './i18n.ts';
 test('blockedTasksForDock surfaces only human-blocked sub-bots in priority order and drops terminal/running tasks immediately', () => {
   const list = [
     { id: 'done', botId: 'b1', kind: 'worker', prompt: 'p0', status: 'completed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:00:00Z', finishedAt: '2026-11-26T10:05:00Z' }, { id: 'failed', botId: 'b1', kind: 'worker', prompt: 'p1', status: 'failed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:01:00Z', finishedAt: '2026-11-26T10:02:00Z' }, { id: 'running', botId: 'b1', kind: 'worker', prompt: 'p2', status: 'running', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:02:00Z' },
@@ -184,4 +184,33 @@ test('resolveSubtaskMessageOrigin matches only subtask assistant bubbles and exc
     resolveSubtaskMessageOrigin(assistantFromTask, { id: 'tsk_redis', title: 'Collab', prompt: 'p', replyToBotId: 'coordinator' }),
     null,
   );
+});
+
+test('isMemberWaitingOnDeps, formatWaitingOnDepsText, and rippleMemberRepoBadge handle DAG deps and cross-repo members', () => {
+  const tEn = (k, vars) => translate('en', k, vars);
+  const tZh = (k, vars) => translate('zh-CN', k, vars);
+  const depTask = { status: 'queued', waitingOnDeps: ['schema', '@api'], currentAction: 'waiting_deps' };
+  const depActionOnly = { status: 'queued', currentAction: 'waiting_deps' };
+  const plainQueued = { status: 'queued' };
+  const runningDep = { status: 'running', waitingOnDeps: ['schema'] };
+
+  assert.equal(isMemberWaitingOnDeps(depTask), true);
+  assert.equal(isMemberWaitingOnDeps(depActionOnly), true);
+  assert.equal(isMemberWaitingOnDeps(plainQueued), false);
+  assert.equal(isMemberWaitingOnDeps(runningDep), false);
+  assert.equal(isMemberWaitingOnDeps(null), false);
+
+  assert.equal(formatWaitingOnDepsText(depTask, tEn), 'Waiting on prerequisites: @schema, @api');
+  assert.equal(formatWaitingOnDepsText(depTask, tZh), '等待前置任务: @schema, @api');
+  assert.equal(formatWaitingOnDepsText(depActionOnly, tEn), 'Waiting on prerequisites');
+
+  const ripple = { projectId: 'bot-hub', workdir: '/srv/bot-hub/', targetBranch: 'pebble/main-sync' };
+  // Same repo & targetBranch -> no clutter badge
+  assert.equal(rippleMemberRepoBadge({ projectId: 'bot-hub', workdir: '/srv/bot-hub', targetBranch: 'pebble/main-sync' }, ripple), '');
+  // Cross-repo via projectId + custom targetBranch
+  assert.equal(rippleMemberRepoBadge({ projectId: 'pebble-kit', workdir: '/srv/pebble-kit', targetBranch: 'feat/kit-sync' }, ripple), 'pebble-kit · feat/kit-sync');
+  // Cross-repo via workdir basename only
+  assert.equal(rippleMemberRepoBadge({ workdir: '/srv/pebble-kit/' }, ripple), 'pebble-kit');
+  // Same repo with custom targetBranch override
+  assert.equal(rippleMemberRepoBadge({ workdir: '/srv/bot-hub', targetBranch: 'feat/custom' }, ripple), 'feat/custom');
 });

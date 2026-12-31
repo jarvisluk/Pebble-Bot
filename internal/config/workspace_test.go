@@ -77,11 +77,38 @@ func TestNoProactiveRefusalPlatformInstructionsAndAgentsTemplate(t *testing.T) {
 	rippleSkillRaw := tbVal(os.ReadFile(filepath.Join(ws, ".agents", "skills", PebbleRippleSkillName, "SKILL.md")))(t, "read pebble-ripple SKILL.md: %v")
 	rippleSkill := string(rippleSkillRaw)
 	for _, want := range []string{
+		"1–2 parallel sub-tasks",
+		"≥3 parallel sub-tasks",
+		"ripple_start",
+		"members",
+		"--members-json",
+		"dependsOn",
+		"--depends-on",
+		"waiting_deps",
+		"projectId",
+		"targetBranch",
+		"ripple_land",
+		"ripple_close",
 		"End-to-End Delegation & Escalation",
 		"Give workers complete end-to-end goals",
 		"`request_secret`, `request_takeover`, `send_card`, or a pending approval",
 	} {
 		tbFailIf(t, !strings.Contains(rippleSkill, want), "pebble-ripple SKILL.md missing %q", want)
+	}
+	tbFailIf(t, strings.Contains(rippleSkill, "Reserve Ripples"), "pebble-ripple SKILL.md still contains vague 'Reserve Ripples' guidance")
+
+	for _, want := range []string{
+		"1-2 -> `task_spawn`",
+		">=3 parallel -> default Ripple",
+		"ripple_start",
+		"dependsOn",
+		"cross-repo",
+		"ripple_status",
+		"ripple_land",
+		"ripple_close",
+		"pebble-ripple",
+	} {
+		tbFailIf(t, !strings.Contains(plat, want), "PlatformInstructionsText missing Ripple guidance %q:\n%s", want, plat)
 	}
 
 	refFiles := PebbleSetupReferenceFiles()

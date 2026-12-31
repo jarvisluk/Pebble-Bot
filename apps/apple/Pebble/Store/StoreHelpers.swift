@@ -4190,6 +4190,47 @@ struct RippleMembersSnapshot {
             && (m.status == "completed" || m.status == "waiting" || m.status == "paused_quota")
     }
 
+    static func isWaitingOnDeps(_ m: BotTask) -> Bool {
+        guard m.status == "queued" else { return false }
+        if let deps = m.waitingOnDeps, !deps.isEmpty { return true }
+        return (m.currentAction ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == "waiting_deps"
+    }
+
+    static func waitingDepsSummary(_ m: BotTask, baseLabel: String) -> String {
+        let deps = (m.waitingOnDeps ?? []).map { raw -> String in
+            var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            while s.hasPrefix("@") { s.removeFirst() }
+            return s
+        }.filter { !$0.isEmpty }
+        return deps.isEmpty ? baseLabel : "\(baseLabel): " + deps.map { "@\($0)" }.joined(separator: ", ")
+    }
+
+    static func repoBadge(member: BotTask, ripple: Ripple?) -> String {
+        let trimPath: (String?) -> String = { raw in
+            var s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            while s.hasSuffix("/") || s.hasSuffix("\\") { s.removeLast() }
+            return s
+        }
+        let baseName: (String) -> String = { path in
+            guard !path.isEmpty else { return "" }
+            return path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path
+        }
+        let mProj = (member.projectId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rProj = (ripple?.projectId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let mWorkdir = trimPath(member.workdir)
+        let rWorkdir = trimPath(ripple?.workdir ?? ripple?.repoRoot)
+        let mTarget = (member.targetBranch ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rTarget = (ripple?.targetBranch ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let diffProj = !mProj.isEmpty && mProj != rProj
+        let diffWorkdir = !mWorkdir.isEmpty && mWorkdir != rWorkdir
+        let diffTarget = !mTarget.isEmpty && mTarget != rTarget
+        let repoLabel = diffProj ? mProj : (diffWorkdir ? baseName(mWorkdir) : "")
+        if !repoLabel.isEmpty && diffTarget { return "\(repoLabel) · \(mTarget)" }
+        if !repoLabel.isEmpty { return repoLabel }
+        if diffTarget { return mTarget }
+        return ""
+    }
+
     private static func isRunningStatus(_ status: String) -> Bool {
         status == "running" || status == "queued"
     }
@@ -4225,7 +4266,7 @@ struct RippleMembersSnapshot {
         var runningAny = 0
         for m in members {
             let isRev = isReviewerRole(m.role)
-            let running = isRunningStatus(m.status)
+            let running = !isWaitingOnDeps(m) && isRunningStatus(m.status)
             if isRev {
                 reviews.append(m)
                 if running { runningReviews &+= 1 }
