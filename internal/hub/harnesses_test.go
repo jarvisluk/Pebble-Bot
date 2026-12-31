@@ -25,6 +25,9 @@ func (p *permCapHarness) Models(context.Context) ([]string, error)              
 func (p *permCapHarness) Close()                                                 {}
 func (p *permCapHarness) PermissionCapabilities() harness.PermissionCapabilities { return p.caps }
 func (p *permCapHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	if p == nil || p.fn == nil {
+		return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: opts.SessionID}, nil
+	}
 	return p.fn(ctx, opts)
 }
 

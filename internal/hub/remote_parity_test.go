@@ -161,11 +161,12 @@ func TestRemoteEnvVaultSetupRedactionAndLegacyNodeDegradation(t *testing.T) {
 	}, "node-new connected")
 
 	tk, err := h.SpawnTask(ctx, TaskSpawnRequest{
-		BotID:       "ops",
-		Prompt:      "check env",
-		DeviceID:    "node-new",
-		WorkspaceID: "ws1",
-		Delivery:    state.TaskDeliverySilent,
+		BotID:        "ops",
+		Prompt:       "check env",
+		DeviceID:     "node-new",
+		WorkspaceID:  "ws1",
+		Delivery:     state.TaskDeliverySilent,
+		AllowNonWake: true,
 	})
 	tbMust(t, err)
 	doneTk, err := h.WaitTask(ctx, tk.ID)
@@ -325,13 +326,14 @@ func TestRemoteIsolatedWorktreeAndTempDirFollowUpColdResumeLandAndRipple(t *test
 
 	// 1. Remote worktree Turn 1 -> Diff -> Hot follow-up -> Diff shows stacked edits.
 	tk, err := h.SpawnTask(ctx, TaskSpawnRequest{
-		BotID:       "ops",
-		Title:       "Remote WT Feature",
-		Prompt:      "step1",
-		DeviceID:    "remote-wt-node",
-		WorkspaceID: "repo",
-		Isolation:   state.TaskIsolationWorktree,
-		Delivery:    state.TaskDeliverySilent,
+		BotID:        "ops",
+		Title:        "Remote WT Feature",
+		Prompt:       "step1",
+		DeviceID:     "remote-wt-node",
+		WorkspaceID:  "repo",
+		Isolation:    state.TaskIsolationWorktree,
+		Delivery:     state.TaskDeliverySilent,
+		AllowNonWake: true,
 	})
 	tbMust(t, err)
 	done1, err := h.WaitTask(ctx, tk.ID)

@@ -194,7 +194,7 @@ func TestLocalExternalWorkdirTaskInjectsBotAndProjectContext(t *testing.T) {
 	tbMust(t, os.WriteFile(filepath.Join(h.cfg.SharedDir, "USER.md"), []byte("Prefer concise Chinese replies.\n"), 0o644))
 	beforeEntries, err := os.ReadDir(extRepo)
 	tbMust(t, err)
-	task, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "inspect external repo", Workdir: extRepo, Delivery: state.TaskDeliverySilent})
+	task, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "inspect external repo", Workdir: extRepo, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbFailIf(t, err != nil, "SpawnTask external workdir: %v", err)
 	tbFailIf(t, task.Isolation != state.TaskIsolationWorktree || !strings.HasPrefix(task.WorktreeBranch, "pebble/inspect-external-repo-"), "expected auto-worktree with readable branch, got iso=%q branch=%q", task.Isolation, task.WorktreeBranch)
 	if done, err := h.WaitTask(context.Background(), task.ID); err != nil || done.Status != state.TaskStatusCompleted {

@@ -155,16 +155,26 @@ type committedTurn struct {
 // workspace bootstrap, and hop tracking shared by executeTurn, runAutoCompactTurn, and
 // runPebbleCompactTurn.
 func (h *Hub) buildTurnRuntimeEnv(ctx context.Context, lane *botLane, bot config.BotConfig, opts SendOptions) (*turnRuntimeEnv, func(), error) {
+	if h == nil || h.registry == nil {
+		return nil, nil, errors.New("harness registry unavailable")
+	}
 	runner, err := h.registry.Get(bot.Harness)
 	if err != nil {
 		return nil, nil, err
 	}
+	if runner == nil {
+		return nil, nil, fmt.Errorf("harness %q unavailable", bot.Harness)
+	}
 	needCfgCopy := bot.Harness == "opencode" && bot.Workspace != ""
-	h.lanesMu.RLock()
-	hubURL, cfgPath, mcpCmd := h.cfg.HTTP.BaseURL(), h.cfg.ConfigPath, config.MCPCommand(h.cfg, bot.ID)
+	var hubURL, cfgPath string
+	var mcpCmd []string
 	var cfgCopy config.HubConfig
-	if needCfgCopy {
-		cfgCopy = *h.cfg
+	h.lanesMu.RLock()
+	if h.cfg != nil {
+		hubURL, cfgPath, mcpCmd = h.cfg.HTTP.BaseURL(), h.cfg.ConfigPath, config.MCPCommand(h.cfg, bot.ID)
+		if needCfgCopy {
+			cfgCopy = *h.cfg
+		}
 	}
 	h.lanesMu.RUnlock()
 	scopedTok := h.GetOrIssueBotToken(bot.ID)

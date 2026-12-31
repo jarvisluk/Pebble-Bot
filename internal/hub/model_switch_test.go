@@ -358,7 +358,7 @@ func TestBotChangedFilesNoteAndWorkerProjectMemoryGuardrailAndSwitch(t *testing.
 	if _, err := h.MemorySave(ctx, botID, MemorySaveRequest{SaveReq: memory.SaveReq{Scope: memory.ScopeProject, ProjectID: "beta", Title: "Beta forbidden", Text: "Should be rejected"}}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("expected ErrForbidden saving to disallowed project beta, got %v", err)
 	}
-	tk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: botID, Kind: state.TaskKindWorker, ProjectID: "alpha", Prompt: "investigate alpha build", Delivery: state.TaskDeliverySilent})
+	tk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: botID, Kind: state.TaskKindWorker, ProjectID: "alpha", Prompt: "investigate alpha build", Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	if err != nil {
 		t.Fatalf("SpawnTask: %v", err)
 	}

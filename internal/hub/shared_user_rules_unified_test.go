@@ -183,7 +183,7 @@ func TestSharedUserRulesFullAndUniqueAcrossAllHarnessesAndScenarios(t *testing.T
 
 		// 4. Local isolated worktree sub-task (inBotWorkspace == false): full and unique via SystemPromptAppend for ALL harnesses.
 		capH.reset()
-		tExt, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: botID, Kind: state.TaskKindWorker, Prompt: "external repo work", Workdir: extRepo, Delivery: state.TaskDeliverySilent})
+		tExt, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: botID, Kind: state.TaskKindWorker, Prompt: "external repo work", Workdir: extRepo, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 		tbFailIf(t, err != nil, "external worker SpawnTask harness=%s: %v", kind, err)
 		doneExt, err := h.WaitTask(ctx, tExt.ID)
 		tbFailIf(t, err != nil || doneExt.Status != state.TaskStatusCompleted, "external worker harness=%s failed: %+v err=%v", kind, doneExt, err)
@@ -206,7 +206,7 @@ func TestSharedUserRulesFullAndUniqueAcrossAllHarnessesAndScenarios(t *testing.T
 	// 6. PrivateSessions bot in external worktree still gets full global rules.
 	claudeCap := captures["claude"]
 	claudeCap.reset()
-	tPriv, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "bot-private", Kind: state.TaskKindWorker, Prompt: "private repo check", Workdir: extRepo, Delivery: state.TaskDeliverySilent})
+	tPriv, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "bot-private", Kind: state.TaskKindWorker, Prompt: "private repo check", Workdir: extRepo, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
 	donePriv, err := h.WaitTask(ctx, tPriv.ID)
 	tbFailIf(t, err != nil || donePriv.Status != state.TaskStatusCompleted, "private worker failed: %+v err=%v", donePriv, err)

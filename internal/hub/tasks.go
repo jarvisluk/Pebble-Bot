@@ -5221,6 +5221,9 @@ func boundWakeOutput(text, taskID string) string {
 	return fmt.Sprintf("%s\n[Output truncated to %d of %d chars; use `recall_session` to inspect full output.]", truncateRunes(trimmed, maxWakeOutputRunes), maxWakeOutputRunes, total)
 }
 func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
+	if h == nil {
+		return
+	}
 	replyBotID := strings.TrimSpace(task.ReplyToBotID)
 	if replyBotID == "" {
 		return
@@ -5269,6 +5272,9 @@ func TaskStageRef(task state.BotTask) *state.StageRef {
 	return &state.StageRef{ID: "task:" + id, Kind: "task", TaskID: id, Title: title, Subtitle: string(task.Status)}
 }
 func (h *Hub) deliverTaskOutcomeOnce(run *activeTaskRun, task state.BotTask, hop int, managedDelivery bool) {
+	if h == nil {
+		return
+	}
 	deliver := func() {
 		if !managedDelivery {
 			h.deliverTaskResult(task, hop)
@@ -5613,6 +5619,9 @@ func buildTaskCancelledWakeSummary(task state.BotTask, prevStatus string, autoSt
 }
 
 func (h *Hub) deliverTaskCancellationOutcome(run *activeTaskRun, task state.BotTask, hop int, managedDelivery bool, prevStatus string, opts taskCancelOptions) {
+	if h == nil {
+		return
+	}
 	deliver := func() {
 		if !managedDelivery {
 			label := strings.TrimSpace(task.Title)
@@ -5656,6 +5665,9 @@ func (h *Hub) deliverTaskCancellationOutcome(run *activeTaskRun, task state.BotT
 }
 
 func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
+	if h == nil {
+		return
+	}
 	label := strings.TrimSpace(task.Title)
 	zzSet(label == "", &label, task.ID)
 	delivery := strings.ToLower(strings.TrimSpace(task.Delivery))

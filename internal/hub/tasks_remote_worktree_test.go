@@ -212,7 +212,7 @@ drainSSE:
 		t.Fatalf("expected follow-up SessionID remote-rt-1, got %+v", seenOpts)
 	}
 	mu.Unlock()
-	if _, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "remote wt missing workdir", DeviceID: "mac-studio", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent}); err == nil || !strings.Contains(err.Error(), "workspaceId or workdir is required") {
+	if _, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "remote wt missing workdir", DeviceID: "mac-studio", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true}); err == nil || !strings.Contains(err.Error(), "workspaceId or workdir is required") {
 		t.Fatalf("expected remote worktree missing workdir error, got %v", err)
 	}
 	tbFailIf(t, tbDrop1(h.GetTaskDiff(context.Background(), tk.ID)) == nil, "expected GetTaskDiff on scratch non-git remote task to fail")
@@ -316,7 +316,7 @@ func TestBotTaskWorktreeIsolationCheckpointDiffAndRollback(t *testing.T) {
 		},
 	}
 	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) { cfg.Bots[0].Workspace = repo })
-	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "edit in worktree", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "edit in worktree", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbFailIf(t, err != nil, "SpawnTask worktree failed: %v", err)
 	wantBranch := tk.WorktreeBranch
 	tbFailIf(t, !strings.HasPrefix(wantBranch, "pebble/edit-in-worktree-") || !strings.Contains(tk.WorktreePath, filepath.Join("worktrees", tk.ID)), "unexpected worktree metadata: %+v", tk)
@@ -337,7 +337,7 @@ func TestBotTaskWorktreeIsolationCheckpointDiffAndRollback(t *testing.T) {
 	tbFailIf(t, err != nil || !rb1.RolledBack || rb1.RemovedWorktree, "RollbackTask(removeWorktree=false) failed: %+v err=%v", rb1, err)
 	wtStatusAfter, _ := runGit(context.Background(), doneTk.WorktreePath, nil, "status", "--porcelain")
 	tbFailIf(t, wtStatusAfter != "", "expected clean worktree after rollback, got %q", wtStatusAfter)
-	tk2, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "edit again", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	tk2, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "edit again", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
 	done2, err := h.WaitTask(context.Background(), tk2.ID)
 	tbFailIf(t, err != nil || done2.Status != state.TaskStatusCompleted, "second worktree task failed: %+v err=%v", done2, err)
@@ -387,9 +387,9 @@ func TestSubtaskIsolationEnvBrowserSessionPromptsAndRemoteRipple(t *testing.T) {
 		cfg.Bots = append(cfg.Bots, config.BotConfig{ID: "custom", Name: "Custom", Workspace: filepath.Join(cfg.ProjectRoot, "workspaces", "custom"), Harness: "isofake", Env: map[string]string{"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0", "AGENT_BROWSER_SESSION": "pinned-custom-session"}})
 		_ = os.MkdirAll(cfg.Bots[1].Workspace, 0o755)
 	})
-	wt1, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Prompt: "edit-in-wt 1", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	wt1, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Prompt: "edit-in-wt 1", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
-	wt2, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Prompt: "worktree 2", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	wt2, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Prompt: "worktree 2", Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
 	rtTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindRoutine, Prompt: "routine check", Isolation: state.TaskIsolationTempDir, Delivery: state.TaskDeliverySilent})
 	tbMust(t, err)

@@ -1641,7 +1641,7 @@ func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry)
 }
 
 func (h *Hub) flushTaskWakeEntriesWithAttempt(botID string, entries []pendingTaskWakeEntry, attempt int) {
-	if len(entries) == 0 || h.isClosed() || h.IsDraining() {
+	if h == nil || len(entries) == 0 || h.isClosed() || h.IsDraining() {
 		return
 	}
 	if !h.tryAddTask() {

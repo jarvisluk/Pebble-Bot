@@ -481,7 +481,7 @@ func TestTaskCancelClosedLoopNotifiesCoordinatorAcrossAllTaskTypes(t *testing.T)
 	}
 	<-blockerCh
 	tkQueued, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID: "forge", Title: "Queued Dependent Job", Prompt: "work-queued", DependsOn: []string{tkBlocker.ID}, Delivery: state.TaskDeliverySilent,
+		BotID: "forge", Title: "Queued Dependent Job", Prompt: "work-queued", DependsOn: []string{tkBlocker.ID}, Delivery: state.TaskDeliverySilent, AllowNonWake: true,
 	})
 	if err != nil {
 		t.Fatalf("SpawnTask queued: %v", err)

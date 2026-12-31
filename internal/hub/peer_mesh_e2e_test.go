@@ -422,6 +422,7 @@ func TestPeerMeshE2E_DurableProjectIDAndFollowUpCancel(t *testing.T) {
 	runGitForE2E(t, projDir, "add", "README.md")
 	runGitForE2E(t, projDir, "commit", "-m", "init")
 	followUpStarted := make(chan struct{})
+	var followUpStartedOnce sync.Once
 	var turnNum atomic.Int32
 	th := &taskTestHarness{
 		kind: "claude", caps: harness.PermissionCapabilities{Modes: []string{config.PermissionModeAuto}, SupportsNativeSandbox: true},
@@ -429,7 +430,7 @@ func TestPeerMeshE2E_DurableProjectIDAndFollowUpCancel(t *testing.T) {
 			if n := turnNum.Add(1); n == 1 {
 				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "sess-1", Text: "turn-1-complete"}, nil
 			}
-			close(followUpStarted)
+			followUpStartedOnce.Do(func() { close(followUpStarted) })
 			<-tctx.Done()
 			return nil, tctx.Err()
 		},
@@ -437,7 +438,7 @@ func TestPeerMeshE2E_DurableProjectIDAndFollowUpCancel(t *testing.T) {
 	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) {
 		cfg.Node, cfg.Projects, cfg.Bots[0].PermissionMode = &config.NodeConfig{ID: "local-proj-host", Name: "Local Proj Host", PriorityTier: config.PeerPriorityPrimary, Workspaces: []config.NodeWorkspaceConfig{{ID: "ws-alpha", Name: "WS Alpha", Path: projDir, ProjectID: "proj-alpha", IsGit: true}}}, []project.ProjectConfig{{ID: "proj-alpha", Name: "Alpha Project", DefaultBranch: "main"}}, config.PermissionModeAuto
 	})
-	tk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "turn 1 in proj-alpha", ProjectID: "proj-alpha", WorkspaceID: "ws-alpha", Isolation: state.TaskIsolationCurrent, Delivery: state.TaskDeliverySilent})
+	tk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Prompt: "turn 1 in proj-alpha", ProjectID: "proj-alpha", WorkspaceID: "ws-alpha", Isolation: state.TaskIsolationCurrent, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbFailIf(t, err != nil, "SpawnTask failed: %v", err)
 	done1, err := h.WaitTask(ctx, tk.ID)
 	tbFailIf(t, err != nil || done1.Status != state.TaskStatusCompleted, "unexpected turn 1 completion: %+v err=%v", done1, err)

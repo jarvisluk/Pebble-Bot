@@ -27,6 +27,9 @@ func (h *taskTestHarness) Models(context.Context) ([]string, error)             
 func (h *taskTestHarness) Close()                                                 {}
 func (h *taskTestHarness) PermissionCapabilities() harness.PermissionCapabilities { return h.caps }
 func (h *taskTestHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	if h == nil || h.fn == nil {
+		return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: opts.SessionID}, nil
+	}
 	return h.fn(ctx, opts)
 }
 func newTaskTestHub(t *testing.T, th harness.Harness, mutCfg func(*config.HubConfig)) (*Hub, *state.Store) {
@@ -149,7 +152,7 @@ func TestBotTaskDependsOnDAGOrderingAndFailurePropagation(t *testing.T) {
 	tbMust(t, err)
 	b, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "step-B", Delivery: state.TaskDeliverySilent})
 	tbMust(t, err)
-	c, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "step-C", DependsOn: []string{a.ID, b.ID}, Delivery: state.TaskDeliverySilent})
+	c, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "step-C", DependsOn: []string{a.ID, b.ID}, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
 	doneC, err := h.WaitTask(context.Background(), c.ID)
 	tbFailIf(t, err != nil || doneC.Status != state.TaskStatusCompleted, "expected C completed, got %+v err=%v", doneC, err)
@@ -161,7 +164,7 @@ func TestBotTaskDependsOnDAGOrderingAndFailurePropagation(t *testing.T) {
 	mu.Unlock()
 	f, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "step-fail", Delivery: state.TaskDeliverySilent})
 	tbMust(t, err)
-	d, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "step-D", DependsOn: []string{f.ID}, Delivery: state.TaskDeliverySilent})
+	d, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "step-D", DependsOn: []string{f.ID}, Delivery: state.TaskDeliverySilent, AllowNonWake: true})
 	tbMust(t, err)
 	if doneD, err := h.WaitTask(context.Background(), d.ID); err != nil || doneD.Status != state.TaskStatusFailed || !strings.Contains(doneD.Error, f.ID) {
 		t.Fatalf("expected downstream D to fail due to %s, got %+v err=%v", f.ID, doneD, err)
@@ -805,4 +808,33 @@ func TestDeliverTaskResultHopLimitDegradesToCleanReceipt(t *testing.T) {
 	}
 	tbFailIf(t, busyReceipts != 1, "expected exactly 1 clean receipt when main bot busy at hop limit, got %d (msgs=%+v)", busyReceipts, msgs)
 	tbFailIf(t, mainWakeCalls.Load() != 0, "expected 0 coordinator wake calls at MaxBotHopDepth, got %d", mainWakeCalls.Load())
+}
+
+func TestTaskWakeNilSafetyGuards(t *testing.T) {
+	t.Parallel()
+	var nilHub *Hub
+	nilHub.deliverTaskResult(state.BotTask{ID: "tsk_nil", BotID: "ops", Delivery: state.TaskDeliveryWake}, 0)
+	nilHub.deliverTaskOutcomeOnce(nil, state.BotTask{ID: "tsk_nil", BotID: "ops", Delivery: state.TaskDeliveryWake}, 0, false)
+	nilHub.deliverTaskCancellationOutcome(nil, state.BotTask{ID: "tsk_nil", BotID: "ops", Delivery: state.TaskDeliveryWake}, 0, false, state.TaskStatusRunning, taskCancelOptions{notifyCoordinator: true})
+	nilHub.deliverTaskBotReply(state.BotTask{ID: "tsk_nil", BotID: "ops", ReplyToBotID: "ops"}, 0)
+	nilHub.flushTaskWakeEntriesWithAttempt("ops", []pendingTaskWakeEntry{{taskID: "tsk_nil", summary: "hi", hop: 1}}, 0)
+	nilHub.enqueueTaskWakeCoalesced(state.BotTask{ID: "tsk_nil", BotID: "ops"}, "hi", 1)
+
+	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "nilfn"}, nil)
+	h.setTaskWakeCoalesceWindow(-1)
+	if _, _, err := h.executeViaRunnerOrLocal(context.Background(), "run_nil", state.InFlightOwnerBot, "ops", false, false, "nilfn", nil, harness.RunOptions{}, 0, nil); err == nil {
+		t.Fatal("expected error from executeViaRunnerOrLocal with nil runner")
+	}
+	emptyHub := &Hub{}
+	if _, _, err := emptyHub.buildTurnRuntimeEnv(context.Background(), &botLane{}, config.BotConfig{ID: "ops", Harness: "nilfn"}, SendOptions{}); err == nil {
+		t.Fatal("expected error from buildTurnRuntimeEnv with nil registry")
+	}
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Title: "NilFn Wake", Prompt: "run", Delivery: state.TaskDeliveryWake})
+	tbMust(t, err)
+	done, err := h.WaitTask(context.Background(), tk.ID)
+	tbFailIf(t, err != nil || done.Status != state.TaskStatusCompleted, "expected nil-fn taskTestHarness task to complete cleanly, got %+v err=%v", done, err)
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		rows, lErr := h.store.ListAllPendingTaskWakes()
+		return lErr == nil && len(rows) == 0
+	}, "nil-fn wake turn completed and cleared pending wake without SIGSEGV")
 }
