@@ -34,6 +34,10 @@
 .msg .label .av { width: 16px; height: 16px; }
 .msg.peer .bubble { --bubble-bg: var(--bot-collab-bg); background: var(--bubble-bg); }
 .msg .foot { font-size: var(--fs-xs); color: var(--mute); margin: 4px 16px 0; }
+.msg .msg-model-fallback { font-size: var(--fs-xs); line-height: 1.45; color: var(--mute); margin: 4px 16px 0; max-width: min(80%, 540px); overflow-wrap: break-word; }
+.desk-chat-pane .msg .msg-model-fallback { max-width: 86%; }
+@media (max-width: 820px) { .msg .msg-model-fallback { max-width: 94%; margin: 4px 14px 0; } }
+.rt-run-fallback { font-size: var(--fs-xs); line-height: 1.45; color: var(--mute); margin-top: 4px; overflow-wrap: break-word; }
 .msg .foot .foot-ctx { font-variant-numeric: tabular-nums; color: var(--mute); }
 .msg .foot .foot-tail { white-space: nowrap; }
 .msg .foot .foot-subtask-cue { display: inline-flex; align-items: center; vertical-align: -0.14em; color: var(--mute); opacity: 0.78; }

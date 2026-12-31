@@ -770,7 +770,15 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
             val showCtxStats = store.resolvedUIMode.chatFlag("contextCache") && store.showContextStatsInChatFor(botId)
             val meta = remember(msg.createdAt, msg.tools, msg.durationMs, msg.generationDurationMs, msg.outputTokens, msg.costUsd, showUsageMetrics, showCtxStats, store.langRevision) { val clock = formatClockTime(msg.createdAt); val toolCalls = if (showUsageMetrics) countToolCalls(msg.tools) else 0; val dur = if (showUsageMetrics) formatDurationMs(msg.durationMs) else ""; val tps = if (showUsageMetrics) formatTokenSpeed(msg.outputTokens, msg.durationMs, msg.generationDurationMs) else ""; buildList { if (clock.isNotEmpty()) add(clock); if (toolCalls > 0) add(store.t("msgToolCalls", mapOf("count" to toolCalls))); if (dur.isNotEmpty()) add(store.t("msgDuration", mapOf("dur" to dur))); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = if (showUsageMetrics) (msg.costUsd ?: 0.0) else 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) } }
             val metaText = remember(meta) { if (meta.isEmpty()) "" else meta.joinToString(" · ") }
-            val showBubble = isRoutine || msg.forwardedFrom != null || msg.replyTo != null || displayBody.isNotBlank() || assistantFiles.isNotEmpty() || (!hasImages && (metaText.isNotEmpty() || subtaskOrigin != null))
+            val modelFallbackHint = remember(msg.modelFallback, store.settings?.harnesses, store.modelsGeneration, store.langRevision) {
+                ai.pebble.android.data.formatModelFallbackNotice(
+                    msg.modelFallback,
+                    harnesses = store.settings?.harnesses.orEmpty(),
+                    models = store.models,
+                    modelNames = store.modelNames,
+                ) { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }
+            }
+            val showBubble = isRoutine || msg.forwardedFrom != null || msg.replyTo != null || displayBody.isNotBlank() || assistantFiles.isNotEmpty() || (!hasImages && (metaText.isNotEmpty() || modelFallbackHint.isNotEmpty() || subtaskOrigin != null))
             WrapSelectable {
             Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (showBubble) {
@@ -832,6 +840,15 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                 }
                             }
                             if (assistantFiles.isNotEmpty()) { MediaGrid(store = store, media = assistantFiles, hideImages = true, botId = msg.botId.orEmpty().ifEmpty { botId }, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = onOpenStageRef?.let { cb -> { m -> val displayName = m.name?.trim()?.takeIf { it.isNotEmpty() } ?: m.id; cb(StageRef(id = "media:${m.id}", kind = "file", title = displayName, subtitle = m.size?.takeIf { it > 0L }?.let { ai.pebble.android.data.formatByteSize(it, includeGb = false) }, path = displayName, url = m.url)) } }) }
+                            if (!hasImages && modelFallbackHint.isNotEmpty()) {
+                                Text(
+                                    text = modelFallbackHint,
+                                    color = p.mute,
+                                    fontSize = PebbleFont.caption,
+                                    lineHeight = PebbleFont.caption * 1.4f,
+                                    modifier = Modifier.testTag("chat.message.modelFallback"),
+                                )
+                            }
                             if (!hasImages && (metaText.isNotEmpty() || subtaskOrigin != null)) {
                                 AssistantMetaFooter(
                                     metaText = metaText,
@@ -888,6 +905,15 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                             )
                         }
                     }
+                }
+                if (modelFallbackHint.isNotEmpty()) {
+                    Text(
+                        text = modelFallbackHint,
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        lineHeight = PebbleFont.caption * 1.4f,
+                        modifier = Modifier.padding(start = 4.dp).testTag("chat.message.modelFallback"),
+                    )
                 }
                 if (metaText.isNotEmpty() || subtaskOrigin != null) {
                     AssistantMetaFooter(
@@ -994,7 +1020,27 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                     taskId = errTaskId,
                     onOpenTask = if (errStage != null && errTaskId != null && onOpenStageRef != null) { { onOpenStageRef(errStage) } } else null,
                 )
-            } else { SelectionContainer { Text(text = msg.body, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = modifier.fillMaxWidth()) } }
+            } else {
+                val sysFallback = remember(msg.modelFallback, store.settings?.harnesses, store.modelsGeneration, store.langRevision) {
+                    ai.pebble.android.data.formatModelFallbackNotice(
+                        msg.modelFallback,
+                        harnesses = store.settings?.harnesses.orEmpty(),
+                        models = store.models,
+                        modelNames = store.modelNames,
+                        includeRoutineName = true,
+                    ) { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }
+                }
+                SelectionContainer {
+                    Text(
+                        text = sysFallback.ifEmpty { msg.body },
+                        color = p.mute,
+                        fontSize = if (sysFallback.isNotEmpty()) PebbleFont.caption else PebbleFont.secondary,
+                        lineHeight = (if (sysFallback.isNotEmpty()) PebbleFont.caption else PebbleFont.secondary) * 1.4f,
+                        textAlign = TextAlign.Center,
+                        modifier = modifier.fillMaxWidth().then(if (sysFallback.isNotEmpty()) Modifier.testTag("chat.message.modelFallback") else Modifier),
+                    )
+                }
+            }
         }
     }
 }

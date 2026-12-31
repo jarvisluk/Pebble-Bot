@@ -128,25 +128,6 @@ func formatRoutineModelRef(harnessKind, model, peerHarness string) string {
 	return m
 }
 
-func routineModelTierLabel(tier routineModelTier) string {
-	switch tier {
-	case routineModelTierBotDefault:
-		return "bot default model"
-	case routineModelTierGlobal:
-		return "global default model"
-	default:
-		return "fallback model"
-	}
-}
-
-func formatRoutineModelFallbackNotice(primary, used routineModelCandidate, finHarness, finModel string) string {
-	usedH := firstNonEmptyString(finHarness, used.Harness)
-	usedM := firstNonEmptyString(finModel, used.Model)
-	origRef := formatRoutineModelRef(primary.Harness, primary.Model, usedH)
-	usedRef := formatRoutineModelRef(usedH, usedM, primary.Harness)
-	return fmt.Sprintf("[Model fallback: configured model %q was unavailable; automatically ran with %s %q.]", origRef, routineModelTierLabel(used.Tier), usedRef)
-}
-
 func formatRoutineModelAttemptSummary(failures []routineModelAttemptFailure, primaryHarness string) string {
 	if len(failures) == 0 {
 		return ""
@@ -328,12 +309,47 @@ func (s *Scheduler) executeRoutineWithModelFallback(ctx context.Context, bot con
 	}
 }
 
-func (s *Scheduler) notifyRoutineModelFallback(botID, rid string, sched config.ScheduleConfig, run state.RoutineRun, notice, trigger string) {
-	if s.hub == nil {
+func (s *Scheduler) buildRoutineModelFallbackInfo(ctx context.Context, primary, used routineModelCandidate, finHarness, finModel, routineName string) *state.ModelFallbackInfo {
+	usedH := firstNonEmptyString(finHarness, used.Harness)
+	usedM := firstNonEmptyString(finModel, used.Model)
+	if s != nil && s.hub != nil {
+		return s.hub.ResolveModelFallbackInfo(ctx, primary.Harness, primary.Model, usedH, usedM, string(used.Tier), routineName)
+	}
+	info := &state.ModelFallbackInfo{
+		FromHarness:     strings.TrimSpace(primary.Harness),
+		FromModel:       strings.TrimSpace(primary.Model),
+		FromDisplayName: hub.HumanizeModelSlug(primary.Model),
+		ToHarness:       strings.TrimSpace(usedH),
+		ToModel:         strings.TrimSpace(usedM),
+		ToDisplayName:   hub.HumanizeModelSlug(usedM),
+		Tier:            string(used.Tier),
+		RoutineName:     strings.TrimSpace(routineName),
+	}
+	if !info.HasContent() {
+		return nil
+	}
+	return info
+}
+
+func routineModelFallbackDedupeKey(info *state.ModelFallbackInfo) string {
+	if info == nil || !info.HasContent() {
+		return ""
+	}
+	return strings.Join([]string{
+		strings.ToLower(strings.TrimSpace(info.FromHarness)),
+		strings.ToLower(strings.TrimSpace(info.FromModel)),
+		strings.ToLower(strings.TrimSpace(info.ToHarness)),
+		strings.ToLower(strings.TrimSpace(info.ToModel)),
+		strings.ToLower(strings.TrimSpace(info.Tier)),
+	}, "|")
+}
+
+func (s *Scheduler) notifyRoutineModelFallback(botID, rid string, sched config.ScheduleConfig, run state.RoutineRun, fallback *state.ModelFallbackInfo, trigger string) {
+	if s.hub == nil || fallback == nil || !fallback.HasContent() {
 		return
 	}
-	notice = strings.TrimSpace(notice)
-	if notice == "" {
+	dedupeKey := routineModelFallbackDedupeKey(fallback)
+	if dedupeKey == "" {
 		return
 	}
 	key, shouldPost := jobKey(botID, rid), trigger == "manual"
@@ -341,15 +357,15 @@ func (s *Scheduler) notifyRoutineModelFallback(botID, rid string, sched config.S
 	if s.lastFallbackNoticeByJob == nil {
 		s.lastFallbackNoticeByJob = make(map[string]string)
 	}
-	if s.lastFallbackNoticeByJob[key] != notice {
+	if s.lastFallbackNoticeByJob[key] != dedupeKey {
 		shouldPost = true
 	}
-	s.lastFallbackNoticeByJob[key] = notice
+	s.lastFallbackNoticeByJob[key] = dedupeKey
 	s.mu.Unlock()
 	if shouldPost {
 		taskID := ""
 		zzSet(strings.HasPrefix(strings.TrimSpace(run.ID), "tsk_"), &taskID, strings.TrimSpace(run.ID))
-		s.hub.AppendRoutineNoticeWithTask(botID, sched.Name, notice, taskID)
+		s.hub.AppendRoutineModelFallbackNotice(botID, sched.Name, fallback, taskID)
 	}
 }
 

@@ -195,7 +195,7 @@ internal fun RoutinesBlock(store: PebbleStore, botId: String, onCreate: () -> Un
                     "webhook" -> store.t("rtTriggerWebhook")
                     else -> store.t("rtTriggerSchedule")
                 }
-                val stamp = formatStamp(run.startedAt ?: run.finishedAt); val dur = formatDurationMs(run.durationMs); val cost = run.costUsd?.takeIf { it > 0 }?.let { ai.pebble.android.data.formatCostUsd(it) }; val meta = listOfNotNull(trigText, harnessDisplayLabel(run.harness, store).takeIf { it.isNotEmpty() }, run.model?.takeIf { it.isNotEmpty() }, dur.ifEmpty { null }, cost, stamp.ifEmpty { null }).joinToString(" · "); val outText = run.output?.trim().orEmpty(); val errTextStr = run.error?.trim().orEmpty(); val canOpenTask = onSelectTask != null && run.id.startsWith("tsk_")
+                val stamp = formatStamp(run.startedAt ?: run.finishedAt); val dur = formatDurationMs(run.durationMs); val cost = run.costUsd?.takeIf { it > 0 }?.let { ai.pebble.android.data.formatCostUsd(it) }; val meta = listOfNotNull(trigText, harnessDisplayLabel(run.harness, store).takeIf { it.isNotEmpty() }, run.model?.takeIf { it.isNotEmpty() }, dur.ifEmpty { null }, cost, stamp.ifEmpty { null }).joinToString(" · "); val fbHint = ai.pebble.android.data.formatModelFallbackNotice(run.modelFallback, harnesses = store.settings?.harnesses.orEmpty(), models = store.models, modelNames = store.modelNames) { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }; val outText = run.output?.trim().orEmpty(); val errTextStr = run.error?.trim().orEmpty(); val canOpenTask = onSelectTask != null && run.id.startsWith("tsk_")
                 SectionCard {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
@@ -208,6 +208,7 @@ internal fun RoutinesBlock(store: PebbleStore, botId: String, onCreate: () -> Un
                             }
                         }
                         if (meta.isNotEmpty()) { Text(text = meta, color = p.text2, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                        if (fbHint.isNotEmpty()) { Text(text = fbHint, color = p.mute, fontSize = PebbleFont.caption, lineHeight = PebbleFont.caption * 1.4f) }
                         if (errTextStr.isNotEmpty()) { SelectionContainer { Text(errTextStr, color = p.danger, fontSize = PebbleFont.secondary) } }
                         if (outText.isNotEmpty()) { SelectionContainer { Text(outText, color = p.text, fontSize = PebbleFont.secondary) } }
                     }

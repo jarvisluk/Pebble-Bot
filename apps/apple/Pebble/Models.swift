@@ -966,6 +966,25 @@ enum MessageSendStatus: String, Codable, Hashable, Sendable {
         self == .acceptedQueued || self == .acceptedDurablePending
     }
 }
+struct ModelFallbackInfo: Codable, Hashable, Sendable {
+    var fromHarness: String? = nil
+    var fromModel: String? = nil
+    var fromDisplayName: String? = nil
+    var toHarness: String? = nil
+    var toModel: String? = nil
+    var toDisplayName: String? = nil
+    var tier: String? = nil
+    var routineName: String? = nil
+    var hasContent: Bool {
+        !(fromModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        !(fromDisplayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        !(toModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        !(toDisplayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        !(fromHarness ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        !(toHarness ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        !(tier ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
 struct ChatMessage: Codable, Identifiable, Hashable {
     var id: String; var botId: String?; var sessionId: String?; var turn: Int?; var role: String; var from: String?; var to: String?; var text: String?; var media: [MessageMedia]?; var stage: StageRef?
     var card: ChatCard? = nil; var replyTo: MessageReplyTo? = nil; var forwardedFrom: MessageForwardedFrom? = nil; var nextSteps: NextStepCard? = nil
@@ -974,7 +993,7 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var contextTokens: Int?; var cacheReadTokens: Int?; var cacheWriteTokens: Int?; var cacheHitRate: Double?; var coldReason: String? = nil; var rotation: ContextRotationRecord?
     var steered: Bool? = nil; var botReadAt: String? = nil; var originHost: String? = nil
     var clientMsgId: String? = nil; var sendStatus: MessageSendStatus? = nil; var sendError: String? = nil; var appliedMode: String? = nil; var queueItemId: Int64? = nil
-    var taskId: String? = nil
+    var taskId: String? = nil; var modelFallback: ModelFallbackInfo? = nil
     var body: String { text ?? "" }
     var isLocalOutboxPlaceholder: Bool { sendStatus != nil || id.hasPrefix("local_") }
     var isForwardable: Bool {
@@ -1543,7 +1562,7 @@ struct DesktopState: Codable {
 }
 struct FallbackHost: Codable, Hashable { var label: String?; var address: String; var token: String? }
 struct ServerProfile: Codable, Identifiable, Hashable { var id: String; var label: String; var address: String; var token: String; var standbyAddress: String?; var standbyToken: String?; var fallbackHosts: [FallbackHost]? }
-struct RoutineRun: Codable, Identifiable, Hashable { var id: String; var routineId: String?; var routineName: String?; var trigger: String?; var status: String?; var delivery: String?; var harness: String?; var model: String?; var output: String?; var liveText: String?; var error: String?; var durationMs: Double?; var costUsd: Double?; var inputTokens: Int?; var outputTokens: Int?; var startedAt: String?; var finishedAt: String? }
+struct RoutineRun: Codable, Identifiable, Hashable { var id: String; var routineId: String?; var routineName: String?; var trigger: String?; var status: String?; var delivery: String?; var harness: String?; var model: String?; var output: String?; var liveText: String?; var error: String?; var durationMs: Double?; var costUsd: Double?; var inputTokens: Int?; var outputTokens: Int?; var startedAt: String?; var finishedAt: String?; var modelFallback: ModelFallbackInfo? = nil }
 struct RoutineWatchState: Codable, Hashable { var botId: String?; var routineId: String?; var lastHash: String?; var lastExitCode: Int?; var lastCheckedAt: String?; var lastTriggeredAt: String? }
 struct WorkloadLeaseView: Codable, Hashable {
     var key: String

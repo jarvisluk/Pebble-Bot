@@ -35,6 +35,8 @@ func sanitizeCachedBots(_ bots: [BotStatus]) -> [BotStatus] { bots.map { bot in 
     if incoming.stage == nil, let old = existing.stage { merged.stage = old }
     if incoming.card == nil, let old = existing.card { merged.card = old }
     if incoming.replyTo == nil, let old = existing.replyTo { merged.replyTo = old }
+    if incoming.forwardedFrom == nil, let old = existing.forwardedFrom { merged.forwardedFrom = old }
+    if incoming.modelFallback == nil, let old = existing.modelFallback { merged.modelFallback = old }
     if incoming.nextSteps == nil, let oldNext = existing.nextSteps { merged.nextSteps = oldNext }
     if (incoming.createdAt ?? "").isEmpty, let old = existing.createdAt, !old.isEmpty { merged.createdAt = old }
     if (incoming.tools?.isEmpty ?? true), let old = existing.tools, !old.isEmpty { merged.tools = old }
@@ -141,6 +143,7 @@ func deduplicateDurableMessagesByClientMsgId(_ messages: [ChatMessage]) -> [Chat
                     if (canon.botReadAt ?? "").isEmpty, let readAt = m.botReadAt, !readAt.isEmpty { canon.botReadAt = readAt }
                     if canon.steered != true, m.steered == true { canon.steered = true }
                     if canon.replyTo == nil, let rt = m.replyTo { canon.replyTo = rt }
+                    if canon.modelFallback == nil, let fb = m.modelFallback { canon.modelFallback = fb }
                     out[existingPos] = canon
                     continue
                 }
