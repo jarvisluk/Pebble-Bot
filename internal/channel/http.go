@@ -496,6 +496,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/bots/{id}/bootstrap", s.handleBotBootstrap)
 	mux.HandleFunc("DELETE /api/bots/{id}", s.handleDeleteBotWithTombstone)
 	mux.HandleFunc("POST /api/bots/{id}/interrupt", s.handleInterrupt)
+	mux.HandleFunc("POST /api/bots/{id}/composer-prediction/clear", s.handleClearComposerPrediction)
 	mux.HandleFunc("DELETE /api/bots/{id}/queue/{itemId}", s.handleBotQueueDelete)
 	mux.HandleFunc("PATCH /api/bots/{id}/queue/{itemId}", s.handleBotQueueUpdate)
 	mux.HandleFunc("POST /api/bots/{id}/queue/{itemId}/steer", s.handleBotQueueSteer)

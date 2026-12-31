@@ -16,7 +16,7 @@ extension HubStore {
         if changed { scheduleBotSnapshotPersist() }
     }
     func refreshBots() async throws {
-        guard !baseURL.isEmpty else { return }; let seq = connSeq; let d: BotsResp = try await callAPI("/api/bots"); guard seq == connSeq else { return }; if serverInfo != d.server { serverInfo = d.server }; let list = d.bots ?? []; if bots != list { bots = list }; syncReadStatesFromBots(list); for b in list { reconcileBotOutboxFromQueuedItems(botId: b.id, queuedItems: b.queuedItems); if let pw = b.pendingWakeups { let wk = wakeupKey(targetKind: "bot", targetId: b.id); if wakeupsByTarget[wk] != pw { wakeupsByTarget[wk] = pw } } }; applyBotPreviews(from: list); syncLiveTurns(from: list); scheduleBotSnapshotPersist()
+        guard !baseURL.isEmpty else { return }; let seq = connSeq; let d: BotsResp = try await callAPI("/api/bots"); guard seq == connSeq else { return }; if serverInfo != d.server { serverInfo = d.server }; let list = ComposerPredictionLogic.reconcileBotList(d.bots ?? [], epochs: &composerPredEpochs); if bots != list { bots = list }; syncReadStatesFromBots(list); for b in list { reconcileBotOutboxFromQueuedItems(botId: b.id, queuedItems: b.queuedItems); if let pw = b.pendingWakeups { let wk = wakeupKey(targetKind: "bot", targetId: b.id); if wakeupsByTarget[wk] != pw { wakeupsByTarget[wk] = pw } } }; applyBotPreviews(from: list); syncLiveTurns(from: list); scheduleBotSnapshotPersist()
         Task { [weak self] in
             guard let self, self.connSeq == seq else { return }; _ = try? await self.loadSettings()
         }

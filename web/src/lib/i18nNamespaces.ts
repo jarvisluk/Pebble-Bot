@@ -81,6 +81,7 @@ const CORE_KEY_OVERRIDES: ReadonlySet<string> = new Set([
   'rtRunErrorTitle',
   'rtStatusError',
   // settings
+  'bgModelOpenModelsSettings',
   'terminalCreateFailed',
   'terminalRun',
   'terminalTargetLabel',

@@ -454,6 +454,7 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
               detectedTimezone={detectedTimezone}
               tzSaving={tzSwitching}
               composerPredictionsEnabled={settings?.composerPredictionsEnabled !== false}
+              backgroundModel={settings?.backgroundModel}
               uiMode={settings?.uiMode}
               resolvedUiMode={resolvedUiMode}
               selfHostId={serverInfo?.hostId || ''}
@@ -469,6 +470,7 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
                 }
               }}
               onComposerPredictionsChange={handleComposerPredictionsChange}
+              onOpenModelsSettings={onSelectTab ? handleOpenModelsRouting : undefined}
               onConfirm={onConfirm}
               onToast={onToast}
             />

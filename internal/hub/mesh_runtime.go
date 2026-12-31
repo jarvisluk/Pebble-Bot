@@ -854,6 +854,9 @@ func (h *Hub) StartMesh() error {
 				if hasMeshBotReadStateEvents(stats) {
 					h.SyncMeshBotReadStateFromStats(context.Background(), stats)
 				}
+				if hasMeshComposerPredictionEvents(stats) {
+					h.SyncMeshComposerPredictionsFromStats(context.Background(), stats)
+				}
 				if needTrash {
 					h.SyncMeshBotTrashFromStats(context.Background(), stats)
 				}
@@ -927,6 +930,7 @@ func (h *Hub) StartMesh() error {
 	h.ReconcileMeshEmbeddingPolicy()
 	h.SyncMeshBotTrash(context.Background())
 	h.SyncMeshBotReadState(context.Background())
+	h.SyncMeshComposerPredictions(context.Background())
 	addrStr := ""
 	if la := mn.LocalAddr(); la != nil {
 		addrStr = la.String()

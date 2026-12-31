@@ -43,6 +43,7 @@ internal fun BoxScope.ChatComposer(
     wakeupTargetKind: String = "bot", wakeupTargetId: String = botId,
     contextBotId: String = botId, onCompactNow: (suspend () -> Unit)? = null, allowRotate: Boolean = true,
     allowComposerPrediction: Boolean = false,
+    onOpenModelsSettings: (() -> Unit)? = null,
     onPasteLongText: ((String) -> Unit)? = null,
     onPreviewAttachment: ((PendingAttachment) -> Unit)? = null,
     voiceControllerOverride: VoiceInputController? = null
@@ -490,6 +491,8 @@ onRemoveAttachment(att.id) },
                 }
             val defaultRunningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"; val runningWithContent = running && hasContent && !isImmediateSlashDraft; val effectiveRunningMode = if (isSlashDraft) "queue" else defaultRunningMode; val canFlipMode = runningWithContent && !isSlashDraft; val showResume = !running && queueHeld && !hasContent && (queuedItems.isNotEmpty() || queuedCount > 0); val floatBg = if (p.dark) p.card else Color.White; val cardTapInteraction = remember { MutableInteractionSource() }
             val latestVisibleMessage = if (allowComposerPrediction) ai.pebble.android.data.findLatestVisibleMessage(store.msgs[botId]) else null
+            val prefs = remember(context) { context.getSharedPreferences("pebble_prefs", android.content.Context.MODE_PRIVATE) }
+            var bgModelHintDismissed by remember(prefs) { mutableStateOf(prefs.getBoolean("composer_pred_bg_hint_dismissed", false)) }
             val ghostPrediction = if (allowComposerPrediction && pendingForward == null) {
                 ai.pebble.android.data.resolveActiveComposerPrediction(
                     enabled = store.settings?.composerPredictionsEnabled != false,
@@ -502,11 +505,29 @@ onRemoveAttachment(att.id) },
                     latestVisibleMessage = latestVisibleMessage,
                 )
             } else ""
+            val showBgModelHint = ai.pebble.android.data.shouldShowComposerPredictionBgModelHint(
+                allowComposerPrediction = allowComposerPrediction,
+                settings = store.settings,
+                bot = bot,
+                draft = textFieldState.text,
+                attachmentCount = pendingAttachments.size,
+                running = running || showStop,
+                queuedCount = queuedCount,
+                voiceActive = voiceState !is VoiceInputUiState.Idle,
+                pendingForward = pendingForward != null,
+                latestVisibleMessage = latestVisibleMessage,
+                dismissed = bgModelHintDismissed,
+            )
             val acceptGhostPrediction: () -> Unit = {
                 if (ghostPrediction.isNotEmpty()) {
                     onDismissAutocomplete()
                     onUpdateInput(ghostPrediction)
                     focusComposer()
+                }
+            }
+            val dismissGhostPrediction: () -> Unit = {
+                if (ghostPrediction.isNotEmpty()) {
+                    store.dismissComposerPrediction(botId)
                 }
             }
             VoiceRecordingHud(
@@ -517,6 +538,52 @@ onRemoveAttachment(att.id) },
                 onDismissError = { voiceController.dismissError() },
                 onOpenSettings = openAppSettings,
             )
+            if (showBgModelHint) {
+                Surface(
+                    color = p.s1,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, p.s2),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp).testTag("chat_composer_bg_model_hint"),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = store.t("composerPredictionComposerHint"),
+                            color = p.text2,
+                            fontSize = PebbleFont.caption,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (onOpenModelsSettings != null) {
+                            OutlinedButton(
+                                onClick = onOpenModelsSettings,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("chat_composer_bg_model_hint_open"),
+                            ) {
+                                Text(store.t("bgModelOpenModelsSettings"), fontSize = PebbleFont.caption)
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                bgModelHintDismissed = true
+                                prefs.edit().putBoolean("composer_pred_bg_hint_dismissed", true).apply()
+                            },
+                            modifier = Modifier.testTag("chat_composer_bg_model_hint_dismiss"),
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Close),
+                                contentDescription = store.t("composerPredictionHintDismiss"),
+                                tint = p.mute,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
             Surface(color = floatBg, shape = PebbleDimens.composerShape, shadowElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.fillMaxWidth()
@@ -564,6 +631,10 @@ onRemoveAttachment(att.id) },
                         modifier = Modifier.fillMaxWidth().focusRequester(inputFocus).onFocusChanged { isInputFocused = it.isFocused }.contentReceiver(receiveContentListener).onPreviewKeyEvent { ev ->
                                 if (ev.type == KeyEventType.KeyDown && ev.key == Key.Tab && !ev.isShiftPressed && !ev.isCtrlPressed && !ev.isMetaPressed && !showSlashAC && !showMentionAC && textFieldState.text.isEmpty() && ghostPrediction.isNotEmpty()) {
                                     acceptGhostPrediction()
+                                    return@onPreviewKeyEvent true
+                                }
+                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape && !showSlashAC && !showMentionAC && pendingForward == null && replyTo == null && textFieldState.text.isEmpty() && ghostPrediction.isNotEmpty()) {
+                                    dismissGhostPrediction()
                                     return@onPreviewKeyEvent true
                                 }
                                 if (ev.type == KeyEventType.KeyDown && (ev.key == Key.Enter || ev.key == Key.NumPadEnter) && !ev.isShiftPressed && !showSlashAC && !showMentionAC) {
@@ -653,6 +724,17 @@ onRemoveAttachment(att.id) },
                                 contentDescription = store.t("composerPredictionAccept"),
                                 tint = p.text2,
                                 modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = dismissGhostPrediction,
+                            modifier = Modifier.testTag("chat_composer_ghost_dismiss"),
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Close),
+                                contentDescription = store.t("composerPredictionDismiss"),
+                                tint = p.mute,
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }

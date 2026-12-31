@@ -1949,6 +1949,7 @@ func (h *Hub) cleanupArchivedMainSessionState(lane *botLane, botID, timerReason 
 		lane.clearInFlightSeedContext()
 	}
 	h.clearSessionAllow(botID)
+	h.ClearComposerPrediction(botID)
 }
 
 // RunPebbleCompact synchronously runs a pebble_compact synthetic compaction turn for botID (used by /compact interception).

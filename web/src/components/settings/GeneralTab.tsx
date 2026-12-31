@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  BackgroundModelConfig,
   BotStatus,
   ConfirmOptions,
   LangPref,
@@ -11,6 +12,7 @@ import type {
   UIModeConfig,
 } from '../../types';
 import { api } from '../../lib/api';
+import { isBackgroundModelConfigured } from '../../lib/composerPrediction';
 import { LANG_OPTIONS, translate } from '../../lib/i18n';
 import { COMMON_IANA_TIMEZONES } from '../../lib/timezone';
 import { UIModeCard } from './UIModeCard';
@@ -50,6 +52,7 @@ interface GeneralTabProps {
   detectedTimezone: string;
   tzSaving?: boolean;
   composerPredictionsEnabled: boolean;
+  backgroundModel?: BackgroundModelConfig | null;
   uiMode?: UIModeConfig;
   resolvedUiMode: ResolvedUIMode;
   selfHostId: string;
@@ -61,6 +64,7 @@ interface GeneralTabProps {
   onRunningSendModeChange: (mode: RunningSendMode) => Promise<void>;
   onDefaultTimezoneChange: (tz: string) => Promise<void>;
   onComposerPredictionsChange: (enabled: boolean) => Promise<void>;
+  onOpenModelsSettings?: () => void;
   onConfirm: (dlg: ConfirmOptions) => void;
   onToast: (msg: string) => void;
 }
@@ -76,6 +80,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   detectedTimezone,
   tzSaving = false,
   composerPredictionsEnabled,
+  backgroundModel,
   uiMode,
   resolvedUiMode,
   selfHostId,
@@ -87,6 +92,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   onRunningSendModeChange,
   onDefaultTimezoneChange,
   onComposerPredictionsChange,
+  onOpenModelsSettings,
   onConfirm,
   onToast,
 }) => {
@@ -253,6 +259,26 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
               />
             </div>
           </div>
+
+          {composerPredictionsEnabled && !isBackgroundModelConfigured(backgroundModel) && (
+            <div className="set-row" data-testid="settings.general.composerPredictionsBgHint">
+              <div className="bg-model-summary">
+                <div className="bg-model-summary-meta">
+                  <span className="bg-model-summary-val muted">{t('composerPredictionBgModelMissing')}</span>
+                </div>
+                {onOpenModelsSettings && (
+                  <button
+                    type="button"
+                    className="mp"
+                    data-testid="settings.general.composerPredictionsOpenModels"
+                    onClick={onOpenModelsSettings}
+                  >
+                    {t('bgModelOpenModelsSettings')}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {bots.length > 0 && (
             <div className="set-row">

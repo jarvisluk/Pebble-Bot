@@ -852,3 +852,353 @@ func TestHTTPServerShutdownBoundsHungLiveSyncAndClosesListener(t *testing.T) {
 		t.Fatalf("expected HTTP listener %s to be closed after Shutdown", addr)
 	}
 }
+
+func TestAppendLiveSyncEventCoalescesComposerPrediction(t *testing.T) {
+	t.Parallel()
+	var events []liveSyncEvent
+	events = appendLiveSyncEvent(events, liveSyncEvent{Type: "composer_prediction", BotID: "alpha", Payload: json.RawMessage(`{"botId":"alpha","text":"v1","epoch":1}`)})
+	events = appendLiveSyncEvent(events, liveSyncEvent{Type: "composer_prediction", BotID: "beta", Payload: json.RawMessage(`{"botId":"beta","text":"b1","epoch":1}`)})
+	events = appendLiveSyncEvent(events, liveSyncEvent{Type: "composer_prediction", BotID: "alpha", Payload: json.RawMessage(`{"botId":"alpha","text":"","epoch":2}`)})
+	if len(events) != 2 {
+		t.Fatalf("expected 2 coalesced events, got %d: %+v", len(events), events)
+	}
+	if events[0].BotID != "alpha" || string(events[0].Payload) != `{"botId":"alpha","text":"","epoch":2}` {
+		t.Fatalf("expected alpha event replaced with latest clear, got %+v", events[0])
+	}
+	if events[1].BotID != "beta" {
+		t.Fatalf("expected beta event preserved, got %+v", events[1])
+	}
+}
+
+func TestCrossNodeComposerPredictionLiveSyncAndHTTPDelta(t *testing.T) {
+	t.Parallel()
+
+	bgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "gpt-4o-mini",
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": `{"prediction":"Run verification and push"}`}},
+			},
+		})
+	}))
+	defer bgSrv.Close()
+
+	rawB := `{
+  "primaryBotId": "alpha",
+  "bots": [
+    {"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}
+  ],
+  "sync": {"autoSync": true}
+}`
+	hubB, srvB, tsB := setupLiveSyncNode(t, "node-b", rawB, nil)
+
+	rawA := `{
+  "primaryBotId": "alpha",
+  "backgroundModel": {
+    "provider": "openai",
+    "baseUrl": "` + bgSrv.URL + `",
+    "model": "gpt-4o-mini",
+    "apiKey": "test-key"
+  },
+  "bots": [
+    {"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}
+  ],
+  "sync": {
+    "autoSync": true,
+    "peers": [
+      {"id": "node-b", "label": "Node B", "url": "` + tsB.URL + `", "token": "sync-tok", "priority": 20}
+    ]
+  }
+}`
+	hubA, _, tsA := setupLiveSyncNode(t, "node-a", rawA, nil)
+
+	subB, evChB := hubB.Subscribe()
+	defer hubB.Unsubscribe(subB)
+
+	waitPredOnB := func(wantText string) hub.ComposerPrediction {
+		deadline := time.NewTimer(3 * time.Second)
+		defer deadline.Stop()
+		var seen []string
+		for {
+			select {
+			case ev := <-evChB:
+				seen = append(seen, ev.Type)
+				if ev.Type != "composer_prediction" || ev.BotID != "alpha" {
+					continue
+				}
+				pred, ok := ev.Payload.(hub.ComposerPrediction)
+				if !ok {
+					continue
+				}
+				if pred.Text == wantText {
+					return pred
+				}
+			case <-deadline.C:
+				t.Fatalf("timed out waiting for composer_prediction(%q) on node-b (seen=%v predA=%+v predB=%+v)", wantText, seen, hubA.ComposerPredictionForBot("alpha"), hubB.ComposerPredictionForBot("alpha"))
+			}
+		}
+	}
+
+	// 1. Node A finishes a turn -> generates prediction -> Live Sync delivers to Node B.
+	if _, err := hubA.Send(context.Background(), "alpha", "Check status", hub.SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("hubA.Send: %v", err)
+	}
+	predB := waitPredOnB("Run verification and push")
+	if predB.SessionID == "" || predB.MessageID == "" || predB.Epoch == 0 {
+		t.Fatalf("unexpected synced prediction on node-b: %+v", predB)
+	}
+
+	// Pull messages/sessions too so node-b Status hydration matches session & message IDs.
+	if _, err := srvB.syncService().PullFromPeer(context.Background(), tsA.Client(), tsA.URL, "sync-tok"); err != nil {
+		t.Fatalf("PullFromPeer: %v", err)
+	}
+	stsB, err := hubB.Status("alpha")
+	if err != nil || len(stsB) != 1 || stsB[0].ComposerPrediction == nil {
+		t.Fatalf("expected hydrated ComposerPrediction on node-b, got %+v err=%v", stsB, err)
+	}
+	if stsB[0].ComposerPrediction.Text != "Run verification and push" {
+		t.Fatalf("hydrated text = %q", stsB[0].ComposerPrediction.Text)
+	}
+
+	// 2. Node A resets session -> clear tombstone syncs to Node B.
+	if _, _, err := hubA.ResetSession("alpha"); err != nil {
+		t.Fatalf("hubA.ResetSession: %v", err)
+	}
+	clearedB := waitPredOnB("")
+	if clearedB.Epoch <= predB.Epoch {
+		t.Fatalf("expected clear epoch > %d, got %d", predB.Epoch, clearedB.Epoch)
+	}
+	stsB, _ = hubB.Status("alpha")
+	if stsB[0].ComposerPrediction != nil {
+		t.Fatalf("expected nil ComposerPrediction on node-b after reset, got %+v", stsB[0].ComposerPrediction)
+	}
+
+	// 3. Offline HTTP SyncDelta pull path: standalone node-c pulls from node-a without live sync.
+	hubC, srvC, _ := setupLiveSyncNode(t, "node-c", rawB, nil)
+	subA, evChA := hubA.Subscribe()
+	defer hubA.Unsubscribe(subA)
+	if _, err := hubA.Send(context.Background(), "alpha", "Second turn", hub.SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("hubA.Send 2: %v", err)
+	}
+	deadlineA := time.NewTimer(3 * time.Second)
+	for {
+		select {
+		case ev := <-evChA:
+			if ev.Type == "composer_prediction" {
+				if p, ok := ev.Payload.(hub.ComposerPrediction); ok && p.Text == "Run verification and push" {
+					deadlineA.Stop()
+					goto pullC
+				}
+			}
+		case <-deadlineA.C:
+			t.Fatal("timed out waiting for second prediction on node-a")
+		}
+	}
+pullC:
+	if _, err := srvC.syncService().PullFromPeer(context.Background(), tsA.Client(), tsA.URL, "sync-tok"); err != nil {
+		t.Fatalf("node-c PullFromPeer: %v", err)
+	}
+	stsC, err := hubC.Status("alpha")
+	if err != nil || len(stsC) != 1 || stsC[0].ComposerPrediction == nil || stsC[0].ComposerPrediction.Text != "Run verification and push" {
+		t.Fatalf("expected node-c to hydrate prediction via HTTP SyncDelta, got %+v err=%v", stsC, err)
+	}
+
+	// Clear on A and pull tombstone onto C.
+	hubA.ClearComposerPrediction("alpha")
+	if _, err := srvC.syncService().PullFromPeer(context.Background(), tsA.Client(), tsA.URL, "sync-tok"); err != nil {
+		t.Fatalf("node-c PullFromPeer clear: %v", err)
+	}
+	stsC, _ = hubC.Status("alpha")
+	if stsC[0].ComposerPrediction != nil {
+		t.Fatalf("expected node-c prediction cleared via HTTP SyncDelta tombstone, got %+v", stsC[0].ComposerPrediction)
+	}
+}
+
+func TestHTTPDismissComposerPredictionAndHeterogeneousMultiRoundConvergence(t *testing.T) {
+	t.Parallel()
+
+	bgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "gpt-4o-mini",
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": `{"prediction":"Merge and deploy now"}`}},
+			},
+		})
+	}))
+	defer bgSrv.Close()
+
+	rawPeer := `{
+  "primaryBotId": "alpha",
+  "bots": [
+    {"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}
+  ],
+  "sync": {"autoSync": true}
+}`
+	hubB, srvB, tsB := setupLiveSyncNode(t, "node-b", rawPeer, nil)
+
+	rawA := `{
+  "primaryBotId": "alpha",
+  "backgroundModel": {
+    "provider": "openai",
+    "baseUrl": "` + bgSrv.URL + `",
+    "model": "gpt-4o-mini",
+    "apiKey": "test-key"
+  },
+  "bots": [
+    {"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}
+  ],
+  "sync": {
+    "autoSync": true,
+    "peers": [
+      {"id": "node-b", "label": "Node B", "url": "` + tsB.URL + `", "token": "sync-tok", "priority": 20}
+    ]
+  }
+}`
+	hubA, _, tsA := setupLiveSyncNode(t, "node-a", rawA, nil)
+
+	subB, evChB := hubB.Subscribe()
+	defer hubB.Unsubscribe(subB)
+
+	waitPredOnB := func(wantText string) hub.ComposerPrediction {
+		deadline := time.NewTimer(3 * time.Second)
+		defer deadline.Stop()
+		var seen []string
+		for {
+			select {
+			case ev := <-evChB:
+				seen = append(seen, ev.Type)
+				if ev.Type != "composer_prediction" || ev.BotID != "alpha" {
+					continue
+				}
+				pred, ok := ev.Payload.(hub.ComposerPrediction)
+				if ok && pred.Text == wantText {
+					return pred
+				}
+			case <-deadline.C:
+				t.Fatalf("timed out waiting for composer_prediction(%q) on node-b (seen=%v predA=%+v predB=%+v)", wantText, seen, hubA.ComposerPredictionForBot("alpha"), hubB.ComposerPredictionForBot("alpha"))
+			}
+		}
+	}
+
+	// 1. Turn generates prediction on A and syncs to B.
+	if _, err := hubA.Send(context.Background(), "alpha", "Ready to ship?", hub.SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("hubA.Send: %v", err)
+	}
+	predB := waitPredOnB("Merge and deploy now")
+	if predB.Epoch == 0 {
+		t.Fatalf("expected non-zero synced epoch, got %+v", predB)
+	}
+
+	// 2. Manual HTTP POST /api/bots/unknown/composer-prediction/clear -> 404.
+	req404, _ := http.NewRequest(http.MethodPost, tsA.URL+"/api/bots/unknown/composer-prediction/clear", nil)
+	req404.Header.Set("Authorization", "Bearer sync-tok")
+	resp404, err := tsA.Client().Do(req404)
+	if err != nil {
+		t.Fatalf("DELETE unknown bot: %v", err)
+	}
+	resp404.Body.Close()
+	if resp404.StatusCode != http.StatusNotFound {
+		t.Fatalf("DELETE unknown status = %d, want 404", resp404.StatusCode)
+	}
+
+	// 3. Manual HTTP POST /api/bots/alpha/composer-prediction/clear on A clears A and propagates to B.
+	reqDel, _ := http.NewRequest(http.MethodPost, tsA.URL+"/api/bots/alpha/composer-prediction/clear", nil)
+	reqDel.Header.Set("Authorization", "Bearer sync-tok")
+	respDel, err := tsA.Client().Do(reqDel)
+	if err != nil {
+		t.Fatalf("DELETE alpha: %v", err)
+	}
+	var delBody struct {
+		OK    bool   `json:"ok"`
+		BotID string `json:"botId"`
+		Epoch uint64 `json:"epoch"`
+	}
+	_ = json.NewDecoder(respDel.Body).Decode(&delBody)
+	respDel.Body.Close()
+	if respDel.StatusCode != http.StatusOK || !delBody.OK || delBody.Epoch == 0 {
+		t.Fatalf("DELETE alpha status=%d body=%+v", respDel.StatusCode, delBody)
+	}
+	clearedB := waitPredOnB("")
+	if clearedB.Epoch < delBody.Epoch {
+		t.Fatalf("expected node-b clear epoch >= %d, got %d", delBody.Epoch, clearedB.Epoch)
+	}
+	if predA := hubA.ComposerPredictionForBot("alpha"); predA != nil {
+		t.Fatalf("expected nil on node-a after DELETE, got %+v", predA)
+	}
+	if predOnB := hubB.ComposerPredictionForBot("alpha"); predOnB != nil {
+		t.Fatalf("expected nil on node-b after DELETE sync, got %+v", predOnB)
+	}
+
+	// 4. Multi-round (4 rounds) convergence between new node-b and new node-a:
+	// round 1 converges messages/sessions/predictions, rounds 2..4 perform zero redundant writes.
+	verBefore := hubB.Store().ComposerPredictionVersion()
+	if _, err := srvB.syncService().PullFromPeer(context.Background(), tsA.Client(), tsA.URL, "sync-tok"); err != nil {
+		t.Fatalf("round 1 PullFromPeer: %v", err)
+	}
+	verAfterR1 := hubB.Store().ComposerPredictionVersion()
+	for round := 2; round <= 4; round++ {
+		res, err := srvB.syncService().PullFromPeer(context.Background(), tsA.Client(), tsA.URL, "sync-tok")
+		if err != nil {
+			t.Fatalf("round %d PullFromPeer: %v", round, err)
+		}
+		if res.MessagesSynced != 0 || res.SessionsSynced != 0 {
+			t.Fatalf("round %d expected 0 pulled items after convergence, got %+v", round, res)
+		}
+		if gotVer := hubB.Store().ComposerPredictionVersion(); gotVer != verAfterR1 {
+			t.Fatalf("round %d composer prediction store version changed (%d -> %d); expected 0 duplicate writes", round, verAfterR1, gotVer)
+		}
+	}
+	_ = verBefore
+
+	// 5. Heterogeneous old peer (does not understand afterPredAt / composerPredictions) vs new node-c:
+	// verify 4 rounds of pull/push converge cleanly without loops or errors.
+	var oldGetCount, oldPostCount int
+	oldPeerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/sync/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{"hostId": "legacy-node", "syncProtocolVersion": 1})
+		case "/api/sync/delta":
+			if r.Method == http.MethodGet {
+				oldGetCount++
+				// Legacy node omits composerPredictions & nextComposerPredCursor completely.
+				_ = json.NewEncoder(w).Encode(map[string]any{"nextMsgCursor": 0})
+				return
+			}
+			oldPostCount++
+			// Legacy node ignores unknown composerPredictions JSON fields and returns 200.
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "messagesInserted": 0, "routineRunsInserted": 0, "sessionsSynced": 0})
+		case "/api/sync/manifest":
+			_ = json.NewEncoder(w).Encode(map[string]any{"hostId": "legacy-node", "files": []any{}})
+		case "/api/sync/file":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case "/api/sync/portable":
+			_ = json.NewEncoder(w).Encode(map[string]any{"hostId": "legacy-node"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer oldPeerSrv.Close()
+
+	hubC, srvC, _ := setupLiveSyncNode(t, "node-c", rawPeer, nil)
+	if _, err := hubC.DismissComposerPrediction("alpha"); err != nil {
+		t.Fatalf("hubC.DismissComposerPrediction: %v", err)
+	}
+	for round := 1; round <= 4; round++ {
+		if _, err := srvC.syncService().PullFromPeer(context.Background(), oldPeerSrv.Client(), oldPeerSrv.URL, "sync-tok"); err != nil {
+			t.Fatalf("heterogeneous pull round %d: %v", round, err)
+		}
+		if _, err := srvC.syncService().PushToPeer(context.Background(), oldPeerSrv.Client(), oldPeerSrv.URL, "sync-tok"); err != nil {
+			t.Fatalf("heterogeneous push round %d: %v", round, err)
+		}
+	}
+	// Push should send the tombstone once on round 1, then 0 delta POSTs on rounds 2..4.
+	if oldPostCount != 1 {
+		t.Fatalf("heterogeneous push POST count = %d across 4 rounds, want 1 (zero duplicates from round 2)", oldPostCount)
+	}
+	if oldGetCount != 4 {
+		t.Fatalf("heterogeneous pull GET count = %d, want 4", oldGetCount)
+	}
+}

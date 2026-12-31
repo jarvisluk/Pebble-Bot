@@ -716,6 +716,16 @@ CREATE TABLE IF NOT EXISTS bot_read_state (
   updated_at       TEXT NOT NULL DEFAULT '',
   origin_host      TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS composer_predictions (
+  bot_id      TEXT PRIMARY KEY,
+  session_id  TEXT NOT NULL DEFAULT '',
+  message_id  TEXT NOT NULL DEFAULT '',
+  text        TEXT NOT NULL DEFAULT '',
+  epoch       INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL DEFAULT '',
+  updated_at  TEXT NOT NULL DEFAULT '',
+  origin_host TEXT NOT NULL DEFAULT ''
+);
 `
 
 // Phase 3: Unified index DDL executed strictly AFTER ensureSchemaMigrations
@@ -889,9 +899,11 @@ CREATE INDEX IF NOT EXISTS idx_context_receipts_created ON context_receipts(crea
 CREATE INDEX IF NOT EXISTS idx_turn_telemetry_created ON turn_telemetry(created_at ASC, session_id ASC, turn ASC);
 CREATE INDEX IF NOT EXISTS idx_turn_telemetry_bot_created ON turn_telemetry(bot_id, created_at ASC, session_id ASC, turn ASC);
 CREATE INDEX IF NOT EXISTS idx_turn_telemetry_cold_base ON turn_telemetry(harness, bot_id, created_at DESC) WHERE turn = 1 AND first_step_context_tokens > 0;
-
 -- bot_read_state
 CREATE INDEX IF NOT EXISTS idx_bot_read_state_updated ON bot_read_state(updated_at DESC);
+
+-- composer_predictions
+CREATE INDEX IF NOT EXISTS idx_composer_predictions_updated ON composer_predictions(updated_at ASC, bot_id ASC);
 `
 
 // Phase 3 triggers executed alongside schemaIndexesSQL after all column migrations complete.

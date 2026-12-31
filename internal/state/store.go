@@ -216,6 +216,7 @@ type Store struct {
 	trashedBotsCache                              versionedCache[struct{}, []TrashedBotRecord]
 	vaultAuditWrites                              atomic.Uint64
 	vaultRecVer                                   atomic.Uint64
+	composerPredVer                               atomic.Uint64
 	taskEventGC                                   *groupCommitter[taskEventGCReq, BotTaskEvent]
 	turnTelemetryGC                               *groupCommitter[TurnTelemetryRow, struct{}]
 }

@@ -189,6 +189,7 @@ type Syncer struct {
 	syncConfigFn                   func() *config.SyncConfig
 	onCacheWindowProfilesUpdatedFn func()
 	onBotReadStatesUpdatedFn       func(botIDs []string)
+	onComposerPredictionsSync      func([]state.ComposerPredictionRecord)
 	lastSync          *SyncSummary
 	lastCheckpoint    string
 	lastCheckpointOK  bool
@@ -218,6 +219,11 @@ func (s *Syncer) SetStore(store *state.Store) {
 func (s *Syncer) SetApplyPortableFunc(fn ApplyPortableFunc) {
 	s.mu.Lock()
 	s.applyPortableFn = fn
+	s.mu.Unlock()
+}
+func (s *Syncer) SetOnComposerPredictionsSynced(fn func([]state.ComposerPredictionRecord)) {
+	s.mu.Lock()
+	s.onComposerPredictionsSync = fn
 	s.mu.Unlock()
 }
 func (s *Syncer) SetExportPortableFunc(fn ExportPortableFunc) {
@@ -2057,6 +2063,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	sessKey := "sync_cursor:pull_session:" + peerKey
 	telemetryKey := "sync_cursor:pull_telemetry:" + peerKey
 	readStateKey := "sync_cursor:pull_read_state:" + peerKey
+	predKey := "sync_cursor:pull_pred:" + peerKey
 	var afterMsgID int64
 	if !skipMessages {
 		if raw := store.GetMeta(msgKey); raw != "" {
@@ -2070,6 +2077,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	afterSessionAt := store.GetMeta(sessKey)
 	afterTelemetryAt := store.GetMeta(telemetryKey)
 	afterReadStateAt := store.GetMeta(readStateKey)
+	afterPredAt := store.GetMeta(predKey)
 	totalMsgs, totalRuns, totalAcks, totalSessions, totalCacheProfiles := 0, 0, 0, 0, 0
 	changedReadBotsSet := make(map[string]struct{})
 	var changedReadBots []string
@@ -2103,6 +2111,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		q.Set("afterSessionAt", afterSessionAt)
 		q.Set("afterTelemetryAt", afterTelemetryAt)
 		q.Set("afterReadStateAt", afterReadStateAt)
+		q.Set("afterPredAt", afterPredAt)
 		if strings.TrimSpace(hostID) != "" {
 			q.Set("excludeOrigin", hostID)
 		}
@@ -2130,6 +2139,14 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			s.notifyBotReadStatesUpdated(changedReadBots)
 			return totalMsgs, totalRuns, totalAcks, totalSessions, totalCacheProfiles, err
 		}
+		if len(impRes.AppliedComposerPredictions) > 0 {
+			s.mu.Lock()
+			predCb := s.onComposerPredictionsSync
+			s.mu.Unlock()
+			if predCb != nil {
+				predCb(impRes.AppliedComposerPredictions)
+			}
+		}
 		totalSessions += impRes.SessionsSynced
 		totalMsgs += impRes.Messages.Affected
 		totalRuns += impRes.RoutineRunsInserted
@@ -2139,7 +2156,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		if impRes.Messages.Affected > 0 {
 			recordChangedReadBots(impRes.Messages.TouchedBots)
 		}
-		metaUpdates := make(map[string]string, 6)
+		metaUpdates := make(map[string]string, 7)
 		if delta.NextSessionCursor != "" && state.CompareSessionSyncCursor(delta.NextSessionCursor, afterSessionAt) > 0 {
 			afterSessionAt = delta.NextSessionCursor
 			metaUpdates[sessKey] = afterSessionAt
@@ -2164,6 +2181,10 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			afterReadStateAt = delta.NextReadStateCursor
 			metaUpdates[readStateKey] = afterReadStateAt
 		}
+		if delta.NextComposerPredCursor != "" && state.CompareComposerPredictionCursor(delta.NextComposerPredCursor, afterPredAt) > 0 {
+			afterPredAt = delta.NextComposerPredCursor
+			metaUpdates[predKey] = afterPredAt
+		}
 		if len(metaUpdates) > 0 {
 			_ = store.SetMetaBatch(metaUpdates)
 		}
@@ -2171,10 +2192,10 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		if skipMessages {
 			msgCount = 0
 		}
-		if msgCount == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.Sessions) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.BotReadStates) == 0 {
+		if msgCount == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.Sessions) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 {
 			break
 		}
-		if msgCount < batchLimit && len(delta.RoutineRuns) < batchLimit && len(delta.RoutineErrorAcks) < batchLimit && len(delta.Sessions) < batchLimit && len(delta.TurnTelemetry) < batchLimit && len(delta.BotReadStates) < batchLimit {
+		if msgCount < batchLimit && len(delta.RoutineRuns) < batchLimit && len(delta.RoutineErrorAcks) < batchLimit && len(delta.Sessions) < batchLimit && len(delta.TurnTelemetry) < batchLimit && len(delta.BotReadStates) < batchLimit && len(delta.ComposerPredictions) < batchLimit {
 			break
 		}
 	}
@@ -2226,6 +2247,7 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	sessKey := "sync_cursor:push_session:" + peerKey
 	telemetryKey := "sync_cursor:push_telemetry:" + peerKey
 	readStateKey := "sync_cursor:push_read_state:" + peerKey
+	predKey := "sync_cursor:push_pred:" + peerKey
 	var afterMsgID int64
 	if !skipMessages {
 		if raw := store.GetMeta(msgKey); raw != "" {
@@ -2239,6 +2261,7 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	afterSessionAt := store.GetMeta(sessKey)
 	afterTelemetryAt := store.GetMeta(telemetryKey)
 	afterReadStateAt := store.GetMeta(readStateKey)
+	afterPredAt := store.GetMeta(predKey)
 	totalMsgs, totalRuns, totalSessions := 0, 0, 0
 	const pushBatchLimit = 1000
 	for round := 0; round < 50; round++ {
@@ -2273,9 +2296,13 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		if err != nil {
 			return totalMsgs, totalRuns, totalSessions, err
 		}
+		predRows, nextPred, err := store.ExportComposerPredictionsSinceExcludingOrigin(afterPredAt, pushBatchLimit, peerHost)
+		if err != nil {
+			return totalMsgs, totalRuns, totalSessions, err
+		}
 		sessions := mergeReferencedSessions(store, exportedSessions, msgs)
-		if len(msgs) == 0 && len(runs) == 0 && len(acks) == 0 && len(sessions) == 0 && len(telemetryRows) == 0 && len(readStateRows) == 0 {
-			emptyMeta := make(map[string]string, 3)
+		if len(msgs) == 0 && len(runs) == 0 && len(acks) == 0 && len(sessions) == 0 && len(telemetryRows) == 0 && len(readStateRows) == 0 && len(predRows) == 0 {
+			emptyMeta := make(map[string]string, 4)
 			if !skipMessages && nextMsg > afterMsgID {
 				afterMsgID = nextMsg
 				emptyMeta[msgKey] = strconv.FormatInt(afterMsgID, 10)
@@ -2288,24 +2315,30 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 				afterReadStateAt = nextReadState
 				emptyMeta[readStateKey] = afterReadStateAt
 			}
+			if nextPred != "" && state.CompareComposerPredictionCursor(nextPred, afterPredAt) > 0 {
+				afterPredAt = nextPred
+				emptyMeta[predKey] = afterPredAt
+			}
 			if len(emptyMeta) > 0 {
 				_ = store.SetMetaBatch(emptyMeta)
 			}
 			break
 		}
 		delta := state.SyncDelta{
-			Messages:            msgs,
-			NextMsgCursor:       nextMsg,
-			RoutineRuns:         runs,
-			NextRunCursor:       nextRun,
-			RoutineErrorAcks:    acks,
-			NextAckCursor:       nextAck,
-			Sessions:            sessions,
-			NextSessionCursor:   nextSess,
-			TurnTelemetry:       telemetryRows,
-			NextTelemetryCursor: nextTelemetry,
-			BotReadStates:       readStateRows,
-			NextReadStateCursor: nextReadState,
+			Messages:               msgs,
+			NextMsgCursor:          nextMsg,
+			RoutineRuns:            runs,
+			NextRunCursor:          nextRun,
+			RoutineErrorAcks:       acks,
+			NextAckCursor:          nextAck,
+			Sessions:               sessions,
+			NextSessionCursor:      nextSess,
+			TurnTelemetry:          telemetryRows,
+			NextTelemetryCursor:    nextTelemetry,
+			BotReadStates:          readStateRows,
+			NextReadStateCursor:    nextReadState,
+			ComposerPredictions:    predRows,
+			NextComposerPredCursor: nextPred,
 		}
 		var resp struct {
 			MessagesInserted    int `json:"messagesInserted"`
@@ -2318,7 +2351,7 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		totalMsgs += resp.MessagesInserted
 		totalRuns += resp.RoutineRunsInserted
 		totalSessions += resp.SessionsSynced
-		metaUpdates := make(map[string]string, 6)
+		metaUpdates := make(map[string]string, 7)
 		if !skipMessages && nextMsg > afterMsgID {
 			afterMsgID = nextMsg
 			metaUpdates[msgKey] = strconv.FormatInt(afterMsgID, 10)
@@ -2343,10 +2376,14 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			afterReadStateAt = nextReadState
 			metaUpdates[readStateKey] = afterReadStateAt
 		}
+		if nextPred != "" && state.CompareComposerPredictionCursor(nextPred, afterPredAt) > 0 {
+			afterPredAt = nextPred
+			metaUpdates[predKey] = afterPredAt
+		}
 		if len(metaUpdates) > 0 {
 			_ = store.SetMetaBatch(metaUpdates)
 		}
-		if len(msgs) < pushBatchLimit && len(runs) < pushBatchLimit && len(acks) < pushBatchLimit && len(exportedSessions) < pushBatchLimit && len(telemetryRows) < pushBatchLimit && len(readStateRows) < pushBatchLimit {
+		if len(msgs) < pushBatchLimit && len(runs) < pushBatchLimit && len(acks) < pushBatchLimit && len(exportedSessions) < pushBatchLimit && len(telemetryRows) < pushBatchLimit && len(readStateRows) < pushBatchLimit && len(predRows) < pushBatchLimit {
 			break
 		}
 	}
