@@ -128,26 +128,23 @@ export function initPebbleDemo(container, hooks) {
     const isZh = zh();
     if (state.view === 'settings') {
       const navGroups = [
-        { label: isZh ? '应用' : 'App', items: [
-          { id: 'general', icon: ICONS.sliders, label: isZh ? '通用' : 'General' },
+        { label: isZh ? '本机应用' : 'This Device', items: [
+          { id: 'local', icon: ICONS.sliders, label: isZh ? '本机偏好' : 'Local Preferences' },
           { id: 'voice', icon: ICONS.mic, label: isZh ? '语音输入' : 'Voice Input' },
-          { id: 'system', icon: ICONS.shield, label: isZh ? '系统' : 'System' },
         ] },
-        { label: isZh ? '智能体' : 'Agents', items: [
-          { id: 'models', icon: ICONS.layers, label: isZh ? '模型' : 'Models' },
-          { id: 'quota', icon: ICONS.gauge, label: isZh ? '额度' : 'Quota' },
-          { id: 'context', icon: ICONS.refresh, label: isZh ? '上下文' : 'Context' },
-          { id: 'memory', icon: ICONS.book, label: isZh ? '记忆' : 'Memory' },
+        { label: isZh ? '全局与智能体' : 'Global & Agents', items: [
+          { id: 'chat', icon: ICONS.shield, label: isZh ? '对话与通知' : 'Chat & Notifications' },
+          { id: 'models', icon: ICONS.layers, label: isZh ? '模型与能力' : 'Models & Capabilities' },
+          { id: 'memory', icon: ICONS.book, label: isZh ? '记忆与上下文' : 'Memory & Context' },
         ] },
-        { label: isZh ? '工作区' : 'Workspace', items: [
+        { label: isZh ? '工作区资产' : 'Workspace Assets', items: [
           { id: 'bots', icon: ICONS.bots, label: isZh ? '机器人' : 'Bots' },
           { id: 'projects', icon: ICONS.git, label: isZh ? '项目' : 'Projects' },
           { id: 'routines', icon: ICONS.clock, label: isZh ? '定时任务' : 'Routines' },
           { id: 'vault', icon: ICONS.key, label: isZh ? '密钥库' : 'Vault' },
         ] },
-        { label: isZh ? '设备' : 'Devices', items: [
-          { id: 'remote', icon: ICONS.globe, label: isZh ? '设备与网络' : 'Devices & Network' },
-          { id: 'desktop', icon: ICONS.desktop, label: isZh ? '桌面操控' : 'Desktop Control' },
+        { label: isZh ? '设备与节点' : 'Devices & Nodes', items: [
+          { id: 'devices', icon: ICONS.desktop, label: isZh ? '设备管理' : 'Device Management' },
         ] },
       ];
       return `

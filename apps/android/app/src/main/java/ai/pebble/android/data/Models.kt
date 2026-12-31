@@ -261,7 +261,7 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Immutable @Serializable data class MemoryList(val backend: String? = null, val installed: Boolean? = null, val available: Boolean? = null, val error: String? = null, val magpie: MemoryMagpieStatus? = null, val semantic: MemorySemanticStatus? = null, val counts: MemoryCounts? = null, val items: List<MemoryItem>? = null)
 @Immutable @Serializable data class MemoryIndexDoc(val ok: Boolean? = null, val path: String? = null, val content: String = "", val lines: Int = 0, val maxLines: Int = 0)
 @Immutable @Serializable data class MemoryDreamConfig(val enabled: Boolean? = null, val dailyAt: String? = null, val model: String? = null, val minNewMessages: Int? = null)
-@Immutable @Serializable data class MemoryEmbeddingConfig(val enabled: Boolean? = null, val provider: String? = null, val localModel: String? = null, val idleTimeoutSec: Int? = null, val mirrorUrl: String? = null, val baseUrl: String? = null, val apiKey: String? = null, val hasApiKey: Boolean? = null, val apiKeyEnvRef: String? = null, val model: String? = null)
+@Immutable @Serializable data class MemoryEmbeddingConfig(val enabled: Boolean? = null, val provider: String? = null, val localModel: String? = null, val idleTimeoutSec: Int? = null, val mirrorUrl: String? = null, val baseUrl: String? = null, val apiKey: String? = null, val hasApiKey: Boolean? = null, val apiKeyEnvRef: String? = null, val apiKeySynced: Boolean = false, val model: String? = null)
 @Immutable @Serializable data class MemoryConfig(val enabled: Boolean? = null, val coexistence: String? = null, val snapshotMaxChars: Int? = null, val disableClaudeAutoMemory: Boolean? = null, val dream: MemoryDreamConfig? = null, val embedding: MemoryEmbeddingConfig? = null)
 @Immutable @Serializable data class MemoryDreamEntry(val botId: String? = null, val date: String? = null, val path: String? = null, val summary: String? = null, val updatedAt: String? = null)
 @Immutable @Serializable data class MemoryStatusResp(val backend: String? = null, val config: MemoryConfig? = null, val docCount: Int = 0, val chunkCount: Int = 0, val counts: MemoryCounts? = null, val semantic: MemorySemanticStatus? = null, val localEmbed: LocalEmbedStatus? = null, val magpie: MemoryMagpieStatus? = null, val recentDreams: List<MemoryDreamEntry>? = null)
@@ -364,11 +364,70 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Immutable @Serializable data class IntranetSharingSettings(val allowPeerAccess: Boolean = true)
 @Immutable @Serializable data class TrashedBotSummary(val id: String, val name: String, val tag: String? = null, val description: String? = null, val avatar: String? = null, val color: String? = null, val harness: String? = null, val model: String? = null, val workspace: String? = null, val privateSessions: Boolean = false, val deletedAt: String = "", val expiresAt: String = "", val deletedBy: String? = null, val remainingSec: Long = 0L)
 @Serializable data class TrashedBotsResp(val bots: List<TrashedBotSummary> = emptyList(), val retentionDays: Int = 7)
-@Immutable @Serializable data class BackgroundModelConfig(val provider: String = "harness", val harness: String? = null, val model: String? = null, val baseUrl: String? = null, val hasApiKey: Boolean = false, val apiKeyEnvRef: String? = null, val configured: Boolean = false, val effectiveLabel: String? = null, val legacyDreamModel: String? = null)
+@Immutable @Serializable data class BackgroundModelConfig(val provider: String = "harness", val harness: String? = null, val model: String? = null, val baseUrl: String? = null, val hasApiKey: Boolean = false, val apiKeyEnvRef: String? = null, val apiKeySynced: Boolean = false, val configured: Boolean = false, val effectiveLabel: String? = null, val legacyDreamModel: String? = null)
 @Serializable data class BackgroundModelTestResp(val ok: Boolean = false, val provider: String? = null, val harness: String? = null, val model: String? = null, val reply: String? = null, val latencyMs: Long? = null, val error: String? = null)
-@Immutable @Serializable data class VoicePolishModelConfig(val provider: String = "harness", val harness: String? = null, val model: String? = null, val baseUrl: String? = null, val hasApiKey: Boolean = false, val apiKeyEnvRef: String? = null, val configured: Boolean = false, val inheritsBackground: Boolean = false, val effectiveLabel: String? = null)
+@Immutable @Serializable data class VoicePolishModelConfig(val provider: String = "harness", val harness: String? = null, val model: String? = null, val baseUrl: String? = null, val hasApiKey: Boolean = false, val apiKeyEnvRef: String? = null, val apiKeySynced: Boolean = false, val configured: Boolean = false, val inheritsBackground: Boolean = false, val effectiveLabel: String? = null)
 @Immutable @Serializable data class VoicePolishResult(val text: String = "", val rawText: String = "", val changed: Boolean = false, val provider: String? = null, val harness: String? = null, val model: String? = null, val durationMs: Long? = null)
-@Immutable @Serializable data class VoiceASRConfig(val baseUrl: String? = null, val model: String? = null, val hasApiKey: Boolean = false, val apiKeyEnvRef: String? = null, val configured: Boolean = false, val effectiveLabel: String? = null)
+@Immutable @Serializable data class VoiceASRConfig(val baseUrl: String? = null, val model: String? = null, val hasApiKey: Boolean = false, val apiKeyEnvRef: String? = null, val apiKeySynced: Boolean = false, val configured: Boolean = false, val effectiveLabel: String? = null)
+@Immutable @Serializable data class HostLocalEmbedSettings(val idleTimeoutSec: Int? = null, val mirrorUrl: String? = null)
+@Immutable @Serializable data class HostSettingsResponse(
+    val peerId: String = "",
+    val isSelf: Boolean = false,
+    val online: Boolean = true,
+    val node: NodeSettings? = null,
+    val desktop: DesktopSharingSettings? = null,
+    val intranet: IntranetSharingSettings? = null,
+    val localEmbedPrefs: HostLocalEmbedSettings? = null,
+    val localEmbed: HostLocalEmbedSettings? = null,
+    val memoryLocalEmbed: HostLocalEmbedSettings? = null,
+    val name: String? = null,
+    val priorityTier: String? = null,
+    val priorityWeight: Int? = null,
+    val allowPeerView: Boolean? = null,
+    val allowPeerControl: Boolean? = null,
+    val allowPeerAccess: Boolean? = null,
+    val idleTimeoutSec: Int? = null,
+    val mirrorUrl: String? = null,
+) {
+    val effectiveName: String get() = node?.name?.takeIf { it.isNotBlank() } ?: name.orEmpty()
+    val effectivePriorityTier: String get() = node?.priorityTier?.takeIf { it.isNotBlank() } ?: priorityTier?.takeIf { it.isNotBlank() } ?: "standard"
+    val effectivePriorityWeight: Int get() = node?.priorityWeight ?: priorityWeight ?: 50
+    val effectiveAllowPeerView: Boolean get() = desktop?.allowPeerView ?: allowPeerView ?: true
+    val effectiveAllowPeerControl: Boolean get() = desktop?.allowPeerControl ?: allowPeerControl ?: true
+    val effectiveAllowPeerAccess: Boolean get() = intranet?.allowPeerAccess ?: allowPeerAccess ?: true
+    val effectiveIdleTimeoutSec: Int get() = localEmbedPrefs?.idleTimeoutSec ?: localEmbed?.idleTimeoutSec ?: memoryLocalEmbed?.idleTimeoutSec ?: idleTimeoutSec ?: 300
+    val effectiveMirrorUrl: String get() = localEmbedPrefs?.mirrorUrl ?: localEmbed?.mirrorUrl ?: memoryLocalEmbed?.mirrorUrl ?: mirrorUrl.orEmpty()
+}
+data class HostSettingsPatch(
+    val name: String? = null,
+    val priorityTier: String? = null,
+    val priorityWeight: Int? = null,
+    val allowPeerView: Boolean? = null,
+    val allowPeerControl: Boolean? = null,
+    val allowPeerAccess: Boolean? = null,
+    val idleTimeoutSec: Int? = null,
+    val mirrorUrl: String? = null,
+) {
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        val nodeMap = buildMap<String, Any?> {
+            name?.let { put("name", it.trim()) }
+            priorityTier?.let { put("priorityTier", it.trim()) }
+            priorityWeight?.let { put("priorityWeight", it) }
+        }
+        if (nodeMap.isNotEmpty()) put("node", nodeMap)
+        val desktopMap = buildMap<String, Any?> {
+            allowPeerView?.let { put("allowPeerView", it) }
+            allowPeerControl?.let { put("allowPeerControl", it) }
+        }
+        if (desktopMap.isNotEmpty()) put("desktop", desktopMap)
+        allowPeerAccess?.let { put("intranet", mapOf("allowPeerAccess" to it)) }
+        val embedMap = buildMap<String, Any?> {
+            idleTimeoutSec?.let { put("idleTimeoutSec", it) }
+            mirrorUrl?.let { put("mirrorUrl", it.trim()) }
+        }
+        if (embedMap.isNotEmpty()) put("localEmbedPrefs", embedMap)
+    }
+}
 @Immutable @Serializable data class VoiceASRTestResp(val ok: Boolean = false, val endpoint: String? = null, val model: String? = null, val latencyMs: Long? = null, val error: String? = null)
 @Immutable @Serializable data class VoiceTranscribeResult(val text: String = "", val model: String? = null, val language: String? = null, val durationMs: Long? = null)
 @Immutable @Serializable data class OnboardingInfo(val completed: Boolean? = null, val needsSetup: Boolean? = null, val meshInitialized: Boolean? = null, val localSetupCompleted: Boolean? = null, val needsLocalSetup: Boolean? = null, val deviceName: String? = null, val priorityTier: String? = null, val meshId: String? = null)
@@ -1140,6 +1199,9 @@ data class VaultExportRequest(val format: String, val mode: String? = null, val 
 @Serializable data class IntranetSessionView(val id: String = "", val target: String = "local", val deviceName: String? = null, val remotePort: Int = 0, val localPort: Int = 0, val url: String = "")
 @Serializable data class IntranetCreateSessionResponse(val session: IntranetSessionView = IntranetSessionView(), val target: String = "local", val deviceName: String? = null, val isSelf: Boolean? = null, val reachable: Boolean = false, val code: String? = null, val suggestedPorts: List<IntranetSuggestedPort>? = null)
 @Serializable data class IntranetHiddenPortsResponse(val ok: Boolean? = null, val hiddenPorts: List<Int>? = null)
+@Serializable data class IntranetForwardsResponse(val forwards: List<IntranetForwardView>? = null)
+@Serializable data class IntranetForwardMutationResponse(val ok: Boolean? = null, val forward: IntranetForwardView? = null, val forwards: List<IntranetForwardView>? = null)
+@Serializable data class IntranetDeleteForwardResponse(val ok: Boolean? = null, val removed: Boolean? = null, val forwards: List<IntranetForwardView>? = null)
 @Immutable data class ParsedLoopbackLink(val port: Int, val path: String, val url: String)
 @Immutable data class PendingIntranetDevicePick(val botId: String, val port: Int, val path: String, val services: List<IntranetServiceItem>)
 fun parseLoopbackHttpLink(rawHref: String): ParsedLoopbackLink? {

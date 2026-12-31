@@ -7,7 +7,7 @@ struct SettingsView: View {
     @Environment(\.hubCompact) private var compact
     @Environment(\.dismiss) private var dismiss
 
-    var tab: SettingsTab = .general
+    var tab: SettingsTab = .local
     @State private var saving = false
     @State private var error = ""
     @State private var saved = ""
@@ -23,16 +23,16 @@ struct SettingsView: View {
     @State private var activeProjectSheet: ProjectSheetRoute? = nil
     @State private var vaultQuery = ""
 
-    private var showContextSubBar: Bool {
-        hub.resolvedUIMode.showDeveloperSettings || router.contextSubTab == .diagnostics
+    private var showMemoryDiagnosticsSubTab: Bool {
+        hub.resolvedUIMode.showDeveloperSettings || router.memorySubTab == .diagnostics
     }
 
     private var hasSubTabs: Bool {
         switch tab {
-        case .models, .quota, .memory, .bots, .vault, .remote:
+        case .models, .memory, .bots:
             return true
-        case .context:
-            return showContextSubBar
+        case .devices:
+            return router.devicesSelectedHostId != "overview"
         default:
             return false
         }
@@ -44,44 +44,45 @@ struct SettingsView: View {
         case .models:
             HubSegmentedPicker(
                 selection: Binding(get: { router.modelsSubTab }, set: { router.modelsSubTab = $0 }),
-                options: [(.routing, hub.t("modelsSubRouting")), (.engines, hub.t("modelsSubEngines"))]
+                options: [
+                    (.routing, hub.t("modelsSubRouting")),
+                    (.mcp, hub.t("modelsSubMcp")),
+                    (.usage, hub.t("modelsSubUsage")),
+                ]
             )
-        case .quota:
-            HubSegmentedPicker(
-                selection: Binding(get: { router.quotaSubTab }, set: { router.quotaSubTab = $0 }),
-                options: [(.buckets, hub.t("quotaSubBuckets")), (.stats, hub.t("quotaSubStats"))]
-            )
-        case .context:
-            if showContextSubBar {
-                HubSegmentedPicker(
-                    selection: Binding(get: { router.contextSubTab }, set: { router.contextSubTab = $0 }),
-                    options: [(.policy, hub.t("ctxSubPolicy")), (.diagnostics, hub.t("ctxSubDiagnostics"))]
-                )
-            }
         case .memory:
             HubSegmentedPicker(
                 selection: Binding(get: { router.memorySubTab }, set: { router.memorySubTab = $0 }),
-                options: [
-                    (.items, memoryCandidateCount > 0 ? "\(hub.t("memSubItems")) (\(memoryCandidateCount))" : hub.t("memSubItems")),
-                    (.profile, hub.t("memSubProfile")),
-                    (.engine, hub.t("memSubEngine")),
-                ]
+                options: {
+                    var opts: [(MemorySubTab, String)] = [
+                        (.items, memoryCandidateCount > 0 ? "\(hub.t("memorySubItems")) (\(memoryCandidateCount))" : hub.t("memorySubItems")),
+                        (.profile, hub.t("memorySubProfile")),
+                        (.policy, hub.t("memorySubPolicy")),
+                        (.context, hub.t("memorySubContext")),
+                    ]
+                    if showMemoryDiagnosticsSubTab {
+                        opts.append((.diagnostics, hub.t("memorySubDiagnostics")))
+                    }
+                    return opts
+                }()
             )
         case .bots:
             HubSegmentedPicker(
                 selection: Binding(get: { router.botsSubTab }, set: { router.botsSubTab = $0 }),
                 options: [(.active, hub.t("botsSubActive")), (.trash, hub.t("botsSubTrash"))]
             )
-        case .vault:
-            HubSegmentedPicker(
-                selection: Binding(get: { router.vaultSubTab }, set: { router.vaultSubTab = $0 }),
-                options: [(.credentials, hub.t("vaultSubCredentials")), (.bridge, hub.t("vaultSubBridge"))]
-            )
-        case .remote:
-            HubSegmentedPicker(
-                selection: Binding(get: { router.remoteSubTab }, set: { router.remoteSubTab = $0 }),
-                options: [(.mesh, hub.t("remoteSubMesh")), (.tunnels, hub.t("remoteSubTunnels"))]
-            )
+        case .devices:
+            if router.devicesSelectedHostId != "overview" {
+                HubSegmentedPicker(
+                    selection: Binding(get: { router.devicesHostSubTab }, set: { router.devicesHostSubTab = $0 }),
+                    options: [
+                        (.node, hub.t("devicesSubNode")),
+                        (.desktop, hub.t("devicesSubDesktop")),
+                        (.network, hub.t("devicesSubNetwork")),
+                        (.maintenance, hub.t("devicesSubMaintenance")),
+                    ]
+                )
+            }
         default:
             EmptyView()
         }
@@ -90,18 +91,14 @@ struct SettingsView: View {
     @ViewBuilder
     private var activeTabContent: some View {
         switch tab {
-        case .general:
-            SettingsGeneralTab()
+        case .local:
+            SettingsSystemTab()
         case .voice:
             SettingsVoiceTab()
-        case .system:
-            SettingsSystemTab()
+        case .chat:
+            SettingsGeneralTab()
         case .models:
             SettingsModelsTab(error: $error, saved: $saved, confirm: $confirm)
-        case .quota:
-            SettingsQuotaTab(error: $error)
-        case .context:
-            SettingsContextTab(error: $error, saved: $saved, confirm: $confirm)
         case .memory:
             SettingsMemoryTab(error: $error, saved: $saved, confirm: $confirm, candidateCountOut: $memoryCandidateCount)
         case .bots:
@@ -112,10 +109,8 @@ struct SettingsView: View {
             SettingsRoutinesTab(error: $error, saved: $saved, confirm: $confirm)
         case .vault:
             SettingsVaultTab(error: $error, saved: $saved, confirm: $confirm, query: $vaultQuery)
-        case .remote:
+        case .devices:
             SettingsNetworkTab(error: $error, saved: $saved, confirm: $confirm)
-        case .desktop:
-            SettingsDesktopTab(error: $error, saved: $saved)
         }
     }
 
@@ -166,7 +161,7 @@ struct SettingsView: View {
                     .disabled(saving)
                 }
             }
-            if tab == .context && router.settingsDirty && hub.isConnected {
+            if tab == .memory && router.memorySubTab == .context && router.settingsDirty && hub.isConnected {
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
                         guard !saving else { return }
@@ -236,10 +231,10 @@ struct SettingsView: View {
                 }
         }
         .onAppear {
-            if !hub.visibleSettingsTabs.contains(tab) { router.settingsTab = .general }
+            if !hub.visibleSettingsTabs.contains(tab) { router.settingsTab = .local }
         }
         .onChange(of: hub.visibleSettingsTabs) { _, visible in
-            if !visible.contains(tab) { router.settingsTab = .general }
+            if !visible.contains(tab) { router.settingsTab = .local }
         }
         .onDisappear { router.clearSettingsHandlers(for: tab) }
         .onChange(of: tab) { _, _ in

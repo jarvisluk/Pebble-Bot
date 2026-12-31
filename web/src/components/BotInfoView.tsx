@@ -95,7 +95,7 @@ interface BotInfoViewProps {
   canBindDesktop?: boolean;
   canIsolateBrowser?: boolean;
   onBack: () => void;
-  onOpenGlobalSettings?: (tab: SettingsTab) => void;
+  onOpenGlobalSettings?: (tab: SettingsTab, sub?: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
   saveRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
   resetRef?: React.MutableRefObject<(() => void) | null>;
@@ -1347,7 +1347,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                                 <button
                                   type="button"
                                   className="bot-global-link"
-                                  onClick={() => onOpenGlobalSettings('desktop')}
+                                  onClick={() => onOpenGlobalSettings('devices', 'desktop')}
                                 >
                                   <span>{t('botOpenGlobalDesktop')}</span>
                                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

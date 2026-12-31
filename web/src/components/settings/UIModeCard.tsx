@@ -7,7 +7,6 @@ interface UIModeCardProps {
   lang: ResolvedLang;
   uiMode: UIModeConfig | undefined;
   resolved: ResolvedUIMode;
-  selfHostId: string;
   nodes: NodeInfo[];
   onSaveUIMode: (next: UIModeConfig) => Promise<void>;
   onConfirm: (opts: ConfirmOptions) => void;
@@ -18,7 +17,6 @@ export const UIModeCard: React.FC<UIModeCardProps> = ({
   lang,
   uiMode,
   resolved,
-  selfHostId,
   nodes,
   onSaveUIMode,
   onConfirm,
@@ -33,49 +31,34 @@ export const UIModeCard: React.FC<UIModeCardProps> = ({
   const activeLevelIdx = Math.max(0, ALL_CHAT_DETAIL_LEVELS.indexOf(resolved.chatDetail));
   const activeLevelMeta = CHAT_DETAIL_LEVEL_META[activeLevelIdx] || CHAT_DETAIL_LEVEL_META[1];
 
-  const saveScopedPatch = async (patch: {
-    mode?: UIModePreset;
-    chatDetail?: ChatDetailLevel;
-    chatFlags?: Partial<Record<ChatDetailFlag, boolean>>;
-    resetCategories?: boolean;
-  }) => {
+  const saveGlobalPatch = async (
+    patch: {
+      mode?: UIModePreset;
+      chatDetail?: ChatDetailLevel;
+      chatFlags?: Partial<Record<ChatDetailFlag, boolean>>;
+      resetCategories?: boolean;
+    },
+    toastMsg?: string,
+  ) => {
     setBusy(true);
     try {
-      if (resolved.isOverridden && selfHostId) {
-        const curOv = overrideMap[selfHostId] || {};
-        const nextOv = {
-          ...curOv,
-          ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
-          ...(patch.chatDetail !== undefined ? { chatDetail: patch.chatDetail } : {}),
-          ...(patch.chatFlags !== undefined ? { chatFlags: patch.chatFlags } : {}),
-          ...(patch.resetCategories ? { categories: {} } : {}),
-        };
-        await onSaveUIMode({
-          ...(uiMode || {}),
-          explicitlyChosen: true,
-          nodeOverrides: {
-            ...overrideMap,
-            [selfHostId]: nextOv,
-          },
-        });
-      } else {
-        await onSaveUIMode({
-          ...(uiMode || {}),
-          mode: patch.mode !== undefined ? patch.mode : resolved.mode,
-          chatDetail: patch.chatDetail !== undefined ? patch.chatDetail : resolved.chatDetail,
-          chatFlags: patch.chatFlags !== undefined ? patch.chatFlags : uiMode?.chatFlags,
-          ...(patch.resetCategories ? { categories: {} } : {}),
-          explicitlyChosen: true,
-          legacyAutoDetected: false,
-        });
-      }
+      await onSaveUIMode({
+        ...(uiMode || {}),
+        mode: patch.mode !== undefined ? patch.mode : resolved.mode,
+        chatDetail: patch.chatDetail !== undefined ? patch.chatDetail : resolved.chatDetail,
+        chatFlags: patch.chatFlags !== undefined ? patch.chatFlags : uiMode?.chatFlags,
+        ...(patch.resetCategories ? { categories: {} } : {}),
+        explicitlyChosen: true,
+        legacyAutoDetected: false,
+      });
+      onToast(toastMsg || t('settingsSavedToast'));
     } finally {
       setBusy(false);
     }
   };
 
   const handleSelectChatDetail = async (level: ChatDetailLevel) => {
-    await saveScopedPatch({ chatDetail: level, chatFlags: {} });
+    await saveGlobalPatch({ chatDetail: level, chatFlags: {} });
   };
 
   const handleToggleChatFlag = async (flag: ChatDetailFlag) => {
@@ -83,40 +66,15 @@ export const UIModeCard: React.FC<UIModeCardProps> = ({
       ...resolved.chatFlags,
       [flag]: !resolved.chatFlags[flag],
     };
-    await saveScopedPatch({ chatDetail: resolved.chatDetail, chatFlags: nextFlags });
+    await saveGlobalPatch({ chatDetail: resolved.chatDetail, chatFlags: nextFlags });
   };
 
   const handleToggleDeveloperSettings = async () => {
     const nextMode: UIModePreset = resolved.showDeveloperSettings ? 'focus' : 'developer';
-    await saveScopedPatch({ mode: nextMode, resetCategories: true });
-    onToast(nextMode === 'developer' ? t('uiModeSwitchedDevToast') : t('uiModeSwitchedFocusToast'));
-  };
-
-  const toggleLocalOverride = async () => {
-    if (!selfHostId) return;
-    setBusy(true);
-    try {
-      const nextOv = { ...overrideMap };
-      if (resolved.isOverridden) {
-        delete nextOv[selfHostId];
-      } else {
-        nextOv[selfHostId] = {
-          mode: resolved.mode,
-          chatDetail: resolved.chatDetail,
-          chatFlags: { ...resolved.chatFlags },
-          categories: { ...resolved.categories },
-        };
-      }
-      await onSaveUIMode({
-        ...(uiMode || {}),
-        mode: uiMode?.mode || resolved.mode,
-        chatDetail: uiMode?.chatDetail || resolved.chatDetail,
-        explicitlyChosen: true,
-        nodeOverrides: nextOv,
-      });
-    } finally {
-      setBusy(false);
-    }
+    await saveGlobalPatch(
+      { mode: nextMode, resetCategories: true },
+      nextMode === 'developer' ? t('uiModeSwitchedDevToast') : t('uiModeSwitchedFocusToast'),
+    );
   };
 
   const handleSyncAllNodes = () => {
@@ -280,34 +238,12 @@ export const UIModeCard: React.FC<UIModeCardProps> = ({
             </div>
           </div>
 
-          {nodes.length > 1 && selfHostId && (
-            <div className="set-row">
-              <div className="set-row-main">
-                <label htmlFor="sUiModeLocalOverride" className="set-row-lbl">{t('uiModeLocalOverrideLabel')}</label>
-                <span className="set-row-sub">{t('uiModeLocalOverrideDesc')}</span>
-              </div>
-              <div className="set-row-ctrl">
-                <button
-                  type="button"
-                  id="sUiModeLocalOverride"
-                  role="switch"
-                  aria-checked={resolved.isOverridden}
-                  className={`sw${resolved.isOverridden ? ' on' : ''}`}
-                  disabled={busy}
-                  onClick={() => void toggleLocalOverride()}
-                />
-              </div>
-            </div>
-          )}
-
-          {nodes.length > 1 && (
+          {overrideCount > 0 && (
             <div className="set-row">
               <div className="set-row-main">
                 <span className="set-row-lbl">{t('uiModeSyncAllLabel')}</span>
                 <span className="set-row-sub">
-                  {overrideCount > 0
-                    ? t('uiModeSyncAllOverridesCount', { count: overrideCount })
-                    : t('uiModeSyncAllDesc')}
+                  {t('uiModeSyncAllOverridesCount', { count: overrideCount })}
                 </span>
               </div>
               <div className="set-row-ctrl">
@@ -324,9 +260,9 @@ export const UIModeCard: React.FC<UIModeCardProps> = ({
             </div>
           )}
         </section>
-        {resolved.legacyAutoDetected && (
-          <p className="set-group-ft">{t('uiModeLegacyHint')}</p>
-        )}
+        <p className="set-group-ft">
+          {resolved.legacyAutoDetected ? `${t('uiModeGlobalSyncedHint')} ${t('uiModeLegacyHint')}` : t('uiModeGlobalSyncedHint')}
+        </p>
       </div>
     </>
   );

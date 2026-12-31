@@ -1,5 +1,5 @@
 package ai.pebble.android
-import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.DesktopTarget; import ai.pebble.android.data.EPHEMERAL_SERVER_ID; import ai.pebble.android.data.Ripple; import ai.pebble.android.data.ServerProfile; import ai.pebble.android.data.StageKind; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.TakeoverRequest; import ai.pebble.android.data.buildEphemeralProfile; import ai.pebble.android.data.resolveActiveServer; import ai.pebble.android.ui.nav.DeepLinkAction; import ai.pebble.android.ui.nav.DeepLinkAppearance; import ai.pebble.android.ui.nav.DeepLinkBotPanel; import ai.pebble.android.ui.nav.DeepLinkRoute; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.nav.SheetRoute; import ai.pebble.android.ui.nav.resolveQuickDesktopDestination; import ai.pebble.android.ui.nav.routeIncomingDeepLink; import ai.pebble.android.ui.nav.shouldPersistDeepLinkAppearance; import ai.pebble.android.ui.settings.BotsSubTab; import ai.pebble.android.ui.settings.ContextSubTab; import ai.pebble.android.ui.settings.MemorySubTab; import ai.pebble.android.ui.settings.ModelsSubTab; import ai.pebble.android.ui.settings.QuotaSubTab; import ai.pebble.android.ui.settings.RemoteSubTab; import ai.pebble.android.ui.settings.SettingsGroup; import ai.pebble.android.ui.settings.SettingsTab; import ai.pebble.android.ui.settings.VaultSubTab; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNotNull; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test
+import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.DesktopTarget; import ai.pebble.android.data.EPHEMERAL_SERVER_ID; import ai.pebble.android.data.Ripple; import ai.pebble.android.data.ServerProfile; import ai.pebble.android.data.StageKind; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.TakeoverRequest; import ai.pebble.android.data.buildEphemeralProfile; import ai.pebble.android.data.resolveActiveServer; import ai.pebble.android.ui.nav.DeepLinkAction; import ai.pebble.android.ui.nav.DeepLinkAppearance; import ai.pebble.android.ui.nav.DeepLinkBotPanel; import ai.pebble.android.ui.nav.DeepLinkRoute; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.nav.SheetRoute; import ai.pebble.android.ui.nav.resolveQuickDesktopDestination; import ai.pebble.android.ui.nav.routeIncomingDeepLink; import ai.pebble.android.ui.nav.shouldPersistDeepLinkAppearance; import ai.pebble.android.ui.settings.BotsSubTab; import ai.pebble.android.ui.settings.DevicesHostSubTab; import ai.pebble.android.ui.settings.MemorySubTab; import ai.pebble.android.ui.settings.ModelsSubTab; import ai.pebble.android.ui.settings.SettingsGroup; import ai.pebble.android.ui.settings.SettingsTab; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNotNull; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test
 class DeepLinkRouteTest {
     @Test fun parsesConnectRoutesWithOptionalTokenAndEncoding() {
         val simple = DeepLinkRoute.parse("pebble://connect?link=http://127.0.0.1:18999"); assertEquals(DeepLinkRoute(action = DeepLinkAction.Connect(link = "http://127.0.0.1:18999", token = "")), simple); val encoded = DeepLinkRoute.parse("PEBBLE://Connect?link=http%3A%2F%2F127.0.0.1%3A18999%3Ffoo%3D1&token=sec%2Bret%3D&theme=DARK&lang=zh-cn"); assertEquals(DeepLinkRoute(action = DeepLinkAction.Connect(link = "http://127.0.0.1:18999?foo=1", token = "sec+ret="), theme = "dark", lang = "zh-CN"), encoded); val tailcatPairing = DeepLinkRoute.parse("bothub://connect?link=tailcat%3A%2F%2Fconnect%2Ftc123%3Fport%3D3789%23token%3Dabc%2B1&lang=EN"); assertEquals(DeepLinkRoute(action = DeepLinkAction.Connect(link = "tailcat://connect/tc123?port=3789#token=abc+1", token = ""), theme = null, lang = "en"), tailcatPairing); val literalPlusToken = DeepLinkRoute.parse("pebble://connect?link=http://10.0.2.2:3789&token=a+b/c="); assertEquals(DeepLinkRoute(action = DeepLinkAction.Connect(link = "http://10.0.2.2:3789", token = "a+b/c=")), literalPlusToken); val connectWithBot = DeepLinkRoute.parse("pebble://connect?link=tailcat%3A%2F%2Fconnect%2Ftc123%3Fport%3D3789%23token%3Dabc%252B1&bot=e2e-reg-01"); assertEquals(DeepLinkRoute(action = DeepLinkAction.Connect(link = "tailcat://connect/tc123?port=3789#token=abc%2B1", token = "", botId = "e2e-reg-01")), connectWithBot); val connectBlankBot = DeepLinkRoute.parse("pebble://connect?link=http://127.0.0.1:18999&bot=%20")
@@ -18,39 +18,129 @@ class DeepLinkRouteTest {
         assertEquals(DeepLinkRoute(DeepLinkAction.Bot(botId = "assistant", panel = DeepLinkBotPanel.CHAT)), DeepLinkRoute.parse("pebble://bot/assistant")); assertEquals(DeepLinkRoute(DeepLinkAction.Bot(botId = "assistant", panel = DeepLinkBotPanel.CHAT)), DeepLinkRoute.parse("pebble://bot/assistant?panel=chat")); assertEquals(DeepLinkRoute(action = DeepLinkAction.Bot(botId = "assistant", panel = DeepLinkBotPanel.DETAIL), theme = "dark", lang = "en"), DeepLinkRoute.parse("pebble://BOT/assistant?PANEL=Detail&theme=dark&lang=en")); assertEquals(DeepLinkRoute(DeepLinkAction.Bot(botId = "coder", panel = DeepLinkBotPanel.INFO)), DeepLinkRoute.parse("bothub://bot/coder?panel=info")); assertEquals(DeepLinkRoute(DeepLinkAction.Bot(botId = "coder", panel = DeepLinkBotPanel.FILES)), DeepLinkRoute.parse("pebble://bot/coder?panel=files")); assertEquals(DeepLinkRoute(DeepLinkAction.Bot(botId = "coder", panel = DeepLinkBotPanel.STAGE)), DeepLinkRoute.parse("pebble://bot/coder?panel=STAGE")); assertEquals(DeepLinkRoute(DeepLinkAction.Bot(botId = "coder", panel = DeepLinkBotPanel.CHAT)), DeepLinkRoute.parse("pebble://bot/coder?panel=unknown")); assertEquals(DeepLinkRoute(DeepLinkAction.Bot(botId = "my bot/1 \u4E2D", panel = DeepLinkBotPanel.DETAIL)), DeepLinkRoute.parse("pebble://bot/my%20bot%2F1%20%E4%B8%AD?panel=detail#ignored")); assertNull(DeepLinkRoute.parse("pebble://bot")); assertNull(DeepLinkRoute.parse("pebble://bot/")); assertNull(DeepLinkRoute.parse("pebble://bot/%20"))
     }
     @Test fun parsesSettingsAndCloseSettingsRoutes() {
-        assertEquals(DeepLinkRoute(DeepLinkAction.Settings(tab = null)), DeepLinkRoute.parse("pebble://settings")); assertEquals(DeepLinkRoute(DeepLinkAction.Settings(tab = null), theme = "light"), DeepLinkRoute.parse("pebble://settings/?theme=light")); val tabMap = mapOf("general" to SettingsTab.GENERAL, "GENERAL" to SettingsTab.GENERAL, "voice" to SettingsTab.VOICE, "VOICE" to SettingsTab.VOICE, "system" to SettingsTab.SYSTEM, "SYSTEM" to SettingsTab.SYSTEM, "models" to SettingsTab.MODELS, "quota" to SettingsTab.QUOTA, "context" to SettingsTab.CONTEXT, "memory" to SettingsTab.MEMORY, "bots" to SettingsTab.BOTS, "BOTS" to SettingsTab.BOTS, "routines" to SettingsTab.ROUTINES, "ROUTINES" to SettingsTab.ROUTINES, "desktop" to SettingsTab.DESKTOP, "projects" to SettingsTab.PROJECTS, "PROJECTS" to SettingsTab.PROJECTS, "vault" to SettingsTab.VAULT, "VAULT" to SettingsTab.VAULT, "remote" to SettingsTab.REMOTE)
-        assertTrue(SettingsGroup.APP.tabs.contains(SettingsTab.VOICE))
+        assertEquals(DeepLinkRoute(DeepLinkAction.Settings(tab = null)), DeepLinkRoute.parse("pebble://settings"))
+        assertEquals(DeepLinkRoute(DeepLinkAction.Settings(tab = null), theme = "light"), DeepLinkRoute.parse("pebble://settings/?theme=light"))
+        // All 10 new top-level tabs
+        val newTabMap = mapOf(
+            "local" to SettingsTab.LOCAL,
+            "LOCAL" to SettingsTab.LOCAL,
+            "voice" to SettingsTab.VOICE,
+            "VOICE" to SettingsTab.VOICE,
+            "chat" to SettingsTab.CHAT,
+            "CHAT" to SettingsTab.CHAT,
+            "models" to SettingsTab.MODELS,
+            "memory" to SettingsTab.MEMORY,
+            "bots" to SettingsTab.BOTS,
+            "BOTS" to SettingsTab.BOTS,
+            "projects" to SettingsTab.PROJECTS,
+            "PROJECTS" to SettingsTab.PROJECTS,
+            "routines" to SettingsTab.ROUTINES,
+            "ROUTINES" to SettingsTab.ROUTINES,
+            "vault" to SettingsTab.VAULT,
+            "VAULT" to SettingsTab.VAULT,
+            "devices" to SettingsTab.DEVICES,
+            "DEVICES" to SettingsTab.DEVICES,
+        )
+        assertEquals(4, SettingsGroup.entries.size)
+        assertEquals(10, SettingsTab.entries.size)
+        assertTrue(SettingsGroup.LOCAL.tabs.contains(SettingsTab.LOCAL))
+        assertTrue(SettingsGroup.LOCAL.tabs.contains(SettingsTab.VOICE))
         assertEquals("tabVoice", SettingsTab.VOICE.titleKey)
-        for ((slug, expected) in tabMap) {
+        for ((slug, expected) in newTabMap) {
             assertEquals(DeepLinkRoute(DeepLinkAction.Settings(tab = expected)), DeepLinkRoute.parse("pebble://settings/$slug"))
         }
+
         val router = PebbleRouter()
-        router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/models?sub=engines")!!.action)
+        // New sub-tabs
+        router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/models?sub=mcp")!!.action)
         assertEquals(SettingsTab.MODELS, router.settingsTab)
-        assertEquals(ModelsSubTab.ENGINES, router.modelsSubTab)
+        assertEquals(ModelsSubTab.MCP, router.modelsSubTab)
+
+        router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/models?sub=usage")!!.action)
+        assertEquals(SettingsTab.MODELS, router.settingsTab)
+        assertEquals(ModelsSubTab.USAGE, router.modelsSubTab)
+
+        router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/memory?sub=policy")!!.action)
+        assertEquals(SettingsTab.MEMORY, router.settingsTab)
+        assertEquals(MemorySubTab.POLICY, router.memorySubTab)
+
+        router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/memory?sub=context")!!.action)
+        assertEquals(MemorySubTab.CONTEXT, router.memorySubTab)
+
+        router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/memory?sub=diagnostics")!!.action)
+        assertEquals(MemorySubTab.DIAGNOSTICS, router.memorySubTab)
+
+        router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/bots?sub=trash")!!.action)
+        assertEquals(SettingsTab.BOTS, router.settingsTab)
+        assertEquals(BotsSubTab.TRASH, router.botsSubTab)
+
+        router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/devices?host=mac-mini&sub=desktop")!!.action)
+        assertEquals(SettingsTab.DEVICES, router.settingsTab)
+        assertEquals("mac-mini", router.devicesTargetHostId)
+        assertEquals(DevicesHostSubTab.DESKTOP, router.devicesHostSubTab)
+
+        // Legacy backward-compatible aliases
+        assertEquals(DeepLinkRoute(DeepLinkAction.Settings(tab = SettingsTab.CHAT)), DeepLinkRoute.parse("pebble://settings/general"))
+        assertEquals(DeepLinkRoute(DeepLinkAction.Settings(tab = SettingsTab.CHAT)), DeepLinkRoute.parse("pebble://settings/GENERAL"))
+
+        router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/system")!!.action)
+        assertEquals(SettingsTab.DEVICES, router.settingsTab)
+        assertEquals(DevicesHostSubTab.MAINTENANCE, router.devicesHostSubTab)
+        assertEquals("__self__", router.devicesTargetHostId)
+
         router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/quota?sub=stats")!!.action)
-        assertEquals(QuotaSubTab.STATS, router.quotaSubTab)
+        assertEquals(SettingsTab.MODELS, router.settingsTab)
+        assertEquals(ModelsSubTab.USAGE, router.modelsSubTab)
+
         assertEquals(
-            DeepLinkRoute(DeepLinkAction.Settings(tab = SettingsTab.QUOTA, harness = "codex", account = "acct:codex:id:0123456789abcdef", window = "5h")),
-            DeepLinkRoute.parse("pebble://settings/quota?harness=codex&account=acct%3Acodex%3Aid%3A0123456789abcdef&window=5h")
+            DeepLinkRoute(DeepLinkAction.Settings(tab = SettingsTab.MODELS, sub = "usage", harness = "codex", account = "acct:codex:id:0123456789abcdef", window = "5h")),
+            DeepLinkRoute.parse("pebble://settings/quota?harness=codex&account=acct%3Acodex%3Aid%3A0123456789abcdef&window=5h"),
         )
         assertEquals(
-            DeepLinkRoute(DeepLinkAction.Settings(tab = SettingsTab.QUOTA, harness = null, account = null, window = null)),
-            DeepLinkRoute.parse("pebble://settings/quota?harness=bad%20val&account=&window=5h%0Aevil")
+            DeepLinkRoute(DeepLinkAction.Settings(tab = SettingsTab.MODELS, sub = "usage", harness = null, account = null, window = null)),
+            DeepLinkRoute.parse("pebble://settings/quota?harness=bad%20val&account=&window=5h%0Aevil"),
         )
+
+        router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/context")!!.action)
+        assertEquals(SettingsTab.MEMORY, router.settingsTab)
+        assertEquals(MemorySubTab.CONTEXT, router.memorySubTab)
+
         router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/context?sub=probe")!!.action)
-        assertEquals(ContextSubTab.DIAGNOSTICS, router.contextSubTab)
+        assertEquals(SettingsTab.MEMORY, router.settingsTab)
+        assertEquals(MemorySubTab.DIAGNOSTICS, router.memorySubTab)
+
         router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/memory?sub=content")!!.action)
         assertEquals(MemorySubTab.PROFILE, router.memorySubTab)
+
         router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/memory?sub=items")!!.action)
         assertEquals(MemorySubTab.ITEMS, router.memorySubTab)
-        router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/bots?sub=trash")!!.action)
-        assertEquals(BotsSubTab.TRASH, router.botsSubTab)
+
         router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/vault?sub=bridge")!!.action)
-        assertEquals(VaultSubTab.BRIDGE, router.vaultSubTab)
+        assertEquals(SettingsTab.DEVICES, router.settingsTab)
+        assertEquals(DevicesHostSubTab.MAINTENANCE, router.devicesHostSubTab)
+        assertEquals("__self__", router.devicesTargetHostId)
+
+        router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/remote")!!.action)
+        assertEquals(SettingsTab.DEVICES, router.settingsTab)
+        assertEquals("overview", router.devicesTargetHostId)
+
         router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/remote?sub=tunnels")!!.action)
-        assertEquals(RemoteSubTab.TUNNELS, router.remoteSubTab)
-        assertEquals(DeepLinkRoute(DeepLinkAction.CloseSettings, theme = "system", lang = "system"), DeepLinkRoute.parse("pebble://Close-Settings?theme=SYSTEM&lang=system")); assertNull(DeepLinkRoute.parse("pebble://settings/unknown")); assertNull(DeepLinkRoute.parse("pebble://settings/general/extra"))
+        assertEquals(SettingsTab.DEVICES, router.settingsTab)
+        assertEquals(DevicesHostSubTab.NETWORK, router.devicesHostSubTab)
+        assertEquals("__self__", router.devicesTargetHostId)
+
+        router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/desktop")!!.action)
+        assertEquals(SettingsTab.DEVICES, router.settingsTab)
+        assertEquals(DevicesHostSubTab.DESKTOP, router.devicesHostSubTab)
+        assertEquals("__self__", router.devicesTargetHostId)
+
+        router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/models?sub=engines")!!.action)
+        assertEquals(SettingsTab.DEVICES, router.settingsTab)
+        assertEquals(DevicesHostSubTab.NODE, router.devicesHostSubTab)
+
+        assertEquals(DeepLinkRoute(DeepLinkAction.CloseSettings, theme = "system", lang = "system"), DeepLinkRoute.parse("pebble://Close-Settings?theme=SYSTEM&lang=system"))
+        assertNull(DeepLinkRoute.parse("pebble://settings/unknown"))
+        assertNull(DeepLinkRoute.parse("pebble://settings/general/extra"))
     }
     @Test fun parsesCreateBotDesktopInterruptAndAppearanceRoutes() {
         assertEquals(DeepLinkRoute(DeepLinkAction.CreateBot, theme = "dark"), DeepLinkRoute.parse("pebble://create-bot?theme=dark")); assertEquals(DeepLinkRoute(DeepLinkAction.Desktop(target = "local", botId = null)), DeepLinkRoute.parse("pebble://desktop")); assertEquals(DeepLinkRoute(DeepLinkAction.Desktop(target = "local", botId = null)), DeepLinkRoute.parse("pebble://desktop?target=&bot=")); assertEquals(DeepLinkRoute(action = DeepLinkAction.Desktop(target = "virtual:bot-1", botId = "bot-1"), lang = "zh-CN"), DeepLinkRoute.parse("pebble://desktop?target=virtual%3Abot-1&bot=bot-1&lang=zh-CN")); assertEquals(DeepLinkRoute(DeepLinkAction.Interrupt(botId = "assistant")), DeepLinkRoute.parse("pebble://interrupt/assistant")); assertEquals(DeepLinkRoute(DeepLinkAction.Interrupt(botId = "bot 2")), DeepLinkRoute.parse("BotHub://INTERRUPT/bot%202")); assertNull(DeepLinkRoute.parse("pebble://interrupt")); assertNull(DeepLinkRoute.parse("pebble://interrupt/")); assertEquals(DeepLinkRoute(DeepLinkAction.Appearance, theme = "dark", lang = "zh-CN"), DeepLinkRoute.parse("pebble://appearance?theme=dark&lang=zh-CN")); assertEquals(DeepLinkRoute(DeepLinkAction.Appearance, theme = "light", lang = "fr"), DeepLinkRoute.parse("pebble://appearance?theme=light&lang=fr")); assertEquals(DeepLinkRoute(DeepLinkAction.Appearance, theme = "light", lang = "zh-TW"), DeepLinkRoute.parse("pebble://appearance?theme=light&lang=zh-Hant")); assertEquals(DeepLinkRoute(DeepLinkAction.Appearance, theme = "light", lang = null), DeepLinkRoute.parse("pebble://appearance?theme=light&lang=pt")); assertEquals(DeepLinkRoute(DeepLinkAction.Appearance, theme = null, lang = "en"), DeepLinkRoute.parse("pebble://appearance?theme=sepia&lang=en"))
@@ -65,8 +155,8 @@ class DeepLinkRouteTest {
         assertEquals("mac-mini", noTargetsFallback.target); assertFalse(noTargetsFallback.gridMode)
     }
     @Test fun applyDeepLinkTransitionsRouterDeterministically() {
-        val router = PebbleRouter(); router.translate = { it }; router.inSettings = true; router.settingsTab = SettingsTab.CONTEXT; router.settingsDirty = true; router.sheet = SheetRoute.CreateBot; router.openDesktop(target = "node-1", botId = "other"); assertTrue(router.applyDeepLink(DeepLinkAction.Bot("assistant", DeepLinkBotPanel.CHAT))); assertEquals("assistant", router.selectedBotId); assertFalse(router.inSettings); assertFalse(router.settingsDirty); assertFalse(router.detailOpen); assertNull(router.sheet); assertNull(router.desktop); assertTrue(router.applyDeepLink(DeepLinkAction.Bot("coder", DeepLinkBotPanel.DETAIL))); assertEquals("coder", router.selectedBotId); assertTrue(router.detailOpen); assertNull(router.sheet); assertNull(router.desktop); assertTrue(router.applyDeepLink(DeepLinkAction.Bot("assistant", DeepLinkBotPanel.INFO))); assertEquals("assistant", router.selectedBotId); assertFalse(router.detailOpen); assertEquals("assistant", router.botInfoBotId); assertNull(router.sheet); assertNull(router.desktop); assertTrue(router.applyDeepLink(DeepLinkAction.Bot("assistant", DeepLinkBotPanel.FILES))); assertEquals("assistant", router.selectedBotId); assertNull(router.botInfoBotId); assertNull(router.sheet); assertEquals("assistant", router.desktop?.botId); assertEquals(StageKind.FILES, router.botStages["assistant"]?.activeTab?.kind); val ref = StageRef(id = "file:README.md", kind = "file", path = "README.md", title = "README.md")
-        assertTrue(router.applyDeepLink(action = DeepLinkAction.Bot("coder", DeepLinkBotPanel.STAGE), latestStageForBot = { if (it == "coder") ref else null })); assertEquals("coder", router.selectedBotId); assertEquals("coder", router.desktop?.botId); assertEquals(StageKind.FILE, router.botStages["coder"]?.activeTab?.kind); assertEquals("README.md", router.botStages["coder"]?.activeTab?.path); assertTrue(router.applyDeepLink(action = DeepLinkAction.Bot("assistant", DeepLinkBotPanel.STAGE), latestStageForBot = { null })); assertEquals("assistant", router.selectedBotId); assertEquals("assistant", router.desktop?.botId); router.settingsDirty = true; assertTrue(router.applyDeepLink(DeepLinkAction.Settings(SettingsTab.MODELS), compact = true)); assertTrue(router.inSettings); assertEquals(SettingsTab.MODELS, router.settingsTab); assertFalse(router.settingsDirty); assertNull(router.desktop); assertNull(router.sheet); assertFalse(router.detailOpen); assertTrue(router.applyDeepLink(DeepLinkAction.Settings(tab = null), compact = true)); assertTrue(router.inSettings); assertNull(router.settingsTab); assertTrue(router.applyDeepLink(DeepLinkAction.Settings(tab = null), compact = false)); assertTrue(router.inSettings); assertEquals(SettingsTab.GENERAL, router.settingsTab); router.settingsDirty = true; assertTrue(router.applyDeepLink(DeepLinkAction.CloseSettings)); assertFalse(router.inSettings); assertFalse(router.settingsDirty); router.inSettings = true
+        val router = PebbleRouter(); router.translate = { it }; router.inSettings = true; router.settingsTab = SettingsTab.MEMORY; router.settingsDirty = true; router.sheet = SheetRoute.CreateBot; router.openDesktop(target = "node-1", botId = "other"); assertTrue(router.applyDeepLink(DeepLinkAction.Bot("assistant", DeepLinkBotPanel.CHAT))); assertEquals("assistant", router.selectedBotId); assertFalse(router.inSettings); assertFalse(router.settingsDirty); assertFalse(router.detailOpen); assertNull(router.sheet); assertNull(router.desktop); assertTrue(router.applyDeepLink(DeepLinkAction.Bot("coder", DeepLinkBotPanel.DETAIL))); assertEquals("coder", router.selectedBotId); assertTrue(router.detailOpen); assertNull(router.sheet); assertNull(router.desktop); assertTrue(router.applyDeepLink(DeepLinkAction.Bot("assistant", DeepLinkBotPanel.INFO))); assertEquals("assistant", router.selectedBotId); assertFalse(router.detailOpen); assertEquals("assistant", router.botInfoBotId); assertNull(router.sheet); assertNull(router.desktop); assertTrue(router.applyDeepLink(DeepLinkAction.Bot("assistant", DeepLinkBotPanel.FILES))); assertEquals("assistant", router.selectedBotId); assertNull(router.botInfoBotId); assertNull(router.sheet); assertEquals("assistant", router.desktop?.botId); assertEquals(StageKind.FILES, router.botStages["assistant"]?.activeTab?.kind); val ref = StageRef(id = "file:README.md", kind = "file", path = "README.md", title = "README.md")
+        assertTrue(router.applyDeepLink(action = DeepLinkAction.Bot("coder", DeepLinkBotPanel.STAGE), latestStageForBot = { if (it == "coder") ref else null })); assertEquals("coder", router.selectedBotId); assertEquals("coder", router.desktop?.botId); assertEquals(StageKind.FILE, router.botStages["coder"]?.activeTab?.kind); assertEquals("README.md", router.botStages["coder"]?.activeTab?.path); assertTrue(router.applyDeepLink(action = DeepLinkAction.Bot("assistant", DeepLinkBotPanel.STAGE), latestStageForBot = { null })); assertEquals("assistant", router.selectedBotId); assertEquals("assistant", router.desktop?.botId); router.settingsDirty = true; assertTrue(router.applyDeepLink(DeepLinkAction.Settings(SettingsTab.MODELS), compact = true)); assertTrue(router.inSettings); assertEquals(SettingsTab.MODELS, router.settingsTab); assertFalse(router.settingsDirty); assertNull(router.desktop); assertNull(router.sheet); assertFalse(router.detailOpen); assertTrue(router.applyDeepLink(DeepLinkAction.Settings(tab = null), compact = true)); assertTrue(router.inSettings); assertNull(router.settingsTab); assertTrue(router.applyDeepLink(DeepLinkAction.Settings(tab = null), compact = false)); assertTrue(router.inSettings); assertEquals(SettingsTab.LOCAL, router.settingsTab); router.settingsDirty = true; assertTrue(router.applyDeepLink(DeepLinkAction.CloseSettings)); assertFalse(router.inSettings); assertFalse(router.settingsDirty); router.inSettings = true
         router.openDesktop(target = "local", botId = "assistant"); assertTrue(router.applyDeepLink(DeepLinkAction.CreateBot)); assertFalse(router.inSettings); assertNull(router.desktop); assertFalse(router.detailOpen); assertEquals(SheetRoute.CreateBot, router.sheet); assertTrue(router.applyDeepLink(DeepLinkAction.Desktop(target = "mac-mini", botId = "coder"))); assertEquals("coder", router.selectedBotId); assertEquals("mac-mini", router.desktop?.target); assertEquals("coder", router.desktop?.botId); assertNull(router.sheet); assertFalse(router.inSettings); assertFalse(router.applyDeepLink(DeepLinkAction.Appearance)); assertFalse(router.applyDeepLink(DeepLinkAction.Connect(link = "http://127.0.0.1:3789"))); assertFalse(router.applyDeepLink(DeepLinkAction.Interrupt(botId = "coder"))); assertEquals("mac-mini", router.desktop?.target); assertEquals("coder", router.selectedBotId); router.queueOpenBot("e2e-reg-01"); assertEquals("e2e-reg-01", router.pendingBotId); router.consumePendingBotIfAvailable(listOf(BotStatus(id = "assistant"))); assertEquals("e2e-reg-01", router.pendingBotId); assertEquals("coder", router.selectedBotId); router.consumePendingBotIfAvailable(listOf(BotStatus(id = "assistant"), BotStatus(id = "e2e-reg-01"))); assertNull(router.pendingBotId); assertEquals("e2e-reg-01", router.selectedBotId)
     }
     @Test fun applyDeepLinkOpensAllStageSubTabsOnPhoneAndTablet() {

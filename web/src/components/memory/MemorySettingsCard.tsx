@@ -1,64 +1,519 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'; import type { ConfirmOptions, LocalEmbedModelInfo, LocalEmbedStatus, LocalEmbedStatusEvent, MemoryConfig, MemoryStatus, ResolvedLang, SettingsData } from '../../types'; import { api } from '../../lib/api'; import { translate } from '../../lib/i18n'; import { formatSemanticBadgeLabel, isBuiltinModelSelected, isSemanticReady, isSemanticWaiting, remoteMeshPeersForModel, type MemoryEmbedMode } from '../../lib/localEmbed'; import { buildMemoryConfigPatch, isMemoryEmbeddingDirty, resolveMemoryBaseState } from '../../lib/memoryConfigPatch'; import { cancelLocalEmbedInstall, fetchLocalEmbedStatus, importFromMagpie, installLocalEmbed, stopLocalEmbedServer, triggerMemoryDream, triggerMemoryReindex, uninstallLocalEmbed } from '../../lib/memoryApi'; import { LocalEmbedSection } from './LocalEmbedSection'; import { MemoryExtrasSection } from './MemoryExtrasSection';
-interface MemorySettingsCardProps { active: boolean; settings: SettingsData | null; models: Record<string, string[]>; modelNames?: Record<string, Record<string, string>>; memStatus: MemoryStatus | null; localEmbedEvent: LocalEmbedStatusEvent | null; lang: ResolvedLang; onToast: (msg: string) => void; onConfirm?: (opts: ConfirmOptions) => void; onSettingsUpdated: (s: SettingsData) => void; onReloadSettings: (fresh?: boolean) => Promise<SettingsData>; onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>; onOpenModelsSettings?: () => void; onRefreshAll: () => Promise<void>; onConfigDirtyChange: (dirty: boolean) => void; saveConfigRef: React.MutableRefObject<(() => Promise<boolean>) | null>; resetConfigRef: React.MutableRefObject<(() => void) | null>; } const EMBED_MODES: readonly [MemoryEmbedMode, string][] = [['off', 'memEmbedModeOff'], ['local', 'memEmbedModeLocal'], ['custom', 'memEmbedModeCustom']] as const;
-export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({ active, settings, models, modelNames = {}, memStatus, localEmbedEvent, lang, onToast, onConfirm, onSettingsUpdated, onReloadSettings, onOpenModelsSettings, onRefreshAll, onConfigDirtyChange, saveConfigRef, resetConfigRef }) => {
-  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const baseCfg = useMemo<MemoryConfig>(() => settings?.memory ?? memStatus?.config ?? {}, [settings?.memory, memStatus?.config]); const baseState = useMemo(() => resolveMemoryBaseState(baseCfg), [baseCfg]); const { coexistence: baseCoexistence, dreamEnabled: baseDreamEnabled, dreamDailyAt: baseDreamDailyAt, dreamMinMsgs: baseDreamMinMsgs, embedMode: baseEmbedMode, embedLocalModel: baseEmbedLocalModel, embedIdleSec: baseEmbedIdleSec, embedMirrorUrl: baseEmbedMirrorUrl, embedBaseUrl: baseEmbedBaseUrl, embedModel: baseEmbedModel, hasSavedEmbedKey, snapshotMaxChars: baseSnapshotMaxChars, disableClaudeAuto: baseDisableClaudeAuto } = baseState; const [coexistence, setCoexistence] = useState<'auto' | 'isolated'>(baseCoexistence); const [dreamEnabled, setDreamEnabled] = useState(baseDreamEnabled); const [dreamDailyAt, setDreamDailyAt] = useState(baseDreamDailyAt); const [dreamMinMsgs, setDreamMinMsgs] = useState(baseDreamMinMsgs); const [embedMode, setEmbedMode] = useState<MemoryEmbedMode>(baseEmbedMode); const [embedLocalModel, setEmbedLocalModel] = useState(baseEmbedLocalModel); const [embedIdleSec, setEmbedIdleSec] = useState(baseEmbedIdleSec); const [embedMirrorUrl, setEmbedMirrorUrl] = useState(baseEmbedMirrorUrl); const [embedBaseUrl, setEmbedBaseUrl] = useState(baseEmbedBaseUrl); const [embedModel, setEmbedModel] = useState(baseEmbedModel); const [embedApiKey, setEmbedApiKey] = useState('');
-  const [snapshotMaxChars, setSnapshotMaxChars] = useState(baseSnapshotMaxChars); const [disableClaudeAuto, setDisableClaudeAuto] = useState(baseDisableClaudeAuto); const [touched, setTouched] = useState(false); const [saving, setSaving] = useState(false); const [dreamRunning, setDreamRunning] = useState(false); const [reindexing, setReindexing] = useState(false); const [importMode, setImportMode] = useState<'bots_only' | 'all'>('bots_only'); const [importing, setImporting] = useState(false); const [err, setErr] = useState(''); const [localEmbed, setLocalEmbed] = useState<LocalEmbedStatus | null>(() => memStatus?.localEmbed ?? memStatus?.semantic?.local ?? null); const [localEmbedLoading, setLocalEmbedLoading] = useState(false); const [installingModelId, setInstallingModelId] = useState<string | null>(null); const [cancellingInstall, setCancellingInstall] = useState(false); const [switchingModelId, setSwitchingModelId] = useState<string | null>(null); const [uninstallingModelId, setUninstallingModelId] = useState<string | null>(null); const [unloadingServer, setUnloadingServer] = useState(false); const mountedRef = useRef(true); const lastLocalEmbedSeqRef = useRef(0); const lastStatusLocalEmbedRef = useRef<LocalEmbedStatus | null>(null); const prevInstallRef = useRef<{ active: boolean; modelId?: string; }>({ active: Boolean((memStatus?.localEmbed ?? memStatus?.semantic?.local)?.install?.active), modelId: (memStatus?.localEmbed ?? memStatus?.semantic?.local)?.install?.modelId }); const cancelRequestedRef = useRef(false); const callbacksRef = useRef({ lang, onRefreshAll, onReloadSettings, onToast }); callbacksRef.current = { lang, onRefreshAll, onReloadSettings, onToast }; useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
-  const applyLocalEmbedStatus = useCallback(
-    (next: LocalEmbedStatus, source: 'sse' | 'status' | 'action' = 'action') => { const prev = prevInstallRef.current; const isActive = Boolean(next.install?.active); if (source === 'status' && prev.active && !isActive) { const hasErr = Boolean(next.install?.error) || next.install?.stage === 'error'; const targetInstalled = !prev.modelId || next.models.some((m) => m.id === prev.modelId && m.installed); if (!hasErr && !cancelRequestedRef.current && !targetInstalled) { return; } } prevInstallRef.current = { active: isActive, modelId: next.install?.modelId }; setLocalEmbed(next); if (prev.active && !isActive) { const { lang: curLang, onRefreshAll: refreshAll, onReloadSettings: reloadSettings, onToast: toast } = callbacksRef.current; if (cancelRequestedRef.current) { cancelRequestedRef.current = false; void refreshAll(); return; } const hasErr = Boolean(next.install?.error) || next.install?.stage === 'error'; if (!hasErr) { void Promise.all([reloadSettings().catch(() => {}), refreshAll()]); toast(translate(curLang, 'memLocalInstallDone')); } } },
-    []
-  );
-  const settingsMemoryKey = useMemo(() => JSON.stringify(settings?.memory ?? null), [settings?.memory]); const prevSettingsMemoryKeyRef = useRef<string | null>(null);
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { MemoryConfig, MemoryStatus, ResolvedLang, SettingsData } from '../../types';
+import { api } from '../../lib/api';
+import { translate } from '../../lib/i18n';
+import { formatSemanticBadgeLabel, isSemanticReady, isSemanticWaiting, type MemoryEmbedMode } from '../../lib/localEmbed';
+import { buildMemoryConfigPatch, isMemoryEmbeddingDirty, resolveMemoryBaseState } from '../../lib/memoryConfigPatch';
+import { importFromMagpie, triggerMemoryDream, triggerMemoryReindex } from '../../lib/memoryApi';
+import { MemoryExtrasSection } from './MemoryExtrasSection';
+
+interface MemorySettingsCardProps {
+  active: boolean;
+  settings: SettingsData | null;
+  memStatus: MemoryStatus | null;
+  lang: ResolvedLang;
+  onToast: (msg: string) => void;
+  onSettingsUpdated: (s: SettingsData) => void;
+  onOpenModelsSettings?: () => void;
+  onOpenDevicesMaintenance?: () => void;
+  onRefreshAll: () => Promise<void>;
+  onConfigDirtyChange: (dirty: boolean) => void;
+  saveConfigRef: React.MutableRefObject<(() => Promise<boolean>) | null>;
+  resetConfigRef: React.MutableRefObject<(() => void) | null>;
+}
+
+const EMBED_MODES: readonly [MemoryEmbedMode, string][] = [
+  ['off', 'memEmbedModeOff'],
+  ['local', 'memEmbedModeLocal'],
+  ['custom', 'memEmbedModeCustom'],
+] as const;
+
+export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
+  active,
+  settings,
+  memStatus,
+  lang,
+  onToast,
+  onSettingsUpdated,
+  onOpenModelsSettings,
+  onOpenDevicesMaintenance,
+  onRefreshAll,
+  onConfigDirtyChange,
+  saveConfigRef,
+  resetConfigRef,
+}) => {
+  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
+  const baseCfg = useMemo<MemoryConfig>(() => settings?.memory ?? memStatus?.config ?? {}, [settings?.memory, memStatus?.config]);
+  const baseState = useMemo(() => resolveMemoryBaseState(baseCfg), [baseCfg]);
+  const {
+    coexistence: baseCoexistence,
+    dreamEnabled: baseDreamEnabled,
+    dreamDailyAt: baseDreamDailyAt,
+    dreamMinMsgs: baseDreamMinMsgs,
+    embedMode: baseEmbedMode,
+    embedLocalModel: baseEmbedLocalModel,
+    embedIdleSec: baseEmbedIdleSec,
+    embedMirrorUrl: baseEmbedMirrorUrl,
+    embedBaseUrl: baseEmbedBaseUrl,
+    embedModel: baseEmbedModel,
+    hasSavedEmbedKey,
+    snapshotMaxChars: baseSnapshotMaxChars,
+    disableClaudeAuto: baseDisableClaudeAuto,
+  } = baseState;
+
+  const [coexistence, setCoexistence] = useState<'auto' | 'isolated'>(baseCoexistence);
+  const [dreamEnabled, setDreamEnabled] = useState(baseDreamEnabled);
+  const [dreamDailyAt, setDreamDailyAt] = useState(baseDreamDailyAt);
+  const [dreamMinMsgs, setDreamMinMsgs] = useState(baseDreamMinMsgs);
+  const [embedMode, setEmbedMode] = useState<MemoryEmbedMode>(baseEmbedMode);
+  const [embedBaseUrl, setEmbedBaseUrl] = useState(baseEmbedBaseUrl);
+  const [embedModel, setEmbedModel] = useState(baseEmbedModel);
+  const [embedApiKey, setEmbedApiKey] = useState('');
+  const [snapshotMaxChars, setSnapshotMaxChars] = useState(baseSnapshotMaxChars);
+  const [disableClaudeAuto, setDisableClaudeAuto] = useState(baseDisableClaudeAuto);
+  const [touched, setTouched] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [dreamRunning, setDreamRunning] = useState(false);
+  const [reindexing, setReindexing] = useState(false);
+  const [importMode, setImportMode] = useState<'bots_only' | 'all'>('bots_only');
+  const [importing, setImporting] = useState(false);
+  const [err, setErr] = useState('');
+
+  const callbacksRef = useRef({ onRefreshAll });
+  callbacksRef.current = { onRefreshAll };
+
+  const settingsMemoryKey = useMemo(() => JSON.stringify(settings?.memory ?? null), [settings?.memory]);
+  const prevSettingsMemoryKeyRef = useRef<string | null>(null);
   useEffect(() => {
     const prev = prevSettingsMemoryKeyRef.current;
     prevSettingsMemoryKeyRef.current = settingsMemoryKey;
     if (!active || prev === null || prev === settingsMemoryKey) return;
     void callbacksRef.current.onRefreshAll();
   }, [active, settingsMemoryKey]);
-  const statusLocalEmbed = memStatus?.localEmbed ?? memStatus?.semantic?.local ?? null; useEffect(() => { if (!statusLocalEmbed || statusLocalEmbed === lastStatusLocalEmbedRef.current) return; lastStatusLocalEmbedRef.current = statusLocalEmbed; applyLocalEmbedStatus(statusLocalEmbed, 'status'); }, [statusLocalEmbed, applyLocalEmbedStatus]); useEffect(() => { if (!localEmbedEvent || localEmbedEvent.seq === lastLocalEmbedSeqRef.current) return; lastLocalEmbedSeqRef.current = localEmbedEvent.seq; applyLocalEmbedStatus(localEmbedEvent.status, 'sse'); }, [localEmbedEvent, applyLocalEmbedStatus]); useEffect(() => { if (!active || embedMode !== 'local' || localEmbed !== null) return; let cancelled = false; setLocalEmbedLoading(true); fetchLocalEmbedStatus() .then((st) => { if (!cancelled && mountedRef.current) { applyLocalEmbedStatus(st, 'status'); } }) .catch(() => { }) .finally(() => { if (!cancelled && mountedRef.current) { setLocalEmbedLoading(false); } }); return () => { cancelled = true; }; }, [active, embedMode, localEmbed, applyLocalEmbedStatus]);
-  const resetDraft = useCallback(() => { setCoexistence(baseCoexistence); setDreamEnabled(baseDreamEnabled); setDreamDailyAt(baseDreamDailyAt); setDreamMinMsgs(baseDreamMinMsgs); setEmbedMode(baseEmbedMode); setEmbedLocalModel(baseEmbedLocalModel); setEmbedIdleSec(baseEmbedIdleSec); setEmbedMirrorUrl(baseEmbedMirrorUrl); setEmbedBaseUrl(baseEmbedBaseUrl); setEmbedModel(baseEmbedModel); setEmbedApiKey(''); setSnapshotMaxChars(baseSnapshotMaxChars); setDisableClaudeAuto(baseDisableClaudeAuto); setTouched(false); setErr(''); }, [baseCoexistence, baseDreamEnabled, baseDreamDailyAt, baseDreamMinMsgs, baseEmbedMode, baseEmbedLocalModel, baseEmbedIdleSec, baseEmbedMirrorUrl, baseEmbedBaseUrl, baseEmbedModel, baseSnapshotMaxChars, baseDisableClaudeAuto]); useEffect(() => { if (!touched) { setCoexistence(baseCoexistence); setDreamEnabled(baseDreamEnabled); setDreamDailyAt(baseDreamDailyAt); setDreamMinMsgs(baseDreamMinMsgs); setEmbedMode(baseEmbedMode); setEmbedLocalModel(baseEmbedLocalModel); setEmbedIdleSec(baseEmbedIdleSec); setEmbedMirrorUrl(baseEmbedMirrorUrl); setEmbedBaseUrl(baseEmbedBaseUrl); setEmbedModel(baseEmbedModel); setEmbedApiKey(''); setSnapshotMaxChars(baseSnapshotMaxChars); setDisableClaudeAuto(baseDisableClaudeAuto); } }, [touched, baseCoexistence, baseDreamEnabled, baseDreamDailyAt, baseDreamMinMsgs, baseEmbedMode, baseEmbedLocalModel, baseEmbedIdleSec, baseEmbedMirrorUrl, baseEmbedBaseUrl, baseEmbedModel, baseSnapshotMaxChars, baseDisableClaudeAuto]);
-  const isDirty = Boolean(touched && (coexistence !== baseCoexistence || dreamEnabled !== baseDreamEnabled || dreamDailyAt.trim() !== baseDreamDailyAt || dreamMinMsgs.trim() !== baseDreamMinMsgs || isMemoryEmbeddingDirty(baseState, { embedMode, embedLocalModel, embedIdleSec, embedMirrorUrl, embedBaseUrl, embedModel, embedApiKey }) || snapshotMaxChars.trim() !== baseSnapshotMaxChars || disableClaudeAuto !== baseDisableClaudeAuto)); useEffect(() => { onConfigDirtyChange(isDirty); }, [isDirty, onConfigDirtyChange]);
+
+  const resetDraft = useCallback(() => {
+    setCoexistence(baseCoexistence);
+    setDreamEnabled(baseDreamEnabled);
+    setDreamDailyAt(baseDreamDailyAt);
+    setDreamMinMsgs(baseDreamMinMsgs);
+    setEmbedMode(baseEmbedMode);
+    setEmbedBaseUrl(baseEmbedBaseUrl);
+    setEmbedModel(baseEmbedModel);
+    setEmbedApiKey('');
+    setSnapshotMaxChars(baseSnapshotMaxChars);
+    setDisableClaudeAuto(baseDisableClaudeAuto);
+    setTouched(false);
+    setErr('');
+  }, [
+    baseCoexistence,
+    baseDreamEnabled,
+    baseDreamDailyAt,
+    baseDreamMinMsgs,
+    baseEmbedMode,
+    baseEmbedBaseUrl,
+    baseEmbedModel,
+    baseSnapshotMaxChars,
+    baseDisableClaudeAuto,
+  ]);
+
+  useEffect(() => {
+    if (!touched) {
+      setCoexistence(baseCoexistence);
+      setDreamEnabled(baseDreamEnabled);
+      setDreamDailyAt(baseDreamDailyAt);
+      setDreamMinMsgs(baseDreamMinMsgs);
+      setEmbedMode(baseEmbedMode);
+      setEmbedBaseUrl(baseEmbedBaseUrl);
+      setEmbedModel(baseEmbedModel);
+      setEmbedApiKey('');
+      setSnapshotMaxChars(baseSnapshotMaxChars);
+      setDisableClaudeAuto(baseDisableClaudeAuto);
+    }
+  }, [
+    touched,
+    baseCoexistence,
+    baseDreamEnabled,
+    baseDreamDailyAt,
+    baseDreamMinMsgs,
+    baseEmbedMode,
+    baseEmbedBaseUrl,
+    baseEmbedModel,
+    baseSnapshotMaxChars,
+    baseDisableClaudeAuto,
+  ]);
+
+  const isDirty = Boolean(
+    touched &&
+      (coexistence !== baseCoexistence ||
+        dreamEnabled !== baseDreamEnabled ||
+        dreamDailyAt.trim() !== baseDreamDailyAt ||
+        dreamMinMsgs.trim() !== baseDreamMinMsgs ||
+        isMemoryEmbeddingDirty(baseState, {
+          embedMode,
+          embedLocalModel: baseEmbedLocalModel,
+          embedIdleSec: baseEmbedIdleSec,
+          embedMirrorUrl: baseEmbedMirrorUrl,
+          embedBaseUrl,
+          embedModel,
+          embedApiKey,
+        }) ||
+        snapshotMaxChars.trim() !== baseSnapshotMaxChars ||
+        disableClaudeAuto !== baseDisableClaudeAuto),
+  );
+
+  useEffect(() => {
+    onConfigDirtyChange(isDirty);
+  }, [isDirty, onConfigDirtyChange]);
+
   const saveConfig = useCallback(async (): Promise<boolean> => {
-    setSaving(true); setErr('');
+    setSaving(true);
+    setErr('');
     try {
-      const built = buildMemoryConfigPatch(baseCfg, { coexistence, dreamEnabled, dreamDailyAt, dreamMinMsgs, embedMode, embedLocalModel, embedIdleSec, embedMirrorUrl, embedBaseUrl, embedModel, embedApiKey, snapshotMaxChars, disableClaudeAuto });
-      if (!built.ok) { const msg = translate(lang, built.errorKey); setErr(msg); onToast(msg); return false; }
-      const next = await api<SettingsData>('/api/settings', { method: 'PUT', body: { memory: built.payload } }); prevSettingsMemoryKeyRef.current = JSON.stringify(next.memory ?? null); onSettingsUpdated(next); setEmbedApiKey(''); setTouched(false); onToast(translate(lang, 'memConfigSaved')); await onRefreshAll(); return true;
+      const built = buildMemoryConfigPatch(baseCfg, {
+        coexistence,
+        dreamEnabled,
+        dreamDailyAt,
+        dreamMinMsgs,
+        embedMode,
+        embedLocalModel: baseEmbedLocalModel,
+        embedIdleSec: baseEmbedIdleSec,
+        embedMirrorUrl: baseEmbedMirrorUrl,
+        embedBaseUrl,
+        embedModel,
+        embedApiKey,
+        snapshotMaxChars,
+        disableClaudeAuto,
+      });
+      if (!built.ok) {
+        const msg = translate(lang, built.errorKey);
+        setErr(msg);
+        onToast(msg);
+        return false;
+      }
+      const next = await api<SettingsData>('/api/settings', { method: 'PUT', body: { memory: built.payload } });
+      prevSettingsMemoryKeyRef.current = JSON.stringify(next.memory ?? null);
+      onSettingsUpdated(next);
+      setEmbedApiKey('');
+      setTouched(false);
+      onToast(translate(lang, 'memConfigSaved'));
+      await onRefreshAll();
+      return true;
     } catch (e) {
-      if (e instanceof Error && e.message !== 'unauthorized') { setErr(e.message); onToast(e.message); } return false;
+      if (e instanceof Error && e.message !== 'unauthorized') {
+        setErr(e.message);
+        onToast(e.message);
+      }
+      return false;
     } finally {
       setSaving(false);
     }
-  }, [baseCfg, coexistence, disableClaudeAuto, dreamDailyAt, dreamEnabled, dreamMinMsgs, embedApiKey, embedBaseUrl, embedIdleSec, embedLocalModel, embedMirrorUrl, embedMode, embedModel, lang, onRefreshAll, onSettingsUpdated, onToast, snapshotMaxChars]);
-  useEffect(() => { saveConfigRef.current = saveConfig; resetConfigRef.current = resetDraft; return () => { saveConfigRef.current = null; resetConfigRef.current = null; }; }, [saveConfigRef, resetConfigRef, saveConfig, resetDraft]); const handleInstallLocalModel = useCallback(async (modelId: string, activate: boolean) => { setInstallingModelId(modelId); setErr(''); cancelRequestedRef.current = false; const seqBefore = lastLocalEmbedSeqRef.current; try { const st = await installLocalEmbed({ modelId, mirrorUrl: embedMirrorUrl.trim() || undefined, activate }); if (!mountedRef.current) return; if (activate) { setEmbedMode('local'); setEmbedLocalModel(modelId); } if (lastLocalEmbedSeqRef.current === seqBefore) { applyLocalEmbedStatus(st); } } catch (e) { if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') { setErr(e.message); } } finally { if (mountedRef.current) setInstallingModelId(null); } }, [applyLocalEmbedStatus, embedMirrorUrl]);
-  const handleCancelLocalInstall = useCallback(async () => { setCancellingInstall(true); setErr(''); cancelRequestedRef.current = true; const seqBefore = lastLocalEmbedSeqRef.current; try { const res = await cancelLocalEmbedInstall(); if (!mountedRef.current) return; if (res?.status && lastLocalEmbedSeqRef.current === seqBefore) { applyLocalEmbedStatus(res.status); } } catch (e) { cancelRequestedRef.current = false; if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') { setErr(e.message); } } finally { if (mountedRef.current) setCancellingInstall(false); } }, [applyLocalEmbedStatus]); const handleUseLocalModel = useCallback(async (model: LocalEmbedModelInfo) => { setSwitchingModelId(model.id); setErr(''); try { const next = await api<SettingsData>('/api/settings', { method: 'PUT', body: { memory: { embedding: { enabled: true, provider: 'local', localModel: model.id } } } }); if (!mountedRef.current) return; prevSettingsMemoryKeyRef.current = JSON.stringify(next.memory ?? null); onSettingsUpdated(next); setEmbedMode('local'); setEmbedLocalModel(model.id); onToast(translate(lang, 'memEmbedEnabledToast', { name: model.name })); await onRefreshAll(); } catch (e) { if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') { setErr(e.message); } } finally { if (mountedRef.current) setSwitchingModelId(null); } }, [lang, onRefreshAll, onSettingsUpdated, onToast]);
-  const executeUninstallLocalModel = useCallback(async (model: LocalEmbedModelInfo) => { setUninstallingModelId(model.id); setErr(''); try { const st = await uninstallLocalEmbed({ modelId: model.id }); if (!mountedRef.current) return; applyLocalEmbedStatus(st); const remotePeers = remoteMeshPeersForModel(memStatus?.semantic, model.id); if (model.active && remotePeers.length === 0) { setEmbedMode('off'); } onToast(translate(lang, 'memLocalUninstalled', { name: model.name })); await Promise.all([onReloadSettings().catch(() => {}), onRefreshAll()]); } catch (e) { if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') { setErr(e.message); } } finally { if (mountedRef.current) setUninstallingModelId(null); } }, [applyLocalEmbedStatus, lang, memStatus?.semantic, onRefreshAll, onReloadSettings, onToast]); const handleUninstallLocalModel = useCallback((model: LocalEmbedModelInfo) => { const isSelected = isBuiltinModelSelected(memStatus?.semantic, model.id) || Boolean(model.active); const remotePeers = remoteMeshPeersForModel(memStatus?.semantic, model.id); const peerNames = remotePeers.map((p) => p.name || p.peerId).join(', '); const desc = isSelected ? remotePeers.length > 0 ? translate(lang, 'memEmbedRemoveLocalKeepPeer', { name: model.name, peers: peerNames }) : translate(lang, 'memEmbedRemoveLocalTurnOff', { name: model.name }) : translate(lang, 'memEmbedRemoveLocalUnused', { name: model.name }); if (onConfirm) { onConfirm({ title: translate(lang, 'memLocalUninstallTitle'), text: desc, okText: translate(lang, 'memEmbedRemoveLocal'), okClass: 'bad', onOk: () => executeUninstallLocalModel(model) }); } else { void executeUninstallLocalModel(model); } }, [executeUninstallLocalModel, lang, memStatus?.semantic, onConfirm]);
-  const handleUnloadLocalServer = useCallback(async () => { setUnloadingServer(true); setErr(''); try { const res = await stopLocalEmbedServer(); if (!mountedRef.current) return; if (res?.status) { applyLocalEmbedStatus(res.status); } onToast(translate(lang, 'memLocalUnloaded')); } catch (e) { if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') { setErr(e.message); } } finally { if (mountedRef.current) setUnloadingServer(false); } }, [applyLocalEmbedStatus, lang, onToast]); const handleRunDream = async () => { setDreamRunning(true); setErr(''); try { await triggerMemoryDream(); onToast(t('memDreamDone')); await onRefreshAll(); } catch (e) { if (e instanceof Error && e.message !== 'unauthorized') setErr(e.message); } finally { setDreamRunning(false); } }; const handleReindex = async () => { setReindexing(true); setErr(''); try { const res = await triggerMemoryReindex(); onToast(t('memReindexDone', { docs: res.docsIndexed ?? 0, chunks: res.chunksIndexed ?? 0 })); await onRefreshAll(); } catch (e) { if (e instanceof Error && e.message !== 'unauthorized') setErr(e.message); } finally { setReindexing(false); } }; const handleLegacyImport = async () => { setImporting(true); setErr(''); try { const res = await importFromMagpie({ mode: importMode }); onToast(t('memImportDone', { imported: res.imported ?? 0, skipped: res.skipped ?? 0 })); await onRefreshAll(); } catch (e) { if (e instanceof Error && e.message !== 'unauthorized') setErr(e.message); } finally { setImporting(false); } }; const legacyCompat = memStatus?.magpie; const legacyCount = legacyCompat?.legacyCount ?? 0; const showLegacyImport = Boolean(legacyCompat?.hasLegacyItems || legacyCount > 0); const recentDreams = memStatus?.recentDreams || [];
+  }, [
+    baseCfg,
+    baseEmbedIdleSec,
+    baseEmbedLocalModel,
+    baseEmbedMirrorUrl,
+    coexistence,
+    disableClaudeAuto,
+    dreamDailyAt,
+    dreamEnabled,
+    dreamMinMsgs,
+    embedApiKey,
+    embedBaseUrl,
+    embedMode,
+    embedModel,
+    lang,
+    onRefreshAll,
+    onSettingsUpdated,
+    onToast,
+    snapshotMaxChars,
+  ]);
+
+  useEffect(() => {
+    saveConfigRef.current = saveConfig;
+    resetConfigRef.current = resetDraft;
+    return () => {
+      saveConfigRef.current = null;
+      resetConfigRef.current = null;
+    };
+  }, [saveConfigRef, resetConfigRef, saveConfig, resetDraft]);
+
+  const handleRunDream = async () => {
+    setDreamRunning(true);
+    setErr('');
+    try {
+      await triggerMemoryDream();
+      onToast(t('memDreamDone'));
+      await onRefreshAll();
+    } catch (e) {
+      if (e instanceof Error && e.message !== 'unauthorized') setErr(e.message);
+    } finally {
+      setDreamRunning(false);
+    }
+  };
+
+  const handleReindex = async () => {
+    setReindexing(true);
+    setErr('');
+    try {
+      const res = await triggerMemoryReindex();
+      onToast(t('memReindexDone', { docs: res.docsIndexed ?? 0, chunks: res.chunksIndexed ?? 0 }));
+      await onRefreshAll();
+    } catch (e) {
+      if (e instanceof Error && e.message !== 'unauthorized') setErr(e.message);
+    } finally {
+      setReindexing(false);
+    }
+  };
+
+  const handleLegacyImport = async () => {
+    setImporting(true);
+    setErr('');
+    try {
+      const res = await importFromMagpie({ mode: importMode });
+      onToast(t('memImportDone', { imported: res.imported ?? 0, skipped: res.skipped ?? 0 }));
+      await onRefreshAll();
+    } catch (e) {
+      if (e instanceof Error && e.message !== 'unauthorized') setErr(e.message);
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const legacyCompat = memStatus?.magpie;
+  const legacyCount = legacyCompat?.legacyCount ?? 0;
+  const showLegacyImport = Boolean(legacyCompat?.hasLegacyItems || legacyCount > 0);
+  const recentDreams = memStatus?.recentDreams || [];
+  const embedApiKeySynced = Boolean(baseCfg.embedding?.apiKeySynced);
+
   return (
     <section className="set-card" id="sMemSettingsCard">
-      <div className="set-card-hd"><div><h2>{t('memSettingsTitle')}</h2></div><div className="mem-card-hd-acts">{memStatus?.semantic && (<span id="sMemCfgSemanticBadge" className={`mp${ isSemanticReady(memStatus.semantic) ? ' ok' : isSemanticWaiting(memStatus.semantic) ? ' warn' : '' }`}>{formatSemanticBadgeLabel(memStatus.semantic, t)}</span>)} {typeof memStatus?.docCount === 'number' && (<span className="mp">{t('memIndexStats', { docs: memStatus.docCount, chunks: memStatus.chunkCount ?? 0 })}</span>)}<button type="button" id="sMemCfgSave" className="mp go" disabled={!isDirty || saving} onClick={() => void saveConfig()}>{saving ? t('saving') : t('save')}</button></div></div>
+      <div className="set-card-hd">
+        <div><h2>{t('memSettingsTitle')}</h2></div>
+        <div className="mem-card-hd-acts">
+          {memStatus?.semantic && (
+            <span
+              id="sMemCfgSemanticBadge"
+              className={`mp${isSemanticReady(memStatus.semantic) ? ' ok' : isSemanticWaiting(memStatus.semantic) ? ' warn' : ''}`}
+            >
+              {formatSemanticBadgeLabel(memStatus.semantic, t)}
+            </span>
+          )}
+          {typeof memStatus?.docCount === 'number' && (
+            <span className="mp">{t('memIndexStats', { docs: memStatus.docCount, chunks: memStatus.chunkCount ?? 0 })}</span>
+          )}
+          <button type="button" id="sMemCfgSave" className="mp go" disabled={!isDirty || saving} onClick={() => void saveConfig()}>
+            {saving ? t('saving') : t('save')}
+          </button>
+        </div>
+      </div>
 
-      <div className="row-inline-sm row-wrap"><button type="button" id="sMemRunDream" className="mp" disabled={dreamRunning} onClick={() => void handleRunDream()}>{dreamRunning ? t('memRunningDream') : t('memRunDreamBtn')}</button><button type="button" id="sMemReindex" className="mp" disabled={reindexing} onClick={() => void handleReindex()}>{reindexing ? t('memReindexing') : t('memReindexBtn')}</button></div>
-
-      <div className="mem-cfg-sec">
-        <div className="mem-toggle-row"><label htmlFor="sMemDreamEnable">{t('memDreamEnable')}</label><button type="button" id="sMemDreamEnable" role="switch" aria-checked={dreamEnabled} className={`sw${dreamEnabled ? ' on' : ''}`} onClick={() => { setDreamEnabled((v) => !v); setTouched(true); }} /></div>
-        {dreamEnabled && (<div className="set-stack"><div className="fld"><label htmlFor="sMemDreamDailyAt" dangerouslySetInnerHTML={{ __html: t('memDreamDailyAt') }} /><input id="sMemDreamDailyAt" className="mono" placeholder="03:00" value={dreamDailyAt} onChange={(e) => { setDreamDailyAt(e.target.value); setTouched(true); }} /></div><div className="bg-model-summary"><div className="bg-model-summary-meta"><span className="bg-model-summary-lbl">{t('bgModelSection')}</span><span className={`bg-model-summary-val${ settings?.backgroundModel?.effectiveLabel ? '' : ' muted' }`}>{settings?.backgroundModel?.effectiveLabel || t('bgModelNotConfigured')}</span></div>{onOpenModelsSettings && (<button type="button" id="sMemOpenBgModelBtn" className="mp" onClick={onOpenModelsSettings}>{t('bgModelOpenModelsSettings')}</button>)}</div></div>)}
+      <div className="row-inline-sm row-wrap">
+        <button type="button" id="sMemRunDream" className="mp" disabled={dreamRunning} onClick={() => void handleRunDream()}>
+          {dreamRunning ? t('memRunningDream') : t('memRunDreamBtn')}
+        </button>
+        <button type="button" id="sMemReindex" className="mp" disabled={reindexing} onClick={() => void handleReindex()}>
+          {reindexing ? t('memReindexing') : t('memReindexBtn')}
+        </button>
       </div>
 
       <div className="mem-cfg-sec">
-        <div className="mem-cfg-sec-hd"><h3>{t('memEmbedSection')}</h3><div className="mem-scope-seg" role="radiogroup" aria-label={t('memEmbedSection')}>{EMBED_MODES.map(([mode, lblKey]) => (<button key={mode} type="button" id={`sMemEmbedMode_${mode}`} role="radio" aria-checked={embedMode === mode} className={`mp${embedMode === mode ? ' on' : ''}`} onClick={() => { setEmbedMode(mode); setTouched(true); }}>{t(lblKey)}</button>))}</div></div>
+        <div className="mem-toggle-row">
+          <label htmlFor="sMemDreamEnable">{t('memDreamEnable')}</label>
+          <button
+            type="button"
+            id="sMemDreamEnable"
+            role="switch"
+            aria-checked={dreamEnabled}
+            className={`sw${dreamEnabled ? ' on' : ''}`}
+            onClick={() => { setDreamEnabled((v) => !v); setTouched(true); }}
+          />
+        </div>
+        {dreamEnabled && (
+          <div className="set-stack">
+            <div className="fld">
+              <label htmlFor="sMemDreamDailyAt" dangerouslySetInnerHTML={{ __html: t('memDreamDailyAt') }} />
+              <input
+                id="sMemDreamDailyAt"
+                className="mono"
+                placeholder="03:00"
+                value={dreamDailyAt}
+                onChange={(e) => { setDreamDailyAt(e.target.value); setTouched(true); }}
+              />
+            </div>
+            <div className="bg-model-summary">
+              <div className="bg-model-summary-meta">
+                <span className="bg-model-summary-lbl">{t('bgModelSection')}</span>
+                <span className={`bg-model-summary-val${settings?.backgroundModel?.effectiveLabel ? '' : ' muted'}`}>
+                  {settings?.backgroundModel?.effectiveLabel || t('bgModelNotConfigured')}
+                </span>
+              </div>
+              {onOpenModelsSettings && (
+                <button type="button" id="sMemOpenBgModelBtn" className="mp" onClick={onOpenModelsSettings}>
+                  {t('bgModelOpenModelsSettings')}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
 
-        {embedMode === 'local' && (<LocalEmbedSection localEmbed={localEmbed} semantic={memStatus?.semantic ?? null} selfDeviceName={settings?.node?.name || settings?.onboarding?.deviceName || ''} loading={localEmbedLoading} idleSec={embedIdleSec} mirrorUrl={embedMirrorUrl} installingModelId={installingModelId} cancellingInstall={cancellingInstall} switchingModelId={switchingModelId} uninstallingModelId={uninstallingModelId} unloadingServer={unloadingServer} lang={lang} onIdleSecChange={(val) => { setEmbedIdleSec(val); setTouched(true); }} onMirrorUrlChange={(val) => { setEmbedMirrorUrl(val); setTouched(true); }} onInstallModel={(id, activate) => void handleInstallLocalModel(id, activate)} onCancelInstall={() => void handleCancelLocalInstall()} onUseModel={(m) => void handleUseLocalModel(m)} onUninstallModel={handleUninstallLocalModel} onUnloadServer={() => void handleUnloadLocalServer()} />)}
+      <div className="mem-cfg-sec">
+        <div className="mem-cfg-sec-hd">
+          <h3>{t('memEmbedSection')}</h3>
+          <div className="mem-scope-seg" role="radiogroup" aria-label={t('memEmbedSection')}>
+            {EMBED_MODES.map(([mode, lblKey]) => (
+              <button
+                key={mode}
+                type="button"
+                id={`sMemEmbedMode_${mode}`}
+                role="radio"
+                aria-checked={embedMode === mode}
+                className={`mp${embedMode === mode ? ' on' : ''}`}
+                onClick={() => { setEmbedMode(mode); setTouched(true); }}
+              >
+                {t(lblKey)}
+              </button>
+            ))}
+          </div>
+        </div>
 
-        {embedMode === 'custom' && (<div className="set-stack"><div className="two"><div className="fld"><label htmlFor="sMemEmbedBaseUrl">{t('memEmbedBaseUrl')}</label><input id="sMemEmbedBaseUrl" className="mono" spellCheck={false} placeholder={t('memEmbedBaseUrlPh')} value={embedBaseUrl} onChange={(e) => { setEmbedBaseUrl(e.target.value); setTouched(true); }} /></div><div className="fld"><label htmlFor="sMemEmbedModel">{t('memEmbedModel')}</label><input id="sMemEmbedModel" className="mono" spellCheck={false} placeholder={t('memEmbedModelPh')} value={embedModel} onChange={(e) => { setEmbedModel(e.target.value); setTouched(true); }} /></div></div><div className="fld"><label htmlFor="sMemEmbedApiKey">{t('memEmbedApiKey')}</label><input id="sMemEmbedApiKey" type="password" className="mono" autoComplete="off" placeholder={hasSavedEmbedKey ? t('memEmbedApiKeySetPh') : t('memEmbedApiKeyPh')} value={embedApiKey} onChange={(e) => { setEmbedApiKey(e.target.value); setTouched(true); }} /></div></div>)}
+        {embedMode === 'local' && (
+          <div className="bg-model-summary" id="sMemLocalMovedCard">
+            <div className="bg-model-summary-meta">
+              <span className="set-row-lbl">{t('memLocalEmbedMovedTitle')}</span>
+              <span className="set-row-sub">{t('memLocalEmbedMovedDesc')}</span>
+            </div>
+            {onOpenDevicesMaintenance && (
+              <button type="button" id="sMemOpenDevicesBtn" className="mp go" onClick={onOpenDevicesMaintenance}>
+                {t('memOpenDevicesBtn')}
+              </button>
+            )}
+          </div>
+        )}
+
+        {embedMode === 'custom' && (
+          <div className="set-stack">
+            <div className="two">
+              <div className="fld">
+                <label htmlFor="sMemEmbedBaseUrl">{t('memEmbedBaseUrl')}</label>
+                <input
+                  id="sMemEmbedBaseUrl"
+                  className="mono"
+                  spellCheck={false}
+                  placeholder={t('memEmbedBaseUrlPh')}
+                  value={embedBaseUrl}
+                  onChange={(e) => { setEmbedBaseUrl(e.target.value); setTouched(true); }}
+                />
+              </div>
+              <div className="fld">
+                <label htmlFor="sMemEmbedModel">{t('memEmbedModel')}</label>
+                <input
+                  id="sMemEmbedModel"
+                  className="mono"
+                  spellCheck={false}
+                  placeholder={t('memEmbedModelPh')}
+                  value={embedModel}
+                  onChange={(e) => { setEmbedModel(e.target.value); setTouched(true); }}
+                />
+              </div>
+            </div>
+            <div className="fld">
+              <label htmlFor="sMemEmbedApiKey">{t('memEmbedApiKey')}</label>
+              <input
+                id="sMemEmbedApiKey"
+                type="password"
+                className="mono"
+                autoComplete="off"
+                placeholder={hasSavedEmbedKey ? t('memEmbedApiKeySetPh') : t('memEmbedApiKeyPh')}
+                value={embedApiKey}
+                onChange={(e) => { setEmbedApiKey(e.target.value); setTouched(true); }}
+              />
+              {embedApiKeySynced && (
+                <div className="set-card-desc mt-4">{t('apiKeyVaultSyncedHint')}</div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       <details className="ts-adv">
         <summary className="link-btn">{t('memAdvSection')}</summary>
         <div className="ts-adv-body">
-          <div className="two"><div className="fld"><label htmlFor="sMemSnapshotMax">{t('memSnapshotMaxChars')}</label><input id="sMemSnapshotMax" type="number" min={500} className="mono" placeholder="12000" value={snapshotMaxChars} onChange={(e) => { setSnapshotMaxChars(e.target.value); setTouched(true); }} /></div><div className="fld"><label htmlFor="sMemDreamMinMsgs">{t('memDreamMinMsgs')}</label><input id="sMemDreamMinMsgs" type="number" min={1} className="mono" placeholder="6" value={dreamMinMsgs} onChange={(e) => { setDreamMinMsgs(e.target.value); setTouched(true); }} /></div></div>
-          <div className="mem-toggle-row"><label htmlFor="sMemDisableClaude">{t('memDisableClaudeAuto')}</label><button type="button" id="sMemDisableClaude" role="switch" aria-checked={disableClaudeAuto} className={`sw${disableClaudeAuto ? ' on' : ''}`} onClick={() => { setDisableClaudeAuto((v) => !v); setTouched(true); }} /></div>
-          <div><div className="mem-toggle-row"><label htmlFor="sMemDedupExternal">{t('memDedupExternal')}</label><button type="button" id="sMemDedupExternal" role="switch" aria-checked={coexistence === 'auto'} className={`sw${coexistence === 'auto' ? ' on' : ''}`} onClick={() => { setCoexistence((v) => (v === 'auto' ? 'isolated' : 'auto')); setTouched(true); }} /></div><div className="hint mt-4">{t('memDedupExternalHint')}</div></div>
-          {showLegacyImport && (<div className="mem-compat-row" id="sMemLegacyImport"><div className="mem-compat-info"><span>{t('memLegacyImportLabel')}</span>{legacyCount > 0 && (<span className="mem-compat-count">{t('memLegacyImportCount', { n: legacyCount })}</span>)}</div><div className="mem-compat-acts"><select id="sMemImportMode" aria-label={t('memLegacyImportLabel')} value={importMode} onChange={(e) => setImportMode(e.target.value === 'all' ? 'all' : 'bots_only') }><option value="bots_only">{t('memImportModeBots')}</option><option value="all">{t('memImportModeAll')}</option></select><button type="button" id="sMemImportBtn" className="mp" disabled={importing} onClick={() => void handleLegacyImport()}>{importing ? t('memImporting') : t('memImportBtn')}</button></div></div>)}
+          <div className="two">
+            <div className="fld">
+              <label htmlFor="sMemSnapshotMax">{t('memSnapshotMaxChars')}</label>
+              <input
+                id="sMemSnapshotMax"
+                type="number"
+                min={500}
+                className="mono"
+                placeholder="12000"
+                value={snapshotMaxChars}
+                onChange={(e) => { setSnapshotMaxChars(e.target.value); setTouched(true); }}
+              />
+            </div>
+            <div className="fld">
+              <label htmlFor="sMemDreamMinMsgs">{t('memDreamMinMsgs')}</label>
+              <input
+                id="sMemDreamMinMsgs"
+                type="number"
+                min={1}
+                className="mono"
+                placeholder="6"
+                value={dreamMinMsgs}
+                onChange={(e) => { setDreamMinMsgs(e.target.value); setTouched(true); }}
+              />
+            </div>
+          </div>
+          <div className="mem-toggle-row">
+            <label htmlFor="sMemDisableClaude">{t('memDisableClaudeAuto')}</label>
+            <button
+              type="button"
+              id="sMemDisableClaude"
+              role="switch"
+              aria-checked={disableClaudeAuto}
+              className={`sw${disableClaudeAuto ? ' on' : ''}`}
+              onClick={() => { setDisableClaudeAuto((v) => !v); setTouched(true); }}
+            />
+          </div>
+          <div>
+            <div className="mem-toggle-row">
+              <label htmlFor="sMemDedupExternal">{t('memDedupExternal')}</label>
+              <button
+                type="button"
+                id="sMemDedupExternal"
+                role="switch"
+                aria-checked={coexistence === 'auto'}
+                className={`sw${coexistence === 'auto' ? ' on' : ''}`}
+                onClick={() => { setCoexistence((v) => (v === 'auto' ? 'isolated' : 'auto')); setTouched(true); }}
+              />
+            </div>
+            <div className="hint mt-4">{t('memDedupExternalHint')}</div>
+          </div>
+          {showLegacyImport && (
+            <div className="mem-compat-row" id="sMemLegacyImport">
+              <div className="mem-compat-info">
+                <span>{t('memLegacyImportLabel')}</span>
+                {legacyCount > 0 && (
+                  <span className="mem-compat-count">{t('memLegacyImportCount', { n: legacyCount })}</span>
+                )}
+              </div>
+              <div className="mem-compat-acts">
+                <select
+                  id="sMemImportMode"
+                  aria-label={t('memLegacyImportLabel')}
+                  value={importMode}
+                  onChange={(e) => setImportMode(e.target.value === 'all' ? 'all' : 'bots_only')}
+                >
+                  <option value="bots_only">{t('memImportModeBots')}</option>
+                  <option value="all">{t('memImportModeAll')}</option>
+                </select>
+                <button type="button" id="sMemImportBtn" className="mp" disabled={importing} onClick={() => void handleLegacyImport()}>
+                  {importing ? t('memImporting') : t('memImportBtn')}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </details>
 

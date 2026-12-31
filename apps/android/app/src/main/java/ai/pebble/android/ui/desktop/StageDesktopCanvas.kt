@@ -298,6 +298,7 @@ internal fun StageDesktopCanvas(
     onToggleLockOnDisconnect: () -> Unit = {},
     onWakeUnlock: () -> Unit = {},
     onOpenFileTransfer: () -> Unit = {},
+    onOpenLocalDesktopPrefs: (() -> Unit)? = null,
     onTakeScreenshot: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -2437,6 +2438,24 @@ internal fun StageDesktopCanvas(
                                             onOpenFileTransfer()
                                         },
                                     )
+                                    if (onOpenLocalDesktopPrefs != null) {
+                                        HorizontalDivider(color = p.s2)
+                                        DropdownMenuItem(
+                                            text = { Text(store.t("localDesktopOpenPrefs"), color = p.accent, fontSize = PebbleFont.body) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(PebbleIcons.Tune),
+                                                    contentDescription = null,
+                                                    tint = p.accent,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                settingsMenuOpen = false
+                                                onOpenLocalDesktopPrefs()
+                                            },
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.desk_screenshot), color = p.text, fontSize = PebbleFont.body) },
                                         leadingIcon = {
@@ -2904,6 +2923,27 @@ internal fun StageDesktopCanvas(
                                             .heightIn(min = 48.dp),
                                     ) {
                                         Text(stringResource(R.string.desk_screenshot), maxLines = 1)
+                                    }
+                                }
+
+                                if (onOpenLocalDesktopPrefs != null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            isDrawerOpen = false
+                                            onOpenLocalDesktopPrefs()
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp),
+                                        shape = RoundedCornerShape(14.dp),
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(PebbleIcons.Tune),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(store.t("localDesktopOpenPrefs"), maxLines = 1)
                                     }
                                 }
 

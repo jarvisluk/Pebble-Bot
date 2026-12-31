@@ -9,11 +9,15 @@ extension ClientDiagnosticsLogger {
 extension HubStore: DiagLogTransport {
     var canUploadDiagLogs: Bool { isConnected && supports("debug.logs") }
 
-    func fetchDebugLogs(source: String = "", level: String = "", query: String = "", limit: Int = 250) async throws -> DiagLogsResponse {
+    func fetchDebugLogs(source: String = "", level: String = "", query: String = "", limit: Int = 250, peerId: String? = nil) async throws -> DiagLogsResponse {
         var items: [URLQueryItem] = [
             URLQueryItem(name: "limit", value: String(max(1, min(1000, limit)))),
-            URLQueryItem(name: "scope", value: "mesh"),
         ]
+        if let peer = peerId?.trimmingCharacters(in: .whitespacesAndNewlines), !peer.isEmpty {
+            items.append(URLQueryItem(name: "peerId", value: peer))
+        } else {
+            items.append(URLQueryItem(name: "scope", value: "mesh"))
+        }
         if !source.isEmpty && source != "all" { items.append(URLQueryItem(name: "source", value: source)) }
         if !level.isEmpty && level != "all" { items.append(URLQueryItem(name: "level", value: level)) }
         if !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }
@@ -37,8 +41,14 @@ extension HubStore: DiagLogTransport {
         return resp.accepted ?? entries.count
     }
 
-    func clearDebugLogs() async throws {
+    func clearDebugLogs(peerId: String? = nil) async throws {
         struct OKResp: Codable { var ok: Bool? }
-        _ = try await callAPI("/api/debug/logs?scope=mesh", method: "DELETE", timeout: 10, as: OKResp.self)
+        let suffix: String
+        if let peer = peerId?.trimmingCharacters(in: .whitespacesAndNewlines), !peer.isEmpty {
+            suffix = "?peerId=\(enc(peer))"
+        } else {
+            suffix = "?scope=mesh"
+        }
+        _ = try await callAPI("/api/debug/logs\(suffix)", method: "DELETE", timeout: 10, as: OKResp.self)
     }
 }

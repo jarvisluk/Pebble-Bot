@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/update"
@@ -14,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"time"
 
@@ -519,4 +521,212 @@ func (s *HTTPServer) handlePatchHostOrNode(w http.ResponseWriter, r *http.Reques
 		"error": fmt.Sprintf("peer host %q not found or offline", targetID),
 		"code":  "peer_not_found",
 	})
+}
+
+type hostLocalEmbedPrefsDTO struct {
+	IdleTimeoutSec int    `json:"idleTimeoutSec"`
+	MirrorURL      string `json:"mirrorUrl,omitempty"`
+}
+
+type hostSettingsResponse struct {
+	HostID              string                     `json:"hostId"`
+	Name                string                     `json:"name"`
+	OS                  string                     `json:"os"`
+	Arch                string                     `json:"arch"`
+	Version             string                     `json:"version"`
+	Commit              string                     `json:"commit,omitempty"`
+	InstallKind         string                     `json:"installKind,omitempty"`
+	IsSelf              bool                       `json:"isSelf"`
+	CanResetDesktopMode bool                       `json:"canResetDesktopMode"`
+	Node                hub.NodeSettingsSnapshot   `json:"node"`
+	Desktop             hub.DesktopSharingSettings `json:"desktop"`
+	Intranet            settingsIntranetDTO        `json:"intranet"`
+	LocalEmbedPrefs     hostLocalEmbedPrefsDTO     `json:"localEmbedPrefs"`
+}
+
+type hostLocalEmbedPrefsPatch struct {
+	IdleTimeoutSec *int    `json:"idleTimeoutSec,omitempty"`
+	MirrorURL      *string `json:"mirrorUrl,omitempty"`
+}
+
+type hostSettingsPatch struct {
+	Node            *settingsNodePatch        `json:"node,omitempty"`
+	Desktop         *settingsDesktopPatch     `json:"desktop,omitempty"`
+	Intranet        *settingsIntranetPatch    `json:"intranet,omitempty"`
+	LocalEmbedPrefs *hostLocalEmbedPrefsPatch `json:"localEmbedPrefs,omitempty"`
+}
+
+func (s *HTTPServer) buildHostSettingsResponse(r *http.Request) hostSettingsResponse {
+	forwarded := isPeerForwardedRequest(r)
+	nodeSnap := s.hub.NodeSettings()
+	memCfg := s.hub.MemoryConfig()
+	updSt := s.updateManager().Status()
+	hostID := cmp.Or(strings.TrimSpace(nodeSnap.ID), strings.TrimSpace(s.selfHostID()))
+	name := cmp.Or(strings.TrimSpace(nodeSnap.Name), strings.TrimSpace(s.localDeviceDisplayName()), hostID)
+	return hostSettingsResponse{
+		HostID:              hostID,
+		Name:                name,
+		OS:                  runtime.GOOS,
+		Arch:                runtime.GOARCH,
+		Version:             protocol.AppVersion,
+		Commit:              protocol.BuildCommit,
+		InstallKind:         strings.TrimSpace(updSt.InstallKind),
+		IsSelf:              !forwarded,
+		CanResetDesktopMode: DesktopResetFunc != nil && !forwarded,
+		Node:                nodeSnap,
+		Desktop:             s.hub.DesktopSharingSnapshot(),
+		Intranet:            settingsIntranetDTO{AllowPeerAccess: s.peerIntranetAllowed()},
+		LocalEmbedPrefs: hostLocalEmbedPrefsDTO{
+			IdleTimeoutSec: memCfg.Embedding.IdleTimeoutSec,
+			MirrorURL:      memCfg.Embedding.MirrorURL,
+		},
+	}
+}
+
+func (s *HTTPServer) handleGetHostSettings(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.buildHostSettingsResponse(r))
+}
+
+func (s *HTTPServer) handlePatchHostSettings(w http.ResponseWriter, r *http.Request) {
+	if !canPrincipalProxyPeer(authPrincipalFromRequest(r)) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "updating host settings requires admin privileges",
+			"code":  "device_gate_admin_required",
+		})
+		return
+	}
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	var body hostSettingsPatch
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<18)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	if body.Node != nil {
+		if body.Node.Name != nil && len(strings.TrimSpace(*body.Node.Name)) > 64 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "device name must be at most 64 characters"})
+			return
+		}
+		if body.Node.PriorityTier != nil {
+			if _, err := protocol.NormalizePriorityTier(*body.Node.PriorityTier); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		if body.Node.PriorityWeight != nil {
+			if err := protocol.ValidatePriorityWeight(*body.Node.PriorityWeight); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		if body.Node.Permissions != nil {
+			if _, err := node.ValidatePermissionsList(*body.Node.Permissions); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		if body.Node.MaxPermissionMode != nil {
+			if _, err := config.NormalizePermissionMode(*body.Node.MaxPermissionMode); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+	}
+	var memPatch *hub.MemoryConfigPatch
+	if body.LocalEmbedPrefs != nil && (body.LocalEmbedPrefs.IdleTimeoutSec != nil || body.LocalEmbedPrefs.MirrorURL != nil) {
+		if body.LocalEmbedPrefs.MirrorURL != nil {
+			if err := validateLocalEmbedMirrorURL(*body.LocalEmbedPrefs.MirrorURL); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		memPatch = &hub.MemoryConfigPatch{
+			Embedding: &hub.MemoryEmbedConfigPatch{
+				IdleTimeoutSec: body.LocalEmbedPrefs.IdleTimeoutSec,
+				MirrorURL:      body.LocalEmbedPrefs.MirrorURL,
+			},
+		}
+		if err := s.hub.ValidateMemoryConfigPatch(*memPatch); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+
+	if body.Node != nil {
+		if body.Node.Name != nil {
+			if err := s.hub.SetNodeName(*body.Node.Name); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		if body.Node.PriorityTier != nil || body.Node.PriorityWeight != nil {
+			if err := s.hub.SetNodePriority(body.Node.PriorityTier, body.Node.PriorityWeight); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		if body.Node.Permissions != nil {
+			if err := s.hub.SetNodePermissions(*body.Node.Permissions); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		if body.Node.MaxPermissionMode != nil {
+			if err := s.hub.SetNodeMaxPermissionMode(*body.Node.MaxPermissionMode); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+	}
+	if body.Desktop != nil {
+		if _, err := s.hub.SetDesktopSharing(body.Desktop.AllowPeerView, body.Desktop.AllowPeerControl); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if body.Intranet != nil {
+		snap, err := s.hub.SetIntranetAllowPeerAccess(body.Intranet.AllowPeerAccess)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if !snap.AllowPeerAccess && s.intranetMesh != nil {
+			s.intranetMesh.DisconnectAllPeers()
+		}
+	}
+	if memPatch != nil {
+		if err := s.hub.SetMemoryConfig(*memPatch); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if body.Node != nil || body.Intranet != nil {
+		s.invalidateSettingsTopoCache()
+	}
+	if body.Desktop != nil {
+		s.invalidatePeerDesktopStateCache("")
+	}
+	if body.Intranet != nil {
+		s.invalidateIntranetServicesCache()
+	}
+	s.invalidateBootstrapSubCache("settings")
+	_ = s.hub.FlushConfigPersistNoSync()
+	s.wakeFleetHeartbeat()
+	if body.Node != nil {
+		s.hub.BroadcastEvent("settings_changed", "", map[string]any{"section": "node"})
+		s.hub.BroadcastEvent("cluster_status", "", map[string]any{"selfHostId": s.selfHostID()})
+	}
+	writeJSON(w, http.StatusOK, s.buildHostSettingsResponse(r))
 }

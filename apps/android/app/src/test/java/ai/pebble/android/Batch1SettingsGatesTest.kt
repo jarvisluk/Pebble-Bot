@@ -42,7 +42,6 @@ import ai.pebble.android.i18n.L
 import ai.pebble.android.ui.chat.buildChatSettingsPatch
 import ai.pebble.android.ui.chat.resolveInitialChatSettingsSeed
 import ai.pebble.android.ui.nav.PebbleRouter
-import ai.pebble.android.ui.settings.RemoteSubTab
 import ai.pebble.android.ui.settings.SettingsTab
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -430,12 +429,12 @@ class Batch1SettingsGatesTest {
             L.lang = prevLang
         }
 
-        // Router jump to device settings focuses target peer in Mesh tab
+        // Router jump to device settings focuses target peer in Devices overview tab
         val router = PebbleRouter()
         router.openDeviceSettings("mac-mini")
         assertTrue(router.inSettings)
-        assertEquals(SettingsTab.REMOTE, router.settingsTab)
-        assertEquals(RemoteSubTab.MESH, router.remoteSubTab)
+        assertEquals(SettingsTab.DEVICES, router.settingsTab)
+        assertEquals("overview", router.devicesTargetHostId)
         assertEquals("mac-mini", router.pendingFocusPeerId)
     }
 

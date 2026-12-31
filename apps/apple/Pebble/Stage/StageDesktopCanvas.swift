@@ -351,7 +351,7 @@ final class DesktopStageCoordinator {
     }
 }
 struct StageDesktopCanvas: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.scenePhase) private var scenePhase; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; var isActive: Bool
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.hubCompact) private var compact; @Environment(\.palette) private var p; @Environment(\.scenePhase) private var scenePhase; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; var isActive: Bool
     var resolvedBotId: String?
     var inWideStage: Bool; @Binding var captureShortcuts: Bool; var isSelfControl: Bool = false; var otherTargets: [DesktopTarget] = []; var onSelectTarget: ((String) -> Void)? = nil; @Binding var target: String; @Binding var streaming: Bool; @Binding var showText: Bool; @Binding var draft: String; @Binding var pointerMode: DesktopPointerMode; @Binding var streamMode: StreamMode; @Binding var sessionState: DesktopSessionState
     @Binding var fallbackImage: PlatformImage?
@@ -1312,6 +1312,16 @@ struct StageDesktopCanvas: View {
                                     )
                                 }
                             }
+
+                            Button {
+                                feedbackCount += 1
+                                isDrawerOpen = false
+                                if standalone { onCloseStandalone?() }
+                                router.openSettingsTab(.local, compact: compact)
+                                platformOpenMainWindow()
+                            } label: {
+                                Label(hub.t("localDesktopOpenPrefs"), systemImage: "gearshape")
+                            }
                         }
 
                         Section {
@@ -1895,6 +1905,13 @@ struct StageDesktopCanvas: View {
                 }
             } label: { Label(hub.t("deskWakeUnlock"), systemImage: "lock.open") }
         }
+        Divider()
+        Button {
+            isDrawerOpen = false
+            if standalone { onCloseStandalone?() }
+            router.openSettingsTab(.local, compact: compact)
+            platformOpenMainWindow()
+        } label: { Label(hub.t("localDesktopOpenPrefs"), systemImage: "gearshape") }
     }
 
     @ViewBuilder private var fileTransferSheetView: some View {

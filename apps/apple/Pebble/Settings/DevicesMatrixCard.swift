@@ -1,6 +1,6 @@
 import SwiftUI; import UniformTypeIdentifiers
 struct DevicesMatrixCard: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Binding var saved: String; @Binding var error: String; @Binding var confirm: ConfirmItem?; var onPeersUpdated: (([MeshPeerItem]) -> Void)? = nil; var onManageHarnesses: ((String) -> Void)? = nil; var onMeshLeft: (() -> Void)? = nil
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Binding var saved: String; @Binding var error: String; @Binding var confirm: ConfirmItem?; var onPeersUpdated: (([MeshPeerItem]) -> Void)? = nil; var onManageHarnesses: ((String) -> Void)? = nil; var onSelectHost: ((String) -> Void)? = nil; var onMeshLeft: (() -> Void)? = nil
     @State private var status: ClusterStatus?
     @State private var conflicts: [SyncConflictDetail] = []
     @State private var selectedPeer: MeshPeerItem?
@@ -177,7 +177,7 @@ struct DevicesMatrixCard: View {
     }
     private func autoPeerRow(_ st: ClusterStatus, peer: MeshPeerItem, rank: Int, total: Int) -> some View {
         let isDragging = draggedPeerId == peer.id
-        return HStack(spacing: 8) { Image(systemName: "line.3.horizontal").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).frame(width: 24, height: 28).accessibilityHidden(true); Text("#\(rank)").font(AppFont.font(.caption, weight: .medium, design: .monospaced)).foregroundStyle(peer.online ? p.text2 : p.mute).frame(minWidth: 22, alignment: .center); Button { feedbackSeq += 1; selectedPeer = peer } label: { peerRowContent(st, peer: peer) }.buttonStyle(HubListRowButtonStyle(selected: false, cornerRadius: 12)) }.opacity(isDragging ? 0.5 : 1.0)
+        return HStack(spacing: 8) { Image(systemName: "line.3.horizontal").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).frame(width: 24, height: 28).accessibilityHidden(true); Text("#\(rank)").font(AppFont.font(.caption, weight: .medium, design: .monospaced)).foregroundStyle(peer.online ? p.text2 : p.mute).frame(minWidth: 22, alignment: .center); Button { feedbackSeq += 1; if let onSelectHost, peer.scheduleMode != "client_only" { onSelectHost(peer.id) } else { selectedPeer = peer } } label: { peerRowContent(st, peer: peer) }.buttonStyle(HubListRowButtonStyle(selected: false, cornerRadius: 12)) }.opacity(isDragging ? 0.5 : 1.0)
         .onDrag { draggedPeerId = peer.id; if autoOrderOverride == nil { autoOrderOverride = resolvedAutoPeers(from: resolvedPeers(from: st)) }; return NSItemProvider(object: peer.id as NSString) }.onDrop(of: [UTType.text], delegate: MeshPeerDropDelegate(targetId: peer.id, draggedPeerId: $draggedPeerId, autoOrderOverride: $autoOrderOverride, onCommit: { Task { await commitAutoOrderOverride() } })).accessibilityAction(named: Text(hub.t("meshMoveUp"))) { if rank > 1 { Task { await moveAutoPeer(peer.id, delta: -1) } } }.accessibilityAction(named: Text(hub.t("meshMoveDown"))) { if rank < total { Task { await moveAutoPeer(peer.id, delta: 1) } } }
     }
     @ViewBuilder private func onDemandGroup(_ st: ClusterStatus, onDemandPeers: [MeshPeerItem]) -> some View {
@@ -188,7 +188,11 @@ struct DevicesMatrixCard: View {
                     HStack(spacing: 8) {
                         Button {
                             feedbackSeq += 1
-                            selectedPeer = peer
+                            if let onSelectHost, peer.scheduleMode != "client_only" {
+                                onSelectHost(peer.id)
+                            } else {
+                                selectedPeer = peer
+                            }
                         } label: { peerRowContent(st, peer: peer) }.buttonStyle(HubListRowButtonStyle(selected: false, cornerRadius: 12))
                         Button(hub.t("meshMoveToAuto")) {
                             feedbackSeq += 1

@@ -2,6 +2,9 @@ import SwiftUI
 
 struct MCPServerSummaryItem: Codable, Identifiable, Equatable {
     let id: String
+    let endpointKey: String?
+    let canonicalEndpoint: String?
+    let perHostCredential: Bool?
     let nodeId: String
     let sourceNode: String
     let serverId: String
@@ -97,7 +100,7 @@ struct SettingsMCPServersSection: View {
                 .disabled(loading)
             }
         } footer: {
-            Text(hub.t("mcpServersDesc"))
+            Text("\(hub.t("mcpServersDesc"))\n\(hub.t("scopeHintGlobal"))")
         }
         .task {
             await reload()
@@ -118,12 +121,17 @@ struct SettingsMCPServersSection: View {
         defer { busyID = nil }
         do {
             let name = srv.serverName.isEmpty ? srv.serverId : srv.serverName
+            var body: [String: Any] = ["serverName": name, "serverId": srv.serverId, "enabled": enabled]
+            if let ep = srv.endpointKey, !ep.isEmpty {
+                body["endpointKey"] = ep
+            }
             let resp: MCPServersResponse = try await hub.callAPI(
                 "/api/mcp/servers",
                 method: "PATCH",
-                body: ["serverName": name, "enabled": enabled]
+                body: body
             )
             servers = resp.servers ?? []
+            hub.showToast(hub.t(enabled ? "mcpServerEnabledToast" : "mcpServerDisabledToast", ["name": name]))
         } catch {
             hub.showToast(hub.t("mcpServersUpdateFailed"))
         }

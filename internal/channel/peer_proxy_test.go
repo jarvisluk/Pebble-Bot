@@ -358,3 +358,68 @@ func TestConfigSnapshotImpactMetadataAndDryRunRollback(t *testing.T) {
 		t.Fatalf("unexpected dryRun rollback impact: %+v", dryResp)
 	}
 }
+
+func TestHostSettingsLocalAndRemoteProxy(t *testing.T) {
+	srvB, hubB := newPeerProxyTestNode(t, "host-b", "tok-b", false, nil)
+	tsB := httptest.NewServer(srvB.srv.Handler)
+	defer tsB.Close()
+
+	srvA, hubA := newPeerProxyTestNode(t, "host-a", "tok-a", false, []config.SyncPeerConfig{
+		{ID: "host-b", Label: "Host B", URL: tsB.URL, Token: "tok-b"},
+	})
+
+	// 1. Local GET /api/host/settings returns host-a identity and settings.
+	recLocal := httptest.NewRecorder()
+	srvA.srv.Handler.ServeHTTP(recLocal, newPeerProxyReq(http.MethodGet, "/api/host/settings", "", "tok-a"))
+	if recLocal.Code != http.StatusOK {
+		t.Fatalf("local GET /api/host/settings = %d %s", recLocal.Code, recLocal.Body.String())
+	}
+	var localResp hostSettingsResponse
+	if err := json.Unmarshal(recLocal.Body.Bytes(), &localResp); err != nil {
+		t.Fatalf("unmarshal local host settings: %v", err)
+	}
+	if !localResp.IsSelf || localResp.HostID != "host-a" {
+		t.Fatalf("unexpected local host settings: %+v", localResp)
+	}
+
+	// 2. Remote GET /api/host/settings?peerId=host-b proxies to host-b.
+	recRemote := httptest.NewRecorder()
+	srvA.srv.Handler.ServeHTTP(recRemote, newPeerProxyReq(http.MethodGet, "/api/host/settings?peerId=host-b", "", "tok-a"))
+	if recRemote.Code != http.StatusOK {
+		t.Fatalf("remote GET /api/host/settings = %d %s", recRemote.Code, recRemote.Body.String())
+	}
+	var remoteResp hostSettingsResponse
+	if err := json.Unmarshal(recRemote.Body.Bytes(), &remoteResp); err != nil {
+		t.Fatalf("unmarshal remote host settings: %v", err)
+	}
+	if remoteResp.IsSelf || remoteResp.HostID != "host-b" {
+		t.Fatalf("unexpected remote host settings: %+v", remoteResp)
+	}
+
+	// 3. Remote PATCH /api/host/settings?peerId=host-b updates node, desktop, intranet, and localEmbedPrefs on host-b only.
+	patchBody := `{"node":{"name":"Predator Remote","priorityTier":"primary","priorityWeight":88,"maxPermissionMode":"ask"},"desktop":{"allowPeerView":false,"allowPeerControl":false},"intranet":{"allowPeerAccess":false},"localEmbedPrefs":{"idleTimeoutSec":600}}`
+	recPatch := httptest.NewRecorder()
+	srvA.srv.Handler.ServeHTTP(recPatch, newPeerProxyReq(http.MethodPatch, "/api/host/settings?peerId=host-b", patchBody, "tok-a"))
+	if recPatch.Code != http.StatusOK {
+		t.Fatalf("remote PATCH /api/host/settings = %d %s", recPatch.Code, recPatch.Body.String())
+	}
+	var patched hostSettingsResponse
+	if err := json.Unmarshal(recPatch.Body.Bytes(), &patched); err != nil {
+		t.Fatalf("unmarshal patched host settings: %v", err)
+	}
+	if patched.Name != "Predator Remote" || patched.Node.PriorityTier != "primary" || patched.Node.PriorityWeight != 88 || patched.Node.MaxPermissionMode != "ask" {
+		t.Fatalf("unexpected patched remote node: %+v", patched.Node)
+	}
+	if patched.Desktop.AllowPeerView || patched.Desktop.AllowPeerControl || patched.Intranet.AllowPeerAccess {
+		t.Fatalf("unexpected patched desktop/intranet: desktop=%+v intranet=%+v", patched.Desktop, patched.Intranet)
+	}
+	if patched.LocalEmbedPrefs.IdleTimeoutSec != 600 {
+		t.Fatalf("unexpected patched localEmbedPrefs: %+v", patched.LocalEmbedPrefs)
+	}
+	if gotA := hubA.NodeSettings().Name; gotA == "Predator Remote" {
+		t.Fatalf("remote patch leaked to host-a: %q", gotA)
+	}
+	if gotB := hubB.NodeSettings().Name; gotB != "Predator Remote" {
+		t.Fatalf("host-b name not updated: %q", gotB)
+	}
+}

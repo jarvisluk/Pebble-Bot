@@ -439,11 +439,7 @@ struct SettingsQuotaTab: View {
     }
 
     var body: some View {
-        if router.quotaSubTab == .stats {
-            SettingsContextStatsSection()
-        } else {
-            liveQuotaBody
-        }
+        liveQuotaBody
     }
 
     @ViewBuilder
@@ -519,8 +515,8 @@ struct SettingsQuotaTab: View {
                         .foregroundStyle(p.mute)
                         .multilineTextAlignment(.center)
                     Button {
-                        router.modelsSubTab = .engines
-                        router.selectSettingsTab(.models)
+                        let selfId = (hub.serverInfo?.hostId ?? hub.clusterStatus?.selfHostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        router.openDeviceHost(selfId.isEmpty ? "self" : selfId, subTab: .node)
                     } label: {
                         Text(hub.t("quotaOpenModels"))
                             .lineLimit(1)

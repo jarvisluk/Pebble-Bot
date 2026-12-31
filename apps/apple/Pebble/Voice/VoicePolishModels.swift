@@ -6,6 +6,7 @@ struct VoicePolishModelConfig: Codable, Equatable {
     var model: String?
     var baseUrl: String?
     var hasApiKey: Bool?
+    var apiKeySynced: Bool? = nil
     var apiKeyEnvRef: String?
     var configured: Bool?
     var inheritsBackground: Bool?
@@ -26,6 +27,7 @@ struct VoiceASRConfig: Codable, Equatable {
     var baseUrl: String?
     var model: String?
     var hasApiKey: Bool?
+    var apiKeySynced: Bool? = nil
     var apiKeyEnvRef: String?
     var configured: Bool?
     var effectiveLabel: String?

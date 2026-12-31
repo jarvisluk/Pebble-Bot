@@ -340,3 +340,10 @@
 .rt-tpl-chip.on .rt-tpl-cron { color: var(--text-2); }
 @media (max-width: 820px), (pointer: coarse) { .rt-tpl-chip { min-height: 44px; } }
 @media (prefers-reduced-motion: reduce) { .rt-tpl-chip { transition: none; } }
+
+.set-scope-hint { font-size: var(--fs-xs); color: var(--mute); padding: 0 20px; margin: -4px 0 -8px; line-height: 1.4; }
+.set-moved-ft { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.devices-target-banner { margin: 0; }
+.cfgsnap-global-warn { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: var(--r-row); background: color-mix(in srgb, var(--busy) 12%, var(--card)); }
+.cfgsnap-global-warn-title { font-size: var(--fs-sm); font-weight: 600; color: var(--busy-ink); }
+@media (max-width: 820px) { .set-scope-hint { padding: 0 14px; } .set-sub-bar { display: flex; overflow-x: auto; scrollbar-width: none; } .set-sub-bar::-webkit-scrollbar { display: none; } .set-sub-bar > button { flex: 1 0 auto; white-space: nowrap; } }

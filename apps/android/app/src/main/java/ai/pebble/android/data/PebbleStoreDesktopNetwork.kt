@@ -1,6 +1,35 @@
 package ai.pebble.android.data
-import android.content.Context; import android.net.ConnectivityManager; import android.net.NetworkCapabilities; import ai.pebble.android.i18n.L; import kotlinx.coroutines.async; import kotlinx.coroutines.coroutineScope; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; private fun PebbleStore.applyRotatedAPIToken(newTok: String?) { if (newTok.isNullOrEmpty() || newTok == authToken) return; authToken = newTok; val id = activeServerId; if (id != null) { val list = servers.toMutableList(); val idx = list.indexOfFirst { it.id == id }; if (idx >= 0) { list[idx] = list[idx].copy(token = newTok); servers = list; persistServers() } }; if (baseURL.isNotEmpty()) { startStream(baseURL, newTok) } }; internal suspend fun PebbleStore.refreshTailcatImpl() { if (baseURL.isBlank()) return; tailcat = api.call("/api/tailcat") }; internal suspend fun PebbleStore.revealTailcatTokenImpl(): String = api.call<TailcatStatus>("/api/tailcat?reveal=1").apiToken.orEmpty(); internal suspend fun PebbleStore.setTailcatImpl(body: Map<String, Any?>): TailcatStatus { val res = api.call<TailcatStatus>("/api/tailcat", method = "POST", body = body); tailcat = res; applyRotatedAPIToken(res.apiToken); return res }; internal suspend fun PebbleStore.fetchTailcatQRImpl(): ByteArray = api.rawBytes("/api/tailcat/qr.png"); internal suspend fun PebbleStore.refreshHostTailscaleImpl() { if (baseURL.isBlank()) return; hostTailscale = api.call("/api/tailscale") }
-internal suspend fun PebbleStore.setHostTailscaleImpl(body: Map<String, Any?>): HostTailscaleStatus { val res = api.call<HostTailscaleStatus>("/api/tailscale", method = "POST", body = body); hostTailscale = res; applyRotatedAPIToken(res.apiToken); return res }; internal suspend fun PebbleStore.fetchHostTailscaleQRImpl(): ByteArray = api.rawBytes("/api/tailscale/qr.png"); internal suspend fun PebbleStore.refreshMobileTailscaleImpl(includePeers: Boolean = true) { val st = PebbleTunnel.tailscaleStatus(includePeers); mobileTailscale = st; if (st.state == "running" && !tsBound) { tsBound = true; prefs.edit().putBoolean("pebble.tsBound", true).apply() } }
+import android.content.Context; import android.net.ConnectivityManager; import android.net.NetworkCapabilities; import ai.pebble.android.i18n.L; import kotlinx.coroutines.async; import kotlinx.coroutines.coroutineScope; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; private fun PebbleStore.applyRotatedAPIToken(newTok: String?) { if (newTok.isNullOrEmpty() || newTok == authToken) return; authToken = newTok; val id = activeServerId; if (id != null) { val list = servers.toMutableList(); val idx = list.indexOfFirst { it.id == id }; if (idx >= 0) { list[idx] = list[idx].copy(token = newTok); servers = list; persistServers() } }; if (baseURL.isNotEmpty()) { startStream(baseURL, newTok) } }; internal suspend fun PebbleStore.fetchTailcatImpl(peerId: String? = null): TailcatStatus {
+    val res = api.call<TailcatStatus>(appendPeerIdParam("/api/tailcat", peerId))
+    if (peerId.isNullOrBlank() || peerId == effectiveSelfHostId) tailcat = res
+    return res
+}
+internal suspend fun PebbleStore.refreshTailcatImpl(peerId: String? = null) { if (baseURL.isBlank()) return; fetchTailcatImpl(peerId) }
+internal suspend fun PebbleStore.revealTailcatTokenImpl(peerId: String? = null): String = api.call<TailcatStatus>(appendPeerIdParam("/api/tailcat?reveal=1", peerId)).apiToken.orEmpty()
+internal suspend fun PebbleStore.setTailcatImpl(body: Map<String, Any?>, peerId: String? = null): TailcatStatus {
+    val res = api.call<TailcatStatus>(appendPeerIdParam("/api/tailcat", peerId), method = "POST", body = body)
+    if (peerId.isNullOrBlank() || peerId == effectiveSelfHostId) {
+        tailcat = res
+        applyRotatedAPIToken(res.apiToken)
+    }
+    return res
+}
+internal suspend fun PebbleStore.fetchTailcatQRImpl(peerId: String? = null): ByteArray = api.rawBytes(appendPeerIdParam("/api/tailcat/qr.png", peerId))
+internal suspend fun PebbleStore.fetchHostTailscaleImpl(peerId: String? = null): HostTailscaleStatus {
+    val res = api.call<HostTailscaleStatus>(appendPeerIdParam("/api/tailscale", peerId))
+    if (peerId.isNullOrBlank() || peerId == effectiveSelfHostId) hostTailscale = res
+    return res
+}
+internal suspend fun PebbleStore.refreshHostTailscaleImpl(peerId: String? = null) { if (baseURL.isBlank()) return; fetchHostTailscaleImpl(peerId) }
+internal suspend fun PebbleStore.setHostTailscaleImpl(body: Map<String, Any?>, peerId: String? = null): HostTailscaleStatus {
+    val res = api.call<HostTailscaleStatus>(appendPeerIdParam("/api/tailscale", peerId), method = "POST", body = body)
+    if (peerId.isNullOrBlank() || peerId == effectiveSelfHostId) {
+        hostTailscale = res
+        applyRotatedAPIToken(res.apiToken)
+    }
+    return res
+}
+internal suspend fun PebbleStore.fetchHostTailscaleQRImpl(peerId: String? = null): ByteArray = api.rawBytes(appendPeerIdParam("/api/tailscale/qr.png", peerId)); internal suspend fun PebbleStore.refreshMobileTailscaleImpl(includePeers: Boolean = true) { val st = PebbleTunnel.tailscaleStatus(includePeers); mobileTailscale = st; if (st.state == "running" && !tsBound) { tsBound = true; prefs.edit().putBoolean("pebble.tsBound", true).apply() } }
 internal suspend fun PebbleStore.bindTailscaleImpl(authKey: String = "", controlUrl: String = "") {
     tsBinding = true; try { val ctrl = controlUrl.trim(); val key = authKey.trim(); var st = PebbleTunnel.tailscaleStart(appContext, controlUrl = ctrl, authKey = key); mobileTailscale = st; var openedAuth = ""; val auth = st.authUrl; if (st.state == "needs_login" && !auth.isNullOrBlank()) { openedAuth = auth; onOpenExternalUrl?.invoke(openedAuth) }; val deadline = System.currentTimeMillis() + 180_000L; while ((st.state == "starting" || st.state == "needs_login") && System.currentTimeMillis() < deadline) { delay(1500); st = PebbleTunnel.tailscaleStatus(includePeers = true); mobileTailscale = st; val nextAuth = st.authUrl; if (st.state == "needs_login" && !nextAuth.isNullOrBlank() && nextAuth != openedAuth) { openedAuth = nextAuth; onOpenExternalUrl?.invoke(openedAuth) } }; if (st.state == "running") { tsBound = true; tsControlUrl = ctrl; prefs.edit().putBoolean("pebble.tsBound", true).putString("pebble.tsControlUrl", ctrl).apply(); if (st.peers.isNullOrEmpty()) { refreshMobileTailscale(includePeers = true) } } } finally { tsBinding = false }
 }

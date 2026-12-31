@@ -1,6 +1,11 @@
 import type { LangPref, SettingsTab, ThemePref } from '../types'; export type BotHashPanel = 'chat' | 'detail' | 'info' | 'files' | 'stage'; export type BotStageKind = 'task' | 'ripple' | 'terminal' | 'file' | 'files' | 'desktop' | 'new'; export type HashScrollPosition = 'top' | 'bottom'; export interface HashRouteScrollRequest { seq: number; botId: string; position: HashScrollPosition; } export interface HashRouteAppearance { theme?: ThemePref; lang?: LangPref; } export type HashRoute = | ({ kind: 'chat'; } & HashRouteAppearance) | ({ kind: 'bot'; botId: string; panel: BotHashPanel; stageKind?: BotStageKind; taskId?: string; rippleId?: string; path?: string; scroll?: HashScrollPosition; } & HashRouteAppearance) | ({ kind: 'settings'; tab: SettingsTab; sub?: string; } & HashRouteAppearance) | ({ kind: 'close-settings'; } & HashRouteAppearance) | ({ kind: 'create-bot'; } & HashRouteAppearance) | ({ kind: 'desktop'; target?: string; botId?: string; } & HashRouteAppearance) | ({ kind: 'appearance'; } & HashRouteAppearance);
-export const VALID_SETTINGS_TABS: readonly SettingsTab[] = ['general', 'voice', 'system', 'models', 'quota', 'context', 'memory', 'bots', 'projects', 'routines', 'vault', 'remote', 'desktop'];
-export const VALID_SETTINGS_SUBTABS: readonly string[] = ['routing', 'engines', 'buckets', 'stats', 'policy', 'diagnostics', 'probe', 'items', 'profile', 'content', 'engine', 'active', 'trash', 'credentials', 'bridge', 'mesh', 'tunnels'];
+export const VALID_SETTINGS_TABS: readonly SettingsTab[] = ['local', 'voice', 'chat', 'models', 'memory', 'bots', 'projects', 'routines', 'vault', 'devices'];
+export const VALID_SETTINGS_SUBTABS: readonly string[] = [
+  'routing', 'mcp', 'usage',
+  'items', 'profile', 'policy', 'context', 'diagnostics',
+  'active', 'trash',
+  'overview', 'node', 'desktop', 'network', 'maintenance',
+];
 export const VALID_BOT_PANELS: readonly BotHashPanel[] = ['chat', 'detail', 'info', 'files', 'stage'];
 export const VALID_BOT_STAGE_KINDS: readonly BotStageKind[] = ['task', 'ripple', 'terminal', 'file', 'files', 'desktop', 'new'];
 export const VALID_SCROLL_POSITIONS: readonly HashScrollPosition[] = ['top', 'bottom'];
@@ -118,19 +123,47 @@ function parseScrollPosition(raw: string | null): HashScrollPosition | undefined
   return undefined;
 }
 
-function parseSettingsTab(raw: string): SettingsTab | null {
-  const v = raw.trim().toLowerCase();
-  if (VALID_SETTINGS_TAB_SET.has(v)) {
-    return v as SettingsTab;
+function resolveSettingsTabAndSub(rawTab: string | null, rawSub: string | null): { tab: SettingsTab; sub?: string } | null {
+  const rawSubNorm = rawSub ? rawSub.trim().toLowerCase() : '';
+  if (!rawTab) {
+    const sub = rawSubNorm && VALID_SETTINGS_SUBTAB_SET.has(rawSubNorm) ? rawSubNorm : undefined;
+    return { tab: 'local', ...(sub ? { sub } : {}) };
   }
-  return null;
-}
-
-function parseSettingsSubTab(raw: string | null): string | undefined {
-  if (!raw) return undefined;
-  const v = raw.trim().toLowerCase();
-  if (VALID_SETTINGS_SUBTAB_SET.has(v)) return v;
-  return undefined;
+  const v = rawTab.trim().toLowerCase();
+  // Legacy tab aliases
+  switch (v) {
+    case 'general':
+      return { tab: 'chat' };
+    case 'system':
+      return { tab: 'devices', sub: 'maintenance' };
+    case 'quota':
+      return { tab: 'models', sub: 'usage' };
+    case 'context':
+      return { tab: 'memory', sub: rawSubNorm === 'diagnostics' || rawSubNorm === 'probe' ? 'diagnostics' : 'context' };
+    case 'remote':
+      return { tab: 'devices', sub: rawSubNorm === 'tunnels' ? 'network' : 'overview' };
+    case 'desktop':
+      return { tab: 'devices', sub: 'desktop' };
+    default:
+      break;
+  }
+  if (!VALID_SETTINGS_TAB_SET.has(v)) {
+    return null;
+  }
+  const tab = v as SettingsTab;
+  if (tab === 'vault' && rawSubNorm === 'bridge') {
+    return { tab: 'devices', sub: 'maintenance' };
+  }
+  if (tab === 'models' && rawSubNorm === 'engines') {
+    return { tab: 'devices', sub: 'node' };
+  }
+  if (tab === 'memory') {
+    if (rawSubNorm === 'content') return { tab: 'memory', sub: 'profile' };
+    if (rawSubNorm === 'engine') return { tab: 'memory', sub: 'policy' };
+    if (rawSubNorm === 'probe') return { tab: 'memory', sub: 'diagnostics' };
+  }
+  const sub = rawSubNorm && VALID_SETTINGS_SUBTAB_SET.has(rawSubNorm) ? rawSubNorm : undefined;
+  return sub ? { tab, sub } : { tab };
 }
 
 export function parseHashRoute(hash: string): HashRoute | null {
@@ -189,17 +222,16 @@ export function parseHashRoute(hash: string): HashRoute | null {
       return route;
     }
     case 'settings': {
-      let tab: SettingsTab = 'general';
+      let rawTab: string | null = null;
       if (segments.length === 2) {
-        const parsed = parseSettingsTab(segments[1]);
-        if (!parsed) return null;
-        tab = parsed;
+        rawTab = segments[1];
       } else if (segments.length !== 1) {
         return null;
       }
-      const sub = parseSettingsSubTab(getQueryParam(qmap, 'sub', 'sub'));
-      const route: Extract<HashRoute, { kind: 'settings'; }> = { kind: 'settings', tab, ...appearance };
-      if (sub !== undefined) route.sub = sub;
+      const resolved = resolveSettingsTabAndSub(rawTab, getQueryParam(qmap, 'sub', 'sub'));
+      if (!resolved) return null;
+      const route: Extract<HashRoute, { kind: 'settings'; }> = { kind: 'settings', tab: resolved.tab, ...appearance };
+      if (resolved.sub !== undefined) route.sub = resolved.sub;
       return route;
     }
     case 'close-settings': if (segments.length !== 1) return null; return { kind: 'close-settings', ...appearance };

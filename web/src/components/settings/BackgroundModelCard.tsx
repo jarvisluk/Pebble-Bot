@@ -237,6 +237,9 @@ export const BackgroundModelCard: React.FC<BackgroundModelCardProps> = ({
                   </button>
                 )}
               </div>
+              {savedCfg?.apiKeySynced && !draft.clearApiKey && (
+                <div className="set-card-desc mt-4">{t('apiKeyVaultSyncedHint')}</div>
+              )}
             </div>
           </div>
         )}

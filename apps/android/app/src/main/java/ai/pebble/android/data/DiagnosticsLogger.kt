@@ -35,6 +35,7 @@ suspend fun PebbleStore.fetchDebugLogs(
     level: String = "",
     query: String = "",
     limit: Int = 250,
+    sourceId: String? = null,
 ): DiagLogsResponse {
     val parts = mutableListOf(
         "limit=${limit.coerceIn(1, 1000)}",
@@ -42,6 +43,9 @@ suspend fun PebbleStore.fetchDebugLogs(
     )
     if (source.isNotBlank() && source != "all") {
         parts.add("source=${encodeURIComponent(source)}")
+    }
+    if (!sourceId.isNullOrBlank()) {
+        parts.add("sourceId=${encodeURIComponent(sourceId.trim())}")
     }
     if (level.isNotBlank() && level != "all") {
         parts.add("level=${encodeURIComponent(level)}")

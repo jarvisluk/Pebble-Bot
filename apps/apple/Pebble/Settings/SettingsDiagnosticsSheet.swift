@@ -1,8 +1,12 @@
 import SwiftUI
 struct SettingsDiagnosticsSheet: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var onClose: () -> Void; @State private var entries: [DiagLogEntry] = []; @State private var loading = false; @State private var uploading = false; @State private var sourceFilter = "all"; @State private var levelFilter = "all"; @State private var searchText = ""; @State private var notice = ""; @State private var errorMsg = ""; private var sourceOptions: [(String, String)] { [("all", hub.t("debugLogsSourceAll")), ("peer", hub.t("debugLogsSrcHub")), ("node", hub.t("debugLogsSrcNode")), ("ios", hub.t("debugLogsSrcIOS")), ("ipados", hub.t("debugLogsSrcIPadOS")), ("macos", hub.t("debugLogsSrcMacOS")), ("android", hub.t("debugLogsSrcAndroid")), ("web", hub.t("debugLogsSrcWeb"))] }; private var levelOptions: [(String, String)] { [("all", hub.t("debugLogsLevelAll")), ("debug", "DEBUG"), ("info", "INFO"), ("warn", "WARN"), ("error", "ERROR")] }
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var peerId: String? = nil; var hostName: String = ""; var onClose: () -> Void; @State private var entries: [DiagLogEntry] = []; @State private var loading = false; @State private var uploading = false; @State private var sourceFilter = "all"; @State private var levelFilter = "all"; @State private var searchText = ""; @State private var notice = ""; @State private var errorMsg = ""; private var sourceOptions: [(String, String)] { [("all", hub.t("debugLogsSourceAll")), ("peer", hub.t("debugLogsSrcHub")), ("node", hub.t("debugLogsSrcNode")), ("ios", hub.t("debugLogsSrcIOS")), ("ipados", hub.t("debugLogsSrcIPadOS")), ("macos", hub.t("debugLogsSrcMacOS")), ("android", hub.t("debugLogsSrcAndroid")), ("web", hub.t("debugLogsSrcWeb"))] }; private var levelOptions: [(String, String)] { [("all", hub.t("debugLogsLevelAll")), ("debug", "DEBUG"), ("info", "INFO"), ("warn", "WARN"), ("error", "ERROR")] }
+    private var sheetTitle: String {
+        let h = hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return h.isEmpty ? hub.t("debugLogsTitle") : "\(hub.t("debugLogsTitle")) · \(h)"
+    }
     var body: some View {
-        HubSheetScaffold(title: hub.t("debugLogsTitle"), onClose: onClose, searchText: $searchText, searchPrompt: hub.t("debugLogsSearchPh")) {
+        HubSheetScaffold(title: sheetTitle, onClose: onClose, searchText: $searchText, searchPrompt: hub.t("debugLogsSearchPh")) {
             Form {
                 Section {
                     HubMenuPicker(title: hub.t("debugLogsSourceAll"), selection: $sourceFilter, options: sourceOptions)
@@ -68,7 +72,7 @@ struct SettingsDiagnosticsSheet: View {
             return
         }
         do {
-            let res = try await hub.fetchDebugLogs(source: sourceFilter, level: levelFilter, query: trimmedQuery, limit: 250)
+            let res = try await hub.fetchDebugLogs(source: sourceFilter, level: levelFilter, query: trimmedQuery, limit: 250, peerId: peerId)
             entries = res.entries
         } catch {
             errorMsg = errText(error, hub.t("connFailed"))
@@ -83,7 +87,7 @@ struct SettingsDiagnosticsSheet: View {
             entries = []
             return
         }
-        do { try await hub.clearDebugLogs(); entries = [] } catch { errorMsg = errText(error, hub.t("connFailed")) }
+        do { try await hub.clearDebugLogs(peerId: peerId); entries = [] } catch { errorMsg = errText(error, hub.t("connFailed")) }
     }
     private func copyLogs() {
         let lines = entries.map { e -> String in

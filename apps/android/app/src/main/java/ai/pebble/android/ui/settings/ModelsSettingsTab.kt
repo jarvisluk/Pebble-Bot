@@ -1,14 +1,62 @@
 package ai.pebble.android.ui.settings
+
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.Icon; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.CANONICAL_PERMISSION_MODES
-import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.buildGlobalDefaultModelPatch; import ai.pebble.android.data.errText; import ai.pebble.android.data.isBotCustomHarness; import ai.pebble.android.data.isBotOverridingGlobalEngineOrModel; import ai.pebble.android.data.normalizePermissionMode; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionFooter; import ai.pebble.android.ui.theme.SectionHeader; import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import ai.pebble.android.data.CANONICAL_PERMISSION_MODES
+import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.data.buildGlobalDefaultModelPatch
+import ai.pebble.android.data.errText
+import ai.pebble.android.data.isBotCustomHarness
+import ai.pebble.android.data.isBotOverridingGlobalEngineOrModel
+import ai.pebble.android.data.normalizePermissionMode
+import ai.pebble.android.ui.nav.PebbleRouter
+import ai.pebble.android.ui.theme.BotAvatar
+import ai.pebble.android.ui.theme.CardDivider
+import ai.pebble.android.ui.theme.LocalPalette
+import ai.pebble.android.ui.theme.MonoFont
+import ai.pebble.android.ui.theme.PebbleDimens
+import ai.pebble.android.ui.theme.PebbleFont
+import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.PebbleSwitch
+import ai.pebble.android.ui.theme.SectionCard
+import ai.pebble.android.ui.theme.SectionFooter
+import ai.pebble.android.ui.theme.SectionHeader
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelsSettingsTab(
     store: PebbleStore,
     router: PebbleRouter,
-    onOpenDesktop: (String) -> Unit,
     onError: (String) -> Unit,
     onSaved: (String) -> Unit,
 ) {
@@ -55,6 +103,9 @@ fun ModelsSettingsTab(
     var defaultModel by remember { mutableStateOf(currentBaseDefaultModel()) }
     var subagentHarness by remember { mutableStateOf(currentBaseSubagentHarness()) }
     var subagentModel by remember { mutableStateOf(currentBaseSubagentModel()) }
+    var deskHarness by remember { mutableStateOf(store.settings?.desktopHarness.orEmpty()) }
+    var deskModel by remember { mutableStateOf(store.settings?.desktopModel.orEmpty()) }
+    var deskSaving by remember { mutableStateOf(false) }
     var bgDraft by remember { mutableStateOf(currentBaseBgDraft()) }
     var bgTouched by remember { mutableStateOf(false) }
     var bgSaving by remember { mutableStateOf(false) }
@@ -69,6 +120,8 @@ fun ModelsSettingsTab(
         defaultModel = currentBaseDefaultModel()
         subagentHarness = currentBaseSubagentHarness()
         subagentModel = currentBaseSubagentModel()
+        deskHarness = store.settings?.desktopHarness.orEmpty()
+        deskModel = store.settings?.desktopModel.orEmpty()
         if (!bgTouched) {
             bgDraft = currentBaseBgDraft()
         }
@@ -185,6 +238,23 @@ fun ModelsSettingsTab(
         }
     }
 
+    suspend fun saveDesktopWorkerInstant(nextH: String, nextM: String) {
+        if (deskSaving) return
+        onError("")
+        onSaved("")
+        deskSaving = true
+        try {
+            store.setDesktopWorker(nextH, nextM)
+            deskHarness = store.settings?.desktopHarness.orEmpty()
+            deskModel = store.settings?.desktopModel.orEmpty()
+        } catch (e: Throwable) {
+            onError(errText(e, store.t("saveFailed")))
+            sync()
+        } finally {
+            deskSaving = false
+        }
+    }
+
     suspend fun saveBackgroundModelPayload(draftToSave: BackgroundModelDraft, showSavedBanner: Boolean): Boolean {
         onError("")
         onSaved("")
@@ -220,10 +290,6 @@ fun ModelsSettingsTab(
         if (store.isConnected) {
             runCatching { store.loadSettings() }
             runCatching { store.refreshBots() }
-            if (router.modelsSubTab == ModelsSubTab.ENGINES) {
-                runCatching { store.refreshClusterStatus() }
-                runCatching { store.refreshNodes() }
-            }
             sync()
             preloadAllModels()
         }
@@ -246,9 +312,12 @@ fun ModelsSettingsTab(
         onDispose { router.clearSettingsHandlers(SettingsTab.MODELS) }
     }
 
+    SettingsScopeHint(store.t("scopeHintGlobal"))
+
     val subTabs = listOf(
         ModelsSubTab.ROUTING to store.t("modelsSubRouting"),
-        ModelsSubTab.ENGINES to store.t("modelsSubEngines"),
+        ModelsSubTab.MCP to store.t("modelsSubMcp"),
+        ModelsSubTab.USAGE to store.t("modelsSubUsage"),
     )
     ai.pebble.android.ui.theme.PebbleSegmentedSelector(
         options = subTabs,
@@ -256,45 +325,27 @@ fun ModelsSettingsTab(
         onSelect = { router.modelsSubTab = it },
     )
 
-    if (router.modelsSubTab == ModelsSubTab.ENGINES) {
-        val peers = remember(store.clusterStatus, store.activeServer, store.online, store.nodes, store.langRevision) {
-            resolveMeshPeers(store.clusterStatus, store)
-        }
-        DeviceHarnessesCard(
-            store = store,
-            peers = peers,
-            selectedScope = router.modelsHarnessScope,
-            onScopeChange = { router.modelsHarnessScope = it },
-            onOpenDesktop = onOpenDesktop,
-            onError = onError,
-            onSaved = onSaved,
-        )
-        if (showDev) {
-            val strictIso = store.settings?.strictHarnessIsolation ?: true
-            SectionHeader(store.t("strictHarnessIsolationLabel"))
+    if (router.modelsSubTab == ModelsSubTab.MCP) {
+        if (store.isConnected) {
+            MCPServersSection(store)
+        } else {
             SectionCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(text = store.t("strictHarnessIsolationLabel"), color = p.text, fontSize = PebbleFont.body)
-                        Text(text = store.t("strictHarnessIsolationSub"), color = p.mute, fontSize = PebbleFont.caption)
-                    }
-                    PebbleSwitch(
-                        checked = strictIso,
-                        onCheckedChange = { next ->
-                            scope.launch { runCatching { store.setStrictHarnessIsolation(next) } }
-                        },
-                    )
-                }
+                Text(store.t("notConnectedHost"), color = p.mute, fontSize = PebbleFont.body, modifier = Modifier.padding(16.dp))
             }
+        }
+        return
+    }
+
+    if (router.modelsSubTab == ModelsSubTab.USAGE) {
+        QuotaBucketsSection(store = store, router = router, onError = onError)
+        ContextStatsCard(store = store, onError = onError)
+        if (showDev) {
             HarnessEvalCard(store = store, harnesses = allHarnesses, onError = onError)
         }
         return
     }
 
+    // ROUTING sub-tab
     SectionHeader(store.t("globalDefaults"))
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -434,6 +485,39 @@ fun ModelsSettingsTab(
         },
     )
 
+    // Desktop Worker Model (moved from DesktopSettingsTab)
+    SectionHeader(store.t("deskWorkerTitle"))
+    SectionCard {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            HarnessModelInputWithMenu(
+                harness = deskHarness,
+                model = deskModel,
+                placeholder = store.t("deskWorkerModelPh"),
+                store = store,
+                onSelect = { nextH, nextM ->
+                    if (nextH != deskHarness || nextM != deskModel) {
+                        deskHarness = nextH
+                        deskModel = nextM
+                        scope.launch { saveDesktopWorkerInstant(nextH, nextM) }
+                    }
+                },
+                label = store.t("deskWorkerModelLabel"),
+                title = store.t("deskWorkerModelLabel"),
+                allowFollowParent = true,
+                followParentLabel = store.t("deskWorkerFollowBot"),
+            )
+        }
+    }
+
+    // Voice Polish Model & Custom ASR (moved from VoiceSettingsTab)
+    if (store.isConnected) {
+        VoicePolishModelCard(store = store)
+        VoiceASRSettingsCard(store = store)
+    }
+
+    // Custom ACP Harnesses (moved from DeviceHarnessesCard)
+    CustomAcpHarnessesSection(store = store, onError = onError, onSaved = onSaved)
+
     val harnessTitles = remember(store.settings?.harnesses) {
         store.settings?.harnesses.orEmpty().associate { h -> h.id to h.title }
     }
@@ -541,6 +625,29 @@ fun ModelsSettingsTab(
                         )
                     }
                 }
+            }
+        }
+    }
+
+    if (showDev) {
+        val strictIso = store.settings?.strictHarnessIsolation ?: true
+        SectionHeader(store.t("strictHarnessIsolationLabel"))
+        SectionCard {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(text = store.t("strictHarnessIsolationLabel"), color = p.text, fontSize = PebbleFont.body)
+                    Text(text = store.t("strictHarnessIsolationSub"), color = p.mute, fontSize = PebbleFont.caption)
+                }
+                PebbleSwitch(
+                    checked = strictIso,
+                    onCheckedChange = { next ->
+                        scope.launch { runCatching { store.setStrictHarnessIsolation(next) } }
+                    },
+                )
             }
         }
     }

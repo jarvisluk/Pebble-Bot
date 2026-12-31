@@ -132,6 +132,7 @@ interface StageShellProps {
   onCloseRipple?: (rippleId: string) => void | Promise<void>;
   onOpenPermissions: () => void;
   onOpenDeviceSettings?: (deviceId?: string) => void;
+  onOpenLocalPrefs?: () => void;
   onDismissComposerPrediction?: (botId: string) => void;
   onOpenModelsSettings?: () => void;
   showToast: (msg: string, action?: import('../types').ToastAction) => void;
@@ -250,6 +251,7 @@ const StageShellInner: React.FC<StageShellProps> = ({
   onCloseRipple,
   onOpenPermissions,
   onOpenDeviceSettings,
+  onOpenLocalPrefs,
   onDismissComposerPrediction,
   onOpenModelsSettings,
   showToast,
@@ -339,7 +341,7 @@ const StageShellInner: React.FC<StageShellProps> = ({
 
             {hasDesktopTab && (
               <div className="stage-pane-slot stage-desktop-slot" hidden={activeTab.kind !== 'desktop'}>
-                <Suspense fallback={null}><DesktopStage open={deskOpen && activeTab.kind === 'desktop'} target={activeDesktopTarget} activeDeskTarget={activeDeskTarget} screenUpdateSeq={screenSeq} liveScreen={liveScreen} takeovers={takeovers} chatOpen={deskChatOpen} embeddedInStage fullscreenMode={deskFullscreenMode} activeBotName={activeBot?.name} lang={lang} supportsV2={supportsV2} supportsV2HEVC={supportsV2HEVC} supportsV2RemoteVideo={supportsV2RemoteVideo} supportsWS={supportsWS} supportsHEVC={supportsHEVC} selfHostId={selfHostId} clientSameHost={clientSameHost} onUnsupportedCap={onUnsupportedCap} onFullscreenModeChange={setDeskFullscreenMode} onChangeTarget={handleDesktopChangeTarget} onActiveTargetSync={handleDesktopActiveTargetSync} onTakeoversChange={setTakeovers} onResolveTakeover={handleResolveTakeover} onToggleChat={handleToggleDeskChat} onOpenPermissions={onOpenPermissions} onClose={handleBackFromDesktop} /></Suspense>
+                <Suspense fallback={null}><DesktopStage open={deskOpen && activeTab.kind === 'desktop'} target={activeDesktopTarget} activeDeskTarget={activeDeskTarget} screenUpdateSeq={screenSeq} liveScreen={liveScreen} takeovers={takeovers} chatOpen={deskChatOpen} embeddedInStage fullscreenMode={deskFullscreenMode} activeBotName={activeBot?.name} lang={lang} supportsV2={supportsV2} supportsV2HEVC={supportsV2HEVC} supportsV2RemoteVideo={supportsV2RemoteVideo} supportsWS={supportsWS} supportsHEVC={supportsHEVC} selfHostId={selfHostId} clientSameHost={clientSameHost} onUnsupportedCap={onUnsupportedCap} onFullscreenModeChange={setDeskFullscreenMode} onChangeTarget={handleDesktopChangeTarget} onActiveTargetSync={handleDesktopActiveTargetSync} onTakeoversChange={setTakeovers} onResolveTakeover={handleResolveTakeover} onToggleChat={handleToggleDeskChat} onOpenPermissions={onOpenPermissions} onOpenLocalPrefs={onOpenLocalPrefs} onClose={handleBackFromDesktop} /></Suspense>
               </div>
             )}
 
