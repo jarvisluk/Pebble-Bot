@@ -3795,6 +3795,7 @@ struct QuotaBucket: Codable, Identifiable, Hashable {
     var resetAt: String? = nil
     var disabled: Bool? = nil
     var note: String? = nil
+    var syntheticReset: Bool? = nil
     var history: [QuotaHistoryPoint]? = nil
 }
 
@@ -3841,4 +3842,5 @@ struct HarnessQuotasResp: Codable, Hashable {
     var peerName: String? = nil
     var fetchedAt: String
     var quotas: [HarnessQuota]
+    var accountAliases: [String: String]? = nil
 }
