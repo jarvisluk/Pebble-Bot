@@ -32,7 +32,17 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
             .collect { store.setChatDraft(draftKey, it) }
     }
     val draftSyncToken = store.chatDraftSyncToken(draftKey)
-    LaunchedEffect(draftKey, textFieldState, draftSyncToken) { val storedDraft = store.getChatDraft(draftKey); if (textFieldState.text.toString() != storedDraft) { textFieldState.setTextAndPlaceCursorAtEnd(storedDraft) } }
+    LaunchedEffect(draftKey, textFieldState, draftSyncToken) {
+        val storedDraft = store.getChatDraft(draftKey)
+        if (textFieldState.text.toString() != storedDraft) {
+            textFieldState.setTextAndPlaceCursorAtEnd(storedDraft)
+        }
+        val storedAtts = store.getChatDraftAttachments(draftKey)
+        if (pendingAttachments.toList() != storedAtts) {
+            pendingAttachments.clear()
+            pendingAttachments.addAll(storedAtts)
+        }
+    }
     LaunchedEffect(draftKey, pendingAttachments) {
         snapshotFlow { pendingAttachments.toList() }
             .collect { store.setChatDraftAttachments(draftKey, it) }
@@ -458,8 +468,17 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
             }
         }
         ChatStatusBanners(store = store, pal = pal, botId = botId, compact = compact, inDesktopSidebar = inDesktopSidebar, onOpenDesktop = onOpenDesktop); var dragTargeted by remember(botId) { mutableStateOf(false) }; val dropActivity = remember(context) { context.findActivity() }
-        val dndTarget = rememberChatDropTarget(key = botId, activity = dropActivity, onTargetedChange = { dragTargeted = it }, onDropUris = { uris, permissions -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = botId, uris = uris, forceImage = false, pendingAttachments = pendingAttachments, textFieldState = textFieldState, dropPermissions = permissions) }, onDropText = { txt -> if (shouldConvertPastedText(txt, textFieldState.text.length)) { enqueuePastedTextAttachment(scope = scope, store = store, botId = botId, text = txt, pendingAttachments = pendingAttachments, onError = { sendErr = it }) } else { insertTextAtCursor(textFieldState, txt) } })
-        Box(modifier = Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)).dragAndDropTarget(shouldStartDragAndDrop = { event -> event.mimeTypes().isNotEmpty() || event.toAndroidDragEvent().clipDescription != null }, target = dndTarget)) {
+        val dndTarget = rememberChatDropTarget(
+            key = botId,
+            activity = dropActivity,
+            onTargetedChange = { dragTargeted = it },
+            onDropUris = { uris, permissions -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = botId, uris = uris, forceImage = false, pendingAttachments = pendingAttachments, textFieldState = textFieldState, dropPermissions = permissions) },
+            onDropText = { txt -> if (shouldConvertPastedText(txt, textFieldState.text.length)) { enqueuePastedTextAttachment(scope = scope, store = store, botId = botId, text = txt, pendingAttachments = pendingAttachments, onError = { sendErr = it }) } else { insertTextAtCursor(textFieldState, txt) } },
+            currentDraftKey = draftKey,
+            currentBotId = botId,
+            onDropComposerImage = { payload -> store.moveComposerImageAttachment(payload, botId) },
+        )
+        Box(modifier = Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)).dragAndDropTarget(shouldStartDragAndDrop = { event -> shouldAcceptChatDrop(event = event, currentDraftKey = draftKey, currentBotId = botId, allowComposerImageTransfer = true) }, target = dndTarget)) {
             val bottomPad = if (composerHeightPx > 0) { with(density) { composerHeightPx.toDp() }.coerceAtLeast(128.dp) + 16.dp } else { 128.dp }
             val canUseTerminal = store.supports("stage.terminal")
             LaunchedEffect(canUseTerminal) { if (canUseTerminal) runCatching { store.refreshTerminalTargets() } }
@@ -569,6 +588,36 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
                 onDismissAutocomplete = { dismissedForText = textFieldState.text.toString() },
                 onRemoveAttachment = { id -> val target = pendingAttachments.firstOrNull { it.id == id }; cancelAndCleanupPendingAttachment(scope, store, botId, target); if (target?.isImage == true) { val imgIdx = pendingAttachments.filter { it.isImage }.indexOfFirst { it.id == id } + 1; if (imgIdx > 0) { val updated = removeImageTokenFromDraft(textFieldState.text.toString(), imgIdx); textFieldState.setTextAndPlaceCursorAtEnd(updated) } }; pendingAttachments.removeAll { it.id == id } },
                 onRetryAttachment = { id -> retryPendingAttachmentUpload(scope, store, botId, id, pendingAttachments) },
+                onCopyImageAttachment = { att ->
+                    scope.launch {
+                        val ok = copyPendingImageAttachmentToClipboard(context, store, att)
+                        store.showToast(store.t(if (ok) "imgPreviewCopied" else "imgPreviewCopyFailed"))
+                    }
+                },
+                onCutImageAttachment = { att ->
+                    scope.launch {
+                        val ok = cutPendingImageAttachmentToClipboard(
+                            context = context,
+                            store = store,
+                            att = att,
+                            onRemove = { id ->
+                                val target = pendingAttachments.firstOrNull { it.id == id }
+                                cancelAndCleanupPendingAttachment(scope, store, botId, target)
+                                if (target?.isImage == true) {
+                                    val imgIdx = pendingAttachments.filter { it.isImage }.indexOfFirst { it.id == id } + 1
+                                    if (imgIdx > 0) {
+                                        val updated = removeImageTokenFromDraft(textFieldState.text.toString(), imgIdx)
+                                        textFieldState.setTextAndPlaceCursorAtEnd(updated)
+                                    }
+                                }
+                                pendingAttachments.removeAll { it.id == id }
+                            },
+                        )
+                        store.showToast(store.t(if (ok) "composerImageCut" else "composerImageCutFailed"))
+                    }
+                },
+                draftKey = draftKey,
+                uploadBotId = botId,
                 onPickPhotos = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onPickFiles = { filePicker.launch(arrayOf("*/*")) },
                 onAttachImages = { uris -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = botId, uris = uris, forceImage = true, pendingAttachments = pendingAttachments, textFieldState = textFieldState) },

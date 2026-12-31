@@ -1,13 +1,14 @@
 package ai.pebble.android.ui.bots
 import androidx.compose.runtime.Immutable
-import androidx.compose.animation.core.Spring; import androidx.compose.animation.core.spring; import androidx.compose.foundation.ExperimentalFoundationApi; import androidx.compose.foundation.background; import androidx.compose.foundation.combinedClickable
+import androidx.compose.animation.core.Spring; import androidx.compose.animation.core.spring; import androidx.compose.foundation.ExperimentalFoundationApi; import androidx.compose.foundation.background; import androidx.compose.foundation.border; import androidx.compose.foundation.combinedClickable; import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draganddrop.DragAndDropEvent; import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.IntrinsicSize; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.WindowInsets; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.statusBarsPadding; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items; import androidx.compose.foundation.lazy.rememberLazyListState; import ai.pebble.android.ui.theme.ScrollEdgeDivider; import ai.pebble.android.ui.theme.pebbleFieldColors; import ai.pebble.android.ui.theme.pebbleTopAppBarColors; import ai.pebble.android.ui.theme.scaledIconDp; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.Badge; import androidx.compose.material3.BadgedBox; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.LinearProgressIndicator; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.Scaffold; import androidx.compose.material3.Surface; import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.pulltorefresh.PullToRefreshBox; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.input.nestedscroll.NestedScrollConnection; import androidx.compose.ui.input.nestedscroll.NestedScrollSource; import androidx.compose.ui.input.nestedscroll.nestedScroll; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.IntOffset; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import androidx.compose.ui.zIndex; import ai.pebble.android.data.ApkSelfUpdater; import ai.pebble.android.data.BotGroup; import ai.pebble.android.data.BotManualEntry; import ai.pebble.android.data.BotSortMode; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ClientApkUpdateState; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.GLOBAL_SEARCH_DEBOUNCE_MS; import ai.pebble.android.data.HistoryHit; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.ResolvedBotItem; import ai.pebble.android.data.ResolvedManualItem; import ai.pebble.android.data.totalRoutineErrors
-import ai.pebble.android.data.formatLastMessagePreview; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.ui.chat.ChatSearchStatus; import ai.pebble.android.ui.chat.highlightedExcerpt; import ai.pebble.android.ui.chat.subBotHeaderSummary; import ai.pebble.android.ui.desktop.StageStateOps; import ai.pebble.android.ui.nav.resolveQuickDesktopDestination; import ai.pebble.android.ui.theme.AdaptiveBannerRow; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.BotTagBadge; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.ConfirmAlertDialog; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.pebbleMoodFor; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons; private val BotListPlacementSpring = spring<IntOffset>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
+import ai.pebble.android.data.formatLastMessagePreview; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.ui.chat.ChatSearchStatus; import ai.pebble.android.ui.chat.extractComposerImageDragPayload; import ai.pebble.android.ui.chat.highlightedExcerpt; import ai.pebble.android.ui.chat.isComposerImageDragEvent; import ai.pebble.android.ui.chat.moveComposerImageAttachment; import ai.pebble.android.ui.chat.subBotHeaderSummary; import ai.pebble.android.ui.desktop.StageStateOps; import ai.pebble.android.ui.nav.resolveQuickDesktopDestination; import ai.pebble.android.ui.theme.AdaptiveBannerRow; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.BotTagBadge; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.ConfirmAlertDialog; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.pebbleMoodFor; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons; private val BotListPlacementSpring = spring<IntOffset>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable
 fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, onSelectBot: (String) -> Unit, onSelectGlobalMessage: (String, String) -> Unit = { bid, _ -> onSelectBot(bid) }, onDeletedBot: (String) -> Unit, onOpenSettings: () -> Unit, onOpenLocalNetwork: () -> Unit = onOpenSettings, onOpenRoutines: () -> Unit = onOpenSettings, onOpenDesktop: (String, String?) -> Unit, onOpenStandaloneDesktop: (String) -> Unit = { onOpenDesktop(it, null) }, onOpenStandaloneDesktopGrid: () -> Unit = {}, onOpenConnect: () -> Unit = {}, onCreateBot: (() -> Unit)? = null) {
     val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var query by remember { mutableStateOf("") }; var refreshing by remember { mutableStateOf(false) }; var sortMenuOpen by remember { mutableStateOf(false) }; var desktopMenuOpen by remember { mutableStateOf(false) }; var confirm by remember { mutableStateOf<ConfirmItem?>(null) }; var createGroupOpen by remember { mutableStateOf(false) }; var createGroupForBotId by remember { mutableStateOf<String?>(null) }; var renameGroupTarget by remember { mutableStateOf<BotGroup?>(null) }; var moveBotToGroupId by remember { mutableStateOf<String?>(null) }; var draggingKey by remember { mutableStateOf<String?>(null) }; var dragOffsetY by remember { mutableFloatStateOf(0f) }; var dropTargetGroupId by remember { mutableStateOf<String?>(null) }; var showDelayedConnecting by remember { mutableStateOf(false) }
@@ -602,9 +603,62 @@ private fun BotListRow(store: PebbleStore, bot: BotStatus, index: Int, selected:
         lastMsg != null -> lastMsgPreview
         else -> bot.description.orEmpty()
     }
+    var composerImageDropTargeted by remember(bot.id) { mutableStateOf(false) }
+    val botImageDropTarget = remember(store, bot.id) {
+        object : DragAndDropTarget {
+            override fun onEntered(event: DragAndDropEvent) {
+                val payload = extractComposerImageDragPayload(event)
+                if (payload == null || payload.canDropOnBot(bot.id)) {
+                    composerImageDropTargeted = true
+                }
+            }
+            override fun onExited(event: DragAndDropEvent) {
+                composerImageDropTargeted = false
+            }
+            override fun onEnded(event: DragAndDropEvent) {
+                composerImageDropTargeted = false
+            }
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                composerImageDropTargeted = false
+                val payload = extractComposerImageDragPayload(event) ?: return false
+                return store.moveComposerImageAttachment(payload, bot.id)
+            }
+        }
+    }
     Box(modifier = modifier) {
         val largeFont = LocalDensity.current.fontScale >= 1.3f
-        Row(modifier = Modifier .fillMaxWidth() .heightIn(min = 56.dp) .testTag("bot.row.${bot.id}") .clip(PebbleDimens.rowShape) .background(if (selected) p.sel else Color.Transparent) .combinedClickable(onClick = onClick, onLongClick = { menuOpen = true }) .padding(start = 10.dp, end = if (showDragHandle) 0.dp else 10.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
+        val rowBg = when {
+            composerImageDropTargeted -> p.accent.copy(alpha = if (p.dark) 0.22f else 0.14f)
+            selected -> p.sel
+            else -> Color.Transparent
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .testTag("bot.row.${bot.id}")
+                .clip(PebbleDimens.rowShape)
+                .background(rowBg)
+                .then(
+                    if (composerImageDropTargeted) {
+                        Modifier.border(1.5.dp, p.accent, PebbleDimens.rowShape)
+                    } else {
+                        Modifier
+                    },
+                )
+                .dragAndDropTarget(
+                    shouldStartDragAndDrop = { event ->
+                        if (!isComposerImageDragEvent(event)) return@dragAndDropTarget false
+                        val payload = extractComposerImageDragPayload(event)
+                        payload == null || payload.canDropOnBot(bot.id)
+                    },
+                    target = botImageDropTarget,
+                )
+                .combinedClickable(onClick = onClick, onLongClick = { menuOpen = true })
+                .padding(start = 10.dp, end = if (showDragHandle) 0.dp else 10.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) { Unit;
             BotAvatar(id = bot.id, size = 40.dp, index = index, avatar = bot.avatar, color = bot.color, busy = mainWorking, mood = avatarMood, subBotBusyCount = subSummary.totalLiveCount, subBotWaiting = subSummary.blockedCount > 0)
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit;
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) { Text(text = bot.displayName, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)); if (bot.trimmedTag.isNotEmpty()) { BotTagBadge(tag = bot.trimmedTag, onSelected = selected) } }; Text(text = shortTime, color = p.mute, fontSize = PebbleFont.caption, style = TextStyle(fontFeatureSettings = "tnum"), maxLines = 1) }

@@ -51,7 +51,11 @@ internal fun launchPendingAttachmentUpload(scope: CoroutineScope, store: PebbleS
     }
     activeAttachmentUploadJobs[localId] = job
 }
-internal fun retryPendingAttachmentUpload(scope: CoroutineScope, store: PebbleStore, botId: String, localId: String, pendingAttachments: MutableList<PendingAttachment>) { val idx = pendingAttachments.indexOfFirst { it.id == localId }; if (idx < 0) return; val target = pendingAttachments[idx]; val bytes = target.uploadBytes ?: return; pendingAttachments[idx] = target.copy(uploading = true, progress = 0, error = null); launchPendingAttachmentUpload(scope = scope, store = store, botId = botId, localId = localId, bytes = bytes, name = target.name, mime = target.mimeType, pendingAttachments = pendingAttachments) }; internal fun cancelAndCleanupPendingAttachment(scope: CoroutineScope, store: PebbleStore, botId: String, att: PendingAttachment?) { if (att == null) return; activeAttachmentUploadJobs.remove(att.id)?.cancel(); store.inFlightAttachmentUploads.remove(att.id)?.cancel(); val mediaId = att.media?.id; if (!mediaId.isNullOrEmpty() && botId.isNotEmpty()) { scope.launch { store.deleteStagedAttachment(botId, mediaId) } } }
+internal fun cancelPendingAttachmentUploadJobs(store: PebbleStore, localId: String) {
+    activeAttachmentUploadJobs.remove(localId)?.cancel()
+    store.inFlightAttachmentUploads.remove(localId)?.cancel()
+}
+internal fun retryPendingAttachmentUpload(scope: CoroutineScope, store: PebbleStore, botId: String, localId: String, pendingAttachments: MutableList<PendingAttachment>) { val idx = pendingAttachments.indexOfFirst { it.id == localId }; if (idx < 0) return; val target = pendingAttachments[idx]; val bytes = target.uploadBytes ?: return; pendingAttachments[idx] = target.copy(uploading = true, progress = 0, error = null); launchPendingAttachmentUpload(scope = scope, store = store, botId = botId, localId = localId, bytes = bytes, name = target.name, mime = target.mimeType, pendingAttachments = pendingAttachments) }; internal fun cancelAndCleanupPendingAttachment(scope: CoroutineScope, store: PebbleStore, botId: String, att: PendingAttachment?) { if (att == null) return; cancelPendingAttachmentUploadJobs(store, att.id); val mediaId = att.media?.id; if (!mediaId.isNullOrEmpty() && botId.isNotEmpty()) { scope.launch { store.deleteStagedAttachment(botId, mediaId) } } }
 internal fun enqueuePastedTextAttachment(
     scope: CoroutineScope,
     store: PebbleStore,
@@ -146,11 +150,79 @@ internal fun enqueueAttachmentUris(scope: CoroutineScope, context: Context, stor
         }
     }
 }
-@Composable internal fun rememberChatDropTarget(key: Any, activity: Activity?, onTargetedChange: (Boolean) -> Unit, onDropUris: (List<Uri>, DragAndDropPermissions?) -> Unit, onDropText: (String) -> Unit): DragAndDropTarget {
-    val latestActivity by rememberUpdatedState(activity); val latestOnTargeted by rememberUpdatedState(onTargetedChange); val latestOnDropUris by rememberUpdatedState(onDropUris); val latestOnDropText by rememberUpdatedState(onDropText)
+internal fun shouldAcceptChatDrop(
+    event: DragAndDropEvent,
+    currentDraftKey: String = "",
+    currentBotId: String = "",
+    allowComposerImageTransfer: Boolean = false,
+): Boolean {
+    val androidEvent = event.toAndroidDragEvent()
+    if (isComposerImageDragEvent(androidEvent)) {
+        if (!allowComposerImageTransfer) return false
+        val payload = extractComposerImageDragPayload(androidEvent)
+        if (payload != null) {
+            if (currentDraftKey.isNotEmpty() && payload.sourceDraftKey == currentDraftKey) return false
+            if (currentBotId.isNotEmpty() && !payload.canDropOnBot(currentBotId)) return false
+        }
+        return true
+    }
+    return androidEvent.clipDescription != null
+}
+@Composable internal fun rememberChatDropTarget(
+    key: Any,
+    activity: Activity?,
+    onTargetedChange: (Boolean) -> Unit,
+    onDropUris: (List<Uri>, DragAndDropPermissions?) -> Unit,
+    onDropText: (String) -> Unit,
+    currentDraftKey: String = "",
+    currentBotId: String = "",
+    onDropComposerImage: ((ComposerImageDragPayload) -> Boolean)? = null,
+): DragAndDropTarget {
+    val latestActivity by rememberUpdatedState(activity)
+    val latestOnTargeted by rememberUpdatedState(onTargetedChange)
+    val latestOnDropUris by rememberUpdatedState(onDropUris)
+    val latestOnDropText by rememberUpdatedState(onDropText)
+    val latestCurrentDraftKey by rememberUpdatedState(currentDraftKey)
+    val latestCurrentBotId by rememberUpdatedState(currentBotId)
+    val latestOnDropComposerImage by rememberUpdatedState(onDropComposerImage)
     return remember(key) {
         object : DragAndDropTarget {
-            override fun onEntered(event: DragAndDropEvent) { latestOnTargeted(true) }; override fun onExited(event: DragAndDropEvent) { latestOnTargeted(false) }; override fun onEnded(event: DragAndDropEvent) { latestOnTargeted(false) }; override fun onDrop(event: DragAndDropEvent): Boolean { latestOnTargeted(false); val androidEvent = event.toAndroidDragEvent(); val clip = androidEvent.clipData ?: return false; val uris = mutableListOf<Uri>(); val texts = mutableListOf<String>(); for (i in 0 until clip.itemCount) { val item = clip.getItemAt(i); val uri = item.uri; if (uri != null) { uris.add(uri) } else { val txt = item.text?.toString()?.trim().orEmpty(); if (txt.isNotEmpty()) texts.add(txt) } }; if (uris.isNotEmpty()) { val permissions = latestActivity?.let { act -> runCatching { act.requestDragAndDropPermissions(androidEvent) }.getOrNull() }; latestOnDropUris(uris, permissions); return true }; if (texts.isNotEmpty()) { latestOnDropText(texts.joinToString("\n")); return true }; return false }
+            override fun onEntered(event: DragAndDropEvent) { latestOnTargeted(true) }
+            override fun onExited(event: DragAndDropEvent) { latestOnTargeted(false) }
+            override fun onEnded(event: DragAndDropEvent) { latestOnTargeted(false) }
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                latestOnTargeted(false)
+                val androidEvent = event.toAndroidDragEvent()
+                if (isComposerImageDragEvent(androidEvent)) {
+                    val payload = extractComposerImageDragPayload(androidEvent) ?: return false
+                    if (latestCurrentDraftKey.isNotEmpty() && payload.sourceDraftKey == latestCurrentDraftKey) return false
+                    if (latestCurrentBotId.isNotEmpty() && !payload.canDropOnBot(latestCurrentBotId)) return false
+                    return latestOnDropComposerImage?.invoke(payload) == true
+                }
+                val clip = androidEvent.clipData ?: return false
+                val uris = mutableListOf<Uri>()
+                val texts = mutableListOf<String>()
+                for (i in 0 until clip.itemCount) {
+                    val item = clip.getItemAt(i)
+                    val uri = item.uri
+                    if (uri != null) {
+                        uris.add(uri)
+                    } else {
+                        val txt = item.text?.toString()?.trim().orEmpty()
+                        if (txt.isNotEmpty()) texts.add(txt)
+                    }
+                }
+                if (uris.isNotEmpty()) {
+                    val permissions = latestActivity?.let { act -> runCatching { act.requestDragAndDropPermissions(androidEvent) }.getOrNull() }
+                    latestOnDropUris(uris, permissions)
+                    return true
+                }
+                if (texts.isNotEmpty()) {
+                    latestOnDropText(texts.joinToString("\n"))
+                    return true
+                }
+                return false
+            }
         }
     }
 }
