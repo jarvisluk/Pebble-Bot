@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   formatVaultAutoReuseText,
   isCardItemResolved,
+  isTaskSystemCard,
   isVaultAutoReusedReceipt,
   isVaultOverwriteCard,
   isVaultSaveCard,
@@ -11,12 +12,15 @@ import {
   resolveCardActionLabel,
   resolveCardEyebrow,
   resolveCardItemStatusLabel,
+  resolveCardTaskAttribution,
   resolveSystemCardCopy,
   resolveSystemFieldLabel,
   resolveSystemFieldValue,
   resolveTakeoverBadge,
   resolveTakeoverOpenDesktopInvocation,
   resolveTakeoverTerminalState,
+  resolveTaskCardTerminalDetail,
+  resolveTaskCardTerminalState,
   resolveVaultCardErrorText,
   resolveVaultSaveTerminalState,
 } from './actionCardModel.ts';
@@ -485,4 +489,222 @@ test('task_stalled and recovery cards deduplicate Task title in eyebrow and use 
   const cardsCss = readFileSync(new URL('../styles/features/cards.css', import.meta.url), 'utf8');
   assert.ok(cardsCss.includes('.ac-eyebrow-txt') && cardsCss.includes('text-overflow: ellipsis'), 'cards.css must truncate long eyebrow text');
   assert.ok(cardsCss.includes('.ac-field-val.is-clamp') && cardsCss.includes('-webkit-line-clamp: 2'), 'cards.css must clamp long Task field values');
+});
+
+const TASK_STALL_TERMINAL_I18N_KEYS = [
+  'cardTaskDetailAutoAborted',
+  'cardTaskDetailAutoAbortedAction',
+  'cardTaskDetailKeepWaitingExtended',
+  'cardTaskDetailQuotaPaused',
+  'cardTaskDetailRedispatchedTask',
+  'cardTaskDetailResumedAction',
+  'cardTaskDetailResumedAfterRestart',
+  'cardTaskDetailResumedProgress',
+  'cardTaskDetailResumedUser',
+  'cardTaskStatusAutoAborted',
+  'cardTaskStatusCompleted',
+  'cardTaskStatusFailed',
+  'cardTaskStatusKeptWaiting',
+  'cardTaskStatusRedispatched',
+  'cardTaskStatusResumed',
+  'cardTaskStatusStopped',
+];
+
+test('task stall terminal 9-locale i18n keys exist across all locales, classify into core, and interpolate placeholders', () => {
+  for (const key of TASK_STALL_TERMINAL_I18N_KEYS) {
+    assert.equal(classifyI18nKey(key), 'core', `${key} should belong to core namespace`);
+    for (const loc of SUPPORTED_LANGS) {
+      const val = translate(loc, key, {
+        time: '30m',
+        action: 'go test',
+        minutes: 45,
+        taskId: 'tsk_new_1',
+      });
+      assert.notEqual(val, key, `missing translation for ${key} in ${loc}`);
+      assert.ok(val.trim().length > 0, `empty translation for ${key} in ${loc}`);
+      assert.equal(val.includes('{'), false, `unreplaced placeholder in ${key} (${loc}): ${val}`);
+    }
+  }
+  assert.equal(translate('zh-CN', 'cardTaskStatusResumed'), '已恢复');
+  assert.equal(translate('zh-CN', 'cardTaskStatusCompleted'), '已完成');
+  assert.equal(translate('zh-CN', 'cardTaskStatusFailed'), '已失败');
+  assert.equal(translate('zh-CN', 'cardTaskStatusAutoAborted'), '已自动中止');
+  assert.equal(translate('zh-CN', 'cardTaskStatusKeptWaiting'), '已继续等待');
+  assert.equal(translate('zh-CN', 'cardTaskStatusStopped'), '已中止');
+  assert.equal(translate('zh-CN', 'cardTaskStatusRedispatched'), '已重派');
+});
+
+test('resolveCardTaskAttribution extracts sub-task title across new, alias, and legacy cards', () => {
+  assert.equal(isTaskSystemCard({ code: 'task_stalled' }), true);
+  assert.equal(isTaskSystemCard({ code: 'task_recovery_confirm' }), true);
+  assert.equal(isTaskSystemCard({ code: 'task_recovery_offline' }), true);
+  assert.equal(isTaskSystemCard({ code: 'takeover_progress' }), false);
+
+  assert.equal(
+    resolveCardTaskAttribution({ taskTitle: 'Build Android release APK', fields: [{ label: 'Task', value: 'Fallback' }] }),
+    'Build Android release APK',
+  );
+  assert.equal(
+    resolveCardTaskAttribution({ taskAlias: 'builder', taskTitle: 'Build Android release APK' }),
+    '@builder · Build Android release APK',
+  );
+  assert.equal(
+    resolveCardTaskAttribution({ taskAlias: 'builder', taskTitle: '@builder' }),
+    '@builder',
+  );
+  // Legacy card without taskTitle falls back to Task field
+  assert.equal(
+    resolveCardTaskAttribution({ fields: [{ label: 'Task', value: 'Legacy parser job' }, { label: 'Silent', value: '12m' }] }),
+    'Legacy parser job',
+  );
+  // Minimal card falls back to taskId, then empty string
+  assert.equal(resolveCardTaskAttribution({ taskId: 'tsk_42' }), 'tsk_42');
+  assert.equal(resolveCardTaskAttribution({}), '');
+});
+
+test('resolveTaskCardTerminalState distinguishes every backend resolvedReason and handles legacy fallbacks', () => {
+  // Pending card returns null
+  assert.equal(resolveTaskCardTerminalState({ code: 'task_stalled', status: 'pending' }), null);
+  // Non-task card returns null
+  assert.equal(resolveTaskCardTerminalState({ code: 'takeover_progress', status: 'dismissed', resolvedReason: 'resumed' }), null);
+
+  assert.deepEqual(
+    resolveTaskCardTerminalState({ code: 'task_stalled', status: 'dismissed', resolvedReason: 'resumed' }),
+    { reason: 'resumed', key: 'cardTaskStatusResumed', tone: 'confirmed' },
+  );
+  assert.deepEqual(
+    resolveTaskCardTerminalState({ code: 'task_stalled', status: 'dismissed', resolvedReason: 'completed' }),
+    { reason: 'completed', key: 'cardTaskStatusCompleted', tone: 'confirmed' },
+  );
+  assert.deepEqual(
+    resolveTaskCardTerminalState({ code: 'task_stalled', status: 'dismissed', resolvedReason: 'failed' }),
+    { reason: 'failed', key: 'cardTaskStatusFailed', tone: 'failed' },
+  );
+  assert.deepEqual(
+    resolveTaskCardTerminalState({ code: 'task_stalled', status: 'dismissed', resolvedReason: 'auto_aborted' }),
+    { reason: 'auto_aborted', key: 'cardTaskStatusAutoAborted', tone: 'warn' },
+  );
+  assert.deepEqual(
+    resolveTaskCardTerminalState({ code: 'task_stalled', status: 'confirmed', resolvedReason: 'keep_waiting' }),
+    { reason: 'keep_waiting', key: 'cardTaskStatusKeptWaiting', tone: 'confirmed' },
+  );
+  assert.deepEqual(
+    resolveTaskCardTerminalState({ code: 'task_stalled', status: 'confirmed', resolvedReason: 'stop' }),
+    { reason: 'stop', key: 'cardTaskStatusStopped', tone: 'dismissed' },
+  );
+  assert.deepEqual(
+    resolveTaskCardTerminalState({ code: 'task_stalled', status: 'confirmed', resolvedReason: 'redispatch' }),
+    { reason: 'redispatch', key: 'cardTaskStatusRedispatched', tone: 'confirmed' },
+  );
+  assert.deepEqual(
+    resolveTaskCardTerminalState({ code: 'task_recovery_confirm', status: 'confirmed', resolvedReason: 'resume' }),
+    { reason: 'resume', key: 'cardTaskStatusResumed', tone: 'confirmed' },
+  );
+  assert.deepEqual(
+    resolveTaskCardTerminalState({ code: 'task_recovery_offline', status: 'dismissed', resolvedReason: 'cancelled' }),
+    { reason: 'cancelled', key: 'cardStatusDismissed', tone: 'dismissed' },
+  );
+
+  // Legacy cards without resolvedReason fall back to resolvedActionId (including legacy auto_stopped)
+  assert.deepEqual(
+    resolveTaskCardTerminalState({ code: 'task_stalled', status: 'dismissed', resolvedActionId: 'auto_stopped' }),
+    { reason: 'auto_aborted', key: 'cardTaskStatusAutoAborted', tone: 'warn' },
+  );
+  assert.deepEqual(
+    resolveTaskCardTerminalState({ code: 'task_stalled', status: 'dismissed', resolvedActionId: 'resumed' }),
+    { reason: 'resumed', key: 'cardTaskStatusResumed', tone: 'confirmed' },
+  );
+  // Legacy card with only resolvedLabel
+  assert.deepEqual(
+    resolveTaskCardTerminalState({ code: 'task_stalled', status: 'dismissed', resolvedLabel: 'Completed' }),
+    { reason: 'completed', key: 'cardTaskStatusCompleted', tone: 'confirmed' },
+  );
+  // Bare legacy card with no reason/actionId/label degrades cleanly without crashing
+  assert.deepEqual(
+    resolveTaskCardTerminalState({ code: 'task_stalled', status: 'dismissed' }),
+    { reason: '', key: 'cardStatusDismissed', tone: 'dismissed' },
+  );
+  assert.deepEqual(
+    resolveTaskCardTerminalState({ code: 'task_stalled', status: 'confirmed' }),
+    { reason: '', key: 'cardStatusConfirmed', tone: 'confirmed' },
+  );
+});
+
+test('resolveTaskCardTerminalDetail localizes backend summaries, suppresses redundant boilerplate, and preserves custom notes', () => {
+  const tZh = (k, vars) => translate('zh-CN', k, vars);
+  const tEn = (k, vars) => translate('en', k, vars);
+
+  const resumedState = { reason: 'resumed', key: 'cardTaskStatusResumed', tone: 'confirmed' };
+  assert.equal(
+    resolveTaskCardTerminalDetail({ resultSummary: 'Task resumed progress (go test ./...)' }, resumedState, tZh),
+    '已恢复进展（go test ./...）',
+  );
+  assert.equal(
+    resolveTaskCardTerminalDetail({ resultSummary: 'Task resumed progress (go test ./...)' }, resumedState, tEn),
+    'Resumed progress (go test ./...)',
+  );
+  assert.equal(
+    resolveTaskCardTerminalDetail({ resultSummary: 'Task resumed producing progress' }, resumedState, tZh),
+    '任务已恢复新进展',
+  );
+  assert.equal(
+    resolveTaskCardTerminalDetail({ resultSummary: 'Task auto-resumed after restart' }, resumedState, tZh),
+    '重启后已自动恢复',
+  );
+  assert.equal(
+    resolveTaskCardTerminalDetail({ resultSummary: 'Task resumed on follow-up' }, resumedState, tZh),
+    '收到新消息后已恢复执行',
+  );
+
+  const completedState = { reason: 'completed', key: 'cardTaskStatusCompleted', tone: 'confirmed' };
+  assert.equal(resolveTaskCardTerminalDetail({ resultSummary: 'Task completed' }, completedState, tZh), '');
+  assert.equal(resolveTaskCardTerminalDetail({ resultSummary: 'Task turn completed' }, completedState, tZh), '');
+
+  const failedState = { reason: 'failed', key: 'cardTaskStatusFailed', tone: 'failed' };
+  assert.equal(resolveTaskCardTerminalDetail({ resultSummary: 'Task failed: exit status 1' }, failedState, tZh), 'exit status 1');
+  assert.equal(resolveTaskCardTerminalDetail({ resultSummary: 'Task paused due to model quota/rate limit' }, failedState, tZh), '因模型配额或限流已暂停');
+  assert.equal(resolveTaskCardTerminalDetail({ resultSummary: 'Task ended with error' }, failedState, tZh), '');
+
+  const autoAbortState = { reason: 'auto_aborted', key: 'cardTaskStatusAutoAborted', tone: 'warn' };
+  assert.equal(
+    resolveTaskCardTerminalDetail({ resultSummary: 'Auto-stopped after 30m with no progress (last action: run_command)' }, autoAbortState, tZh),
+    '连续 30m 无进展，已自动中止（run_command）',
+  );
+  assert.equal(
+    resolveTaskCardTerminalDetail({ resultSummary: 'Auto-stopped after 30m with no progress' }, autoAbortState, tZh),
+    '连续 30m 无进展，已自动止损中止',
+  );
+
+  const keepWaitingState = { reason: 'keep_waiting', key: 'cardTaskStatusKeptWaiting', tone: 'confirmed' };
+  assert.equal(resolveTaskCardTerminalDetail({ resultSummary: 'Kept waiting' }, keepWaitingState, tZh), '');
+  assert.equal(resolveTaskCardTerminalDetail({ resultSummary: 'Continuing to wait (+45m)' }, keepWaitingState, tZh), '已延长等待 45 分钟');
+  assert.equal(resolveTaskCardTerminalDetail({ resultSummary: 'Continuing to wait: compiling workspace' }, keepWaitingState, tZh), 'compiling workspace');
+
+  const stopState = { reason: 'stop', key: 'cardTaskStatusStopped', tone: 'dismissed' };
+  assert.equal(resolveTaskCardTerminalDetail({ resultSummary: 'Stopped' }, stopState, tZh), '');
+  assert.equal(resolveTaskCardTerminalDetail({ resultSummary: 'Task stopped' }, stopState, tZh), '');
+  assert.equal(
+    resolveTaskCardTerminalDetail({ resultSummary: 'Task stopped (re-dispatch failed)' }, stopState, tZh),
+    'Task stopped (re-dispatch failed)',
+  );
+
+  const redispatchState = { reason: 'redispatch', key: 'cardTaskStatusRedispatched', tone: 'confirmed' };
+  assert.equal(resolveTaskCardTerminalDetail({ resultSummary: 'Re-dispatched (tsk_next_9)' }, redispatchState, tZh), '新任务：tsk_next_9');
+  assert.equal(resolveTaskCardTerminalDetail({ resultSummary: 'Re-dispatched as a new task' }, redispatchState, tZh), '');
+});
+
+test('ActionCard, cards.css, and chatCache wire task terminal rendering, tones, and resolvedReason reconciliation', () => {
+  const actionCardSrc = readFileSync(new URL('../components/ActionCard.tsx', import.meta.url), 'utf8');
+  assert.ok(actionCardSrc.includes('resolveTaskCardTerminalState'), 'ActionCard must resolve task terminal state');
+  assert.ok(actionCardSrc.includes('resolveCardTaskAttribution'), 'ActionCard must render task attribution in terminal row');
+  assert.ok(actionCardSrc.includes('ac-task-terminal'), 'ActionCard must render ac-task-terminal container');
+  assert.ok(actionCardSrc.includes('data-resolve-reason'), 'ActionCard must expose data-resolve-reason attribute');
+
+  const cardsCss = readFileSync(new URL('../styles/features/cards.css', import.meta.url), 'utf8');
+  assert.ok(cardsCss.includes('.ac-dot.failed') && cardsCss.includes('.ac-term-status.failed'), 'cards.css must style failed terminal tone');
+  assert.ok(cardsCss.includes('.ac-dot.warn') && cardsCss.includes('.ac-term-status.warn'), 'cards.css must style warn terminal tone');
+
+  const chatCacheSrc = readFileSync(new URL('./chatCache.ts', import.meta.url), 'utf8');
+  assert.ok(chatCacheSrc.includes('a.card.resolvedReason !== b.card.resolvedReason'), 'chatCache must compare card.resolvedReason');
+  assert.ok(chatCacheSrc.includes('a.card.taskTitle !== b.card.taskTitle'), 'chatCache must compare card.taskTitle');
 });
