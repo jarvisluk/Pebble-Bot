@@ -1,6 +1,8 @@
 import { api, withPeerQuery } from './api.ts';
 import { ownerAuthHeaders, type OwnerAuthRequestOptions } from './ownerAuth.ts';
 import type {
+  VaultBrowserImportRequest,
+  VaultBrowserImportResult,
   VaultCreateItemRequest,
   VaultCreateItemResponse,
   VaultDedupIgnorePayload,
@@ -16,6 +18,7 @@ import type {
   VaultInstallAgentResult,
   VaultItemSummary,
   VaultListResponse,
+  VaultLocalBrowsersStatus,
   VaultOTPRequest,
   VaultOTPResult,
   VaultPreWriteCheckResult,
@@ -103,6 +106,23 @@ export async function revealVaultItem(id: string): Promise<VaultRevealedItem> {
 
 export async function importVaultItems(body: VaultImportRequest): Promise<VaultImportResult> {
   return api<VaultImportResult>('/api/vault/import', { method: 'POST', body });
+}
+
+export async function fetchVaultImportBrowsers(peerId?: string): Promise<VaultLocalBrowsersStatus> {
+  return api<VaultLocalBrowsersStatus>(withPeerQuery('/api/vault/import/browsers', peerId));
+}
+
+export async function importVaultFromBrowser(
+  body: VaultBrowserImportRequest,
+  peerId?: string,
+  opts: OwnerAuthRequestOptions = {},
+): Promise<VaultBrowserImportResult> {
+  return api<VaultBrowserImportResult>(withPeerQuery('/api/vault/import/browser', peerId), {
+    method: 'POST',
+    body,
+    headers: ownerAuthHeaders(opts.ownerPin),
+    signal: opts.signal,
+  });
 }
 
 export async function exportVaultItems(

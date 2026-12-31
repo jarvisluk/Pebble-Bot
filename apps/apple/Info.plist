@@ -46,6 +46,7 @@
 	<key>NSUserActivityTypes</key>
 	<array>
 		<string>INSendMessageIntent</string>
+		<string>ASCredentialExchangeActivity</string>
 	</array>
 	<key>CFBundleURLTypes</key>
 	<array>

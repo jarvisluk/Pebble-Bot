@@ -111,6 +111,21 @@ internal suspend fun PebbleStore.importVaultItemsImpl(req: VaultImportRequest): 
     return res
 }
 
+internal suspend fun PebbleStore.fetchVaultImportBrowsersImpl(peerId: String? = null): VaultLocalBrowsersStatus =
+    api.fetchVaultImportBrowsers(peerId)
+
+internal suspend fun PebbleStore.importVaultFromBrowserImpl(
+    req: VaultBrowserImportRequest,
+    peerId: String? = null,
+    ownerAuthHeaders: Map<String, String> = emptyMap(),
+): VaultBrowserImportResult {
+    val res = api.importVaultFromBrowser(req, peerId = peerId, ownerAuthHeaders = ownerAuthHeaders)
+    if (req.dryRun != true) {
+        runCatching { refreshVault(quiet = true) }
+    }
+    return res
+}
+
 internal suspend fun PebbleStore.exportVaultItemsImpl(
     req: VaultExportRequest,
     ownerAuthHeaders: Map<String, String> = emptyMap(),

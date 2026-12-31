@@ -269,6 +269,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
     @MainActor var onReopenWindow: (() -> Void)?
     @MainActor var onDidFinishLaunchingMain: (() -> Void)?
     @MainActor var onOpenURLs: (([URL]) -> Void)?
+    @MainActor var onContinueUserActivity: ((NSUserActivity) -> Bool)?
     @MainActor var onWillTerminateMain: (() -> Void)?
     @MainActor private var didFinishLaunching = false
     @MainActor private var sigtermSource: DispatchSourceSignal?
@@ -327,6 +328,11 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
     func application(_ application: NSApplication, open urls: [URL]) {
         MainActor.assumeIsolated {
             onOpenURLs?(urls)
+        }
+    }
+    func application(_ application: NSApplication, continue userActivity: NSUserActivity, restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void) -> Bool {
+        MainActor.assumeIsolated {
+            onContinueUserActivity?(userActivity) ?? false
         }
     }
     func applicationDidBecomeActive(_ notification: Notification) {

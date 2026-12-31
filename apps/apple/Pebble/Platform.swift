@@ -230,6 +230,21 @@ func openExternalURL(_ url: URL) {
     NSWorkspace.shared.open(url)
     #endif
 }
+@MainActor
+func openApplePasswordsApp() {
+    #if os(iOS)
+    if let url = URL(string: "passwords://") {
+        UIApplication.shared.open(url)
+    }
+    #elseif os(macOS)
+    let appURL = URL(fileURLWithPath: "/System/Applications/Passwords.app")
+    if FileManager.default.fileExists(atPath: appURL.path) {
+        NSWorkspace.shared.openApplication(at: appURL, configuration: NSWorkspace.OpenConfiguration())
+    } else if let url = URL(string: "passwords://") {
+        NSWorkspace.shared.open(url)
+    }
+    #endif
+}
 #if os(iOS)
 @MainActor
 private final class InAppSafariAuthPresenter: NSObject, SFSafariViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
@@ -2762,6 +2777,7 @@ extension Notification.Name {
     static let hubFocusSearch = Notification.Name("pebble.focusSearch")
     static let hubFocusChatSearch = Notification.Name("pebble.focusChatSearch")
     static let hubOpenSettings = Notification.Name("pebble.openSettings")
+    static let hubOpenVaultImport = Notification.Name("pebble.openVaultImport")
     static let hubNewBot = Notification.Name("pebble.newBot")
     static let hubOpenDesktop = Notification.Name("pebble.openDesktop")
     static let hubOpenUnboxPermissions = Notification.Name("pebble.openUnboxPermissions")
