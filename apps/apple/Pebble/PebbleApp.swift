@@ -1901,34 +1901,7 @@ struct RootView: View {
         }.onChange(of: router.selected) { _, id in
             if id == nil { router.detailOpen = false }
         }.onChange(of: compact) { wasCompact, nowCompact in
-            router.cancelCompactPopCleanup()
-            if let reconciledSection = CompactTransitionPolicy.reconcileBotInfoCompactSection(
-                wasCompact: wasCompact,
-                isCompact: nowCompact,
-                activeBotInfoId: router.botInfoBotId,
-                currentSection: router.botInfoSection,
-                currentCompactSection: router.botInfoCompactSection
-            ), router.botInfoCompactSection != reconciledSection {
-                router.botInfoCompactSection = reconciledSection
-            }
-            if let reconciledTab = CompactTransitionPolicy.reconcileSettingsTab(
-                wasCompact: wasCompact,
-                isCompact: nowCompact,
-                inSettings: router.inSettings,
-                currentTab: router.settingsTab,
-                defaultTab: .local
-            ), router.settingsTab != reconciledTab {
-                router.settingsTab = reconciledTab
-            }
-            if CompactTransitionPolicy.shouldKeepDetailColumnOnFold(
-                wasCompact: wasCompact,
-                isCompact: nowCompact,
-                selectedBotId: router.selected,
-                inSettings: router.inSettings,
-                botInfoBotId: router.botInfoBotId
-            ), router.preferredColumn != .detail {
-                router.preferredColumn = .detail
-            }
+            handleCompactTransition(wasCompact: wasCompact, nowCompact: nowCompact)
         }.onChange(of: router.preferredColumn) { _, col in
             if compact && col == .sidebar { router.scheduleCompactPopCleanup() } else if col == .detail { router.cancelCompactPopCleanup() }
         }.lanJoinApprovalAlert()
@@ -1977,58 +1950,10 @@ struct RootView: View {
         }.onChange(of: router.desktop != nil) { _, covering in
             hub.setMainChatOccludedByStage(covering)
         }.onChange(of: phase) { _, new in
-            let mapped: AppLifecyclePhase = switch new {
-            case .active: .active
-            case .inactive: .inactive
-            case .background: .background
-            @unknown default: .inactive
-            }
-            let shouldResume = resumeTracker.record(phase: mapped)
-            hub.setAppActive(new == .active)
-            if new == .background {
-                ClientDiagnosticsLogger.shared.markCleanBackground()
-                if StreamTelemetryProbe.shared.isEnabled { StreamTelemetryProbe.shared.flush() }
-                hub.trimMemoryForBackground(aggressive: true)
-            } else if new == .active {
-                ClientDiagnosticsLogger.shared.markActive()
-                let streamNeedsRecovery = hub.connState == .connected && (!hub.online || hub.stream.isStale(threshold: 30))
-                if (shouldResume || streamNeedsRecovery) && !resumingFromBackground {
-                    resumingFromBackground = true
-                    Task {
-                        defer { resumingFromBackground = false }
-                        await hub.resume()
-                        #if os(iOS)
-                        drainPendingIntentInterruptIfConnected()
-                        #endif
-                    }
-                } else {
-                    #if os(iOS)
-                    drainPendingIntentInterruptIfConnected()
-                    #endif
-                }
-            }
+            handleScenePhaseChange(new)
         }
         .onAppear {
-            if StreamTelemetryProbe.shared.isEnabled {
-                StreamTelemetryProbe.shared.startDisplaySampling()
-            }
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(250))
-                ClientDiagnosticsLogger.shared.startSession()
-            }
-            router.onPrewarmDesktop = { [weak hub] target in hub?.prewarmDesktopSession(target: target) }
-            #if os(iOS)
-            hub.setAppActive(phase == .active)
-            PendingInterruptDarwinObserver.shared.start()
-            PushManager.shared.onDeepLink = { url in _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact, regressionConfig: regressionConfig) }
-            drainPendingIntentInterruptIfConnected()
-            #else
-            hub.setAppActive(NSApp.isActive)
-            #endif
-            hub.setMainChatOccludedByStage(router.desktop != nil)
-            applyPendingDeepLinkIfReady(compact: compact)
-            if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
-            if !showGate { router.restoreLastSelectedBotIfNeeded(bots: hub.bots, compact: compact) }
+            handleRootAppear(compact: compact)
         }
         #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
@@ -2088,6 +2013,90 @@ struct RootView: View {
                 palette: palette
             )
         }
+    }
+    private func handleCompactTransition(wasCompact: Bool, nowCompact: Bool) {
+        router.cancelCompactPopCleanup()
+        if let reconciledSection = CompactTransitionPolicy.reconcileBotInfoCompactSection(
+            wasCompact: wasCompact,
+            isCompact: nowCompact,
+            activeBotInfoId: router.botInfoBotId,
+            currentSection: router.botInfoSection,
+            currentCompactSection: router.botInfoCompactSection
+        ), router.botInfoCompactSection != reconciledSection {
+            router.botInfoCompactSection = reconciledSection
+        }
+        if let reconciledTab = CompactTransitionPolicy.reconcileSettingsTab(
+            wasCompact: wasCompact,
+            isCompact: nowCompact,
+            inSettings: router.inSettings,
+            currentTab: router.settingsTab,
+            defaultTab: .local
+        ), router.settingsTab != reconciledTab {
+            router.settingsTab = reconciledTab
+        }
+        if CompactTransitionPolicy.shouldKeepDetailColumnOnFold(
+            wasCompact: wasCompact,
+            isCompact: nowCompact,
+            selectedBotId: router.selected,
+            inSettings: router.inSettings,
+            botInfoBotId: router.botInfoBotId
+        ), router.preferredColumn != .detail {
+            router.preferredColumn = .detail
+        }
+    }
+    private func handleScenePhaseChange(_ new: ScenePhase) {
+        let mapped: AppLifecyclePhase = switch new {
+        case .active: .active
+        case .inactive: .inactive
+        case .background: .background
+        @unknown default: .inactive
+        }
+        let shouldResume = resumeTracker.record(phase: mapped)
+        hub.setAppActive(new == .active)
+        if new == .background {
+            ClientDiagnosticsLogger.shared.markCleanBackground()
+            if StreamTelemetryProbe.shared.isEnabled { StreamTelemetryProbe.shared.flush() }
+            hub.trimMemoryForBackground(aggressive: true)
+        } else if new == .active {
+            ClientDiagnosticsLogger.shared.markActive()
+            let streamNeedsRecovery = hub.connState == .connected && (!hub.online || hub.stream.isStale(threshold: 30))
+            if (shouldResume || streamNeedsRecovery) && !resumingFromBackground {
+                resumingFromBackground = true
+                Task {
+                    defer { resumingFromBackground = false }
+                    await hub.resume()
+                    #if os(iOS)
+                    drainPendingIntentInterruptIfConnected()
+                    #endif
+                }
+            } else {
+                #if os(iOS)
+                drainPendingIntentInterruptIfConnected()
+                #endif
+            }
+        }
+    }
+    private func handleRootAppear(compact: Bool) {
+        if StreamTelemetryProbe.shared.isEnabled {
+            StreamTelemetryProbe.shared.startDisplaySampling()
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            ClientDiagnosticsLogger.shared.startSession()
+        }
+        router.onPrewarmDesktop = { [weak hub] target in hub?.prewarmDesktopSession(target: target) }
+        #if os(iOS)
+        hub.setAppActive(phase == .active)
+        PendingInterruptDarwinObserver.shared.start()
+        PushManager.shared.onDeepLink = { url in _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact, regressionConfig: regressionConfig) }
+        drainPendingIntentInterruptIfConnected()
+        #else
+        hub.setAppActive(NSApp.isActive)
+        #endif
+        hub.setMainChatOccludedByStage(router.desktop != nil)
+        applyPendingDeepLinkIfReady(compact: compact)
+        if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
+        if !showGate { router.restoreLastSelectedBotIfNeeded(bots: hub.bots, compact: compact) }
     }
     #if os(iOS)
     private func handleIOSRegressionCommand(_ cmd: RegressionCommandPayload, compact: Bool) async -> Bool {
@@ -2465,33 +2474,10 @@ private struct RootWideWorkspaceView: View {
             if id == nil && router.detailOpen { router.detailOpen = false }
         }
         .onChange(of: inspectorPresented.wrappedValue) { _, open in
-            if open {
-                if inspectorMode == .columnAutoCollapseSidebar && columnVisibility != .detailOnly {
-                    columnVisibilityBeforeInspector = columnVisibility
-                    columnVisibility = .detailOnly
-                }
-            } else if let prev = columnVisibilityBeforeInspector {
-                columnVisibilityBeforeInspector = nil
-                if !router.inSettings && activeBotInfoId == nil {
-                    columnVisibility = prev
-                }
-            }
+            handleInspectorPresentedChanged(open, inspectorMode: inspectorMode, activeBotInfoId: activeBotInfoId)
         }
         .onChange(of: inspectorMode) { _, nextMode in
-            guard inspectorPresented.wrappedValue else { return }
-            if nextMode == .columnAutoCollapseSidebar {
-                if columnVisibility != .detailOnly {
-                    columnVisibilityBeforeInspector = columnVisibility
-                    columnVisibility = .detailOnly
-                }
-            } else if nextMode == .columnKeepSidebar || nextMode == .sheet {
-                if let prev = columnVisibilityBeforeInspector {
-                    columnVisibilityBeforeInspector = nil
-                    if !router.inSettings && activeBotInfoId == nil {
-                        columnVisibility = prev
-                    }
-                }
-            }
+            handleInspectorModeChanged(nextMode, activeBotInfoId: activeBotInfoId)
         }
         .onChange(of: columnVisibility) { _, nextVisibility in
             if nextVisibility != .detailOnly && inspectorMode == .columnAutoCollapseSidebar && inspectorPresented.wrappedValue {
@@ -2500,88 +2486,16 @@ private struct RootWideWorkspaceView: View {
             }
         }
         .onChange(of: activeBotInfoId != nil) { _, showingBotInfo in
-            if showingBotInfo {
-                if AdaptiveWidthLayoutPolicy.shouldAutoCollapseMainSidebarForBotInfo(compact: compact, containerWidth: workspaceWidth),
-                   columnVisibility != .detailOnly {
-                    columnVisibilityBeforeBotInfo = columnVisibility
-                    columnVisibility = .detailOnly
-                }
-            } else if let prev = columnVisibilityBeforeBotInfo {
-                columnVisibilityBeforeBotInfo = nil
-                columnVisibility = prev
-            }
+            handleBotInfoVisibilityChanged(showingBotInfo)
         }
         .onChange(of: workspaceWidth) { _, nextWidth in
-            if activeBotInfoId != nil {
-                if AdaptiveWidthLayoutPolicy.shouldAutoCollapseMainSidebarForBotInfo(compact: compact, containerWidth: nextWidth) {
-                    if columnVisibility != .detailOnly {
-                        if columnVisibilityBeforeBotInfo == nil {
-                            columnVisibilityBeforeBotInfo = columnVisibility
-                        }
-                        columnVisibility = .detailOnly
-                    }
-                } else if let prev = columnVisibilityBeforeBotInfo {
-                    columnVisibilityBeforeBotInfo = nil
-                    columnVisibility = prev
-                }
-            } else if router.inSettings {
-                switch AdaptiveWidthLayoutPolicy.settingsSidebarTransition(
-                    compact: compact,
-                    containerWidth: nextWidth,
-                    hasSpecificTab: router.settingsTab != nil,
-                    currentIsDetailOnly: columnVisibility == .detailOnly
-                ) {
-                case .collapseToDetailOnly:
-                    if columnVisibilityBeforeSettings == nil {
-                        columnVisibilityBeforeSettings = columnVisibility
-                    }
-                    columnVisibility = .detailOnly
-                case .expandToAll:
-                    if columnVisibilityBeforeSettings != nil {
-                        columnVisibilityBeforeSettings = nil
-                        columnVisibility = .all
-                    }
-                case .unchanged:
-                    break
-                }
-            }
+            handleWorkspaceWidthChanged(nextWidth, activeBotInfoId: activeBotInfoId)
         }
         .onChange(of: router.inSettings) { _, inSettings in
-            if inSettings {
-                guard activeBotInfoId == nil else { return }
-                switch AdaptiveWidthLayoutPolicy.settingsSidebarTransition(
-                    compact: compact,
-                    containerWidth: workspaceWidth,
-                    hasSpecificTab: router.settingsTab != nil,
-                    currentIsDetailOnly: columnVisibility == .detailOnly
-                ) {
-                case .expandToAll:
-                    columnVisibilityBeforeSettings = columnVisibility
-                    columnVisibility = .all
-                case .collapseToDetailOnly:
-                    columnVisibilityBeforeSettings = columnVisibility
-                    columnVisibility = .detailOnly
-                case .unchanged:
-                    columnVisibilityBeforeSettings = nil
-                }
-            } else if let prev = columnVisibilityBeforeSettings {
-                columnVisibilityBeforeSettings = nil
-                columnVisibility = prev
-            }
+            handleSettingsVisibilityChanged(inSettings, activeBotInfoId: activeBotInfoId)
         }
         .onChange(of: router.settingsTab) { _, nextTab in
-            guard router.inSettings, activeBotInfoId == nil, nextTab != nil else { return }
-            if AdaptiveWidthLayoutPolicy.settingsSidebarTransition(
-                compact: compact,
-                containerWidth: workspaceWidth,
-                hasSpecificTab: true,
-                currentIsDetailOnly: columnVisibility == .detailOnly
-            ) == .collapseToDetailOnly {
-                if columnVisibilityBeforeSettings == nil {
-                    columnVisibilityBeforeSettings = columnVisibility
-                }
-                columnVisibility = .detailOnly
-            }
+            handleSettingsTabChanged(nextTab, activeBotInfoId: activeBotInfoId)
         }
         .macRestoreWindowToolbar()
         .hubOnMacEscape(active: canEscapeCloseSettings) {
@@ -2590,6 +2504,125 @@ private struct RootWideWorkspaceView: View {
             } else {
                 router.requestExitSettings()
             }
+        }
+    }
+
+    private func handleInspectorPresentedChanged(_ open: Bool, inspectorMode: MainInspectorPresentation, activeBotInfoId: String?) {
+        if open {
+            if inspectorMode == .columnAutoCollapseSidebar && columnVisibility != .detailOnly {
+                columnVisibilityBeforeInspector = columnVisibility
+                columnVisibility = .detailOnly
+            }
+        } else if let prev = columnVisibilityBeforeInspector {
+            columnVisibilityBeforeInspector = nil
+            if !router.inSettings && activeBotInfoId == nil {
+                columnVisibility = prev
+            }
+        }
+    }
+
+    private func handleInspectorModeChanged(_ nextMode: MainInspectorPresentation, activeBotInfoId: String?) {
+        guard inspectorPresented.wrappedValue else { return }
+        if nextMode == .columnAutoCollapseSidebar {
+            if columnVisibility != .detailOnly {
+                columnVisibilityBeforeInspector = columnVisibility
+                columnVisibility = .detailOnly
+            }
+        } else if nextMode == .columnKeepSidebar || nextMode == .sheet {
+            if let prev = columnVisibilityBeforeInspector {
+                columnVisibilityBeforeInspector = nil
+                if !router.inSettings && activeBotInfoId == nil {
+                    columnVisibility = prev
+                }
+            }
+        }
+    }
+
+    private func handleBotInfoVisibilityChanged(_ showingBotInfo: Bool) {
+        if showingBotInfo {
+            if AdaptiveWidthLayoutPolicy.shouldAutoCollapseMainSidebarForBotInfo(compact: compact, containerWidth: workspaceWidth),
+               columnVisibility != .detailOnly {
+                columnVisibilityBeforeBotInfo = columnVisibility
+                columnVisibility = .detailOnly
+            }
+        } else if let prev = columnVisibilityBeforeBotInfo {
+            columnVisibilityBeforeBotInfo = nil
+            columnVisibility = prev
+        }
+    }
+
+    private func handleWorkspaceWidthChanged(_ nextWidth: CGFloat, activeBotInfoId: String?) {
+        if activeBotInfoId != nil {
+            if AdaptiveWidthLayoutPolicy.shouldAutoCollapseMainSidebarForBotInfo(compact: compact, containerWidth: nextWidth) {
+                if columnVisibility != .detailOnly {
+                    if columnVisibilityBeforeBotInfo == nil {
+                        columnVisibilityBeforeBotInfo = columnVisibility
+                    }
+                    columnVisibility = .detailOnly
+                }
+            } else if let prev = columnVisibilityBeforeBotInfo {
+                columnVisibilityBeforeBotInfo = nil
+                columnVisibility = prev
+            }
+        } else if router.inSettings {
+            switch AdaptiveWidthLayoutPolicy.settingsSidebarTransition(
+                compact: compact,
+                containerWidth: nextWidth,
+                hasSpecificTab: router.settingsTab != nil,
+                currentIsDetailOnly: columnVisibility == .detailOnly
+            ) {
+            case .collapseToDetailOnly:
+                if columnVisibilityBeforeSettings == nil {
+                    columnVisibilityBeforeSettings = columnVisibility
+                }
+                columnVisibility = .detailOnly
+            case .expandToAll:
+                if columnVisibilityBeforeSettings != nil {
+                    columnVisibilityBeforeSettings = nil
+                    columnVisibility = .all
+                }
+            case .unchanged:
+                break
+            }
+        }
+    }
+
+    private func handleSettingsVisibilityChanged(_ inSettings: Bool, activeBotInfoId: String?) {
+        if inSettings {
+            guard activeBotInfoId == nil else { return }
+            switch AdaptiveWidthLayoutPolicy.settingsSidebarTransition(
+                compact: compact,
+                containerWidth: workspaceWidth,
+                hasSpecificTab: router.settingsTab != nil,
+                currentIsDetailOnly: columnVisibility == .detailOnly
+            ) {
+            case .expandToAll:
+                columnVisibilityBeforeSettings = columnVisibility
+                columnVisibility = .all
+            case .collapseToDetailOnly:
+                columnVisibilityBeforeSettings = columnVisibility
+                columnVisibility = .detailOnly
+            case .unchanged:
+                columnVisibilityBeforeSettings = nil
+            }
+        } else if let prev = columnVisibilityBeforeSettings {
+            columnVisibilityBeforeSettings = nil
+            columnVisibility = prev
+        }
+    }
+
+    private func handleSettingsTabChanged(_ nextTab: SettingsTab?, activeBotInfoId: String?) {
+        guard router.inSettings, activeBotInfoId == nil, nextTab != nil else { return }
+        if AdaptiveWidthLayoutPolicy.settingsSidebarTransition(
+            compact: compact,
+            containerWidth: workspaceWidth,
+            hasSpecificTab: true,
+            currentIsDetailOnly: columnVisibility == .detailOnly
+        ) == .collapseToDetailOnly {
+            if columnVisibilityBeforeSettings == nil {
+                columnVisibilityBeforeSettings = columnVisibility
+            }
+            columnVisibility = .detailOnly
         }
     }
 }

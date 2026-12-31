@@ -328,7 +328,11 @@ struct BotInfoSheet: View {
         let showTopSectionBar = !compact && !showInnerRail
         let sectionContent = Group {
             if currentSection == .instructions {
-                instructionsEditorView
+                BotInfoInstructionsEditorView(
+                    err: err,
+                    loading: loading && detail == nil,
+                    text: editInstBinding
+                )
             } else {
                 Form {
                     if !err.isEmpty {
@@ -371,7 +375,7 @@ struct BotInfoSheet: View {
             }
             .hubSafeAreaBar(isPresented: showTopSectionBar, edge: .top, fadeColor: p.page) {
                 if showTopSectionBar {
-                    compactSectionBar(currentSection: currentSection)
+                    BotInfoCompactSectionBar(currentSection: currentSection)
                 }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in
@@ -462,54 +466,6 @@ struct BotInfoSheet: View {
     }
 
     @ViewBuilder
-    private func compactSectionBar(currentSection: BotInfoSection) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(BotInfoSection.allCases) { section in
-                        let selected = currentSection == section
-                        if selected {
-                            Button {
-                                router.botInfoSection = section
-                            } label: {
-                                Label(hub.t(section.titleKey), systemImage: section.icon)
-                                    .font(AppFont.font(.secondary, weight: .semibold))
-                                    .lineLimit(1)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(p.accent)
-                            .hubProminentForeground()
-                            .controlSize(platformControlSize)
-                            .id(section)
-                            .accessibilityAddTraits(.isSelected)
-                            .accessibilityIdentifier("botInfo.topNav.\(section.rawValue)")
-                        } else {
-                            Button {
-                                router.botInfoSection = section
-                            } label: {
-                                Label(hub.t(section.titleKey), systemImage: section.icon)
-                                    .font(AppFont.font(.secondary, weight: .regular))
-                                    .lineLimit(1)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(platformControlSize)
-                            .id(section)
-                            .accessibilityIdentifier("botInfo.topNav.\(section.rawValue)")
-                        }
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-            }
-            .onChange(of: currentSection) { _, next in
-                withAnimation(.easeOut(duration: 0.16)) {
-                    proxy.scrollTo(next, anchor: .center)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
     private func overviewSections(accent: Color) -> some View {
         Section(hub.t("botSecIdentity")) {
             HStack(spacing: 14) {
@@ -571,68 +527,6 @@ struct BotInfoSheet: View {
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
         }
-    }
-
-    @ViewBuilder
-    private var instructionsEditorView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !err.isEmpty {
-                StatusText(text: err)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(p.formCard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            }
-            HStack(spacing: 8) {
-                Text(hub.t("botSecInstructions"))
-                    .font(AppFont.sectionHeader)
-                    .foregroundStyle(p.mute)
-                Spacer(minLength: 8)
-                if !(loading && detail == nil) {
-                    let lines = editInst.isEmpty ? 0 : editInst.utf8.reduce(1) { $0 + ($1 == 0x0A ? 1 : 0) }
-                    Text("\(lines) L · \(editInst.count)")
-                        .font(AppFont.font(.caption, design: .monospaced))
-                        .foregroundStyle(p.mute)
-                }
-            }
-            .padding(.horizontal, 4)
-
-            if loading && detail == nil {
-                VStack {
-                    Spacer()
-                    ProgressView().controlSize(platformProgressControlSize)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ZStack(alignment: .topLeading) {
-                    TextEditor(text: editInstBinding)
-                        .font(AppFont.font(.secondary, design: .monospaced))
-                        .foregroundStyle(p.text)
-                        .scrollContentBackground(.hidden)
-                        .scrollIndicators(.visible)
-                        .padding(12)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if editInst.isEmpty {
-                        Text(hub.t("agentsPh"))
-                            .font(AppFont.font(.secondary, design: .monospaced))
-                            .foregroundStyle(p.mute)
-                            .padding(.horizontal, 17)
-                            .padding(.vertical, 20)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(p.formCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 16)
-        .frame(maxWidth: 840, maxHeight: .infinity, alignment: .topLeading)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(p.page.ignoresSafeArea())
-        .hubKeyboardDoneToolbar()
     }
 
     @ViewBuilder
@@ -1084,5 +978,128 @@ struct BotInfoSheet: View {
             }
             saving = false
         }
+    }
+}
+
+private struct BotInfoCompactSectionBar: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
+    @Environment(\.palette) private var p
+    let currentSection: BotInfoSection
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(BotInfoSection.allCases) { section in
+                        let selected = currentSection == section
+                        if selected {
+                            Button {
+                                router.botInfoSection = section
+                            } label: {
+                                Label(hub.t(section.titleKey), systemImage: section.icon)
+                                    .font(AppFont.font(.secondary, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(p.accent)
+                            .hubProminentForeground()
+                            .controlSize(platformControlSize)
+                            .id(section)
+                            .accessibilityAddTraits(.isSelected)
+                            .accessibilityIdentifier("botInfo.topNav.\(section.rawValue)")
+                        } else {
+                            Button {
+                                router.botInfoSection = section
+                            } label: {
+                                Label(hub.t(section.titleKey), systemImage: section.icon)
+                                    .font(AppFont.font(.secondary, weight: .regular))
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(platformControlSize)
+                            .id(section)
+                            .accessibilityIdentifier("botInfo.topNav.\(section.rawValue)")
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
+            .onChange(of: currentSection) { _, next in
+                withAnimation(.easeOut(duration: 0.16)) {
+                    proxy.scrollTo(next, anchor: .center)
+                }
+            }
+        }
+    }
+}
+
+private struct BotInfoInstructionsEditorView: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    let err: String
+    let loading: Bool
+    @Binding var text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !err.isEmpty {
+                StatusText(text: err)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.formCard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            HStack(spacing: 8) {
+                Text(hub.t("botSecInstructions"))
+                    .font(AppFont.sectionHeader)
+                    .foregroundStyle(p.mute)
+                Spacer(minLength: 8)
+                if !loading {
+                    let lines = text.isEmpty ? 0 : text.utf8.reduce(1) { $0 + ($1 == 0x0A ? 1 : 0) }
+                    Text("\(lines) L · \(text.count)")
+                        .font(AppFont.font(.caption, design: .monospaced))
+                        .foregroundStyle(p.mute)
+                }
+            }
+            .padding(.horizontal, 4)
+
+            if loading {
+                VStack {
+                    Spacer()
+                    ProgressView().controlSize(platformProgressControlSize)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $text)
+                        .font(AppFont.font(.secondary, design: .monospaced))
+                        .foregroundStyle(p.text)
+                        .scrollContentBackground(.hidden)
+                        .scrollIndicators(.visible)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if text.isEmpty {
+                        Text(hub.t("agentsPh"))
+                            .font(AppFont.font(.secondary, design: .monospaced))
+                            .foregroundStyle(p.mute)
+                            .padding(.horizontal, 17)
+                            .padding(.vertical, 20)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(p.formCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 16)
+        .frame(maxWidth: 840, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(p.page.ignoresSafeArea())
+        .hubKeyboardDoneToolbar()
     }
 }
