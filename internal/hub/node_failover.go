@@ -198,6 +198,11 @@ func (h *Hub) pauseTaskForOfflineHostFenced(tk state.BotTask, hostID, hostName s
 	fresh.CurrentAction = "host_offline"
 	fresh.RecoveryState = state.TaskRecoveryDeviceOffline
 	fresh.RecoverySummary = summary
+	reasonParams := map[string]string{"host": displayHost}
+	if br := strings.TrimSpace(fresh.WorktreeBranch); br != "" {
+		reasonParams["branch"] = br
+	}
+	fresh.StatusReason = state.NewLocalizedNotice(state.TaskReasonHostOffline, reasonParams)
 	fresh.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
 	if dispatchSeq > 0 {
 		updated, uErr := h.store.UpdateBotTaskFenced(fresh, dispatchSeq)
@@ -228,6 +233,8 @@ func (h *Hub) pauseTaskForOfflineHostFenced(tk state.BotTask, hostID, hostName s
 	_, _ = h.store.AppendBotTaskEvent(fresh.ID, fresh.BotID, state.TaskEventStatus, map[string]any{
 		"status":          state.TaskStatusPausedOffline,
 		"recoveryState":   state.TaskRecoveryDeviceOffline,
+		"reasonCode":      state.TaskReasonHostOffline,
+		"reasonParams":    reasonParams,
 		"offlineHost":     hostID,
 		"offlineHostName": displayHost,
 		"error":           errMsg,
@@ -274,7 +281,9 @@ func (h *Hub) pauseDownstreamTasksForOfflineUpstream(upstream state.BotTask, hos
 		dep.Status = state.TaskStatusWaiting
 		dep.CurrentAction = "waiting_dep_offline"
 		dep.RecoveryState = state.TaskRecoveryDeviceOffline
-		dep.RecoverySummary = fmt.Sprintf("Paused waiting on offline-interrupted upstream %s (%s on %s); awaiting main bot decision", upLabel, upstream.ID, cmp.Or(strings.TrimSpace(hostName), "offline host"))
+		depHost := cmp.Or(strings.TrimSpace(hostName), "offline host")
+		dep.RecoverySummary = fmt.Sprintf("Paused waiting on offline-interrupted upstream %s (%s on %s); awaiting main bot decision", upLabel, upstream.ID, depHost)
+		dep.StatusReason = state.NewLocalizedNotice(state.TaskReasonWaitingDepOffline, map[string]string{"upstream": upLabel, "taskId": upstream.ID, "host": strings.TrimSpace(hostName)})
 		dep.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
 		if uErr := h.store.UpdateBotTask(dep); uErr != nil {
 			continue

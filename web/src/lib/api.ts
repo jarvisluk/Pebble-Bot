@@ -261,9 +261,25 @@ export function formatConnectionError(err: unknown, t: (key: string, vars?: Reco
   }
   return t('netTunnelUnavailable');
 }
+import { apiErrorCodeToI18nKey } from './localizedNotice.ts';
+import type { LocalizedNotice } from '../types';
+
+export function formatAPIError(err: unknown, t: (key: string, vars?: Record<string, string | number>) => string, fallbackKey = 'opFailed'): string {
+  if (err instanceof APIError && err.code) {
+    const codeKey = apiErrorCodeToI18nKey(err.code);
+    if (codeKey) return t(codeKey);
+  }
+  const connKey = classifyConnectionErrorKey(err);
+  if (connKey) return t(connKey);
+  if (err instanceof Error && err.message && err.message !== 'unauthorized') {
+    return err.message;
+  }
+  return t(fallbackKey);
+}
 export function formatSendError(err: unknown, t: (key: string, vars?: Record<string, string | number>) => string): string {
-  if (err instanceof APIError && err.code === ERR_CODE_MESSAGE_TOO_LARGE) {
-    return t('messageTooLarge');
+  if (err instanceof APIError && err.code) {
+    const codeKey = apiErrorCodeToI18nKey(err.code);
+    if (codeKey) return t(codeKey);
   }
   const connKey = classifyConnectionErrorKey(err);
   if (connKey) {
@@ -1087,6 +1103,7 @@ export interface SendBotMessageResponse {
   async?: boolean;
   accepted?: boolean;
   text?: string;
+  notice?: LocalizedNotice;
   messageId?: string;
   clientMsgId?: string;
   appliedMode?: string;

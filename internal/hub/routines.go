@@ -336,7 +336,11 @@ func (h *Hub) AppendRoutineErrorWithTask(botID, routineName, errText, taskID str
 	if tid := strings.TrimSpace(taskID); tid != "" {
 		stage = &state.StageRef{Kind: "task", Title: name, TaskID: tid}
 	}
-	return h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "system", From: "error", Text: text, Stage: stage})
+	var notice *state.LocalizedNotice
+	if name != "" {
+		notice = state.NewLocalizedNotice(state.NoticeRoutineFailed, map[string]string{"name": name, "detail": detail})
+	}
+	return h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "system", From: "error", Text: text, Notice: notice, Stage: stage})
 }
 func (h *Hub) AppendRoutineNoticeWithTask(botID, routineName, noticeText, taskID string) state.ChatMessage {
 	var sessID string

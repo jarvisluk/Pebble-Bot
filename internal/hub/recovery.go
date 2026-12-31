@@ -356,6 +356,7 @@ func (h *Hub) pauseTaskOnClusterRestart(task state.BotTask, tools []string, part
 	task.CurrentAction = "host_offline"
 	task.RecoveryState = state.TaskRecoveryDeviceOffline
 	task.RecoverySummary = summary
+	task.StatusReason = state.NewLocalizedNotice(state.TaskReasonClusterRestartReconcile, nil)
 	task.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
 	if err := h.store.UpdateBotTask(task); err != nil {
 		return task, false
@@ -364,6 +365,7 @@ func (h *Hub) pauseTaskOnClusterRestart(task state.BotTask, tools []string, part
 		"status":        state.TaskStatusPausedOffline,
 		"recoveryState": state.TaskRecoveryDeviceOffline,
 		"reason":        "cluster_restart_reconcile",
+		"reasonCode":    state.TaskReasonClusterRestartReconcile,
 	})
 	return task, true
 }
@@ -422,7 +424,7 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 			}
 			if h.disableAutoRecovery || tooOld || row.RecoveryCount >= maxAutoRecoveries {
 				if _ = h.store.DeleteInFlightRun(row.RunID); row.OwnerKind == state.InFlightOwnerBot {
-					h.appendMessage(state.ChatMessage{BotID: row.BotID, SessionID: row.SessionID, Turn: row.TurnNum, Tools: row.Tools, Role: "system", From: "error", Text: "Execution failed: interrupted by hub shutdown"})
+					h.appendMessage(state.ChatMessage{BotID: row.BotID, SessionID: row.SessionID, Turn: row.TurnNum, Tools: row.Tools, Role: "system", From: "error", Text: "Execution failed: interrupted by hub shutdown", Notice: state.NewLocalizedNotice(state.NoticeExecutionInterruptedShutdown, nil)})
 					settledBots = append(settledBots, row)
 				}
 				continue

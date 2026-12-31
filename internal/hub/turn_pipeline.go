@@ -1497,9 +1497,13 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 				}
 			}
 			if userStopped {
-				commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped", OriginHost: pt.localHost})
+				commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped", Notice: state.NewLocalizedNotice(state.NoticeTurnStopped, nil), OriginHost: pt.localHost})
 			} else if errors.Is(ctx.Err(), context.Canceled) {
-				commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err)), OriginHost: pt.localHost})
+				var cancelNotice *state.LocalizedNotice
+				if errors.Is(context.Cause(ctx), errTurnHubShutdown) {
+					cancelNotice = state.NewLocalizedNotice(state.NoticeExecutionInterruptedShutdown, nil)
+				}
+				commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err)), Notice: cancelNotice, OriginHost: pt.localHost})
 			}
 			if commitRes, cErr := h.store.CommitTurnOutcome(commitIn); cErr == nil {
 				if commitIn.TurnUpdate != nil || commitIn.Binding != nil {
@@ -1514,9 +1518,13 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 			}
 		} else {
 			if userStopped {
-				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped"})
+				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped", Notice: state.NewLocalizedNotice(state.NoticeTurnStopped, nil)})
 			} else if errors.Is(ctx.Err(), context.Canceled) {
-				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err))})
+				var cancelNotice *state.LocalizedNotice
+				if errors.Is(context.Cause(ctx), errTurnHubShutdown) {
+					cancelNotice = state.NewLocalizedNotice(state.NoticeExecutionInterruptedShutdown, nil)
+				}
+				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err)), Notice: cancelNotice})
 			}
 			clearCurrentInFlight()
 		}
@@ -1551,9 +1559,13 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 				if errors.As(err, &iae) && strings.TrimSpace(iae.Cause) != "" {
 					commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", iae.Cause), OriginHost: pt.localHost})
 				}
-				commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped", OriginHost: pt.localHost})
+				commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped", Notice: state.NewLocalizedNotice(state.NoticeTurnStopped, nil), OriginHost: pt.localHost})
 			} else {
-				commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err)), OriginHost: pt.localHost})
+				var cancelNotice *state.LocalizedNotice
+				if errors.Is(context.Cause(ctx), errTurnHubShutdown) {
+					cancelNotice = state.NewLocalizedNotice(state.NoticeExecutionInterruptedShutdown, nil)
+				}
+				commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err)), Notice: cancelNotice, OriginHost: pt.localHost})
 			}
 			if commitIn.Binding == nil && pt.pendingColdReason != state.ColdReasonNone {
 				commitIn.SetPendingColdReason = pt.pendingColdReason
@@ -1585,9 +1597,13 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 				if errors.As(err, &iae) && strings.TrimSpace(iae.Cause) != "" {
 					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", iae.Cause)})
 				}
-				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped"})
+				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped", Notice: state.NewLocalizedNotice(state.NoticeTurnStopped, nil)})
 			} else {
-				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err))})
+				var cancelNotice *state.LocalizedNotice
+				if errors.Is(context.Cause(ctx), errTurnHubShutdown) {
+					cancelNotice = state.NewLocalizedNotice(state.NoticeExecutionInterruptedShutdown, nil)
+				}
+				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err)), Notice: cancelNotice})
 			}
 			clearCurrentInFlight()
 		}
@@ -1643,7 +1659,7 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 		_, _, _ = h.store.ArchiveSessionByID(pt.sess.ID, "error", err.Error(), "")
 		h.InvalidateBotStatusCache(bot.ID)
 		h.triggerSessionFlushAsync(bot.ID, pt.sess.ID, "session_overflow")
-		h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "system", From: "system", Text: fmt.Sprintf("Session error detected; archived previous session (%s) and retrying in a new session.", pt.sess.ID)})
+		h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "system", From: "system", Text: fmt.Sprintf("Session error detected; archived previous session (%s) and retrying in a new session.", pt.sess.ID), Notice: state.NewLocalizedNotice(state.NoticeSessionErrorArchived, map[string]string{"sessionId": pt.sess.ID})})
 		clearCurrentInFlight()
 		retryState.rec.attachRunID, retryState.rec.inFlightRunID = "", ""
 		h.emitStatus(lane)
@@ -1675,12 +1691,16 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 			}
 			if errors.Is(context.Cause(ctx), errTurnUserStopped) {
 				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err)})
-				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped"})
+				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped", Notice: state.NewLocalizedNotice(state.NoticeTurnStopped, nil)})
 				restorePendingColdReason()
 				clearCurrentInFlight()
 				return false, sleepErr
 			}
-			h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, sleepErr))})
+			var cancelNotice *state.LocalizedNotice
+			if errors.Is(context.Cause(ctx), errTurnHubShutdown) {
+				cancelNotice = state.NewLocalizedNotice(state.NoticeExecutionInterruptedShutdown, nil)
+			}
+			h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, sleepErr)), Notice: cancelNotice})
 			restorePendingColdReason()
 			clearCurrentInFlight()
 			return false, sleepErr
@@ -2088,7 +2108,7 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 			if len(agentReplyTools) > 0 || dec.ProcessTrace != "" {
 				appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "internal", From: "bot:" + bot.ID, Text: dec.ProcessTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs, OriginHost: pt.localHost})
 			}
-			appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
+			appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "system", From: "system", Text: "No response returned.", Notice: state.NewLocalizedNotice(state.NoticeNoResponse, nil), Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
 		case deliveryActionSilent:
 			if dec.RecordInternalAudit {
 				msg := newInternalAuditMsg()

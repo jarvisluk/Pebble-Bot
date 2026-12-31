@@ -307,6 +307,7 @@ export function upsertIncomingMessage(
       const nextTurn = 'turn' in incoming ? incoming.turn : existing.turn;
       const nextMedia = 'media' in incoming ? incoming.media : existing.media;
       const nextModelFallback = !incoming.modelFallback && existing.modelFallback ? existing.modelFallback : incoming.modelFallback;
+      const nextNotice = !incoming.notice && existing.notice ? existing.notice : incoming.notice;
       if (
         existing.id === incoming.id &&
         existing.text === nextText &&
@@ -316,7 +317,8 @@ export function upsertIncomingMessage(
         existing.sendStatus === nextSendStatus &&
         existing.sendError === nextSendError &&
         existing.media === nextMedia &&
-        existing.modelFallback === nextModelFallback
+        existing.modelFallback === nextModelFallback &&
+        existing.notice === nextNotice
       ) {
         return { list, replacedPlaceholder: false, matchedClientMsgId: matchedClientMsgId || undefined, changed: false };
       }

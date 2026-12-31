@@ -10,6 +10,7 @@ import type {
 import { fetchIntranetServices } from '../../lib/api';
 import { setIntranetPortHidden } from '../../lib/apiMesh'; import { translate } from '../../lib/i18n';
 import {
+  effectiveTaskStatusKey,
   effectiveTaskStatusTone,
   formatTaskPlacement,
   isCrossBotTask,
@@ -377,7 +378,7 @@ export const StageNewTabPane: React.FC<StageNewTabPaneProps> = ({
                 )}
                 <div className="stage-launcher-list">
                   {orderedTasks.map((task) => {
-                    const live = isSubBotLive(task.status, task.stalledAt); const tone = effectiveTaskStatusTone(task); const remoteName = resolveRemoteDeviceName(task.deviceId, nodes); const placement = formatTaskPlacement(task, nodes, t); const statusKey = `taskStatus_${task.status}`;
+                    const live = isSubBotLive(task.status, task.stalledAt); const tone = effectiveTaskStatusTone(task); const remoteName = resolveRemoteDeviceName(task.deviceId, nodes); const placement = formatTaskPlacement(task, nodes, t); const statusKey = effectiveTaskStatusKey(task);
                     const statusLbl =
                       translate(lang, statusKey) === statusKey ? task.status : t(statusKey);
                     const descParts = placement

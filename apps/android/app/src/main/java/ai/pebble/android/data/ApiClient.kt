@@ -194,6 +194,10 @@ internal fun friendlyRawNetworkErrorKey(raw: String): String? {
 fun errText(error: Throwable, fallback: String): String {
     if (error is HubException) {
         if (error.isKey) return L.t(error.message)
+        apiErrorCodeToI18nKey(error.code)?.let { key ->
+            val localized = L.t(key)
+            if (localized != key) return localized
+        }
         if (error.code == "upload_timeout" || error.code == HubException.CODE_TUNNEL_TIMEOUT) return L.t("netTimeout")
         if (error.code == HubException.CODE_TUNNEL_RELAY_FAILED) return L.t("netRelayFailed")
         if (error.code == HubException.CODE_TUNNEL_TRANSIENT || error.code == HubException.CODE_TUNNEL_UNREACHABLE) return L.t("netTunnelUnavailable")

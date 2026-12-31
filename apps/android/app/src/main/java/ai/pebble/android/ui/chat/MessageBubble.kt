@@ -1010,11 +1010,17 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
         }
         "card" -> { val card = msg.card; if (card != null) { val targetBotId = msg.botId?.takeIf { it.isNotBlank() } ?: botId; Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) { ActionCardView(store = store, card = card, botId = targetBotId, inSidebar = inSidebar, messageOriginHost = msg.originHost, onOpenDesktop = onOpenDesktop, modifier = Modifier.testTag("chat.message.card")) } } }
         "context_rotation" -> { ContextRotationDivider(store = store, msg = msg, botId = botId, modifier = modifier) } else -> {
-            if (msg.from == "command") { ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth, modifier = modifier) { Surface(color = p.card, shape = bubbleShape) { SelectionContainer { Text(text = msg.body, fontFamily = MonoFont, fontSize = PebbleFont.body, color = p.text, modifier = Modifier.padding(horizontal = hPad, vertical = vPad)) } } } } else if (msg.from == "error") {
+            if (msg.from == "command") {
+                val displayCmd = remember(msg.notice, msg.body, store.langRevision) {
+                    ai.pebble.android.data.formatLocalizedNotice(msg.notice, msg.body) { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }
+                }
+                ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth, modifier = modifier) { Surface(color = p.card, shape = bubbleShape) { SelectionContainer { Text(text = displayCmd, fontFamily = MonoFont, fontSize = PebbleFont.body, color = p.text, modifier = Modifier.padding(horizontal = hPad, vertical = vPad)) } } }
+            } else if (msg.from == "error") {
                 val errStage = msg.stage; val errTaskId = errStage?.taskId?.takeIf { it.isNotBlank() }
                 ChatErrorCard(
                     store = store,
                     text = msg.body,
+                    notice = msg.notice,
                     modifier = modifier,
                     inSidebar = inSidebar,
                     taskId = errTaskId,
@@ -1030,9 +1036,14 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                         includeRoutineName = true,
                     ) { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }
                 }
+                val displaySys = remember(sysFallback, msg.notice, msg.body, store.langRevision) {
+                    sysFallback.ifEmpty {
+                        ai.pebble.android.data.formatLocalizedNotice(msg.notice, msg.body) { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }
+                    }
+                }
                 SelectionContainer {
                     Text(
-                        text = sysFallback.ifEmpty { msg.body },
+                        text = displaySys,
                         color = p.mute,
                         fontSize = if (sysFallback.isNotEmpty()) PebbleFont.caption else PebbleFont.secondary,
                         lineHeight = (if (sysFallback.isNotEmpty()) PebbleFont.caption else PebbleFont.secondary) * 1.4f,

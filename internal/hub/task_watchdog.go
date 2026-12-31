@@ -1901,13 +1901,15 @@ func (h *Hub) autoStopStalledTask(tk state.BotTask, run *activeTaskRun, now time
 			silent = now.Sub(lastAct)
 		}
 	}
-	reason := fmt.Sprintf("Auto-stopped after %s with no progress", formatCompactSilentDuration(silent))
+	silentDur := formatCompactSilentDuration(silent)
+	reason := fmt.Sprintf("Auto-stopped after %s with no progress", silentDur)
 	if curAction != "" {
 		reason += fmt.Sprintf(" (last action: %s)", curAction)
 	}
-	log.Printf("[tasks] auto-stopping long-silent task=%s bot=%s silent=%s", latest.ID, latest.BotID, formatCompactSilentDuration(silent))
+	log.Printf("[tasks] auto-stopping long-silent task=%s bot=%s silent=%s", latest.ID, latest.BotID, silentDur)
 	_, _ = h.cancelTaskWithOptions(latest.ID, taskCancelOptions{
 		reason:            reason,
+		reasonNotice:      state.NewLocalizedNotice(state.TaskReasonAutoStoppedSilent, map[string]string{"duration": silentDur, "action": curAction}),
 		cardSummary:       reason,
 		autoStopped:       true,
 		notifyCoordinator: true,

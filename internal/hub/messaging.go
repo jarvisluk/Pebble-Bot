@@ -1202,20 +1202,24 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 			return nil, true, err
 		}
 		text := "No active session to reset."
+		notice := &harness.TurnNotice{Code: state.NoticeSessionResetNone}
 		if existed {
 			text = fmt.Sprintf("Session reset (previous: %s). Workspace & memory/ are preserved.", prev.SessionID)
+			notice = &harness.TurnNotice{Code: state.NoticeSessionReset, Params: map[string]string{"sessionId": prev.SessionID}}
 		}
-		return &harness.TurnResult{BotID: botID, Text: text}, true, nil
+		return &harness.TurnResult{BotID: botID, Text: text, Notice: notice}, true, nil
 	case "/clear":
 		prev, existed, err := h.ClearSession(botID)
 		if err != nil {
 			return nil, true, err
 		}
 		text := "No active session to clear."
+		notice := &harness.TurnNotice{Code: state.NoticeSessionClearedNone}
 		if existed {
 			text = fmt.Sprintf("Session cleared (previous: %s). No handoff carried forward.", prev.SessionID)
+			notice = &harness.TurnNotice{Code: state.NoticeSessionCleared, Params: map[string]string{"sessionId": prev.SessionID}}
 		}
-		return &harness.TurnResult{BotID: botID, Text: text}, true, nil
+		return &harness.TurnResult{BotID: botID, Text: text, Notice: notice}, true, nil
 	case "/bots":
 		sts, _ := h.Status("")
 		var lines []string
@@ -1255,7 +1259,12 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 		if err != nil {
 			return nil, true, err
 		}
-		return &harness.TurnResult{BotID: botID, SessionID: rec.SessionID, Text: fmt.Sprintf("Switched %s permission mode to %s.", st.Name, st.PermissionMode)}, true, nil
+		return &harness.TurnResult{
+			BotID:     botID,
+			SessionID: rec.SessionID,
+			Text:      fmt.Sprintf("Switched %s permission mode to %s.", st.Name, st.PermissionMode),
+			Notice:    &harness.TurnNotice{Code: state.NoticeModeSwitched, Params: map[string]string{"name": st.Name, "mode": st.PermissionMode}},
+		}, true, nil
 	}
 	if input == "/project" || strings.HasPrefix(input, "/project ") || strings.HasPrefix(input, "/project\t") {
 		arg := strings.TrimSpace(strings.TrimPrefix(input, "/project"))

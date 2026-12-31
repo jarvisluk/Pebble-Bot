@@ -990,6 +990,10 @@ struct ModelFallbackInfo: Codable, Hashable, Sendable {
         !(tier ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
+struct LocalizedNotice: Codable, Hashable, Sendable {
+    var code: String
+    var params: [String: String]? = nil
+}
 struct ChatMessage: Codable, Identifiable, Hashable {
     var id: String; var botId: String?; var sessionId: String?; var turn: Int?; var role: String; var from: String?; var to: String?; var text: String?; var media: [MessageMedia]?; var stage: StageRef?
     var card: ChatCard? = nil; var replyTo: MessageReplyTo? = nil; var forwardedFrom: MessageForwardedFrom? = nil; var nextSteps: NextStepCard? = nil
@@ -998,7 +1002,7 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var contextTokens: Int?; var cacheReadTokens: Int?; var cacheWriteTokens: Int?; var cacheHitRate: Double?; var coldReason: String? = nil; var rotation: ContextRotationRecord?
     var steered: Bool? = nil; var botReadAt: String? = nil; var originHost: String? = nil
     var clientMsgId: String? = nil; var sendStatus: MessageSendStatus? = nil; var sendError: String? = nil; var appliedMode: String? = nil; var queueItemId: Int64? = nil
-    var taskId: String? = nil; var modelFallback: ModelFallbackInfo? = nil
+    var taskId: String? = nil; var modelFallback: ModelFallbackInfo? = nil; var notice: LocalizedNotice? = nil
     var body: String { text ?? "" }
     var isLocalOutboxPlaceholder: Bool { sendStatus != nil || id.hasPrefix("local_") }
     var isForwardable: Bool {
@@ -2350,7 +2354,7 @@ struct WorktreeSyncStatus: Codable, Hashable {
 struct BotTask: Codable, Identifiable, Hashable {
     var id: String; var botId: String; var kind: String; var title: String?; var prompt: String; var status: String; var deviceId: String?
     var placement: TaskPlacementView? = nil
-    var harness: String?; var model: String?; var permissionMode: String?; var permissionClamp: PermissionClampInfo? = nil; var workdir: String?; var workspaceId: String?; var isolation: String?; var worktreeBranch: String?; var branch: String?; var baseRef: String?; var worktreePath: String?; var checkpointRef: String?; var delivery: String?; var dependsOn: [String]?; var parentTaskId: String?; var rippleId: String?; var alias: String?; var role: String?; var groupName: String?
+    var harness: String?; var model: String?; var permissionMode: String?; var permissionClamp: PermissionClampInfo? = nil; var statusReason: LocalizedNotice? = nil; var workdir: String?; var workspaceId: String?; var isolation: String?; var worktreeBranch: String?; var branch: String?; var baseRef: String?; var worktreePath: String?; var checkpointRef: String?; var delivery: String?; var dependsOn: [String]?; var parentTaskId: String?; var rippleId: String?; var alias: String?; var role: String?; var groupName: String?
     var lastReadSeq: Int64?; var forkedFrom: String?; var routineId: String?; var routineName: String?; var trigger: String?; var slotKey: String?; var runtimeSessionId: String?; var output: String?; var liveText: String?; var error: String?; var tools: [String]?; var durationMs: Double?; var costUsd: Double?; var inputTokens: Int?; var outputTokens: Int?; var createdAt: String?; var startedAt: String?; var finishedAt: String?
     var injectedAt: String?; var lastProgressAt: String? = nil; var currentAction: String? = nil; var stalledAt: String? = nil; var stallAlertCardId: String? = nil; var stallAlert: TaskStallAlertView? = nil; var recoveryState: String? = nil; var recoverySummary: String? = nil; var pendingSummary: Bool? = nil; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil
     var lastContextTokens: Int? = nil; var lastContextWindowTokens: Int? = nil; var contextWindowTokens: Int? = nil
@@ -2406,6 +2410,7 @@ struct BotTask: Codable, Identifiable, Hashable {
     var isCrossBotCollab: Bool { !(replyToBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var isStalled: Bool { status == "running" && !(stalledAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var isPendingSummary: Bool { status == "completed" && pendingSummary == true }
+    var isWaitingOnDeps: Bool { status == "queued" && (currentAction == "waiting_deps" || !(waitingOnDeps ?? []).isEmpty) }
     var isTerminal: Bool { status == "completed" || status == "failed" || status == "cancelled" }; var isWaiting: Bool { status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "waiting_confirm" || status == "paused_quota" || status == "paused_offline" }; var isStandingBy: Bool { status == "waiting" }; var isActive: Bool { !isTerminal }
     var canAcceptMessages: Bool { let k = kind.trimmingCharacters(in: .whitespacesAndNewlines); if k == "desktop" { return isActive }; if k.isEmpty || k == "worker" { return status != "cancelled" }; return false }
     var effectiveWorktreeBranch: String? { if let wb = worktreeBranch?.trimmingCharacters(in: .whitespacesAndNewlines), !wb.isEmpty { return wb }; if let b = branch?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty { return b }; return nil }
@@ -2438,7 +2443,7 @@ struct RipplesResp: Decodable { var ripples: [Ripple]? }
 struct RipplePostsResp: Decodable { var posts: [RipplePost]? }
 struct RippleMembersResp: Decodable { var members: [BotTask]? }
 struct ModelsResp: Decodable { var models: [String]?; var modelNames: [String: String]? }
-struct TextResp: Decodable { var text: String?; var accepted: Bool? = nil; var messageId: String? = nil; var clientMsgId: String? = nil; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil }
+struct TextResp: Decodable { var text: String?; var notice: LocalizedNotice? = nil; var accepted: Bool? = nil; var messageId: String? = nil; var clientMsgId: String? = nil; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil }
 struct TaskQueueUpdateResp: Decodable { var task: BotTask }
 struct InterruptResp: Decodable { var interrupted: Bool? }
 struct OkResp: Decodable { var ok: Bool?; var output: String?; var error: String? }

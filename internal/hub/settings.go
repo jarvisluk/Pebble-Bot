@@ -473,7 +473,14 @@ func (h *Hub) applyDefaultHarnessModelsChange(setHarness bool, harnessKind strin
 				if hc.prevHarness != "" {
 					text = fmt.Sprintf("Switched harness from %s to %s (continuing session %s).", hc.prevHarness, hc.bot.Harness, switched.ID)
 				}
-				h.appendMessage(state.ChatMessage{BotID: hc.bot.ID, SessionID: switched.ID, Role: "system", From: "system", Text: text})
+				h.appendMessage(state.ChatMessage{
+					BotID:     hc.bot.ID,
+					SessionID: switched.ID,
+					Role:      "system",
+					From:      "system",
+					Text:      text,
+					Notice:    state.NewLocalizedNotice(state.NoticeHarnessSwitched, map[string]string{"from": hc.prevHarness, "to": hc.bot.Harness, "sessionId": switched.ID}),
+				})
 			}
 		}
 	}

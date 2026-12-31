@@ -360,9 +360,9 @@ extension HubStore {
         let path = "/api/bots/\(enc(botId))/message"
         let d: TextResp = try await callAPI(path, method: "POST", body: body, timeout: Self.sendRequestTimeout)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if (["/bots", "/status", "/reset", "/mode", "/project"].contains(trimmed) || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ")),
-           let out = d.text, !out.isEmpty { pushIncoming(botId, ChatMessage(id: "cmd_\(Int(Date().timeIntervalSince1970 * 1000))", botId: botId, role: "system", from: "command", text: out, createdAt: formatISO(Date()))) }
-        if trimmed == "/reset" || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ") { try await refreshBots() }; return d
+        if (["/bots", "/status", "/reset", "/clear", "/mode", "/project"].contains(trimmed) || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ")),
+           let out = d.text, !out.isEmpty { pushIncoming(botId, ChatMessage(id: "cmd_\(Int(Date().timeIntervalSince1970 * 1000))", botId: botId, role: "system", from: "command", text: out, createdAt: formatISO(Date()), notice: d.notice)) }
+        if trimmed == "/reset" || trimmed == "/clear" || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ") { try await refreshBots() }; return d
     }
     @discardableResult func forwardMessage(
         sourceBotId: String,
