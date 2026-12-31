@@ -229,9 +229,47 @@ func mergeVoiceASRExpanded(cur *config.VoiceASRConfig, patch VoiceASRConfigPatch
 		rawKey := strings.TrimSpace(*patch.APIKey)
 		if !isRedactedPlaceholder(rawKey) {
 			next.APIKey = rawKey
+			if rawKey != "" {
+				next.APIKeyVaultRef = ""
+			}
 		}
 	}
 	return next
+}
+
+func applyVoiceASROwnerSemantics(prev, next *config.VoiceASRConfig, patch VoiceASRConfigPatch, selfID string, clearOnEmptyClearKey bool) {
+	if next == nil {
+		return
+	}
+	if patch.BaseURL != nil {
+		base := strings.TrimSpace(next.BaseURL)
+		if config.IsLoopbackURL(base) {
+			if patch.OwnerHostID == nil || strings.TrimSpace(*patch.OwnerHostID) == "" {
+				next.OwnerHostID = selfID
+			}
+			if patch.Provider == nil {
+				next.Provider = config.VoiceASRProviderCustom
+			}
+		} else if patch.OwnerHostID == nil {
+			// On a non-owner node whose saved config already has an empty BaseURL and
+			// routes to a remote OwnerHostID, UI forms submit baseUrl="" when testing
+			// or editing model/apiKey. Preserve the remote OwnerHostID unless the user
+			// entered a new non-empty baseUrl, switched to local, or explicitly cleared.
+			isClear := clearOnEmptyClearKey && patch.ClearAPIKey != nil && *patch.ClearAPIKey && strings.TrimSpace(next.Model) == ""
+			keepRemoteOwner := base == "" &&
+				next.EffectiveProvider() == config.VoiceASRProviderCustom &&
+				prev != nil &&
+				strings.TrimSpace(prev.BaseURL) == "" &&
+				strings.TrimSpace(prev.OwnerHostID) != "" &&
+				!strings.EqualFold(strings.TrimSpace(prev.OwnerHostID), selfID) &&
+				!isClear
+			if !keepRemoteOwner {
+				next.OwnerHostID = ""
+			}
+		}
+	} else if patch.Provider != nil && strings.EqualFold(strings.TrimSpace(*patch.Provider), config.VoiceASRProviderLocal) && patch.OwnerHostID == nil {
+		next.OwnerHostID = ""
+	}
 }
 
 func mergeVoiceASROnDisk(curDisk, prevExpanded, nextExpanded *config.VoiceASRConfig, patch VoiceASRConfigPatch) *config.VoiceASRConfig {
@@ -379,25 +417,59 @@ func (h *Hub) StopLocalASRServer() bool {
 // custom ASR). Returns nil when a public custom URL is used directly or no peer
 // is available.
 func (h *Hub) ResolveVoiceASRCandidates(ctx context.Context) (provider string, candidates []execplane.PeerCapability, needsMesh bool) {
+	prov, cands, mesh, _ := h.ResolveVoiceASRCandidatesWithPatch(ctx, nil)
+	return prov, cands, mesh
+}
+
+// ResolveVoiceASRCandidatesWithPatch resolves Mesh candidates for the effective
+// VoiceASR config obtained by overlaying an optional draft patch on the saved
+// config (used by /api/settings/voice-asr/test). Returns an error if the patch
+// fails validation.
+func (h *Hub) ResolveVoiceASRCandidatesWithPatch(ctx context.Context, patch *VoiceASRConfigPatch) (provider string, candidates []execplane.PeerCapability, needsMesh bool, err error) {
 	if h == nil {
-		return "", nil, false
+		return "", nil, false, nil
 	}
 	h.lanesMu.RLock()
-	v := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
+	prev := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
+	selfID := strings.TrimSpace(h.HostID())
 	h.lanesMu.RUnlock()
+
+	var v *config.VoiceASRConfig
+	if patch != nil {
+		if err := rejectVoiceASRPatchEnvRefs(*patch); err != nil {
+			return "", nil, false, err
+		}
+		v = mergeVoiceASRExpanded(prev, *patch)
+		applyVoiceASROwnerSemantics(prev, v, *patch, selfID, false)
+		if err := config.ValidateVoiceASRConfig(v); err != nil {
+			return "", nil, false, err
+		}
+	} else {
+		v = prev
+	}
 	if v == nil || !v.IsConfigured() {
-		return "", nil, false
+		return "", nil, false, nil
 	}
 	prov := v.EffectiveProvider()
 	peers := h.buildExecPlanePeers(ctx, "")
 	router := h.ExecPlane().Router()
-	selfID := strings.TrimSpace(h.HostID())
 	if prov == config.VoiceASRProviderLocal {
 		pref := strings.TrimSpace(v.PreferredHost)
 		if pref != "" && strings.EqualFold(pref, selfID) {
 			pref = "local"
 		}
-		return prov, router.SelectASRPeers(peers, v.EffectiveLocalModel(), pref, ""), true
+		return prov, router.SelectASRPeers(peers, v.EffectiveLocalModel(), pref, ""), true, nil
+	}
+	// Custom provider with an explicit non-empty BaseURL in the draft runs directly
+	// on this host unless the patch explicitly pins a different remote ownerHostId.
+	if patch != nil && strings.TrimSpace(v.BaseURL) != "" {
+		explicitRemoteOwner := patch.OwnerHostID != nil &&
+			strings.TrimSpace(*patch.OwnerHostID) != "" &&
+			!strings.EqualFold(strings.TrimSpace(*patch.OwnerHostID), selfID) &&
+			!strings.EqualFold(strings.TrimSpace(*patch.OwnerHostID), "local")
+		if !explicitRemoteOwner {
+			return prov, nil, false, nil
+		}
 	}
 	owner := strings.TrimSpace(v.OwnerHostID)
 	if owner == "" && config.IsLoopbackURL(v.BaseURL) {
@@ -408,9 +480,9 @@ func (h *Hub) ResolveVoiceASRCandidates(ctx context.Context) (provider string, c
 		if strings.EqualFold(ownerTarget, selfID) {
 			ownerTarget = "local"
 		}
-		return prov, router.SelectASRPeers(peers, v.Model, "", ownerTarget), true
+		return prov, router.SelectASRPeers(peers, v.Model, "", ownerTarget), true, nil
 	}
-	return prov, nil, false
+	return prov, nil, false, nil
 }
 
 func (h *Hub) VoiceASRConfig() RedactedVoiceASRConfig {
@@ -513,7 +585,9 @@ func (h *Hub) ValidateVoiceASRPatch(patch VoiceASRConfigPatch) error {
 		return err
 	}
 	h.lanesMu.RLock()
-	merged := mergeVoiceASRExpanded(h.cfg.VoiceASR, patch)
+	prev := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
+	merged := mergeVoiceASRExpanded(prev, patch)
+	applyVoiceASROwnerSemantics(prev, merged, patch, strings.TrimSpace(h.HostID()), true)
 	h.lanesMu.RUnlock()
 	return config.ValidateVoiceASRConfig(merged)
 }
@@ -552,21 +626,7 @@ func (h *Hub) SetVoiceASRConfig(patch VoiceASRConfigPatch) error {
 	h.lanesMu.Lock()
 	prevExpanded := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
 	nextExpanded := mergeVoiceASRExpanded(prevExpanded, patch)
-	if patch.BaseURL != nil {
-		base := strings.TrimSpace(nextExpanded.BaseURL)
-		if config.IsLoopbackURL(base) {
-			if patch.OwnerHostID == nil || strings.TrimSpace(*patch.OwnerHostID) == "" {
-				nextExpanded.OwnerHostID = strings.TrimSpace(h.HostID())
-			}
-			if patch.Provider == nil {
-				nextExpanded.Provider = config.VoiceASRProviderCustom
-			}
-		} else if patch.OwnerHostID == nil {
-			nextExpanded.OwnerHostID = ""
-		}
-	} else if patch.Provider != nil && strings.EqualFold(strings.TrimSpace(*patch.Provider), config.VoiceASRProviderLocal) && patch.OwnerHostID == nil {
-		nextExpanded.OwnerHostID = ""
-	}
+	applyVoiceASROwnerSemantics(prevExpanded, nextExpanded, patch, strings.TrimSpace(h.HostID()), true)
 	if err := config.ValidateVoiceASRConfig(nextExpanded); err != nil {
 		h.lanesMu.Unlock()
 		return err
@@ -610,7 +670,9 @@ func (h *Hub) TestVoiceASR(ctx context.Context, override *VoiceASRConfigPatch) V
 			h.lanesMu.RUnlock()
 			return VoiceASRTestResult{OK: false, Error: err.Error()}
 		}
-		merged = mergeVoiceASRExpanded(h.cfg.VoiceASR, *override)
+		prev := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
+		merged = mergeVoiceASRExpanded(prev, *override)
+		applyVoiceASROwnerSemantics(prev, merged, *override, strings.TrimSpace(h.HostID()), false)
 		if err := config.ValidateVoiceASRConfig(merged); err != nil {
 			h.lanesMu.RUnlock()
 			return VoiceASRTestResult{OK: false, Error: err.Error()}

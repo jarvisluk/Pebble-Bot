@@ -424,19 +424,41 @@ func (s *HTTPServer) forwardVoiceTranscribeToPeer(ctx context.Context, peerID st
 	return &out, nil
 }
 
-func (s *HTTPServer) forwardVoiceASRTestToPeer(ctx context.Context, peerID string) (*hub.VoiceASRTestResult, error) {
+func sanitizeVoiceASRPatchForPeerForward(patch *hub.VoiceASRConfigPatch) *hub.VoiceASRConfigPatch {
+	if patch == nil {
+		return nil
+	}
+	cp := *patch
+	// Non-owner nodes never hold the owner's loopback BaseURL and submit baseUrl=""
+	// from UI forms. Strip an empty BaseURL before forwarding so the owner node
+	// preserves its own loopback BaseURL while applying any model/apiKey overrides.
+	if cp.BaseURL != nil && strings.TrimSpace(*cp.BaseURL) == "" {
+		cp.BaseURL = nil
+	}
+	return &cp
+}
+
+func (s *HTTPServer) forwardVoiceASRTestToPeer(ctx context.Context, peerID string, patch *hub.VoiceASRConfigPatch) (*hub.VoiceASRTestResult, error) {
 	peer, ok := s.findPeerHost(normalizePeerTargetID(peerID))
 	if !ok {
 		return nil, fmt.Errorf("%w: peer %q offline", hub.ErrVoiceASRHostOffline, peerID)
+	}
+	payload := []byte("{}")
+	if patch != nil {
+		var err error
+		payload, err = json.Marshal(patch)
+		if err != nil {
+			return nil, err
+		}
 	}
 	callCtx, cancel := context.WithTimeout(ctx, meshVoiceASRTestForwardTimeout)
 	defer cancel()
 	cli, base, tok, cleanup, err := s.dialPeerHTTP(callCtx, peer, meshVoiceASRTestForwardTimeout)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", hub.ErrVoiceASRHostOffline, err)
 	}
 	defer cleanup()
-	upReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, strings.TrimRight(base, "/")+"/api/settings/voice-asr/test", bytes.NewReader([]byte("{}")))
+	upReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, strings.TrimRight(base, "/")+"/api/settings/voice-asr/test", bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
@@ -447,12 +469,25 @@ func (s *HTTPServer) forwardVoiceASRTestToPeer(ctx context.Context, peerID strin
 	}
 	resp, err := cli.Do(upReq)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", hub.ErrVoiceASRHostOffline, err)
 	}
 	defer resp.Body.Close()
-	var out hub.VoiceASRTestResult
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
 		return nil, err
+	}
+	var out hub.VoiceASRTestResult
+	if err := json.Unmarshal(raw, &out); err != nil {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("peer %s ASR test HTTP %d", peerID, resp.StatusCode)
+		}
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if strings.TrimSpace(out.Error) == "" {
+			out.Error = fmt.Sprintf("peer %s ASR test HTTP %d", peerID, resp.StatusCode)
+		}
+		out.OK = false
 	}
 	return &out, nil
 }
