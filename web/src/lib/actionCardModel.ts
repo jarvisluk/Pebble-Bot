@@ -71,6 +71,229 @@ export function isVaultOverwriteCard(card: Pick<ChatCard, 'code'>): boolean {
   return card.code === 'vault_save_overwrite';
 }
 
+export function isTaskSystemCard(card: Pick<ChatCard, 'code'>): boolean {
+  return (
+    card.code === 'task_stalled' ||
+    card.code === 'task_recovery_confirm' ||
+    card.code === 'task_recovery_offline'
+  );
+}
+
+export type TaskCardTerminalTone = 'confirmed' | 'dismissed' | 'failed' | 'warn';
+
+export interface TaskCardTerminalState {
+  reason: string;
+  key: string;
+  tone: TaskCardTerminalTone;
+}
+
+export function resolveCardTaskAttribution(
+  card: Pick<ChatCard, 'taskId' | 'taskAlias' | 'taskTitle' | 'fields'>,
+): string {
+  const alias = (card.taskAlias || '').trim();
+  let title = (card.taskTitle || '').trim();
+  if (!title) {
+    const taskField = (card.fields || []).find(
+      (f) => f.label.trim().toLowerCase() === 'task' && f.value.trim() !== '',
+    );
+    if (taskField) {
+      title = taskField.value.trim();
+    }
+  }
+  if (alias && title) {
+    const atAlias = `@${alias}`;
+    if (title.toLowerCase() === atAlias.toLowerCase()) {
+      return atAlias;
+    }
+    return `${atAlias} · ${title}`;
+  }
+  if (title) return title;
+  if (alias) return `@${alias}`;
+  return (card.taskId || '').trim();
+}
+
+function mapTaskCardReasonToState(raw: string): TaskCardTerminalState | null {
+  switch (raw) {
+    case 'resumed':
+    case 'resume':
+      return { reason: raw, key: 'cardTaskStatusResumed', tone: 'confirmed' };
+    case 'completed':
+      return { reason: 'completed', key: 'cardTaskStatusCompleted', tone: 'confirmed' };
+    case 'failed':
+      return { reason: 'failed', key: 'cardTaskStatusFailed', tone: 'failed' };
+    case 'auto_aborted':
+    case 'auto_stopped':
+    case 'auto-aborted':
+    case 'auto-stopped':
+      return { reason: 'auto_aborted', key: 'cardTaskStatusAutoAborted', tone: 'warn' };
+    case 'keep_waiting':
+    case 'keep waiting':
+    case 'kept waiting':
+      return { reason: 'keep_waiting', key: 'cardTaskStatusKeptWaiting', tone: 'confirmed' };
+    case 'stop':
+    case 'stopped':
+      return { reason: 'stop', key: 'cardTaskStatusStopped', tone: 'dismissed' };
+    case 'redispatch':
+    case 're-dispatch':
+    case 're-dispatched':
+      return { reason: 'redispatch', key: 'cardTaskStatusRedispatched', tone: 'confirmed' };
+    case 'cancelled':
+    case 'dismiss':
+      return { reason: 'cancelled', key: 'cardStatusDismissed', tone: 'dismissed' };
+    default:
+      return null;
+  }
+}
+
+export function resolveTaskCardTerminalState(
+  card: Pick<ChatCard, 'code' | 'status' | 'resolvedReason' | 'resolvedActionId' | 'resolvedLabel'>,
+): TaskCardTerminalState | null {
+  if (!isTaskSystemCard(card)) return null;
+  if (card.status !== 'confirmed' && card.status !== 'dismissed') return null;
+
+  const rawReason = (card.resolvedReason || card.resolvedActionId || '').trim().toLowerCase();
+  if (rawReason) {
+    const mapped = mapTaskCardReasonToState(rawReason);
+    if (mapped) return mapped;
+  }
+
+  const rawLabel = (card.resolvedLabel || '').trim().toLowerCase();
+  if (rawLabel) {
+    const mapped = mapTaskCardReasonToState(rawLabel);
+    if (mapped) return mapped;
+  }
+
+  if (card.status === 'confirmed') {
+    return { reason: '', key: 'cardStatusConfirmed', tone: 'confirmed' };
+  }
+  return { reason: '', key: 'cardStatusDismissed', tone: 'dismissed' };
+}
+
+export function resolveTaskCardTerminalDetail(
+  card: Pick<ChatCard, 'resolvedLabel' | 'resultSummary'>,
+  terminalState: TaskCardTerminalState,
+  t: CardTranslateFn,
+): string {
+  const raw = (card.resultSummary || '').trim();
+  if (!raw) return '';
+  const lower = raw.toLowerCase();
+
+  switch (terminalState.reason) {
+    case 'resumed':
+    case 'resume': {
+      const actMatch = raw.match(/^Task resumed progress \((.+)\)$/i);
+      if (actMatch && actMatch[1].trim()) {
+        return t('cardTaskDetailResumedAction', { action: actMatch[1].trim() });
+      }
+      if (
+        lower === 'task resumed producing progress' ||
+        lower === 'task state changed before card was attached'
+      ) {
+        return t('cardTaskDetailResumedProgress');
+      }
+      if (lower === 'task auto-resumed after restart') {
+        return t('cardTaskDetailResumedAfterRestart');
+      }
+      if (
+        lower === 'task resumed after user response' ||
+        lower === 'task resumed on follow-up' ||
+        lower === 'resumed after user confirmation'
+      ) {
+        return t('cardTaskDetailResumedUser');
+      }
+      if (lower === 'resumed') return '';
+      break;
+    }
+    case 'completed': {
+      if (lower === 'task completed' || lower === 'task turn completed' || lower === 'completed') {
+        return '';
+      }
+      break;
+    }
+    case 'failed': {
+      const failMatch = raw.match(/^Task failed:\s*(.+)$/i);
+      if (failMatch && failMatch[1].trim()) {
+        return failMatch[1].trim();
+      }
+      if (lower === 'task paused due to model quota/rate limit') {
+        return t('cardTaskDetailQuotaPaused');
+      }
+      if (lower === 'task ended with error' || lower === 'failed') {
+        return '';
+      }
+      break;
+    }
+    case 'auto_aborted': {
+      const actMatch = raw.match(
+        /^Auto-stopped after ([^()]+?) with no progress \(last action:\s*(.+)\)$/i,
+      );
+      if (actMatch && actMatch[1].trim() && actMatch[2].trim()) {
+        return t('cardTaskDetailAutoAbortedAction', {
+          time: actMatch[1].trim(),
+          action: actMatch[2].trim(),
+        });
+      }
+      const timeMatch = raw.match(/^Auto-stopped after ([^()]+?) with no progress$/i);
+      if (timeMatch && timeMatch[1].trim()) {
+        return t('cardTaskDetailAutoAborted', { time: timeMatch[1].trim() });
+      }
+      break;
+    }
+    case 'keep_waiting': {
+      const extMatch = raw.match(/^Continuing to wait \(\+(\d+)m\)$/i);
+      if (extMatch && extMatch[1]) {
+        return t('cardTaskDetailKeepWaitingExtended', { minutes: extMatch[1] });
+      }
+      const noteMatch = raw.match(/^Continuing to wait:\s*(.+)$/i);
+      if (noteMatch && noteMatch[1].trim()) {
+        return noteMatch[1].trim();
+      }
+      if (
+        lower === 'kept waiting' ||
+        lower === 'continuing to wait' ||
+        lower === 'keep waiting'
+      ) {
+        return '';
+      }
+      break;
+    }
+    case 'stop': {
+      if (
+        lower === 'stopped' ||
+        lower === 'task stopped' ||
+        lower === 'task cancelled' ||
+        lower === 'stop'
+      ) {
+        return '';
+      }
+      break;
+    }
+    case 'redispatch': {
+      const idMatch = raw.match(/^Re-dispatched \(([^)]+)\)$/i);
+      if (idMatch && idMatch[1].trim()) {
+        return t('cardTaskDetailRedispatchedTask', { taskId: idMatch[1].trim() });
+      }
+      if (
+        lower === 're-dispatched as a new task' ||
+        lower === 're-dispatched' ||
+        lower === 're-dispatch'
+      ) {
+        return '';
+      }
+      break;
+    }
+    default:
+      break;
+  }
+
+  const localizedStatus = t(terminalState.key).trim().toLowerCase();
+  const rawLabel = (card.resolvedLabel || '').trim().toLowerCase();
+  if (lower === localizedStatus || (rawLabel && lower === rawLabel)) {
+    return '';
+  }
+  return raw;
+}
+
 export function resolveSystemCardCopy(
   card: ChatCard,
   t: (k: string) => string,

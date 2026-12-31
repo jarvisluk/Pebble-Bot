@@ -282,7 +282,7 @@ export function areMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean {
   }
   if (Boolean(a.card) !== Boolean(b.card)) return false;
   if (a.card && b.card) {
-    if (a.card.id !== b.card.id || a.card.status !== b.card.status || a.card.resolvedActionId !== b.card.resolvedActionId || a.card.resolvedAt !== b.card.resolvedAt || a.card.selectedOption !== b.card.selectedOption || a.card.resultSummary !== b.card.resultSummary || a.card.errorText !== b.card.errorText) { return false; }
+    if (a.card.id !== b.card.id || a.card.status !== b.card.status || a.card.resolvedActionId !== b.card.resolvedActionId || a.card.resolvedReason !== b.card.resolvedReason || a.card.resolvedLabel !== b.card.resolvedLabel || a.card.resolvedAt !== b.card.resolvedAt || a.card.selectedOption !== b.card.selectedOption || a.card.resultSummary !== b.card.resultSummary || a.card.errorText !== b.card.errorText || a.card.taskTitle !== b.card.taskTitle) { return false; }
   }
   if (Boolean(a.nextSteps) !== Boolean(b.nextSteps)) return false;
   if (a.nextSteps && b.nextSteps) {

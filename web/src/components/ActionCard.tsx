@@ -8,11 +8,14 @@ import {
   isVaultAutoReusedReceipt,
   resolveCardActionLabel,
   resolveCardEyebrow,
+  resolveCardTaskAttribution,
   resolveSystemCardCopy,
   resolveSystemFieldLabel,
   resolveSystemFieldValue,
   resolveTakeoverOpenDesktopInvocation,
   resolveTakeoverTerminalState,
+  resolveTaskCardTerminalDetail,
+  resolveTaskCardTerminalState,
   resolveVaultCardErrorText,
   resolveVaultSaveTerminalState,
 } from '../lib/actionCardModel';
@@ -83,6 +86,7 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
 
   const takeoverTerminal = resolveTakeoverTerminalState(card);
   const vaultSaveTerminal = resolveVaultSaveTerminalState(card);
+  const taskTerminal = resolveTaskCardTerminalState(card);
   const isTerminal = card.status === 'confirmed' || card.status === 'dismissed' || takeoverTerminal !== null;
   const busy = submittingActionId !== null;
   const effectiveError = localError || (card.status === 'failed' ? card.errorText || '' : '');
@@ -177,6 +181,32 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
             <span className={`ac-dot ${takeoverTerminal.tone}`} aria-hidden="true" />
             <span className="ac-term-title">{displayTitle}</span>
             <span className={`ac-term-status ${takeoverTerminal.tone}`}>{t(takeoverTerminal.key)}</span>
+          </div>
+          {detail ? <div className="ac-term-detail">{detail}</div> : null}
+        </div>
+      );
+    }
+    if (taskTerminal) {
+      const taskOriginLabel = resolveCardTaskAttribution(card);
+      const detail = resolveTaskCardTerminalDetail(card, taskTerminal, t);
+      const termAriaLabel = taskOriginLabel ? `${displayTitle} · ${taskOriginLabel}` : displayTitle;
+      return (
+        <div
+          className="ac-card is-terminal ac-task-terminal"
+          role="region"
+          aria-label={termAriaLabel}
+          data-card-code={card.code}
+          data-resolve-reason={taskTerminal.reason || undefined}
+        >
+          {taskOriginLabel ? (
+            <div className="ac-eyebrow ac-task-terminal-origin">
+              <span className="ac-eyebrow-txt" title={taskOriginLabel}>{taskOriginLabel}</span>
+            </div>
+          ) : null}
+          <div className="ac-term-hd">
+            <span className={`ac-dot ${taskTerminal.tone}`} aria-hidden="true" />
+            <span className="ac-term-title">{displayTitle}</span>
+            <span className={`ac-term-status ${taskTerminal.tone}`}>{t(taskTerminal.key)}</span>
           </div>
           {detail ? <div className="ac-term-detail">{detail}</div> : null}
         </div>
