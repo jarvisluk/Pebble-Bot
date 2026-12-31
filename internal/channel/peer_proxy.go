@@ -166,6 +166,7 @@ func (s *HTTPServer) tryProxyPeerRequest(w http.ResponseWriter, r *http.Request,
 		return true
 	}
 	upReq.Header.Set(headerPeerForwarded, "1")
+	setPeerProtocolHeaders(upReq.Header)
 	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
 		upReq.Header.Set("Content-Type", ct)
 	}

@@ -275,6 +275,7 @@ func (s *HTTPServer) forwardAttachmentsToPeer(ctx context.Context, peer config.S
 			}
 			httpReq.Header.Set("Content-Type", mw.FormDataContentType())
 			httpReq.Header.Set(headerPeerForwarded, "1")
+			setPeerProtocolHeaders(httpReq.Header)
 			if tok != "" {
 				httpReq.Header.Set("Authorization", "Bearer "+tok)
 			}
@@ -412,6 +413,7 @@ func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Requ
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set(headerPeerForwarded, "1")
+		setPeerProtocolHeaders(httpReq.Header)
 		if cid := strings.TrimSpace(fwdReq.ClientMsgID); cid != "" {
 			httpReq.Header.Set(HeaderIdempotencyKey, cid)
 		}
@@ -606,6 +608,7 @@ func (s *HTTPServer) forwardWarmJSONToPeer(w http.ResponseWriter, r *http.Reques
 			httpReq.Header.Set("Content-Type", "application/json")
 		}
 		httpReq.Header.Set(headerPeerForwarded, "1")
+		setPeerProtocolHeaders(httpReq.Header)
 		if idemKey != "" {
 			httpReq.Header.Set(HeaderIdempotencyKey, idemKey)
 		}
@@ -977,6 +980,7 @@ func (s *HTTPServer) tryForwardRemoteLiveBotControl(w http.ResponseWriter, r *ht
 			return 0, nil, false, false, rerr
 		}
 		httpReq.Header.Set(headerPeerForwarded, "1")
+		setPeerProtocolHeaders(httpReq.Header)
 		if bodyBytes != nil {
 			httpReq.Header.Set("Content-Type", "application/json")
 		}

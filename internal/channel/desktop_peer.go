@@ -725,11 +725,31 @@ func isDirectMeshTransportFailure(err error) bool {
 		strings.Contains(msg, "network is down")
 }
 
+func setPeerProtocolHeaders(h http.Header) {
+	if h == nil {
+		return
+	}
+	h[canonicalHeaderProtocol] = headerValProtocol
+	h[canonicalHeaderVersion] = headerValVersion
+}
+
+func hasPeerHeader(h http.Header, key string) bool {
+	if len(h) == 0 {
+		return false
+	}
+	vals := h[key]
+	return len(vals) > 0 && vals[0] != ""
+}
+
 func (rt *peerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req != nil && (req.Header.Get(protocol.HeaderProtocol) == "" || req.Header.Get(protocol.HeaderVersion) == "") {
+	if req != nil && (!hasPeerHeader(req.Header, canonicalHeaderProtocol) || !hasPeerHeader(req.Header, canonicalHeaderVersion)) {
 		clone := req.Clone(req.Context())
-		zzIf(clone.Header.Get(protocol.HeaderProtocol) == "", func() { clone.Header.Set(protocol.HeaderProtocol, currentProtocolHeaderVal) })
-		zzIf(clone.Header.Get(protocol.HeaderVersion) == "", func() { clone.Header.Set(protocol.HeaderVersion, protocol.AppVersion) })
+		if !hasPeerHeader(clone.Header, canonicalHeaderProtocol) {
+			clone.Header[canonicalHeaderProtocol] = headerValProtocol
+		}
+		if !hasPeerHeader(clone.Header, canonicalHeaderVersion) {
+			clone.Header[canonicalHeaderVersion] = headerValVersion
+		}
 		req = clone
 	}
 	var preAddr net.Addr

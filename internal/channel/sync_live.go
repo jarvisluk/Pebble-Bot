@@ -16,7 +16,6 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/hub"
-	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bot-hub/internal/tunnel"
 	"github.com/jarvisluk/pebble-kit/coalesce"
@@ -850,9 +849,7 @@ func (s *HTTPServer) deliverLivePeerPayload(pctx context.Context, _ string, payl
 	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	if v := strings.TrimSpace(protocol.AppVersion); v != "" {
-		req.Header.Set(protocol.HeaderVersion, v)
-	}
+	setPeerProtocolHeaders(req.Header)
 	resp, err := cli.Do(req)
 	if err != nil {
 		return err
