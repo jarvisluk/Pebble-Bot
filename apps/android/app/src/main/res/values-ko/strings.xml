@@ -63,4 +63,12 @@
     <string name="rt_preset_morning_briefing_name">아침 일정 및 메일 브리핑</string>
     <string name="rt_preset_morning_briefing_desc">오늘 일정, 중요 메일, 우선 할 일을 요약</string>
     <string name="rt_preset_morning_briefing_prompt">오늘(절대 날짜 YYYY-MM-DD 사용) 일정, 최근 24시간 읽지 않은 중요 메일, 높은 우선순위 할 일을 정리하여 「오늘의 회의 및 일정 충돌」「답장이 필요한 메일」「오늘의 핵심 우선순위 Top 3」로 구분한 간결한 아침 브리핑을 작성하세요.</string>
+    <string name="card_task_status_resumed">재개됨</string>
+    <string name="card_task_status_completed">완료됨</string>
+    <string name="card_task_status_failed">실패함</string>
+    <string name="card_task_status_auto_aborted">자동 중지됨</string>
+    <string name="card_task_status_keep_waiting">계속 대기함</string>
+    <string name="card_task_status_stopped">중지됨</string>
+    <string name="card_task_status_redispatched">재실행됨</string>
+    <string name="card_task_status_cancelled">취소됨</string>
 </resources>

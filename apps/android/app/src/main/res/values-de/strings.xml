@@ -63,4 +63,12 @@
     <string name="rt_preset_morning_briefing_name">Morgen-Briefing für Kalender &amp; E-Mails</string>
     <string name="rt_preset_morning_briefing_desc">Heutigen Kalender, wichtige E-Mails und Top-Aufgaben bündeln</string>
     <string name="rt_preset_morning_briefing_prompt">Stelle den heutigen Zeitplan (mit absolutem Datum YYYY-MM-DD), wichtige ungelesene E-Mails der letzten 24 Stunden sowie hochpriorisierte Aufgaben zu einem knappen Morgen-Briefing zusammen, gegliedert in Termine &amp; Konflikte, Zu beantwortende E-Mails und Top-3-Prioritäten.</string>
+    <string name="card_task_status_resumed">Fortgesetzt</string>
+    <string name="card_task_status_completed">Abgeschlossen</string>
+    <string name="card_task_status_failed">Fehlgeschlagen</string>
+    <string name="card_task_status_auto_aborted">Automatisch gestoppt</string>
+    <string name="card_task_status_keep_waiting">Weiter gewartet</string>
+    <string name="card_task_status_stopped">Gestoppt</string>
+    <string name="card_task_status_redispatched">Neu gestartet</string>
+    <string name="card_task_status_cancelled">Abgebrochen</string>
 </resources>

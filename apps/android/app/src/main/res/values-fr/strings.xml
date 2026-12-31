@@ -63,4 +63,12 @@
     <string name="rt_preset_morning_briefing_name">Brief matinal agenda &amp; e-mails</string>
     <string name="rt_preset_morning_briefing_desc">Résumer l\'agenda du jour, les e-mails clés et les priorités</string>
     <string name="rt_preset_morning_briefing_prompt">Compile l\'agenda du jour (avec la date absolue YYYY-MM-DD), les e-mails importants non lus des dernières 24 heures et les tâches prioritaires en un brief matinal concis structuré en Réunions &amp; conflits, E-mails à traiter et Top 3 des priorités.</string>
+    <string name="card_task_status_resumed">Repris</string>
+    <string name="card_task_status_completed">Terminé</string>
+    <string name="card_task_status_failed">Échec</string>
+    <string name="card_task_status_auto_aborted">Arrêté automatiquement</string>
+    <string name="card_task_status_keep_waiting">Attente prolongée</string>
+    <string name="card_task_status_stopped">Arrêté</string>
+    <string name="card_task_status_redispatched">Relancé</string>
+    <string name="card_task_status_cancelled">Annulé</string>
 </resources>

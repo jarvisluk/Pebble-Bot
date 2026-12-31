@@ -63,4 +63,12 @@
     <string name="rt_preset_morning_briefing_name">Resumen matutino de agenda y correo</string>
     <string name="rt_preset_morning_briefing_desc">Resumir la agenda de hoy, correos clave y tareas prioritarias</string>
     <string name="rt_preset_morning_briefing_prompt">Recopila la agenda de hoy (usando la fecha absoluta YYYY-MM-DD), los correos importantes sin leer de las últimas 24 horas y las tareas de alta prioridad en un resumen matutino conciso agrupado en Reuniones y conflictos, Correos por responder y Top 3 prioridades.</string>
+    <string name="card_task_status_resumed">Reanudado</string>
+    <string name="card_task_status_completed">Completado</string>
+    <string name="card_task_status_failed">Fallido</string>
+    <string name="card_task_status_auto_aborted">Detenido automáticamente</string>
+    <string name="card_task_status_keep_waiting">Siguiendo en espera</string>
+    <string name="card_task_status_stopped">Detenido</string>
+    <string name="card_task_status_redispatched">Relanzado</string>
+    <string name="card_task_status_cancelled">Cancelado</string>
 </resources>

@@ -63,4 +63,12 @@
     <string name="rt_preset_morning_briefing_name">晨間行程與郵件簡報</string>
     <string name="rt_preset_morning_briefing_desc">彙整當日行程、重要郵件與優先待辦</string>
     <string name="rt_preset_morning_briefing_prompt">整理今天（使用絕對日期 YYYY-MM-DD）的行程安排、近 24 小時未讀重要郵件與高優先級待辦事項，依「今日會議與時間衝突」「需盡快回覆的郵件」「今日 Top 3 優先事項」輸出簡潔晨間簡報。</string>
+    <string name="card_task_status_resumed">已恢復</string>
+    <string name="card_task_status_completed">已完成</string>
+    <string name="card_task_status_failed">已失敗</string>
+    <string name="card_task_status_auto_aborted">已自動中止</string>
+    <string name="card_task_status_keep_waiting">已繼續等</string>
+    <string name="card_task_status_stopped">已中止</string>
+    <string name="card_task_status_redispatched">已重派</string>
+    <string name="card_task_status_cancelled">已取消</string>
 </resources>

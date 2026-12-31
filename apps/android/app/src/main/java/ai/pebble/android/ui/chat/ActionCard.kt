@@ -1,5 +1,7 @@
 package ai.pebble.android.ui.chat
 
+import android.content.res.Configuration
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -44,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ai.pebble.android.R
 import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.ChatCard
 import ai.pebble.android.data.ChatCardAction
@@ -64,6 +68,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.util.Locale
 
 private val CardShape = RoundedCornerShape(16.dp)
 private val OptionShape = RoundedCornerShape(10.dp)
@@ -77,6 +82,151 @@ internal fun payloadBool(payload: JsonObject?, key: String): Boolean =
 
 internal fun isVaultSaveCardCode(code: String?): Boolean =
     code == "vault_save_proposal" || code == "vault_save_overwrite"
+
+internal fun isTaskLifecycleCardCode(code: String?): Boolean =
+    code == "task_stalled" || code == "task_recovery_confirm" || code == "task_recovery_offline"
+
+internal enum class TaskCardTerminalTone {
+    POSITIVE,
+    DANGER,
+    NEUTRAL,
+}
+
+internal enum class TaskCardTerminalOutcome(
+    @StringRes val resId: Int,
+    val tone: TaskCardTerminalTone,
+) {
+    RESUMED(R.string.card_task_status_resumed, TaskCardTerminalTone.POSITIVE),
+    COMPLETED(R.string.card_task_status_completed, TaskCardTerminalTone.POSITIVE),
+    FAILED(R.string.card_task_status_failed, TaskCardTerminalTone.DANGER),
+    AUTO_ABORTED(R.string.card_task_status_auto_aborted, TaskCardTerminalTone.DANGER),
+    KEEP_WAITING(R.string.card_task_status_keep_waiting, TaskCardTerminalTone.POSITIVE),
+    STOPPED(R.string.card_task_status_stopped, TaskCardTerminalTone.NEUTRAL),
+    REDISPATCHED(R.string.card_task_status_redispatched, TaskCardTerminalTone.POSITIVE),
+    CANCELLED(R.string.card_task_status_cancelled, TaskCardTerminalTone.NEUTRAL),
+}
+
+private val redundantTaskTerminalSummaries = setOf(
+    "kept waiting",
+    "continuing to wait",
+    "stopped",
+    "task stopped",
+    "task cancelled",
+    "task canceled",
+    "completed",
+    "task completed",
+    "resumed",
+    "failed",
+    "auto-aborted",
+    "auto-stopped",
+    "cancelled",
+    "canceled",
+)
+
+internal fun resolveTaskCardTerminalOutcome(card: ChatCard): TaskCardTerminalOutcome? {
+    if (!isTaskLifecycleCardCode(card.code)) return null
+    val st = card.status.trim().lowercase(Locale.ROOT)
+    if (st != "confirmed" && st != "dismissed") return null
+
+    fun mapToken(raw: String): TaskCardTerminalOutcome? = when (raw) {
+        "resumed", "resume", "task_resume" -> TaskCardTerminalOutcome.RESUMED
+        "completed", "done" -> TaskCardTerminalOutcome.COMPLETED
+        "failed", "error" -> TaskCardTerminalOutcome.FAILED
+        "auto_aborted", "auto-aborted", "auto_stopped", "auto-stopped", "auto_stop", "timed_out", "timeout" ->
+            TaskCardTerminalOutcome.AUTO_ABORTED
+        "keep_waiting", "keep waiting", "kept waiting", "task_keep_waiting" -> TaskCardTerminalOutcome.KEEP_WAITING
+        "stop", "stopped", "task_cancel" -> TaskCardTerminalOutcome.STOPPED
+        "redispatch", "redispatched", "re-dispatch", "re-dispatched", "task_redispatch" ->
+            TaskCardTerminalOutcome.REDISPATCHED
+        "cancelled", "canceled", "cancel", "dismiss", "dismissed" -> TaskCardTerminalOutcome.CANCELLED
+        else -> null
+    }
+
+    val reasonToken = card.resolvedReason?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    if (reasonToken.isNotEmpty()) {
+        mapToken(reasonToken)?.let { return it }
+    }
+    val actionToken = card.resolvedActionId?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    if (actionToken.isNotEmpty()) {
+        mapToken(actionToken)?.let { return it }
+    }
+    val labelToken = card.resolvedLabel?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    if (labelToken.isNotEmpty()) {
+        mapToken(labelToken)?.let { return it }
+    }
+    val summary = card.resultSummary?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    if (summary.isNotEmpty()) {
+        when {
+            summary.startsWith("auto-stopped") || summary.startsWith("auto-aborted") ->
+                return TaskCardTerminalOutcome.AUTO_ABORTED
+            summary.startsWith("task resumed") || summary.startsWith("resumed") ->
+                return TaskCardTerminalOutcome.RESUMED
+            summary.startsWith("task completed") || summary.startsWith("task turn completed") ->
+                return TaskCardTerminalOutcome.COMPLETED
+            summary.startsWith("task failed") || summary.startsWith("task ended with error") || summary.startsWith("task paused due to") ->
+                return TaskCardTerminalOutcome.FAILED
+            summary.startsWith("re-dispatched") ->
+                return TaskCardTerminalOutcome.REDISPATCHED
+            summary.startsWith("continuing to wait") || summary.startsWith("kept waiting") ->
+                return TaskCardTerminalOutcome.KEEP_WAITING
+            summary.startsWith("task stopped") || summary == "stopped" ->
+                return TaskCardTerminalOutcome.STOPPED
+        }
+    }
+    return if (st == "dismissed") TaskCardTerminalOutcome.CANCELLED else null
+}
+
+internal fun resolveCardTaskLabel(card: ChatCard): String? {
+    val alias = card.taskAlias?.trim()?.takeIf { it.isNotEmpty() }?.let { "@$it" }
+    val explicitTitle = card.taskTitle?.trim()?.takeIf { it.isNotEmpty() }
+    val fieldTitle = card.fields.orEmpty()
+        .firstOrNull { it.label.trim().equals("Task", ignoreCase = true) }
+        ?.value?.trim()?.takeIf { it.isNotEmpty() }
+    val taskName = explicitTitle ?: fieldTitle
+    return when {
+        alias != null && taskName != null -> {
+            if (taskName.equals(alias, ignoreCase = true) || taskName.startsWith("$alias ", ignoreCase = true)) {
+                taskName
+            } else {
+                "$alias · $taskName"
+            }
+        }
+        taskName != null -> taskName
+        alias != null -> alias
+        else -> card.taskId?.trim()?.takeIf { it.isNotEmpty() }
+    }
+}
+
+internal fun resolveTaskCardTerminalDetail(card: ChatCard, localizedStatusText: String): String {
+    val summary = card.resultSummary?.trim().orEmpty()
+    if (summary.isEmpty()) return ""
+    if (summary.equals(localizedStatusText.trim(), ignoreCase = true)) return ""
+    if (summary.lowercase(Locale.ROOT) in redundantTaskTerminalSummaries) return ""
+    return summary
+}
+
+internal fun androidLocaleForPebbleLang(lang: String): Locale = when (lang) {
+    "zh-CN" -> Locale.SIMPLIFIED_CHINESE
+    "zh-TW" -> Locale.forLanguageTag("zh-Hant-TW")
+    "ja" -> Locale.JAPANESE
+    "ko" -> Locale.KOREAN
+    "ru" -> Locale.forLanguageTag("ru")
+    "es" -> Locale.forLanguageTag("es")
+    "fr" -> Locale.FRENCH
+    "de" -> Locale.GERMAN
+    else -> Locale.ENGLISH
+}
+
+@Composable
+private fun localizedXmlString(@StringRes resId: Int, lang: String): String {
+    val context = LocalContext.current
+    val localizedContext = remember(context, lang) {
+        val config = Configuration(context.resources.configuration)
+        config.setLocale(androidLocaleForPebbleLang(lang))
+        context.createConfigurationContext(config)
+    }
+    return localizedContext.getString(resId)
+}
 
 internal fun resolveVaultSaveTerminalKey(code: String?, status: String, resolvedActionId: String?): Pair<String, Boolean>? {
     if (!isVaultSaveCardCode(code)) return null
@@ -358,6 +508,7 @@ fun ActionCardView(
     val isTakeoverProgress = card.code == "takeover_progress"
     val isVaultSaveProposal = isVaultSaveCardCode(card.code)
     val isVaultSaveOverwrite = card.code == "vault_save_overwrite"
+    val isTaskLifecycleCard = isTaskLifecycleCardCode(card.code)
     val initialOption = card.selectedOption?.takeIf { it.isNotBlank() } ?: options.firstOrNull()?.id.orEmpty()
     var selectedOpt by remember(card.id, card.selectedOption, card.status) { mutableStateOf(initialOption) }
     var draftValues by remember(card.id, card.status) { mutableStateOf(buildInitialCardSettingValues(settingsItems)) }
@@ -541,30 +692,52 @@ fun ActionCardView(
     }
 
     if (isTerminal) {
+        val taskLifecycleTerminal = resolveTaskCardTerminalOutcome(card)
+        val taskTerminalAttribution = if (isTaskLifecycleCard) resolveCardTaskLabel(card) else null
         val isPositive = when {
             vaultSaveTerminal != null -> vaultSaveTerminal.second
             takeoverTerminalKey != null -> takeoverTerminalKey == "cardTakeoverResolved"
+            taskLifecycleTerminal != null -> taskLifecycleTerminal.tone == TaskCardTerminalTone.POSITIVE
             else -> card.status == "confirmed"
+        }
+        val statusDotColor = when {
+            taskLifecycleTerminal != null -> when (taskLifecycleTerminal.tone) {
+                TaskCardTerminalTone.POSITIVE -> p.sageInk
+                TaskCardTerminalTone.DANGER -> p.danger
+                TaskCardTerminalTone.NEUTRAL -> p.mute
+            }
+            isPositive -> p.sageInk
+            else -> p.mute
+        }
+        val statusTextColor = when {
+            taskLifecycleTerminal != null -> when (taskLifecycleTerminal.tone) {
+                TaskCardTerminalTone.POSITIVE -> p.sageInk
+                TaskCardTerminalTone.DANGER -> p.pinkInk
+                TaskCardTerminalTone.NEUTRAL -> p.mute
+            }
+            isPositive -> p.sageInk
+            else -> p.mute
         }
         val statusText = when {
             vaultSaveTerminal != null -> store.t(vaultSaveTerminal.first)
             takeoverTerminalKey != null -> store.t(takeoverTerminalKey)
+            taskLifecycleTerminal != null -> localizedXmlString(taskLifecycleTerminal.resId, store.resolvedLang)
             card.status == "confirmed" -> store.t(if (isSettingsCard) "cardStatusApplied" else "cardStatusConfirmed")
             else -> store.t("cardStatusDismissed")
         }
-        val detail = if (vaultSaveTerminal != null) {
-            (card.resultSummary?.takeIf { it.isNotBlank() } ?: card.title).trim()
-        } else if (takeoverTerminalKey != null) {
-            card.resultSummary?.trim().orEmpty()
-        } else if (card.status == "confirmed") {
-            val settingsDetail = if (settingsItems.isNotEmpty()) {
-                formatAppliedCardSettingsSummary(settingsItems, store)
-            } else {
-                ""
+        val detail = when {
+            vaultSaveTerminal != null -> (card.resultSummary?.takeIf { it.isNotBlank() } ?: card.title).trim()
+            takeoverTerminalKey != null -> card.resultSummary?.trim().orEmpty()
+            taskLifecycleTerminal != null -> resolveTaskCardTerminalDetail(card, statusText)
+            card.status == "confirmed" -> {
+                val settingsDetail = if (settingsItems.isNotEmpty()) {
+                    formatAppliedCardSettingsSummary(settingsItems, store)
+                } else {
+                    ""
+                }
+                (settingsDetail.takeIf { it.isNotBlank() } ?: card.resultSummary?.takeIf { it.isNotBlank() } ?: card.resolvedLabel.orEmpty()).trim()
             }
-            (settingsDetail.takeIf { it.isNotBlank() } ?: card.resultSummary?.takeIf { it.isNotBlank() } ?: card.resolvedLabel.orEmpty()).trim()
-        } else {
-            ""
+            else -> ""
         }
         Surface(
             color = cardBg,
@@ -581,9 +754,18 @@ fun ActionCardView(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                } else if (taskTerminalAttribution != null) {
+                    Text(
+                        text = taskTerminalAttribution,
+                        color = p.text2,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (isPositive) p.sageInk else p.mute))
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(statusDotColor))
                     Text(
                         text = displayTitle,
                         color = p.text,
@@ -603,9 +785,11 @@ fun ActionCardView(
                     }
                     Text(
                         text = statusText,
-                        color = if (isPositive) p.sageInk else p.mute,
+                        color = statusTextColor,
                         fontSize = PebbleFont.caption,
                         fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(start = 4.dp),
                     )
                 }
@@ -615,6 +799,8 @@ fun ActionCardView(
                         color = p.text2,
                         fontSize = PebbleFont.caption,
                         lineHeight = PebbleFont.caption * 1.4f,
+                        maxLines = if (taskLifecycleTerminal != null) 2 else Int.MAX_VALUE,
+                        overflow = if (taskLifecycleTerminal != null) TextOverflow.Ellipsis else TextOverflow.Clip,
                         modifier = Modifier.padding(start = 14.dp),
                     )
                 }
