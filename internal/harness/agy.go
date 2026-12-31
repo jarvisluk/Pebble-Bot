@@ -384,31 +384,28 @@ func (h *AgyHarness) knowsModel(modelID string) bool {
 	}
 	h.modelsMu.Lock()
 	models := append([]string(nil), h.models...)
-	var revNames map[string]string
+	var names map[string]string
 	if len(h.modelNames) > 0 {
-		revNames = make(map[string]string, len(h.modelNames))
+		names = make(map[string]string, len(h.modelNames))
 		for id, label := range h.modelNames {
-			if label = strings.TrimSpace(label); label != "" {
-				revNames[strings.ToLower(label)] = id
-			}
+			names[id] = label
 		}
 	}
 	h.modelsMu.Unlock()
 	if len(models) == 0 {
 		return false
 	}
-	res := ResolveModel(modelID, ResolveModelOptions{
-		Available:          models,
-		DisplayNames:       revNames,
-		AllowProviderStrip: true,
-		ThoughtSeparators:  "-:",
-		Fallback:           ModelFallbackPassThrough,
+	return ValidateModelInCatalogWithOptions("agy", modelID, models, ValidateModelOptions{
+		DisplayNames:        names,
+		ConfigThoughtValues: ThoughtOptionValuesFromDescriptors(h.ModelOptionDescriptors()),
 	})
-	return res.Matched
 }
 func (h *AgyHarness) resolveStreamModel(raw string) string {
 	raw = strings.TrimSpace(raw)
-	if h == nil || raw == "" {
+	if raw == "" || strings.EqualFold(raw, "default") {
+		return ""
+	}
+	if h == nil {
 		return raw
 	}
 	h.modelsMu.Lock()

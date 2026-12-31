@@ -202,11 +202,17 @@ func (h *DshHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]Sl
 	cached := h.commands.get(bot.ID)
 	return mergeSlashCommands(cached, builtins, scanSharedSkills(bot.Workspace)), nil
 }
-func (h *DshHarness) Models(context.Context) ([]string, error) {
+func (h *DshHarness) LiveModels(context.Context) ([]string, bool, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.models) > 0 {
-		return append([]string(nil), h.models...), nil
+		return append([]string(nil), h.models...), true, nil
+	}
+	return nil, false, nil
+}
+func (h *DshHarness) Models(context.Context) ([]string, error) {
+	if live, ok, _ := h.LiveModels(context.Background()); ok {
+		return live, nil
 	}
 	return []string{"deepseek-account/deepseek-flash", "deepseek-account/deepseek-v4-pro", "deepseek-official/deepseek-flash", "deepseek-official/deepseek-v4-flash"}, nil
 }

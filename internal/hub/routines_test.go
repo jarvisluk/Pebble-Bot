@@ -376,3 +376,123 @@ func TestCheckRoutineModelAvailableAndAppendRoutineNotice(t *testing.T) {
 	tbFailIf(t, notice.Role != "system" || notice.From != "system" || notice.Text != `Routine "Nightly Check": [Model fallback: switched]` || notice.Stage == nil || notice.Stage.TaskID != "tsk_fb_1",
 		"unexpected routine notice message: %+v", notice)
 }
+
+type optionAwareCatalogHarness struct {
+	catalogRoutineTestHarness
+	descs []harness.ModelOptionDescriptor
+}
+
+func (o *optionAwareCatalogHarness) ModelOptionDescriptors() []harness.ModelOptionDescriptor {
+	return append([]harness.ModelOptionDescriptor(nil), o.descs...)
+}
+
+func TestCheckRoutineModelAvailablePiThinkingAndStaticCatalogHarnesses(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	defer store.Close()
+
+	reg := harness.NewRegistry()
+	piH := &catalogRoutineTestHarness{
+		kind: "pi",
+		models: []string{
+			"magpie/auto/deepseek-v4.1-flash:off",
+			"magpie/auto/deepseek-v4.1-flash:minimal",
+			"magpie/auto/deepseek-v4.1-flash:low",
+			"magpie/auto/deepseek-v4.1-flash:medium",
+			"magpie/auto/deepseek-v4.1-flash:high",
+			"magpie/acer/auto/hy4free",
+		},
+	}
+	agySplitH := &optionAwareCatalogHarness{
+		catalogRoutineTestHarness: catalogRoutineTestHarness{
+			kind:   "agy",
+			models: []string{"gemini-4-hydrogen", "gemini-4-neon"},
+		},
+		descs: []harness.ModelOptionDescriptor{{
+			ID:      "thought_level",
+			Kind:    harness.ModelOptionKindSelect,
+			Options: []harness.OptionChoice{{Value: "low"}, {Value: "medium"}, {Value: "high"}},
+		}},
+	}
+	reg.Register(piH)
+	reg.Register(agySplitH)
+	reg.Register(harness.NewClaudeHarness())
+	reg.Register(harness.NewTraeHarness())
+	reg.Register(harness.NewDshHarness())
+	reg.Register(harness.NewCustomACPHarness(config.CustomHarnessConfig{
+		ID:            "custom-acp",
+		Label:         "Custom ACP",
+		Command:       "custom-acp",
+		DefaultModels: []string{"static-default-only"},
+	}, ""))
+
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "pi"}},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	ctx := context.Background()
+	// Pi RPC catalog with :level suffixes: valid levels, federated prefix, and bare ID must pass both preflight and ValidateModelForHarness.
+	for _, valid := range []string{
+		"magpie/auto/deepseek-v4.1-flash:high",
+		"magpie/auto/deepseek-v4.1-flash:HIGH",
+		"magpie/acer/auto/deepseek-v4.1-flash:high",
+		"magpie/auto/deepseek-v4.1-flash",
+		"magpie/acer/auto/hy4free",
+	} {
+		if ok, reason := h.CheckRoutineModelAvailable(ctx, "pi", valid); !ok || reason != "" {
+			t.Errorf("CheckRoutineModelAvailable(pi, %q) = (%v, %q), want (true, \"\")", valid, ok, reason)
+		}
+		if err := h.ValidateModelForHarness(ctx, "pi", valid); err != nil {
+			t.Errorf("ValidateModelForHarness(pi, %q) unexpected error: %v", valid, err)
+		}
+	}
+	// Pi unsupported level (:max / :xhigh), bogus suffix, and retired model must still be rejected.
+	for _, invalid := range []string{
+		"magpie/auto/deepseek-v4.1-flash:max",
+		"magpie/auto/deepseek-v4.1-flash:xhigh",
+		"magpie/auto/deepseek-v4.1-flash:turbo",
+		"magpie/auto/retired-model:high",
+		"other/acer/auto/deepseek-v4.1-flash:high",
+	} {
+		if ok, reason := h.CheckRoutineModelAvailable(ctx, "pi", invalid); ok || !strings.Contains(reason, "not in pi's available model list") {
+			t.Errorf("CheckRoutineModelAvailable(pi, %q) = (%v, %q), want (false, not in pi's available model list)", invalid, ok, reason)
+		}
+		if err := h.ValidateModelForHarness(ctx, "pi", invalid); err == nil {
+			t.Errorf("ValidateModelForHarness(pi, %q) expected error, got nil", invalid)
+		}
+	}
+
+	// Agy ACP configOptions[model] + configOptions[thought_level]: composite IDs pass when level advertised, fail otherwise.
+	if ok, reason := h.CheckRoutineModelAvailable(ctx, "agy", "gemini-4-neon-high"); !ok || reason != "" {
+		t.Errorf("CheckRoutineModelAvailable(agy, gemini-4-neon-high) = (%v, %q), want (true, \"\")", ok, reason)
+	}
+	if ok, reason := h.CheckRoutineModelAvailable(ctx, "agy", "default"); !ok || reason != "" {
+		t.Errorf("CheckRoutineModelAvailable(agy, default) = (%v, %q), want (true, \"\")", ok, reason)
+	}
+	if ok, _ := h.CheckRoutineModelAvailable(ctx, "agy", "gemini-4-neon-max"); ok {
+		t.Errorf("CheckRoutineModelAvailable(agy, gemini-4-neon-max) = true, want false")
+	}
+
+	// Harnesses whose Models() only returns static defaults (claude aliases, cold ACP/custom ACP, cold dsh)
+	// must NOT falsely reject valid models in routine preflight.
+	for _, tc := range []struct {
+		kind  string
+		model string
+	}{
+		{kind: "claude", model: "claude-sonnet-4-6"},
+		{kind: "claude", model: "claude-opus-4-6-high"},
+		{kind: "trae", model: "claude-sonnet-4-6"},
+		{kind: "dsh", model: "deepseek-official/deepseek-v4-pro"},
+		{kind: "custom-acp", model: "live-custom-model-v2"},
+	} {
+		if ok, reason := h.CheckRoutineModelAvailable(ctx, tc.kind, tc.model); !ok || reason != "" {
+			t.Errorf("CheckRoutineModelAvailable(%s, %q) = (%v, %q), want (true, \"\")", tc.kind, tc.model, ok, reason)
+		}
+	}
+}

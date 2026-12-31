@@ -120,7 +120,7 @@ type codexAppProc struct {
 
 func normalizeCodexModel(m string) string {
 	m = strings.TrimSpace(m)
-	return zzPick(m == "default", "", m)
+	return zzPick(strings.EqualFold(m, "default"), "", m)
 }
 func (p *codexAppProc) coversReadOnlyPaths(paths []string) bool {
 	for _, dir := range paths {

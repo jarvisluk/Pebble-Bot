@@ -509,3 +509,105 @@ func TestRoutineModelFallbackNoFallbackConfiguredFailsFastWithAlert(t *testing.T
 	tbFailIf(t, len(msgs) != 1 || msgs[0].Role != "system" || msgs[0].From != "error" || !strings.Contains(msgs[0].Text, `Routine "No Fallback" failed:`),
 		"expected immediate chat alert when no fallback is available, got %+v", msgs)
 }
+
+func TestRoutineModelFallbackPiThinkingSuffixNoSpuriousFallback(t *testing.T) {
+	t.Parallel()
+	piRunner := &modelAwareRoutineHarness{
+		kind: "pi",
+		models: []string{
+			"magpie/auto/deepseek-v4.1-flash:off",
+			"magpie/auto/deepseek-v4.1-flash:minimal",
+			"magpie/auto/deepseek-v4.1-flash:low",
+			"magpie/auto/deepseek-v4.1-flash:medium",
+			"magpie/auto/deepseek-v4.1-flash:high",
+		},
+		displayNames: map[string]string{
+			"magpie/auto/deepseek-v4.1-flash:high": "DeepSeek V4.1 Flash",
+		},
+		turnFn: func(opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{
+				BotID:      opts.Bot.ID,
+				SessionID:  "eph_pi",
+				Model:      opts.Bot.Model,
+				Text:       "pi ran " + opts.Bot.Model,
+				DurationMs: 12,
+			}, nil
+		},
+	}
+	agyRunner := &modelAwareRoutineHarness{
+		kind:   "agy",
+		models: []string{"gemini-4-neon-medium"},
+		turnFn: func(opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{
+				BotID:      opts.Bot.ID,
+				SessionID:  "eph_agy",
+				Model:      opts.Bot.Model,
+				Text:       "agy fallback ran " + opts.Bot.Model,
+				DurationMs: 12,
+			}, nil
+		},
+	}
+	h, _, s := newModelFallbackTestEnv(t, &config.HubConfig{
+		DefaultHarness: "agy",
+		DefaultModels:  map[string]string{"agy": "gemini-4-neon-medium"},
+		Bots: []config.BotConfig{{
+			ID:             "amber",
+			Name:           "Amber",
+			Harness:        "agy",
+			Model:          "gemini-4-neon-medium",
+			ModelInherited: true,
+		}},
+	}, piRunner, agyRunner)
+
+	// 1. Valid :high pi reasoning model (exact reproduction of amber/dongbimao-kb-transcript-watch) must NOT trigger fallback.
+	tbMust(t, tbDrop1(h.CreateRoutine("amber", config.ScheduleConfig{
+		ID:           "kb-watch",
+		Name:         "KB Watch",
+		EveryMinutes: 15,
+		Harness:      "pi",
+		Model:        "magpie/auto/deepseek-v4.1-flash:high",
+		Prompt:       "check transcript",
+		MainDelivery: config.RoutineDeliveryReceipt,
+	})))
+	runOK, err := s.RunNow(context.Background(), "amber", "kb-watch")
+	tbFailIf(t, err != nil || runOK == nil || runOK.Status != "ok", "expected ok run, got run=%+v err=%v", runOK, err)
+	tbFailIf(t, runOK.Harness != "pi" || runOK.Model != "magpie/auto/deepseek-v4.1-flash:high", "expected pi/magpie/auto/deepseek-v4.1-flash:high without fallback, got %s/%s", runOK.Harness, runOK.Model)
+	tbFailIf(t, strings.Contains(runOK.Output, "[Model fallback:"), "valid pi :high model must not emit fallback notice: %q", runOK.Output)
+	tbFailIf(t, strings.Join(piRunner.callModels(), ",") != "magpie/auto/deepseek-v4.1-flash:high", "unexpected pi calls: %v", piRunner.callModels())
+	tbFailIf(t, len(agyRunner.callModels()) != 0, "agy fallback must not be called for valid pi :high model, got %v", agyRunner.callModels())
+
+	// 2. Unsupported thinking level (:max not advertised for this pi model) must still be caught in preflight and fall back cleanly.
+	piRunner.resetCalls()
+	agyRunner.resetCalls()
+	tbMust(t, tbDrop1(h.CreateRoutine("amber", config.ScheduleConfig{
+		ID:           "kb-watch-bad-level",
+		Name:         "KB Watch Bad Level",
+		EveryMinutes: 15,
+		Harness:      "pi",
+		Model:        "magpie/auto/deepseek-v4.1-flash:max",
+		Prompt:       "check transcript",
+		MainDelivery: config.RoutineDeliveryReceipt,
+	})))
+	runBadLevel, err := s.RunNow(context.Background(), "amber", "kb-watch-bad-level")
+	tbFailIf(t, err != nil || runBadLevel == nil || runBadLevel.Status != "ok", "expected fallback ok run, got run=%+v err=%v", runBadLevel, err)
+	tbFailIf(t, runBadLevel.Harness != "agy" || runBadLevel.Model != "gemini-4-neon-medium", "expected fallback to agy/gemini-4-neon-medium, got %s/%s", runBadLevel.Harness, runBadLevel.Model)
+	tbFailIf(t, !strings.Contains(runBadLevel.Output, "[Model fallback:"), "expected fallback notice for unsupported :max level, got %q", runBadLevel.Output)
+	tbFailIf(t, len(piRunner.callModels()) != 0, "preflight should block unsupported :max level before spawning pi, got %v", piRunner.callModels())
+
+	// 3. Truly unavailable pi model with valid :high suffix must still fall back cleanly.
+	piRunner.resetCalls()
+	agyRunner.resetCalls()
+	tbMust(t, tbDrop1(h.CreateRoutine("amber", config.ScheduleConfig{
+		ID:           "kb-watch-retired",
+		Name:         "KB Watch Retired",
+		EveryMinutes: 15,
+		Harness:      "pi",
+		Model:        "magpie/auto/retired-model:high",
+		Prompt:       "check transcript",
+		MainDelivery: config.RoutineDeliveryReceipt,
+	})))
+	runRetired, err := s.RunNow(context.Background(), "amber", "kb-watch-retired")
+	tbFailIf(t, err != nil || runRetired == nil || runRetired.Status != "ok", "expected fallback ok run, got run=%+v err=%v", runRetired, err)
+	tbFailIf(t, runRetired.Harness != "agy" || runRetired.Model != "gemini-4-neon-medium", "expected fallback to agy/gemini-4-neon-medium, got %s/%s", runRetired.Harness, runRetired.Model)
+	tbFailIf(t, len(piRunner.callModels()) != 0, "preflight should block retired pi model before spawning pi, got %v", piRunner.callModels())
+}

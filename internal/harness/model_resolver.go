@@ -2,6 +2,7 @@ package harness
 
 import (
 	"log"
+	"sort"
 	"strings"
 )
 
@@ -281,8 +282,18 @@ func ResolveModel(requested string, opts ResolveModelOptions) ResolvedModel {
 	baseModel, thoughtLevel := splitModelThoughtSuffix(req, opts.ThoughtSeparators, allowed)
 
 	// When PreserveThoughtSeparator is set (e.g. pi "provider/model:high"),
-	// resolve the base model against Available and re-attach the thought suffix.
+	// check exact/case-insensitive match first, otherwise resolve the base model
+	// against Available and re-attach the thought suffix.
 	if opts.PreserveThoughtSeparator != "" && thoughtLevel != "" {
+		if m, ok := matchModelInSlice(opts.Available, req); ok {
+			b, t := splitModelThoughtSuffix(m, opts.ThoughtSeparators, allowed)
+			return ResolvedModel{
+				ModelID:      m,
+				BaseModel:    b,
+				ThoughtLevel: t,
+				Matched:      true,
+			}
+		}
 		subOpts := opts
 		subOpts.PreserveThoughtSeparator = ""
 		subOpts.ThoughtSeparators = ""
@@ -440,19 +451,203 @@ func ResolveModel(requested string, opts ResolveModelOptions) ResolvedModel {
 	})
 }
 
+type piCatalogIndex struct {
+	bases          []string
+	explicitLevels map[string]map[string]bool
+	hasBare        map[string]bool
+}
+
+func indexPiCatalog(available []string) piCatalogIndex {
+	idx := piCatalogIndex{
+		bases:          make([]string, 0, len(available)),
+		explicitLevels: make(map[string]map[string]bool),
+		hasBare:        make(map[string]bool),
+	}
+	seenBase := make(map[string]struct{}, len(available))
+	for _, entry := range available {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		base, level := splitPiModelThinking(entry)
+		if base == "" {
+			continue
+		}
+		key := strings.ToLower(base)
+		if level != "" {
+			lvls := idx.explicitLevels[key]
+			if lvls == nil {
+				lvls = make(map[string]bool)
+				idx.explicitLevels[key] = lvls
+			}
+			lvls[level] = true
+		} else {
+			idx.hasBare[key] = true
+		}
+		if _, dup := seenBase[key]; !dup {
+			seenBase[key] = struct{}{}
+			idx.bases = append(idx.bases, base)
+		}
+	}
+	return idx
+}
+
+func reversePiDisplayNames(displayNames map[string]string) map[string]string {
+	if len(displayNames) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(displayNames))
+	for id := range displayNames {
+		keys = append(keys, id)
+	}
+	sort.Strings(keys)
+	rev := make(map[string]string, len(displayNames))
+	for _, id := range keys {
+		label := strings.TrimSpace(displayNames[id])
+		if label == "" {
+			continue
+		}
+		lk := strings.ToLower(label)
+		if prev, exists := rev[lk]; exists {
+			prevBase, _ := splitPiModelThinking(prev)
+			curBase, _ := splitPiModelThinking(id)
+			if strings.EqualFold(prevBase, curBase) {
+				rev[lk] = prevBase
+			}
+			continue
+		}
+		rev[lk] = id
+	}
+	return rev
+}
+
+// resolvePiModel is the single source of truth shared by PiHarness.resolveLocalModel
+// and ValidateModelInCatalog("pi", ...). Pi's RPC catalog emits only ":level"-suffixed
+// IDs for multi-level reasoning models (omitting the bare ID), while --list-models and
+// models.json emit bare IDs. This indexes base IDs alongside any explicitly advertised
+// thinking levels so valid ":level" suffixes, bare IDs, federated prefixes, and display
+// names all resolve consistently, while unknown models and unsupported levels are
+// accurately flagged as unmatched.
+func resolvePiModel(requested string, available []string, displayNames map[string]string, logPrefix string) ResolvedModel {
+	req := strings.TrimSpace(requested)
+	if req == "" {
+		return ResolvedModel{}
+	}
+	reqBase, reqLevel := splitPiModelThinking(req)
+	if len(available) == 0 {
+		return ResolvedModel{
+			ModelID:      req,
+			BaseModel:    reqBase,
+			ThoughtLevel: reqLevel,
+		}
+	}
+	idx := indexPiCatalog(available)
+	revNames := reversePiDisplayNames(displayNames)
+	if reqLevel == "" {
+		res := ResolveModel(req, ResolveModelOptions{
+			Available:    idx.bases,
+			DisplayNames: revNames,
+			Fallback:     ModelFallbackPassThrough,
+			LogPrefix:    logPrefix,
+		})
+		if res.Matched {
+			b, l := splitPiModelThinking(res.ModelID)
+			res.BaseModel = b
+			res.ThoughtLevel = l
+		}
+		return res
+	}
+	sub := ResolveModel(reqBase, ResolveModelOptions{
+		Available:    idx.bases,
+		DisplayNames: revNames,
+		Fallback:     ModelFallbackPassThrough,
+		LogPrefix:    logPrefix,
+	})
+	if !sub.Matched {
+		return ResolvedModel{
+			ModelID:      req,
+			BaseModel:    reqBase,
+			ThoughtLevel: reqLevel,
+			Matched:      false,
+		}
+	}
+	resolvedBase, _ := splitPiModelThinking(sub.ModelID)
+	if resolvedBase == "" {
+		resolvedBase = reqBase
+	}
+	key := strings.ToLower(resolvedBase)
+	levels := idx.explicitLevels[key]
+	matched := true
+	if len(levels) > 0 && !idx.hasBare[key] && !levels[reqLevel] {
+		matched = false
+	}
+	return ResolvedModel{
+		ModelID:      resolvedBase + ":" + reqLevel,
+		BaseModel:    resolvedBase,
+		ThoughtLevel: reqLevel,
+		Matched:      matched,
+	}
+}
+
+// ValidateModelOptions provides optional live harness metadata (such as display
+// names and ACP configOptions[thought_level] values) for
+// ValidateModelInCatalogWithOptions.
+type ValidateModelOptions struct {
+	DisplayNames        map[string]string
+	ConfigThoughtValues []string
+}
+
+// ThoughtOptionValuesFromDescriptors extracts selectable thinking/effort values
+// from a harness's live ModelOptionDescriptors (for example ACP
+// configOptions[thought_level]).
+func ThoughtOptionValuesFromDescriptors(descs []ModelOptionDescriptor) []string {
+	if len(descs) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]struct{})
+	for _, d := range descs {
+		if d.Kind != ModelOptionKindSelect || !IsThinkingOptionID(d.ID) {
+			continue
+		}
+		for _, opt := range d.Options {
+			v := strings.TrimSpace(opt.Value)
+			if v == "" {
+				continue
+			}
+			lk := strings.ToLower(v)
+			if _, dup := seen[lk]; !dup {
+				seen[lk] = struct{}{}
+				out = append(out, v)
+			}
+		}
+	}
+	return out
+}
+
 // ValidateModelInCatalog checks whether requested matches an entry in available
 // (or displayNames) using the same harness-specific normalization rules as
 // ResolveModel (case-insensitive, cross-node federated prefix, display name,
 // effort/thinking suffix split, and provider-strip where supported).
 func ValidateModelInCatalog(kind, requested string, available []string, displayNames map[string]string) bool {
+	return ValidateModelInCatalogWithOptions(kind, requested, available, ValidateModelOptions{
+		DisplayNames: displayNames,
+	})
+}
+
+// ValidateModelInCatalogWithOptions is like ValidateModelInCatalog and also
+// accepts optional live harness metadata such as ACP configOptions[thought_level]
+// choices so composite "<model>-<thought>" / "<model>:<thought>" requests match
+// identically to execution-time resolution.
+func ValidateModelInCatalogWithOptions(kind, requested string, available []string, opts ValidateModelOptions) bool {
 	req := strings.TrimSpace(requested)
 	if req == "" || len(available) == 0 {
 		return true
 	}
 	var revNames map[string]string
-	if len(displayNames) > 0 {
-		revNames = make(map[string]string, len(displayNames))
-		for id, label := range displayNames {
+	if len(opts.DisplayNames) > 0 {
+		revNames = make(map[string]string, len(opts.DisplayNames))
+		for id, label := range opts.DisplayNames {
 			if label = strings.TrimSpace(label); label != "" {
 				revNames[strings.ToLower(label)] = id
 			}
@@ -479,6 +674,9 @@ func ValidateModelInCatalog(kind, requested string, available []string, displayN
 		return false
 	case "codex":
 		norm := normalizeCodexModel(req)
+		if norm == "" {
+			return true
+		}
 		if ResolveModel(norm, ResolveModelOptions{
 			Available:          available,
 			DisplayNames:       revNames,
@@ -497,15 +695,11 @@ func ValidateModelInCatalog(kind, requested string, available []string, displayN
 		}
 		return false
 	case "pi":
-		return ResolveModel(req, ResolveModelOptions{
-			Available:                available,
-			DisplayNames:             revNames,
-			ThoughtSeparators:        ":",
-			AllowedThoughtSuffixes:   piThinkingLevelSet,
-			PreserveThoughtSeparator: ":",
-			Fallback:                 ModelFallbackPassThrough,
-		}).Matched
+		return resolvePiModel(req, available, opts.DisplayNames, "").Matched
 	case "dsh":
+		if strings.EqualFold(req, "default") {
+			return true
+		}
 		return ResolveModel(req, ResolveModelOptions{
 			Available:    available,
 			DisplayNames: revNames,
@@ -520,12 +714,20 @@ func ValidateModelInCatalog(kind, requested string, available []string, displayN
 		}).Matched
 	default:
 		// agy and generic/custom ACP harnesses
-		return ResolveModel(req, ResolveModelOptions{
+		if strings.EqualFold(req, "default") {
+			return true
+		}
+		resolveOpts := ResolveModelOptions{
 			Available:          available,
 			DisplayNames:       revNames,
 			AllowProviderStrip: true,
 			ThoughtSeparators:  "-:",
 			Fallback:           ModelFallbackPassThrough,
-		}).Matched
+		}
+		if len(opts.ConfigThoughtValues) > 0 {
+			resolveOpts.ConfigModelValues = available
+			resolveOpts.ConfigThoughtValues = opts.ConfigThoughtValues
+		}
+		return ResolveModel(req, resolveOpts).Matched
 	}
 }

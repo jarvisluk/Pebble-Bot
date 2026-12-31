@@ -406,6 +406,15 @@ type AgentLister interface {
 type ModelNameLister interface {
 	ModelDisplayNames(ctx context.Context) map[string]string
 }
+
+// LiveModelCatalogProvider is an optional interface for harnesses whose Models()
+// method falls back to static/hardcoded defaults when no live catalog has been
+// discovered (or when the harness only lists shorthand aliases). Routine
+// preflight uses LiveModels so static fallback lists never falsely reject valid
+// models; runtime-phase fallback remains authoritative when live is false.
+type LiveModelCatalogProvider interface {
+	LiveModels(ctx context.Context) ([]string, bool, error)
+}
 type Reloader interface {
 	Reload()
 }

@@ -199,35 +199,34 @@ func (h *ACPHarness) knowsModel(modelID string) bool {
 	}
 	h.modelsMu.Lock()
 	models := append([]string(nil), h.liveModels...)
-	var revNames map[string]string
+	var names map[string]string
 	if len(h.liveModelNames) > 0 {
-		revNames = make(map[string]string, len(h.liveModelNames))
+		names = make(map[string]string, len(h.liveModelNames))
 		for id, label := range h.liveModelNames {
-			if label = strings.TrimSpace(label); label != "" {
-				revNames[strings.ToLower(label)] = id
-			}
+			names[id] = label
 		}
 	}
 	h.modelsMu.Unlock()
 	if len(models) == 0 {
 		return false
 	}
-	return ResolveModel(modelID, ResolveModelOptions{
-		Available:          models,
-		DisplayNames:       revNames,
-		AllowProviderStrip: true,
-		ThoughtSeparators:  "-:",
-		Fallback:           ModelFallbackPassThrough,
-	}).Matched
+	return ValidateModelInCatalogWithOptions(h.opts.Kind, modelID, models, ValidateModelOptions{
+		DisplayNames:        names,
+		ConfigThoughtValues: ThoughtOptionValuesFromDescriptors(h.ModelOptionDescriptors()),
+	})
+}
+func (h *ACPHarness) LiveModels(context.Context) ([]string, bool, error) {
+	h.modelsMu.Lock()
+	defer h.modelsMu.Unlock()
+	if len(h.liveModels) > 0 {
+		return append([]string(nil), h.liveModels...), true, nil
+	}
+	return nil, false, nil
 }
 func (h *ACPHarness) Models(context.Context) ([]string, error) {
-	h.modelsMu.Lock()
-	if len(h.liveModels) > 0 {
-		out := append([]string(nil), h.liveModels...)
-		h.modelsMu.Unlock()
-		return out, nil
+	if live, ok, _ := h.LiveModels(context.Background()); ok {
+		return live, nil
 	}
-	h.modelsMu.Unlock()
 	return append([]string(nil), h.opts.DefaultModels...), nil
 }
 func (h *ACPHarness) ModelDisplayNames(context.Context) map[string]string {

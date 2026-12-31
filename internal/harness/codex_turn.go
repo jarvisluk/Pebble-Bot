@@ -173,7 +173,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		resolvedProvider = codexProviderFromEnv(opts.ExtraEnv, bot.Env)
 	}
 	resolvedModel := p.appliedModel
-	if m := strings.TrimSpace(bot.Model); m != "" && m != "default" {
+	if m := normalizeCodexModel(bot.Model); m != "" {
 		resolvedModel = m
 	}
 	partial, baseTotalIn, baseTotalOut, baseTotalCached, baseTotalCostUSD, hasTotalBaseline := &TurnResult{BotID: bot.ID, SessionID: p.threadID, Provider: resolvedProvider, Model: resolvedModel}, p.prevTotalInput, p.prevTotalOutput, p.prevTotalCacheRead, p.prevTotalCostUSD, p.hasTotalBaseline || opts.SessionID == ""
@@ -847,10 +847,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 		case <-doneWatch:
 		}
 	}()
-	initModel := strings.TrimSpace(bot.Model)
-	if initModel == "default" {
-		initModel = ""
-	}
+	initModel := normalizeCodexModel(bot.Model)
 	partial := &TurnResult{BotID: bot.ID, SessionID: opts.SessionID, Provider: codexProviderFromEnv(opts.ExtraEnv, bot.Env), Model: initModel}
 	ensureTurnTiming(partial).AcquireSpawnMs = spawnMs
 	timing := newTurnTimingTracker(started)

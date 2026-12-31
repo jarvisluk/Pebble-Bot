@@ -348,7 +348,7 @@ func (h *CodexHarness) fetchAppServerModels(ctx context.Context) (codexModelCata
 	}
 	return codexModelCatalog{ids: ids, displayNames: names}, true
 }
-func (h *CodexHarness) Models(ctx context.Context) ([]string, error) {
+func (h *CodexHarness) LiveModels(ctx context.Context) ([]string, bool, error) {
 	if h.modelsCache.ttl <= 0 {
 		h.modelsCache.ttl = 5 * time.Minute
 	}
@@ -356,7 +356,13 @@ func (h *CodexHarness) Models(ctx context.Context) ([]string, error) {
 		return h.fetchAppServerModels(ctx)
 	})
 	if len(cat.ids) > 0 {
-		return append([]string(nil), cat.ids...), nil
+		return append([]string(nil), cat.ids...), true, nil
+	}
+	return nil, false, nil
+}
+func (h *CodexHarness) Models(ctx context.Context) ([]string, error) {
+	if live, ok, _ := h.LiveModels(ctx); ok {
+		return live, nil
 	}
 	return append([]string(nil), codexFallbackModels...), nil
 }

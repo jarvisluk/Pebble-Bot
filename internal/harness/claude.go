@@ -455,6 +455,12 @@ func (h *ClaudeHarness) ModelOptionDescriptors() []ModelOptionDescriptor {
 		},
 	}
 }
+func (h *ClaudeHarness) LiveModels(context.Context) ([]string, bool, error) {
+	// ClaudeHarness.Models() only returns static shorthand aliases (sonnet/opus/haiku/fable),
+	// whereas Claude CLI also accepts full model IDs (e.g. claude-sonnet-4-6). Routine
+	// preflight defers to runtime-phase model fallback so full IDs are never falsely rejected.
+	return nil, false, nil
+}
 func (h *ClaudeHarness) Models(context.Context) ([]string, error) {
 	return append([]string(nil), claudeStaticModels...), nil
 }

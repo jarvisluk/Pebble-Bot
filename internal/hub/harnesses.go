@@ -325,7 +325,8 @@ func (h *Hub) ValidateModelForHarness(ctx context.Context, kind, model string) e
 	}
 	kind = strings.TrimSpace(kind)
 	zzIf(kind == "", func() { kind = h.DefaultHarness() })
-	if _, err := h.registry.Get(kind); err != nil {
+	r, err := h.registry.Get(kind)
+	if err != nil {
 		return err
 	}
 	models, err := h.Models(ctx, kind)
@@ -333,7 +334,10 @@ func (h *Hub) ValidateModelForHarness(ctx context.Context, kind, model string) e
 		return err
 	}
 	if len(models) > 0 {
-		if harness.ValidateModelInCatalog(kind, model, models, h.ModelDisplayNames(ctx, kind)) {
+		if harness.ValidateModelInCatalogWithOptions(kind, model, models, harness.ValidateModelOptions{
+			DisplayNames:        h.ModelDisplayNames(ctx, kind),
+			ConfigThoughtValues: harness.ThoughtOptionValuesFromDescriptors(harness.ModelOptionDescriptorsOf(r)),
+		}) {
 			return nil
 		}
 		limit := 15
@@ -348,10 +352,10 @@ func (h *Hub) ValidateModelForHarness(ctx context.Context, kind, model string) e
 const routineModelPreflightTimeout = 10 * time.Second
 
 // CheckRoutineModelAvailable checks whether model is syntactically valid and
-// present in harness kind's advertised model catalog before spawning a routine
-// task. When model is empty, or when the harness does not advertise a non-empty
-// catalog (or catalog lookup transiently fails), it returns (true, "") so
-// runtime-phase model fallback remains authoritative.
+// present in harness kind's live advertised model catalog before spawning a
+// routine task. When model is empty, or when the harness does not advertise a
+// non-empty live catalog (or catalog lookup transiently fails), it returns
+// (true, "") so runtime-phase model fallback remains authoritative.
 func (h *Hub) CheckRoutineModelAvailable(ctx context.Context, kind, model string) (bool, string) {
 	model = strings.TrimSpace(model)
 	if err := config.ValidateModelID(model); err != nil {
@@ -364,7 +368,8 @@ func (h *Hub) CheckRoutineModelAvailable(ctx context.Context, kind, model string
 	if kind == "" {
 		kind = h.DefaultHarness()
 	}
-	if _, err := h.registry.Get(kind); err != nil {
+	r, err := h.registry.Get(kind)
+	if err != nil {
 		return false, err.Error()
 	}
 	probeCtx := ctx
@@ -373,11 +378,23 @@ func (h *Hub) CheckRoutineModelAvailable(ctx context.Context, kind, model string
 	}
 	probeCtx, cancel := context.WithTimeout(probeCtx, routineModelPreflightTimeout)
 	defer cancel()
-	models, err := h.Models(probeCtx, kind)
-	if err != nil || len(models) == 0 {
-		return true, ""
+	var models []string
+	if lp, ok := r.(harness.LiveModelCatalogProvider); ok {
+		var live bool
+		models, live, err = lp.LiveModels(probeCtx)
+		if err != nil || !live || len(models) == 0 {
+			return true, ""
+		}
+	} else {
+		models, err = h.Models(probeCtx, kind)
+		if err != nil || len(models) == 0 {
+			return true, ""
+		}
 	}
-	if harness.ValidateModelInCatalog(kind, model, models, h.ModelDisplayNames(probeCtx, kind)) {
+	if harness.ValidateModelInCatalogWithOptions(kind, model, models, harness.ValidateModelOptions{
+		DisplayNames:        h.ModelDisplayNames(probeCtx, kind),
+		ConfigThoughtValues: harness.ThoughtOptionValuesFromDescriptors(harness.ModelOptionDescriptorsOf(r)),
+	}) {
 		return true, ""
 	}
 	return false, fmt.Sprintf("model %q is not in %s's available model list", model, kind)

@@ -539,18 +539,7 @@ func parsePiAvailableModels(raw []byte) ([]string, map[string]string) {
 	return list, names
 }
 func splitPiModelThinking(raw string) (string, string) {
-	raw = strings.TrimSpace(raw)
-	i := strings.LastIndexByte(raw, ':')
-	if i <= 0 || i == len(raw)-1 {
-		return raw, ""
-	}
-	level := raw[i+1:]
-	for _, known := range piThinkingLevelOrder {
-		if level == known {
-			return raw[:i], level
-		}
-	}
-	return raw, ""
+	return splitModelThoughtSuffix(raw, ":", piThinkingLevelSet)
 }
 func readPiModelsJSON(agentDir string) []string {
 	if agentDir = strings.TrimSpace(agentDir); agentDir == "" {
@@ -596,47 +585,21 @@ func (h *PiHarness) resolveLocalModel(opts RunOptions, raw string) string {
 	if trimmed == "" {
 		return ""
 	}
-	var avail []string
-	seen := make(map[string]struct{})
-	addBase := func(m string) {
-		base, _ := splitPiModelThinking(m)
-		if base == "" {
-			return
-		}
-		if _, dup := seen[base]; !dup {
-			seen[base] = struct{}{}
-			avail = append(avail, base)
-		}
-	}
-	var revNames map[string]string
 	h.modelsMu.Lock()
-	for _, m := range h.models {
-		addBase(m)
-	}
+	avail := append([]string(nil), h.models...)
+	var names map[string]string
 	if len(h.modelNames) > 0 {
-		revNames = make(map[string]string, len(h.modelNames))
+		names = make(map[string]string, len(h.modelNames))
 		for id, label := range h.modelNames {
-			if label = strings.TrimSpace(label); label != "" {
-				revNames[strings.ToLower(label)] = id
-			}
+			names[id] = label
 		}
 	}
 	h.modelsMu.Unlock()
-	for _, m := range readPiModelsJSON(piAgentDir(opts)) {
-		addBase(m)
-	}
+	avail = append(avail, readPiModelsJSON(piAgentDir(opts))...)
 	if len(avail) == 0 {
 		return trimmed
 	}
-	res := ResolveModel(trimmed, ResolveModelOptions{
-		Available:                avail,
-		DisplayNames:             revNames,
-		ThoughtSeparators:        ":",
-		AllowedThoughtSuffixes:   piThinkingLevelSet,
-		PreserveThoughtSeparator: ":",
-		Fallback:                 ModelFallbackPassThrough,
-		LogPrefix:                "pi",
-	})
+	res := resolvePiModel(trimmed, avail, names, "pi")
 	if res.ModelID == "" {
 		return trimmed
 	}
