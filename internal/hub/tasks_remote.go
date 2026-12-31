@@ -1037,7 +1037,7 @@ func (h *Hub) resolveDeviceDisplayName(deviceID string) string {
 	}
 	st.mu.Unlock()
 	h.lanesMu.RLock()
-	if h.cfg != nil {
+	if h.cfg != nil && h.cfg.Sync != nil {
 		for _, peer := range h.cfg.Sync.Peers {
 			if strings.EqualFold(strings.TrimSpace(peer.ID), id) && strings.TrimSpace(peer.Label) != "" {
 				h.lanesMu.RUnlock()

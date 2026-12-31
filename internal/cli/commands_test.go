@@ -745,6 +745,9 @@ func TestCLITaskRippleAndWorktreeWave2Commands(t *testing.T) {
 	if _, errOut, code := runCLI("worktree", "remove", "--id", "orphan:branch:tag:pebble/foo", "--force"); code != 0 || lastMethod != http.MethodDelete || lastPath != "/api/worktrees/orphan:branch:tag:pebble/foo?force=1" {
 		t.Fatalf("worktree remove failed: code=%d method=%s path=%q err=%s", code, lastMethod, lastPath, errOut)
 	}
+	if _, errOut, code := runCLI("task", "keep-waiting", "--id", "tsk_42", "--extend-minutes", "30"); code == 0 || !strings.Contains(errOut, "--reason is required") {
+		t.Fatalf("task keep-waiting without --reason must fail: code=%d err=%s", code, errOut)
+	}
 	if _, errOut, code := runCLI("task", "keep-waiting", "--id", "tsk_42", "--extend-minutes", "30", "--reason", "compiling ios"); code != 0 || lastMethod != http.MethodPost || lastPath != "/api/tasks/tsk_42/keep-waiting" || lastBody["extendMinutes"] != float64(30) || lastBody["reason"] != "compiling ios" {
 		t.Fatalf("task keep-waiting failed: code=%d method=%s path=%q body=%#v err=%s", code, lastMethod, lastPath, lastBody, errOut)
 	}

@@ -373,7 +373,24 @@ func (s *HTTPServer) computeHealthReport(ctx context.Context, stuckSec int, chec
 					msg = fmt.Sprintf("task %q running longer than %ds", title, stuckSec)
 				}
 				detail := ""
-				zzSet(!isPrivate && rawTS != "", &detail, "startedAt="+rawTS)
+				if !isPrivate {
+					var dParts []string
+					if rawTS != "" {
+						dParts = append(dParts, "startedAt="+rawTS)
+					}
+					if task.LastProgressAt != "" {
+						dParts = append(dParts, "lastProgressAt="+task.LastProgressAt)
+					}
+					if task.StallMeta != nil {
+						if task.StallMeta.CheckCount > 0 {
+							dParts = append(dParts, fmt.Sprintf("stallChecks=%d", task.StallMeta.CheckCount))
+						}
+						if task.StallMeta.KeepWaitingCount > 0 {
+							dParts = append(dParts, fmt.Sprintf("keepWaiting=%d", task.StallMeta.KeepWaitingCount))
+						}
+					}
+					detail = strings.Join(dParts, " ")
+				}
 				report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "task", Code: "task_stalled", BotID: task.BotID, TargetID: task.ID, Message: msg, Detail: detail})
 			}
 		case state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover:

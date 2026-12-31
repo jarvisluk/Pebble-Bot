@@ -144,6 +144,7 @@ type activeTaskRun struct {
 	lastUsageEmit                 time.Time
 	lastProgressAt                time.Time
 	lastHeartbeatAt               time.Time
+	actionStartedAt               time.Time
 	phase                         string
 	openToolCount                 int
 	activeTool                    string
@@ -159,6 +160,10 @@ type activeTaskRun struct {
 	stallStage                    taskStallStage
 	stallEpisodeSeq               uint64
 	stallCheckWakeAt              time.Time
+	stallCheckCount               int
+	keepWaitingCount              int
+	lastKeepWaitingAt             time.Time
+	keepWaitingHistory            []state.TaskKeepWaitingRecord
 	hardStopDeadline              time.Time
 	waitingUserSince              time.Time
 	waitingUserPrevPhase          string
@@ -734,6 +739,9 @@ func applyTaskLiveSnapshot(t *state.BotTask, run *activeTaskRun) {
 	}
 	if lastAlert := run.lastStallAlertSnapshot(); lastAlert != nil {
 		t.StallAlert = lastAlert
+	}
+	if meta := run.stallMetaSnapshot(); meta != nil {
+		t.StallMeta = mergeTaskStallMeta(t.StallMeta, meta)
 	}
 }
 func (h *Hub) hydrateTaskLiveState(t *state.BotTask) {
@@ -1563,6 +1571,9 @@ func mergeExternalTaskFields(dst *state.BotTask, cur state.BotTask) {
 	if dst.RecoverySummary == "" && cur.RecoverySummary != "" {
 		dst.RecoverySummary = cur.RecoverySummary
 	}
+	if cur.StallMeta != nil {
+		dst.StallMeta = mergeTaskStallMeta(dst.StallMeta, cur.StallMeta)
+	}
 }
 func mergeRunProgressIntoTask(dst *state.BotTask, run *activeTaskRun) {
 	if dst == nil || run == nil {
@@ -1577,6 +1588,9 @@ func mergeRunProgressIntoTask(dst *state.BotTask, run *activeTaskRun) {
 	} else if dst.CurrentAction == "" && act != "" {
 		dst.CurrentAction = act
 	}
+	if meta := run.stallMetaSnapshot(); meta != nil {
+		dst.StallMeta = mergeTaskStallMeta(dst.StallMeta, meta)
+	}
 }
 func (h *Hub) registerTaskRunLocked(task state.BotTask, hop int, req TaskSpawnRequest) *activeTaskRun {
 	baseCtx := h.taskBaseCtx
@@ -1589,6 +1603,19 @@ func (h *Hub) registerTaskRunLocked(task state.BotTask, hop int, req TaskSpawnRe
 		alias: strings.TrimSpace(task.Alias), title: strings.TrimSpace(task.Title), rippleID: strings.TrimSpace(task.RippleID),
 		replyToBotID: strings.TrimSpace(task.ReplyToBotID),
 		hop: hop, cancel: cancel, done: make(chan struct{}), started: true, req: req,
+	}
+	if task.StallMeta != nil {
+		run.stallCheckCount = task.StallMeta.CheckCount
+		run.keepWaitingCount = task.StallMeta.KeepWaitingCount
+		if ts, ok := parseTimestamp(task.StallMeta.ActionStartedAt); ok {
+			run.actionStartedAt = ts
+		}
+		if ts, ok := parseTimestamp(task.StallMeta.LastKeepWaitingAt); ok {
+			run.lastKeepWaitingAt = ts
+		}
+		if len(task.StallMeta.KeepWaitingHistory) > 0 {
+			run.keepWaitingHistory = append([]state.TaskKeepWaitingRecord(nil), task.StallMeta.KeepWaitingHistory...)
+		}
 	}
 	h.taskStateLocked(task.ID).run = run
 	delete(h.fencedTasks, task.ID)
@@ -3813,6 +3840,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			}
 			run.lastProgressAt = h.now().UTC()
 			run.lastHeartbeatAt = run.lastProgressAt
+			run.actionStartedAt = run.lastProgressAt
 			run.phase = taskPhaseThinking
 			run.openToolCount = 0
 			run.activeTool = ""
