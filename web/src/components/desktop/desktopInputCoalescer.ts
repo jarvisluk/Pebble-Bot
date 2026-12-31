@@ -437,3 +437,122 @@ export function createDesktopPinchController(
     dispose: reset,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Desktop Wheel Event Classifier & Normalizer (Discrete Mouse vs Trackpad)
+// ---------------------------------------------------------------------------
+
+export interface WheelEventLike {
+  deltaX: number;
+  deltaY: number;
+  /** `0` = DOM_DELTA_PIXEL, `1` = DOM_DELTA_LINE, `2` = DOM_DELTA_PAGE */
+  deltaMode?: number;
+  /** Non-standard Chromium/WebKit horizontal wheelDelta (±120 per discrete notch). */
+  wheelDeltaX?: number;
+  /** Non-standard Chromium/WebKit vertical wheelDelta (±120 per discrete notch). */
+  wheelDeltaY?: number;
+  /** Non-standard Chromium/WebKit wheelDelta (±120 per discrete notch). */
+  wheelDelta?: number;
+  shiftKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  metaKey?: boolean;
+}
+
+export interface NormalizedWheelScroll {
+  dx: number;
+  dy: number;
+  scrollUnit: 'pixel' | 'line';
+  /** True for discrete mouse-wheel ticks that should be dispatched immediately without coalescing. */
+  immediate: boolean;
+  shift: boolean;
+  ctrl: boolean;
+  alt: boolean;
+  meta: boolean;
+}
+
+const DISCRETE_WHEEL_LINES_PER_NOTCH = 3;
+
+function isCoarseDiscreteNotchPixelStep(v: number): boolean {
+  if (v === 0 || !Number.isInteger(v)) return false;
+  const absV = Math.abs(v);
+  return absV % 100 === 0 || absV % 120 === 0;
+}
+
+function discreteNotchesFromWheelDelta(rawDelta: number, wd: number | undefined): number {
+  if (rawDelta === 0 || wd === undefined || !Number.isFinite(wd) || wd === 0) return 0;
+  const absWd = Math.abs(wd);
+  // On macOS Chrome trackpads, wheelDelta === -delta * 3 (e.g. deltaY=40, wheelDeltaY=-120).
+  // Real Windows/Linux discrete wheels report ±120 multiples with non-3x pixel deltas (e.g. 100, 120, 53).
+  if (absWd >= 120 && absWd % 120 === 0 && Math.abs(rawDelta * 3) !== absWd) {
+    return Math.sign(rawDelta) * Math.max(1, Math.round(absWd / 120));
+  }
+  return 0;
+}
+
+function discreteNotchesFromCoarseDelta(rawDelta: number): number {
+  if (!isCoarseDiscreteNotchPixelStep(rawDelta)) return 0;
+  const absV = Math.abs(rawDelta);
+  const step = absV % 120 === 0 ? 120 : 100;
+  return Math.sign(rawDelta) * Math.max(1, Math.round(absV / step));
+}
+
+/**
+ * Classifies and normalizes a DOM `WheelEvent` into Web-direction deltas (`+dx` right, `+dy` down)
+ * with explicit `scrollUnit` (`'line'` vs `'pixel'`):
+ * - `deltaMode === 1` (`DOM_DELTA_LINE`): forwarded directly as `'line'` without multiplying by 16.
+ * - Windows/Chromium discrete wheel steps (`±100`/`±120` multiples or `wheelDelta` multiples of `±120`):
+ *   converted to discrete `'line'` ticks with `immediate: true` (bypassing scroll coalescing).
+ * - Pure horizontal discrete scroll with `shiftKey` (`dx !== 0 && dy === 0`): strips `shift` so
+ *   macOS AppKit does not transpose horizontal scroll a second time.
+ * - Fine-grained trackpad deltas: preserved as `'pixel'` with `immediate: false`.
+ */
+export function classifyAndNormalizeWheel(e: WheelEventLike): NormalizedWheelScroll | null {
+  const rawDx = Number.isFinite(e.deltaX) ? e.deltaX : 0;
+  const rawDy = Number.isFinite(e.deltaY) ? e.deltaY : 0;
+  if (rawDx === 0 && rawDy === 0) return null;
+
+  const deltaMode = e.deltaMode ?? 0;
+  let dx = rawDx;
+  let dy = rawDy;
+  let scrollUnit: 'pixel' | 'line' = 'pixel';
+  let immediate = false;
+
+  if (deltaMode === 1) {
+    scrollUnit = 'line';
+    immediate = true;
+  } else if (deltaMode === 2) {
+    scrollUnit = 'line';
+    immediate = true;
+    dx = rawDx * 24;
+    dy = rawDy * 24;
+  } else {
+    const singleAxis = rawDx === 0 || rawDy === 0;
+    if (singleAxis) {
+      const wdX = e.wheelDeltaX ?? (rawDx !== 0 && rawDy === 0 ? e.wheelDelta : undefined);
+      const wdY = e.wheelDeltaY ?? (rawDy !== 0 && rawDx === 0 ? e.wheelDelta : undefined);
+      const notchesX =
+        discreteNotchesFromWheelDelta(rawDx, wdX) || discreteNotchesFromCoarseDelta(rawDx);
+      const notchesY =
+        discreteNotchesFromWheelDelta(rawDy, wdY) || discreteNotchesFromCoarseDelta(rawDy);
+      if (notchesX !== 0 || notchesY !== 0) {
+        scrollUnit = 'line';
+        immediate = true;
+        dx = notchesX * DISCRETE_WHEEL_LINES_PER_NOTCH;
+        dy = notchesY * DISCRETE_WHEEL_LINES_PER_NOTCH;
+      }
+    }
+  }
+
+  const shift = Boolean(e.shiftKey) && !(scrollUnit === 'line' && dx !== 0 && dy === 0);
+  return {
+    dx,
+    dy,
+    scrollUnit,
+    immediate,
+    shift,
+    ctrl: Boolean(e.ctrlKey),
+    alt: Boolean(e.altKey),
+    meta: Boolean(e.metaKey),
+  };
+}

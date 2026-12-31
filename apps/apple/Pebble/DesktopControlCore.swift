@@ -649,14 +649,42 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
             guard let x = obj["x"] as? Double, let y = obj["y"] as? Double else { return nil }
             return DesktopFastControlEncoder.doubleClick(x: x, y: y, button: button, seq: seq)
         case "scroll":
-            guard obj.count == 5 + seqBonus,
-                  let dxRaw = obj["dx"], let dx = Self.coerceScrollInt(dxRaw),
+            guard let dxRaw = obj["dx"], let dx = Self.coerceScrollInt(dxRaw),
                   let dyRaw = obj["dy"], let dy = Self.coerceScrollInt(dyRaw) else { return nil }
+            let scrollUnit = obj["scrollUnit"] as? String
+            if obj["scrollUnit"] != nil && scrollUnit == nil { return nil }
+            let phase = obj["phase"] as? String
+            if obj["phase"] != nil && phase == nil { return nil }
+            let momentumPhase = obj["momentumPhase"] as? String
+            if obj["momentumPhase"] != nil && momentumPhase == nil { return nil }
+            let expectedCount = 5 + seqBonus
+                + (scrollUnit == nil ? 0 : 1)
+                + (phase == nil ? 0 : 1)
+                + (momentumPhase == nil ? 0 : 1)
+            guard obj.count == expectedCount else { return nil }
             if let nx = obj["nx"] as? Double, let ny = obj["ny"] as? Double {
-                return DesktopFastControlEncoder.scroll(nx: nx, ny: ny, dx: dx, dy: dy, seq: seq)
+                return DesktopFastControlEncoder.scroll(
+                    nx: nx,
+                    ny: ny,
+                    dx: dx,
+                    dy: dy,
+                    scrollUnit: scrollUnit,
+                    phase: phase,
+                    momentumPhase: momentumPhase,
+                    seq: seq
+                )
             }
             guard let x = obj["x"] as? Double, let y = obj["y"] as? Double else { return nil }
-            return DesktopFastControlEncoder.scroll(x: x, y: y, dx: dx, dy: dy, seq: seq)
+            return DesktopFastControlEncoder.scroll(
+                x: x,
+                y: y,
+                dx: dx,
+                dy: dy,
+                scrollUnit: scrollUnit,
+                phase: phase,
+                momentumPhase: momentumPhase,
+                seq: seq
+            )
         case "gesture":
             guard let gesture = obj["gesture"] as? String, gesture == "pinch",
                   let scale = obj["scale"] as? Double, scale.isFinite else { return nil }

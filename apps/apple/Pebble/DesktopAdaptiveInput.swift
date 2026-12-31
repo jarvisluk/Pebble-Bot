@@ -397,9 +397,22 @@ public enum DesktopFastControlEncoder: Sendable {
         y: Double,
         dx: Int,
         dy: Int,
+        scrollUnit: String? = nil,
+        phase: String? = nil,
+        momentumPhase: String? = nil,
         seq: UInt64? = nil
     ) -> String {
-        encodeScroll(xKey: "\"x\":", yKey: ",\"y\":", x: x, y: y, dx: dx, dy: dy, seq: seq)
+        encodeScroll(
+            normalized: false,
+            x: x,
+            y: y,
+            dx: dx,
+            dy: dy,
+            scrollUnit: scrollUnit,
+            phase: phase,
+            momentumPhase: momentumPhase,
+            seq: seq
+        )
     }
 
     public static func scroll(
@@ -407,40 +420,89 @@ public enum DesktopFastControlEncoder: Sendable {
         ny: Double,
         dx: Int,
         dy: Int,
+        scrollUnit: String? = nil,
+        phase: String? = nil,
+        momentumPhase: String? = nil,
         seq: UInt64? = nil
     ) -> String {
-        encodeScroll(xKey: "\"nx\":", yKey: ",\"ny\":", x: nx, y: ny, dx: dx, dy: dy, seq: seq)
+        encodeScroll(
+            normalized: true,
+            x: nx,
+            y: ny,
+            dx: dx,
+            dy: dy,
+            scrollUnit: scrollUnit,
+            phase: phase,
+            momentumPhase: momentumPhase,
+            seq: seq
+        )
     }
 
     private static func encodeScroll(
-        xKey: StaticString,
-        yKey: StaticString,
+        normalized: Bool,
         x: Double,
         y: Double,
         dx: Int,
         dy: Int,
+        scrollUnit: String?,
+        phase: String?,
+        momentumPhase: String?,
         seq: UInt64?
     ) -> String {
-        String(unsafeUninitializedCapacity: 168) { buf in
-            guard let base = buf.baseAddress else { return 0 }
-            var pos = 0
-            writeLiteral("{\"type\":\"scroll\",", to: base, pos: &pos)
-            writeLiteral(xKey, to: base, pos: &pos)
-            writeNumber(x, to: base, pos: &pos)
-            writeLiteral(yKey, to: base, pos: &pos)
-            writeNumber(y, to: base, pos: &pos)
-            writeLiteral(",\"dx\":", to: base, pos: &pos)
-            writeInt(dx, to: base, pos: &pos)
-            writeLiteral(",\"dy\":", to: base, pos: &pos)
-            writeInt(dy, to: base, pos: &pos)
-            if let seq {
-                writeLiteral(",\"seq\":", to: base, pos: &pos)
-                writeUInt64(seq, to: base, pos: &pos)
+        let hasUnit = scrollUnit.map { !$0.isEmpty } ?? false
+        let hasPhase = phase.map { !$0.isEmpty } ?? false
+        let hasMomentum = momentumPhase.map { !$0.isEmpty } ?? false
+        if !hasUnit && !hasPhase && !hasMomentum {
+            let xKey: StaticString = normalized ? "\"nx\":" : "\"x\":"
+            let yKey: StaticString = normalized ? ",\"ny\":" : ",\"y\":"
+            return String(unsafeUninitializedCapacity: 168) { buf in
+                guard let base = buf.baseAddress else { return 0 }
+                var pos = 0
+                writeLiteral("{\"type\":\"scroll\",", to: base, pos: &pos)
+                writeLiteral(xKey, to: base, pos: &pos)
+                writeNumber(x, to: base, pos: &pos)
+                writeLiteral(yKey, to: base, pos: &pos)
+                writeNumber(y, to: base, pos: &pos)
+                writeLiteral(",\"dx\":", to: base, pos: &pos)
+                writeInt(dx, to: base, pos: &pos)
+                writeLiteral(",\"dy\":", to: base, pos: &pos)
+                writeInt(dy, to: base, pos: &pos)
+                if let seq {
+                    writeLiteral(",\"seq\":", to: base, pos: &pos)
+                    writeUInt64(seq, to: base, pos: &pos)
+                }
+                base[pos] = 0x7D // '}'
+                pos &+= 1
+                return pos
             }
-            base[pos] = 0x7D // '}'
-            pos &+= 1
-            return pos
         }
+        var s = normalized ? "{\"type\":\"scroll\",\"nx\":" : "{\"type\":\"scroll\",\"x\":"
+        s.reserveCapacity(192)
+        appendNumber(x, to: &s)
+        s += normalized ? ",\"ny\":" : ",\"y\":"
+        appendNumber(y, to: &s)
+        s += ",\"dx\":"
+        appendInt(dx, to: &s)
+        s += ",\"dy\":"
+        appendInt(dy, to: &s)
+        if let scrollUnit, !scrollUnit.isEmpty {
+            s += ",\"scrollUnit\":\""
+            appendEscaped(scrollUnit, to: &s)
+            s += "\""
+        }
+        if let phase, !phase.isEmpty {
+            s += ",\"phase\":\""
+            appendEscaped(phase, to: &s)
+            s += "\""
+        }
+        if let momentumPhase, !momentumPhase.isEmpty {
+            s += ",\"momentumPhase\":\""
+            appendEscaped(momentumPhase, to: &s)
+            s += "\""
+        }
+        appendSeq(seq, to: &s)
+        s += "}"
+        return s
     }
 
     public static func pinchGesture(

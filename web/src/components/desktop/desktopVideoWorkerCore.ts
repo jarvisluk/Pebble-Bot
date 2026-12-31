@@ -137,21 +137,27 @@ export function encodeMouseMoveControl(id: number, nx: number, ny: number): stri
   return `{"id":${id},"type":"mouse_move","nx":${nx},"ny":${ny}}`;
 }
 
+export type DesktopScrollUnit = 'pixel' | 'line';
+
 /**
  * Fast-path JSON encoder for high-frequency mouse_wheel control messages without
  * intermediate object spread or JSON.stringify reflection.
+ * Always writes Web-direction deltas to `dx`/`dy` (never legacy `deltaX`/`deltaY`)
+ * alongside explicit `scrollUnit` (`"pixel"` or `"line"`).
  */
 export function encodeMouseWheelControl(
   id: number,
   nx: number | undefined,
   ny: number | undefined,
-  deltaX: number,
-  deltaY: number
+  dx: number,
+  dy: number,
+  scrollUnit: DesktopScrollUnit = 'pixel'
 ): string {
+  const unit: DesktopScrollUnit = scrollUnit === 'line' ? 'line' : 'pixel';
   if (nx !== undefined && ny !== undefined) {
-    return `{"id":${id},"type":"mouse_wheel","nx":${nx},"ny":${ny},"deltaX":${deltaX},"deltaY":${deltaY},"scrollUnit":"pixel"}`;
+    return `{"id":${id},"type":"mouse_wheel","nx":${encodeJsonNumberFast(nx)},"ny":${encodeJsonNumberFast(ny)},"dx":${encodeJsonNumberFast(dx)},"dy":${encodeJsonNumberFast(dy)},"scrollUnit":"${unit}"}`;
   }
-  return `{"id":${id},"type":"mouse_wheel","deltaX":${deltaX},"deltaY":${deltaY},"scrollUnit":"pixel"}`;
+  return `{"id":${id},"type":"mouse_wheel","dx":${encodeJsonNumberFast(dx)},"dy":${encodeJsonNumberFast(dy)},"scrollUnit":"${unit}"}`;
 }
 
 /**
@@ -252,10 +258,12 @@ export interface WrappedDesktopInputEventLike {
   clickCount?: number;
   dx?: number;
   dy?: number;
+  scrollUnit?: DesktopScrollUnit;
   relative?: boolean;
   gesture?: string;
   scale?: number;
   phase?: string;
+  momentumPhase?: string;
   pressure?: number;
   tiltX?: number;
   tiltY?: number;
@@ -317,12 +325,26 @@ export function encodeWrappedMouseWheelControl(
   dx: number,
   dy: number,
   nx?: number,
-  ny?: number
+  ny?: number,
+  scrollUnit?: DesktopScrollUnit,
+  phase?: string,
+  momentumPhase?: string
 ): string {
+  let out = `{"type":"input","id":${id},"event":{"kind":"wheel"`;
   if (nx !== undefined && ny !== undefined) {
-    return `{"type":"input","id":${id},"event":{"kind":"wheel","nx":${encodeJsonNumberFast(nx)},"ny":${encodeJsonNumberFast(ny)},"dx":${encodeJsonNumberFast(dx)},"dy":${encodeJsonNumberFast(dy)}}}`;
+    out += `,"nx":${encodeJsonNumberFast(nx)},"ny":${encodeJsonNumberFast(ny)}`;
   }
-  return `{"type":"input","id":${id},"event":{"kind":"wheel","dx":${encodeJsonNumberFast(dx)},"dy":${encodeJsonNumberFast(dy)}}}`;
+  out += `,"dx":${encodeJsonNumberFast(dx)},"dy":${encodeJsonNumberFast(dy)}`;
+  if (scrollUnit !== undefined) {
+    out += `,"scrollUnit":${escapeJsonStringFast(scrollUnit)}`;
+  }
+  if (phase !== undefined && phase !== '') {
+    out += `,"phase":${escapeJsonStringFast(phase)}`;
+  }
+  if (momentumPhase !== undefined && momentumPhase !== '') {
+    out += `,"momentumPhase":${escapeJsonStringFast(momentumPhase)}`;
+  }
+  return out + '}}';
 }
 
 /**
@@ -401,10 +423,12 @@ export function encodeWrappedInputEventControl(
   if (event.clickCount !== undefined) out += `,"clickCount":${encodeJsonNumberFast(event.clickCount)}`;
   if (event.dx !== undefined) out += `,"dx":${encodeJsonNumberFast(event.dx)}`;
   if (event.dy !== undefined) out += `,"dy":${encodeJsonNumberFast(event.dy)}`;
+  if (event.scrollUnit !== undefined) out += `,"scrollUnit":${escapeJsonStringFast(event.scrollUnit)}`;
   if (event.relative !== undefined) out += `,"relative":${event.relative}`;
   if (event.gesture !== undefined) out += `,"gesture":${escapeJsonStringFast(event.gesture)}`;
   if (event.scale !== undefined) out += `,"scale":${encodeJsonNumberFast(event.scale)}`;
   if (event.phase !== undefined) out += `,"phase":${escapeJsonStringFast(event.phase)}`;
+  if (event.momentumPhase !== undefined) out += `,"momentumPhase":${escapeJsonStringFast(event.momentumPhase)}`;
   if (event.pressure !== undefined) out += `,"pressure":${encodeJsonNumberFast(event.pressure)}`;
   if (event.tiltX !== undefined) out += `,"tiltX":${encodeJsonNumberFast(event.tiltX)}`;
   if (event.tiltY !== undefined) out += `,"tiltY":${encodeJsonNumberFast(event.tiltY)}`;
