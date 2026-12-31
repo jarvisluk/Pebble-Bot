@@ -369,7 +369,7 @@ enum LiveActivityV2Tests {
             app: "Chrome",
             createdAt: nil
         )
-        let builtSub = LiveActivityTakeoverPlanner.buildContent(
+        let builtSub = LiveActivityTakeoverPlanner.buildSnapshot(
             item: subReq,
             botName: "Beacon",
             botAvatar: "pebble-2",
@@ -378,22 +378,18 @@ enum LiveActivityV2Tests {
             startedAt: 1_767_183_960
         )
         expectEqual(builtSub.target, "host:predator-a0c1", "sub-bot takeover keeps target key")
-        expectEqual(builtSub.attributes.kind, "desktop", "takeover attributes kind=desktop")
-        expectEqual(builtSub.attributes.botId, "beacon", "takeover attributes botId=beacon")
-        expectEqual(builtSub.attributes.botName, "Beacon", "takeover attributes botName=Beacon")
-        expectEqual(builtSub.attributes.botAvatar, "pebble-2", "takeover attributes botAvatar=pebble-2")
-        expectEqual(builtSub.attributes.botColor, "#c4605e", "takeover attributes botColor=#c4605e")
-        expectEqual(builtSub.attributes.targetName, "Predator", "takeover attributes targetName=Predator")
-        expectEqual(builtSub.state.botId, "beacon", "takeover state botId=beacon")
-        expectEqual(builtSub.state.botName, "Beacon", "takeover state botName=Beacon")
-        expectEqual(builtSub.state.botAvatar, "pebble-2", "takeover state botAvatar=pebble-2")
-        expectEqual(builtSub.state.botColor, "#c4605e", "takeover state botColor=#c4605e")
-        expectEqual(builtSub.state.targetName, "Predator", "takeover state targetName=Predator")
-        expectEqual(builtSub.state.subBots?.count, 1, "sub-bot takeover carries 1 SubBotItem")
-        expectEqual(builtSub.state.subBots?.first?.taskId, "tsk_ph_1", "sub-bot taskId matches")
-        expectEqual(builtSub.state.subBots?.first?.label, "@posthog", "sub-bot label uses @alias")
-        expectEqual(builtSub.state.subBots?.first?.phase, "takeover", "sub-bot phase=takeover")
-        expectTrue(builtSub.state.subBots?.first?.color != "#c4605e", "sub-bot color contrasts with parent coral red")
+        expectEqual(builtSub.phase, "takeover", "takeover snapshot phase=takeover")
+        expectEqual(builtSub.botId, "beacon", "takeover snapshot botId=beacon")
+        expectEqual(builtSub.botName, "Beacon", "takeover snapshot botName=Beacon")
+        expectEqual(builtSub.botAvatar, "pebble-2", "takeover snapshot botAvatar=pebble-2")
+        expectEqual(builtSub.botColor, "#c4605e", "takeover snapshot botColor=#c4605e")
+        expectEqual(builtSub.targetName, "Predator", "takeover snapshot targetName=Predator")
+        expectEqual(builtSub.takeoverReason, "PostHog CAPTCHA required", "takeover snapshot reason matches")
+        expectEqual(builtSub.subBots?.count, 1, "sub-bot takeover carries 1 SubBotSnapshot")
+        expectEqual(builtSub.subBots?.first?.taskId, "tsk_ph_1", "sub-bot taskId matches")
+        expectEqual(builtSub.subBots?.first?.label, "@posthog", "sub-bot label uses @alias")
+        expectEqual(builtSub.subBots?.first?.phase, "takeover", "sub-bot phase=takeover")
+        expectTrue(builtSub.subBots?.first?.color != "#c4605e", "sub-bot color contrasts with parent coral red")
 
         let mainReq = TakeoverRequest(
             id: "to_main_1",
@@ -407,7 +403,7 @@ enum LiveActivityV2Tests {
             app: nil,
             createdAt: nil
         )
-        let builtMain = LiveActivityTakeoverPlanner.buildContent(
+        let builtMain = LiveActivityTakeoverPlanner.buildSnapshot(
             item: mainReq,
             botName: "Beacon",
             botAvatar: "pebble-2",
@@ -416,8 +412,8 @@ enum LiveActivityV2Tests {
             startedAt: 1_767_183_960
         )
         expectEqual(builtMain.target, "local", "main takeover target=local")
-        expectEqual(builtMain.attributes.targetName, "Mac mini", "main takeover uses friendly targetName")
-        expectEqual(builtMain.state.subBots, nil, "main takeover has no subBots")
+        expectEqual(builtMain.targetName, "Mac mini", "main takeover uses friendly targetName")
+        expectEqual(builtMain.subBots, nil, "main takeover has no subBots")
 
         let goTakeoverJSON = """
         {

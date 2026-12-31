@@ -807,7 +807,7 @@ final class LiveActivityManager {
                 }
                 return nil
             }()
-            let built = LiveActivityTakeoverPlanner.buildContent(
+            let snapshot = LiveActivityTakeoverPlanner.buildSnapshot(
                 item: item,
                 botName: resolvedName,
                 botAvatar: resolvedAvatar,
@@ -815,7 +815,8 @@ final class LiveActivityManager {
                 task: matchedTask,
                 startedAt: now
             )
-            let target = built.target
+            let target = snapshot.target
+            let built = Self.makeTakeoverContent(from: snapshot)
             if let existing = desktopActivities[target], isReusable(existing) {
                 enqueueActivityOp { await existing.update(.init(state: built.state, staleDate: nil)) }
             } else {
@@ -840,6 +841,52 @@ final class LiveActivityManager {
                 }
             }
         }
+    }
+
+    private static func makeTakeoverContent(
+        from snapshot: LiveActivityTakeoverSnapshot
+    ) -> (attributes: PebbleActivityAttributes, state: PebbleActivityAttributes.ContentState) {
+        let subBots: [PebbleActivityAttributes.SubBotItem]? = snapshot.subBots?.map { s in
+            PebbleActivityAttributes.SubBotItem(
+                taskId: s.taskId,
+                label: s.label,
+                avatar: s.avatar,
+                color: s.color,
+                phase: s.phase,
+                statusText: s.statusText
+            )
+        }
+        let attributes = PebbleActivityAttributes(
+            kind: "desktop",
+            botId: snapshot.botId,
+            botName: snapshot.botName,
+            botAvatar: snapshot.botAvatar,
+            botColor: snapshot.botColor,
+            target: snapshot.target,
+            targetName: snapshot.targetName
+        )
+        let state = PebbleActivityAttributes.ContentState(
+            phase: snapshot.phase,
+            statusText: snapshot.statusText,
+            stepCount: 0,
+            startedAt: snapshot.startedAt,
+            summary: nil,
+            takeoverReason: snapshot.takeoverReason,
+            activeTaskCount: snapshot.activeTaskCount,
+            queuedCount: nil,
+            recentTools: nil,
+            botId: snapshot.botId,
+            botName: snapshot.botName,
+            botAvatar: snapshot.botAvatar,
+            botColor: snapshot.botColor,
+            targetName: snapshot.targetName,
+            bots: nil,
+            totalActiveBots: nil,
+            subBots: subBots,
+            overflowSubBotCount: nil,
+            blockedSubBotCount: snapshot.blockedSubBotCount
+        )
+        return (attributes, state)
     }
 
     func handleApprovals(_ items: [PendingApproval], bots: [BotStatus] = []) {

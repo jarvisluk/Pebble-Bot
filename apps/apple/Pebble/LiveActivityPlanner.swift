@@ -377,6 +377,22 @@ enum LiveActivityStatePlanner {
     }
 }
 
+struct LiveActivityTakeoverSnapshot: Equatable {
+    var target: String
+    var targetName: String?
+    var botId: String?
+    var botName: String?
+    var botAvatar: String?
+    var botColor: String?
+    var phase: String
+    var statusText: String
+    var takeoverReason: String
+    var startedAt: Double
+    var subBots: [LiveActivitySubBotSnapshot]?
+    var activeTaskCount: Int?
+    var blockedSubBotCount: Int?
+}
+
 enum LiveActivityTakeoverPlanner {
     static func normalizedTarget(_ raw: String?) -> String {
         let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -392,14 +408,14 @@ enum LiveActivityTakeoverPlanner {
         return cleanTarget.lowercased() == "local" ? nil : cleanTarget
     }
 
-    static func buildContent(
+    static func buildSnapshot(
         item: TakeoverRequest,
         botName: String?,
         botAvatar: String?,
         botColor: String?,
         task: BotTask?,
         startedAt: Double
-    ) -> (target: String, attributes: PebbleActivityAttributes, state: PebbleActivityAttributes.ContentState) {
+    ) -> LiveActivityTakeoverSnapshot {
         let target = normalizedTarget(item.target)
         let targetDisplay = resolvedTargetDisplayName(target: target, targetName: item.targetName)
         let rawReason = (item.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -415,7 +431,7 @@ enum LiveActivityTakeoverPlanner {
         let resolvedBotColor: String? = cleanBotColor.isEmpty ? nil : cleanBotColor
 
         let cleanTaskId = (item.taskId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        var subBots: [PebbleActivityAttributes.SubBotItem]? = nil
+        var subBots: [LiveActivitySubBotSnapshot]? = nil
         if !cleanTaskId.isEmpty {
             let label: String = {
                 if let task {
@@ -425,7 +441,7 @@ enum LiveActivityTakeoverPlanner {
             }()
             let subColor = LiveActivityCloneTracker.subBotColorHex(seed: cleanTaskId, parentColor: resolvedBotColor)
             subBots = [
-                PebbleActivityAttributes.SubBotItem(
+                LiveActivitySubBotSnapshot(
                     taskId: cleanTaskId,
                     label: label,
                     avatar: nil,
@@ -436,37 +452,21 @@ enum LiveActivityTakeoverPlanner {
             ]
         }
 
-        let attributes = PebbleActivityAttributes(
-            kind: "desktop",
+        return LiveActivityTakeoverSnapshot(
+            target: target,
+            targetName: targetDisplay,
             botId: resolvedBotId,
             botName: resolvedBotName,
             botAvatar: resolvedBotAvatar,
             botColor: resolvedBotColor,
-            target: target,
-            targetName: targetDisplay
-        )
-        let state = PebbleActivityAttributes.ContentState(
             phase: "takeover",
             statusText: "Waiting for takeover",
-            stepCount: 0,
-            startedAt: startedAt,
-            summary: nil,
             takeoverReason: reason,
-            activeTaskCount: subBots?.count,
-            queuedCount: nil,
-            recentTools: nil,
-            botId: resolvedBotId,
-            botName: resolvedBotName,
-            botAvatar: resolvedBotAvatar,
-            botColor: resolvedBotColor,
-            targetName: targetDisplay,
-            bots: nil,
-            totalActiveBots: nil,
+            startedAt: startedAt,
             subBots: subBots,
-            overflowSubBotCount: nil,
+            activeTaskCount: subBots?.count,
             blockedSubBotCount: subBots?.count
         )
-        return (target, attributes, state)
     }
 }
 
