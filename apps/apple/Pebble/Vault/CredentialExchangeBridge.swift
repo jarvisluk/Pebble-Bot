@@ -523,16 +523,17 @@ public actor CredentialExchangeBridge {
     }
 
     /// Pulls a FIDO CXF export from Pebble Hub (`POST /api/vault/export` with `format: "cxf"`).
-    public func pullExportedCXFDocument() async throws -> CXFExportDocument {
-        let rawData = try await pullExportedCXFData()
+    public func pullExportedCXFDocument(ownerAuthHeaders: [String: String]? = nil) async throws -> CXFExportDocument {
+        let rawData = try await pullExportedCXFData(ownerAuthHeaders: ownerAuthHeaders)
         return try decoder.decode(CXFExportDocument.self, from: rawData)
     }
 
     /// Pulls raw UTF-8 CXF JSON data from Pebble Hub ready to hand off to `ASCredentialExportManager`.
-    public func pullExportedCXFData() async throws -> Data {
+    public func pullExportedCXFData(ownerAuthHeaders: [String: String]? = nil) async throws -> Data {
         let resp = try await postJSON(
             path: "/api/vault/export",
             body: VaultCXPExportPayload(format: "cxf"),
+            headers: ownerAuthHeaders,
             as: VaultCXPExportResponse.self
         )
         guard let data = resp.content.data(using: .utf8) else {
@@ -546,15 +547,21 @@ public actor CredentialExchangeBridge {
     private func postJSON<Body: Encodable, Resp: Decodable>(
         path: String,
         body: Body,
+        headers: [String: String]? = nil,
         as responseType: Resp.Type
     ) async throws -> Resp {
         let endpoint = hubBaseURL.appendingPathComponent(path.trimmingCharacters(in: Self.slashCharSet))
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
-        request.timeoutInterval = 60
+        request.timeoutInterval = 65
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("apple-cxp-bridge", forHTTPHeaderField: "X-Pebble-Client")
+        if let headers {
+            for (k, v) in headers {
+                request.setValue(v, forHTTPHeaderField: k)
+            }
+        }
         if !bearerToken.isEmpty {
             request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
         }

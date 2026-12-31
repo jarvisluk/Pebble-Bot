@@ -205,13 +205,12 @@ func randomHexNonce(_ byteCount: Int = 16) -> String {
 extension HubStore {
     func listMeshInvites() async -> [MeshInviteRecord] { struct ListResp: Codable { var invites: [MeshInviteRecord]? }; let resp: ListResp? = try? await api.call("/api/mesh/invites"); return resp?.invites ?? [] }; func createMeshInvite(ttlSeconds: Int = 120, maxUses: Int = 1, pullEnroll: Bool = false) async throws -> MeshInviteRecord { var body: [String: Any] = ["ttlSeconds": ttlSeconds, "maxUses": maxUses]; if pullEnroll { body["pullEnroll"] = true }; return try await api.call("/api/mesh/invites", method: "POST", body: body) }; func currentMeshPairingContext() -> (meshId: String, meshSize: Int, meshName: String) { guard connState == .connected, activeServer != nil else { return ("", 0, "") }; let mid = (settings?.onboarding?.meshId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let peerItems = clusterStatus?.peers ?? []; let nonClientPeers = peerItems.filter { $0.isClientDevice != true }.count; let hostNodeCount = max(nonClientPeers, (clusterStatus?.hosts.count ?? 0) + (clusterStatus?.nodes.count ?? 0)); let clientCount = max(peerItems.filter { $0.isClientDevice == true }.count, clusterStatus?.mobileClients.count ?? 0); let connectedMeshCount = (meshStatus?.connectedPeers.count ?? 0) + 1; let size = max(1, max(hostNodeCount + clientCount, connectedMeshCount)); let nameCandidates = [settings?.onboarding?.deviceName, settings?.node?.name, clusterStatus?.hosts.first(where: { $0.isSelf })?.name, activeServer?.label]; let name = nameCandidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first(where: { !$0.isEmpty }) ?? "Pebble"; return (mid, size, name) }; func ensureActiveMeshInvite(requireTailcat: Bool) async throws -> MeshInviteRecord { let now = Date(); let existing = await listMeshInvites(); if let reusable = existing.first(where: { inv in guard inv.remainingUses > 0 else { return false }; if let exp = inv.expiresAtDate, exp.timeIntervalSince(now) < 30 { return false }; if requireTailcat && !inv.effectiveChannels.contains("tailcat") { return false }; return true }) { return reusable }; return try await createMeshInvite() }; func fetchMeshInviteQRData(_ invite: MeshInviteRecord) async -> Data? { try? await api.raw(invite.qrUrl) }
     func ownerAuthErrorText(_ error: Error, fallback: String) -> String {
-        if let hubErr = error as? HubError {
-            switch hubErr.code {
-            case "owner_auth_cancelled": return t("ownerAuthCancelled")
-            case "owner_auth_failed": return t("ownerAuthFailed")
-            case "owner_auth_unavailable": return t("ownerAuthUnavailable")
-            default: break
-            }
+        if isCancellationError(error) {
+            return t("ownerAuthCancelled")
+        }
+        if let hubErr = error as? HubError,
+           let mapped = OwnerAuthErrorMapper.localizedMessage(for: hubErr, translate: { self.t($0, $1) }) {
+            return mapped
         }
         return errText(error, fallback)
     }
@@ -243,17 +242,43 @@ extension HubStore {
         let lower = error.localizedDescription.lowercased()
         return lower.contains("join request not found") || lower.contains("join request already")
     }
+    func dismissLANJoinRequest(_ req: LANJoinRequestView) {
+        cancelPendingOwnerPINPrompt(scope: .joinApproval)
+        lanJoinRequests.removeAll { $0.id == req.id }
+    }
     func expireLANJoinRequest(_ req: LANJoinRequestView) {
+        cancelPendingOwnerPINPrompt(scope: .joinApproval)
         guard lanJoinRequests.contains(where: { $0.id == req.id }) else { return }
         lanJoinRequests.removeAll { $0.id == req.id }
         showToast(t("lanApproveExpired"))
     }
     func refreshLANJoinRequests() async { struct ListResp: Codable { var requests: [LANJoinRequestView]? }; if let resp: ListResp = try? await api.call("/api/mesh/join-requests") { lanJoinRequests = resp.requests ?? [] } }
+    func listMeshDevices() async throws -> [PairedMeshDevice] {
+        try await performAPI(idempotent: true) { try await $0.listMeshDevices() }
+    }
+    func revokeMeshDevice(id: String, deviceName: String? = nil, pinScope: OwnerPINPromptScope = .settings) async throws {
+        let label = (deviceName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let reason = t("ownerAuthReasonDeviceRevoke", ["name": label.isEmpty ? id : label])
+        try await performOwnerAuthorized(action: .meshDeviceRevoke, reason: reason, pinScope: pinScope) { headers in
+            try await self.performAPI(idempotent: false) { client in
+                try await client.revokeMeshDevice(id: id, headers: headers, timeout: OwnerAuthHeader.requestTimeout)
+            }
+        }
+    }
     @discardableResult
     func approveLANJoinRequest(_ req: LANJoinRequestView, allowReplaceNonEmptyMesh: Bool = false) async -> String? {
         do {
             let body: [String: Any] = allowReplaceNonEmptyMesh ? ["allowReplaceNonEmptyMesh": true] : [:]
-            let _: OkResp = try await api.call("/api/mesh/join-requests/\(req.id)/approve", method: "POST", body: body)
+            let reason = t("ownerAuthReasonJoinApprove", ["name": req.name])
+            let _: OkResp = try await performOwnerAuthorized(action: .meshJoinApprove, reason: reason, pinScope: .joinApproval) { headers in
+                try await self.api.call(
+                    "/api/mesh/join-requests/\(enc(req.id))/approve",
+                    method: "POST",
+                    body: body,
+                    headers: headers,
+                    timeout: OwnerAuthHeader.requestTimeout
+                )
+            }
             lanJoinRequests.removeAll { $0.id == req.id }
             if req.direction == "pull" {
                 let targetMesh = req.targetMeshName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -274,17 +299,19 @@ extension HubStore {
         }
     }
     func rejectLANJoinRequest(_ req: LANJoinRequestView) async {
+        cancelPendingOwnerPINPrompt(scope: .joinApproval)
+        lanJoinRequests.removeAll { $0.id == req.id }
         do {
-            let _: OkResp = try await api.call("/api/mesh/join-requests/\(req.id)/reject", method: "POST", body: [:])
-            lanJoinRequests.removeAll { $0.id == req.id }
+            let _: OkResp = try await api.call("/api/mesh/join-requests/\(enc(req.id))/reject", method: "POST", body: [:], timeout: 10)
             showToast(t("lanRejectDone", ["name": req.name]))
         } catch {
             if isStaleJoinRequestError(error) {
-                lanJoinRequests.removeAll { $0.id == req.id }
                 showToast(t("lanApproveExpired"))
                 return
             }
-            showToast(errText(error, t("opFailed")))
+            if !isCancellationError(error) {
+                showToast(errText(error, t("opFailed")))
+            }
         }
     }
     func completeLocalOnboarding(deviceName: String, priorityTier: String, defaultHarness: String? = nil, defaultModel: String? = nil) async throws { var body: [String: Any] = ["onboardingCompleted": true, "localSetupCompleted": true]; var nodePatch: [String: Any] = [:]; let cleanName = deviceName.trimmingCharacters(in: .whitespacesAndNewlines); if !cleanName.isEmpty { nodePatch["name"] = cleanName }; let cleanTier = priorityTier.trimmingCharacters(in: .whitespacesAndNewlines); if !cleanTier.isEmpty { nodePatch["priorityTier"] = cleanTier }; if !nodePatch.isEmpty { body["node"] = nodePatch }; if let dh = defaultHarness, !dh.isEmpty { body["defaultHarness"] = dh }; if let dm = defaultModel { body["defaultModel"] = dm }; let updated: SettingsData = try await api.call("/api/settings", method: "PUT", body: body); settings = updated }

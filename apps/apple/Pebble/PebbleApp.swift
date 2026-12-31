@@ -1861,6 +1861,7 @@ struct RootView: View {
         }.onChange(of: router.preferredColumn) { _, col in
             if compact && col == .sidebar { router.scheduleCompactPopCleanup() } else if col == .detail { router.cancelCompactPopCleanup() }
         }.lanJoinApprovalAlert()
+        .ownerPINPromptAlert(scope: .global)
         #if os(iOS)
         .deepLinkConfirmationAlerts(active: router.sheet == nil && router.desktop == nil)
         .modifier(RootFullScreenCoverModifier(
@@ -2458,6 +2459,8 @@ private struct LANJoinApprovalSheetView: View {
     @State private var busy = false
     @State private var err = ""
     @State private var remainingSeconds: Int = 90
+    @State private var expired = false
+    @State private var actionTask: Task<Void, Never>? = nil
 
     private static let fallbackTTL: TimeInterval = 90
 
@@ -2479,6 +2482,60 @@ private struct LANJoinApprovalSheetView: View {
         return "\(clamped)s"
     }
 
+    private func cancelInFlightAction() {
+        actionTask?.cancel()
+        actionTask = nil
+        hub.cancelPendingOwnerPINPrompt(scope: .joinApproval)
+        busy = false
+    }
+
+    private func handleClose() {
+        if expired {
+            cancelInFlightAction()
+            hub.dismissLANJoinRequest(request)
+            return
+        }
+        if busy {
+            cancelInFlightAction()
+            err = hub.t("ownerAuthCancelled")
+            return
+        }
+        busy = true
+        err = ""
+        let req = request
+        actionTask = Task {
+            defer {
+                busy = false
+                actionTask = nil
+            }
+            await hub.rejectLANJoinRequest(req)
+        }
+    }
+
+    private func handleApprove() {
+        guard !busy && !expired else { return }
+        if resolvedDeadline(fallbackNow: Date()).timeIntervalSinceNow <= 0 {
+            expired = true
+            remainingSeconds = 0
+            err = hub.t("lanApproveExpired")
+            return
+        }
+        busy = true
+        err = ""
+        let req = request
+        actionTask = Task {
+            defer {
+                busy = false
+                actionTask = nil
+            }
+            let failure = await hub.approveLANJoinRequest(req)
+            guard !Task.isCancelled, req.id == request.id else { return }
+            if let failure {
+                err = failure
+            }
+        }
+    }
+
     var body: some View {
         let isInvite = request.source == "invite"
         let isPull = request.direction == "pull"
@@ -2492,29 +2549,13 @@ private struct LANJoinApprovalSheetView: View {
 
         HubSheetScaffold(
             title: hub.t(isPull ? "lanApprovePullTitle" : "lanApproveTitle"),
-            closeTitle: hub.t("lanApproveReject"),
-            onClose: {
-                guard !busy else { return }
-                busy = true
-                Task {
-                    await hub.rejectLANJoinRequest(request)
-                    busy = false
-                }
-            },
-            enableCancelShortcut: !busy,
+            closeTitle: expired ? hub.t("close") : (busy ? hub.t("cancel") : hub.t("lanApproveReject")),
+            onClose: handleClose,
+            enableCancelShortcut: true,
             actionTitle: hub.t(isPull ? "lanApprovePullAllow" : "lanApproveAllow"),
+            actionDisabled: expired,
             loading: busy,
-            onAction: {
-                guard !busy else { return }
-                busy = true
-                err = ""
-                Task {
-                    if let failure = await hub.approveLANJoinRequest(request) {
-                        err = failure
-                    }
-                    busy = false
-                }
-            }
+            onAction: handleApprove
         ) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -2538,7 +2579,7 @@ private struct LANJoinApprovalSheetView: View {
                             .font(AppFont.font(.hero, weight: .bold, design: .monospaced))
                             .foregroundStyle(p.text)
                             .tracking(4)
-                        if remainingSeconds > 0 {
+                        if remainingSeconds > 0 && !expired {
                             Text(hub.t("lanApproveExpiresIn", ["time": formatCountdown(remainingSeconds)]))
                                 .font(AppFont.font(.caption, weight: remainingSeconds <= 15 ? .semibold : .regular))
                                 .monospacedDigit()
@@ -2562,10 +2603,15 @@ private struct LANJoinApprovalSheetView: View {
             }
             .background(p.page)
         }
-        .interactiveDismissDisabled(busy)
+        .interactiveDismissDisabled(busy && !expired)
+        .ownerPINPromptAlert(scope: .joinApproval)
         .onChange(of: request.id) { _, _ in
+            cancelInFlightAction()
             err = ""
-            busy = false
+            expired = false
+        }
+        .onDisappear {
+            cancelInFlightAction()
         }
         .task(id: "\(request.id)|\(request.expiresAt)") {
             let deadline = resolvedDeadline(fallbackNow: Date())
@@ -2573,10 +2619,14 @@ private struct LANJoinApprovalSheetView: View {
                 let rem = Int(ceil(deadline.timeIntervalSinceNow))
                 remainingSeconds = max(0, rem)
                 if rem <= 0 {
-                    if !busy {
-                        hub.expireLANJoinRequest(request)
-                        break
+                    expired = true
+                    if busy {
+                        cancelInFlightAction()
                     }
+                    if err.isEmpty {
+                        err = hub.t("lanApproveExpired")
+                    }
+                    break
                 }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
@@ -2600,7 +2650,11 @@ private struct LANJoinApprovalAlertModifier: ViewModifier {
             get: { activeRequest },
             set: { next in
                 if next == nil, let req = activeRequest {
-                    Task { await hub.rejectLANJoinRequest(req) }
+                    if let exp = PebbleMeshDateParser.parse(req.expiresAt), exp.timeIntervalSinceNow <= 0 {
+                        hub.dismissLANJoinRequest(req)
+                    } else {
+                        Task { await hub.rejectLANJoinRequest(req) }
+                    }
                 }
             }
         )

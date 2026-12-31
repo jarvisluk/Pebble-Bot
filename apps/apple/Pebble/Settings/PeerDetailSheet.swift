@@ -11,6 +11,7 @@ struct PeerDetailSheet: View {
     let minPeerVersion: String?
     let minNodeVersion: String?
     let busy: Bool
+    var actionError: String = ""
     let onClose: () -> Void
     let onMoveAutoPeer: (String, Int) -> Void
     let onChangeScheduleMode: (String, String) -> Void
@@ -212,10 +213,12 @@ struct PeerDetailSheet: View {
                             Button(hub.t("devicesPullUpdateFromPeer", ["version": ver])) { onPullUpdate(peer) }.disabled(busy)
                         }
                         if peer.canRemove == true { Button(hub.t("devicesRemoveHost"), role: .destructive) { onRemovePeer(peer) }.disabled(busy) }
+                        if !actionError.isEmpty { StatusText(text: actionError) }
                     }
                 }
             }.hubForm()
         }
+        .ownerPINPromptAlert(scope: .peerDetail)
         .task(id: workspaceTaskKey) {
             await loadWorkspaces()
         }
