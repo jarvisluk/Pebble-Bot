@@ -2,7 +2,7 @@ import SwiftUI; import UniformTypeIdentifiers
 struct BotListView: View {
     private struct ConnectingDelayTaskKey: Equatable { let isConnecting: Bool; let isEmpty: Bool }
     private struct GlobalSearchTaskKey: Equatable { let query: String; let connected: Bool; let supported: Bool }
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var compact = true; @State private var query = ""; @AppStorage("bothub_bot_sort_mode") private var sortModeRaw = BotSortMode.recent.rawValue; @State private var layout = BotListLayoutState.load(); @StateObject private var dragCoordinator = BotDragCoordinator()
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var compact = true; @State private var query = ""; @StateObject private var dragCoordinator = BotDragCoordinator()
     @State private var confirm: ConfirmItem?
     @State private var showDelayedConnecting = false
     @State private var hapticSelectionSeq = 0; @State private var showCreateGroupAlert = false
@@ -17,7 +17,7 @@ struct BotListView: View {
     @State private var globalLoadingMore = false
     @State private var globalLoadMoreTask: Task<Void, Never>? = nil
     @State private var globalSearchGen = 0
-    private var sortMode: BotSortMode { BotSortMode(rawValue: sortModeRaw) ?? .recent }; private var resolved: ResolvedBotList { hub.cachedResolvedBotList(layout: layout, sortMode: sortMode, query: query) }; private var allBotIds: [String] { hub.bots.map(\.id) }
+    private var layout: BotListLayoutState { hub.botListLayout }; private var sortMode: BotSortMode { hub.botSortMode }; private var resolved: ResolvedBotList { hub.cachedResolvedBotList(layout: layout, sortMode: sortMode, query: query) }; private var allBotIds: [String] { hub.bots.map(\.id) }
     private var normalizedQuery: String { ChatSearchLogic.normalizedQuery(query) }
     private var searchPlaceholder: String { hub.serverSupportsGlobalSearch ? hub.t("searchBotAndMessages") : hub.t("searchBot") }
     private var showGlobalMessagesSection: Bool { !normalizedQuery.isEmpty && hub.serverSupportsGlobalSearch && hub.isConnected }
@@ -28,9 +28,9 @@ struct BotListView: View {
             router.sheet = .connect(scan: false)
         }
     }
-    private var showConnectionBanner: Bool { hub.connState == .error || (hub.connState == .connecting && showDelayedConnecting) }; private var connectingBannerText: String { if hub.managedMode && !hub.managedStatusText.isEmpty { return hub.managedStatusText }; return hub.t("connectingHost") }; private var emptyListHint: String { if !query.isEmpty { return hub.t("noMatchedBots") }; if hub.connState == .connecting { return connectingBannerText }; if hub.connState == .error { return hub.connError.isEmpty ? hub.t("connFailed") : hub.connError }; return hub.t("noBotsYet") }; private func mutateLayout(_ work: (inout BotListLayoutState) -> Bool) { let prevPinned = layout.pinnedIds; var next = layout; guard work(&next) else { return }; withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { layout = next }; layout.save(); hapticSelectionSeq += 1; if next.pinnedIds != prevPinned { hub.syncPinnedBotsToServer(next.pinnedIds) } }; private func syncPinnedFromHub(_ nextPinned: [String], animated: Bool) { guard layout.pinnedIds != nextPinned else { return }; var next = layout; next.pinnedIds = nextPinned; if animated { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { layout = next } } else { layout = next }; if !hub.ephemeralPrefs { next.save() } }; private func togglePin(_ id: String) { mutateLayout { state in state.togglePin(id); return true } }
-    private func toggleUnread(_ id: String) { hub.toggleUnread(id); hapticSelectionSeq += 1 }; private func promptCreateGroup(forBotId: String? = nil) { createGroupForBotId = forBotId; groupNameDraft = ""; showCreateGroupAlert = true }; private func commitCreateGroup() { let name = groupNameDraft; let initialBot = createGroupForBotId; createGroupForBotId = nil; groupNameDraft = ""; mutateLayout { state in state.createGroup(name: name, initialBotId: initialBot, allBotIds: allBotIds) != nil }; if sortMode != .manual { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { sortModeRaw = BotSortMode.manual.rawValue } } }; private func promptRenameGroup(_ group: BotGroup) { renameGroupId = group.id; groupNameDraft = group.name }; private func commitRenameGroup() { guard let gid = renameGroupId else { return }; let name = groupNameDraft; renameGroupId = nil; groupNameDraft = ""; mutateLayout { $0.renameGroup(id: gid, name: name) } }
-    private func moveBotToGroup(_ botId: String, groupId: String?) { mutateLayout { $0.moveBotToGroup(botId: botId, groupId: groupId, allBotIds: allBotIds) }; if groupId != nil && sortMode != .manual { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { sortModeRaw = BotSortMode.manual.rawValue } } }; private func groupHasAttention(_ members: [ResolvedBotItem]) -> Bool { let attn = hub.cachedAttentionSnapshot(); for member in members { if attn.allAttentionBotIds.contains(member.id) || member.bot.isBusy || member.bot.isCompacting { return true }; let sub = subBotHeaderSummary(hub.tasks[member.id] ?? []); if sub.runningCount > 0 || sub.blockedCount > 0 { return true } }; return false }; private func groupHasUnread(_ members: [ResolvedBotItem]) -> Bool { members.contains { (hub.unread[$0.id] ?? 0) > 0 } }; private func promptDelete(_ bot: BotStatus) { confirm = ConfirmItem(title: hub.t("deleteBotTitle", ["name": bot.displayName]), message: hub.t("deleteBotDesc")) { try? await hub.deleteBot(bot.id); if router.selected == bot.id { router.closeBot() } } }
+    private var showConnectionBanner: Bool { hub.connState == .error || (hub.connState == .connecting && showDelayedConnecting) }; private var connectingBannerText: String { if hub.managedMode && !hub.managedStatusText.isEmpty { return hub.managedStatusText }; return hub.t("connectingHost") }; private var emptyListHint: String { if !query.isEmpty { return hub.t("noMatchedBots") }; if hub.connState == .connecting { return connectingBannerText }; if hub.connState == .error { return hub.connError.isEmpty ? hub.t("connFailed") : hub.connError }; return hub.t("noBotsYet") }; private func mutateLayout(_ work: (inout BotListLayoutState) -> Bool) { let prevPinned = hub.botListLayout.pinnedIds; var next = hub.botListLayout; guard work(&next) else { return }; withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { hub.botListLayout = next }; if !hub.ephemeralPrefs { next.save() }; hapticSelectionSeq += 1; if next.pinnedIds != prevPinned { hub.syncPinnedBotsToServer(next.pinnedIds) } }; private func syncPinnedFromHub(_ nextPinned: [String], animated: Bool) { guard hub.botListLayout.pinnedIds != nextPinned else { return }; var next = hub.botListLayout; next.pinnedIds = nextPinned; if animated { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { hub.botListLayout = next } } else { hub.botListLayout = next }; if !hub.ephemeralPrefs { next.save() } }; private func togglePin(_ id: String) { mutateLayout { state in state.togglePin(id); return true } }
+    private func toggleUnread(_ id: String) { hub.toggleUnread(id); hapticSelectionSeq += 1 }; private func promptCreateGroup(forBotId: String? = nil) { createGroupForBotId = forBotId; groupNameDraft = ""; showCreateGroupAlert = true }; private func commitCreateGroup() { let name = groupNameDraft; let initialBot = createGroupForBotId; createGroupForBotId = nil; groupNameDraft = ""; mutateLayout { state in state.createGroup(name: name, initialBotId: initialBot, allBotIds: allBotIds) != nil }; if sortMode != .manual { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { hub.botSortMode = .manual } } }; private func promptRenameGroup(_ group: BotGroup) { renameGroupId = group.id; groupNameDraft = group.name }; private func commitRenameGroup() { guard let gid = renameGroupId else { return }; let name = groupNameDraft; renameGroupId = nil; groupNameDraft = ""; mutateLayout { $0.renameGroup(id: gid, name: name) } }
+    private func moveBotToGroup(_ botId: String, groupId: String?) { mutateLayout { $0.moveBotToGroup(botId: botId, groupId: groupId, allBotIds: allBotIds) }; if groupId != nil && sortMode != .manual { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { hub.botSortMode = .manual } } }; private func groupHasAttention(_ members: [ResolvedBotItem]) -> Bool { let attn = hub.cachedAttentionSnapshot(); for member in members { if attn.allAttentionBotIds.contains(member.id) || member.bot.isBusy || member.bot.isCompacting { return true }; let sub = subBotHeaderSummary(hub.tasks[member.id] ?? []); if sub.runningCount > 0 || sub.blockedCount > 0 { return true } }; return false }; private func groupHasUnread(_ members: [ResolvedBotItem]) -> Bool { members.contains { (hub.unread[$0.id] ?? 0) > 0 } }; private func promptDelete(_ bot: BotStatus) { confirm = ConfirmItem(title: hub.t("deleteBotTitle", ["name": bot.displayName]), message: hub.t("deleteBotDesc")) { try? await hub.deleteBot(bot.id); if router.selected == bot.id { router.closeBot() } } }
     var body: some View {
         Group {
             if compact {
@@ -187,8 +187,19 @@ struct BotListView: View {
         } else { content }
     }
     @ViewBuilder private var sortMenuButton: some View {
+        let sortSelection = Binding<String>(
+            get: { hub.botSortMode.rawValue },
+            set: { raw in
+                let nextMode = BotSortMode(rawValue: raw) ?? .recent
+                if hub.botSortMode != nextMode {
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                        hub.botSortMode = nextMode
+                    }
+                }
+            }
+        )
         Menu {
-            Picker(hub.t("sortBots"), selection: $sortModeRaw) {
+            Picker(hub.t("sortBots"), selection: sortSelection) {
                 Text(hub.t("sortByRecent")).tag(BotSortMode.recent.rawValue)
                 Text(hub.t("sortManual")).tag(BotSortMode.manual.rawValue)
             }

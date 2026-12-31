@@ -34,6 +34,24 @@ struct ResolvedBotList: Equatable {
     var isEmpty: Bool {
         if isSearching { return searchResults.isEmpty }; return pinned.isEmpty && recentUnpinned.isEmpty && manualItems.isEmpty
     }
+    var flattenedItems: [ResolvedBotItem] {
+        if isSearching { return searchResults }
+        var out: [ResolvedBotItem] = []
+        out.reserveCapacity(pinned.count + recentUnpinned.count + manualItems.count)
+        out.append(contentsOf: pinned)
+        if !recentUnpinned.isEmpty {
+            out.append(contentsOf: recentUnpinned)
+        } else {
+            for entry in manualItems {
+                switch entry {
+                case .bot(let item): out.append(item)
+                case .group(_, let members): out.append(contentsOf: members)
+                }
+            }
+        }
+        return out
+    }
+    var flattenedBots: [BotStatus] { flattenedItems.map(\.bot) }
 }
 struct BotListLayoutState: Equatable {
     static let pinnedDefaultsKey = "bothub_pinned_bots"; static let legacyManualOrderDefaultsKey = "bothub_manual_order"; static let groupsDefaultsKey = "bothub_bot_groups"; static let entriesDefaultsKey = "bothub_bot_manual_entries"
@@ -330,6 +348,9 @@ struct BotListLayoutState: Equatable {
             manualItems.append(.group(g, members))
         }
         for item in indexed where !pinnedSet.contains(item.id) && !emittedBots.contains(item.id) { emittedBots.insert(item.id); manualItems.append(.bot(item)) }; return ResolvedBotList(pinned: pinned, manualItems: manualItems)
+    }
+    func orderedBots(bots: [BotStatus], lastTimestamps: [String: String], sortMode: BotSortMode, query: String = "") -> [BotStatus] {
+        resolve(bots: bots, lastTimestamps: lastTimestamps, sortMode: sortMode, query: query).flattenedBots
     }
     private mutating func materializeEntries(allBotIds: [String]) {
         let validBotSet = Set(allBotIds); let validGroupIds = Set(groups.map(\.id)); let groupedBotSet = Set(groups.flatMap(\.botIds)); var next: [BotManualEntry] = []; var seenEntries = Set<BotManualEntry>()

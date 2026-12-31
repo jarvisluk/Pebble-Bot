@@ -60,7 +60,24 @@ final class HubStore {
     }
     @ObservationIgnored var tools: [String: String] = [:]
     var settings: SettingsData?
-    var pinnedBotIds: [String] = UserDefaults.standard.stringArray(forKey: BotListLayoutState.pinnedDefaultsKey) ?? []; var meshStatus: MeshStatus? = nil; var clusterStatus: ClusterStatus? = nil; var localEmbedStatus: LocalEmbedStatus? = nil; var cacheWindowProfiles: [CacheWindowProfile] = []; var activeCacheProbes: [CacheProbeJob] = []
+    var botListLayout: BotListLayoutState = BotListLayoutState.load()
+    var botSortMode: BotSortMode = BotSortMode(rawValue: UserDefaults.standard.string(forKey: "bothub_bot_sort_mode") ?? "") ?? .recent {
+        didSet {
+            if !ephemeralPrefs, botSortMode != oldValue {
+                UserDefaults.standard.set(botSortMode.rawValue, forKey: "bothub_bot_sort_mode")
+            }
+        }
+    }
+    var pinnedBotIds: [String] = UserDefaults.standard.stringArray(forKey: BotListLayoutState.pinnedDefaultsKey) ?? [] {
+        didSet {
+            if botListLayout.pinnedIds != pinnedBotIds {
+                var next = botListLayout
+                next.pinnedIds = pinnedBotIds
+                botListLayout = next
+            }
+        }
+    }
+    var meshStatus: MeshStatus? = nil; var clusterStatus: ClusterStatus? = nil; var localEmbedStatus: LocalEmbedStatus? = nil; var cacheWindowProfiles: [CacheWindowProfile] = []; var activeCacheProbes: [CacheProbeJob] = []
     var contextStats: ContextStatsSummary?
     var models: [String: [String]] = [:] { didSet { groupedModelsCache.removeAll(keepingCapacity: true); compactModelDisplayCache.removeAll(keepingCapacity: true) } }
     var modelNames: [String: [String: String]] = [:] { didSet { compactModelDisplayCache.removeAll(keepingCapacity: true) } }

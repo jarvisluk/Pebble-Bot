@@ -114,7 +114,7 @@ struct MessageForwardSheet: View {
     @State private var searchText = ""
 
     private var candidates: [BotStatus] {
-        hub.bots.filter { $0.id != sourceBotId }
+        hub.orderedBots().filter { $0.id != sourceBotId }
     }
 
     private var filteredCandidates: [BotStatus] {

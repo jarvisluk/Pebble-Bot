@@ -24,6 +24,23 @@ import androidx.compose.runtime.Immutable; import kotlinx.serialization.Serializ
         get() = !isSearching && pinned.isNotEmpty() && (recentUnpinned.isNotEmpty() || manualItems.isNotEmpty())
     val isEmpty: Boolean
         get() = if (isSearching) searchResults.isEmpty() else pinned.isEmpty() && recentUnpinned.isEmpty() && manualItems.isEmpty()
+    fun flattenedItems(): List<ResolvedBotItem> {
+        if (isSearching) return searchResults
+        val out = ArrayList<ResolvedBotItem>(pinned.size + recentUnpinned.size + manualItems.size)
+        out.addAll(pinned)
+        if (recentUnpinned.isNotEmpty()) {
+            out.addAll(recentUnpinned)
+        } else {
+            for (entry in manualItems) {
+                when (entry) {
+                    is ResolvedManualItem.BotEntry -> out.add(entry.item)
+                    is ResolvedManualItem.GroupEntry -> out.addAll(entry.members)
+                }
+            }
+        }
+        return out
+    }
+    fun flattenedBots(): List<BotStatus> = flattenedItems().map { it.bot }
 }
 internal fun containsIgnoreCaseAsciiFast(haystack: String?, needleLower: String): Boolean {
     if (haystack == null) return false
@@ -179,6 +196,8 @@ internal fun containsIgnoreCaseAsciiFast(haystack: String?, needleLower: String)
         }
         return ResolvedBotList(pinned = pinned, manualItems = manualItems)
     }
+    fun orderedBots(bots: List<BotStatus>, lastTimestamps: Map<String, String>, sortMode: BotSortMode, query: String = ""): List<BotStatus> =
+        resolve(bots = bots, lastTimestamps = lastTimestamps, sortMode = sortMode, query = query).flattenedBots()
     internal fun materializeEntries(allBotIds: List<String>): BotListLayoutState {
         val validBotSet = HashSet<String>(allBotIds.size * 2)
         for (i in allBotIds.indices) validBotSet.add(allBotIds[i])
