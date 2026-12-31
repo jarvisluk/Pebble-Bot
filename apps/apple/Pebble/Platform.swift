@@ -1779,10 +1779,33 @@ extension View {
         #endif
     }
     @ViewBuilder func hubDropAttachments(isTargeted: Binding<Bool>? = nil, onDrop: @escaping ([URL]) -> Void) -> some View {
-        self.onDrop(of: [.fileURL, .image, .item], isTargeted: isTargeted) { providers in
-            hubResolveDropProviders(providers, completion: onDrop)
-            return !providers.isEmpty
-        }
+        self.onDrop(
+            of: [.fileURL, .image, .item],
+            delegate: HubExternalAttachmentDropDelegate(isTargeted: isTargeted, onDrop: onDrop)
+        )
+    }
+    @ViewBuilder func hubComposerImageShortcuts(
+        selectedAttachmentId: String?,
+        validImageAttachmentIds: [String],
+        hasModalOverlay: @escaping () -> Bool,
+        onCopy: @escaping (String) -> Void,
+        onCut: @escaping (String) -> Void,
+        onClearSelection: @escaping () -> Void
+    ) -> some View {
+        #if os(macOS)
+        self.background(
+            MacComposerImageShortcutBridge(
+                selectedAttachmentId: selectedAttachmentId,
+                validImageAttachmentIds: validImageAttachmentIds,
+                hasModalOverlay: hasModalOverlay,
+                onCopy: onCopy,
+                onCut: onCut,
+                onClearSelection: onClearSelection
+            ).allowsHitTesting(false)
+        )
+        #else
+        self
+        #endif
     }
     @ViewBuilder func hubTrackCommandModifier(_ isHeld: Binding<Bool>) -> some View {
         #if os(macOS)
@@ -2807,6 +2830,15 @@ extension View {
 @MainActor func hubDismissKeyboard() {
     #if os(iOS)
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    #endif
+}
+@MainActor func platformResignTextInputFocus() {
+    #if os(macOS)
+    if let win = NSApp.keyWindow, win.firstResponder is NSText || win.firstResponder is NSTextView {
+        win.makeFirstResponder(nil)
+    }
+    #else
+    hubDismissKeyboard()
     #endif
 }
 @MainActor func platformOpenMainWindow() {
@@ -5315,14 +5347,11 @@ func platformSaveImageToPhotosOrDisk(data: Data, filename: String, mimeType: Str
 }
 
 @MainActor
-func platformCopyImageToClipboard(image: PlatformImage?, data: Data?, mimeType: String?) -> Bool {
+func platformCopyImageToClipboard(image: PlatformImage?, data: Data?, mimeType: String?, filename: String? = nil) -> Bool {
     #if os(iOS)
-    if let data, !data.isEmpty {
-        let baseMime = (mimeType ?? "").split(separator: ";", maxSplits: 1).first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
-        if let ut = UTType(mimeType: baseMime), ut.conforms(to: .image) {
-            UIPasteboard.general.setData(data, forPasteboardType: ut.identifier)
-            return true
-        }
+    if let payload = HubImageClipboardPayload.build(data: data, mimeType: mimeType, filename: filename) {
+        UIPasteboard.general.setItems([[payload.utTypeIdentifier: payload.data]], options: [:])
+        return true
     }
     if let image {
         UIPasteboard.general.image = image
@@ -5331,19 +5360,24 @@ func platformCopyImageToClipboard(image: PlatformImage?, data: Data?, mimeType: 
     return false
     #elseif os(macOS)
     let pb = NSPasteboard.general
-    pb.clearContents()
-    var wrote = false
-    if let img = image ?? data.flatMap({ NSImage(data: $0) }) {
-        wrote = pb.writeObjects([img])
-    }
-    if let data, !data.isEmpty {
-        let baseMime = (mimeType ?? "").split(separator: ";", maxSplits: 1).first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
-        if baseMime == "image/png" {
-            pb.setData(data, forType: .png)
-            wrote = true
+    if let payload = HubImageClipboardPayload.build(data: data, mimeType: mimeType, filename: filename) {
+        let item = NSPasteboardItem()
+        let primaryType = NSPasteboard.PasteboardType(payload.utTypeIdentifier)
+        item.setData(payload.data, forType: primaryType)
+        if payload.needsTiffFallbackOnMac,
+           let fullImage = NSImage(data: payload.data) ?? image,
+           let tiff = fullImage.tiffRepresentation,
+           !tiff.isEmpty {
+            item.setData(tiff, forType: .tiff)
         }
+        pb.clearContents()
+        return pb.writeObjects([item])
     }
-    return wrote
+    if let image {
+        pb.clearContents()
+        return pb.writeObjects([image])
+    }
+    return false
     #endif
 }
 
@@ -5877,6 +5911,155 @@ func platformIsShiftModifierPressed() -> Bool {
     return false
     #endif
 }
+
+private struct HubExternalAttachmentDropDelegate: DropDelegate {
+    var isTargeted: Binding<Bool>?
+    var onDrop: ([URL]) -> Void
+
+    private static let acceptedTypes: [UTType] = [.fileURL, .image, .item]
+
+    private func isInternalComposerImageDrag(_ info: DropInfo) -> Bool {
+        info.hasItemsConforming(to: [HubComposerImageDragPayload.utType])
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        guard !isInternalComposerImageDrag(info) else { return false }
+        return info.hasItemsConforming(to: Self.acceptedTypes)
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard !isInternalComposerImageDrag(info) else {
+            isTargeted?.wrappedValue = false
+            return
+        }
+        isTargeted?.wrappedValue = true
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard !isInternalComposerImageDrag(info) else {
+            isTargeted?.wrappedValue = false
+            return DropProposal(operation: .forbidden)
+        }
+        return DropProposal(operation: .copy)
+    }
+
+    func dropExited(info: DropInfo) {
+        isTargeted?.wrappedValue = false
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        isTargeted?.wrappedValue = false
+        guard !isInternalComposerImageDrag(info) else { return false }
+        let providers = info.itemProviders(for: Self.acceptedTypes)
+        guard !providers.isEmpty else { return false }
+        hubResolveDropProviders(providers, completion: onDrop)
+        return true
+    }
+}
+
+#if os(macOS)
+private final class MacComposerImageShortcutMonitorView: NSView {
+    var selectedAttachmentId: String? { didSet { updateMonitor() } }
+    var validImageAttachmentIds: [String] = []
+    var hasModalOverlay: (() -> Bool)?
+    var onCopy: ((String) -> Void)?
+    var onCut: ((String) -> Void)?
+    var onClearSelection: (() -> Void)?
+    private var monitor: Any?
+
+    deinit { removeMonitor() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateMonitor()
+    }
+
+    private func removeMonitor() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+
+    private func updateMonitor() {
+        let shouldInstall = (selectedAttachmentId != nil) && (window != nil)
+        guard shouldInstall else {
+            removeMonitor()
+            return
+        }
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self,
+                      let win = self.window,
+                      win.isKeyWindow,
+                      NSApp.modalWindow == nil,
+                      win.attachedSheet == nil,
+                      !win.isSheet,
+                      !(win is NSPanel) else { return event }
+                if let children = win.childWindows, children.contains(where: { $0.isVisible }) {
+                    return event
+                }
+                let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                let hasCommand = mods.contains(.command)
+                let hasOtherModifiers = !mods.subtracting([.command]).isEmpty
+                let key = event.keyCode == 53 ? "escape" : (event.charactersIgnoringModifiers ?? "")
+                let fr = win.firstResponder
+                let textView = fr as? NSTextView
+                let textEditor = fr as? NSText
+                let textInputFocused = (textView != nil) || (textEditor != nil)
+                let hasTextSelection = (textView?.selectedRange().length ?? textEditor?.selectedRange.length ?? 0) > 0
+                let modalOpen = self.hasModalOverlay?() ?? false
+                guard let action = HubComposerAttachmentShortcutPolicy.resolveImageShortcut(
+                    key: key,
+                    hasCommand: hasCommand,
+                    hasOtherModifiers: hasOtherModifiers,
+                    selectedAttachmentId: self.selectedAttachmentId,
+                    validImageAttachmentIds: self.validImageAttachmentIds,
+                    textInputFocused: textInputFocused,
+                    hasTextSelection: hasTextSelection,
+                    hasModalOverlay: modalOpen
+                ) else {
+                    return event
+                }
+                switch action {
+                case let .copy(id):
+                    DispatchQueue.main.async { [weak self] in self?.onCopy?(id) }
+                case let .cut(id):
+                    DispatchQueue.main.async { [weak self] in self?.onCut?(id) }
+                case .clearSelection:
+                    DispatchQueue.main.async { [weak self] in self?.onClearSelection?() }
+                }
+                return nil
+            }
+        }
+    }
+}
+
+private struct MacComposerImageShortcutBridge: NSViewRepresentable {
+    var selectedAttachmentId: String?
+    var validImageAttachmentIds: [String]
+    var hasModalOverlay: () -> Bool
+    var onCopy: (String) -> Void
+    var onCut: (String) -> Void
+    var onClearSelection: () -> Void
+
+    func makeNSView(context: Context) -> MacComposerImageShortcutMonitorView {
+        let v = MacComposerImageShortcutMonitorView()
+        updateNSView(v, context: context)
+        return v
+    }
+
+    func updateNSView(_ nsView: MacComposerImageShortcutMonitorView, context: Context) {
+        nsView.validImageAttachmentIds = validImageAttachmentIds
+        nsView.hasModalOverlay = hasModalOverlay
+        nsView.onCopy = onCopy
+        nsView.onCut = onCut
+        nsView.onClearSelection = onClearSelection
+        nsView.selectedAttachmentId = selectedAttachmentId
+    }
+}
+#endif
 
 
 

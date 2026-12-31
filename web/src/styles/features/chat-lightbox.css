@@ -417,6 +417,17 @@ html.win-app .img-lb-top {
   background: transparent;
   border-radius: 8px;
   cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.att-thumb-btn[draggable="true"] {
+  cursor: grab;
+}
+
+.att-thumb-btn[draggable="true"]:active {
+  cursor: grabbing;
 }
 
 .att-thumb-btn:focus-visible {

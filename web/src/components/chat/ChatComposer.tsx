@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'; import type { BotPermissionModeValue, BotStatus, ChatMessage, HarnessInfo, MentionCandidate, MessageReplyTo, PendingAttachment, PendingForward, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { isImmediateSlashCommand } from '../../lib/chatAutocomplete'; import { COMPOSER_PRED_BG_HINT_DISMISSED_KEY, resolveActiveComposerPrediction, shouldAcceptPredictionOnTab, shouldDismissPredictionOnEscape, shouldShowComposerPredictionBgModelHint } from '../../lib/composerPrediction'; import { formatCompactModelLabelWithLogo, formatThinkingLevelLabel, resolveActiveThinkingOption, resolveEffectiveBotHarness, resolveEffectiveBotModel, resolveExplicitBotPermissionMode, resolveGlobalPermissionMode, splitCompactModelDisplay } from '../../lib/composerModel'; import { extractClipboardFiles } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS, computeCacheThermalState, computeContextFillState, formatDurationSec, formatTokenCount } from '../../lib/contextStats'; import { ensureI18nNamespaces, translate } from '../../lib/i18n'; import { formatCompactCharCount, getTextAttachmentBadgeLabel, isPreviewableTextAttachment } from '../../lib/pastedTextAttachment'; import { VOICE_HOLD_DURATION_MS, applyVoicePolishReplacement, createVoiceHoldMachine, saveWebVoicePrefs, type VoiceDraftPolishAnchor, type VoiceHoldAction, type WebVoiceLanguage } from '../../lib/voiceAudio'; import { isBrowserSpeechRecognitionSupported, type WebVoiceRecordingMode, type WebVoiceState } from '../../hooks/useWebVoiceInput'; import { HarnessIcon } from '../HarnessIcon'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import type { ChatVoiceHandle } from './ChatVoiceBar'; import { ComposerForwardBar, ComposerReplyBar } from './MessageReplyUi'; import type { AcContext } from './useChatAutocomplete';
+import React, { Suspense, lazy, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'; import type { BotPermissionModeValue, BotStatus, ChatMessage, HarnessInfo, MentionCandidate, MessageReplyTo, PendingAttachment, PendingForward, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { isImmediateSlashCommand } from '../../lib/chatAutocomplete'; import { createAttachmentLongPressTracker, resolveComposerAttachmentKeyAction } from '../../lib/composerAttachmentActions'; import { COMPOSER_PRED_BG_HINT_DISMISSED_KEY, resolveActiveComposerPrediction, shouldAcceptPredictionOnTab, shouldDismissPredictionOnEscape, shouldShowComposerPredictionBgModelHint } from '../../lib/composerPrediction'; import { formatCompactModelLabelWithLogo, formatThinkingLevelLabel, resolveActiveThinkingOption, resolveEffectiveBotHarness, resolveEffectiveBotModel, resolveExplicitBotPermissionMode, resolveGlobalPermissionMode, splitCompactModelDisplay } from '../../lib/composerModel'; import { extractClipboardFiles, isEditableTarget } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS, computeCacheThermalState, computeContextFillState, formatDurationSec, formatTokenCount } from '../../lib/contextStats'; import { ensureI18nNamespaces, translate } from '../../lib/i18n'; import { formatCompactCharCount, getTextAttachmentBadgeLabel, isPreviewableTextAttachment } from '../../lib/pastedTextAttachment'; import { VOICE_HOLD_DURATION_MS, applyVoicePolishReplacement, createVoiceHoldMachine, saveWebVoicePrefs, type VoiceDraftPolishAnchor, type VoiceHoldAction, type WebVoiceLanguage } from '../../lib/voiceAudio'; import { isBrowserSpeechRecognitionSupported, type WebVoiceRecordingMode, type WebVoiceState } from '../../hooks/useWebVoiceInput'; import { HarnessIcon } from '../HarnessIcon'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import type { ChatVoiceHandle } from './ChatVoiceBar'; import { ComposerAttachmentMenu, type ComposerAttachmentMenuState } from './ComposerAttachmentMenu'; import { ComposerForwardBar, ComposerReplyBar } from './MessageReplyUi'; import type { AcContext } from './useChatAutocomplete';
 const ChatSettingsPopover = lazy(() => Promise.all([import('./ChatSettingsPopover'), ensureI18nNamespaces(['bot'])]).then(([m]) => ({ default: m.ChatSettingsPopover })));
 const loadChatVoiceBar = () => import('./ChatVoiceBar').then((m) => ({ default: m.ChatVoiceBar }));
 const ChatVoiceBar = lazy(loadChatVoiceBar);
@@ -11,9 +11,9 @@ function isWebVoiceSupported(hostedAsrAvailable: boolean): boolean {
 }
 interface ChatComposerProps {
   composerWrapRef: React.RefObject<HTMLDivElement | null>; fileInputRef: React.RefObject<HTMLInputElement | null>; inputRef: React.RefObject<HTMLTextAreaElement | null>; acRef: React.RefObject<HTMLDivElement | null>; inDesktopSidebar: boolean; activeBot?: BotStatus; settings?: SettingsData | null; harnesses?: HarnessInfo[]; models?: Record<string, string[]>; modelNames?: Record<string, Record<string, string>>; lang: ResolvedLang; draft: string; dragging: boolean; resolvedUiMode?: ResolvedUIMode; fallbackCacheTtlSec?: number; contextWindowTokens?: number; attachments: PendingAttachment[]; canSend: boolean; stopMode: boolean; availableModes: PermissionMode[]; currentMode: PermissionMode; modeBusy: boolean; acContext: AcContext | null; acOpen: boolean; acIndex: number; acListLen: number; canChangeMode: boolean; filteredCommands: SlashCommandItem[]; mentionItems: MentionCandidate[]; onSetDraft: (next: string) => void; onSetCursorPos: (pos: number) => void; onSetDragging: (v: boolean) => void; onSetAcDismissed: (v: boolean) => void; onSetAcIndex: React.Dispatch<React.SetStateAction<number>>;
-  onUploadFiles: (files: FileList | File[]) => void; onPasteClipboard?: (e: ClipboardEvent) => boolean; onPreviewAttachment?: (att: PendingAttachment) => void; onRemoveAttachment: (id: string) => void; onRetryAttachment?: (id: string) => void; onSend: (mode?: RunningSendMode) => Promise<void>; onCompactNow?: () => Promise<void>; compactBusy?: boolean; onRotateNow?: () => Promise<boolean>; rotateBusy?: boolean; rotateError?: string; onClearRotateError?: () => void; allowRotate?: boolean; onSwitchMode: (next: BotPermissionModeValue) => Promise<void>; onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>; onUpdateBotRuntime?: (botId: string, patch: BotRuntimePatch) => Promise<boolean>; onApplySlashCommand: (cmd: SlashCommandItem) => void; onApplyMention: (item: MentionCandidate) => void; placeholder?: string; openSettingsTrigger?: number; allowWorkspaceSandbox?: boolean; allowFollowGlobalPermMode?: boolean; running?: boolean; supportsSteer?: boolean; queueHeld?: boolean; queuedCount?: number; queuedItems?: QueuedItem[]; defaultRunningSendMode?: RunningSendMode; onResumeQueue?: () => Promise<void>; onSteerQueueItem?: (itemId: number) => Promise<{ appliedMode?: string } | void>; onEditQueueItem?: (itemId: number, text: string) => Promise<void>; onDeleteQueueItem?: (itemId: number) => Promise<void>; onOpenWakeup?: (initialPrompt: string, initialMode?: 'dep' | 'timer') => void; topDock?: React.ReactNode; latestVisibleMessage?: Pick<ChatMessage, 'id' | 'role' | 'card' | 'nextSteps'> | null; hasPendingInteraction?: boolean; allowComposerPrediction?: boolean; onDismissComposerPrediction?: (botId: string) => void; onOpenModelsSettings?: () => void; replyTo?: MessageReplyTo | null; onCancelReply?: () => void; pendingForward?: PendingForward | null; onCancelForward?: () => void;
+  onUploadFiles: (files: FileList | File[]) => void; onPasteClipboard?: (e: ClipboardEvent) => boolean; onPreviewAttachment?: (att: PendingAttachment) => void; onRemoveAttachment: (id: string) => void; onRetryAttachment?: (id: string) => void; onCopyImageAttachment?: (att: PendingAttachment) => void; onCutImageAttachment?: (att: PendingAttachment) => void; onDragStartImageAttachment?: (e: React.DragEvent<HTMLElement>, att: PendingAttachment) => void; onDragEndImageAttachment?: (id: string) => void; onSend: (mode?: RunningSendMode) => Promise<void>; onCompactNow?: () => Promise<void>; compactBusy?: boolean; onRotateNow?: () => Promise<boolean>; rotateBusy?: boolean; rotateError?: string; onClearRotateError?: () => void; allowRotate?: boolean; onSwitchMode: (next: BotPermissionModeValue) => Promise<void>; onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>; onUpdateBotRuntime?: (botId: string, patch: BotRuntimePatch) => Promise<boolean>; onApplySlashCommand: (cmd: SlashCommandItem) => void; onApplyMention: (item: MentionCandidate) => void; placeholder?: string; openSettingsTrigger?: number; allowWorkspaceSandbox?: boolean; allowFollowGlobalPermMode?: boolean; running?: boolean; supportsSteer?: boolean; queueHeld?: boolean; queuedCount?: number; queuedItems?: QueuedItem[]; defaultRunningSendMode?: RunningSendMode; onResumeQueue?: () => Promise<void>; onSteerQueueItem?: (itemId: number) => Promise<{ appliedMode?: string } | void>; onEditQueueItem?: (itemId: number, text: string) => Promise<void>; onDeleteQueueItem?: (itemId: number) => Promise<void>; onOpenWakeup?: (initialPrompt: string, initialMode?: 'dep' | 'timer') => void; topDock?: React.ReactNode; latestVisibleMessage?: Pick<ChatMessage, 'id' | 'role' | 'card' | 'nextSteps'> | null; hasPendingInteraction?: boolean; allowComposerPrediction?: boolean; onDismissComposerPrediction?: (botId: string) => void; onOpenModelsSettings?: () => void; replyTo?: MessageReplyTo | null; onCancelReply?: () => void; pendingForward?: PendingForward | null; onCancelForward?: () => void;
 }
-export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fileInputRef, inputRef, acRef, inDesktopSidebar, activeBot, settings, harnesses, models = {}, modelNames = {}, lang, draft, dragging, resolvedUiMode, fallbackCacheTtlSec = 300, contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS, attachments, canSend, stopMode, availableModes, currentMode, modeBusy, acContext, acOpen, acIndex, acListLen, canChangeMode, filteredCommands, mentionItems, onSetDraft, onSetCursorPos, onSetDragging, onSetAcDismissed, onSetAcIndex, onUploadFiles, onPasteClipboard, onPreviewAttachment, onRemoveAttachment, onRetryAttachment, onSend, onCompactNow, compactBusy = false, onRotateNow, rotateBusy = false, rotateError, onClearRotateError, allowRotate = true, onSwitchMode, onLoadModels, onUpdateBotRuntime, onApplySlashCommand, onApplyMention, placeholder, openSettingsTrigger, allowWorkspaceSandbox = true, allowFollowGlobalPermMode = true, running = false, supportsSteer = false, queueHeld = false, queuedCount = 0, queuedItems = [], defaultRunningSendMode, onResumeQueue, onSteerQueueItem, onEditQueueItem, onDeleteQueueItem, onOpenWakeup, topDock, latestVisibleMessage, hasPendingInteraction = false, allowComposerPrediction = false, onDismissComposerPrediction, onOpenModelsSettings, replyTo, onCancelReply, pendingForward, onCancelForward }) => {
+export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fileInputRef, inputRef, acRef, inDesktopSidebar, activeBot, settings, harnesses, models = {}, modelNames = {}, lang, draft, dragging, resolvedUiMode, fallbackCacheTtlSec = 300, contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS, attachments, canSend, stopMode, availableModes, currentMode, modeBusy, acContext, acOpen, acIndex, acListLen, canChangeMode, filteredCommands, mentionItems, onSetDraft, onSetCursorPos, onSetDragging, onSetAcDismissed, onSetAcIndex, onUploadFiles, onPasteClipboard, onPreviewAttachment, onRemoveAttachment, onRetryAttachment, onCopyImageAttachment, onCutImageAttachment, onDragStartImageAttachment, onDragEndImageAttachment, onSend, onCompactNow, compactBusy = false, onRotateNow, rotateBusy = false, rotateError, onClearRotateError, allowRotate = true, onSwitchMode, onLoadModels, onUpdateBotRuntime, onApplySlashCommand, onApplyMention, placeholder, openSettingsTrigger, allowWorkspaceSandbox = true, allowFollowGlobalPermMode = true, running = false, supportsSteer = false, queueHeld = false, queuedCount = 0, queuedItems = [], defaultRunningSendMode, onResumeQueue, onSteerQueueItem, onEditQueueItem, onDeleteQueueItem, onOpenWakeup, topDock, latestVisibleMessage, hasPendingInteraction = false, allowComposerPrediction = false, onDismissComposerPrediction, onOpenModelsSettings, replyTo, onCancelReply, pendingForward, onCancelForward }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const showContextCache = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.contextCache ?? resolvedUiMode.categories.usageCost); const defaultPermMode = resolveGlobalPermissionMode(settings, availableModes, activeBot?.permissionMode); const isPermModeInherited = Boolean(allowFollowGlobalPermMode && activeBot && resolveExplicitBotPermissionMode(activeBot) === ''); const showNonDefaultPermTag = currentMode === 'plan' || (!isPermModeInherited && currentMode !== defaultPermMode) || (currentMode === 'ask' && defaultPermMode !== 'ask'); const uid = useId(); const [settingsOpen, setSettingsOpen] = useState(false); const [settingsMounted, setSettingsMounted] = useState(false); if (settingsOpen && !settingsMounted) setSettingsMounted(true); const [ctxOpen, setCtxOpen] = useState(false); const [plusMenuOpen, setPlusMenuOpen] = useState(false); const plusMenuRef = useRef<HTMLDivElement | null>(null); const [modifierHeld, setModifierHeld] = useState(false); const [modeMenuOpen, setModeMenuOpen] = useState(false); const [stopGuardActive, setStopGuardActive] = useState(false); const prevStopModeRef = useRef(stopMode); const sendMenuRef = useRef<HTMLDivElement | null>(null); const longPressTimerRef = useRef<number | null>(null); const hasDraftOrAtt = Boolean(draft.trim()) || attachments.some((a) => !a.error && (Boolean(a.media?.id) || Boolean(a.file))) || Boolean(pendingForward); const isSlashDraft = !pendingForward && draft.trimStart().startsWith('/'); const isImmediateSlashDraft = !pendingForward && isImmediateSlashCommand(draft); const resolvedDefaultMode: RunningSendMode = defaultRunningSendMode || settings?.defaultRunningSendMode || 'steer'; const resumeMode = !running && queueHeld && !hasDraftOrAtt && (queuedItems.length > 0 || queuedCount > 0) && Boolean(onResumeQueue); const runningWithContent = running && hasDraftOrAtt && !isImmediateSlashDraft; const canFlipMode = runningWithContent && !isSlashDraft;
   const effectiveRunningMode: RunningSendMode = isSlashDraft ? 'queue' : modifierHeld ? resolvedDefaultMode === 'steer' ? 'queue' : 'steer' : resolvedDefaultMode; const oppositeRunningMode: RunningSendMode = effectiveRunningMode === 'steer' ? 'queue' : 'steer'; useEffect(() => { if (stopMode && !prevStopModeRef.current) { setStopGuardActive(true); const timer = window.setTimeout(() => setStopGuardActive(false), 500); prevStopModeRef.current = stopMode; return () => window.clearTimeout(timer); } prevStopModeRef.current = stopMode; if (!stopMode) setStopGuardActive(false); }, [stopMode]);
   useEffect(() => { if (!canFlipMode) { setModifierHeld(false); setModeMenuOpen(false); return; } const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Meta' || e.key === 'Control') setModifierHeld(true); }; const onKeyUp = (e: KeyboardEvent) => { if (e.key === 'Meta' || e.key === 'Control') setModifierHeld(false); }; const onBlur = () => setModifierHeld(false); window.addEventListener('keydown', onKeyDown); window.addEventListener('keyup', onKeyUp); window.addEventListener('blur', onBlur); return () => { window.removeEventListener('keydown', onKeyDown); window.removeEventListener('keyup', onKeyUp); window.removeEventListener('blur', onBlur); }; }, [canFlipMode]); useEffect(() => { if (!modeMenuOpen) return; const onDown = (e: MouseEvent) => { if (sendMenuRef.current && !sendMenuRef.current.contains(e.target as Node)) { setModeMenuOpen(false); } }; document.addEventListener('mousedown', onDown); return () => document.removeEventListener('mousedown', onDown); }, [modeMenuOpen]); const modelBtnRef = useRef<HTMLButtonElement | null>(null); const barEndRef = useRef<HTMLDivElement | null>(null);
@@ -234,6 +234,34 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
     const ro = new ResizeObserver(syncFit); ro.observe(barEnd);
     return () => ro.disconnect();
   }, [activeBot, fullModelLabel, shortModelLabel, hasShortModelLabel, preferShortModelLabel, activeThinkingLabel, currentMode, Boolean(fill)]);
+  const [focusedAttId, setFocusedAttId] = useState<string | null>(null);
+  const [draggingAttId, setDraggingAttId] = useState<string | null>(null);
+  const [attMenu, setAttMenu] = useState<ComposerAttachmentMenuState | null>(null);
+  const attLongPressRef = useRef(createAttachmentLongPressTracker());
+  useEffect(() => {
+    const tracker = attLongPressRef.current;
+    return () => tracker.cancel();
+  }, []);
+  useEffect(() => {
+    setFocusedAttId(null);
+    setDraggingAttId(null);
+    setAttMenu(null);
+  }, [activeBot?.id]);
+  useEffect(() => {
+    if (focusedAttId && !attachments.some((a) => a.id === focusedAttId)) {
+      setFocusedAttId(null);
+    }
+    if (attMenu && !attachments.some((a) => a.id === attMenu.att.id)) {
+      setAttMenu(null);
+    }
+  }, [attachments, attMenu, focusedAttId]);
+  const handleCloseAttMenu = useCallback(() => setAttMenu(null), []);
+  const handleAttCopy = useCallback((att: PendingAttachment) => {
+    onCopyImageAttachment?.(att);
+  }, [onCopyImageAttachment]);
+  const handleAttCut = useCallback((att: PendingAttachment) => {
+    onCutImageAttachment?.(att);
+  }, [onCutImageAttachment]);
   return (
     <div ref={composerWrapRef} className="composer-wrap">
       {topDock}
@@ -243,6 +271,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
             let imgCounter = 0;
             return attachments.map((att) => {
               const imgIdx = att.kind === 'image' ? ++imgCounter : 0;
+              const isImgAtt = att.kind === 'image' && Boolean(att.previewUrl || att.media?.url);
+              const isImgFocused = isImgAtt && focusedAttId === att.id;
+              const isImgDragging = isImgAtt && draggingAttId === att.id;
               const attMime = att.mimeType || att.media?.mimeType || att.file?.type;
               const isTextPreviewable =
                 att.kind !== 'image' &&
@@ -255,22 +286,111 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
                   ? `${getTextAttachmentBadgeLabel(att.name, attMime)} · ${formatCompactCharCount(pastedCharCount)}`
                   : '';
               return (
-                <div key={att.id} className={`att-chip${att.kind === 'image' ? ' is-img' : ''}${att.error ? ' is-err' : ''}`} title={att.error || att.name}>
-                  {att.kind === 'image' && (att.previewUrl || att.media?.url) ? (
-                    onPreviewAttachment ? (
-                      <button
-                        type="button"
-                        className="att-thumb-btn"
-                        aria-label={`${t('imgPreviewTitle')}: ${att.name}`}
-                        title={att.error || `${att.name} · ${t('imgPreviewTitle')}`}
-                        onClick={() => onPreviewAttachment(att)}
-                      >
-                        <img src={att.previewUrl || att.media?.url} alt={att.name} className="att-thumb" />
-                        <span className="att-img-idx">#{imgIdx}</span>
-                      </button>
-                    ) : (
-                      <><img src={att.previewUrl || att.media?.url} alt={att.name} className="att-thumb" /><span className="att-img-idx">#{imgIdx}</span></>
-                    )
+                <div
+                  key={att.id}
+                  className={`att-chip${att.kind === 'image' ? ' is-img' : ''}${att.error ? ' is-err' : ''}${isImgFocused ? ' is-focused' : ''}${isImgDragging ? ' is-dragging' : ''}`}
+                  title={att.error || att.name}
+                >
+                  {isImgAtt ? (
+                    <button
+                      type="button"
+                      tabIndex={0}
+                      draggable={Boolean(onDragStartImageAttachment)}
+                      data-att-id={att.id}
+                      data-testid="chat.composer.imgThumb"
+                      className="att-thumb-btn"
+                      aria-label={onPreviewAttachment ? `${t('imgPreviewTitle')}: ${att.name}` : att.name}
+                      title={att.error || (onPreviewAttachment ? `${att.name} · ${t('imgPreviewTitle')}` : att.name)}
+                      onFocus={() => setFocusedAttId(att.id)}
+                      onBlur={(e) => {
+                        const next = e.relatedTarget as Node | null;
+                        if (next && e.currentTarget.contains(next)) return;
+                        setFocusedAttId((cur) => (cur === att.id ? null : cur));
+                      }}
+                      onMouseDown={(e) => {
+                        if (e.button === 0 || e.button === 2) {
+                          e.currentTarget.focus();
+                        }
+                      }}
+                      onClick={() => {
+                        if (attLongPressRef.current.shouldSuppressClick(att.id)) return;
+                        onPreviewAttachment?.(att);
+                      }}
+                      onContextMenu={(e) => {
+                        if (!onCopyImageAttachment && !onCutImageAttachment) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        attLongPressRef.current.cancel();
+                        e.currentTarget.focus();
+                        setFocusedAttId(att.id);
+                        setAttMenu({ att, x: e.clientX, y: e.clientY });
+                      }}
+                      onTouchStart={(e) => {
+                        if ((!onCopyImageAttachment && !onCutImageAttachment) || e.touches.length !== 1) return;
+                        const touch = e.touches[0];
+                        attLongPressRef.current.start(att.id, touch.clientX, touch.clientY, (_id, x, y) => {
+                          setFocusedAttId(att.id);
+                          setAttMenu({ att, x, y });
+                        });
+                      }}
+                      onTouchMove={(e) => {
+                        if (e.touches.length !== 1) {
+                          attLongPressRef.current.cancel();
+                          return;
+                        }
+                        const touch = e.touches[0];
+                        attLongPressRef.current.move(touch.clientX, touch.clientY);
+                      }}
+                      onTouchEnd={(e) => {
+                        if (attLongPressRef.current.end()) {
+                          e.preventDefault();
+                        }
+                      }}
+                      onTouchCancel={() => {
+                        attLongPressRef.current.cancel();
+                      }}
+                      onKeyDown={(e) => {
+                        const action = resolveComposerAttachmentKeyAction(
+                          {
+                            key: e.key,
+                            metaKey: e.metaKey,
+                            ctrlKey: e.ctrlKey,
+                            altKey: e.altKey,
+                            shiftKey: e.shiftKey,
+                            isComposing: e.nativeEvent.isComposing,
+                          },
+                          {
+                            hasFocusedImageAttachment: true,
+                            targetIsEditable: isEditableTarget(e.target),
+                            activeElementIsEditable: isEditableTarget(document.activeElement),
+                            selectedText: typeof window !== 'undefined' ? window.getSelection()?.toString() || '' : '',
+                          },
+                        );
+                        if (action === 'copy' && onCopyImageAttachment) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onCopyImageAttachment(att);
+                        } else if (action === 'cut' && onCutImageAttachment) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onCutImageAttachment(att);
+                        }
+                      }}
+                      onDragStart={(e) => {
+                        if (!onDragStartImageAttachment) return;
+                        attLongPressRef.current.cancel();
+                        setAttMenu(null);
+                        setDraggingAttId(att.id);
+                        onDragStartImageAttachment(e, att);
+                      }}
+                      onDragEnd={() => {
+                        setDraggingAttId((cur) => (cur === att.id ? null : cur));
+                        onDragEndImageAttachment?.(att.id);
+                      }}
+                    >
+                      <img src={att.previewUrl || att.media?.url} alt={att.name} className="att-thumb" draggable={false} />
+                      <span className="att-img-idx">#{imgIdx}</span>
+                    </button>
                   ) : isTextPreviewable && onPreviewAttachment ? (
                     <button
                       type="button"
@@ -690,6 +810,15 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
           </div>
         )}
       </div>
+      {(onCopyImageAttachment || onCutImageAttachment) && attMenu && (
+        <ComposerAttachmentMenu
+          menu={attMenu}
+          lang={lang}
+          onCopy={handleAttCopy}
+          onCut={handleAttCut}
+          onClose={handleCloseAttMenu}
+        />
+      )}
     </div>
   );
 };

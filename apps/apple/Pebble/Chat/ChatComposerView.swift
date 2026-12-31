@@ -13,6 +13,7 @@ struct ChatComposerView: View {
     @State private var commandModifierHeld = false
     @State private var voiceFeedbackSeq = 0
     @State private var voiceHoldActive = false
+    @State private var selectedImageAttachmentId: String? = nil
     @AppStorage("pebble.composerPredBgHintDismissed") private var bgModelHintDismissed = false
     private var composerSession: HubComposerSession { hub.composerSession(for: resolvedDraftKey) }
     private var pendingAttachments: [PendingAttachment] {
@@ -180,7 +181,12 @@ struct ChatComposerView: View {
             if !pendingAttachments.isEmpty {
                 ComposerPendingAttachmentsBar(
                     attachments: pendingAttachments,
+                    selectedImageId: selectedImageAttachmentId,
+                    onSelectImage: { selectPendingImageAttachment($0) },
                     onOpenImageGallery: { openStagedImageGallery(selectedId: $0) },
+                    onCopyImage: { copyPendingImageAttachment($0) },
+                    onCutImage: { att, imgIdx in cutPendingImageAttachment(att, imgIdx: imgIdx) },
+                    onMakeImageDragProvider: { makeComposerImageDragProvider(for: $0) },
                     onPreviewTextAttachment: { activeSheet = .attachmentPreview($0) },
                     onRetryUpload: { retryUpload($0) },
                     onRemoveAttachment: { id, imgIdx in removePendingAttachment(id, imgIdx: imgIdx) }
@@ -230,6 +236,20 @@ struct ChatComposerView: View {
             stopFeedbackSeq: stopFeedbackSeq,
             voiceFeedbackSeq: voiceFeedbackSeq,
             commandModifierHeld: $commandModifierHeld,
+            selectedImageAttachmentId: selectedImageAttachmentId,
+            validImageAttachmentIds: pendingAttachments.filter(\.isImage).map(\.id),
+            hasModalOverlay: { router.imageGallery != nil || router.sheet != nil || activeSheet != nil || showChatSettings },
+            onCopySelectedImage: { id in
+                if let att = pendingAttachments.first(where: { $0.id == id && $0.isImage }) {
+                    copyPendingImageAttachment(att)
+                }
+            },
+            onCutSelectedImage: { id in
+                cutPendingImageAttachmentById(id)
+            },
+            onClearSelectedImage: {
+                if selectedImageAttachmentId != nil { selectedImageAttachmentId = nil }
+            },
             onEscape: { handleEscapeKey() }
         ))
         .modifier(ComposerLifecycleModifier(
@@ -304,6 +324,10 @@ struct ChatComposerView: View {
             Task { await voiceController.cancel() }
             return .handled
         }
+        if selectedImageAttachmentId != nil {
+            selectedImageAttachmentId = nil
+            return .handled
+        }
         if pendingForward != nil {
             clearPendingForward()
             return .handled
@@ -356,6 +380,7 @@ struct ChatComposerView: View {
         if supportsPendingForward && hub.chatDraftPendingForward(for: key) != nil { focusRequestSeq += 1 }
         if showChatSettings { showChatSettings = false }
         if activeSheet != nil { activeSheet = nil }
+        if selectedImageAttachmentId != nil { selectedImageAttachmentId = nil }
         voiceController.prewarmIfAuthorized()
     }
     private func handleInputChanged(_ next: String) {
@@ -430,6 +455,7 @@ struct ChatComposerView: View {
         if reportsLiveComposerEmptiness {
             hub.clearComposerLiveInputState(for: botId)
         }
+        if selectedImageAttachmentId != nil { selectedImageAttachmentId = nil }
         voiceHoldActive = false
     }
     private var reportsLiveComposerEmptiness: Bool {
@@ -640,6 +666,9 @@ struct ChatComposerView: View {
                 if !images.isEmpty { uploadPastedImages(images, atOffset: cursor) }
             },
             onPasteText: { handlePastedText($0) },
+            onTextInputFocused: {
+                if selectedImageAttachmentId != nil { selectedImageAttachmentId = nil }
+            },
             isUnfocusedLongPressEnabled: {
                 VoiceSettings.shared.unfocusedLongPressEnabled && !voiceController.isBusy
             },
@@ -906,8 +935,106 @@ struct ChatComposerView: View {
         }
         if imgIdx > 0 { input = removeImageTokenFromDraft(input, removedIndex: imgIdx) }
         pendingAttachments.removeAll { $0.id == id }
+        if selectedImageAttachmentId == id { selectedImageAttachmentId = nil }
         if case let .attachmentPreview(cur) = activeSheet, cur.id == id { activeSheet = nil }
         syncDraftAttachments()
+    }
+    @MainActor private func selectPendingImageAttachment(_ id: String) {
+        selectedImageAttachmentId = id
+        platformResignTextInputFocus()
+    }
+    @MainActor private func resolveLocalOriginalImageData(for att: PendingAttachment) -> Data? {
+        if let data = att.uploadData, !data.isEmpty { return data }
+        if let data = att.imageData, !data.isEmpty { return data }
+        return nil
+    }
+    @MainActor private func copyPendingImageAttachment(_ att: PendingAttachment) {
+        guard att.isImage else { return }
+        if let data = resolveLocalOriginalImageData(for: att) {
+            let ok = platformCopyImageToClipboard(image: nil, data: data, mimeType: att.mimeType, filename: att.name)
+            hub.showToast(hub.t(ok ? "imgPreviewCopied" : "imgPreviewCopyFailed"))
+            return
+        }
+        guard let remoteURL = att.media?.url, !remoteURL.isEmpty else {
+            hub.showToast(hub.t("imgPreviewCopyFailed"))
+            return
+        }
+        let mimeType = att.mimeType
+        let filename = att.name
+        let store = hub
+        Task { @MainActor in
+            let fetched = try? await store.fetchMediaData(remoteURL)
+            let ok = platformCopyImageToClipboard(image: nil, data: fetched, mimeType: mimeType, filename: filename)
+            store.showToast(store.t(ok ? "imgPreviewCopied" : "imgPreviewCopyFailed"))
+        }
+    }
+    @MainActor private func cutPendingImageAttachment(_ att: PendingAttachment, imgIdx: Int) {
+        guard att.isImage else { return }
+        if let data = resolveLocalOriginalImageData(for: att) {
+            let ok = platformCopyImageToClipboard(image: nil, data: data, mimeType: att.mimeType, filename: att.name)
+            if ok {
+                let liveImgIdx = currentImageIndex(for: att.id) ?? imgIdx
+                removePendingAttachment(att.id, imgIdx: liveImgIdx)
+                hub.showToast(hub.t("composerImageCut"))
+            } else {
+                hub.showToast(hub.t("composerImageCutFailed"))
+            }
+            return
+        }
+        guard let remoteURL = att.media?.url, !remoteURL.isEmpty else {
+            hub.showToast(hub.t("composerImageCutFailed"))
+            return
+        }
+        let attId = att.id
+        let mimeType = att.mimeType
+        let filename = att.name
+        let store = hub
+        Task { @MainActor in
+            let fetched = try? await store.fetchMediaData(remoteURL)
+            let ok = platformCopyImageToClipboard(image: nil, data: fetched, mimeType: mimeType, filename: filename)
+            if ok {
+                if let liveImgIdx = currentImageIndex(for: attId) {
+                    removePendingAttachment(attId, imgIdx: liveImgIdx)
+                }
+                store.showToast(store.t("composerImageCut"))
+            } else {
+                store.showToast(store.t("composerImageCutFailed"))
+            }
+        }
+    }
+    @MainActor private func cutPendingImageAttachmentById(_ id: String) {
+        guard let att = pendingAttachments.first(where: { $0.id == id && $0.isImage }),
+              let imgIdx = currentImageIndex(for: id) else { return }
+        cutPendingImageAttachment(att, imgIdx: imgIdx)
+    }
+    @MainActor private func currentImageIndex(for attachmentId: String) -> Int? {
+        var idx = 0
+        for item in pendingAttachments where item.isImage {
+            idx += 1
+            if item.id == attachmentId { return idx }
+        }
+        return nil
+    }
+    @MainActor private func makeComposerImageDragProvider(for att: PendingAttachment) -> NSItemProvider {
+        if draftSyncTask != nil {
+            draftSyncTask?.cancel()
+            draftSyncTask = nil
+            if hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty {
+                hub.setChatDraft(input, for: resolvedDraftKey)
+            }
+        }
+        let payload = HubComposerImageDragPayload(
+            sourceBotId: botId,
+            sourceDraftKey: resolvedDraftKey,
+            attachmentId: att.id,
+            filename: att.name,
+            mimeType: att.mimeType
+        )
+        return hubMakeComposerImageDragProvider(
+            payload: payload,
+            imageData: resolveLocalOriginalImageData(for: att),
+            previewImage: att.previewImage
+        )
     }
     @MainActor private func retryUpload(_ localId: String) {
         guard let idx = pendingAttachments.firstIndex(where: { $0.id == localId }),
@@ -920,53 +1047,14 @@ struct ChatComposerView: View {
         startUploadTask(localId: localId, data: data, filename: filename, mimeType: mimeType)
     }
     @MainActor private func startUploadTask(localId: String, data: Data, filename: String, mimeType: String) {
-        let session = composerSession
-        let draftKey = resolvedDraftKey
-        let store = hub
-        session.uploadTasks[localId]?.cancel()
-        session.inFlightUploads[localId]?.cancel()
-        let targetBot = botId
-        let uploadTask = Task<InboundAttachmentResponse, Error> {
-            try await store.uploadAttachment(targetBot, data: data, filename: filename, mimeType: mimeType) { pct in
-                Task { @MainActor in
-                    if let idx = session.pendingAttachments.firstIndex(where: { $0.id == localId }) {
-                        let prev = session.pendingAttachments[idx].progress ?? -10
-                        if abs(pct - prev) >= 2.0 || pct >= 99.0 { session.pendingAttachments[idx].progress = pct }
-                    }
-                }
-            }
-        }
-        session.inFlightUploads[localId] = uploadTask
-        let task = Task {
-            do {
-                let res = try await uploadTask.value
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    session.uploadTasks.removeValue(forKey: localId)
-                    session.inFlightUploads.removeValue(forKey: localId)
-                    if let idx = session.pendingAttachments.firstIndex(where: { $0.id == localId }) {
-                        session.pendingAttachments[idx].media = res.media
-                        session.pendingAttachments[idx].uploading = false
-                        session.pendingAttachments[idx].progress = 100
-                        session.pendingAttachments[idx].error = nil
-                        if !draftKey.isEmpty { store.setChatDraftAttachments(session.pendingAttachments, for: draftKey) }
-                    }
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    session.uploadTasks.removeValue(forKey: localId)
-                    session.inFlightUploads.removeValue(forKey: localId)
-                    if let idx = session.pendingAttachments.firstIndex(where: { $0.id == localId }) {
-                        session.pendingAttachments[idx].uploading = false
-                        session.pendingAttachments[idx].progress = nil
-                        session.pendingAttachments[idx].error = errText(error, store.t("uploadFailed"))
-                        if !draftKey.isEmpty { store.setChatDraftAttachments(session.pendingAttachments, for: draftKey) }
-                    }
-                }
-            }
-        }
-        session.uploadTasks[localId] = task
+        hub.startComposerAttachmentUpload(
+            botId: botId,
+            draftKey: resolvedDraftKey,
+            localId: localId,
+            data: data,
+            filename: filename,
+            mimeType: mimeType
+        )
     }
     @MainActor private func beginPickedPhotoPlaceholders(_ placeholders: [HubPickedPhotoPlaceholder]) {
         guard !placeholders.isEmpty else { return }; let startImgIndex = pendingAttachments.filter(\.isImage).count + 1
@@ -1040,6 +1128,7 @@ struct ChatComposerView: View {
         voiceController.cancelBackgroundPolish()
         input = ""
         pendingAttachments.removeAll { sentIds.contains($0.id) }
+        if let sel = selectedImageAttachmentId, sentIds.contains(sel) { selectedImageAttachmentId = nil }
         if case let .attachmentPreview(cur) = activeSheet, sentIds.contains(cur.id) { activeSheet = nil }
         if sentReply != nil { replyTo = nil }
         if sentForward != nil { clearPendingForward() }
@@ -1302,6 +1391,12 @@ private struct ComposerInteractionModifier: ViewModifier {
     let stopFeedbackSeq: Int
     let voiceFeedbackSeq: Int
     @Binding var commandModifierHeld: Bool
+    let selectedImageAttachmentId: String?
+    let validImageAttachmentIds: [String]
+    let hasModalOverlay: () -> Bool
+    let onCopySelectedImage: (String) -> Void
+    let onCutSelectedImage: (String) -> Void
+    let onClearSelectedImage: () -> Void
     let onEscape: () -> KeyPress.Result
 
     func body(content: Content) -> some View {
@@ -1311,6 +1406,14 @@ private struct ComposerInteractionModifier: ViewModifier {
             .sensoryFeedback(.impact(weight: .medium), trigger: stopFeedbackSeq)
             .sensoryFeedback(.impact(weight: .medium), trigger: voiceFeedbackSeq)
             .hubTrackCommandModifier($commandModifierHeld)
+            .hubComposerImageShortcuts(
+                selectedAttachmentId: selectedImageAttachmentId,
+                validImageAttachmentIds: validImageAttachmentIds,
+                hasModalOverlay: hasModalOverlay,
+                onCopy: onCopySelectedImage,
+                onCut: onCutSelectedImage,
+                onClearSelection: onClearSelectedImage
+            )
     }
 }
 
@@ -1557,7 +1660,12 @@ private struct ComposerMentionRow: View {
 
 private struct ComposerPendingAttachmentsBar: View {
     let attachments: [PendingAttachment]
+    let selectedImageId: String?
+    let onSelectImage: (String) -> Void
     let onOpenImageGallery: (String) -> Void
+    let onCopyImage: (PendingAttachment) -> Void
+    let onCutImage: (PendingAttachment, Int) -> Void
+    let onMakeImageDragProvider: (PendingAttachment) -> NSItemProvider
     let onPreviewTextAttachment: (PendingAttachment) -> Void
     let onRetryUpload: (String) -> Void
     let onRemoveAttachment: (String, Int) -> Void
@@ -1571,7 +1679,12 @@ private struct ComposerPendingAttachmentsBar: View {
                     ComposerPendingAttachmentChip(
                         att: att,
                         imgIdx: imgIdx,
+                        isSelected: att.isImage && selectedImageId == att.id,
+                        onSelectImage: { onSelectImage(att.id) },
                         onOpenImageGallery: { onOpenImageGallery(att.id) },
+                        onCopyImage: { onCopyImage(att) },
+                        onCutImage: { onCutImage(att, imgIdx) },
+                        onMakeImageDragProvider: { onMakeImageDragProvider(att) },
                         onPreviewTextAttachment: { onPreviewTextAttachment(att) },
                         onRetryUpload: { onRetryUpload(att.id) },
                         onRemove: { onRemoveAttachment(att.id, imgIdx) }
@@ -1588,19 +1701,31 @@ private struct ComposerPendingAttachmentChip: View {
 
     let att: PendingAttachment
     let imgIdx: Int
+    let isSelected: Bool
+    let onSelectImage: () -> Void
     let onOpenImageGallery: () -> Void
+    let onCopyImage: () -> Void
+    let onCutImage: () -> Void
+    let onMakeImageDragProvider: () -> NSItemProvider
     let onPreviewTextAttachment: () -> Void
     let onRetryUpload: () -> Void
     let onRemove: () -> Void
 
     var body: some View {
+        let borderColor: Color = att.error != nil ? p.danger : (isSelected ? p.accent : p.s2)
+        let borderWidth: CGFloat = isSelected ? 2 : 1
         ZStack(alignment: .topTrailing) {
             Group {
                 if att.isImage {
                     ComposerPendingImageChip(
                         att: att,
                         imgIdx: imgIdx,
+                        isSelected: isSelected,
+                        onSelect: onSelectImage,
                         onOpenGallery: onOpenImageGallery,
+                        onCopy: onCopyImage,
+                        onCut: onCutImage,
+                        onMakeDragProvider: onMakeImageDragProvider,
                         onRetryUpload: onRetryUpload
                     )
                 } else {
@@ -1613,7 +1738,7 @@ private struct ComposerPendingAttachmentChip: View {
             }
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(att.error != nil ? p.danger : p.s2, lineWidth: 1)
+                    .stroke(borderColor, lineWidth: borderWidth)
             )
             Button(action: onRemove) {
                 Image(systemName: "xmark.circle.fill")
@@ -1633,18 +1758,48 @@ private struct ComposerPendingAttachmentChip: View {
     }
 }
 
+private struct ComposerImageDragModifier: ViewModifier {
+    let enabled: Bool
+    let makeProvider: () -> NSItemProvider
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onDrag { makeProvider() }
+        } else {
+            content
+        }
+    }
+}
+
 private struct ComposerPendingImageChip: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
 
     let att: PendingAttachment
     let imgIdx: Int
+    let isSelected: Bool
+    let onSelect: () -> Void
     let onOpenGallery: () -> Void
+    let onCopy: () -> Void
+    let onCut: () -> Void
+    let onMakeDragProvider: () -> NSItemProvider
     let onRetryUpload: () -> Void
+
+    private var hasOriginalImageSource: Bool {
+        (att.uploadData?.isEmpty == false)
+            || (att.imageData?.isEmpty == false)
+            || !(att.media?.url.isEmpty ?? true)
+    }
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            Button(action: onOpenGallery) {
+            Button {
+                if platformIsTouch || isSelected {
+                    onOpenGallery()
+                } else {
+                    onSelect()
+                }
+            } label: {
                 Group {
                     if let img = att.previewImage {
                         Image(platform: img).resizable().scaledToFill()
@@ -1656,9 +1811,10 @@ private struct ComposerPendingImageChip: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             .buttonStyle(.plain)
-            .disabled(att.previewImage == nil && att.uploadData == nil && att.imageData == nil && (att.media?.url.isEmpty ?? true))
+            .disabled(att.previewImage == nil && !hasOriginalImageSource)
             .accessibilityLabel(att.name)
             .accessibilityHint(hub.t("imgPreviewTitle"))
+            .accessibilityAddTraits(isSelected ? [.isSelected] : [])
             .help(hub.t("imgPreviewTitle"))
             .overlay {
                 if att.uploading {
@@ -1709,6 +1865,22 @@ private struct ComposerPendingImageChip: View {
                     .allowsHitTesting(false)
             }
         }
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .contextMenu {
+            Button {
+                onCopy()
+            } label: {
+                Label(hub.t("imgPreviewCopy"), systemImage: "doc.on.doc")
+            }
+            .disabled(!hasOriginalImageSource)
+            Button {
+                onCut()
+            } label: {
+                Label(hub.t("composerCutImage"), systemImage: "scissors")
+            }
+            .disabled(!hasOriginalImageSource)
+        }
+        .modifier(ComposerImageDragModifier(enabled: hasOriginalImageSource, makeProvider: onMakeDragProvider))
     }
 }
 
@@ -1921,6 +2093,7 @@ private struct ComposerInputCardView: View {
     let onTextSubmit: (Bool) -> Void
     let onPasteAttachments: ([URL], [HubPasteboardImageInput], Int?) -> Void
     let onPasteText: (String) -> Bool
+    let onTextInputFocused: () -> Void
     let isUnfocusedLongPressEnabled: () -> Bool
     let onUnfocusedLongPressStart: () -> Void
     let onUnfocusedLongPressDrag: (CGFloat) -> Void
@@ -1959,6 +2132,9 @@ private struct ComposerInputCardView: View {
                 onSubmit: onTextSubmit,
                 onPasteAttachments: onPasteAttachments,
                 onPasteText: onPasteText,
+                onFocusChange: { focused in
+                    if focused { onTextInputFocused() }
+                },
                 isUnfocusedLongPressEnabled: isUnfocusedLongPressEnabled,
                 onUnfocusedLongPressStart: onUnfocusedLongPressStart,
                 onUnfocusedLongPressDrag: onUnfocusedLongPressDrag,

@@ -323,9 +323,11 @@
 .composer-queued-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--busy); flex: none; }
 .composer-attachments { max-width: 760px; margin: 0 auto 8px; display: flex; flex-wrap: wrap; gap: 8px; pointer-events: auto; }
 .att-chip { position: relative; display: inline-flex; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--s2); border-radius: var(--r-row); padding: 6px 26px 6px 8px; max-width: 240px; min-height: 40px; }
-.att-chip.is-img { padding: 4px; width: 56px; height: 56px; justify-content: center; }
+.att-chip.is-img { padding: 4px; width: 56px; height: 56px; justify-content: center; transition: border-color var(--dur-fast), box-shadow var(--dur-fast), opacity var(--dur-fast), transform var(--dur-fast); }
+.att-chip.is-img.is-focused { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent); }
+.att-chip.is-img.is-dragging { opacity: .45; transform: scale(.96); }
 .att-chip.is-err { border-color: var(--danger); }
-.att-thumb { width: 48px; height: 48px; border-radius: 8px; object-fit: cover; display: block; }
+.att-thumb { width: 48px; height: 48px; border-radius: 8px; object-fit: cover; display: block; pointer-events: none; -webkit-user-drag: none; user-select: none; }
 .att-file-body { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); font-size: var(--fs-sm); }
 .att-file-body svg { width: 1.15em; height: 1.15em; flex: none; color: var(--text-2); }
 .att-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -418,7 +420,7 @@
 .msg-failed-status-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (hover: hover) { .msg-failed-status-btn:hover { background: var(--s1); } }
 @media (max-width: 820px), (pointer: coarse) { .msg-failed-retry-btn { min-width: 44px; min-height: 44px; width: 44px; height: 44px; } .msg-failed-status-btn { min-height: 44px; padding: 0 8px; } }
-@media (prefers-reduced-motion: reduce) { .msg-failed-retry-btn:active { transform: none; } .msg-sending-spin { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .att-chip.is-img { transition: none; } .msg-failed-retry-btn:active { transform: none; } .msg-sending-spin { animation: none; } }
 .mpick { width: 100%; min-width: 0; height: 36px; display: flex; align-items: center; background-color: var(--s1); border: 1px solid transparent; border-radius: var(--r-row); transition: border-color var(--dur-fast); }
 .mpick:hover { border-color: var(--s2); }
 .mpick.open, .mpick:focus-within { border-color: var(--accent); }

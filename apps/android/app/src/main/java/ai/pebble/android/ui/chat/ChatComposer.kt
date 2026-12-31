@@ -1,12 +1,13 @@
 package ai.pebble.android.ui.chat
-import android.graphics.BitmapFactory; import android.net.Uri; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.expandVertically; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.shrinkVertically; import androidx.compose.foundation.BorderStroke; import androidx.compose.foundation.Canvas; import androidx.compose.foundation.ExperimentalFoundationApi; import androidx.compose.foundation.Image; import androidx.compose.foundation.background; import androidx.compose.foundation.border
+import android.graphics.Bitmap; import android.graphics.BitmapFactory; import android.net.Uri; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.expandVertically; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.shrinkVertically; import androidx.compose.foundation.BorderStroke; import androidx.compose.foundation.Canvas; import androidx.compose.foundation.ExperimentalFoundationApi; import androidx.compose.foundation.Image; import androidx.compose.foundation.background; import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.content.ReceiveContentListener; import androidx.compose.foundation.content.consume; import androidx.compose.foundation.content.contentReceiver; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.interaction.MutableInteractionSource; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.BoxScope; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.BasicTextField; import androidx.compose.foundation.text.input.InputTransformation; import androidx.compose.foundation.text.input.TextFieldLineLimits; import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.content.ReceiveContentListener; import androidx.compose.foundation.content.consume; import androidx.compose.foundation.content.contentReceiver; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.interaction.MutableInteractionSource; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.BoxScope; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.offset; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.BasicTextField; import androidx.compose.foundation.text.input.InputTransformation; import androidx.compose.foundation.text.input.TextFieldLineLimits; import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.FilledIconButton; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults; import androidx.compose.material3.LocalTextStyle; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.produceState; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.shadow; import androidx.compose.ui.focus.FocusRequester; import androidx.compose.ui.focus.focusRequester; import androidx.compose.ui.focus.onFocusChanged; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.geometry.Size; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.graphics.StrokeCap; import androidx.compose.ui.graphics.asImageBitmap; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.withContext; import androidx.compose.ui.graphics.drawscope.Stroke; import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import android.Manifest; import android.content.Intent; import android.content.pm.PackageManager; import android.net.Uri as AndroidUri; import android.provider.Settings; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.collectAsState; import androidx.core.content.ContextCompat; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.input.pointer.positionChange; import ai.pebble.android.voice.CustomApiSpeechEngine; import ai.pebble.android.voice.LocalOnDeviceSpeechEngine; import ai.pebble.android.voice.PendingVoiceRecordingStore; import ai.pebble.android.voice.SystemSpeechEngine; import ai.pebble.android.voice.VoiceDraftPolishAnchor; import ai.pebble.android.voice.VoiceHoldGestureStateMachine; import ai.pebble.android.voice.VoiceInputController; import ai.pebble.android.voice.VoiceInputUiState; import ai.pebble.android.voice.VoiceModelManager; import ai.pebble.android.voice.VoiceRecordingHud; import ai.pebble.android.voice.VoiceRecordingMode; import ai.pebble.android.voice.VoiceSettingsStore; import ai.pebble.android.voice.customVocabularyTerms; import ai.pebble.android.voice.mergeVoiceHotwords; import ai.pebble.android.voice.voiceErrorI18nKey
-import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.layout.SubcomposeLayout; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.unit.Constraints; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.platform.LocalSoftwareKeyboardController; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.semantics.stateDescription; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ContextFillLevel; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.formatCompactModelLabelWithLogo; import ai.pebble.android.data.resolveEffectiveBotHarness; import ai.pebble.android.data.resolveEffectiveBotModel; import ai.pebble.android.data.splitCompactModelDisplay; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.theme.HarnessIcon; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.scaledIconDp
-import androidx.compose.ui.input.key.Key; import androidx.compose.ui.input.key.KeyEventType; import androidx.compose.ui.input.key.isCtrlPressed; import androidx.compose.ui.input.key.isMetaPressed; import androidx.compose.ui.input.key.isShiftPressed; import androidx.compose.ui.input.key.key; import androidx.compose.ui.input.key.onPreviewKeyEvent; import androidx.compose.ui.input.key.type; import androidx.compose.ui.input.pointer.PointerEventPass; import androidx.compose.ui.input.pointer.pointerInput; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import ai.pebble.android.data.QueuedItem; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.bottomFadeScrim
+import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.layout.SubcomposeLayout; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.unit.Constraints; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.platform.LocalSoftwareKeyboardController; import androidx.compose.ui.platform.LocalView; import androidx.compose.ui.platform.LocalViewConfiguration; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.semantics.stateDescription; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ContextFillLevel; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.formatCompactModelLabelWithLogo; import ai.pebble.android.data.resolveEffectiveBotHarness; import ai.pebble.android.data.resolveEffectiveBotModel; import ai.pebble.android.data.splitCompactModelDisplay; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.theme.HarnessIcon; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.scaledIconDp
+import androidx.compose.ui.input.key.Key; import androidx.compose.ui.input.key.KeyEventType; import androidx.compose.ui.input.key.isAltPressed; import androidx.compose.ui.input.key.isCtrlPressed; import androidx.compose.ui.input.key.isMetaPressed; import androidx.compose.ui.input.key.isShiftPressed; import androidx.compose.ui.input.key.key; import androidx.compose.ui.input.key.onPreviewKeyEvent; import androidx.compose.ui.input.key.type; import androidx.compose.ui.input.pointer.PointerEventPass; import androidx.compose.ui.input.pointer.PointerEventType; import androidx.compose.ui.input.pointer.PointerType; import androidx.compose.ui.input.pointer.isPrimaryPressed; import androidx.compose.ui.input.pointer.isSecondaryPressed; import androidx.compose.ui.input.pointer.pointerInput; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import ai.pebble.android.data.QueuedItem; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.bottomFadeScrim; import kotlin.math.abs; import kotlin.math.hypot
 
 private val IMMEDIATE_SLASH_COMMANDS = setOf("status", "bots", "reset", "new", "compact", "clear", "cost", "context")
 private val IMMEDIATE_SLASH_DRAFT_COMMANDS = setOf("status", "reset", "clear", "bots", "mode", "project", "ripple")
@@ -55,9 +56,22 @@ internal fun BoxScope.ChatComposer(
     onOpenModelsSettings: (() -> Unit)? = null,
     onPasteLongText: ((String) -> Unit)? = null,
     onPreviewAttachment: ((PendingAttachment) -> Unit)? = null,
+    onCopyImageAttachment: ((PendingAttachment) -> Unit)? = null,
+    onCutImageAttachment: ((PendingAttachment) -> Unit)? = null,
+    draftKey: String = "",
+    uploadBotId: String = botId,
     voiceControllerOverride: VoiceInputController? = null
 ) {
-    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var attachMenuOpen by remember(botId) { mutableStateOf(false) }; var canPasteClipboard by remember(botId) { mutableStateOf(false) }; var chatSettingsOpen by remember(botId) { mutableStateOf(false) }; var wakeupSheetOpen by remember(botId) { mutableStateOf(false) }; var sendModeMenuOpen by remember(botId) { mutableStateOf(false) }; var stopGuardActive by remember(botId) { mutableStateOf(false) }; var prevShowStop by remember(botId) { mutableStateOf(showStop) }
+    val p = LocalPalette.current; val context = LocalContext.current; val hostView = LocalView.current; val viewConfig = LocalViewConfiguration.current; val scope = rememberCoroutineScope(); var attachMenuOpen by remember(botId) { mutableStateOf(false) }; var canPasteClipboard by remember(botId) { mutableStateOf(false) }; var chatSettingsOpen by remember(botId) { mutableStateOf(false) }; var wakeupSheetOpen by remember(botId) { mutableStateOf(false) }; var sendModeMenuOpen by remember(botId) { mutableStateOf(false) }; var stopGuardActive by remember(botId) { mutableStateOf(false) }; var prevShowStop by remember(botId) { mutableStateOf(showStop) }; var selectedImageAttachmentId by remember(botId) { mutableStateOf<String?>(null) }; var menuImageAttachmentId by remember(botId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(pendingAttachments.map { it.id }) {
+        val currentImageIds = pendingAttachments.filter { it.isImage }.map { it.id }
+        if (selectedImageAttachmentId != null && selectedImageAttachmentId !in currentImageIds) {
+            selectedImageAttachmentId = null
+        }
+        if (menuImageAttachmentId != null && menuImageAttachmentId !in currentImageIds) {
+            menuImageAttachmentId = null
+        }
+    }
     LaunchedEffect(showStop) { if (showStop && !prevShowStop) { stopGuardActive = true; delay(500); stopGuardActive = false } else if (!showStop) { stopGuardActive = false }; prevShowStop = showStop }
     LaunchedEffect(openSettingsTrigger) { if (openSettingsTrigger > 0) { chatSettingsOpen = true } }
     val showSlashAC = slashQuery != null && filteredCommands.isNotEmpty(); val showMentionAC = activeMentionRange != null && mentions.isNotEmpty()
@@ -345,7 +359,49 @@ internal fun BoxScope.ChatComposer(
         }
     }
     val hPad = chatHorizontalPadding(compact = compact, inDesktopSidebar = inDesktopSidebar)
-    Column(modifier = Modifier .align(Alignment.BottomCenter) .fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+    val latestOnCopyImage by rememberUpdatedState(onCopyImageAttachment)
+    val latestOnCutImage by rememberUpdatedState(onCutImageAttachment)
+    val latestPendingAttachments by rememberUpdatedState(pendingAttachments)
+    Column(
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val keyLower = when (ev.key) {
+                    Key.C -> "c"
+                    Key.X -> "x"
+                    else -> ""
+                }
+                if (keyLower.isEmpty()) return@onPreviewKeyEvent false
+                val validIds = latestPendingAttachments.filter { it.isImage }.map { it.id }
+                val activeId = menuImageAttachmentId ?: selectedImageAttachmentId
+                val resolved = resolveComposerImageShortcut(
+                    selectedImageAttachmentId = activeId,
+                    validImageAttachmentIds = validIds,
+                    isInputFocused = isInputFocused && menuImageAttachmentId == null,
+                    hasSelectedInputText = !textFieldState.selection.collapsed,
+                    isPrimaryModifierPressed = ev.isCtrlPressed || ev.isMetaPressed,
+                    isAltPressed = ev.isAltPressed,
+                    isShiftPressed = ev.isShiftPressed,
+                    keyLower = keyLower,
+                ) ?: return@onPreviewKeyEvent false
+                val target = latestPendingAttachments.firstOrNull { it.id == resolved.attachmentId && hasTransferableImageContent(it) }
+                    ?: return@onPreviewKeyEvent false
+                menuImageAttachmentId = null
+                when (resolved.action) {
+                    ComposerImageShortcutAction.COPY -> {
+                        latestOnCopyImage?.invoke(target)
+                        latestOnCopyImage != null
+                    }
+                    ComposerImageShortcutAction.CUT -> {
+                        latestOnCutImage?.invoke(target)
+                        latestOnCutImage != null
+                    }
+                }
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         AnimatedVisibility(visible = showSlashAC || showMentionAC, enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom), exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom), modifier = Modifier .padding(horizontal = hPad, vertical = 4.dp) .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth()) {
             Surface(color = p.card, shape = RoundedCornerShape(16.dp), modifier = Modifier .fillMaxWidth() .heightIn(max = 220.dp) .border(0.5.dp, p.s2, RoundedCornerShape(16.dp)) .shadow(10.dp, RoundedCornerShape(16.dp))) {
                 LazyColumn(contentPadding = PaddingValues(6.dp)) {
@@ -453,58 +509,176 @@ internal fun BoxScope.ChatComposer(
                 topDock?.invoke(); val effectiveResume: (suspend () -> Unit) = onResumeQueue ?: { store.resumeBotQueue(botId) }
                 AnimatedVisibility(visible = pendingAttachments.isNotEmpty(), enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom), exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom)) {
                     val imageIds = pendingAttachments.filter { it.isImage }.map { it.id }
-                    Row(modifier = Modifier .fillMaxWidth() .horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier .fillMaxWidth() .horizontalScroll(rememberScrollState()) .padding(end = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         pendingAttachments.forEach { att -> val imgIdx = if (att.isImage) imageIds.indexOf(att.id) + 1 else 0
-                            Box(modifier = Modifier.padding(top = 6.dp, end = 6.dp)) {
+                            Box(modifier = Modifier.padding(top = 10.dp, end = 10.dp)) {
                                 val borderColor = if (att.error != null) p.danger else p.s2
                                 if (att.isImage) {
-                                    val thumb by produceState<ImageBitmap?>(initialValue = null, key1 = att.id, key2 = att.previewBytes != null) { val bytes = att.previewBytes ?: return@produceState; value = withContext(Dispatchers.IO) { runCatching { val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds); val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1); var sample = 1; while (maxSide / (sample * 2) >= 192) sample *= 2; val opts = BitmapFactory.Options().apply { inSampleSize = sample }; BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap() }.getOrNull() } }
+                                    val thumbBitmap by produceState<Bitmap?>(initialValue = null, key1 = att.id, key2 = att.previewBytes != null) { val bytes = att.previewBytes ?: return@produceState; value = withContext(Dispatchers.IO) { runCatching { val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds); val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1); var sample = 1; while (maxSide / (sample * 2) >= 192) sample *= 2; val opts = BitmapFactory.Options().apply { inSampleSize = sample }; BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) }.getOrNull() } }
+                                    val thumb = remember(thumbBitmap) { thumbBitmap?.asImageBitmap() }
                                     val canPreviewImage = onPreviewAttachment != null && (att.previewBytes != null || att.uploadBytes != null || att.media != null)
-                                    Box(
-                                        modifier = Modifier
-                                            .size(54.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(p.s1)
-                                            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
-                                            .then(
-                                                if (canPreviewImage) {
-                                                    Modifier.clickable(
-                                                        role = androidx.compose.ui.semantics.Role.Button,
-                                                        onClickLabel = store.t("imgPreviewTitle"),
-                                                    ) { onPreviewAttachment?.invoke(att) }
-                                                } else {
-                                                    Modifier
-                                                },
-                                            ),
-                                    ) {
-                                        if (thumb != null) { Image(bitmap = thumb!!, contentDescription = att.name, contentScale = ContentScale.Crop, modifier = Modifier.size(54.dp)) }
-                                        if (att.uploading) {
-Box(modifier = Modifier .align(Alignment.Center) .clip(RoundedCornerShape(6.dp)) .background(Color.Black.copy(alpha = 0.64f)) .padding(horizontal = 4.dp, vertical = 2.dp)) {
-val pct = att.progress
-if (pct != null && pct in 1..99) {
-Text(text = "$pct%", color = Color.White, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } else { CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.5.dp, color = Color.White)
-}
-} } else if (att.error != null && att.uploadBytes != null && onRetryAttachment != null) {
-                                            Box(
-                                                modifier = Modifier.align(Alignment.Center).size(48.dp)
-                                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClickLabel = store.t("retryUpload")) {
-onRetryAttachment(att.id) },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-Box(modifier = Modifier .size(24.dp) .clip(CircleShape) .background(p.card), contentAlignment = Alignment.Center) {
-Icon(
-    painterResource(PebbleIcons.Refresh
-),
-    contentDescription = store.t("retryUpload"
-),
-    tint = p.danger,
-    modifier = Modifier.size(14.dp
-)
-)
-}
-}
+                                    val canTransferImage = hasTransferableImageContent(att)
+                                    val hasImageActions = canTransferImage && (onCopyImageAttachment != null || onCutImageAttachment != null)
+                                    val isSelectedImage = selectedImageAttachmentId == att.id || menuImageAttachmentId == att.id
+                                    val effectiveBorderColor = when {
+                                        att.error != null -> p.danger
+                                        isSelectedImage -> pal.accent
+                                        else -> borderColor
+                                    }
+                                    val effectiveBorderWidth = if (isSelectedImage && att.error == null) 2.dp else 1.dp
+                                    val canDragImage = canTransferImage && draftKey.isNotEmpty()
+                                    val thumbHaptic = LocalHapticFeedback.current
+                                    Box {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .testTag("chat.composer.image.${att.id}")
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(p.s1)
+                                                .border(effectiveBorderWidth, effectiveBorderColor, RoundedCornerShape(10.dp))
+                                                .then(
+                                                    if (hasImageActions || canDragImage) {
+                                                        Modifier.pointerInput(att.id, hasImageActions, canDragImage, compact, draftKey, uploadBotId, thumbBitmap) {
+                                                            val touchSlop = viewConfig.touchSlop
+                                                            awaitPointerEventScope {
+                                                                while (true) {
+                                                                    val downEvent = awaitPointerEvent(PointerEventPass.Initial)
+                                                                    val downChange = downEvent.changes.firstOrNull { it.pressed } ?: continue
+                                                                    if (downEvent.type == PointerEventType.Press && downEvent.buttons.isSecondaryPressed && hasImageActions) {
+                                                                        selectedImageAttachmentId = att.id
+                                                                        menuImageAttachmentId = att.id
+                                                                        downEvent.changes.forEach { it.consume() }
+                                                                        continue
+                                                                    }
+                                                                    if (!canDragImage) continue
+                                                                    val pointerType = downChange.type
+                                                                    val isPointerDragCandidate =
+                                                                        (pointerType == PointerType.Mouse || pointerType == PointerType.Stylus) &&
+                                                                            downEvent.buttons.isPrimaryPressed
+                                                                    val isTabletVerticalTouchDrag = !compact && pointerType == PointerType.Touch
+                                                                    if (!isPointerDragCandidate && !isTabletVerticalTouchDrag) continue
+                                                                    val startPos = downChange.position
+                                                                    var dragStarted = false
+                                                                    while (true) {
+                                                                        val moveEvent = awaitPointerEvent(PointerEventPass.Initial)
+                                                                        val cur = moveEvent.changes.firstOrNull { it.id == downChange.id } ?: break
+                                                                        if (!cur.pressed) break
+                                                                        val dx = cur.position.x - startPos.x
+                                                                        val dy = cur.position.y - startPos.y
+                                                                        val shouldStart = if (isPointerDragCandidate) {
+                                                                            hypot(dx.toDouble(), dy.toDouble()) > touchSlop
+                                                                        } else {
+                                                                            abs(dy) > touchSlop * 1.3f && abs(dy) > abs(dx) * 1.4f
+                                                                        }
+                                                                        if (shouldStart && !dragStarted) {
+                                                                            dragStarted = true
+                                                                            menuImageAttachmentId = null
+                                                                            selectedImageAttachmentId = att.id
+                                                                            startComposerImageSystemDrag(
+                                                                                view = hostView,
+                                                                                context = context,
+                                                                                att = att,
+                                                                                sourceDraftKey = draftKey,
+                                                                                sourceBotId = uploadBotId,
+                                                                                thumbnailBitmap = thumbBitmap,
+                                                                            )
+                                                                            break
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                )
+                                                .then(
+                                                    if (canPreviewImage || hasImageActions) {
+                                                        Modifier.combinedClickable(
+                                                            role = androidx.compose.ui.semantics.Role.Button,
+                                                            onClickLabel = store.t("imgPreviewTitle"),
+                                                            onClick = {
+                                                                selectedImageAttachmentId = att.id
+                                                                if (canPreviewImage) {
+                                                                    onPreviewAttachment(att)
+                                                                }
+                                                            },
+                                                            onLongClick = if (hasImageActions) {
+                                                                {
+                                                                    selectedImageAttachmentId = att.id
+                                                                    thumbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                    menuImageAttachmentId = att.id
+                                                                }
+                                                            } else null,
+                                                        )
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                ),
+                                        ) {
+                                            if (thumb != null) { Image(bitmap = thumb, contentDescription = att.name, contentScale = ContentScale.Crop, modifier = Modifier.size(56.dp)) }
+                                            if (att.uploading) {
+                                                Box(modifier = Modifier .align(Alignment.Center) .clip(RoundedCornerShape(6.dp)) .background(Color.Black.copy(alpha = 0.64f)) .padding(horizontal = 4.dp, vertical = 2.dp)) {
+                                                    val pct = att.progress
+                                                    if (pct != null && pct in 1..99) {
+                                                        Text(text = "$pct%", color = Color.White, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                                                    } else {
+                                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.5.dp, color = Color.White)
+                                                    }
+                                                }
+                                            } else if (att.error != null && att.uploadBytes != null && onRetryAttachment != null) {
+                                                Box(
+                                                    modifier = Modifier.align(Alignment.Center).size(48.dp)
+                                                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClickLabel = store.t("retryUpload")) {
+                                                            onRetryAttachment(att.id)
+                                                        },
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Box(modifier = Modifier .size(24.dp) .clip(CircleShape) .background(p.card), contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            painterResource(PebbleIcons.Refresh),
+                                                            contentDescription = store.t("retryUpload"),
+                                                            tint = p.danger,
+                                                            modifier = Modifier.size(14.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (imgIdx > 0) { Box(modifier = Modifier .align(Alignment.BottomStart) .padding(3.dp) .clip(RoundedCornerShape(5.dp)) .background(Color.Black.copy(alpha = 0.64f)) .padding(horizontal = 4.dp, vertical = 1.dp)) { Text(text = "#$imgIdx", color = Color.White, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } }
                                         }
-                                        if (imgIdx > 0) { Box(modifier = Modifier .align(Alignment.BottomStart) .padding(3.dp) .clip(RoundedCornerShape(5.dp)) .background(Color.Black.copy(alpha = 0.64f)) .padding(horizontal = 4.dp, vertical = 1.dp)) { Text(text = "#$imgIdx", color = Color.White, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } }
+                                        if (menuImageAttachmentId == att.id && hasImageActions) {
+                                            DropdownMenu(
+                                                expanded = true,
+                                                onDismissRequest = { menuImageAttachmentId = null },
+                                                containerColor = p.card,
+                                                modifier = Modifier.testTag("chat.composer.attMenu"),
+                                            ) {
+                                                if (onCopyImageAttachment != null) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(store.t("imgPreviewCopy"), color = p.text, fontSize = PebbleFont.body) },
+                                                        leadingIcon = { Icon(painterResource(PebbleIcons.ContentPaste), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp)) },
+                                                        enabled = canTransferImage,
+                                                        onClick = {
+                                                            menuImageAttachmentId = null
+                                                            onCopyImageAttachment(att)
+                                                        },
+                                                        modifier = Modifier.testTag("chat.composer.attMenu.copy"),
+                                                    )
+                                                }
+                                                if (onCutImageAttachment != null) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(store.t("composerCutImage"), color = p.text, fontSize = PebbleFont.body) },
+                                                        leadingIcon = { Icon(painterResource(PebbleIcons.ContentCut), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp)) },
+                                                        enabled = canTransferImage,
+                                                        onClick = {
+                                                            menuImageAttachmentId = null
+                                                            onCutImageAttachment(att)
+                                                        },
+                                                        modifier = Modifier.testTag("chat.composer.attMenu.cut"),
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 } else {
                                     val isTextPreviewable = att.pastedText != null || isPreviewableTextAttachment(att.name, att.mimeType, isImage = false)
@@ -602,10 +776,11 @@ Icon(
                                     }
                                 }
                                 Box(
-                                    modifier = Modifier.align(Alignment.TopEnd).size(48.dp)
+                                    modifier = Modifier.align(Alignment.TopEnd).offset(x = 24.dp, y = (-24).dp).size(48.dp)
                                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClickLabel = store.t("attachmentRemove")) {
-onRemoveAttachment(att.id) },
-                                    contentAlignment = Alignment.TopEnd,
+                                            onRemoveAttachment(att.id)
+                                        },
+                                    contentAlignment = Alignment.Center,
                                 ) { Box(modifier = Modifier .size(20.dp) .clip(CircleShape) .background(p.text), contentAlignment = Alignment.Center) { Icon(painterResource(PebbleIcons.Close), contentDescription = store.t("attachmentRemove"), tint = p.card, modifier = Modifier.size(12.dp)) } }
                             }
                         }
@@ -829,7 +1004,7 @@ onRemoveAttachment(att.id) },
                                 innerTextField()
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().focusRequester(inputFocus).onFocusChanged { isInputFocused = it.isFocused }.contentReceiver(receiveContentListener).onPreviewKeyEvent { ev ->
+                        modifier = Modifier.fillMaxWidth().focusRequester(inputFocus).onFocusChanged { isInputFocused = it.isFocused; if (it.isFocused) selectedImageAttachmentId = null }.contentReceiver(receiveContentListener).onPreviewKeyEvent { ev ->
                                 if (ev.type == KeyEventType.KeyDown && ev.key == Key.Tab && !ev.isShiftPressed && !ev.isCtrlPressed && !ev.isMetaPressed && !showSlashAC && !showMentionAC && textFieldState.text.isEmpty() && ghostPrediction.isNotEmpty()) {
                                     acceptGhostPrediction()
                                     return@onPreviewKeyEvent true

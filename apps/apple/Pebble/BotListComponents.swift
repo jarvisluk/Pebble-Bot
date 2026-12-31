@@ -27,41 +27,196 @@ enum BotDropTargetKind: Equatable { case pinned(String); case bot(String); case 
 @MainActor final class BotDragCoordinator: ObservableObject {
     @Published var draggingItem: BotDragPayload?
     @Published var dropTargetGroupId: String?
+    @Published var dropTargetBotId: String?
     private var cleanupTask: Task<Void, Never>?
-    func beginDrag(_ item: BotDragPayload) { cleanupTask?.cancel(); draggingItem = item; dropTargetGroupId = nil }; func keepAlive() { cleanupTask?.cancel() }
+    func beginDrag(_ item: BotDragPayload) { cleanupTask?.cancel(); draggingItem = item; dropTargetGroupId = nil; dropTargetBotId = nil }; func keepAlive() { cleanupTask?.cancel() }
     func scheduleCleanup() {
         cleanupTask?.cancel()
         cleanupTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 220_000_000); guard !Task.isCancelled else { return }; self?.endDrag()
         }
     }
-    func endDrag() { cleanupTask?.cancel(); draggingItem = nil; dropTargetGroupId = nil }
+    func endDrag() { cleanupTask?.cancel(); draggingItem = nil; dropTargetGroupId = nil; dropTargetBotId = nil }
 }
 struct BotListDropDelegate: DropDelegate {
-    let target: BotDropTargetKind; let coordinator: BotDragCoordinator; let allBotIds: () -> [String]; let onMutate: ((inout BotListLayoutState) -> Bool) -> Void; func validateDrop(info: DropInfo) -> Bool { coordinator.draggingItem != nil || info.hasItemsConforming(to: [UTType.text]) }
+    static var botRowAcceptedTypes: [UTType] { [HubComposerImageDragPayload.utType, .text] }
+
+    let target: BotDropTargetKind?
+    let coordinator: BotDragCoordinator
+    let allBotIds: () -> [String]
+    let onMutate: ((inout BotListLayoutState) -> Bool) -> Void
+    var targetBotId: String? = nil
+    var onDropComposerImage: (@MainActor @Sendable (HubComposerImageDragPayload, String) -> Void)? = nil
+
+    private func isComposerImageDrop(_ info: DropInfo) -> Bool {
+        guard targetBotId != nil, onDropComposerImage != nil else { return false }
+        return info.hasItemsConforming(to: [HubComposerImageDragPayload.utType])
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        if coordinator.draggingItem != nil {
+            return target != nil
+        }
+        if let targetBotId, isComposerImageDrop(info) {
+            if let active = HubComposerAttachmentDragCoordinator.shared.currentDragIfFresh {
+                return active.canDropOnBot(targetBotId: targetBotId)
+            }
+            return true
+        }
+        return target != nil && info.hasItemsConforming(to: [UTType.text])
+    }
+
     func dropEntered(info: DropInfo) {
-        coordinator.keepAlive(); guard let dragged = coordinator.draggingItem else { return }; let ids = allBotIds()
-        switch (dragged, target) {
-        case (.pinned(let draggedId), .pinned(let targetId)): coordinator.dropTargetGroupId = nil; onMutate { $0.reorderPinned(draggedId: draggedId, targetId: targetId, validBotIds: ids) }; case (.bot(let draggedId), .bot(let targetId)): coordinator.dropTargetGroupId = nil; onMutate { $0.reorderManualBot(draggedId: draggedId, targetBotId: targetId, allBotIds: ids) }; case (.bot, .groupHeader(let gid)), (.bot, .emptyGroup(let gid)): coordinator.dropTargetGroupId = gid; case (.group(let draggedGid), .groupHeader(let targetGid)): coordinator.dropTargetGroupId = nil; onMutate { $0.reorderManualGroup(draggedGroupId: draggedGid, targetEntry: .group(targetGid), allBotIds: ids) }
-        case (.group(let draggedGid), .bot(let targetBotId)):
-            coordinator.dropTargetGroupId = nil
-            onMutate { state in
-                if let ownerGid = state.groupId(for: targetBotId) { return state.reorderManualGroup(draggedGroupId: draggedGid, targetEntry: .group(ownerGid), allBotIds: ids) }; return state.reorderManualGroup(draggedGroupId: draggedGid, targetEntry: .bot(targetBotId), allBotIds: ids)
+        if let dragged = coordinator.draggingItem {
+            coordinator.keepAlive()
+            coordinator.dropTargetBotId = nil
+            guard let target else { return }
+            let ids = allBotIds()
+            switch (dragged, target) {
+            case (.pinned(let draggedId), .pinned(let targetId)): coordinator.dropTargetGroupId = nil; onMutate { $0.reorderPinned(draggedId: draggedId, targetId: targetId, validBotIds: ids) }
+            case (.bot(let draggedId), .bot(let targetId)): coordinator.dropTargetGroupId = nil; onMutate { $0.reorderManualBot(draggedId: draggedId, targetBotId: targetId, allBotIds: ids) }
+            case (.bot, .groupHeader(let gid)), (.bot, .emptyGroup(let gid)): coordinator.dropTargetGroupId = gid
+            case (.group(let draggedGid), .groupHeader(let targetGid)): coordinator.dropTargetGroupId = nil; onMutate { $0.reorderManualGroup(draggedGroupId: draggedGid, targetEntry: .group(targetGid), allBotIds: ids) }
+            case (.group(let draggedGid), .bot(let targetBotId)):
+                coordinator.dropTargetGroupId = nil
+                onMutate { state in
+                    if let ownerGid = state.groupId(for: targetBotId) { return state.reorderManualGroup(draggedGroupId: draggedGid, targetEntry: .group(ownerGid), allBotIds: ids) }
+                    return state.reorderManualGroup(draggedGroupId: draggedGid, targetEntry: .bot(targetBotId), allBotIds: ids)
+                }
+            default: break
             }
-        default: break
+            return
+        }
+        if let targetBotId, isComposerImageDrop(info) {
+            if let active = HubComposerAttachmentDragCoordinator.shared.currentDragIfFresh {
+                if active.canDropOnBot(targetBotId: targetBotId) {
+                    coordinator.dropTargetBotId = targetBotId
+                } else if coordinator.dropTargetBotId == targetBotId {
+                    coordinator.dropTargetBotId = nil
+                }
+            } else {
+                coordinator.dropTargetBotId = targetBotId
+            }
         }
     }
-    func dropUpdated(info: DropInfo) -> DropProposal? { coordinator.keepAlive(); return DropProposal(operation: .move) }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        if coordinator.draggingItem != nil {
+            coordinator.keepAlive()
+            return DropProposal(operation: target != nil ? .move : .forbidden)
+        }
+        if let targetBotId, isComposerImageDrop(info) {
+            if let active = HubComposerAttachmentDragCoordinator.shared.currentDragIfFresh,
+               !active.canDropOnBot(targetBotId: targetBotId) {
+                if coordinator.dropTargetBotId == targetBotId { coordinator.dropTargetBotId = nil }
+                return DropProposal(operation: .forbidden)
+            }
+            if coordinator.dropTargetBotId != targetBotId {
+                coordinator.dropTargetBotId = targetBotId
+            }
+            return DropProposal(operation: .move)
+        }
+        return nil
+    }
+
     func dropExited(info: DropInfo) {
-        if case .groupHeader(let gid) = target, coordinator.dropTargetGroupId == gid { coordinator.dropTargetGroupId = nil } else if case .emptyGroup(let gid) = target, coordinator.dropTargetGroupId == gid { coordinator.dropTargetGroupId = nil }; coordinator.scheduleCleanup()
-    }
-    func performDrop(info: DropInfo) -> Bool {
-        let dragged = coordinator.draggingItem; let ids = allBotIds()
-        if case .bot(let draggedId) = dragged {
-            switch target {
-            case .groupHeader(let gid), .emptyGroup(let gid): onMutate { $0.moveBotToGroup(botId: draggedId, groupId: gid, allBotIds: ids) }; default: break
-            }
+        if let targetBotId, coordinator.dropTargetBotId == targetBotId {
+            coordinator.dropTargetBotId = nil
         }
-        coordinator.endDrag(); return true
+        if case .groupHeader(let gid) = target, coordinator.dropTargetGroupId == gid {
+            coordinator.dropTargetGroupId = nil
+        } else if case .emptyGroup(let gid) = target, coordinator.dropTargetGroupId == gid {
+            coordinator.dropTargetGroupId = nil
+        }
+        if coordinator.draggingItem != nil {
+            coordinator.scheduleCleanup()
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        if let dragged = coordinator.draggingItem {
+            let ids = allBotIds()
+            if case .bot(let draggedId) = dragged, let target {
+                switch target {
+                case .groupHeader(let gid), .emptyGroup(let gid): onMutate { $0.moveBotToGroup(botId: draggedId, groupId: gid, allBotIds: ids) }
+                default: break
+                }
+            }
+            coordinator.endDrag()
+            return true
+        }
+        guard let targetBotId, let onDropComposerImage, isComposerImageDrop(info) else {
+            coordinator.dropTargetBotId = nil
+            return false
+        }
+        coordinator.dropTargetBotId = nil
+        if let active = HubComposerAttachmentDragCoordinator.shared.currentDragIfFresh {
+            HubComposerAttachmentDragCoordinator.shared.clearDrag()
+            guard active.canDropOnBot(targetBotId: targetBotId) else { return false }
+            onDropComposerImage(active, targetBotId)
+            return true
+        }
+        if let provider = info.itemProviders(for: [HubComposerImageDragPayload.utType]).first {
+            let typeId = HubComposerImageDragPayload.utType.identifier
+            provider.loadDataRepresentation(forTypeIdentifier: typeId) { data, _ in
+                guard let data, let decoded = HubComposerImageDragPayload.decode(data) else { return }
+                Task { @MainActor in
+                    HubComposerAttachmentDragCoordinator.shared.clearDrag()
+                    guard decoded.canDropOnBot(targetBotId: targetBotId) else { return }
+                    onDropComposerImage(decoded, targetBotId)
+                }
+            }
+            return true
+        }
+        return false
+    }
+}
+
+struct BotRowDragDropModifier: ViewModifier {
+    @Environment(\.palette) private var p
+
+    let botId: String
+    let payload: BotDragPayload?
+    let dropTarget: BotDropTargetKind?
+    @ObservedObject var coordinator: BotDragCoordinator
+    let allBotIds: () -> [String]
+    let onMutate: ((inout BotListLayoutState) -> Bool) -> Void
+    let onDropComposerImage: @MainActor @Sendable (HubComposerImageDragPayload, String) -> Void
+
+    func body(content: Content) -> some View {
+        let isDragging = payload != nil && coordinator.draggingItem == payload
+        let isAttachmentDropTarget = coordinator.dropTargetBotId == botId
+        let highlighted = content
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isAttachmentDropTarget ? p.sel : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(isAttachmentDropTarget ? p.accent : Color.clear, lineWidth: 1.5)
+            )
+            .animation(.spring(response: 0.22, dampingFraction: 0.86), value: isAttachmentDropTarget)
+        let delegate = BotListDropDelegate(
+            target: dropTarget,
+            coordinator: coordinator,
+            allBotIds: allBotIds,
+            onMutate: onMutate,
+            targetBotId: botId,
+            onDropComposerImage: onDropComposerImage
+        )
+        if let payload, dropTarget != nil {
+            highlighted
+                .opacity(isDragging ? 0.38 : 1)
+                .scaleEffect(isDragging ? 0.985 : 1)
+                .animation(.spring(response: 0.24, dampingFraction: 0.86), value: isDragging)
+                .onDrag {
+                    coordinator.beginDrag(payload)
+                    return NSItemProvider(object: payload.encoded as NSString)
+                }
+                .onDrop(of: BotListDropDelegate.botRowAcceptedTypes, delegate: delegate)
+        } else {
+            highlighted
+                .onDrop(of: BotListDropDelegate.botRowAcceptedTypes, delegate: delegate)
+        }
     }
 }
