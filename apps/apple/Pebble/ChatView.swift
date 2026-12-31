@@ -1990,87 +1990,138 @@ private struct ChatTakeoverBannerRow: View {
         let matchedTask = takeover.taskId.flatMap { tid in hub.task(for: tid, botId: takeover.botId ?? botId) }
         let resolvedTarget = StageStateOps.resolveTakeoverTarget(takeover: takeover, task: matchedTask)
         let deviceLabel = StageStateOps.resolveTakeoverDeviceName(takeover: takeover, task: matchedTask, desktopTargets: hub.desktopTargets, nodes: hub.nodes, selfDeviceName: hub.selfDeviceDisplayName)
-        let botLabel = (takeover.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let showBotSuffix = !botLabel.isEmpty && takeover.botId != botId
-        let titleParts = [
-            hub.t("takeoverTitle"),
-            deviceLabel.isEmpty ? nil : deviceLabel,
-            showBotSuffix ? botLabel : nil
-        ].compactMap { $0 }
-        let title = titleParts.joined(separator: " · ")
-        let reason = (takeover.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let isLongReason = StageStateOps.isLongTakeoverReason(reason)
+        let isCompactTakeover = compact || inDesktopSidebar
         let isExpanded = takeoverExpanded && expandedTakeoverId == takeover.id
-        let headerAndReason = VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center, spacing: 6) {
-                Image(systemName: "hand.raised.fill")
-                    .font(AppFont.font(.secondary))
-                    .foregroundStyle(p.busyInk)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(AppFont.font(.secondary, weight: .semibold))
-                    .foregroundStyle(p.text)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .layoutPriority(1)
-                if isLongReason {
-                    Image(systemName: "chevron.down")
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(p.mute)
-                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                        .accessibilityHidden(true)
+        let model = StageStateOps.buildChatTakeoverBannerModel(
+            titleBase: hub.t("takeoverTitle"),
+            deviceName: deviceLabel,
+            botName: takeover.botName,
+            takeoverBotId: takeover.botId,
+            activeBotId: botId,
+            reason: takeover.reason,
+            compact: isCompactTakeover,
+            expanded: isExpanded
+        )
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                if model.canExpand {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            if expandedTakeoverId == takeover.id {
+                                takeoverExpanded.toggle()
+                            } else {
+                                expandedTakeoverId = takeover.id
+                                takeoverExpanded = true
+                            }
+                        }
+                    } label: {
+                        HStack(alignment: .center, spacing: 6) {
+                            Image(systemName: "hand.raised.fill")
+                                .font(AppFont.font(.secondary))
+                                .foregroundStyle(p.busyInk)
+                                .accessibilityHidden(true)
+                            Text(model.headerTitle)
+                                .font(AppFont.font(.secondary, weight: .semibold))
+                                .foregroundStyle(p.text)
+                                .lineLimit(model.showExpandedDetails ? nil : 1)
+                                .truncationMode(.tail)
+                                .multilineTextAlignment(.leading)
+                                .layoutPriority(1)
+                            Image(systemName: "chevron.down")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(p.mute)
+                                .rotationEffect(.degrees(model.showExpandedDetails ? 180 : 0))
+                                .accessibilityHidden(true)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(model.wideTitle) · \(hub.t(model.showExpandedDetails ? "collapse" : "expand"))")
+                    .help(model.reason.isEmpty ? model.wideTitle : model.reason)
+                } else {
+                    HStack(alignment: .center, spacing: 6) {
+                        Image(systemName: "hand.raised.fill")
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(p.busyInk)
+                            .accessibilityHidden(true)
+                        Text(model.headerTitle)
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if model.showHeaderActions {
+                    takeoverActionsRow(includeCancel: model.showHeaderCancel, resolvedTarget: resolvedTarget)
                 }
             }
-            if !reason.isEmpty {
-                Text(reason)
-                    .font(AppFont.font(.secondary))
-                    .foregroundStyle(p.text2)
-                    .lineLimit(isLongReason && !isExpanded ? 4 : nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .multilineTextAlignment(.leading)
+            if model.showExpandedDetails {
+                if model.showExpandedDeviceInfo || model.showReason {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if model.showExpandedDeviceInfo {
+                            Text(model.deviceInfo)
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(p.text2)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .multilineTextAlignment(.leading)
+                                .textSelection(.enabled)
+                        }
+                        if model.showReason {
+                            Text(model.reason)
+                                .font(AppFont.font(.secondary))
+                                .foregroundStyle(p.text2)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .multilineTextAlignment(.leading)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, isCompactTakeover ? 0 : 22)
+                }
+                if model.showExpandedActions {
+                    HStack {
+                        Spacer(minLength: 0)
+                        takeoverActionsRow(includeCancel: true, resolvedTarget: resolvedTarget)
+                    }
+                }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .controlSize(platformControlSize)
+        .padding(.horizontal, isCompactTakeover ? 12 : 16)
+        .padding(.vertical, 6)
+        .background((inDesktopSidebar && !compact) ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(p.card))
+        .accessibilityIdentifier("chat.takeoverBanner")
+    }
 
-        HubAdaptiveBannerRow {
-            if isLongReason {
-                Button {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        if expandedTakeoverId == takeover.id { takeoverExpanded.toggle() } else { expandedTakeoverId = takeover.id; takeoverExpanded = true }
-                    }
-                } label: {
-                    headerAndReason.frame(minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
+    @ViewBuilder
+    private func takeoverActionsRow(includeCancel: Bool, resolvedTarget: String) -> some View {
+        HStack(spacing: 6) {
+            if includeCancel {
+                Button(hub.t("cancel")) {
+                    takeoverExpanded = false
+                    expandedTakeoverId = nil
+                    Task { try? await hub.cancelTakeover(takeover.id) }
                 }
-                .buttonStyle(.plain)
-                .help(reason)
-            } else {
-                headerAndReason
-                    .textSelection(.enabled)
-                    .help(reason.isEmpty ? title : reason)
+                .buttonStyle(.bordered)
+                .tint(p.text2)
+                .fixedSize(horizontal: true, vertical: false)
             }
-        } actions: {
-            Button(hub.t("cancel")) {
-                takeoverExpanded = false
-                expandedTakeoverId = nil
-                Task { try? await hub.cancelTakeover(takeover.id) }
-            }
-            .buttonStyle(.bordered)
-            .tint(p.text2)
             Button(hub.t("resumeShort")) {
                 Task { try? await hub.resolveTakeover(takeover.id) }
             }
             .buttonStyle(.bordered)
+            .fixedSize(horizontal: true, vertical: false)
             Button(hub.t("subBotHandleAction")) {
                 router.openDesktop(resolvedTarget, botId: takeover.botId ?? botId)
             }
             .buttonStyle(.borderedProminent)
             .tint(p.busy)
             .hubProminentForeground(activeForeground: p.onBusy)
+            .fixedSize(horizontal: true, vertical: false)
         }
-        .controlSize(platformControlSize)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background((inDesktopSidebar && !compact) ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(p.card))
     }
 }
 
@@ -2091,7 +2142,7 @@ private struct ChatTopBannersView: View {
         let showTemp = !inDesktopSidebar && hub.activeDesktopTarget.temporary
         let showTravelTz = !inDesktopSidebar && hub.activeTravelTimezoneChange != nil
         let showPrimaryHostOffline = !inDesktopSidebar && !hub.effectiveOfflinePrimaryHosts.isEmpty
-        let takeover = hub.takeovers.first
+        let takeover = StageStateOps.selectChatBannerTakeover(takeovers: hub.takeovers, botId: botId)
         if showConn || showStandby || showTemp || showPrimaryHostOffline || showTravelTz || takeover != nil {
             VStack(spacing: 0) {
                 if showConn {

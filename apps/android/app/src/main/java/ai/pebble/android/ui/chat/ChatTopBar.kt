@@ -7,7 +7,57 @@ import androidx.compose.material3.Text; import androidx.compose.material3.TextBu
 import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.ContextThermalInfo; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.ui.desktop.StageStateOps; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SessionRecord; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.computeContextThermal; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatCompactTokens; import ai.pebble.android.data.formatStamp; import ai.pebble.android.data.parseIsoInstant; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.desktop.StageBotDropdownMenu
 import ai.pebble.android.ui.bots.PrimaryHostOfflineBanner
 import ai.pebble.android.ui.bots.TravelTimezoneBanner
-import ai.pebble.android.ui.theme.AdaptiveBannerRow; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.BotTagBadge; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.pebbleMoodFor; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.Job; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import java.time.Duration; import java.time.Instant; import java.util.UUID; import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.AdaptiveBannerRow; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.BotTagBadge; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.pebbleMoodFor; import ai.pebble.android.ui.theme.scaledIconDp; import androidx.compose.ui.semantics.Role; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.Job; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import java.time.Duration; import java.time.Instant; import java.util.UUID; import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons
+internal data class ChatTakeoverBannerModel(
+    val headerTitle: String,
+    val wideTitle: String,
+    val deviceInfo: String,
+    val reason: String,
+    val canExpand: Boolean,
+    val showExpandedDetails: Boolean,
+    val showExpandedDeviceInfo: Boolean,
+    val showReason: Boolean,
+    val showHeaderActions: Boolean,
+    val showHeaderCancel: Boolean,
+    val showExpandedActions: Boolean,
+)
+internal fun resolveChatTakeoverBannerModel(
+    titleBase: String,
+    deviceName: String?,
+    botName: String?,
+    takeoverBotId: String?,
+    activeBotId: String?,
+    reason: String?,
+    compact: Boolean,
+    expanded: Boolean,
+): ChatTakeoverBannerModel {
+    val cleanTitle = titleBase.trim()
+    val cleanDevice = deviceName.orEmpty().trim()
+    val cleanBot = botName.orEmpty().trim()
+    val showBotSuffix = cleanBot.isNotEmpty() && takeoverBotId.orEmpty().trim() != activeBotId.orEmpty().trim()
+    val deviceParts = listOfNotNull(
+        cleanDevice.takeIf { it.isNotEmpty() },
+        if (showBotSuffix && cleanBot != cleanDevice) cleanBot else null,
+    )
+    val deviceInfo = deviceParts.joinToString(" · ")
+    val wideTitle = listOfNotNull(cleanTitle.takeIf { it.isNotEmpty() }, deviceInfo.takeIf { it.isNotEmpty() }).joinToString(" · ")
+    val cleanReason = reason.orEmpty().trim()
+    val canExpand = compact || cleanReason.isNotEmpty() || deviceInfo.isNotEmpty()
+    val showExpandedDetails = expanded && canExpand
+    return ChatTakeoverBannerModel(
+        headerTitle = if (compact) cleanTitle else wideTitle,
+        wideTitle = wideTitle,
+        deviceInfo = deviceInfo,
+        reason = cleanReason,
+        canExpand = canExpand,
+        showExpandedDetails = showExpandedDetails,
+        showExpandedDeviceInfo = showExpandedDetails && compact && deviceInfo.isNotEmpty(),
+        showReason = showExpandedDetails && cleanReason.isNotEmpty(),
+        showHeaderActions = !compact || !showExpandedDetails,
+        showHeaderCancel = !compact,
+        showExpandedActions = compact && showExpandedDetails,
+    )
+}
 @Composable fun rememberContextThermal(session: SessionRecord?, fallbackTtlSec: Int): ContextThermalInfo? { var tick by remember(session?.lastCacheTouchAt, session?.lastContextTokens, session?.effectiveTtlSec, fallbackTtlSec) { mutableLongStateOf(System.currentTimeMillis()) }; val info = computeContextThermal(session = session, fallbackTtlSec = fallbackTtlSec, now = Instant.ofEpochMilli(tick)); LaunchedEffect(session?.lastCacheTouchAt, session?.effectiveTtlSec, fallbackTtlSec, info?.isHot) { if (info?.isHot != true) return@LaunchedEffect; while (true) { val cur = computeContextThermal(session = session, fallbackTtlSec = fallbackTtlSec, now = Instant.now()); if (cur == null || !cur.isHot) { tick = System.currentTimeMillis(); break }; val remainSec = (cur.ttlSec.toLong() - cur.idleSec).coerceAtLeast(1L); delay(minOf(remainSec + 1L, 15L) * 1000L); tick = System.currentTimeMillis() } }; return info }; fun formatThermalPillLabel(store: PebbleStore, thermal: ContextThermalInfo): String { val state = store.t(if (thermal.isHot) "ctxThermalHot" else "ctxThermalCold"); return "${formatCompactTokens(thermal.contextTokens)} \u00b7 $state" }
 @OptIn(ExperimentalMaterial3Api::class) @Composable
 internal fun ChatTopBar(store: PebbleStore, botId: String, bot: ai.pebble.android.data.BotStatus?, index: Int, botName: String, compact: Boolean, inDesktopSidebar: Boolean, onBack: (() -> Unit)?, onOpenDesktop: (String, String?) -> Unit, onOpenStage: (String) -> Unit, hasUnreadLatestStage: Boolean = false, onToggleDetail: (() -> Unit)?, onOpenBotInfo: (() -> Unit)?, onSelectBot: ((String) -> Unit)?, onCloseSidebar: (() -> Unit)?, scrollBehavior: TopAppBarScrollBehavior? = null, onOpenSearch: (() -> Unit)? = null) {
@@ -148,7 +198,7 @@ internal fun ChatTopBar(store: PebbleStore, botId: String, bot: ai.pebble.androi
             TravelTimezoneBanner(store = store, embeddedInCard = true)
         }
     }
-    val to = store.takeovers.firstOrNull { it.botId == botId } ?: store.takeovers.firstOrNull()
+    val to = selectChatBannerTakeover(store.takeovers, botId)
     if (to != null) {
         val matchedTask = to.taskId?.takeIf { it.isNotBlank() }?.let { tid ->
             to.botId?.let { bid -> store.tasks[bid]?.firstOrNull { it.id == tid } }
@@ -162,39 +212,167 @@ internal fun ChatTopBar(store: PebbleStore, botId: String, bot: ai.pebble.androi
             nodes = store.nodes,
             selfDeviceName = store.effectiveSelfDeviceName,
         )
-        val botLabel = to.botName.orEmpty().trim()
-        val showBotSuffix = botLabel.isNotEmpty() && to.botId != botId
-        val titleText = listOfNotNull(
-            store.t("takeoverTitle"),
-            deviceName.takeIf { it.isNotEmpty() },
-            if (showBotSuffix) botLabel else null,
-        ).joinToString(" · ")
-        val reasonText = to.reason.orEmpty().trim()
+        val isCompactTakeover = compact || inDesktopSidebar
+        var expanded by remember(to.id, botId) { mutableStateOf(false) }
+        val model = resolveChatTakeoverBannerModel(
+            titleBase = store.t("takeoverTitle"),
+            deviceName = deviceName,
+            botName = to.botName,
+            takeoverBotId = to.botId,
+            activeBotId = botId,
+            reason = to.reason,
+            compact = isCompactTakeover,
+            expanded = expanded,
+        )
+        val iconSize = scaledIconDp(16.dp)
         Column(modifier = Modifier.fillMaxWidth().background(p.card)) {
-            ai.pebble.android.ui.theme.AdaptiveBannerRow(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalSpacing = 8.dp,
-                verticalSpacing = 6.dp,
-                content = {
-                    ai.pebble.android.ui.theme.TakeoverBannerContent(
-                        takeoverId = to.id,
-                        titleText = titleText,
-                        reasonText = reasonText,
-                        expandLabel = store.t("expand"),
-                        collapseLabel = store.t("collapse"),
-                        iconTint = p.busyInk,
-                        titleColor = p.text,
-                        reasonColor = p.text2,
-                        toggleColor = p.mute,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                },
-                actions = {
-                    TextButton(onClick = { scope.launch { runCatching { store.cancelTakeover(to.id) } } }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp)) { Text(store.t("cancel"), fontSize = PebbleFont.secondary, color = p.text2, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
-                    OutlinedButton(onClick = { scope.launch { runCatching { store.resolveTakeover(to.id) } } }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(store.t("resumeShort"), fontSize = PebbleFont.secondary, color = p.text, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
-                    Button(onClick = { onOpenDesktop(takeoverTarget, to.botId) }, colors = ButtonDefaults.buttonColors(containerColor = p.busy, contentColor = p.onBusy), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text(store.t("subBotHandleAction"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
-                },
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val toggleLabel = store.t(if (model.showExpandedDetails) "collapse" else "expand")
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .then(
+                                if (model.canExpand) {
+                                    Modifier.clickable(
+                                        role = Role.Button,
+                                        onClickLabel = toggleLabel,
+                                    ) { expanded = !expanded }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(PebbleIcons.PanTool),
+                            contentDescription = null,
+                            tint = p.busyInk,
+                            modifier = Modifier.size(iconSize),
+                        )
+                        Text(
+                            text = model.headerTitle,
+                            color = p.text,
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = if (model.showExpandedDetails) Int.MAX_VALUE else 1,
+                            overflow = if (model.showExpandedDetails) TextOverflow.Clip else TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (model.canExpand) {
+                            Icon(
+                                painter = painterResource(if (model.showExpandedDetails) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore),
+                                contentDescription = null,
+                                tint = p.mute,
+                                modifier = Modifier.size(iconSize),
+                            )
+                        }
+                    }
+                    if (model.showHeaderActions) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (model.showHeaderCancel) {
+                                TextButton(
+                                    onClick = { expanded = false; scope.launch { runCatching { store.cancelTakeover(to.id) } } },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                ) {
+                                    Text(store.t("cancel"), fontSize = PebbleFont.secondary, color = p.text2, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { scope.launch { runCatching { store.resolveTakeover(to.id) } } },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(store.t("resumeShort"), fontSize = PebbleFont.secondary, color = p.text, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                            Button(
+                                onClick = { onOpenDesktop(takeoverTarget, to.botId) },
+                                colors = ButtonDefaults.buttonColors(containerColor = p.busy, contentColor = p.onBusy),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                                Text(store.t("subBotHandleAction"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+                if (model.showExpandedDetails) {
+                    if (model.showExpandedDeviceInfo || model.showReason) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    start = if (isCompactTakeover) 4.dp else iconSize + 10.dp,
+                                    end = 4.dp,
+                                    bottom = if (model.showExpandedActions) 2.dp else 4.dp,
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (model.showExpandedDeviceInfo) {
+                                Text(
+                                    text = model.deviceInfo,
+                                    color = p.text2,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            if (model.showReason) {
+                                Text(
+                                    text = model.reason,
+                                    color = p.text2,
+                                    fontSize = PebbleFont.secondary,
+                                    lineHeight = PebbleFont.secondary * 1.4f,
+                                )
+                            }
+                        }
+                    }
+                    if (model.showExpandedActions) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                        ) {
+                            TextButton(
+                                onClick = { expanded = false; scope.launch { runCatching { store.cancelTakeover(to.id) } } },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                            ) {
+                                Text(store.t("cancel"), fontSize = PebbleFont.secondary, color = p.text2, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = { scope.launch { runCatching { store.resolveTakeover(to.id) } } },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(store.t("resumeShort"), fontSize = PebbleFont.secondary, color = p.text, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                            Button(
+                                onClick = { onOpenDesktop(takeoverTarget, to.botId) },
+                                colors = ButtonDefaults.buttonColors(containerColor = p.busy, contentColor = p.onBusy),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                                Text(store.t("subBotHandleAction"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
             HorizontalDivider(thickness = 0.5.dp, color = p.s2)
         }
     }
