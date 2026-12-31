@@ -175,6 +175,7 @@ func TestStartLocalDoesNotBlockOnSlowSettings(t *testing.T) {
 	settingsGate := make(chan struct{})
 	defer close(settingsGate)
 	var settingsHit atomic.Int32
+	var metaServedAt atomic.Int64
 	serveLocal := func(ctx context.Context, d string) error {
 		cfg, _, err := config.Load(d, "")
 		if err != nil {
@@ -182,6 +183,7 @@ func TestStartLocalDoesNotBlockOnSlowSettings(t *testing.T) {
 		}
 		mux := http.NewServeMux()
 		mux.HandleFunc("/api/meta", func(w http.ResponseWriter, _ *http.Request) {
+			metaServedAt.CompareAndSwap(0, time.Now().UnixNano())
 			WriteJSON(w, map[string]any{"ok": true, "hostId": "test-local"})
 		})
 		mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
@@ -207,15 +209,20 @@ func TestStartLocalDoesNotBlockOnSlowSettings(t *testing.T) {
 	}
 	h := New(dir, Hooks{ServeLocal: serveLocal})
 	defer h.Halt()
-	t0 := time.Now()
 	h.Start(Prefs{Mode: "local", DeviceName: "MacMini"})
-	elapsed := time.Since(t0)
 	snap := h.Snapshot()
 	tbFailIf(t, snap.ActiveURL == "" || snap.StatusState != "", "expected local peer ready, got %+v", snap)
-	// settingsGate stays closed until test cleanup, so returning within a generous
-	// CI budget proves Start never waits synchronously on /api/settings.
-	tbFailIf(t, elapsed > 2*time.Second, "Start blocked on slow /api/settings for %v", elapsed)
-	deadline := time.Now().Add(time.Second)
+	// Measure time after /api/meta is served rather than total Start wall time,
+	// because Windows loopback pre-probe against an unbound port can consume the
+	// 1.5s probeLocalMeta timeout before ServeLocal even starts. settingsGate
+	// stays closed until test cleanup (exceeding warmClient's 3s timeout), so
+	// returning within 2s of /api/meta proves Start never waits synchronously on
+	// /api/settings.
+	servedNano := metaServedAt.Load()
+	tbFailIf(t, servedNano == 0, "expected /api/meta to be served before Start returns")
+	sinceMeta := time.Since(time.Unix(0, servedNano))
+	tbFailIf(t, sinceMeta > 2*time.Second, "Start blocked on slow /api/settings for %v after /api/meta ready", sinceMeta)
+	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) && settingsHit.Load() == 0 {
 		time.Sleep(10 * time.Millisecond)
 	}
