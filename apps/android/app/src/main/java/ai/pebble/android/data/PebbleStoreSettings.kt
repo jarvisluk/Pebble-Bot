@@ -145,6 +145,16 @@ internal fun PebbleStore.evaluateComposerPredictionTriggerImpl(
     val cleanBotId = botId.trim()
     val triggerSupported = CAP_COMPOSER_PREDICTION_TRIGGER !in unsupportedCaps
     val isActive = isChatVisible && inForeground && activeChat == cleanBotId
+    val pendingInteraction = hasPendingComposerPredictionInteraction(
+        botId = cleanBotId,
+        sessionId = resolveComposerPredictionSessionId(bot, latestVisibleMessage),
+        messages = msgs[cleanBotId],
+        latestVisibleMessage = latestVisibleMessage,
+        approvals = approvals,
+        questions = questions,
+        secrets = secrets,
+        takeovers = takeovers,
+    )
     val candidate = if (triggerSupported && baseURL.isNotEmpty()) {
         resolveComposerPredictionTriggerCandidate(
             isConnected = isConnected,
@@ -159,6 +169,7 @@ internal fun PebbleStore.evaluateComposerPredictionTriggerImpl(
             queuedCount = queuedCount,
             voiceActive = voiceActive,
             latestVisibleMessage = latestVisibleMessage,
+            hasPendingInteraction = pendingInteraction,
         )
     } else {
         null
@@ -184,10 +195,21 @@ internal fun PebbleStore.evaluateComposerPredictionTriggerImpl(
                 getChatDraftAttachments(botDraftKey(key.botId)).isEmpty() &&
                 getChatDraftPendingForward(botDraftKey(key.botId)) == null &&
                 botById(key.botId)?.let { curBot ->
+                    val curLatest = resolveLatestVisibleMessageForPrediction(msgs[key.botId], curBot.lastMessage)
                     !curBot.isBusy &&
                         !curBot.compacting &&
                         (curBot.queued ?: 0) <= 0 &&
-                        !hasMatchingComposerPrediction(curBot, key)
+                        !hasMatchingComposerPrediction(curBot, key) &&
+                        !hasPendingComposerPredictionInteraction(
+                            botId = key.botId,
+                            sessionId = resolveComposerPredictionSessionId(curBot, curLatest),
+                            messages = msgs[key.botId],
+                            latestVisibleMessage = curLatest,
+                            approvals = approvals,
+                            questions = questions,
+                            secrets = secrets,
+                            takeovers = takeovers,
+                        )
                 } == true
         },
         executeTrigger = { key ->

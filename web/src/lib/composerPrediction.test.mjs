@@ -5,9 +5,11 @@ import {
   ComposerPredictionTriggerController,
   applyComposerPredictionEvent,
   buildComposerPredictionTriggerKey,
+  clearComposerPredictionForBots,
   clearStaleComposerPredictionOnMessage,
   collectComposerPredictionDismissTargets,
   findLatestVisibleMessage,
+  hasPendingInteractionForBot,
   isBackgroundModelConfigured,
   optimisticClearComposerPrediction,
   reconcileBotComposerPrediction,
@@ -759,4 +761,159 @@ test('ComposerPredictionTriggerController aborts stale in-flight requests, ignor
   ctrl.update({ enabled: true, viewingChat: true, pageVisible: true, composerEmpty: true, activeBot: botA, latestVisibleMessage: mA3 });
   clock.advance(COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS);
   assert.equal(pending.length, 4);
+});
+
+test('silence-first pending interactive cards/prompts suppress display & triggers and clearComposerPredictionForBots clears stale state', () => {
+  const bot = {
+    id: 'alpha',
+    name: 'Alpha',
+    busy: false,
+    queued: 0,
+    session: { id: 'ses_1' },
+    composerPrediction: {
+      botId: 'alpha',
+      sessionId: 'ses_1',
+      messageId: 'msg_2',
+      text: '按方案 A 拍板',
+      epoch: 10,
+    },
+  };
+  const asstMsg = { id: 'msg_2', botId: 'alpha', sessionId: 'ses_1', role: 'assistant', text: '请选择方案？' };
+  const asstWithNextSteps = {
+    ...asstMsg,
+    nextSteps: { title: 'Next', options: [{ id: 'a', label: 'A', prompt: 'Do A' }] },
+  };
+  const asstWithSelectedNextSteps = {
+    ...asstMsg,
+    nextSteps: { title: 'Next', options: [{ id: 'a', label: 'A', prompt: 'Do A' }], selectedOptionId: 'a' },
+  };
+
+  // Pending approval/question/secret/takeover detected per bot.
+  assert.equal(hasPendingInteractionForBot({ botId: 'alpha', approvals: [{ botId: 'alpha' }] }), true);
+  assert.equal(hasPendingInteractionForBot({ botId: 'alpha', questions: [{ botId: 'alpha' }] }), true);
+  assert.equal(hasPendingInteractionForBot({ botId: 'alpha', secrets: [{ botId: 'alpha' }] }), true);
+  assert.equal(hasPendingInteractionForBot({ botId: 'alpha', takeovers: [{ botId: 'alpha' }] }), true);
+  assert.equal(hasPendingInteractionForBot({ botId: 'alpha', approvals: [{ botId: 'beta' }] }), false);
+
+  // Pending ChatCard in current turn blocks; resolved card or prior turn card does not.
+  const pendingCardMsg = {
+    id: 'card_1',
+    botId: 'alpha',
+    sessionId: 'ses_1',
+    role: 'card',
+    text: 'Confirm?',
+    card: { id: 'card_1', title: 'Confirm', status: 'pending', actions: [{ id: 'ok', label: 'OK' }] },
+  };
+  const resolvedCardMsg = {
+    ...pendingCardMsg,
+    card: { ...pendingCardMsg.card, status: 'confirmed' },
+  };
+  assert.equal(
+    hasPendingInteractionForBot({
+      botId: 'alpha',
+      sessionId: 'ses_1',
+      messages: [
+        { id: 'u1', botId: 'alpha', sessionId: 'ses_1', role: 'user', text: 'go' },
+        pendingCardMsg,
+        asstMsg,
+      ],
+      latestVisibleMessage: asstMsg,
+    }),
+    true,
+  );
+  assert.equal(
+    hasPendingInteractionForBot({
+      botId: 'alpha',
+      sessionId: 'ses_1',
+      messages: [
+        { id: 'u1', botId: 'alpha', sessionId: 'ses_1', role: 'user', text: 'go' },
+        resolvedCardMsg,
+        asstMsg,
+      ],
+      latestVisibleMessage: asstMsg,
+    }),
+    false,
+  );
+  assert.equal(
+    hasPendingInteractionForBot({
+      botId: 'alpha',
+      sessionId: 'ses_1',
+      messages: [
+        pendingCardMsg,
+        { id: 'u2', botId: 'alpha', sessionId: 'ses_1', role: 'user', text: 'new turn' },
+        asstMsg,
+      ],
+      latestVisibleMessage: asstMsg,
+    }),
+    false,
+  );
+
+  // Unresolved nextSteps blocks both display and trigger; resolved nextSteps allows display.
+  assert.equal(
+    resolveActiveComposerPrediction({
+      enabled: true,
+      activeBot: bot,
+      draft: '',
+      attachmentCount: 0,
+      running: false,
+      latestVisibleMessage: asstWithNextSteps,
+    }),
+    '',
+  );
+  assert.equal(
+    resolveActiveComposerPrediction({
+      enabled: true,
+      activeBot: bot,
+      draft: '',
+      attachmentCount: 0,
+      running: false,
+      hasPendingInteraction: true,
+      latestVisibleMessage: asstMsg,
+    }),
+    '',
+  );
+  assert.equal(
+    resolveActiveComposerPrediction({
+      enabled: true,
+      activeBot: bot,
+      draft: '',
+      attachmentCount: 0,
+      running: false,
+      latestVisibleMessage: asstWithSelectedNextSteps,
+    }),
+    '按方案 A 拍板',
+  );
+  assert.equal(
+    resolveComposerPredictionTriggerTarget({
+      enabled: true,
+      viewingChat: true,
+      pageVisible: true,
+      composerEmpty: true,
+      activeBot: { ...bot, composerPrediction: undefined },
+      latestVisibleMessage: asstWithNextSteps,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveComposerPredictionTriggerTarget({
+      enabled: true,
+      viewingChat: true,
+      pageVisible: true,
+      composerEmpty: true,
+      activeBot: { ...bot, composerPrediction: undefined },
+      latestVisibleMessage: asstMsg,
+      hasPendingInteraction: true,
+    }),
+    null,
+  );
+
+  // clearComposerPredictionForBots clears only targeted bots.
+  const beta = {
+    id: 'beta',
+    name: 'Beta',
+    composerPrediction: { botId: 'beta', text: 'Keep beta', epoch: 2 },
+  };
+  const cleared = clearComposerPredictionForBots([bot, beta], ['alpha']);
+  assert.equal(cleared[0].composerPrediction, undefined);
+  assert.equal(cleared[1].composerPrediction?.text, 'Keep beta');
 });

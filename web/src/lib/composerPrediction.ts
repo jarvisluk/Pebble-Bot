@@ -37,7 +37,8 @@ export interface ResolveComposerPredictionInput {
   attachmentCount: number;
   running: boolean;
   voiceActive?: boolean;
-  latestVisibleMessage?: Pick<ChatMessage, 'id' | 'role'> | null;
+  hasPendingInteraction?: boolean;
+  latestVisibleMessage?: Pick<ChatMessage, 'id' | 'role' | 'card' | 'nextSteps'> | null;
 }
 
 export interface ComposerPredictionBgModelHintInput {
@@ -49,8 +50,90 @@ export interface ComposerPredictionBgModelHintInput {
   running: boolean;
   voiceActive?: boolean;
   pendingForward?: boolean;
-  latestVisibleMessage?: Pick<ChatMessage, 'id' | 'role'> | null;
+  hasPendingInteraction?: boolean;
+  latestVisibleMessage?: Pick<ChatMessage, 'id' | 'role' | 'card' | 'nextSteps'> | null;
   dismissed: boolean;
+}
+
+export function isPendingInteractiveChatCard(card?: ChatMessage['card'] | null): boolean {
+  if (!card) return false;
+  const status = (card.status || '').trim();
+  if (status && status !== 'pending') return false;
+  return Boolean(
+    (card.actions && card.actions.length > 0) ||
+      (card.options && card.options.length > 0) ||
+      (card.settings && card.settings.length > 0) ||
+      (card.items && card.items.length > 0),
+  );
+}
+
+export function hasPendingNextSteps(msg?: Pick<ChatMessage, 'nextSteps'> | null): boolean {
+  if (!msg?.nextSteps) return false;
+  return (msg.nextSteps.options?.length ?? 0) > 0 && !(msg.nextSteps.selectedOptionId || '').trim();
+}
+
+export function hasPendingChatCardInCurrentTurn(
+  messages?: readonly ChatMessage[] | null,
+  sessionId?: string | null,
+): boolean {
+  if (!messages || messages.length === 0) return false;
+  const sid = (sessionId || '').trim();
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (!m) continue;
+    if (m.role === 'internal' || m.role === 'context_rotation') continue;
+    if (sid && m.sessionId && m.sessionId.trim() && m.sessionId.trim() !== sid) continue;
+    if (m.role === 'user') break;
+    if (m.role === 'card' && isPendingInteractiveChatCard(m.card)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function hasPendingInteractionForBot(opts: {
+  botId?: string | null;
+  sessionId?: string | null;
+  messages?: readonly ChatMessage[] | null;
+  latestVisibleMessage?: Pick<ChatMessage, 'role' | 'card' | 'nextSteps'> | null;
+  approvals?: readonly { botId?: string | null }[] | null;
+  questions?: readonly { botId?: string | null }[] | null;
+  secrets?: readonly { botId?: string | null }[] | null;
+  takeovers?: readonly { botId?: string | null }[] | null;
+}): boolean {
+  const bid = (opts.botId || '').trim();
+  if (bid) {
+    if (opts.approvals?.some((item) => (item.botId || '').trim() === bid)) return true;
+    if (opts.questions?.some((item) => (item.botId || '').trim() === bid)) return true;
+    if (opts.secrets?.some((item) => (item.botId || '').trim() === bid)) return true;
+    if (opts.takeovers?.some((item) => (item.botId || '').trim() === bid)) return true;
+  }
+  if (opts.latestVisibleMessage?.role === 'card' && isPendingInteractiveChatCard(opts.latestVisibleMessage.card)) {
+    return true;
+  }
+  if (hasPendingNextSteps(opts.latestVisibleMessage)) return true;
+  if (hasPendingChatCardInCurrentTurn(opts.messages, opts.sessionId)) return true;
+  return false;
+}
+
+export function clearComposerPredictionForBots(
+  prevBots: BotStatus[],
+  botIds: Iterable<string>,
+): BotStatus[] {
+  const targets = new Set<string>();
+  for (const raw of botIds) {
+    const id = raw.trim();
+    if (id) targets.add(id);
+  }
+  if (targets.size === 0) return prevBots;
+  let copy: BotStatus[] | null = null;
+  for (let i = 0; i < prevBots.length; i += 1) {
+    const b = prevBots[i];
+    if (!b.composerPrediction || !targets.has(b.id)) continue;
+    if (!copy) copy = [...prevBots];
+    copy[i] = { ...b, composerPrediction: undefined };
+  }
+  return copy ?? prevBots;
 }
 
 export function findLatestVisibleMessage(messages?: readonly ChatMessage[] | null): ChatMessage | null {
@@ -67,6 +150,7 @@ export function findLatestVisibleMessage(messages?: readonly ChatMessage[] | nul
 export function resolveActiveComposerPrediction(input: ResolveComposerPredictionInput): string {
   if (!input.enabled) return '';
   if (input.draft.length > 0 || input.attachmentCount > 0 || input.voiceActive) return '';
+  if (input.hasPendingInteraction) return '';
   const bot = input.activeBot;
   if (!bot) return '';
   if (input.running || bot.busy || bot.compacting || (bot.queued ?? 0) > 0) return '';
@@ -84,6 +168,9 @@ export function resolveActiveComposerPrediction(input: ResolveComposerPrediction
   const latest = input.latestVisibleMessage;
   if (latest) {
     if (latest.role !== 'assistant') {
+      return '';
+    }
+    if (hasPendingNextSteps(latest)) {
       return '';
     }
     const predMsgId = (pred?.messageId || '').trim();
@@ -277,8 +364,9 @@ export interface ComposerPredictionTriggerState {
   pageVisible: boolean;
   composerEmpty: boolean;
   activeBot?: BotStatus | null;
-  latestVisibleMessage?: Pick<ChatMessage, 'id' | 'role' | 'sessionId' | 'text'> | null;
+  latestVisibleMessage?: Pick<ChatMessage, 'id' | 'role' | 'sessionId' | 'text' | 'card' | 'nextSteps'> | null;
   hasPendingOutbox?: boolean;
+  hasPendingInteraction?: boolean;
 }
 
 export function buildComposerPredictionTriggerKey(
@@ -374,6 +462,7 @@ export function resolveComposerPredictionTriggerTarget(
   if (!state.viewingChat || !state.pageVisible) return null;
   if (!state.composerEmpty) return null;
   if (state.hasPendingOutbox) return null;
+  if (state.hasPendingInteraction) return null;
 
   const bot = state.activeBot;
   const botId = (bot?.id || '').trim();
@@ -382,6 +471,7 @@ export function resolveComposerPredictionTriggerTarget(
 
   const latest = state.latestVisibleMessage;
   if (!latest || latest.role !== 'assistant') return null;
+  if (hasPendingNextSteps(latest)) return null;
   const messageId = (latest.id || '').trim();
   if (!messageId) return null;
   if (typeof latest.text === 'string') {

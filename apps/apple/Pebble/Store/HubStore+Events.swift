@@ -973,6 +973,9 @@ extension HubStore {
             let changed = takeovers != list
             if changed {
                 takeovers = list
+                if !list.isEmpty {
+                    _ = ComposerPredictionLogic.clearForBots(list.compactMap(\.botId), in: &bots)
+                }
             }
             if changed || list.isEmpty {
                 if !removedIDs.isEmpty, Bundle.main.bundleURL.pathExtension == "app" {
@@ -999,11 +1002,20 @@ extension HubStore {
                 #endif
                 syncTakeoverActivitiesAndNotifications(list)
             }
-        case let .questions(list): if questions != list { questions = list }
+        case let .questions(list):
+            if questions != list {
+                questions = list
+                if !list.isEmpty {
+                    _ = ComposerPredictionLogic.clearForBots(list.map(\.botId), in: &bots)
+                }
+            }
         case let .secretRequests(list):
             if secrets != list {
                 let oldIDs = Set(secrets.map(\.id))
                 secrets = list
+                if !list.isEmpty {
+                    _ = ComposerPredictionLogic.clearForBots(list.map(\.botId), in: &bots)
+                }
                 #if os(macOS)
                 for item in list where !oldIDs.contains(item.id) {
                     let botIdx = botIndex(for: item.botId) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId; PushManager.shared.postLocalNotification(id: "secret-\(item.id)", botId: item.botId, title: "\(botName) · \(L.t("secretWaitingBadge"))", body: L.t("taskWaitingSecretHint"), deepLink: "pebble://bot/\(enc(item.botId))", botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "secret", badgeCount: totalBadgeCount)
@@ -1014,6 +1026,9 @@ extension HubStore {
             if approvals != list {
                 let oldIDs = Set(approvals.map(\.id))
                 approvals = list
+                if !list.isEmpty {
+                    _ = ComposerPredictionLogic.clearForBots(list.map(\.botId), in: &bots)
+                }
                 #if os(macOS)
                 for item in list where !oldIDs.contains(item.id) {
                     let botIdx = botIndex(for: item.botId) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId; let label = item.toolName.isEmpty ? (item.title ?? L.t("approvalTitle")) : item.toolName; let summary = (item.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let body = summary.isEmpty ? label : "\(label): \(summary)"; PushManager.shared.postLocalNotification(id: "approval-\(item.id)", botId: item.botId, title: "\(botName) · \(L.t("approvalWaitingBadge"))", body: body, deepLink: "pebble://bot/\(enc(item.botId))", subtitle: L.t("approvalWaitingBadge"), botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "approval", badgeCount: totalBadgeCount)
@@ -1030,6 +1045,9 @@ extension HubStore {
             if !bid.isEmpty { reloadBotRoutines(bid) }
         case let .taskCreated(task):
             pendingTaskChunks.removeValue(forKey: task.id); setTaskStreamText(task.id, task.liveText ?? ""); setTaskTool(task.id, nil)
+            if task.isActive && !task.isCrossBotCollab && !(task.kind == "routine" && task.delivery == "silent") {
+                _ = ComposerPredictionLogic.clearForBots([task.botId], in: &bots)
+            }
             upsertBotTask(task)
         case let .taskUpdated(task):
             flushPendingTaskChunks(for: task.id)
@@ -1081,7 +1099,11 @@ extension HubStore {
                 }
             } else { taskUnsequencedToolTick[taskId, default: 0] += 1 }
         case let .rippleUpdated(ripple):
+            let wasActive = (ripples[ripple.botId] ?? []).contains { $0.id == ripple.id && $0.status == "active" }
             upsertRipple(ripple)
+            if ripple.status == "active" && !wasActive {
+                _ = ComposerPredictionLogic.clearForBots([ripple.botId], in: &bots)
+            }
             rippleEventSeq[ripple.id, default: 0] += 1
         case let .ripplePost(post):
             var list = ripplePosts.removeValue(forKey: post.rippleId) ?? []

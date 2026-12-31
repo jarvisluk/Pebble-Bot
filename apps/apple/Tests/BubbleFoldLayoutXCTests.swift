@@ -1983,6 +1983,60 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
             dismissedSkipResp, for: key2!, latestVisibleMessage: asstMsg2,
             to: &bots, epochs: &epochs, tracker: &tracker
         ))
+
+        // 7. Silence-first: pending interactive prompts/cards suppress both resolve & trigger; clearForBots clears targeted bot
+        XCTAssertFalse(ComposerPredictionLogic.isRetryableSkipReason("active_background_tasks"))
+        XCTAssertFalse(ComposerPredictionLogic.isRetryableSkipReason("pending_interaction"))
+        XCTAssertFalse(ComposerPredictionLogic.isRetryableSkipReason("transitional_reply"))
+
+        let asstWithNextSteps = ChatMessage(
+            id: "msg_5",
+            botId: "alpha",
+            sessionId: "ses_1",
+            role: "assistant",
+            text: "Pick an option?",
+            nextSteps: NextStepCard(title: "Next", options: [NextStepOption(id: "a", label: "A", prompt: "Go A")])
+        )
+        var predBots = [
+            BotStatus(
+                id: "alpha",
+                name: "Alpha",
+                session: SessionRecord(id: "ses_1"),
+                composerPrediction: ComposerPrediction(botId: "alpha", sessionId: "ses_1", messageId: "msg_5", text: "Go A", epoch: 9)
+            ),
+            BotStatus(
+                id: "beta",
+                name: "Beta",
+                composerPrediction: ComposerPrediction(botId: "beta", text: "Keep Beta", epoch: 2)
+            ),
+        ]
+        XCTAssertEqual(
+            ComposerPredictionLogic.resolve(
+                enabled: true, bot: predBots[0], draft: "", attachmentCount: 0,
+                isBusy: false, queuedCount: 0, voiceBusy: false,
+                latestVisibleMessage: asstWithNextSteps
+            ),
+            ""
+        )
+        XCTAssertEqual(
+            ComposerPredictionLogic.resolve(
+                enabled: true, bot: predBots[0], draft: "", attachmentCount: 0,
+                isBusy: false, queuedCount: 0, voiceBusy: false,
+                hasPendingInteraction: true,
+                latestVisibleMessage: asstMsg2
+            ),
+            ""
+        )
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, hasPendingInteraction: true, isComposerEmpty: true,
+            latestVisibleMessage: ChatMessage(id: "msg_6", botId: "alpha", sessionId: "ses_1", role: "assistant", text: "Confirm?"),
+            tracker: ComposerPredictionTriggerTracker()
+        ))
+        XCTAssertTrue(ComposerPredictionLogic.clearForBots(["alpha"], in: &predBots))
+        XCTAssertNil(predBots[0].composerPrediction)
+        XCTAssertEqual(predBots[1].composerPrediction?.text, "Keep Beta")
         XCTAssertTrue(tracker.isDismissed(key2!))
         XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
             isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
