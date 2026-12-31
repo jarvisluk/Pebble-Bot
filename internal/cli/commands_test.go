@@ -691,11 +691,35 @@ func TestCLITaskRippleAndWorktreeWave2Commands(t *testing.T) {
 	if _, errOut, code := runCLI("ripple", "start", "--title", "Ext", "--workdir", "/repo", "--target-branch", "feat/x", "--setup-cmd", "make deps"); code != 0 || lastBody["workdir"] != "/repo" || lastBody["targetBranch"] != "feat/x" || lastBody["setupCmd"] != "make deps" {
 		t.Fatalf("ripple start failed: code=%d body=%#v err=%s", code, lastBody, errOut)
 	}
+	if _, errOut, code := runCLI("ripple", "start", "--title", "Batch", "--members-json", `[{"alias":"a","workdir":"/repo-a","targetBranch":"feat/a","brief":"do a"},{"alias":"b","dependsOn":["a"],"workdir":"/repo-b","brief":"do b"}]`); code != 0 {
+		t.Fatalf("ripple start --members-json failed: code=%d err=%s", code, errOut)
+	} else {
+		ms, _ := lastBody["members"].([]any)
+		if len(ms) != 2 {
+			t.Fatalf("expected 2 members in ripple start --members-json, got %#v", lastBody)
+		}
+		m1, _ := ms[1].(map[string]any)
+		deps, _ := m1["dependsOn"].([]any)
+		if m1["alias"] != "b" || len(deps) != 1 || deps[0] != "a" || m1["workdir"] != "/repo-b" {
+			t.Fatalf("unexpected member[1] from --members-json: %#v", m1)
+		}
+	}
+	membersFile := filepath.Join(ws, "members.json")
+	if err := os.WriteFile(membersFile, []byte(`[{"alias":"solo","brief":"from file"}]`), 0o644); err != nil {
+		t.Fatalf("write members.json: %v", err)
+	}
+	if _, errOut, code := runCLI("ripple", "start", "--title", "FromFile", "--members-file", "members.json"); code != 0 {
+		t.Fatalf("ripple start --members-file failed: code=%d err=%s", code, errOut)
+	} else if ms, _ := lastBody["members"].([]any); len(ms) != 1 {
+		t.Fatalf("expected 1 member from --members-file, got %#v", lastBody)
+	}
 	if _, errOut, code := runCLI("ripple", "list", "--all", "--status", "active"); code != 0 || lastPath != "/api/ripples?status=active" {
 		t.Fatalf("ripple list --all failed: code=%d path=%q err=%s", code, lastPath, errOut)
 	}
-	if _, errOut, code := runCLI("ripple", "add", "--id", "rip_1", "--alias", "w1", "--brief", "do work", "--setup-cmd", "go mod tidy"); code != 0 || lastBody["setupCmd"] != "go mod tidy" {
-		t.Fatalf("ripple add --setup-cmd failed: code=%d body=%#v err=%s", code, lastBody, errOut)
+	if _, errOut, code := runCLI("ripple", "add", "--id", "rip_1", "--alias", "w1", "--brief", "do work", "--setup-cmd", "go mod tidy", "--depends-on", "a,b", "--target-branch", "feat/w1", "--land-to-main=false"); code != 0 || lastBody["setupCmd"] != "go mod tidy" || lastBody["targetBranch"] != "feat/w1" || lastBody["landToMain"] != false {
+		t.Fatalf("ripple add with depends-on/target-branch failed: code=%d body=%#v err=%s", code, lastBody, errOut)
+	} else if deps, _ := lastBody["dependsOn"].([]any); len(deps) != 1 || deps[0] != "a,b" {
+		t.Fatalf("unexpected dependsOn in ripple add: %#v", lastBody["dependsOn"])
 	}
 	if _, errOut, code := runCLI("ripple", "diff", "--id", "rip_1", "--alias", "w1"); code != 0 || lastMethod != http.MethodGet || lastPath != "/api/ripples/rip_1/members/w1/diff" {
 		t.Fatalf("ripple diff failed: code=%d method=%s path=%q err=%s", code, lastMethod, lastPath, errOut)

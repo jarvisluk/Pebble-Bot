@@ -43,6 +43,8 @@ type TaskSpawnRequest struct {
 	AllowHarnessFallback                    bool                  `json:"allowHarnessFallback,omitempty"`
 	FromRef                                 string                `json:"fromRef,omitempty"`
 	Branch                                  string                `json:"branch,omitempty"`
+	TargetBranch                            string                `json:"targetBranch,omitempty"`
+	LandToMain                              bool                  `json:"landToMain,omitempty"`
 	Isolation                               string                `json:"isolation,omitempty"`
 	IncludeDirty                            bool                  `json:"includeDirty,omitempty"`
 	SetupCmd                                string                `json:"setupCmd,omitempty"`
@@ -1183,18 +1185,23 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	}
 	zzSet(placementRec.ProjectID == "" && resolvedProjectID != "", &placementRec.ProjectID, resolvedProjectID)
 	var deps []string
+	hasUnmetDeps := false
 	seenDeps := make(map[string]bool, len(req.DependsOn))
 	for _, rawDep := range req.DependsOn {
 		depID := strings.TrimSpace(rawDep)
 		if depID == "" || seenDeps[depID] {
 			continue
 		}
-		if _, found, err := h.store.GetBotTask(depID); err != nil {
+		depTask, found, err := h.store.GetBotTask(depID)
+		if err != nil {
 			cleanupSplitSnapshot()
 			return nil, err
 		} else if !found {
 			cleanupSplitSnapshot()
 			return nil, fmt.Errorf("dependency task %q not found: %w", depID, state.ErrTaskNotFound)
+		}
+		if depTask.Status != state.TaskStatusCompleted {
+			hasUnmetDeps = true
 		}
 		seenDeps[depID], deps = true, append(deps, depID)
 	}
@@ -1250,8 +1257,12 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		cleanupSplitSnapshot()
 		return nil, ErrHubClosed
 	}
+	initialAction := ""
+	if hasUnmetDeps {
+		initialAction = "waiting_deps"
+	}
 	h.tasksMu.Lock()
-	task, err := h.store.CreateBotTask(state.BotTask{ID: strings.TrimSpace(req.TaskID), BotID: botID, Kind: kind, Title: title, Prompt: prompt, Status: state.TaskStatusQueued, DeviceID: deviceID, Harness: targetHarness, Model: targetModel, PermissionMode: permMode, PermissionClamp: req.PermissionClamp, Workdir: workdir, WorkspaceID: strings.TrimSpace(req.WorkspaceID), ProjectID: resolvedProjectID, Isolation: isolation, BaseRef: splitBaseRef, RippleID: strings.TrimSpace(req.RippleID), Alias: strings.TrimSpace(req.Alias), Role: strings.TrimSpace(req.Role), GroupName: strings.TrimSpace(req.GroupName), LastReadSeq: req.LastReadSeq, ForkedFrom: strings.TrimSpace(req.ForkedFrom), Delivery: delivery, DeliveryGuardrail: deliveryGuardrail, ReplyToBotID: replyToBotID, ReplyDelivery: replyDelivery, DependsOn: deps, ParentTaskID: parentID, RoutineID: strings.TrimSpace(req.RoutineID), RoutineName: strings.TrimSpace(req.RoutineName), Trigger: strings.TrimSpace(req.Trigger), SlotKey: strings.TrimSpace(req.SlotKey), TimeoutSec: req.TimeoutSec})
+	task, err := h.store.CreateBotTask(state.BotTask{ID: strings.TrimSpace(req.TaskID), BotID: botID, Kind: kind, Title: title, Prompt: prompt, Status: state.TaskStatusQueued, DeviceID: deviceID, Harness: targetHarness, Model: targetModel, PermissionMode: permMode, PermissionClamp: req.PermissionClamp, Workdir: workdir, WorkspaceID: strings.TrimSpace(req.WorkspaceID), ProjectID: resolvedProjectID, Isolation: isolation, BaseRef: splitBaseRef, TargetBranch: strings.TrimSpace(req.TargetBranch), LandToMain: req.LandToMain, RippleID: strings.TrimSpace(req.RippleID), Alias: strings.TrimSpace(req.Alias), Role: strings.TrimSpace(req.Role), GroupName: strings.TrimSpace(req.GroupName), LastReadSeq: req.LastReadSeq, ForkedFrom: strings.TrimSpace(req.ForkedFrom), Delivery: delivery, DeliveryGuardrail: deliveryGuardrail, ReplyToBotID: replyToBotID, ReplyDelivery: replyDelivery, DependsOn: deps, ParentTaskID: parentID, RoutineID: strings.TrimSpace(req.RoutineID), RoutineName: strings.TrimSpace(req.RoutineName), Trigger: strings.TrimSpace(req.Trigger), SlotKey: strings.TrimSpace(req.SlotKey), CurrentAction: initialAction, TimeoutSec: req.TimeoutSec})
 	if err != nil {
 		h.tasksMu.Unlock()
 		cleanupSplitSnapshot()
@@ -1270,8 +1281,10 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	h.notifyDrainState()
 	setupCmd := strings.TrimSpace(req.SetupCmd)
 	if setupCmd == "" && strings.TrimSpace(req.RippleID) != "" {
-		if r, rOk, _ := h.store.GetRipple(strings.TrimSpace(req.RippleID)); rOk {
-			setupCmd = strings.TrimSpace(r.SetupCmd)
+		if r, rOk, _ := h.store.GetRipple(strings.TrimSpace(req.RippleID)); rOk && strings.TrimSpace(r.SetupCmd) != "" {
+			if strings.TrimSpace(r.RepoRoot) == "" || h.isSameRippleTargetRepo(ctx, task, r) {
+				setupCmd = strings.TrimSpace(r.SetupCmd)
+			}
 		}
 	}
 	if err := h.prepareTaskIsolation(ctx, &task, autoWorktree, req.IncludeDirty, setupCmd, resolvedProjectID, effectiveFromRef, explicitBranch); err != nil {
@@ -1403,13 +1416,14 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	run.started = true
 	run.mu.Unlock()
 	h.broadcast(Event{Type: "task_created", BotID: task.BotID, Payload: task})
-	go func() {
+	taskSnapshot := task
+	go func(t state.BotTask) {
 		if releaseSplitInFlight != nil {
 			defer releaseSplitInFlight()
 		}
-		h.runBotTask(run, task, prompt, req, false, false, 0)
-	}()
-	return &task, nil
+		h.runBotTask(run, t, prompt, req, false, false, 0)
+	}(task)
+	return &taskSnapshot, nil
 }
 func shouldEmitTaskStageCard(task state.BotTask, managedDelivery bool) bool {
 	if strings.TrimSpace(task.ID) == "" || strings.TrimSpace(task.BotID) == "" {
@@ -3066,6 +3080,9 @@ func (h *Hub) waitForTaskDependencies(ctx context.Context, task state.BotTask) e
 				goto nextDep
 			case state.TaskStatusFailed, state.TaskStatusCancelled:
 				h.tasksMu.Unlock()
+				if al := strings.TrimSpace(dep.Alias); al != "" {
+					return fmt.Errorf("dependency @%s (%s) %s", al, depID, dep.Status)
+				}
 				return fmt.Errorf("dependency task %s %s", depID, dep.Status)
 			}
 			st := h.taskStateLocked(depID)
@@ -3632,8 +3649,18 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			}
 			if h.finalizeTaskFailed(&task, errMsg, run, req, run.hop, fence.dispatchSeq, preserved) {
 				durableRun.finishFailed(errMsg)
+				if task.RippleID != "" {
+					failedTask := task
+					postCleanup = append(postCleanup, func() { h.notifyRippleWorkerFailed(failedTask, errMsg) })
+				}
 			}
 			return
+		}
+		h.recordTaskProgress(task.ID, "")
+		if task.RippleID != "" {
+			if upstreamCtx := h.buildRippleUpstreamDepsContext(task.RippleID, task.DependsOn); upstreamCtx != "" {
+				initialPrompt = initialPrompt + "\n\n" + upstreamCtx
+			}
 		}
 	}
 	prompt, turnAttachments, turnFollowUp, useMailbox := initialPrompt, req.Attachments, isFollowUp, startFromMailbox
@@ -3813,6 +3840,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusRunning})
 		h.hydrateTaskLiveState(&task)
 		h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
+		if task.RippleID != "" {
+			h.broadcastRippleUpdated(task.RippleID)
+		}
 		executedHarness, executedModel := h.resolveTaskHarness(task), strings.TrimSpace(task.Model)
 		var turnStartBoardSeq int64
 		if task.RippleID != "" && h.store != nil {

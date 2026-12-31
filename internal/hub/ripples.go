@@ -100,19 +100,20 @@ func scanRippleMentions(s string, add func(string)) {
 }
 
 type RippleCreateRequest struct {
-	BotID           string `json:"botId"`
-	Title           string `json:"title,omitempty"`
-	Goal            string `json:"goal"`
-	Workdir         string `json:"workdir,omitempty"`
-	DeviceID        string `json:"deviceId,omitempty"`
-	ProjectID       string `json:"projectId,omitempty"`
-	WorkspaceID     string `json:"workspaceId,omitempty"`
-	TargetBranch    string `json:"targetBranch,omitempty"`
-	LandToMain      bool   `json:"landToMain,omitempty"`
-	SetupCmd        string `json:"setupCmd,omitempty"`
-	MaxTurns        int    `json:"maxTurns,omitempty"`
-	StallTimeoutSec int    `json:"stallTimeoutSec,omitempty"`
-	OpenStage       *bool  `json:"openStage,omitempty"`
+	BotID           string                    `json:"botId"`
+	Title           string                    `json:"title,omitempty"`
+	Goal            string                    `json:"goal"`
+	Workdir         string                    `json:"workdir,omitempty"`
+	DeviceID        string                    `json:"deviceId,omitempty"`
+	ProjectID       string                    `json:"projectId,omitempty"`
+	WorkspaceID     string                    `json:"workspaceId,omitempty"`
+	TargetBranch    string                    `json:"targetBranch,omitempty"`
+	LandToMain      bool                      `json:"landToMain,omitempty"`
+	SetupCmd        string                    `json:"setupCmd,omitempty"`
+	MaxTurns        int                       `json:"maxTurns,omitempty"`
+	StallTimeoutSec int                       `json:"stallTimeoutSec,omitempty"`
+	OpenStage       *bool                     `json:"openStage,omitempty"`
+	Members         []RippleAddMembersRequest `json:"members,omitempty"`
 }
 type RippleUpdateRequest struct {
 	Title                 *string `json:"title,omitempty"`
@@ -128,10 +129,13 @@ type RippleAddMembersRequest struct {
 	Brief          string   `json:"brief"`
 	Count          int      `json:"count,omitempty"`
 	Tasks          []string `json:"tasks,omitempty"`
+	DependsOn      []string `json:"dependsOn,omitempty"`
 	Harness        string   `json:"harness,omitempty"`
 	Model          string   `json:"model,omitempty"`
 	Isolation      string   `json:"isolation,omitempty"`
 	Branch         string   `json:"branch,omitempty"`
+	TargetBranch   string   `json:"targetBranch,omitempty"`
+	LandToMain     *bool    `json:"landToMain,omitempty"`
 	IncludeDirty   *bool    `json:"includeDirty,omitempty"`
 	Workdir        string   `json:"workdir,omitempty"`
 	SetupCmd       string   `json:"setupCmd,omitempty"`
@@ -317,8 +321,42 @@ func (h *Hub) hydrateRipple(r state.Ripple, includeMembers bool) state.Ripple {
 	}
 	members, err := h.store.ListRippleMembers(r.ID)
 	if err == nil {
-		r.ActiveCount, r.WaitingCount, r.PausedCount, r.RetiredCount = 0, 0, 0, 0
+		if includeMembers {
+			h.hydrateTasksLiveState(members)
+		}
+		memberByID := make(map[string]state.BotTask, len(members))
 		for _, m := range members {
+			memberByID[m.ID] = m
+		}
+		r.ActiveCount, r.WaitingCount, r.WaitingDepsCount, r.PausedCount, r.RetiredCount = 0, 0, 0, 0, 0
+		for i := range members {
+			m := &members[i]
+			if len(m.DependsOn) > 0 {
+				depAliases := make([]string, 0, len(m.DependsOn))
+				var waitingOn []string
+				for _, depID := range m.DependsOn {
+					depLabel := depID
+					depStatus := ""
+					if dm, ok := memberByID[depID]; ok {
+						if strings.TrimSpace(dm.Alias) != "" {
+							depLabel = dm.Alias
+						}
+						depStatus = dm.Status
+					}
+					depAliases = append(depAliases, depLabel)
+					if m.Status == state.TaskStatusQueued && depStatus != state.TaskStatusCompleted {
+						waitingOn = append(waitingOn, depLabel)
+					}
+				}
+				m.DependsOnAliases = depAliases
+				if len(waitingOn) > 0 {
+					m.WaitingOnDeps = waitingOn
+					if strings.TrimSpace(m.CurrentAction) == "" {
+						m.CurrentAction = "waiting_deps"
+					}
+					r.WaitingDepsCount++
+				}
+			}
 			switch m.Status {
 			case state.TaskStatusWaiting:
 				r.WaitingCount++
@@ -331,7 +369,6 @@ func (h *Hub) hydrateRipple(r state.Ripple, includeMembers bool) state.Ripple {
 			}
 		}
 		if includeMembers {
-			h.hydrateTasksLiveState(members)
 			r.Members = members
 		}
 	}
@@ -454,7 +491,7 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 			}
 		}
 	}
-	rippleID := ""
+	rippleID := generateRippleID()
 	var createdBranch bool
 	rollbackTargetWT := func() {
 		if targetWorktreePath == "" {
@@ -462,8 +499,46 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 		}
 		_ = h.CleanupRippleTargetWorktreeForDevice(ctx, deviceID, workspaceID, firstNonEmpty(repoRoot, workdir), targetWorktreePath, targetBranch, createdBranch)
 	}
-	if remote && (targetBranch != "" || (!req.LandToMain && (workspaceID != "" || workdir != ""))) {
-		rippleID = generateRippleID()
+	explicitRippleWorkdir := strings.TrimSpace(req.Workdir) != "" || strings.TrimSpace(req.ProjectID) != "" || strings.TrimSpace(req.WorkspaceID) != ""
+	if !remote && targetBranch == "" && !req.LandToMain && repoRoot != "" {
+		if headSHA, herr := runGit(ctx, repoRoot, nil, "rev-parse", "--verify", "HEAD"); herr == nil && headSHA != "" {
+			mainRepo, ok := gitMainRepoRoot(ctx, repoRoot)
+			if !ok {
+				mainRepo = repoRoot
+			}
+			slugSrc := title
+			zzSet(slugSrc == "" || slugSrc == "Ripple", &slugSrc, goal)
+			targetBranch = worktree.ChooseRippleTargetBranch(ctx, mainRepo, rippleID, slugSrc)
+		}
+	}
+	if !remote && targetBranch != "" && repoRoot == "" && (explicitRippleWorkdir || len(req.Members) == 0) {
+		return nil, errors.New("targetBranch requires workdir to be inside a git repository")
+	}
+	var plannedMembers []plannedRippleMember
+	var plannedBriefGroups []plannedRippleBriefGroup
+	if len(req.Members) > 0 {
+		previewRipple := state.Ripple{
+			ID:           rippleID,
+			BotID:        botID,
+			Title:        title,
+			Goal:         goal,
+			Status:       state.RippleStatusActive,
+			Workdir:      workdir,
+			DeviceID:     deviceID,
+			ProjectID:    projectID,
+			WorkspaceID:  workspaceID,
+			RepoRoot:     repoRoot,
+			TargetBranch: targetBranch,
+			LandToMain:   req.LandToMain,
+			SetupCmd:     setupCmd,
+		}
+		var planErr error
+		plannedMembers, plannedBriefGroups, planErr = h.planRippleMembers(ctx, bot, previewRipple, nil, req.Members)
+		if planErr != nil {
+			return nil, planErr
+		}
+	}
+	if remote && (targetBranch != "" || (!req.LandToMain && (workspaceID != "" || workdir != ""))) && (workspaceID != "" || workdir != "") {
 		slugSrc := title
 		zzSet(slugSrc == "" || slugSrc == "Ripple", &slugSrc, goal)
 		ensured, wtErr := h.ensureRemoteRippleTargetWorktree(ctx, deviceID, workspaceID, workdir, bot.EffectivePermissionMode(), rippleID, targetBranch, slugSrc, targetBranch == "", setupCmd)
@@ -483,25 +558,7 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 			createdBranch = ensured.CreatedBranch
 		}
 	}
-	if !remote && targetBranch == "" && !req.LandToMain && repoRoot != "" {
-		if headSHA, herr := runGit(ctx, repoRoot, nil, "rev-parse", "--verify", "HEAD"); herr == nil && headSHA != "" {
-			rippleID = generateRippleID()
-			mainRepo, ok := gitMainRepoRoot(ctx, repoRoot)
-			if !ok {
-				mainRepo = repoRoot
-			}
-			slugSrc := title
-			zzSet(slugSrc == "" || slugSrc == "Ripple", &slugSrc, goal)
-			targetBranch = worktree.ChooseRippleTargetBranch(ctx, mainRepo, rippleID, slugSrc)
-		}
-	}
-	if !remote && targetBranch != "" {
-		if repoRoot == "" {
-			return nil, errors.New("targetBranch requires workdir to be inside a git repository")
-		}
-		if rippleID == "" {
-			rippleID = generateRippleID()
-		}
+	if !remote && targetBranch != "" && repoRoot != "" {
 		releaseInFlight := h.acquireInFlightManagedDir("ripple-" + sanitizeTaskPathSegment(rippleID))
 		defer releaseInFlight()
 		wtPath, createdBr, wtErr := h.EnsureRippleTargetWorktree(ctx, repoRoot, rippleID, targetBranch)
@@ -516,7 +573,7 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 			}
 		}
 	}
-	created, err := h.store.CreateRipple(state.Ripple{ID: rippleID, BotID: botID, Title: title, Goal: goal, Status: state.RippleStatusActive, Workdir: workdir, DeviceID: deviceID, ProjectID: projectID, WorkspaceID: workspaceID, RepoRoot: repoRoot, TargetBranch: targetBranch, TargetWorktreePath: targetWorktreePath, SetupCmd: setupCmd, MaxTurns: req.MaxTurns, StallTimeoutSec: req.StallTimeoutSec})
+	created, err := h.store.CreateRipple(state.Ripple{ID: rippleID, BotID: botID, Title: title, Goal: goal, Status: state.RippleStatusActive, Workdir: workdir, DeviceID: deviceID, ProjectID: projectID, WorkspaceID: workspaceID, RepoRoot: repoRoot, TargetBranch: targetBranch, TargetWorktreePath: targetWorktreePath, LandToMain: req.LandToMain, SetupCmd: setupCmd, MaxTurns: req.MaxTurns, StallTimeoutSec: req.StallTimeoutSec})
 	if err != nil {
 		rollbackTargetWT()
 		return nil, err
@@ -536,6 +593,13 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 		briefLines = append(briefLines, "Target branch: `"+created.TargetBranch+"`")
 	}
 	_, _ = h.store.AppendRipplePost(state.RipplePost{RippleID: created.ID, BotID: botID, AuthorKind: state.RippleAuthorCoordinator, AuthorID: "coordinator", AuthorAlias: "coordinator", Kind: state.RipplePostKindBrief, Body: strings.Join(briefLines, "\n\n")})
+	if len(plannedMembers) > 0 {
+		if _, spawnErr := h.spawnPlannedRippleMembers(ctx, created, plannedMembers, plannedBriefGroups); spawnErr != nil {
+			rollbackTargetWT()
+			_ = h.store.DeleteRipple(created.ID)
+			return nil, spawnErr
+		}
+	}
 	hydrated := h.hydrateRipple(created, true)
 	h.broadcast(Event{Type: "ripple_created", BotID: botID, Payload: hydrated})
 	if req.OpenStage == nil || *req.OpenStage {
@@ -641,6 +705,11 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 		if tb := strings.TrimSpace(r.TargetBranch); tb != "" {
 			protectedBranches[tb] = true
 		}
+		for _, m := range members {
+			if tb := strings.TrimSpace(m.TargetBranch); tb != "" {
+				protectedBranches[tb] = true
+			}
+		}
 		cleanCtx, cancel := detachedGitContext(ctx, taskCleanupTimeout)
 		defer cancel()
 		touchedRepos := make(map[string]bool)
@@ -685,7 +754,7 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 				if taskRepo == "" && m.WorktreePath != "" {
 					taskRepo, _ = gitMainRepoRoot(cleanCtx, m.WorktreePath)
 				}
-				if taskRepo == "" && r.RepoRoot != "" {
+				if taskRepo == "" && m.Workdir == "" && r.RepoRoot != "" {
 					taskRepo, _ = gitMainRepoRoot(cleanCtx, r.RepoRoot)
 				}
 				if !force {
@@ -789,6 +858,7 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 					_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, settled.ID)
 					_, _ = h.store.AppendBotTaskEvent(settled.ID, settled.BotID, state.TaskEventStatus, map[string]any{"status": settled.Status})
 					h.broadcast(Event{Type: "task_completed", BotID: settled.BotID, Payload: *settled})
+					h.notifyTaskWaiters(settled.ID)
 				}
 			} else {
 				if _, _ = h.cancelTask(m.ID, true); doCleanup || m.WorktreePath != "" {
@@ -816,6 +886,700 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 	h.broadcast(Event{Type: "ripple_updated", BotID: hydrated.BotID, Payload: hydrated})
 	return &hydrated, nil
 }
+type plannedRippleBriefGroup struct {
+	mentions   []string
+	publicBody string
+}
+
+type plannedRippleMember struct {
+	alias            string
+	groupName        string
+	role             string
+	brief            string
+	briefGroupIdx    int
+	workdir          string
+	resolvedWorkdir  string
+	setupCmd         string
+	projectID        string
+	workspaceID      string
+	deviceID         string
+	remote           bool
+	isolation        string
+	includeDirty     bool
+	branch           string
+	targetBranch     string
+	landToMain       bool
+	sameRepoAsRipple bool
+	fromRef          string
+	harness          string
+	model            string
+	permissionMode   string
+	forkFrom         string
+	timeoutSec       int
+	depRawAliases    []string
+	depExistingIDs   []string
+	depPlannedIdxs   []int
+	depDisplayAlias  []string
+}
+
+func normalizeRippleDepAliases(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		for _, part := range strings.Split(item, ",") {
+			norm := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(part, "@")))
+			if norm == "" || seen[norm] {
+				continue
+			}
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
+func (h *Hub) planRippleMembers(ctx context.Context, bot config.BotConfig, r state.Ripple, existing []state.BotTask, reqs []RippleAddMembersRequest) ([]plannedRippleMember, []plannedRippleBriefGroup, error) {
+	if len(reqs) == 0 {
+		return nil, nil, nil
+	}
+	taken := make(map[string]bool, len(existing)+len(reqs))
+	existingByAlias := make(map[string]state.BotTask, len(existing))
+	existingByGroup := make(map[string][]state.BotTask)
+	for _, m := range existing {
+		al := strings.ToLower(strings.TrimSpace(m.Alias))
+		if al == "" {
+			continue
+		}
+		// Keep latest record per alias so active/completed supersedes earlier failed attempts.
+		existingByAlias[al] = m
+		if gn := strings.ToLower(strings.TrimSpace(m.GroupName)); gn != "" {
+			existingByGroup[gn] = append(existingByGroup[gn], m)
+		}
+		if m.Status == state.TaskStatusCancelled || m.Status == state.TaskStatusFailed {
+			continue
+		}
+		if m.Status == state.TaskStatusCompleted && (m.Isolation == state.TaskIsolationWorktree || m.Isolation == state.TaskIsolationTempDir) && strings.TrimSpace(m.WorktreePath) == "" {
+			continue
+		}
+		taken[al] = true
+	}
+
+	rippleDev := normalizeRippleDeviceID(r.DeviceID)
+	rippleRemote := isRemoteAgentTask(state.TaskKindWorker, rippleDev)
+	rippleMainRepo := ""
+	if !rippleRemote {
+		if strings.TrimSpace(r.RepoRoot) != "" {
+			rippleMainRepo, _ = gitMainRepoRoot(ctx, r.RepoRoot)
+		}
+		if rippleMainRepo == "" && strings.TrimSpace(r.Workdir) != "" {
+			rippleMainRepo, _ = gitMainRepoRoot(ctx, r.Workdir)
+		}
+	}
+
+	var planned []plannedRippleMember
+	var briefGroups []plannedRippleBriefGroup
+
+	for _, req := range reqs {
+		baseAlias, err := validateRippleAlias(req.Alias)
+		if err != nil {
+			return nil, nil, err
+		}
+		brief := strings.TrimSpace(req.Brief)
+		if brief == "" && len(req.Tasks) == 0 {
+			return nil, nil, fmt.Errorf("brief is required for member @%s", baseAlias)
+		}
+		role := strings.ToLower(strings.TrimSpace(req.Role))
+		if role == "" {
+			if strings.Contains(baseAlias, "verif") {
+				role = state.TaskRoleVerifier
+			} else if strings.Contains(baseAlias, "review") {
+				role = state.TaskRoleReviewer
+			} else {
+				role = state.TaskRoleWorker
+			}
+		}
+		switch role {
+		case state.TaskRoleWorker, state.TaskRoleVerifier, state.TaskRoleReviewer:
+		default:
+			return nil, nil, fmt.Errorf("invalid role %q (expected worker, verifier, or reviewer)", req.Role)
+		}
+		type memberSpec struct {
+			alias, groupName, brief string
+		}
+		var specs []memberSpec
+		switch {
+		case len(req.Tasks) > 0:
+			for i, slice := range req.Tasks {
+				sliceText := strings.TrimSpace(slice)
+				if sliceText == "" {
+					continue
+				}
+				alias := fmt.Sprintf("%s-%d", baseAlias, i+1)
+				if _, err := validateRippleAlias(alias); err != nil {
+					return nil, nil, err
+				}
+				fullBrief := sliceText
+				if brief != "" {
+					fullBrief = brief + "\n\nAssigned slice:\n" + sliceText
+				}
+				specs = append(specs, memberSpec{alias: alias, groupName: baseAlias, brief: fullBrief})
+			}
+		case req.Count > 1:
+			if req.Count > 16 {
+				return nil, nil, errors.New("count must be <= 16")
+			}
+			for i := 1; i <= req.Count; i++ {
+				alias := fmt.Sprintf("%s-%d", baseAlias, i)
+				if _, err := validateRippleAlias(alias); err != nil {
+					return nil, nil, err
+				}
+				specs = append(specs, memberSpec{alias: alias, groupName: baseAlias, brief: brief})
+			}
+		default:
+			specs = append(specs, memberSpec{alias: baseAlias, brief: brief})
+		}
+		if len(specs) == 0 {
+			return nil, nil, errors.New("at least one member brief is required")
+		}
+		for _, sp := range specs {
+			if taken[sp.alias] {
+				return nil, nil, fmt.Errorf("member alias %q already exists in ripple %s", sp.alias, r.ID)
+			}
+			taken[sp.alias] = true
+		}
+
+		// Cross-repo safe inheritance: only inherit Ripple's workdir/projectId/workspaceId/deviceId
+		// when the member did not explicitly override its target repository or device.
+		explicitProject := strings.TrimSpace(req.ProjectID)
+		explicitWorkdir := strings.TrimSpace(req.Workdir)
+		explicitWorkspace := strings.TrimSpace(req.WorkspaceID)
+		explicitDevice := strings.TrimSpace(req.DeviceID)
+		explicitDeviceDiffers := explicitDevice != "" && !strings.EqualFold(normalizeRippleDeviceID(explicitDevice), rippleDev)
+		explicitRepoOverride := explicitProject != "" || explicitWorkdir != "" || explicitWorkspace != "" || explicitDeviceDiffers
+
+		var workdir, projectID, workspaceID, deviceID string
+		if !explicitRepoOverride {
+			workdir = strings.TrimSpace(r.Workdir)
+			projectID = strings.TrimSpace(r.ProjectID)
+			workspaceID = strings.TrimSpace(r.WorkspaceID)
+			deviceID = rippleDev
+		} else if explicitProject != "" {
+			projectID = explicitProject
+			sameProj := strings.TrimSpace(r.ProjectID) != "" && explicitProject == strings.TrimSpace(r.ProjectID)
+			if explicitDevice != "" {
+				deviceID = normalizeRippleDeviceID(explicitDevice)
+			} else if sameProj {
+				deviceID = rippleDev
+			} else if autoDev, autoErr := h.resolveProjectAutoDevice(projectID, ""); autoErr != nil {
+				return nil, nil, autoErr
+			} else if autoDev != "" {
+				deviceID = normalizeRippleDeviceID(autoDev)
+			} else {
+				deviceID = rippleDev
+			}
+			sameDev := deviceID == rippleDev
+			if explicitWorkspace != "" {
+				workspaceID = explicitWorkspace
+			} else if sameProj && sameDev && explicitWorkdir == "" {
+				workspaceID = strings.TrimSpace(r.WorkspaceID)
+			}
+			if explicitWorkdir != "" {
+				workdir = explicitWorkdir
+			} else if sameProj && sameDev && explicitWorkspace == "" {
+				workdir = strings.TrimSpace(r.Workdir)
+			}
+		} else {
+			deviceID = rippleDev
+			if explicitDevice != "" {
+				deviceID = normalizeRippleDeviceID(explicitDevice)
+			}
+			sameDev := deviceID == rippleDev
+			if sameDev {
+				workdir = explicitWorkdir
+				workspaceID = explicitWorkspace
+			} else {
+				workdir = explicitWorkdir
+				workspaceID = explicitWorkspace
+			}
+		}
+		deviceID = normalizeRippleDeviceID(deviceID)
+		remote := isRemoteAgentTask(state.TaskKindWorker, deviceID)
+
+		if pm := strings.TrimSpace(req.PermissionMode); pm != "" {
+			if _, err := config.NormalizePermissionMode(pm); err != nil {
+				return nil, nil, err
+			}
+		}
+		h.lanesMu.RLock()
+		target := ResolveHarnessAndModel(h.cfg, ModelTargetOptions{
+			Bot:                 &bot,
+			RequestedHarness:    req.Harness,
+			RequestedModel:      req.Model,
+			UseSubagentDefaults: true,
+		})
+		targetHarness := target.Harness
+		h.lanesMu.RUnlock()
+		if !remote {
+			if _, err := h.registry.Get(targetHarness); err != nil {
+				return nil, nil, err
+			}
+		}
+		resolvedWorkdir := workdir
+		var memberMainRepo string
+		if !remote {
+			if projectID != "" {
+				if resolvedWS, projectWorkdir, perr := h.prepareTaskProjectContext(ctx, projectID, req.FromRef, deviceID, workspaceID, resolvedWorkdir); perr != nil {
+					return nil, nil, perr
+				} else {
+					if workspaceID == "" && resolvedWS != "" {
+						workspaceID = resolvedWS
+					}
+					if projectWorkdir != "" {
+						resolvedWorkdir = projectWorkdir
+						workdir = projectWorkdir
+					}
+				}
+			}
+			if resolvedWorkdir == "" {
+				resolvedWorkdir = bot.Workspace
+			} else if !filepath.IsAbs(resolvedWorkdir) && bot.Workspace != "" {
+				resolvedWorkdir = filepath.Join(bot.Workspace, resolvedWorkdir)
+			}
+			if explicitWorkdir != "" {
+				if info, serr := os.Stat(resolvedWorkdir); serr != nil || !info.IsDir() {
+					return nil, nil, fmt.Errorf("workdir %q for member @%s does not exist or is not a directory", resolvedWorkdir, baseAlias)
+				}
+				resolvedWorkdir = evalCleanPath(resolvedWorkdir)
+				workdir = resolvedWorkdir
+			}
+			if callerBotID := callerBotIDFromContext(ctx); callerBotID != "" && workdir != "" {
+				if err := h.checkPrivateBotWorkdirAccess(callerBotID, resolvedWorkdir); err != nil {
+					return nil, nil, err
+				}
+			}
+			if repoRoot, isGit := gitRepoTopLevel(ctx, resolvedWorkdir); isGit {
+				memberMainRepo, _ = gitMainRepoRoot(ctx, repoRoot)
+				if memberMainRepo == "" {
+					memberMainRepo = repoRoot
+				}
+			}
+		} else {
+			if _, err := h.validateRemoteAgentNode(deviceID); err != nil {
+				return nil, nil, err
+			}
+			if projectID != "" {
+				if resolvedWS, projectWorkdir, perr := h.prepareTaskProjectContext(ctx, projectID, req.FromRef, deviceID, workspaceID, resolvedWorkdir); perr != nil {
+					return nil, nil, perr
+				} else {
+					if workspaceID == "" && resolvedWS != "" {
+						workspaceID = resolvedWS
+					}
+					if projectWorkdir != "" {
+						resolvedWorkdir = projectWorkdir
+						workdir = projectWorkdir
+					}
+				}
+			}
+		}
+		isolation, err := normalizeTaskIsolation(req.Isolation)
+		if err != nil {
+			return nil, nil, err
+		}
+		if isolation == "" {
+			if defaultIso := ResolveRippleWorktreeDefault(role); defaultIso == state.TaskIsolationWorktree {
+				if !remote {
+					if memberMainRepo != "" {
+						if headSHA, herr := runGit(ctx, memberMainRepo, nil, "rev-parse", "--verify", "HEAD"); herr == nil && headSHA != "" {
+							isolation = state.TaskIsolationWorktree
+						}
+					}
+					isolation = cmp.Or(isolation, state.TaskIsolationCurrent)
+				} else if projectID == "" && workspaceID == "" && workdir == "" {
+					isolation = state.TaskIsolationCurrent
+				}
+			} else {
+				isolation = defaultIso
+			}
+		}
+		if !remote && isolation == state.TaskIsolationWorktree {
+			if strings.TrimSpace(resolvedWorkdir) == "" {
+				return nil, nil, errors.New("workdir is required for worktree isolation")
+			}
+			if memberMainRepo == "" {
+				return nil, nil, fmt.Errorf("isolation %q requires workdir %q to be inside a git repository", state.TaskIsolationWorktree, resolvedWorkdir)
+			}
+			if headSHA, herr := runGit(ctx, memberMainRepo, nil, "rev-parse", "--verify", "HEAD"); herr != nil || headSHA == "" {
+				return nil, nil, fmt.Errorf("git repository %q has no HEAD commit for worktree isolation: %w", memberMainRepo, herr)
+			}
+		}
+
+		sameRepoAsRipple := false
+		if !remote && !rippleRemote && rippleMainRepo != "" && memberMainRepo != "" {
+			sameRepoAsRipple = evalCleanPath(rippleMainRepo) == evalCleanPath(memberMainRepo)
+		} else if remote && rippleRemote && deviceID == rippleDev {
+			rRoot := firstNonEmpty(strings.TrimSpace(r.RepoRoot), strings.TrimSpace(r.Workdir))
+			if rRoot != "" && workdir != "" {
+				sameRepoAsRipple = filepath.Clean(rRoot) == filepath.Clean(workdir)
+			} else if strings.TrimSpace(r.WorkspaceID) != "" && workspaceID != "" {
+				sameRepoAsRipple = strings.TrimSpace(r.WorkspaceID) == workspaceID
+			} else if strings.TrimSpace(r.ProjectID) != "" && projectID != "" {
+				sameRepoAsRipple = strings.TrimSpace(r.ProjectID) == projectID
+			}
+		}
+
+		setupCmd := strings.TrimSpace(req.SetupCmd)
+		if setupCmd == "" && strings.TrimSpace(r.SetupCmd) != "" {
+			if strings.TrimSpace(r.RepoRoot) == "" || sameRepoAsRipple {
+				setupCmd = strings.TrimSpace(r.SetupCmd)
+			}
+		}
+
+		// Resolve per-member targetBranch / landToMain for clean cross-repo landing.
+		memberTargetBranch := strings.TrimSpace(req.TargetBranch)
+		memberLandToMain := false
+		switch {
+		case memberTargetBranch != "":
+			memberLandToMain = false
+			if !remote {
+				if memberMainRepo == "" {
+					return nil, nil, fmt.Errorf("targetBranch %q for member @%s requires workdir to be inside a git repository", memberTargetBranch, baseAlias)
+				}
+				if _, berr := runGit(ctx, memberMainRepo, nil, "check-ref-format", "--branch", memberTargetBranch); berr != nil {
+					return nil, nil, fmt.Errorf("invalid targetBranch %q for member @%s: %w", memberTargetBranch, baseAlias, berr)
+				}
+			}
+		case req.LandToMain != nil && *req.LandToMain:
+			memberTargetBranch = ""
+			memberLandToMain = true
+		case r.LandToMain:
+			memberTargetBranch = ""
+			memberLandToMain = true
+		case strings.TrimSpace(r.TargetBranch) != "":
+			memberTargetBranch = strings.TrimSpace(r.TargetBranch)
+			memberLandToMain = false
+			if !remote && memberMainRepo != "" {
+				if _, berr := runGit(ctx, memberMainRepo, nil, "check-ref-format", "--branch", memberTargetBranch); berr != nil {
+					return nil, nil, fmt.Errorf("invalid targetBranch %q for member @%s: %w", memberTargetBranch, baseAlias, berr)
+				}
+			}
+		case !remote && isolation == state.TaskIsolationWorktree && memberMainRepo != "":
+			if headSHA, herr := runGit(ctx, memberMainRepo, nil, "rev-parse", "--verify", "HEAD"); herr == nil && headSHA != "" {
+				slugSrc := r.Title
+				zzSet(slugSrc == "" || slugSrc == "Ripple", &slugSrc, r.Goal)
+				memberTargetBranch = worktree.ChooseRippleTargetBranch(ctx, memberMainRepo, r.ID, slugSrc)
+			}
+		}
+
+		depRawAliases := normalizeRippleDepAliases(req.DependsOn)
+
+		var briefMentions []string
+		if len(specs) > 1 && specs[0].groupName != "" {
+			briefMentions = []string{specs[0].groupName}
+		} else {
+			briefMentions = []string{specs[0].alias}
+		}
+		var mentionPrefix []string
+		for _, m := range briefMentions {
+			mentionPrefix = append(mentionPrefix, "@"+m)
+		}
+		depSuffix := ""
+		if len(depRawAliases) > 0 {
+			tags := make([]string, 0, len(depRawAliases))
+			for _, d := range depRawAliases {
+				tags = append(tags, "@"+d)
+			}
+			depSuffix = " (after " + strings.Join(tags, ", ") + ")"
+		}
+		publicBody := strings.Join(mentionPrefix, " ") + depSuffix + " " + brief
+		if len(req.Tasks) > 0 {
+			var lines []string
+			if lines = append(lines, strings.Join(mentionPrefix, " ")+depSuffix); brief != "" {
+				lines = append(lines, brief)
+			}
+			for _, sp := range specs {
+				lines = append(lines, fmt.Sprintf("- **@%s**: %s", sp.alias, firstLineSummary(sp.brief, 160)))
+			}
+			publicBody = strings.Join(lines, "\n")
+		}
+		bgIdx := len(briefGroups)
+		briefGroups = append(briefGroups, plannedRippleBriefGroup{mentions: briefMentions, publicBody: publicBody})
+
+		includeDirty := false
+		if req.IncludeDirty != nil {
+			includeDirty = *req.IncludeDirty
+		}
+		forkFrom := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(req.ForkFrom, "@")))
+		for _, sp := range specs {
+			memberBranch := ""
+			if len(specs) == 1 {
+				memberBranch = strings.TrimSpace(req.Branch)
+			}
+			planned = append(planned, plannedRippleMember{
+				alias:            sp.alias,
+				groupName:        sp.groupName,
+				role:             role,
+				brief:            sp.brief,
+				briefGroupIdx:    bgIdx,
+				workdir:          workdir,
+				resolvedWorkdir:  resolvedWorkdir,
+				setupCmd:         setupCmd,
+				projectID:        projectID,
+				workspaceID:      workspaceID,
+				deviceID:         deviceID,
+				remote:           remote,
+				isolation:        isolation,
+				includeDirty:     includeDirty,
+				branch:           memberBranch,
+				targetBranch:     memberTargetBranch,
+				landToMain:       memberLandToMain,
+				sameRepoAsRipple: sameRepoAsRipple,
+				fromRef:          strings.TrimSpace(req.FromRef),
+				harness:          req.Harness,
+				model:            req.Model,
+				permissionMode:   req.PermissionMode,
+				forkFrom:         forkFrom,
+				timeoutSec:       req.TimeoutSec,
+				depRawAliases:    depRawAliases,
+			})
+		}
+	}
+
+	// Build lookup maps for planned members and resolve all dependsOn edges + DAG cycle validation.
+	plannedByAlias := make(map[string]int, len(planned))
+	plannedByGroup := make(map[string][]int)
+	for i, pm := range planned {
+		plannedByAlias[pm.alias] = i
+		if pm.groupName != "" {
+			plannedByGroup[pm.groupName] = append(plannedByGroup[pm.groupName], i)
+		}
+	}
+
+	n := len(planned)
+	adj := make([][]int, n)
+	inDegree := make([]int, n)
+	for i := range planned {
+		pm := &planned[i]
+		seenPlannedDep := make(map[int]bool)
+		seenExistingDep := make(map[string]bool)
+		for _, depAlias := range pm.depRawAliases {
+			if depAlias == pm.alias {
+				return nil, nil, fmt.Errorf("member @%s cannot depend on itself", pm.alias)
+			}
+			if depIdx, ok := plannedByAlias[depAlias]; ok {
+				if !seenPlannedDep[depIdx] {
+					seenPlannedDep[depIdx] = true
+					pm.depPlannedIdxs = append(pm.depPlannedIdxs, depIdx)
+					pm.depDisplayAlias = append(pm.depDisplayAlias, planned[depIdx].alias)
+					adj[depIdx] = append(adj[depIdx], i)
+					inDegree[i]++
+				}
+				continue
+			}
+			if groupIdxs, ok := plannedByGroup[depAlias]; ok && len(groupIdxs) > 0 {
+				for _, depIdx := range groupIdxs {
+					if depIdx == i {
+						return nil, nil, fmt.Errorf("member @%s cannot depend on its own group %q", pm.alias, depAlias)
+					}
+					if !seenPlannedDep[depIdx] {
+						seenPlannedDep[depIdx] = true
+						pm.depPlannedIdxs = append(pm.depPlannedIdxs, depIdx)
+						pm.depDisplayAlias = append(pm.depDisplayAlias, planned[depIdx].alias)
+						adj[depIdx] = append(adj[depIdx], i)
+						inDegree[i]++
+					}
+				}
+				continue
+			}
+			if ex, ok := existingByAlias[depAlias]; ok {
+				if ex.Status == state.TaskStatusFailed || ex.Status == state.TaskStatusCancelled {
+					return nil, nil, fmt.Errorf("member @%s cannot depend on @%s (status: %s)", pm.alias, depAlias, ex.Status)
+				}
+				if !seenExistingDep[ex.ID] {
+					seenExistingDep[ex.ID] = true
+					pm.depExistingIDs = append(pm.depExistingIDs, ex.ID)
+					pm.depDisplayAlias = append(pm.depDisplayAlias, ex.Alias)
+				}
+				continue
+			}
+			if exGroup, ok := existingByGroup[depAlias]; ok && len(exGroup) > 0 {
+				addedAny := false
+				for _, ex := range exGroup {
+					if ex.Status == state.TaskStatusFailed || ex.Status == state.TaskStatusCancelled {
+						return nil, nil, fmt.Errorf("member @%s cannot depend on group %q (@%s status: %s)", pm.alias, depAlias, ex.Alias, ex.Status)
+					}
+					if !seenExistingDep[ex.ID] {
+						seenExistingDep[ex.ID] = true
+						pm.depExistingIDs = append(pm.depExistingIDs, ex.ID)
+						pm.depDisplayAlias = append(pm.depDisplayAlias, ex.Alias)
+						addedAny = true
+					}
+				}
+				if addedAny {
+					continue
+				}
+			}
+			return nil, nil, fmt.Errorf("member @%s depends on unknown member alias %q", pm.alias, depAlias)
+		}
+	}
+
+	// Kahn's topological sort with deterministic original-index tie-breaker.
+	order := make([]int, 0, n)
+	visited := make([]bool, n)
+	for len(order) < n {
+		next := -1
+		for i := 0; i < n; i++ {
+			if !visited[i] && inDegree[i] == 0 {
+				next = i
+				break
+			}
+		}
+		if next < 0 {
+			var cycleAliases []string
+			for i := 0; i < n; i++ {
+				if !visited[i] {
+					cycleAliases = append(cycleAliases, "@"+planned[i].alias)
+				}
+			}
+			return nil, nil, fmt.Errorf("circular dependency detected among ripple members: %s", strings.Join(cycleAliases, ", "))
+		}
+		visited[next] = true
+		order = append(order, next)
+		for _, depOf := range adj[next] {
+			inDegree[depOf]--
+		}
+	}
+
+	// Remap depPlannedIdxs to the new topological positions.
+	oldToNew := make([]int, n)
+	sorted := make([]plannedRippleMember, n)
+	for newIdx, oldIdx := range order {
+		oldToNew[oldIdx] = newIdx
+		sorted[newIdx] = planned[oldIdx]
+	}
+	for i := range sorted {
+		if len(sorted[i].depPlannedIdxs) > 0 {
+			remapped := make([]int, len(sorted[i].depPlannedIdxs))
+			for j, oldDep := range sorted[i].depPlannedIdxs {
+				remapped[j] = oldToNew[oldDep]
+			}
+			sorted[i].depPlannedIdxs = remapped
+		}
+	}
+	return sorted, briefGroups, nil
+}
+
+func (h *Hub) spawnPlannedRippleMembers(ctx context.Context, r state.Ripple, planned []plannedRippleMember, briefGroups []plannedRippleBriefGroup) ([]state.BotTask, error) {
+	if len(planned) == 0 {
+		return []state.BotTask{}, nil
+	}
+	groupPostSeq := make([]int64, len(briefGroups))
+	for i, bg := range briefGroups {
+		briefPost, err := h.store.AppendRipplePost(state.RipplePost{
+			RippleID:    r.ID,
+			BotID:       r.BotID,
+			AuthorKind:  state.RippleAuthorCoordinator,
+			AuthorID:    "coordinator",
+			AuthorAlias: "coordinator",
+			Mentions:    bg.mentions,
+			Kind:        state.RipplePostKindBrief,
+			Body:        bg.publicBody,
+		})
+		if err != nil {
+			return nil, err
+		}
+		groupPostSeq[i] = briefPost.Seq
+		h.broadcast(Event{Type: "ripple_post", BotID: r.BotID, Payload: briefPost})
+	}
+
+	spawned := make([]state.BotTask, 0, len(planned))
+	spawnedIDByIdx := make([]string, len(planned))
+	for i, pm := range planned {
+		var depIDs []string
+		depIDs = append(depIDs, pm.depExistingIDs...)
+		for _, depIdx := range pm.depPlannedIdxs {
+			depIDs = append(depIDs, spawnedIDByIdx[depIdx])
+		}
+		forkContext := ""
+		if pm.forkFrom != "" {
+			forkContext = h.buildRippleForkContext(r, pm.forkFrom)
+		}
+		promptCtx := rippleMemberPromptContext{
+			projectID:        pm.projectID,
+			deviceID:         pm.deviceID,
+			workdir:          pm.workdir,
+			targetBranch:     pm.targetBranch,
+			dependsOnAliases: pm.depDisplayAlias,
+		}
+		if pm.sameRepoAsRipple && strings.TrimSpace(r.TargetWorktreePath) != "" && strings.TrimSpace(r.TargetBranch) == strings.TrimSpace(pm.targetBranch) {
+			promptCtx.targetWorktreePath = r.TargetWorktreePath
+		}
+		workerPrompt := formatRippleMemberInitialPromptWithContext(r, pm.alias, pm.role, pm.brief, forkContext, promptCtx)
+		var lastReadSeq int64
+		if pm.briefGroupIdx >= 0 && pm.briefGroupIdx < len(groupPostSeq) {
+			lastReadSeq = groupPostSeq[pm.briefGroupIdx]
+		}
+		task, err := h.SpawnTask(ctx, TaskSpawnRequest{
+			BotID:          r.BotID,
+			Kind:           state.TaskKindWorker,
+			Title:          "@" + pm.alias,
+			Prompt:         workerPrompt,
+			DeviceID:       pm.deviceID,
+			WorkspaceID:    pm.workspaceID,
+			ProjectID:      pm.projectID,
+			FromRef:        pm.fromRef,
+			Branch:         pm.branch,
+			TargetBranch:   pm.targetBranch,
+			LandToMain:     pm.landToMain,
+			Isolation:      pm.isolation,
+			IncludeDirty:   pm.includeDirty,
+			SetupCmd:       pm.setupCmd,
+			RippleID:       r.ID,
+			Alias:          pm.alias,
+			Role:           pm.role,
+			GroupName:      pm.groupName,
+			LastReadSeq:    lastReadSeq,
+			ForkedFrom:     pm.forkFrom,
+			DependsOn:      depIDs,
+			Harness:        pm.harness,
+			Model:          pm.model,
+			PermissionMode: pm.permissionMode,
+			Workdir:        pm.workdir,
+			Delivery:       state.TaskDeliverySilent,
+			TimeoutSec:     pm.timeoutSec,
+		})
+		if err != nil {
+			for _, prev := range spawned {
+				_, _ = h.cancelTask(prev.ID, true)
+				h.waitTaskRunStopped(prev.ID, 5*time.Second)
+				if prev.WorktreePath != "" || prev.WorktreeBranch != "" {
+					_, _ = h.RollbackTask(ctx, prev.ID, true)
+				} else if prev.BaseRef != "" || prev.CheckpointRef != "" {
+					cleanCtx, cleanCancel := detachedGitContext(ctx, taskCleanupTimeout)
+					if mainRepo := h.resolveCurrentTaskMainRepo(cleanCtx, prev, []string{r.RepoRoot, r.Workdir}); mainRepo != "" {
+						unlockRepo := h.lockRepos(mainRepo)
+						deleteTaskRefs(cleanCtx, mainRepo, prev)
+						unlockRepo()
+					}
+					cleanCancel()
+					_ = h.store.UpdateBotTaskWorktree(prev.ID, "", "", "", "")
+				}
+			}
+			h.broadcastRippleUpdated(r.ID)
+			return nil, err
+		}
+		outTask := *task
+		if len(pm.depDisplayAlias) > 0 {
+			outTask.DependsOnAliases = append([]string(nil), pm.depDisplayAlias...)
+		}
+		spawnedIDByIdx[i] = outTask.ID
+		spawned = append(spawned, outTask)
+	}
+	return spawned, nil
+}
+
 func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleAddMembersRequest) ([]state.BotTask, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -837,269 +1601,75 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 	if !ok {
 		return nil, fmt.Errorf("bot %q not found: %w", r.BotID, ErrBotNotFound)
 	}
-	baseAlias, err := validateRippleAlias(req.Alias)
-	if err != nil {
-		return nil, err
-	}
-	brief := strings.TrimSpace(req.Brief)
-	if brief == "" && len(req.Tasks) == 0 {
-		return nil, errors.New("brief is required")
-	}
-	role := strings.ToLower(strings.TrimSpace(req.Role))
-	if role == "" {
-		if strings.Contains(baseAlias, "verif") {
-			role = state.TaskRoleVerifier
-		} else if strings.Contains(baseAlias, "review") {
-			role = state.TaskRoleReviewer
-		} else {
-			role = state.TaskRoleWorker
-		}
-	}
-	switch role {
-	case state.TaskRoleWorker, state.TaskRoleVerifier, state.TaskRoleReviewer:
-	default:
-		return nil, fmt.Errorf("invalid role %q (expected worker, verifier, or reviewer)", req.Role)
-	}
-	type memberSpec struct {
-		alias, groupName, brief string
-	}
-	var specs []memberSpec
-	switch {
-	case len(req.Tasks) > 0:
-		for i, slice := range req.Tasks {
-			sliceText := strings.TrimSpace(slice)
-			if sliceText == "" {
-				continue
-			}
-			alias := fmt.Sprintf("%s-%d", baseAlias, i+1)
-			if _, err := validateRippleAlias(alias); err != nil {
-				return nil, err
-			}
-			fullBrief := sliceText
-			if brief != "" {
-				fullBrief = brief + "\n\nAssigned slice:\n" + sliceText
-			}
-			specs = append(specs, memberSpec{alias: alias, groupName: baseAlias, brief: fullBrief})
-		}
-	case req.Count > 1:
-		if req.Count > 16 {
-			return nil, errors.New("count must be <= 16")
-		}
-		for i := 1; i <= req.Count; i++ {
-			alias := fmt.Sprintf("%s-%d", baseAlias, i)
-			if _, err := validateRippleAlias(alias); err != nil {
-				return nil, err
-			}
-			specs = append(specs, memberSpec{alias: alias, groupName: baseAlias, brief: brief})
-		}
-	default:
-		specs = append(specs, memberSpec{alias: baseAlias, brief: brief})
-	}
-	if len(specs) == 0 {
-		return nil, errors.New("at least one member brief is required")
-	}
 	existing, _ := h.store.ListRippleMembers(r.ID)
-	taken := make(map[string]bool, len(existing)+len(specs))
-	for _, m := range existing {
-		if m.Alias == "" {
-			continue
-		}
-		if m.Status == state.TaskStatusCancelled || m.Status == state.TaskStatusFailed {
-			continue
-		}
-		if m.Status == state.TaskStatusCompleted && (m.Isolation == state.TaskIsolationWorktree || m.Isolation == state.TaskIsolationTempDir) && strings.TrimSpace(m.WorktreePath) == "" {
-			continue
-		}
-		taken[strings.ToLower(m.Alias)] = true
-	}
-	for _, sp := range specs {
-		if taken[sp.alias] {
-			return nil, fmt.Errorf("member alias %q already exists in ripple %s", sp.alias, r.ID)
-		}
-		taken[sp.alias] = true
-	}
-	workdir := strings.TrimSpace(req.Workdir)
-	zzSet(workdir == "", &workdir, strings.TrimSpace(r.Workdir))
-	setupCmd := strings.TrimSpace(req.SetupCmd)
-	zzSet(setupCmd == "", &setupCmd, strings.TrimSpace(r.SetupCmd))
-	projectID := strings.TrimSpace(req.ProjectID)
-	zzSet(projectID == "", &projectID, strings.TrimSpace(r.ProjectID))
-	workspaceID := strings.TrimSpace(req.WorkspaceID)
-	zzSet(workspaceID == "", &workspaceID, strings.TrimSpace(r.WorkspaceID))
-	deviceID := strings.TrimSpace(req.DeviceID)
-	zzSet(deviceID == "", &deviceID, strings.TrimSpace(r.DeviceID))
-	zzSet(deviceID == "" || strings.EqualFold(deviceID, "local"), &deviceID, "local")
-	remote := isRemoteAgentTask(state.TaskKindWorker, deviceID)
-	if pm := strings.TrimSpace(req.PermissionMode); pm != "" {
-		if _, err := config.NormalizePermissionMode(pm); err != nil {
-			return nil, err
-		}
-	}
-	h.lanesMu.RLock()
-	target := ResolveHarnessAndModel(h.cfg, ModelTargetOptions{
-		Bot:                 &bot,
-		RequestedHarness:    req.Harness,
-		RequestedModel:      req.Model,
-		UseSubagentDefaults: true,
-	})
-	targetHarness := target.Harness
-	h.lanesMu.RUnlock()
-	if !remote {
-		if _, err := h.registry.Get(targetHarness); err != nil {
-			return nil, err
-		}
-	}
-	resolvedWorkdir := workdir
-	if !remote {
-		if projectID != "" {
-			if _, projectWorkdir, perr := h.prepareTaskProjectContext(ctx, projectID, req.FromRef, deviceID, workspaceID, resolvedWorkdir); perr != nil {
-				return nil, perr
-			} else if projectWorkdir != "" {
-				resolvedWorkdir = projectWorkdir
-			}
-		}
-		if resolvedWorkdir == "" {
-			resolvedWorkdir = bot.Workspace
-		} else if !filepath.IsAbs(resolvedWorkdir) && bot.Workspace != "" {
-			resolvedWorkdir = filepath.Join(bot.Workspace, resolvedWorkdir)
-		}
-		if callerBotID := callerBotIDFromContext(ctx); callerBotID != "" && workdir != "" {
-			if err := h.checkPrivateBotWorkdirAccess(callerBotID, resolvedWorkdir); err != nil {
-				return nil, err
-			}
-		}
-	}
-	isolation, err := normalizeTaskIsolation(req.Isolation)
+	planned, briefGroups, err := h.planRippleMembers(ctx, bot, r, existing, []RippleAddMembersRequest{req})
 	if err != nil {
 		return nil, err
 	}
-	if isolation == "" {
-		if defaultIso := ResolveRippleWorktreeDefault(role); defaultIso == state.TaskIsolationWorktree {
-			if !remote {
-				if repoRoot, isGit := gitRepoTopLevel(ctx, resolvedWorkdir); isGit {
-					if headSHA, herr := runGit(ctx, repoRoot, nil, "rev-parse", "--verify", "HEAD"); herr == nil && headSHA != "" {
-						isolation = state.TaskIsolationWorktree
-					}
-				}
-				isolation = cmp.Or(isolation, state.TaskIsolationCurrent)
-			} else if projectID == "" && workspaceID == "" && workdir == "" {
-				isolation = state.TaskIsolationCurrent
-			}
-		} else {
-			isolation = defaultIso
-		}
-	}
-	if remote {
-		if _, err := h.validateRemoteAgentNode(deviceID); err != nil {
-			return nil, err
-		}
-	} else if isolation == state.TaskIsolationWorktree {
-		if strings.TrimSpace(resolvedWorkdir) == "" {
-			return nil, errors.New("workdir is required for worktree isolation")
-		}
-		repoRoot, isGit := gitRepoTopLevel(ctx, resolvedWorkdir)
-		if !isGit {
-			return nil, fmt.Errorf("isolation %q requires workdir %q to be inside a git repository", state.TaskIsolationWorktree, resolvedWorkdir)
-		}
-		if headSHA, herr := runGit(ctx, repoRoot, nil, "rev-parse", "--verify", "HEAD"); herr != nil || headSHA == "" {
-			return nil, fmt.Errorf("git repository %q has no HEAD commit for worktree isolation: %w", repoRoot, herr)
-		}
-	}
-	forkContext, forkFrom := "", strings.ToLower(strings.TrimSpace(strings.TrimPrefix(req.ForkFrom, "@")))
-	if forkFrom != "" {
-		forkContext = h.buildRippleForkContext(r, forkFrom)
-	}
-	var briefMentions []string
-	if len(specs) > 1 && specs[0].groupName != "" {
-		briefMentions = []string{specs[0].groupName}
-	} else {
-		briefMentions = []string{specs[0].alias}
-	}
-	var mentionPrefix []string
-	for _, m := range briefMentions {
-		mentionPrefix = append(mentionPrefix, "@"+m)
-	}
-	publicBody := strings.Join(mentionPrefix, " ") + " " + brief
-	if len(req.Tasks) > 0 {
-		var lines []string
-		if lines = append(lines, strings.Join(mentionPrefix, " ")); brief != "" {
-			lines = append(lines, brief)
-		}
-		for _, sp := range specs {
-			lines = append(lines, fmt.Sprintf("- **@%s**: %s", sp.alias, firstLineSummary(sp.brief, 160)))
-		}
-		publicBody = strings.Join(lines, "\n")
-	}
-	briefPost, err := h.store.AppendRipplePost(state.RipplePost{RippleID: r.ID, BotID: r.BotID, AuthorKind: state.RippleAuthorCoordinator, AuthorID: "coordinator", AuthorAlias: "coordinator", Mentions: briefMentions, Kind: state.RipplePostKindBrief, Body: publicBody})
+	spawned, err := h.spawnPlannedRippleMembers(ctx, r, planned, briefGroups)
 	if err != nil {
 		return nil, err
-	}
-	h.broadcast(Event{Type: "ripple_post", BotID: r.BotID, Payload: briefPost})
-	includeDirty := false
-	if req.IncludeDirty != nil {
-		includeDirty = *req.IncludeDirty
-	}
-	spawned := make([]state.BotTask, 0, len(specs))
-	for _, sp := range specs {
-		workerPrompt, memberBranch := formatRippleMemberInitialPrompt(r, sp.alias, role, sp.brief, forkContext), ""
-		if len(specs) == 1 {
-			memberBranch = strings.TrimSpace(req.Branch)
-		}
-		task, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: r.BotID, Kind: state.TaskKindWorker, Title: "@" + sp.alias, Prompt: workerPrompt, DeviceID: deviceID, WorkspaceID: workspaceID, ProjectID: projectID, FromRef: req.FromRef, Branch: memberBranch, Isolation: isolation, IncludeDirty: includeDirty, SetupCmd: setupCmd, RippleID: r.ID, Alias: sp.alias, Role: role, GroupName: sp.groupName, LastReadSeq: briefPost.Seq, ForkedFrom: forkFrom, Harness: req.Harness, Model: req.Model, PermissionMode: req.PermissionMode, Workdir: workdir, Delivery: state.TaskDeliverySilent, TimeoutSec: req.TimeoutSec})
-		if err != nil {
-			for _, prev := range spawned {
-				_, _ = h.cancelTask(prev.ID, true)
-				h.waitTaskRunStopped(prev.ID, 5*time.Second)
-				if prev.WorktreePath != "" || prev.WorktreeBranch != "" {
-					_, _ = h.RollbackTask(ctx, prev.ID, true)
-				} else if prev.BaseRef != "" || prev.CheckpointRef != "" {
-					cleanCtx, cleanCancel := detachedGitContext(ctx, taskCleanupTimeout)
-					if mainRepo := h.resolveCurrentTaskMainRepo(cleanCtx, prev, []string{r.RepoRoot, r.Workdir}); mainRepo != "" {
-						unlockRepo := h.lockRepos(mainRepo)
-						deleteTaskRefs(cleanCtx, mainRepo, prev)
-						unlockRepo()
-					}
-					cleanCancel()
-					_ = h.store.UpdateBotTaskWorktree(prev.ID, "", "", "", "")
-				}
-			}
-			h.broadcastRippleUpdated(r.ID)
-			return nil, err
-		}
-		spawned = append(spawned, *task)
 	}
 	h.broadcastRippleUpdated(r.ID)
 	return spawned, nil
 }
+
+type rippleMemberPromptContext struct {
+	projectID          string
+	deviceID           string
+	workdir            string
+	targetBranch       string
+	targetWorktreePath string
+	dependsOnAliases   []string
+}
+
 func formatRippleMemberInitialPrompt(r state.Ripple, alias, role, brief, forkContext string) string {
+	return formatRippleMemberInitialPromptWithContext(r, alias, role, brief, forkContext, rippleMemberPromptContext{
+		projectID:          r.ProjectID,
+		deviceID:           r.DeviceID,
+		workdir:            r.Workdir,
+		targetBranch:       r.TargetBranch,
+		targetWorktreePath: r.TargetWorktreePath,
+	})
+}
+
+func formatRippleMemberInitialPromptWithContext(r state.Ripple, alias, role, brief, forkContext string, mc rippleMemberPromptContext) string {
 	var b strings.Builder
-	b.Grow(1024 + len(r.Title) + len(r.ID)*3 + len(r.Goal) + len(r.ProjectID) + len(r.DeviceID) + len(r.Workdir) + len(r.TargetBranch)*2 + len(r.TargetWorktreePath)*2 + len(forkContext) + len(alias) + len(role) + len(brief))
+	b.Grow(1024 + len(r.Title) + len(r.ID)*3 + len(r.Goal) + len(mc.projectID) + len(mc.deviceID) + len(mc.workdir) + len(mc.targetBranch)*2 + len(mc.targetWorktreePath)*2 + len(forkContext) + len(alias) + len(role) + len(brief))
 	b.WriteString("[Ripple Member Session]\nRipple: ")
 	b.WriteString(r.Title)
 	b.WriteString(" (id=")
 	b.WriteString(r.ID)
 	b.WriteString(")\nOverall goal: ")
 	b.WriteString(r.Goal)
-	if strings.TrimSpace(r.ProjectID) != "" {
+	if strings.TrimSpace(mc.projectID) != "" {
 		b.WriteString("\nProject ID: ")
-		b.WriteString(r.ProjectID)
+		b.WriteString(mc.projectID)
 	}
-	if strings.TrimSpace(r.DeviceID) != "" && r.DeviceID != "local" {
+	if strings.TrimSpace(mc.deviceID) != "" && mc.deviceID != "local" {
 		b.WriteString("\nExecution device: ")
-		b.WriteString(r.DeviceID)
+		b.WriteString(mc.deviceID)
 	}
-	if strings.TrimSpace(r.Workdir) != "" {
+	if strings.TrimSpace(mc.workdir) != "" {
 		b.WriteString("\nProject workdir: ")
-		b.WriteString(r.Workdir)
+		b.WriteString(mc.workdir)
 	}
-	if strings.TrimSpace(r.TargetBranch) != "" {
+	if strings.TrimSpace(mc.targetBranch) != "" {
 		b.WriteString("\nTarget integration branch: ")
-		b.WriteString(r.TargetBranch)
-		if strings.TrimSpace(r.TargetWorktreePath) != "" {
+		b.WriteString(mc.targetBranch)
+		if strings.TrimSpace(mc.targetWorktreePath) != "" {
 			b.WriteString(" (integration worktree: ")
-			b.WriteString(r.TargetWorktreePath)
+			b.WriteString(mc.targetWorktreePath)
 			b.WriteByte(')')
 		}
+	}
+	if len(mc.dependsOnAliases) > 0 {
+		tags := make([]string, 0, len(mc.dependsOnAliases))
+		for _, dep := range mc.dependsOnAliases {
+			tags = append(tags, "@"+dep)
+		}
+		b.WriteString("\nDepends on: ")
+		b.WriteString(strings.Join(tags, ", "))
 	}
 	b.WriteString("\n\nExecution rules:\n- Focus strictly on your assigned slice/files; respect other members' ownership.\n- Run relevant local checks or tests for your changes before finishing.\n- On blockers, missing credentials, or decisions needing user input, use interactive primitives (`request_secret`, `request_takeover`, `send_card`) or escalate to `@coordinator`.\n- End with a concise, evidence-backed summary (changed files, verification commands/results, any risks or blockers). Your final output is automatically recorded and reported to @coordinator. If a wake-up requires no action or reply, output ONLY `NO_REPLY` to finish silently without posting.\n- Use `pebble ripple post --id ")
 	b.WriteString(r.ID)
@@ -1119,11 +1689,11 @@ func formatRippleMemberInitialPrompt(r state.Ripple, alias, role, brief, forkCon
 		b.WriteString(" --alias <worker>`, locate each worker's isolated `worktreePath` via `pebble ripple status --id ")
 		b.WriteString(r.ID)
 		b.WriteString("`, and run build/test checks inside that `worktreePath`.")
-		if strings.TrimSpace(r.TargetBranch) != "" && strings.TrimSpace(r.TargetWorktreePath) != "" {
+		if strings.TrimSpace(mc.targetBranch) != "" && strings.TrimSpace(mc.targetWorktreePath) != "" {
 			b.WriteString(" If reviewing landed changes on `")
-			b.WriteString(r.TargetBranch)
+			b.WriteString(mc.targetBranch)
 			b.WriteString("`, inspect and test inside `")
-			b.WriteString(r.TargetWorktreePath)
+			b.WriteString(mc.targetWorktreePath)
 			b.WriteString("`.")
 		}
 		b.WriteString(" Report concrete pass/fail findings and risks clearly for @coordinator.")
@@ -1131,6 +1701,59 @@ func formatRippleMemberInitialPrompt(r state.Ripple, alias, role, brief, forkCon
 	b.WriteString("\n\nAssigned brief:\n")
 	b.WriteString(brief)
 	return b.String()
+}
+
+func (h *Hub) buildRippleUpstreamDepsContext(rippleID string, depIDs []string) string {
+	if h == nil || h.store == nil || len(depIDs) == 0 {
+		return ""
+	}
+	const maxPerDepRunes = 1200
+	const maxTotalRunes = 4800
+	var lines []string
+	lines = append(lines, "[Upstream Dependencies Completed]")
+	usedRunes := 0
+	for _, depID := range depIDs {
+		dep, ok, err := h.store.GetBotTask(depID)
+		if err != nil || !ok {
+			continue
+		}
+		label := dep.ID
+		if strings.TrimSpace(dep.Alias) != "" {
+			label = "@" + strings.TrimSpace(dep.Alias)
+		}
+		var meta []string
+		meta = append(meta, "status="+dep.Status)
+		if strings.TrimSpace(dep.Workdir) != "" {
+			meta = append(meta, "workdir="+dep.Workdir)
+		}
+		if strings.TrimSpace(dep.WorktreePath) != "" {
+			meta = append(meta, "worktreePath="+dep.WorktreePath)
+		}
+		if strings.TrimSpace(dep.WorktreeBranch) != "" {
+			meta = append(meta, "branch="+dep.WorktreeBranch)
+		}
+		if strings.TrimSpace(dep.TargetBranch) != "" {
+			meta = append(meta, "targetBranch="+dep.TargetBranch)
+		}
+		entry := fmt.Sprintf("- %s (%s)", label, strings.Join(meta, ", "))
+		if out := strings.TrimSpace(dep.Output); out != "" {
+			remaining := maxTotalRunes - usedRunes
+			if remaining > 0 {
+				capRunes := min(maxPerDepRunes, remaining)
+				excerpt := truncateRunes(out, capRunes)
+				usedRunes += len([]rune(excerpt))
+				entry += "\n  Summary: " + excerpt
+			}
+		}
+		lines = append(lines, entry)
+	}
+	if len(lines) <= 1 {
+		return ""
+	}
+	if strings.TrimSpace(rippleID) != "" {
+		lines = append(lines, fmt.Sprintf("Inspect full board posts via `pebble ripple read --id %s` or worker diffs via `pebble ripple diff --id %s --alias <alias>`.", rippleID, rippleID))
+	}
+	return strings.Join(lines, "\n")
 }
 func (h *Hub) buildRippleForkContext(r state.Ripple, source string) string {
 	if source == "coordinator" {
@@ -1905,6 +2528,7 @@ func (h *Hub) completeRippleMemberAfterWorktreeRemoval(taskID, rippleID string) 
 		_, _ = h.store.AppendBotTaskEvent(completed.ID, completed.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusCompleted})
 		h.hydrateTaskLiveState(completed)
 		h.broadcast(Event{Type: "task_completed", BotID: completed.BotID, Payload: *completed})
+		h.notifyTaskWaiters(completed.ID)
 		if strings.TrimSpace(rippleID) != "" {
 			h.broadcastRippleUpdated(rippleID)
 		}
@@ -2016,7 +2640,12 @@ func (h *Hub) RetireRippleMember(ctx context.Context, rippleID, alias string, fo
 	if !state.IsTaskTerminalStatus(member.Status) {
 		h.tasksMu.Lock()
 		if cur, found, gerr := h.store.GetBotTask(member.ID); gerr == nil && found && !state.IsTaskTerminalStatus(cur.Status) {
-			if cur.Status = state.TaskStatusCompleted; cur.FinishedAt == "" {
+			if cur.Status == state.TaskStatusPausedQuota {
+				cur.Status = state.TaskStatusCancelled
+			} else {
+				cur.Status = state.TaskStatusCompleted
+			}
+			if cur.FinishedAt == "" {
 				cur.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 			}
 			_ = h.store.UpdateBotTask(cur)
@@ -2026,6 +2655,7 @@ func (h *Hub) RetireRippleMember(ctx context.Context, rippleID, alias string, fo
 		_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, member.ID)
 		_, _ = h.store.AppendBotTaskEvent(member.ID, member.BotID, state.TaskEventStatus, map[string]any{"status": member.Status})
 		h.broadcast(Event{Type: "task_completed", BotID: member.BotID, Payload: member})
+		h.notifyTaskWaiters(member.ID)
 	} else {
 		_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, member.ID)
 	}
@@ -2052,12 +2682,23 @@ func (h *Hub) buildRippleCoordinatorMemberSummary(r state.Ripple) string {
 	if h == nil || h.store == nil || strings.TrimSpace(r.ID) == "" {
 		return ""
 	}
-	members, err := h.store.ListRippleMembers(r.ID)
-	if err != nil || len(members) == 0 {
+	hydrated := h.hydrateRipple(r, true)
+	members := hydrated.Members
+	if len(members) == 0 {
 		return ""
 	}
 	var completedCount, runningCount, blockedCount, failedCount int
-	fileOwners := make(map[string][]string)
+	type overlapKey struct {
+		repoKey string
+		path    string
+	}
+	fileOwners := make(map[overlapKey][]string)
+	repoKeys := make(map[string]bool)
+	for _, m := range members {
+		rk := normalizeRippleDeviceID(m.DeviceID) + ":" + evalCleanPath(m.Workdir)
+		repoKeys[rk] = true
+	}
+	multiRepo := len(repoKeys) > 1
 	var memberLines []string
 	diffCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -2076,17 +2717,31 @@ func (h *Hub) buildRippleCoordinatorMemberSummary(r state.Ripple) string {
 		alias = cmp.Or(alias, m.ID)
 		role := strings.TrimSpace(m.Role)
 		role = cmp.Or(role, state.TaskRoleWorker)
-		line := fmt.Sprintf("- @%s (%s · %s)", alias, role, m.Status)
+		statusDesc := m.Status
+		if len(m.WaitingOnDeps) > 0 {
+			tags := make([]string, 0, len(m.WaitingOnDeps))
+			for _, d := range m.WaitingOnDeps {
+				tags = append(tags, "@"+d)
+			}
+			statusDesc += " · waiting_deps: " + strings.Join(tags, ", ")
+		}
+		line := fmt.Sprintf("- @%s (%s · %s)", alias, role, statusDesc)
+		if tb := strings.TrimSpace(m.TargetBranch); tb != "" && tb != strings.TrimSpace(r.TargetBranch) {
+			line += fmt.Sprintf(" [target:%s]", tb)
+		}
 		if m.Isolation == state.TaskIsolationWorktree && (strings.TrimSpace(m.WorktreePath) != "" || strings.TrimSpace(m.CheckpointRef) != "") && m.Status != state.TaskStatusCancelled && m.Status != state.TaskStatusFailed {
 			if diff, derr := h.GetTaskDiff(diffCtx, m.ID); derr == nil && diff != nil && len(diff.Files) > 0 {
 				const maxFilesShown = 8
 				paths := make([]string, 0, len(diff.Files))
+				rk := normalizeRippleDeviceID(m.DeviceID) + ":" + evalCleanPath(m.Workdir)
 				for _, f := range diff.Files {
 					fp := strings.TrimSpace(f.Path)
 					if fp == "" {
 						continue
 					}
-					paths, fileOwners[fp] = append(paths, fp), append(fileOwners[fp], "@"+alias)
+					paths = append(paths, fp)
+					ok := overlapKey{repoKey: rk, path: fp}
+					fileOwners[ok] = append(fileOwners[ok], "@"+alias)
 				}
 				if len(paths) > 0 {
 					shown, extra := paths, 0
@@ -2104,9 +2759,15 @@ func (h *Hub) buildRippleCoordinatorMemberSummary(r state.Ripple) string {
 		memberLines = append(memberLines, line)
 	}
 	var overlaps []string
-	for fp, owners := range fileOwners {
+	for k, owners := range fileOwners {
 		if len(owners) > 1 {
-			overlaps = append(overlaps, fmt.Sprintf("%s (%s)", fp, strings.Join(owners, ", ")))
+			label := k.path
+			if multiRepo && k.repoKey != "" {
+				if idx := strings.IndexByte(k.repoKey, ':'); idx >= 0 && idx+1 < len(k.repoKey) {
+					label = filepath.Base(k.repoKey[idx+1:]) + "/" + k.path
+				}
+			}
+			overlaps = append(overlaps, fmt.Sprintf("%s (%s)", label, strings.Join(owners, ", ")))
 		}
 	}
 	header := fmt.Sprintf("[Ripple Progress: %d/%d completed, %d active, %d blocked, %d failed/cancelled]", completedCount, len(members), runningCount, blockedCount, failedCount)

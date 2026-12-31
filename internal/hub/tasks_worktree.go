@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -1150,7 +1152,16 @@ func (h *Hub) RollbackTask(ctx context.Context, taskID string, removeWorktree bo
 	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
 	return res, nil
 }
+func rippleTargetWorktreeSuffix(repoRoot, targetBranch string) string {
+	sum := sha256.Sum256([]byte(evalCleanPath(repoRoot) + "\x00" + strings.TrimSpace(targetBranch)))
+	return hex.EncodeToString(sum[:4])
+}
+
 func (h *Hub) EnsureRippleTargetWorktree(ctx context.Context, repoRoot, rippleID, targetBranch string) (wtPath string, createdBranch bool, err error) {
+	return h.EnsureRippleTargetWorktreeForRepo(ctx, repoRoot, rippleID, targetBranch, "")
+}
+
+func (h *Hub) EnsureRippleTargetWorktreeForRepo(ctx context.Context, repoRoot, rippleID, targetBranch, dirSuffix string) (wtPath string, createdBranch bool, err error) {
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	rippleID, targetBranch = strings.TrimSpace(rippleID), strings.TrimSpace(targetBranch)
 	if rippleID == "" {
@@ -1172,7 +1183,11 @@ func (h *Hub) EnsureRippleTargetWorktree(ctx context.Context, repoRoot, rippleID
 	if err := os.MkdirAll(wtRoot, 0o755); err != nil {
 		return "", false, err
 	}
-	wtPath = filepath.Join(wtRoot, "ripple-"+sanitizeTaskPathSegment(rippleID))
+	dirName := "ripple-" + sanitizeTaskPathSegment(rippleID)
+	if suffix := sanitizeTaskPathSegment(strings.TrimSpace(dirSuffix)); strings.TrimSpace(dirSuffix) != "" && suffix != "" {
+		dirName += "-" + suffix
+	}
+	wtPath = filepath.Join(wtRoot, dirName)
 	wantWT, wantBranchRef := evalCleanPath(wtPath), "refs/heads/"+targetBranch
 	porcelain, err := runGit(ctx, mainRepo, nil, "worktree", "list", "--porcelain")
 	if err != nil {
@@ -1299,10 +1314,65 @@ func defaultLandCommitMessage(task state.BotTask, ripple *state.Ripple) string {
 func (h *Hub) LandTask(ctx context.Context, taskID string, removeWorktree bool) (*TaskLandResult, error) {
 	return h.LandTaskWithOptions(ctx, taskID, TaskLandOptions{RemoveWorktree: removeWorktree})
 }
+func normalizeRippleDeviceID(deviceID string) string {
+	d := strings.TrimSpace(deviceID)
+	if d == "" || strings.EqualFold(d, "local") {
+		return "local"
+	}
+	return d
+}
+
+func (h *Hub) isSameRippleTargetRepo(ctx context.Context, task state.BotTask, r state.Ripple) bool {
+	taskDev := normalizeRippleDeviceID(task.DeviceID)
+	rippleDev := normalizeRippleDeviceID(r.DeviceID)
+	if taskDev != rippleDev {
+		return false
+	}
+	if isRemoteAgentTask(task.Kind, taskDev) {
+		rRoot := strings.TrimSpace(r.RepoRoot)
+		if rRoot == "" {
+			rRoot = strings.TrimSpace(r.Workdir)
+		}
+		tDir := strings.TrimSpace(task.Workdir)
+		if rRoot != "" && tDir != "" {
+			return filepath.Clean(rRoot) == filepath.Clean(tDir)
+		}
+		if strings.TrimSpace(r.WorkspaceID) != "" && strings.TrimSpace(task.WorkspaceID) != "" {
+			return strings.TrimSpace(r.WorkspaceID) == strings.TrimSpace(task.WorkspaceID)
+		}
+		if strings.TrimSpace(r.ProjectID) != "" && strings.TrimSpace(task.ProjectID) != "" {
+			return strings.TrimSpace(r.ProjectID) == strings.TrimSpace(task.ProjectID)
+		}
+		return false
+	}
+	var rippleMain string
+	if strings.TrimSpace(r.TargetWorktreePath) != "" {
+		rippleMain, _ = gitMainRepoRoot(ctx, r.TargetWorktreePath)
+	}
+	if rippleMain == "" && strings.TrimSpace(r.RepoRoot) != "" {
+		rippleMain, _ = gitMainRepoRoot(ctx, r.RepoRoot)
+	}
+	if rippleMain == "" && strings.TrimSpace(r.Workdir) != "" {
+		rippleMain, _ = gitMainRepoRoot(ctx, r.Workdir)
+	}
+	var taskMain string
+	if strings.TrimSpace(task.Workdir) != "" {
+		taskMain, _ = gitMainRepoRoot(ctx, task.Workdir)
+	}
+	if taskMain == "" && strings.TrimSpace(task.WorktreePath) != "" {
+		taskMain, _ = gitMainRepoRoot(ctx, task.WorktreePath)
+	}
+	if rippleMain == "" || taskMain == "" {
+		return false
+	}
+	return evalCleanPath(rippleMain) == evalCleanPath(taskMain)
+}
+
 func (h *Hub) LandTaskWithOptions(ctx context.Context, taskID string, opts TaskLandOptions) (*TaskLandResult, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
 	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
 	task, ok, err := h.store.GetBotTask(strings.TrimSpace(taskID))
 	if err != nil {
 		return nil, err
@@ -1312,16 +1382,65 @@ func (h *Hub) LandTaskWithOptions(ctx context.Context, taskID string, opts TaskL
 	}
 	var targetDir, commitMsg string
 	commitMsg = strings.TrimSpace(opts.CommitMessage)
-	landToMain := opts.LandToMain
+	landToMain := opts.LandToMain || task.LandToMain
+	var cleanupEphemeralTarget func()
 	if strings.TrimSpace(task.RippleID) != "" {
 		if r, rOk, rErr := h.store.GetRipple(task.RippleID); rErr == nil && rOk {
-			if strings.TrimSpace(r.TargetBranch) != "" && strings.TrimSpace(r.TargetWorktreePath) != "" {
-				targetDir = strings.TrimSpace(r.TargetWorktreePath)
-				zzIf(commitMsg == "", func() { commitMsg = defaultLandCommitMessage(task, &r) })
-			} else {
+			zzIf(commitMsg == "", func() { commitMsg = defaultLandCommitMessage(task, &r) })
+			effTargetBranch := ""
+			if !landToMain {
+				effTargetBranch = strings.TrimSpace(task.TargetBranch)
+				if effTargetBranch == "" && !r.LandToMain {
+					effTargetBranch = strings.TrimSpace(r.TargetBranch)
+				}
+			}
+			if effTargetBranch == "" {
 				landToMain = true
+			} else if strings.TrimSpace(r.TargetWorktreePath) != "" && strings.TrimSpace(r.TargetBranch) == effTargetBranch && h.isSameRippleTargetRepo(ctx, task, r) {
+				targetDir = strings.TrimSpace(r.TargetWorktreePath)
+			} else if task.Isolation == state.TaskIsolationWorktree && strings.TrimSpace(task.WorktreePath) != "" {
+				if isRemoteAgentTask(task.Kind, task.DeviceID) {
+					suffix := rippleTargetWorktreeSuffix(firstNonEmpty(task.Workdir, task.WorkspaceID, task.ID), effTargetBranch)
+					ensured, wtErr := h.ensureRemoteRippleTargetWorktree(ctx, task.DeviceID, task.WorkspaceID, task.Workdir, h.effectiveTaskPermissionMode(task), r.ID+"-"+suffix, effTargetBranch, r.Title, false, "")
+					if wtErr != nil {
+						return nil, wtErr
+					}
+					if ensured != nil && strings.TrimSpace(ensured.TargetWorktreePath) != "" {
+						targetDir = strings.TrimSpace(ensured.TargetWorktreePath)
+						repoHint := firstNonEmpty(ensured.RepoRoot, task.Workdir)
+						cleanupEphemeralTarget = func() {
+							_ = h.cleanupRemoteRippleTargetWorktree(ctx, task.DeviceID, task.WorkspaceID, repoHint, targetDir, effTargetBranch, false)
+						}
+					}
+				} else {
+					var memberRepo string
+					if strings.TrimSpace(task.Workdir) != "" {
+						memberRepo, _ = gitMainRepoRoot(ctx, task.Workdir)
+					}
+					if memberRepo == "" && strings.TrimSpace(task.WorktreePath) != "" {
+						memberRepo, _ = gitMainRepoRoot(ctx, task.WorktreePath)
+					}
+					if memberRepo == "" {
+						return nil, fmt.Errorf("member workdir %q is not a git repository", task.Workdir)
+					}
+					suffix := rippleTargetWorktreeSuffix(memberRepo, effTargetBranch)
+					releaseInFlight := h.acquireInFlightManagedDir("ripple-" + sanitizeTaskPathSegment(r.ID) + "-" + suffix)
+					wtPath, _, wtErr := h.EnsureRippleTargetWorktreeForRepo(ctx, memberRepo, r.ID, effTargetBranch, suffix)
+					if wtErr != nil {
+						releaseInFlight()
+						return nil, wtErr
+					}
+					targetDir = wtPath
+					cleanupEphemeralTarget = func() {
+						defer releaseInFlight()
+						_ = h.CleanupRippleTargetWorktreeForDevice(ctx, "local", "", memberRepo, wtPath, effTargetBranch, false)
+					}
+				}
 			}
 		}
+	}
+	if cleanupEphemeralTarget != nil {
+		defer cleanupEphemeralTarget()
 	}
 	zzIf(commitMsg == "", func() { commitMsg = defaultLandCommitMessage(task, nil) })
 	return h.landTaskToTargetOpts(ctx, taskID, opts.RemoveWorktree, targetDir, commitMsg, landToMain)

@@ -3,6 +3,7 @@ package cli
 import (
 	"bot-hub/internal/pebbleapi"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -21,6 +22,7 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		fs := newSubFlagSet("ripple start", stderr, &co)
 		botID, title, goal, goalFile, workdir, device, projectID, workspaceID := fs.String("bot", "", "target bot ID (defaults to current bot)"), fs.String("title", "", "optional Ripple title"), fs.String("goal", "", "Ripple goal description"), fs.String("goal-file", "", "path to file containing goal"), fs.String("workdir", "", "project working directory for this Ripple"), fs.String("device", "", "optional target device ID (default local, or inherited from bot project focus)"), fs.String("project", "", "optional synced project ID"), fs.String("workspace-id", "", "optional workspace ID on the target device")
 		targetBranch, landToMain, setupCmd, maxTurns, stallSec, noStage := fs.String("target-branch", "", "integration git branch for landing member worktrees (auto-generated as pebble/<slug>-<id> on git repos unless --land-to-main is set)"), fs.Bool("land-to-main", false, "land verified worker edits onto the main checkout instead of auto-creating an integration branch"), fs.String("setup-cmd", "", "optional shell command to bootstrap fresh member worktrees"), fs.Int("max-turns", 0, "optional max turns budget across members"), fs.Int("stall-sec", 0, "optional idle watchdog threshold in seconds"), fs.Bool("no-stage", false, "do not submit a Stage jump card")
+		membersJSON, membersFile := fs.String("members-json", "", "optional JSON array of member specs to spawn immediately with the Ripple"), fs.String("members-file", "", "path to JSON file containing member specs array")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -35,8 +37,18 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		if !hasGoal && strings.TrimSpace(*title) == "" {
 			return errors.New("--goal (or --title) is required")
 		}
+		var members []pebbleapi.RippleAddMembersRequest
+		mText, hasMembers, err := readTextInput(*membersJSON, *membersFile, cwd, *membersJSON != "", *membersFile != "", "members")
+		if err != nil {
+			return err
+		}
+		if hasMembers {
+			if err := json.Unmarshal([]byte(mText), &members); err != nil {
+				return fmt.Errorf("invalid --members-json/--members-file: %w", err)
+			}
+		}
 		openStage, c := !*noStage, resolveClient(co, cwd)
-		body, err := c.CreateRipple(ctx, pebbleapi.RippleCreateRequest{BotID: *botID, Title: *title, Goal: gText, Workdir: *workdir, DeviceID: *device, ProjectID: *projectID, WorkspaceID: *workspaceID, TargetBranch: *targetBranch, LandToMain: *landToMain, SetupCmd: *setupCmd, MaxTurns: *maxTurns, StallTimeoutSec: *stallSec, OpenStage: &openStage})
+		body, err := c.CreateRipple(ctx, pebbleapi.RippleCreateRequest{BotID: *botID, Title: *title, Goal: gText, Workdir: *workdir, DeviceID: *device, ProjectID: *projectID, WorkspaceID: *workspaceID, TargetBranch: *targetBranch, LandToMain: *landToMain, SetupCmd: *setupCmd, MaxTurns: *maxTurns, StallTimeoutSec: *stallSec, OpenStage: &openStage, Members: members})
 		if err != nil {
 			return err
 		}
@@ -71,7 +83,9 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		id, alias, role, brief, briefFile, count := fs.String("id", "", "ripple ID (defaults to PEBBLE_RIPPLE_ID)"), fs.String("alias", "", "member alias (lowercase, e.g. parser, verifier)"), fs.String("role", "", "member role (worker|verifier|reviewer)"), fs.String("brief", "", "public assignment brief"), fs.String("brief-file", "", "path to file containing brief"), fs.Int("count", 1, "spawn N homogeneous copies (<alias>-1..<alias>-N)")
 		var slices multiStringFlag
 		fs.Var(&slices, "slice", "per-member slice task (repeatable; spawns <alias>-1..<alias>-K)")
-		harnessName, model, isolation, includeDirtyFlag, noDirty, branch, workdir, setupCmd := fs.String("harness", "", "optional harness override"), fs.String("model", "", "optional model override"), fs.String("isolation", "", "workspace isolation (current|worktree|temp_dir; workers default to worktree on git repos)"), fs.Bool("include-dirty", false, "copy uncommitted main workspace changes into worker worktree (default false: starts from clean HEAD)"), fs.Bool("no-dirty", false, "do not copy uncommitted main workspace changes into worktree (default behavior)"), fs.String("branch", "", "optional custom Git branch name for a single worker worktree"), fs.String("workdir", "", "optional working directory"), fs.String("setup-cmd", "", "optional shell command to bootstrap fresh worktrees")
+		var dependsOn multiStringFlag
+		fs.Var(&dependsOn, "depends-on", "upstream same-Ripple member alias(es) to wait for before running (repeatable or comma-separated)")
+		harnessName, model, isolation, includeDirtyFlag, noDirty, branch, targetBranch, landToMainFlag, workdir, setupCmd := fs.String("harness", "", "optional harness override"), fs.String("model", "", "optional model override"), fs.String("isolation", "", "workspace isolation (current|worktree|temp_dir; workers default to worktree on git repos)"), fs.Bool("include-dirty", false, "copy uncommitted main workspace changes into worker worktree (default false: starts from clean HEAD)"), fs.Bool("no-dirty", false, "do not copy uncommitted main workspace changes into worktree (default behavior)"), fs.String("branch", "", "optional custom Git branch name for a single worker worktree"), fs.String("target-branch", "", "optional per-member integration branch override for cross-repo landing"), fs.Bool("land-to-main", false, "land this member onto its repository main checkout"), fs.String("workdir", "", "optional working directory"), fs.String("setup-cmd", "", "optional shell command to bootstrap fresh worktrees")
 		device, workspaceID, projectID, fromRef, permMode, forkFrom, timeout := fs.String("device", "", "optional target device ID (default local)"), fs.String("workspace-id", "", "optional remote workspace ID"), fs.String("project", "", "optional synced project ID"), fs.String("from-ref", "", "optional starting Git ref for worktree handoff (e.g. refs/nodes/<node>/heads/<branch>)"), fs.String("permission-mode", "", "optional permission mode (auto|ask|plan)"), fs.String("fork-from", "", "optional source member alias or 'coordinator' to fork context from"), fs.Int("timeout", 0, "optional per-turn timeout in seconds")
 		if err := fs.Parse(rest); err != nil {
 			return err
@@ -96,8 +110,15 @@ func runRippleCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 				}
 			})
 		}
+		var landToMain *bool
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "land-to-main" {
+				v := *landToMainFlag
+				landToMain = &v
+			}
+		})
 		c := resolveClient(co, cwd)
-		body, err := c.AddRippleMembers(ctx, pebbleapi.RippleAddMembersRequest{RippleID: *id, Alias: *alias, Role: *role, Brief: bText, Count: *count, Tasks: slices, Harness: *harnessName, Model: *model, Isolation: *isolation, IncludeDirty: includeDirty, Workdir: *workdir, SetupCmd: *setupCmd, DeviceID: *device, WorkspaceID: *workspaceID, ProjectID: *projectID, FromRef: *fromRef, Branch: *branch, PermissionMode: *permMode, ForkFrom: *forkFrom, TimeoutSec: *timeout})
+		body, err := c.AddRippleMembers(ctx, pebbleapi.RippleAddMembersRequest{RippleID: *id, Alias: *alias, Role: *role, Brief: bText, Count: *count, Tasks: slices, DependsOn: dependsOn, Harness: *harnessName, Model: *model, Isolation: *isolation, IncludeDirty: includeDirty, Workdir: *workdir, SetupCmd: *setupCmd, DeviceID: *device, WorkspaceID: *workspaceID, ProjectID: *projectID, FromRef: *fromRef, Branch: *branch, TargetBranch: *targetBranch, LandToMain: landToMain, PermissionMode: *permMode, ForkFrom: *forkFrom, TimeoutSec: *timeout})
 		if err != nil {
 			return err
 		}

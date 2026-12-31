@@ -208,6 +208,9 @@ func (h *Hub) listWorktreesWithMeta(ctx context.Context, botID, repoRoot, status
 			if t.WorktreeBranch != "" {
 				knownTaskBranches[t.WorktreeBranch] = true
 			}
+			if tb := strings.TrimSpace(t.TargetBranch); tb != "" {
+				rippleTargetBranches[tb] = true
+			}
 			if t.WorktreePath == "" && t.WorktreeBranch != "" && t.BaseRef == "" && t.CheckpointRef == "" {
 				if rippleTargetBranches[t.WorktreeBranch] = true; t.Workdir != "" && !isRemoteTask {
 					addKnownRepo(t.Workdir)
@@ -1205,6 +1208,17 @@ func countBranchUnlandedCommitsStrict(ctx context.Context, mainRepo, branch, tas
 		baseSHA, _ = runGit(ctx, mainRepo, nil, "rev-parse", "--verify", strings.TrimSpace(fallbackBaseRef))
 	}
 	baseSHA = cmp.Or(baseSHA, "HEAD")
+	diffArgs := append(deterministicGitDiffArgs("--name-only", "-z", baseSHA, branch, "--", "."), pebbleGitExcludePathspecs()...)
+	if raw, _, derr := runGitRaw(ctx, mainRepo, nil, 0, diffArgs...); derr == nil {
+		seen := make(map[string]bool)
+		for _, tok := range bytes.Split(raw, []byte{0}) {
+			p := string(tok)
+			if p != "" && !isPebbleExcludedPath(p) {
+				seen[p] = true
+			}
+		}
+		return len(seen), nil
+	}
 	cntOut, err := runGit(ctx, mainRepo, nil, "rev-list", "--count", baseSHA+".."+branch)
 	if err != nil {
 		return 1, err
