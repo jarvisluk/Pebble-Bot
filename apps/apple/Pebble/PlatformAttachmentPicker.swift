@@ -1,6 +1,6 @@
 import Foundation; import ImageIO; import ObjectiveC; import SwiftUI; import UniformTypeIdentifiers
 #if canImport(UIKit)
-import PhotosUI; import UIKit
+import AVFoundation; import Observation; import Photos; import PhotosUI; import UIKit
 #elseif canImport(AppKit)
 import AppKit
 #endif
@@ -46,18 +46,24 @@ private var hubPickerCoordinatorAssocKey: UInt8 = 0
     private weak var activePicker: UIViewController?
     private var isPresentationInFlight = false
     private var pendingToken: UUID?
-    func clearIfActive(_ picker: UIViewController) { if activePicker === picker { activePicker = nil; isPresentationInFlight = false } }; func present(from sourceView: UIView?, makePicker: @escaping @MainActor () -> UIViewController, onError: @escaping @MainActor (String) -> Void) { if isPresentationInFlight { return }; if let current = activePicker, current.presentingViewController != nil || current.isBeingPresented { return }; let token = UUID(); pendingToken = token; DispatchQueue.main.async { [weak self] in guard let self, self.pendingToken == token else { return }; let picker = makePicker(); self.attemptPresent(token: token, sourceView: sourceView, picker: picker, waitAttempt: 0, onError: onError) } }
+    func clearIfActive(_ picker: UIViewController) { if activePicker === picker { activePicker = nil; isPresentationInFlight = false } }
+    func present(from sourceView: UIView?, makePicker: @escaping @MainActor () -> UIViewController, onError: @escaping @MainActor (String) -> Void) { if isPresentationInFlight { return }; if let current = activePicker, current.presentingViewController != nil || current.isBeingPresented { return }; let token = UUID(); pendingToken = token; DispatchQueue.main.async { [weak self] in guard let self, self.pendingToken == token else { return }; let picker = makePicker(); self.attemptPresent(token: token, sourceView: sourceView, picker: picker, waitAttempt: 0, onError: onError) } }
     private func resolveNormalWindow(from sourceView: UIView?) -> UIWindow? { if let win = sourceView?.window, win.windowLevel == .normal, !win.isHidden, win.rootViewController != nil { return win }; let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }; let activeScenes = scenes.filter { $0.activationState == .foregroundActive }; let orderedScenes = activeScenes.isEmpty ? scenes : activeScenes; let normalWindows = orderedScenes.flatMap(\.windows).filter { $0.windowLevel == .normal && !$0.isHidden && $0.rootViewController != nil }; return normalWindows.first(where: \.isKeyWindow) ?? normalWindows.first ?? orderedScenes.flatMap(\.windows).first(where: { !$0.isHidden && $0.rootViewController != nil }) }
     private func topPresenter(from sourceView: UIView?) -> UIViewController? { guard var top = resolveNormalWindow(from: sourceView)?.rootViewController else { return nil }; while let presented = top.presentedViewController, !presented.isBeingDismissed { top = presented }; return top }
     private func attemptPresent(token: UUID, sourceView: UIView?, picker: UIViewController, waitAttempt: Int, onError: @escaping @MainActor (String) -> Void) {
-        guard pendingToken == token else { return }; guard let top = topPresenter(from: sourceView) else { pendingToken = nil; onError(L.t("uploadFailed")); return }; if top is PHPickerViewController || top is UIDocumentPickerViewController { pendingToken = nil; return }; let child = top.presentedViewController; let coordinator = child?.transitionCoordinator ?? top.transitionCoordinator; let decision = HubPickerPresentationGate.decide(hasPresentedChild: child != nil, childIsBeingDismissed: child?.isBeingDismissed == true, hasTransitionCoordinator: coordinator != nil, presenterIsBeingDismissed: top.isBeingDismissed, attempt: waitAttempt)
+        guard pendingToken == token else { return }; guard let top = topPresenter(from: sourceView) else { pendingToken = nil; onError(L.t("uploadFailed")); return }; if top is PHPickerViewController || top is UIDocumentPickerViewController || top is UIImagePickerController { pendingToken = nil; return }; let child = top.presentedViewController; let coordinator = child?.transitionCoordinator ?? top.transitionCoordinator; let decision = HubPickerPresentationGate.decide(hasPresentedChild: child != nil, childIsBeingDismissed: child?.isBeingDismissed == true, hasTransitionCoordinator: coordinator != nil, presenterIsBeingDismissed: top.isBeingDismissed, attempt: waitAttempt)
         switch decision {
-        case .presentNow: pendingToken = nil; activePicker = picker; isPresentationInFlight = true; top.present(picker, animated: true) { [weak self, weak picker] in guard let self else { return }; if let picker, self.activePicker === picker { self.isPresentationInFlight = false } else if self.activePicker == nil { self.isPresentationInFlight = false } }; DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(4)) { [weak self, weak picker] in guard let self, let picker, self.activePicker === picker, self.isPresentationInFlight else { return }; if picker.presentingViewController == nil && picker.viewIfLoaded?.window == nil { self.activePicker = nil }; self.isPresentationInFlight = false }; case .waitForCoordinator: if let coordinator { coordinator.animate(alongsideTransition: nil) { [weak self] _ in DispatchQueue.main.async { self?.attemptPresent(token: token, sourceView: sourceView, picker: picker, waitAttempt: waitAttempt + 1, onError: onError) } } } else { DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(35)) { [weak self] in self?.attemptPresent(token: token, sourceView: sourceView, picker: picker, waitAttempt: waitAttempt + 1, onError: onError) } }; case .retryAfterDelay: DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(35)) { [weak self] in self?.attemptPresent(token: token, sourceView: sourceView, picker: picker, waitAttempt: waitAttempt + 1, onError: onError) }; case .fail: pendingToken = nil; onError(L.t("uploadFailed"))
+        case .presentNow: pendingToken = nil; activePicker = picker; isPresentationInFlight = true; top.present(picker, animated: true) { [weak self, weak picker] in guard let self else { return }; if let picker, self.activePicker === picker { self.isPresentationInFlight = false } else if self.activePicker == nil { self.isPresentationInFlight = false } }; DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(4)) { [weak self, weak picker] in guard let self, let picker, self.activePicker === picker, self.isPresentationInFlight else { return }; if picker.presentingViewController == nil && picker.viewIfLoaded?.window == nil { self.activePicker = nil }; self.isPresentationInFlight = false }
+        case .waitForCoordinator: if let coordinator { coordinator.animate(alongsideTransition: nil) { [weak self] _ in DispatchQueue.main.async { self?.attemptPresent(token: token, sourceView: sourceView, picker: picker, waitAttempt: waitAttempt + 1, onError: onError) } } } else { DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(35)) { [weak self] in self?.attemptPresent(token: token, sourceView: sourceView, picker: picker, waitAttempt: waitAttempt + 1, onError: onError) } }
+        case .retryAfterDelay: DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(35)) { [weak self] in self?.attemptPresent(token: token, sourceView: sourceView, picker: picker, waitAttempt: waitAttempt + 1, onError: onError) }
+        case .fail: pendingToken = nil; onError(L.t("uploadFailed"))
         }
     }
 }
 @MainActor private final class HubPhotoPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
-    private let onStarted: ([HubPickedPhotoPlaceholder]) -> Void; private let onItemReady: (String, HubPickedPhoto, PlatformImage?) -> Void; private let onItemFailed: (String, String) -> Void; private var completed = false; init(onStarted: @escaping ([HubPickedPhotoPlaceholder]) -> Void, onItemReady: @escaping (String, HubPickedPhoto, PlatformImage?) -> Void, onItemFailed: @escaping (String, String) -> Void) { self.onStarted = onStarted; self.onItemReady = onItemReady; self.onItemFailed = onItemFailed }; func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { completed = true; HubIOSPickerPresenter.shared.clearIfActive(presentationController.presentedViewController) }
+    private let onStarted: ([HubPickedPhotoPlaceholder]) -> Void; private let onItemReady: (String, HubPickedPhoto, PlatformImage?) -> Void; private let onItemFailed: (String, String) -> Void; private var completed = false
+    init(onStarted: @escaping ([HubPickedPhotoPlaceholder]) -> Void, onItemReady: @escaping (String, HubPickedPhoto, PlatformImage?) -> Void, onItemFailed: @escaping (String, String) -> Void) { self.onStarted = onStarted; self.onItemReady = onItemReady; self.onItemFailed = onItemFailed }
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { completed = true; HubIOSPickerPresenter.shared.clearIfActive(presentationController.presentedViewController) }
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         HubIOSPickerPresenter.shared.clearIfActive(picker); picker.dismiss(animated: true); guard !completed else { return }; completed = true; guard !results.isEmpty else { return }; let ts = Int(Date().timeIntervalSince1970); var workItems: [(placeholder: HubPickedPhotoPlaceholder, provider: NSItemProvider)] = []; workItems.reserveCapacity(results.count); for (idx, res) in results.enumerated() { let suggested = (res.itemProvider.suggestedName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let name = suggested.isEmpty ? "photo_\(ts)_\(idx).jpg" : suggested; let placeholder = HubPickedPhotoPlaceholder(localId: UUID().uuidString, filename: name); workItems.append((placeholder, res.itemProvider)) }; let placeholders = workItems.map(\.placeholder); onStarted(placeholders); let onItemReady = self.onItemReady; let onItemFailed = self.onItemFailed; let itemsToLoad = workItems; let maxConcurrent = 3
         Task.detached(priority: .userInitiated) { await withTaskGroup(of: Void.self) { group in var nextIndex = 0; let initial = min(maxConcurrent, itemsToLoad.count); while nextIndex < initial { let item = itemsToLoad[nextIndex]; nextIndex += 1; group.addTask { await Self.processSinglePhoto(placeholder: item.placeholder, provider: item.provider, onItemReady: onItemReady, onItemFailed: onItemFailed) } }; while await group.next() != nil { if nextIndex < itemsToLoad.count { let item = itemsToLoad[nextIndex]; nextIndex += 1; group.addTask { await Self.processSinglePhoto(placeholder: item.placeholder, provider: item.provider, onItemReady: onItemReady, onItemFailed: onItemFailed) } } } } }
@@ -66,46 +72,654 @@ private var hubPickerCoordinatorAssocKey: UInt8 = 0
     private static func loadPickedPhoto(from provider: NSItemProvider, fallbackName: String) async -> (photo: HubPickedPhoto, preview: PlatformImage?)? {
         let preferredTypes = [UTType.jpeg.identifier, UTType.png.identifier, UTType.gif.identifier, UTType.webP.identifier, UTType.heic.identifier, UTType.image.identifier]; for typeId in preferredTypes where provider.hasItemConformingToTypeIdentifier(typeId) { if let fileData = await loadFileData(from: provider, typeIdentifier: typeId) { let rawName = fileData.filename.isEmpty ? fallbackName : fileData.filename; let ext = (rawName as NSString).pathExtension; let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? UTType(typeId)?.preferredMIMEType ?? "image/jpeg"; let norm = hubNormalizeWebImageData(fileData.data, filename: rawName, mimeType: mime); let preview = hubDecodePreviewImageSync(from: norm.data, maxPixelSize: 160); return (HubPickedPhoto(data: norm.data, filename: norm.filename, mimeType: norm.mimeType), preview) } }; if provider.canLoadObject(ofClass: UIImage.self), let image = await loadUIImage(from: provider) { if let jpg = image.jpegData(compressionQuality: 0.86) { let preview = hubDecodePreviewImageSync(from: jpg, maxPixelSize: 160); return (HubPickedPhoto(data: jpg, filename: hubReplaceFilenameExtension(fallbackName, newExt: "jpg"), mimeType: "image/jpeg"), preview) }; if let png = image.pngData() { let preview = hubDecodePreviewImageSync(from: png, maxPixelSize: 160); return (HubPickedPhoto(data: png, filename: hubReplaceFilenameExtension(fallbackName, newExt: "png"), mimeType: "image/png"), preview) } }; return nil
     }
-    private static func loadFileData(from provider: NSItemProvider, typeIdentifier: String) async -> (data: Data, filename: String)? { await withCheckedContinuation { cont in provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in guard let url, let data = try? Data(contentsOf: url), !data.isEmpty else { cont.resume(returning: nil); return }; cont.resume(returning: (data, url.lastPathComponent)) } } }; private static func loadUIImage(from provider: NSItemProvider) async -> UIImage? { await withCheckedContinuation { cont in provider.loadObject(ofClass: UIImage.self) { obj, _ in cont.resume(returning: obj as? UIImage) } } }
+    private static func loadFileData(from provider: NSItemProvider, typeIdentifier: String) async -> (data: Data, filename: String)? { await withCheckedContinuation { cont in provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in guard let url, let data = try? Data(contentsOf: url), !data.isEmpty else { cont.resume(returning: nil); return }; cont.resume(returning: (data, url.lastPathComponent)) } } }
+    private static func loadUIImage(from provider: NSItemProvider) async -> UIImage? { await withCheckedContinuation { cont in provider.loadObject(ofClass: UIImage.self) { obj, _ in cont.resume(returning: obj as? UIImage) } } }
+}
+@MainActor private final class HubCameraPickerCoordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    private let onStarted: ([HubPickedPhotoPlaceholder]) -> Void
+    private let onItemReady: (String, HubPickedPhoto, PlatformImage?) -> Void
+    private let onItemFailed: (String, String) -> Void
+    private var completed = false
+    init(onStarted: @escaping ([HubPickedPhotoPlaceholder]) -> Void, onItemReady: @escaping (String, HubPickedPhoto, PlatformImage?) -> Void, onItemFailed: @escaping (String, String) -> Void) {
+        self.onStarted = onStarted; self.onItemReady = onItemReady; self.onItemFailed = onItemFailed
+    }
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        completed = true
+        HubIOSPickerPresenter.shared.clearIfActive(presentationController.presentedViewController)
+    }
+    func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+        completed = true
+        HubIOSPickerPresenter.shared.clearIfActive(picker)
+        picker.dismiss(animated: true)
+    }
+    func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+        HubIOSPickerPresenter.shared.clearIfActive(picker)
+        picker.dismiss(animated: true)
+        guard !completed else { return }
+        completed = true
+        guard let image = (info[.editedImage] as? UIImage) ?? (info[.originalImage] as? UIImage) else { return }
+        let ts = Int(Date().timeIntervalSince1970)
+        let base = "camera_\(ts)"
+        let localId = UUID().uuidString
+        let placeholder = HubPickedPhotoPlaceholder(localId: localId, filename: "\(base).jpg")
+        onStarted([placeholder])
+        let onItemReady = self.onItemReady
+        let onItemFailed = self.onItemFailed
+        Task.detached(priority: .userInitiated) {
+            if let norm = hubNormalizePasteboardImage(.image(image), filenameBase: base) {
+                let photo = HubPickedPhoto(data: norm.data, filename: norm.filename, mimeType: norm.mimeType)
+                await MainActor.run { onItemReady(localId, photo, norm.preview) }
+            } else {
+                await MainActor.run { onItemFailed(localId, L.t("uploadFailed")) }
+            }
+        }
+    }
 }
 @MainActor private final class HubDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
-    private let onPicked: ([URL]) -> Void; init(onPicked: @escaping ([URL]) -> Void) { self.onPicked = onPicked }; func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { HubIOSPickerPresenter.shared.clearIfActive(controller); if !urls.isEmpty { onPicked(urls) } }; func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { HubIOSPickerPresenter.shared.clearIfActive(controller) }; func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { HubIOSPickerPresenter.shared.clearIfActive(presentationController.presentedViewController) }
+    private let onPicked: ([URL]) -> Void
+    init(onPicked: @escaping ([URL]) -> Void) { self.onPicked = onPicked }
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { HubIOSPickerPresenter.shared.clearIfActive(controller); if !urls.isEmpty { onPicked(urls) } }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { HubIOSPickerPresenter.shared.clearIfActive(controller) }
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { HubIOSPickerPresenter.shared.clearIfActive(presentationController.presentedViewController) }
 }
-private final class HubAttachmentUIButton: UIButton {
-    var photoLibraryLabel: String = ""; var chooseFileLabel: String = ""; var pasteClipboardLabel: String = ""; var wakeupLabel: String = ""; var highlightFillColor: UIColor = .clear
-    var lastForegroundColor: UIColor?; var lastDynamicTypeSize: DynamicTypeSize?; var onPickPhotos: ((HubPickerAnchor) -> Void)?; var onPickFiles: ((HubPickerAnchor) -> Void)?; var onPasteClipboard: (() -> Void)?; var onScheduleWakeup: (() -> Void)?
-    override init(frame: CGRect) { super.init(frame: frame); showsMenuAsPrimaryAction = true; isPointerInteractionEnabled = true; contentHorizontalAlignment = .center; contentVerticalAlignment = .center; configurationUpdateHandler = { [weak self] btn in guard let self else { return }; var cfg = btn.configuration ?? .plain(); var bg = UIBackgroundConfiguration.clear(); bg.cornerRadius = platformMinHitTarget / 2; bg.backgroundColor = btn.isHighlighted ? self.highlightFillColor : .clear; cfg.background = bg; btn.configuration = cfg } }; required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }; override var intrinsicContentSize: CGSize { CGSize(width: platformMinHitTarget, height: platformMinHitTarget) }; func rebuildMenu() { var actions: [UIAction] = [UIAction(title: photoLibraryLabel, image: UIImage(systemName: "photo")) { [weak self] _ in guard let self else { return }; self.onPickPhotos?(HubPickerAnchor(view: self)) }, UIAction(title: chooseFileLabel, image: UIImage(systemName: "doc")) { [weak self] _ in guard let self else { return }; self.onPickFiles?(HubPickerAnchor(view: self)) }]; if UIPasteboard.general.hasImages { actions.append(UIAction(title: pasteClipboardLabel, image: UIImage(systemName: "doc.on.clipboard")) { [weak self] _ in self?.onPasteClipboard?() }) }; if !wakeupLabel.isEmpty, onScheduleWakeup != nil { actions.append(UIAction(title: wakeupLabel, image: UIImage(systemName: "clock.badge.checkmark")) { [weak self] _ in self?.onScheduleWakeup?() }) }; menu = UIMenu(children: actions) }
-    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? { rebuildMenu(); return super.contextMenuInteraction(interaction, configurationForMenuAtLocation: location) }
+
+private struct HubSendableAssetBox: @unchecked Sendable {
+    let asset: PHAsset
 }
-private struct HubIOSAttachmentMenuButton: UIViewRepresentable {
-    @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; var attachLabel: String; var photoLibraryLabel: String; var chooseFileLabel: String; var pasteClipboardLabel: String; var wakeupLabel: String?; var onPickPhotos: @MainActor (HubPickerAnchor) -> Void; var onPickFiles: @MainActor (HubPickerAnchor) -> Void; var onPasteClipboard: @MainActor () -> Void; var onScheduleWakeup: (@MainActor () -> Void)?; func makeUIView(context: Context) -> HubAttachmentUIButton { let btn = HubAttachmentUIButton(type: .system); apply(to: btn, forceRebuildMenu: true); return btn }; func updateUIView(_ btn: HubAttachmentUIButton, context: Context) { apply(to: btn, forceRebuildMenu: false) }; func sizeThatFits(_ proposal: ProposedViewSize, uiView: HubAttachmentUIButton, context: Context) -> CGSize? { CGSize(width: platformMinHitTarget, height: platformMinHitTarget) }
-    private func apply(to btn: HubAttachmentUIButton, forceRebuildMenu: Bool) { let fgColor = UIColor(p.text); let hlColor = UIColor(p.s1); if btn.lastForegroundColor != fgColor || btn.lastDynamicTypeSize != dynamicTypeSize { var cfg = btn.configuration ?? .plain(); cfg.contentInsets = .zero; cfg.baseForegroundColor = fgColor; let symFont = AppFont.platformFont(.cardTitle, weight: .semibold, for: dynamicTypeSize); cfg.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(font: symFont)); btn.configuration = cfg; btn.lastForegroundColor = fgColor; btn.lastDynamicTypeSize = dynamicTypeSize }; if btn.highlightFillColor != hlColor { btn.highlightFillColor = hlColor }; let nextWakeupLabel = wakeupLabel ?? ""; let labelsChanged = btn.photoLibraryLabel != photoLibraryLabel || btn.chooseFileLabel != chooseFileLabel || btn.pasteClipboardLabel != pasteClipboardLabel || btn.wakeupLabel != nextWakeupLabel; btn.photoLibraryLabel = photoLibraryLabel; btn.chooseFileLabel = chooseFileLabel; btn.pasteClipboardLabel = pasteClipboardLabel; btn.wakeupLabel = nextWakeupLabel; btn.onPickPhotos = onPickPhotos; btn.onPickFiles = onPickFiles; btn.onPasteClipboard = onPasteClipboard; btn.onScheduleWakeup = onScheduleWakeup; if btn.accessibilityLabel != attachLabel { btn.accessibilityLabel = attachLabel }; if btn.accessibilityIdentifier != "chat.composer.attach" { btn.accessibilityIdentifier = "chat.composer.attach" }; if forceRebuildMenu || labelsChanged { btn.rebuildMenu() } }
+
+private final class HubOnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func tryClaim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if done { return false }
+        done = true
+        return true
+    }
+}
+
+private struct HubRecentPhotoItem: Identifiable {
+    let id: String
+    let asset: PHAsset
+}
+
+@MainActor @Observable
+private final class HubRecentPhotosModel {
+    var accessState: HubPhotoLibraryAccessState = .notDetermined
+    var items: [HubRecentPhotoItem] = []
+    var thumbnails: [String: UIImage] = [:]
+
+    @ObservationIgnored private let imageManager = PHCachingImageManager()
+    @ObservationIgnored private var requestedThumbIds: Set<String> = []
+
+    func refreshWithoutPrompt() {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        let mapped = Self.mapStatus(status)
+        accessState = mapped
+        guard HubAttachmentSheetPolicy.shouldShowRecentPhotos(access: mapped) else {
+            items = []
+            return
+        }
+        let opts = PHFetchOptions()
+        opts.sortDescriptors = [
+            NSSortDescriptor(key: "creationDate", ascending: false),
+            NSSortDescriptor(key: "modificationDate", ascending: false)
+        ]
+        opts.fetchLimit = 24
+        let result = PHAsset.fetchAssets(with: .image, options: opts)
+        var fetched: [HubRecentPhotoItem] = []
+        fetched.reserveCapacity(result.count)
+        result.enumerateObjects { asset, _, _ in
+            fetched.append(HubRecentPhotoItem(id: asset.localIdentifier, asset: asset))
+        }
+        items = fetched
+    }
+
+    func requestAccessOnDemand() {
+        if accessState == .denied {
+            if let url = URL(string: UIApplication.openSettingsURLString) {
+                UIApplication.shared.open(url)
+            }
+            return
+        }
+        Task { @MainActor [weak self] in
+            let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            guard let self else { return }
+            self.accessState = Self.mapStatus(status)
+            self.refreshWithoutPrompt()
+        }
+    }
+
+    func loadThumbnailIfNeeded(for item: HubRecentPhotoItem, pixelSize: CGFloat) {
+        guard thumbnails[item.id] == nil, requestedThumbIds.insert(item.id).inserted else { return }
+        let reqOpts = PHImageRequestOptions()
+        reqOpts.deliveryMode = .opportunistic
+        reqOpts.resizeMode = .fast
+        reqOpts.isNetworkAccessAllowed = true
+        let target = CGSize(width: pixelSize, height: pixelSize)
+        imageManager.requestImage(for: item.asset, targetSize: target, contentMode: .aspectFill, options: reqOpts) { [weak self] img, _ in
+            guard let img else { return }
+            Task { @MainActor [weak self] in
+                self?.thumbnails[item.id] = img
+            }
+        }
+    }
+
+    func exportAssets(
+        selectedIds: [String],
+        onStarted: @escaping @MainActor ([HubPickedPhotoPlaceholder]) -> Void,
+        onItemReady: @escaping @MainActor (String, HubPickedPhoto, PlatformImage?) -> Void,
+        onItemFailed: @escaping @MainActor (String, String) -> Void
+    ) {
+        let byId = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.asset) })
+        let orderedAssets = selectedIds.compactMap { byId[$0] }
+        guard !orderedAssets.isEmpty else { return }
+        let ts = Int(Date().timeIntervalSince1970)
+        var workItems: [(placeholder: HubPickedPhotoPlaceholder, assetBox: HubSendableAssetBox)] = []
+        workItems.reserveCapacity(orderedAssets.count)
+        for (idx, asset) in orderedAssets.enumerated() {
+            let resName = PHAssetResource.assetResources(for: asset).first?.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let name = resName.isEmpty ? "photo_\(ts)_\(idx).jpg" : resName
+            let placeholder = HubPickedPhotoPlaceholder(localId: UUID().uuidString, filename: name)
+            workItems.append((placeholder, HubSendableAssetBox(asset: asset)))
+        }
+        onStarted(workItems.map(\.placeholder))
+        let maxConcurrent = 3
+        let itemsToLoad = workItems
+        Task.detached(priority: .userInitiated) {
+            await withTaskGroup(of: Void.self) { group in
+                var nextIndex = 0
+                let initial = min(maxConcurrent, itemsToLoad.count)
+                while nextIndex < initial {
+                    let entry = itemsToLoad[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        await Self.loadSingleAsset(placeholder: entry.placeholder, assetBox: entry.assetBox, onItemReady: onItemReady, onItemFailed: onItemFailed)
+                    }
+                }
+                while await group.next() != nil {
+                    if nextIndex < itemsToLoad.count {
+                        let entry = itemsToLoad[nextIndex]
+                        nextIndex += 1
+                        group.addTask {
+                            await Self.loadSingleAsset(placeholder: entry.placeholder, assetBox: entry.assetBox, onItemReady: onItemReady, onItemFailed: onItemFailed)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static func loadSingleAsset(
+        placeholder: HubPickedPhotoPlaceholder,
+        assetBox: HubSendableAssetBox,
+        onItemReady: @escaping @MainActor (String, HubPickedPhoto, PlatformImage?) -> Void,
+        onItemFailed: @escaping @MainActor (String, String) -> Void
+    ) async {
+        let result: (data: Data, uti: String?)? = await withCheckedContinuation { cont in
+            let opts = PHImageRequestOptions()
+            opts.version = .current
+            opts.deliveryMode = .highQualityFormat
+            opts.isNetworkAccessAllowed = true
+            let once = HubOnceFlag()
+            PHImageManager.default().requestImageDataAndOrientation(for: assetBox.asset, options: opts) { data, dataUTI, _, _ in
+                guard once.tryClaim() else { return }
+                if let data, !data.isEmpty {
+                    cont.resume(returning: (data, dataUTI))
+                } else {
+                    cont.resume(returning: nil)
+                }
+            }
+        }
+        guard let result else {
+            await MainActor.run { onItemFailed(placeholder.localId, L.t("uploadFailed")) }
+            return
+        }
+        let ext = (placeholder.filename as NSString).pathExtension
+        let mime = UTType(filenameExtension: ext)?.preferredMIMEType
+            ?? (result.uti.flatMap { UTType($0)?.preferredMIMEType })
+            ?? "image/jpeg"
+        let norm = hubNormalizeWebImageData(result.data, filename: placeholder.filename, mimeType: mime)
+        let preview = hubDecodePreviewImageSync(from: norm.data, maxPixelSize: 160)
+        let photo = HubPickedPhoto(data: norm.data, filename: norm.filename, mimeType: norm.mimeType)
+        await MainActor.run { onItemReady(placeholder.localId, photo, preview) }
+    }
+
+    private static func mapStatus(_ status: PHAuthorizationStatus) -> HubPhotoLibraryAccessState {
+        switch status {
+        case .authorized: return .authorized
+        case .limited: return .limited
+        case .notDetermined: return .notDetermined
+        case .denied, .restricted: return .denied
+        @unknown default: return .denied
+        }
+    }
+}
+
+private enum HubIOSAttachmentPendingAction {
+    case pickPhotos
+    case takePhoto
+    case pickFiles
+    case pasteClipboard
+    case scheduleWakeup
+}
+
+private struct HubIOSAttachmentSheet: View {
+    @Environment(\.palette) private var p
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.dismiss) private var dismiss
+
+    var accentColor: Color
+    var accentTextColor: Color
+    var clipboardHasAttachments: Bool
+    var photosCardLabel: String
+    var cameraCardLabel: String
+    var chooseFileLabel: String
+    var chooseFileDesc: String
+    var pasteClipboardLabel: String
+    var pasteClipboardDesc: String
+    var wakeupLabel: String?
+    var wakeupDesc: String?
+    var onSelectAction: (HubIOSAttachmentPendingAction) -> Void
+    var onAddRecentPhotos: ([String], HubRecentPhotosModel) -> Void
+
+    @State private var photosModel = HubRecentPhotosModel()
+    @State private var selection = HubRecentPhotoSelectionState()
+    @State private var limitWarning = false
+
+    private let tileSize: CGFloat = 96
+
+    var body: some View {
+        let actions = HubAttachmentSheetPolicy.actionListOrder(
+            hasClipboardAttachment: clipboardHasAttachments,
+            hasWakeup: !(wakeupLabel ?? "").isEmpty
+        )
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 10) {
+                        quickActionTile(
+                            title: photosCardLabel,
+                            systemImage: "photo.on.rectangle",
+                            identifier: "chat.attach.photos"
+                        ) {
+                            onSelectAction(.pickPhotos)
+                            dismiss()
+                        }
+                        quickActionTile(
+                            title: cameraCardLabel,
+                            systemImage: "camera",
+                            identifier: "chat.attach.camera"
+                        ) {
+                            onSelectAction(.takePhoto)
+                            dismiss()
+                        }
+                        if HubAttachmentSheetPolicy.shouldShowRecentPhotos(access: photosModel.accessState) {
+                            ForEach(photosModel.items) { item in
+                                recentPhotoTile(item: item)
+                            }
+                        } else if HubAttachmentSheetPolicy.shouldShowAccessPromptCard(access: photosModel.accessState) {
+                            accessPromptTile()
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+
+                if !selection.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button {
+                            let ids = selection.selectedIds
+                            let model = photosModel
+                            dismiss()
+                            onAddRecentPhotos(ids, model)
+                        } label: {
+                            Text(L.t("attachAddSelected", ["n": "\(selection.count)"]))
+                                .font(AppFont.font(.body, weight: .semibold))
+                                .foregroundStyle(accentTextColor)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.roundedRectangle(radius: 14))
+                        .tint(accentColor)
+                        .controlSize(platformControlSize)
+                        .accessibilityIdentifier("chat.attach.addSelected")
+
+                        if limitWarning || selection.isAtLimit {
+                            Text(L.t("attachPhotoLimitHint", ["max": "\(selection.maxSelection)"]))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
+                VStack(spacing: 0) {
+                    ForEach(Array(actions.enumerated()), id: \.offset) { idx, action in
+                        if idx > 0 {
+                            Rectangle()
+                                .fill(p.s2)
+                                .frame(height: 0.5)
+                                .padding(.leading, 52)
+                        }
+                        switch action {
+                        case .pasteClipboard:
+                            actionListRow(
+                                icon: "doc.on.clipboard",
+                                title: pasteClipboardLabel,
+                                subtitle: pasteClipboardDesc,
+                                identifier: "chat.attach.paste"
+                            ) {
+                                onSelectAction(.pasteClipboard)
+                                dismiss()
+                            }
+                        case .chooseFile:
+                            actionListRow(
+                                icon: "doc",
+                                title: chooseFileLabel,
+                                subtitle: chooseFileDesc,
+                                identifier: "chat.attach.files"
+                            ) {
+                                onSelectAction(.pickFiles)
+                                dismiss()
+                            }
+                        case .scheduleWakeup:
+                            actionListRow(
+                                icon: "clock.badge.checkmark",
+                                title: wakeupLabel ?? "",
+                                subtitle: wakeupDesc ?? "",
+                                identifier: "chat.attach.wakeup"
+                            ) {
+                                onSelectAction(.scheduleWakeup)
+                                dismiss()
+                            }
+                        }
+                    }
+                }
+                .background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.horizontal, 16)
+            }
+            .padding(.top, 18)
+            .padding(.bottom, 16)
+        }
+        .background(p.page.ignoresSafeArea())
+        .accessibilityElement(children: .contain)
+        .onAppear {
+            photosModel.refreshWithoutPrompt()
+        }
+    }
+
+    @ViewBuilder
+    private func quickActionTile(title: String, systemImage: String, identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Image(systemName: systemImage)
+                    .font(AppFont.font(.title, weight: .medium))
+                    .foregroundStyle(p.text)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(AppFont.font(.secondary, weight: .medium))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .frame(width: tileSize, height: tileSize)
+            .background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(identifier)
+    }
+
+    @ViewBuilder
+    private func accessPromptTile() -> some View {
+        let isDenied = photosModel.accessState == .denied
+        let title = isDenied ? L.t("attachRecentPhotosSettings") : L.t("attachRecentPhotosHint")
+        Button {
+            photosModel.requestAccessOnDemand()
+        } label: {
+            VStack(spacing: 6) {
+                Image(systemName: isDenied ? "gearshape" : "photo.stack")
+                    .font(AppFont.font(.cardTitle, weight: .medium))
+                    .foregroundStyle(p.text2)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .foregroundStyle(p.text2)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
+                    .padding(.horizontal, 8)
+            }
+            .frame(width: 112, height: tileSize)
+            .background(p.s1, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(p.s2, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("chat.attach.recentPermission")
+    }
+
+    @ViewBuilder
+    private func recentPhotoTile(item: HubRecentPhotoItem) -> some View {
+        let isSelected = selection.isSelected(item.id)
+        Button {
+            withAnimation(.easeOut(duration: 0.14)) {
+                let toggled = selection.toggle(item.id)
+                limitWarning = !toggled && selection.isAtLimit
+            }
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Group {
+                    if let thumb = photosModel.thumbnails[item.id] {
+                        Image(uiImage: thumb)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        p.s1
+                    }
+                }
+                .frame(width: tileSize, height: tileSize)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(isSelected ? accentColor : p.s2.opacity(0.6), lineWidth: isSelected ? 2.5 : 0.5)
+                )
+
+                ZStack {
+                    if isSelected {
+                        Circle()
+                            .fill(accentColor)
+                            .frame(width: 24, height: 24)
+                        Image(systemName: "checkmark")
+                            .font(AppFont.font(.caption, weight: .bold))
+                            .foregroundStyle(accentTextColor)
+                    } else {
+                        Circle()
+                            .fill(Color.black.opacity(0.32))
+                            .frame(width: 24, height: 24)
+                            .overlay(Circle().stroke(Color.white.opacity(0.9), lineWidth: 1.5))
+                    }
+                }
+                .padding(6)
+                .accessibilityHidden(true)
+            }
+            .frame(width: tileSize, height: tileSize)
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel(L.t("attachRecentPhotoItem"))
+        .help(L.t("attachRecentPhotoItem"))
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .onAppear {
+            let px = tileSize * max(displayScale, 2.0)
+            photosModel.loadThumbnailIfNeeded(for: item, pixelSize: px)
+        }
+    }
+
+    @ViewBuilder
+    private func actionListRow(icon: String, title: String, subtitle: String, identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: icon)
+                    .font(AppFont.font(.cardTitle, weight: .medium))
+                    .foregroundStyle(p.text2)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(AppFont.font(.body, weight: .medium))
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(2)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(minHeight: platformMinHitTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(HubListRowButtonStyle(cornerRadius: 0))
+        .accessibilityIdentifier(identifier)
+    }
 }
 #endif
 #if canImport(AppKit)
 @MainActor private var hubIsPresentingMacOpenPanel = false
 #endif
 struct HubAttachmentMenuButton: View {
-    @Environment(\.palette) private var p; var inDesktopSidebar: Bool; var attachLabel: String; var helpLabel: String; var photoLibraryLabel: String; var chooseFileLabel: String; var pasteClipboardLabel: String; var wakeupLabel: String? = nil; var onPickPhotos: @MainActor (HubPickerAnchor) -> Void; var onPickFiles: @MainActor (HubPickerAnchor) -> Void
-    var onPasteClipboard: @MainActor () -> Void; var onScheduleWakeup: (@MainActor () -> Void)? = nil
-    #if canImport(AppKit)
+    @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
+    var inDesktopSidebar: Bool
+    var accentColor: Color? = nil
+    var accentTextColor: Color? = nil
+    var attachLabel: String
+    var helpLabel: String
+    var photosCardLabel: String
+    var cameraCardLabel: String
+    var chooseFileLabel: String
+    var chooseFileDesc: String = ""
+    var pasteClipboardLabel: String
+    var pasteClipboardDesc: String = ""
+    var wakeupLabel: String? = nil
+    var wakeupDesc: String? = nil
+    var onPickPhotos: @MainActor (HubPickerAnchor) -> Void
+    var onTakePhoto: @MainActor (HubPickerAnchor) -> Void
+    var onPickFiles: @MainActor (HubPickerAnchor) -> Void
+    var onPasteClipboard: @MainActor () -> Void
+    var onScheduleWakeup: (@MainActor () -> Void)? = nil
+    var onRecentPhotosStarted: (@MainActor ([HubPickedPhotoPlaceholder]) -> Void)? = nil
+    var onRecentPhotoReady: (@MainActor (String, HubPickedPhoto, PlatformImage?) -> Void)? = nil
+    var onRecentPhotoFailed: (@MainActor (String, String) -> Void)? = nil
+
+    #if canImport(UIKit)
+    @State private var showAttachSheet = false
+    @State private var sheetClipboardHasAttachments = false
+    @State private var pendingAction: HubIOSAttachmentPendingAction? = nil
+    #elseif canImport(AppKit)
     @State private var macClipboardHasAttachments = false
     @State private var macPasteboardChangeCount = -1
     #endif
+
     var body: some View {
         #if canImport(UIKit)
-        HubIOSAttachmentMenuButton(attachLabel: attachLabel, photoLibraryLabel: photoLibraryLabel, chooseFileLabel: chooseFileLabel, pasteClipboardLabel: pasteClipboardLabel, wakeupLabel: wakeupLabel, onPickPhotos: onPickPhotos, onPickFiles: onPickFiles, onPasteClipboard: onPasteClipboard, onScheduleWakeup: onScheduleWakeup).frame(width: platformMinHitTarget, height: platformMinHitTarget)
+        Button {
+            hubDismissKeyboard()
+            let pb = UIPasteboard.general
+            sheetClipboardHasAttachments = HubPasteboardMetadata.iosHasImageAttachment(hasImages: pb.hasImages, hasStrings: pb.hasStrings)
+            pendingAction = nil
+            showAttachSheet = true
+        } label: {
+            Image(systemName: "plus")
+                .font(AppFont.font(.cardTitle, weight: .semibold))
+                .foregroundStyle(p.text)
+                .frame(width: platformMinHitTarget, height: platformMinHitTarget)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(attachLabel)
+        .help(helpLabel)
+        .accessibilityIdentifier("chat.composer.attach")
+        .sheet(isPresented: $showAttachSheet, onDismiss: {
+            guard let act = pendingAction else { return }
+            pendingAction = nil
+            let anchor = HubPickerAnchor()
+            switch act {
+            case .pickPhotos: onPickPhotos(anchor)
+            case .takePhoto: onTakePhoto(anchor)
+            case .pickFiles: onPickFiles(anchor)
+            case .pasteClipboard: onPasteClipboard()
+            case .scheduleWakeup: onScheduleWakeup?()
+            }
+        }) {
+            HubIOSAttachmentSheet(
+                accentColor: accentColor ?? p.accent,
+                accentTextColor: accentTextColor ?? p.onAccent,
+                clipboardHasAttachments: sheetClipboardHasAttachments,
+                photosCardLabel: photosCardLabel,
+                cameraCardLabel: cameraCardLabel,
+                chooseFileLabel: chooseFileLabel,
+                chooseFileDesc: chooseFileDesc,
+                pasteClipboardLabel: pasteClipboardLabel,
+                pasteClipboardDesc: pasteClipboardDesc,
+                wakeupLabel: onScheduleWakeup != nil ? wakeupLabel : nil,
+                wakeupDesc: wakeupDesc,
+                onSelectAction: { action in
+                    pendingAction = action
+                },
+                onAddRecentPhotos: { ids, model in
+                    guard let onStarted = onRecentPhotosStarted,
+                          let onReady = onRecentPhotoReady,
+                          let onFailed = onRecentPhotoFailed else { return }
+                    model.exportAssets(
+                        selectedIds: ids,
+                        onStarted: onStarted,
+                        onItemReady: onReady,
+                        onItemFailed: onFailed
+                    )
+                }
+            )
+            .environment(\.palette, p)
+            .environment(\.colorScheme, p.dark ? .dark : .light)
+            .environment(\.hubCompact, compact)
+            .hubSheetFrame(width: 460, height: 420)
+            .hubCompactFitDetents(compact, height: sheetClipboardHasAttachments ? 416 : 364)
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(24)
+        }
         #else
         Group {
             if macClipboardHasAttachments || onScheduleWakeup != nil {
                 Menu {
-                    Button { onPickFiles(HubPickerAnchor()) } label: { Label(chooseFileLabel, systemImage: "doc") }
                     if macClipboardHasAttachments {
-                        Button { onPasteClipboard() } label: { Label(pasteClipboardLabel, systemImage: "doc.on.clipboard") }
+                        Button { onPasteClipboard() } label: {
+                            Image(systemName: "doc.on.clipboard")
+                            Text(pasteClipboardLabel)
+                            if !pasteClipboardDesc.isEmpty { Text(pasteClipboardDesc) }
+                        }
+                    }
+                    Button { onPickFiles(HubPickerAnchor()) } label: {
+                        Image(systemName: "doc")
+                        Text(chooseFileLabel)
+                        if !chooseFileDesc.isEmpty { Text(chooseFileDesc) }
                     }
                     if let wakeupLabel, !wakeupLabel.isEmpty, let onScheduleWakeup {
                         Divider()
-                        Button { onScheduleWakeup() } label: { Label(wakeupLabel, systemImage: "clock.badge.checkmark") }
+                        Button { onScheduleWakeup() } label: {
+                            Image(systemName: "clock.badge.checkmark")
+                            Text(wakeupLabel)
+                            if let wakeupDesc, !wakeupDesc.isEmpty { Text(wakeupDesc) }
+                        }
                     }
                 } label: { Image(systemName: "plus").font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text).frame(width: composerInlineActionSize, height: composerInlineActionSize).contentShape(Circle()) }.menuStyle(.borderlessButton).menuIndicator(.hidden)
                 .buttonStyle(.plain)
@@ -123,6 +737,40 @@ struct HubAttachmentMenuButton: View {
     HubIOSPickerPresenter.shared.present(from: anchor?.view, makePicker: { var config = PHPickerConfiguration(); config.filter = .images; config.selectionLimit = maxSelectionCount; config.selection = .ordered; config.preferredAssetRepresentationMode = .current; let picker = PHPickerViewController(configuration: config); let coord = HubPhotoPickerCoordinator(onStarted: onStarted, onItemReady: onItemReady, onItemFailed: onItemFailed); objc_setAssociatedObject(picker, &hubPickerCoordinatorAssocKey, coord, .OBJC_ASSOCIATION_RETAIN_NONATOMIC); picker.delegate = coord; picker.presentationController?.delegate = coord; return picker }, onError: onError)
     #endif
 }
+@MainActor func hubPresentCameraPicker(from anchor: HubPickerAnchor? = nil, onStarted: @escaping @MainActor ([HubPickedPhotoPlaceholder]) -> Void, onItemReady: @escaping @MainActor (String, HubPickedPhoto, PlatformImage?) -> Void, onItemFailed: @escaping @MainActor (String, String) -> Void, onError: @escaping @MainActor (String) -> Void) {
+    #if canImport(UIKit)
+    guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+        onError(L.t("attachCameraUnavailable"))
+        return
+    }
+    let presentNow: @MainActor () -> Void = {
+        HubIOSPickerPresenter.shared.present(from: anchor?.view, makePicker: {
+            let picker = UIImagePickerController()
+            picker.sourceType = .camera
+            picker.mediaTypes = [UTType.image.identifier]
+            picker.cameraCaptureMode = .photo
+            let coord = HubCameraPickerCoordinator(onStarted: onStarted, onItemReady: onItemReady, onItemFailed: onItemFailed)
+            objc_setAssociatedObject(picker, &hubPickerCoordinatorAssocKey, coord, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            picker.delegate = coord
+            picker.presentationController?.delegate = coord
+            return picker
+        }, onError: onError)
+    }
+    switch AVCaptureDevice.authorizationStatus(for: .video) {
+    case .authorized:
+        presentNow()
+    case .notDetermined:
+        Task { @MainActor in
+            let granted = await AVCaptureDevice.requestAccess(for: .video)
+            if granted { presentNow() } else { onError(L.t("attachCameraPermissionDenied")) }
+        }
+    case .denied, .restricted:
+        onError(L.t("attachCameraPermissionDenied"))
+    @unknown default:
+        onError(L.t("attachCameraPermissionDenied"))
+    }
+    #endif
+}
 @MainActor func hubPresentFilePicker(from anchor: HubPickerAnchor? = nil, allowsMultipleSelection: Bool = true, onPicked: @escaping @MainActor ([URL]) -> Void, onError: @escaping @MainActor (String) -> Void) {
     #if canImport(UIKit)
     HubIOSPickerPresenter.shared.present(from: anchor?.view, makePicker: { let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false); picker.allowsMultipleSelection = allowsMultipleSelection; picker.shouldShowFileExtensions = true; let coord = HubDocumentPickerCoordinator(onPicked: onPicked); objc_setAssociatedObject(picker, &hubPickerCoordinatorAssocKey, coord, .OBJC_ASSOCIATION_RETAIN_NONATOMIC); picker.delegate = coord; picker.presentationController?.delegate = coord; return picker }, onError: onError)
@@ -132,7 +780,8 @@ struct HubAttachmentMenuButton: View {
     #endif
 }
 private func hubCopyDropFileToTemp(_ sourceURL: URL, preferredName: String? = nil) -> URL? { let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hub-drop-\(UUID().uuidString)", isDirectory: true); do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); let rawName = (preferredName ?? "").isEmpty ? sourceURL.lastPathComponent : preferredName!; let safeName = rawName.isEmpty ? "file" : rawName.replacingOccurrences(of: "/", with: "_"); let dst = dir.appendingPathComponent(safeName, isDirectory: false); try FileManager.default.copyItem(at: sourceURL, to: dst); return dst } catch { return nil } }
-private func hubFileURLFromLoadedItem(_ item: NSSecureCoding?) -> URL? { if let url = item as? URL { return url.isFileURL ? url : nil }; if let nsurl = item as? NSURL, let url = nsurl as URL? { return url.isFileURL ? url : nil }; if let data = item as? Data { if let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL { return url }; if let str = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), let url = URL(string: str), url.isFileURL { return url } }; if let str = item as? String, let url = URL(string: str.trimmingCharacters(in: .whitespacesAndNewlines)), url.isFileURL { return url }; return nil }; func hubResolveDropProviders(_ providers: [NSItemProvider], completion: @escaping ([URL]) -> Void) { guard !providers.isEmpty else { return }; let group = DispatchGroup(); let lock = NSLock(); var ordered: [(Int, URL)] = []; for (idx, provider) in providers.enumerated() { group.enter(); hubResolveDropProvider(provider) { url in if let url { lock.lock(); ordered.append((idx, url)); lock.unlock() }; group.leave() } }; group.notify(queue: .main) { let urls = ordered.sorted { $0.0 < $1.0 }.map(\.1); guard !urls.isEmpty else { return }; completion(urls) } }
+private func hubFileURLFromLoadedItem(_ item: NSSecureCoding?) -> URL? { if let url = item as? URL { return url.isFileURL ? url : nil }; if let nsurl = item as? NSURL, let url = nsurl as URL? { return url.isFileURL ? url : nil }; if let data = item as? Data { if let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL { return url }; if let str = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), let url = URL(string: str), url.isFileURL { return url } }; if let str = item as? String, let url = URL(string: str.trimmingCharacters(in: .whitespacesAndNewlines)), url.isFileURL { return url }; return nil }
+func hubResolveDropProviders(_ providers: [NSItemProvider], completion: @escaping ([URL]) -> Void) { guard !providers.isEmpty else { return }; let group = DispatchGroup(); let lock = NSLock(); var ordered: [(Int, URL)] = []; for (idx, provider) in providers.enumerated() { group.enter(); hubResolveDropProvider(provider) { url in if let url { lock.lock(); ordered.append((idx, url)); lock.unlock() }; group.leave() } }; group.notify(queue: .main) { let urls = ordered.sorted { $0.0 < $1.0 }.map(\.1); guard !urls.isEmpty else { return }; completion(urls) } }
 private func hubResolveDropProvider(_ provider: NSItemProvider, completion: @escaping (URL?) -> Void) {
     if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) { provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in if let url = hubFileURLFromLoadedItem(item) { DispatchQueue.main.async { completion(url) }; return }; provider.loadFileRepresentation(forTypeIdentifier: UTType.item.identifier) { tempURL, _ in let copied = tempURL.flatMap { hubCopyDropFileToTemp($0, preferredName: provider.suggestedName) }; DispatchQueue.main.async { completion(copied) } } }; return }; if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) { provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { tempURL, _ in if let tempURL, let data = try? Data(contentsOf: tempURL), let fileURL = hubDroppedImageDataToTempURL(data) { DispatchQueue.main.async { completion(fileURL) }; return }; provider.loadItem(forTypeIdentifier: UTType.image.identifier, options: nil) { item, _ in let fileURL = hubDroppedItemToImageURL(item); DispatchQueue.main.async { completion(fileURL) } } }; return }
     let typeId = provider.registeredTypeIdentifiers.first ?? UTType.item.identifier; provider.loadFileRepresentation(forTypeIdentifier: typeId) { tempURL, _ in if let tempURL, let copied = hubCopyDropFileToTemp(tempURL, preferredName: provider.suggestedName) { DispatchQueue.main.async { completion(copied) }; return }; provider.loadItem(forTypeIdentifier: UTType.item.identifier, options: nil) { item, _ in let url = hubFileURLFromLoadedItem(item); DispatchQueue.main.async { completion(url) } } }

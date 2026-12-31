@@ -503,6 +503,7 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
                 onRetryAttachment = { id -> retryPendingAttachmentUpload(scope, store, botId, id, pendingAttachments) },
                 onPickPhotos = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onPickFiles = { filePicker.launch(arrayOf("*/*")) },
+                onAttachImages = { uris -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = botId, uris = uris, forceImage = true, pendingAttachments = pendingAttachments, textFieldState = textFieldState) },
                 onInterrupt = ::interrupt,
                 onSubmit = { mode -> submit(mode) },
                 onError = { sendErr = it },
