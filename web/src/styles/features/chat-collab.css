@@ -15,3 +15,7 @@
 .collab-entry-body { position: relative; isolation: isolate; z-index: 0; min-width: 0; font-size: var(--fs-base); line-height: 1.55; overflow-wrap: anywhere; }
 .collab-entry-body.is-clamped { max-height: 148px; overflow: hidden; cursor: pointer; }
 .collab-entry-body.is-clamped::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 44px; pointer-events: none; background: linear-gradient(to bottom, transparent, var(--collab-fade)); }
+.collab-inline-body { margin-top: 6px; margin-left: 6px; padding: 4px 0 4px 12px; border-left: 2px solid var(--s2); display: flex; flex-direction: column; gap: 10px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.collab-inline-body .collab-entry { gap: 4px; }
+.collab-inline-body .collab-entry.is-out .collab-entry-card { background: color-mix(in srgb, var(--s1) 72%, var(--page)); --collab-fade: color-mix(in srgb, var(--s1) 72%, var(--page)); }
+.collab-inline-body .collab-entry.is-in .collab-entry-card { --collab-fade: var(--page); }
