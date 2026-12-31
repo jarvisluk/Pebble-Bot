@@ -1,5 +1,5 @@
 package ai.pebble.android.data
-import ai.pebble.android.i18n.L; import ai.pebble.android.notify.NotificationHelper; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.decodeFromJsonElement
+import ai.pebble.android.i18n.L; import ai.pebble.android.notify.NotificationHelper; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.decodeFromJsonElement; import kotlinx.serialization.json.longOrNull
 private const val SYNC_MERGED_REFRESH_COOLDOWN_MS = 1000L
 private fun PebbleStore.scheduleSyncMergedRefresh(seq: Int) {
     val now = android.os.SystemClock.elapsedRealtime()
@@ -361,6 +361,222 @@ internal fun filterPendingWakeups(items: List<DeferredWakeup>): List<DeferredWak
 }
 internal val LIVE_TURN_HANDOFF_PROBE_DELAYS_MS = longArrayOf(1200L, 2500L, 5000L, 10000L, 15000L)
 
+internal fun isTerminalAssistantMessage(m: ChatMessage): Boolean =
+    m.role == "assistant" && (
+        (m.durationMs ?: 0.0) > 0.0 ||
+            (m.generationDurationMs ?: 0.0) > 0.0 ||
+            (m.costUsd ?: 0.0) > 0.0 ||
+            (m.contextTokens ?: 0) > 0 ||
+            (m.outputTokens ?: 0) > 0 ||
+            !m.tools.isNullOrEmpty()
+        )
+
+internal fun parseTurnIdentityFromTurnId(turnId: String?): Pair<String, Int>? {
+    val raw = turnId?.trim().orEmpty()
+    if (raw.isEmpty()) return null
+    val first = raw.indexOf(':')
+    if (first <= 0) return null
+    val second = raw.indexOf(':', first + 1)
+    if (second <= first + 1) return null
+    val sid = raw.substring(0, first)
+    val turnNum = raw.substring(first + 1, second).toIntOrNull() ?: return null
+    if (turnNum <= 0) return null
+    return sid to turnNum
+}
+
+internal fun hasTerminalAssistantReplyForTurn(
+    messages: List<ChatMessage>,
+    sessionId: String?,
+    turn: Int?,
+    afterMessageId: String? = null,
+    turnId: String? = null,
+): Boolean {
+    if (messages.isEmpty()) return false
+    var effSid = sessionId?.trim().orEmpty()
+    var effTurn = turn ?: 0
+    if ((effSid.isEmpty() || effTurn <= 0) && !turnId.isNullOrEmpty()) {
+        parseTurnIdentityFromTurnId(turnId)?.let { (parsedSid, parsedTurn) ->
+            if (effSid.isEmpty()) effSid = parsedSid
+            if (effTurn <= 0) effTurn = parsedTurn
+        }
+    }
+    val afterId = afterMessageId?.trim().orEmpty()
+    if (effTurn <= 0 && afterId.isEmpty()) return false
+    val incomingSteerEpoch = parseTurnSteerEpoch(turnId)
+    for (i in messages.lastIndex downTo 0) {
+        val m = messages[i]
+        if (afterId.isNotEmpty() && m.id == afterId) return false
+        if (m.role == "context_rotation") return false
+        val mSid = m.sessionId?.trim().orEmpty()
+        val sameOrUnscopedSession = effSid.isEmpty() || mSid.isEmpty() || mSid == effSid
+        val mTurn = m.turn ?: 0
+        if (effTurn > 0 && mTurn > 0 && mTurn < effTurn && sameOrUnscopedSession) {
+            return false
+        }
+        if (afterId.isEmpty() && incomingSteerEpoch > 0 && m.role == "user" && m.steered == true && sameOrUnscopedSession && (effTurn <= 0 || mTurn <= 0 || mTurn == effTurn)) {
+            return false
+        }
+        if (isTerminalAssistantMessage(m) && sameOrUnscopedSession) {
+            if (effTurn > 0) {
+                if (mTurn == effTurn) return true
+            } else if (afterId.isNotEmpty()) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+internal fun hasTerminalAssistantReplyForTurn(messages: List<ChatMessage>, liveTurn: LiveTurn?): Boolean {
+    if (liveTurn == null) return false
+    return hasTerminalAssistantReplyForTurn(
+        messages = messages,
+        sessionId = liveTurn.sessionId,
+        turn = liveTurn.turn,
+        afterMessageId = liveTurn.afterMessageId,
+        turnId = liveTurn.turnId,
+    )
+}
+
+internal fun hasTerminalAssistantReplyForEventPayload(
+    messages: List<ChatMessage>,
+    p: JsonObject,
+    afterMessageIdFallbackKey: String? = null,
+): Boolean {
+    if (messages.isEmpty()) return false
+    val turnId = p.strField("turnId").ifEmpty { null }
+    val sessionId = p.strField("sessionId").ifEmpty { null }
+    val turn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt()
+    val afterId = p.strField("afterMessageId").ifEmpty {
+        afterMessageIdFallbackKey?.let { p.strField(it) }.orEmpty()
+    }.ifEmpty { null }
+    return hasTerminalAssistantReplyForTurn(
+        messages = messages,
+        sessionId = sessionId,
+        turn = turn,
+        afterMessageId = afterId,
+        turnId = turnId,
+    )
+}
+
+internal fun reconcileBotsAgainstTerminalReplies(
+    bots: List<BotStatus>,
+    messagesByBot: Map<String, List<ChatMessage>>,
+): List<BotStatus> {
+    if (bots.isEmpty() || messagesByBot.isEmpty()) return bots
+    var out: ArrayList<BotStatus>? = null
+    for (i in bots.indices) {
+        val st = bots[i]
+        if (st.isBusy && !st.compacting && st.liveTurn != null) {
+            val botMsgs = messagesByBot[st.id]
+            if (!botMsgs.isNullOrEmpty() && hasTerminalAssistantReplyForTurn(botMsgs, st.liveTurn)) {
+                if (out == null) {
+                    out = ArrayList(bots)
+                }
+                out[i] = st.copy(busy = false, liveTurn = null)
+            }
+        }
+    }
+    return out ?: bots
+}
+
+internal fun shouldConvergeBotIdleOnDurableReply(
+    bot: BotStatus?,
+    messages: List<ChatMessage>,
+    activeLiveTurn: LiveTurn? = null,
+    clearedLiveTurn: LiveTurn? = null,
+    terminalMessage: ChatMessage? = null,
+): Boolean {
+    if (bot == null || !bot.isBusy || bot.compacting) return false
+    if (activeLiveTurn != null && !hasDurableReplyForLiveTurn(messages, activeLiveTurn)) {
+        return false
+    }
+    val botLive = bot.liveTurn
+    if (botLive != null) {
+        if (clearedLiveTurn != null && clearedLiveTurn.turnId.isNotEmpty() && botLive.turnId == clearedLiveTurn.turnId) {
+            return true
+        }
+        return if (terminalMessage != null) {
+            hasTerminalAssistantReplyForTurn(messages, botLive) ||
+                hasTerminalAssistantReplyForTurn(listOf(terminalMessage), botLive)
+        } else {
+            hasDurableReplyForLiveTurn(messages, botLive)
+        }
+    }
+    if (terminalMessage != null) {
+        val mTurn = terminalMessage.turn ?: 0
+        val sessTurn = bot.session?.turnCount ?: 0
+        val mSid = terminalMessage.sessionId?.trim().orEmpty()
+        val sessId = bot.session?.id?.trim().orEmpty().ifEmpty { bot.session?.sessionId?.trim().orEmpty() }
+        val sameSession = mSid.isEmpty() || sessId.isEmpty() || mSid == sessId
+        if (sameSession && mTurn > 0 && sessTurn > mTurn) {
+            return false
+        }
+        return true
+    }
+    return clearedLiveTurn != null
+}
+
+internal fun PebbleStore.convergeBotIdleState(
+    botId: String,
+    notifySideEffects: Boolean = true,
+): Boolean {
+    val idx = botIndexOf(botId)
+    val curBot = bots.getOrNull(idx)
+    val clearedBusy = if (curBot != null && (curBot.isBusy || curBot.liveTurn != null) && !curBot.compacting) {
+        bots = bots.toMutableList().apply {
+            this[idx] = curBot.copy(busy = false, liveTurn = null)
+        }
+        true
+    } else {
+        false
+    }
+    val removedTools = tools.remove(botId) != null
+    val removedActive = activeBusyBots.remove(botId)
+    val removedCloneMain = cloneActivity.setMainBusy(botId, false)
+    val changed = clearedBusy || removedTools || removedActive || removedCloneMain
+    if (changed && notifySideEffects) {
+        val steps = botSteps.remove(botId) ?: 0
+        syncBotActivityNotification(botId, completedSteps = steps)
+        syncBackgroundService()
+    }
+    return changed
+}
+
+internal fun PebbleStore.reconcileLiveTurnWithDurableMessages(
+    botId: String,
+    messages: List<ChatMessage>,
+    notifySideEffects: Boolean = true,
+): Boolean {
+    if (messages.isEmpty()) return false
+    val curLive = liveTurns[botId]
+    val curBot = botById(botId)
+    val effectiveLive = curLive ?: curBot?.liveTurn
+    if (effectiveLive == null || !hasDurableReplyForLiveTurn(messages, effectiveLive)) {
+        return false
+    }
+    val durableAssistant = findDurableAssistantForLiveTurn(messages, effectiveLive)
+    carryOverLiveProseExpandedState(expandedBubbleIds, botId, effectiveLive, durableAssistant, clearLiveKeys = true)
+    liveTurnHandoffJobs.remove(botId)?.cancel()
+    effectiveLive.turnId.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
+    expandedReplyKeys.remove("live_$botId")
+    if (curLive != null) {
+        clearLiveTurn(botId)
+    }
+    tools.remove(botId)
+    val shouldIdle = shouldConvergeBotIdleOnDurableReply(
+        bot = curBot,
+        messages = messages,
+        activeLiveTurn = liveTurns[botId],
+        clearedLiveTurn = effectiveLive,
+        terminalMessage = null,
+    )
+    if (shouldIdle) {
+        return convergeBotIdleState(botId, notifySideEffects = notifySideEffects)
+    }
+    return false
+}
+
 internal fun findDurableAssistantForLiveTurn(messages: List<ChatMessage>, liveTurn: LiveTurn?): ChatMessage? {
     if (messages.isEmpty() || liveTurn == null) return null
     val afterId = liveTurn.afterMessageId?.trim().orEmpty()
@@ -456,6 +672,7 @@ internal fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, t
                 }
                 return afterIdx >= 0 && msgIdx >= 0 && msgIdx < afterIdx
             }
+            var clearedLiveForTerminal: LiveTurn? = null
             if (m.role == "agent_reply") {
                 val prevLive = liveTurns[bid]
                 val matchesLive = prevLive != null &&
@@ -472,10 +689,7 @@ internal fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, t
                     tools.remove(bid)
                 }
             } else if (m.role == "assistant") {
-                val isTurnFinal = (m.durationMs ?: 0.0) > 0.0 ||
-                    (m.costUsd ?: 0.0) > 0.0 ||
-                    (m.contextTokens ?: 0) > 0 ||
-                    !m.tools.isNullOrEmpty()
+                val isTurnFinal = isTerminalAssistantMessage(m)
                 val prevLive = liveTurns[bid]
                 if (prevLive != null && !isBeforeLiveAnchor(m.id, prevLive.afterMessageId)) {
                     val prevSid = prevLive.sessionId?.trim().orEmpty()
@@ -483,14 +697,16 @@ internal fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, t
                     val sameOrUnscopedSession = prevSid.isEmpty() || mSid.isEmpty() || prevSid == mSid
                     val prevTurn = prevLive.turn ?: 0
                     val mTurn = m.turn ?: 0
-                    val sameTurn = prevTurn > 0 && mTurn == prevTurn && sameOrUnscopedSession
                     val turnCompatible = sameOrUnscopedSession && (prevTurn <= 0 || mTurn <= 0 || mTurn == prevTurn)
                     val inHandoffGrace = liveTurnHandoffJobs[bid]?.isActive == true
-                    if ((isTurnFinal && sameTurn) || (inHandoffGrace && turnCompatible)) {
+                    if ((isTurnFinal && turnCompatible) || (inHandoffGrace && turnCompatible)) {
                         liveTurnHandoffJobs.remove(bid)?.cancel()
                         carryOverLiveProseExpandedState(expandedBubbleIds, bid, prevLive, m, clearLiveKeys = true)
+                        prevLive.turnId.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
+                        expandedReplyKeys.remove("live_$bid")
                         clearLiveTurn(bid)
                         tools.remove(bid)
+                        clearedLiveForTerminal = prevLive
                     } else if (turnCompatible && m.id.isNotEmpty()) {
                         val trailing = trailingLiveProseSegment(prevLive, m.body)
                         if (trailing != null && trailing.text.trim() == m.body.trim()) {
@@ -500,6 +716,19 @@ internal fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, t
                 }
             }
             pushIncoming(bid, m)
+            if (isTerminalAssistantMessage(m)) {
+                val curBot = botById(bid)
+                if (shouldConvergeBotIdleOnDurableReply(
+                        bot = curBot,
+                        messages = msgs[bid].orEmpty(),
+                        activeLiveTurn = liveTurns[bid],
+                        clearedLiveTurn = clearedLiveForTerminal,
+                        terminalMessage = m,
+                    )
+                ) {
+                    convergeBotIdleState(bid, notifySideEffects = true)
+                }
+            }
             val nextBots = clearStaleComposerPredictionOnMessage(bots, m)
             if (nextBots !== bots) {
                 bots = nextBots
@@ -578,7 +807,11 @@ internal fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, t
             }
         }
         "bot_status" -> {
-            val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; val wasBusy = botById(st.id)?.isBusy == true; resolveBotOutboxFromQueuedItems(st.id, st.queuedItems); upsertBot(st); syncUnreadFromSingleBotStatus(st); val wk = wakeupKey("bot", st.id); val nextWakeups = filterPendingWakeups(st.pendingWakeups); if (wakeups[wk] != nextWakeups) wakeups[wk] = nextWakeups
+            val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return
+            if (st.isBusy && !st.compacting && st.liveTurn != null && hasTerminalAssistantReplyForTurn(msgs[st.id].orEmpty(), st.liveTurn)) {
+                return
+            }
+            val wasBusy = botById(st.id)?.isBusy == true; resolveBotOutboxFromQueuedItems(st.id, st.queuedItems); upsertBot(st); syncUnreadFromSingleBotStatus(st); val wk = wakeupKey("bot", st.id); val nextWakeups = filterPendingWakeups(st.pendingWakeups); if (wakeups[wk] != nextWakeups) wakeups[wk] = nextWakeups
             if (st.isBusy && !st.compacting) {
                 liveTurnHandoffJobs.remove(st.id)?.cancel()
                 activeBusyBots.add(st.id); cloneActivity.setMainBusy(st.id, true)
@@ -640,7 +873,21 @@ internal fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, t
             }
             syncBackgroundService()
         }
-        "tool_use" -> { val bid = p["botId"]?.asDisplayString() ?: return; liveTurnHandoffJobs.remove(bid)?.cancel(); val tool = p["tool"]?.asDisplayString().orEmpty(); if (tools[bid] != tool) tools[bid] = tool; applyToolUseEvent(bid, p); if (tool.isNotBlank()) { activeBusyBots.add(bid); cloneActivity.setMainBusy(bid, true); val steps = (botSteps[bid] ?: 0) + 1; botSteps[bid] = steps; syncBotActivityNotification(bid, immediate = false) } }
+        "tool_use" -> {
+            val bid = p["botId"]?.asDisplayString() ?: return
+            if (hasTerminalAssistantReplyForEventPayload(msgs[bid].orEmpty(), p)) return
+            liveTurnHandoffJobs.remove(bid)?.cancel()
+            val tool = p["tool"]?.asDisplayString().orEmpty()
+            if (tools[bid] != tool) tools[bid] = tool
+            applyToolUseEvent(bid, p)
+            if (tool.isNotBlank()) {
+                activeBusyBots.add(bid)
+                cloneActivity.setMainBusy(bid, true)
+                val steps = (botSteps[bid] ?: 0) + 1
+                botSteps[bid] = steps
+                syncBotActivityNotification(bid, immediate = false)
+            }
+        }
         "bot_created" -> { val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; if (botIndexOf(st.id) < 0) bots = bots + st }
         "bot_deleted" -> { val bid = p["id"]?.asDisplayString() ?: p["botId"]?.asDisplayString() ?: return; removeBotState(bid) }
         "bot_trash_updated" -> { scope.launch { if (seq == connSeq) { runCatching { loadTrashedBots() } } } }
@@ -699,11 +946,21 @@ internal fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, t
             }
         }
         "task_chunk" -> { val taskId = p["taskId"]?.asDisplayString() ?: return; val chunk = p["chunk"]?.asDisplayString().orEmpty(); if (chunk.isNotEmpty()) { taskStreamText[taskId] = appendCappedTail(taskStreamText[taskId].orEmpty(), chunk, MAX_LIVE_TEXT_CHARS) } }
-        "turn_chunk" -> { val bid = p["botId"]?.asDisplayString() ?: return; liveTurnHandoffJobs.remove(bid)?.cancel(); applyTurnChunkEvent(bid, p) }
-        "turn_plan" -> { val bid = p["botId"]?.asDisplayString() ?: return; applyTurnPlanEvent(bid, p) }
+        "turn_chunk" -> {
+            val bid = p["botId"]?.asDisplayString() ?: return
+            if (hasTerminalAssistantReplyForEventPayload(msgs[bid].orEmpty(), p)) return
+            liveTurnHandoffJobs.remove(bid)?.cancel()
+            applyTurnChunkEvent(bid, p)
+        }
+        "turn_plan" -> {
+            val bid = p["botId"]?.asDisplayString() ?: return
+            if (hasTerminalAssistantReplyForEventPayload(msgs[bid].orEmpty(), p)) return
+            applyTurnPlanEvent(bid, p)
+        }
         "turn_steered" -> {
             val bid = p["botId"]?.asDisplayString() ?: return
             if (p["taskId"]?.asDisplayString().orEmpty().isEmpty()) {
+                if (hasTerminalAssistantReplyForEventPayload(msgs[bid].orEmpty(), p, afterMessageIdFallbackKey = "messageId")) return
                 liveTurnHandoffJobs.remove(bid)?.cancel()
                 applyTurnSteeredEvent(bid, p)
             }

@@ -1,7 +1,7 @@
 package ai.pebble.android.data
 import kotlinx.coroutines.async; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import java.time.Instant
 internal fun PebbleStore.applyBotPreviews(list: List<BotStatus>): Boolean { var changed = false; for (b in list) { val m = b.lastMessage ?: continue; val cur = last[b.id]; if (cur == m) continue; val curTs = cur?.createdAt.orEmpty(); val mTs = m.createdAt.orEmpty(); val existingIsNewer = curTs.isNotEmpty() && mTs.isNotEmpty() && curTs > mTs; if (!existingIsNewer) { last[b.id] = m; changed = true } }; return changed }
-internal suspend fun PebbleStore.refreshBotsImpl() { if (baseURL.isEmpty()) return; val seq = connSeq; val d = api.call<BotsResp>("/api/bots"); if (seq != connSeq) return; serverInfo = d.server; val list = reconcileBotsComposerPredictions(d.bots.orEmpty(), composerPredEpochs); list.forEach { resolveBotOutboxFromQueuedItems(it.id, it.queuedItems) }; if (bots != list) bots = list; syncUnreadFromBots(list); applyBotPreviews(list); list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }; syncLiveTurnsFromBots(list); scheduleBotSnapshotPersist(); scope.launch { if (seq == connSeq) { runCatching { loadSettings() } } }; list.forEach { b -> scope.launch { runCatching { fetchBotTasks(b.id, limit = 30) }; runCatching { fetchBotRipples(b.id, limit = 20) } } } }
+internal suspend fun PebbleStore.refreshBotsImpl() { if (baseURL.isEmpty()) return; val seq = connSeq; val d = api.call<BotsResp>("/api/bots"); if (seq != connSeq) return; serverInfo = d.server; val list = reconcileBotsAgainstTerminalReplies(reconcileBotsComposerPredictions(d.bots.orEmpty(), composerPredEpochs), msgs); list.forEach { resolveBotOutboxFromQueuedItems(it.id, it.queuedItems) }; if (bots != list) bots = list; syncUnreadFromBots(list); applyBotPreviews(list); list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }; syncLiveTurnsFromBots(list); scheduleBotSnapshotPersist(); scope.launch { if (seq == connSeq) { runCatching { loadSettings() } } }; list.forEach { b -> scope.launch { runCatching { fetchBotTasks(b.id, limit = 30) }; runCatching { fetchBotRipples(b.id, limit = 20) } } } }
 internal fun isSameTurnSession(a: ChatMessage, b: ChatMessage): Boolean { val aTurn = a.turn ?: return false; val bTurn = b.turn ?: return false; if (aTurn <= 0 || aTurn != bTurn) return false; val aSid = a.sessionId?.trim().orEmpty(); val bSid = b.sessionId?.trim().orEmpty(); return aSid.isNotEmpty() && aSid == bSid }
 internal fun hasSameAttemptAssistant(messages: List<ChatMessage>, target: ChatMessage, beforeIndex: Int = messages.lastIndex): Boolean { if (messages.isEmpty()) return false; val start = beforeIndex.coerceAtMost(messages.lastIndex); for (i in start downTo 0) { val other = messages[i]; if (other.id.isNotEmpty() && other.id == target.id) continue; if (other.role == "user" || other.role == "system" || other.role == "context_rotation") { break }; if (other.role == "assistant" && isSameTurnSession(other, target)) { return true } }; return false }
 internal fun shouldSuppressAgentReplyPreview(incoming: ChatMessage, currentLast: ChatMessage?, history: List<ChatMessage>): Boolean = incoming.role == "agent_reply" || incoming.role == "internal"
@@ -101,8 +101,54 @@ internal suspend fun PebbleStore.loadMessagesImpl(botId: String, force: Boolean 
     val res = try { api.fetchMessages(botId = botId, limit = 200, etag = sentEtag, afterId = sentAfterId) } finally { if (messageLoadSeq[botId] == seq && connSeq == connSeqAtStart && activeCacheScope == scopeAtStart && botId in loadingMessageBots) { loadingMessageBots = loadingMessageBots - botId } }
     if (messageLoadSeq[botId] != seq || connSeq != connSeqAtStart || activeCacheScope != scopeAtStart || (messageWindowGen[botId] ?: 0) != windowGenAtStart) return
     when (res) {
-        is ApiClient.MessagesFetchResult.NotModified -> { hydratedMessageBots.add(botId); if (sseOnlineAtStart && online && sseGen == sseGenAtStart) { syncedMessageBots.add(botId) }; val reconciled = reconcileAndApplyBotOutbox(botId, msgs[botId].orEmpty()); if (msgs[botId] != reconciled) { setBotMessagesDirect(botId, reconciled) }; if (last[botId] == null) { msgs[botId]?.let { pickLastPreviewMessage(it) }?.let { last[botId] = it } }; if (messageSyncSeq[botId] == null) { messageSyncSeq[botId] = 1 } }
-        is ApiClient.MessagesFetchResult.Modified -> { val cur = msgs[botId].orEmpty(); val curWin = messageWindows[botId]; val updatedIds = collectUpdatedSince(cur, fetchStartUpdateSeq); val baseFetched = if (res.delta) combineDeltaMessages(cur, res.messages, limit = maxOf(200, cur.size + res.messages.size)) else res.messages; val (protServerIds, protClientIds) = acceptedPendingIds(botId); val mergedRes = if (resetDetachedWindow) { MergedMessagesResult(deduplicateDurableMessagesByClientMsgId(baseFetched), hasConcurrentDurableChange = false) } else { mergeFetchedMessages(fetched = baseFetched, current = cur, preFetchIds = preFetchIds, updatedIds = updatedIds, protectedIds = protServerIds, protectedClientMsgIds = protClientIds, serverSupportsClientMsgIDEcho = serverSupportsClientMsgIDEcho) }; val (withOlderPrefix, keptOlderPrefix) = if (!res.delta && !resetDetachedWindow) preserveLoadedOlderPrefix(existing = cur, latestWindow = mergedRes.messages, wasDetachedFromLatest = curWin?.hasMoreAfter == true) else (mergedRes.messages to false); val reconciledMsgs = reconcileAndApplyBotOutbox(botId, withOlderPrefix); val effectiveEtag = if (mergedRes.hasConcurrentDurableChange) "" else res.etag; if (effectiveEtag.isNotEmpty()) { messageEtags[botId] = effectiveEtag } else { messageEtags.remove(botId) }; hydratedMessageBots.add(botId); if (sseOnlineAtStart && online && sseGen == sseGenAtStart) { syncedMessageBots.add(botId) }; liveMessageIds[botId]?.let { live -> val kept = reconciledMsgs.mapTo(HashSet()) { it.id }; live.retainAll(kept); if (live.isEmpty()) liveMessageIds.remove(botId) }; val nextHasMoreBefore = if (keptOlderPrefix || res.delta) (curWin?.hasMoreBefore ?: res.hasMoreBefore) else res.hasMoreBefore; messageWindows[botId] = MessageWindowState(hasMoreBefore = nextHasMoreBefore, hasMoreAfter = false, loadingOlder = false, loadingNewer = false, loadingAround = false); detachedNewCount.remove(botId); if (msgs[botId] != reconciledMsgs) { val curLivePre = liveTurns[botId]; if (curLivePre != null && (liveTurnHandoffJobs[botId]?.isActive == true || botById(botId)?.isBusy != true) && hasDurableReplyForLiveTurn(reconciledMsgs, curLivePre)) { val durableAssistant = findDurableAssistantForLiveTurn(reconciledMsgs, curLivePre); carryOverLiveProseExpandedState(expandedBubbleIds, botId, curLivePre, durableAssistant, clearLiveKeys = true) }; setBotMessagesDirect(botId, reconciledMsgs) }; val curLive = liveTurns[botId]; if (curLive != null && (liveTurnHandoffJobs[botId]?.isActive == true || botById(botId)?.isBusy != true) && hasDurableReplyForLiveTurn(reconciledMsgs, curLive)) { val durableAssistant = findDurableAssistantForLiveTurn(reconciledMsgs, curLive); carryOverLiveProseExpandedState(expandedBubbleIds, botId, curLive, durableAssistant, clearLiveKeys = true); liveTurnHandoffJobs.remove(botId)?.cancel(); curLive.turnId.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }; expandedReplyKeys.remove("live_$botId"); clearLiveTurn(botId) }; val nextPreview = pickLastPreviewMessage(reconciledMsgs); if (nextPreview != null) { if (last[botId] != nextPreview) { last[botId] = nextPreview } } else if (last[botId]?.id in preFetchIds) { last.remove(botId) }; messageSyncSeq[botId] = (messageSyncSeq[botId] ?: 0) + 1; persistBotCacheImmediate(botId, reconciledMsgs, effectiveEtag) }
+        is ApiClient.MessagesFetchResult.NotModified -> {
+            hydratedMessageBots.add(botId)
+            if (sseOnlineAtStart && online && sseGen == sseGenAtStart) { syncedMessageBots.add(botId) }
+            val reconciled = reconcileAndApplyBotOutbox(botId, msgs[botId].orEmpty())
+            if (msgs[botId] != reconciled) { setBotMessagesDirect(botId, reconciled) }
+            reconcileLiveTurnWithDurableMessages(botId, reconciled)
+            if (last[botId] == null) { msgs[botId]?.let { pickLastPreviewMessage(it) }?.let { last[botId] = it } }
+            if (messageSyncSeq[botId] == null) { messageSyncSeq[botId] = 1 }
+        }
+        is ApiClient.MessagesFetchResult.Modified -> {
+            val cur = msgs[botId].orEmpty()
+            val curWin = messageWindows[botId]
+            val updatedIds = collectUpdatedSince(cur, fetchStartUpdateSeq)
+            val baseFetched = if (res.delta) combineDeltaMessages(cur, res.messages, limit = maxOf(200, cur.size + res.messages.size)) else res.messages
+            val (protServerIds, protClientIds) = acceptedPendingIds(botId)
+            val mergedRes = if (resetDetachedWindow) {
+                MergedMessagesResult(deduplicateDurableMessagesByClientMsgId(baseFetched), hasConcurrentDurableChange = false)
+            } else {
+                mergeFetchedMessages(fetched = baseFetched, current = cur, preFetchIds = preFetchIds, updatedIds = updatedIds, protectedIds = protServerIds, protectedClientMsgIds = protClientIds, serverSupportsClientMsgIDEcho = serverSupportsClientMsgIDEcho)
+            }
+            val (withOlderPrefix, keptOlderPrefix) = if (!res.delta && !resetDetachedWindow) preserveLoadedOlderPrefix(existing = cur, latestWindow = mergedRes.messages, wasDetachedFromLatest = curWin?.hasMoreAfter == true) else (mergedRes.messages to false)
+            val reconciledMsgs = reconcileAndApplyBotOutbox(botId, withOlderPrefix)
+            val effectiveEtag = if (mergedRes.hasConcurrentDurableChange) "" else res.etag
+            if (effectiveEtag.isNotEmpty()) { messageEtags[botId] = effectiveEtag } else { messageEtags.remove(botId) }
+            hydratedMessageBots.add(botId)
+            if (sseOnlineAtStart && online && sseGen == sseGenAtStart) { syncedMessageBots.add(botId) }
+            liveMessageIds[botId]?.let { live -> val kept = reconciledMsgs.mapTo(HashSet()) { it.id }; live.retainAll(kept); if (live.isEmpty()) liveMessageIds.remove(botId) }
+            val nextHasMoreBefore = if (keptOlderPrefix || res.delta) (curWin?.hasMoreBefore ?: res.hasMoreBefore) else res.hasMoreBefore
+            messageWindows[botId] = MessageWindowState(hasMoreBefore = nextHasMoreBefore, hasMoreAfter = false, loadingOlder = false, loadingNewer = false, loadingAround = false)
+            detachedNewCount.remove(botId)
+            if (msgs[botId] != reconciledMsgs) {
+                val curLivePre = liveTurns[botId]
+                if (curLivePre != null && hasDurableReplyForLiveTurn(reconciledMsgs, curLivePre)) {
+                    val durableAssistant = findDurableAssistantForLiveTurn(reconciledMsgs, curLivePre)
+                    carryOverLiveProseExpandedState(expandedBubbleIds, botId, curLivePre, durableAssistant, clearLiveKeys = true)
+                }
+                setBotMessagesDirect(botId, reconciledMsgs)
+            }
+            reconcileLiveTurnWithDurableMessages(botId, reconciledMsgs)
+            val nextPreview = pickLastPreviewMessage(reconciledMsgs)
+            if (nextPreview != null) {
+                if (last[botId] != nextPreview) { last[botId] = nextPreview }
+            } else if (last[botId]?.id in preFetchIds) {
+                last.remove(botId)
+            }
+            messageSyncSeq[botId] = (messageSyncSeq[botId] ?: 0) + 1
+            persistBotCacheImmediate(botId, reconciledMsgs, effectiveEtag)
+        }
     }
 }
 internal suspend fun PebbleStore.loadCollabMessagesImpl(botId: String, peerId: String, limit: Int = 200): List<ChatMessage> { if (baseURL.isEmpty()) return emptyList(); return api.call<MessagesResp>("/api/bots/${encodeURIComponent(botId)}/collab/${encodeURIComponent(peerId)}?limit=$limit").messages.orEmpty() }
