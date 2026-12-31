@@ -1,11 +1,18 @@
 package ai.pebble.android.data
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ComposerPredictionLogicTest {
     @Test
     fun resolveActiveComposerPredictionRespectsGuardsAndMatchingIds() {
@@ -188,5 +195,460 @@ class ComposerPredictionLogicTest {
         // Fresh prediction at epoch 510 applies cleanly.
         val fresh = applyComposerPredictionEvent(serverCleared, pred.copy(text = "Fresh next step", epoch = 510L), epochs)
         assertEquals("Fresh next step", fresh[0].composerPrediction?.text)
+    }
+
+    @Test
+    fun resolveLatestVisibleMessageForPredictionSkipsInternalAndPrefersNewerLastMessage() {
+        val oldAsst = ChatMessage(
+            id = "m1",
+            botId = "alpha",
+            sessionId = "ses_1",
+            role = "assistant",
+            text = "Done",
+            createdAt = "2026-12-31T10:00:00Z",
+        )
+        val internal = ChatMessage(
+            id = "m2",
+            botId = "alpha",
+            sessionId = "ses_1",
+            role = "internal",
+            text = "wakeup",
+            createdAt = "2026-12-31T10:01:00Z",
+        )
+        val newerUser = ChatMessage(
+            id = "m3",
+            botId = "alpha",
+            sessionId = "ses_1",
+            role = "user",
+            text = "Next",
+            createdAt = "2026-12-31T10:05:00Z",
+        )
+
+        assertEquals(oldAsst, resolveLatestVisibleMessageForPrediction(listOf(oldAsst, internal), null))
+        assertEquals(oldAsst, resolveLatestVisibleMessageForPrediction(emptyList(), oldAsst))
+        assertNull(resolveLatestVisibleMessageForPrediction(emptyList(), internal))
+        assertEquals(newerUser, resolveLatestVisibleMessageForPrediction(listOf(oldAsst, internal), newerUser))
+    }
+
+    @Test
+    fun resolveTriggerCandidateEnforcesAllGuards() {
+        val enabledSettings = SettingsData(composerPredictionsEnabled = true)
+        val disabledSettings = SettingsData(composerPredictionsEnabled = false)
+        val bot = BotStatus(
+            id = "alpha",
+            name = "Alpha",
+            busy = false,
+            queued = 0,
+            session = SessionRecord(id = "ses_1", sessionId = "ses_1"),
+        )
+        val asst = ChatMessage(
+            id = "msg_10",
+            botId = "alpha",
+            sessionId = "ses_1",
+            role = "assistant",
+            text = "Want me to run the test suite?",
+        )
+
+        val ok = resolveComposerPredictionTriggerCandidate(
+            isConnected = true,
+            isChatVisible = true,
+            inForeground = true,
+            settings = enabledSettings,
+            bot = bot,
+            draftEmpty = true,
+            attachmentCount = 0,
+            pendingForward = false,
+            running = false,
+            queuedCount = 0,
+            voiceActive = false,
+            latestVisibleMessage = asst,
+        )
+        assertEquals(ComposerPredictionTriggerKey("alpha", "ses_1", "msg_10"), ok)
+
+        // Foreground, visibility, connection, and toggle guards.
+        assertNull(resolveComposerPredictionTriggerCandidate(false, true, true, enabledSettings, bot, true, 0, false, false, 0, false, asst))
+        assertNull(resolveComposerPredictionTriggerCandidate(true, false, true, enabledSettings, bot, true, 0, false, false, 0, false, asst))
+        assertNull(resolveComposerPredictionTriggerCandidate(true, true, false, enabledSettings, bot, true, 0, false, false, 0, false, asst))
+        assertNull(resolveComposerPredictionTriggerCandidate(true, true, true, null, bot, true, 0, false, false, 0, false, asst))
+        assertNull(resolveComposerPredictionTriggerCandidate(true, true, true, disabledSettings, bot, true, 0, false, false, 0, false, asst))
+
+        // Composer input / turn state guards.
+        assertNull(resolveComposerPredictionTriggerCandidate(true, true, true, enabledSettings, bot, false, 0, false, false, 0, false, asst))
+        assertNull(resolveComposerPredictionTriggerCandidate(true, true, true, enabledSettings, bot, true, 1, false, false, 0, false, asst))
+        assertNull(resolveComposerPredictionTriggerCandidate(true, true, true, enabledSettings, bot, true, 0, true, false, 0, false, asst))
+        assertNull(resolveComposerPredictionTriggerCandidate(true, true, true, enabledSettings, bot, true, 0, false, true, 0, false, asst))
+        assertNull(resolveComposerPredictionTriggerCandidate(true, true, true, enabledSettings, bot.copy(busy = true), true, 0, false, false, 0, false, asst))
+        assertNull(resolveComposerPredictionTriggerCandidate(true, true, true, enabledSettings, bot.copy(compacting = true), true, 0, false, false, 0, false, asst))
+        assertNull(resolveComposerPredictionTriggerCandidate(true, true, true, enabledSettings, bot, true, 0, false, false, 1, false, asst))
+        assertNull(resolveComposerPredictionTriggerCandidate(true, true, true, enabledSettings, bot, true, 0, false, false, 0, true, asst))
+
+        // Non-assistant, NO_REPLY, mismatched session (after reset), or already matching prediction.
+        assertNull(resolveComposerPredictionTriggerCandidate(true, true, true, enabledSettings, bot, true, 0, false, false, 0, false, asst.copy(role = "user")))
+        assertNull(resolveComposerPredictionTriggerCandidate(true, true, true, enabledSettings, bot, true, 0, false, false, 0, false, asst.copy(text = "NO_REPLY")))
+        assertNull(resolveComposerPredictionTriggerCandidate(true, true, true, enabledSettings, bot.copy(session = SessionRecord(id = "ses_2")), true, 0, false, false, 0, false, asst))
+
+        val botWithMatchingPred = bot.copy(
+            composerPrediction = ComposerPrediction(
+                botId = "alpha",
+                sessionId = "ses_1",
+                messageId = "msg_10",
+                text = "Run it now",
+                epoch = 100L,
+            ),
+        )
+        assertNull(resolveComposerPredictionTriggerCandidate(true, true, true, enabledSettings, botWithMatchingPred, true, 0, false, false, 0, false, asst))
+    }
+
+    @Test
+    fun triggerControllerDebouncesFastBotSwitchAndCancelsPreviousPendingRequest() = runTest {
+        val controller = ComposerPredictionTriggerController(
+            debounceMs = COMPOSER_PREDICTION_DEBOUNCE_MS,
+            nowMs = { testScheduler.currentTime },
+        )
+        val owner = Any()
+        val triggered = mutableListOf<ComposerPredictionTriggerKey>()
+        val keyA = ComposerPredictionTriggerKey("botA", "sesA", "mA1")
+        val keyB = ComposerPredictionTriggerKey("botB", "sesB", "mB1")
+        val keyC = ComposerPredictionTriggerKey("botC", "sesC", "mC1")
+
+        controller.observeAndSchedule(
+            owner = owner,
+            botId = "botA",
+            isActive = true,
+            draftEmpty = true,
+            candidate = keyA,
+            scope = this,
+            canStillTrigger = { true },
+            executeTrigger = { k -> triggered.add(k); ComposerPredictionTriggerResp(status = "triggered") },
+            onResponse = { _, _ -> },
+        )
+        advanceTimeBy(150L)
+        runCurrent()
+        assertTrue(triggered.isEmpty())
+
+        // Fast switch to botB cancels botA's pending trigger.
+        controller.observeAndSchedule(
+            owner = owner,
+            botId = "botB",
+            isActive = true,
+            draftEmpty = true,
+            candidate = keyB,
+            scope = this,
+            canStillTrigger = { true },
+            executeTrigger = { k -> triggered.add(k); ComposerPredictionTriggerResp(status = "triggered") },
+            onResponse = { _, _ -> },
+        )
+        advanceTimeBy(150L)
+        runCurrent()
+        assertTrue(triggered.isEmpty())
+
+        // Fast switch to botC cancels botB's pending trigger.
+        controller.observeAndSchedule(
+            owner = owner,
+            botId = "botC",
+            isActive = true,
+            draftEmpty = true,
+            candidate = keyC,
+            scope = this,
+            canStillTrigger = { true },
+            executeTrigger = { k -> triggered.add(k); ComposerPredictionTriggerResp(status = "triggered") },
+            onResponse = { _, _ -> },
+        )
+        advanceTimeBy(349L)
+        runCurrent()
+        assertTrue(triggered.isEmpty())
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(listOf(keyC), triggered)
+    }
+
+    @Test
+    fun triggerControllerDeduplicatesSameMessageAndRespectsDismissAndLiveReply() = runTest {
+        val controller = ComposerPredictionTriggerController(
+            debounceMs = COMPOSER_PREDICTION_DEBOUNCE_MS,
+            nowMs = { testScheduler.currentTime },
+        )
+        val owner = Any()
+        val triggered = mutableListOf<ComposerPredictionTriggerKey>()
+        val hydrated = mutableListOf<ComposerPrediction>()
+        val key1 = ComposerPredictionTriggerKey("alpha", "ses_1", "m1")
+        val key2 = ComposerPredictionTriggerKey("alpha", "ses_1", "m2")
+        val key3 = ComposerPredictionTriggerKey("alpha", "ses_1", "m3")
+
+        // 1. Initial entry: 350ms debounce, server returns cached prediction -> hydrated immediately.
+        val cachedPred = ComposerPrediction(botId = "alpha", sessionId = "ses_1", messageId = "m1", text = "Proceed", epoch = 10L)
+        controller.observeAndSchedule(
+            owner = owner,
+            botId = "alpha",
+            isActive = true,
+            draftEmpty = true,
+            candidate = key1,
+            scope = this,
+            canStillTrigger = { true },
+            executeTrigger = { k ->
+                triggered.add(k)
+                ComposerPredictionTriggerResp(status = "cached", prediction = cachedPred)
+            },
+            onResponse = { _, resp -> resp.prediction?.let { hydrated.add(it) } },
+        )
+        advanceTimeBy(350L)
+        runCurrent()
+        assertEquals(listOf(key1), triggered)
+        assertEquals(listOf(cachedPred), hydrated)
+
+        // 2. Background & return to foreground on same unchanged message -> deduplicated, 0 new calls.
+        controller.onForegroundLost()
+        advanceTimeBy(1_000L)
+        controller.observeAndSchedule(
+            owner = owner,
+            botId = "alpha",
+            isActive = true,
+            draftEmpty = true,
+            candidate = key1,
+            scope = this,
+            canStillTrigger = { true },
+            executeTrigger = { k -> triggered.add(k); ComposerPredictionTriggerResp(status = "triggered") },
+            onResponse = { _, _ -> },
+        )
+        advanceTimeBy(500L)
+        runCurrent()
+        assertEquals(listOf(key1), triggered)
+
+        // 3. While already actively viewing this bot (>= 350ms), new assistant reply m2 arrives -> immediate trigger (0ms).
+        controller.observeAndSchedule(
+            owner = owner,
+            botId = "alpha",
+            isActive = true,
+            draftEmpty = true,
+            candidate = key2,
+            scope = this,
+            canStillTrigger = { true },
+            executeTrigger = { k -> triggered.add(k); ComposerPredictionTriggerResp(status = "triggered") },
+            onResponse = { _, _ -> },
+        )
+        runCurrent()
+        assertEquals(listOf(key1, key2), triggered)
+
+        // 4. Manual dismiss on m2: even after switching away & returning or clearing triggered cache, m2 must NOT re-trigger.
+        val bot = BotStatus(id = "alpha", session = SessionRecord(id = "ses_1"))
+        val msg2 = ChatMessage(id = "m2", botId = "alpha", sessionId = "ses_1", role = "assistant", text = "All done")
+        controller.recordDismissed(
+            botId = "alpha",
+            prediction = ComposerPrediction(botId = "alpha", sessionId = "ses_1", messageId = "m2", text = "Deploy"),
+            bot = bot,
+            latestVisibleMessage = msg2,
+        )
+        controller.clearTriggeredForReevaluation()
+        controller.onChatDisposed(owner, "alpha")
+        advanceTimeBy(500L)
+        controller.observeAndSchedule(
+            owner = owner,
+            botId = "alpha",
+            isActive = true,
+            draftEmpty = true,
+            candidate = key2,
+            scope = this,
+            canStillTrigger = { true },
+            executeTrigger = { k -> triggered.add(k); ComposerPredictionTriggerResp(status = "triggered") },
+            onResponse = { _, _ -> },
+        )
+        advanceTimeBy(500L)
+        runCurrent()
+        assertEquals(listOf(key1, key2), triggered)
+
+        // 5. Newer assistant reply m3 arrives while staying on the bot -> triggers immediately.
+        controller.observeAndSchedule(
+            owner = owner,
+            botId = "alpha",
+            isActive = true,
+            draftEmpty = true,
+            candidate = key3,
+            scope = this,
+            canStillTrigger = { true },
+            executeTrigger = { k -> triggered.add(k); ComposerPredictionTriggerResp(status = "triggered") },
+            onResponse = { _, _ -> },
+        )
+        runCurrent()
+        assertEquals(listOf(key1, key2, key3), triggered)
+    }
+
+    @Test
+    fun triggerControllerCancelsOnForegroundLossTypingAndGuardsDismissDuringInFlight() = runTest {
+        val controller = ComposerPredictionTriggerController(
+            debounceMs = COMPOSER_PREDICTION_DEBOUNCE_MS,
+            nowMs = { testScheduler.currentTime },
+        )
+        val owner = Any()
+        val key1 = ComposerPredictionTriggerKey("alpha", "ses_1", "m1")
+        var callCount = 0
+
+        // Backgrounding before 350ms cancels trigger and does NOT poison dedup.
+        controller.observeAndSchedule(
+            owner = owner,
+            botId = "alpha",
+            isActive = true,
+            draftEmpty = true,
+            candidate = key1,
+            scope = this,
+            canStillTrigger = { true },
+            executeTrigger = { callCount += 1; ComposerPredictionTriggerResp(status = "triggered") },
+            onResponse = { _, _ -> },
+        )
+        advanceTimeBy(200L)
+        controller.onForegroundLost()
+        advanceTimeBy(500L)
+        runCurrent()
+        assertEquals(0, callCount)
+
+        // Typing before 350ms also cancels trigger.
+        controller.observeAndSchedule(
+            owner = owner,
+            botId = "alpha",
+            isActive = true,
+            draftEmpty = true,
+            candidate = key1,
+            scope = this,
+            canStillTrigger = { true },
+            executeTrigger = { callCount += 1; ComposerPredictionTriggerResp(status = "triggered") },
+            onResponse = { _, _ -> },
+        )
+        advanceTimeBy(150L)
+        controller.observeAndSchedule(
+            owner = owner,
+            botId = "alpha",
+            isActive = true,
+            draftEmpty = false,
+            candidate = null,
+            scope = this,
+            canStillTrigger = { true },
+            executeTrigger = { callCount += 1; ComposerPredictionTriggerResp(status = "triggered") },
+            onResponse = { _, _ -> },
+        )
+        advanceTimeBy(500L)
+        runCurrent()
+        assertEquals(0, callCount)
+
+        // Dismiss while HTTP trigger is in-flight prevents stale cached prediction hydration.
+        val deferred = CompletableDeferred<ComposerPredictionTriggerResp>()
+        var appliedCount = 0
+        controller.observeAndSchedule(
+            owner = owner,
+            botId = "alpha",
+            isActive = true,
+            draftEmpty = true,
+            candidate = key1,
+            scope = this,
+            canStillTrigger = { true },
+            executeTrigger = {
+                callCount += 1
+                deferred.await()
+            },
+            onResponse = { _, _ -> appliedCount += 1 },
+        )
+        advanceTimeBy(350L)
+        runCurrent()
+        assertEquals(1, callCount)
+
+        controller.recordDismissed(
+            botId = "alpha",
+            prediction = null,
+            bot = BotStatus(id = "alpha", session = SessionRecord(id = "ses_1")),
+            latestVisibleMessage = ChatMessage(id = "m1", botId = "alpha", sessionId = "ses_1", role = "assistant", text = "Hi"),
+        )
+        deferred.complete(
+            ComposerPredictionTriggerResp(
+                status = "cached",
+                prediction = ComposerPrediction(botId = "alpha", sessionId = "ses_1", messageId = "m1", text = "Late", epoch = 20L),
+            ),
+        )
+        runCurrent()
+        assertEquals(0, appliedCount)
+        assertTrue(controller.isDismissed(key1))
+    }
+
+    @Test
+    fun triggerControllerRetriesTransientSkipAndIsolatesOwners() = runTest {
+        val controller = ComposerPredictionTriggerController(
+            debounceMs = COMPOSER_PREDICTION_DEBOUNCE_MS,
+            nowMs = { testScheduler.currentTime },
+        )
+        val mainOwner = Any()
+        val sidebarOwner = Any()
+        val key = ComposerPredictionTriggerKey("alpha", "ses_1", "m1")
+        var calls = 0
+
+        // Sidebar becomes active while occluded main owner reports inactive -> sidebar trigger still fires.
+        controller.observeAndSchedule(
+            owner = sidebarOwner,
+            botId = "alpha",
+            isActive = true,
+            draftEmpty = true,
+            candidate = key,
+            scope = this,
+            canStillTrigger = { true },
+            executeTrigger = {
+                calls += 1
+                if (calls == 1) ComposerPredictionTriggerResp(status = "skipped", reason = "busy")
+                else ComposerPredictionTriggerResp(status = "triggered")
+            },
+            onResponse = { _, _ -> },
+        )
+        controller.observeAndSchedule(
+            owner = mainOwner,
+            botId = "alpha",
+            isActive = false,
+            draftEmpty = true,
+            candidate = null,
+            scope = this,
+            canStillTrigger = { true },
+            executeTrigger = { error("inactive owner should not trigger") },
+            onResponse = { _, _ -> },
+        )
+        advanceTimeBy(350L)
+        runCurrent()
+        assertEquals(1, calls)
+        assertFalse(controller.isTriggered(key))
+
+        // Because first response was transient skip ("busy"), next eligible observation retries and succeeds.
+        controller.observeAndSchedule(
+            owner = sidebarOwner,
+            botId = "alpha",
+            isActive = true,
+            draftEmpty = true,
+            candidate = key,
+            scope = this,
+            canStillTrigger = { true },
+            executeTrigger = {
+                calls += 1
+                ComposerPredictionTriggerResp(status = "triggered")
+            },
+            onResponse = { _, _ -> },
+        )
+        runCurrent()
+        assertEquals(2, calls)
+        assertTrue(controller.isTriggered(key))
+    }
+
+    @Test
+    fun triggerResponseJsonDecodesCachedAndSkippedPayloads() {
+        val cachedJson = """{"status":"cached","reason":"cache_hit","prediction":{"botId":"alpha","sessionId":"ses_1","messageId":"m1","text":"Deploy staging","epoch":42,"createdAt":"2026-12-31T10:00:00Z"}}"""
+        val cached = HubJson.decodeFromString<ComposerPredictionTriggerResp>(cachedJson)
+        assertEquals("cached", cached.status)
+        assertEquals("cache_hit", cached.reason)
+        assertNotNull(cached.prediction)
+        assertEquals("Deploy staging", cached.prediction?.text)
+        assertEquals(42L, cached.prediction?.epoch)
+        assertFalse(isTransientComposerPredictionSkip(cached))
+
+        val skippedBusyJson = """{"status":"skipped","reason":"busy"}"""
+        val skippedBusy = HubJson.decodeFromString<ComposerPredictionTriggerResp>(skippedBusyJson)
+        assertEquals("skipped", skippedBusy.status)
+        assertNull(skippedBusy.prediction)
+        assertTrue(isTransientComposerPredictionSkip(skippedBusy))
+
+        val skippedDismissedJson = """{"status":"skipped","reason":"dismissed"}"""
+        val skippedDismissed = HubJson.decodeFromString<ComposerPredictionTriggerResp>(skippedDismissedJson)
+        assertFalse(isTransientComposerPredictionSkip(skippedDismissed))
     }
 }

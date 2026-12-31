@@ -842,6 +842,20 @@ class ApiClient(
         }
         return call(path = "/api/presence", method = "PUT", body = body, fastTimeout = true)
     }
+    suspend fun triggerComposerPrediction(
+        botId: String,
+        sessionId: String? = null,
+    ): ComposerPredictionTriggerResp {
+        val cleanBotId = botId.trim()
+        val body = buildMap<String, Any?> {
+            sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sessionId", it) }
+        }
+        return call(
+            path = "/api/bots/${encodeURIComponent(cleanBotId)}/composer-prediction/trigger",
+            method = "POST",
+            body = body,
+        )
+    }
     suspend fun searchGlobalMessages(
         query: String,
         botId: String? = null,

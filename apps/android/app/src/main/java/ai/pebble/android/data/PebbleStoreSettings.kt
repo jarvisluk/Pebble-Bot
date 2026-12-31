@@ -5,7 +5,7 @@ internal fun PebbleStore.syncPinnedBotsToServer(nextPinned: List<String>) { if (
 internal suspend fun PebbleStore.loadModelsImpl(harness: String, force: Boolean = false): List<String> { if (harness.isEmpty()) return emptyList(); val cached = models[harness]; if (!force && !cached.isNullOrEmpty()) return cached; if (force) { modelLoadJobs.remove(harness)?.cancel() } else { modelLoadJobs[harness]?.let { return it.await() } }; val job = scope.async { val resp = api.call<ModelsResp>("/api/models?harness=${encodeURIComponent(harness)}"); val names = resp.modelNames; if (!names.isNullOrEmpty()) { modelNames[harness] = names } else if (force) { modelNames.remove(harness) }; resp.models.orEmpty() }; modelLoadJobs[harness] = job; return try { val list = job.await(); if (list.isNotEmpty() || force || models[harness] == null) { models[harness] = list }; models[harness].orEmpty() } finally { if (modelLoadJobs[harness] === job) { modelLoadJobs.remove(harness) } } }; internal fun PebbleStore.resetModelsCacheImpl() { modelLoadJobs.values.forEach { it.cancel() }; modelLoadJobs.clear(); models.clear(); modelNames.clear(); modelsGeneration += 1 }
 data class BotModelUpdatePatch(val botId: String, val harness: String, val model: String, val subagentHarness: String, val subagentModel: String)
 internal suspend fun PebbleStore.saveModelsSettingsImpl(changed: Boolean, defaultHarness: String? = null, defaultPermissionMode: String? = null, coordinatorCanApprove: Boolean? = null, defaultModel: String? = null, defaultModelsPatch: Map<String, String>? = null, subagentHarness: String? = null, subagentModel: String? = null, sessionContext: Map<String, Any?>? = null, backgroundModel: Map<String, Any?>? = null, botUpdates: List<BotModelUpdatePatch>) {
-    var needsSettingsReload = false; if (changed) { val body = mutableMapOf<String, Any?>(); if (defaultModel != null) { body["defaultModel"] = defaultModel }; if (!defaultHarness.isNullOrEmpty()) { body["defaultHarness"] = defaultHarness }; if (!defaultModelsPatch.isNullOrEmpty()) { body["defaultModelsPatch"] = defaultModelsPatch }; if (!defaultPermissionMode.isNullOrEmpty()) { val normalized = normalizePermissionMode(defaultPermissionMode); body["defaultPermissionMode"] = normalized.ifEmpty { defaultPermissionMode } }; if (coordinatorCanApprove != null) { body["coordinatorCanApprove"] = coordinatorCanApprove }; if (subagentHarness != null) { body["subagentHarness"] = subagentHarness }; if (subagentModel != null) { body["subagentModel"] = subagentModel }; if (sessionContext != null) { body["sessionContext"] = sessionContext }; if (backgroundModel != null) { body["backgroundModel"] = backgroundModel }; if (body.isNotEmpty()) { val updated: SettingsData = api.call("/api/settings", method = "PUT", body = body); if (updated.harnesses != null || updated.defaultHarness != null || updated.defaultModel != null || updated.defaultPermissionMode != null || updated.coordinatorCanApprove != null || updated.backgroundModel != null) { settings = updated } else { needsSettingsReload = true } } }; for (u in botUpdates) { updateBot(u.botId, mapOf("harness" to u.harness, "model" to u.model, "subagentHarness" to u.subagentHarness, "subagentModel" to u.subagentModel)) }; if (needsSettingsReload) { loadSettings() }; if (botUpdates.isNotEmpty() || !defaultHarness.isNullOrEmpty() || defaultModel != null || !defaultModelsPatch.isNullOrEmpty() || !defaultPermissionMode.isNullOrEmpty() || coordinatorCanApprove != null) { refreshBots() }
+    var needsSettingsReload = false; if (changed) { val body = mutableMapOf<String, Any?>(); if (defaultModel != null) { body["defaultModel"] = defaultModel }; if (!defaultHarness.isNullOrEmpty()) { body["defaultHarness"] = defaultHarness }; if (!defaultModelsPatch.isNullOrEmpty()) { body["defaultModelsPatch"] = defaultModelsPatch }; if (!defaultPermissionMode.isNullOrEmpty()) { val normalized = normalizePermissionMode(defaultPermissionMode); body["defaultPermissionMode"] = normalized.ifEmpty { defaultPermissionMode } }; if (coordinatorCanApprove != null) { body["coordinatorCanApprove"] = coordinatorCanApprove }; if (subagentHarness != null) { body["subagentHarness"] = subagentHarness }; if (subagentModel != null) { body["subagentModel"] = subagentModel }; if (sessionContext != null) { body["sessionContext"] = sessionContext }; if (backgroundModel != null) { body["backgroundModel"] = backgroundModel }; if (body.isNotEmpty()) { val updated: SettingsData = api.call("/api/settings", method = "PUT", body = body); if (updated.harnesses != null || updated.defaultHarness != null || updated.defaultModel != null || updated.defaultPermissionMode != null || updated.coordinatorCanApprove != null || updated.backgroundModel != null) { settings = updated } else { needsSettingsReload = true }; if (backgroundModel != null) { composerPredTrigger.clearTriggeredForReevaluation() } } }; for (u in botUpdates) { updateBot(u.botId, mapOf("harness" to u.harness, "model" to u.model, "subagentHarness" to u.subagentHarness, "subagentModel" to u.subagentModel)) }; if (needsSettingsReload) { loadSettings() }; if (botUpdates.isNotEmpty() || !defaultHarness.isNullOrEmpty() || defaultModel != null || !defaultModelsPatch.isNullOrEmpty() || !defaultPermissionMode.isNullOrEmpty() || coordinatorCanApprove != null) { refreshBots() }
 }
 internal suspend fun PebbleStore.saveSessionContextImpl(autoRotate: Boolean, recentMessages: Int, minRotateTokens: Int, seedMaxChars: Int, fallbackTtlSec: Int, showContextStats: Boolean = false, contextWindowTokens: Int = 0, autoCompactThresholdPct: Int = DEFAULT_AUTO_COMPACT_THRESHOLD_PCT) {
     val normalizedWindow = if (contextWindowTokens <= 0) { 0 } else { contextWindowTokens.coerceIn(MIN_CONTEXT_WINDOW_TOKENS, MAX_CONTEXT_WINDOW_TOKENS) }; settings = api.call("/api/settings", method = "PUT", body = mapOf("sessionContext" to mapOf("autoRotate" to autoRotate, "recentMessages" to recentMessages.coerceIn(0, 100), "minRotateTokens" to minRotateTokens.coerceAtLeast(0), "seedMaxChars" to seedMaxChars.coerceAtLeast(0), "fallbackTtlSec" to fallbackTtlSec.coerceAtLeast(0), "showContextStats" to showContextStats, "contextWindowTokens" to normalizedWindow, "autoCompactThresholdPct" to autoCompactThresholdPct.coerceIn(MIN_AUTO_COMPACT_THRESHOLD_PCT, MAX_AUTO_COMPACT_THRESHOLD_PCT))))
@@ -103,6 +103,14 @@ private data class ComposerPredictionClearResp(val ok: Boolean = false, val botI
 internal fun PebbleStore.dismissComposerPredictionImpl(botId: String) {
     val trimmed = botId.trim()
     if (trimmed.isEmpty()) return
+    val curBot = botById(trimmed)
+    val latestVisible = resolveLatestVisibleMessageForPrediction(msgs[trimmed], curBot?.lastMessage)
+    composerPredTrigger.recordDismissed(
+        botId = trimmed,
+        prediction = curBot?.composerPrediction,
+        bot = curBot,
+        latestVisibleMessage = latestVisible,
+    )
     bots = optimisticClearComposerPrediction(bots, trimmed, composerPredEpochs)
     scope.launch {
         runCatching {
@@ -117,7 +125,106 @@ internal fun PebbleStore.dismissComposerPredictionImpl(botId: String) {
     }
 }
 
-internal suspend fun PebbleStore.setDefaultRunningSendModeImpl(mode: String) { val norm = if (mode == "queue") "queue" else "steer"; settings = api.call("/api/settings", method = "PATCH", body = mapOf("defaultRunningSendMode" to norm)) }; internal suspend fun PebbleStore.setStrictHarnessIsolationImpl(enabled: Boolean) { settings = api.call("/api/settings", method = "PATCH", body = mapOf("strictHarnessIsolation" to enabled)) }; internal suspend fun PebbleStore.setComposerPredictionsEnabledImpl(enabled: Boolean) { settings = api.call("/api/settings", method = "PATCH", body = mapOf("composerPredictionsEnabled" to enabled)); if (!enabled && bots.any { it.composerPrediction != null }) { bots = bots.map { if (it.composerPrediction != null) it.copy(composerPrediction = null) else it } } }; internal suspend fun PebbleStore.setPrimaryBotImpl(botId: String) { val trimmed = botId.trim(); if (trimmed.isEmpty()) return; settings = api.call("/api/settings", method = "PATCH", body = mapOf("primaryBotId" to trimmed)); runCatching { refreshBots() } }; internal suspend fun PebbleStore.loadContextStatsImpl(botId: String? = null, days: Int = 30, limit: Int = 20): ContextStatsSummary { val params = mutableListOf("days=${days.coerceAtLeast(1)}", "limit=${limit.coerceAtLeast(1)}"); botId?.trim()?.takeIf { it.isNotEmpty() }?.let { params.add("botId=${encodeURIComponent(it)}") }; val resp = api.call<ContextStatsSummary>("/api/context-stats?${params.joinToString("&")}"); if (botId.isNullOrBlank()) { contextStats = resp }; return resp }
+internal fun PebbleStore.onComposerPredictionChatDisposedImpl(owner: Any, botId: String) {
+    composerPredTrigger.onChatDisposed(owner = owner, botId = botId)
+}
+
+internal fun PebbleStore.evaluateComposerPredictionTriggerImpl(
+    owner: Any,
+    botId: String,
+    isChatVisible: Boolean,
+    bot: BotStatus?,
+    draftEmpty: Boolean,
+    attachmentCount: Int,
+    pendingForward: Boolean,
+    running: Boolean,
+    queuedCount: Int,
+    voiceActive: Boolean,
+    latestVisibleMessage: ChatMessage?,
+) {
+    val cleanBotId = botId.trim()
+    val triggerSupported = CAP_COMPOSER_PREDICTION_TRIGGER !in unsupportedCaps
+    val isActive = isChatVisible && inForeground && activeChat == cleanBotId
+    val candidate = if (triggerSupported && baseURL.isNotEmpty()) {
+        resolveComposerPredictionTriggerCandidate(
+            isConnected = isConnected,
+            isChatVisible = isChatVisible,
+            inForeground = inForeground,
+            settings = settings,
+            bot = bot,
+            draftEmpty = draftEmpty,
+            attachmentCount = attachmentCount,
+            pendingForward = pendingForward,
+            running = running,
+            queuedCount = queuedCount,
+            voiceActive = voiceActive,
+            latestVisibleMessage = latestVisibleMessage,
+        )
+    } else {
+        null
+    }
+    val seqAtStart = connSeq
+    composerPredTrigger.observeAndSchedule(
+        owner = owner,
+        botId = cleanBotId,
+        isActive = isActive,
+        draftEmpty = draftEmpty,
+        candidate = candidate,
+        scope = scope,
+        canStillTrigger = { key ->
+            seqAtStart == connSeq &&
+                isConnected &&
+                baseURL.isNotEmpty() &&
+                inForeground &&
+                activeChat == key.botId &&
+                CAP_COMPOSER_PREDICTION_TRIGGER !in unsupportedCaps &&
+                settings != null &&
+                settings?.composerPredictionsEnabled != false &&
+                getChatDraft(botDraftKey(key.botId)).isEmpty() &&
+                getChatDraftAttachments(botDraftKey(key.botId)).isEmpty() &&
+                getChatDraftPendingForward(botDraftKey(key.botId)) == null &&
+                botById(key.botId)?.let { curBot ->
+                    !curBot.isBusy &&
+                        !curBot.compacting &&
+                        (curBot.queued ?: 0) <= 0 &&
+                        !hasMatchingComposerPrediction(curBot, key)
+                } == true
+        },
+        executeTrigger = { key ->
+            try {
+                api.triggerComposerPrediction(
+                    botId = key.botId,
+                    sessionId = key.sessionId.ifEmpty { null },
+                )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: HubException) {
+                if (seqAtStart == connSeq && e.isUnsupportedCapability) {
+                    markUnsupported(CAP_COMPOSER_PREDICTION_TRIGGER)
+                }
+                null
+            } catch (_: Throwable) {
+                null
+            }
+        },
+        onResponse = { key, resp ->
+            if (seqAtStart != connSeq) return@observeAndSchedule
+            val pred = resp.prediction ?: return@observeAndSchedule
+            if (pred.text.trim().isEmpty()) return@observeAndSchedule
+            val curBot = botById(key.botId) ?: return@observeAndSchedule
+            val curLatest = resolveLatestVisibleMessageForPrediction(msgs[key.botId], curBot.lastMessage)
+            val stillMatches = curLatest == null || (curLatest.role == "assistant" && curLatest.id == key.messageId)
+            if (!stillMatches) return@observeAndSchedule
+            val normalizedPred = if (pred.botId.isBlank()) pred.copy(botId = key.botId) else pred
+            val nextBots = applyComposerPredictionEvent(bots, normalizedPred, composerPredEpochs)
+            if (nextBots !== bots) {
+                bots = nextBots
+            }
+        },
+    )
+}
+
+internal suspend fun PebbleStore.setDefaultRunningSendModeImpl(mode: String) { val norm = if (mode == "queue") "queue" else "steer"; settings = api.call("/api/settings", method = "PATCH", body = mapOf("defaultRunningSendMode" to norm)) }; internal suspend fun PebbleStore.setStrictHarnessIsolationImpl(enabled: Boolean) { settings = api.call("/api/settings", method = "PATCH", body = mapOf("strictHarnessIsolation" to enabled)) }; internal suspend fun PebbleStore.setComposerPredictionsEnabledImpl(enabled: Boolean) { settings = api.call("/api/settings", method = "PATCH", body = mapOf("composerPredictionsEnabled" to enabled)); composerPredTrigger.clearTriggeredForReevaluation(); if (!enabled && bots.any { it.composerPrediction != null }) { bots = bots.map { if (it.composerPrediction != null) it.copy(composerPrediction = null) else it } } }; internal suspend fun PebbleStore.setPrimaryBotImpl(botId: String) { val trimmed = botId.trim(); if (trimmed.isEmpty()) return; settings = api.call("/api/settings", method = "PATCH", body = mapOf("primaryBotId" to trimmed)); runCatching { refreshBots() } }; internal suspend fun PebbleStore.loadContextStatsImpl(botId: String? = null, days: Int = 30, limit: Int = 20): ContextStatsSummary { val params = mutableListOf("days=${days.coerceAtLeast(1)}", "limit=${limit.coerceAtLeast(1)}"); botId?.trim()?.takeIf { it.isNotEmpty() }?.let { params.add("botId=${encodeURIComponent(it)}") }; val resp = api.call<ContextStatsSummary>("/api/context-stats?${params.joinToString("&")}"); if (botId.isNullOrBlank()) { contextStats = resp }; return resp }
 internal suspend fun PebbleStore.loadContextStatusImpl(botId: String): ContextStatusResponse { return api.call("/api/bots/${encodeURIComponent(botId.trim())}/context-status") }
 internal suspend fun PebbleStore.loadCompactionBlocksImpl(botId: String, activeOnly: Boolean = true, limit: Int = 20): CompactionBlocksResponse { val params = listOf("activeOnly=$activeOnly", "limit=${limit.coerceAtLeast(1)}"); return api.call("/api/bots/${encodeURIComponent(botId.trim())}/compaction-blocks?${params.joinToString("&")}") }
 internal suspend fun PebbleStore.loadContextReceiptsImpl(botId: String, limit: Int = 20): ContextReceiptsResponse { val clamped = limit.coerceIn(1, 50); return api.call("/api/bots/${encodeURIComponent(botId.trim())}/context-receipts?limit=$clamped") }

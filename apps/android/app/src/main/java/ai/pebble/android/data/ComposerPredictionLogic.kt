@@ -1,5 +1,21 @@
 package ai.pebble.android.data
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+internal const val COMPOSER_PREDICTION_DEBOUNCE_MS = 350L
+internal const val CAP_COMPOSER_PREDICTION_TRIGGER = "composer_prediction.trigger"
+private const val MAX_COMPOSER_PREDICTION_DEDUP_ENTRIES = 500
+
+internal data class ComposerPredictionTriggerKey(
+    val botId: String,
+    val sessionId: String,
+    val messageId: String,
+)
+
 internal fun isBackgroundModelConfigured(cfg: BackgroundModelConfig?): Boolean {
     if (cfg == null) return false
     return cfg.configured || !cfg.effectiveLabel.isNullOrBlank()
@@ -13,6 +29,326 @@ internal fun findLatestVisibleMessage(messages: List<ChatMessage>?): ChatMessage
         return m
     }
     return null
+}
+
+internal fun resolveLatestVisibleMessageForPrediction(
+    messages: List<ChatMessage>?,
+    botLastMessage: ChatMessage?,
+): ChatMessage? {
+    val fromList = findLatestVisibleMessage(messages)
+    val candidateLast = botLastMessage?.takeIf {
+        it.role != "internal" && it.role != "context_rotation"
+    }
+    if (fromList == null) return candidateLast
+    if (candidateLast == null || candidateLast.id.isBlank() || candidateLast.id == fromList.id) {
+        return fromList
+    }
+    val listTs = parseIsoInstant(fromList.createdAt)?.toEpochMilli()
+    val lastTs = parseIsoInstant(candidateLast.createdAt)?.toEpochMilli()
+    return if (listTs != null && lastTs != null && lastTs > listTs) {
+        candidateLast
+    } else {
+        fromList
+    }
+}
+
+internal fun resolveComposerPredictionSessionId(
+    bot: BotStatus?,
+    latestVisibleMessage: ChatMessage?,
+): String {
+    return bot?.session?.id?.trim()?.takeIf { it.isNotEmpty() }
+        ?: bot?.session?.sessionId?.trim()?.takeIf { it.isNotEmpty() }
+        ?: latestVisibleMessage?.sessionId?.trim()?.takeIf { it.isNotEmpty() }
+        ?: ""
+}
+
+internal fun hasMatchingComposerPrediction(
+    bot: BotStatus?,
+    key: ComposerPredictionTriggerKey,
+): Boolean {
+    val pred = bot?.composerPrediction ?: return false
+    if (pred.text.trim().isEmpty()) return false
+    val predSid = pred.sessionId?.trim().orEmpty()
+    if (key.sessionId.isNotEmpty() && predSid.isNotEmpty() && predSid != key.sessionId) {
+        return false
+    }
+    val predMsgId = pred.messageId?.trim().orEmpty()
+    return predMsgId.isNotEmpty() && predMsgId == key.messageId
+}
+
+internal fun resolveComposerPredictionTriggerCandidate(
+    isConnected: Boolean,
+    isChatVisible: Boolean,
+    inForeground: Boolean,
+    settings: SettingsData?,
+    bot: BotStatus?,
+    draftEmpty: Boolean,
+    attachmentCount: Int,
+    pendingForward: Boolean,
+    running: Boolean,
+    queuedCount: Int,
+    voiceActive: Boolean,
+    latestVisibleMessage: ChatMessage?,
+): ComposerPredictionTriggerKey? {
+    if (!isConnected || !isChatVisible || !inForeground) return null
+    if (settings == null || settings.composerPredictionsEnabled == false) return null
+    if (!draftEmpty || attachmentCount > 0 || pendingForward || voiceActive) return null
+    if (bot == null || running || bot.isBusy || bot.compacting || queuedCount > 0 || (bot.queued ?: 0) > 0) return null
+    val bid = bot.id.trim()
+    if (bid.isEmpty()) return null
+    val msg = latestVisibleMessage ?: return null
+    if (msg.role != "assistant") return null
+    val msgId = msg.id.trim()
+    if (msgId.isEmpty() || msgId.startsWith("local_")) return null
+    val msgText = msg.body.trim()
+    if (msgText.isEmpty() || msgText.equals("NO_REPLY", ignoreCase = true)) return null
+    val activeSid = bot.session?.id?.trim()?.takeIf { it.isNotEmpty() }
+        ?: bot.session?.sessionId?.trim()?.takeIf { it.isNotEmpty() }
+        ?: ""
+    val msgSid = msg.sessionId?.trim().orEmpty()
+    if (activeSid.isNotEmpty() && msgSid.isNotEmpty() && msgSid != activeSid) {
+        return null
+    }
+    val effectiveSid = activeSid.ifEmpty { msgSid }
+    val key = ComposerPredictionTriggerKey(botId = bid, sessionId = effectiveSid, messageId = msgId)
+    if (hasMatchingComposerPrediction(bot, key)) return null
+    return key
+}
+
+internal fun isTransientComposerPredictionSkip(resp: ComposerPredictionTriggerResp): Boolean {
+    if (!resp.status.equals("skipped", ignoreCase = true)) return false
+    val reason = resp.reason?.trim()?.lowercase().orEmpty()
+    return reason == "busy" ||
+        reason == "compacting" ||
+        reason == "queued" ||
+        reason == "generating" ||
+        reason == "turn_active"
+}
+
+internal class ComposerPredictionTriggerController(
+    private val debounceMs: Long = COMPOSER_PREDICTION_DEBOUNCE_MS,
+    private val maxTrackedKeys: Int = MAX_COMPOSER_PREDICTION_DEDUP_ENTRIES,
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
+    private val triggeredKeys = LinkedHashSet<ComposerPredictionTriggerKey>()
+    private val dismissedKeys = LinkedHashSet<ComposerPredictionTriggerKey>()
+    private val inFlightKeys = HashSet<ComposerPredictionTriggerKey>()
+    private var pendingJob: Job? = null
+    private var pendingKey: ComposerPredictionTriggerKey? = null
+    private var pendingOwner: Any? = null
+    private var activeOwner: Any? = null
+    private var activeBotId: String? = null
+    private var activeSinceMs: Long = 0L
+    private var lastDraftWasNonEmpty: Boolean = false
+
+    private fun trimSet(set: LinkedHashSet<ComposerPredictionTriggerKey>) {
+        if (set.size <= maxTrackedKeys) return
+        val it = set.iterator()
+        while (set.size > maxTrackedKeys && it.hasNext()) {
+            it.next()
+            it.remove()
+        }
+    }
+
+    private fun markTriggered(key: ComposerPredictionTriggerKey) {
+        triggeredKeys.remove(key)
+        triggeredKeys.add(key)
+        trimSet(triggeredKeys)
+    }
+
+    private fun markDismissedKey(key: ComposerPredictionTriggerKey) {
+        dismissedKeys.remove(key)
+        dismissedKeys.add(key)
+        trimSet(dismissedKeys)
+    }
+
+    fun isDismissed(key: ComposerPredictionTriggerKey): Boolean = key in dismissedKeys
+
+    fun isTriggered(key: ComposerPredictionTriggerKey): Boolean = key in triggeredKeys
+
+    fun cancelPending(botId: String? = null) {
+        val clean = botId?.trim().orEmpty()
+        if (clean.isEmpty() || pendingKey?.botId == clean) {
+            pendingJob?.cancel()
+            pendingJob = null
+            pendingKey = null
+            pendingOwner = null
+        }
+    }
+
+    fun onForegroundLost() {
+        cancelPending()
+        activeOwner = null
+        activeBotId = null
+        activeSinceMs = 0L
+        lastDraftWasNonEmpty = false
+    }
+
+    fun onChatDisposed(owner: Any, botId: String) {
+        val clean = botId.trim()
+        if (pendingOwner === owner || (clean.isNotEmpty() && pendingKey?.botId == clean && activeOwner === owner)) {
+            cancelPending()
+        }
+        if (activeOwner === owner) {
+            activeOwner = null
+            activeBotId = null
+            activeSinceMs = 0L
+            lastDraftWasNonEmpty = false
+        }
+    }
+
+    fun onBotRemoved(botId: String) {
+        val clean = botId.trim()
+        if (clean.isEmpty()) return
+        cancelPending(clean)
+        triggeredKeys.removeAll { it.botId == clean }
+        dismissedKeys.removeAll { it.botId == clean }
+        inFlightKeys.removeAll { it.botId == clean }
+        if (activeBotId == clean) {
+            activeOwner = null
+            activeBotId = null
+            activeSinceMs = 0L
+            lastDraftWasNonEmpty = false
+        }
+    }
+
+    fun clearTriggeredForReevaluation() {
+        cancelPending()
+        triggeredKeys.clear()
+    }
+
+    fun resetAll() {
+        cancelPending()
+        triggeredKeys.clear()
+        dismissedKeys.clear()
+        inFlightKeys.clear()
+        activeOwner = null
+        activeBotId = null
+        activeSinceMs = 0L
+        lastDraftWasNonEmpty = false
+    }
+
+    fun recordDismissed(
+        botId: String,
+        prediction: ComposerPrediction?,
+        bot: BotStatus?,
+        latestVisibleMessage: ChatMessage?,
+    ) {
+        val cleanBot = botId.trim()
+        if (cleanBot.isEmpty()) return
+        cancelPending(cleanBot)
+        val fallbackSid = resolveComposerPredictionSessionId(bot, latestVisibleMessage)
+        val predMsgId = prediction?.messageId?.trim().orEmpty()
+        if (predMsgId.isNotEmpty()) {
+            val predSid = prediction?.sessionId?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackSid
+            markDismissedKey(ComposerPredictionTriggerKey(cleanBot, predSid, predMsgId))
+        }
+        if (latestVisibleMessage != null && latestVisibleMessage.role == "assistant") {
+            val latestId = latestVisibleMessage.id.trim()
+            if (latestId.isNotEmpty() && !latestId.startsWith("local_")) {
+                val activeSid = resolveComposerPredictionSessionId(bot, latestVisibleMessage)
+                markDismissedKey(ComposerPredictionTriggerKey(cleanBot, activeSid, latestId))
+            }
+        }
+    }
+
+    fun observeAndSchedule(
+        owner: Any,
+        botId: String,
+        isActive: Boolean,
+        draftEmpty: Boolean,
+        candidate: ComposerPredictionTriggerKey?,
+        scope: CoroutineScope,
+        canStillTrigger: (ComposerPredictionTriggerKey) -> Boolean,
+        executeTrigger: suspend (ComposerPredictionTriggerKey) -> ComposerPredictionTriggerResp?,
+        onResponse: (ComposerPredictionTriggerKey, ComposerPredictionTriggerResp) -> Unit,
+    ) {
+        val cleanBot = botId.trim()
+        if (!isActive || cleanBot.isEmpty()) {
+            if (pendingOwner === owner) {
+                cancelPending()
+            }
+            if (activeOwner === owner) {
+                activeOwner = null
+                activeBotId = null
+                activeSinceMs = 0L
+                lastDraftWasNonEmpty = false
+            }
+            return
+        }
+
+        val now = nowMs()
+        val sameActiveVisit = activeOwner === owner && activeBotId == cleanBot
+        if (!sameActiveVisit) {
+            cancelPending()
+            activeOwner = owner
+            activeBotId = cleanBot
+            activeSinceMs = now
+            lastDraftWasNonEmpty = !draftEmpty
+        }
+
+        val prevDraftNonEmpty = lastDraftWasNonEmpty
+        lastDraftWasNonEmpty = !draftEmpty
+
+        if (candidate == null) {
+            if (pendingOwner === owner) {
+                cancelPending()
+            }
+            return
+        }
+
+        if (candidate in dismissedKeys || candidate in triggeredKeys || candidate in inFlightKeys) {
+            if (pendingOwner === owner && pendingKey != candidate) {
+                cancelPending()
+            }
+            return
+        }
+
+        if (pendingJob?.isActive == true && pendingKey == candidate && pendingOwner === owner) {
+            return
+        }
+
+        cancelPending()
+
+        val elapsedSinceActive = (now - activeSinceMs).coerceAtLeast(0L)
+        val isImmediateLiveCompletion = sameActiveVisit && elapsedSinceActive >= debounceMs && !prevDraftNonEmpty
+        val delayMs = if (isImmediateLiveCompletion) 0L else debounceMs
+
+        pendingKey = candidate
+        pendingOwner = owner
+        pendingJob = scope.launch {
+            var markedInFlight = false
+            try {
+                if (delayMs > 0L) {
+                    delay(delayMs)
+                }
+                if (pendingOwner !== owner || pendingKey != candidate) return@launch
+                if (candidate in dismissedKeys || candidate in triggeredKeys || candidate in inFlightKeys) return@launch
+                if (!canStillTrigger(candidate)) return@launch
+
+                inFlightKeys.add(candidate)
+                markedInFlight = true
+                val resp = executeTrigger(candidate) ?: return@launch
+                if (candidate !in dismissedKeys) {
+                    onResponse(candidate, resp)
+                }
+                if (!isTransientComposerPredictionSkip(resp)) {
+                    markTriggered(candidate)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                if (markedInFlight) {
+                    inFlightKeys.remove(candidate)
+                }
+                if (pendingOwner === owner && pendingKey == candidate) {
+                    pendingJob = null
+                    pendingKey = null
+                    pendingOwner = null
+                }
+            }
+        }
+    }
 }
 
 internal fun resolveActiveComposerPrediction(
