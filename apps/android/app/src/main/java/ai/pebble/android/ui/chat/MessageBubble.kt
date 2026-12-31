@@ -304,8 +304,41 @@ internal fun resolveUserMessageMenuPolicy(
     }
 }
 
+internal data class SubtaskMessageOrigin(
+    val taskId: String,
+    val stageRef: StageRef,
+    val title: String,
+    val durationText: String,
+) {
+    val subtitle: String
+        get() = listOf(title, durationText).filter { it.isNotBlank() }.joinToString(" · ")
+}
+
+internal fun resolveSubtaskMessageOrigin(
+    msg: ChatMessage,
+    liveTask: ai.pebble.android.data.BotTask? = null,
+): SubtaskMessageOrigin? {
+    if (msg.role != "assistant") return null
+    val ref = msg.stage ?: return null
+    if (ref.resolvedKind != ai.pebble.android.data.StageKind.TASK) return null
+    val tid = ref.taskId?.trim().orEmpty()
+    if (tid.isEmpty()) return null
+    if (liveTask?.isCrossBotCollab == true) return null
+    val stageTitle = ref.title?.trim().orEmpty()
+    val liveTitle = liveTask?.displayTitle?.trim().orEmpty()
+    val title = stageTitle.ifEmpty { liveTitle }.ifEmpty { tid }
+    val durMs = msg.durationMs?.takeIf { it > 0.0 } ?: liveTask?.durationMs
+    val durText = formatDurationMs(durMs)
+    return SubtaskMessageOrigin(
+        taskId = tid,
+        stageRef = ref,
+        title = title,
+        durationText = durText,
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class) @Composable
-fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMedia: (MessageMedia) -> Unit, modifier: Modifier = Modifier, showCollabHeader: Boolean = true, bubbleColor: Color? = null, bubbleText: Color? = null, botId: String = "", botName: String = "", accentColor: Color? = null, inSidebar: Boolean = false, compact: Boolean = false, suppressedTaskFooterIds: Set<String> = emptySet(), hasLaterTurn: Boolean = false, isBotBusy: Boolean = false, supportsSteer: Boolean = false, inferredRead: Boolean = false, userStatus: UserMessageDeliveryStatus? = null, showUserStatus: Boolean = true, onOpenStageRef: ((StageRef) -> Unit)? = null, onOpenDesktop: ((String, String?) -> Unit)? = null, onReply: ((ChatMessage, String?) -> Unit)? = null, onForward: ((ChatMessage) -> Unit)? = null, onSelectText: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, onRetryFailed: ((ChatMessage) -> Unit)? = null, onDeleteFailed: ((ChatMessage) -> Unit)? = null, onSteerQueued: ((ChatMessage) -> Unit)? = null, onDeleteQueued: ((ChatMessage) -> Unit)? = null, collabInk: Color? = null, isBodyExpanded: Boolean? = null, onToggleBodyExpanded: (() -> Unit)? = null) {
+fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMedia: (MessageMedia) -> Unit, modifier: Modifier = Modifier, showCollabHeader: Boolean = true, bubbleColor: Color? = null, bubbleText: Color? = null, botId: String = "", botName: String = "", accentColor: Color? = null, inSidebar: Boolean = false, compact: Boolean = false, hasLaterTurn: Boolean = false, isBotBusy: Boolean = false, supportsSteer: Boolean = false, inferredRead: Boolean = false, userStatus: UserMessageDeliveryStatus? = null, showUserStatus: Boolean = true, onOpenStageRef: ((StageRef) -> Unit)? = null, onOpenDesktop: ((String, String?) -> Unit)? = null, onReply: ((ChatMessage, String?) -> Unit)? = null, onForward: ((ChatMessage) -> Unit)? = null, onSelectText: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, onRetryFailed: ((ChatMessage) -> Unit)? = null, onDeleteFailed: ((ChatMessage) -> Unit)? = null, onSteerQueued: ((ChatMessage) -> Unit)? = null, onDeleteQueued: ((ChatMessage) -> Unit)? = null, collabInk: Color? = null, isBodyExpanded: Boolean? = null, onToggleBodyExpanded: (() -> Unit)? = null) {
     val p = LocalPalette.current; val context = LocalContext.current; val haptic = LocalHapticFeedback.current; val bubbleShape = PebbleDimens.bubbleShape; val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp; val vPad = if (inSidebar) 9.dp else 10.dp; val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false); val userMaxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = true); val maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar); val resolvedBotName = botName.ifEmpty { store.botById(botId)?.displayName ?: botId }; val resolvedAccent = accentColor ?: p.accent; val canForward = onForward != null && msg.isForwardable; val hasActionMenu = onReply != null || canForward || onSelectText != null; val hasCopyableText = msg.body.isNotBlank(); var menuOpen by remember(msg.id) { mutableStateOf(false) }
     when (msg.role) {
         "user" -> {
@@ -656,23 +689,29 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                     msg.body
                 }
             }
-            val taskStage = msg.stage?.takeIf {
-                it.resolvedKind == ai.pebble.android.data.StageKind.TASK &&
-                    !it.taskId.isNullOrBlank() &&
-                    it.taskId !in suppressedTaskFooterIds
+            val targetBotId = msg.botId.orEmpty().ifEmpty { botId }
+            val subtaskLiveTask = remember(store.tasks[targetBotId], msg.stage?.taskId) {
+                val tid = msg.stage?.taskId?.trim().orEmpty()
+                if (tid.isEmpty() || msg.stage?.resolvedKind != ai.pebble.android.data.StageKind.TASK) null
+                else store.tasks[targetBotId]?.firstOrNull { it.id == tid }
             }
+            val subtaskOrigin = remember(msg, subtaskLiveTask) { resolveSubtaskMessageOrigin(msg, subtaskLiveTask) }
+            val onViewSubsession: (() -> Unit)? = subtaskOrigin?.let { origin ->
+                onOpenStageRef?.let { cb -> { cb(origin.stageRef) } }
+            }
+            val assistantHasActionMenu = hasActionMenu || onViewSubsession != null
             val showUsageMetrics = store.resolvedUIMode.chatFlag("usageMetrics")
             val showCtxStats = store.resolvedUIMode.chatFlag("contextCache") && store.showContextStatsInChatFor(botId)
             val meta = remember(msg.createdAt, msg.tools, msg.durationMs, msg.generationDurationMs, msg.outputTokens, msg.costUsd, showUsageMetrics, showCtxStats, store.langRevision) { val clock = formatClockTime(msg.createdAt); val toolCalls = if (showUsageMetrics) countToolCalls(msg.tools) else 0; val dur = if (showUsageMetrics) formatDurationMs(msg.durationMs) else ""; val tps = if (showUsageMetrics) formatTokenSpeed(msg.outputTokens, msg.durationMs, msg.generationDurationMs) else ""; buildList { if (clock.isNotEmpty()) add(clock); if (toolCalls > 0) add(store.t("msgToolCalls", mapOf("count" to toolCalls))); if (dur.isNotEmpty()) add(store.t("msgDuration", mapOf("dur" to dur))); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = if (showUsageMetrics) (msg.costUsd ?: 0.0) else 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) } }
             val metaText = remember(meta) { if (meta.isEmpty()) "" else meta.joinToString(" · ") }
-            val showBubble = isRoutine || msg.forwardedFrom != null || msg.replyTo != null || displayBody.isNotBlank() || assistantFiles.isNotEmpty() || (!hasImages && metaText.isNotEmpty()) || taskStage != null
+            val showBubble = isRoutine || msg.forwardedFrom != null || msg.replyTo != null || displayBody.isNotBlank() || assistantFiles.isNotEmpty() || (!hasImages && (metaText.isNotEmpty() || subtaskOrigin != null))
             Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (showBubble) {
             ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth) {
                 Box {
                     Surface(
                         modifier = Modifier.testTag("chat.message.assistant").then(
-                                if (hasActionMenu) {
+                                if (assistantHasActionMenu) {
                                     Modifier.clip(bubbleShape).combinedClickable(
                                             onClick = {},
                                             onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menuOpen = true },
@@ -695,7 +734,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                     androidx.compose.runtime.CompositionLocalProvider(
                                         LocalMarkdownMessageContext provides msgCtx,
                                     ) {
-                                        MarkdownText(text = displayBody, selectable = !hasActionMenu)
+                                        MarkdownText(text = displayBody, selectable = !assistantHasActionMenu)
                                     }
                                 } else {
                                     var localExpanded by rememberSaveable(msg.id) { mutableStateOf(false) }
@@ -708,7 +747,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                         expandLabel = store.t("expand"),
                                         collapseLabel = store.t("collapse"),
                                         onToggle = toggleExpanded,
-                                        onLongClick = if (hasActionMenu) {
+                                        onLongClick = if (assistantHasActionMenu) {
                                             {
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 menuOpen = true
@@ -720,29 +759,35 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                         androidx.compose.runtime.CompositionLocalProvider(
                                             LocalMarkdownMessageContext provides msgCtx,
                                         ) {
-                                            MarkdownText(text = displayBody, selectable = !hasActionMenu && expanded)
+                                            MarkdownText(text = displayBody, selectable = !assistantHasActionMenu && expanded)
                                         }
                                     }
                                 }
                             }
                             if (assistantFiles.isNotEmpty()) { MediaGrid(store = store, media = assistantFiles, hideImages = true, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = onOpenStageRef?.let { cb -> { m -> val displayName = m.name?.trim()?.takeIf { it.isNotEmpty() } ?: m.id; cb(StageRef(id = "media:${m.id}", kind = "file", title = displayName, subtitle = m.size?.takeIf { it > 0L }?.let { ai.pebble.android.data.formatByteSize(it, includeGb = false) }, path = displayName, url = m.url)) } }) }
-                            if (!hasImages && metaText.isNotEmpty()) { Text(text = metaText, color = p.mute, fontSize = PebbleFont.secondary) }
-                            if (taskStage != null) {
-                                val tid = taskStage.taskId.orEmpty(); val targetBotId = msg.botId.orEmpty().ifEmpty { botId }; val targetTasks = store.tasks[targetBotId]; val liveTask = remember(targetTasks, tid) { targetTasks?.firstOrNull { it.id == tid } }
-                                if (liveTask?.isCrossBotCollab != true) {
-                                    val statusRaw = liveTask?.status ?: taskStage.subtitle.orEmpty().ifEmpty { "completed" }; val (fg, bg) = taskStatusColors(statusRaw, p, stalled = liveTask?.isStalled == true, pendingSummary = liveTask?.isPendingSummary == true); val label = taskStage.title.orEmpty().ifEmpty { liveTask?.displayTitle ?: tid }; androidx.compose.material3.HorizontalDivider(color = p.s2, thickness = 0.5.dp)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                            .clickable { onOpenStageRef?.invoke(taskStage) }
-                                            .padding(vertical = 6.dp).testTag("chat.message.taskFooter"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) { Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { ai.pebble.android.ui.theme.BotAvatar(id = liveTask?.let(::subBotAvatarSeed) ?: "$targetBotId:$tid", size = 18.dp, color = parentBotColorHex(targetBotId, store.bots), busy = isSubBotRunning(statusRaw), subBot = true); Text(text = label, color = p.text, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)); Surface(color = bg, shape = CircleShape) { Text(text = taskStatusText(statusRaw, store, stalled = liveTask?.isStalled == true, pendingSummary = liveTask?.isPendingSummary == true), color = fg, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) } }; Text(text = "${store.t("stageOpenAction")} ›", color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1) }
+                            if (!hasImages && (metaText.isNotEmpty() || subtaskOrigin != null)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (metaText.isNotEmpty()) {
+                                        Text(text = metaText, color = p.mute, fontSize = PebbleFont.secondary)
+                                    }
+                                    if (subtaskOrigin != null) {
+                                        Icon(
+                                            painter = painterResource(PebbleIcons.GitBranch),
+                                            contentDescription = store.t("msgFromSubtask"),
+                                            tint = p.mute.copy(alpha = 0.82f),
+                                            modifier = Modifier
+                                                .size(scaledIconDp(12.dp))
+                                                .testTag("chat.message.subtaskCue"),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                    if (hasActionMenu) {
+                    if (assistantHasActionMenu) {
                         MessageActionMenu(
                             expanded = menuOpen,
                             onDismiss = { menuOpen = false },
@@ -750,8 +795,10 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                             hasText = hasCopyableText,
                             onReply = onReply?.let { cb -> { cb(msg, null) } },
                             onForward = if (canForward) onForward?.let { cb -> { cb(msg) } } else null,
-                            onCopy = { copyToClipboard(context, msg.body); store.showToast(store.t("copied")) },
+                            onCopy = if (hasCopyableText) ({ copyToClipboard(context, msg.body); store.showToast(store.t("copied")) }) else null,
                             onSelectText = onSelectText?.let { cb -> { cb(msg) } },
+                            onViewSubsession = onViewSubsession,
+                            viewSubsessionSubtitle = subtaskOrigin?.subtitle,
                         )
                     }
                 }
@@ -759,10 +806,53 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
             }
             if (hasImages) {
                 ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth, lockWrappedWidth = false) {
-                    MediaGrid(store = store, media = assistantImages, onPreviewMedia = onPreviewMedia, standalone = true)
+                    Box(
+                        modifier = if (!showBubble && assistantHasActionMenu) {
+                            Modifier.combinedClickable(
+                                onClick = {},
+                                onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menuOpen = true },
+                            )
+                        } else {
+                            Modifier
+                        },
+                    ) {
+                        MediaGrid(store = store, media = assistantImages, onPreviewMedia = onPreviewMedia, standalone = true)
+                        if (!showBubble && assistantHasActionMenu) {
+                            MessageActionMenu(
+                                expanded = menuOpen,
+                                onDismiss = { menuOpen = false },
+                                store = store,
+                                hasText = hasCopyableText,
+                                onReply = onReply?.let { cb -> { cb(msg, null) } },
+                                onForward = if (canForward) onForward?.let { cb -> { cb(msg) } } else null,
+                                onCopy = if (hasCopyableText) ({ copyToClipboard(context, msg.body); store.showToast(store.t("copied")) }) else null,
+                                onSelectText = onSelectText?.let { cb -> { cb(msg) } },
+                                onViewSubsession = onViewSubsession,
+                                viewSubsessionSubtitle = subtaskOrigin?.subtitle,
+                            )
+                        }
+                    }
                 }
-                if (metaText.isNotEmpty()) {
-                    Text(text = metaText, color = p.mute, fontSize = PebbleFont.secondary, modifier = Modifier.padding(start = 4.dp))
+                if (metaText.isNotEmpty() || subtaskOrigin != null) {
+                    Row(
+                        modifier = Modifier.padding(start = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (metaText.isNotEmpty()) {
+                            Text(text = metaText, color = p.mute, fontSize = PebbleFont.secondary)
+                        }
+                        if (subtaskOrigin != null) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.GitBranch),
+                                contentDescription = store.t("msgFromSubtask"),
+                                tint = p.mute.copy(alpha = 0.82f),
+                                modifier = Modifier
+                                    .size(scaledIconDp(12.dp))
+                                    .testTag("chat.message.subtaskCue"),
+                            )
+                        }
+                    }
                 }
             }
             val nextSteps = msg.nextSteps

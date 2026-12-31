@@ -1,7 +1,7 @@
 package ai.pebble.android.ui.chat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.IntrinsicSize; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.WindowInsets; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.BasicTextField; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.IntrinsicSize; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.WindowInsets; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.BasicTextField; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton; import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.TextFieldValue; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.MessageReplyTo; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons
 internal fun resolveReplySenderLabel(reply: MessageReplyTo, botName: String, store: PebbleStore): String {
@@ -41,7 +41,7 @@ internal fun buildMessageReplyTarget(msg: ChatMessage, botName: String, store: P
         IconButton(onClick = onCancel) { Icon(painter = painterResource(PebbleIcons.Close), contentDescription = store.t("msgCancelReply"), tint = p.mute, modifier = Modifier.size(18.dp)) }
     }
 }
-@Composable internal fun MessageActionMenu(expanded: Boolean, onDismiss: () -> Unit, store: PebbleStore, hasText: Boolean, onReply: (() -> Unit)?, onForward: (() -> Unit)? = null, onCopy: (() -> Unit)?, onSelectText: (() -> Unit)?, onRetryFailed: (() -> Unit)? = null, onDeleteFailed: (() -> Unit)? = null, onSteerQueued: (() -> Unit)? = null, steerQueuedLabel: String? = null, onDeleteQueued: (() -> Unit)? = null) {
+@Composable internal fun MessageActionMenu(expanded: Boolean, onDismiss: () -> Unit, store: PebbleStore, hasText: Boolean, onReply: (() -> Unit)?, onForward: (() -> Unit)? = null, onCopy: (() -> Unit)?, onSelectText: (() -> Unit)?, onRetryFailed: (() -> Unit)? = null, onDeleteFailed: (() -> Unit)? = null, onSteerQueued: (() -> Unit)? = null, steerQueuedLabel: String? = null, onDeleteQueued: (() -> Unit)? = null, onViewSubsession: (() -> Unit)? = null, viewSubsessionSubtitle: String? = null) {
     val p = LocalPalette.current
     val isQueuedOnly = onSteerQueued != null || onDeleteQueued != null
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = p.card) {
@@ -102,6 +102,49 @@ internal fun buildMessageReplyTarget(msg: ChatMessage, botName: String, store: P
                 text = { Text(store.t("msgDeleteFailed"), color = p.danger, fontSize = PebbleFont.body) },
                 leadingIcon = { Icon(painter = painterResource(PebbleIcons.DeleteOutline), contentDescription = null, tint = p.danger, modifier = Modifier.size(18.dp)) },
                 onClick = { onDismiss(); onDeleteFailed() },
+            )
+        }
+        if (onViewSubsession != null && onRetryFailed == null) {
+            val hasPrimaryBefore = onReply != null || onForward != null || (hasText && onCopy != null) || (hasText && onSelectText != null)
+            if (hasPrimaryBefore) {
+                HorizontalDivider(
+                    color = p.s2,
+                    thickness = 0.5.dp,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+            }
+            DropdownMenuItem(
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = store.t("msgViewSubsession"),
+                            color = p.text,
+                            fontSize = PebbleFont.body,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!viewSubsessionSubtitle.isNullOrBlank()) {
+                            Text(
+                                text = viewSubsessionSubtitle,
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                },
+                leadingIcon = {
+                    Icon(
+                        painter = painterResource(PebbleIcons.GitBranch),
+                        contentDescription = null,
+                        tint = p.text2,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                onClick = { onDismiss(); onViewSubsession() },
+                modifier = Modifier.testTag("chat.ctx.viewSubsession"),
             )
         }
     }

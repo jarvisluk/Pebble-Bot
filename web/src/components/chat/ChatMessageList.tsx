@@ -59,7 +59,7 @@ const QuestionCard = lazy(() =>
 const SecretRequestCard = lazy(() =>
   Promise.all([import('../SecretRequestCard'), ensureI18nNamespaces(['vault'])]).then(([m]) => ({ default: m.SecretRequestCard }))
 );
-import { isCrossBotTask, isSubBotLive, isSubBotRunning } from '../../lib/tasks';
+import { isCrossBotTask, isSubBotLive, isSubBotRunning, resolveSubtaskMessageOrigin, type SubtaskMessageOrigin } from '../../lib/tasks';
 const loadLiveTurnCard = () => import('./LiveTurnCard').then((m) => ({ default: m.LiveTurnCard }));
 const LiveTurnCard = lazy(loadLiveTurnCard);
 import type { MessageContextMenuState } from './MessageContextMenu';
@@ -1321,7 +1321,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
 
   const handleThreadContextMenu = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
-      if (!onReplyMessage && !onForwardMessage && !onRetryFailedMessage && !onDeleteFailedMessage) return;
+      if (!onReplyMessage && !onForwardMessage && !onRetryFailedMessage && !onDeleteFailedMessage && !onInspectTask && !onOpenStageRef) return;
       const target = e.target as HTMLElement | null;
       if (!target || target.closest('a, input, textarea, button, pre, code')) return;
       const rowEl = target.closest('[data-mid]') as HTMLElement | null;
@@ -1342,7 +1342,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       e.preventDefault();
       setCtxMenu({ msg, x: e.clientX, y: e.clientY, selectedText });
     },
-    [msgById, onDeleteFailedMessage, onForwardMessage, onReplyMessage, onRetryFailedMessage]
+    [msgById, onDeleteFailedMessage, onForwardMessage, onInspectTask, onOpenStageRef, onReplyMessage, onRetryFailedMessage]
   );
 
   const handleCloseCtxMenu = useCallback(() => setCtxMenu(null), []);
@@ -1350,6 +1350,18 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     if (!text) return;
     void navigator.clipboard?.writeText(text).catch(() => {});
   }, []);
+  const handleViewSubsession = useCallback(
+    (origin: SubtaskMessageOrigin) => {
+      if (onInspectTask) onInspectTask(origin.taskId);
+      else onOpenStageRef?.(origin.stageRef);
+    },
+    [onInspectTask, onOpenStageRef]
+  );
+  const ctxMenuSubtaskOrigin = useMemo(() => {
+    if (!ctxMenu) return null;
+    const tid = ctxMenu.msg.stage?.taskId;
+    return resolveSubtaskMessageOrigin(ctxMenu.msg, tid ? taskById.get(tid) : undefined);
+  }, [ctxMenu, taskById]);
 
   const isDetachedHistory = Boolean(pagination?.hasMoreAfter);
   const showTrailingLive = Boolean(!isDetachedHistory && liveTurnEl && mappedLiveInsertIdx >= virtualWindow.endIndex);
@@ -1494,7 +1506,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                 ((m.stage!.kind === 'task' && Boolean(m.stage!.taskId)) ||
                   (m.stage!.kind === 'ripple' && Boolean(m.stage!.rippleId)));
               const isRippleStageRow = isSubStageRow && m.stage!.kind === 'ripple';
-              const stageTask = isSubStageRow && m.stage?.taskId ? taskById.get(m.stage.taskId) : undefined;
+              const isSubtaskAssistant = m.role === 'assistant' && m.stage?.kind === 'task' && Boolean(m.stage.taskId);
+              const stageTask = (isSubStageRow || isSubtaskAssistant) && m.stage?.taskId ? taskById.get(m.stage.taskId) : undefined;
               const promotedFromOverlay = Boolean(isSubStageRow && m.stage?.taskId && seenOverlayTaskIdsRef.current.has(m.stage.taskId));
               const freshClass =
                 m.id === syncSeamlessFinalId || seamlessFinalIdsRef.current.has(m.id) || seenIds.has(m.id) || promotedFromOverlay
@@ -1503,9 +1516,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               const stageLiveTool = !isRippleStageRow && isSubStageRow && m.stage?.taskId && stageTask && isSubBotRunning(stageTask.status)
                 ? (taskToolMap[m.stage.taskId] || '')
                 : undefined;
-              const hasStageTask = Boolean(
-                m.role === 'assistant' && m.stage?.kind === 'task' && m.stage.taskId && stageTaskIds.has(m.stage.taskId)
-              );
               const hasNextSteps = m.role === 'assistant' && Boolean(m.nextSteps);
               const isLatestActiveAssistant = hasNextSteps && m.id === latestActiveAssistantId;
               const forwardedBotName = m.forwardedFrom
@@ -1536,7 +1546,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       isReplyOpen={m.role === 'agent_reply' ? Boolean(expandedReplies[m.id]) : false}
                       isBubbleExpanded={m.role === 'assistant' || m.role === 'user' ? Boolean(expandedLongBubbles[item.key]) : false}
                       onToggleBubbleExpand={handleToggleLongBubble}
-                      hasStageTask={hasStageTask}
                       userStatus={m.role === 'user' ? userMessageStatuses.get(m.id) : undefined}
                       showUserStatus={m.role === 'user' ? showUserStatusFlags[globalIdx] : undefined}
                       onToggleReply={handleToggleReply}
@@ -1616,15 +1625,17 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           </>
         )}
       </div>
-      {(onReplyMessage || onForwardMessage || onRetryFailedMessage || onDeleteFailedMessage) && ctxMenu && (
+      {(onReplyMessage || onForwardMessage || onRetryFailedMessage || onDeleteFailedMessage || onInspectTask || onOpenStageRef) && ctxMenu && (
         <Suspense fallback={null}>
           <MessageContextMenu
             menu={ctxMenu}
             lang={lang}
+            subtaskOrigin={ctxMenuSubtaskOrigin}
             onReply={onReplyMessage}
             onForward={onForwardMessage}
             onRetryFailed={onRetryFailedMessage}
             onDeleteFailed={onDeleteFailedMessage}
+            onViewSubsession={onInspectTask || onOpenStageRef ? handleViewSubsession : undefined}
             onCopy={handleCopyText}
             onClose={handleCloseCtxMenu}
           />

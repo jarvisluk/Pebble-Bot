@@ -511,6 +511,14 @@ test('MessageRow and MessageContextMenu expose failed/sending states, block Repl
     ['reply', 'forward', 'copy'],
   );
   assert.deepEqual(
+    getMessageContextMenuActions({ role: 'assistant', text: 'subtask summary' }, '', { canForward: true, canViewSubsession: true }),
+    ['reply', 'forward', 'copy', 'view_subsession'],
+  );
+  assert.deepEqual(
+    getMessageContextMenuActions({ role: 'user', text: 'normal user' }, '', { canForward: true, canViewSubsession: true }),
+    ['reply', 'forward', 'copy'],
+  );
+  assert.deepEqual(
     getMessageContextMenuActions({ role: 'user', text: '', media: [{ id: 'm1', url: '/api/media/m1' }] }, '', { canForward: true }),
     ['reply', 'forward'],
   );
@@ -575,10 +583,14 @@ test('MessageRow and MessageContextMenu expose failed/sending states, block Repl
   assert.ok(rowSrc.includes("aria-label={t('msgRetrySend')}"), 'Retry button must have aria-label msgRetrySend');
   assert.ok(rowSrc.includes("t('msgSending')"), 'MessageRow must render msgSending in msg-steer-status');
   assert.ok(rowSrc.includes("t('msgSendFailedTapRetry')"), 'MessageRow must render msgSendFailedTapRetry in msg-steer-status');
+  assert.ok(!rowSrc.includes('msg-task-footer'), 'MessageRow must not render legacy msg-task-footer bar');
+  assert.ok(rowSrc.includes('foot-subtask-cue'), 'MessageRow must render subtle foot-subtask-cue branch icon');
 
   const menuSrc = readFileSync(new URL('../components/chat/MessageContextMenu.tsx', import.meta.url), 'utf8');
   assert.ok(menuSrc.includes("t('msgRetrySend')"), 'MessageContextMenu must offer msgRetrySend');
   assert.ok(menuSrc.includes("t('msgDeleteFailed')"), 'MessageContextMenu must offer msgDeleteFailed');
+  assert.ok(menuSrc.includes("t('msgViewSubsession')"), 'MessageContextMenu must offer msgViewSubsession');
+  assert.ok(menuSrc.includes('msg-ctx-sep'), 'MessageContextMenu must separate view_subsession with a divider');
   assert.ok(menuSrc.includes('getMessageContextMenuActions'), 'MessageContextMenu must use getMessageContextMenuActions');
 
   const chatCss = readFileSync(new URL('../styles/features/chat.css', import.meta.url), 'utf8');

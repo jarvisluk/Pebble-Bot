@@ -35,6 +35,9 @@
 .msg.peer .bubble { --bubble-bg: var(--bot-collab-bg); background: var(--bubble-bg); }
 .msg .foot { font-size: var(--fs-xs); color: var(--mute); margin: 4px 16px 0; }
 .msg .foot .foot-ctx { font-variant-numeric: tabular-nums; color: var(--mute); }
+.msg .foot .foot-subtask-cue { display: inline-flex; align-items: center; vertical-align: -0.14em; color: var(--mute); opacity: 0.78; }
+.msg .foot .foot-subtask-cue.has-prev { margin-left: 5px; }
+.msg .foot .foot-subtask-cue svg { width: 1em; height: 1em; display: block; }
 .msg.sys { align-items: center; }
 .ctx-pill { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 2px 10px; border-radius: 999px; font-size: var(--fs-xs); font-weight: 600; line-height: 1.3; font-variant-numeric: tabular-nums; flex: none; white-space: nowrap; --wails-draggable: no-drag; app-region: no-drag; -webkit-app-region: no-drag; }
 .ctx-pill.hot { background: var(--sage); color: var(--sage-ink); }

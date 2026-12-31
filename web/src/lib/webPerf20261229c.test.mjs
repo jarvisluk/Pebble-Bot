@@ -40,7 +40,7 @@ test('CSS split keeps eager features.css free of lazy tasks/desktop-stage rules'
   assert.doesNotMatch(featuresCss, /features\/tasks\.css/);
 
   // Eager rules preserved in tasks-core.css
-  for (const sel of ['.hd-stage-live', '.hd-stage-pill', '.msg-task-footer', '.task-pill', '.task-dot']) {
+  for (const sel of ['.hd-stage-live', '.hd-stage-pill', '.task-pill', '.task-dot']) {
     assert.ok(tasksCoreCss.includes(sel), `tasks-core.css must include ${sel}`);
   }
   // Lazy rules must stay out of tasks-core.css

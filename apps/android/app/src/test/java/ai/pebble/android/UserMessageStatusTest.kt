@@ -11,6 +11,7 @@ import ai.pebble.android.data.OutboxBotEntry
 import ai.pebble.android.data.PendingSecretRequest
 import ai.pebble.android.data.QueuedItem
 import ai.pebble.android.data.SecretProviderMatch
+import ai.pebble.android.data.StageRef
 import ai.pebble.android.data.TakeoverRequest
 import ai.pebble.android.data.TaskPlacementView
 import ai.pebble.android.data.VaultApprovalCandidate
@@ -27,6 +28,7 @@ import ai.pebble.android.ui.chat.resolveUserMessageStatusGroupKey
 import ai.pebble.android.ui.chat.isImmediateSlashDraft
 import ai.pebble.android.ui.chat.isQueuedItemInHandoff
 import ai.pebble.android.ui.chat.isVaultApproveCardActive
+import ai.pebble.android.ui.chat.resolveSubtaskMessageOrigin
 import ai.pebble.android.ui.chat.resolveUserMessageMenuPolicy
 import ai.pebble.android.ui.chat.resolveVaultApprovalCandidates
 import ai.pebble.android.ui.desktop.StageStateOps
@@ -38,6 +40,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -567,5 +570,34 @@ class UserMessageStatusTest {
             UserMessageDeliveryStatus.REPLIED,
             computeUserMessageStatuses(listOf(durable, reply), botBusy = false, botCompacting = false, liveTurn = null)["srv_1"],
         )
+    }
+
+    @Test
+    fun subtaskMessageOriginOnlyMatchesNonCollabAssistantTaskMessages() {
+        val taskRef = StageRef(id = "task:tsk_redis", kind = "task", title = "Inspect Redis timeouts", subtitle = "completed", taskId = "tsk_redis")
+        val subMsg = ChatMessage(id = "m_sub", botId = "alpha", role = "assistant", text = "All clear", stage = taskRef, durationMs = 48_000.0)
+        val resolved = resolveSubtaskMessageOrigin(subMsg, null)
+        assertNotNull(resolved)
+        assertEquals("tsk_redis", resolved!!.taskId)
+        assertEquals("Inspect Redis timeouts", resolved.title)
+        assertEquals("48.0s", resolved.durationText)
+        assertEquals("Inspect Redis timeouts · 48.0s", resolved.subtitle)
+
+        val liveTask = BotTask(id = "tsk_live", botId = "alpha", kind = "worker", title = "Cursor batch fix", prompt = "fix", durationMs = 65_000.0)
+        val fallback = resolveSubtaskMessageOrigin(
+            ChatMessage(id = "m_sub2", botId = "alpha", role = "assistant", text = "Done", stage = StageRef(kind = "task", taskId = "tsk_live")),
+            liveTask,
+        )
+        assertNotNull(fallback)
+        assertEquals("Cursor batch fix · 1m 5s", fallback!!.subtitle)
+
+        // Normal assistant bubble, user message, card, stage, file ref, and cross-bot collab must return null
+        assertNull(resolveSubtaskMessageOrigin(ChatMessage(id = "m_plain", botId = "alpha", role = "assistant", text = "plain")))
+        assertNull(resolveSubtaskMessageOrigin(ChatMessage(id = "m_user", botId = "alpha", role = "user", text = "hi", stage = taskRef)))
+        assertNull(resolveSubtaskMessageOrigin(ChatMessage(id = "m_card", botId = "alpha", role = "card", text = "approve", stage = taskRef)))
+        assertNull(resolveSubtaskMessageOrigin(ChatMessage(id = "m_stage", botId = "alpha", role = "stage", text = "card", stage = taskRef)))
+        assertNull(resolveSubtaskMessageOrigin(ChatMessage(id = "m_file", botId = "alpha", role = "assistant", text = "see file", stage = StageRef(kind = "file", path = "README.md"))))
+        val collabTask = liveTask.copy(id = "tsk_redis", replyToBotId = "coordinator")
+        assertNull(resolveSubtaskMessageOrigin(subMsg, collabTask))
     }
 }

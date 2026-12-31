@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { blockedTasksForDock, canSendToTask, effectiveTaskStatusKey, effectiveTaskStatusTone, findDesktopTargetMatch, findTaskTakeover, formatCloneAttributionLabel, formatTaskCurrentAction, formatTaskPlacement, formatTaskProgressAgo, isCrossBotTask, isExtremeTakeoverReason, isRippleIdle, isSplitPlacementMode, isSubBotBlocked, isSubBotLive, isSubBotRunning, isTaskActive, isTaskPendingSummary, isTaskStalled, isTaskTerminal, isTaskWaiting, matchesTakeoverTarget, normalizeTakeoverTarget, resolveRemoteDeviceName, resolveTakeoverDeviceName, resolveTakeoverTarget, subBotComposerPlaceholder, subBotHeaderSummary, taskDisplayTitle, taskElapsedMs, taskRoutingModeKey, taskStatusTone, tasksForStageLauncher, upsertTaskList } from './tasks.ts'; import { translate } from './i18n.ts';
+import assert from 'node:assert/strict'; import test from 'node:test'; import { blockedTasksForDock, canSendToTask, effectiveTaskStatusKey, effectiveTaskStatusTone, findDesktopTargetMatch, findTaskTakeover, formatCloneAttributionLabel, formatTaskCurrentAction, formatTaskPlacement, formatTaskProgressAgo, isCrossBotTask, isExtremeTakeoverReason, isRippleIdle, isSplitPlacementMode, isSubBotBlocked, isSubBotLive, isSubBotRunning, isTaskActive, isTaskPendingSummary, isTaskStalled, isTaskTerminal, isTaskWaiting, matchesTakeoverTarget, normalizeTakeoverTarget, resolveRemoteDeviceName, resolveSubtaskMessageOrigin, resolveTakeoverDeviceName, resolveTakeoverTarget, subBotComposerPlaceholder, subBotHeaderSummary, taskDisplayTitle, taskElapsedMs, taskRoutingModeKey, taskStatusTone, tasksForStageLauncher, upsertTaskList } from './tasks.ts'; import { translate } from './i18n.ts';
 test('blockedTasksForDock surfaces only human-blocked sub-bots in priority order and drops terminal/running tasks immediately', () => {
   const list = [
     { id: 'done', botId: 'b1', kind: 'worker', prompt: 'p0', status: 'completed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:00:00Z', finishedAt: '2026-11-26T10:05:00Z' }, { id: 'failed', botId: 'b1', kind: 'worker', prompt: 'p1', status: 'failed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:01:00Z', finishedAt: '2026-11-26T10:02:00Z' }, { id: 'running', botId: 'b1', kind: 'worker', prompt: 'p2', status: 'running', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:02:00Z' },
@@ -144,4 +144,44 @@ test('isCrossBotTask excludes cross-bot collaboration tasks from sub-bot summary
   assert.deepEqual(subBotHeaderSummary(crossBotOnly), { runningCount: 0, blockedCount: 0, totalLiveCount: 0 });
   assert.deepEqual(blockedTasksForDock(crossBotOnly), []);
   assert.deepEqual(tasksForStageLauncher(crossBotOnly, 8), []);
+});
+
+test('resolveSubtaskMessageOrigin matches only subtask assistant bubbles and excludes normal, card, stage, user, and cross-bot messages', () => {
+  const stageRef = { id: 'task:tsk_redis', kind: 'task', taskId: 'tsk_redis', title: 'Inspect Redis timeouts', subtitle: 'completed' };
+  const assistantFromTask = {
+    role: 'assistant',
+    stage: stageRef,
+    durationMs: 48_000,
+  };
+  const resolved = resolveSubtaskMessageOrigin(assistantFromTask, null);
+  assert.ok(resolved);
+  assert.equal(resolved.taskId, 'tsk_redis');
+  assert.equal(resolved.title, 'Inspect Redis timeouts');
+  assert.equal(resolved.durationText, '48.0s');
+  assert.equal(resolved.subtitle, 'Inspect Redis timeouts · 48.0s');
+
+  // Falls back to liveTask title & durationMs when message omits them
+  const fallback = resolveSubtaskMessageOrigin(
+    { role: 'assistant', stage: { kind: 'task', taskId: 'tsk_live' } },
+    { id: 'tsk_live', title: 'Batch cursor fix', prompt: 'p', durationMs: 65_000 },
+  );
+  assert.ok(fallback);
+  assert.equal(fallback.title, 'Batch cursor fix');
+  assert.equal(fallback.subtitle, 'Batch cursor fix · 1m 5s');
+
+  // Without duration, subtitle contains title only
+  const noDur = resolveSubtaskMessageOrigin({ role: 'assistant', stage: { kind: 'task', taskId: 'tsk_nodur', title: 'Quick check' } }, null);
+  assert.equal(noDur?.subtitle, 'Quick check');
+
+  // Strictly excluded: normal assistant bubble, user message, card, stage, file stage, cross-bot collab task
+  assert.equal(resolveSubtaskMessageOrigin({ role: 'assistant' }, null), null);
+  assert.equal(resolveSubtaskMessageOrigin({ role: 'assistant', stage: { kind: 'file', path: 'README.md' } }, null), null);
+  assert.equal(resolveSubtaskMessageOrigin({ role: 'assistant', stage: { kind: 'task', taskId: '   ' } }, null), null);
+  assert.equal(resolveSubtaskMessageOrigin({ role: 'user', stage: stageRef }, null), null);
+  assert.equal(resolveSubtaskMessageOrigin({ role: 'card', stage: stageRef }, null), null);
+  assert.equal(resolveSubtaskMessageOrigin({ role: 'stage', stage: stageRef }, null), null);
+  assert.equal(
+    resolveSubtaskMessageOrigin(assistantFromTask, { id: 'tsk_redis', title: 'Collab', prompt: 'p', replyToBotId: 'coordinator' }),
+    null,
+  );
 });

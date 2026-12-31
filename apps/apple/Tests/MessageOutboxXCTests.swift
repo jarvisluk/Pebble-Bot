@@ -1405,4 +1405,61 @@ final class MessageOutboxXCTests: XCTestCase {
         XCTAssertEqual(abortRefreshes, 3)
         XCTAssertEqual(abortCleared, 1)
     }
+
+    func testSubtaskMessageOriginAndContextMenuActionGating() {
+        let taskRef = StageRef(id: "task:tsk_redis", kind: "task", title: "Inspect Redis timeouts", subtitle: "completed", taskId: "tsk_redis", closable: true)
+        var subMsg = makeMessage(id: "m_sub", role: "assistant", text: "Root cause found")
+        subMsg.stage = taskRef
+        subMsg.durationMs = 48_000
+
+        let origin = MessageBubble.resolveSubtaskOrigin(msg: subMsg, liveTask: nil)
+        XCTAssertEqual(origin?.taskId, "tsk_redis")
+        XCTAssertEqual(origin?.title, "Inspect Redis timeouts")
+        XCTAssertEqual(origin?.durationText, "48.0s")
+        XCTAssertEqual(origin?.subtitle, "Inspect Redis timeouts · 48.0s")
+
+        // Normal assistant, user, card, stage, file stage, and cross-bot collab tasks must return nil
+        let plainMsg = makeMessage(id: "m_plain", role: "assistant", text: "Normal reply")
+        XCTAssertNil(MessageBubble.resolveSubtaskOrigin(msg: plainMsg, liveTask: nil))
+
+        var userMsg = makeMessage(id: "m_user", role: "user", text: "User")
+        userMsg.stage = taskRef
+        XCTAssertNil(MessageBubble.resolveSubtaskOrigin(msg: userMsg, liveTask: nil))
+
+        var cardMsg = makeMessage(id: "m_card", role: "card", text: "Card")
+        cardMsg.stage = taskRef
+        XCTAssertNil(MessageBubble.resolveSubtaskOrigin(msg: cardMsg, liveTask: nil))
+
+        var stageMsg = makeMessage(id: "m_stage", role: "stage", text: "Stage")
+        stageMsg.stage = taskRef
+        XCTAssertNil(MessageBubble.resolveSubtaskOrigin(msg: stageMsg, liveTask: nil))
+
+        let collabTask = BotTask(id: "tsk_redis", botId: "alpha", kind: "worker", title: "Collab", prompt: "p", status: "completed", deviceId: "local", replyToBotId: "coordinator")
+        XCTAssertNil(MessageBubble.resolveSubtaskOrigin(msg: subMsg, liveTask: collabTask))
+
+        // Context menu callbacks expose onViewSubsession only for assistant messages when provided
+        var opened = false
+        let subActions = MessageBubble.buildActionCallbacks(
+            msg: subMsg,
+            onReply: { _, _ in },
+            onViewSubsession: { opened = true },
+            viewSubsessionSubtitle: origin?.subtitle
+        )
+        XCTAssertNotNil(subActions?.onViewSubsession)
+        XCTAssertEqual(subActions?.viewSubsessionSubtitle, "Inspect Redis timeouts · 48.0s")
+        subActions?.onViewSubsession?()
+        XCTAssertTrue(opened)
+
+        let plainActions = MessageBubble.buildActionCallbacks(msg: plainMsg, onReply: { _, _ in })
+        XCTAssertNil(plainActions?.onViewSubsession)
+
+        let userActions = MessageBubble.buildActionCallbacks(
+            msg: userMsg,
+            onReply: { _, _ in },
+            onViewSubsession: { XCTFail("user message must not expose view subsession") },
+            viewSubsessionSubtitle: "should not attach"
+        )
+        XCTAssertNil(userActions?.onViewSubsession)
+        XCTAssertNil(userActions?.viewSubsessionSubtitle)
+    }
 }

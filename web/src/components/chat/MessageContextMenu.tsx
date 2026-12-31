@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import type { ChatMessage, ResolvedLang } from '../../types';
 import { getMessageContextMenuActions, isForwardableChatMessage, type MessageContextMenuActionId } from '../../lib/chatOutbox';
 import { translate } from '../../lib/i18n';
+import type { SubtaskMessageOrigin } from '../../lib/tasks';
 
 export { getMessageContextMenuActions, type MessageContextMenuActionId };
 
@@ -17,10 +18,12 @@ export interface MessageContextMenuState {
 interface MessageContextMenuProps {
   menu: MessageContextMenuState | null;
   lang: ResolvedLang;
+  subtaskOrigin?: SubtaskMessageOrigin | null;
   onReply?: (msg: ChatMessage, quote?: string) => void;
   onForward?: (msg: ChatMessage) => void;
   onRetryFailed?: (msg: ChatMessage) => void;
   onDeleteFailed?: (msg: ChatMessage) => void;
+  onViewSubsession?: (origin: SubtaskMessageOrigin) => void;
   onCopy: (text: string) => void;
   onClose: () => void;
 }
@@ -28,10 +31,12 @@ interface MessageContextMenuProps {
 export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
   menu,
   lang,
+  subtaskOrigin,
   onReply,
   onForward,
   onRetryFailed,
   onDeleteFailed,
+  onViewSubsession,
   onCopy,
   onClose,
 }) => {
@@ -80,14 +85,18 @@ export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
   }, [menu]);
 
   if (!menu || typeof document === 'undefined') return null;
+  const canViewSubsession = Boolean(subtaskOrigin && onViewSubsession);
   const actions = getMessageContextMenuActions(menu.msg, menu.selectedText, {
     canForward: Boolean(onForward) && isForwardableChatMessage(menu.msg),
+    canViewSubsession,
   });
   if (actions.length === 0) return null;
+  const hasViewSubsession = actions.includes('view_subsession') && Boolean(subtaskOrigin && onViewSubsession);
+  const hasPrimaryActions = actions.some((a) => a !== 'view_subsession');
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-  const menuW = 196;
-  const menuH = actions.length * 40 + 12;
+  const menuW = hasViewSubsession ? 248 : 196;
+  const menuH = actions.length * 40 + (hasViewSubsession ? 28 : 0) + 12;
   const left = pos?.left ?? Math.max(8, Math.min(menu.x, vw - menuW - 8));
   const top = pos?.top ?? Math.max(8, Math.min(menu.y, vh - menuH - 8));
   const copySource = menu.selectedText || menu.msg.text || '';
@@ -196,6 +205,34 @@ export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
           </svg>
           <span>{t('msgDeleteFailed')}</span>
         </button>
+      )}
+      {hasViewSubsession && subtaskOrigin && onViewSubsession && (
+        <>
+          {hasPrimaryActions && <div className="msg-ctx-sep" role="separator" />}
+          <button
+            type="button"
+            role="menuitem"
+            className="msg-ctx-item is-subtask"
+            data-testid="chat.ctx.viewSubsession"
+            onClick={() => {
+              onViewSubsession(subtaskOrigin);
+              onClose();
+            }}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="6" cy="5.5" r="2.2" />
+              <circle cx="18" cy="7.5" r="2.2" />
+              <circle cx="6" cy="18.5" r="2.2" />
+              <path d="M6 7.8v8.4M18 9.8c0 4.2-3 5.2-12 5.2" />
+            </svg>
+            <span className="msg-ctx-item-stack">
+              <span className="msg-ctx-item-label">{t('msgViewSubsession')}</span>
+              {subtaskOrigin.subtitle && (
+                <span className="msg-ctx-item-sub">{subtaskOrigin.subtitle}</span>
+              )}
+            </span>
+          </button>
+        </>
       )}
     </div>,
     document.body
