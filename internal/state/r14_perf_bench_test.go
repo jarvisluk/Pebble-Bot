@@ -30,7 +30,7 @@ func seedR14RippleTaskStore(tb testing.TB, totalTasks, rippleMembers int) (*Stor
 	}
 	ins, err := tx.Prepare(`
 		INSERT INTO bot_tasks(` + botTaskSelectCols + `)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		_ = tx.Rollback()
@@ -46,7 +46,7 @@ func seedR14RippleTaskStore(tb testing.TB, totalTasks, rippleMembers int) (*Stor
 		ts := fmt.Sprintf("2026-12-18T00:%02d:%02d.000000000Z", (i/60)%60, i%60)
 		_, err := ins.Exec(
 			fmt.Sprintf("tsk_%05d", i), "bot-a", TaskKindWorker, "Task", "Prompt", TaskStatusRunning,
-			"local", "codex", "gpt-5", "auto", "", "", "", "", "", "", "", "",
+			"local", "codex", "gpt-5", "auto", "", "", "", "", "", "", "", "", "", 0,
 			rid, alias, TaskRoleWorker, "", 0, "", 0, TaskDeliveryReceipt, "", "",
 			"[]", "", "", "", "", "", "", "", "", "[]", 0, 0.0, 0, 0, 0, 0,
 			ts, "", "", "", "", "", "", "", "", "", "", 0,

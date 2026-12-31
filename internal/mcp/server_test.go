@@ -1289,12 +1289,24 @@ func TestMCPSlimToolsetDefaultAndDiscovery(t *testing.T) {
 	byID, _ := responsesByID(t, out.String())
 	listed := parseListedToolNames(t, byID["1"])
 	assertToolSetEquals(t, listed, SlimToolNames())
-	if !strings.Contains(byID["1"], `"name":"task_spawn"`) || !strings.Contains(byID["1"], `"name":"compact_context"`) || !strings.Contains(byID["1"], `"name":"expand_compact"`) {
-		t.Fatalf("slim tools/list must expose task_spawn, compact_context and expand_compact directly, got: %s", byID["1"])
+	if !strings.Contains(byID["1"], `"name":"task_spawn"`) || !strings.Contains(byID["1"], `"name":"ripple_start"`) || !strings.Contains(byID["1"], `"name":"ripple_status"`) || !strings.Contains(byID["1"], `"name":"ripple_land"`) || !strings.Contains(byID["1"], `"name":"ripple_close"`) || !strings.Contains(byID["1"], `"name":"compact_context"`) || !strings.Contains(byID["1"], `"name":"expand_compact"`) {
+		t.Fatalf("slim tools/list must expose task_spawn, ripple_start/status/land/close, compact_context and expand_compact directly, got: %s", byID["1"])
 	}
-	if len(byID["1"]) > 10800 {
-		t.Fatalf("slim tools/list JSON = %d bytes, want <= 10800 bytes", len(byID["1"]))
+	if len(byID["1"]) > 14500 {
+		t.Fatalf("slim tools/list JSON = %d bytes, want <= 14500 bytes", len(byID["1"]))
 	}
+	// Sub-bot in default slim mode must not see coordinator-only ripple tools.
+	t.Setenv("PEBBLE_TASK_ID", "tsk_slim_sub")
+	subSrv := NewServer("http://127.0.0.1:1", "assistant")
+	var subOut bytes.Buffer
+	tbMustf(t, subSrv.ServeStdio(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`+"\n"), &subOut), "sub ServeStdio: %v")
+	subByID, _ := responsesByID(t, subOut.String())
+	for _, forbidden := range []string{`"name":"ripple_start"`, `"name":"ripple_land"`, `"name":"ripple_close"`, `"name":"send_message"`} {
+		if strings.Contains(subByID["1"], forbidden) {
+			t.Fatalf("slim sub-bot tools/list must hide %s, got: %s", forbidden, subByID["1"])
+		}
+	}
+	t.Setenv("PEBBLE_TASK_ID", "")
 	if !strings.Contains(byID["2"], "desktop_task") || !strings.Contains(byID["2"], `\"scope\":\"deferred\"`) {
 		t.Fatalf("expected desktop_task as deferred in slim mode, got: %s", byID["2"])
 	}
@@ -1392,4 +1404,71 @@ func TestMCPRevokeTakeoverCoordinatorOnlyGuardrail(t *testing.T) {
 	if !strings.Contains(cuByID["2"], `"isError":true`) {
 		t.Fatalf("computer_use direct revoke_takeover call must fail: %s", cuByID["2"])
 	}
+}
+
+func TestMCPRippleStartBatchMembersAndDependsOnForwarding(t *testing.T) {
+	var mu sync.Mutex
+	var gotCreate map[string]any
+	var gotAdd map[string]any
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/bots/ops/ripples":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			gotCreate = body
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"id":"rpl_batch","botId":"ops","title":"Batch","status":"active","members":[{"id":"tsk_a","alias":"api"},{"id":"tsk_b","alias":"ui"}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/ripples/rpl_batch/members":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			gotAdd = body
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"members":[{"id":"tsk_c","alias":"verify"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+
+	t.Setenv("PEBBLE_MCP_TOOLSET", "")
+	t.Setenv("PEBBLE_TASK_ID", "")
+	srv := NewServer(api.URL, "ops")
+	var out bytes.Buffer
+	reqs := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ripple_start","arguments":{"title":"Cross Repo","goal":"Sync repos","members":[{"alias":"api","workdir":"/repo-a","targetBranch":"feat/a","brief":"update api"},{"alias":"verify","role":"verifier","dependsOn":["api"],"workdir":"/repo-b","targetBranch":"feat/b","brief":"verify both"}]}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ripple_add","arguments":{"rippleId":"rpl_batch","alias":"docs","brief":"update docs","dependsOn":["api","verify"],"workdir":"/repo-b","targetBranch":"feat/docs","landToMain":false}}}`,
+		"",
+	}, "\n")
+	tbMustf(t, srv.ServeStdio(context.Background(), strings.NewReader(reqs), &out), "ServeStdio: %v")
+	byID, _ := responsesByID(t, out.String())
+	listed := parseListedToolNames(t, byID["1"])
+	for _, eager := range []string{"ripple_start", "ripple_status", "ripple_land", "ripple_close"} {
+		found := false
+		for _, n := range listed {
+			if n == eager {
+				found = true
+				break
+			}
+		}
+		tbFailIf(t, !found, "expected %q in default eager tools/list, got %v", eager, listed)
+	}
+	tbFailIf(t, strings.Contains(byID["2"], `"isError":true`), "ripple_start with members failed: %s", byID["2"])
+	tbFailIf(t, strings.Contains(byID["3"], `"isError":true`), "ripple_add with dependsOn failed: %s", byID["3"])
+
+	mu.Lock()
+	defer mu.Unlock()
+	members, _ := gotCreate["members"].([]any)
+	tbFailIf(t, len(members) != 2, "expected 2 members forwarded in ripple_start, got %#v", gotCreate)
+	m0, _ := members[0].(map[string]any)
+	m1, _ := members[1].(map[string]any)
+	tbFailIf(t, m0["alias"] != "api" || m0["workdir"] != "/repo-a" || m0["targetBranch"] != "feat/a", "unexpected member 0: %#v", m0)
+	deps1, _ := m1["dependsOn"].([]any)
+	tbFailIf(t, m1["alias"] != "verify" || len(deps1) != 1 || deps1[0] != "api" || m1["targetBranch"] != "feat/b", "unexpected member 1: %#v", m1)
+
+	addDeps, _ := gotAdd["dependsOn"].([]any)
+	tbFailIf(t, len(addDeps) != 2 || addDeps[0] != "api" || addDeps[1] != "verify" || gotAdd["targetBranch"] != "feat/docs" || gotAdd["landToMain"] != false, "unexpected ripple_add payload: %#v", gotAdd)
 }

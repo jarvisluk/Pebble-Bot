@@ -18,6 +18,7 @@ type RippleCreateRequest struct {
 	SetupCmd                                                                    string
 	MaxTurns, StallTimeoutSec                                                   int
 	OpenStage                                                                   *bool
+	Members                                                                     []RippleAddMembersRequest
 }
 type RippleListRequest struct {
 	BotID, Status string
@@ -25,17 +26,29 @@ type RippleListRequest struct {
 	All           bool
 }
 type RippleAddMembersRequest struct {
-	RippleID, Alias, Role, Brief             string
-	Count                                    int
-	Tasks                                    []string
-	Harness, Model, Isolation                string
-	IncludeDirty                             *bool
-	Workdir, SetupCmd, DeviceID, WorkspaceID string
-	ProjectID                                string `json:"projectId,omitempty"`
-	FromRef                                  string `json:"fromRef,omitempty"`
-	Branch                                   string `json:"branch,omitempty"`
-	PermissionMode, ForkFrom                 string
-	TimeoutSec                               int
+	RippleID       string   `json:"rippleId,omitempty"`
+	Alias          string   `json:"alias"`
+	Role           string   `json:"role,omitempty"`
+	Brief          string   `json:"brief,omitempty"`
+	Count          int      `json:"count,omitempty"`
+	Tasks          []string `json:"tasks,omitempty"`
+	DependsOn      []string `json:"dependsOn,omitempty"`
+	Harness        string   `json:"harness,omitempty"`
+	Model          string   `json:"model,omitempty"`
+	Isolation      string   `json:"isolation,omitempty"`
+	IncludeDirty   *bool    `json:"includeDirty,omitempty"`
+	Workdir        string   `json:"workdir,omitempty"`
+	SetupCmd       string   `json:"setupCmd,omitempty"`
+	DeviceID       string   `json:"deviceId,omitempty"`
+	WorkspaceID    string   `json:"workspaceId,omitempty"`
+	ProjectID      string   `json:"projectId,omitempty"`
+	FromRef        string   `json:"fromRef,omitempty"`
+	Branch         string   `json:"branch,omitempty"`
+	TargetBranch   string   `json:"targetBranch,omitempty"`
+	LandToMain     *bool    `json:"landToMain,omitempty"`
+	PermissionMode string   `json:"permissionMode,omitempty"`
+	ForkFrom       string   `json:"forkFrom,omitempty"`
+	TimeoutSec     int      `json:"timeoutSec,omitempty"`
 }
 type RipplePostRequest struct {
 	RippleID, AuthorKind, AuthorID, AuthorAlias, Kind, Body string
@@ -85,7 +98,39 @@ func (c *Client) CreateRipple(ctx context.Context, req RippleCreateRequest) ([]b
 	zzIf(req.MaxTurns > 0, func() { payload["maxTurns"] = req.MaxTurns })
 	zzIf(req.StallTimeoutSec > 0, func() { payload["stallTimeoutSec"] = req.StallTimeoutSec })
 	zzIf(req.OpenStage != nil, func() { payload["openStage"] = *req.OpenStage })
+	if len(req.Members) > 0 {
+		members := make([]map[string]any, 0, len(req.Members))
+		for _, m := range req.Members {
+			members = append(members, rippleAddMemberPayload(m))
+		}
+		payload["members"] = members
+	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/ripples", payload)
+}
+
+func rippleAddMemberPayload(req RippleAddMembersRequest) map[string]any {
+	payload := map[string]any{"alias": strings.TrimSpace(req.Alias), "brief": req.Brief}
+	zzIf(strings.TrimSpace(req.Role) != "", func() { payload["role"] = strings.TrimSpace(req.Role) })
+	zzIf(req.Count > 1, func() { payload["count"] = req.Count })
+	zzIf(len(req.Tasks) > 0, func() { payload["tasks"] = req.Tasks })
+	zzIf(len(req.DependsOn) > 0, func() { payload["dependsOn"] = req.DependsOn })
+	zzIf(strings.TrimSpace(req.Harness) != "", func() { payload["harness"] = strings.TrimSpace(req.Harness) })
+	zzIf(strings.TrimSpace(req.Model) != "", func() { payload["model"] = strings.TrimSpace(req.Model) })
+	zzIf(strings.TrimSpace(req.Isolation) != "", func() { payload["isolation"] = strings.TrimSpace(req.Isolation) })
+	zzIf(req.IncludeDirty != nil, func() { payload["includeDirty"] = *req.IncludeDirty })
+	zzIf(strings.TrimSpace(req.Workdir) != "", func() { payload["workdir"] = strings.TrimSpace(req.Workdir) })
+	zzIf(strings.TrimSpace(req.SetupCmd) != "", func() { payload["setupCmd"] = strings.TrimSpace(req.SetupCmd) })
+	zzIf(strings.TrimSpace(req.DeviceID) != "", func() { payload["deviceId"] = strings.TrimSpace(req.DeviceID) })
+	zzIf(strings.TrimSpace(req.WorkspaceID) != "", func() { payload["workspaceId"] = strings.TrimSpace(req.WorkspaceID) })
+	zzIf(strings.TrimSpace(req.ProjectID) != "", func() { payload["projectId"] = strings.TrimSpace(req.ProjectID) })
+	zzIf(strings.TrimSpace(req.FromRef) != "", func() { payload["fromRef"] = strings.TrimSpace(req.FromRef) })
+	zzIf(strings.TrimSpace(req.Branch) != "", func() { payload["branch"] = strings.TrimSpace(req.Branch) })
+	zzIf(strings.TrimSpace(req.TargetBranch) != "", func() { payload["targetBranch"] = strings.TrimSpace(req.TargetBranch) })
+	zzIf(req.LandToMain != nil, func() { payload["landToMain"] = *req.LandToMain })
+	zzIf(strings.TrimSpace(req.PermissionMode) != "", func() { payload["permissionMode"] = strings.TrimSpace(req.PermissionMode) })
+	zzIf(strings.TrimSpace(req.ForkFrom) != "", func() { payload["forkFrom"] = strings.TrimSpace(req.ForkFrom) })
+	zzIf(req.TimeoutSec > 0, func() { payload["timeoutSec"] = req.TimeoutSec })
+	return payload
 }
 func (c *Client) ListRipples(ctx context.Context, req RippleListRequest) ([]byte, error) {
 	if err := c.Check(CapRippleRead, "ripple list"); err != nil {
@@ -143,25 +188,7 @@ func (c *Client) AddRippleMembers(ctx context.Context, req RippleAddMembersReque
 	if rid == "" {
 		return nil, errors.New("rippleId is required")
 	}
-	payload := map[string]any{"alias": strings.TrimSpace(req.Alias), "brief": req.Brief}
-	zzIf(strings.TrimSpace(req.Role) != "", func() { payload["role"] = strings.TrimSpace(req.Role) })
-	zzIf(req.Count > 1, func() { payload["count"] = req.Count })
-	zzIf(len(req.Tasks) > 0, func() { payload["tasks"] = req.Tasks })
-	zzIf(strings.TrimSpace(req.Harness) != "", func() { payload["harness"] = strings.TrimSpace(req.Harness) })
-	zzIf(strings.TrimSpace(req.Model) != "", func() { payload["model"] = strings.TrimSpace(req.Model) })
-	zzIf(strings.TrimSpace(req.Isolation) != "", func() { payload["isolation"] = strings.TrimSpace(req.Isolation) })
-	zzIf(req.IncludeDirty != nil, func() { payload["includeDirty"] = *req.IncludeDirty })
-	zzIf(strings.TrimSpace(req.Workdir) != "", func() { payload["workdir"] = strings.TrimSpace(req.Workdir) })
-	zzIf(strings.TrimSpace(req.SetupCmd) != "", func() { payload["setupCmd"] = strings.TrimSpace(req.SetupCmd) })
-	zzIf(strings.TrimSpace(req.DeviceID) != "", func() { payload["deviceId"] = strings.TrimSpace(req.DeviceID) })
-	zzIf(strings.TrimSpace(req.WorkspaceID) != "", func() { payload["workspaceId"] = strings.TrimSpace(req.WorkspaceID) })
-	zzIf(strings.TrimSpace(req.ProjectID) != "", func() { payload["projectId"] = strings.TrimSpace(req.ProjectID) })
-	zzIf(strings.TrimSpace(req.FromRef) != "", func() { payload["fromRef"] = strings.TrimSpace(req.FromRef) })
-	zzIf(strings.TrimSpace(req.Branch) != "", func() { payload["branch"] = strings.TrimSpace(req.Branch) })
-	zzIf(strings.TrimSpace(req.PermissionMode) != "", func() { payload["permissionMode"] = strings.TrimSpace(req.PermissionMode) })
-	zzIf(strings.TrimSpace(req.ForkFrom) != "", func() { payload["forkFrom"] = strings.TrimSpace(req.ForkFrom) })
-	zzIf(req.TimeoutSec > 0, func() { payload["timeoutSec"] = req.TimeoutSec })
-	return c.DoJSON(ctx, http.MethodPost, "/api/ripples/"+url.PathEscape(rid)+"/members", payload)
+	return c.DoJSON(ctx, http.MethodPost, "/api/ripples/"+url.PathEscape(rid)+"/members", rippleAddMemberPayload(req))
 }
 func (c *Client) PostRippleBoard(ctx context.Context, req RipplePostRequest) ([]byte, error) {
 	if err := c.Check(CapRippleMutate, "ripple post"); err != nil {

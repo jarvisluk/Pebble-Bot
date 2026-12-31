@@ -192,3 +192,81 @@ func TestHTTPRippleScopedTokenIsolation(t *testing.T) {
 		t.Fatalf("scoped alpha GET /api/ripples status=%d body=%s", allAlphaRec.Code, allAlphaRec.Body.String())
 	}
 }
+
+func TestHTTPRippleOneStepBatchStartAndPreValidation(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	reg := harness.NewRegistry()
+	gateA := make(chan struct{})
+	reg.Register(&taskHTTPHarness{
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.ExtraEnv["PEBBLE_RIPPLE_ALIAS"] == "a" {
+				select {
+				case <-gateA:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_" + opts.ExtraEnv["PEBBLE_RIPPLE_ALIAS"], Text: "done:" + opts.ExtraEnv["PEBBLE_RIPPLE_ALIAS"]}, nil
+		},
+	})
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), MessagesDir: filepath.Join(tmp, "messages"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"}}}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(t.Context())
+	handler := srv.srv.Handler
+	doJSON := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = "127.0.0.1:3789"
+		tbIf(body != "", func() { req.Header.Set("Content-Type", "application/json") })
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	// Pre-validation failure (cycle) must reject without creating a half-baked ripple.
+	badRec := doJSON(http.MethodPost, "/api/bots/ops/ripples", `{"title":"Bad","goal":"Cycle","openStage":false,"members":[{"alias":"x","brief":"x","dependsOn":["y"]},{"alias":"y","brief":"y","dependsOn":["x"]}]}`)
+	tbFailIf(t, badRec.Code == http.StatusCreated, "expected cycle batch start rejected, got %d body=%s", badRec.Code, badRec.Body.String())
+	listAfterBad := doJSON(http.MethodGet, "/api/bots/ops/ripples", "")
+	var listDoc struct {
+		Ripples []state.Ripple `json:"ripples"`
+	}
+	tbMust(t, json.Unmarshal(listAfterBad.Body.Bytes(), &listDoc))
+	tbFailIf(t, len(listDoc.Ripples) != 0, "expected 0 ripples persisted after failed pre-validation, got %d", len(listDoc.Ripples))
+
+	// Valid one-step batch start with dependency (declared out of order: b before a).
+	okRec := doJSON(http.MethodPost, "/api/bots/ops/ripples", `{"title":"Pipeline","goal":"A then B","openStage":false,"members":[{"alias":"b","brief":"step b","dependsOn":["a"]},{"alias":"a","brief":"step a"}]}`)
+	tbLazyF(t, okRec.Code != http.StatusCreated, "one-step batch ripple start status=%d body=%s", func() []any { return []any{okRec.Code, okRec.Body.String()} })
+	var created state.Ripple
+	tbMust(t, json.Unmarshal(okRec.Body.Bytes(), &created))
+	tbFailIf(t, len(created.Members) != 2, "expected 2 spawned members, got %d", len(created.Members))
+	tbFailIf(t, created.WaitingDepsCount != 1, "expected waitingDepsCount=1 while @a is gated, got %d", created.WaitingDepsCount)
+	var memberB state.BotTask
+	for _, m := range created.Members {
+		if m.Alias == "b" {
+			memberB = m
+		}
+	}
+	tbFailIf(t, memberB.Status != state.TaskStatusQueued || memberB.CurrentAction != "waiting_deps" || len(memberB.DependsOnAliases) != 1 || memberB.DependsOnAliases[0] != "a" || len(memberB.WaitingOnDeps) != 1 || memberB.WaitingOnDeps[0] != "a", "unexpected waiting memberB view: %+v", memberB)
+
+	close(gateA)
+	deadline := time.NewTimer(4 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(15 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		gRec := doJSON(http.MethodGet, "/api/ripples/"+created.ID, "")
+		var cur state.Ripple
+		if _ = json.Unmarshal(gRec.Body.Bytes(), &cur); cur.RetiredCount == 2 {
+			return
+		}
+		select {
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for @a -> @b auto-relay to complete")
+		case <-ticker.C:
+		}
+	}
+}

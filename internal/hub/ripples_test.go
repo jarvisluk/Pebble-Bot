@@ -1087,3 +1087,423 @@ func TestRippleCoordinatorSummaryChangedFilesAndOverlapAlert(t *testing.T) {
 		return false
 	})
 }
+
+func TestRippleOneStepBatchStartDependsOnDAGAndFailurePropagation(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var execOrder []string
+	promptsByAlias := make(map[string]string)
+	gateA := make(chan struct{})
+	gateB := make(chan struct{})
+	aStarted := make(chan struct{})
+	bStarted := make(chan struct{})
+
+	th := &taskTestHarness{
+		kind: "dagripple",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			alias := opts.ExtraEnv["PEBBLE_RIPPLE_ALIAS"]
+			if alias == "" {
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_coord", Text: "ack"}, nil
+			}
+			mu.Lock()
+			promptsByAlias[alias] = opts.Prompt
+			mu.Unlock()
+			switch alias {
+			case "a":
+				select {
+				case <-aStarted:
+				default:
+					close(aStarted)
+				}
+				select {
+				case <-gateA:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			case "b":
+				select {
+				case <-bStarted:
+				default:
+					close(bStarted)
+				}
+				select {
+				case <-gateB:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			case "failer":
+				return nil, errors.New("upstream compile failed")
+			case "quota-dep":
+				return nil, errors.New("429 rate_limit_exceeded usage limit reached")
+			}
+			mu.Lock()
+			execOrder = append(execOrder, alias)
+			mu.Unlock()
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_" + alias, Text: "result-from-" + alias}, nil
+		},
+	}
+	h, _ := newTaskTestHub(t, th, nil)
+	ctx := context.Background()
+
+	// 1. Pre-validation rejects self-dep, missing alias, and cycles BEFORE creating any Ripple.
+	badCases := []struct {
+		name    string
+		members []RippleAddMembersRequest
+		wantErr string
+	}{
+		{
+			name:    "self_dep",
+			members: []RippleAddMembersRequest{{Alias: "solo", Brief: "work", DependsOn: []string{"solo"}}},
+			wantErr: "cannot depend on itself",
+		},
+		{
+			name:    "missing_alias",
+			members: []RippleAddMembersRequest{{Alias: "child", Brief: "work", DependsOn: []string{"ghost"}}},
+			wantErr: "unknown member alias",
+		},
+		{
+			name: "cycle_2",
+			members: []RippleAddMembersRequest{
+				{Alias: "x", Brief: "x", DependsOn: []string{"y"}},
+				{Alias: "y", Brief: "y", DependsOn: []string{"x"}},
+			},
+			wantErr: "circular dependency",
+		},
+		{
+			name: "cycle_3",
+			members: []RippleAddMembersRequest{
+				{Alias: "n1", Brief: "1", DependsOn: []string{"n3"}},
+				{Alias: "n2", Brief: "2", DependsOn: []string{"n1"}},
+				{Alias: "n3", Brief: "3", DependsOn: []string{"n2"}},
+			},
+			wantErr: "circular dependency",
+		},
+	}
+	for _, tc := range badCases {
+		_, err := h.CreateRipple(ctx, RippleCreateRequest{BotID: "ops", Title: tc.name, Goal: tc.name, Members: tc.members})
+		tbFailIf(t, err == nil || !strings.Contains(err.Error(), tc.wantErr), "case %s: err=%v, want containing %q", tc.name, err, tc.wantErr)
+	}
+	existingRipples, err := h.ListRipples("ops", state.RippleListFilter{})
+	tbMust(t, err)
+	tbFailIf(t, len(existingRipples) != 0, "expected 0 half-baked ripples after pre-validation failures, got %d", len(existingRipples))
+
+	// 2. One-step CreateRipple with fan-in + serial chain declared OUT OF ORDER:
+	//    d -> c -> (a, b)
+	r, err := h.CreateRipple(ctx, RippleCreateRequest{
+		BotID: "ops",
+		Title: "FanIn Chain",
+		Goal:  "Auto relay a+b -> c -> d",
+		Members: []RippleAddMembersRequest{
+			{Alias: "d", Role: state.TaskRoleVerifier, Brief: "final verify", DependsOn: []string{"c"}},
+			{Alias: "c", Role: state.TaskRoleWorker, Brief: "integrate a and b", DependsOn: []string{"a", "b"}},
+			{Alias: "a", Role: state.TaskRoleWorker, Brief: "build a"},
+			{Alias: "b", Role: state.TaskRoleWorker, Brief: "build b"},
+		},
+	})
+	tbMust(t, err)
+	tbFailIf(t, len(r.Members) != 4, "expected 4 members, got %d", len(r.Members))
+	tbFailIf(t, r.WaitingDepsCount != 2, "expected waitingDepsCount=2 (c and d), got %d", r.WaitingDepsCount)
+
+	// Wait for both a and b to start running while c and d stay queued waiting_deps.
+	select {
+	case <-aStarted:
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for @a to start")
+	}
+	select {
+	case <-bStarted:
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for @b to start")
+	}
+	snap, err := h.GetRipple(r.ID)
+	tbMust(t, err)
+	byAlias := make(map[string]state.BotTask, len(snap.Members))
+	for _, m := range snap.Members {
+		byAlias[m.Alias] = m
+	}
+	tbFailIf(t, byAlias["c"].Status != state.TaskStatusQueued || byAlias["c"].CurrentAction != "waiting_deps" || len(byAlias["c"].DependsOn) != 2 || len(byAlias["c"].WaitingOnDeps) != 2, "unexpected @c waiting state: %+v", byAlias["c"])
+	tbFailIf(t, byAlias["d"].Status != state.TaskStatusQueued || byAlias["d"].CurrentAction != "waiting_deps" || len(byAlias["d"].DependsOnAliases) != 1 || byAlias["d"].DependsOnAliases[0] != "c", "unexpected @d waiting state: %+v", byAlias["d"])
+
+	// Release @a only: @c must STILL remain queued waiting on @b.
+	close(gateA)
+	waitCondition(t, 4*time.Second, "@a completed", func() bool {
+		tk, gErr := h.GetTask(byAlias["a"].ID)
+		return gErr == nil && tk.Status == state.TaskStatusCompleted
+	})
+	snapAfterA, err := h.GetRipple(r.ID)
+	tbMust(t, err)
+	for _, m := range snapAfterA.Members {
+		if m.Alias == "c" {
+			tbFailIf(t, m.Status != state.TaskStatusQueued || len(m.WaitingOnDeps) != 1 || m.WaitingOnDeps[0] != "b", "expected @c still waiting only on @b, got %+v", m)
+		}
+	}
+
+	// Release @b: @c runs next with upstream handoff context, then @d runs last!
+	close(gateB)
+	waitCondition(t, 5*time.Second, "@d completed", func() bool {
+		tk, gErr := h.GetTask(byAlias["d"].ID)
+		return gErr == nil && tk.Status == state.TaskStatusCompleted
+	})
+	mu.Lock()
+	orderCopy := append([]string(nil), execOrder...)
+	promptC := promptsByAlias["c"]
+	promptD := promptsByAlias["d"]
+	mu.Unlock()
+	tbFailIf(t, len(orderCopy) != 4 || orderCopy[2] != "c" || orderCopy[3] != "d", "expected [a/b, a/b, c, d], got %v", orderCopy)
+	tbFailIf(t, !strings.Contains(promptC, "Upstream Dependencies Completed") || !strings.Contains(promptC, "result-from-a") || !strings.Contains(promptC, "result-from-b"), "expected @c prompt to receive upstream handoff from @a and @b, got:\n%s", promptC)
+	tbFailIf(t, !strings.Contains(promptD, "result-from-c"), "expected @d prompt to receive upstream handoff from @c, got:\n%s", promptD)
+
+	// 3. AddRippleMembers with dependsOn pointing to existing completed @d runs immediately,
+	//    and AddRippleMembers rejects unknown/self deps cleanly.
+	_, badAddErr := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "bad-add", Brief: "nope", DependsOn: []string{"nonexistent"}})
+	tbFailIf(t, badAddErr == nil || !strings.Contains(badAddErr.Error(), "unknown member alias"), "expected unknown dep error, got %v", badAddErr)
+	eMembers, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "e", Brief: "follow-up after d", DependsOn: []string{"d"}})
+	tbMust(t, err)
+	waitCondition(t, 4*time.Second, "@e completed after completed @d", func() bool {
+		tk, gErr := h.GetTask(eMembers[0].ID)
+		return gErr == nil && tk.Status == state.TaskStatusCompleted
+	})
+
+	// 4. Upstream failure propagates cleanly to downstream & notifies @coordinator on board.
+	rFail, err := h.CreateRipple(ctx, RippleCreateRequest{
+		BotID: "ops",
+		Title: "Upstream Failure",
+		Goal:  "Verify downstream fails and notifies coordinator",
+		Members: []RippleAddMembersRequest{
+			{Alias: "failer", Brief: "will fail"},
+			{Alias: "downstream", Brief: "depends on failer", DependsOn: []string{"failer"}},
+		},
+	})
+	tbMust(t, err)
+	var downID string
+	for _, m := range rFail.Members {
+		if m.Alias == "downstream" {
+			downID = m.ID
+		}
+	}
+	waitCondition(t, 4*time.Second, "downstream failed after upstream failer", func() bool {
+		tk, gErr := h.GetTask(downID)
+		return gErr == nil && tk.Status == state.TaskStatusFailed && strings.Contains(tk.Error, "@failer")
+	})
+	waitCondition(t, 4*time.Second, "coordinator notified on board about downstream failure", func() bool {
+		posts, _ := h.ListRipplePosts(rFail.ID, state.RipplePostFilter{})
+		for _, p := range posts {
+			if p.AuthorKind == state.RippleAuthorSystem && strings.Contains(p.Body, "@downstream failed") && strings.Contains(p.Body, "@failer") {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 5. Retiring an upstream member paused on quota cancels it and unblocks downstream with failure (no deadlock).
+	rRetire, err := h.CreateRipple(ctx, RippleCreateRequest{
+		BotID: "ops",
+		Title: "Upstream Retire",
+		Goal:  "Retiring paused_quota upstream unblocks downstream",
+		Members: []RippleAddMembersRequest{
+			{Alias: "quota-dep", Brief: "hits quota"},
+			{Alias: "after-quota", Brief: "waits on quota-dep", DependsOn: []string{"quota-dep"}},
+		},
+	})
+	tbMust(t, err)
+	var quotaID, afterQuotaID string
+	for _, m := range rRetire.Members {
+		if m.Alias == "quota-dep" {
+			quotaID = m.ID
+		}
+		if m.Alias == "after-quota" {
+			afterQuotaID = m.ID
+		}
+	}
+	waitCondition(t, 4*time.Second, "quota-dep paused_quota", func() bool {
+		tk, gErr := h.GetTask(quotaID)
+		return gErr == nil && tk.Status == state.TaskStatusPausedQuota
+	})
+	retiredQ, err := h.RetireRippleMember(ctx, rRetire.ID, "quota-dep", true)
+	tbMust(t, err)
+	tbFailIf(t, retiredQ.Status != state.TaskStatusCancelled, "expected retired paused_quota member to become cancelled, got %s", retiredQ.Status)
+	waitCondition(t, 4*time.Second, "after-quota failed cleanly on upstream retire", func() bool {
+		tk, gErr := h.GetTask(afterQuotaID)
+		return gErr == nil && tk.Status == state.TaskStatusFailed && strings.Contains(tk.Error, "@quota-dep")
+	})
+}
+
+func TestRippleCrossRepoEndToEndCommitLandAndCleanClose(t *testing.T) {
+	t.Parallel()
+	rootTmp := t.TempDir()
+	repoA := filepath.Join(rootTmp, "repo-alpha")
+	repoB := filepath.Join(rootTmp, "repo-beta")
+	initRippleTestGitRepo(t, repoA)
+	initRippleTestGitRepo(t, repoB)
+
+	runGitIn := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@local",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@local",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git -C %s %v failed: %v\n%s", dir, args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	var mu sync.Mutex
+	var coordPrompts []string
+	workerPrompts := make(map[string]string)
+
+	th := &taskTestHarness{
+		kind: "crossrepo",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			alias := opts.ExtraEnv["PEBBLE_RIPPLE_ALIAS"]
+			if alias == "" {
+				mu.Lock()
+				coordPrompts = append(coordPrompts, opts.Prompt)
+				mu.Unlock()
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_coord", Text: "ack"}, nil
+			}
+			mu.Lock()
+			workerPrompts[alias] = opts.Prompt
+			mu.Unlock()
+			switch alias {
+			case "alpha-api":
+				if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "api.go"), []byte("package alpha\nconst Version = 2\n"), 0o644); err != nil {
+					return nil, err
+				}
+				if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "SHARED.md"), []byte("alpha shared\n"), 0o644); err != nil {
+					return nil, err
+				}
+				runGitIn(opts.Bot.Workspace, "add", "api.go", "SHARED.md")
+				runGitIn(opts.Bot.Workspace, "commit", "--no-verify", "-m", "feat(alpha): add api.go")
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_a1", Text: "committed api.go in repo-alpha"}, nil
+			case "alpha-extra":
+				if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "extra.go"), []byte("package alpha\nconst Extra = true\n"), 0o644); err != nil {
+					return nil, err
+				}
+				runGitIn(opts.Bot.Workspace, "add", "extra.go")
+				runGitIn(opts.Bot.Workspace, "commit", "--no-verify", "-m", "feat(alpha): add extra.go")
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_a2", Text: "committed extra.go in repo-alpha"}, nil
+			case "beta-cli":
+				if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "cli.go"), []byte("package beta\nconst Flag = \"v2\"\n"), 0o644); err != nil {
+					return nil, err
+				}
+				if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "SHARED.md"), []byte("beta shared\n"), 0o644); err != nil {
+					return nil, err
+				}
+				runGitIn(opts.Bot.Workspace, "add", "cli.go", "SHARED.md")
+				runGitIn(opts.Bot.Workspace, "commit", "--no-verify", "-m", "feat(beta): add cli.go")
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_b1", Text: "committed cli.go in repo-beta"}, nil
+			default:
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_other", Text: "ok"}, nil
+			}
+		},
+	}
+
+	h, _ := newTaskTestHub(t, th, nil)
+	ctx := context.Background()
+
+	// Create one-step cross-repo Ripple:
+	// - Ripple defaults to repoA with targetBranch="feat/alpha-sync"
+	// - alpha-api inherits repoA + feat/alpha-sync
+	// - alpha-extra explicitly targets repoA + feat/alpha-sync
+	// - beta-cli overrides workdir=repoB + targetBranch="feat/beta-sync" (and dependsOn alpha-api!)
+	r, err := h.CreateRipple(ctx, RippleCreateRequest{
+		BotID:        "ops",
+		Title:        "Cross-Repo Sync",
+		Goal:         "Coordinate changes across repo-alpha and repo-beta",
+		Workdir:      repoA,
+		TargetBranch: "feat/alpha-sync",
+		Members: []RippleAddMembersRequest{
+			{Alias: "alpha-api", Role: state.TaskRoleWorker, Brief: "Update alpha API"},
+			{Alias: "alpha-extra", Role: state.TaskRoleWorker, Workdir: repoA, Brief: "Add extra helper in alpha"},
+			{Alias: "beta-cli", Role: state.TaskRoleWorker, Workdir: repoB, TargetBranch: "feat/beta-sync", DependsOn: []string{"alpha-api"}, Brief: "Update beta CLI after alpha API"},
+		},
+	})
+	tbFailIf(t, err != nil, "CreateRipple cross-repo: %v", err)
+	tbFailIf(t, len(r.Members) != 3, "expected 3 members, got %d", len(r.Members))
+
+	byAlias := make(map[string]state.BotTask, len(r.Members))
+	for _, m := range r.Members {
+		byAlias[m.Alias] = m
+	}
+	tbFailIf(t, byAlias["beta-cli"].TargetBranch != "feat/beta-sync", "expected beta-cli targetBranch=feat/beta-sync, got %q", byAlias["beta-cli"].TargetBranch)
+	tbFailIf(t, evalCleanPath(byAlias["beta-cli"].Workdir) != evalCleanPath(repoB), "expected beta-cli workdir=%s, got %s", repoB, byAlias["beta-cli"].Workdir)
+
+	for _, alias := range []string{"alpha-api", "alpha-extra", "beta-cli"} {
+		id := byAlias[alias].ID
+		waitCondition(t, 5*time.Second, alias+" completed", func() bool {
+			tk, gErr := h.GetTask(id)
+			return gErr == nil && tk.Status == state.TaskStatusCompleted
+		})
+	}
+
+	// Verify beta-cli prompt received its own repoB workdir & feat/beta-sync header (not repoA / feat/alpha-sync),
+	// while also receiving @alpha-api's upstream completion summary.
+	mu.Lock()
+	betaPrompt := workerPrompts["beta-cli"]
+	mu.Unlock()
+	tbFailIf(t, !strings.Contains(betaPrompt, "Target integration branch: feat/beta-sync") || strings.Contains(betaPrompt, "Target integration branch: feat/alpha-sync"), "beta-cli prompt header had wrong targetBranch:\n%s", betaPrompt)
+	tbFailIf(t, !strings.Contains(betaPrompt, "Project workdir: "+evalCleanPath(repoB)), "beta-cli prompt missing repoB workdir:\n%s", betaPrompt)
+	tbFailIf(t, !strings.Contains(betaPrompt, "[Upstream Dependencies Completed]") || !strings.Contains(betaPrompt, "@alpha-api"), "beta-cli prompt missing upstream @alpha-api handoff:\n%s", betaPrompt)
+
+	// Verify coordinator summary does NOT report false file overlap for SHARED.md across repoA and repoB.
+	summary := h.buildRippleCoordinatorMemberSummary(*r)
+	tbFailIf(t, strings.Contains(summary, "Overlapping modified files"), "expected no false cross-repo overlap alert for SHARED.md across repoA/repoB, got:\n%s", summary)
+
+	// Verify GetRippleMemberDiff works independently for each repo.
+	diffA, err := h.GetRippleMemberDiff(ctx, r.ID, "alpha-api")
+	tbFailIf(t, err != nil || len(diffA.Files) != 2, "unexpected diffA: %+v err=%v", diffA, err)
+	diffB, err := h.GetRippleMemberDiff(ctx, r.ID, "beta-cli")
+	tbFailIf(t, err != nil || len(diffB.Files) != 2, "unexpected diffB: %+v err=%v", diffB, err)
+
+	// Land alpha-api (removeWorktree=true), alpha-extra (removeWorktree=false to also test post-land close cleanup!), and beta-cli (removeWorktree=true).
+	landA1, err := h.LandRippleMember(ctx, r.ID, "alpha-api", true)
+	tbFailIf(t, err != nil || !landA1.Landed || !landA1.RemovedWorktree || landA1.TargetBranch != "feat/alpha-sync", "land alpha-api failed: res=%+v err=%v", landA1, err)
+
+	landA2, err := h.LandRippleMember(ctx, r.ID, "alpha-extra", false)
+	tbFailIf(t, err != nil || !landA2.Landed || landA2.RemovedWorktree || landA2.TargetBranch != "feat/alpha-sync", "land alpha-extra failed: res=%+v err=%v", landA2, err)
+
+	landB, err := h.LandRippleMember(ctx, r.ID, "beta-cli", true)
+	tbFailIf(t, err != nil || !landB.Landed || !landB.RemovedWorktree || landB.TargetBranch != "feat/beta-sync" || landB.CommitSHA == "", "land beta-cli failed: res=%+v err=%v", landB, err)
+
+	// Close Ripple with --cleanup-worktrees (without force): must remove all clean/landed worktrees and report ZERO dirty warnings.
+	completedStatus := state.RippleStatusCompleted
+	closed, err := h.UpdateRipple(ctx, r.ID, RippleUpdateRequest{Status: &completedStatus, Summary: "Cross-repo sync landed", CleanupWorktrees: true})
+	tbFailIf(t, err != nil || closed.Status != state.RippleStatusCompleted, "close cross-repo ripple: %v %+v", err, closed)
+
+	// 1. Verify each repo's target branch has ONLY its own landed files.
+	gotAlphaAPI := runGitIn(repoA, "show", "feat/alpha-sync:api.go")
+	tbFailIf(t, !strings.Contains(gotAlphaAPI, "Version = 2"), "repoA feat/alpha-sync missing api.go: %q", gotAlphaAPI)
+	gotAlphaExtra := runGitIn(repoA, "show", "feat/alpha-sync:extra.go")
+	tbFailIf(t, !strings.Contains(gotAlphaExtra, "Extra = true"), "repoA feat/alpha-sync missing extra.go: %q", gotAlphaExtra)
+	if out, err := exec.Command("git", "-C", repoA, "show", "feat/alpha-sync:cli.go").CombinedOutput(); err == nil {
+		t.Fatalf("repoA unexpectedly contains repoB file cli.go: %s", string(out))
+	}
+
+	gotBetaCLI := runGitIn(repoB, "show", "feat/beta-sync:cli.go")
+	tbFailIf(t, !strings.Contains(gotBetaCLI, `Flag = "v2"`), "repoB feat/beta-sync missing cli.go: %q", gotBetaCLI)
+	if out, err := exec.Command("git", "-C", repoB, "show", "feat/beta-sync:api.go").CombinedOutput(); err == nil {
+		t.Fatalf("repoB unexpectedly contains repoA file api.go: %s", string(out))
+	}
+
+	// 2. Verify main checkouts in both repos stayed clean & untouched.
+	tbFailIf(t, runGitIn(repoA, "status", "--porcelain") != "", "repoA main checkout became dirty")
+	tbFailIf(t, runGitIn(repoB, "status", "--porcelain") != "", "repoB main checkout became dirty")
+
+	// 3. Verify ZERO leftover worktrees in both repos.
+	wtA := parseGitWorktreeListPorcelain(runGitIn(repoA, "worktree", "list", "--porcelain"))
+	wtB := parseGitWorktreeListPorcelain(runGitIn(repoB, "worktree", "list", "--porcelain"))
+	tbFailIf(t, len(wtA) != 1, "repoA has leftover worktrees: %+v", wtA)
+	tbFailIf(t, len(wtB) != 1, "repoB has leftover worktrees: %+v", wtB)
+
+	// 4. Verify ZERO dirty-worktree preservation warnings on the Ripple board.
+	posts, err := h.ListRipplePosts(r.ID, state.RipplePostFilter{})
+	tbMust(t, err)
+	for _, p := range posts {
+		if p.AuthorKind == state.RippleAuthorSystem && strings.Contains(p.Body, "Preserved") && strings.Contains(p.Body, "dirty member worktree") {
+			t.Fatalf("unexpected dirty worktree preservation warning on clean cross-repo close: %s", p.Body)
+		}
+	}
+}

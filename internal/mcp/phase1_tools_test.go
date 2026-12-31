@@ -143,8 +143,8 @@ func TestDiscoverToolsFilteringAndSchemaOnDemand(t *testing.T) {
 	ctx := context.Background()
 	srv := NewServerWithOptions(ServerOptions{HubURL: "http://127.0.0.1:1", SelfBotID: "coord", Toolset: ToolsetCore})
 
-	// 1. Deferred-only omits core tools and excludes full inputSchema by default.
-	raw, isErr := srv.callTool(ctx, "discover_tools", json.RawMessage(`{"query":"ripple_start","deferredOnly":true}`))
+	// 1. Deferred-only omits core/eager tools (such as ripple_start) and excludes full inputSchema by default.
+	raw, isErr := srv.callTool(ctx, "discover_tools", json.RawMessage(`{"query":"ripple_retire","deferredOnly":true}`))
 	tbFailIf(t, isErr, "discover_tools failed: %s", raw)
 	var resp struct {
 		Total int                  `json:"total"`
@@ -152,12 +152,12 @@ func TestDiscoverToolsFilteringAndSchemaOnDemand(t *testing.T) {
 		Tools []discoveredToolInfo `json:"tools"`
 	}
 	tbMust(t, json.Unmarshal([]byte(raw), &resp))
-	tbFailIf(t, resp.Shown == 0 || resp.Tools[0].Name != "ripple_start", "expected ripple_start ranked #1, got %+v", resp.Tools)
+	tbFailIf(t, resp.Shown == 0 || resp.Tools[0].Name != "ripple_retire", "expected ripple_retire ranked #1, got %+v", resp.Tools)
 	tbFailIf(t, resp.Tools[0].Scope != "deferred", "expected deferred scope, got %s", resp.Tools[0].Scope)
 	tbFailIf(t, resp.Tools[0].InputSchema != nil, "expected inputSchema omitted by default")
 
 	// 2. includeSchema=true returns full inputSchema.
-	rawSchema, isErr := srv.callTool(ctx, "discover_tools", json.RawMessage(`{"query":"ripple_start","includeSchema":true,"limit":1}`))
+	rawSchema, isErr := srv.callTool(ctx, "discover_tools", json.RawMessage(`{"query":"ripple_retire","includeSchema":true,"limit":1}`))
 	tbFailIf(t, isErr, "discover_tools includeSchema failed: %s", rawSchema)
 	tbMust(t, json.Unmarshal([]byte(rawSchema), &resp))
 	tbFailIf(t, resp.Shown != 1 || resp.Tools[0].InputSchema == nil, "expected full inputSchema when includeSchema=true, got %+v", resp)
@@ -252,8 +252,8 @@ func TestCallToolProxyDispatchAndErrors(t *testing.T) {
 
 func TestMCPToolsListPrefixByteExactAndDeterminism(t *testing.T) {
 	ctx := context.Background()
-	const coreSchemaCeilingBytes = 29600
-	const coreSchemaCeilingTokens = 7400
+	const coreSchemaCeilingBytes = 34000
+	const coreSchemaCeilingTokens = 8500
 	const coreSingleToolCeilingBytes = 3800
 
 	// Regexes to catch accidental volatile timestamps or UUIDs in cached tool prefix.
@@ -438,7 +438,8 @@ func TestContextEvalDocSearchAndDiscoverToolsRegression(t *testing.T) {
 	}{
 		{query: "task_spawn", wantTool: "task_spawn", wantScope: "core"},
 		{query: "node_exec", wantTool: "node_exec", wantScope: "deferred"},
-		{query: "ripple_start", wantTool: "ripple_start", wantScope: "deferred"},
+		{query: "ripple_start", wantTool: "ripple_start", wantScope: "core"},
+		{query: "ripple_retire", wantTool: "ripple_retire", wantScope: "deferred"},
 		{query: "compact_context", wantTool: "compact_context", wantScope: "core"},
 		{query: "doc_search", wantTool: "doc_search", wantScope: "core"},
 		{query: "expand_compact", wantTool: "expand_compact", wantScope: "core"},

@@ -36,6 +36,7 @@ type Ripple struct {
 	RepoRoot           string      `json:"repoRoot,omitempty"`
 	TargetBranch       string      `json:"targetBranch,omitempty"`
 	TargetWorktreePath string      `json:"targetWorktreePath,omitempty"`
+	LandToMain         bool        `json:"landToMain,omitempty"`
 	SetupCmd           string      `json:"setupCmd,omitempty"`
 	CoordinatorReadSeq int64       `json:"coordinatorReadSeq,omitempty"`
 	MaxTurns           int         `json:"maxTurns"`
@@ -48,6 +49,7 @@ type Ripple struct {
 	PostCount          int         `json:"postCount,omitempty"`
 	ActiveCount        int         `json:"activeCount,omitempty"`
 	WaitingCount       int         `json:"waitingCount,omitempty"`
+	WaitingDepsCount   int         `json:"waitingDepsCount,omitempty"`
 	PausedCount        int         `json:"pausedCount,omitempty"`
 	RetiredCount       int         `json:"retiredCount,omitempty"`
 	LatestPost         *RipplePost `json:"latestPost,omitempty"`
@@ -80,15 +82,17 @@ type RipplePostFilter struct {
 
 const rippleSelectCols = `
   id, bot_id, title, goal, status, workdir, device_id, project_id, workspace_id,
-  repo_root, target_branch, target_worktree_path, setup_cmd, coordinator_read_seq,
+  repo_root, target_branch, target_worktree_path, land_to_main, setup_cmd, coordinator_read_seq,
   max_turns, total_turns, total_cost_usd, stall_timeout_sec, created_at, updated_at, finished_at
 `
 
 func scanRippleRow(scanner rowScanner) (Ripple, error) {
 	var r Ripple
-	if err := scanner.Scan(&r.ID, &r.BotID, &r.Title, &r.Goal, &r.Status, &r.Workdir, &r.DeviceID, &r.ProjectID, &r.WorkspaceID, &r.RepoRoot, &r.TargetBranch, &r.TargetWorktreePath, &r.SetupCmd, &r.CoordinatorReadSeq, &r.MaxTurns, &r.TotalTurns, &r.TotalCostUSD, &r.StallTimeoutSec, &r.CreatedAt, &r.UpdatedAt, &r.FinishedAt); err != nil {
+	var landToMain int
+	if err := scanner.Scan(&r.ID, &r.BotID, &r.Title, &r.Goal, &r.Status, &r.Workdir, &r.DeviceID, &r.ProjectID, &r.WorkspaceID, &r.RepoRoot, &r.TargetBranch, &r.TargetWorktreePath, &landToMain, &r.SetupCmd, &r.CoordinatorReadSeq, &r.MaxTurns, &r.TotalTurns, &r.TotalCostUSD, &r.StallTimeoutSec, &r.CreatedAt, &r.UpdatedAt, &r.FinishedAt); err != nil {
 		return Ripple{}, err
 	}
+	r.LandToMain = landToMain != 0
 	return r, nil
 }
 func scanRipplePostRow(scanner rowScanner) (RipplePost, error) {
@@ -118,15 +122,15 @@ func (s *Store) CreateRipple(r Ripple) (Ripple, error) {
 	var err error
 	if st := s.getLazyStmt(lazyStmtCreateRipple); st != nil {
 		_, err = st.Exec(
-			r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt,
+			r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, boolToInt(r.LandToMain), r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt,
 		)
 	} else {
 		_, err = s.db.Exec(
 			`
 		INSERT INTO ripples(`+rippleSelectCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
-			r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt,
+			r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, boolToInt(r.LandToMain), r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt,
 		)
 	}
 	if err == nil {
@@ -173,19 +177,19 @@ func (s *Store) UpdateRipple(r Ripple) error {
 	)
 	if st := s.getLazyStmt(lazyStmtUpdateRipple); st != nil {
 		res, err = st.Exec(
-			r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.UpdatedAt, r.FinishedAt, r.ID,
+			r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, boolToInt(r.LandToMain), r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.UpdatedAt, r.FinishedAt, r.ID,
 		)
 	} else {
 		res, err = s.db.Exec(
 			`
 			UPDATE ripples
 			SET title = ?, goal = ?, status = ?, workdir = ?, device_id = ?, project_id = ?, workspace_id = ?,
-			    repo_root = ?, target_branch = ?, target_worktree_path = ?, setup_cmd = ?,
+			    repo_root = ?, target_branch = ?, target_worktree_path = ?, land_to_main = ?, setup_cmd = ?,
 			    coordinator_read_seq = ?, max_turns = ?, total_turns = ?,
 			    total_cost_usd = ?, stall_timeout_sec = ?, updated_at = ?, finished_at = ?
 			WHERE id = ?
 		`,
-			r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.UpdatedAt, r.FinishedAt, r.ID,
+			r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, boolToInt(r.LandToMain), r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.UpdatedAt, r.FinishedAt, r.ID,
 		)
 	}
 	if err != nil {
@@ -197,6 +201,25 @@ func (s *Store) UpdateRipple(r Ripple) error {
 	s.rippleByIDCache.bump()
 	s.rippleListCache.bump()
 	return nil
+}
+func (s *Store) DeleteRipple(rippleID string) error {
+	if s == nil || s.db == nil {
+		return errors.New("state store unavailable")
+	}
+	rid := strings.TrimSpace(rippleID)
+	if rid == "" {
+		return nil
+	}
+	_, _ = s.db.Exec(`DELETE FROM ripple_posts WHERE ripple_id = ?`, rid)
+	_, err := s.db.Exec(`DELETE FROM ripples WHERE id = ?`, rid)
+	if err == nil {
+		s.rippleByIDCache.bump()
+		s.rippleListCache.bump()
+		s.ripplePostCountCache.bump()
+		s.rippleLatestPostCache.bump()
+		s.rippleMembersCache.bump()
+	}
+	return err
 }
 func (s *Store) IncrementRippleStats(rippleID string, deltaTurns int, deltaCost float64) error {
 	if s == nil || s.db == nil || strings.TrimSpace(rippleID) == "" {
