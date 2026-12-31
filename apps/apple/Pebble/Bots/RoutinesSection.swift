@@ -1,9 +1,20 @@
 import SwiftUI
 struct RoutinesSection: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var botId: String; var onSelectTask: ((String, String?, Bool) -> Void)? = nil
-    @State private var editing: RoutineItem?
-    @State private var historyTarget: RoutineItem?
-    @State private var creating = false; @State private var err = ""
+    private enum ActiveSheet: Identifiable {
+        case create
+        case edit(RoutineItem)
+        case history(RoutineItem)
+        var id: String {
+            switch self {
+            case .create: return "create"
+            case let .edit(rt): return "edit:\(rt.id)"
+            case let .history(rt): return "history:\(rt.id)"
+            }
+        }
+    }
+    @State private var activeSheet: ActiveSheet?
+    @State private var err = ""
     @State private var confirm: ConfirmItem?
     @State private var copyFeedbackSeq = 0; private var list: [RoutineItem] { hub.routines[botId] ?? [] }; private var hasAnyActiveError: Bool { list.contains(where: { $0.enabled != false && $0.isErrorActive }) }
     var body: some View {
@@ -20,7 +31,7 @@ struct RoutinesSection: View {
                         }
                     }.buttonStyle(.borderless).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.accent)
                 }
-                Button { creating = true } label: { Label(hub.t("addShort"), systemImage: "plus").labelStyle(.iconOnly).hubTouchTarget() }.buttonStyle(.borderless).accessibilityLabel(hub.t("addShort")).help(hub.t("addShort"))
+                Button { activeSheet = .create } label: { Label(hub.t("addShort"), systemImage: "plus").labelStyle(.iconOnly).hubTouchTarget() }.buttonStyle(.borderless).accessibilityLabel(hub.t("addShort")).help(hub.t("addShort"))
             }.font(AppFont.font(.secondary)).foregroundStyle(p.mute).padding(.horizontal, 16)
             VStack(alignment: .leading, spacing: 0) {
                 if !err.isEmpty { StatusText(text: err).padding(.horizontal, 16).padding(.vertical, 12) }
@@ -32,22 +43,23 @@ struct RoutinesSection: View {
                 }
             }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).background(p.formCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }.sensoryFeedback(.success, trigger: copyFeedbackSeq).confirmAlert($confirm)
-        .sheet(isPresented: $creating) {
-            RoutineEditor(botId: botId, routine: nil)
-                .hubSheetFrame(width: 520, height: 640)
-        }
-        .sheet(item: $editing) { rt in
-            RoutineEditor(botId: botId, routine: rt)
-                .hubSheetFrame(width: 520, height: 640)
-        }
-        .sheet(item: $historyTarget) { rt in
-            RoutineRunsSheet(botId: botId, routine: rt, onSelectTask: onSelectTask.map { cb in
-                { taskId, title in
-                    historyTarget = nil
-                    cb(taskId, title, true)
-                }
-            })
-            .hubSheetFrame(width: 560, height: 620)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .create:
+                RoutineEditor(botId: botId, routine: nil)
+                    .hubSheetFrame(width: 520, height: 640)
+            case let .edit(rt):
+                RoutineEditor(botId: botId, routine: rt)
+                    .hubSheetFrame(width: 520, height: 640)
+            case let .history(rt):
+                RoutineRunsSheet(botId: botId, routine: rt, onSelectTask: onSelectTask.map { cb in
+                    { taskId, title in
+                        activeSheet = nil
+                        cb(taskId, title, true)
+                    }
+                })
+                .hubSheetFrame(width: 560, height: 620)
+            }
         }
     }
     private func targetDeviceDisplay(_ raw: String?) -> String {
@@ -91,7 +103,7 @@ struct RoutinesSection: View {
                 } else { Text(lastErr).font(AppFont.font(.caption)).foregroundStyle(isActiveErr ? p.danger : p.mute).lineLimit(2) }
             }
             FlowLayout(spacing: 8) {
-                Button(running ? hub.t("rtRunningBtn") : hub.t("rtRunNow")) { err = ""; Task { do { try await hub.runRoutine(botId, rt.id) } catch { err = errText(error, hub.t("rtRunFailed")) } } }.disabled(running); if let tid = latestTaskId { Button(hub.t("rtViewLatestRun")) { onSelectTask?(tid, rt.name ?? rt.id, false) } }; Button(hub.t("rtRunsBtn")) { historyTarget = rt }
+                Button(running ? hub.t("rtRunningBtn") : hub.t("rtRunNow")) { err = ""; Task { do { try await hub.runRoutine(botId, rt.id) } catch { err = errText(error, hub.t("rtRunFailed")) } } }.disabled(running); if let tid = latestTaskId { Button(hub.t("rtViewLatestRun")) { onSelectTask?(tid, rt.name ?? rt.id, false) } }; Button(hub.t("rtRunsBtn")) { activeSheet = .history(rt) }
                 if isActiveErr {
                     Button(hub.t("rtAckError")) {
                         err = ""
@@ -102,7 +114,7 @@ struct RoutinesSection: View {
                     }
                 }
                 Menu {
-                    Button(hub.t("edit"), systemImage: "pencil") { editing = rt }
+                    Button(hub.t("edit"), systemImage: "pencil") { activeSheet = .edit(rt) }
                     if isAckedErr {
                         Button(hub.t("rtUnackError"), systemImage: "bell.badge") {
                             err = ""
