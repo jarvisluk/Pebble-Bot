@@ -535,3 +535,82 @@ func TestHTTPMessageTooLargeAndAttachmentOnlySubmission(t *testing.T) {
 	tbFailIf(t, gotAtts[0].MimeType != "text/plain; charset=utf-8" || gotAtts[1].MimeType != "text/markdown; charset=utf-8", "unexpected attachment mimes: %+v", gotAtts)
 	tbFailIf(t, !strings.Contains(gotPrompt, harness.DefaultAttachmentOnlyPrompt), "expected attachment-only prompt instruction, got %q", gotPrompt)
 }
+
+func TestHTTPCrossBotAsyncIdempotencyKeyDedup(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	st, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	defer st.Close()
+
+	var workerRuns atomic.Int32
+	th := &taskHTTPHarness{
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.ExtraEnv["PEBBLE_TASK_ID"] != "" {
+				workerRuns.Add(1)
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_http_cb", Text: "cb-ok"}, nil
+		},
+	}
+	reg := harness.NewRegistry()
+	reg.Register(th)
+
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "_shared"),
+		StateFile:      filepath.Join(tmp, "sessions.json"),
+		DefaultHarness: th.Kind(),
+		Bots: []config.BotConfig{
+			{ID: "prism", Name: "Prism", Workspace: filepath.Join(tmp, "prism"), Harness: th.Kind()},
+			{ID: "forge", Name: "Forge", Workspace: filepath.Join(tmp, "forge"), Harness: th.Kind()},
+		},
+	}
+	h := hub.New(cfg, st, nil, reg)
+	defer h.Close()
+
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(t.Context())
+	handler := srv.srv.Handler
+
+	postCrossBot := func(idemHeader, bodyClientMsgID string) (int, string) {
+		payload := map[string]any{
+			"fromBotId":     "prism",
+			"message":       "Dispatch P0 hardening",
+			"async":         true,
+			"replyDelivery": state.TaskReplyDeliveryRecord,
+		}
+		if bodyClientMsgID != "" {
+			payload["clientMsgId"] = bodyClientMsgID
+		}
+		var buf bytes.Buffer
+		_ = json.NewEncoder(&buf).Encode(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/bots/forge/message", &buf)
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Content-Type", "application/json")
+		if idemHeader != "" {
+			req.Header.Set("Idempotency-Key", idemHeader)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		var resp struct {
+			Async bool           `json:"async"`
+			Task  state.BotTask  `json:"task"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		return rec.Code, resp.Task.ID
+	}
+
+	code1, tid1 := postCrossBot("http-cb-idem-1", "")
+	tbFailIf(t, code1 != http.StatusAccepted || tid1 == "", "first call failed: code=%d tid=%q", code1, tid1)
+
+	// Retry via Idempotency-Key header AND via JSON clientMsgId body field -> must return same task ID.
+	code2, tid2 := postCrossBot("http-cb-idem-1", "")
+	tbFailIf(t, code2 != http.StatusAccepted || tid2 != tid1, "header retry mismatch: code=%d tid=%q want %q", code2, tid2, tid1)
+
+	code3, tid3 := postCrossBot("", "http-cb-idem-1")
+	tbFailIf(t, code3 != http.StatusAccepted || tid3 != tid1, "body retry mismatch: code=%d tid=%q want %q", code3, tid3, tid1)
+
+	doneTk, err := h.WaitTask(context.Background(), tid1)
+	tbFailIf(t, err != nil || doneTk.Status != state.TaskStatusCompleted, "WaitTask: tk=%+v err=%v", doneTk, err)
+	tbFailIf(t, workerRuns.Load() != 1, "expected exactly 1 async worker run across 3 HTTP retries, got %d", workerRuns.Load())
+}

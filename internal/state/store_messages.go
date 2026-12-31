@@ -308,6 +308,41 @@ func (s *Store) prepareMessageInsert(msg ChatMessage) preparedMessageInsert {
 	}
 }
 
+func (s *Store) GetMessageByClientMsgID(botID, clientMsgID string) (ChatMessage, bool, error) {
+	return s.queryMessageByClientMsgID(botID, clientMsgID)
+}
+
+func (s *Store) HasPriorBotOutForTask(botID, taskID, beforeCreatedAt string) bool {
+	if s == nil || s.reader() == nil {
+		return false
+	}
+	botID = strings.TrimSpace(botID)
+	taskID = strings.TrimSpace(taskID)
+	if botID == "" || taskID == "" {
+		return false
+	}
+	var exists int
+	var err error
+	if ts := NormalizeTimestampUTC(beforeCreatedAt); ts != "" {
+		err = s.reader().QueryRow(`
+			SELECT EXISTS(
+				SELECT 1 FROM messages
+				WHERE bot_id = ? AND role = 'bot_out' AND task_id = ? AND created_at <= ?
+				LIMIT 1
+			)
+		`, botID, taskID, ts).Scan(&exists)
+	} else {
+		err = s.reader().QueryRow(`
+			SELECT EXISTS(
+				SELECT 1 FROM messages
+				WHERE bot_id = ? AND role = 'bot_out' AND task_id = ?
+				LIMIT 1
+			)
+		`, botID, taskID).Scan(&exists)
+	}
+	return err == nil && exists != 0
+}
+
 func (s *Store) queryMessageByClientMsgID(botID, clientMsgID string) (ChatMessage, bool, error) {
 	if s == nil || s.reader() == nil {
 		return ChatMessage{}, false, nil
@@ -1340,7 +1375,7 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 			        AND m2.role = 'assistant'
 			        AND TRIM(m2.text) != ''
 			    )
-			  )
+			  )` + asyncCrossBotOwnedFilterSQL + `
 			  AND (created_at, id) < (?, ?)
 			ORDER BY created_at DESC, id DESC
 			LIMIT ?
@@ -1373,7 +1408,7 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 			        AND m2.role = 'assistant'
 			        AND TRIM(m2.text) != ''
 			    )
-			  )
+			  )` + asyncCrossBotOwnedFilterSQL + `
 			ORDER BY created_at DESC, id DESC
 			LIMIT ?
 		`,

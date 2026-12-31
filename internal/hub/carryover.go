@@ -166,7 +166,7 @@ func (h *Hub) collectCarryoverPendingTasks(botID string) (items []string, extra 
 		return nil, 0, activeIDs, seenBranches
 	}
 	for _, t := range tasks {
-		if t.Kind == state.TaskKindRoutine {
+		if t.Kind == state.TaskKindRoutine || strings.TrimSpace(t.ReplyToBotID) != "" {
 			continue
 		}
 		activeIDs[t.ID] = true

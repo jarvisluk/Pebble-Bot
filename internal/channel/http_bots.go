@@ -599,7 +599,7 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		if callerTaskID != "" {
 			workCtx = hub.WithCallerTaskID(workCtx, callerTaskID)
 		}
-		msgOpts := hub.MessageBotOptions{NotifyUser: req.NotifyUser, Audience: req.Audience, ReplyDelivery: req.ReplyDelivery}
+		msgOpts := hub.MessageBotOptions{NotifyUser: req.NotifyUser, Audience: req.Audience, ReplyDelivery: req.ReplyDelivery, ClientMsgID: req.ClientMsgID}
 		if strings.EqualFold(strings.TrimSpace(req.Mode), hub.DeliveryModeSteer) {
 			receipt, err := s.hub.MessageBotSteerWithOptions(workCtx, req.FromBotID, botID, req.Message, req.Hop, msgOpts)
 			if err != nil {

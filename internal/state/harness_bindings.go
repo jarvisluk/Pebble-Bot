@@ -466,6 +466,54 @@ func latestSessionMessageSeqTx(tx *sql.Tx, sessionID string) (int64, error) {
 	return seq, nil
 }
 
+// asyncCrossBotOwnedFilterSQL excludes messages belonging to an async cross-bot
+// worker executing on messages.bot_id (inbound bot_in request and outbound bot_out
+// worker reply) from main-session delta/seed/context queries.
+//
+// Fail-closed for receiver-side bot_in (task_id != ”): a bot_in row with a task_id
+// is excluded UNLESS it is proven to be a caller-side async reply (either a local
+// bot_tasks row exists for another bot, or an earlier bot_out exists for messages.bot_id
+// with the same task_id). This protects against:
+//  1. Concurrent main-session turns running while the async worker is queued/running;
+//  2. The pre-CreateBotTask race window before bot_tasks is inserted;
+//  3. Cross-node synced messages where bot_tasks is not replicated to peer nodes.
+const asyncCrossBotOwnedFilterSQL = `
+	AND NOT (
+		messages.role = 'bot_in'
+		AND messages.task_id != ''
+		AND NOT EXISTS (
+			SELECT 1 FROM bot_tasks bt
+			WHERE bt.id = messages.task_id
+				AND bt.bot_id != messages.bot_id
+		)
+		AND NOT EXISTS (
+			SELECT 1 FROM messages mo
+			WHERE mo.bot_id = messages.bot_id
+				AND mo.role = 'bot_out'
+				AND mo.task_id = messages.task_id
+				AND (mo.created_at < messages.created_at OR (mo.created_at = messages.created_at AND mo.id < messages.id))
+		)
+	)
+	AND NOT (
+		messages.role = 'bot_out'
+		AND messages.task_id != ''
+		AND (
+			EXISTS (
+				SELECT 1 FROM bot_tasks bt
+				WHERE bt.id = messages.task_id
+					AND bt.bot_id = messages.bot_id
+					AND bt.reply_to_bot_id != ''
+			)
+			OR EXISTS (
+				SELECT 1 FROM messages mi
+				WHERE mi.bot_id = messages.bot_id
+					AND mi.role = 'bot_in'
+					AND mi.task_id = messages.task_id
+					AND (mi.created_at < messages.created_at OR (mi.created_at = messages.created_at AND mi.id < messages.id))
+			)
+		)
+	)`
+
 const sessionContextFilterSQL = `
 	AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
 	AND sender NOT LIKE 'routine:%'
@@ -483,7 +531,7 @@ const sessionContextFilterSQL = `
 				AND m2.role = 'assistant'
 				AND TRIM(m2.text) != ''
 		)
-	)`
+	)` + asyncCrossBotOwnedFilterSQL
 
 func (s *Store) lookupMessageAnchor(msgUID string) (int64, string) {
 	if msgUID == "" {
@@ -552,7 +600,7 @@ func (s *Store) FirstSessionUserMessage(sessionID, beforeMsgUID string) (ChatMes
 		return ChatMessage{}, false, nil
 	}
 	beforeRowID, beforeCreatedAt := s.lookupMessageAnchor(beforeMsgUID)
-	where := `WHERE session_id = ? AND msg_uid != ? AND role IN ('user', 'bot_in') AND sender NOT LIKE 'routine:%' AND sender NOT LIKE 'task:%' AND TRIM(text) != ''`
+	where := `WHERE session_id = ? AND msg_uid != ? AND role IN ('user', 'bot_in') AND sender NOT LIKE 'routine:%' AND sender NOT LIKE 'task:%' AND TRIM(text) != ''` + asyncCrossBotOwnedFilterSQL
 	args := []any{sessionID, beforeMsgUID}
 	if beforeRowID > 0 {
 		where += ` AND (created_at, id) < (?, ?)`

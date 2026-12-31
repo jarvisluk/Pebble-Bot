@@ -770,6 +770,7 @@ CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id, id DE
 CREATE INDEX IF NOT EXISTS idx_messages_cache_eval_created ON messages(created_at, session_id, turn) WHERE turn > 0 AND role IN ('assistant', 'internal', 'bot_out', 'agent_reply');
 CREATE INDEX IF NOT EXISTS idx_messages_cache_eval_bot_created ON messages(bot_id, created_at, session_id, turn) WHERE turn > 0 AND role IN ('assistant', 'internal', 'bot_out', 'agent_reply');
 CREATE INDEX IF NOT EXISTS idx_messages_client_msg ON messages(bot_id, client_msg_id) WHERE client_msg_id != '';
+CREATE INDEX IF NOT EXISTS idx_messages_bot_task ON messages(bot_id, task_id, role, created_at, id) WHERE task_id != '';
 CREATE INDEX IF NOT EXISTS idx_messages_bot_exec_host ON messages(bot_id, created_at DESC, id DESC) WHERE origin_host != '' AND role IN ('assistant', 'internal');
 CREATE INDEX IF NOT EXISTS idx_messages_bot_exec_host_user ON messages(bot_id, created_at DESC, id DESC) WHERE origin_host != '' AND role IN ('assistant', 'internal') AND sender NOT LIKE 'routine:%' AND sender NOT LIKE 'task:%';
 CREATE INDEX IF NOT EXISTS idx_messages_context_rotation ON messages(id) WHERE role = 'context_rotation' AND rotation_json != '';

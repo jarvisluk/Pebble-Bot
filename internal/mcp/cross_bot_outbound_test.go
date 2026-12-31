@@ -124,12 +124,15 @@ func TestCrossBotWorkerAllowsSendMessageAndForwardsNotifyUser(t *testing.T) {
 		if gotMessageBody["notifyUser"] != true || gotMessageBody["async"] != true || gotMessageBody["replyDelivery"] != "record" {
 			t.Fatalf("expected notifyUser=true, async=true, replyDelivery=record in HTTP payload, got %#v", gotMessageBody)
 		}
+		if autoID, _ := gotMessageBody["clientMsgId"].(string); !strings.HasPrefix(autoID, "cb_") {
+			t.Fatalf("expected auto-generated cb_ clientMsgId in HTTP payload, got %#v", gotMessageBody["clientMsgId"])
+		}
 		gotMessageBody = nil
-		if _, isErr := mainSrv.callTool(context.Background(), "message_bot", json.RawMessage(`{"botId":"prism","message":"插话确认状态","mode":"steer","replyDelivery":"wake"}`)); isErr {
+		if _, isErr := mainSrv.callTool(context.Background(), "message_bot", json.RawMessage(`{"botId":"prism","message":"插话确认状态","mode":"steer","replyDelivery":"wake","clientMsgId":"explicit-idem-42"}`)); isErr {
 			t.Fatalf("message_bot with mode=steer and replyDelivery=wake failed")
 		}
-		if gotMessageBody["mode"] != "steer" || gotMessageBody["replyDelivery"] != "wake" {
-			t.Fatalf("expected mode=steer and replyDelivery=wake in HTTP payload, got %#v", gotMessageBody)
+		if gotMessageBody["mode"] != "steer" || gotMessageBody["replyDelivery"] != "wake" || gotMessageBody["clientMsgId"] != "explicit-idem-42" {
+			t.Fatalf("expected mode=steer, replyDelivery=wake, clientMsgId=explicit-idem-42 in HTTP payload, got %#v", gotMessageBody)
 		}
 	})
 }

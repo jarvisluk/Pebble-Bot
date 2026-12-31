@@ -861,12 +861,13 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 			}
 			coldSC := pt.sc
 			seedBlock, seedCount := selectAndFormatHandoffWindow(handoffWindowOpts{
-				Header:      "[Recent conversation window]",
-				SessionID:   pt.sess.ID,
-				AnchorFirst: anchorFirst,
-				Messages:    seedMsgs,
-				TotalBefore: totalBefore,
-				MaxChars:    coldSC.EffectiveSeedMaxChars(),
+				Header:          "[Recent conversation window]",
+				SessionID:       pt.sess.ID,
+				AnchorFirst:     anchorFirst,
+				Messages:        seedMsgs,
+				TotalBefore:     totalBefore,
+				MaxChars:        coldSC.EffectiveSeedMaxChars(),
+				AnnotateMessage: h.handoffMessageAnnotation,
 			})
 			trimmedMem := strings.TrimSpace(pt.memSnapshot)
 			seedChars := utf8.RuneCountInString(seedBlock)

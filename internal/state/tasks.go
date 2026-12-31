@@ -1458,6 +1458,7 @@ func (s *Store) ListPendingTaskReceipts(botID string, limit int) ([]BotTask, err
 			  AND status = 'completed'
 			  AND output != ''
 			  AND injected_at = ''
+			  AND reply_to_bot_id = ''
 			  AND NOT EXISTS (SELECT 1 FROM routine_runs rr WHERE rr.id = bot_tasks.id)
 			ORDER BY _rid DESC
 			LIMIT ?

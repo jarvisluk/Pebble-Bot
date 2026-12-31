@@ -512,7 +512,8 @@ type handoffWindowOpts struct {
 	Messages    []state.ChatMessage
 	TotalBefore,
 	MaxChars int
-	Loc *time.Location
+	Loc             *time.Location
+	AnnotateMessage func(state.ChatMessage) string
 }
 
 const (
@@ -567,7 +568,11 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 	lens := make([]int, len(candidates))
 	totalChars := 0
 	for i, m := range candidates {
-		lines[i] = formatSeedMessageLineInLocation(m, opts.Loc)
+		if opts.AnnotateMessage != nil {
+			lines[i] = formatSeedMessageLineWithNoteInLocation(m, opts.Loc, opts.AnnotateMessage(m))
+		} else {
+			lines[i] = formatSeedMessageLineInLocation(m, opts.Loc)
+		}
 		lens[i] = utf8.RuneCountInString(lines[i])
 		totalChars += lens[i]
 		if i > 0 {
