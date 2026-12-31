@@ -77,24 +77,21 @@ const ApprovalCardInner: React.FC<ApprovalCardProps> = ({ approval, lang, onRepl
     }
   };
 
+  const eyebrowText = [t('approvalWaitingBadge'), kindLabel, cloneBadge].filter(Boolean).join(' · ');
+  const headlineText = showTitle ? approval.title! : showToolName ? approval.toolName! : kindLabel;
+  const subToolText = showTitle && showToolName ? approval.toolName : '';
+
   return (
-    <div className="q-card apr-card fresh" role="region" aria-label={isWorkspaceAuth ? kindLabel : t('approvalTitle')}>
-      <div className="q-hd">
-        <div className="apr-hd-left">
-          <span className={`apr-kind kind-${approval.kind || 'other'}`}>{kindLabel}</span>
-          {showToolName && <span className="apr-tool mono">{approval.toolName}</span>}
-        </div>
-        <div className="q-hd-badges">
-          {cloneBadge && (
-            <span className="clone-origin-badge" title={cloneBadge}>
-              {cloneBadge}
-            </span>
-          )}
-          <span className="q-badge">{t('approvalWaitingBadge')}</span>
-        </div>
+    <div className="q-card apr-card fresh" role="region" aria-label={isWorkspaceAuth ? kindLabel : t('approvalTitle')} data-tier="L4">
+      <div className="q-eyebrow">
+        <span className="q-eyebrow-dot" aria-hidden="true" />
+        <span className="q-eyebrow-txt" title={eyebrowText}>{eyebrowText}</span>
       </div>
 
-      {showTitle && <div className="apr-title">{approval.title}</div>}
+      <div className="apr-head">
+        <div className="q-title">{headlineText}</div>
+        {subToolText && <div className="apr-tool mono">{subToolText}</div>}
+      </div>
 
       {wsDetails && (wsDetails.deviceName || wsDetails.path || wsDetails.taskTitle || wsDetails.taskSummary) && (
         <div className="apr-ws-box">

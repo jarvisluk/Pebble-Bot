@@ -19,7 +19,6 @@ import {
   secretFieldAutoComplete,
 } from '../lib/secretField';
 import { formatVaultFieldLabel, formatVaultMatchReason, parseVaultDuplicateError } from '../lib/vaultDedup';
-import { BotAvatar } from './BotAvatar';
 
 interface SecretRequestCardProps {
   request: PendingSecretRequest;
@@ -38,7 +37,6 @@ function isLoginAutofillPreset(preset?: string): boolean {
 
 export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
   request,
-  bots = [],
   lang,
   showTaskOrigin = false,
   onInspectTask,
@@ -224,29 +222,30 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
       };
 
   const topDupCandidate = dupConflict?.candidates?.[0] || null;
-  const taskOriginEl = showTaskOrigin && request.taskId ? (
-    <div className="sc-origin">
-      <div className="sc-origin-left">
-        <BotAvatar
-          id={request.taskId}
-          bots={bots}
-          busy={false}
-          subBot
-          parentBotId={request.botId}
-          className="sc-origin-av"
-        />
-        <span className="sc-origin-name">{taskLabel}</span>
-      </div>
-      {onInspectTask ? (
-        <button type="button" className="sc-origin-link" onClick={() => onInspectTask(request.taskId!)}>
-          {t('secretViewTask')}
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-            <path d="M5 11L11 5M6 5h5v5" strokeLinecap="round" strokeLinejoin="round" />
+  const renderEyebrow = (extraPart?: string) => {
+    const originPart = showTaskOrigin && request.taskId ? taskLabel : '';
+    const eyebrowParts = [extraPart || '', originPart, nodeLabel].filter(Boolean);
+    const eyebrowText = eyebrowParts.join(' · ') || t('vaultProviderBadge');
+    return (
+      <div className="sc-eyebrow">
+        <div className="sc-eyebrow-left">
+          <svg className="sc-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <rect x="3" y="7" width="10" height="7" rx="2" />
+            <path d="M5.5 7V5a2.5 2.5 0 015 0v2" strokeLinecap="round" />
           </svg>
-        </button>
-      ) : null}
-    </div>
-  ) : null;
+          <span className="sc-eyebrow-txt" title={eyebrowText}>{eyebrowText}</span>
+        </div>
+        {showTaskOrigin && request.taskId && onInspectTask ? (
+          <button type="button" className="sc-origin-link" onClick={() => onInspectTask(request.taskId!)}>
+            {t('secretViewTask')}
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <path d="M5 11L11 5M6 5h5v5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        ) : null}
+      </div>
+    );
+  };
 
   if (isVaultApproveRequest && !manualMode && selectedCandidate) {
     const isMultiCandidate = vaultCandidates.length > 1;
@@ -257,23 +256,14 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
         className="sc-card sc-vault-approve fresh"
         role="region"
         aria-label={request.label}
+        data-tier="L4"
         onSubmit={(e) => {
           e.preventDefault();
           void handleProviderFill('vault', selectedCandidate.itemId);
         }}
       >
-        {taskOriginEl}
-        <div className="sc-hd">
-          <div className="sc-hd-left">
-            <svg className="sc-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-              <rect x="3" y="7" width="10" height="7" rx="2" />
-              <path d="M5.5 7V5a2.5 2.5 0 015 0v2" strokeLinecap="round" />
-            </svg>
-            <span className="sc-title">{request.label}</span>
-            <span className="sc-provider-badge">{t('vaultProviderBadge')}</span>
-          </div>
-          {nodeLabel ? <span className="sc-node-pill">{nodeLabel}</span> : null}
-        </div>
+        {renderEyebrow(t('vaultProviderBadge'))}
+        <div className="sc-title">{request.label}</div>
         {request.reason ? <div className="sc-desc">{request.reason}</div> : null}
         <div className="sc-vault-hint">{t('vaultApproveReadHint')}</div>
         <div className="sc-vault-box">
@@ -356,19 +346,9 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
   }
 
   return (
-    <form className="sc-card fresh" role="region" aria-label={request.label} onSubmit={(e) => void handleSubmit(e)}>
-      {taskOriginEl}
-
-      <div className="sc-hd">
-        <div className="sc-hd-left">
-          <svg className="sc-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-            <rect x="3" y="7" width="10" height="7" rx="2" />
-            <path d="M5.5 7V5a2.5 2.5 0 015 0v2" strokeLinecap="round" />
-          </svg>
-          <span className="sc-title">{request.label}</span>
-        </div>
-        {nodeLabel ? <span className="sc-node-pill">{nodeLabel}</span> : null}
-      </div>
+    <form className="sc-card fresh" role="region" aria-label={request.label} data-tier="L4" onSubmit={(e) => void handleSubmit(e)}>
+      {renderEyebrow()}
+      <div className="sc-title">{request.label}</div>
 
       {isVaultApproveRequest && manualMode ? (
         <div className="sc-vault-back-row">

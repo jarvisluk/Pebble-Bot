@@ -153,16 +153,49 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
   if (isVaultAutoReusedReceipt(card)) {
     const autoText = formatVaultAutoReuseText(card, t);
     return (
-      <div className="sc-vault-auto-receipt" role="status" aria-label={autoText} data-card-code="vault_auto_reused">
+      <div className="sc-vault-auto-receipt" role="status" aria-label={autoText} data-card-code="vault_auto_reused" data-tier="L1">
         <svg className="sc-vault-auto-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
           <path d="m9 12 2 2 4-4" />
         </svg>
-        <span className="sc-vault-auto-txt">{autoText}</span>
-        {taskOrigin ? <span className="sc-vault-auto-origin">{taskOrigin}</span> : null}
+        <span className="sc-vault-auto-txt">
+          <span className="sc-vault-auto-em">{autoText}</span>
+          {taskOrigin ? <span className="sc-vault-auto-origin">{` · ${taskOrigin}`}</span> : null}
+        </span>
       </div>
     );
   }
+
+  const renderTerminalIcon = (tone: string) => {
+    if (tone === 'confirmed') {
+      return (
+        <span className="ac-l1-ico confirmed" aria-hidden="true">
+          <svg viewBox="0 0 16 16" fill="none">
+            <path d="M3.2 8.4 6.5 11.7 12.8 4.6" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </span>
+      );
+    }
+    if (tone === 'failed') {
+      return (
+        <span className="ac-l1-ico failed" aria-hidden="true">
+          <svg viewBox="0 0 16 16" fill="none">
+            <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+          </svg>
+        </span>
+      );
+    }
+    if (tone === 'warn') {
+      return <span className="ac-dot warn" aria-hidden="true" />;
+    }
+    return (
+      <span className="ac-l1-ico dismissed" aria-hidden="true">
+        <svg viewBox="0 0 16 16" fill="none">
+          <path d="M3.5 8h9" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+        </svg>
+      </span>
+    );
+  };
 
   if (card.kind === 'secret_receipt') {
     const statusKey = card.resolvedActionId === 'saved'
@@ -174,14 +207,16 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
           : card.resolvedActionId === 'timed_out'
             ? 'secretReceiptTimedOut'
             : 'secretReceiptCancelled';
-    const dotClass = card.resolvedActionId === 'saved' ? 'confirmed' : 'dismissed';
+    const toneClass = card.resolvedActionId === 'saved' ? 'confirmed' : 'dismissed';
     return (
-      <div className="ac-card is-terminal sc-receipt" role="region" aria-label={displayTitle}>
+      <div className="ac-card is-terminal sc-receipt" role="region" aria-label={displayTitle} data-tier="L1">
         <div className="ac-term-hd">
-          <span className={`ac-dot ${dotClass}`} aria-hidden="true" />
-          <span className="ac-term-title">{displayTitle}</span>
-          {card.badge ? <span className="sc-receipt-badge">{card.badge}</span> : null}
-          <span className={`ac-term-status ${dotClass}`}>{t(statusKey)}</span>
+          {renderTerminalIcon(toneClass)}
+          <span className="ac-term-text">
+            <span className="ac-term-title">{displayTitle}</span>
+            {card.badge ? <span className="ac-term-meta">{` · ${card.badge}`}</span> : null}
+            <span className={`ac-term-status ${toneClass}`}>{` · ${t(statusKey)}`}</span>
+          </span>
         </div>
       </div>
     );
@@ -190,27 +225,30 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
   if (isTerminal) {
     if (vaultSaveTerminal) {
       const detail = (card.resultSummary || card.title || '').trim();
+      const extraMeta = [detail && detail !== displayTitle ? detail : '', t(vaultSaveTerminal.key)].filter(Boolean).join(' · ');
       return (
-        <div className="ac-card is-terminal ac-vault-terminal" role="region" aria-label={displayTitle} data-card-code={card.code}>
-          {eyebrow ? <div className="ac-eyebrow">{eyebrow}</div> : null}
+        <div className="ac-card is-terminal ac-vault-terminal" role="region" aria-label={displayTitle} data-card-code={card.code} data-tier="L1">
           <div className="ac-term-hd">
-            <span className={`ac-dot ${vaultSaveTerminal.tone}`} aria-hidden="true" />
-            <span className="ac-term-title">{displayTitle}</span>
-            <span className={`ac-term-status ${vaultSaveTerminal.tone}`}>{t(vaultSaveTerminal.key)}</span>
+            {renderTerminalIcon(vaultSaveTerminal.tone)}
+            <span className="ac-term-text">
+              <span className="ac-term-title">{displayTitle}</span>
+              {extraMeta ? <span className={`ac-term-status ${vaultSaveTerminal.tone}`}>{` · ${extraMeta}`}</span> : null}
+            </span>
           </div>
-          {detail ? <div className="ac-term-detail">{detail}</div> : null}
         </div>
       );
     }
     if (takeoverTerminal) {
       const detail = (card.resultSummary || card.description || '').trim();
       return (
-        <div className="ac-card is-terminal ac-takeover-terminal" role="region" aria-label={displayTitle} data-card-code="takeover_progress">
-          {eyebrow ? <div className="ac-eyebrow">{eyebrow}</div> : null}
+        <div className="ac-card is-terminal ac-takeover-terminal" role="region" aria-label={displayTitle} data-card-code="takeover_progress" data-tier="L1">
           <div className="ac-term-hd">
-            <span className={`ac-dot ${takeoverTerminal.tone}`} aria-hidden="true" />
-            <span className="ac-term-title">{displayTitle}</span>
-            <span className={`ac-term-status ${takeoverTerminal.tone}`}>{t(takeoverTerminal.key)}</span>
+            {renderTerminalIcon(takeoverTerminal.tone)}
+            <span className="ac-term-text">
+              <span className="ac-term-title">{displayTitle}</span>
+              {eyebrow ? <span className="ac-term-meta">{` · ${eyebrow}`}</span> : null}
+              <span className={`ac-term-status ${takeoverTerminal.tone}`}>{` · ${t(takeoverTerminal.key)}`}</span>
+            </span>
           </div>
           {detail ? <div className="ac-term-detail">{detail}</div> : null}
         </div>
@@ -227,16 +265,15 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
           aria-label={termAriaLabel}
           data-card-code={card.code}
           data-resolve-reason={taskTerminal.reason || undefined}
+          data-tier="L1"
         >
-          {taskOriginLabel ? (
-            <div className="ac-eyebrow ac-task-terminal-origin">
-              <span className="ac-eyebrow-txt" title={taskOriginLabel}>{taskOriginLabel}</span>
-            </div>
-          ) : null}
           <div className="ac-term-hd">
-            <span className={`ac-dot ${taskTerminal.tone}`} aria-hidden="true" />
-            <span className="ac-term-title">{displayTitle}</span>
-            <span className={`ac-term-status ${taskTerminal.tone}`}>{t(taskTerminal.key)}</span>
+            {renderTerminalIcon(taskTerminal.tone)}
+            <span className="ac-term-text">
+              <span className="ac-term-title">{displayTitle}</span>
+              {taskOriginLabel ? <span className="ac-term-meta">{` · ${taskOriginLabel}`}</span> : null}
+              <span className={`ac-term-status ${taskTerminal.tone}`}>{` · ${t(taskTerminal.key)}`}</span>
+            </span>
           </div>
           {detail ? <div className="ac-term-detail">{detail}</div> : null}
         </div>
@@ -249,11 +286,13 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
       ? (settingsDetail || card.resultSummary || card.resolvedLabel || '').trim()
       : '';
     return (
-      <div className="ac-card is-terminal" role="region" aria-label={displayTitle}>
+      <div className="ac-card is-terminal" role="region" aria-label={displayTitle} data-tier="L1">
         <div className="ac-term-hd">
-          <span className={`ac-dot ${card.status}`} aria-hidden="true" />
-          <span className="ac-term-title">{displayTitle}</span>
-          <span className={`ac-term-status ${card.status}`}>{t(statusLabelKey(card.status, isSettingsCard))}</span>
+          {renderTerminalIcon(card.status)}
+          <span className="ac-term-text">
+            <span className="ac-term-title">{displayTitle}</span>
+            <span className={`ac-term-status ${card.status}`}>{` · ${t(statusLabelKey(card.status, isSettingsCard))}`}</span>
+          </span>
         </div>
         {detail ? <div className="ac-term-detail">{detail}</div> : null}
       </div>
@@ -266,9 +305,10 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
       role="region"
       aria-label={displayTitle}
       data-card-code={card.code || undefined}
+      data-tier="L4"
     >
       {eyebrow ? (
-        <div className={`ac-eyebrow${sysCopy.isTakeover ? ' is-takeover' : ''}${sysCopy.isVaultSave ? ' is-vault' : ''}${sysCopy.isVaultOverwrite ? ' is-warn' : ''}`}>
+        <div className={`ac-eyebrow${sysCopy.isTakeover ? ' is-takeover' : ''}${sysCopy.isVaultSave ? ' is-vault' : ''}${sysCopy.isWarn || sysCopy.isVaultOverwrite ? ' is-warn' : ''}`}>
           {sysCopy.isTakeover ? (
             <svg className="ac-takeover-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M18 11V6a2 2 0 0 0-4 0v4" />
@@ -282,7 +322,9 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
               <circle cx="12" cy="11" r="2" />
               <path d="M12 13v3" />
             </svg>
-          ) : null}
+          ) : (
+            <span className={`ac-eyebrow-dot${sysCopy.isWarn ? ' is-warn' : ''}`} aria-hidden="true" />
+          )}
           <span className="ac-eyebrow-txt" title={eyebrow}>{eyebrow}</span>
         </div>
       ) : null}
