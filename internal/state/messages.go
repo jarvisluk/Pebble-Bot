@@ -180,6 +180,7 @@ type ChatMessage struct {
 	Steered                bool                   `json:"steered,omitempty"`
 	BotReadAt              string                 `json:"botReadAt,omitempty"`
 	ColdReason             ColdReason             `json:"coldReason,omitempty"`
+	TaskID                 string                 `json:"taskId,omitempty"`
 	CreatedAt              string                 `json:"createdAt"`
 }
 type MessageStore struct {

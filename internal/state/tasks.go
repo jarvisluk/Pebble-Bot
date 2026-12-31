@@ -363,12 +363,19 @@ func scanBotTaskRow(scanner rowScanner) (BotTask, error) {
 	t.PermissionClamp = decodePermissionClampJSON(clampJSON)
 	return t, nil
 }
+func (s *Store) NewTaskID() string {
+	if s == nil {
+		return formatTimedRandID("tsk_")
+	}
+	return formatTimedSeqID("tsk_", s.seq.Add(1))
+}
 func (s *Store) CreateBotTask(t BotTask) (BotTask, error) {
 	if s == nil || s.db == nil {
 		return t, errors.New("state store unavailable")
 	}
-	if strings.TrimSpace(t.ID) == "" {
-		t.ID = formatTimedSeqID("tsk_", s.seq.Add(1))
+	t.ID = strings.TrimSpace(t.ID)
+	if t.ID == "" {
+		t.ID = s.NewTaskID()
 	}
 	zzIf(strings.TrimSpace(t.Kind) == "", func() { t.Kind = TaskKindWorker })
 	zzIf(strings.TrimSpace(t.Status) == "", func() { t.Status = TaskStatusQueued })
