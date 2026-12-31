@@ -35,11 +35,18 @@ object DesktopV2Protocol {
     const val ERR_AUDIO_UNAVAILABLE = DesktopV2WireCore.ERR_AUDIO_UNAVAILABLE
     const val ERR_DISPLAY_ASLEEP = DesktopV2WireCore.ERR_DISPLAY_ASLEEP
     const val ERR_SCREEN_LOCKED = DesktopV2WireCore.ERR_SCREEN_LOCKED
+    const val ERR_PERMISSION_DENIED = DesktopV2WireCore.ERR_PERMISSION_DENIED
+    const val ERR_NO_DISPLAY = "no_display"
     const val ERR_FFMPEG_MISSING = "ffmpeg_missing"
-    fun errorI18nKey(code: String): String? = if (code.trim().lowercase() == ERR_FFMPEG_MISSING) "deskFFmpegMissing" else DesktopV2WireCore.errorI18nKey(code)
+    fun errorI18nKey(code: String): String? = when (code.trim().lowercase()) {
+        ERR_FFMPEG_MISSING -> "deskFFmpegMissing"
+        ERR_PERMISSION_DENIED -> "deskPermissionDenied"
+        ERR_NO_DISPLAY -> "deskNoDisplay"
+        else -> DesktopV2WireCore.errorI18nKey(code)
+    }
     fun isTerminalSessionError(code: String): Boolean {
         val clean = code.trim().lowercase()
-        if (clean == ERR_SCREEN_LOCKED || clean == ERR_DISPLAY_ASLEEP) return true
+        if (clean == ERR_SCREEN_LOCKED || clean == ERR_DISPLAY_ASLEEP || clean == ERR_NO_DISPLAY) return true
         return DesktopV2WireCore.isTerminalSessionError(code)
     }
     fun codecLabel(codec: Int): String = DesktopV2WireCore.codecLabel(codec)

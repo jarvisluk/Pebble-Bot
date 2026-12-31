@@ -683,6 +683,18 @@ public struct DesktopV2ParsedVideoError: Equatable, Sendable {
     public let isFatal: Bool
     public let isPermissionDenied: Bool
 
+    public var isScreenLocked: Bool {
+        DesktopV2ErrorClassifier.isScreenLocked(code: code, message: message)
+    }
+
+    public var isDisplayAsleep: Bool {
+        DesktopV2ErrorClassifier.isDisplayAsleep(code: code, message: message)
+    }
+
+    public var isNoDisplay: Bool {
+        DesktopV2ErrorClassifier.isNoDisplay(code: code, message: message)
+    }
+
     public init(code: String, message: String, isFatal: Bool, isPermissionDenied: Bool = false) {
         self.code = code
         self.message = message
@@ -693,10 +705,18 @@ public struct DesktopV2ParsedVideoError: Equatable, Sendable {
 
 public enum DesktopV2ErrorClassifier {
     public static let wsClosePolicyViolation: Int = 1008
+    /// Upper bound on automatic display-wake retry attempts when a host reports `display_asleep`.
+    /// Callers that support active wake-on-connect must never retry more than once.
+    public static let maxDisplayWakeRetries: Int = 1
 
     public static let fatalErrorCodes: Set<String> = [
         "screen_recording_denied",
         "permission_denied",
+        "screen_locked",
+        "locked",
+        "display_asleep",
+        "asleep",
+        "no_display",
         "unsupported_slot",
         "unauthorized",
         "forbidden",
@@ -714,6 +734,15 @@ public enum DesktopV2ErrorClassifier {
     private static let fatalMessageMarkers: [String] = [
         "screen_recording_denied",
         "permission_denied",
+        "screen_locked",
+        "host screen is locked",
+        "screen is locked",
+        "display_asleep",
+        "host display is asleep",
+        "display is asleep",
+        "virtual screen is asleep",
+        "no_display",
+        "no active display",
         "unsupported_slot",
         "fatal_error",
         "target_offline",
@@ -771,6 +800,65 @@ public enum DesktopV2ErrorClassifier {
             || lowerMsg.contains("screen recording permission")
     }
 
+    public static func isScreenLocked(code: String, message: String = "") -> Bool {
+        let normalizedCode = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalizedCode == "screen_locked" || normalizedCode == "locked" {
+            return true
+        }
+        let lowerMsg = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lowerMsg.contains("screen_locked")
+            || lowerMsg.contains("host screen is locked")
+            || lowerMsg.contains("screen is locked")
+    }
+
+    public static func isDisplayAsleep(code: String, message: String = "") -> Bool {
+        let normalizedCode = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalizedCode == "display_asleep" || normalizedCode == "asleep" {
+            return true
+        }
+        let lowerMsg = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lowerMsg.contains("display_asleep")
+            || lowerMsg.contains("host display is asleep")
+            || lowerMsg.contains("display is asleep")
+            || lowerMsg.contains("virtual screen is asleep")
+    }
+
+    public static func isNoDisplay(code: String, message: String = "") -> Bool {
+        let normalizedCode = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalizedCode == "no_display" {
+            return true
+        }
+        let lowerMsg = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lowerMsg.contains("no_display") || lowerMsg.contains("no active display")
+    }
+
+    /// Returns `true` only when the error indicates a sleeping display (never locked)
+    /// and the caller has not exhausted `maxDisplayWakeRetries` (1 bounded wake attempt).
+    public static func shouldAttemptDisplayWake(
+        code: String,
+        message: String = "",
+        priorWakeAttempts: Int
+    ) -> Bool {
+        guard priorWakeAttempts >= 0, priorWakeAttempts < maxDisplayWakeRetries else {
+            return false
+        }
+        if isScreenLocked(code: code, message: message) {
+            return false
+        }
+        return isDisplayAsleep(code: code, message: message)
+    }
+
+    private static func normalizeCanonicalCode(_ rawCode: String) -> String {
+        switch rawCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "locked":
+            return "screen_locked"
+        case "asleep":
+            return "display_asleep"
+        case let other:
+            return other
+        }
+    }
+
     public static func isHttp401ErrorMessage(_ message: String?) -> Bool {
         guard let raw = message else { return false }
         let m = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -803,7 +891,10 @@ public enum DesktopV2ErrorClassifier {
             || text.contains("\"target_state\"")
             || text.contains("\"fatal_error\"")
             || text.contains("\"permissionRequired\"")
-            || text.contains("\"screen_recording_denied\"") else {
+            || text.contains("\"screen_recording_denied\"")
+            || text.contains("\"screen_locked\"")
+            || text.contains("\"display_asleep\"")
+            || text.contains("\"no_display\"") else {
             return nil
         }
         guard let data = text.data(using: .utf8),
@@ -814,15 +905,20 @@ public enum DesktopV2ErrorClassifier {
 
         switch msgType {
         case "error":
-            let rawCode = ((obj["code"] as? String) ?? (obj["errorCode"] as? String) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
+            let rawCode = normalizeCanonicalCode((obj["code"] as? String) ?? (obj["errorCode"] as? String) ?? "")
             let rawMessage = ((obj["error"] as? String) ?? (obj["message"] as? String) ?? (obj["detail"] as? String) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let retryable = obj["retryable"] as? Bool
             let permissionRequired = (obj["permissionRequired"] as? Bool) == true
                 || isPermissionDenied(code: rawCode, message: rawMessage)
-            let effectiveCode = rawCode.isEmpty && permissionRequired ? "screen_recording_denied" : rawCode
+            let effectiveCode: String = {
+                if !rawCode.isEmpty { return rawCode }
+                if permissionRequired { return "screen_recording_denied" }
+                if isScreenLocked(code: "", message: rawMessage) { return "screen_locked" }
+                if isDisplayAsleep(code: "", message: rawMessage) { return "display_asleep" }
+                if isNoDisplay(code: "", message: rawMessage) { return "no_display" }
+                return ""
+            }()
             let fatal = permissionRequired
                 || retryable == false
                 || isFatalCodeOrMessage(code: effectiveCode, message: rawMessage)
@@ -839,9 +935,7 @@ public enum DesktopV2ErrorClassifier {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
             guard stage == "fatal_error" else { return nil }
-            let rawCode = ((obj["errorCode"] as? String) ?? (obj["code"] as? String) ?? "fatal_error")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
+            let rawCode = normalizeCanonicalCode((obj["errorCode"] as? String) ?? (obj["code"] as? String) ?? "fatal_error")
             let rawMessage = ((obj["error"] as? String) ?? (obj["message"] as? String) ?? (obj["detail"] as? String) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let permissionDenied = (obj["permissionRequired"] as? Bool) == true
@@ -859,27 +953,37 @@ public enum DesktopV2ErrorClassifier {
             let stateStr = ((obj["state"] as? String) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
-            let rawCode = ((obj["code"] as? String) ?? (obj["errorCode"] as? String) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
+            let rawCode = normalizeCanonicalCode((obj["code"] as? String) ?? (obj["errorCode"] as? String) ?? "")
             let rawMessage = ((obj["error"] as? String) ?? (obj["message"] as? String) ?? (obj["detail"] as? String) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let permissionRequired = (obj["permissionRequired"] as? Bool) == true
                 || stateStr == "permission_denied"
                 || isPermissionDenied(code: rawCode, message: rawMessage)
             let isOffline = stateStr == "offline"
-            guard permissionRequired || isOffline || !rawCode.isEmpty || !rawMessage.isEmpty else {
+            let isLocked = stateStr == "locked" || stateStr == "screen_locked"
+                || isScreenLocked(code: rawCode, message: rawMessage)
+            let isAsleep = stateStr == "asleep" || stateStr == "display_asleep"
+                || isDisplayAsleep(code: rawCode, message: rawMessage)
+            let isNoDisplayState = stateStr == "no_display"
+                || isNoDisplay(code: rawCode, message: rawMessage)
+            guard permissionRequired || isOffline || isLocked || isAsleep || isNoDisplayState || !rawCode.isEmpty || !rawMessage.isEmpty else {
                 return nil
             }
             let effectiveCode: String = {
                 if !rawCode.isEmpty { return rawCode }
                 if permissionRequired { return "screen_recording_denied" }
+                if isLocked { return "screen_locked" }
+                if isAsleep { return "display_asleep" }
+                if isNoDisplayState { return "no_display" }
                 if isOffline { return "target_offline" }
                 return ""
             }()
             let retryable = obj["retryable"] as? Bool
             let fatal = permissionRequired
                 || isOffline
+                || isLocked
+                || isAsleep
+                || isNoDisplayState
                 || retryable == false
                 || isFatalCodeOrMessage(code: effectiveCode, message: rawMessage)
             let display = humanReadableMessage(rawMessage: rawMessage, code: effectiveCode)
@@ -923,7 +1027,7 @@ public enum DesktopV2ErrorClassifier {
         }
 
         let effectiveCode: String = {
-            if !reasonLower.isEmpty { return reasonLower }
+            if !reasonLower.isEmpty { return normalizeCanonicalCode(reasonLower) }
             if isPolicyViolation { return "policy_violation" }
             return ""
         }()
@@ -1013,8 +1117,9 @@ public enum DesktopV2ErrorClassifier {
         case "peer_view_disabled": return "desktop_err_peer_view_disabled"
         case "self_control_blocked": return "desktop_err_self_control_blocked"
         case "ffmpeg_missing": return "desktop_err_ffmpeg_missing"
-        case "display_asleep": return "desktop_err_display_asleep"
-        case "screen_locked": return "desktop_err_screen_locked"
+        case "display_asleep", "asleep": return "desktop_err_display_asleep"
+        case "screen_locked", "locked": return "desktop_err_screen_locked"
+        case "no_display": return "desktop_err_no_display"
         case "fatal_error": return "desktop_err_fatal"
         case "policy_violation": return "desktop_err_policy_violation"
         default: return "desktop_err_generic"
@@ -1023,8 +1128,8 @@ public enum DesktopV2ErrorClassifier {
 
     public static func humanReadableMessage(rawMessage: String, code: String) -> String {
         let trimmedMsg = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedCode = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !trimmedMsg.isEmpty && trimmedMsg.lowercased() != normalizedCode {
+        let normalizedCode = normalizeCanonicalCode(code)
+        if !trimmedMsg.isEmpty && normalizeCanonicalCode(trimmedMsg) != normalizedCode {
             return trimmedMsg
         }
         switch normalizedCode {
@@ -1048,10 +1153,12 @@ public enum DesktopV2ErrorClassifier {
             return "Cannot connect a host to itself."
         case "ffmpeg_missing":
             return "FFmpeg is required on this host to enable video streaming."
-        case "display_asleep":
+        case "display_asleep", "asleep":
             return "Host display is asleep."
-        case "screen_locked":
+        case "screen_locked", "locked":
             return "Host screen is locked."
+        case "no_display":
+            return "No active display is available on the remote host."
         case "fatal_error":
             return "Remote desktop stream failed with a fatal error."
         case "policy_violation":

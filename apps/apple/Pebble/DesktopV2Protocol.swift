@@ -1,6 +1,6 @@
 import Foundation
 enum DesktopV2ErrorMapper {
-    static let allErrorCodes: [String: String] = ["screen_recording_denied": "deskScreenRecordingDenied", "accessibility_denied": "deskAccessibilityDenied", "capture_stalled": "deskCaptureStalled", "capture_interrupted": "deskCaptureInterrupted", "stream_timeout": "deskStreamTimeout", "decoder_failed": "deskDecoderFailed", "target_offline": "deskTargetOffline", "input_disabled": "deskInputDisabled", "input_overloaded": "deskInputOverloaded", "too_many_viewers": "deskTooManyViewers", "unsupported_slot": "deskUnsupportedSlot", "peer_view_disabled": "deskPeerViewDisabled", "peer_control_disabled": "deskPeerControlDisabled", "self_control_blocked": "deskSelfControlBlocked", "ffmpeg_missing": "deskFFmpegMissing", "display_asleep": "deskDisplayAsleep", "screen_locked": "deskScreenLocked"]
+    static let allErrorCodes: [String: String] = ["screen_recording_denied": "deskScreenRecordingDenied", "accessibility_denied": "deskAccessibilityDenied", "capture_stalled": "deskCaptureStalled", "capture_interrupted": "deskCaptureInterrupted", "stream_timeout": "deskStreamTimeout", "decoder_failed": "deskDecoderFailed", "target_offline": "deskTargetOffline", "input_disabled": "deskInputDisabled", "input_overloaded": "deskInputOverloaded", "too_many_viewers": "deskTooManyViewers", "unsupported_slot": "deskUnsupportedSlot", "peer_view_disabled": "deskPeerViewDisabled", "peer_control_disabled": "deskPeerControlDisabled", "self_control_blocked": "deskSelfControlBlocked", "ffmpeg_missing": "deskFFmpegMissing", "display_asleep": "deskDisplayAsleep", "screen_locked": "deskScreenLocked", "permission_denied": "deskPermissionDenied", "no_display": "deskNoDisplay"]
     static func i18nKey(for code: String) -> String? {
         let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); if let key = allErrorCodes[normalized] { return key }; if normalized == "control_held" { return "deskControlHeld" }; return nil
     }
@@ -15,7 +15,7 @@ enum DesktopV2ErrorMapper {
             return true
         }
         switch clean {
-        case "screen_locked", "display_asleep",
+        case "screen_locked", "display_asleep", "no_display",
              "http_502", "http_503", "bad_gateway", "service_unavailable",
              "ws_connect_failed", "network_error":
             return true

@@ -76,7 +76,7 @@ export function desktopErrorCodeToI18nKey(code: string): string | null {
 
 export function isDisplayUnavailableError(code?: string | null): boolean {
   const normalized = (code || '').trim().toLowerCase();
-  return normalized === 'screen_locked' || normalized === 'display_asleep';
+  return normalized === 'screen_locked' || normalized === 'display_asleep' || normalized === 'no_display';
 }
 
 
