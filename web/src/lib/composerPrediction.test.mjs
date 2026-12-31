@@ -1,13 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS,
+  ComposerPredictionTriggerController,
   applyComposerPredictionEvent,
+  buildComposerPredictionTriggerKey,
   clearStaleComposerPredictionOnMessage,
+  collectComposerPredictionDismissTargets,
   findLatestVisibleMessage,
   isBackgroundModelConfigured,
   optimisticClearComposerPrediction,
   reconcileBotComposerPrediction,
   resolveActiveComposerPrediction,
+  resolveComposerPredictionTriggerTarget,
+  resolveLatestVisibleMessageForTrigger,
   shouldAcceptPredictionOnTab,
   shouldDismissPredictionOnEscape,
   shouldShowComposerPredictionBgModelHint,
@@ -345,4 +351,412 @@ test('missing background model hint, Escape dismiss, and post-clear stale epoch 
   // Fresh prediction at epoch 510 applies cleanly.
   const fresh = applyComposerPredictionEvent(serverCleared, { botId: 'alpha', text: 'Fresh next step', epoch: 510 }, undefined, epochs);
   assert.equal(fresh[0].composerPrediction?.text, 'Fresh next step');
+});
+
+function createFakeClock() {
+  let nowMs = 1000;
+  let nextId = 1;
+  const timers = new Map();
+  return {
+    now: () => nowMs,
+    setTimer: (fn, ms) => {
+      const id = nextId++;
+      timers.set(id, { fn, at: nowMs + Math.max(0, ms) });
+      return id;
+    },
+    clearTimer: (id) => {
+      timers.delete(id);
+    },
+    advance(ms) {
+      const target = nowMs + ms;
+      while (true) {
+        let earliestId = null;
+        let earliestAt = Infinity;
+        for (const [id, entry] of timers.entries()) {
+          if (entry.at <= target && entry.at < earliestAt) {
+            earliestAt = entry.at;
+            earliestId = id;
+          }
+        }
+        if (earliestId === null) break;
+        const entry = timers.get(earliestId);
+        timers.delete(earliestId);
+        nowMs = entry.at;
+        entry.fn();
+      }
+      nowMs = target;
+    },
+    pendingCount() {
+      return timers.size;
+    },
+  };
+}
+
+test('resolveComposerPredictionTriggerTarget enforces visibility, emptiness, idle bot, and latest assistant message', () => {
+  const bot = { id: 'alpha', name: 'Alpha', busy: false, queued: 0, session: { id: 'ses_1' } };
+  const assistantMsg = { id: 'msg_2', role: 'assistant', sessionId: 'ses_1', text: 'Ready to deploy.' };
+
+  const base = {
+    enabled: true,
+    backgroundModelConfigured: true,
+    viewingChat: true,
+    pageVisible: true,
+    composerEmpty: true,
+    activeBot: bot,
+    latestVisibleMessage: assistantMsg,
+    hasPendingOutbox: false,
+  };
+
+  assert.deepEqual(resolveComposerPredictionTriggerTarget(base), {
+    botId: 'alpha',
+    sessionId: 'ses_1',
+    messageId: 'msg_2',
+    key: buildComposerPredictionTriggerKey('alpha', 'ses_1', 'msg_2'),
+  });
+
+  assert.equal(resolveComposerPredictionTriggerTarget({ ...base, enabled: false }), null);
+  assert.equal(resolveComposerPredictionTriggerTarget({ ...base, backgroundModelConfigured: false }), null);
+  assert.equal(resolveComposerPredictionTriggerTarget({ ...base, viewingChat: false }), null);
+  assert.equal(resolveComposerPredictionTriggerTarget({ ...base, pageVisible: false }), null);
+  assert.equal(resolveComposerPredictionTriggerTarget({ ...base, composerEmpty: false }), null);
+  assert.equal(resolveComposerPredictionTriggerTarget({ ...base, hasPendingOutbox: true }), null);
+  assert.equal(resolveComposerPredictionTriggerTarget({ ...base, activeBot: { ...bot, busy: true } }), null);
+  assert.equal(resolveComposerPredictionTriggerTarget({ ...base, activeBot: { ...bot, queued: 1 } }), null);
+  assert.equal(
+    resolveComposerPredictionTriggerTarget({ ...base, latestVisibleMessage: { ...assistantMsg, role: 'user' } }),
+    null,
+  );
+  assert.equal(
+    resolveComposerPredictionTriggerTarget({ ...base, latestVisibleMessage: { ...assistantMsg, text: 'NO_REPLY' } }),
+    null,
+  );
+  // Session mismatch (e.g. after rotation to ses_2 before any assistant reply in ses_2).
+  assert.equal(
+    resolveComposerPredictionTriggerTarget({ ...base, activeBot: { ...bot, session: { id: 'ses_2' } } }),
+    null,
+  );
+  // Already hydrated with matching prediction -> no need to trigger.
+  assert.equal(
+    resolveComposerPredictionTriggerTarget({
+      ...base,
+      activeBot: {
+        ...bot,
+        composerPrediction: { botId: 'alpha', sessionId: 'ses_1', messageId: 'msg_2', text: 'Ship it', epoch: 5 },
+      },
+    }),
+    null,
+  );
+});
+
+test('resolveLatestVisibleMessageForTrigger handles detached pagination and loading states', () => {
+  const oldAssistant = { id: 'm1', botId: 'alpha', role: 'assistant', text: 'old', createdAt: '' };
+  const newestUser = { id: 'm9', botId: 'alpha', role: 'user', text: 'new', createdAt: '' };
+  const internalMsg = { id: 'm10', botId: 'alpha', role: 'internal', text: 'wake', createdAt: '' };
+
+  assert.equal(
+    resolveLatestVisibleMessageForTrigger([oldAssistant, internalMsg], newestUser, { detached: false })?.id,
+    'm1',
+  );
+  assert.equal(
+    resolveLatestVisibleMessageForTrigger([oldAssistant], newestUser, { detached: true })?.id,
+    'm9',
+  );
+  assert.equal(
+    resolveLatestVisibleMessageForTrigger([], oldAssistant, { messagesLoading: true }),
+    null,
+  );
+  assert.equal(
+    resolveLatestVisibleMessageForTrigger([], oldAssistant, { messagesLoading: false })?.id,
+    'm1',
+  );
+});
+
+test('ComposerPredictionTriggerController debounces rapid bot switches by 350ms and dedupes revisit', async () => {
+  const clock = createFakeClock();
+  const calls = [];
+  const hydrated = [];
+  const ctrl = new ComposerPredictionTriggerController({
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    trigger: async (botId, sessionId) => {
+      calls.push({ botId, sessionId });
+      return {
+        status: 'cached',
+        prediction: { botId, sessionId, messageId: `msg_${botId}`, text: `Next for ${botId}`, epoch: 10 },
+      };
+    },
+    onPrediction: (botId, pred) => hydrated.push({ botId, pred }),
+  });
+
+  const makeState = (botId, msgId = `msg_${botId}`, extra = {}) => ({
+    enabled: true,
+    backgroundModelConfigured: true,
+    viewingChat: true,
+    pageVisible: true,
+    composerEmpty: true,
+    activeBot: { id: botId, name: botId, busy: false, queued: 0, session: { id: `ses_${botId}` } },
+    latestVisibleMessage: { id: msgId, role: 'assistant', sessionId: `ses_${botId}`, text: 'Done.' },
+    ...extra,
+  });
+
+  // Rapidly switch alpha -> beta -> gamma within 200ms.
+  ctrl.update(makeState('alpha'));
+  clock.advance(100);
+  ctrl.update(makeState('beta'));
+  clock.advance(100);
+  ctrl.update(makeState('gamma'));
+  clock.advance(COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS - 1);
+  assert.equal(calls.length, 0);
+
+  // At 350ms resting on gamma, only gamma triggers.
+  clock.advance(1);
+  await Promise.resolve();
+  assert.deepEqual(calls, [{ botId: 'gamma', sessionId: 'ses_gamma' }]);
+  assert.equal(hydrated.length, 1);
+  assert.equal(hydrated[0].pred.text, 'Next for gamma');
+
+  // Switch away to beta (and wait) then back to gamma with no new message: gamma must NOT re-trigger.
+  ctrl.update(makeState('beta'));
+  clock.advance(COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS);
+  await Promise.resolve();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].botId, 'beta');
+
+  ctrl.update(makeState('gamma'));
+  clock.advance(COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS + 100);
+  await Promise.resolve();
+  assert.equal(calls.length, 2);
+});
+
+test('ComposerPredictionTriggerController debounces visibility restore and triggers immediately on new assistant reply while viewing', async () => {
+  const clock = createFakeClock();
+  const calls = [];
+  const ctrl = new ComposerPredictionTriggerController({
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    trigger: async (botId, sessionId) => {
+      calls.push({ botId, sessionId });
+      return { status: 'triggered' };
+    },
+  });
+
+  const botIdle = { id: 'alpha', name: 'Alpha', busy: false, queued: 0, session: { id: 'ses_1' } };
+  const botBusy = { ...botIdle, busy: true };
+
+  // Page hidden -> no trigger.
+  ctrl.update({
+    enabled: true,
+    viewingChat: true,
+    pageVisible: false,
+    composerEmpty: true,
+    activeBot: botIdle,
+    latestVisibleMessage: { id: 'm1', role: 'assistant', sessionId: 'ses_1', text: 'First reply' },
+  });
+  clock.advance(1000);
+  assert.equal(calls.length, 0);
+
+  // Page becomes visible then hides before 350ms -> cancelled, zero requests.
+  ctrl.update({
+    enabled: true,
+    viewingChat: true,
+    pageVisible: true,
+    composerEmpty: true,
+    activeBot: botIdle,
+    latestVisibleMessage: { id: 'm1', role: 'assistant', sessionId: 'ses_1', text: 'First reply' },
+  });
+  clock.advance(200);
+  ctrl.update({
+    enabled: true,
+    viewingChat: true,
+    pageVisible: false,
+    composerEmpty: true,
+    activeBot: botIdle,
+    latestVisibleMessage: { id: 'm1', role: 'assistant', sessionId: 'ses_1', text: 'First reply' },
+  });
+  clock.advance(500);
+  assert.equal(calls.length, 0);
+
+  // Page becomes visible and stays visible >= 350ms -> triggers once for m1.
+  ctrl.update({
+    enabled: true,
+    viewingChat: true,
+    pageVisible: true,
+    composerEmpty: true,
+    activeBot: botIdle,
+    latestVisibleMessage: { id: 'm1', role: 'assistant', sessionId: 'ses_1', text: 'First reply' },
+  });
+  clock.advance(COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS);
+  await Promise.resolve();
+  assert.equal(calls.length, 1);
+
+  // While actively viewing alpha, a new user turn runs and finishes with m3 (assistant).
+  clock.advance(2000);
+  ctrl.update({
+    enabled: true,
+    viewingChat: true,
+    pageVisible: true,
+    composerEmpty: true,
+    activeBot: botBusy,
+    latestVisibleMessage: { id: 'm2', role: 'user', sessionId: 'ses_1', text: 'Go on' },
+  });
+  assert.equal(calls.length, 1);
+
+  ctrl.update({
+    enabled: true,
+    viewingChat: true,
+    pageVisible: true,
+    composerEmpty: true,
+    activeBot: botIdle,
+    latestVisibleMessage: { id: 'm3', role: 'assistant', sessionId: 'ses_1', text: 'All done.' },
+  });
+  // Already stably viewing alpha -> triggers immediately without waiting 350ms.
+  await Promise.resolve();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], { botId: 'alpha', sessionId: 'ses_1' });
+});
+
+test('ComposerPredictionTriggerController respects manual dismiss, composer typing, transient skips, and toggle re-enable', async () => {
+  const clock = createFakeClock();
+  const calls = [];
+  const hydrated = [];
+  let nextResponse = { status: 'skipped', reason: 'busy' };
+  const ctrl = new ComposerPredictionTriggerController({
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    trigger: async (botId, sessionId) => {
+      calls.push({ botId, sessionId });
+      return nextResponse;
+    },
+    onPrediction: (botId, pred) => hydrated.push({ botId, pred }),
+  });
+
+  const bot = { id: 'alpha', name: 'Alpha', busy: false, queued: 0, session: { id: 'ses_1' } };
+  const m1 = { id: 'm1', role: 'assistant', sessionId: 'ses_1', text: 'Done.' };
+
+  // Transient busy skip remains retryable on next eligible update.
+  ctrl.update({ enabled: true, viewingChat: true, pageVisible: true, composerEmpty: true, activeBot: bot, latestVisibleMessage: m1 });
+  clock.advance(COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS);
+  await Promise.resolve();
+  assert.equal(calls.length, 1);
+
+  nextResponse = { status: 'triggered' };
+  ctrl.update({ enabled: true, viewingChat: true, pageVisible: true, composerEmpty: true, activeBot: { ...bot }, latestVisibleMessage: m1 });
+  await Promise.resolve();
+  assert.equal(calls.length, 2);
+
+  // Manual dismiss blocks re-trigger even after toggling predictions off -> on and revisiting.
+  const dismissTargets = collectComposerPredictionDismissTargets(
+    { ...bot, composerPrediction: { botId: 'alpha', sessionId: 'ses_1', messageId: 'm1', text: 'Continue' } },
+    m1,
+  );
+  assert.deepEqual(dismissTargets, [{ botId: 'alpha', sessionId: 'ses_1', messageId: 'm1' }]);
+  for (const t of dismissTargets) {
+    ctrl.markDismissed(t.botId, t.sessionId, t.messageId);
+  }
+
+  ctrl.update({ enabled: false, viewingChat: false, pageVisible: true, composerEmpty: true, activeBot: bot, latestVisibleMessage: m1 });
+  ctrl.update({ enabled: true, viewingChat: true, pageVisible: true, composerEmpty: true, activeBot: bot, latestVisibleMessage: m1 });
+  clock.advance(COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS + 50);
+  await Promise.resolve();
+  assert.equal(calls.length, 2);
+
+  // New assistant message m2 arrives while composer has draft -> no trigger until draft cleared + 350ms debounce.
+  const m2 = { id: 'm2', role: 'assistant', sessionId: 'ses_1', text: 'Second done.' };
+  ctrl.update({ enabled: true, viewingChat: true, pageVisible: true, composerEmpty: false, activeBot: bot, latestVisibleMessage: m2 });
+  clock.advance(500);
+  assert.equal(calls.length, 2);
+
+  ctrl.update({ enabled: true, viewingChat: true, pageVisible: true, composerEmpty: true, activeBot: bot, latestVisibleMessage: m2 });
+  clock.advance(COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS - 1);
+  assert.equal(calls.length, 2);
+  clock.advance(1);
+  await Promise.resolve();
+  assert.equal(calls.length, 3);
+  assert.equal(hydrated.length, 0);
+});
+
+test('ComposerPredictionTriggerController aborts stale in-flight requests, ignores late dismissed hydration, and handles unsupported endpoints', async () => {
+  const clock = createFakeClock();
+  const pending = [];
+  const hydrated = [];
+  let failUnsupported = false;
+  const ctrl = new ComposerPredictionTriggerController({
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    trigger: (botId, sessionId, signal) => {
+      if (failUnsupported) {
+        return Promise.reject(Object.assign(new Error('not found'), { status: 404 }));
+      }
+      return new Promise((resolve) => {
+        pending.push({ botId, sessionId, signal, resolve });
+      });
+    },
+    onPrediction: (botId, pred) => hydrated.push({ botId, pred }),
+    isUnsupportedError: (err) => Boolean(err && err.status === 404),
+  });
+
+  const botA = { id: 'alpha', name: 'Alpha', busy: false, queued: 0, session: { id: 'ses_a' } };
+  const botB = { id: 'beta', name: 'Beta', busy: false, queued: 0, session: { id: 'ses_b' } };
+  const mA = { id: 'ma_1', role: 'assistant', sessionId: 'ses_a', text: 'Reply A' };
+  const mB = { id: 'mb_1', role: 'assistant', sessionId: 'ses_b', text: 'Reply B' };
+
+  ctrl.update({ enabled: true, viewingChat: true, pageVisible: true, composerEmpty: true, activeBot: botA, latestVisibleMessage: mA });
+  clock.advance(COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].signal.aborted, false);
+
+  // Switch to beta before alpha resolves -> alpha's request is aborted.
+  ctrl.update({ enabled: true, viewingChat: true, pageVisible: true, composerEmpty: true, activeBot: botB, latestVisibleMessage: mB });
+  assert.equal(pending[0].signal.aborted, true);
+  pending[0].resolve({
+    status: 'cached',
+    prediction: { botId: 'alpha', sessionId: 'ses_a', messageId: 'ma_1', text: 'Stale A', epoch: 1 },
+  });
+  await Promise.resolve();
+  assert.equal(hydrated.length, 0);
+
+  // Beta triggers after 350ms; user dismisses beta before response resolves -> late response ignored.
+  clock.advance(COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS);
+  assert.equal(pending.length, 2);
+  ctrl.markDismissed('beta', 'ses_b', 'mb_1');
+  assert.equal(pending[1].signal.aborted, true);
+  pending[1].resolve({
+    status: 'cached',
+    prediction: { botId: 'beta', sessionId: 'ses_b', messageId: 'mb_1', text: 'Stale B', epoch: 2 },
+  });
+  await Promise.resolve();
+  assert.equal(hydrated.length, 0);
+
+  // Server-cleared key (e.g. cross-device dismiss) does not re-trigger, but toggle off->on allows re-trigger.
+  ctrl.markServerCleared('alpha', 'ses_a', 'ma_1');
+  ctrl.update({ enabled: true, viewingChat: true, pageVisible: true, composerEmpty: true, activeBot: botA, latestVisibleMessage: mA });
+  clock.advance(COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS + 50);
+  assert.equal(pending.length, 2);
+
+  ctrl.update({ enabled: false, viewingChat: false, pageVisible: true, composerEmpty: true, activeBot: botA, latestVisibleMessage: mA });
+  ctrl.update({ enabled: true, viewingChat: true, pageVisible: true, composerEmpty: true, activeBot: botA, latestVisibleMessage: mA });
+  clock.advance(COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS);
+  assert.equal(pending.length, 3);
+  pending[2].resolve({ status: 'triggered' });
+  await Promise.resolve();
+
+  // 404 unsupported circuit-breaks until reset().
+  failUnsupported = true;
+  const mA2 = { id: 'ma_2', role: 'assistant', sessionId: 'ses_a', text: 'Reply A2' };
+  ctrl.update({ enabled: true, viewingChat: true, pageVisible: true, composerEmpty: true, activeBot: botA, latestVisibleMessage: mA2 });
+  await Promise.resolve();
+  await Promise.resolve();
+  failUnsupported = false;
+  const mA3 = { id: 'ma_3', role: 'assistant', sessionId: 'ses_a', text: 'Reply A3' };
+  ctrl.update({ enabled: true, viewingChat: true, pageVisible: true, composerEmpty: true, activeBot: botA, latestVisibleMessage: mA3 });
+  assert.equal(pending.length, 3);
+
+  ctrl.reset();
+  ctrl.update({ enabled: true, viewingChat: true, pageVisible: true, composerEmpty: true, activeBot: botA, latestVisibleMessage: mA3 });
+  clock.advance(COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS);
+  assert.equal(pending.length, 4);
 });
