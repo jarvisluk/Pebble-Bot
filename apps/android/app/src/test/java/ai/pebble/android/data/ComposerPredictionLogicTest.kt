@@ -1,5 +1,14 @@
 package ai.pebble.android.data
 
+import ai.pebble.android.ui.chat.COMPOSER_GHOST_MAX_LINES
+import ai.pebble.android.ui.chat.COMPOSER_INPUT_BOTTOM_PAD_DP
+import ai.pebble.android.ui.chat.COMPOSER_INPUT_END_PAD_DP
+import ai.pebble.android.ui.chat.COMPOSER_INPUT_GHOST_END_PAD_DP
+import ai.pebble.android.ui.chat.COMPOSER_INPUT_MAX_LINES
+import ai.pebble.android.ui.chat.COMPOSER_INPUT_MIN_HEIGHT_DP
+import ai.pebble.android.ui.chat.COMPOSER_INPUT_START_PAD_DP
+import ai.pebble.android.ui.chat.COMPOSER_INPUT_TOP_PAD_DP
+import ai.pebble.android.ui.chat.COMPOSER_TEXT_LINE_HEIGHT_MULTIPLIER
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
@@ -759,5 +768,18 @@ class ComposerPredictionLogicTest {
         val cleared = clearComposerPredictionForBots(listOf(alpha, beta), listOf("alpha"))
         assertNull(cleared[0].composerPrediction)
         assertEquals("Keep beta", cleared[1].composerPrediction?.text)
+    }
+
+    @Test
+    fun composerGhostLayoutConstantsMatchInputTypographyAndAllowMultilineExpansion() {
+        assertEquals(4, COMPOSER_GHOST_MAX_LINES)
+        assertTrue(COMPOSER_GHOST_MAX_LINES in 3..COMPOSER_INPUT_MAX_LINES)
+        assertEquals(48, COMPOSER_INPUT_MIN_HEIGHT_DP)
+        assertEquals(12, COMPOSER_INPUT_TOP_PAD_DP)
+        assertEquals(6, COMPOSER_INPUT_BOTTOM_PAD_DP)
+        assertEquals(14, COMPOSER_INPUT_START_PAD_DP)
+        assertEquals(14, COMPOSER_INPUT_END_PAD_DP)
+        assertTrue(COMPOSER_INPUT_GHOST_END_PAD_DP in 1..COMPOSER_INPUT_END_PAD_DP)
+        assertEquals(1.45f, COMPOSER_TEXT_LINE_HEIGHT_MULTIPLIER, 0.0001f)
     }
 }

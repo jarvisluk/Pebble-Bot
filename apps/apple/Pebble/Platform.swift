@@ -2989,17 +2989,32 @@ let hubComposerMaxInputHeight: CGFloat = {
     return 156
     #endif
 }()
-struct HubComposerTextView: View {
-    private static let textTopInset: CGFloat = 12
-    private static let textLeadingInset: CGFloat = 16
-    private static let textTrailingInset: CGFloat = 16
-    private static let ghostBottomInset: CGFloat = 6
+enum HubComposerTextMetrics {
+    static let textTopInset: CGFloat = 12
+    static let textLeadingInset: CGFloat = 16
+    static let textTrailingInset: CGFloat = 16
+    static let textBottomInset: CGFloat = {
+        #if canImport(AppKit)
+        return 12
+        #else
+        return 8
+        #endif
+    }()
+    static let ghostMaxLines: Int = 4
+    static let ghostActionSpacing: CGFloat = 6
+    static let ghostTouchTrailingInset: CGFloat = 4
+    static let ghostPointerTrailingInset: CGFloat = 12
 
+    static func ghostButtonsTopInset(lineHeight: CGFloat, minHitTarget: CGFloat = platformMinHitTarget) -> CGFloat {
+        let firstLineCenterY = textTopInset + lineHeight / 2
+        return max(0, (firstLineCenterY - minHitTarget / 2).rounded())
+    }
+}
+struct HubComposerTextView: View {
     @Binding var text: String; var placeholder: String; var focusTrigger: Int = 0
     @Binding var pendingCursorOffset: Int?
     var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; var ghostPrediction: String = ""; var ghostAcceptLabel: String = ""; var ghostDismissLabel: String = ""; var onAcceptGhostPrediction: (() -> Void)? = nil; var onDismissGhostPrediction: (() -> Void)? = nil; var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)? = nil; var onPasteText: ((String) -> Bool)? = nil; var onFocusChange: ((Bool) -> Void)? = nil; var isUnfocusedLongPressEnabled: (() -> Bool)? = nil; var onUnfocusedLongPressStart: (() -> Void)? = nil; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)? = nil; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)? = nil; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var textHeight: CGFloat?
-    @State private var ghostHeight: CGFloat = 0
     @State private var hasMarkedText = false; private var resolvedMinHeight: CGFloat { max(minHeight, ceil(AppFont.scaledPointSize(.body, for: dynamicTypeSize) + 20)) }
     private var showsGhostPrediction: Bool { text.isEmpty && !hasMarkedText && !ghostPrediction.isEmpty }
     private var bodyLineHeight: CGFloat {
@@ -3011,103 +3026,104 @@ struct HubComposerTextView: View {
         #endif
     }
     private var ghostButtonsTopInset: CGFloat {
-        let firstLineCenterY = Self.textTopInset + bodyLineHeight / 2
-        return max(0, (firstLineCenterY - platformMinHitTarget / 2).rounded())
+        HubComposerTextMetrics.ghostButtonsTopInset(lineHeight: bodyLineHeight)
     }
-    private var resolvedHeight: CGFloat {
-        let base = max(textHeight ?? resolvedMinHeight, resolvedMinHeight)
-        let withGhost = showsGhostPrediction ? max(base, ghostHeight) : base
-        return min(withGhost, maxHeight)
+    private var resolvedTextHeight: CGFloat {
+        min(max(textHeight ?? resolvedMinHeight, resolvedMinHeight), maxHeight)
     }
     var body: some View {
         let hasGhostActions = onAcceptGhostPrediction != nil || onDismissGhostPrediction != nil
-        representable
-            .frame(height: resolvedHeight)
-            .onChange(of: showsGhostPrediction) { _, shown in
-                if !shown, ghostHeight != 0 { ghostHeight = 0 }
-            }
-            .overlay(alignment: .topLeading) {
-                if showsGhostPrediction {
-                    HStack(alignment: .top, spacing: 6) {
-                        Text(ghostPrediction)
-                            .font(AppFont.font(.body))
-                            .foregroundStyle(p.mute)
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(2)
-                            .truncationMode(.tail)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, Self.textTopInset)
-                            .padding(.bottom, Self.ghostBottomInset)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                        if hasGhostActions {
-                            HStack(spacing: platformIsTouch ? 0 : 4) {
-                                if let accept = onAcceptGhostPrediction {
-                                    Button {
-                                        accept()
-                                    } label: {
-                                        if platformIsTouch {
-                                            Image(systemName: "arrow.right.to.line")
-                                                .font(AppFont.font(.secondary, weight: .semibold))
-                                                .foregroundStyle(p.text2)
-                                                .hubTouchTarget()
-                                        } else {
-                                            Text("Tab")
-                                                .font(AppFont.font(.caption, weight: .medium, design: .monospaced))
-                                                .foregroundStyle(p.text2)
-                                                .lineLimit(1)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(p.s1, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(p.s2, lineWidth: 1))
-                                                .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
-                                                .contentShape(Rectangle())
-                                        }
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(ghostAcceptLabel)
-                                    .help(ghostAcceptLabel)
-                                    .accessibilityIdentifier("chat.composer.ghostAccept")
-                                }
-                                if let dismiss = onDismissGhostPrediction {
-                                    Button {
-                                        dismiss()
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                            .font(AppFont.font(.caption, weight: .semibold))
-                                            .foregroundStyle(p.mute)
-                                            .hubTouchTarget()
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(ghostDismissLabel)
-                                    .help(ghostDismissLabel)
-                                    .accessibilityIdentifier("chat.composer.ghostDismiss")
-                                }
-                            }
-                            .padding(.top, ghostButtonsTopInset)
-                        }
-                    }
-                    .padding(.leading, Self.textLeadingInset)
-                    .padding(.trailing, hasGhostActions ? (platformIsTouch ? 4 : 12) : Self.textTrailingInset)
-                    .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { next in
-                        let clamped = min(next, maxHeight)
-                        if abs(ghostHeight - clamped) > 0.5 { ghostHeight = clamped }
-                    }
-                    .accessibilityIdentifier("chat.composer.ghost")
-                } else if text.isEmpty && !hasMarkedText {
-                    Text(placeholder)
+        Group {
+            if showsGhostPrediction {
+                HStack(alignment: .top, spacing: HubComposerTextMetrics.ghostActionSpacing) {
+                    Text(ghostPrediction)
                         .font(AppFont.font(.body))
                         .foregroundStyle(p.mute)
-                        .lineLimit(1)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(HubComposerTextMetrics.ghostMaxLines)
                         .truncationMode(.tail)
-                        .padding(.leading, Self.textLeadingInset)
-                        .padding(.trailing, Self.textTrailingInset)
-                        .padding(.top, Self.textTopInset)
+                        .padding(.top, HubComposerTextMetrics.textTopInset)
+                        .padding(.bottom, HubComposerTextMetrics.textBottomInset)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
+                    if hasGhostActions {
+                        HStack(spacing: platformIsTouch ? 0 : 4) {
+                            if let accept = onAcceptGhostPrediction {
+                                Button {
+                                    accept()
+                                } label: {
+                                    if platformIsTouch {
+                                        Image(systemName: "arrow.right.to.line")
+                                            .font(AppFont.font(.secondary, weight: .semibold))
+                                            .foregroundStyle(p.text2)
+                                            .hubTouchTarget()
+                                    } else {
+                                        Text("Tab")
+                                            .font(AppFont.font(.caption, weight: .medium, design: .monospaced))
+                                            .foregroundStyle(p.text2)
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(p.s1, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(p.s2, lineWidth: 1))
+                                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                            .contentShape(Rectangle())
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(ghostAcceptLabel)
+                                .help(ghostAcceptLabel)
+                                .accessibilityIdentifier("chat.composer.ghostAccept")
+                            }
+                            if let dismiss = onDismissGhostPrediction {
+                                Button {
+                                    dismiss()
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(AppFont.font(.caption, weight: .semibold))
+                                        .foregroundStyle(p.mute)
+                                        .hubTouchTarget()
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(ghostDismissLabel)
+                                .help(ghostDismissLabel)
+                                .accessibilityIdentifier("chat.composer.ghostDismiss")
+                            }
+                        }
+                        .padding(.top, ghostButtonsTopInset)
+                    }
                 }
-            }.accessibilityIdentifier("chat.composer.input")
+                .padding(.leading, HubComposerTextMetrics.textLeadingInset)
+                .padding(.trailing, hasGhostActions ? (platformIsTouch ? HubComposerTextMetrics.ghostTouchTrailingInset : HubComposerTextMetrics.ghostPointerTrailingInset) : HubComposerTextMetrics.textTrailingInset)
+                .frame(maxWidth: .infinity, minHeight: resolvedMinHeight, maxHeight: maxHeight, alignment: .topLeading)
+                .clipped()
+                .accessibilityIdentifier("chat.composer.ghost")
+            } else {
+                Color.clear
+                    .frame(maxWidth: .infinity, minHeight: resolvedTextHeight, maxHeight: resolvedTextHeight)
+                    .allowsHitTesting(false)
+                    .overlay(alignment: .topLeading) {
+                        if text.isEmpty && !hasMarkedText {
+                            Text(placeholder)
+                                .font(AppFont.font(.body))
+                                .foregroundStyle(p.mute)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .padding(.leading, HubComposerTextMetrics.textLeadingInset)
+                                .padding(.trailing, HubComposerTextMetrics.textTrailingInset)
+                                .padding(.top, HubComposerTextMetrics.textTopInset)
+                                .padding(.bottom, HubComposerTextMetrics.textBottomInset)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+            }
+        }
+        .background {
+            representable
+        }
+        .accessibilityIdentifier("chat.composer.input")
     }
     @ViewBuilder private var representable: some View {
         #if canImport(AppKit)
@@ -3195,7 +3211,7 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
         NSLayoutConstraint.activate([scrollView.leadingAnchor.constraint(equalTo: leadingAnchor), scrollView.trailingAnchor.constraint(equalTo: trailingAnchor), scrollView.topAnchor.constraint(equalTo: topAnchor), scrollView.bottomAnchor.constraint(equalTo: bottomAnchor)])
         textView.delegate = self; textView.onCompositionChange = { [weak self] in self?.handleCompositionChange() }; textView.isRichText = false; textView.allowsUndo = true; textView.isAutomaticQuoteSubstitutionEnabled = false; textView.isAutomaticDashSubstitutionEnabled = false; textView.isAutomaticTextReplacementEnabled = false; textView.drawsBackground = false; textView.isVerticallyResizable = true; textView.isHorizontallyResizable = false
         textView.textContainer?.widthTracksTextView = true
-        textView.textContainerInset = NSSize(width: 16, height: 12)
+        textView.textContainerInset = NSSize(width: HubComposerTextMetrics.textLeadingInset, height: HubComposerTextMetrics.textTopInset)
         textView.textContainer?.lineFragmentPadding = 0
         textView.autoresizingMask = [.width]
         textView.unregisterDraggedTypes()
@@ -3388,7 +3404,7 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate, UIGestureRecogni
         textView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(textView)
         NSLayoutConstraint.activate([textView.leadingAnchor.constraint(equalTo: leadingAnchor), textView.trailingAnchor.constraint(equalTo: trailingAnchor), textView.topAnchor.constraint(equalTo: topAnchor), textView.bottomAnchor.constraint(equalTo: bottomAnchor)])
-        textView.delegate = self; textView.isScrollEnabled = false; textView.backgroundColor = .clear; textView.textContainer.lineFragmentPadding = 0; textView.textContainerInset = UIEdgeInsets(top: 12, left: 16, bottom: 8, right: 16)
+        textView.delegate = self; textView.isScrollEnabled = false; textView.backgroundColor = .clear; textView.textContainer.lineFragmentPadding = 0; textView.textContainerInset = UIEdgeInsets(top: HubComposerTextMetrics.textTopInset, left: HubComposerTextMetrics.textLeadingInset, bottom: HubComposerTextMetrics.textBottomInset, right: HubComposerTextMetrics.textTrailingInset)
         let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleUnfocusedLongPress(_:)))
         lp.minimumPressDuration = 0.16
         lp.allowableMovement = 14
