@@ -576,16 +576,17 @@ done
 			"magpie/auto/deepseek-v4.1-flash:high": "DeepSeek V4.1 Flash",
 			"anthropic/claude-opus-4-6":            "Claude Opus 4.6",
 		}
-		if got := h.resolveLocalModel(RunOptions{}, "Claude Opus 4.6"); got != "anthropic/claude-opus-4-6" {
+		opts := RunOptions{ExtraEnv: map[string]string{"PI_CODING_AGENT_DIR": t.TempDir()}}
+		if got := h.resolveLocalModel(opts, "Claude Opus 4.6"); got != "anthropic/claude-opus-4-6" {
 			t.Fatalf("display name resolve = %q, want anthropic/claude-opus-4-6", got)
 		}
-		if got := h.resolveLocalModel(RunOptions{}, "DeepSeek V4.1 Flash"); got != "magpie/auto/deepseek-v4.1-flash" {
+		if got := h.resolveLocalModel(opts, "DeepSeek V4.1 Flash"); got != "magpie/auto/deepseek-v4.1-flash" {
 			t.Fatalf("multi-level display name resolve = %q, want magpie/auto/deepseek-v4.1-flash", got)
 		}
-		if got := h.resolveLocalModel(RunOptions{}, "magpie/acer/auto/deepseek-v4.1-flash:high"); got != "magpie/auto/deepseek-v4.1-flash:high" {
+		if got := h.resolveLocalModel(opts, "magpie/acer/auto/deepseek-v4.1-flash:high"); got != "magpie/auto/deepseek-v4.1-flash:high" {
 			t.Fatalf("federated resolve = %q, want magpie/auto/deepseek-v4.1-flash:high", got)
 		}
-		if got := h.resolveLocalModel(RunOptions{}, "magpie/acer/auto/deepseek-v4.1-flash:HIGH"); got != "magpie/auto/deepseek-v4.1-flash:high" {
+		if got := h.resolveLocalModel(opts, "magpie/acer/auto/deepseek-v4.1-flash:HIGH"); got != "magpie/auto/deepseek-v4.1-flash:high" {
 			t.Fatalf("case-insensitive federated resolve = %q, want magpie/auto/deepseek-v4.1-flash:high", got)
 		}
 		if base, lvl := splitPiModelThinking("magpie/auto/deepseek-v4.1-flash:HIGH"); base != "magpie/auto/deepseek-v4.1-flash" || lvl != "high" {
@@ -637,8 +638,13 @@ done
 					continue
 				}
 				if kind == "codex" {
-					// Point codex at a nonexistent binary so this test is deterministic regardless of host binaries.
-					r.(*CodexHarness).binary = filepath.Join(t.TempDir(), "missing-codex")
+					// Point codex at a real non-executable stub file so resolveBinaryFor doesn't fall back to PATH,
+					// keeping this test deterministic regardless of host binaries.
+					stub := filepath.Join(t.TempDir(), "missing-codex")
+					if err := os.WriteFile(stub, nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					r.(*CodexHarness).binary = stub
 				}
 				if models, live, err := lp.LiveModels(context.Background()); err != nil || live || len(models) != 0 {
 					t.Errorf("cold harness %q LiveModels() = (%v, %v, %v), want (nil, false, nil)", kind, models, live, err)
