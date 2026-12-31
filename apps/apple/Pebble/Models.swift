@@ -368,9 +368,160 @@ struct ChatCardItem: Codable, Identifiable, Hashable {
     var id: String; var title: String; var description: String? = nil; var badge: String? = nil; var actions: [ChatCardAction]? = nil; var status: String? = nil; var resolvedActionId: String? = nil; var resolvedActionKind: String? = nil; var resolvedLabel: String? = nil; var resultSummary: String? = nil; var errorText: String? = nil; var resolvedAt: String? = nil
 }
 struct ChatCard: Codable, Identifiable, Hashable {
-    var id: String; var kind: String?; var code: String? = nil; var badge: String?; var title: String; var description: String?; var fields: [ChatCardField]?; var settings: [ChatCardSetting]?; var options: [ChatCardOption]?; var items: [ChatCardItem]? = nil; var selectedOption: String?; var actions: [ChatCardAction]?; var status: String; var revision: Int? = nil; var resolvedActionId: String?; var resolvedLabel: String?; var resultSummary: String?; var errorText: String?; var resolvedAt: String?; var wakeOnResolve: Bool?
+    var id: String; var kind: String?; var code: String? = nil; var badge: String?; var title: String; var description: String?; var fields: [ChatCardField]?; var settings: [ChatCardSetting]?; var options: [ChatCardOption]?; var items: [ChatCardItem]? = nil; var selectedOption: String?; var actions: [ChatCardAction]?; var status: String; var revision: Int? = nil; var resolvedActionId: String?; var resolvedLabel: String?; var resolvedReason: String? = nil; var resultSummary: String?; var errorText: String?; var resolvedAt: String?; var wakeOnResolve: Bool?
     var continuePrompt: String?
     var taskId: String? = nil; var taskAlias: String? = nil; var taskTitle: String? = nil; var rippleId: String? = nil
+}
+enum ActionCardTerminalTone: Equatable, Hashable {
+    case positive
+    case neutral
+    case danger
+}
+struct ActionCardTerminalState: Equatable, Hashable {
+    let key: String
+    let tone: ActionCardTerminalTone
+}
+enum ActionCardTerminalLogic {
+    static let taskSystemCardCodes: Set<String> = [
+        "task_stalled",
+        "task_recovery_confirm",
+        "task_recovery_offline",
+    ]
+    static func isTaskSystemCard(_ card: ChatCard) -> Bool {
+        guard let code = card.code?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty else {
+            return false
+        }
+        return taskSystemCardCodes.contains(code)
+    }
+    static func resolveTaskAttribution(for card: ChatCard, fallbackTaskTitle: String? = nil) -> String? {
+        let alias = (card.taskAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = (card.taskTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let fieldTask = (card.fields ?? [])
+            .first(where: { $0.label.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("Task") == .orderedSame })?
+            .value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fallback = (fallbackTaskTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let primaryName = !title.isEmpty ? title : (!fieldTask.isEmpty ? fieldTask : fallback)
+        if !alias.isEmpty {
+            let atAlias = "@\(alias)"
+            if primaryName.isEmpty || primaryName.caseInsensitiveCompare(atAlias) == .orderedSame {
+                return atAlias
+            }
+            return "\(atAlias) · \(primaryName)"
+        }
+        if !primaryName.isEmpty {
+            return primaryName
+        }
+        let tid = (card.taskId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return tid.isEmpty ? nil : tid
+    }
+    static func resolveTaskCardTerminalState(_ card: ChatCard) -> ActionCardTerminalState? {
+        guard isTaskSystemCard(card) else { return nil }
+        let st = card.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard st == "confirmed" || st == "dismissed" else { return nil }
+        let rawReason = (card.resolvedReason ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rawAction = (card.resolvedActionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rawLabel = (card.resolvedLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for candidate in [rawReason, rawAction, rawLabel] where !candidate.isEmpty {
+            if let mapped = mapTaskCardReason(candidate) {
+                return mapped
+            }
+        }
+        let summaryLower = (card.resultSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !summaryLower.isEmpty {
+            if summaryLower.contains("auto-stopped") || summaryLower.contains("auto-aborted") {
+                return ActionCardTerminalState(key: "cardTaskStallStatusAutoAborted", tone: .danger)
+            }
+            if summaryLower.contains("resumed") {
+                return ActionCardTerminalState(key: "cardTaskStallStatusResumed", tone: .positive)
+            }
+            if summaryLower.contains("completed") {
+                return ActionCardTerminalState(key: "cardTaskStallStatusCompleted", tone: .positive)
+            }
+            if summaryLower.contains("failed") || summaryLower.contains("quota") {
+                return ActionCardTerminalState(key: "cardTaskStallStatusFailed", tone: .danger)
+            }
+            if summaryLower.contains("re-dispatched") || summaryLower.contains("redispatch") {
+                return ActionCardTerminalState(key: "cardTaskStallStatusRedispatched", tone: .positive)
+            }
+            if summaryLower.contains("continuing to wait") || summaryLower.contains("kept waiting") {
+                return ActionCardTerminalState(key: "cardTaskStallStatusKeepWaiting", tone: .positive)
+            }
+            if summaryLower.contains("stopped") {
+                return ActionCardTerminalState(key: "cardTaskStallStatusStopped", tone: .neutral)
+            }
+        }
+        return st == "confirmed"
+            ? ActionCardTerminalState(key: "cardStatusConfirmed", tone: .positive)
+            : ActionCardTerminalState(key: "cardStatusDismissed", tone: .neutral)
+    }
+    private static func mapTaskCardReason(_ candidate: String) -> ActionCardTerminalState? {
+        switch candidate {
+        case "resumed", "resume":
+            return ActionCardTerminalState(key: "cardTaskStallStatusResumed", tone: .positive)
+        case "completed", "complete":
+            return ActionCardTerminalState(key: "cardTaskStallStatusCompleted", tone: .positive)
+        case "failed", "fail", "error", "paused_quota":
+            return ActionCardTerminalState(key: "cardTaskStallStatusFailed", tone: .danger)
+        case "auto_aborted", "auto-aborted", "auto_stopped", "auto-stopped":
+            return ActionCardTerminalState(key: "cardTaskStallStatusAutoAborted", tone: .danger)
+        case "keep_waiting", "keep-waiting", "keep waiting", "kept waiting":
+            return ActionCardTerminalState(key: "cardTaskStallStatusKeepWaiting", tone: .positive)
+        case "stop", "stopped":
+            return ActionCardTerminalState(key: "cardTaskStallStatusStopped", tone: .neutral)
+        case "redispatch", "redispatched", "re-dispatch", "re-dispatched":
+            return ActionCardTerminalState(key: "cardTaskStallStatusRedispatched", tone: .positive)
+        case "cancelled", "canceled", "cancel", "dismiss", "dismissed":
+            return ActionCardTerminalState(key: "cardStatusDismissed", tone: .neutral)
+        default:
+            return nil
+        }
+    }
+    static func resolveTaskCardTerminalDetail(
+        _ card: ChatCard,
+        statusKey: String,
+        translate: (String, [String: String]) -> String
+    ) -> String? {
+        let raw = (card.resultSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        let resumedPrefix = "Task resumed progress ("
+        if raw.hasPrefix(resumedPrefix), raw.hasSuffix(")") {
+            let start = raw.index(raw.startIndex, offsetBy: resumedPrefix.count)
+            let end = raw.index(before: raw.endIndex)
+            let action = String(raw[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !action.isEmpty {
+                return translate("cardTaskStallDetailResumedAction", ["action": action])
+            }
+        }
+        if raw.caseInsensitiveCompare("Task resumed producing progress") == .orderedSame {
+            return translate("cardTaskStallDetailResumed", [:])
+        }
+        let lower = raw.lowercased()
+        switch statusKey {
+        case "cardTaskStallStatusCompleted":
+            if lower == "task completed" || lower == "completed" || lower == "task turn completed" {
+                return nil
+            }
+        case "cardTaskStallStatusKeepWaiting":
+            if lower == "kept waiting" || lower == "continuing to wait" || lower == "keep waiting" {
+                return nil
+            }
+        case "cardTaskStallStatusStopped":
+            if lower == "stopped" || lower == "task stopped" || lower == "task cancelled" {
+                return nil
+            }
+        case "cardTaskStallStatusResumed":
+            if lower == "resumed" {
+                return nil
+            }
+        case "cardTaskStallStatusFailed":
+            if lower == "failed" {
+                return nil
+            }
+        default:
+            break
+        }
+        return raw
+    }
 }
 struct MessageReplyTo: Codable, Hashable, Sendable {
     var messageId: String; var role: String?; var senderName: String?; var excerpt: String?; var quote: String?
@@ -2099,12 +2250,22 @@ struct PermissionClampInfo: Codable, Equatable, Hashable {
         return devId.isEmpty ? "device" : devId
     }
 }
+struct TaskStallAlertView: Codable, Hashable {
+    var cardId: String
+    var status: String
+    var reason: String? = nil
+    var label: String? = nil
+    var summary: String? = nil
+    var taskTitle: String? = nil
+    var createdAt: String? = nil
+    var resolvedAt: String? = nil
+}
 struct BotTask: Codable, Identifiable, Hashable {
     var id: String; var botId: String; var kind: String; var title: String?; var prompt: String; var status: String; var deviceId: String?
     var placement: TaskPlacementView? = nil
     var harness: String?; var model: String?; var permissionMode: String?; var permissionClamp: PermissionClampInfo? = nil; var workdir: String?; var workspaceId: String?; var isolation: String?; var worktreeBranch: String?; var branch: String?; var baseRef: String?; var worktreePath: String?; var checkpointRef: String?; var delivery: String?; var dependsOn: [String]?; var parentTaskId: String?; var rippleId: String?; var alias: String?; var role: String?; var groupName: String?
     var lastReadSeq: Int64?; var forkedFrom: String?; var routineId: String?; var routineName: String?; var trigger: String?; var slotKey: String?; var runtimeSessionId: String?; var output: String?; var liveText: String?; var error: String?; var tools: [String]?; var durationMs: Double?; var costUsd: Double?; var inputTokens: Int?; var outputTokens: Int?; var createdAt: String?; var startedAt: String?; var finishedAt: String?
-    var injectedAt: String?; var lastProgressAt: String? = nil; var currentAction: String? = nil; var stalledAt: String? = nil; var stallAlertCardId: String? = nil; var recoveryState: String? = nil; var recoverySummary: String? = nil; var pendingSummary: Bool? = nil; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil
+    var injectedAt: String?; var lastProgressAt: String? = nil; var currentAction: String? = nil; var stalledAt: String? = nil; var stallAlertCardId: String? = nil; var stallAlert: TaskStallAlertView? = nil; var recoveryState: String? = nil; var recoverySummary: String? = nil; var pendingSummary: Bool? = nil; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil
     var lastContextTokens: Int? = nil; var lastContextWindowTokens: Int? = nil; var contextWindowTokens: Int? = nil
     var replyToBotId: String? = nil; var replyDelivery: String? = nil
     var projectId: String? = nil; var targetBranch: String? = nil; var landToMain: Bool? = nil; var dependsOnAliases: [String]? = nil; var waitingOnDeps: [String]? = nil

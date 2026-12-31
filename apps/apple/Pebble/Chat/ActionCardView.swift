@@ -34,6 +34,7 @@ struct ActionCardView: View {
     private var isVaultSaveProposal: Bool { card.code == "vault_save_proposal" || card.code == "vault_save_overwrite" }
     private var isVaultSaveOverwrite: Bool { card.code == "vault_save_overwrite" }
     private var isTakeoverProgress: Bool { card.code == "takeover_progress" }
+    private var isTaskSystemCard: Bool { ActionCardTerminalLogic.isTaskSystemCard(card) }
     private var takeoverOpenAction: ChatCardAction? { actions.first(where: { $0.kind == "takeover_open_desktop" }) }
     private var effectiveSelectedOpt: String { if !selectedOpt.isEmpty { return selectedOpt }; if let explicit = card.selectedOption, !explicit.isEmpty { return explicit }; return options.first?.id ?? "" }
     private var isTerminal: Bool {
@@ -162,6 +163,17 @@ struct ActionCardView: View {
         let parts = [origin.isEmpty ? nil : origin, badge].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
+    private var matchedTaskFallbackTitle: String? {
+        let tid = (card.taskId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !tid.isEmpty else { return nil }
+        if !botId.isEmpty, let tk = hub.task(for: tid, botId: botId) {
+            return tk.displayTitle
+        }
+        return hub.tasks.values.joined().first(where: { $0.id == tid })?.displayTitle
+    }
+    private var resolvedTaskAttribution: String? {
+        ActionCardTerminalLogic.resolveTaskAttribution(for: card, fallbackTaskTitle: matchedTaskFallbackTitle)
+    }
     private var vaultAutoReceiptText: String {
         let summary = (card.resultSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let vaultName = summary.isEmpty ? card.title.trimmingCharacters(in: .whitespacesAndNewlines) : summary
@@ -169,8 +181,45 @@ struct ActionCardView: View {
     }
     private var accessibilityCardLabel: String {
         if isVaultAutoReused { return vaultAutoReceiptText }
+        if isTaskSystemCard {
+            if let taskName = resolvedTaskAttribution, !taskName.isEmpty {
+                return "\(displayTitle), \(taskName)"
+            }
+            return displayTitle
+        }
         if isTakeoverProgress || isVaultSaveProposal { return displayTitle }
         return card.title
+    }
+    private func terminalDotColor(_ tone: ActionCardTerminalTone) -> Color {
+        switch tone {
+        case .positive: return p.sageInk
+        case .danger: return p.danger
+        case .neutral: return p.mute
+        }
+    }
+    private func terminalStatusColor(_ tone: ActionCardTerminalTone) -> Color {
+        switch tone {
+        case .positive: return p.sageInk
+        case .danger: return p.pinkInk
+        case .neutral: return p.mute
+        }
+    }
+    private var resolvedTerminalState: ActionCardTerminalState {
+        if isVaultSaveProposal {
+            let st = vaultSaveTerminalStatus
+            return ActionCardTerminalState(key: st.key, tone: st.positive ? .positive : .neutral)
+        }
+        if isTakeoverProgress {
+            let st = takeoverTerminalStatus
+            return ActionCardTerminalState(key: st.key, tone: st.positive ? .positive : .neutral)
+        }
+        if let taskState = ActionCardTerminalLogic.resolveTaskCardTerminalState(card) {
+            return taskState
+        }
+        if card.status == "confirmed" {
+            return ActionCardTerminalState(key: isSettingsCard ? "cardStatusApplied" : "cardStatusConfirmed", tone: .positive)
+        }
+        return ActionCardTerminalState(key: "cardStatusDismissed", tone: .neutral)
     }
     private var vaultSaveTerminalStatus: (key: String, positive: Bool) {
         let actionId = (card.resolvedActionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -224,6 +273,13 @@ struct ActionCardView: View {
             if !summary.isEmpty { return summary }
             let desc = (card.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return desc.isEmpty ? nil : desc
+        }
+        if isTaskSystemCard {
+            return ActionCardTerminalLogic.resolveTaskCardTerminalDetail(
+                card,
+                statusKey: resolvedTerminalState.key,
+                translate: { key, vars in hub.t(key, vars) }
+            )
         }
         guard card.status == "confirmed" else { return nil }
         if !settingsItems.isEmpty { let formatted = formatAppliedCardSettingsSummary(settingsItems, hub: hub); if !formatted.isEmpty { return formatted } }
@@ -295,7 +351,7 @@ struct ActionCardView: View {
         let cardTitle = copy.title
         let cardDescription = copy.description
         let cardIsWarn = copy.isWarn
-        let cardA11yLabel = isVaultAutoReused ? vaultAutoReceiptText : ((isTakeoverProgress || isVaultSaveProposal) ? cardTitle : card.title)
+        let cardA11yLabel = accessibilityCardLabel
         Group {
             if isVaultAutoReused {
                 let alias = (card.taskAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -325,23 +381,20 @@ struct ActionCardView: View {
                     Text(hub.t(receiptKey)).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(saved ? p.sageInk : p.mute).fixedSize()
                 }.padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading).background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             } else if isTerminal {
-                let resolvedStatus: (key: String, positive: Bool) = isVaultSaveProposal
-                    ? vaultSaveTerminalStatus
-                    : (isTakeoverProgress
-                        ? takeoverTerminalStatus
-                        : (key: card.status == "confirmed"
-                            ? (isSettingsCard ? "cardStatusApplied" : "cardStatusConfirmed")
-                            : "cardStatusDismissed",
-                           positive: card.status == "confirmed"))
+                let resolvedStatus = resolvedTerminalState
+                let terminalEyebrow: String? = isTaskSystemCard
+                    ? resolvedTaskAttribution
+                    : ((isTakeoverProgress || isVaultSaveProposal) ? cardEyebrow : nil)
+                let alignStatusTrailing = isTakeoverProgress || isVaultSaveProposal || isTaskSystemCard
                 VStack(alignment: .leading, spacing: 4) {
-                    if (isTakeoverProgress || isVaultSaveProposal), let eyebrow = cardEyebrow {
-                        Text(eyebrow).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).lineLimit(1).truncationMode(.tail)
+                    if let eyebrow = terminalEyebrow {
+                        Text(eyebrow).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(isTaskSystemCard ? p.text2 : p.mute).lineLimit(1).truncationMode(.tail)
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Circle().fill(resolvedStatus.positive ? p.sageInk : p.mute).frame(width: 6, height: 6).accessibilityHidden(true)
+                        Circle().fill(terminalDotColor(resolvedStatus.tone)).frame(width: 6, height: 6).accessibilityHidden(true)
                         Text(cardTitle).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
-                        if isTakeoverProgress || isVaultSaveProposal { Spacer(minLength: 4) }
-                        Text(hub.t(resolvedStatus.key)).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(resolvedStatus.positive ? p.sageInk : p.mute).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true).padding(.leading, (isTakeoverProgress || isVaultSaveProposal) ? 0 : 4)
+                        if alignStatusTrailing { Spacer(minLength: 4) }
+                        Text(hub.t(resolvedStatus.key)).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(terminalStatusColor(resolvedStatus.tone)).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true).padding(.leading, alignStatusTrailing ? 0 : 4)
                     }
                     if let detail = terminalDetail { Text(detail).font(AppFont.font(.caption)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).padding(.leading, 14) }
                 }.padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading).background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
