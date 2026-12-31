@@ -195,6 +195,15 @@ final class MacAppRuntime {
                 self.handleMacDeepLink(url)
             }
         }
+        appDelegate.onContinueUserActivity = { [weak self] activity in
+            guard let self else { return false }
+            if AppleCredentialExchangeCoordinator.shared.handleUserActivity(activity) {
+                self.showMainWindow()
+                self.router.openSettingsTab(.vault, compact: false)
+                return true
+            }
+            return false
+        }
         appDelegate.onDidFinishLaunchingMain = { [weak self] in
             self?.handleDidFinishLaunching()
         }
@@ -1998,6 +2007,11 @@ struct RootView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: PebbleSharedStore.pendingInterruptNotification)) { _ in drainPendingIntentInterruptIfConnected() }
         .onOpenURL { url in _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact, regressionConfig: regressionConfig) }
+        .onContinueUserActivity(AppleCredentialExchangeCoordinator.activityTypeName) { activity in
+            if AppleCredentialExchangeCoordinator.shared.handleUserActivity(activity) {
+                router.openSettingsTab(.vault, compact: compact)
+            }
+        }
         .task(id: regressionConfig.map { "ios-reg|\($0.url)|\($0.token)" } ?? "") {
             guard let reg = regressionConfig else { return }
             hub.connState = .connecting
@@ -2019,7 +2033,9 @@ struct RootView: View {
             }
         }
         #endif
-        .onReceive(NotificationCenter.default.publisher(for: .hubOpenSettings)) { _ in router.openSettings(compact: compact) }.onReceive(NotificationCenter.default.publisher(for: .hubNewBot)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .hubOpenSettings)) { _ in router.openSettings(compact: compact) }
+        .onReceive(NotificationCenter.default.publisher(for: .hubOpenVaultImport)) { _ in router.openSettingsTab(.vault, compact: compact) }
+        .onReceive(NotificationCenter.default.publisher(for: .hubNewBot)) { _ in
             if hub.isConnected {
                 router.sheet = .createBot
             }

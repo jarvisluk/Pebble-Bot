@@ -297,8 +297,19 @@ public struct CXFRecoveryCodesCredential: Codable, Sendable, Equatable {
     }
 }
 
+@available(iOS 26.0, macOS 26.0, *)
+public struct CXFSSHKeyCredential: Codable, Sendable, Equatable {
+    public var privateKey: CXFField
+    public var keyComment: String?
+
+    public init(privateKey: CXFField, keyComment: String? = nil) {
+        self.privateKey = privateKey
+        self.keyComment = keyComment
+    }
+}
+
 /// Polymorphic FIDO CXF credential entry supporting basic-auth, totp, hotp, steam,
-/// passkey, recovery-codes, note, and forward-compatible unknown types.
+/// passkey, recovery-codes, ssh-key, note, and forward-compatible unknown types.
 @available(iOS 26.0, macOS 26.0, *)
 public enum CXFCredential: Codable, Sendable, Equatable {
     case basicAuth(CXFBasicAuthCredential)
@@ -307,6 +318,7 @@ public enum CXFCredential: Codable, Sendable, Equatable {
     case steam(CXFSteamCredential)
     case passkey(CXFPasskeyCredential)
     case recoveryCodes(CXFRecoveryCodesCredential)
+    case sshKey(CXFSSHKeyCredential)
     case note(CXFNoteCredential)
     case unknown(type: String)
 
@@ -330,6 +342,8 @@ public enum CXFCredential: Codable, Sendable, Equatable {
             self = .passkey(try CXFPasskeyCredential(from: decoder))
         case "recovery-codes", "backup-codes":
             self = .recoveryCodes(try CXFRecoveryCodesCredential(from: decoder))
+        case "ssh-key":
+            self = .sshKey(try CXFSSHKeyCredential(from: decoder))
         case "note":
             self = .note(try CXFNoteCredential(from: decoder))
         default:
@@ -357,6 +371,9 @@ public enum CXFCredential: Codable, Sendable, Equatable {
             try value.encode(to: encoder)
         case .recoveryCodes(let value):
             try container.encode("recovery-codes", forKey: .type)
+            try value.encode(to: encoder)
+        case .sshKey(let value):
+            try container.encode("ssh-key", forKey: .type)
             try value.encode(to: encoder)
         case .note(let value):
             try container.encode("note", forKey: .type)
@@ -486,6 +503,114 @@ public actor CredentialExchangeBridge {
         return try localEncoder.encode(document)
     }
 
+    /// Converts Apple's in-memory `ASExportedCredentialData` (received from `ASCredentialImportManager`
+    /// with zero CSV written to disk) directly into a canonical `CXFExportDocument`.
+    public static func convertExportedCredentialData(_ exported: ASExportedCredentialData) -> CXFExportDocument {
+        let accounts: [CXFAccount] = exported.accounts.map { acct in
+            let items: [CXFItem] = acct.items.compactMap { item in
+                let urls: [String] = item.scope?.urls.map(\.absoluteString) ?? []
+                var creds: [CXFCredential] = []
+                for cred in item.credentials {
+                    switch cred {
+                    case .basicAuthentication(let basic):
+                        let uField = basic.userName.map { CXFField(fieldType: $0.fieldType.rawValue, value: $0.value, label: $0.label) }
+                        let pField = basic.password.map { CXFField(fieldType: $0.fieldType.rawValue, value: $0.value, label: $0.label) }
+                        creds.append(.basicAuth(CXFBasicAuthCredential(urls: urls.isEmpty ? nil : urls, userName: uField, password: pField)))
+                    case .totp(let totp):
+                        let b32 = Self.encodeBase32NoPad(totp.secret)
+                        guard !b32.isEmpty else { continue }
+                        creds.append(.totp(CXFTOTPCredential(
+                            secret: b32,
+                            period: Int(totp.period),
+                            digits: Int(totp.digits),
+                            username: totp.userName,
+                            algorithm: totp.algorithm.rawValue.lowercased(),
+                            issuer: totp.issuer
+                        )))
+                    case .passkey(let pk):
+                        creds.append(.passkey(CXFPasskeyCredential(
+                            credentialId: Self.encodeBase64URLNoPad(pk.credentialID),
+                            rpId: pk.relyingPartyIdentifier,
+                            userName: pk.userName,
+                            userDisplayName: pk.userDisplayName,
+                            userHandle: Self.encodeBase64URLNoPad(pk.userHandle),
+                            key: Self.encodeBase64URLNoPad(pk.key)
+                        )))
+                    case .note(let note):
+                        let field = CXFField(fieldType: note.content.fieldType.rawValue, value: note.content.value, label: note.content.label)
+                        creds.append(.note(CXFNoteCredential(content: field)))
+                    case .sshKey(let ssh):
+                        if let pem = String(data: ssh.privateKey, encoding: .utf8), !pem.isEmpty {
+                            creds.append(.sshKey(CXFSSHKeyCredential(
+                                privateKey: CXFField(fieldType: "concealed-string", value: pem),
+                                keyComment: ssh.keyComment
+                            )))
+                        }
+                    default:
+                        break
+                    }
+                }
+                guard !creds.isEmpty else { return nil }
+                return CXFItem(
+                    id: Self.encodeBase64URLNoPad(item.id),
+                    creationAt: item.created.map { Int64($0.timeIntervalSince1970) },
+                    modifiedAt: item.lastModified.map { Int64($0.timeIntervalSince1970) },
+                    title: item.title,
+                    subtitle: item.subtitle,
+                    favorite: item.favorite,
+                    scope: urls.isEmpty ? nil : CXFScope(urls: urls),
+                    credentials: creds,
+                    tags: item.tags.isEmpty ? nil : item.tags
+                )
+            }
+            return CXFAccount(
+                id: Self.encodeBase64URLNoPad(acct.id),
+                userName: acct.userName.isEmpty ? nil : acct.userName,
+                email: acct.email.isEmpty ? nil : acct.email,
+                fullName: acct.fullName,
+                collections: nil,
+                items: items
+            )
+        }
+        return CXFExportDocument(
+            version: CXFVersion(major: 1, minor: 0),
+            exporterName: exported.exporterRelyingPartyIdentifier.isEmpty ? "com.apple.Passwords" : exported.exporterRelyingPartyIdentifier,
+            exporterDisplayName: exported.exporterDisplayName.isEmpty ? "Apple Passwords" : exported.exporterDisplayName,
+            timestamp: Int64(exported.timestamp.timeIntervalSince1970),
+            accounts: accounts
+        )
+    }
+
+    public static func encodeBase64URLNoPad(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    public static func encodeBase32NoPad(_ data: Data) -> String {
+        guard !data.isEmpty else { return "" }
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
+        var out = ""
+        out.reserveCapacity((data.count * 8 + 4) / 5)
+        var buffer: UInt32 = 0
+        var bitsLeft = 0
+        for byte in data {
+            buffer = (buffer << 8) | UInt32(byte)
+            bitsLeft += 8
+            while bitsLeft >= 5 {
+                let idx = Int((buffer >> UInt32(bitsLeft - 5)) & 0x1F)
+                out.append(alphabet[idx])
+                bitsLeft -= 5
+            }
+        }
+        if bitsLeft > 0 {
+            let idx = Int((buffer << UInt32(5 - bitsLeft)) & 0x1F)
+            out.append(alphabet[idx])
+        }
+        return out
+    }
+
     // MARK: Hub API Sync Operations
 
     /// Pushes a raw CXF JSON payload (from `ASCredentialImportManager`) to `POST /api/vault/import`
@@ -577,3 +702,129 @@ public actor CredentialExchangeBridge {
     }
 }
 #endif
+
+// MARK: - App-Wide Zero-CSV Apple Credential Exchange Coordinator
+
+@MainActor @Observable
+final class AppleCredentialExchangeCoordinator {
+    static let shared = AppleCredentialExchangeCoordinator()
+    static let activityTypeName = "ASCredentialExchangeActivity"
+    static let importTokenUserInfoKey = "ASCredentialImportToken"
+
+    /// In-memory CXF JSON received via OS-encrypted `ASCredentialImportManager`.
+    /// Never persisted to disk and explicitly cleared after import or dismissal.
+    var pendingCXFJSON: String? = nil
+    var pendingItemCount: Int = 0
+    var pendingExporterName: String = ""
+    var isReceiving: Bool = false
+    var lastError: String? = nil
+    var shouldAutoOpenImportSheet: Bool = false
+
+    static var supportsNativeDirectTransfer: Bool {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            return true
+        }
+        return false
+    }
+
+    static func openApplePasswords() {
+        openApplePasswordsApp()
+    }
+
+    static func extractToken(from userActivity: NSUserActivity) -> UUID? {
+        guard userActivity.activityType == activityTypeName else { return nil }
+        let rawValue: Any?
+        #if canImport(AuthenticationServices)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            rawValue = userActivity.userInfo?[ASCredentialImportToken] ?? userActivity.userInfo?[importTokenUserInfoKey]
+        } else {
+            rawValue = userActivity.userInfo?[importTokenUserInfoKey]
+        }
+        #else
+        rawValue = userActivity.userInfo?[importTokenUserInfoKey]
+        #endif
+        if let uuid = rawValue as? UUID {
+            return uuid
+        }
+        if let str = rawValue as? String {
+            return UUID(uuidString: str.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return nil
+    }
+
+    @discardableResult
+    func handleUserActivity(_ userActivity: NSUserActivity) -> Bool {
+        guard userActivity.activityType == Self.activityTypeName else { return false }
+        guard let token = Self.extractToken(from: userActivity) else {
+            lastError = "Invalid credential exchange token"
+            return true
+        }
+        shouldAutoOpenImportSheet = true
+        NotificationCenter.default.post(name: .hubOpenVaultImport, object: nil)
+        Task { @MainActor [weak self] in
+            await self?.receiveCredentials(token: token)
+        }
+        return true
+    }
+
+    func receiveCredentials(token: UUID) async {
+        guard !isReceiving else { return }
+        isReceiving = true
+        lastError = nil
+        defer { isReceiving = false }
+        #if canImport(AuthenticationServices)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            do {
+                let manager = ASCredentialImportManager()
+                let exported = try await manager.importCredentials(token: token)
+                let doc = CredentialExchangeBridge.convertExportedCredentialData(exported)
+                try storeInMemoryDocument(doc)
+            } catch {
+                lastError = error.localizedDescription
+            }
+            return
+        }
+        #endif
+        lastError = "Requires iOS 26 or macOS 26"
+    }
+
+    @available(iOS 26.0, macOS 26.0, *)
+    func storeInMemoryDocument(_ document: CXFExportDocument) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(document)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw CredentialExchangeBridgeError.invalidUTF8Payload
+        }
+        pendingCXFJSON = text
+        pendingItemCount = document.accounts.reduce(0) { $0 + $1.items.count }
+        pendingExporterName = document.exporterDisplayName ?? document.exporterName
+        shouldAutoOpenImportSheet = true
+        lastError = nil
+    }
+
+    func clearPendingExchange() {
+        pendingCXFJSON = nil
+        pendingItemCount = 0
+        pendingExporterName = ""
+        lastError = nil
+        shouldAutoOpenImportSheet = false
+    }
+
+    static func localizedBrowserError(_ error: Error, translate t: (String) -> String, ownerAuthFallback: (Error) -> String) -> String {
+        if let hubErr = error as? HubError {
+            switch hubErr.code {
+            case "browser_keychain_denied": return t("vaultBrowserErrKeychainDenied")
+            case "browser_keychain_locked": return t("vaultBrowserErrKeychainLocked")
+            case "browser_keychain_not_found": return t("vaultBrowserErrKeychainNotFound")
+            case "browser_app_bound_encryption": return t("vaultBrowserErrAppBound")
+            case "browser_not_found": return t("vaultBrowserErrNotFound")
+            case "browser_profile_not_found": return t("vaultBrowserErrProfileNotFound")
+            case "browser_unsupported_os": return t("vaultBrowserErrUnsupportedOS")
+            case "browser_decrypt_failed": return t("vaultBrowserErrDecryptFailed")
+            default: break
+            }
+        }
+        return ownerAuthFallback(error)
+    }
+}

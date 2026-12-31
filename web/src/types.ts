@@ -167,6 +167,11 @@ export interface VaultUpsertInput { id?: string; kind: VaultKind; subkind?: Vaul
 export interface VaultImportRequest { format?: VaultImportFormat | string; source?: VaultImportSource | string; content: string; filename?: string; passphrase?: string; keyPassphrase?: string; title?: string; targetNodeId?: string; dotEnvMode?: 'group' | 'split'; selectedKeys?: string[]; onConflict?: VaultImportConflictPolicy; autoApprove?: boolean; dryRun?: boolean; }
 export interface VaultImportPreviewItem { title: string; kind: string; subkind?: string; subtitle?: string; envKeys?: string[]; conflict: boolean; existingId?: string; matchStatus?: 'new' | 'identical' | 'enriched' | 'conflict' | string; conflictReason?: string; mergedFields?: string[]; }
 export interface VaultImportResult { detectedFormat: string; dryRun: boolean; total: number; added: number; updated: number; skipped: number; conflicts: number; identical?: number; enriched?: number; availableKeys?: string[]; preview: VaultImportPreviewItem[]; }
+export interface VaultBrowserProfile { browser: string; profileId: string; displayName: string; hasLoginData: boolean; }
+export interface VaultBrowserAvailability { browser: string; displayName: string; installed: boolean; profiles: VaultBrowserProfile[]; keychainHint?: string; }
+export interface VaultLocalBrowsersStatus { supported: boolean; os: string; browsers: VaultBrowserAvailability[]; }
+export interface VaultBrowserImportRequest { browser: 'chrome' | 'edge' | string; profileId?: string; onConflict?: VaultImportConflictPolicy; autoApprove?: boolean; dryRun?: boolean; }
+export interface VaultBrowserImportResult extends VaultImportResult { browser: string; profileId: string; profileName: string; scannedRows: number; decryptedRows: number; skippedEmpty: number; decryptFailed: number; appBoundSkipped: number; }
 export interface VaultExportRequest { format: VaultExportFormat | string; mode?: 'cluster_kem' | 'passphrase' | 'plain' | string; passphrase?: string; itemIds?: string[]; }
 export interface VaultExportResult { filename: string; mimeType: string; format: string; mode?: string; count: number; content: string; }
 export interface VaultOTPRequest { itemId?: string; url?: string; domain?: string; username?: string; advanceCounter?: boolean; }
