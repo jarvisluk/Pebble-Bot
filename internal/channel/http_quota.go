@@ -11,16 +11,41 @@ import (
 )
 
 type harnessQuotasResponse struct {
-	PeerID    string                 `json:"peerId,omitempty"`
-	PeerName  string                 `json:"peerName,omitempty"`
-	FetchedAt string                 `json:"fetchedAt"`
-	Quotas    []harness.HarnessQuota `json:"quotas"`
+	PeerID         string                 `json:"peerId,omitempty"`
+	PeerName       string                 `json:"peerName,omitempty"`
+	FetchedAt      string                 `json:"fetchedAt"`
+	Quotas         []harness.HarnessQuota `json:"quotas"`
+	AccountAliases map[string]string      `json:"accountAliases,omitempty"`
+}
+
+func mergeQuotaAccountAliases(remote, local map[string]string) map[string]string {
+	if len(remote) == 0 && len(local) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(remote)+len(local))
+	for k, v := range remote {
+		ck, cv := strings.TrimSpace(k), strings.TrimSpace(v)
+		if ck != "" && cv != "" {
+			out[ck] = cv
+		}
+	}
+	for k, v := range local {
+		ck, cv := strings.TrimSpace(k), strings.TrimSpace(v)
+		if ck != "" && cv != "" {
+			out[ck] = cv
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (s *HTTPServer) handleHarnessQuotas(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	fresh := q.Get("fresh") == "1" || strings.EqualFold(q.Get("fresh"), "true")
 	harnessKind := strings.TrimSpace(q.Get("harness"))
+	localAliases := s.hub.GetQuotaAlertsConfig().AccountAliases
 
 	peerID, isRemote, ok := s.resolveRemotePeerID(w, r)
 	if !ok {
@@ -55,6 +80,7 @@ func (s *HTTPServer) handleHarnessQuotas(w http.ResponseWriter, r *http.Request)
 				resp.Quotas[i].PeerName = resp.PeerName
 			}
 		}
+		resp.AccountAliases = mergeQuotaAccountAliases(resp.AccountAliases, localAliases)
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
@@ -73,9 +99,10 @@ func (s *HTTPServer) handleHarnessQuotas(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	writeJSON(w, http.StatusOK, harnessQuotasResponse{
-		PeerID:    selfID,
-		PeerName:  selfName,
-		FetchedAt: time.Now().UTC().Format(time.RFC3339),
-		Quotas:    quotas,
+		PeerID:         selfID,
+		PeerName:       selfName,
+		FetchedAt:      time.Now().UTC().Format(time.RFC3339),
+		Quotas:         quotas,
+		AccountAliases: mergeQuotaAccountAliases(nil, localAliases),
 	})
 }
