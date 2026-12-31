@@ -199,6 +199,88 @@ func (s *HTTPServer) findConfiguredPeerByMeshID(pid mesh.PeerID) (config.SyncPee
 	}
 	return config.SyncPeerConfig{}, false
 }
+const defaultPeerOfflineConfirmGrace = 10 * time.Second
+
+// SetPeerOfflineConfirmGrace overrides how long HTTPServer waits after a Mesh
+// PeerEventDisconnected before confirming the peer offline and triggering Hub
+// failover (intended for tests).
+func (s *HTTPServer) SetPeerOfflineConfirmGrace(d time.Duration) {
+	if s == nil {
+		return
+	}
+	s.peerOfflineConfirmMu.Lock()
+	s.peerOfflineConfirmGraceOverride = d
+	s.peerOfflineConfirmMu.Unlock()
+}
+
+func (s *HTTPServer) effectivePeerOfflineConfirmGrace() time.Duration {
+	if s == nil {
+		return defaultPeerOfflineConfirmGrace
+	}
+	s.peerOfflineConfirmMu.Lock()
+	d := s.peerOfflineConfirmGraceOverride
+	s.peerOfflineConfirmMu.Unlock()
+	if d <= 0 {
+		return defaultPeerOfflineConfirmGrace
+	}
+	return d
+}
+
+func (s *HTTPServer) cancelPeerOfflineConfirmTimer(pid mesh.PeerID) {
+	if s == nil || pid.IsZero() {
+		return
+	}
+	s.peerOfflineConfirmMu.Lock()
+	if t, ok := s.peerOfflineTimers[pid]; ok {
+		if t != nil {
+			t.Stop()
+		}
+		delete(s.peerOfflineTimers, pid)
+	}
+	s.peerOfflineConfirmMu.Unlock()
+}
+
+func (s *HTTPServer) schedulePeerOfflineConfirm(pid mesh.PeerID) {
+	if s == nil || s.hub == nil || pid.IsZero() {
+		return
+	}
+	ctx := s.serverBaseContext()
+	if ctx.Err() != nil {
+		return
+	}
+	hostID := pid.String()
+	if peerCfg, ok := s.findConfiguredPeerByMeshID(pid); ok && strings.TrimSpace(peerCfg.ID) != "" {
+		hostID = strings.TrimSpace(peerCfg.ID)
+	}
+	grace := s.effectivePeerOfflineConfirmGrace()
+	s.peerOfflineConfirmMu.Lock()
+	if s.peerOfflineTimers == nil {
+		s.peerOfflineTimers = make(map[mesh.PeerID]*time.Timer)
+	}
+	if old := s.peerOfflineTimers[pid]; old != nil {
+		old.Stop()
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(grace, func() {
+		s.peerOfflineConfirmMu.Lock()
+		if cur, ok := s.peerOfflineTimers[pid]; !ok || cur != timer {
+			s.peerOfflineConfirmMu.Unlock()
+			return
+		}
+		delete(s.peerOfflineTimers, pid)
+		s.peerOfflineConfirmMu.Unlock()
+		if ctx.Err() != nil || s.hub == nil {
+			return
+		}
+		if mn := s.hub.MeshNode(); mn != nil && s.isMeshPeerConnected(mn, pid) {
+			return
+		}
+		s.hub.HandlePeerHostOffline(hostID)
+	})
+	s.peerOfflineTimers[pid] = timer
+	s.peerOfflineConfirmMu.Unlock()
+}
+
 func (s *HTTPServer) attachMeshPeerLifecycleHooks(mn *mesh.Node) {
 	if s == nil || mn == nil {
 		return
@@ -219,10 +301,12 @@ func (s *HTTPServer) attachMeshPeerLifecycleHooks(mn *mesh.Node) {
 				}
 				switch ev.Kind {
 				case mesh.PeerEventConnected, mesh.PeerEventPathChanged:
+					s.cancelPeerOfflineConfirmTimer(ev.Peer)
 					s.onMeshPeerConnected(ev.Peer, ev.RemoteAddr)
 				case mesh.PeerEventDisconnected:
 					s.peerPool().evictMeshPeer(ev.Peer)
 					s.onLiveSyncMeshPeerDisconnected(ev.Peer)
+					s.schedulePeerOfflineConfirm(ev.Peer)
 					s.wakeFleetHeartbeat()
 				}
 			}
@@ -233,12 +317,14 @@ func (s *HTTPServer) onMeshPeerConnected(pid mesh.PeerID, remote net.Addr) {
 	if s == nil || s.hub == nil || pid.IsZero() {
 		return
 	}
+	s.hub.NotePeerHostOnline(pid.String())
 	s.hub.ResetProjectHandoffPeer(pid.String())
 	peerCfg, ok := s.findConfiguredPeerByMeshID(pid)
 	if !ok {
 		s.onLiveSyncMeshPeerConnected(pid, peerCfg, false)
 		return
 	}
+	s.hub.NotePeerHostOnline(peerCfg.ID)
 	s.hub.ResetProjectHandoffPeer(peerCfg.ID)
 	endpointChanged := false
 	if ua, isUDP := remote.(*net.UDPAddr); isUDP && ua != nil && ua.IP != nil && ua.Port > 0 && !ua.IP.IsUnspecified() {

@@ -4355,7 +4355,7 @@ struct RippleMembersSnapshot {
     static func canLandMember(_ m: BotTask) -> Bool {
         m.isolation == "worktree"
             && !(m.worktreePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (m.status == "completed" || m.status == "waiting" || m.status == "paused_quota")
+            && (m.status == "completed" || m.status == "waiting" || m.status == "paused_quota" || m.status == "paused_offline")
     }
 
     static func isWaitingOnDeps(_ m: BotTask) -> Bool {
@@ -4404,7 +4404,7 @@ struct RippleMembersSnapshot {
     }
 
     private static func isBlockedStatus(_ status: String) -> Bool {
-        status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "paused_quota"
+        status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "paused_quota" || status == "paused_offline"
     }
 
     static func build(tasks: [BotTask], fallbackMembers: [BotTask], rippleId: String) -> RippleMembersSnapshot {

@@ -736,7 +736,7 @@ func (m *Manager) handleTaskPausedQuota(botID string, payload any) {
 	} else if detail == "" {
 		detail = h
 	}
-	body := compactPreview(cmp.Or(strings.TrimSpace(p.Error), "Quota or rate limit reached"), 140)
+	body := sanitizeUserFacingErrorSummary(cmp.Or(strings.TrimSpace(p.Error), "Quota or rate limit reached"))
 	if detail != "" {
 		body = compactPreview(detail+": "+body, 160)
 	}
@@ -744,19 +744,22 @@ func (m *Manager) handleTaskPausedQuota(botID string, payload any) {
 	if resolvedBotID != "" {
 		deepLink = "pebble://bot/" + url.PathEscape(resolvedBotID)
 	}
-	dedupKey := "task_paused_quota:" + cmp.Or(taskID, resolvedBotID) + ":" + strings.TrimSpace(p.Model)
+	foldKey := "task_paused_quota:" + cmp.Or(resolvedBotID, taskID) + ":" + strings.TrimSpace(p.Harness) + ":" + strings.TrimSpace(p.Model)
+	if !m.tryClaimLocalFoldWindow(foldKey, systemAlertDedupWindow) {
+		return
+	}
 	m.pushAlertWithOptions(
 		APSAlert{
 			Title: name + " paused (quota limit)",
 			Body:  body,
 		},
 		"time-sensitive",
-		"task-paused-quota-"+cmp.Or(taskID, resolvedBotID),
+		"task-paused-quota-"+cmp.Or(resolvedBotID, taskID)+"-"+strings.TrimSpace(p.Model),
 		deepLink,
 		resolvedBotID,
 		"",
 		"task_paused_quota",
-		dedupKey,
+		foldKey,
 		systemAlertDedupWindow,
 	)
 }

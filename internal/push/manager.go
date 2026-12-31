@@ -2,6 +2,7 @@ package push
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
 	"cmp"
 	"context"
@@ -74,6 +75,7 @@ const (
 	eventQueueSize              = 256
 	defaultSyncedPushGraceDelay = 1500 * time.Millisecond
 	syncedMessagePushMaxAge     = 2 * time.Minute
+	taskAuthAlertFoldWindow     = 10 * time.Minute
 )
 
 type botRunState struct {
@@ -163,6 +165,7 @@ type Manager struct {
 	approvalSummary, botNames                                                          map[string]string
 	taskApprovals                                                                      map[string]map[string]string
 	recentTaskDoneAt                                                                   map[string]time.Time
+	recentFoldedAlerts                                                                 map[string]time.Time
 	nowFunc                                                                            func() time.Time
 	botProfiles                                                                        map[string]BotProfile
 	botLookup                                                                          BotLookupFunc
@@ -560,7 +563,7 @@ func (m *Manager) Status() Status {
 }
 func isPushRelevantEvent(evtType string) bool {
 	switch evtType {
-	case "bot_status", "bot_created", "bot_deleted", "tool_use", "task_created", "task_updated", "task_completed", "task_tool_use", "task_paused_quota", "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "mesh_join_request":
+	case "bot_status", "bot_created", "bot_deleted", "tool_use", "task_created", "task_updated", "task_completed", "task_tool_use", "task_paused_quota", "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "mesh_join_request", "remote_host_offline":
 		return true
 	default:
 		return false
@@ -662,6 +665,8 @@ func (m *Manager) processEvent(evt rawEvent) {
 		m.handleTaskPausedQuota(evt.BotID, evt.Payload)
 	case "mesh_join_request":
 		m.handleMeshJoinRequest(evt.Payload)
+	case "remote_host_offline":
+		m.handleRemoteHostOffline(evt.Payload)
 	}
 }
 func isActiveCloneStatus(status string) bool {
@@ -908,17 +913,20 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 		Alias        string `json:"alias"`
 		Title        string `json:"title"`
 		Delivery     string `json:"delivery"`
+		DeviceID     string `json:"deviceId"`
+		OriginHost   string `json:"originHost"`
+		Harness      string `json:"harness"`
 		Output       string `json:"output"`
 		Error        string `json:"error"`
 	}
 	switch p := payload.(type) {
 	case state.BotTask:
-		t.ID, t.BotID, t.Kind, t.ReplyToBotID, t.Status, t.Alias, t.Title, t.Delivery, t.Output, t.Error = p.ID, p.BotID, p.Kind, p.ReplyToBotID, p.Status, p.Alias, p.Title, p.Delivery, p.Output, p.Error
+		t.ID, t.BotID, t.Kind, t.ReplyToBotID, t.Status, t.Alias, t.Title, t.Delivery, t.DeviceID, t.OriginHost, t.Harness, t.Output, t.Error = p.ID, p.BotID, p.Kind, p.ReplyToBotID, p.Status, p.Alias, p.Title, p.Delivery, p.DeviceID, p.OriginHost, p.Harness, p.Output, p.Error
 	case *state.BotTask:
 		if p == nil {
 			return
 		}
-		t.ID, t.BotID, t.Kind, t.ReplyToBotID, t.Status, t.Alias, t.Title, t.Delivery, t.Output, t.Error = p.ID, p.BotID, p.Kind, p.ReplyToBotID, p.Status, p.Alias, p.Title, p.Delivery, p.Output, p.Error
+		t.ID, t.BotID, t.Kind, t.ReplyToBotID, t.Status, t.Alias, t.Title, t.Delivery, t.DeviceID, t.OriginHost, t.Harness, t.Output, t.Error = p.ID, p.BotID, p.Kind, p.ReplyToBotID, p.Status, p.Alias, p.Title, p.Delivery, p.DeviceID, p.OriginHost, p.Harness, p.Output, p.Error
 	default:
 		if !decodePayload(payload, &t) {
 			return
@@ -938,9 +946,9 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 			taskLabel := cloneDisplayName(&activeCloneInfo{TaskID: taskID, Alias: strings.TrimSpace(t.Alias), Title: strings.TrimSpace(t.Title)})
 			taskBody := compactPreview(t.Output, 120)
 			if status == state.TaskStatusFailed {
-				taskBody = compactPreview(t.Error, 120)
+				taskBody = strings.TrimSpace(t.Error)
 			}
-			m.maybeAlertTaskCompleted(botID, taskID, taskLabel, t.Kind, t.ReplyToBotID, status, delivery, taskBody)
+			m.maybeAlertTaskCompleted(botID, taskID, taskLabel, t.Kind, t.ReplyToBotID, status, delivery, t.DeviceID, t.OriginHost, t.Harness, taskBody)
 		}
 		return
 	}
@@ -1067,34 +1075,152 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 		m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 	}
 	if evtType == "task_completed" {
-		m.maybeAlertTaskCompleted(botID, taskID, taskLabel, t.Kind, t.ReplyToBotID, status, delivery, taskBody)
+		rawBody := taskBody
+		if status == state.TaskStatusFailed {
+			rawBody = strings.TrimSpace(t.Error)
+		}
+		m.maybeAlertTaskCompleted(botID, taskID, taskLabel, t.Kind, t.ReplyToBotID, status, delivery, t.DeviceID, t.OriginHost, t.Harness, rawBody)
 	}
 }
 func isPushNoReplyText(s string) bool {
 	clean := strings.Trim(strings.TrimSpace(s), " \t\r\n`*_\"'.。!") // i18n:allow-cjk
 	return strings.EqualFold(clean, "NO_REPLY")
 }
-func (m *Manager) maybeAlertTaskCompleted(botID, taskID, taskLabel, taskKind, replyToBotID, status, delivery, body string) {
+
+func (m *Manager) tryClaimLocalFoldWindow(key string, window time.Duration) bool {
+	if m == nil || key == "" || window <= 0 {
+		return true
+	}
+	now := m.now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.recentFoldedAlerts == nil {
+		m.recentFoldedAlerts = make(map[string]time.Time)
+	}
+	if prev, ok := m.recentFoldedAlerts[key]; ok && now.Sub(prev) < window {
+		return false
+	}
+	if len(m.recentFoldedAlerts) > 128 {
+		for k, ts := range m.recentFoldedAlerts {
+			if now.Sub(ts) >= window {
+				delete(m.recentFoldedAlerts, k)
+			}
+		}
+	}
+	m.recentFoldedAlerts[key] = now
+	return true
+}
+
+func inferHarnessLabelFromError(harnessName, rawErr string) string {
+	if h := strings.TrimSpace(harnessName); h != "" {
+		return h
+	}
+	low := strings.ToLower(strings.TrimSpace(rawErr))
+	for _, cand := range []string{"agy", "claude", "codex", "opencode", "dsh", "pi"} {
+		if strings.HasPrefix(low, cand+" ") || strings.Contains(low, " "+cand+" ") || strings.Contains(low, cand+":") {
+			return cand
+		}
+	}
+	return "Agent"
+}
+
+func normalizeAlertHostLabel(deviceID, originHost, selfHostID string) (key string, label string) {
+	dev := strings.TrimSpace(deviceID)
+	if dev == "" || strings.EqualFold(dev, "local") {
+		dev = cmp.Or(strings.TrimSpace(originHost), strings.TrimSpace(selfHostID), "local")
+	}
+	dev = strings.TrimPrefix(dev, "host:")
+	dev = strings.TrimPrefix(dev, "node:")
+	key = strings.ToLower(strings.TrimSpace(dev))
+	if key == "" {
+		key = "local"
+	}
+	label = strings.TrimSpace(dev)
+	if label == "" || strings.EqualFold(label, "local") {
+		label = "this host"
+	}
+	return key, label
+}
+
+func (m *Manager) pushFoldedAuthRequiredAlert(botID, deviceID, originHost, harnessName, rawErr string) {
+	m.mu.Lock()
+	selfHost := m.selfHostID
+	m.mu.Unlock()
+	hostKey, hostLabel := normalizeAlertHostLabel(deviceID, originHost, selfHost)
+	harnessLabel := inferHarnessLabelFromError(harnessName, rawErr)
+	harnessKey := strings.ToLower(strings.TrimSpace(harnessLabel))
+	foldKey := "auth_expired:" + hostKey + ":" + harnessKey
+	if !m.tryClaimLocalFoldWindow(foldKey, taskAuthAlertFoldWindow) {
+		return
+	}
+	botName := m.resolveBotProfile(botID, "").Name
+	title := fmt.Sprintf("%s · Re-authentication required", botName)
+	if hostLabel != "this host" {
+		title = fmt.Sprintf("%s · Sign-in required", hostLabel)
+	}
+	body := fmt.Sprintf("%s login expired on %s, affecting background tasks for %s. Please sign in again.", harnessLabel, hostLabel, botName)
+	collapseID := "auth-expired-" + hostKey + "-" + harnessKey
+	m.pushAlertWithOptions(
+		APSAlert{Title: title, Body: body},
+		"time-sensitive",
+		collapseID,
+		"pebble://bot/"+url.PathEscape(botID),
+		botID,
+		"",
+		"task_failed",
+		foldKey,
+		taskAuthAlertFoldWindow,
+	)
+}
+
+func sanitizeUserFacingErrorSummary(rawErr string) string {
+	trimmed := strings.TrimSpace(rawErr)
+	if trimmed == "" {
+		return "Task failed"
+	}
+	cls := harness.ClassifyError(errors.New(trimmed), "")
+	switch cls.Kind {
+	case harness.ErrorKindAuthRequired:
+		return "Sign-in or authorization expired. Please re-authenticate."
+	case harness.ErrorKindUsageLimit:
+		return "Model quota or rate limit reached."
+	case harness.ErrorKindTimeout:
+		return "Request timed out."
+	}
+	low := strings.ToLower(trimmed)
+	if strings.Contains(low, "remote device offline") || strings.Contains(low, "went offline") || strings.Contains(low, "node offline") {
+		return "Execution host went offline."
+	}
+	if strings.Contains(low, "dependency task") || strings.Contains(low, "tsk_") {
+		return "Waiting on an interrupted upstream task."
+	}
+	return compactPreview(trimmed, 120)
+}
+
+func (m *Manager) maybeAlertTaskCompleted(botID, taskID, taskLabel, taskKind, replyToBotID, status, delivery, deviceID, originHost, harnessName, body string) {
 	if strings.EqualFold(strings.TrimSpace(taskKind), state.TaskKindRoutine) {
 		return
 	}
-	shouldNotifyFailed := status == state.TaskStatusFailed && delivery != state.TaskDeliveryReceipt
+	// Product Rule: background sub-task failures are digested by the main Bot
+	// internally and must NOT bypass it to spam the user's phone lock screen.
+	// Only user-actionable failures (such as expired Harness/model login requiring
+	// re-authentication) trigger a strongly folded, human-readable alert.
+	if status == state.TaskStatusFailed {
+		if harness.ClassifyError(errors.New(strings.TrimSpace(body)), "").Kind == harness.ErrorKindAuthRequired {
+			m.pushFoldedAuthRequiredAlert(botID, deviceID, originHost, harnessName, body)
+		}
+		return
+	}
 	shouldNotifySilentDone := status == state.TaskStatusCompleted && delivery == state.TaskDeliverySilent && strings.TrimSpace(replyToBotID) == "" && !isPushNoReplyText(body)
-	if !shouldNotifyFailed && !shouldNotifySilentDone {
+	if !shouldNotifySilentDone {
 		return
 	}
 	title := m.resolveBotProfile(botID, "").Name
 	if taskLabel != "" {
 		title = fmt.Sprintf("%s · %s", title, taskLabel)
 	}
-	kind := "task_completed"
-	if shouldNotifyFailed {
-		kind = "task_failed"
-		body = cmp.Or(body, "Task failed")
-	} else {
-		body = cmp.Or(body, "Task completed")
-	}
-	m.pushAlert(APSAlert{Title: title, Body: body}, "active", "task-"+taskID, "pebble://bot/"+url.PathEscape(botID), botID, "", kind)
+	body = cmp.Or(compactPreview(body, 120), "Task completed")
+	m.pushAlert(APSAlert{Title: title, Body: body}, "active", "task-"+taskID, "pebble://bot/"+url.PathEscape(botID), botID, "", "task_completed")
 }
 func (m *Manager) handleTaskToolUse(botID string, payload any) {
 	var p struct {
@@ -1363,6 +1489,7 @@ func (m *Manager) handleRoutineRun(botID string, payload any) {
 		BotID       string `json:"botId"`
 		RoutineID   string `json:"routineId"`
 		RoutineName string `json:"routineName"`
+		Harness     string `json:"harness"`
 		Status      string `json:"status"`
 		Error       string `json:"error"`
 	}
@@ -1372,14 +1499,17 @@ func (m *Manager) handleRoutineRun(botID string, payload any) {
 	if botID = cmp.Or(botID, run.BotID); botID == "" || !strings.EqualFold(strings.TrimSpace(run.Status), "error") {
 		return
 	}
+	if harness.ClassifyError(errors.New(strings.TrimSpace(run.Error)), "").Kind == harness.ErrorKindAuthRequired {
+		m.pushFoldedAuthRequiredAlert(botID, "", "", run.Harness, run.Error)
+		return
+	}
 	name, rtName := m.resolveBotProfile(botID, "").Name, strings.TrimSpace(run.RoutineName)
 	zzSet(rtName == "", &rtName, strings.TrimSpace(run.RoutineID))
-	errText, title := compactPreview(run.Error, 120), name
+	errText, title := sanitizeUserFacingErrorSummary(run.Error), name
 	if rtName != "" {
 		title = fmt.Sprintf("%s · %s", name, rtName)
 	}
-	body := errText
-	body = cmp.Or(body, "Routine failed")
+	body := cmp.Or(errText, "Routine failed")
 	collapse := "routine-" + botID
 	if run.RoutineID != "" {
 		collapse += "-" + run.RoutineID

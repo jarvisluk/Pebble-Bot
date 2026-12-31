@@ -340,7 +340,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 	`, isRead: true},
 	lazyStmtCreateBotTask: {query: `
 		INSERT INTO bot_tasks(` + botTaskSelectCols + `)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, isRead: false},
 	lazyStmtGetBotTask: {query: `SELECT ` + botTaskSelectCols + ` FROM bot_tasks WHERE id = ?`, isRead: true},
 	lazyStmtUpdateBotTask: {query: `
@@ -367,8 +367,8 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		INSERT INTO deferred_wakeups (
 			id, target_kind, target_id, wait_targets_json, wait_mode,
 			fire_at, timeout_at, prompt, pass_summary, status, trigger_reason,
-			hop, created_by_bot_id, created_by_task_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			hop, created_by_bot_id, created_by_task_id, created_at, updated_at, origin_host
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, isRead: false},
 	lazyStmtGetWakeup: {query: `SELECT ` + deferredWakeupSelectCols + ` FROM deferred_wakeups WHERE id = ?`, isRead: true},
 	lazyStmtUpdateWakeup: {query: `
@@ -414,13 +414,13 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 	lazyStmtInsertRipplePost: {query: `
 		INSERT INTO ripple_posts(
 			ripple_id, bot_id, author_kind, author_id, author_alias,
-			mentions_json, kind, body, attachments_json, hop, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			mentions_json, kind, body, attachments_json, hop, created_at, origin_host, post_uid
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, isRead: false},
 	lazyStmtTouchRippleUpdatedAt: {query: `UPDATE ripples SET updated_at = ? WHERE id = ?`, isRead: false},
 	lazyStmtListRipplePostsAsc: {query: `
 		SELECT seq, ripple_id, bot_id, author_kind, author_id, author_alias,
-		       mentions_json, kind, body, attachments_json, hop, created_at
+		       mentions_json, kind, body, attachments_json, hop, created_at, origin_host, post_uid
 		FROM ripple_posts
 		WHERE ripple_id = ? AND seq > ?
 		ORDER BY seq ASC
@@ -428,7 +428,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 	`, isRead: true},
 	lazyStmtListRipplePostsDesc: {query: `
 		SELECT seq, ripple_id, bot_id, author_kind, author_id, author_alias,
-		       mentions_json, kind, body, attachments_json, hop, created_at
+		       mentions_json, kind, body, attachments_json, hop, created_at, origin_host, post_uid
 		FROM ripple_posts
 		WHERE ripple_id = ? AND seq > ?
 		ORDER BY seq DESC
@@ -437,7 +437,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 	lazyStmtCountRipplePosts: {query: `SELECT COUNT(*) FROM ripple_posts WHERE ripple_id = ?`, isRead: true},
 	lazyStmtLatestRipplePost: {query: `
 		SELECT seq, ripple_id, bot_id, author_kind, author_id, author_alias,
-		       mentions_json, kind, body, attachments_json, hop, created_at
+		       mentions_json, kind, body, attachments_json, hop, created_at, origin_host, post_uid
 		FROM ripple_posts
 		WHERE ripple_id = ?
 		ORDER BY seq DESC
@@ -599,7 +599,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		RETURNING recovery_count
 	`, isRead: false},
 	lazyStmtGetInFlightRunRecoveryCount: {query: `SELECT recovery_count FROM inflight_runs WHERE run_id = ?`, isRead: false},
-	lazyStmtCreateRipple:                {query: `INSERT INTO ripples(` + rippleSelectCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, isRead: false},
+	lazyStmtCreateRipple:                {query: `INSERT INTO ripples(` + rippleSelectCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, isRead: false},
 	lazyStmtListRipplesAll:              {query: `SELECT ` + rippleSelectCols + ` FROM ripples ORDER BY created_at DESC, rowid DESC LIMIT ?`, isRead: true},
 	lazyStmtListRipplesByBot:            {query: `SELECT ` + rippleSelectCols + ` FROM ripples WHERE bot_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`, isRead: true},
 	lazyStmtListRipplesByStatus:         {query: `SELECT ` + rippleSelectCols + ` FROM ripples WHERE status = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`, isRead: true},

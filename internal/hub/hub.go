@@ -578,6 +578,14 @@ type Hub struct {
 	meshPinnedArtifactsSyncCursor                                eventlog.HLC
 	meshPinnedArtifactsSyncLog                                   *eventlog.Log
 	meshPinnedArtifactsSyncInit                                  bool
+	meshLedgerSyncMu                                             sync.Mutex
+	meshLedgerSyncCursor                                         eventlog.HLC
+	meshLedgerSyncLog                                            *eventlog.Log
+	meshLedgerSyncInit                                           bool
+	meshWakeupClaimMu                                            sync.Mutex
+	peerOfflineMu                                                sync.Mutex
+	peerOfflineNotified                                          map[string]time.Time
+	wakeupRemoteGrace                                            time.Duration
 	presenceMu                                                   sync.Mutex
 	localPresences                                               map[string]presenceEntry
 	remotePresences                                              map[string]map[string]presenceEntry
@@ -1609,6 +1617,7 @@ func (h *Hub) broadcastInternalWithMode(evt Event, pushMode broadcastPushMode) {
 		sseSuffixBufPool.Put(pooledSuffix)
 	}
 	if pushMode != pushModeSkip {
+		h.publishLedgerFromLocalEvent(evt)
 		h.notifyLocalLiveEvent(evt)
 		if h.push != nil {
 			if pushMode == pushModeForceAlert && evt.Type == "message" {

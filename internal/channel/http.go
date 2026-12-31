@@ -157,6 +157,9 @@ type HTTPServer struct {
 	liveSyncDebounceOverride                            time.Duration
 	liveSyncHeartbeatOverride                           time.Duration
 	liveSyncReapOverride                                time.Duration
+	peerOfflineConfirmMu                                sync.Mutex
+	peerOfflineTimers                                   map[mesh.PeerID]*time.Timer
+	peerOfflineConfirmGraceOverride                     time.Duration
 	meshReplayMu                                        sync.Mutex
 	meshReplayLastGen                                   uint64
 	meshReplayLastRemoteGen                             uint64

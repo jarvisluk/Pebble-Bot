@@ -194,9 +194,15 @@ func TestRemoteLiveReconcileAndTaskOverlay(t *testing.T) {
 	if h.HasRemoteLiveStates() {
 		t.Fatalf("expected empty remote live states after empty reconcile")
 	}
+	// Remote task ledger records persist across live-state expiry/reconcile clear
+	// so surviving nodes never lose visibility or return 404, while ephemeral
+	// live streaming buffers are cleared.
 	list, err = h.ListTasks("alpha", state.TaskListFilter{Limit: 20})
-	if err != nil || len(list) != 0 {
-		t.Fatalf("expected 0 tasks after reconcile clear, got %+v (err=%v)", list, err)
+	if err != nil || len(list) != 1 || list[0].ID != "task-remote-1" {
+		t.Fatalf("expected persisted remote task after reconcile clear, got %+v (err=%v)", list, err)
+	}
+	if list[0].LiveText != "" {
+		t.Fatalf("expected ephemeral LiveText cleared after reconcile, got %q", list[0].LiveText)
 	}
 }
 

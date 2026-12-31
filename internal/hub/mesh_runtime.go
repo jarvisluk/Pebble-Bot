@@ -860,6 +860,9 @@ func (h *Hub) StartMesh() error {
 				if hasMeshPinnedArtifactEvents(stats) {
 					h.SyncMeshPinnedArtifactsFromStats(context.Background(), stats)
 				}
+				if hasMeshLedgerEvents(stats) {
+					h.SyncMeshLedgerFromStats(context.Background(), stats)
+				}
 				if needTrash {
 					h.SyncMeshBotTrashFromStats(context.Background(), stats)
 				}

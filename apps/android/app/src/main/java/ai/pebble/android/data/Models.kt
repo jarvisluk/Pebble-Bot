@@ -807,7 +807,7 @@ private fun stripTaskDisplayWrappers(raw: String): String {
     val isTerminal: Boolean
         get() = status == "completed" || status == "failed" || status == "cancelled"
     val isWaiting: Boolean
-        get() = status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "waiting_confirm" || status == "paused_quota"
+        get() = status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "waiting_confirm" || status == "paused_quota" || status == "paused_offline"
     val isStandingBy: Boolean
         get() = status == "waiting"
     val isActive: Boolean
