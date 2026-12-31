@@ -270,6 +270,7 @@ func fastFormatStamp(_ iso: String?) -> String { guard let iso, !iso.isEmpty els
 extension HubStore {
     private static let commandsCacheTTL: Duration = .seconds(15); private static let subresourceCoalesceTTL: Duration = .milliseconds(2500); private static let desktopTargetsCoalesceTTL: Duration = .seconds(2)
     func setActiveChat(_ botId: String?, owner: ObjectIdentifier, inSidebar: Bool = false) {
+        let prevVisible = effectiveVisibleActiveChatId
         derivedCache.activeChatOwners.removeAll { $0.owner == owner }
         if let botId, !botId.isEmpty {
             derivedCache.activeChatOwners.append((owner: owner, botId: botId, inSidebar: inSidebar))
@@ -281,11 +282,14 @@ extension HubStore {
         }
         activeChat = derivedCache.activeChatOwners.last?.botId
         refreshPresence()
+        handleVisibleActiveChatChanged(from: prevVisible, to: effectiveVisibleActiveChatId)
     }
     func clearActiveChat(ifMatching botId: String, owner: ObjectIdentifier) {
+        let prevVisible = effectiveVisibleActiveChatId
         derivedCache.activeChatOwners.removeAll { $0.owner == owner && $0.botId == botId }
         activeChat = derivedCache.activeChatOwners.last?.botId
         refreshPresence()
+        handleVisibleActiveChatChanged(from: prevVisible, to: effectiveVisibleActiveChatId)
     }
     func cachedCommands(for botId: String) -> [SlashCommandItem] { derivedCache.commandsByBot[botId]?.items ?? [] }
     func cachedCommandsFresh(for botId: String) -> [SlashCommandItem]? { guard let entry = derivedCache.commandsByBot[botId] else { return nil }; if entry.fetchedAt.duration(to: .now) < Self.commandsCacheTTL { return entry.items }; return nil }

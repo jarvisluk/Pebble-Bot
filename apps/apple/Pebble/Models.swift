@@ -271,6 +271,11 @@ struct ComposerPrediction: Codable, Hashable, Sendable {
     var epoch: UInt64? = nil
     var createdAt: String? = nil
 }
+struct ComposerPredictionTriggerResponse: Decodable, Equatable, Sendable {
+    var status: String? = nil
+    var reason: String? = nil
+    var prediction: ComposerPrediction? = nil
+}
 struct BotStatus: Codable, Identifiable, Hashable {
     var id: String; var name: String?; var tag: String?; var description: String?; var avatar: String?; var color: String?; var workspace: String?; var harness: String?; var model: String?; var modelOptions: [String: String]? = nil
     var subagentHarness: String? = nil; var subagentModel: String? = nil

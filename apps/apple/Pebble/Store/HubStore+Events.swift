@@ -762,6 +762,9 @@ extension HubStore {
             }
             pushIncoming(bid, m)
             _ = ComposerPredictionLogic.clearStaleOnMessage(m, in: &bots)
+            if m.role == "assistant", !isSyntheticLocalMessage(m), effectiveVisibleActiveChatId == bid {
+                scheduleComposerPredictionTrigger(for: bid, debounceMs: 0, resetHold: false)
+            }
         case let .messageUpdated(bid, m): updateIncoming(bid, m)
         case let .liveUsage(payload):
             guard let bid = payload.botId, !bid.isEmpty, let idx = botIndex(for: bid) else { break }
@@ -793,10 +796,20 @@ extension HubStore {
                 }
             }
         case let .composerPrediction(pred):
-            _ = ComposerPredictionLogic.applyEvent(pred, to: &bots, epochs: &composerPredEpochs)
+            let applied = ComposerPredictionLogic.applyEvent(pred, to: &bots, epochs: &composerPredEpochs)
+            let predBotId = pred.botId.trimmingCharacters(in: .whitespacesAndNewlines)
+            ComposerPredictionLogic.recordIncomingEvent(
+                pred,
+                applied: applied,
+                bot: bot(for: predBotId),
+                latestVisibleMessage: ComposerPredictionLogic.findLatestVisibleMessage(msgs[predBotId]),
+                tracker: &composerPredTriggerTracker
+            )
         case let .botStatus(st):
             flushPendingTurnChunks(for: st.id)
-            let prevQueued = bot(for: st.id)?.queuedItems
+            let prevBot = bot(for: st.id)
+            let prevQueued = prevBot?.queuedItems
+            let wasActiveTurn = (prevBot?.isBusy == true) || (prevBot?.isCompacting == true) || liveTurns[st.id] != nil
             upsertBot(st)
             applyBotReadStateFromStatus(st)
             if prevQueued != st.queuedItems || !(botOutbox[st.id] ?? []).isEmpty {
@@ -846,6 +859,9 @@ extension HubStore {
                                     if let finished = self.removeLiveTurn(bid) {
                                         let assistantId = durableAssistantIdForLiveTurn(messages: self.msgs[bid] ?? [], liveTurn: finished)
                                         self.finalizeRemovedLiveTurn(botId: bid, finished: finished, settledAssistantId: assistantId)
+                                        if self.effectiveVisibleActiveChatId == bid {
+                                            self.scheduleComposerPredictionTrigger(for: bid, debounceMs: 0, resetHold: false)
+                                        }
                                     }
                                 }
                             )
@@ -864,6 +880,13 @@ extension HubStore {
                 removeLiveTurn(st.id)
                 let assistantId = durableAssistantIdForLiveTurn(messages: msgs[st.id] ?? [], liveTurn: cur)
                 finalizeRemovedLiveTurn(botId: st.id, finished: cur, settledAssistantId: assistantId)
+            }
+            if wasActiveTurn,
+               !st.isBusy,
+               !st.isCompacting,
+               liveTurns[st.id] == nil,
+               effectiveVisibleActiveChatId == st.id {
+                scheduleComposerPredictionTrigger(for: st.id, debounceMs: 0, resetHold: false)
             }
             let latestPreview: String? = {
                 guard !st.isBusy, let m = last[st.id], m.role != "user" else { return nil }; let p = plainPreview(m.body)

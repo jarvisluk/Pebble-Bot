@@ -43,6 +43,11 @@ final class HubStore {
             }
             if isAppActive != oldValue {
                 refreshPresence()
+                if isAppActive {
+                    scheduleComposerPredictionTrigger(debounceMs: ComposerPredictionLogic.onDemandDebounceMs, resetHold: true)
+                } else {
+                    cancelPendingComposerPredictionTrigger()
+                }
             }
         }
     }
@@ -55,11 +60,22 @@ final class HubStore {
         didSet {
             if isMainWindowOpen != oldValue {
                 refreshPresence()
+                if isMainWindowOpen {
+                    scheduleComposerPredictionTrigger(debounceMs: ComposerPredictionLogic.onDemandDebounceMs, resetHold: true)
+                } else {
+                    cancelPendingComposerPredictionTrigger()
+                }
             }
         }
     }
     @ObservationIgnored var tools: [String: String] = [:]
     @ObservationIgnored var composerPredEpochs: [String: UInt64] = [:]
+    @ObservationIgnored var composerPredTriggerTracker = ComposerPredictionTriggerTracker()
+    @ObservationIgnored var composerPredDebounceTask: Task<Void, Never>? = nil
+    @ObservationIgnored var composerPredDebounceToken: UUID? = nil
+    @ObservationIgnored var composerPredHoldUntil: ContinuousClock.Instant? = nil
+    @ObservationIgnored var composerPredRequestTasks: [String: (UUID, Task<Void, Never>)] = [:]
+    @ObservationIgnored var composerLiveEmptyByBot: [String: Bool] = [:]
     var settings: SettingsData?
     var botListLayout: BotListLayoutState = BotListLayoutState.load()
     var botSortMode: BotSortMode = BotSortMode(rawValue: UserDefaults.standard.string(forKey: "bothub_bot_sort_mode") ?? "") ?? .recent {

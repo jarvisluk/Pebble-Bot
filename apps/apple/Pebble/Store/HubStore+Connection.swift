@@ -301,7 +301,7 @@ extension HubStore {
         )
         let keepConnectedDuringRace = silent && connState == .connected && !bots.isEmpty && targetScope == activeCacheScope
         connSeq += 1; let seq = connSeq; cancelAllMessageRetries(); stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; usingStandby = false
-        if targetScope != activeCacheScope { composerPredEpochs.removeAll(keepingCapacity: false); cancelAllPersistTasks(); resetInMemoryOutbox(); derivedCache.resetAll(); bots = []; msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; unread = [:]; routines = [:]; pinnedArtifacts = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; expandedBubbleIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; activeCacheScope = targetScope; if let targetScope { prehydrateCachedScope(targetScope) } }
+        if targetScope != activeCacheScope { composerPredEpochs.removeAll(keepingCapacity: false); resetComposerPredictionTriggerState(); cancelAllPersistTasks(); resetInMemoryOutbox(); derivedCache.resetAll(); bots = []; msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; unread = [:]; routines = [:]; pinnedArtifacts = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; expandedBubbleIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; activeCacheScope = targetScope; if let targetScope { prehydrateCachedScope(targetScope) } }
         var silentGraceTask: Task<Void, Never>? = nil
         if keepConnectedDuringRace {
             connError = ""
@@ -871,6 +871,9 @@ extension HubStore {
                     messageEtags[activeBot] = etag
                 }
                 if messageSyncSeq[activeBot] == nil { messageSyncSeq[activeBot] = 1 }
+                if effectiveVisibleActiveChatId == activeBot {
+                    scheduleComposerPredictionTrigger(for: activeBot, debounceMs: 0, resetHold: false)
+                }
                 return true
             } else if let activeMsgs = boot.activeMessages {
                 let pendingIds = acceptedPendingIds(for: activeBot)
@@ -913,6 +916,9 @@ extension HubStore {
                 }
                 messageSyncSeq[activeBot] = (messageSyncSeq[activeBot] ?? 0) + 1
                 persistBotCacheImmediate(botId: activeBot, messages: merged, etag: effectiveEtag)
+                if effectiveVisibleActiveChatId == activeBot {
+                    scheduleComposerPredictionTrigger(for: activeBot, debounceMs: 0, resetHold: false)
+                }
                 return true
             }
         }
@@ -1263,7 +1269,7 @@ extension HubStore {
     }
     func disconnectManagedEndpoint() {
         stopPresenceHeartbeat(sendIdleIfFocused: true); resetAllTelegramP0State()
-        connSeq += 1; sseGen += 1; composerPredEpochs.removeAll(keepingCapacity: false); cancelAllMessageRetries(); cancelAllPersistTasks(); resetInMemoryOutbox(); derivedCache.resetAll(); activeCacheScope = nil; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; bootstrapEtag = ""; projectsEtag = ""; stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; managedIsRemote = false; baseURL = ""; authToken = ""; PushManager.shared.configureConnection(base: "", token: ""); LiveActivityManager.shared.endAll(); bots = []; msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; unread = [:]; resetModelsCache(); routines = [:]; pinnedArtifacts = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; rippleFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; expandedBubbleIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; takeovers = []; questions = []; secrets = []; approvals = []
+        connSeq += 1; sseGen += 1; composerPredEpochs.removeAll(keepingCapacity: false); resetComposerPredictionTriggerState(); cancelAllMessageRetries(); cancelAllPersistTasks(); resetInMemoryOutbox(); derivedCache.resetAll(); activeCacheScope = nil; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; bootstrapEtag = ""; projectsEtag = ""; stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; managedIsRemote = false; baseURL = ""; authToken = ""; PushManager.shared.configureConnection(base: "", token: ""); LiveActivityManager.shared.endAll(); bots = []; msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; unread = [:]; resetModelsCache(); routines = [:]; pinnedArtifacts = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; rippleFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; expandedBubbleIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; takeovers = []; questions = []; secrets = []; approvals = []
         syncAppBadge(force: true); cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; pendingPinnedSync = nil; pinnedSyncTask?.cancel(); pinnedSyncTask = nil; settings = nil; meshStatus = nil; clusterStatus = nil; serverInfo = nil; clusterActiveHostId = ""; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0; updateStatus = nil; updateChecking = false; localEmbedStatus = nil; managedStatusText = ""; connState = .idle; connError = ""
     }
     func reconnect(silent: Bool = false) async {

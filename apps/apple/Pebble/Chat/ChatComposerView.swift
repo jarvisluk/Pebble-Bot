@@ -232,6 +232,7 @@ struct ChatComposerView: View {
         .modifier(ComposerLifecycleModifier(
             resolvedDraftKey: resolvedDraftKey,
             input: input,
+            composerEmptyForPrediction: reportsLiveComposerEmptiness ? isComposerEmptyForPrediction : nil,
             replyTo: replyTo,
             activePendingForward: activePendingForward,
             openSettingsTrigger: openSettingsTrigger,
@@ -239,6 +240,7 @@ struct ChatComposerView: View {
             showStop: showStop,
             onHydrateDraft: { hydrateDraftForCurrentKey() },
             onInputChanged: { handleInputChanged($0) },
+            onComposerEmptyChanged: { handleComposerEmptyChanged($0) },
             onExternalDraftChanged: { handleExternalDraftChanged() },
             onFocusRequested: { focusRequestSeq += 1 },
             onOpenSettingsTriggered: {
@@ -328,6 +330,9 @@ struct ChatComposerView: View {
             hub.setChatDraft(input, for: hydratedDraftKey)
             let prevSession = hub.composerSession(for: hydratedDraftKey)
             hub.setChatDraftAttachments(prevSession.pendingAttachments, for: hydratedDraftKey)
+            if reportsLiveComposerEmptiness, hydratedDraftKey.hasPrefix("bot:") {
+                hub.clearComposerLiveInputState(for: String(hydratedDraftKey.dropFirst(4)))
+            }
         }
         let key = resolvedDraftKey
         hydratedDraftKey = ""
@@ -340,6 +345,9 @@ struct ChatComposerView: View {
         }
         hydratedDraftKey = key
         reconcileRestoredPendingAttachments()
+        if reportsLiveComposerEmptiness {
+            hub.setComposerLiveInputEmpty(isComposerEmptyForPrediction, for: botId)
+        }
         if !mentions.isEmpty { mentions = [] }
         if acDismissed { acDismissed = false }
         if supportsPendingForward && hub.chatDraftPendingForward(for: key) != nil { focusRequestSeq += 1 }
@@ -416,7 +424,20 @@ struct ChatComposerView: View {
             hub.setChatDraft(input, for: resolvedDraftKey)
             hub.setChatDraftAttachments(pendingAttachments, for: resolvedDraftKey)
         }
+        if reportsLiveComposerEmptiness {
+            hub.clearComposerLiveInputState(for: botId)
+        }
         voiceHoldActive = false
+    }
+    private var reportsLiveComposerEmptiness: Bool {
+        onCustomSend == nil && onCustomSendAttachments == nil && runtimeOverride == nil
+    }
+    private var isComposerEmptyForPrediction: Bool {
+        input.isEmpty && pendingAttachments.isEmpty && pendingForward == nil && !voiceController.isBusy
+    }
+    private func handleComposerEmptyChanged(_ isEmpty: Bool) {
+        guard reportsLiveComposerEmptiness, hydratedDraftKey == resolvedDraftKey else { return }
+        hub.setComposerLiveInputEmpty(isEmpty, for: botId)
     }
     private func openStagedImageGallery(selectedId: String) {
         let fallback = hub.t("imageAltFallback")
@@ -1235,6 +1256,7 @@ private struct ComposerLifecycleModifier: ViewModifier {
     @Environment(HubStore.self) private var hub
     let resolvedDraftKey: String
     let input: String
+    let composerEmptyForPrediction: Bool?
     let replyTo: MessageReplyTo?
     let activePendingForward: PendingForward?
     let openSettingsTrigger: Int
@@ -1242,6 +1264,7 @@ private struct ComposerLifecycleModifier: ViewModifier {
     let showStop: Bool
     let onHydrateDraft: @MainActor () -> Void
     let onInputChanged: (String) -> Void
+    let onComposerEmptyChanged: (Bool) -> Void
     let onExternalDraftChanged: () -> Void
     let onFocusRequested: () -> Void
     let onOpenSettingsTriggered: () -> Void
@@ -1257,6 +1280,9 @@ private struct ComposerLifecycleModifier: ViewModifier {
             }
             .onChange(of: input) { _, next in
                 onInputChanged(next)
+            }
+            .onChange(of: composerEmptyForPrediction, initial: true) { _, next in
+                if let next { onComposerEmptyChanged(next) }
             }
             .onChange(of: hub.draftChannel(resolvedDraftKey).externalRevision) { _, _ in
                 onExternalDraftChanged()
