@@ -2613,4 +2613,226 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         dispatchLeftClick(in: window, atWindowPoint: botBubbleLeftPt)
         XCTAssertEqual(tracker.selectedIds, Set([userMsg.id]), "Clicking bot bubble text must deselect bot message while preserving user selection")
     }
+
+    func testLiveTurnReconcileClearsStaleBusyOnDurableReply() {
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let staleTurn = LiveTurn(
+            turnId: "turn_reconcile_1",
+            sessionId: "ses_r1",
+            turn: 2,
+            afterMessageId: "u_r2",
+            text: "Streaming answer...",
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: "Streaming answer..."
+        )
+        let staleBusyBot = BotStatus(id: "alpha", name: "Alpha", busy: true, liveTurn: staleTurn)
+        hub.bots = [staleBusyBot]
+        hub.activeChat = "alpha"
+        hub.msgs["alpha"] = [ChatMessage(id: "u_r2", botId: "alpha", sessionId: "ses_r1", turn: 2, role: "user", text: "hi")]
+        hub.setLiveTurn("alpha", staleTurn)
+        hub.setBotTool("alpha", "read_file")
+
+        // Path 1: applyBootstrapSecondary receives durable assistant reply while bot.isBusy is still true.
+        let durableReply = ChatMessage(
+            id: "a_r2",
+            botId: "alpha",
+            sessionId: "ses_r1",
+            turn: 2,
+            role: "assistant",
+            text: "Final persisted answer",
+            durationMs: 1100
+        )
+        let boot = BootstrapResp(
+            bots: [staleBusyBot],
+            activeBotId: "alpha",
+            activeMessages: [
+                ChatMessage(id: "u_r2", botId: "alpha", sessionId: "ses_r1", turn: 2, role: "user", text: "hi"),
+                durableReply
+            ]
+        )
+        let handled = hub.applyBootstrapSecondary(boot, bots: [staleBusyBot], validIds: Set(["alpha"]), seq: hub.connSeq)
+        XCTAssertTrue(handled, "applyBootstrapSecondary should handle active bot messages")
+        XCTAssertNil(hub.liveTurns["alpha"], "applyBootstrapSecondary must clear liveTurn when durable reply exists even if bot.isBusy was true")
+        XCTAssertFalse(hub.bots[0].isBusy, "applyBootstrapSecondary must converge stale busy=true to false")
+        XCTAssertNil(hub.bots[0].liveTurn, "applyBootstrapSecondary must clear stale BotStatus.liveTurn")
+        XCTAssertNil(hub.tools["alpha"], "applyBootstrapSecondary must clear stale tool indicator")
+
+        // Path 2: direct loadMessages reconciliation helper must not be blocked by stale bot.isBusy == true.
+        let staleTurn2 = LiveTurn(
+            turnId: "turn_reconcile_2",
+            sessionId: "ses_r1",
+            turn: 3,
+            afterMessageId: "u_r3",
+            text: "Partial",
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: "Partial"
+        )
+        hub.bots = [BotStatus(id: "alpha", name: "Alpha", busy: true, liveTurn: staleTurn2)]
+        hub.setLiveTurn("alpha", staleTurn2)
+        let mergedMsgs = [
+            ChatMessage(id: "u_r3", botId: "alpha", sessionId: "ses_r1", turn: 3, role: "user", text: "next"),
+            ChatMessage(id: "a_r3", botId: "alpha", sessionId: "ses_r1", turn: 3, role: "assistant", text: "Persisted next")
+        ]
+        hub.reconcileLiveTurnWithDurableMessages(botId: "alpha", messages: mergedMsgs)
+        XCTAssertNil(hub.liveTurns["alpha"], "reconcileLiveTurnWithDurableMessages must clear liveTurn regardless of stale bot.isBusy")
+        XCTAssertFalse(hub.bots[0].isBusy, "reconcileLiveTurnWithDurableMessages must converge stale busy=true to false")
+    }
+
+    func testAntiReviveGateIgnoresStaleTurnEventsAndTerminalMessageConvergesBusy() {
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let turn2 = LiveTurn(
+            turnId: "turn_gate_2",
+            sessionId: "ses_g",
+            turn: 2,
+            afterMessageId: "u_g2",
+            text: "Working",
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: "Working"
+        )
+        hub.bots = [BotStatus(id: "alpha", name: "Alpha", busy: true, liveTurn: turn2)]
+        hub.msgs["alpha"] = [ChatMessage(id: "u_g2", botId: "alpha", sessionId: "ses_g", turn: 2, role: "user", text: "run")]
+        hub.setLiveTurn("alpha", turn2)
+
+        // Terminal assistant SSE arrives before bot_status(busy=false) -> must clear liveTurn AND converge busy=false.
+        let finalReply = ChatMessage(
+            id: "a_g2",
+            botId: "alpha",
+            sessionId: "ses_g",
+            turn: 2,
+            role: "assistant",
+            text: "Done",
+            durationMs: 950
+        )
+        hub.handleEvent(.message(botId: "alpha", message: finalReply))
+        XCTAssertNil(hub.liveTurns["alpha"], "terminal assistant message must clear liveTurn")
+        XCTAssertFalse(hub.bots[0].isBusy, "terminal assistant message must converge stale busy=true to false")
+
+        // Stale replay events for turn 2 must NOT resurrect liveTurn or busy=true.
+        hub.handleEvent(.turnChunk(
+            SSETurnChunkPayload(botId: "alpha", chunk: "late replay", segmentSeq: 1, interimKind: "prose", turnId: "turn_gate_2", afterMessageId: "u_g2", sessionId: "ses_g", turn: 2),
+            rawSegmentsData: nil
+        ))
+        hub.flushAllPendingTurnChunks()
+        XCTAssertNil(hub.liveTurns["alpha"], "stale turn_chunk for finished turn must be ignored")
+
+        hub.handleEvent(.toolUse(
+            SSEToolUsePayload(botId: "alpha", tool: "bash", seq: 1, turnId: "turn_gate_2", sessionId: "ses_g", turn: 2, afterMessageId: "u_g2")
+        ))
+        XCTAssertNil(hub.liveTurns["alpha"], "stale tool_use for finished turn must be ignored")
+        XCTAssertNil(hub.tools["alpha"], "stale tool_use must not set active tool")
+
+        hub.handleEvent(.botStatus(BotStatus(id: "alpha", name: "Alpha", busy: true, liveTurn: turn2)))
+        XCTAssertNil(hub.liveTurns["alpha"], "stale bot_status(busy=true) for finished turn must not resurrect liveTurn")
+        XCTAssertFalse(hub.bots[0].isBusy, "stale bot_status(busy=true) for finished turn must not resurrect busy=true")
+
+        // syncLiveTurns on bootstrap/refresh must also refuse to resurrect a finished turn.
+        hub.bots = [BotStatus(id: "alpha", name: "Alpha", busy: true, liveTurn: turn2)]
+        hub.syncLiveTurns(from: hub.bots)
+        XCTAssertNil(hub.liveTurns["alpha"], "syncLiveTurns must not resurrect turn with terminal assistant reply")
+        XCTAssertFalse(hub.bots[0].isBusy, "syncLiveTurns must converge stale busy=true when terminal reply is present")
+
+        // A genuinely new turn (turn 3) must NOT be blocked by turn 2's terminal reply.
+        hub.msgs["alpha"]?.append(ChatMessage(id: "u_g3", botId: "alpha", sessionId: "ses_g", turn: 3, role: "user", text: "turn 3"))
+        hub.handleEvent(.turnChunk(
+            SSETurnChunkPayload(botId: "alpha", chunk: "Turn 3 live", segmentSeq: 1, interimKind: "prose", turnId: "turn_gate_3", afterMessageId: "u_g3", sessionId: "ses_g", turn: 3),
+            rawSegmentsData: nil
+        ))
+        hub.flushAllPendingTurnChunks()
+        XCTAssertEqual(hub.liveTurns["alpha"]?.turnId, "turn_gate_3", "new turn 3 must not be blocked by turn 2 terminal reply")
+        XCTAssertEqual(hub.liveTurns["alpha"]?.text, "Turn 3 live")
+
+        // Mid-turn non-terminal assistant message (no duration/cost/context/tools) must NOT block subsequent chunks in turn 3.
+        let midTurnMsg = ChatMessage(id: "a_g3_mid", botId: "alpha", sessionId: "ses_g", turn: 3, role: "assistant", text: "Progress update")
+        hub.handleEvent(.message(botId: "alpha", message: midTurnMsg))
+        hub.handleEvent(.turnChunk(
+            SSETurnChunkPayload(botId: "alpha", chunk: " continues", segmentSeq: 1, interimKind: "prose", turnId: "turn_gate_3", afterMessageId: "u_g3", sessionId: "ses_g", turn: 3),
+            rawSegmentsData: nil
+        ))
+        hub.flushAllPendingTurnChunks()
+        XCTAssertEqual(hub.liveTurns["alpha"]?.text, "Turn 3 live continues", "mid-turn non-terminal assistant message must not block turn chunks")
+    }
+
+    func testUTF16OffsetIdempotentChunkMergeWithCJKAndEmoji() {
+        // Direct UTF-16 offset helper checks with CJK + 4-byte emoji surrogate pairs.
+        // "\u{4F60}\u{597D}\u{1F600}\u{4E16}\u{754C}" has UTF-16 length: 1 + 1 + 2 + 1 + 1 = 6.
+        let baseCJK = "\u{4F60}\u{597D}\u{1F600}\u{4E16}\u{754C}"
+        XCTAssertEqual(baseCJK.utf16.count, 6)
+
+        // Exact duplicate chunk -> no-op.
+        let dup = mergeStreamChunkByUTF16Offset(existing: baseCJK, currentOffset: 6, chunk: "\u{1F600}\u{4E16}\u{754C}", chunkOffset: 2, maxChars: 64 * 1024)
+        XCTAssertEqual(dup.text, baseCJK)
+        XCTAssertEqual(dup.nextOffset, 6)
+        XCTAssertEqual(dup.appended, "")
+
+        // Partial overlap across emoji boundary -> appends ONLY uncovered suffix "\u{548C}\u{5E73}".
+        let partial = mergeStreamChunkByUTF16Offset(existing: baseCJK, currentOffset: 6, chunk: "\u{1F600}\u{4E16}\u{754C}\u{548C}\u{5E73}", chunkOffset: 2, maxChars: 64 * 1024)
+        XCTAssertEqual(partial.text, baseCJK + "\u{548C}\u{5E73}")
+        XCTAssertEqual(partial.nextOffset, 8)
+        XCTAssertEqual(partial.appended, "\u{548C}\u{5E73}")
+
+        // Surrogate-pair mid-cut safety: must never crash if malformed offset lands on trailing surrogate.
+        let safeCut = utf16Suffix(of: "A\u{1F600}B", droppingUTF16Prefix: 2)
+        XCTAssertEqual(safeCut, "B")
+
+        // Legacy server (chunkOffset == nil) appends unconditionally for backward compatibility.
+        let legacy = mergeStreamChunkByUTF16Offset(existing: "Hi", currentOffset: nil, chunk: " there", chunkOffset: nil, maxChars: 64 * 1024)
+        XCTAssertEqual(legacy.text, "Hi there")
+        XCTAssertNil(legacy.nextOffset)
+
+        // Full HubStore snapshot + replayed/overlapping turn_chunk end-to-end idempotency.
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let snapshot = LiveTurn(
+            turnId: "turn_utf16_1",
+            sessionId: "ses_u16",
+            turn: 1,
+            text: baseCJK,
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: baseCJK,
+            textOffset: 6,
+            interimOffset: 6
+        )
+        hub.mergeLiveTurn("alpha", incoming: snapshot)
+
+        // Replayed duplicate chunk (offset 0, len 4) -> must NOT duplicate prefix.
+        hub.handleEvent(.turnChunk(
+            SSETurnChunkPayload(botId: "alpha", chunk: "\u{4F60}\u{597D}\u{1F600}", segmentSeq: 1, interimKind: "prose", turnId: "turn_utf16_1", sessionId: "ses_u16", turn: 1, textOffset: 0, interimOffset: 0),
+            rawSegmentsData: nil
+        ))
+        // Partially overlapping chunk (offset 2, covers "\u{1F600}\u{4E16}\u{754C}" + new "\u{548C}\u{5E73}") -> must append only "\u{548C}\u{5E73}".
+        hub.handleEvent(.turnChunk(
+            SSETurnChunkPayload(botId: "alpha", chunk: "\u{1F600}\u{4E16}\u{754C}\u{548C}\u{5E73}", segmentSeq: 1, interimKind: "prose", turnId: "turn_utf16_1", sessionId: "ses_u16", turn: 1, textOffset: 2, interimOffset: 2),
+            rawSegmentsData: nil
+        ))
+        // Contiguous next chunk (offset 8) -> appends cleanly.
+        hub.handleEvent(.turnChunk(
+            SSETurnChunkPayload(botId: "alpha", chunk: "!", segmentSeq: 1, interimKind: "prose", turnId: "turn_utf16_1", sessionId: "ses_u16", turn: 1, textOffset: 8, interimOffset: 8),
+            rawSegmentsData: nil
+        ))
+        hub.flushAllPendingTurnChunks()
+
+        XCTAssertEqual(hub.liveTurns["alpha"]?.text, baseCJK + "\u{548C}\u{5E73}!", "UTF-16 offset merge must eliminate duplicate/partial replay concatenation in text")
+        XCTAssertEqual(hub.liveTurns["alpha"]?.interimText, baseCJK + "\u{548C}\u{5E73}!", "UTF-16 offset merge must eliminate duplicate/partial replay in interimText")
+        XCTAssertEqual(hub.liveTurns["alpha"]?.textOffset, 9)
+        XCTAssertEqual(hub.liveTurns["alpha"]?.interimOffset, 9)
+
+        // Segment 2 starts fresh interimOffset while textOffset continues monotonically.
+        hub.handleEvent(.turnChunk(
+            SSETurnChunkPayload(botId: "alpha", chunk: "\nSeg2", segmentSeq: 2, interimKind: "prose", interimText: "Seg2", turnId: "turn_utf16_1", sessionId: "ses_u16", turn: 1, textOffset: 9, interimOffset: 0),
+            rawSegmentsData: nil
+        ))
+        hub.handleEvent(.turnChunk(
+            SSETurnChunkPayload(botId: "alpha", chunk: " ok", segmentSeq: 2, interimKind: "prose", turnId: "turn_utf16_1", sessionId: "ses_u16", turn: 1, textOffset: 14, interimOffset: 4),
+            rawSegmentsData: nil
+        ))
+        hub.flushAllPendingTurnChunks()
+
+        XCTAssertEqual(hub.liveTurns["alpha"]?.text, baseCJK + "\u{548C}\u{5E73}!\nSeg2 ok")
+        XCTAssertEqual(hub.liveTurns["alpha"]?.interimText, "Seg2 ok")
+        XCTAssertEqual(hub.liveTurns["alpha"]?.textOffset, 17)
+        XCTAssertEqual(hub.liveTurns["alpha"]?.interimOffset, 7)
+    }
 }

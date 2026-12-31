@@ -2,13 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   applyToolUseEvent,
+  applyTurnChunkBatch,
   applyTurnChunkEvent,
+  applyTurnChunkState,
   applyTurnPlanEvent,
   applyTurnSteeredEvent,
   buildLinearTimeline,
   clearLiveTurn,
   hydrateLiveTurnsFromBots,
   isStaleLiveTurnEvent,
+  MAX_LIVE_TEXT_CHARS,
+  mergeChunkByOffset,
   mergeLiveTurnFromStatus,
   parseTurnSteerEpoch,
   visibleLiveTimelineItems,
@@ -583,4 +587,191 @@ test('turn_steered transitions anchor smoothly and rejects stale pre-steer epoch
     turnId: 's1:2:9999:s9',
   });
   assert.equal(untouched, map);
+});
+
+test('mergeChunkByOffset and applyTurnChunkState merge UTF-16 offsets idempotently across CJK and emoji boundaries', () => {
+  // Exact duplicate replay is a no-op
+  let state = applyTurnChunkState(undefined, {
+    turnId: 't-off-1',
+    sessionId: 's1',
+    turn: 1,
+    chunk: '你好',
+    textOffset: 0,
+    segmentSeq: 1,
+    interimKind: 'prose',
+    interimOffset: 0,
+    startedAt: 1000,
+  });
+  assert.equal(state?.text, '你好');
+  assert.equal(state?.textOffset, 2);
+  assert.equal(state?.interimText, '你好');
+  assert.equal(state?.interimOffset, 2);
+
+  const dup = applyTurnChunkState(state, {
+    turnId: 't-off-1',
+    sessionId: 's1',
+    turn: 1,
+    chunk: '你好',
+    textOffset: 0,
+    segmentSeq: 1,
+    interimKind: 'prose',
+    interimOffset: 0,
+  });
+  assert.equal(dup, state);
+
+  // Partial overlap after bootstrap snapshot containing 2-code-unit emoji '😀'
+  // '你好😀' has UTF-16 length 4 ('你':1, '好':1, '😀':2).
+  let map = mergeLiveTurnFromStatus({}, BOT, {
+    turnId: 't-off-2',
+    sessionId: 's1',
+    turn: 2,
+    startedAt: 2000,
+    text: '你好😀',
+    textOffset: 4,
+    segmentSeq: 1,
+    interimKind: 'prose',
+    interimText: '你好😀',
+    interimOffset: 4,
+  });
+  // Replay chunk starting at offset 2: '😀世界🚀' (UTF-16 len = 2 + 2 + 2 = 6)
+  map = applyTurnChunkEvent(map, BOT, {
+    turnId: 't-off-2',
+    sessionId: 's1',
+    turn: 2,
+    chunk: '😀世界🚀',
+    textOffset: 2,
+    segmentSeq: 1,
+    interimKind: 'prose',
+    interimOffset: 2,
+  });
+  assert.equal(map[BOT].text, '你好😀世界🚀');
+  assert.equal(map[BOT].textOffset, 8);
+  assert.equal(map[BOT].interimText, '你好😀世界🚀');
+  assert.equal(map[BOT].interimOffset, 8);
+
+  // Replaying the same overlapping chunk again is completely ignored
+  const afterDup = applyTurnChunkEvent(map, BOT, {
+    turnId: 't-off-2',
+    sessionId: 's1',
+    turn: 2,
+    chunk: '😀世界🚀',
+    textOffset: 2,
+    segmentSeq: 1,
+    interimKind: 'prose',
+    interimOffset: 2,
+  });
+  assert.equal(afterDup, map);
+
+  // Multi-segment turn: textOffset is cumulative, interimOffset resets per segmentSeq
+  let segMap = mergeLiveTurnFromStatus({}, BOT, {
+    turnId: 't-off-3',
+    sessionId: 's1',
+    turn: 3,
+    startedAt: 3000,
+    text: 'First.\nSecond ',
+    textOffset: 14,
+    segmentSeq: 2,
+    interimKind: 'prose',
+    interimText: 'Second ',
+    interimOffset: 7,
+    segments: [{ seq: 1, kind: 'prose', text: 'First.', createdAt: 3001, order: 1 }],
+  });
+  segMap = applyTurnChunkEvent(segMap, BOT, {
+    turnId: 't-off-3',
+    sessionId: 's1',
+    turn: 3,
+    chunk: 'cond part!',
+    textOffset: 9,
+    segmentSeq: 2,
+    interimKind: 'prose',
+    interimOffset: 2,
+  });
+  assert.equal(segMap[BOT].text, 'First.\nSecond part!');
+  assert.equal(segMap[BOT].textOffset, 19);
+  assert.equal(segMap[BOT].interimText, 'Second part!');
+  assert.equal(segMap[BOT].interimOffset, 12);
+
+  // Legacy server without offsets still appends normally
+  const legacy = mergeChunkByOffset('Hello ', undefined, 'world', undefined);
+  assert.equal(legacy.text, 'Hello world');
+  assert.equal(legacy.offset, undefined);
+});
+
+test('applyTurnChunkBatch deduplicates overlapping/duplicate offset chunks within the same batch and preserves contiguous coalescing', () => {
+  const initial = mergeLiveTurnFromStatus({}, BOT, {
+    turnId: 't-batch-off',
+    sessionId: 's1',
+    turn: 1,
+    startedAt: 1000,
+    text: 'Hello ',
+    textOffset: 6,
+    segmentSeq: 1,
+    interimKind: 'prose',
+    interimText: 'Hello ',
+    interimOffset: 6,
+  });
+  const afterBatch = applyTurnChunkBatch(initial, BOT, [
+    // Duplicate replay
+    { turnId: 't-batch-off', chunk: 'Hello ', textOffset: 0, segmentSeq: 1, interimKind: 'prose', interimOffset: 0 },
+    // Partial overlap
+    { turnId: 't-batch-off', chunk: 'lo wo', textOffset: 3, segmentSeq: 1, interimKind: 'prose', interimOffset: 3 },
+    // Contiguous chunks that can safely coalesce
+    { turnId: 't-batch-off', chunk: 'rl', textOffset: 8, segmentSeq: 1, interimKind: 'prose', interimOffset: 8 },
+    { turnId: 't-batch-off', chunk: 'd!', textOffset: 10, segmentSeq: 1, interimKind: 'prose', interimOffset: 10 },
+  ]);
+  assert.equal(afterBatch[BOT].text, 'Hello world!');
+  assert.equal(afterBatch[BOT].textOffset, 12);
+  assert.equal(afterBatch[BOT].interimText, 'Hello world!');
+  assert.equal(afterBatch[BOT].interimOffset, 12);
+});
+
+test('sliding-window >64KB textOffset deduplicates replays and prevents stale status regressions', () => {
+  const tail = 'X'.repeat(MAX_LIVE_TEXT_CHARS);
+  let map = mergeLiveTurnFromStatus({}, BOT, {
+    turnId: 't-big-off',
+    sessionId: 's1',
+    turn: 1,
+    startedAt: 1000,
+    text: tail,
+    textOffset: 70000,
+    segmentSeq: 1,
+    interimKind: 'prose',
+    interimText: tail,
+    interimOffset: 70000,
+  });
+  // Replay ending at 70000 is ignored
+  const replay = applyTurnChunkEvent(map, BOT, {
+    turnId: 't-big-off',
+    chunk: 'XXX',
+    textOffset: 69997,
+    segmentSeq: 1,
+    interimKind: 'prose',
+    interimOffset: 69997,
+  });
+  assert.equal(replay, map);
+  // New chunk at 70000 advances offset to 70004
+  map = applyTurnChunkEvent(map, BOT, {
+    turnId: 't-big-off',
+    chunk: 'NEW!',
+    textOffset: 70000,
+    segmentSeq: 1,
+    interimKind: 'prose',
+    interimOffset: 70000,
+  });
+  assert.equal(map[BOT].text.endsWith('NEW!'), true);
+  assert.equal(map[BOT].textOffset, 70004);
+  // Older status snapshot with textOffset 70000 must not overwrite newer 70004 tail
+  const staleStatus = mergeLiveTurnFromStatus(map, BOT, {
+    turnId: 't-big-off',
+    sessionId: 's1',
+    turn: 1,
+    text: tail,
+    textOffset: 70000,
+    segmentSeq: 1,
+    interimKind: 'prose',
+    interimText: tail,
+    interimOffset: 70000,
+  });
+  assert.equal(staleStatus[BOT].text.endsWith('NEW!'), true);
+  assert.equal(staleStatus[BOT].textOffset, 70004);
 });

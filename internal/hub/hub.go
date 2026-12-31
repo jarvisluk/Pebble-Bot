@@ -388,6 +388,7 @@ type Hub struct {
 	workloadLeases                                               map[string]WorkloadLease
 	remoteLiveMu                                                 sync.RWMutex
 	remoteLiveBots                                               map[string]*remoteLiveBotEntry
+	remoteLiveSettled                                            map[string]remoteLiveSettledMark
 	remoteLiveBotCount                                           atomic.Int32
 	remoteLiveTasks                                              map[string]*remoteLiveTaskEntry
 	remoteLiveSecrets                                            remotePendingStore[PendingSecretRequest]

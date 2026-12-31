@@ -78,13 +78,22 @@ enum LiveTimelineTests {
         }
 
         let chunkJSON = Data(#"""
-        {"seq": 11, "payload": {"botId": "b1", "turnId": "t-100", "chunk": "hi", "segmentSeq": 3, "interimKind": "prose", "interimText": "hi", "interimOrder": 9}}
+        {"seq": 11, "payload": {"botId": "b1", "turnId": "t-100", "chunk": "hi", "segmentSeq": 3, "interimKind": "prose", "interimText": "hi", "interimOrder": 9, "textOffset": 42, "interimOffset": 7}}
         """#.utf8)
         if case let .turnChunk(payload, _) = SSEEventDecoder.decode(event: "turn_chunk", rawData: chunkJSON, decoder: dec)?.event {
             expectEqual(payload.interimOrder, 9, "decodes SSETurnChunkPayload.interimOrder")
+            expectEqual(payload.textOffset, 42, "decodes SSETurnChunkPayload.textOffset via fastDecodeTurnChunk")
+            expectEqual(payload.interimOffset, 7, "decodes SSETurnChunkPayload.interimOffset via fastDecodeTurnChunk")
         } else {
             expect(false, "expected turnChunk event")
         }
+
+        let liveWithOffsetsJSON = Data(#"""
+        {"turnId": "t-off", "text": "hello", "textOffset": 5, "interimText": "hello", "interimOffset": 5}
+        """#.utf8)
+        let liveWithOffsets = try? dec.decode(LiveTurn.self, from: liveWithOffsetsJSON)
+        expectEqual(liveWithOffsets?.textOffset, 5, "decodes LiveTurn.textOffset")
+        expectEqual(liveWithOffsets?.interimOffset, 5, "decodes LiveTurn.interimOffset")
 
         let legacyJSON = Data(#"""
         {"turnId": "t-legacy", "steps": [{"seq": 1, "tool": "bash"}], "segments": [{"seq": 1, "kind": "thought", "text": "old"}]}
@@ -92,6 +101,8 @@ enum LiveTimelineTests {
         let legacy = try? dec.decode(LiveTurn.self, from: legacyJSON)
         expect(legacy != nil, "decodes legacy LiveTurn without order/interimOrder")
         expectEqual(legacy?.interimOrder, nil, "legacy interimOrder is nil")
+        expectEqual(legacy?.textOffset, nil, "legacy textOffset is nil")
+        expectEqual(legacy?.interimOffset, nil, "legacy interimOffset is nil")
         expectEqual(legacy?.steps?.first?.order, nil, "legacy step order is nil")
         expectEqual(legacy?.segments?.first?.order, nil, "legacy segment order is nil")
     }
