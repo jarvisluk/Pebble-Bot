@@ -47,11 +47,15 @@ enum StageStateOps {
         let rawOriginHostId = payload?["originHostId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let isLocalTarget = rawTarget.isEmpty || rawTarget.caseInsensitiveCompare("local") == .orderedSame
         if !isLocalTarget {
-            if rawTarget.lowercased().hasPrefix("local:virtual:"), !rawOriginHostId.isEmpty, rawOriginHostId.caseInsensitiveCompare("local") != .orderedSame {
+            let lowerTarget = rawTarget.lowercased()
+            let isLocalVirtual = lowerTarget.hasPrefix("local:virtual:") || lowerTarget.hasPrefix("virtual:")
+            if isLocalVirtual, !rawOriginHostId.isEmpty, rawOriginHostId.caseInsensitiveCompare("local") != .orderedSame {
                 let normOrigin = canonicalTakeoverTargetKey(rawOriginHostId)
                 let normSelf = canonicalTakeoverTargetKey(selfHostId)
                 if normSelf.isEmpty || normOrigin != normSelf {
-                    let suffix = String(rawTarget.dropFirst("local".count))
+                    let suffix = lowerTarget.hasPrefix("local:virtual:")
+                        ? String(rawTarget.dropFirst("local".count))
+                        : ":\(rawTarget)"
                     return "host:\(normOrigin)\(suffix)"
                 }
             }

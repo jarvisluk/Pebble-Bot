@@ -321,3 +321,43 @@ func TestDesktopEnginePoolRemainsLazyAcrossReadOnlyStartupEndpoints(t *testing.T
 		t.Fatal("expected explicit localDeskPool() call to lazily initialize EnginePool")
 	}
 }
+
+func TestHandleDesktopTargetsIncludesPeerHostBoundVirtualScreens(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestServer(t, `{
+		"http": {"host": "127.0.0.1", "port": 0, "apiToken": "tok"},
+		"sync": {
+			"hostId": "mac-mini",
+			"peers": [{"id": "predator-a0c1", "label": "predator", "url": "http://127.0.0.1:1"}]
+		},
+		"bots": [{"id": "beacon", "name": "Beacon", "desktopTarget": "host:predator-a0c1:virtual:beacon"}]
+	}`)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/desktop/targets", nil)
+	s.handleDesktopTargets(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Targets []struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			HostID  string `json:"hostId"`
+			Slot    string `json:"slot"`
+			Virtual bool   `json:"virtual"`
+		} `json:"targets"`
+	}
+	tbMust(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	var found bool
+	for _, tgt := range resp.Targets {
+		if tgt.ID == "host:predator-a0c1:virtual:beacon" && tgt.Virtual && tgt.HostID == "predator-a0c1" && tgt.Slot == "beacon" {
+			found = true
+			if tgt.Name != "predator · Virtual Screen beacon" {
+				t.Fatalf("unexpected peer virtual target name: %q", tgt.Name)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected peer host virtual target in /api/desktop/targets, got %+v", resp.Targets)
+	}
+}

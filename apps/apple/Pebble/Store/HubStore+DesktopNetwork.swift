@@ -129,7 +129,10 @@ extension HubStore {
         var body: [String: Any] = ["target": target, "permission": permission, "openSettings": openSettings]; if reset { body["reset"] = true }; return try await callAPI("/api/desktop/permissions/request", method: "POST", body: body)
     }
     func fetchDesktopFrame(_ target: String, viewOnly: Bool = false) async throws -> DesktopFrame {
-        let vo = viewOnly ? "&viewOnly=1" : ""; return try await callAPI("/api/desktop/frame?target=\(enc(target))&windowId=&maxDim=1280&quality=72\(vo)", timeout: TimeInterval(DesktopSessionTiming.framePollTimeoutMs) / 1000.0)
+        let vo = viewOnly ? "&viewOnly=1" : ""
+        let isRemote = !isLocalDesktopTarget(target) || isTailcat || isTailscale || (managedMode && managedIsRemote) || isCellularNetwork
+        let timeoutSec = max(TimeInterval(DesktopSessionTiming.framePollTimeoutMs) / 1000.0, isRemote ? 8.0 : 0.0)
+        return try await callAPI("/api/desktop/frame?target=\(enc(target))&windowId=&maxDim=1280&quality=72\(vo)", timeout: timeoutSec)
     }
     func fetchDesktopPreviewFrame(_ target: String, viewOnly: Bool = false, maxDim: Int = 640, quality: Int = 45) async throws -> DesktopFrame {
         let vo = viewOnly ? "&viewOnly=1" : ""; return try await callAPI("/api/desktop/frame?target=\(enc(target))&windowId=&maxDim=\(maxDim)&quality=\(quality)\(vo)", timeout: 3.0)

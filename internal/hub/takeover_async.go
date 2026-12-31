@@ -776,6 +776,12 @@ func (h *Hub) appendTakeoverProgressCard(req desktop.TakeoverRequest) {
 	if app := strings.TrimSpace(req.App); app != "" {
 		fields = append(fields, state.ChatCardField{Label: "App", Value: app})
 	}
+	cardTarget := strings.TrimSpace(req.Target)
+	if origin := strings.TrimSpace(req.OriginHostID); origin != "" && cardTarget != "" {
+		if spec := desktop.ParseTarget(cardTarget); spec.IsLocalFor(origin) && spec.IsVirtualSlot() {
+			cardTarget = desktop.CanonicalTarget(cardTarget, origin)
+		}
+	}
 	cardID := "tko_" + takeoverID
 	card := state.ChatCard{
 		ID:          cardID,
@@ -792,7 +798,7 @@ func (h *Hub) appendTakeoverProgressCard(req desktop.TakeoverRequest) {
 				Style: "primary",
 				Kind:  "takeover_open_desktop",
 				Payload: map[string]any{
-					"target":       req.Target,
+					"target":       cardTarget,
 					"deviceId":     req.DeviceID,
 					"originHostId": req.OriginHostID,
 					"botId":        botID,

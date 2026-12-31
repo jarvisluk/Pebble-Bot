@@ -414,6 +414,10 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     dispose();
     fn();
   };
+  const isRemoteTarget = !isLocalDesktopTarget(target);
+  const effectiveFirstFrameWatchdogMs = isRemoteTarget
+    ? Math.max(FIRST_FRAME_WATCHDOG_MS, codec === 'jpeg' ? 8_000 : 6_000)
+    : FIRST_FRAME_WATCHDOG_MS;
   const armFirstFrameWatchdog = () => {
     clearTimer(firstFrameTimer);
     firstFrameTimer = window.setTimeout(() => {
@@ -421,7 +425,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
       if (!disposed && !failureLatched && (!hadFrame || !epochHasFrame)) {
         latchAndCall(() => onFirstFrameTimeout(attemptId), 'first_frame_timeout');
       }
-    }, FIRST_FRAME_WATCHDOG_MS);
+    }, effectiveFirstFrameWatchdogMs);
   };
   const sendRaw = (payload: string) => {
     if (disposed || ws.readyState !== WebSocket.OPEN) return;
@@ -1462,7 +1466,7 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
       if (!hadFrame) {
         latchAndCall(() => onFirstFrameTimeout(attemptId));
       }
-    }, FIRST_FRAME_WATCHDOG_MS);
+    }, !isLocalDesktopTarget(target) ? Math.max(FIRST_FRAME_WATCHDOG_MS, 6_000) : FIRST_FRAME_WATCHDOG_MS);
     statsTimer = window.setInterval(() => {
       if (disposed || failureLatched || document.hidden) return;
       const next = frameCount;

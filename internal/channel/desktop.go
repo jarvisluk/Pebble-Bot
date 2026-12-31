@@ -483,6 +483,8 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 	s.fleetObsMu.Unlock()
 	connectedMeshPeers := s.connectedMeshPeerSet()
 	peerHostIDs := make(map[string]bool)
+	peerMachineIdx := make(map[string]int)
+	peerDisplayNames := make(map[string]string)
 	for _, peer := range s.configuredPeerHosts() {
 		if peer.ID == "" || peer.ID == selfHostID {
 			continue
@@ -490,6 +492,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 		peerHostIDs[peer.ID] = true
 		peerTarget, peerName := "host:"+peer.ID, strings.TrimSpace(peer.Label)
 		peerName = cmp.Or(peerName, peer.ID)
+		peerDisplayNames[peer.ID] = peerName
 		obs, hasObs := peerObsSnap[peer.ID]
 		peerOnline := s.isPeerTargetOnline(peer, obs, hasObs, connectedMeshPeers)
 		peerAllowView := true
@@ -504,6 +507,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 		peerSelfControl := s.isSelfControlTarget(r, peerTarget)
 		entry := map[string]any{"id": peerTarget, "canonicalId": peerTarget, "name": peerName, "local": false, "isSelf": false, "peer": true, "hostId": peer.ID, "priority": peer.Priority, "roleState": "standby", "online": peerOnline, "supported": true, "virtualSupported": false, "allowPeerView": peerAllowView, "allowPeerControl": peerAllowControl, "screen": coord.ScreenState(peerTarget), "selfControl": peerSelfControl}
 		targets = append(targets, entry)
+		peerMachineIdx[peer.ID] = len(machines)
 		peerMachine := map[string]any{"machineId": peerTarget, "kind": "host", "hostId": peer.ID, "priority": peer.Priority, "roleState": "standby", "name": peerName, "online": peerOnline, "powerState": "awake", "capabilities": []string{"grid_thumb", "peer_relay"}, "primaryTargetId": peerTarget, "canonicalId": peerTarget, "isSelf": false, "allowPeerView": peerAllowView, "allowPeerControl": peerAllowControl, "boundBotIds": boundByCanonical[peerTarget], "screen": coord.ScreenState(peerTarget), "virtualScreens": []map[string]any{}, "selfControl": peerSelfControl}
 		machines = append(machines, peerMachine)
 	}
@@ -564,6 +568,15 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 				seenTargets[spec.Raw], seenTargets[canonSlot] = true, true
 				vEntry := map[string]any{"id": spec.Raw, "canonicalId": canonSlot, "name": "Virtual Screen · " + spec.VirtualSlot, "local": true, "hostId": selfHostID, "slot": spec.VirtualSlot, "virtual": true, "selfControl": false, "supported": true, "boundBotIds": boundByCanonical[canonSlot], "screen": coord.ScreenState(s.normalizeCoordTarget(spec.Raw))}
 				targets, machines[0]["virtualScreens"] = append(targets, vEntry), append(machines[0]["virtualScreens"].([]map[string]any), vEntry)
+			} else if spec.IsPeerHost(selfHostID) && peerHostIDs[spec.HostID] {
+				canonSlot := desktop.CanonicalTarget(spec.Raw, selfHostID)
+				seenTargets[spec.Raw], seenTargets[canonSlot] = true, true
+				pName := cmp.Or(peerDisplayNames[spec.HostID], spec.HostID)
+				vEntry := map[string]any{"id": spec.Raw, "canonicalId": canonSlot, "name": pName + " · Virtual Screen " + spec.VirtualSlot, "local": false, "isSelf": false, "peer": true, "hostId": spec.HostID, "slot": spec.VirtualSlot, "virtual": true, "selfControl": false, "supported": true, "boundBotIds": boundByCanonical[canonSlot], "screen": coord.ScreenState(s.normalizeCoordTarget(spec.Raw))}
+				targets = append(targets, vEntry)
+				if idx, exists := peerMachineIdx[spec.HostID]; exists {
+					machines[idx]["virtualScreens"] = append(machines[idx]["virtualScreens"].([]map[string]any), vEntry)
+				}
 			} else if n, ok := remoteNodes[spec.NodeID]; ok && n.HasCapability(protocol.CapNodeVirtualSlots) {
 				canonSlot := desktop.CanonicalTarget(spec.Raw, selfHostID)
 				seenTargets[spec.Raw], seenTargets[canonSlot] = true, true
