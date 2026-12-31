@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -346,6 +347,11 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 		dueWIPCheck := st.lastWIPCheck.IsZero() || now.Sub(st.lastWIPCheck) >= wipInterval
 		h.projectsMu.Unlock()
 		if (needFetch || dueReconcile) && proj.Sync.IsAutoFetch() {
+			if busy, busyOp := project.IsRepoBusy(ws.Path); busy {
+				if strings.HasSuffix(busyOp, "_lock") {
+					h.checkAndAlertGitCrashLocks(ctx, ws.Path, proj.ID, "project_fetch")
+				}
+			}
 			if busy, _ := project.IsRepoBusy(ws.Path); !busy {
 				fctx, fcancel := context.WithTimeout(ctx, 45*time.Second)
 				fres, ferr := project.FetchNodeRefs(fctx, project.FetchOptions{Dir: ws.Path, SelfNodeID: localNodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, CredEnvVar: credEnv, AutoFastForward: autoFF})
@@ -374,6 +380,12 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 			h.projectsMu.Unlock()
 		}
 		if !proj.Sync.IsAutoPush() {
+			continue
+		}
+		// Startup sync-first gate: do not auto-push local refs to the cluster
+		// before initial cluster reconciliation finishes (AutoFetch above still
+		// runs first so a rejoining node pulls newer cluster commits before pushing).
+		if !h.IsClusterSyncReady() {
 			continue
 		}
 		dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
@@ -423,8 +435,14 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 		if !shouldPush {
 			continue
 		}
-		if busy, _ := project.IsRepoBusy(ws.Path); busy {
-			continue
+		if busy, busyOp := project.IsRepoBusy(ws.Path); busy {
+			if strings.HasSuffix(busyOp, "_lock") {
+				h.checkAndAlertGitCrashLocks(ctx, ws.Path, proj.ID, "project_push")
+				busy, _ = project.IsRepoBusy(ws.Path)
+			}
+			if busy {
+				continue
+			}
 		}
 		pctx, pcancel := context.WithTimeout(ctx, 60*time.Second)
 		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: localNodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, CredEnvVar: credEnv, ShadowWIP: shadowWIP, IncludeUntracked: shadowWIP && proj.Sync.IsShadowWIPUntracked(), SyncWorktrees: true, ExpectedRoot: proj.RootCommit})
@@ -1087,28 +1105,25 @@ func (h *Hub) SyncProjectMirrorsFromPeerWithDigests(ctx context.Context, peerBas
 				ns := proj.Relay.EffectiveRefNamespace()
 				beforeDigest, _ := h.mirrorRefsDigestCached(proj.ID, ns)
 				peerGitURL := base + "/api/git/" + proj.ID + ".git"
-				args := []string{"-c", "core.quotepath=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-C", mirrorPath, "fetch", "--prune", "--no-tags", peerGitURL, fmt.Sprintf("+%s/*:%s/*", ns, ns), fmt.Sprintf("+%s/*:%s/*", project.UpstreamRefsPrefix, project.UpstreamRefsPrefix)}
-				skipNotFound, fetchErr := func() (bool, error) {
+				selfNodeID := h.localProjectNodeID()
+				skipNotFound, rejectedRefs, fetchErr := func() (bool, int, error) {
 					unlock := h.mirrors.LockProject(proj.ID)
 					defer unlock()
-					cmd := exec.CommandContext(ctx, "git", args...)
-					procutil.HideWindowNoConsole(cmd)
-					cmd.Env = baseEnv
-					var stderr bytes.Buffer
-					cmd.Stderr = &stderr
-					if err := cmd.Run(); err != nil {
-						msg := strings.TrimSpace(stderr.String())
-						if tok != "" && len(tok) >= 4 {
-							msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
-						}
-						if lower := strings.ToLower(msg); strings.Contains(lower, "404") || strings.Contains(lower, "not found") {
-							return true, nil
-						}
-						return false, fmt.Errorf("sync mirror %q from peer: %s", proj.ID, msg)
+					skip, rej, err := syncMirrorRefsSafelyFromPeer(ctx, mirrorPath, peerGitURL, ns, selfNodeID, tok, baseEnv)
+					if err != nil {
+						return false, rej, fmt.Errorf("sync mirror %q from peer: %w", proj.ID, err)
 					}
-					h.mirrors.InvalidateInspectCache(proj.ID)
-					return false, nil
+					if !skip {
+						h.mirrors.InvalidateInspectCache(proj.ID)
+					}
+					return skip, rej, nil
 				}()
+				if rejectedRefs > 0 {
+					h.LogDiag("warn", "projects", fmt.Sprintf("Rejected %d stale/older peer mirror ref(s) for project %q to prevent backfill", rejectedRefs, proj.ID), map[string]string{
+						"projectId": proj.ID,
+						"rejected":  strconv.Itoa(rejectedRefs),
+					})
+				}
 				if skipNotFound {
 					continue
 				}
@@ -1127,6 +1142,230 @@ func (h *Hub) SyncProjectMirrorsFromPeerWithDigests(ctx context.Context, peerBas
 	}
 	wg.Wait()
 	return int(synced.Load()), firstErr
+}
+
+var mirrorStageSeq atomic.Uint64
+
+type mirrorRefMeta struct {
+	sha      string
+	commitTS int64
+}
+
+func runMirrorGitCmd(ctx context.Context, mirrorPath string, env []string, stdin string, args ...string) (string, string, error) {
+	fullArgs := append([]string{
+		"-c", "core.quotepath=false",
+		"-c", "core.hooksPath=" + os.DevNull,
+		"-c", "core.fsmonitor=false",
+		"-c", "protocol.ext.allow=never",
+		"-C", mirrorPath,
+	}, args...)
+	cmd := exec.CommandContext(ctx, "git", fullArgs...)
+	procutil.HideWindowNoConsole(cmd)
+	cmd.Env = env
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	return strings.TrimSpace(stdout.String()), strings.TrimSpace(stderr.String()), err
+}
+
+func listMirrorRefsWithTimestamps(ctx context.Context, mirrorPath string, env []string, prefixes ...string) map[string]mirrorRefMeta {
+	args := append([]string{"for-each-ref", "--format=%(refname)\t%(objectname)\t%(committerdate:unix)"}, prefixes...)
+	out, _, err := runMirrorGitCmd(ctx, mirrorPath, env, "", args...)
+	res := make(map[string]mirrorRefMeta)
+	if err != nil || out == "" {
+		return res
+	}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		if len(parts) < 2 {
+			continue
+		}
+		var ts int64
+		if len(parts) >= 3 {
+			ts, _ = strconv.ParseInt(strings.TrimSpace(parts[2]), 10, 64)
+		}
+		res[strings.TrimSpace(parts[0])] = mirrorRefMeta{
+			sha:      strings.TrimSpace(parts[1]),
+			commitTS: ts,
+		}
+	}
+	return res
+}
+
+func isMirrorAncestor(ctx context.Context, mirrorPath string, env []string, olderSHA, newerSHA string) bool {
+	if olderSHA == "" || newerSHA == "" {
+		return false
+	}
+	_, _, err := runMirrorGitCmd(ctx, mirrorPath, env, "", "merge-base", "--is-ancestor", olderSHA, newerSHA)
+	return err == nil
+}
+
+func isSelfNodeMirrorRef(refName, ns, selfNodeID string) bool {
+	self := strings.TrimSpace(selfNodeID)
+	if self == "" {
+		return false
+	}
+	return strings.HasPrefix(refName, strings.TrimRight(ns, "/")+"/"+self+"/")
+}
+
+// syncMirrorRefsSafelyFromPeer fetches peer refs into an isolated staging
+// namespace first, then reconciles each ref against the local mirror using
+// strict-ancestor anti-backfill and generation timestamp checks so an offline
+// reconnecting node can never overwrite or prune newer cluster refs.
+func syncMirrorRefsSafelyFromPeer(ctx context.Context, mirrorPath, peerGitURL, ns, selfNodeID, tok string, baseEnv []string) (bool, int, error) {
+	stagePrefix := fmt.Sprintf("refs/pebble-staging/s%d", mirrorStageSeq.Add(1))
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		staged := listMirrorRefsWithTimestamps(cleanupCtx, mirrorPath, baseEnv, stagePrefix)
+		if len(staged) == 0 {
+			return
+		}
+		var sb strings.Builder
+		for refName := range staged {
+			sb.WriteString("delete ")
+			sb.WriteString(refName)
+			sb.WriteByte('\n')
+		}
+		_, _, _ = runMirrorGitCmd(cleanupCtx, mirrorPath, baseEnv, sb.String(), "update-ref", "--stdin")
+	}()
+
+	_, stderr, err := runMirrorGitCmd(ctx, mirrorPath, baseEnv, "",
+		"fetch", "--no-tags", peerGitURL,
+		fmt.Sprintf("+%s/*:%s/pebble/*", ns, stagePrefix),
+		fmt.Sprintf("+%s/*:%s/upstream/*", project.UpstreamRefsPrefix, stagePrefix),
+	)
+	if err != nil {
+		msg := stderr
+		if tok != "" && len(tok) >= 4 {
+			msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
+		}
+		if lower := strings.ToLower(msg); strings.Contains(lower, "404") || strings.Contains(lower, "not found") {
+			return true, 0, nil
+		}
+		return false, 0, errors.New(msg)
+	}
+
+	stagedRefs := listMirrorRefsWithTimestamps(ctx, mirrorPath, baseEnv, stagePrefix)
+	if len(stagedRefs) == 0 {
+		return false, 0, nil
+	}
+	localRefs := listMirrorRefsWithTimestamps(ctx, mirrorPath, baseEnv, ns, project.UpstreamRefsPrefix)
+	pebbleStagePrefix := stagePrefix + "/pebble/"
+	upstreamStagePrefix := stagePrefix + "/upstream/"
+	var updates strings.Builder
+	rejected := 0
+	for stageRef, peerMeta := range stagedRefs {
+		var targetRef string
+		switch {
+		case strings.HasPrefix(stageRef, pebbleStagePrefix):
+			targetRef = strings.TrimRight(ns, "/") + "/" + strings.TrimPrefix(stageRef, pebbleStagePrefix)
+		case strings.HasPrefix(stageRef, upstreamStagePrefix):
+			targetRef = project.UpstreamRefsPrefix + "/" + strings.TrimPrefix(stageRef, upstreamStagePrefix)
+		default:
+			continue
+		}
+		localMeta, exists := localRefs[targetRef]
+		if !exists {
+			updates.WriteString("update ")
+			updates.WriteString(targetRef)
+			updates.WriteByte(' ')
+			updates.WriteString(peerMeta.sha)
+			updates.WriteByte('\n')
+			continue
+		}
+		if strings.EqualFold(localMeta.sha, peerMeta.sha) {
+			continue
+		}
+		// Reject strict-ancestor backfill unconditionally.
+		if isMirrorAncestor(ctx, mirrorPath, baseEnv, peerMeta.sha, localMeta.sha) {
+			rejected++
+			continue
+		}
+		// Accept strict fast-forward.
+		if isMirrorAncestor(ctx, mirrorPath, baseEnv, localMeta.sha, peerMeta.sha) {
+			updates.WriteString("update ")
+			updates.WriteString(targetRef)
+			updates.WriteByte(' ')
+			updates.WriteString(peerMeta.sha)
+			updates.WriteByte(' ')
+			updates.WriteString(localMeta.sha)
+			updates.WriteByte('\n')
+			continue
+		}
+		// Diverged history: never let a remote peer overwrite this node's own
+		// live namespace with a non-fast-forward ref; for other refs, require a
+		// strictly newer committer generation watermark.
+		if isSelfNodeMirrorRef(targetRef, ns, selfNodeID) {
+			rejected++
+			continue
+		}
+		if peerMeta.commitTS > localMeta.commitTS {
+			updates.WriteString("update ")
+			updates.WriteString(targetRef)
+			updates.WriteByte(' ')
+			updates.WriteString(peerMeta.sha)
+			updates.WriteByte(' ')
+			updates.WriteString(localMeta.sha)
+			updates.WriteByte('\n')
+		} else {
+			rejected++
+		}
+	}
+	if updates.Len() > 0 {
+		if _, uStderr, uErr := runMirrorGitCmd(ctx, mirrorPath, baseEnv, updates.String(), "update-ref", "--stdin"); uErr != nil {
+			return false, rejected, fmt.Errorf("apply safe mirror updates: %s (%w)", uStderr, uErr)
+		}
+	}
+	return false, rejected, nil
+}
+
+// checkAndAlertGitCrashLocks inspects a repository (and its linked worktrees)
+// for residual Git crash lock files. Live-held or fresh locks are never touched;
+// verified stale crash locks trigger a diagnostic warning, SSE alert, and
+// controlled cleanup so sync and task dispatch can recover safely.
+func (h *Hub) checkAndAlertGitCrashLocks(ctx context.Context, repoDir, projectID, stage string) *project.GitLockReport {
+	if h == nil || strings.TrimSpace(repoDir) == "" {
+		return nil
+	}
+	cleaned, report, err := project.CleanStaleGitCrashLocks(ctx, repoDir, project.GitLockCheckOptions{})
+	if err != nil || report == nil {
+		return report
+	}
+	if len(report.StaleCrashLocks) > 0 {
+		summary := project.FormatGitLockSummary(report.StaleCrashLocks)
+		h.LogDiag("warn", "git", fmt.Sprintf("Detected stale Git crash lock(s) in %s (%s): %s (cleaned=%d)", repoDir, stage, summary, len(cleaned)), map[string]string{
+			"projectId": projectID,
+			"repo":      repoDir,
+			"stage":     stage,
+			"detected":  strconv.Itoa(len(report.StaleCrashLocks)),
+			"cleaned":   strconv.Itoa(len(cleaned)),
+		})
+		lockPaths := make([]string, 0, len(report.StaleCrashLocks))
+		for _, l := range report.StaleCrashLocks {
+			lockPaths = append(lockPaths, l.RelPath)
+		}
+		h.broadcast(Event{
+			Type: "project_git_lock_alert",
+			Payload: map[string]any{
+				"projectId":    projectID,
+				"repoRoot":     report.RepoRoot,
+				"stage":        stage,
+				"staleLocks":   lockPaths,
+				"cleanedCount": len(cleaned),
+				"activeLocks":  len(report.ActiveLocks),
+				"detectedAt":   h.now().UTC().Format(time.RFC3339),
+			},
+		})
+	}
+	return report
 }
 
 func (h *Hub) PushProjectMirrorToPeer(ctx context.Context, peerBaseURL, peerToken, projectID, refNamespace, sourceNodeID string) error {

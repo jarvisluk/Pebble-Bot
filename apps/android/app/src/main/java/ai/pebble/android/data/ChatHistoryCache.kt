@@ -67,6 +67,8 @@ internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): C
     val useReplyTo = incoming.replyTo == null && existing.replyTo != null
     val useForwardedFrom = incoming.forwardedFrom == null && existing.forwardedFrom != null
     val useModelFallback = incoming.modelFallback == null && existing.modelFallback != null
+    val useInterrupted = incoming.interrupted == null && existing.interrupted != null
+    val useInterruptedReason = incoming.interruptedReason.isNullOrEmpty() && !existing.interruptedReason.isNullOrEmpty()
     val useCreatedAt = incoming.createdAt.isNullOrEmpty() && !existing.createdAt.isNullOrEmpty()
     val useTools = incoming.tools.isNullOrEmpty() && !existing.tools.isNullOrEmpty()
     val useDurationMs = incoming.durationMs == null && existing.durationMs != null
@@ -84,7 +86,7 @@ internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): C
     val useOriginHost = incoming.originHost.isNullOrEmpty() && !existing.originHost.isNullOrEmpty()
     val useClientMsgId = incoming.clientMsgId.isNullOrEmpty() && !existing.clientMsgId.isNullOrEmpty()
     if (!useBotId && !useSessionId && !useTurn && !useFrom && !useTo && !useText &&
-        !useMedia && !useStage && !useCard && !useNextSteps && !useReplyTo && !useForwardedFrom && !useModelFallback && !useCreatedAt &&
+        !useMedia && !useStage && !useCard && !useNextSteps && !useReplyTo && !useForwardedFrom && !useModelFallback && !useInterrupted && !useInterruptedReason && !useCreatedAt &&
         !useTools && !useDurationMs && !useGenerationDurationMs && !useCostUsd && !useOutputTokens &&
         !useContextTokens && !useCacheReadTokens && !useCacheWriteTokens && !useCacheHitRate &&
         !useColdReason && !useRotation && !useSteered && !useBotReadAt && !useOriginHost && !useClientMsgId
@@ -105,6 +107,8 @@ internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): C
         replyTo = if (useReplyTo) existing.replyTo else incoming.replyTo,
         forwardedFrom = if (useForwardedFrom) existing.forwardedFrom else incoming.forwardedFrom,
         modelFallback = if (useModelFallback) existing.modelFallback else incoming.modelFallback,
+        interrupted = if (useInterrupted) existing.interrupted else incoming.interrupted,
+        interruptedReason = if (useInterruptedReason) existing.interruptedReason else incoming.interruptedReason,
         createdAt = if (useCreatedAt) existing.createdAt else incoming.createdAt,
         tools = if (useTools) existing.tools else incoming.tools,
         durationMs = if (useDurationMs) existing.durationMs else incoming.durationMs,
@@ -174,8 +178,10 @@ internal fun deduplicateDurableMessagesByClientMsgId(messages: List<ChatMessage>
                     val nextReplyTo = canon.replyTo ?: m.replyTo
                     val nextForwardedFrom = canon.forwardedFrom ?: m.forwardedFrom
                     val nextModelFallback = canon.modelFallback ?: m.modelFallback
-                    if (nextReadAt != canon.botReadAt || nextSteered != canon.steered || nextReplyTo != canon.replyTo || nextForwardedFrom != canon.forwardedFrom || nextModelFallback != canon.modelFallback) {
-                        out[existingPos] = canon.copy(botReadAt = nextReadAt, steered = nextSteered, replyTo = nextReplyTo, forwardedFrom = nextForwardedFrom, modelFallback = nextModelFallback)
+                    val nextInterrupted = if (canon.interrupted != true && m.interrupted == true) true else canon.interrupted
+                    val nextInterruptedReason = canon.interruptedReason?.takeIf { it.isNotBlank() } ?: m.interruptedReason
+                    if (nextReadAt != canon.botReadAt || nextSteered != canon.steered || nextReplyTo != canon.replyTo || nextForwardedFrom != canon.forwardedFrom || nextModelFallback != canon.modelFallback || nextInterrupted != canon.interrupted || nextInterruptedReason != canon.interruptedReason) {
+                        out[existingPos] = canon.copy(botReadAt = nextReadAt, steered = nextSteered, replyTo = nextReplyTo, forwardedFrom = nextForwardedFrom, modelFallback = nextModelFallback, interrupted = nextInterrupted, interruptedReason = nextInterruptedReason)
                     }
                     continue
                 }

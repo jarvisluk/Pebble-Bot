@@ -2082,6 +2082,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	readStateKey := "sync_cursor:pull_read_state:" + peerKey
 	predKey := "sync_cursor:pull_pred:" + peerKey
 	pinnedKey := "sync_cursor:pull_pinned_artifact:" + peerKey
+	watchStateKey := "sync_cursor:pull_watch_state:" + peerKey
 	var afterMsgID int64
 	if !skipMessages {
 		if raw := store.GetMeta(msgKey); raw != "" {
@@ -2097,6 +2098,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	afterReadStateAt := store.GetMeta(readStateKey)
 	afterPredAt := store.GetMeta(predKey)
 	afterPinnedAt := store.GetMeta(pinnedKey)
+	afterWatchStateAt := store.GetMeta(watchStateKey)
 	totalMsgs, totalRuns, totalAcks, totalSessions, totalCacheProfiles := 0, 0, 0, 0, 0
 	changedReadBotsSet := make(map[string]struct{})
 	var changedReadBots []string
@@ -2146,6 +2148,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		q.Set("afterReadStateAt", afterReadStateAt)
 		q.Set("afterPredAt", afterPredAt)
 		q.Set("afterPinnedArtifactAt", afterPinnedAt)
+		q.Set("afterWatchStateAt", afterWatchStateAt)
 		if strings.TrimSpace(hostID) != "" {
 			q.Set("excludeOrigin", hostID)
 		}
@@ -2186,7 +2189,7 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		totalSessions += impRes.SessionsSynced
 		totalMsgs += impRes.Messages.Affected
 		totalRuns += impRes.RoutineRunsInserted
-		totalAcks += impRes.RoutineAcksSynced
+		totalAcks += impRes.RoutineAcksSynced + impRes.RoutineWatchStatesSynced
 		totalCacheProfiles += impRes.CacheWindowProfilesUpdated
 		recordChangedReadBots(impRes.BotReadStatesChangedBots)
 		recordChangedPinnedBots(impRes.PinnedArtifactsChangedBots)
@@ -2226,6 +2229,10 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			afterPinnedAt = delta.NextPinnedArtifactCursor
 			metaUpdates[pinnedKey] = afterPinnedAt
 		}
+		if delta.NextWatchStateCursor != "" && delta.NextWatchStateCursor > afterWatchStateAt {
+			afterWatchStateAt = delta.NextWatchStateCursor
+			metaUpdates[watchStateKey] = afterWatchStateAt
+		}
 		if len(metaUpdates) > 0 {
 			_ = store.SetMetaBatch(metaUpdates)
 		}
@@ -2233,10 +2240,10 @@ func (s *Syncer) pullDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		if skipMessages {
 			msgCount = 0
 		}
-		if msgCount == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.Sessions) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 && len(delta.PinnedArtifacts) == 0 {
+		if msgCount == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.RoutineWatchStates) == 0 && len(delta.Sessions) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.BotReadStates) == 0 && len(delta.ComposerPredictions) == 0 && len(delta.PinnedArtifacts) == 0 {
 			break
 		}
-		if msgCount < batchLimit && len(delta.RoutineRuns) < batchLimit && len(delta.RoutineErrorAcks) < batchLimit && len(delta.Sessions) < batchLimit && len(delta.TurnTelemetry) < batchLimit && len(delta.BotReadStates) < batchLimit && len(delta.ComposerPredictions) < batchLimit && len(delta.PinnedArtifacts) < batchLimit {
+		if msgCount < batchLimit && len(delta.RoutineRuns) < batchLimit && len(delta.RoutineErrorAcks) < batchLimit && len(delta.RoutineWatchStates) < batchLimit && len(delta.Sessions) < batchLimit && len(delta.TurnTelemetry) < batchLimit && len(delta.BotReadStates) < batchLimit && len(delta.ComposerPredictions) < batchLimit && len(delta.PinnedArtifacts) < batchLimit {
 			break
 		}
 	}
@@ -2291,6 +2298,7 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	readStateKey := "sync_cursor:push_read_state:" + peerKey
 	predKey := "sync_cursor:push_pred:" + peerKey
 	pinnedKey := "sync_cursor:push_pinned_artifact:" + peerKey
+	watchStateKey := "sync_cursor:push_watch_state:" + peerKey
 	var afterMsgID int64
 	if !skipMessages {
 		if raw := store.GetMeta(msgKey); raw != "" {
@@ -2306,6 +2314,7 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 	afterReadStateAt := store.GetMeta(readStateKey)
 	afterPredAt := store.GetMeta(predKey)
 	afterPinnedAt := store.GetMeta(pinnedKey)
+	afterWatchStateAt := store.GetMeta(watchStateKey)
 	totalMsgs, totalRuns, totalSessions := 0, 0, 0
 	const pushBatchLimit = 1000
 	for round := 0; round < 50; round++ {
@@ -2348,8 +2357,12 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		if err != nil {
 			return totalMsgs, totalRuns, totalSessions, err
 		}
+		watchStateRows, nextWatchState, err := store.ExportRoutineWatchStatesSince(afterWatchStateAt, pushBatchLimit)
+		if err != nil {
+			return totalMsgs, totalRuns, totalSessions, err
+		}
 		sessions := mergeReferencedSessions(store, exportedSessions, msgs)
-		if len(msgs) == 0 && len(runs) == 0 && len(acks) == 0 && len(sessions) == 0 && len(telemetryRows) == 0 && len(readStateRows) == 0 && len(predRows) == 0 && len(pinnedRows) == 0 {
+		if len(msgs) == 0 && len(runs) == 0 && len(acks) == 0 && len(watchStateRows) == 0 && len(sessions) == 0 && len(telemetryRows) == 0 && len(readStateRows) == 0 && len(predRows) == 0 && len(pinnedRows) == 0 {
 			emptyMeta := make(map[string]string, 4)
 			if !skipMessages && nextMsg > afterMsgID {
 				afterMsgID = nextMsg
@@ -2383,6 +2396,8 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 			NextRunCursor:            nextRun,
 			RoutineErrorAcks:         acks,
 			NextAckCursor:            nextAck,
+			RoutineWatchStates:       watchStateRows,
+			NextWatchStateCursor:     nextWatchState,
 			Sessions:                 sessions,
 			NextSessionCursor:        nextSess,
 			TurnTelemetry:            telemetryRows,
@@ -2437,6 +2452,10 @@ func (s *Syncer) pushDeltaWithOptions(ctx context.Context, cli *http.Client, bas
 		if nextPinned != "" && state.ComparePinnedArtifactCursor(nextPinned, afterPinnedAt) > 0 {
 			afterPinnedAt = nextPinned
 			metaUpdates[pinnedKey] = afterPinnedAt
+		}
+		if nextWatchState != "" && nextWatchState > afterWatchStateAt {
+			afterWatchStateAt = nextWatchState
+			metaUpdates[watchStateKey] = afterWatchStateAt
 		}
 		if len(metaUpdates) > 0 {
 			_ = store.SetMetaBatch(metaUpdates)

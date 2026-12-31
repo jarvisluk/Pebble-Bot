@@ -3115,6 +3115,9 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 		}()
 	}
 	wg.Wait()
+	if syncedPeers > 0 && s.hub != nil {
+		s.hub.SignalClusterReconciled()
+	}
 	if routineDelta > 0 || sessionDelta > 0 {
 		s.hub.InvalidateBotStatusCache("")
 		if routineDelta > 0 {

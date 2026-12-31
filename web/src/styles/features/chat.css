@@ -192,6 +192,7 @@
 .collab-toggle-btn:hover { color: var(--text); }
 .collab-toggle-btn svg { width: 14px; height: 14px; }
 .msg.sys .sys-t { font-size: var(--fs-sm); color: var(--mute); text-align: center; max-width: 80%; }
+.msg-stream-interrupted { font-size: var(--fs-xs); color: var(--busy-ink); margin-top: 4px; padding-left: 2px; line-height: 1.4; }
 .msg.cmd .bubble { font-family: var(--mono); font-size: var(--fs-sm); white-space: pre-wrap; }
 .msg.fresh { animation: rise .22s ease-out; }
 .msg.settled-enter { animation: lineSettle 440ms var(--ease-out) both; }

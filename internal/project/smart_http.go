@@ -407,6 +407,13 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	defer releaseLock()
+	allowBackfill := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Pebble-Allow-Backfill")), "1") || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Pebble-Allow-Backfill")), "true")
+	if !allowBackfill && len(commands) > 0 {
+		if err := checkReceivePackAntiBackfill(r.Context(), mirrorPath, commands); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+	}
 	runCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	var extraEnv []string
@@ -716,4 +723,52 @@ func forEachPlainPktLine(raw []byte, fn func([]byte)) {
 		fn(raw[pos : pos+n-4])
 		pos += n - 4
 	}
+}
+
+const zeroGitOID = "0000000000000000000000000000000000000000"
+
+func isGuardedBranchHeadRef(ref string) bool {
+	if strings.HasPrefix(ref, UpstreamRefsPrefix+"/heads/") {
+		return true
+	}
+	if strings.Contains(ref, "/heads/") && strings.HasPrefix(ref, "refs/") {
+		return true
+	}
+	return false
+}
+
+// checkReceivePackAntiBackfill rejects stale branch-head pushes where the
+// incoming commit is a strict ancestor of the mirror's current commit for that
+// ref (preventing an offline-reconnected node from backfilling older commits
+// over newer cluster state). Diverged amends/rebases are unaffected because
+// the new commit is not an ancestor of the existing commit.
+func checkReceivePackAntiBackfill(ctx context.Context, mirrorPath string, commands []RefUpdate) error {
+	for _, upd := range commands {
+		if !isGuardedBranchHeadRef(upd.Ref) {
+			continue
+		}
+		newSHA := strings.TrimSpace(upd.NewSHA)
+		if newSHA == "" || newSHA == zeroGitOID {
+			continue
+		}
+		curOut, err := runGitReadOnly(ctx, mirrorPath, "rev-parse", "--verify", "--quiet", upd.Ref)
+		if err != nil {
+			continue
+		}
+		curSHA := strings.TrimSpace(curOut)
+		if curSHA == "" || strings.EqualFold(curSHA, newSHA) {
+			continue
+		}
+		if _, ancErr := runGitReadOnly(ctx, mirrorPath, "merge-base", "--is-ancestor", newSHA, curSHA); ancErr == nil {
+			return fmt.Errorf("stale_backfill_rejected: ref %s incoming %s is strictly older than mirror %s", upd.Ref, shortSHAForErr(newSHA), shortSHAForErr(curSHA))
+		}
+	}
+	return nil
+}
+
+func shortSHAForErr(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
 }

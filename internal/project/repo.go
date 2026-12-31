@@ -25,9 +25,10 @@ type RepoProbe struct {
 	OriginURL       string   `json:"originUrl,omitempty"`
 	DefaultBranch   string   `json:"defaultBranch,omitempty"`
 	CurrentBranch   string   `json:"currentBranch,omitempty"`
-	HeadSHA         string   `json:"headSha,omitempty"`
-	Dirty           bool     `json:"dirty"`
-	BusyOp          string   `json:"busyOp,omitempty"`
+	HeadSHA         string        `json:"headSha,omitempty"`
+	Dirty           bool          `json:"dirty"`
+	BusyOp          string        `json:"busyOp,omitempty"`
+	CrashLocks      []GitLockInfo `json:"crashLocks,omitempty"`
 }
 
 func (p *RepoProbe) HasRootCommits() bool {
@@ -97,6 +98,9 @@ func ProbeRepo(ctx context.Context, dir string) (*RepoProbe, error) {
 	probe := &RepoProbe{IsGit: true, RepoRoot: repoRoot, CommonDir: commonDir, GitDir: gitDir}
 	if _, busyOp := isGitDirBusy(gitDir, commonDir); busyOp != "" {
 		probe.BusyOp = busyOp
+	}
+	if lockReport, lerr := DetectGitCrashLocks(ctx, repoRoot, GitLockCheckOptions{}); lerr == nil && lockReport != nil && len(lockReport.StaleCrashLocks) > 0 {
+		probe.CrashLocks = lockReport.StaleCrashLocks
 	}
 	if rawOrigin, found, ok := readRemoteURLFromCommonDir(commonDir, "origin"); ok {
 		if found && rawOrigin != "" {
@@ -193,13 +197,13 @@ func IsRepoBusy(dir string) (bool, string) {
 	return isGitDirBusy(gitDir, commonDir)
 }
 func isGitDirBusy(gitDir, commonDir string) (bool, string) {
-	checks := [][2]string{{"index.lock", "index_lock"}, {"rebase-merge", "rebase"}, {"rebase-apply", "rebase"}, {"MERGE_HEAD", "merge"}, {"CHERRY_PICK_HEAD", "cherry_pick"}, {"REVERT_HEAD", "revert"}, {"BISECT_LOG", "bisect"}}
+	checks := [][2]string{{"index.lock", "index_lock"}, {"HEAD.lock", "head_lock"}, {"rebase-merge", "rebase"}, {"rebase-apply", "rebase"}, {"MERGE_HEAD", "merge"}, {"CHERRY_PICK_HEAD", "cherry_pick"}, {"REVERT_HEAD", "revert"}, {"BISECT_LOG", "bisect"}}
 	for _, chk := range checks {
 		if _, err := os.Stat(filepath.Join(gitDir, chk[0])); err == nil {
 			return true, chk[1]
 		}
 	}
-	if commonChecks := [][2]string{{"packed-refs.lock", "packed_refs_lock"}, {"shallow.lock", "shallow_lock"}}; commonDir != "" {
+	if commonChecks := [][2]string{{"packed-refs.lock", "packed_refs_lock"}, {"shallow.lock", "shallow_lock"}, {"config.lock", "config_lock"}, {"HEAD.lock", "head_lock"}}; commonDir != "" {
 		for _, chk := range commonChecks {
 			if _, err := os.Stat(filepath.Join(commonDir, chk[0])); err == nil {
 				return true, chk[1]

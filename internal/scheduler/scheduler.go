@@ -84,7 +84,13 @@ type Scheduler struct {
 }
 
 func New(h *hub.Hub) *Scheduler {
-	return &Scheduler{hub: h, jobs: make(map[string]*scheduledJob), active: make(map[string]bool), watchFailState: make(map[string]watchFailBackoff), lastChatErrByJob: make(map[string]string), lastFallbackNoticeByJob: make(map[string]string), lastOfflineSkipByJob: make(map[string]string), triageState: make(map[string]routineTriageState), firstUnreachableAt: make(map[string]time.Time), nowFn: time.Now}
+	s := &Scheduler{hub: h, jobs: make(map[string]*scheduledJob), active: make(map[string]bool), watchFailState: make(map[string]watchFailBackoff), lastChatErrByJob: make(map[string]string), lastFallbackNoticeByJob: make(map[string]string), lastOfflineSkipByJob: make(map[string]string), triageState: make(map[string]routineTriageState), firstUnreachableAt: make(map[string]time.Time), nowFn: time.Now}
+	if h != nil {
+		h.SetRoutineRunNowHook(func(ctx context.Context, botID, routineID string) error {
+			return s.StartRunNowAsync(ctx, botID, routineID)
+		})
+	}
+	return s
 }
 func (s *Scheduler) SetPrimaryProbe(fn func(context.Context) bool) {
 	s.probeMu.Lock()
@@ -500,6 +506,80 @@ func (s *Scheduler) computeNext(botID string, spec config.ScheduleConfig, now ti
 
 const maxScheduleSleepStep, defaultProbeInterval = 30 * time.Second, 15 * time.Second
 const maxPeriodicCatchupLag = 5 * time.Minute
+const StaleOneShotScheduleThreshold = 24 * time.Hour
+
+func isStaleOneShotSchedule(slotKind string, scheduledAt, now time.Time) bool {
+	if slotKind != "once" || scheduledAt.IsZero() {
+		return false
+	}
+	return now.Sub(scheduledAt) > StaleOneShotScheduleThreshold
+}
+
+func (s *Scheduler) handleStaleOneShotRoutine(ctx context.Context, botID string, spec config.ScheduleConfig, scheduledAt time.Time) {
+	if s == nil || s.hub == nil || s.hub.IsClosed() || s.hub.IsDraining() {
+		return
+	}
+	if !s.hub.IsClusterSyncReady() {
+		if !s.hub.WaitClusterSyncReady(ctx) {
+			return
+		}
+	}
+	rid := spec.EffectiveID()
+	slotKey := buildRoutineSlotKeyInTZ(botID, rid, spec, scheduledAt, "once", s.defaultTimezone())
+	if s.hub.HasCompletedRoutineSlotKey(slotKey) || s.hub.HasMeshRoutineSlotKey(slotKey, true) {
+		s.disableOneShotRoutine(botID, rid, spec)
+		return
+	}
+	if bot, ok := s.hub.GetBot(botID); ok {
+		if !s.shouldRunScheduled(ctx, bot, spec, slotKey, "once") {
+			return
+		}
+	}
+	s.disableOneShotRoutine(botID, rid, spec)
+	now := time.Now().UTC()
+	if s.nowFn != nil {
+		now = s.nowFn().UTC()
+	}
+	nowStr := now.Format(state.FixedWidthUTCFormat)
+	loc := scheduleLocationWithDefault(spec.Timezone, s.defaultTimezone())
+	name := cmp.Or(strings.TrimSpace(spec.Name), rid)
+	if savedRun, err := s.hub.RecordRoutineRun(state.RoutineRun{
+		BotID:       botID,
+		RoutineID:   rid,
+		RoutineName: name,
+		Trigger:     "schedule",
+		Status:      "stale_confirm_pending",
+		Delivery:    "none",
+		SlotKey:     slotKey,
+		StartedAt:   nowStr,
+		FinishedAt:  nowStr,
+	}); err == nil {
+		s.hub.BroadcastRoutineRun(savedRun)
+	}
+	fields := []state.ChatCardField{
+		{Label: "Routine", Value: name},
+		{Label: "Scheduled at", Value: scheduledAt.In(loc).Format("2006-01-02 15:04")},
+	}
+	if summary := state.CleanAutoTitle(spec.Prompt, 140); summary != "" {
+		fields = append(fields, state.ChatCardField{Label: "Prompt", Value: summary})
+	}
+	wakeFalse := false
+	_, _ = s.hub.CreateChatCard(botID, hub.ChatCardCreateRequest{
+		Kind:          "confirm",
+		Code:          hub.CardCodeStaleScheduleConfirm,
+		Badge:         "Overdue > 24h",
+		Title:         "Overdue one-time schedule",
+		Description:   "This one-time scheduled routine is more than 24 hours past its scheduled time. Choose whether to run it now or cancel it.",
+		Fields:        fields,
+		WakeOnResolve: &wakeFalse,
+		ClientMsgID:   "stale_schedule_confirm:" + botID + ":" + rid + ":" + scheduledAt.UTC().Format(time.RFC3339),
+		Actions: []state.ChatCardAction{
+			{ID: "cancel", Label: "Cancel", Style: "secondary", Kind: "stale_routine_cancel", Payload: map[string]any{"botId": botID, "routineId": rid}},
+			{ID: "run_now", Label: "Run now", Style: "primary", Kind: "stale_routine_run", Payload: map[string]any{"botId": botID, "routineId": rid}},
+		},
+	})
+	log.Printf("[scheduler] stale one-shot routine >24h asked for confirmation %s/%s (scheduledAt=%s)", botID, rid, scheduledAt.UTC().Format(time.RFC3339))
+}
 
 func isMissedPeriodicWindow(slotKind string, scheduledAt, now time.Time) bool {
 	if scheduledAt.IsZero() {
@@ -592,6 +672,12 @@ func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext,
 		execCtx, scheduledAt := s.rootCtx(), next
 		if isMissedPeriodicWindow(slotKind, scheduledAt, firedAt) {
 			log.Printf("[scheduler] skipped missed periodic window %s/%s (kind=%s scheduledAt=%s firedAt=%s lag=%s)", job.botID, job.spec.EffectiveID(), slotKind, scheduledAt.UTC().Format(time.RFC3339), firedAt.UTC().Format(time.RFC3339), firedAt.Sub(scheduledAt).Round(time.Second))
+		} else if isStaleOneShotSchedule(slotKind, scheduledAt, firedAt) {
+			s.wg.Add(1)
+			go func(spec config.ScheduleConfig, schedAt time.Time) {
+				defer s.wg.Done()
+				s.handleStaleOneShotRoutine(execCtx, job.botID, spec, schedAt)
+			}(job.spec, scheduledAt)
 		} else {
 			s.wg.Add(1)
 			go func(spec config.ScheduleConfig, schedAt time.Time, kind string) {
@@ -1529,6 +1615,12 @@ func combinedRoutineRequiresBins(bot config.BotConfig, sched config.ScheduleConf
 	return out
 }
 func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig, sched config.ScheduleConfig, slotKey, slotKind string) bool {
+	if s.hub != nil && !s.hub.IsClusterSyncReady() {
+		if !s.hub.WaitClusterSyncReady(ctx) {
+			log.Printf("[scheduler] skipped %s (waiting for initial cluster sync cancelled)", sched.EffectiveID())
+			return false
+		}
+	}
 	if slotKey != "" {
 		if s.hub.HasMeshRoutineSlotKey(slotKey, slotKind == "once") {
 			log.Printf("[scheduler] skipped %s (slotKey=%s already recorded)", sched.EffectiveID(), slotKey)

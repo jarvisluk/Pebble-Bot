@@ -643,6 +643,14 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
   if (m.role === 'assistant') {
     const rt = m.from && m.from.startsWith('routine:') ? (<div className="label">{t('routineReceiptFrom', { name: m.from.slice(8) })}</div>) : null;
     const modelFallbackHint = m.modelFallback ? formatModelFallbackNotice(m.modelFallback, { harnesses, models, modelNames, t }) : '';
+    const isStreamInterrupted = Boolean(m.interrupted || m.interruptedReason);
+    const interruptedHint = isStreamInterrupted
+      ? (m.interruptedReason === 'host_offline'
+          ? t('msgStreamInterruptedHostOffline')
+          : m.interruptedReason === 'hub_restart'
+            ? t('msgStreamInterruptedRestart')
+            : t('msgStreamInterrupted'))
+      : '';
     const subtaskOrigin = resolveSubtaskMessageOrigin(m, stageTask);
     let assistantImages: MessageMedia[] = EMPTY_MEDIA; let assistantFiles: MessageMedia[] = EMPTY_MEDIA; if (m.media && m.media.length > 0) { for (let i = 0; i < m.media.length; i += 1) { const item = m.media[i]; if (isImageMedia(item)) { if (assistantImages === EMPTY_MEDIA) assistantImages = []; assistantImages.push(item); } else { if (assistantFiles === EMPTY_MEDIA) assistantFiles = []; assistantFiles.push(item); } } } const hasText = hasNonWhitespace(displayText); const hasBubbleContent = Boolean(m.replyTo) || hasText || assistantFiles.length > 0;
     const collapsible = hasText && shouldCollapseMessage(m.role, displayText);
@@ -668,6 +676,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
             </div>
           )}
           {assistantImages.length > 0 && (<MessageAttachments media={assistantImages} standalone lang={lang} onPreviewImage={onPreviewImage} />)}
+          {interruptedHint && (<div className="msg-stream-interrupted" data-testid="chat.message.interrupted" role="status">{interruptedHint}</div>)}
           {modelFallbackHint && (<div className="msg-model-fallback" data-testid="chat.message.modelFallback">{modelFallbackHint}</div>)}
           {(baseFoot || ctxFoot || costFoot || subtaskOrigin) && (() => {
             const hasPrev = Boolean(baseFoot || ctxFoot || costFoot);

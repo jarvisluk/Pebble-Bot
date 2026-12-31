@@ -877,6 +877,7 @@ func (h *Hub) UpsertRoutineWatchState(st state.RoutineWatchState) error {
 	if err := h.store.UpsertRoutineWatchState(st); err != nil {
 		return err
 	}
+	h.publishMeshLedgerWatchState(st)
 	if st.BotID != "" {
 		h.InvalidateBotStatusCache(st.BotID)
 	}
