@@ -904,6 +904,12 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
             }
         }
         "bot_out", "bot_in" -> {
+            val card = msg.card
+            if (card != null) {
+                val targetBotId = msg.botId?.takeIf { it.isNotBlank() } ?: botId
+                Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) { ActionCardView(store = store, card = card, botId = targetBotId, inSidebar = inSidebar, messageOriginHost = msg.originHost, onOpenDesktop = onOpenDesktop, modifier = Modifier.testTag("chat.message.card")) }
+                return
+            }
             val isOut = msg.role == "bot_out"; val rawPeer = (if (isOut) msg.to else msg.from).orEmpty().removePrefix("bot:"); val senderId = if (isOut) botId.ifEmpty { rawPeer } else rawPeer; val senderIdx = store.botIndexOf(senderId).coerceAtLeast(0); val senderBot = store.bots.getOrNull(senderIdx); val senderPal = p.bot(senderId, senderIdx, senderBot?.color)
             val allPeerMedia = msg.media.orEmpty()
             val (peerImages, peerFiles) = remember(allPeerMedia) { partitionMessageMedia(allPeerMedia) }
