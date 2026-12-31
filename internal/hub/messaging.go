@@ -132,6 +132,7 @@ type SendOptions struct {
 	MediaIDs                 []string
 	DeliveryMode             string
 	ClientMsgID              string
+	TaskID                   string
 	Stage                    *state.StageRef
 	ReplyTo                  *state.MessageReplyTo
 	ForwardedFrom            *state.MessageForwardedFrom
@@ -1707,6 +1708,10 @@ func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID
 	if err != nil {
 		return nil, err
 	}
+	var taskID string
+	if h.store != nil {
+		taskID = h.store.NewTaskID()
+	}
 	var fromSessID string
 	var fromTurn int
 	if fromBotID != "" {
@@ -1716,7 +1721,7 @@ func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID
 					fromSessID, fromTurn = rec.ID, rec.TurnCount+1
 				}
 			}
-			h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_out", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message})
+			h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_out", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message, TaskID: taskID})
 		}
 		var toSessID string
 		var toTurn int
@@ -1725,7 +1730,7 @@ func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID
 				toSessID, toTurn = rec.ID, rec.TurnCount
 			}
 		}
-		h.appendMessage(state.ChatMessage{BotID: toBotID, SessionID: toSessID, Turn: toTurn, Role: "bot_in", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message})
+		h.appendMessage(state.ChatMessage{BotID: toBotID, SessionID: toSessID, Turn: toTurn, Role: "bot_in", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message, TaskID: taskID})
 	}
 	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, notifyUser)
 	title := state.CleanAutoTitle(message, 80)
@@ -1736,7 +1741,7 @@ func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID
 	if notifyUser {
 		delivery = state.TaskDeliveryReceipt
 	}
-	return h.SpawnTask(ctx, TaskSpawnRequest{BotID: toBotID, CallerBotID: fromBotID, Kind: state.TaskKindWorker, Title: title, Prompt: wrappedPrompt, Delivery: delivery, ReplyToBotID: strings.TrimSpace(fromBotID), ReplyDelivery: replyMode, Hop: hop + 1, hopResolved: true})
+	return h.SpawnTask(ctx, TaskSpawnRequest{TaskID: taskID, BotID: toBotID, CallerBotID: fromBotID, Kind: state.TaskKindWorker, Title: title, Prompt: wrappedPrompt, Delivery: delivery, ReplyToBotID: strings.TrimSpace(fromBotID), ReplyDelivery: replyMode, Hop: hop + 1, hopResolved: true})
 }
 
 func (h *Hub) deliverCrossBotReplyToCaller(fromBotID, toBotID, taskID, refID, replyText, replyDelivery string, hop int, durationMs int64, costUSD float64) {
@@ -1763,14 +1768,15 @@ func (h *Hub) deliverCrossBotReplyToCaller(fromBotID, toBotID, taskID, refID, re
 	if srcRef == "" {
 		srcRef = fromBotID
 	}
+	tid := strings.TrimSpace(taskID)
 	if mode == state.TaskReplyDeliveryWake {
 		if hop < MaxBotHopDepth && !h.IsDraining() && !h.isClosed() {
 			header := fmt.Sprintf("[Async reply from bot:%s]", fromBotID)
-			if tid := strings.TrimSpace(taskID); tid != "" {
+			if tid != "" {
 				header = fmt.Sprintf("[Async reply from bot:%s (task=%s)]", fromBotID, tid)
 			}
 			wakePrompt := fmt.Sprintf("%s\n%s\n\n[Cross-bot routing note: your ordinary plain-text reply is recorded ONLY to bot:%s (not shown as a user chat reply and triggers no user notification). Call `send_message` (or `send_card`) if you need to update or ask the user in chat; otherwise reply in plain text or `NO_REPLY` if no further coordination is needed.]", header, boundWakeOutput(replyText, taskID), fromBotID)
-			if msgID, err := h.SendAsync(toBotID, wakePrompt, SendOptions{Source: "bot_reply:" + srcRef, FromBotID: fromBotID, Hop: hop + 1, displayText: replyText}); err == nil {
+			if msgID, err := h.SendAsync(toBotID, wakePrompt, SendOptions{Source: "bot_reply:" + srcRef, FromBotID: fromBotID, Hop: hop + 1, TaskID: tid, displayText: replyText}); err == nil {
 				if msgID != "" && (durationMs > 0 || costUSD > 0) {
 					h.updateMessageMeta(msgID, nil, durationMs, costUSD, 0, 0)
 				}
@@ -1789,10 +1795,10 @@ func (h *Hub) deliverCrossBotReplyToCaller(fromBotID, toBotID, taskID, refID, re
 			replySessID, replyTurn = rec.ID, rec.TurnCount
 		}
 	}
-	h.appendMessage(state.ChatMessage{BotID: toBotID, SessionID: replySessID, Turn: replyTurn, Role: "bot_in", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: replyText, DurationMs: durationMs, CostUSD: costUSD})
+	h.appendMessage(state.ChatMessage{BotID: toBotID, SessionID: replySessID, Turn: replyTurn, Role: "bot_in", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: replyText, DurationMs: durationMs, CostUSD: costUSD, TaskID: tid})
 }
 
-func (h *Hub) appendResponderBotOut(responderBotID, callerBotID, text string, durationMs int64, costUSD float64) {
+func (h *Hub) appendResponderBotOut(responderBotID, callerBotID, taskID, text string, durationMs int64, costUSD float64) {
 	responderBotID = strings.TrimSpace(responderBotID)
 	callerBotID = strings.TrimSpace(callerBotID)
 	if responderBotID == "" || callerBotID == "" || responderBotID == callerBotID {
@@ -1805,7 +1811,7 @@ func (h *Hub) appendResponderBotOut(responderBotID, callerBotID, text string, du
 			sessID, turn = rec.ID, rec.TurnCount
 		}
 	}
-	h.appendMessage(state.ChatMessage{BotID: responderBotID, SessionID: sessID, Turn: turn, Role: "bot_out", From: "bot:" + responderBotID, To: "bot:" + callerBotID, Text: text, DurationMs: durationMs, CostUSD: costUSD})
+	h.appendMessage(state.ChatMessage{BotID: responderBotID, SessionID: sessID, Turn: turn, Role: "bot_out", From: "bot:" + responderBotID, To: "bot:" + callerBotID, Text: text, DurationMs: durationMs, CostUSD: costUSD, TaskID: strings.TrimSpace(taskID)})
 }
 
 func (h *Hub) deliverTurnCrossBotReplies(responderBotID, defaultRefID string, opts SendOptions, steered []crossBotReplyTarget, rawText string, durationMs int64, costUSD float64) {
@@ -1838,7 +1844,7 @@ func (h *Hub) deliverTurnCrossBotErrorReplies(responderBotID, defaultRefID strin
 		replyText = "Error: " + replyText
 	}
 	for _, target := range targets {
-		h.appendResponderBotOut(responderBotID, target.FromBotID, replyText, 0, 0)
+		h.appendResponderBotOut(responderBotID, target.FromBotID, "", replyText, 0, 0)
 		h.deliverCrossBotReplyToCaller(responderBotID, target.FromBotID, "", target.RefID, replyText, target.ReplyDelivery, target.Hop, 0, 0)
 	}
 }
