@@ -1,4 +1,5 @@
-import { api, withPeerQuery } from './api.ts';
+import { APIError, api, withPeerQuery } from './api.ts';
+import { ownerAuthHeaders, type OwnerAuthRequestOptions } from './ownerAuth.ts';
 import type {
   ClusterJoinPreviewRequest,
   ClusterJoinPreviewResponse,
@@ -6,6 +7,7 @@ import type {
   ClusterJoinResponse,
   IntranetCreateSessionResponse,
   IntranetForwardView,
+  MeshPairedDeviceView,
   MeshPeerView,
   MeshStatus,
   NodeAuthorizedWorkspace,
@@ -32,6 +34,60 @@ export async function setIntranetPortHidden(port: number, hidden: boolean, peerI
 export async function reorderMeshDevices(deviceOrder: string[], onDemandDevices?: string[]): Promise<{ ok: boolean; deviceOrder: string[]; onDemandDevices: string[]; updatedAt?: string; }> { return api('/api/mesh/devices/order', { method: 'POST', body: onDemandDevices !== undefined ? { deviceOrder, onDemandDevices } : { deviceOrder } }); }
 
 export async function setPeerScheduleMode(peerId: string, mode: 'auto' | 'on_demand'): Promise<{ ok: boolean; deviceOrder: string[]; onDemandDevices: string[]; updatedAt?: string; }> { return api(`/api/mesh/devices/${encodeURIComponent(peerId)}/schedule`, { method: 'POST', body: { mode } }); }
+
+export async function fetchMeshDevices(opts?: { signal?: AbortSignal }): Promise<MeshPairedDeviceView[]> {
+  const res = await api<{ devices?: MeshPairedDeviceView[] }>('/api/mesh/devices', { signal: opts?.signal });
+  return Array.isArray(res.devices) ? res.devices : [];
+}
+
+export async function revokeMeshDevice(
+  deviceId: string,
+  opts: OwnerAuthRequestOptions = {},
+): Promise<{ ok: boolean; id?: string }> {
+  return api<{ ok: boolean; id?: string }>(`/api/mesh/devices/${encodeURIComponent(deviceId)}`, {
+    method: 'DELETE',
+    headers: ownerAuthHeaders(opts.ownerPin),
+    signal: opts.signal,
+  });
+}
+
+export async function removeClusterHost(
+  hostId: string,
+  opts: OwnerAuthRequestOptions = {},
+): Promise<unknown> {
+  const headers = ownerAuthHeaders(opts.ownerPin);
+  try {
+    return await api(`/api/cluster/hosts/${encodeURIComponent(hostId)}`, {
+      method: 'DELETE',
+      headers,
+      signal: opts.signal,
+    });
+  } catch (err) {
+    // Backward compatibility: older hosts only expose POST /api/cluster/hosts/remove
+    // and return 405 Method Not Allowed on DELETE /api/cluster/hosts/{id}.
+    if (err instanceof APIError && err.status === 405) {
+      return api('/api/cluster/hosts/remove', {
+        method: 'POST',
+        body: { hostId, confirmLocalAuth: true },
+        headers,
+        signal: opts.signal,
+      });
+    }
+    throw err;
+  }
+}
+
+export async function respondMeshJoinRequest(
+  requestId: string,
+  action: 'approve' | 'reject',
+  opts: OwnerAuthRequestOptions = {},
+): Promise<unknown> {
+  return api(`/api/mesh/join-requests/${encodeURIComponent(requestId)}/${action}`, {
+    method: 'POST',
+    headers: action === 'approve' ? ownerAuthHeaders(opts.ownerPin) : undefined,
+    signal: opts.signal,
+  });
+}
 
 export async function leaveMeshNetwork(): Promise<{ ok: boolean; roleState: string; disconnectedPeers?: number; removedSyncPeers?: number; removedNodes?: number; removedMobileClients?: number; revokedInvites?: number; clearedJoinRequests?: number; mesh?: MeshStatus; }> { return api('/api/mesh/leave', { method: 'POST', body: {} }); }
 

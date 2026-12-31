@@ -118,9 +118,19 @@ export const ERR_CODE_MESSAGE_TOO_LARGE = 'message_too_large';
 export const HEADER_PEBBLE_ERROR_CODE = 'X-Pebble-Error-Code';
 export const HEADER_PEBBLE_PEER_ID = 'X-Pebble-Peer-Id';
 export const HEADER_IDEMPOTENCY_KEY = 'Idempotency-Key';
-export interface APIErrorDetails { conflicts?: string[]; files?: string[]; branch?: string; missingMediaIds?: string[]; peerId?: string; retryable?: boolean; detail?: string; payload?: unknown; }
+export const HEADER_OWNER_PIN = 'X-Pebble-Owner-PIN';
+export const ERR_CODE_OWNER_AUTH_CANCELLED = 'owner_auth_cancelled';
+export const ERR_CODE_OWNER_AUTH_TIMEOUT = 'owner_auth_timeout';
+export const ERR_CODE_OWNER_AUTH_FAILED = 'owner_auth_failed';
+export const ERR_CODE_OWNER_AUTH_UNAVAILABLE = 'owner_auth_unavailable';
+export const ERR_CODE_OWNER_AUTH_LOCKED = 'owner_auth_locked';
+export const ERR_CODE_OWNER_AUTH_PIN_REQUIRED = 'owner_auth_pin_required';
+export const ERR_CODE_OWNER_AUTH_INVALID_PIN = 'owner_auth_invalid_pin';
+export const ERR_CODE_OWNER_AUTH_DEVICE_VERIFICATION_REQUIRED = 'owner_auth_device_verification_required';
+export const ERR_CODE_OWNER_AUTH_UNTRUSTED_CALLER = 'owner_auth_untrusted_caller';
+export interface APIErrorDetails { conflicts?: string[]; files?: string[]; branch?: string; missingMediaIds?: string[]; peerId?: string; retryable?: boolean; retryAfterSec?: number; detail?: string; payload?: unknown; }
 export class APIError extends Error {
-  status: number; code?: string; detail?: string; peerId?: string; retryable?: boolean; requiredCapability?: string; minProtocol?: number; conflicts?: string[]; files?: string[]; branch?: string; missingMediaIds?: string[]; payload?: unknown;
+  status: number; code?: string; detail?: string; peerId?: string; retryable?: boolean; retryAfterSec?: number; requiredCapability?: string; minProtocol?: number; conflicts?: string[]; files?: string[]; branch?: string; missingMediaIds?: string[]; payload?: unknown;
   constructor(message: string, status: number, code?: string, requiredCapability?: string, minProtocol?: number, details?: APIErrorDetails) {
     super(message);
     this.name = 'APIError';
@@ -129,6 +139,7 @@ export class APIError extends Error {
     this.detail = details?.detail;
     this.peerId = details?.peerId;
     this.retryable = details?.retryable;
+    this.retryAfterSec = details?.retryAfterSec;
     this.requiredCapability = requiredCapability;
     this.minProtocol = minProtocol;
     this.conflicts = details?.conflicts;
@@ -171,7 +182,11 @@ export function buildAPIError(status: number, data: unknown, headers?: Headers |
   const files = obj ? parseStringArray(obj.files) : undefined;
   const branch = obj && typeof obj.branch === 'string' && obj.branch ? obj.branch : undefined;
   const missingMediaIds = obj ? parseStringArray(obj.missingMediaIds) : undefined;
-  return new APIError(message, status, code, requiredCapability, minProtocol, { conflicts, files, branch, missingMediaIds, peerId, retryable, detail, payload: data });
+  const rawRetryAfterBody = obj && typeof obj.retryAfterSec === 'number' && Number.isFinite(obj.retryAfterSec) && obj.retryAfterSec > 0 ? Math.ceil(obj.retryAfterSec) : undefined;
+  const rawRetryAfterHdr = readHeader(headers, 'Retry-After');
+  const parsedRetryAfterHdr = rawRetryAfterHdr && /^\d+$/.test(rawRetryAfterHdr) ? Number.parseInt(rawRetryAfterHdr, 10) : undefined;
+  const retryAfterSec = rawRetryAfterBody ?? (parsedRetryAfterHdr && parsedRetryAfterHdr > 0 ? parsedRetryAfterHdr : undefined);
+  return new APIError(message, status, code, requiredCapability, minProtocol, { conflicts, files, branch, missingMediaIds, peerId, retryable, retryAfterSec, detail, payload: data });
 }
 export function isAuthRevokedError(err: unknown): boolean {
   if (!(err instanceof APIError)) return false;
@@ -477,13 +492,20 @@ async function fetchWithUnifiedMiddleware(
   throw new APIError('request failed', 0);
 }
 
-export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal; bypassGate?: boolean; idempotencyKey?: string; retryDelayMs?: number; } = {}): Promise<T> {
+export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal; bypassGate?: boolean; idempotencyKey?: string; retryDelayMs?: number; } = {}): Promise<T> {
   const method = opts.method || 'GET';
   const bodyObj = opts.body && typeof opts.body === 'object' && !Array.isArray(opts.body) ? (opts.body as Record<string, unknown>) : null;
   const clientMsgId = bodyObj && typeof bodyObj.clientMsgId === 'string' && bodyObj.clientMsgId.trim() ? bodyObj.clientMsgId.trim() : undefined;
   const effectiveIdemKey = opts.idempotencyKey?.trim() || clientMsgId;
   const baseHeaders = (opts.body !== undefined ? DEFAULT_JSON_HEADERS : DEFAULT_GET_HEADERS) as Record<string, string>;
-  const headers: Record<string, string> = effectiveIdemKey ? { ...baseHeaders, [HEADER_IDEMPOTENCY_KEY]: effectiveIdemKey } : baseHeaders;
+  const hasCustomHeaders = Boolean(opts.headers && Object.keys(opts.headers).length > 0);
+  const headers: Record<string, string> = hasCustomHeaders || effectiveIdemKey
+    ? {
+        ...baseHeaders,
+        ...(opts.headers || {}),
+        ...(effectiveIdemKey ? { [HEADER_IDEMPOTENCY_KEY]: effectiveIdemKey } : {}),
+      }
+    : baseHeaders;
   const bodyStr = opts.body !== undefined ? JSON.stringify(opts.body) : undefined;
   const { res } = await fetchWithUnifiedMiddleware(
     path,

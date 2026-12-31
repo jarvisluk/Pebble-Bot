@@ -1,8 +1,18 @@
 import '../styles/features/onboarding.css';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { LANJoinRequestView, ResolvedLang } from '../types';
-import { APIError, api } from '../lib/api';
+import { APIError } from '../lib/api';
+import { respondMeshJoinRequest } from '../lib/apiMesh';
+import {
+  OWNER_AUTH_CLIENT_TIMEOUT_MS,
+  formatOwnerAuthError,
+  isOwnerAuthInvalidPinError,
+  isOwnerAuthLockedError,
+  isOwnerAuthPinRequiredError,
+  isRemoteWebContext,
+  withOwnerAuthTimeout,
+} from '../lib/ownerAuth';
 import { translate } from '../lib/i18n';
 import { PebbleButton, PebblePill } from './PebblePrimitives';
 
@@ -10,6 +20,7 @@ const FALLBACK_JOIN_REQUEST_TTL_MS = 90_000;
 
 interface LanJoinApprovalModalProps {
   request: LANJoinRequestView | null;
+  clientSameHost?: boolean;
   lang: ResolvedLang;
   onResolved: (id: string) => void;
   onToast: (msg: string) => void;
@@ -41,7 +52,11 @@ function resolveDeadlineMs(request: LANJoinRequestView): number {
 
 function isStaleJoinRequestError(e: unknown): boolean {
   if (e instanceof APIError) {
-    if (e.code === 'join_request_not_found' || e.code === 'join_request_expired' || e.code === 'join_request_already_resolved') {
+    if (
+      e.code === 'join_request_not_found' ||
+      e.code === 'join_request_expired' ||
+      e.code === 'join_request_already_resolved'
+    ) {
       return true;
     }
     if (e.status === 404) return true;
@@ -68,40 +83,98 @@ function formatPlatform(os?: string, arch?: string): string {
   return osLabel || cleanArch;
 }
 
-export const LanJoinApprovalModal: React.FC<LanJoinApprovalModalProps> = ({ request, lang, onResolved, onToast }) => {
-  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
-  const [busy, setBusy] = useState(false);
+export const LanJoinApprovalModal: React.FC<LanJoinApprovalModalProps> = ({
+  request,
+  clientSameHost,
+  lang,
+  onResolved,
+  onToast,
+}) => {
+  const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
+  const [busyAction, setBusyAction] = useState<'approve' | 'reject' | null>(null);
+  const [expired, setExpired] = useState(false);
   const [err, setErr] = useState('');
+  const [pinRequired, setPinRequired] = useState(false);
+  const [pinLocked, setPinLocked] = useState(false);
+  const [pin, setPin] = useState('');
   const [remainingSeconds, setRemainingSeconds] = useState(90);
-  const busyRef = useRef(false);
-  busyRef.current = busy;
+
+  const activeReqIdRef = useRef<string | null>(null);
+  const expiredRef = useRef(false);
+  const inFlightAbortRef = useRef<AbortController | null>(null);
+  const pinInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isRemoteWeb = isRemoteWebContext(clientSameHost);
+  const busy = busyAction !== null;
 
   useEffect(() => {
+    inFlightAbortRef.current?.abort();
+    inFlightAbortRef.current = null;
+    activeReqIdRef.current = request?.id ?? null;
+    expiredRef.current = false;
+    setBusyAction(null);
+    setExpired(false);
     setErr('');
-    setBusy(false);
+    setPinRequired(false);
+    setPinLocked(false);
+    setPin('');
   }, [request?.id]);
 
   useEffect(() => {
+    return () => {
+      inFlightAbortRef.current?.abort();
+      inFlightAbortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!request) return;
-    const reqId = request.id;
     const deadlineMs = resolveDeadlineMs(request);
-    let expiredFired = false;
     const tick = () => {
       const rem = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
       setRemainingSeconds(rem);
-      if (rem <= 0 && !busyRef.current && !expiredFired) {
-        expiredFired = true;
-        onResolved(reqId);
-        onToast(translate(lang, 'lanApproveExpired'));
+      if (rem <= 0 && !expiredRef.current) {
+        expiredRef.current = true;
+        // Abort any stalled in-flight approval so an expired request is never
+        // trapped in a pending loading state and can always be closed cleanly.
+        if (inFlightAbortRef.current) {
+          inFlightAbortRef.current.abort();
+          inFlightAbortRef.current = null;
+        }
+        setBusyAction(null);
+        setExpired(true);
+        setPinRequired(false);
+        setPin('');
+        setErr(translate(lang, 'lanApproveExpired'));
       }
     };
     tick();
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, [request?.id, request?.expiresAt, request?.createdAt, lang, onResolved, onToast]);
+  }, [request?.id, request?.expiresAt, request?.createdAt, lang]);
+
+  useEffect(() => {
+    if (!request || !expired) return;
+    const reqId = request.id;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onResolved(reqId);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [request, expired, onResolved]);
+
+  useEffect(() => {
+    if (!pinRequired || expired) return;
+    const timer = window.setTimeout(() => pinInputRef.current?.focus(), 20);
+    return () => window.clearTimeout(timer);
+  }, [pinRequired, expired]);
 
   if (!request || typeof document === 'undefined') return null;
 
+  const reqId = request.id;
   const isInvite = request.source === 'invite';
   const isPull = request.direction === 'pull';
   const targetMesh = (request.targetMeshName || '').trim() || 'Pebble';
@@ -112,46 +185,128 @@ export const LanJoinApprovalModal: React.FC<LanJoinApprovalModalProps> = ({ requ
     ? t('lanApprovePullDesc', { name: request.name, mesh: targetMesh })
     : t(isInvite ? 'lanApproveInviteDesc' : 'lanApproveDesc', { name: request.name, role: roleLabel });
 
-  const mapApproveError = (e: unknown): string => {
-    if (e instanceof APIError) {
-      if (e.code === 'owner_auth_cancelled') return t('ownerAuthCancelled');
-      if (e.code === 'owner_auth_failed') return t('ownerAuthFailed');
-      if (e.code === 'owner_auth_unavailable') return t('ownerAuthUnavailable');
-    }
-    if (e instanceof Error && e.message !== 'unauthorized') {
-      return e.message;
-    }
-    return '';
+  const handleCloseExpired = () => {
+    inFlightAbortRef.current?.abort();
+    inFlightAbortRef.current = null;
+    setBusyAction(null);
+    onResolved(reqId);
   };
 
-  const act = async (action: 'approve' | 'reject') => {
-    if (busy) return;
-    setBusy(true);
+  const handleCancelInFlight = () => {
+    if (!inFlightAbortRef.current) return;
+    inFlightAbortRef.current.abort();
+    inFlightAbortRef.current = null;
+    setBusyAction(null);
+    if (!expiredRef.current) {
+      setErr(t('ownerAuthCancelled'));
+    }
+  };
+
+  const act = async (action: 'approve' | 'reject', ownerPin?: string) => {
+    if (busyAction !== null || expiredRef.current) return;
+    if (action === 'approve' && pinRequired && !(ownerPin ?? pin).trim()) return;
+
+    const ac = new AbortController();
+    inFlightAbortRef.current = ac;
+    setBusyAction(action);
     setErr('');
+
     try {
-      await api(`/api/mesh/join-requests/${encodeURIComponent(request.id)}/${action}`, { method: 'POST' });
-      onResolved(request.id);
+      await withOwnerAuthTimeout(
+        (signal) =>
+          respondMeshJoinRequest(reqId, action, {
+            ownerPin: action === 'approve' ? (ownerPin ?? (pinRequired ? pin : undefined)) : undefined,
+            signal,
+          }),
+        { timeoutMs: OWNER_AUTH_CLIENT_TIMEOUT_MS, signal: ac.signal },
+      );
+      if (activeReqIdRef.current !== reqId) return;
+      onResolved(reqId);
       onToast(
         action === 'approve'
           ? (isPull ? t('lanApprovePullDone', { mesh: targetMesh }) : t('lanApproveDone', { name: request.name }))
           : t('lanRejectDone', { name: request.name }),
       );
     } catch (e) {
+      if (activeReqIdRef.current !== reqId) return;
+      if (expiredRef.current) {
+        setErr(t('lanApproveExpired'));
+        return;
+      }
       if (isStaleJoinRequestError(e)) {
-        onResolved(request.id);
+        expiredRef.current = true;
+        setExpired(true);
+        setPinRequired(false);
+        setPin('');
+        setErr(t('lanApproveExpired'));
+        onResolved(reqId);
         onToast(t('lanApproveExpired'));
         return;
       }
-      const msg = mapApproveError(e);
+      if (action === 'approve' && isOwnerAuthPinRequiredError(e)) {
+        setPinRequired(true);
+        setPinLocked(false);
+        setPin('');
+        setErr(t('ownerAuthPinRequiredHint'));
+        return;
+      }
+      if (action === 'approve' && isOwnerAuthInvalidPinError(e)) {
+        setPinRequired(true);
+        setPin('');
+        setErr(formatOwnerAuthError(e, t, { isRemoteWeb }));
+        window.setTimeout(() => pinInputRef.current?.focus(), 0);
+        return;
+      }
+      if (action === 'approve' && isOwnerAuthLockedError(e)) {
+        setPinLocked(true);
+        setPin('');
+        setErr(formatOwnerAuthError(e, t, { isRemoteWeb }));
+        return;
+      }
+      const msg = formatOwnerAuthError(e, t, { isRemoteWeb });
       if (msg) setErr(msg);
     } finally {
-      setBusy(false);
+      if (inFlightAbortRef.current === ac) {
+        inFlightAbortRef.current = null;
+      }
+      if (activeReqIdRef.current === reqId) {
+        setBusyAction(null);
+      }
     }
   };
 
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (expired) {
+      handleCloseExpired();
+      return;
+    }
+    if (pinLocked) return;
+    void act('approve', pinRequired ? pin : undefined);
+  };
+
+  const approveDisabled = busy || expired || pinLocked || (pinRequired && !pin.trim());
+  const approveLabel =
+    busyAction === 'approve'
+      ? t('ownerAuthVerifying')
+      : pinRequired
+        ? t('ownerAuthPinSubmit')
+        : t(isPull ? 'lanApprovePullAllow' : 'lanApproveAllow');
+
   return createPortal(
-    <div id="lanJoinApproveDlg" className="dlg-wrap open" role="dialog" aria-modal="true" aria-labelledby="lanJoinApproveTitle">
-      <div className="dlg">
+    <div
+      id="lanJoinApproveDlg"
+      className="dlg-wrap open"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="lanJoinApproveTitle"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && expired) {
+          handleCloseExpired();
+        }
+      }}
+    >
+      <form className="dlg" onSubmit={handleSubmit}>
         <div className="dlg-h dlg-h-col">
           <h3 id="lanJoinApproveTitle">{t(isPull ? 'lanApprovePullTitle' : 'lanApproveTitle')}</h3>
           <p>{descText}</p>
@@ -165,24 +320,67 @@ export const LanJoinApprovalModal: React.FC<LanJoinApprovalModalProps> = ({ requ
           <div className="lan-sas-box">
             <span className="lan-sas-label">{t('lanJoinCodeLabel')}</span>
             <strong className="lan-sas-code">{formatSasCode(request.sasCode)}</strong>
-            {remainingSeconds > 0 && (
-              <span className={remainingSeconds <= 15 ? 'lan-sas-expiry is-urgent' : 'lan-sas-expiry'}>
-                {t('lanApproveExpiresIn', { time: formatCountdown(remainingSeconds) })}
-              </span>
+            {expired ? (
+              <span className="lan-sas-expiry is-urgent">{t('lanApproveExpired')}</span>
+            ) : (
+              remainingSeconds > 0 && (
+                <span className={remainingSeconds <= 15 ? 'lan-sas-expiry is-urgent' : 'lan-sas-expiry'}>
+                  {t('lanApproveExpiresIn', { time: formatCountdown(remainingSeconds) })}
+                </span>
+              )
             )}
           </div>
-          <p className="lan-auth-note">{t('lanApproveOwnerAuthHint')}</p>
+          {!expired && (
+            <p className="lan-auth-note">
+              {isRemoteWeb ? t('lanApproveOwnerAuthRemoteHint') : t('lanApproveOwnerAuthHint')}
+            </p>
+          )}
+          {pinRequired && !expired && (
+            <div className="fld">
+              <label htmlFor="lanJoinOwnerPin">{t('ownerAuthPinLabel')}</label>
+              <input
+                ref={pinInputRef}
+                id="lanJoinOwnerPin"
+                className="mono"
+                type="password"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder={t('ownerAuthPinPlaceholder')}
+                value={pin}
+                disabled={busy || pinLocked}
+                required
+                onChange={(e) => {
+                  setPin(e.target.value);
+                  if (err) setErr('');
+                }}
+              />
+            </div>
+          )}
           {err && <div className="msg-err" role="alert">{err}</div>}
         </div>
         <div className="dlg-f">
-          <PebbleButton disabled={busy} onClick={() => void act('reject')}>
-            {t('lanApproveReject')}
-          </PebbleButton>
-          <PebbleButton variant="primary" disabled={busy} onClick={() => void act('approve')}>
-            {t(isPull ? 'lanApprovePullAllow' : 'lanApproveAllow')}
-          </PebbleButton>
+          {expired ? (
+            <PebbleButton type="button" variant="primary" onClick={handleCloseExpired}>
+              {t('close')}
+            </PebbleButton>
+          ) : (
+            <>
+              {busyAction === 'approve' ? (
+                <PebbleButton type="button" onClick={handleCancelInFlight}>
+                  {t('cancel')}
+                </PebbleButton>
+              ) : (
+                <PebbleButton type="button" disabled={busy} onClick={() => void act('reject')}>
+                  {t('lanApproveReject')}
+                </PebbleButton>
+              )}
+              <PebbleButton type="submit" variant="primary" disabled={approveDisabled}>
+                {approveLabel}
+              </PebbleButton>
+            </>
+          )}
         </div>
-      </div>
+      </form>
     </div>,
     document.body,
   );

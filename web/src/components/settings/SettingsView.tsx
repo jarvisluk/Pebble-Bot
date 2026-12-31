@@ -569,6 +569,7 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
                 active={activePane}
                 vaultRefreshSeq={vaultRefreshSeq}
                 selfHostId={serverInfo?.hostId}
+                clientSameHost={serverInfo?.clientSameHost}
                 nodes={nodes}
                 lang={lang}
                 onToast={onToast}
