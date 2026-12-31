@@ -474,7 +474,7 @@ export const ja: Record<string, string> = {
   collabCountParens: '（{count} 件）',
   collabEmpty: '連携メッセージはありません',
   collabExpandHint: '連携履歴を展開',
-  collabFallbackSummary: 'Bot 間連携',
+  collabFallbackSummary: 'Bot 連携',
   collabShowLess: '折りたたむ',
   collabShowMore: 'すべて表示',
   collabStatusCompleted: '完了',

@@ -479,7 +479,7 @@ export const ru: Record<string, string> = {
   collabShowMore: 'Показать ещё',
   collabStatusCompleted: 'Завершено',
   collabStatusFailed: 'Ошибка',
-  collabStatusRunning: 'Выполняется…',
+  collabStatusRunning: 'Обработка…',
   collabTitle: 'Взаимодействие {bot} ↔ {peer}',
   collabWith: 'Взаимодействие с {peer}',
   collapse: 'Свернуть',

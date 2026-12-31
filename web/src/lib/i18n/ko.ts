@@ -474,7 +474,7 @@ export const ko: Record<string, string> = {
   collabCountParens: '({count}건)',
   collabEmpty: '협업 메시지가 없습니다',
   collabExpandHint: '협업 기록 펼치기',
-  collabFallbackSummary: '봇 간 협업',
+  collabFallbackSummary: 'Bot 협업',
   collabShowLess: '간략히 보기',
   collabShowMore: '더 보기',
   collabStatusCompleted: '완료',
