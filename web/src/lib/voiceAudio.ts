@@ -100,6 +100,8 @@ export function resampleLinear(
   return out;
 }
 
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
 export function encodePcm16WavBuffer(samples: Float32Array, sampleRate = 16000): ArrayBuffer {
   const numChannels = 1;
   const bitsPerSample = 16;
@@ -127,12 +129,22 @@ export function encodePcm16WavBuffer(samples: Float32Array, sampleRate = 16000):
   writeStr(36, 'data');
   view.setUint32(40, dataBytes, true);
 
-  let offset = 44;
-  for (let i = 0; i < samples.length; i += 1) {
-    const clamped = Math.max(-1, Math.min(1, samples[i]));
-    const int16 = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
-    view.setInt16(offset, int16, true);
-    offset += 2;
+  if (IS_LITTLE_ENDIAN) {
+    const out = new Int16Array(buf, 44, samples.length);
+    for (let i = 0; i < samples.length; i += 1) {
+      const x = samples[i];
+      if (x <= -1) out[i] = -32768;
+      else if (x >= 1) out[i] = 32767;
+      else out[i] = x < 0 ? Math.round(x * 0x8000) : Math.round(x * 0x7fff);
+    }
+  } else {
+    let offset = 44;
+    for (let i = 0; i < samples.length; i += 1) {
+      const x = samples[i];
+      const int16 = x <= -1 ? -32768 : x >= 1 ? 32767 : x < 0 ? Math.round(x * 0x8000) : Math.round(x * 0x7fff);
+      view.setInt16(offset, int16, true);
+      offset += 2;
+    }
   }
   return buf;
 }
@@ -306,17 +318,23 @@ export async function blobToWav16kHz(
   try {
     ctx = new AudioCtx();
     const arrayBuf = await rawBlob.arrayBuffer();
-    const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+    const decoded = await ctx.decodeAudioData(arrayBuf);
     const channels = decoded.numberOfChannels;
-    const len = decoded.length;
-    const mono = new Float32Array(len);
+    let mono: Float32Array;
     if (channels <= 1) {
-      mono.set(decoded.getChannelData(0));
+      mono = decoded.getChannelData(0);
     } else {
-      for (let ch = 0; ch < channels; ch += 1) {
+      const len = decoded.length;
+      const invCh = 1 / channels;
+      mono = new Float32Array(len);
+      const ch0 = decoded.getChannelData(0);
+      for (let i = 0; i < len; i += 1) {
+        mono[i] = ch0[i] * invCh;
+      }
+      for (let ch = 1; ch < channels; ch += 1) {
         const data = decoded.getChannelData(ch);
         for (let i = 0; i < len; i += 1) {
-          mono[i] += data[i] / channels;
+          mono[i] += data[i] * invCh;
         }
       }
     }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   applyVoicePolishReplacement,
+  blobToWav16kHz,
   createVoiceHoldMachine,
   encodePcm16WavBuffer,
   inferAudioFilename,
@@ -107,4 +108,59 @@ test('createVoiceHoldMachine starts immediately on touch-down and handles tap-lo
   m.onPressDown(true);
   assert.deepEqual(m.onMove(0, -80), { type: 'cancelPendingChanged', isCancelPending: true });
   assert.deepEqual(m.onRelease(), { type: 'holdEnded', shouldCancel: true });
+});
+
+test('encodePcm16WavBuffer clamps out-of-range samples identically', () => {
+  const samples = new Float32Array([-1.5, -1.0, -0.5, 0, 0.5, 1.0, 1.5]);
+  const buf = encodePcm16WavBuffer(samples, 16000);
+  const view = new DataView(buf);
+  assert.equal(view.getInt16(44, true), -32768);
+  assert.equal(view.getInt16(46, true), -32768);
+  assert.equal(view.getInt16(48, true), -16384);
+  assert.equal(view.getInt16(50, true), 0);
+  assert.equal(view.getInt16(52, true), 16384);
+  assert.equal(view.getInt16(54, true), 32767);
+  assert.equal(view.getInt16(56, true), 32767);
+});
+
+test('blobToWav16kHz decodes without extra buffer clone and downmixes stereo accurately', async () => {
+  const origAudioContext = globalThis.AudioContext;
+  let receivedBuf = null;
+  let closed = false;
+  const inputBuf = new ArrayBuffer(16);
+  const fakeBlob = {
+    type: 'audio/webm',
+    arrayBuffer: async () => inputBuf,
+  };
+  globalThis.AudioContext = class {
+    async decodeAudioData(buf) {
+      receivedBuf = buf;
+      const ch0 = new Float32Array([0.5, -0.5, 1.0, -1.0]);
+      const ch1 = new Float32Array([0.5, 0.5, 0.0, -1.0]);
+      return {
+        numberOfChannels: 2,
+        length: 4,
+        sampleRate: 16000,
+        getChannelData: (ch) => (ch === 0 ? ch0 : ch1),
+      };
+    }
+    async close() {
+      closed = true;
+    }
+  };
+  try {
+    const res = await blobToWav16kHz(fakeBlob);
+    assert.equal(receivedBuf, inputBuf);
+    assert.equal(closed, true);
+    assert.equal(res.filename, 'dictation.wav');
+    const outBuf = await res.blob.arrayBuffer();
+    const view = new DataView(outBuf);
+    assert.equal(view.getUint32(40, true), 8);
+    assert.equal(view.getInt16(44, true), 16384); // (0.5 + 0.5) / 2
+    assert.equal(view.getInt16(46, true), 0);     // (-0.5 + 0.5) / 2
+    assert.equal(view.getInt16(48, true), 16384); // (1.0 + 0.0) / 2
+    assert.equal(view.getInt16(50, true), -32768);// (-1.0 + -1.0) / 2
+  } finally {
+    globalThis.AudioContext = origAudioContext;
+  }
 });
