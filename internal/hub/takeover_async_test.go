@@ -1554,3 +1554,39 @@ func TestHubTakeoverRevokeAndCancelDispatchPushLiveActivityImmediateEnd(t *testi
 		return false
 	}, "immediate LA end push after CancelTakeoversByTask")
 }
+
+func TestTakeoverCardCanonicalizesLocalVirtualTargetWithOriginHost(t *testing.T) {
+	t.Parallel()
+	th := &taskTestHarness{
+		kind: "deskcardvirt",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
+		},
+	}
+	h, _ := newTaskTestHub(t, th, nil)
+	selfHost := h.HostID()
+	tbFailNowIf(t, selfHost == "", "expected non-empty h.HostID()")
+	handle, ok := h.BeginBotTakeover("ops", "virtual:beacon", "Beacon", "Solve CAPTCHA", "Chrome", selfHost)
+	tbFailNowIf(t, !ok || handle == nil, "BeginBotTakeover failed")
+	t.Cleanup(func() { h.Desktop().CancelTakeoversByBot("ops") })
+
+	msgs, err := h.Store().ListMessages("ops", 20)
+	tbMustf(t, err, "ListMessages: %v")
+	var gotTarget string
+	for _, m := range msgs {
+		if m.Card == nil || m.Card.Code != CardCodeTakeoverProgress {
+			continue
+		}
+		for _, act := range m.Card.Actions {
+			if act.Kind == "takeover_open_desktop" {
+				if v, ok := act.Payload["target"].(string); ok {
+					gotTarget = v
+				}
+			}
+		}
+	}
+	wantTarget := "host:" + selfHost + ":virtual:beacon"
+	if gotTarget != wantTarget {
+		t.Fatalf("takeover card open_desktop target = %q, want %q", gotTarget, wantTarget)
+	}
+}

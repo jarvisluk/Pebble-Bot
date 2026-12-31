@@ -158,6 +158,19 @@ data class PebbleConnectDiagnostics(
             else -> if (clean.isEmpty()) "Stream" else clean.uppercase(Locale.US)
         }
 
+    val isStillJPEGTier: Boolean
+        get() {
+            val clean = tier.trim().lowercase()
+            return clean == "v2-jpeg" || clean == "degraded-polling"
+        }
+
+    val streamSummaryText: String
+        get() = if (isStillJPEGTier) {
+            "JPEG · Pkts $binaryPackets"
+        } else {
+            "Cfg ${if (codecConfigReady) "OK" else "–"} · Pkts $binaryPackets · KF $keyFrames"
+        }
+
     val compactMetadataLine: String
         get() {
             val elapsedShort = "${elapsedSec.toInt().coerceAtLeast(0)}s"
@@ -496,7 +509,7 @@ private fun PebbleConnectDiagnosticCard(
             PebbleTelemetryChip(title = labels.tier, value = diag.tierDisplay, inkColor = inkColor, muteColor = muteColor)
             PebbleTelemetryChip(
                 title = labels.stream,
-                value = "Cfg ${if (diag.codecConfigReady) "OK" else "–"} · Pkts ${diag.binaryPackets} · KF ${diag.keyFrames}",
+                value = diag.streamSummaryText,
                 inkColor = inkColor,
                 muteColor = muteColor,
             )

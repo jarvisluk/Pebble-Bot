@@ -382,10 +382,16 @@ internal fun resolveTakeoverActionDesktopTarget(
     }
 
     if (rawTarget.isNotEmpty() && !rawTarget.equals("local", ignoreCase = true)) {
-        if (rawTarget.startsWith("local:virtual:", ignoreCase = true) && rawOriginHost.isNotEmpty() && !rawOriginHost.equals("local", ignoreCase = true)) {
+        val isLocalVirtual = rawTarget.startsWith("local:virtual:", ignoreCase = true) ||
+            rawTarget.startsWith("virtual:", ignoreCase = true)
+        if (isLocalVirtual && rawOriginHost.isNotEmpty() && !rawOriginHost.equals("local", ignoreCase = true)) {
             val resolvedHost = resolveHostId(rawOriginHost)
             if (resolvedHost != "local") {
-                val suffix = rawTarget.substring("local:".length)
+                val suffix = if (rawTarget.startsWith("local:virtual:", ignoreCase = true)) {
+                    rawTarget.substring("local:".length)
+                } else {
+                    rawTarget
+                }
                 return "$resolvedHost:$suffix"
             }
         }

@@ -409,6 +409,11 @@ export function subBotComposerPlaceholder(task: Pick<BotTask, 'alias'> | null | 
       if (bareOrigin) return slot ? `host:${bareOrigin}:virtual:${slot}` : `host:${bareOrigin}:virtual`;
       return candidate;
     }
+    if (lower.startsWith('virtual:')) {
+      const slot = candidate.slice('virtual:'.length).trim();
+      if (bareOrigin) return slot ? `host:${bareOrigin}:virtual:${slot}` : `host:${bareOrigin}:virtual`;
+      return candidate;
+    }
     if (lower === 'local:virtual') {
       return bareOrigin ? `host:${bareOrigin}:virtual` : candidate;
     }

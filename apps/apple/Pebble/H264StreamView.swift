@@ -58,6 +58,7 @@ struct DesktopConnectTelemetrySnapshot: Equatable, Sendable {
     var wsOpen: Bool = false
     var wsOpenMs: Int = -1
     var videoReady: Bool = false
+    var videoReadyCodec: String = ""
     var codecConfigReady: Bool = false
     var configMs: Int = -1
     var keyFrameMs: Int = -1
@@ -86,6 +87,7 @@ private final class DesktopConnectTrace: @unchecked Sendable {
     private var wsOpen = false
     private var wsOpenMs = -1
     private var videoReady = false
+    private var videoReadyCodec = ""
     private var codecConfigReady = false
     private var configMs = -1
     private var firstPacketLogged = false
@@ -198,6 +200,7 @@ private final class DesktopConnectTrace: @unchecked Sendable {
     func recordVideoReady(codec: String, backend: String, transport: String, streamEpoch: UInt16) {
         lock.lock()
         videoReady = true
+        if !codec.isEmpty { videoReadyCodec = codec }
         if !transport.isEmpty { self.transport = transport }
         if streamEpoch > 0 { lastEpoch = streamEpoch }
         lock.unlock()
@@ -375,6 +378,7 @@ private final class DesktopConnectTrace: @unchecked Sendable {
             wsOpen: wsOpen,
             wsOpenMs: wsOpenMs,
             videoReady: videoReady,
+            videoReadyCodec: videoReadyCodec,
             codecConfigReady: codecConfigReady,
             configMs: configMs,
             keyFrameMs: keyFrameMs,
@@ -1703,7 +1707,7 @@ final class H264StreamController {
                 }
                 if meta != next { meta = next }; if !error.isEmpty { error = "" }; let presetLower = ((obj["preset"] as? String) ?? "").lowercased(); let transportLower = readyTransport.lowercased()
                 callbacks.onVideoReady?(aid, readyCodec, readyBackend, readyTransport)
-                if !sentInitialVideoReadyKeyframe && !hadFirstFrameInCurrentGen {
+                if !sentInitialVideoReadyKeyframe && !hadFirstFrameInCurrentGen && readyCodec.lowercased() != "jpeg" {
                     sentInitialVideoReadyKeyframe = true
                     requestKeyframe(reason: "video_ready")
                 }

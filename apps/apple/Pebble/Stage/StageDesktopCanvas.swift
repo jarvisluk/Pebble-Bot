@@ -120,6 +120,21 @@ final class DesktopStageCoordinator {
         }
         return isSameHostLocalTarget ? "local" : "ws"
     }
+    private func isRemoteConnectionLink() -> Bool {
+        guard let hub else { return false }
+        if !hub.isLocalDesktopTarget(activeTarget) { return true }
+        if hub.isTailcat || hub.isTailscale || (hub.managedMode && hub.managedIsRemote) {
+            return true
+        }
+        if let server = hub.activeServer {
+            let rawAddr = hub.usingStandby ? (server.standbyAddress ?? server.address) : server.address
+            let norm = normalizeAddress(rawAddr)
+            if norm.isMesh || norm.isTailcat || norm.isTailscale {
+                return true
+            }
+        }
+        return false
+    }
     private func refreshConnectDiagnostics() {
         let state = fsm.state
         guard state == .connecting || state == .waitingFirstFrame || (state == .degradedPolling && fallbackImage == nil) else {
@@ -167,6 +182,7 @@ final class DesktopStageCoordinator {
         )
         let wsOpen = snap?.wsOpen ?? (state == .waitingFirstFrame)
         let videoReady = snap?.videoReady ?? false
+        let videoReadyCodec = snap?.videoReadyCodec ?? ""
         let codecConfigReady = snap?.codecConfigReady ?? false
         let binaryPackets = snap?.binaryPackets ?? 0
         let keyFrames = snap?.keyFrames ?? 0
@@ -175,50 +191,24 @@ final class DesktopStageCoordinator {
         let layerNilDrops = snap?.layerNilDrops ?? 0
         let keyframeRequestsSent = snap?.keyframeRequestsSent ?? 0
         let lastServerStage = snap?.lastServerStage ?? lastConnectStageEvent?.stage ?? ""
-        let substatus: String
-        if state == .degradedPolling {
-            substatus = "Fetching compat frame…"
-        } else if let ev = lastConnectStageEvent, !ev.detail.isEmpty {
-            substatus = ev.detail
-        } else if !lastServerStage.isEmpty && !videoReady {
-            substatus = lastServerStage
-        } else if !wsOpen {
-            substatus = "Opening WebSocket…"
-        } else if !videoReady {
-            substatus = "Waiting for video_ready…"
-        } else if !codecConfigReady {
-            substatus = "Waiting for codec config…"
-        } else if keyFrames == 0 {
-            substatus = "Waiting for keyframe…"
-        } else if layerNilDrops > 0 {
-            substatus = "Waiting for display layer…"
-        } else {
-            substatus = "Decoding first frame…"
-        }
-        let stallHint: String
-        if elapsedSec >= 2.5 {
-            if state == .degradedPolling {
-                stallHint = "Compat snapshot fetch is taking longer than expected."
-            } else if let warn = lastConnectStageEvent?.warning, !warn.isEmpty {
-                stallHint = warn
-            } else if !wsOpen {
-                stallHint = "WebSocket handshake is taking longer than expected."
-            } else if !videoReady {
-                stallHint = "Socket is open, waiting for remote encoder to start."
-            } else if formatDescNilDrops > 0 || !codecConfigReady {
-                stallHint = "Receiving video stream without codec configuration yet."
-            } else if layerNilDrops > 0 {
-                stallHint = "Video frames arrived before display surface attached."
-            } else if binaryPackets == 0 {
-                stallHint = "Stream initialized, but no video packets received yet."
-            } else if keyFrames == 0 {
-                stallHint = "Received \(binaryPackets) packets, waiting for a keyframe."
-            } else {
-                stallHint = "Keyframe received, waiting for hardware decoder output."
-            }
-        } else {
-            stallHint = ""
-        }
+        let statusText = DesktopSessionTiming.buildConnectStatusText(
+            state: state,
+            tier: fsm.currentTier,
+            elapsedSec: elapsedSec,
+            wsOpen: wsOpen,
+            videoReady: videoReady,
+            videoReadyCodec: videoReadyCodec,
+            codecConfigReady: codecConfigReady,
+            binaryPackets: binaryPackets,
+            keyFrames: keyFrames,
+            formatDescNilDrops: formatDescNilDrops,
+            layerNilDrops: layerNilDrops,
+            lastServerStage: lastServerStage,
+            lastStageDetail: lastConnectStageEvent?.detail ?? "",
+            lastStageWarning: lastConnectStageEvent?.warning ?? ""
+        )
+        let substatus = statusText.substatus
+        let stallHint = statusText.stallHint
         connectDiagnostics = PebbleConnectDiagnostics(
             traceId: snap?.traceId.isEmpty == false ? (snap?.traceId ?? activeTraceId) : activeTraceId,
             target: activeTarget,
@@ -336,7 +326,7 @@ final class DesktopStageCoordinator {
         }
         startDiagTicker(attemptId: attemptId)
     }
-    private func startFirstFrameWatchdog(attemptId: Int, timeoutMs: Int) { firstFrameWatchdogTask?.cancel(); let effectiveTimeoutMs = (hub?.isCellularNetwork ?? false) ? max(timeoutMs, DesktopSessionTiming.firstFrameWatchdogMs + 1_500) : timeoutMs; firstFrameWatchdogTask = Task { [weak self] in try? await Task.sleep(nanoseconds: UInt64(effectiveTimeoutMs) * 1_000_000); guard let self, !Task.isCancelled else { return }; self.hub?.desktopStream.controller.logFirstFrameTimeout(attemptId: attemptId); self.appendConnectStep("First frame timeout", isWarning: true); self.dispatch(.firstFrameTimeout(attemptId: attemptId)) } }; private func scheduleStreamingStabilityReset(attemptId: Int) { stabilityTimerTask?.cancel(); let delayNs = UInt64(DesktopSessionTiming.streamingResetMs) * 1_000_000; stabilityTimerTask = Task { [weak self] in try? await Task.sleep(nanoseconds: delayNs); guard let self, !Task.isCancelled else { return }; self.dispatch(.streamingHeartbeat(attemptId: attemptId, nowMs: self.nowMs())) } }; private func scheduleReconnect(attemptId: Int, delayMs: Int) { reconnectTimerTask?.cancel(); reconnectTimerTask = Task { [weak self] in try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000); guard let self, !Task.isCancelled else { return }; self.dispatch(.reconnectTimerFired(attemptId: attemptId)) } }
+    private func startFirstFrameWatchdog(attemptId: Int, timeoutMs: Int) { firstFrameWatchdogTask?.cancel(); let effectiveTimeoutMs = DesktopSessionTiming.effectiveFirstFrameWatchdogMs(baseTimeoutMs: timeoutMs, isCellular: hub?.isCellularNetwork ?? false, isRemoteLink: isRemoteConnectionLink(), tier: fsm.currentTier); firstFrameWatchdogTask = Task { [weak self] in try? await Task.sleep(nanoseconds: UInt64(effectiveTimeoutMs) * 1_000_000); guard let self, !Task.isCancelled else { return }; self.hub?.desktopStream.controller.logFirstFrameTimeout(attemptId: attemptId); self.appendConnectStep("First frame timeout", isWarning: true); self.dispatch(.firstFrameTimeout(attemptId: attemptId)) } }; private func scheduleStreamingStabilityReset(attemptId: Int) { stabilityTimerTask?.cancel(); let delayNs = UInt64(DesktopSessionTiming.streamingResetMs) * 1_000_000; stabilityTimerTask = Task { [weak self] in try? await Task.sleep(nanoseconds: delayNs); guard let self, !Task.isCancelled else { return }; self.dispatch(.streamingHeartbeat(attemptId: attemptId, nowMs: self.nowMs())) } }; private func scheduleReconnect(attemptId: Int, delayMs: Int) { reconnectTimerTask?.cancel(); reconnectTimerTask = Task { [weak self] in try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000); guard let self, !Task.isCancelled else { return }; self.dispatch(.reconnectTimerFired(attemptId: attemptId)) } }
     private func startPolling(attemptId: Int) { guard let hub else { return }; pollTask?.cancel(); if fallbackImage == nil, let cached = hub.desktopStream.cachedFallback(for: activeTarget) { fallbackImage = cached.image; fallbackMeta = cached.meta }; if fallbackImage == nil { activeTraceId = DesktopSessionTiming.makeTraceId(); attemptStartedAt = CFAbsoluteTimeGetCurrent(); lastConnectStageEvent = nil; connectSteps = []; appendConnectStep("Compat polling"); startDiagTicker(attemptId: attemptId) }; let target = activeTarget; pollTask = Task { [weak self] in await self?.runPollLoop(hub: hub, target: target, attemptId: attemptId) } }
     private func runPollLoop(hub: HubStore, target: String, attemptId: Int) async {
         var windowFrames = 0; var windowBytes = 0; var fpsWindowStart = Date()

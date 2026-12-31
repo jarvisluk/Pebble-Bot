@@ -224,5 +224,47 @@ enum DesktopV2ConformanceTests {
             failed += 1
             fputs("FAIL [audio header parse] unexpected error: \(error)\n", stderr)
         }
+
+        expectEqual(DesktopSessionTiming.effectiveFirstFrameWatchdogMs(isCellular: false, isRemoteLink: false, tier: .v2HEVC), 3_000, "local HEVC keeps 3s watchdog")
+        expectEqual(DesktopSessionTiming.effectiveFirstFrameWatchdogMs(isCellular: false, isRemoteLink: true, tier: .v2H264), 6_000, "remote H264 extends watchdog to 6s")
+        expectEqual(DesktopSessionTiming.effectiveFirstFrameWatchdogMs(isCellular: false, isRemoteLink: true, tier: .v2JPEG), 8_000, "remote JPEG extends watchdog to 8s")
+        expectEqual(DesktopSessionTiming.effectiveFirstFrameWatchdogMs(isCellular: true, isRemoteLink: false, tier: .v2H264), 8_000, "cellular extends watchdog to 8s")
+
+        let jpegStatus = DesktopSessionTiming.buildConnectStatusText(
+            state: .waitingFirstFrame,
+            tier: .v2JPEG,
+            elapsedSec: 2.8,
+            wsOpen: true,
+            videoReady: true,
+            videoReadyCodec: "jpeg",
+            codecConfigReady: false,
+            binaryPackets: 0,
+            keyFrames: 0,
+            formatDescNilDrops: 0,
+            layerNilDrops: 0,
+            lastServerStage: "",
+            lastStageDetail: "",
+            lastStageWarning: ""
+        )
+        expectEqual(jpegStatus.substatus, "Waiting for first JPEG frame…", "v2-jpeg must not claim waiting for codec config")
+        expectEqual(jpegStatus.stallHint, "Stream initialized, waiting for first JPEG frame over network.", "v2-jpeg must not claim missing codec configuration")
+
+        let h264NoPkts = DesktopSessionTiming.buildConnectStatusText(
+            state: .waitingFirstFrame,
+            tier: .v2H264,
+            elapsedSec: 2.8,
+            wsOpen: true,
+            videoReady: true,
+            videoReadyCodec: "h264",
+            codecConfigReady: false,
+            binaryPackets: 0,
+            keyFrames: 0,
+            formatDescNilDrops: 0,
+            layerNilDrops: 0,
+            lastServerStage: "",
+            lastStageDetail: "",
+            lastStageWarning: ""
+        )
+        expectEqual(h264NoPkts.stallHint, "Stream initialized, but no video packets received yet.", "H264 with 0 packets reports waiting for packets instead of missing codec config")
     }
 }

@@ -165,6 +165,18 @@ public struct PebbleConnectDiagnostics: Equatable, Sendable {
         }
     }
 
+    public var isStillJPEGTier: Bool {
+        let clean = tier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return clean == "v2-jpeg" || clean == "degraded-polling"
+    }
+
+    public var streamSummaryText: String {
+        if isStillJPEGTier {
+            return "JPEG · Pkts \(binaryPackets)"
+        }
+        return "Cfg \(codecConfigReady ? "OK" : "–") · Pkts \(binaryPackets) · KF \(keyFrames)"
+    }
+
     public var compactMetadataLine: String {
         let elapsedShort = "\(max(0, Int(elapsedSec.rounded(.down))))s"
         let parts = [routeDisplay, tierDisplay, elapsedShort].filter { !$0.isEmpty }
@@ -456,7 +468,7 @@ public struct PebbleConnectProgressView: View {
                 telemetryChip(title: labels.tier, value: diag.tierDisplay)
                 telemetryChip(
                     title: labels.stream,
-                    value: "Cfg \(diag.codecConfigReady ? "OK" : "–") · Pkts \(diag.binaryPackets) · KF \(diag.keyFrames)"
+                    value: diag.streamSummaryText
                 )
                 telemetryChip(title: labels.elapsed, value: diag.formattedElapsed)
             }

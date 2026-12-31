@@ -272,6 +272,19 @@ class TakeoverCardAndVaultReceiptTest {
             ),
         )
 
+        val bareVirtualRemoteOrigin = buildJsonObject {
+            put("target", "virtual:beacon")
+            put("originHostId", "predator-a0c1")
+        }
+        assertEquals(
+            "host:predator-a0c1:virtual:beacon",
+            resolveTakeoverActionDesktopTarget(
+                payload = bareVirtualRemoteOrigin,
+                desktopTargets = targets,
+                selfHostId = "self-1",
+            ),
+        )
+
         val taskFallback = BotTask(
             id = "tsk_1",
             botId = "ops",

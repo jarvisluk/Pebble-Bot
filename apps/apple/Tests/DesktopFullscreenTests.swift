@@ -99,6 +99,16 @@ enum DesktopFullscreenTests {
             "remote local:virtual target rewrites host prefix using originHostId"
         )
         expectEqual(
+            StageStateOps.resolveTakeoverActionTarget(payload: ["target": .string("virtual:beacon"), "originHostId": .string("predator-a0c1")], desktopTargets: desktopTargets, selfHostId: "mac-mini"),
+            "host:predator-a0c1:virtual:beacon",
+            "remote bare virtual target rewrites host prefix using originHostId"
+        )
+        expectEqual(
+            StageStateOps.resolveTakeoverActionTarget(payload: ["target": .string("virtual:beacon"), "originHostId": .string("mac-mini")], desktopTargets: desktopTargets, selfHostId: "mac-mini"),
+            "virtual:beacon",
+            "self bare virtual target stays local virtual slot"
+        )
+        expectEqual(
             StageStateOps.resolveTakeoverPayloadDeviceName(payload: decodedAction.payload, desktopTargets: desktopTargets, nodes: nodes, selfDeviceName: "Mac mini", selfHostId: "mac-mini"),
             "Predator",
             "payload device name resolves through desktopTargets"

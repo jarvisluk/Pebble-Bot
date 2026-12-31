@@ -99,6 +99,8 @@ test('normalizeTakeoverTarget rewrites local targets with originHostId and isExt
   assert.equal(normalizeTakeoverTarget('local', 'node-a'), 'host:node-a');
   assert.equal(normalizeTakeoverTarget('local', 'host:node-a'), 'host:node-a');
   assert.equal(normalizeTakeoverTarget('local:virtual:work', 'node-a'), 'host:node-a:virtual:work');
+  assert.equal(normalizeTakeoverTarget('virtual:beacon', 'predator-a0c1'), 'host:predator-a0c1:virtual:beacon');
+  assert.equal(normalizeTakeoverTarget('virtual:beacon', ''), 'virtual:beacon');
   assert.equal(normalizeTakeoverTarget('local:virtual', 'node-a'), 'host:node-a:virtual');
   assert.equal(normalizeTakeoverTarget('host:predator', 'node-a'), 'host:predator');
   assert.equal(normalizeTakeoverTarget('local', '', 'host:predator'), 'host:predator');

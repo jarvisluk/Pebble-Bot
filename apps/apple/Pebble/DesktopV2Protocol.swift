@@ -161,6 +161,89 @@ enum DesktopSessionTiming {
         let hex = String(format: "%08x", UInt32.random(in: 0...UInt32.max))
         return "ds_\(hex)"
     }
+    static func effectiveFirstFrameWatchdogMs(
+        baseTimeoutMs: Int = firstFrameWatchdogMs,
+        isCellular: Bool,
+        isRemoteLink: Bool,
+        tier: DesktopTransportTier
+    ) -> Int {
+        if isCellular {
+            return max(baseTimeoutMs, 8_000)
+        }
+        if isRemoteLink {
+            return max(baseTimeoutMs, tier == .v2JPEG ? 8_000 : 6_000)
+        }
+        return baseTimeoutMs
+    }
+    static func buildConnectStatusText(
+        state: DesktopSessionState,
+        tier: DesktopTransportTier,
+        elapsedSec: Double,
+        wsOpen: Bool,
+        videoReady: Bool,
+        videoReadyCodec: String,
+        codecConfigReady: Bool,
+        binaryPackets: Int,
+        keyFrames: Int,
+        formatDescNilDrops: Int,
+        layerNilDrops: Int,
+        lastServerStage: String,
+        lastStageDetail: String,
+        lastStageWarning: String
+    ) -> (substatus: String, stallHint: String) {
+        let isStillJPEG = tier == .v2JPEG || videoReadyCodec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "jpeg"
+        let substatus: String
+        if state == .degradedPolling {
+            substatus = "Fetching compat frame…"
+        } else if !lastStageDetail.isEmpty {
+            substatus = lastStageDetail
+        } else if !lastServerStage.isEmpty && !videoReady {
+            substatus = lastServerStage
+        } else if !wsOpen {
+            substatus = "Opening WebSocket…"
+        } else if !videoReady {
+            substatus = "Waiting for video_ready…"
+        } else if isStillJPEG {
+            substatus = binaryPackets == 0 ? "Waiting for first JPEG frame…" : "Decoding JPEG frame…"
+        } else if !codecConfigReady {
+            substatus = "Waiting for codec config…"
+        } else if keyFrames == 0 {
+            substatus = "Waiting for keyframe…"
+        } else if layerNilDrops > 0 {
+            substatus = "Waiting for display layer…"
+        } else {
+            substatus = "Decoding first frame…"
+        }
+        let stallHint: String
+        if elapsedSec >= 2.5 {
+            if state == .degradedPolling {
+                stallHint = "Compat snapshot fetch is taking longer than expected."
+            } else if !lastStageWarning.isEmpty {
+                stallHint = lastStageWarning
+            } else if !wsOpen {
+                stallHint = "WebSocket handshake is taking longer than expected."
+            } else if !videoReady {
+                stallHint = "Socket is open, waiting for remote encoder to start."
+            } else if isStillJPEG {
+                stallHint = binaryPackets == 0
+                    ? "Stream initialized, waiting for first JPEG frame over network."
+                    : "JPEG frame received, waiting for image decoder output."
+            } else if formatDescNilDrops > 0 || (binaryPackets > 0 && !codecConfigReady) {
+                stallHint = "Receiving video stream without codec configuration yet."
+            } else if layerNilDrops > 0 {
+                stallHint = "Video frames arrived before display surface attached."
+            } else if binaryPackets == 0 {
+                stallHint = "Stream initialized, but no video packets received yet."
+            } else if keyFrames == 0 {
+                stallHint = "Received \(binaryPackets) packets, waiting for a keyframe."
+            } else {
+                stallHint = "Keyframe received, waiting for hardware decoder output."
+            }
+        } else {
+            stallHint = ""
+        }
+        return (substatus, stallHint)
+    }
 }
 struct DesktopConnectStageEvent: Equatable, Sendable {
     var traceId: String = ""
