@@ -126,6 +126,7 @@ func (s *HTTPServer) broadcastSyncedMessages(inserted, updated []state.ChatMessa
 			}
 			s.hub.BroadcastLocalSSE("message", m.BotID, m)
 			if m.Role == "assistant" {
+				s.hub.ClearRemoteLiveBotForSyncedMessage(m)
 				s.hub.NotifySyncedMessagePush(m)
 			}
 		}
@@ -135,6 +136,7 @@ func (s *HTTPServer) broadcastSyncedMessages(inserted, updated []state.ChatMessa
 			}
 			s.hub.BroadcastLocalSSE("message_updated", m.BotID, m)
 			if m.Role == "assistant" {
+				s.hub.ClearRemoteLiveBotForSyncedMessage(m)
 				s.hub.NotifySyncedMessagePush(m)
 			}
 		}
@@ -145,6 +147,16 @@ func (s *HTTPServer) broadcastSyncedMessages(inserted, updated []state.ChatMessa
 		payload["botIds"] = touchedBots
 	}
 	s.hub.BroadcastLocalSSE("sync_merged", "", payload)
+	for _, m := range inserted {
+		if m.ID != "" && m.BotID != "" && m.Role == "assistant" {
+			s.hub.ClearRemoteLiveBotForSyncedMessage(m)
+		}
+	}
+	for _, m := range updated {
+		if m.ID != "" && m.BotID != "" && m.Role == "assistant" {
+			s.hub.ClearRemoteLiveBotForSyncedMessage(m)
+		}
+	}
 	return true
 }
 

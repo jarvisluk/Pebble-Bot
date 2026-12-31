@@ -112,6 +112,9 @@ type botLane struct {
 	inFlightSeedTokens                                                                                                               int
 	liveChunk                                                                                                                        []byte
 	liveChunkDirty                                                                                                                   bool
+	liveChunkTextOffset                                                                                                              int
+	liveChunkInterimOffset                                                                                                           int
+	liveChunkHasInterimOffset                                                                                                        bool
 	enabledRoutines                                                                                                                  []botRoutineRef
 	liveTimer                                                                                                                        *time.Timer
 	liveTimerActive                                                                                                                  bool
