@@ -330,6 +330,28 @@ func (h *Hub) AppendRoutineErrorWithTask(botID, routineName, errText, taskID str
 	}
 	return h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "system", From: "error", Text: text, Stage: stage})
 }
+func (h *Hub) AppendRoutineNoticeWithTask(botID, routineName, noticeText, taskID string) state.ChatMessage {
+	var sessID string
+	var turn int
+	if h.store != nil {
+		if rec, ok := h.store.Get(botID); ok {
+			sessID, turn = rec.ID, rec.TurnCount
+		}
+	}
+	name, detail := strings.TrimSpace(routineName), strings.TrimSpace(noticeText)
+	if detail == "" {
+		return state.ChatMessage{}
+	}
+	text := detail
+	if name != "" {
+		text = fmt.Sprintf("Routine %q: %s", name, detail)
+	}
+	var stage *state.StageRef
+	if tid := strings.TrimSpace(taskID); tid != "" {
+		stage = &state.StageRef{Kind: "task", Title: name, TaskID: tid}
+	}
+	return h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "system", From: "system", Text: text, Stage: stage})
+}
 func (h *Hub) ListRoutines(botID string) ([]config.ScheduleConfig, error) {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()

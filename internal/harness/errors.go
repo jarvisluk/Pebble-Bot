@@ -606,6 +606,130 @@ func containsAny(haystack string, needles ...string) bool {
 	return false
 }
 
+var (
+	modelUnavailableExactPhrases = []string{
+		"model_not_found",
+		"providermodelnotfounderror",
+		"unknown model",
+		"invalid model",
+		"model not found",
+		"model is not found",
+		"model does not exist",
+		"model is unavailable",
+		"model unavailable",
+		"model is not available",
+		"model not available",
+		"model is not supported",
+		"model not supported",
+		"unsupported model",
+		"model is deprecated",
+		"model has been deprecated",
+		"deprecated model",
+		"model is retired",
+		"model has been retired",
+		"retired model",
+		"model is decommissioned",
+		"model has been decommissioned",
+		"decommissioned model",
+		"no such model",
+		"unrecognized model",
+		"issue with the selected model",
+		"model id too long",
+	}
+	modelUnavailableReasonTokens = []string{
+		"does not exist",
+		"not found",
+		"is not available",
+		"not available",
+		"is unavailable",
+		"unavailable",
+		"is not supported",
+		"not supported",
+		"unsupported",
+		"is invalid",
+		"invalid",
+		"is deprecated",
+		"has been deprecated",
+		"deprecated",
+		"is retired",
+		"has been retired",
+		"retired",
+		"is decommissioned",
+		"has been decommissioned",
+		"decommissioned",
+		"cannot be used",
+		"do not have access",
+		"not accessible",
+		"unknown",
+	}
+	modelUnavailableSubjectPrefixes = []string{
+		"the model ",
+		"selected model",
+		"requested model",
+		"configured model",
+		`model "`,
+		"model '",
+		"model `",
+	}
+	modelSwitchWrapperPrefixes = []string{
+		"pi set_model ",
+		"dsh model ",
+		"switch model to ",
+		"switch model:",
+		"session/set_model",
+	}
+)
+
+// IsModelUnavailableError reports whether err/stderr indicates that the
+// requested model ID is invalid, unknown, deprecated/retired, or unavailable
+// on the target harness/provider. Transient network/catalog errors, auth
+// failures, usage-limit/overloaded errors, timeouts, and cancellations always
+// return false.
+func IsModelUnavailableError(err error, stderr string) bool {
+	if err == nil && strings.TrimSpace(stderr) == "" {
+		return false
+	}
+	if ClassifyError(err, stderr).Kind != ErrorKindRuntime {
+		return false
+	}
+	var rpcErr *acpRPCError
+	if errors.As(err, &rpcErr) && rpcErr.code == -32602 {
+		msg := strings.ToLower(strings.TrimSpace(rpcErr.message))
+		if strings.Contains(msg, "model") && containsAny(msg, modelUnavailableReasonTokens...) {
+			return true
+		}
+	}
+	var parts []string
+	if err != nil {
+		if s := strings.TrimSpace(err.Error()); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	if s := strings.TrimSpace(stderr); s != "" {
+		parts = append(parts, s)
+	}
+	lower := strings.ToLower(strings.Join(parts, "\n"))
+	if lower == "" {
+		return false
+	}
+	if containsAny(lower, modelUnavailableExactPhrases...) {
+		return true
+	}
+	if strings.Contains(lower, "model ") && strings.Contains(lower, "not in ") && strings.Contains(lower, "available model") {
+		return true
+	}
+	if strings.Contains(lower, "not_found_error") && strings.Contains(lower, "model") {
+		return true
+	}
+	if containsAny(lower, modelUnavailableSubjectPrefixes...) && containsAny(lower, modelUnavailableReasonTokens...) {
+		return true
+	}
+	if containsAny(lower, modelSwitchWrapperPrefixes...) && (containsAny(lower, modelUnavailableReasonTokens...) || strings.Contains(lower, "provider not found")) {
+		return true
+	}
+	return false
+}
+
 type HarnessCapabilities struct {
 	Streaming       bool     `json:"streaming"`
 	Interrupt       bool     `json:"interrupt"`

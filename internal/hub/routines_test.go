@@ -312,3 +312,67 @@ func TestRunIsolatedRetriesTransientError(t *testing.T) {
 	flaky.mu.Unlock()
 	tbFailIf(t, gotAttempts != 2, "expected 2 attempts, got %d", gotAttempts)
 }
+
+type catalogRoutineTestHarness struct {
+	kind      string
+	models    []string
+	modelsErr error
+}
+
+func (c *catalogRoutineTestHarness) Kind() string  { return c.kind }
+func (c *catalogRoutineTestHarness) Label() string { return c.kind }
+func (c *catalogRoutineTestHarness) Close()        {}
+func (c *catalogRoutineTestHarness) Models(context.Context) ([]string, error) {
+	if c.modelsErr != nil {
+		return nil, c.modelsErr
+	}
+	return append([]string(nil), c.models...), nil
+}
+func (c *catalogRoutineTestHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "cat_ses", Text: "ok"}, nil
+}
+
+func TestCheckRoutineModelAvailableAndAppendRoutineNotice(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	defer store.Close()
+	reg := harness.NewRegistry()
+	catH := &catalogRoutineTestHarness{kind: "cat", models: []string{"m-live-1", "m-live-2"}}
+	emptyH := &catalogRoutineTestHarness{kind: "empty"}
+	errH := &catalogRoutineTestHarness{kind: "errh", modelsErr: errors.New("temporary catalog error")}
+	reg.Register(catH)
+	reg.Register(emptyH)
+	reg.Register(errH)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "cat"}},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	if ok, reason := h.CheckRoutineModelAvailable(context.Background(), "cat", ""); !ok || reason != "" {
+		t.Fatalf("empty model should be available, got ok=%v reason=%q", ok, reason)
+	}
+	if ok, reason := h.CheckRoutineModelAvailable(context.Background(), "cat", "m-live-1"); !ok || reason != "" {
+		t.Fatalf("advertised model should be available, got ok=%v reason=%q", ok, reason)
+	}
+	if ok, reason := h.CheckRoutineModelAvailable(context.Background(), "cat", "m-retired"); ok || !strings.Contains(reason, "not in cat's available model list") {
+		t.Fatalf("retired model should be unavailable, got ok=%v reason=%q", ok, reason)
+	}
+	if ok, reason := h.CheckRoutineModelAvailable(context.Background(), "cat", "bad model"); ok || !strings.Contains(reason, "invalid model ID") {
+		t.Fatalf("invalid model ID should be unavailable, got ok=%v reason=%q", ok, reason)
+	}
+	if ok, reason := h.CheckRoutineModelAvailable(context.Background(), "empty", "any-model"); !ok || reason != "" {
+		t.Fatalf("empty catalog should pass preflight to runtime check, got ok=%v reason=%q", ok, reason)
+	}
+	if ok, reason := h.CheckRoutineModelAvailable(context.Background(), "errh", "any-model"); !ok || reason != "" {
+		t.Fatalf("transient Models() error should pass preflight to runtime check, got ok=%v reason=%q", ok, reason)
+	}
+
+	notice := h.AppendRoutineNoticeWithTask("ops", "Nightly Check", "[Model fallback: switched]", "tsk_fb_1")
+	tbFailIf(t, notice.Role != "system" || notice.From != "system" || notice.Text != `Routine "Nightly Check": [Model fallback: switched]` || notice.Stage == nil || notice.Stage.TaskID != "tsk_fb_1",
+		"unexpected routine notice message: %+v", notice)
+}

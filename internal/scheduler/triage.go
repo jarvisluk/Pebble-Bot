@@ -102,10 +102,15 @@ func (s *Scheduler) maybeStartRoutineTriage(botID, rid string, sched config.Sche
 	zzSet(mode == config.RoutineOnErrorTriage, &permMode, config.PermissionModePlan)
 	prompt, title, errTaskID := buildRoutineTriagePrompt(sched, run, mode), fmt.Sprintf("Triage: %s", sched.Name), ""
 	zzSet(strings.HasPrefix(strings.TrimSpace(run.ID), "tsk_"), &errTaskID, strings.TrimSpace(run.ID))
+	triageHarness := cmp.Or(strings.TrimSpace(run.Harness), strings.TrimSpace(sched.Harness))
+	triageModel := strings.TrimSpace(run.Model)
+	if triageModel == "" && strings.EqualFold(triageHarness, strings.TrimSpace(sched.Harness)) {
+		triageModel = strings.TrimSpace(sched.Model)
+	}
 	started := s.hub.GoBackground(func() {
 		triageCtx, cancel := context.WithTimeout(s.rootCtx(), routineTriageTimeout)
 		defer cancel()
-		task, err := s.hub.SpawnTask(triageCtx, hub.TaskSpawnRequest{BotID: botID, Kind: state.TaskKindWorker, Title: title, Prompt: prompt, Harness: sched.Harness, Model: sched.Model, PermissionMode: permMode, Delivery: state.TaskDeliverySilent, RoutineID: rid, RoutineName: sched.Name, Trigger: routineTriageTriggerMarker, EnvRefs: config.CloneEnvRefs(sched.EnvRefs), RuntimeSetupCommand: strings.TrimSpace(sched.SetupCommand), ManagedDelivery: true})
+		task, err := s.hub.SpawnTask(triageCtx, hub.TaskSpawnRequest{BotID: botID, Kind: state.TaskKindWorker, Title: title, Prompt: prompt, Harness: triageHarness, Model: triageModel, PermissionMode: permMode, Delivery: state.TaskDeliverySilent, RoutineID: rid, RoutineName: sched.Name, Trigger: routineTriageTriggerMarker, EnvRefs: config.CloneEnvRefs(sched.EnvRefs), RuntimeSetupCommand: strings.TrimSpace(sched.SetupCommand), ManagedDelivery: true})
 		if err != nil {
 			log.Printf("[scheduler] routine triage spawn failed %s/%s: %v", botID, rid, err)
 			s.hub.AppendRoutineErrorWithTask(botID, sched.Name, run.Error, errTaskID)
