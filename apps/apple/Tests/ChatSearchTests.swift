@@ -205,6 +205,22 @@ enum ChatSearchTests {
         expectEqual(mergedGlobal.count, 3, "GlobalSearchResultMerger deduplicates page boundary hit")
         expectEqual(mergedGlobal.last?.messageId, "m0", "GlobalSearchResultMerger appends newer page in order")
 
+        // ChatUnreadLogic.normalizeComparableUTC & isMessageCoveredByReadCursor
+        expectEqual(ChatUnreadLogic.normalizeComparableUTC(nil), "", "nil timestamp normalizes to empty")
+        expectEqual(ChatUnreadLogic.normalizeComparableUTC("  \n"), "", "blank timestamp normalizes to empty")
+        expectEqual(ChatUnreadLogic.normalizeComparableUTC("2026-12-31T08:00:00Z"), "2026-12-31T08:00:00.000000000Z", "plain Z pads nanoseconds")
+        expectEqual(ChatUnreadLogic.normalizeComparableUTC("2026-12-31T08:00:00.123z"), "2026-12-31T08:00:00.123000000Z", "lowercase z and frac pad nanoseconds")
+        expectEqual(ChatUnreadLogic.normalizeComparableUTC("2026-12-31T08:00:00.1234567899Z"), "2026-12-31T08:00:00.123456789Z", "sub-nanosecond digits truncate to 9")
+        expectEqual(ChatUnreadLogic.normalizeComparableUTC("2026-12-31T16:00:00+08:00"), "2026-12-31T08:00:00.000000000Z", "positive timezone offset converts to UTC")
+        expectEqual(ChatUnreadLogic.normalizeComparableUTC("2026-12-31T03:00:00.500-05:00"), "2026-12-31T08:00:00.500000000Z", "negative timezone offset with frac converts to UTC")
+        expectEqual(ChatUnreadLogic.normalizeComparableUTC("not-a-timestamp"), "not-a-timestamp", "unparseable timestamp passes through unchanged")
+        let cursor = BotReadStateSnapshot(unreadCount: 0, lastReadAt: "2026-12-31T16:00:00+08:00", lastReadMsgId: "m10")
+        expectEqual(ChatUnreadLogic.isMessageCoveredByReadCursor(id: "m10", createdAt: "2026-12-31T09:00:00Z", readState: cursor), true, "exact lastReadMsgId is covered")
+        expectEqual(ChatUnreadLogic.isMessageCoveredByReadCursor(id: "m99", createdAt: "2026-12-31T07:59:59.999Z", readState: cursor), true, "earlier UTC msg than offset cursor is covered")
+        expectEqual(ChatUnreadLogic.isMessageCoveredByReadCursor(id: "m09", createdAt: "2026-12-31T08:00:00Z", readState: cursor), true, "equal timestamp with lower id is covered")
+        expectEqual(ChatUnreadLogic.isMessageCoveredByReadCursor(id: "m11", createdAt: "2026-12-31T08:00:00Z", readState: cursor), false, "equal timestamp with higher id is not covered")
+        expectEqual(ChatUnreadLogic.isMessageCoveredByReadCursor(id: "m01", createdAt: "2026-12-31T08:00:01Z", readState: cursor), false, "later timestamp is not covered")
+
         print("ChatSearchTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) }
     }
 }

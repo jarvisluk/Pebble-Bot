@@ -476,41 +476,71 @@ enum ChatUnreadLogic {
         }
     }
 
+    private static let utcIsoLock = NSLock()
+    private static let utcIsoFracFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let utcIsoPlainFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let utcIsoOutFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        return f
+    }()
+
+    private static func normalizeUTCZFastPath<C: Collection>(_ bytes: C) -> String? where C.Element == UInt8, C.Index == Int {
+        guard bytes.count >= 20,
+              (bytes[bytes.count - 1] == 90 || bytes[bytes.count - 1] == 122),
+              bytes[4] == 45, bytes[7] == 45, bytes[10] == 84, bytes[13] == 58, bytes[16] == 58 else {
+            return nil
+        }
+        let prefix = String(decoding: bytes[0..<19], as: UTF8.self)
+        if bytes.count == 20 {
+            return prefix + ".000000000Z"
+        }
+        if bytes[19] == 46 {
+            let fracBytes = bytes[20..<(bytes.count - 1)]
+            if !fracBytes.isEmpty && fracBytes.allSatisfy({ $0 >= 48 && $0 <= 57 }) {
+                var frac = String(decoding: fracBytes.prefix(9), as: UTF8.self)
+                if frac.count < 9 {
+                    frac.append(String(repeating: "0", count: 9 - frac.count))
+                }
+                return prefix + "." + frac + "Z"
+            }
+        }
+        return nil
+    }
+
+    private static func normalizeUTCZFastPath(_ s: String) -> String? {
+        if let fast = s.utf8.withContiguousStorageIfAvailable({ buf in normalizeUTCZFastPath(buf) }) {
+            return fast
+        }
+        return normalizeUTCZFastPath(Array(s.utf8))
+    }
+
     static func normalizeComparableUTC(_ raw: String?) -> String {
         guard let raw else { return "" }
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return "" }
-        let bytes = Array(s.utf8)
-        if bytes.count >= 20,
-           (bytes.last == 90 || bytes.last == 122),
-           bytes[4] == 45, bytes[7] == 45, bytes[10] == 84, bytes[13] == 58, bytes[16] == 58 {
-            let prefix = String(decoding: bytes[0..<19], as: UTF8.self)
-            if bytes.count == 20 {
-                return prefix + ".000000000Z"
-            }
-            if bytes[19] == 46 {
-                let fracBytes = bytes[20..<(bytes.count - 1)]
-                if !fracBytes.isEmpty && fracBytes.allSatisfy({ $0 >= 48 && $0 <= 57 }) {
-                    var frac = String(decoding: fracBytes.prefix(9), as: UTF8.self)
-                    if frac.count < 9 {
-                        frac.append(String(repeating: "0", count: 9 - frac.count))
-                    }
-                    return prefix + "." + frac + "Z"
-                }
-            }
+        if let fast = normalizeUTCZFastPath(s) {
+            return fast
         }
-        let fmtFrac = ISO8601DateFormatter()
-        fmtFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let fmtPlain = ISO8601DateFormatter()
-        fmtPlain.formatOptions = [.withInternetDateTime]
-        if let d = fmtFrac.date(from: s) ?? fmtPlain.date(from: s) {
-            let outFmt = ISO8601DateFormatter()
-            outFmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            outFmt.timeZone = TimeZone(secondsFromGMT: 0)
-            let iso = outFmt.string(from: d)
-            if iso != s {
-                return normalizeComparableUTC(iso)
+        let iso: String? = {
+            utcIsoLock.lock()
+            defer { utcIsoLock.unlock() }
+            guard let d = utcIsoFracFormatter.date(from: s) ?? utcIsoPlainFormatter.date(from: s) else {
+                return nil
             }
+            return utcIsoOutFormatter.string(from: d)
+        }()
+        if let iso {
+            return normalizeUTCZFastPath(iso) ?? iso
         }
         return s
     }
