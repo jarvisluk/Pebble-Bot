@@ -853,6 +853,9 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 	}
 	if res.ReplayedMessages > 0 {
 		s.broadcastSyncedMessages(msgRes.Inserted, msgRes.Updated, msgRes.TouchedBots, res.ReplayedMessages)
+		for _, botID := range msgRes.TouchedBots {
+			s.hub.BroadcastBotReadState(botID)
+		}
 	}
 	return res, nil
 }

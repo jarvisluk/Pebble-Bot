@@ -123,11 +123,16 @@ func (h *Hub) invalidateMeshBotTrashCache() {
 	h.meshBotTrashSyncCursor = eventlog.HLC{}
 	h.meshBotTrashSyncLog = nil
 	h.meshBotTrashSyncEvGen = 0
+	h.meshBotTrashSyncRemoteGen = 0
 	h.meshBotTrashSyncHasEvGen = false
 	h.meshBotTrashSyncMu.Unlock()
 }
 
 func (h *Hub) SyncMeshBotTrash(ctx context.Context) {
+	h.SyncMeshBotTrashFromStats(ctx, eventlog.ReconcileStats{})
+}
+
+func (h *Hub) SyncMeshBotTrashFromStats(ctx context.Context, stats eventlog.ReconcileStats) {
 	if h == nil || h.store == nil {
 		return
 	}
@@ -139,24 +144,36 @@ func (h *Hub) SyncMeshBotTrash(ctx context.Context) {
 		ctx = context.Background()
 	}
 	evGen := evLog.LocalAppendGen()
+	remoteGen := evLog.RemoteIngestGen()
 	h.meshBotTrashSyncMu.Lock()
 	defer h.meshBotTrashSyncMu.Unlock()
-	if h.meshBotTrashSyncLog != evLog {
-		h.meshBotTrashSyncLog = evLog
+	if h.meshBotTrashSyncLog != nil && h.meshBotTrashSyncLog != evLog {
 		h.meshBotTrashSyncCursor = eventlog.HLC{}
 		h.meshBotTrashSyncEvGen = 0
+		h.meshBotTrashSyncRemoteGen = 0
 		h.meshBotTrashSyncHasEvGen = false
-	} else if h.meshBotTrashSyncHasEvGen && h.meshBotTrashSyncEvGen == evGen {
+	}
+	h.meshBotTrashSyncLog = evLog
+	warm := h.meshBotTrashSyncHasEvGen || !h.meshBotTrashSyncCursor.IsZero()
+	if stats.Received == 0 && h.meshBotTrashSyncHasEvGen && h.meshBotTrashSyncEvGen == evGen && h.meshBotTrashSyncRemoteGen == remoteGen {
 		return
 	}
-	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	events, err := evLog.QueryStream(qCtx, meshBotTrashStreamID, h.meshBotTrashSyncCursor, 0)
-	if err != nil {
-		return
+	var events []eventlog.Event
+	if warm && len(stats.ReceivedEvents) > 0 && !stats.Partial {
+		events = extractStreamEventsSorted(stats.ReceivedEvents, meshBotTrashStreamID)
+	} else {
+		qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		queryCursor := meshStreamQueryCursor(h.meshBotTrashSyncCursor, warm, stats)
+		var err error
+		events, err = evLog.QueryStream(qCtx, meshBotTrashStreamID, queryCursor, 0)
+		if err != nil {
+			return
+		}
 	}
 	if len(events) == 0 {
 		h.meshBotTrashSyncEvGen = evGen
+		h.meshBotTrashSyncRemoteGen = remoteGen
 		h.meshBotTrashSyncHasEvGen = true
 		return
 	}
@@ -194,6 +211,7 @@ func (h *Hub) SyncMeshBotTrash(ctx context.Context) {
 	}
 	now := time.Now().UTC()
 	skippedActive := false
+	var minSkippedHLC eventlog.HLC
 	for id, win := range winners {
 		switch win.kind {
 		case meshBotTrashTrashedKind:
@@ -205,6 +223,9 @@ func (h *Hub) SyncMeshBotTrash(ctx context.Context) {
 			h.lanesMu.RUnlock()
 			if active {
 				skippedActive = true
+				if minSkippedHLC.IsZero() || win.ev.HLC.Compare(minSkippedHLC) < 0 {
+					minSkippedHLC = win.ev.HLC
+				}
 				continue
 			}
 			if existing, ok, err := h.store.GetTrashedBot(id); err == nil && ok {
@@ -253,6 +274,12 @@ func (h *Hub) SyncMeshBotTrash(ctx context.Context) {
 			h.meshBotTrashSyncCursor = maxHLC
 		}
 		h.meshBotTrashSyncEvGen = evGen
+		h.meshBotTrashSyncRemoteGen = remoteGen
 		h.meshBotTrashSyncHasEvGen = true
+	} else {
+		h.meshBotTrashSyncHasEvGen = false
+		if !minSkippedHLC.IsZero() && !h.meshBotTrashSyncCursor.IsZero() && minSkippedHLC.Compare(h.meshBotTrashSyncCursor) <= 0 {
+			h.meshBotTrashSyncCursor = predecessorHLC(minSkippedHLC)
+		}
 	}
 }

@@ -556,10 +556,16 @@ type Hub struct {
 	meshPushClaimSeq                                             uint64
 	meshPushLastClaim                                            map[string]string
 	meshPushSyncCursor                                           eventlog.HLC
+	meshPushSyncLog                                              *eventlog.Log
+	meshPushSyncInit                                             bool
 	meshQuotaAlertSyncMu                                         sync.Mutex
 	meshQuotaAlertSyncCursor                                     eventlog.HLC
+	meshQuotaAlertSyncLog                                        *eventlog.Log
+	meshQuotaAlertSyncInit                                       bool
 	meshBotReadSyncMu                                            sync.Mutex
 	meshBotReadSyncCursor                                        eventlog.HLC
+	meshBotReadSyncLog                                           *eventlog.Log
+	meshBotReadSyncInit                                          bool
 	presenceMu                                                   sync.Mutex
 	localPresences                                               map[string]presenceEntry
 	remotePresences                                              map[string]map[string]presenceEntry
@@ -572,6 +578,7 @@ type Hub struct {
 	meshBotTrashSyncCursor                                       eventlog.HLC
 	meshBotTrashSyncLog                                          *eventlog.Log
 	meshBotTrashSyncEvGen                                        uint64
+	meshBotTrashSyncRemoteGen                                    uint64
 	meshBotTrashSyncHasEvGen                                     bool
 	botHostAffinityMu                                            sync.Mutex
 	botHostAffinityGen                                           uint64

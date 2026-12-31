@@ -18,11 +18,13 @@ import ai.pebble.android.data.PresenceSnapshot
 import ai.pebble.android.data.ServerInfo
 import ai.pebble.android.data.appendNewerMessages
 import ai.pebble.android.data.applyBotReadPayloadToStatus
+import ai.pebble.android.data.applyIncomingMessageToReadState
 import ai.pebble.android.data.buildEventsStreamPath
 import ai.pebble.android.data.buildMessagePagePath
 import ai.pebble.android.data.clearMessageWindowLoading
 import ai.pebble.android.data.computeDesiredPresence
 import ai.pebble.android.data.globalSearchMessagesPath
+import ai.pebble.android.data.isMessageCoveredByReadCursor
 import ai.pebble.android.data.newestDurableMessageId
 import ai.pebble.android.data.oldestDurableMessageId
 import ai.pebble.android.data.prependOlderMessages
@@ -481,5 +483,49 @@ class TelegramP0Test {
                 didInitialScroll = true,
             ),
         )
+    }
+
+    @Test
+    fun botReadBeforeSseMessageDoesNotIncrementUnreadCount() {
+        val readState = unreadStateFromPayload(
+            BotReadPayload(
+                botId = "alpha",
+                lastReadAt = "2026-12-30T10:00:05.000000000Z",
+                lastReadMsgId = "m05",
+                unreadCount = 0,
+                manualUnread = false,
+            ),
+        )
+
+        // Messages at or before the read cursor must not create ghost unread badges.
+        val older = msg("m04", "assistant", "2026-12-30T10:00:04.000000000Z")
+        val sameExact = msg("m05", "assistant", "2026-12-30T10:00:05Z")
+        val sameTsEarlierId = msg("m04_tie", "assistant", "2026-12-30T10:00:05.000000000Z")
+        assertTrue(isMessageCoveredByReadCursor(older, readState))
+        assertTrue(isMessageCoveredByReadCursor(sameExact, readState))
+        assertTrue(isMessageCoveredByReadCursor(sameTsEarlierId, readState))
+        assertTrue(
+            isMessageCoveredByReadCursor(
+                msg("any_id", "assistant", "2026-12-30T10:00:05.000000000Z"),
+                BotUnreadState(lastReadAt = "2026-12-30T10:00:05Z", lastReadMsgId = ""),
+            ),
+        )
+
+        assertEquals(readState, applyIncomingMessageToReadState(readState, older))
+        assertEquals(readState, applyIncomingMessageToReadState(readState, sameExact))
+        assertEquals(readState, applyIncomingMessageToReadState(readState, sameTsEarlierId))
+
+        // Messages strictly after the read cursor DO increment unreadCount and set firstUnreadMsgId.
+        val sameTsNewerId = msg("m06", "assistant", "2026-12-30T10:00:05.000000000Z")
+        assertFalse(isMessageCoveredByReadCursor(sameTsNewerId, readState))
+        val afterSameTs = applyIncomingMessageToReadState(readState, sameTsNewerId)
+        assertEquals(1, afterSameTs.unreadCount)
+        assertEquals("m06", afterSameTs.firstUnreadMsgId)
+
+        val laterNs = msg("m07", "assistant", "2026-12-30T10:00:05.000000001Z")
+        assertFalse(isMessageCoveredByReadCursor(laterNs, readState))
+        val afterLater = applyIncomingMessageToReadState(readState, laterNs)
+        assertEquals(1, afterLater.unreadCount)
+        assertEquals("m07", afterLater.firstUnreadMsgId)
     }
 }

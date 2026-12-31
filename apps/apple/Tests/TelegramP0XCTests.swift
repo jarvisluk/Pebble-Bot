@@ -225,4 +225,129 @@ final class TelegramP0XCTests: XCTestCase {
         XCTAssertEqual(store.messageWindow(for: "alpha").hasMoreBefore, true)
         XCTAssertEqual(store.messageWindow(for: "alpha").newestId, "m251")
     }
+
+    func testBotReadBeforeMessageDoesNotCreateGhostUnread() {
+        let store = HubStore(autoConnect: false, ephemeralPrefs: true)
+        store.serverInfo = ServerInfo(
+            protocolVersion: 2,
+            minClientProtocol: 2,
+            minNodeProtocol: 2,
+            version: "0.3.192",
+            commit: nil,
+            hostId: "h1",
+            capabilities: ["chat.message_pagination", "chat.read_sync", "chat.global_search"]
+        )
+
+        // bot_read arrives BEFORE SSE message for the same or earlier messages.
+        store.applyBotReadPayload(BotReadPayload(
+            botId: "alpha",
+            lastReadAt: "2026-12-30T10:00:05.000000000Z",
+            lastReadMsgId: "m05",
+            firstUnreadMsgId: nil,
+            unreadCount: 0,
+            manualUnread: false
+        ))
+
+        let coveredEarlier = makeMessage(id: "m04", role: "assistant", text: "earlier", createdAt: "2026-12-30T10:00:04.000000000Z")
+        let coveredExact = makeMessage(id: "m05", role: "assistant", text: "exact", createdAt: "2026-12-30T10:00:05Z")
+        let coveredTie = makeMessage(id: "m04_tie", role: "assistant", text: "tie", createdAt: "2026-12-30T10:00:05.000000000Z")
+        store.pushIncoming("alpha", coveredEarlier)
+        store.pushIncoming("alpha", coveredExact)
+        store.pushIncoming("alpha", coveredTie)
+
+        XCTAssertNil(store.unread["alpha"], "covered messages must not create ghost unread badge")
+        XCTAssertEqual(store.botReadStates["alpha"]?.unreadCount, 0)
+        XCTAssertNil(store.botReadStates["alpha"]?.firstUnreadMsgId)
+
+        // Detached history window must also ignore already-read messages.
+        store.messageWindows["alpha"] = ChatMessageWindowState(hasMoreBefore: true, hasMoreAfter: true, oldestId: "m01", newestId: "m02")
+        let coveredDetached = makeMessage(id: "m03", role: "assistant", text: "old detached", createdAt: "2026-12-30T10:00:03Z")
+        store.pushIncoming("alpha", coveredDetached)
+        XCTAssertNil(store.unread["alpha"])
+        XCTAssertEqual(store.botReadStates["alpha"]?.unreadCount, 0)
+        XCTAssertNil(store.botReadStates["alpha"]?.firstUnreadMsgId)
+
+        // Message strictly after read cursor DOES increment unreadCount and set firstUnreadMsgId.
+        store.messageWindows["alpha"] = ChatMessageWindowState(hasMoreBefore: false, hasMoreAfter: false)
+        let newer = makeMessage(id: "m06", role: "assistant", text: "genuinely unread", createdAt: "2026-12-30T10:00:05.000000001Z")
+        store.pushIncoming("alpha", newer)
+        XCTAssertEqual(store.unread["alpha"], 1)
+        XCTAssertEqual(store.botReadStates["alpha"]?.unreadCount, 1)
+        XCTAssertEqual(store.botReadStates["alpha"]?.firstUnreadMsgId, "m06")
+    }
+
+    func testScheduleMarkBotReadRollbackOnCancelAndFailure() async {
+        let store = HubStore(autoConnect: false, ephemeralPrefs: true)
+        store.serverInfo = ServerInfo(
+            protocolVersion: 2,
+            minClientProtocol: 2,
+            minNodeProtocol: 2,
+            version: "0.3.192",
+            commit: nil,
+            hostId: "h1",
+            capabilities: ["chat.message_pagination", "chat.read_sync"]
+        )
+        store.baseURL = "http://127.0.0.1:1"
+        store.connState = .connected
+
+        let initialRead = BotReadStateSnapshot(
+            unreadCount: 2,
+            lastReadAt: "2026-12-30T10:00:01Z",
+            lastReadMsgId: "m1",
+            firstUnreadMsgId: "m2",
+            manualUnread: false
+        )
+        store.botReadStates["alpha"] = initialRead
+        store.unread["alpha"] = 2
+        store.msgs["alpha"] = [
+            makeMessage(id: "m1", role: "assistant", text: "1", createdAt: "2026-12-30T10:00:01Z"),
+            makeMessage(id: "m2", role: "assistant", text: "2", createdAt: "2026-12-30T10:00:02Z"),
+            makeMessage(id: "m3", role: "assistant", text: "3", createdAt: "2026-12-30T10:00:03Z"),
+        ]
+
+        // 1. Cancellation during debounce rolls back optimistic read state so subsequent mark-read can retry.
+        store.scheduleMarkBotRead("alpha", immediate: false)
+        XCTAssertNil(store.unread["alpha"], "expected immediate optimistic clear")
+        XCTAssertEqual(store.botReadStates["alpha"]?.unreadCount, 0)
+        XCTAssertEqual(store.botReadStates["alpha"]?.lastReadMsgId, "m3")
+
+        let pendingTask = store.markReadTasks["alpha"]
+        XCTAssertNotNil(pendingTask)
+        pendingTask?.cancel()
+        await pendingTask?.value
+
+        XCTAssertEqual(store.botReadStates["alpha"], initialRead, "expected cancelled debounce task to rollback read state")
+        XCTAssertEqual(store.unread["alpha"], 2, "expected cancelled debounce task to restore unread badge")
+        XCTAssertTrue(
+            ChatUnreadLogic.shouldSendMarkRead(
+                supportsReadSync: true,
+                isConnected: true,
+                isDetachedHistoryWindow: false,
+                readState: store.botReadStates["alpha"],
+                latestServerMsgId: "m3",
+                lastReportedMsgId: store.lastReportedReadMsgId["alpha"]
+            )
+        )
+
+        // 2. Transient HTTP failure rolls back optimistic read state so retry succeeds later.
+        store.scheduleMarkBotRead("alpha", immediate: true)
+        XCTAssertNil(store.unread["alpha"])
+        XCTAssertEqual(store.botReadStates["alpha"]?.unreadCount, 0)
+        let failedTask = store.markReadTasks["alpha"]
+        XCTAssertNotNil(failedTask)
+        await failedTask?.value
+
+        XCTAssertEqual(store.botReadStates["alpha"], initialRead, "expected failed PUT /read to rollback read state")
+        XCTAssertEqual(store.unread["alpha"], 2, "expected failed PUT /read to restore unread badge")
+        XCTAssertTrue(
+            ChatUnreadLogic.shouldSendMarkRead(
+                supportsReadSync: true,
+                isConnected: true,
+                isDetachedHistoryWindow: false,
+                readState: store.botReadStates["alpha"],
+                latestServerMsgId: "m3",
+                lastReportedMsgId: store.lastReportedReadMsgId["alpha"]
+            )
+        )
+    }
 }

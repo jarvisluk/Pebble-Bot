@@ -115,7 +115,7 @@ type HTTPServer struct {
 	warmControlTimeoutOverride                          time.Duration
 	fastSyncMu                                                                                         sync.Mutex
 	fastSyncTimer                                                                                      *time.Timer
-	fastSyncRunning, fastSyncPortable, fastSyncSettingsOnly, fastSyncMessages, fastSyncEventLog, fastSyncFiles bool
+	fastSyncRunning, fastSyncPortable, fastSyncSettingsOnly, fastSyncMessages, fastSyncEventLog, fastSyncReadState, fastSyncFiles bool
 	fastSyncLastPortableDone                                                                           time.Time
 	fastSyncLastMsgDone                                                                                time.Time
 	fastSyncBotIDs                                                                                     map[string]struct{}

@@ -717,10 +717,11 @@ class PebbleStore(context: Context) {
                         unread[botId] = (unread[botId] ?: 0) + 1
                     } else if (isVisibleUnreadRole(msg.role)) {
                         val curRead = botReadStates[botId] ?: BotUnreadState()
-                        val nextUnread = (curRead.unreadCount + 1).coerceAtMost(100)
-                        val firstId = curRead.firstUnreadMsgId.ifEmpty { msg.id }
-                        botReadStates[botId] = curRead.copy(unreadCount = nextUnread, firstUnreadMsgId = firstId)
-                        unread[botId] = nextUnread
+                        val nextRead = applyIncomingMessageToReadState(curRead, msg)
+                        if (nextRead != curRead) {
+                            botReadStates[botId] = nextRead
+                            unread[botId] = nextRead.effectiveBadgeCount
+                        }
                     }
                 }
                 if (msg.role == "assistant") {
@@ -840,10 +841,11 @@ class PebbleStore(context: Context) {
                     unread[botId] = (unread[botId] ?: 0) + 1
                 } else if (!isSyntheticLocalMessage(msg) && isVisibleUnreadRole(msg.role)) {
                     val curRead = botReadStates[botId] ?: BotUnreadState()
-                    val nextUnread = (curRead.unreadCount + 1).coerceAtMost(100)
-                    val firstId = curRead.firstUnreadMsgId.ifEmpty { msg.id }
-                    botReadStates[botId] = curRead.copy(unreadCount = nextUnread, firstUnreadMsgId = firstId)
-                    unread[botId] = nextUnread
+                    val nextRead = applyIncomingMessageToReadState(curRead, msg)
+                    if (nextRead != curRead) {
+                        botReadStates[botId] = nextRead
+                        unread[botId] = nextRead.effectiveBadgeCount
+                    }
                 }
             }
             if (msg.role == "assistant") {

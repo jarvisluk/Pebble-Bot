@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import {
+  applyIncomingMessageToReadState,
   captureUnreadDividerSnapshot,
   computeWebPresenceState,
   findLatestDurableReadTarget,
   getOrCreateWebClientId,
   getOrCreateWebDeviceId,
   hasUnreadIndicator,
+  isMessageCoveredByReadCursor,
   isUnreadCountingRole,
   readStateFromBotStatus,
   readStateFromPayload,
@@ -190,4 +192,47 @@ test('App.tsx rolls back optimistic lastReportedReadRef when markBotRead fails t
   assert.match(src, /const prevReported = lastReportedReadRef\.current\[botId\];/);
   assert.match(src, /if \(normalizedTarget && lastReportedReadRef\.current\[botId\] === normalizedTarget\)/);
   assert.match(src, /if \(prevReported\) lastReportedReadRef\.current\[botId\] = prevReported;\s*else delete lastReportedReadRef\.current\[botId\];/);
+});
+
+test('isMessageCoveredByReadCursor prevents ghost unread when bot_read arrives before SSE message', () => {
+  const readState = readStateFromPayload({
+    botId: 'alpha',
+    lastReadAt: '2026-12-30T10:00:05.000000000Z',
+    lastReadMsgId: 'm05',
+    unreadCount: 0,
+    manualUnread: false,
+  });
+
+  // Older timestamp, equal timestamp with id <= lastReadMsgId, and non-padded UTC format are all covered.
+  assert.equal(isMessageCoveredByReadCursor(msg('m04', 'assistant', '2026-12-30T10:00:04.000000000Z'), readState), true);
+  assert.equal(isMessageCoveredByReadCursor(msg('m05', 'assistant', '2026-12-30T10:00:05Z'), readState), true);
+  assert.equal(isMessageCoveredByReadCursor(msg('m04_tie', 'assistant', '2026-12-30T10:00:05.000000000Z'), readState), true);
+  assert.equal(
+    isMessageCoveredByReadCursor(
+      msg('any_id', 'assistant', '2026-12-30T10:00:05.000000000Z'),
+      { lastReadAt: '2026-12-30T10:00:05Z', lastReadMsgId: '' },
+    ),
+    true,
+  );
+
+  // Applying covered messages does NOT increment unreadCount or set firstUnreadMsgId.
+  const unchanged1 = applyIncomingMessageToReadState(readState, msg('m04', 'assistant', '2026-12-30T10:00:04Z'));
+  assert.equal(unchanged1, readState);
+  const unchanged2 = applyIncomingMessageToReadState(readState, msg('m05', 'assistant', '2026-12-30T10:00:05.000000000Z'));
+  assert.equal(unchanged2, readState);
+
+  // Newer message (same timestamp with id > lastReadMsgId, or later timestamp) increments unread.
+  const sameTsNewer = applyIncomingMessageToReadState(readState, msg('m06', 'assistant', '2026-12-30T10:00:05.000000000Z'));
+  assert.equal(sameTsNewer.unreadCount, 1);
+  assert.equal(sameTsNewer.firstUnreadMsgId, 'm06');
+
+  const later = applyIncomingMessageToReadState(readState, msg('m07', 'assistant', '2026-12-30T10:00:05.000000001Z'));
+  assert.equal(later.unreadCount, 1);
+  assert.equal(later.firstUnreadMsgId, 'm07');
+
+  // Verify useHubEvents.ts and App.tsx wire applyIncomingMessageToReadState.
+  const eventsSrc = fs.readFileSync(new URL('../hooks/useHubEvents.ts', import.meta.url), 'utf8');
+  assert.match(eventsSrc, /applyIncomingMessageToReadState\(/);
+  const appSrc = fs.readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+  assert.match(appSrc, /applyIncomingMessageToReadState\(/);
 });

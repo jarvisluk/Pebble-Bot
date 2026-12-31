@@ -476,6 +476,73 @@ enum ChatUnreadLogic {
         }
     }
 
+    static func normalizeComparableUTC(_ raw: String?) -> String {
+        guard let raw else { return "" }
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+        let bytes = Array(s.utf8)
+        if bytes.count >= 20,
+           (bytes.last == 90 || bytes.last == 122),
+           bytes[4] == 45, bytes[7] == 45, bytes[10] == 84, bytes[13] == 58, bytes[16] == 58 {
+            let prefix = String(decoding: bytes[0..<19], as: UTF8.self)
+            if bytes.count == 20 {
+                return prefix + ".000000000Z"
+            }
+            if bytes[19] == 46 {
+                let fracBytes = bytes[20..<(bytes.count - 1)]
+                if !fracBytes.isEmpty && fracBytes.allSatisfy({ $0 >= 48 && $0 <= 57 }) {
+                    var frac = String(decoding: fracBytes.prefix(9), as: UTF8.self)
+                    if frac.count < 9 {
+                        frac.append(String(repeating: "0", count: 9 - frac.count))
+                    }
+                    return prefix + "." + frac + "Z"
+                }
+            }
+        }
+        let fmtFrac = ISO8601DateFormatter()
+        fmtFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let fmtPlain = ISO8601DateFormatter()
+        fmtPlain.formatOptions = [.withInternetDateTime]
+        if let d = fmtFrac.date(from: s) ?? fmtPlain.date(from: s) {
+            let outFmt = ISO8601DateFormatter()
+            outFmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            outFmt.timeZone = TimeZone(secondsFromGMT: 0)
+            let iso = outFmt.string(from: d)
+            if iso != s {
+                return normalizeComparableUTC(iso)
+            }
+        }
+        return s
+    }
+
+    static func isMessageCoveredByReadCursor(
+        id: String,
+        createdAt: String?,
+        readState: BotReadStateSnapshot?
+    ) -> Bool {
+        guard let readState else { return false }
+        let msgId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lastReadMsgId = (readState.lastReadMsgId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !msgId.isEmpty && !lastReadMsgId.isEmpty && msgId == lastReadMsgId {
+            return true
+        }
+        let lastReadAt = normalizeComparableUTC(readState.lastReadAt)
+        let msgAt = normalizeComparableUTC(createdAt)
+        guard !lastReadAt.isEmpty, !msgAt.isEmpty else { return false }
+        if msgAt < lastReadAt { return true }
+        if msgAt == lastReadAt {
+            return lastReadMsgId.isEmpty || msgId <= lastReadMsgId
+        }
+        return false
+    }
+
+    static func isMessageCoveredByReadCursor<M: ChatReadableMessage>(
+        _ msg: M,
+        readState: BotReadStateSnapshot?
+    ) -> Bool {
+        isMessageCoveredByReadCursor(id: msg.id, createdAt: msg.createdAt, readState: readState)
+    }
+
     static func resolveEntryUnreadDividerId<M: ChatReadableMessage>(
         readState: BotReadStateSnapshot?,
         messages: [M]

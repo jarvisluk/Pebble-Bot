@@ -1,5 +1,12 @@
 import Foundation
 
+struct PendingMarkReadRollback {
+    let gen: UInt64
+    let prevReadState: BotReadStateSnapshot?
+    let prevUnreadBadge: Int?
+    let optimisticReadState: BotReadStateSnapshot?
+}
+
 extension ChatMessage: ChatReadableMessage {
     var isSyntheticLocal: Bool { isSyntheticLocalMessage(self) }
 }
@@ -298,8 +305,14 @@ extension HubStore {
             unread = nextUnread
         }
         for (bid, task) in markReadTasks where !validIds.contains(bid) {
+            markReadTaskGen[bid] = (markReadTaskGen[bid] ?? 0) &+ 1
+            markReadPendingRollbacks.removeValue(forKey: bid)
             task.cancel()
             markReadTasks.removeValue(forKey: bid)
+        }
+        markReadPendingRollbacks = [:]
+        for bid in validIds where markReadTasks[bid] != nil {
+            markReadTaskGen[bid] = (markReadTaskGen[bid] ?? 0) &+ 1
         }
         lastReportedReadMsgId = lastReportedReadMsgId.filter { validIds.contains($0.key) }
         if !ephemeralPrefs {
@@ -325,6 +338,7 @@ extension HubStore {
     func applyBotReadPayload(_ payload: BotReadPayload, syncBotList: Bool = true) {
         let bid = payload.botId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !bid.isEmpty else { return }
+        markReadPendingRollbacks.removeValue(forKey: bid)
         let snap = BotReadStateSnapshot(
             unreadCount: max(0, payload.unreadCount),
             lastReadAt: payload.lastReadAt,
@@ -358,6 +372,43 @@ extension HubStore {
         }
     }
 
+    private func rollbackOptimisticMarkBotRead(_ bid: String, gen: UInt64) {
+        guard markReadTaskGen[bid] == gen else { return }
+        markReadTasks.removeValue(forKey: bid)
+        guard let pending = markReadPendingRollbacks.removeValue(forKey: bid), pending.gen == gen else { return }
+        if botReadStates[bid] == pending.optimisticReadState {
+            if let prev = pending.prevReadState {
+                botReadStates[bid] = prev
+            } else {
+                botReadStates.removeValue(forKey: bid)
+            }
+            if let badge = pending.prevUnreadBadge, badge > 0 {
+                unread[bid] = badge
+            } else if let prev = pending.prevReadState, prev.effectiveUnreadBadgeCount > 0 {
+                unread[bid] = prev.effectiveUnreadBadgeCount
+            } else {
+                unread.removeValue(forKey: bid)
+            }
+        } else if let prev = pending.prevReadState {
+            var merged = prev
+            if let cur = botReadStates[bid] {
+                merged.unreadCount = min(100, prev.unreadCount + cur.unreadCount)
+                if (merged.firstUnreadMsgId ?? "").isEmpty {
+                    merged.firstUnreadMsgId = cur.firstUnreadMsgId
+                }
+            }
+            botReadStates[bid] = merged
+            let badge = merged.effectiveUnreadBadgeCount
+            if badge > 0 {
+                unread[bid] = badge
+            } else {
+                unread.removeValue(forKey: bid)
+            }
+        } else if unread[bid] == nil, let badge = pending.prevUnreadBadge, badge > 0 {
+            unread[bid] = badge
+        }
+    }
+
     func scheduleMarkBotRead(_ botId: String, immediate: Bool = false) {
         let bid = botId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !bid.isEmpty else { return }
@@ -369,16 +420,21 @@ extension HubStore {
         let win = messageWindow(for: bid)
         let latest = ChatPaginationLogic.lastDurableServerMessage(in: msgs[bid] ?? [])
             ?? last[bid].flatMap { isSyntheticLocalMessage($0) ? nil : ($0.id, $0.createdAt) }
+        let existingPending = markReadPendingRollbacks[bid]
+        let effectiveReadState = existingPending?.prevReadState ?? botReadStates[bid]
         guard ChatUnreadLogic.shouldSendMarkRead(
             supportsReadSync: serverSupportsReadSync,
             isConnected: isConnected && !baseURL.isEmpty,
             isDetachedHistoryWindow: win.isDetachedHistoryWindow,
-            readState: botReadStates[bid],
+            readState: effectiveReadState,
             latestServerMsgId: latest?.id,
             lastReportedMsgId: lastReportedReadMsgId[bid]
         ) else {
             return
         }
+
+        let prevReadState = existingPending?.prevReadState ?? botReadStates[bid]
+        let prevUnreadBadge = existingPending?.prevUnreadBadge ?? unread[bid]
 
         // Optimistically clear local badge & notifications so sidebar updates immediately.
         if unread[bid] != nil { unread[bid] = nil }
@@ -391,20 +447,56 @@ extension HubStore {
                 if let ts = latest.createdAt, !ts.isEmpty { st.lastReadAt = ts }
             }
             botReadStates[bid] = st
+        } else if let latest, var st = botReadStates[bid] {
+            st.lastReadMsgId = latest.id
+            if let ts = latest.createdAt, !ts.isEmpty { st.lastReadAt = ts }
+            botReadStates[bid] = st
         }
         PushManager.shared.clearDeliveredNotifications(for: bid)
 
+        let gen = (markReadTaskGen[bid] ?? 0) &+ 1
+        markReadTaskGen[bid] = gen
+        markReadPendingRollbacks[bid] = PendingMarkReadRollback(
+            gen: gen,
+            prevReadState: prevReadState,
+            prevUnreadBadge: prevUnreadBadge,
+            optimisticReadState: botReadStates[bid]
+        )
         markReadTasks[bid]?.cancel()
         let seqAtStart = connSeq
         let delayMs = immediate ? 0 : ChatUnreadLogic.markReadDebounceMs
         markReadTasks[bid] = Task { @MainActor [weak self] in
             if delayMs > 0 {
-                try? await Task.sleep(for: .milliseconds(delayMs))
+                do {
+                    try await Task.sleep(for: .milliseconds(delayMs))
+                } catch {
+                    if let self, self.connSeq == seqAtStart {
+                        self.rollbackOptimisticMarkBotRead(bid, gen: gen)
+                    }
+                    return
+                }
             }
-            guard let self, !Task.isCancelled, self.connSeq == seqAtStart, self.isConnected, !self.baseURL.isEmpty else { return }
-            self.markReadTasks.removeValue(forKey: bid)
+            guard let self else { return }
+            guard !Task.isCancelled else {
+                if self.connSeq == seqAtStart {
+                    self.rollbackOptimisticMarkBotRead(bid, gen: gen)
+                }
+                return
+            }
+            guard self.connSeq == seqAtStart, self.isConnected, !self.baseURL.isEmpty else {
+                if self.connSeq == seqAtStart {
+                    self.rollbackOptimisticMarkBotRead(bid, gen: gen)
+                }
+                return
+            }
+            if self.markReadTaskGen[bid] == gen {
+                self.markReadTasks.removeValue(forKey: bid)
+            }
             let curWin = self.messageWindow(for: bid)
-            guard !curWin.isDetachedHistoryWindow else { return }
+            guard !curWin.isDetachedHistoryWindow else {
+                self.rollbackOptimisticMarkBotRead(bid, gen: gen)
+                return
+            }
             let targetLatest = ChatPaginationLogic.lastDurableServerMessage(in: self.msgs[bid] ?? [])
                 ?? self.last[bid].flatMap { isSyntheticLocalMessage($0) ? nil : ($0.id, $0.createdAt) }
             do {
@@ -417,11 +509,19 @@ extension HubStore {
                     )
                 }
                 guard self.connSeq == seqAtStart else { return }
+                if self.markReadTaskGen[bid] == gen {
+                    self.markReadPendingRollbacks.removeValue(forKey: bid)
+                }
                 self.applyBotReadPayload(payload)
             } catch let e as HubError where e.isUnsupportedCapability {
+                if self.markReadTaskGen[bid] == gen {
+                    self.markReadPendingRollbacks.removeValue(forKey: bid)
+                }
                 self.markUnsupported("chat.read_sync")
             } catch {
-                // Non-fatal: will reconcile on next scroll/bot_status/reconnect.
+                if self.connSeq == seqAtStart {
+                    self.rollbackOptimisticMarkBotRead(bid, gen: gen)
+                }
             }
         }
     }
@@ -434,6 +534,8 @@ extension HubStore {
             return
         }
         let currentlyUnread = (unread[bid] ?? 0) > 0 || (botReadStates[bid]?.manualUnread == true)
+        markReadTaskGen[bid] = (markReadTaskGen[bid] ?? 0) &+ 1
+        markReadPendingRollbacks.removeValue(forKey: bid)
         markReadTasks.removeValue(forKey: bid)?.cancel()
         let seqAtStart = connSeq
         if currentlyUnread {
@@ -646,6 +748,8 @@ extension HubStore {
         messageWindows.removeValue(forKey: botId)
         messageWindowGen.removeValue(forKey: botId)
         botReadStates.removeValue(forKey: botId)
+        markReadTaskGen[botId] = (markReadTaskGen[botId] ?? 0) &+ 1
+        markReadPendingRollbacks.removeValue(forKey: botId)
         markReadTasks.removeValue(forKey: botId)?.cancel()
         lastReportedReadMsgId.removeValue(forKey: botId)
         isChatAtBottom.removeValue(forKey: botId)
@@ -657,16 +761,24 @@ extension HubStore {
             messageWindowGen = messageWindowGen.filter { validIds.contains($0.key) }
             botReadStates = botReadStates.filter { validIds.contains($0.key) }
             for (bid, task) in markReadTasks where !validIds.contains(bid) {
+                markReadTaskGen[bid] = (markReadTaskGen[bid] ?? 0) &+ 1
+                markReadPendingRollbacks.removeValue(forKey: bid)
                 task.cancel()
                 markReadTasks.removeValue(forKey: bid)
             }
+            markReadTaskGen = markReadTaskGen.filter { validIds.contains($0.key) }
+            markReadPendingRollbacks = markReadPendingRollbacks.filter { validIds.contains($0.key) }
             lastReportedReadMsgId = lastReportedReadMsgId.filter { validIds.contains($0.key) }
             isChatAtBottom = isChatAtBottom.filter { validIds.contains($0.key) }
         } else {
             messageWindows = [:]
             messageWindowGen = [:]
             botReadStates = [:]
-            for (_, task) in markReadTasks { task.cancel() }
+            markReadPendingRollbacks = [:]
+            for (bid, task) in markReadTasks {
+                markReadTaskGen[bid] = (markReadTaskGen[bid] ?? 0) &+ 1
+                task.cancel()
+            }
             markReadTasks = [:]
             lastReportedReadMsgId = [:]
             isChatAtBottom = [:]
