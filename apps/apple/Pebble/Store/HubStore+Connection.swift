@@ -814,7 +814,7 @@ extension HubStore {
         }
     }
     @discardableResult
-    private func applyBootstrapSecondary(_ boot: BootstrapResp, bots list: [BotStatus], validIds: Set<String>, seq: Int, messageFetchSnapshot: BootstrapMessageFetchSnapshot? = nil) -> Bool {
+    func applyBootstrapSecondary(_ boot: BootstrapResp, bots list: [BotStatus], validIds: Set<String>, seq: Int, messageFetchSnapshot: BootstrapMessageFetchSnapshot? = nil) -> Bool {
         guard seq == connSeq else { return false }
         let botNameById = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0.displayName) })
         if let tasksByBot = boot.tasksByBot {
@@ -871,6 +871,7 @@ extension HubStore {
                     messageEtags[activeBot] = etag
                 }
                 if messageSyncSeq[activeBot] == nil { messageSyncSeq[activeBot] = 1 }
+                reconcileLiveTurnWithDurableMessages(botId: activeBot, messages: msgs[activeBot] ?? [])
                 if effectiveVisibleActiveChatId == activeBot {
                     scheduleComposerPredictionTrigger(for: activeBot, debounceMs: 0, resetHold: false)
                 }
@@ -909,6 +910,7 @@ extension HubStore {
                     preserveHasMoreBeforeIfNil: boot.activeMessagesDelta == true
                 )
                 prewarmRecentMarkdown(for: activeBot, limit: 16)
+                reconcileLiveTurnWithDurableMessages(botId: activeBot, messages: merged)
                 if let m = pickLastPreviewMessage(from: merged) {
                     if last[activeBot] != m { last[activeBot] = m }
                 } else if let curLast = last[activeBot], preFetchIds.contains(curLast.id) {
@@ -1160,7 +1162,11 @@ extension HubStore {
                     }
                     saveMeshEntryHints(boot?.meshEntryLinks, fallbackDirect: boot?.directMeshLink, for: profile)
                 }
-                serverInfo = d.server; let list = ComposerPredictionLogic.reconcileBotList(d.bots ?? [], epochs: &composerPredEpochs); let validIds = Set(list.map(\.id)); bots = list; syncReadStatesFromBots(list); for b in list { reconcileBotOutboxFromQueuedItems(botId: b.id, queuedItems: b.queuedItems) }; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true); if !online || stream.isStale(threshold: 10) { sseGen += 1; invalidateSyncedMessages(); startStream(baseURL, authToken) }; refreshPresence(force: true)
+                serverInfo = d.server; let list = ComposerPredictionLogic.reconcileBotList(d.bots ?? [], epochs: &composerPredEpochs); let validIds = Set(list.map(\.id)); bots = list; syncReadStatesFromBots(list); for b in list { reconcileBotOutboxFromQueuedItems(botId: b.id, queuedItems: b.queuedItems) }; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true)
+                if let boot {
+                    stream.seedBootstrapCursor(base: baseURL, eventCursor: boot.eventCursor, eventSeq: boot.eventSeq)
+                }
+                if !online || stream.isStale(threshold: 10) { sseGen += 1; invalidateSyncedMessages(); startStream(baseURL, authToken) }; refreshPresence(force: true)
                 if let boot {
                     let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq, messageFetchSnapshot: msgSnapshot)
                     if !activeHandled, let bid = activeChat { try await loadMessages(bid, force: true); guard seq == connSeq else { return } }
@@ -1199,6 +1205,7 @@ extension HubStore {
             }
             serverInfo = d.server; let list = ComposerPredictionLogic.reconcileBotList(d.bots ?? [], epochs: &composerPredEpochs); let validIds = Set(list.map(\.id)); bots = list; syncReadStatesFromBots(list); for b in list { reconcileBotOutboxFromQueuedItems(botId: b.id, queuedItems: b.queuedItems) }; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true); sseGen += 1; invalidateSyncedMessages(); refreshPresence(force: true)
             if let boot {
+                stream.seedBootstrapCursor(base: baseURL, eventCursor: boot.eventCursor, eventSeq: boot.eventSeq)
                 let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq, messageFetchSnapshot: msgSnapshot)
                 if !activeHandled, let bid = activeChat { await loadMessagesWithRetry(bid, force: true); guard seq == connSeq else { break } }
             } else {
