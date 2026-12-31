@@ -35,6 +35,12 @@ extension HubStore {
     func syncAppBadge(force: Bool = false) {
         guard !ephemeralPrefs else { return }; guard force || connState == .connected else { return }; PushManager.shared.setAppBadgeCount(totalBadgeCount)
     }
+    func syncTakeoverActivitiesAndNotifications(_ list: [TakeoverRequest]) {
+        LiveActivityManager.shared.handleTakeovers(list, bots: bots, tasksByBot: tasks)
+        let activeIds = Set(list.map(\.id))
+        let activeTargets = Set(list.map { LiveActivityTakeoverPlanner.normalizedTarget($0.target) })
+        PushManager.shared.clearDeliveredTakeoverNotifications(keepingActiveIds: activeIds, keepingActiveTargets: activeTargets)
+    }
     func mergePendingRemoteUnread(validBotIds: Set<String>? = nil) {
         guard !ephemeralPrefs else { return }; let pending = PebbleNotificationBadgeStore.consumePendingBotUnread(); guard !pending.isEmpty, !serverSupportsReadSync else { return }
         for (botId, delta) in pending where delta > 0 {
@@ -884,24 +890,37 @@ extension HubStore {
         case let .desktopTarget(at): if activeDesktopTarget != at { activeDesktopTarget = at }
         case let .stageOpen(ev): pendingStageOpen = ev
         case let .takeover(list):
-            if takeovers != list {
-                let oldIDs = Set(takeovers.map(\.id))
-                let newIDs = Set(list.map(\.id))
-                let removedIDs = oldIDs.subtracting(newIDs)
+            let oldIDs = Set(takeovers.map(\.id))
+            let newIDs = Set(list.map(\.id))
+            let removedIDs = oldIDs.subtracting(newIDs)
+            let changed = takeovers != list
+            if changed {
                 takeovers = list
+            }
+            if changed || list.isEmpty {
                 if !removedIDs.isEmpty, Bundle.main.bundleURL.pathExtension == "app" {
                     UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: removedIDs.map { "takeover-\($0)" })
                 }
                 #if os(macOS)
-                for item in list where !oldIDs.contains(item.id) {
-                    let botIdx = item.botId.flatMap { botIndex(for: $0) } ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId ?? "Pebble"; let reason = (item.reason ?? "").isEmpty ? L.t("remoteDesktop") : (item.reason ?? ""); let matchedTask = item.taskId.flatMap { tid in item.botId.flatMap { task(for: tid, botId: $0) } }; let tgt = StageStateOps.resolveTakeoverTarget(takeover: item, task: matchedTask); let bid = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    let deepLink = bid.isEmpty
-                        ? "pebble://desktop?target=\(enc(tgt))"
-                        : "pebble://desktop?target=\(enc(tgt))&bot=\(enc(bid))"
-                    PushManager.shared.postLocalNotification(id: "takeover-\(item.id)", botId: item.botId, title: botName, body: reason, deepLink: deepLink, botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "takeover", badgeCount: totalBadgeCount)
+                if changed {
+                    for item in list where !oldIDs.contains(item.id) {
+                        let botIdx = item.botId.flatMap { botIndex(for: $0) } ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId ?? "Pebble"; let reason = (item.reason ?? "").isEmpty ? L.t("remoteDesktop") : (item.reason ?? ""); let matchedTask = item.taskId.flatMap { tid in item.botId.flatMap { task(for: tid, botId: $0) } }; let tgt = StageStateOps.resolveTakeoverTarget(takeover: item, task: matchedTask); let bid = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let subLabel: String? = {
+                            if let matchedTask { return LiveActivityCloneTracker.formatSubBotLabel(matchedTask) }
+                            if let tid = item.taskId?.trimmingCharacters(in: .whitespacesAndNewlines), !tid.isEmpty { return tid }
+                            return nil
+                        }()
+                        let targetDisplay = LiveActivityTakeoverPlanner.resolvedTargetDisplayName(target: tgt, targetName: item.targetName)
+                        let subtitleParts = [subLabel, targetDisplay].compactMap { $0 }.filter { !$0.isEmpty }
+                        let subtitle = subtitleParts.isEmpty ? nil : subtitleParts.joined(separator: " · ")
+                        let deepLink = bid.isEmpty
+                            ? "pebble://desktop?target=\(enc(tgt))"
+                            : "pebble://desktop?target=\(enc(tgt))&bot=\(enc(bid))"
+                        PushManager.shared.postLocalNotification(id: "takeover-\(item.id)", botId: item.botId, title: botName, body: reason, deepLink: deepLink, subtitle: subtitle, botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "takeover", badgeCount: totalBadgeCount)
+                    }
                 }
                 #endif
-                LiveActivityManager.shared.handleTakeovers(list)
+                syncTakeoverActivitiesAndNotifications(list)
             }
         case let .questions(list): if questions != list { questions = list }
         case let .secretRequests(list):

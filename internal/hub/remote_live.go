@@ -1379,6 +1379,9 @@ func (h *Hub) broadcastTakeovers(items []desktop.TakeoverRequest) {
 		merged = []desktop.TakeoverRequest{}
 	}
 	h.BroadcastLocalSSE("takeover", "", TakeoverPayload{Items: merged})
+	if h.push != nil {
+		h.push.EnqueueEvent("takeover", "", TakeoverPayload{Items: merged})
+	}
 	h.notifyDrainState()
 }
 
@@ -1411,6 +1414,9 @@ func (h *Hub) broadcastMergedTakeoversLocal() {
 		merged = []desktop.TakeoverRequest{}
 	}
 	h.BroadcastLocalSSE("takeover", "", TakeoverPayload{Items: merged})
+	if h.push != nil {
+		h.push.EnqueueEvent("takeover", "", TakeoverPayload{Items: merged})
+	}
 }
 
 func (h *Hub) touchRemoteBotLiveTTL(botID, origin string) {

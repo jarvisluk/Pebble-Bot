@@ -70,6 +70,7 @@ const (
 	toolThrottleInterval        = 3 * time.Second
 	alertMinRunDuration         = 5 * time.Second
 	dismissAfterSeconds         = 300
+	recentlyEndedTakeoverTTL    = 5 * time.Minute
 	eventQueueSize              = 256
 	defaultSyncedPushGraceDelay = 1500 * time.Millisecond
 	syncedMessagePushMaxAge     = 2 * time.Minute
@@ -119,6 +120,14 @@ type activeCloneInfo struct {
 	TaskID, Alias, Title, Status, LastTool string
 	Order                                  int
 }
+type activeTakeoverEntry struct {
+	ID, Target, TargetName, OriginHostID string
+	BotID, BotName, BotAvatar, BotColor  string
+	TaskID, TaskLabel, Reason            string
+	SubBots                              []LiveActivitySubBotItem
+	AliasKeys                            []string
+	StartedAt                            time.Time
+}
 type DispatchGuardFunc func(ctx context.Context) bool
 type AlertDedupFunc func(ctx context.Context, dedupKey string, window time.Duration) bool
 type AlertDedupReleaseFunc func(ctx context.Context, dedupKey string)
@@ -147,7 +156,9 @@ type Manager struct {
 	botRuns                                                                            map[string]*botRunState
 	activeClones                                                                       map[string]map[string]*activeCloneInfo
 	cloneOrderSeq                                                                      int
-	activeTakeover                                                                     map[string]string
+	activeTakeover                                                                     map[string]*activeTakeoverEntry
+	recentlyEndedTakeovers                                                             map[string]time.Time
+	pendingTakeoverTimers                                                              map[string]*syncedPushTimerEntry
 	knownQuestions, knownApprovals, knownSecrets, activeApprovalBots, mainApprovalBots map[string]bool
 	approvalSummary, botNames                                                          map[string]string
 	taskApprovals                                                                      map[string]map[string]string
@@ -155,6 +166,8 @@ type Manager struct {
 	nowFunc                                                                            func() time.Time
 	botProfiles                                                                        map[string]BotProfile
 	botLookup                                                                          BotLookupFunc
+	taskLookup                                                                         TaskLookupFunc
+	selfHostID                                                                         string
 	botActivityAlive                                                                   bool
 	lastBotPushAt                                                                      time.Time
 	lastStartSentAt                                                                    map[string]time.Time
@@ -231,7 +244,7 @@ func NewManager(cfg *config.HubConfig, store *state.Store) *Manager {
 }
 func NewManagerWithSender(store *state.Store, sender Sender) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{store: store, sender: sender, botRuns: make(map[string]*botRunState), activeClones: make(map[string]map[string]*activeCloneInfo), activeTakeover: make(map[string]string), knownQuestions: make(map[string]bool), knownApprovals: make(map[string]bool), knownSecrets: make(map[string]bool), activeApprovalBots: make(map[string]bool), mainApprovalBots: make(map[string]bool), approvalSummary: make(map[string]string), taskApprovals: make(map[string]map[string]string), botNames: make(map[string]string), recentTaskDoneAt: make(map[string]time.Time), botProfiles: make(map[string]BotProfile), lastStartSentAt: make(map[string]time.Time), deviceDeliveredSeq: make(map[string]uint64), startDebounceDelay: defaultStartDebounceDelay, idleEndDelay: defaultIdleEndDelay, toolThrottleDelay: toolThrottleInterval, eventCh: make(chan rawEvent, eventQueueSize), timerCh: make(chan func(), 32), stopCh: make(chan struct{}), ctx: ctx, cancel: cancel}
+	m := &Manager{store: store, sender: sender, botRuns: make(map[string]*botRunState), activeClones: make(map[string]map[string]*activeCloneInfo), activeTakeover: make(map[string]*activeTakeoverEntry), recentlyEndedTakeovers: make(map[string]time.Time), pendingTakeoverTimers: make(map[string]*syncedPushTimerEntry), knownQuestions: make(map[string]bool), knownApprovals: make(map[string]bool), knownSecrets: make(map[string]bool), activeApprovalBots: make(map[string]bool), mainApprovalBots: make(map[string]bool), approvalSummary: make(map[string]string), taskApprovals: make(map[string]map[string]string), botNames: make(map[string]string), recentTaskDoneAt: make(map[string]time.Time), botProfiles: make(map[string]BotProfile), lastStartSentAt: make(map[string]time.Time), deviceDeliveredSeq: make(map[string]uint64), startDebounceDelay: defaultStartDebounceDelay, idleEndDelay: defaultIdleEndDelay, toolThrottleDelay: toolThrottleInterval, eventCh: make(chan rawEvent, eventQueueSize), timerCh: make(chan func(), 32), stopCh: make(chan struct{}), ctx: ctx, cancel: cancel}
 	if sender != nil {
 		m.wg.Add(1)
 		go m.worker()
@@ -244,6 +257,22 @@ func (m *Manager) SetBotLookup(fn BotLookupFunc) {
 	}
 	m.mu.Lock()
 	m.botLookup = fn
+	m.mu.Unlock()
+}
+func (m *Manager) SetTaskLookup(fn TaskLookupFunc) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.taskLookup = fn
+	m.mu.Unlock()
+}
+func (m *Manager) SetSelfHostID(hostID string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.selfHostID = strings.TrimSpace(hostID)
 	m.mu.Unlock()
 }
 func (m *Manager) SetDispatchGuard(fn DispatchGuardFunc) {
@@ -466,12 +495,53 @@ func (m *Manager) Close() {
 	})
 	m.wg.Wait()
 }
+func (m *Manager) resolveTaskLabel(botID, taskID string) string {
+	tid := strings.TrimSpace(taskID)
+	if tid == "" {
+		return ""
+	}
+	bid := strings.TrimSpace(botID)
+	m.mu.Lock()
+	var cached *activeCloneInfo
+	if bid != "" {
+		if clones := m.activeClones[bid]; clones != nil {
+			cached = clones[tid]
+		}
+	}
+	if cached == nil {
+		for _, clones := range m.activeClones {
+			if info := clones[tid]; info != nil {
+				cached = info
+				break
+			}
+		}
+	}
+	lookup := m.taskLookup
+	m.mu.Unlock()
+	if lbl := cloneDisplayName(cached); lbl != "" {
+		return lbl
+	}
+	if lookup != nil {
+		if prof, ok := lookup(tid); ok {
+			if lbl := cloneDisplayName(&activeCloneInfo{TaskID: tid, Alias: prof.Alias, Title: prof.Title}); lbl != "" {
+				return lbl
+			}
+		}
+	}
+	return compactPreview(tid, 24)
+}
 func (m *Manager) cancelSyncedTimersLocked() {
 	for k, ent := range m.syncedTimers {
 		if ent != nil && ent.timer != nil {
 			ent.timer.Stop()
 		}
 		delete(m.syncedTimers, k)
+	}
+	for k, ent := range m.pendingTakeoverTimers {
+		if ent != nil && ent.timer != nil {
+			ent.timer.Stop()
+		}
+		delete(m.pendingTakeoverTimers, k)
 	}
 }
 func (m *Manager) Status() Status {

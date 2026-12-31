@@ -162,6 +162,9 @@ func (h *Hub) broadcastQuestions(items []PendingQuestion) {
 	h.notifyLocalLiveEvent(Event{Type: "questions", Payload: QuestionsPayload{Items: items}})
 	merged := h.mergeRemoteQuestions(items, "")
 	h.BroadcastLocalSSE("questions", "", QuestionsPayload{Items: merged})
+	if h.push != nil {
+		h.push.EnqueueEvent("questions", "", QuestionsPayload{Items: items})
+	}
 	h.notifyDrainState()
 }
 func (h *Hub) AskQuestion(ctx context.Context, bot config.BotConfig, req harness.QuestionRequest) (harness.QuestionResponse, error) {
@@ -376,6 +379,9 @@ func (h *Hub) broadcastApprovals(items []PendingApproval) {
 	h.notifyLocalLiveEvent(Event{Type: "approvals", Payload: ApprovalsPayload{Items: items}})
 	merged := h.mergeRemoteApprovals(items, "")
 	h.BroadcastLocalSSE("approvals", "", ApprovalsPayload{Items: merged})
+	if h.push != nil {
+		h.push.EnqueueEvent("approvals", "", ApprovalsPayload{Items: items})
+	}
 	h.notifyDrainState()
 }
 func approvalAllowKey(req harness.PermissionRequest) string {

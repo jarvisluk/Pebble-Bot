@@ -63,49 +63,331 @@ func buildAlertDedupKey(kind, collapseID, botID, target string, alert APSAlert) 
 	hex.Encode(hexBuf[:], sum[:12])
 	return string(hexBuf[:])
 }
+func takeoverActivityKeys(target, originHostID, selfHostID string) []string {
+	t := cmp.Or(strings.TrimSpace(target), "local")
+	origin := strings.TrimSpace(originHostID)
+	if origin == "" {
+		origin = strings.TrimSpace(selfHostID)
+	}
+	keys := make([]string, 0, 4)
+	add := func(k string) {
+		if k == "" {
+			return
+		}
+		for _, ex := range keys {
+			if ex == k {
+				return
+			}
+		}
+		keys = append(keys, k)
+	}
+	add("desktop:" + t)
+	if origin != "" {
+		switch {
+		case strings.EqualFold(t, "local"):
+			add("desktop:host:" + origin)
+		case strings.HasPrefix(t, "local:virtual:"):
+			slot := strings.TrimPrefix(t, "local:virtual:")
+			if slot != "" {
+				add("desktop:host:" + origin + ":virtual:" + slot)
+				add("desktop:virtual:" + slot)
+			}
+		case strings.HasPrefix(t, "virtual:"):
+			slot := strings.TrimPrefix(t, "virtual:")
+			if slot != "" {
+				add("desktop:local:virtual:" + slot)
+				add("desktop:host:" + origin + ":virtual:" + slot)
+			}
+		case strings.EqualFold(t, "host:"+origin):
+			add("desktop:local")
+		case strings.HasPrefix(t, "host:"+origin+":virtual:"):
+			slot := strings.TrimPrefix(t, "host:"+origin+":virtual:")
+			if slot != "" {
+				add("desktop:local:virtual:" + slot)
+				add("desktop:virtual:" + slot)
+			}
+		}
+	}
+	return keys
+}
+
+func buildTakeoverLiveActivityPayload(entry *activeTakeoverEntry) (LiveActivityAttributes, LiveActivityContentState) {
+	if entry == nil {
+		return LiveActivityAttributes{Kind: "desktop"}, LiveActivityContentState{Phase: "takeover", StatusText: "Waiting for takeover"}
+	}
+	attrs := LiveActivityAttributes{
+		Kind:       "desktop",
+		BotID:      entry.BotID,
+		BotName:    entry.BotName,
+		BotAvatar:  entry.BotAvatar,
+		BotColor:   entry.BotColor,
+		Target:     entry.Target,
+		TargetName: entry.TargetName,
+	}
+	var subBots []LiveActivitySubBotItem
+	if len(entry.SubBots) > 0 {
+		subBots = make([]LiveActivitySubBotItem, len(entry.SubBots))
+		copy(subBots, entry.SubBots)
+	}
+	stateVal := LiveActivityContentState{
+		Phase:              "takeover",
+		StatusText:         "Waiting for takeover",
+		StartedAt:          float64(entry.StartedAt.UnixMilli()) / 1000.0,
+		TakeoverReason:     entry.Reason,
+		BotID:              entry.BotID,
+		BotName:            entry.BotName,
+		BotAvatar:          entry.BotAvatar,
+		BotColor:           entry.BotColor,
+		TargetName:         entry.TargetName,
+		SubBots:            subBots,
+		ActiveTaskCount:    len(subBots),
+		BlockedSubBotCount: len(subBots),
+	}
+	return attrs, stateVal
+}
+
+func buildTakeoverEndLiveActivityPayload(entry *activeTakeoverEntry, now time.Time) (LiveActivityAttributes, LiveActivityContentState) {
+	attrs := LiveActivityAttributes{Kind: "desktop"}
+	stateVal := LiveActivityContentState{
+		Phase:      "completed",
+		StatusText: "Takeover resolved",
+		StartedAt:  float64(now.UnixMilli()) / 1000.0,
+		Summary:    "Automation resumed",
+	}
+	if entry != nil {
+		attrs.BotID = entry.BotID
+		attrs.BotName = entry.BotName
+		attrs.BotAvatar = entry.BotAvatar
+		attrs.BotColor = entry.BotColor
+		attrs.Target = entry.Target
+		attrs.TargetName = entry.TargetName
+		stateVal.BotID = entry.BotID
+		stateVal.BotName = entry.BotName
+		stateVal.BotAvatar = entry.BotAvatar
+		stateVal.BotColor = entry.BotColor
+		stateVal.TargetName = entry.TargetName
+	}
+	return attrs, stateVal
+}
+
+func (m *Manager) cancelPendingTakeoverTimerLocked(target string) {
+	if m.pendingTakeoverTimers == nil {
+		return
+	}
+	if ent := m.pendingTakeoverTimers[target]; ent != nil && ent.timer != nil {
+		ent.timer.Stop()
+	}
+	delete(m.pendingTakeoverTimers, target)
+}
+
+func (m *Manager) scheduleRemoteTakeoverStart(entry *activeTakeoverEntry, delay time.Duration) {
+	if entry == nil {
+		return
+	}
+	target, id := entry.Target, entry.ID
+	m.mu.Lock()
+	if m.ctx != nil && m.ctx.Err() != nil {
+		m.mu.Unlock()
+		return
+	}
+	if m.pendingTakeoverTimers == nil {
+		m.pendingTakeoverTimers = make(map[string]*syncedPushTimerEntry)
+	}
+	m.cancelPendingTakeoverTimerLocked(target)
+	m.syncedTimerSeq++
+	gen := m.syncedTimerSeq
+	ent := &syncedPushTimerEntry{
+		gen: gen,
+		timer: time.AfterFunc(delay, func() {
+			m.enqueueTimerAction(func() {
+				m.mu.Lock()
+				curTimer := m.pendingTakeoverTimers[target]
+				if curTimer == nil || curTimer.gen != gen {
+					m.mu.Unlock()
+					return
+				}
+				delete(m.pendingTakeoverTimers, target)
+				active := m.activeTakeover[target]
+				m.mu.Unlock()
+				if active == nil || active.ID != id {
+					return
+				}
+				m.dispatchTakeoverStart(active, true)
+			})
+		}),
+	}
+	m.pendingTakeoverTimers[target] = ent
+	m.mu.Unlock()
+}
+
+func (m *Manager) dispatchTakeoverStart(entry *activeTakeoverEntry, isRemote bool) {
+	if entry == nil {
+		return
+	}
+	deepLink := "pebble://desktop?target=" + url.QueryEscape(entry.Target)
+	zzIf(entry.BotID != "", func() { deepLink += "&bot=" + url.QueryEscape(entry.BotID) })
+	title := "Remote desktop takeover needed"
+	targetDisplay := compactPreview(cmp.Or(entry.TargetName, entry.Target), 64)
+	subtitle := targetDisplay
+	if entry.BotName != "" {
+		title = entry.BotName
+		switch {
+		case entry.TaskLabel != "" && targetDisplay != "" && !strings.EqualFold(targetDisplay, "local"):
+			subtitle = compactPreview(entry.TaskLabel+" · Takeover needed ("+targetDisplay+")", 80)
+		case entry.TaskLabel != "":
+			subtitle = compactPreview(entry.TaskLabel+" · Takeover needed", 80)
+		case targetDisplay != "" && !strings.EqualFold(targetDisplay, "local"):
+			subtitle = compactPreview("Takeover needed · "+targetDisplay, 80)
+		default:
+			subtitle = "Takeover needed"
+		}
+	}
+	dedupKey := ""
+	if strings.TrimSpace(entry.ID) != "" {
+		dedupKey = "takeover:" + strings.TrimSpace(entry.ID)
+	}
+	m.pushAlertInternal(
+		APSAlert{Title: title, Subtitle: subtitle, Body: entry.Reason},
+		"time-sensitive",
+		"takeover-"+entry.Target,
+		deepLink,
+		entry.BotID,
+		entry.Target,
+		"takeover",
+		dedupKey,
+		alertDedupWindow,
+		entry.TaskID,
+		entry.TaskLabel,
+	)
+	attrs, stateVal := buildTakeoverLiveActivityPayload(entry)
+	m.pushDesktopTakeoverStart(entry, attrs, stateVal, isRemote)
+}
+
 func (m *Manager) handleTakeover(payload any) {
 	var p struct {
 		Items []struct {
-			ID      string `json:"id"`
-			Target  string `json:"target"`
-			BotID   string `json:"botId"`
-			BotName string `json:"botName"`
-			Reason  string `json:"reason"`
+			ID           string `json:"id"`
+			Target       string `json:"target"`
+			TargetName   string `json:"targetName"`
+			BotID        string `json:"botId"`
+			BotName      string `json:"botName"`
+			TaskID       string `json:"taskId"`
+			DeviceID     string `json:"deviceId"`
+			OriginHostID string `json:"originHostId"`
+			Reason       string `json:"reason"`
+			App          string `json:"app"`
 		} `json:"items"`
 	}
 	if !decodePayload(payload, &p) {
 		return
 	}
-	current := make(map[string]string, len(p.Items))
+	now := m.now()
+	m.mu.Lock()
+	selfHostID := m.selfHostID
+	m.mu.Unlock()
+	current := make(map[string]*activeTakeoverEntry, len(p.Items))
+	type startAction struct {
+		entry    *activeTakeoverEntry
+		isRemote bool
+	}
+	var toStart []startAction
 	for _, item := range p.Items {
 		target := cmp.Or(strings.TrimSpace(item.Target), "local")
-		current[target] = item.ID
+		originHostID := strings.TrimSpace(item.OriginHostID)
+		botID := strings.TrimSpace(item.BotID)
+		taskID := strings.TrimSpace(item.TaskID)
+		reason := compactPreview(item.Reason, 160)
+		reason = cmp.Or(reason, "Manual action required")
+		var botName, botAvatar, botColor string
+		if botID != "" {
+			prof := m.resolveBotProfile(botID, item.BotName)
+			botName, botAvatar, botColor = prof.Name, prof.Avatar, prof.Color
+		} else {
+			botName = strings.TrimSpace(item.BotName)
+		}
+		var taskLabel string
+		var subBots []LiveActivitySubBotItem
+		if taskID != "" {
+			taskLabel = m.resolveTaskLabel(botID, taskID)
+			subBots = []LiveActivitySubBotItem{{
+				TaskID:     taskID,
+				Label:      cmp.Or(taskLabel, taskID),
+				Color:      resolveSubBotColorHex(cmp.Or(taskID, taskLabel), botColor),
+				Phase:      "takeover",
+				StatusText: reason,
+			}}
+		}
+		targetName := strings.TrimSpace(item.TargetName)
+		if targetName == "" || strings.EqualFold(targetName, "local") {
+			targetName = target
+		}
+		aliasKeys := takeoverActivityKeys(target, originHostID, selfHostID)
+		entry := &activeTakeoverEntry{
+			ID:           strings.TrimSpace(item.ID),
+			Target:       target,
+			TargetName:   targetName,
+			OriginHostID: originHostID,
+			BotID:        botID,
+			BotName:      botName,
+			BotAvatar:    botAvatar,
+			BotColor:     botColor,
+			TaskID:       taskID,
+			TaskLabel:    taskLabel,
+			Reason:       reason,
+			SubBots:      subBots,
+			AliasKeys:    aliasKeys,
+			StartedAt:    now,
+		}
+		current[target] = entry
 		m.mu.Lock()
-		prevID := m.activeTakeover[target]
-		m.activeTakeover[target] = item.ID
+		prev := m.activeTakeover[target]
+		if prev != nil && prev.ID == entry.ID {
+			entry.StartedAt = prev.StartedAt
+		}
+		m.activeTakeover[target] = entry
+		for _, k := range aliasKeys {
+			delete(m.recentlyEndedTakeovers, k)
+		}
 		m.mu.Unlock()
-		if prevID != item.ID {
-			reason := compactPreview(item.Reason, 160)
-			reason = cmp.Or(reason, "Manual action required")
-			botID, deepLink := strings.TrimSpace(item.BotID), "pebble://desktop?target="+url.QueryEscape(target)
-			zzIf(botID != "", func() { deepLink += "&bot=" + url.QueryEscape(botID) })
-			m.pushAlert(APSAlert{Title: "Remote desktop takeover needed", Subtitle: compactPreview(target, 64), Body: reason}, "time-sensitive", "takeover-"+target, deepLink, botID, target, "takeover")
-			now := time.Now()
-			m.pushDesktopActivity("desktop:"+target, target, botID, "start", LiveActivityContentState{Phase: "takeover", StatusText: "Waiting for takeover", StartedAt: float64(now.UnixMilli()) / 1000.0, TakeoverReason: reason, BotID: botID})
+		if prev == nil || prev.ID != entry.ID {
+			isRemote := originHostID != "" && selfHostID != "" && !strings.EqualFold(originHostID, selfHostID)
+			toStart = append(toStart, startAction{entry: entry, isRemote: isRemote})
 		}
 	}
 	m.mu.Lock()
-	var cleared []string
-	for target := range m.activeTakeover {
+	var cleared []*activeTakeoverEntry
+	for target, prev := range m.activeTakeover {
 		if _, ok := current[target]; !ok {
-			cleared = append(cleared, target)
+			m.cancelPendingTakeoverTimerLocked(target)
 			delete(m.activeTakeover, target)
+			if prev != nil {
+				cleared = append(cleared, prev)
+				if m.recentlyEndedTakeovers == nil {
+					m.recentlyEndedTakeovers = make(map[string]time.Time)
+				}
+				for _, k := range prev.AliasKeys {
+					m.recentlyEndedTakeovers[k] = now
+				}
+			}
+		}
+	}
+	for k, ts := range m.recentlyEndedTakeovers {
+		if now.Sub(ts) > recentlyEndedTakeoverTTL {
+			delete(m.recentlyEndedTakeovers, k)
 		}
 	}
 	m.mu.Unlock()
-	for _, target := range cleared {
-		now := time.Now()
-		m.pushDesktopActivity("desktop:"+target, target, "", "end", LiveActivityContentState{Phase: "completed", StatusText: "Takeover completed", StartedAt: float64(now.UnixMilli()) / 1000.0, Summary: "Automation resumed"})
+	for _, st := range toStart {
+		if st.isRemote {
+			if delay := m.effectiveSyncedPushGraceDelay(); delay > 0 {
+				m.scheduleRemoteTakeoverStart(st.entry, delay)
+				continue
+			}
+		}
+		m.dispatchTakeoverStart(st.entry, st.isRemote)
+	}
+	for _, prev := range cleared {
+		m.pushDesktopTakeoverEnd(prev)
 	}
 }
 func (m *Manager) handleQuestions(payload any) {
@@ -682,6 +964,10 @@ func (m *Manager) sendAlertToDevice(parentCtx context.Context, d state.PushDevic
 }
 
 func (m *Manager) pushAlertWithOptions(alert APSAlert, level, collapseID, deepLink, botID, target, kind, explicitDedupKey string, dedupWindow time.Duration) bool {
+	return m.pushAlertInternal(alert, level, collapseID, deepLink, botID, target, kind, explicitDedupKey, dedupWindow, "", "")
+}
+
+func (m *Manager) pushAlertInternal(alert APSAlert, level, collapseID, deepLink, botID, target, kind, explicitDedupKey string, dedupWindow time.Duration, taskID, taskLabel string) bool {
 	parentCtx := m.parentContext()
 	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || !m.isKindEnabled(kind) || !m.shouldDispatch(parentCtx) {
 		return false
@@ -750,7 +1036,7 @@ func (m *Manager) pushAlertWithOptions(alert APSAlert, level, collapseID, deepLi
 		return false
 	}
 	badgeCount := m.computeAlertBadge()
-	payload := APNSPayload{APS: APSBody{Alert: &alert, Badge: &badgeCount, Sound: "default", InterruptionLevel: level, MutableContent: 1}, DeepLink: deepLink, BotID: botID, Target: target, Kind: kind}
+	payload := APNSPayload{APS: APSBody{Alert: &alert, Badge: &badgeCount, Sound: "default", InterruptionLevel: level, MutableContent: 1}, DeepLink: deepLink, BotID: botID, TaskID: strings.TrimSpace(taskID), TaskLabel: strings.TrimSpace(taskLabel), Target: target, Kind: kind}
 	if cleanBotID != "" {
 		prof := m.resolveBotProfile(cleanBotID, "")
 		payload.APS.ThreadID, payload.BotID, payload.BotName, payload.BotAvatar, payload.BotColor = "bot-"+cleanBotID, cleanBotID, prof.Name, prof.Avatar, prof.Color
@@ -794,8 +1080,166 @@ func (m *Manager) pushAlertWithOptions(alert APSAlert, level, collapseID, deepLi
 	return true
 }
 func (m *Manager) pushDesktopActivity(activityKey, target, botID, event string, stateVal LiveActivityContentState) {
-	m.pushLiveActivity(activityKey, LiveActivityAttributes{Kind: "desktop", BotID: botID, Target: target}, event, stateVal)
+	m.pushLiveActivity(activityKey, LiveActivityAttributes{Kind: "desktop", BotID: botID, BotName: stateVal.BotName, BotAvatar: stateVal.BotAvatar, BotColor: stateVal.BotColor, Target: target, TargetName: stateVal.TargetName}, event, stateVal)
 }
+
+func (m *Manager) pushDesktopTakeoverStart(entry *activeTakeoverEntry, attrs LiveActivityAttributes, stateVal LiveActivityContentState, isRemote bool) {
+	parentCtx := m.parentContext()
+	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || entry == nil {
+		return
+	}
+	devices, err := m.store.ListPushDevices()
+	if err != nil {
+		return
+	}
+	primaryKey := "desktop:" + entry.Target
+	if len(entry.AliasKeys) > 0 {
+		primaryKey = entry.AliasKeys[0]
+	}
+	nowUnix := m.now().Unix()
+	apnsTS := m.nextAPNsTimestamp(nowUnix)
+	laStartDedupKey := ""
+	if entry.ID != "" {
+		laStartDedupKey = "la_takeover_start:" + entry.ID
+	}
+	claimedStart := false
+	tryClaimStart := func() bool {
+		if laStartDedupKey == "" {
+			return true
+		}
+		if claimedStart {
+			return true
+		}
+		if !m.claimAlertDedup(parentCtx, laStartDedupKey, 2*time.Minute) {
+			return false
+		}
+		claimedStart = true
+		return true
+	}
+	for _, d := range devices {
+		if parentCtx.Err() != nil {
+			return
+		}
+		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
+			continue
+		}
+		var existingKey, existingTok string
+		for _, k := range entry.AliasKeys {
+			if tok := strings.TrimSpace(d.ActivityTokens[k]); tok != "" {
+				existingKey, existingTok = k, tok
+				break
+			}
+		}
+		if existingTok != "" {
+			if err := m.sendSingleLiveActivity(parentCtx, d, "update", existingTok, "activity", existingKey, attrs, stateVal, apnsTS, 0); errors.Is(err, ErrInvalidToken) && strings.TrimSpace(d.LiveActivityStartToken) != "" && parentCtx.Err() == nil {
+				if !isRemote || tryClaimStart() {
+					_ = m.sendSingleLiveActivity(parentCtx, d, "start", d.LiveActivityStartToken, "start", primaryKey, attrs, stateVal, apnsTS, 0)
+				}
+			}
+			continue
+		}
+		if strings.TrimSpace(d.LiveActivityStartToken) == "" {
+			continue
+		}
+		if !tryClaimStart() {
+			continue
+		}
+		_ = m.sendSingleLiveActivity(parentCtx, d, "start", d.LiveActivityStartToken, "start", primaryKey, attrs, stateVal, apnsTS, 0)
+	}
+}
+
+func (m *Manager) pushDesktopTakeoverEnd(entry *activeTakeoverEntry) {
+	parentCtx := m.parentContext()
+	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || entry == nil {
+		return
+	}
+	devices, err := m.store.ListPushDevices()
+	if err != nil {
+		return
+	}
+	now := m.now()
+	nowUnix := now.Unix()
+	apnsTS := m.nextAPNsTimestamp(nowUnix)
+	attrs, stateVal := buildTakeoverEndLiveActivityPayload(entry, now)
+	for _, d := range devices {
+		if parentCtx.Err() != nil {
+			return
+		}
+		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
+			continue
+		}
+		for _, key := range entry.AliasKeys {
+			tok := strings.TrimSpace(d.ActivityTokens[key])
+			if tok == "" {
+				continue
+			}
+			if err := m.sendSingleLiveActivity(parentCtx, d, "end", tok, "activity", key, attrs, stateVal, apnsTS, nowUnix); err == nil && parentCtx.Err() == nil {
+				m.clearInvalidToken(d.DeviceID, "activity", key, tok)
+			}
+		}
+	}
+}
+
+func (m *Manager) deliverDesktopTakeoverActivityToDevice(deviceID, activityKey string) {
+	parentCtx := m.parentContext()
+	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || strings.TrimSpace(deviceID) == "" || strings.TrimSpace(activityKey) == "" {
+		return
+	}
+	m.mu.Lock()
+	entry := m.findActiveTakeoverByKeyLocked(activityKey)
+	var cp activeTakeoverEntry
+	if entry != nil {
+		cp = *entry
+		if len(entry.SubBots) > 0 {
+			cp.SubBots = append([]LiveActivitySubBotItem(nil), entry.SubBots...)
+		}
+	}
+	m.mu.Unlock()
+	if entry == nil {
+		return
+	}
+	d, ok, err := m.store.GetPushDevice(deviceID)
+	if err != nil || !ok || !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
+		return
+	}
+	tok := strings.TrimSpace(d.ActivityTokens[activityKey])
+	if tok == "" {
+		return
+	}
+	attrs, stateVal := buildTakeoverLiveActivityPayload(&cp)
+	apnsTS := m.nextAPNsTimestamp(m.now().Unix())
+	_ = m.sendSingleLiveActivity(parentCtx, d, "update", tok, "activity", activityKey, attrs, stateVal, apnsTS, 0)
+}
+
+func (m *Manager) deliverDesktopTakeoverEndToDevice(deviceID, activityKey, expectedToken string) {
+	parentCtx := m.parentContext()
+	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || strings.TrimSpace(deviceID) == "" || strings.TrimSpace(activityKey) == "" {
+		return
+	}
+	m.mu.Lock()
+	stillActive := m.findActiveTakeoverByKeyLocked(activityKey) != nil
+	m.mu.Unlock()
+	if stillActive {
+		return
+	}
+	d, ok, err := m.store.GetPushDevice(deviceID)
+	if err != nil || !ok || !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
+		return
+	}
+	tok := strings.TrimSpace(d.ActivityTokens[activityKey])
+	if tok == "" || (expectedToken != "" && tok != expectedToken) {
+		return
+	}
+	target := strings.TrimPrefix(activityKey, "desktop:")
+	now := m.now()
+	nowUnix := now.Unix()
+	apnsTS := m.nextAPNsTimestamp(nowUnix)
+	attrs, stateVal := buildTakeoverEndLiveActivityPayload(&activeTakeoverEntry{Target: target}, now)
+	if err := m.sendSingleLiveActivity(parentCtx, d, "end", tok, "activity", activityKey, attrs, stateVal, apnsTS, nowUnix); err == nil && parentCtx.Err() == nil {
+		m.clearInvalidToken(d.DeviceID, "activity", activityKey, tok)
+	}
+}
+
 func (m *Manager) sendSingleLiveActivity(parentCtx context.Context, d state.PushDevice, sendEvent, token, tokenField, activityKey string, attrs LiveActivityAttributes, stateVal LiveActivityContentState, nowUnix, dismissDate int64) error {
 	if !m.shouldDispatch(parentCtx) {
 		return nil
@@ -804,7 +1248,7 @@ func (m *Manager) sendSingleLiveActivity(parentCtx context.Context, d state.Push
 	zzIf(sendEvent == "start", func() { aps.AttributesType, aps.Attributes = "PebbleActivityAttributes", &attrs })
 	zzIf(sendEvent == "end" && dismissDate > 0, func() { aps.DismissalDate = dismissDate })
 	ctx, cancel := context.WithTimeout(parentCtx, m.effectiveAlertSendTimeout())
-	err := m.sender.Send(ctx, SendRequest{Platform: d.Platform, Env: d.Env, BundleID: d.BundleID, PushType: PushTypeLiveActivity, Token: token, Priority: 10, Payload: APNSPayload{APS: aps, BotID: attrs.BotID, Target: attrs.Target, Kind: attrs.Kind}})
+	err := m.sender.Send(ctx, SendRequest{Platform: d.Platform, Env: d.Env, BundleID: d.BundleID, PushType: PushTypeLiveActivity, Token: token, Priority: 10, Payload: APNSPayload{APS: aps, BotID: attrs.BotID, BotName: attrs.BotName, BotAvatar: attrs.BotAvatar, BotColor: attrs.BotColor, Target: attrs.Target, Kind: attrs.Kind}})
 	cancel()
 	if err != nil {
 		if errors.Is(err, ErrInvalidToken) && parentCtx.Err() == nil {
@@ -859,17 +1303,18 @@ func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttribu
 			sendEvent, token, tokenField = "start", d.LiveActivityStartToken, "start"
 		}
 		dismissDate := int64(0)
-		zzIf(sendEvent == "end", func() { dismissDate = nowUnix + dismissAfterSeconds })
+		zzIf(sendEvent == "end", func() { dismissDate = nowUnix })
 		jobs = append(jobs, laJob{device: d, sendEvent: sendEvent, token: token, tokenField: tokenField, dismissDate: dismissDate})
 	}
 	runJob := func(j laJob) {
 		if parentCtx.Err() != nil {
 			return
 		}
-		if err := m.sendSingleLiveActivity(parentCtx, j.device, j.sendEvent, j.token, j.tokenField, activityKey, attrs, stateVal, apnsTS, j.dismissDate); errors.Is(err, ErrInvalidToken) && j.tokenField == "activity" && event == "start" && strings.TrimSpace(j.device.LiveActivityStartToken) != "" && parentCtx.Err() == nil {
+		err := m.sendSingleLiveActivity(parentCtx, j.device, j.sendEvent, j.token, j.tokenField, activityKey, attrs, stateVal, apnsTS, j.dismissDate)
+		if errors.Is(err, ErrInvalidToken) && j.tokenField == "activity" && event == "start" && strings.TrimSpace(j.device.LiveActivityStartToken) != "" && parentCtx.Err() == nil {
 			_ = m.sendSingleLiveActivity(parentCtx, j.device, "start", j.device.LiveActivityStartToken, "start", activityKey, attrs, stateVal, apnsTS, 0)
 		}
-		zzIf(j.sendEvent == "end" && j.tokenField == "activity" && parentCtx.Err() == nil, func() { m.clearInvalidToken(j.device.DeviceID, "activity", activityKey, j.token) })
+		zzIf(err == nil && j.sendEvent == "end" && j.tokenField == "activity" && parentCtx.Err() == nil, func() { m.clearInvalidToken(j.device.DeviceID, "activity", activityKey, j.token) })
 	}
 	if len(jobs) <= 1 {
 		for _, j := range jobs {

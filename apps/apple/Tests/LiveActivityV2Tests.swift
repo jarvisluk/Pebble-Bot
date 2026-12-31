@@ -32,6 +32,7 @@ enum LiveActivityV2Tests {
         testCrossBotCollabExcludedFromLiveActivityClones()
         testPlannerSingleAndMultiBotSubBotElevation()
         testContentStateSubBotCodableRoundTrip()
+        testTakeoverPlannerBotAndSubBotIdentityAndTargetDisplay()
         testLiveActivityTokenRelayBufferingAndReconnectReplay()
         testPebbleHexEncoding()
         print("LiveActivityV2Tests: \(passed) passed, \(failed) failed")
@@ -350,6 +351,107 @@ enum LiveActivityV2Tests {
             expectEqual(decoded.blockedSubBotCount, 1, "decoded blockedSubBotCount")
         } catch {
             expectTrue(false, "ContentState decode Go JSON failed: \(error)")
+        }
+    }
+
+    private static func testTakeoverPlannerBotAndSubBotIdentityAndTargetDisplay() {
+        var subTask = BotTask(id: "tsk_ph_1", botId: "beacon", kind: "desktop", prompt: "Login PostHog", status: "waiting_takeover")
+        subTask.alias = "posthog"
+        let subReq = TakeoverRequest(
+            id: "to_ph_1",
+            target: "host:predator-a0c1",
+            targetName: "Predator",
+            botId: "beacon",
+            botName: "Beacon",
+            taskId: "tsk_ph_1",
+            deviceId: "host:predator-a0c1",
+            reason: "PostHog CAPTCHA required",
+            app: "Chrome",
+            createdAt: nil
+        )
+        let builtSub = LiveActivityTakeoverPlanner.buildContent(
+            item: subReq,
+            botName: "Beacon",
+            botAvatar: "pebble-2",
+            botColor: "#c4605e",
+            task: subTask,
+            startedAt: 1_767_183_960
+        )
+        expectEqual(builtSub.target, "host:predator-a0c1", "sub-bot takeover keeps target key")
+        expectEqual(builtSub.attributes.kind, "desktop", "takeover attributes kind=desktop")
+        expectEqual(builtSub.attributes.botId, "beacon", "takeover attributes botId=beacon")
+        expectEqual(builtSub.attributes.botName, "Beacon", "takeover attributes botName=Beacon")
+        expectEqual(builtSub.attributes.botAvatar, "pebble-2", "takeover attributes botAvatar=pebble-2")
+        expectEqual(builtSub.attributes.botColor, "#c4605e", "takeover attributes botColor=#c4605e")
+        expectEqual(builtSub.attributes.targetName, "Predator", "takeover attributes targetName=Predator")
+        expectEqual(builtSub.state.botId, "beacon", "takeover state botId=beacon")
+        expectEqual(builtSub.state.botName, "Beacon", "takeover state botName=Beacon")
+        expectEqual(builtSub.state.botAvatar, "pebble-2", "takeover state botAvatar=pebble-2")
+        expectEqual(builtSub.state.botColor, "#c4605e", "takeover state botColor=#c4605e")
+        expectEqual(builtSub.state.targetName, "Predator", "takeover state targetName=Predator")
+        expectEqual(builtSub.state.subBots?.count, 1, "sub-bot takeover carries 1 SubBotItem")
+        expectEqual(builtSub.state.subBots?.first?.taskId, "tsk_ph_1", "sub-bot taskId matches")
+        expectEqual(builtSub.state.subBots?.first?.label, "@posthog", "sub-bot label uses @alias")
+        expectEqual(builtSub.state.subBots?.first?.phase, "takeover", "sub-bot phase=takeover")
+        expectTrue(builtSub.state.subBots?.first?.color != "#c4605e", "sub-bot color contrasts with parent coral red")
+
+        let mainReq = TakeoverRequest(
+            id: "to_main_1",
+            target: "local",
+            targetName: "Mac mini",
+            botId: "beacon",
+            botName: "Beacon",
+            taskId: nil,
+            deviceId: "local",
+            reason: "Scan QR",
+            app: nil,
+            createdAt: nil
+        )
+        let builtMain = LiveActivityTakeoverPlanner.buildContent(
+            item: mainReq,
+            botName: "Beacon",
+            botAvatar: "pebble-2",
+            botColor: "#c4605e",
+            task: nil,
+            startedAt: 1_767_183_960
+        )
+        expectEqual(builtMain.target, "local", "main takeover target=local")
+        expectEqual(builtMain.attributes.targetName, "Mac mini", "main takeover uses friendly targetName")
+        expectEqual(builtMain.state.subBots, nil, "main takeover has no subBots")
+
+        let goTakeoverJSON = """
+        {
+          "phase": "takeover",
+          "statusText": "Waiting for takeover",
+          "stepCount": 0,
+          "startedAt": 1767183960.0,
+          "takeoverReason": "PostHog CAPTCHA required",
+          "activeTaskCount": 1,
+          "botId": "beacon",
+          "botName": "Beacon",
+          "botAvatar": "pebble-2",
+          "botColor": "#c4605e",
+          "targetName": "Predator",
+          "subBots": [
+            {
+              "taskId": "tsk_ph_1",
+              "label": "@posthog",
+              "color": "#5b8bb5",
+              "phase": "takeover",
+              "statusText": "PostHog CAPTCHA required"
+            }
+          ],
+          "blockedSubBotCount": 1
+        }
+        """
+        do {
+            let decoded = try JSONDecoder().decode(PebbleActivityAttributes.ContentState.self, from: Data(goTakeoverJSON.utf8))
+            expectEqual(decoded.botId, "beacon", "decoded takeover Go botId")
+            expectEqual(decoded.botColor, "#c4605e", "decoded takeover Go botColor")
+            expectEqual(decoded.targetName, "Predator", "decoded takeover Go targetName")
+            expectEqual(decoded.subBots?.first?.label, "@posthog", "decoded takeover Go subBot label")
+        } catch {
+            expectTrue(false, "takeover ContentState Go JSON decode failed: \(error)")
         }
     }
 

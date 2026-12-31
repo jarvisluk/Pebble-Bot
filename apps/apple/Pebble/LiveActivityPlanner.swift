@@ -377,6 +377,99 @@ enum LiveActivityStatePlanner {
     }
 }
 
+enum LiveActivityTakeoverPlanner {
+    static func normalizedTarget(_ raw: String?) -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "local" : trimmed
+    }
+
+    static func resolvedTargetDisplayName(target: String, targetName: String?) -> String? {
+        let cleanName = (targetName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanName.isEmpty && cleanName.lowercased() != "local" {
+            return cleanName
+        }
+        let cleanTarget = normalizedTarget(target)
+        return cleanTarget.lowercased() == "local" ? nil : cleanTarget
+    }
+
+    static func buildContent(
+        item: TakeoverRequest,
+        botName: String?,
+        botAvatar: String?,
+        botColor: String?,
+        task: BotTask?,
+        startedAt: Double
+    ) -> (target: String, attributes: PebbleActivityAttributes, state: PebbleActivityAttributes.ContentState) {
+        let target = normalizedTarget(item.target)
+        let targetDisplay = resolvedTargetDisplayName(target: target, targetName: item.targetName)
+        let rawReason = (item.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let reason = rawReason.isEmpty ? "Waiting for takeover" : rawReason
+
+        let cleanBotId = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedBotId: String? = cleanBotId.isEmpty ? nil : cleanBotId
+        let cleanBotName = (botName ?? item.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedBotName: String? = cleanBotName.isEmpty ? resolvedBotId : cleanBotName
+        let cleanBotAvatar = (botAvatar ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedBotAvatar: String? = cleanBotAvatar.isEmpty ? nil : cleanBotAvatar
+        let cleanBotColor = (botColor ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedBotColor: String? = cleanBotColor.isEmpty ? nil : cleanBotColor
+
+        let cleanTaskId = (item.taskId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var subBots: [PebbleActivityAttributes.SubBotItem]? = nil
+        if !cleanTaskId.isEmpty {
+            let label: String = {
+                if let task {
+                    return LiveActivityCloneTracker.formatSubBotLabel(task)
+                }
+                return cleanTaskId.count > 24 ? String(cleanTaskId.prefix(23)) + "…" : cleanTaskId
+            }()
+            let subColor = LiveActivityCloneTracker.subBotColorHex(seed: cleanTaskId, parentColor: resolvedBotColor)
+            subBots = [
+                PebbleActivityAttributes.SubBotItem(
+                    taskId: cleanTaskId,
+                    label: label,
+                    avatar: nil,
+                    color: subColor,
+                    phase: "takeover",
+                    statusText: reason
+                )
+            ]
+        }
+
+        let attributes = PebbleActivityAttributes(
+            kind: "desktop",
+            botId: resolvedBotId,
+            botName: resolvedBotName,
+            botAvatar: resolvedBotAvatar,
+            botColor: resolvedBotColor,
+            target: target,
+            targetName: targetDisplay
+        )
+        let state = PebbleActivityAttributes.ContentState(
+            phase: "takeover",
+            statusText: "Waiting for takeover",
+            stepCount: 0,
+            startedAt: startedAt,
+            summary: nil,
+            takeoverReason: reason,
+            activeTaskCount: subBots?.count,
+            queuedCount: nil,
+            recentTools: nil,
+            botId: resolvedBotId,
+            botName: resolvedBotName,
+            botAvatar: resolvedBotAvatar,
+            botColor: resolvedBotColor,
+            targetName: targetDisplay,
+            bots: nil,
+            totalActiveBots: nil,
+            subBots: subBots,
+            overflowSubBotCount: nil,
+            blockedSubBotCount: subBots?.count
+        )
+        return (target, attributes, state)
+    }
+}
+
 struct LiveActivityTokenRelayState: Equatable {
     private(set) var latestTokens: [String: String] = [:]
     private(set) var reportedTokens: [String: String] = [:]
