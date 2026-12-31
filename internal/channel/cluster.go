@@ -152,13 +152,8 @@ func (s *HTTPServer) wakeFleetHeartbeat() {
 	if s == nil {
 		return
 	}
-	now := time.Now()
 	s.fleetWakeMu.Lock()
-	if !s.fleetLastWake.IsZero() && now.Sub(s.fleetLastWake) < 8*time.Millisecond {
-		s.fleetWakeMu.Unlock()
-		return
-	}
-	s.fleetLastWake = now
+	s.fleetLastWake = time.Now()
 	if s.fleetWakeCh == nil {
 		s.fleetWakeCh = make(chan struct{}, 1)
 	}

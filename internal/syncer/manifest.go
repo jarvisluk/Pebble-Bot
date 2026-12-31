@@ -255,12 +255,21 @@ func (ms *ManifestSnapshot) GzipJSONBytes() ([]byte, bool) {
 func ComputeManifestETag(m *Manifest) string {
 	h := sha256.New()
 	if m != nil {
-		_, _ = io.WriteString(h, m.HostID)
-		var scratch [512]byte
+		var scratch [4096]byte
 		buf := scratch[:0]
+		if len(m.HostID) <= len(scratch) {
+			buf = append(buf, m.HostID...)
+		} else {
+			_, _ = io.WriteString(h, m.HostID)
+		}
 		for i := range m.Files {
 			f := &m.Files[i]
-			buf = buf[:0]
+			// Upper bound for a single entry before VC; flush before appending if tight.
+			need := 32 + len(f.Path) + len(f.SHA256) + len(f.VC)*24
+			if len(buf) > 0 && len(buf)+need > cap(buf) {
+				_, _ = h.Write(buf)
+				buf = buf[:0]
+			}
 			buf = append(buf, 0)
 			buf = append(buf, f.Path...)
 			buf = append(buf, '|')
@@ -276,6 +285,12 @@ func ComputeManifestETag(m *Manifest) string {
 				buf = append(buf, '|')
 				buf = f.VC.appendJSON(buf)
 			}
+			if len(buf) >= cap(buf)-256 {
+				_, _ = h.Write(buf)
+				buf = buf[:0]
+			}
+		}
+		if len(buf) > 0 {
 			_, _ = h.Write(buf)
 		}
 	}
