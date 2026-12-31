@@ -299,6 +299,7 @@ func (h *Hub) runDreamForBotWithOpts(ctx context.Context, bot config.BotConfig, 
 	}
 	taskLessons, latestTaskLessonAt := h.collectDreamTaskLessons(bot.ID, opts.ProjectID, taskSince, maxTasks, totalBudget)
 	routineLessons, latestRoutineLessonAt := h.collectDreamRoutineLessons(bot.ID, routineSince, maxRoutines, totalBudget/2)
+	botConflicts, _ := h.memory.ListCoreMemoryConflicts(memory.ScopeBot, bot.ID, "")
 	defer func() {
 		if ctx.Err() != nil || h.IsDraining() {
 			return
@@ -306,11 +307,11 @@ func (h *Hub) runDreamForBotWithOpts(ctx context.Context, bot config.BotConfig, 
 		res.ProjectResults = h.runProjectDreamsForBotWithOpts(ctx, bot, bgConfigured, minNew, opts, lookbackSince)
 	}()
 	hasNewLessons := len(taskLessons) > 0 || len(routineLessons) > 0
-	if !force && msgCount < minNew && len(compactionBlocks) == 0 && !hasNewLessons {
+	if !force && msgCount < minNew && len(compactionBlocks) == 0 && !hasNewLessons && len(botConflicts) == 0 {
 		res.Skipped, res.Reason = true, fmt.Sprintf("only %d new messages (min %d) and no new compaction blocks or troubleshooting lessons", msgCount, minNew)
 		return res
 	}
-	if opts.ProjectID != "" && !hasNewLessons && !force {
+	if opts.ProjectID != "" && !hasNewLessons && len(botConflicts) == 0 && !force {
 		res.Skipped, res.Reason = true, "project-only backfill mode"
 		return res
 	}
@@ -352,6 +353,7 @@ func (h *Hub) runDreamForBotWithOpts(ctx context.Context, bot config.BotConfig, 
 		SubBotLessons:       taskLessons,
 		RoutineLessons:      routineLessons,
 		CompactionBlocks:    compactionBlocks,
+		MemoryConflicts:     memory.ToDreamMemoryConflicts(botConflicts),
 		DismissedHints:      dismissed,
 		PrivateSessions:     bot.PrivateSessions,
 		MaxIndexLines:       memory.BotIndexMaxLines,
@@ -399,6 +401,23 @@ func (h *Hub) runDreamForBotWithOpts(ctx context.Context, bot config.BotConfig, 
 	if err != nil {
 		res.Error = err.Error()
 		return res
+	}
+	if len(botConflicts) > 0 {
+		var touched map[string]bool
+		if applied != nil {
+			touched = applied.TouchedItemIDs
+		}
+		if absorbed, fallbackMerged, _ := h.memory.AbsorbCoreMemoryConflicts(ctx, botConflicts, touched); absorbed > 0 {
+			if applied != nil {
+				applied.ConflictsAbsorbed += absorbed
+				applied.Updated += fallbackMerged
+			}
+			if fallbackMerged > 0 && !deferBotIndex {
+				if idxDoc, idxErr := h.memory.RebuildIndex(ctx, memory.ScopeBot, bot.ID); idxErr == nil && idxDoc != nil && applied != nil {
+					applied.IndexPath, applied.IndexLines = idxDoc.Path, idxDoc.Lines
+				}
+			}
+		}
 	}
 	if applied != nil && applied.IndexDeferred {
 		h.logCacheDiag("info", "memory_dream_index_deferred", map[string]string{
@@ -666,10 +685,11 @@ func (h *Hub) runProjectDreamPassWithOpts(
 		lastTaskLessonForBot = lookbackSince
 	}
 	projTaskLessons, projLatestTaskLessonAt := h.collectDreamTaskLessons(bot.ID, projectID, lastTaskLessonForBot, maxTasks, totalBudget)
+	projConflicts, _ := h.memory.ListCoreMemoryConflicts(memory.ScopeProject, "", projectID)
 	hasNewMsgs := projMaxRowID > lastRowForBot && projMsgCount >= minNew
 	hasNewCompaction := len(projCompactionBlocks) > 0 && projLatestCompactAt != "" && projLatestCompactAt > lastCompactForBot
 	hasNewLessons := len(projTaskLessons) > 0
-	if !force && len(projDailyLogs) == 0 && !hasNewMsgs && !hasNewCompaction && !hasNewLessons {
+	if !force && len(projDailyLogs) == 0 && !hasNewMsgs && !hasNewCompaction && !hasNewLessons && len(projConflicts) == 0 {
 		res.Skipped, res.Reason = true, "no new project activity"
 		h.logCacheDiag("info", "memory_dream_project_skipped", map[string]string{
 			"bot":     bot.ID,
@@ -695,6 +715,7 @@ func (h *Hub) runProjectDreamPassWithOpts(
 		SessionExcerpts:  projExcerpts,
 		SubBotLessons:    projTaskLessons,
 		CompactionBlocks: projCompactionBlocks,
+		MemoryConflicts:  memory.ToDreamMemoryConflicts(projConflicts),
 		DismissedHints:   h.collectProjectDismissedHints(projectID),
 		MaxIndexLines:    memory.ProjectIndexMaxLines,
 	})
@@ -751,6 +772,23 @@ func (h *Hub) runProjectDreamPassWithOpts(
 			"reason":  "apply_plan_failed",
 		})
 		return res
+	}
+	if len(projConflicts) > 0 {
+		var touched map[string]bool
+		if applied != nil {
+			touched = applied.TouchedItemIDs
+		}
+		if absorbed, fallbackMerged, _ := h.memory.AbsorbCoreMemoryConflicts(ctx, projConflicts, touched); absorbed > 0 {
+			if applied != nil {
+				applied.ConflictsAbsorbed += absorbed
+				applied.Updated += fallbackMerged
+			}
+			if fallbackMerged > 0 {
+				if idxDoc, idxErr := h.memory.RebuildIndexFor(ctx, memory.ScopeProject, "", projectID); idxErr == nil && idxDoc != nil && applied != nil {
+					applied.IndexPath, applied.IndexLines = idxDoc.Path, idxDoc.Lines
+				}
+			}
+		}
 	}
 	nextCur := cur
 	nextCur.LastRunAt = now.Format(time.RFC3339)
@@ -822,7 +860,7 @@ func (h *Hub) applyProjectDreamPlan(ctx context.Context, projectID string, plan 
 	if len(sessionIDs) > 0 {
 		initSourceSession = sessionIDs[len(sessionIDs)-1]
 	}
-	res := &memory.DreamApplyResult{}
+	res := &memory.DreamApplyResult{TouchedItemIDs: make(map[string]bool)}
 	var diaryOps []string
 	activeFPs := make(map[string]bool)
 	if existing, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeProject, ProjectID: projectID, Status: memory.StatusActive, Limit: 100}); err == nil && existing != nil {
@@ -961,6 +999,7 @@ func (h *Hub) applyProjectDreamPlan(ctx context.Context, projectID string, plan 
 				continue
 			}
 			res.Updated++
+			res.TouchedItemIDs[targetID] = true
 		case memory.DreamActionArchive:
 			targetID := strings.TrimSpace(op.ID)
 			if targetID == "" {
@@ -1033,6 +1072,7 @@ func (h *Hub) applyProjectDreamPlan(ctx context.Context, projectID string, plan 
 			supStatus, supBy, validUntil := memory.StatusSuperseded, created.Item.ID, nowISO
 			_, _ = h.memory.Patch(ctx, targetID, memory.PatchReq{Status: &supStatus, SupersededBy: &supBy, ValidUntil: &validUntil})
 			res.Superseded++
+			res.TouchedItemIDs[targetID] = true
 			diaryOps = append(diaryOps, fmt.Sprintf("- SUPERSEDE `%s` -> `%s`: %s", targetID, created.Item.ID, created.Item.Title))
 		}
 	}
@@ -1103,7 +1143,8 @@ func (h *Hub) runGlobalDream(ctx context.Context, bots []config.BotConfig, bgCon
 		h.dreamMu.Unlock()
 		h.notifyDrainState()
 	}()
-	if !force && !anyPublicBotRan {
+	globalConflicts, _ := h.memory.ListCoreMemoryConflicts(memory.ScopeGlobal, "", "")
+	if !force && !anyPublicBotRan && len(globalConflicts) == 0 {
 		res.Skipped, res.Reason = true, "no new public bot dream activity"
 		return res
 	}
@@ -1148,7 +1189,7 @@ func (h *Hub) runGlobalDream(ctx context.Context, bots []config.BotConfig, bgCon
 			}
 		}
 	}
-	if len(crossBotItems) == 0 && len(globalCandidates) == 0 && len(crossProjectLessons) == 0 {
+	if len(crossBotItems) == 0 && len(globalCandidates) == 0 && len(crossProjectLessons) == 0 && len(globalConflicts) == 0 {
 		res.Skipped, res.Reason = true, "no cross-bot memories, project lessons, or global candidates to consolidate"
 		return res
 	}
@@ -1160,6 +1201,7 @@ func (h *Hub) runGlobalDream(ctx context.Context, bots []config.BotConfig, bgCon
 		CandidateItems:      globalCandidates,
 		CrossBotMemories:    crossBotItems,
 		CrossProjectLessons: crossProjectLessons,
+		MemoryConflicts:     memory.ToDreamMemoryConflicts(globalConflicts),
 		SharedUserMD:        sharedUserMD,
 		DismissedHints:      dismissed,
 		MaxIndexLines:       memory.GlobalIndexMaxLines,
@@ -1194,6 +1236,23 @@ func (h *Hub) runGlobalDream(ctx context.Context, bots []config.BotConfig, bgCon
 	if err != nil {
 		res.Error = err.Error()
 		return res
+	}
+	if len(globalConflicts) > 0 {
+		var touched map[string]bool
+		if applied != nil {
+			touched = applied.TouchedItemIDs
+		}
+		if absorbed, fallbackMerged, _ := h.memory.AbsorbCoreMemoryConflicts(ctx, globalConflicts, touched); absorbed > 0 {
+			if applied != nil {
+				applied.ConflictsAbsorbed += absorbed
+				applied.Updated += fallbackMerged
+			}
+			if fallbackMerged > 0 && !deferGlobalIndex {
+				if idxDoc, idxErr := h.memory.RebuildIndex(ctx, memory.ScopeGlobal, ""); idxErr == nil && idxDoc != nil && applied != nil {
+					applied.IndexPath, applied.IndexLines = idxDoc.Path, idxDoc.Lines
+				}
+			}
+		}
 	}
 	if applied != nil && applied.IndexDeferred {
 		h.logCacheDiag("info", "memory_dream_index_deferred", map[string]string{

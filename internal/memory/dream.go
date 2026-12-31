@@ -58,6 +58,7 @@ type DreamPromptInput struct {
 	DailyLogs, SessionExcerpts, DismissedHints []string
 	SubBotLessons, RoutineLessons              []string
 	CompactionBlocks                           []DreamCompactionBlock
+	MemoryConflicts                            []DreamMemoryConflict
 	PrivateSessions                            bool
 	MaxIndexLines                              int
 }
@@ -82,6 +83,7 @@ type DreamApplyResult struct {
 	Promoted            int                            `json:"promoted,omitempty"`
 	Expired             int                            `json:"expired,omitempty"`
 	Pruned              int                            `json:"pruned,omitempty"`
+	ConflictsAbsorbed   int                            `json:"conflictsAbsorbed,omitempty"`
 	Skipped             int                            `json:"skipped"`
 	Blocked             int                            `json:"blocked"`
 	DiaryPath           string                         `json:"diaryPath"`
@@ -90,6 +92,7 @@ type DreamApplyResult struct {
 	IndexDeferred       bool                           `json:"indexDeferred,omitempty"`
 	AutoActivatedGlobal []DreamAutoActivatedGlobalItem `json:"autoActivatedGlobal,omitempty"`
 	Warnings            []string                       `json:"warnings,omitempty"`
+	TouchedItemIDs      map[string]bool                `json:"-"`
 }
 type DreamCursor struct {
 	LastRunAt             string `json:"lastRunAt,omitempty"`
@@ -262,6 +265,16 @@ func BuildDreamPrompt(input DreamPromptInput) string {
 		}
 		b.WriteByte('\n')
 	}
+	if len(input.MemoryConflicts) > 0 {
+		b.WriteString("## Core Memory Sync Conflicts (Must Merge & Deduplicate)\n")
+		b.WriteString("Offline edits on multiple hosts modified the same core memory item concurrently. Reconcile each conflict by emitting UPDATE for the canonical item id with a clean merged text that preserves ALL non-contradictory details from BOTH versions and removes duplicates; never silently discard either host's edits.\n")
+		for _, cf := range input.MemoryConflicts {
+			b.WriteString(fmt.Sprintf("- Item `%s` (conflict copy from host=%q path=%s):\n", cf.ItemID, cf.SourceHost, cf.ConflictRelPath))
+			b.WriteString(fmt.Sprintf("  Canonical [%s]: %s\n", truncateRunes(cf.CanonicalTitle, 120), truncateRunes(strings.Join(strings.Fields(cf.CanonicalBody), " "), 600)))
+			b.WriteString(fmt.Sprintf("  Conflict  [%s]: %s\n", truncateRunes(cf.ConflictTitle, 120), truncateRunes(strings.Join(strings.Fields(cf.ConflictBody), " "), 600)))
+		}
+		b.WriteByte('\n')
+	}
 	if len(input.CompactionBlocks) > 0 {
 		b.WriteString("## Compaction Blocks (Session Milestones)\n")
 		b.WriteString("Distill durable decisions, architecture facts, preferences, and resolved open questions from these session milestones into long-term memory items.\n")
@@ -348,7 +361,7 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 	applyCtx.SessionIDs = dedupeTrimmed(applyCtx.SessionIDs, DreamMaxEvidenceEntries)
 	zzIf(now.IsZero(), func() { now = s.now() })
 	now = now.UTC()
-	res := &DreamApplyResult{}
+	res := &DreamApplyResult{TouchedItemIDs: make(map[string]bool)}
 	var diaryOps []string
 	dedupIdx, globalActiveTouched, nowISO, todayStr := s.loadDreamDedupIndex(ctx), false, now.Format(time.RFC3339), now.Format("2006-01-02")
 	var initBots []string
@@ -578,6 +591,7 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 				continue
 			}
 			res.Updated++
+			res.TouchedItemIDs[updated.ID] = true
 			diaryOps = append(diaryOps, fmt.Sprintf("- UPDATE `%s`: %s", updated.ID, updated.Title))
 		case DreamActionSupersede:
 			targetID := strings.TrimSpace(op.ID)
@@ -640,6 +654,7 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 				}
 			}
 			res.Superseded++
+			res.TouchedItemIDs[targetID] = true
 			diaryOps = append(diaryOps, fmt.Sprintf("- SUPERSEDE `%s` -> `%s`: %s", targetID, created.Item.ID, created.Item.Title))
 		case DreamActionArchive:
 			targetID := strings.TrimSpace(op.ID)

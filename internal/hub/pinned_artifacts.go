@@ -26,6 +26,7 @@ const (
 type meshPinnedArtifactEvent struct {
 	OriginHost string               `json:"originHost,omitempty"`
 	UpdatedAt  string               `json:"updatedAt,omitempty"`
+	BlobHash   string               `json:"blobHash,omitempty"`
 	Artifact   state.PinnedArtifact `json:"artifact"`
 }
 
@@ -52,6 +53,10 @@ func hasMeshPinnedArtifactEvents(stats eventlog.ReconcileStats) bool {
 }
 
 func (h *Hub) publishMeshPinnedArtifact(art state.PinnedArtifact) {
+	h.publishMeshPinnedArtifactWithBlob(art, "")
+}
+
+func (h *Hub) publishMeshPinnedArtifactWithBlob(art state.PinnedArtifact, blobHash string) {
 	if h == nil || strings.TrimSpace(art.BotID) == "" || strings.TrimSpace(art.Path) == "" {
 		return
 	}
@@ -62,6 +67,7 @@ func (h *Hub) publishMeshPinnedArtifact(art state.PinnedArtifact) {
 	raw, err := json.Marshal(meshPinnedArtifactEvent{
 		OriginHost: h.selfCanonicalScheduleID(),
 		UpdatedAt:  time.Now().UTC().Format(state.FixedWidthUTCFormat),
+		BlobHash:   strings.TrimSpace(blobHash),
 		Artifact:   art,
 	})
 	if err != nil {
@@ -70,6 +76,125 @@ func (h *Hub) publishMeshPinnedArtifact(art state.PinnedArtifact) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_, _ = evLog.AppendLocal(ctx, meshPinnedArtifactsStreamID, meshPinnedArtifactsUpdatedKind, raw)
+}
+
+func (h *Hub) materializePinnedArtifactBlob(ctx context.Context, botID, relPath, blobHashHex, originHost string) bool {
+	blobHashHex = strings.TrimSpace(blobHashHex)
+	if h == nil || blobHashHex == "" {
+		return false
+	}
+	absPath, cleanRel, _, err := h.ResolveWorkspacePath(botID, relPath)
+	if err != nil || cleanRel == "" {
+		return false
+	}
+	if info, serr := os.Stat(absPath); serr == nil && !info.IsDir() {
+		return true
+	}
+	evLog := h.EventLog()
+	if evLog == nil {
+		return false
+	}
+	hash, err := eventlog.ParseBlobHash(blobHashHex)
+	if err != nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rc, _, err := evLog.GetBlob(ctx, hash)
+	if errors.Is(err, eventlog.ErrBlobNotFound) {
+		if ms := h.MeshSync(); ms != nil {
+			var originPeerStr string
+			if host := strings.TrimSpace(originHost); host != "" {
+				if pid, ok := h.ResolveDeviceMeshPeer(host); ok && !pid.IsZero() {
+					originPeerStr = pid.String()
+				}
+			}
+			if _, ferr := h.materializeBlobToPath(ctx, originPeerStr, blobHashHex, absPath); ferr == nil {
+				_ = os.Chmod(absPath, 0o644)
+				return true
+			}
+		}
+		return false
+	}
+	if err != nil || rc == nil {
+		return false
+	}
+	defer rc.Close()
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
+		return false
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(absPath), ".pin-*")
+	if err != nil {
+		return false
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := io.Copy(tmp, rc); err != nil {
+		_ = tmp.Close()
+		return false
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return false
+	}
+	if err := tmp.Close(); err != nil {
+		return false
+	}
+	if err := os.Rename(tmpPath, absPath); err != nil {
+		return false
+	}
+	cleanup = false
+	return true
+}
+
+// FindPinnedArtifactBlobHash returns the latest eventlog CAS blob hash and
+// origin host recorded for a bot's pinned artifact, if any.
+func (h *Hub) FindPinnedArtifactBlobHash(ctx context.Context, botID, relPath string) (blobHash string, originHost string) {
+	if h == nil {
+		return "", ""
+	}
+	evLog := h.EventLog()
+	if evLog == nil {
+		return "", ""
+	}
+	botID = strings.TrimSpace(botID)
+	cleanRel, err := cleanWorkspaceRelPath(relPath)
+	if err != nil || botID == "" || cleanRel == "" {
+		return "", ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	evs, err := evLog.QueryStream(ctx, meshPinnedArtifactsStreamID, eventlog.HLC{}, 0)
+	if err != nil || len(evs) == 0 {
+		return "", ""
+	}
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind != meshPinnedArtifactsUpdatedKind {
+			continue
+		}
+		var rec meshPinnedArtifactEvent
+		if json.Unmarshal(evs[i].Payload, &rec) != nil {
+			continue
+		}
+		if strings.TrimSpace(rec.Artifact.BotID) != botID || strings.TrimSpace(rec.Artifact.Path) != cleanRel {
+			continue
+		}
+		if rec.Artifact.Deleted {
+			return "", ""
+		}
+		if bh := strings.TrimSpace(rec.BlobHash); bh != "" {
+			return bh, strings.TrimSpace(rec.OriginHost)
+		}
+		return "", strings.TrimSpace(rec.OriginHost)
+	}
+	return "", ""
 }
 
 func (h *Hub) enrichPinnedArtifacts(botID string, items []state.PinnedArtifact) []state.PinnedArtifact {
@@ -188,7 +313,13 @@ func (h *Hub) PinArtifact(botID, relPath, title, pinnedBy string) (state.PinnedA
 	}
 	saved.FileSize = info.Size()
 	saved.FileModTime = info.ModTime().UTC().Format(time.RFC3339)
-	h.publishMeshPinnedArtifact(saved)
+	var blobHash string
+	if info.Size() <= maxOutboundFileBytes {
+		bctx, bcancel := context.WithTimeout(context.Background(), 3*time.Second)
+		blobHash = h.putFileIntoEventLogBlob(bctx, absPath, mimeType)
+		bcancel()
+	}
+	h.publishMeshPinnedArtifactWithBlob(saved, blobHash)
 	h.notifyLocalSyncChange("pinned_artifacts", botID)
 	h.BroadcastPinnedArtifacts(botID)
 	return saved, nil
@@ -373,8 +504,17 @@ func (h *Hub) SyncMeshPinnedArtifactsFromStats(ctx context.Context, stats eventl
 		if strings.TrimSpace(art.BotID) == "" || strings.TrimSpace(art.Path) == "" {
 			continue
 		}
-		if _, changed, err := h.store.MergePinnedArtifact(art); err == nil && changed {
-			changedBots[strings.TrimSpace(art.BotID)] = struct{}{}
+		if _, changed, err := h.store.MergePinnedArtifact(art); err == nil {
+			if !art.Deleted && strings.TrimSpace(rec.BlobHash) != "" {
+				mCtx, mCancel := context.WithTimeout(ctx, 5*time.Second)
+				if h.materializePinnedArtifactBlob(mCtx, art.BotID, art.Path, rec.BlobHash, rec.OriginHost) {
+					changed = true
+				}
+				mCancel()
+			}
+			if changed {
+				changedBots[strings.TrimSpace(art.BotID)] = struct{}{}
+			}
 		}
 	}
 	if !maxHLC.IsZero() && maxHLC.Compare(h.meshPinnedArtifactsSyncCursor) > 0 {

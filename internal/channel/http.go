@@ -115,7 +115,7 @@ type HTTPServer struct {
 	warmControlTimeoutOverride                          time.Duration
 	fastSyncMu                                                                                         sync.Mutex
 	fastSyncTimer                                                                                      *time.Timer
-	fastSyncRunning, fastSyncPortable, fastSyncSettingsOnly, fastSyncMessages, fastSyncEventLog, fastSyncReadState, fastSyncFiles bool
+	fastSyncRunning, fastSyncPortable, fastSyncSettingsOnly, fastSyncMessages, fastSyncEventLog, fastSyncReadState, fastSyncCompaction, fastSyncPinnedArtifacts, fastSyncFiles bool
 	fastSyncLastPortableDone                                                                           time.Time
 	fastSyncLastMsgDone                                                                                time.Time
 	fastSyncBotIDs                                                                                     map[string]struct{}
@@ -167,6 +167,7 @@ type HTTPServer struct {
 	meshReplayWantMedia                                 bool
 	meshReplayMediaDirty                                bool
 	mediaEnsureSF                                       singleflightGroup[string, bool]
+	wsFileEnsureSF                                      singleflightGroup[string, bool]
 	mediaTicketsMu                                      sync.RWMutex
 	mediaTickets                                        map[string]mediaTicket
 	fileTicketsMu                                       sync.RWMutex

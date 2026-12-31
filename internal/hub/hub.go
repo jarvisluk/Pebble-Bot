@@ -1504,6 +1504,9 @@ func (h *Hub) notifyLocalSyncChange(kind, msgID string) {
 	if h == nil || kind == "" {
 		return
 	}
+	if kind == "portable" && msgID == "settings" {
+		h.reconcileCurrentSettingsFieldMeta(time.Now())
+	}
 	if kind == "portable" && msgID != "settings" {
 		h.markPortableEntitiesDirty()
 	}

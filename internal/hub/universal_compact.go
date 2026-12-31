@@ -1825,6 +1825,7 @@ func (h *Hub) maybeDistillCompactionBlocks(botID string) {
 		log.Printf("hub: failed to distill T1 blocks %v into T2 block for bot %s: %v", childIDs, botID, err)
 		return
 	}
+	h.notifyLocalSyncChange("compaction_blocks", botID)
 }
 
 func (h *Hub) persistCompactionBlockForSession(botID string, sess state.SessionRecord, parsed parsedCompactionSummary, beforeTokens int) (state.CompactionBlock, error) {
@@ -1861,6 +1862,7 @@ func (h *Hub) persistCompactionBlockForSession(botID string, sess state.SessionR
 		return state.CompactionBlock{}, err
 	}
 	h.maybeDistillCompactionBlocks(botID)
+	h.notifyLocalSyncChange("compaction_blocks", created.ID)
 	return created, nil
 }
 

@@ -69,6 +69,11 @@ func (s *Store) appendToHistoryIndex(rowID int64, msg ChatMessage) {
 		s.histIdxGen++
 		return
 	}
+	if msg.ID != "" && s.histIdx.byUID != nil {
+		if _, dup := s.histIdx.byUID[msg.ID]; dup {
+			return
+		}
+	}
 	if len(s.histIdx.msgs) >= maxHistoryIndexMsgs {
 		s.histIdx, s.histIdxOverflow = nil, true
 		s.histIdxGen++
