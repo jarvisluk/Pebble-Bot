@@ -113,6 +113,9 @@ enum DecodedSSEEvent {
     case vaultUpdated
     case desktopTarget(ActiveDesktopTarget)
     case stageOpen(StageOpenEvent)
+    case terminalUpdated(TerminalSession)
+    case terminalClosed(TerminalSession)
+    case meshDeviceRevoked(String)
     case takeover([TakeoverRequest])
     case questions([PendingQuestion])
     case secretRequests([PendingSecretRequest])
@@ -1292,6 +1295,19 @@ enum SSEEventDecoder {
             return decodeFrame(StageOpenEvent.self, from: rawData, using: decoder) { env in
                 DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .stageOpen(env.payload))
             }
+        case "terminal_updated":
+            return decodeFrame(TerminalSession.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .terminalUpdated(env.payload))
+            }
+        case "terminal_closed":
+            return decodeFrame(TerminalSession.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .terminalClosed(env.payload))
+            }
+        case "mesh_device_revoked":
+            struct DeviceIDPayload: Decodable { let id: String? }
+            return decodeFrame(DeviceIDPayload.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .meshDeviceRevoked(env.payload.id ?? ""))
+            }
         case "takeover":
             return decodeFrame(SSEItemsPayload<TakeoverRequest>.self, from: rawData, using: decoder) { env in
                 DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .takeover(env.payload.items ?? []))
@@ -1424,7 +1440,7 @@ enum SSEEventDecoder {
         switch event {
         case "message", "message_updated", "bot_status", "bot_read", "bot_pinned_artifacts", "composer_prediction", "live_usage", "tool_use", "turn_chunk", "turn_plan", "turn_steered", "bot_created", "bot_deleted", "bot_trash_updated":
             return decodeMessageOrBot(event: event, rawData: rawData, decoder: decoder)
-        case "nodes_changed", "mesh_join_request", "mesh_join_request_resolved", "mesh_invite_used", "projects_changed", "project_updated", "project_synced", "vault_updated", "desktop_target", "stage_open", "takeover", "questions", "secret_requests", "approvals":
+        case "nodes_changed", "mesh_join_request", "mesh_join_request_resolved", "mesh_invite_used", "mesh_device_revoked", "projects_changed", "project_updated", "project_synced", "vault_updated", "desktop_target", "stage_open", "terminal_updated", "terminal_closed", "takeover", "questions", "secret_requests", "approvals":
             return decodeMeshAndWorkspace(event: event, rawData: rawData, decoder: decoder)
         case "routine_updated", "routine_run", "settings_changed", "cluster_status", "cluster_handback", "sync_conflict_resolved", "primary_host_offline_alerts", "task_created", "task_updated", "task_event", "task_completed", "task_chunk", "task_tool_use", "ripple_created", "ripple_updated", "ripple_post", "wakeup_updated":
             return decodeWorkflowAndTasks(event: event, rawData: rawData, decoder: decoder)

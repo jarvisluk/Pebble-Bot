@@ -21,8 +21,10 @@ const (
 	meshLedgerRipplePostAppendedKind = "ledger.ripple_post.appended"
 	meshLedgerWakeupsStreamID       = "mesh:ledger:wakeups"
 	meshLedgerWakeupUpsertedKind    = "ledger.wakeup.upserted"
-	meshLedgerWatchStatesStreamID   = "mesh:ledger:watch_states"
-	meshLedgerWatchStateUpsertedKind = "ledger.watch_state.upserted"
+	meshLedgerWatchStatesStreamID      = "mesh:ledger:watch_states"
+	meshLedgerWatchStateUpsertedKind   = "ledger.watch_state.upserted"
+	meshLedgerVaultProposalsStreamID   = "mesh:ledger:vault_proposals"
+	meshLedgerVaultProposalUpsertedKind = "ledger.vault_proposal.upserted"
 
 	meshWakeupClaimStreamPrefix = "mesh:wakeup_claim:"
 	meshWakeupClaimedKind       = "ledger.wakeup.claimed"
@@ -58,6 +60,12 @@ type meshLedgerWatchStateEvent struct {
 	WatchState state.RoutineWatchState `json:"watchState"`
 }
 
+type meshLedgerVaultProposalEvent struct {
+	OriginHost string                        `json:"originHost,omitempty"`
+	UpdatedAt  string                        `json:"updatedAt,omitempty"`
+	Proposal   state.SyncedVaultSaveProposal `json:"proposal"`
+}
+
 type meshWakeupClaimEvent struct {
 	OriginHost string `json:"originHost,omitempty"`
 	WakeupID   string `json:"wakeupId,omitempty"`
@@ -70,7 +78,8 @@ func isMeshLedgerStreamID(streamID string) bool {
 		meshLedgerRipplesStreamID,
 		meshLedgerRipplePostsStreamID,
 		meshLedgerWakeupsStreamID,
-		meshLedgerWatchStatesStreamID:
+		meshLedgerWatchStatesStreamID,
+		meshLedgerVaultProposalsStreamID:
 		return true
 	default:
 		return false
@@ -227,6 +236,37 @@ func (h *Hub) publishMeshLedgerWatchState(ws state.RoutineWatchState) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if _, err := evLog.AppendLocal(ctx, meshLedgerWatchStatesStreamID, meshLedgerWatchStateUpsertedKind, raw); err == nil {
+		h.notifyLocalSyncChange("eventlog", "")
+	}
+}
+
+func (h *Hub) publishMeshLedgerVaultProposal(p state.SyncedVaultSaveProposal) {
+	if h == nil || strings.TrimSpace(p.ProposalID) == "" {
+		return
+	}
+	evLog := h.EventLog()
+	if evLog == nil {
+		return
+	}
+	selfHost := h.selfCanonicalScheduleID()
+	cp := p
+	if strings.TrimSpace(cp.OriginHost) == "" {
+		cp.OriginHost = selfHost
+	}
+	if strings.TrimSpace(cp.UpdatedAt) == "" {
+		cp.UpdatedAt = time.Now().UTC().Format(state.FixedWidthUTCFormat)
+	}
+	raw, err := json.Marshal(meshLedgerVaultProposalEvent{
+		OriginHost: selfHost,
+		UpdatedAt:  cp.UpdatedAt,
+		Proposal:   cp,
+	})
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := evLog.AppendLocal(ctx, meshLedgerVaultProposalsStreamID, meshLedgerVaultProposalUpsertedKind, raw); err == nil {
 		h.notifyLocalSyncChange("eventlog", "")
 	}
 }
@@ -393,6 +433,7 @@ func (h *Hub) SyncMeshLedgerFromStats(ctx context.Context, stats eventlog.Reconc
 			meshLedgerTasksStreamID,
 			meshLedgerWakeupsStreamID,
 			meshLedgerWatchStatesStreamID,
+			meshLedgerVaultProposalsStreamID,
 		} {
 			evs, err := evLog.QueryStream(qCtx, streamID, queryCursor, 0)
 			if err == nil && len(evs) > 0 {
@@ -546,6 +587,25 @@ func (h *Hub) SyncMeshLedgerFromStats(ctx context.Context, stats eventlog.Reconc
 			if n, err := h.store.ImportRoutineWatchStates([]state.RoutineWatchState{rec.WatchState}); err == nil && n > 0 {
 				if bid := strings.TrimSpace(rec.WatchState.BotID); bid != "" {
 					touchedWatchBots[bid] = struct{}{}
+				}
+			}
+		case meshLedgerVaultProposalUpsertedKind:
+			var rec meshLedgerVaultProposalEvent
+			if json.Unmarshal(ev.Payload, &rec) != nil {
+				continue
+			}
+			if warm && strings.EqualFold(strings.TrimSpace(rec.OriginHost), selfHost) {
+				continue
+			}
+			prop := rec.Proposal
+			if strings.TrimSpace(prop.OriginHost) == "" {
+				prop.OriginHost = strings.TrimSpace(rec.OriginHost)
+			}
+			if _, err := h.store.UpsertSyncedVaultSaveProposal(prop); err == nil {
+				if state.IsVaultProposalTerminalStatus(prop.Status) {
+					if localEntry, ok := h.takeVaultSaveProposal(prop.ProposalID); ok {
+						wipePendingVaultSaveEntry(localEntry)
+					}
 				}
 			}
 		}

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -921,6 +922,8 @@ func (h *Hub) ProposeVaultSave(ctx context.Context, botID string, req VaultSaveP
 	h.vaultSaveProposals[proposalID] = entry
 	h.vaultSaveMu.Unlock()
 
+	h.persistAndSyncVaultSaveProposal(svc, entry)
+
 	lane.turnMu.Lock()
 	sessID, turn := lane.activeSessionID, lane.activeTurn
 	lane.turnMu.Unlock()
@@ -1019,6 +1022,7 @@ func (h *Hub) expireVaultSaveProposal(proposalID string) {
 	if h.isClosed() || h.store == nil || cardID == "" {
 		return
 	}
+	h.markSyncedVaultSaveProposalTerminal(proposalID, state.VaultProposalStatusExpired)
 	h.resolvePendingVaultProposalCard(cardID, "expired", "Expired", title)
 	if taskID != "" {
 		h.resolveTaskCard(taskID, cardID, buildVaultSaveExpiredWakePrompt(title))
@@ -1082,9 +1086,10 @@ func (h *Hub) CancelVaultSaveProposalsByBot(botID string) int {
 	h.vaultSaveMu.Unlock()
 	closing := h.isClosed()
 	for _, entry := range removed {
-		cardID, title := entry.cardID, entry.input.Title
+		proposalID, cardID, title := entry.proposalID, entry.cardID, entry.input.Title
 		wipePendingVaultSaveEntry(entry)
 		if !closing && target != "" && cardID != "" {
+			h.markSyncedVaultSaveProposalTerminal(proposalID, state.VaultProposalStatusCancelled)
 			h.resolvePendingVaultProposalCard(cardID, "cancelled", "Cancelled", title)
 		}
 	}
@@ -1111,20 +1116,172 @@ func (h *Hub) CancelVaultSaveProposalsByTask(taskID string) int {
 	h.vaultSaveMu.Unlock()
 	closing := h.isClosed()
 	for _, entry := range removed {
-		cardID, title := entry.cardID, entry.input.Title
+		proposalID, cardID, title := entry.proposalID, entry.cardID, entry.input.Title
 		wipePendingVaultSaveEntry(entry)
 		if !closing && cardID != "" {
+			h.markSyncedVaultSaveProposalTerminal(proposalID, state.VaultProposalStatusCancelled)
 			h.resolvePendingVaultProposalCard(cardID, "cancelled", "Cancelled", title)
 		}
 	}
 	return len(removed)
 }
 
+// IsVaultSaveProposalCardCode reports whether code belongs to a Vault save/overwrite
+// confirmation card that must survive originating-host offline failover.
+func IsVaultSaveProposalCardCode(code string) bool {
+	c := strings.TrimSpace(code)
+	return c == CardCodeVaultSaveProposal || c == CardCodeVaultSaveOverwrite
+}
+
+func (h *Hub) persistAndSyncVaultSaveProposal(svc *vault.Service, entry *pendingVaultSaveEntry) {
+	if h == nil || h.store == nil || svc == nil || entry == nil {
+		return
+	}
+	kr := svc.Keyring()
+	if kr == nil {
+		return
+	}
+	rawInput, err := json.Marshal(entry.input)
+	if err != nil {
+		return
+	}
+	keyID, saltHex, nonceHex, cipherB64, err := kr.EncryptPayload(
+		entry.proposalID,
+		"_vault_proposal",
+		entry.input.Subkind,
+		vault.SecretPayload{Note: string(rawInput)},
+	)
+	if err != nil {
+		return
+	}
+	nowStr := entry.createdAt.UTC().Format(state.FixedWidthUTCFormat)
+	synced := state.SyncedVaultSaveProposal{
+		ProposalID:     entry.proposalID,
+		CardID:         entry.cardID,
+		BotID:          entry.botID,
+		TaskID:         entry.taskID,
+		Title:          entry.input.Title,
+		Kind:           entry.input.Kind,
+		Subkind:        entry.input.Subkind,
+		IsOverwrite:    entry.isOverwrite,
+		ExistingItemID: entry.existingItemID,
+		ExistingTitle:  entry.existingTitle,
+		ConflictFields: slices.Clone(entry.conflictFields),
+		Reason:         entry.reason,
+		Source:         entry.source,
+		KeyID:          keyID,
+		SaltHex:        saltHex,
+		NonceHex:       nonceHex,
+		CiphertextB64:  cipherB64,
+		Status:         state.VaultProposalStatusPending,
+		OriginHost:     h.selfCanonicalScheduleID(),
+		CreatedAt:      nowStr,
+		ExpiresAt:      entry.expiresAt.UTC().Format(time.RFC3339),
+		UpdatedAt:      nowStr,
+	}
+	if _, err := h.store.UpsertSyncedVaultSaveProposal(synced); err == nil {
+		h.publishMeshLedgerVaultProposal(synced)
+	}
+}
+
+func (h *Hub) markSyncedVaultSaveProposalTerminal(proposalID, status string) {
+	if h == nil || h.store == nil {
+		return
+	}
+	id := strings.TrimSpace(proposalID)
+	if id == "" {
+		return
+	}
+	nowStr := h.now().UTC().Format(state.FixedWidthUTCFormat)
+	rec, ok, _ := h.store.GetSyncedVaultSaveProposal(id)
+	if !ok {
+		rec = state.SyncedVaultSaveProposal{
+			ProposalID: id,
+			OriginHost: h.selfCanonicalScheduleID(),
+			CreatedAt:  nowStr,
+		}
+	}
+	rec.Status = status
+	rec.KeyID = ""
+	rec.SaltHex = ""
+	rec.NonceHex = ""
+	rec.CiphertextB64 = ""
+	rec.UpdatedAt = nowStr
+	if changed, err := h.store.UpsertSyncedVaultSaveProposal(rec); err == nil && changed {
+		h.publishMeshLedgerVaultProposal(rec)
+	}
+}
+
+func (h *Hub) loadSyncedVaultSaveProposalEntry(svc *vault.Service, proposalID string) (*pendingVaultSaveEntry, bool, error) {
+	if h == nil || h.store == nil || svc == nil {
+		return nil, false, nil
+	}
+	rec, found, err := h.store.GetSyncedVaultSaveProposal(proposalID)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	if state.IsVaultProposalTerminalStatus(rec.Status) || strings.TrimSpace(rec.CiphertextB64) == "" {
+		return nil, false, nil
+	}
+	expAt, pErr := time.Parse(time.RFC3339, strings.TrimSpace(rec.ExpiresAt))
+	if pErr != nil || h.now().UTC().After(expAt) {
+		h.markSyncedVaultSaveProposalTerminal(rec.ProposalID, state.VaultProposalStatusExpired)
+		return nil, false, nil
+	}
+	kr := svc.Keyring()
+	if kr == nil {
+		return nil, false, errors.New("vault keyring unavailable")
+	}
+	secret, dErr := kr.DecryptPayload(vault.StoredRecord{
+		ID:            rec.ProposalID,
+		Kind:          "_vault_proposal",
+		Subkind:       rec.Subkind,
+		KeyID:         rec.KeyID,
+		SaltHex:       rec.SaltHex,
+		NonceHex:      rec.NonceHex,
+		CiphertextB64: rec.CiphertextB64,
+	})
+	if dErr != nil {
+		return nil, false, fmt.Errorf("decrypt synced vault save proposal: %w", dErr)
+	}
+	var in vault.UpsertInput
+	if uErr := json.Unmarshal([]byte(secret.Note), &in); uErr != nil {
+		return nil, false, fmt.Errorf("decode synced vault save proposal: %w", uErr)
+	}
+	createdAt, _ := time.Parse(state.FixedWidthUTCFormat, rec.CreatedAt)
+	return &pendingVaultSaveEntry{
+		proposalID:     rec.ProposalID,
+		cardID:         rec.CardID,
+		botID:          rec.BotID,
+		taskID:         rec.TaskID,
+		input:          in,
+		isOverwrite:    rec.IsOverwrite,
+		existingItemID: rec.ExistingItemID,
+		existingTitle:  rec.ExistingTitle,
+		conflictFields: slices.Clone(rec.ConflictFields),
+		reason:         rec.Reason,
+		source:         rec.Source,
+		createdAt:      createdAt,
+		expiresAt:      expAt,
+	}, true, nil
+}
+
 func (h *Hub) approveVaultSaveProposal(ctx context.Context, botID, cardID string, payload map[string]any) (resolvedActionID, resolvedLabel, cardSummary, wakePrompt string, err error) {
 	proposalID, _ := cardPayloadString(payload, "proposalId", "proposal_id")
+	svc, sErr := h.EnsureVault()
+	if sErr != nil {
+		return "", "", "", "", sErr
+	}
 	entry, ok := h.takeVaultSaveProposal(proposalID)
 	if !ok {
-		return "expired", "Expired", "", "", ErrVaultProposalExpired
+		syncedEntry, syncedOK, loadErr := h.loadSyncedVaultSaveProposalEntry(svc, proposalID)
+		if loadErr != nil {
+			return "", "", "", "", loadErr
+		}
+		if !syncedOK {
+			return "expired", "Expired", "", "", ErrVaultProposalExpired
+		}
+		entry = syncedEntry
 	}
 	defer wipePendingVaultSaveEntry(entry)
 
@@ -1132,12 +1289,8 @@ func (h *Hub) approveVaultSaveProposal(ctx context.Context, botID, cardID string
 		return "expired", "Expired", "", "", ErrVaultProposalExpired
 	}
 	if h.now().UTC().After(entry.expiresAt) {
+		h.markSyncedVaultSaveProposalTerminal(proposalID, state.VaultProposalStatusExpired)
 		return "expired", "Expired", "", "", ErrVaultProposalExpired
-	}
-
-	svc, sErr := h.EnsureVault()
-	if sErr != nil {
-		return "", "", "", "", sErr
 	}
 
 	if systemConfigSlotByTitle(entry.input.Title) != "" || hasReservedSystemVaultTags(entry.input.Tags) {
@@ -1200,6 +1353,7 @@ func (h *Hub) approveVaultSaveProposal(ctx context.Context, botID, cardID string
 		resolvedActionID = "saved"
 		resolvedLabel = "Saved"
 	}
+	h.markSyncedVaultSaveProposalTerminal(proposalID, state.VaultProposalStatusResolved)
 	cardSummary = strings.TrimSpace(saved.Title)
 	wakePrompt = buildVaultSaveApprovedWakePrompt(saved, wasOverwrite)
 	return resolvedActionID, resolvedLabel, cardSummary, wakePrompt, nil
@@ -1214,6 +1368,7 @@ func (h *Hub) rejectVaultSaveProposal(cardTitle string, payload map[string]any) 
 		}
 		wipePendingVaultSaveEntry(entry)
 	}
+	h.markSyncedVaultSaveProposalTerminal(proposalID, state.VaultProposalStatusRejected)
 	return "rejected", "Rejected", title, buildVaultSaveRejectedWakePrompt(title)
 }
 

@@ -425,7 +425,7 @@ final class MacAppRuntime {
 
     private func resumeStreamIfStale() {
         guard hub.connState == .connected,
-              (!hub.online || hub.stream.isStale(threshold: 30)),
+              (!hub.online || hub.stream.isStale(threshold: 14)),
               !resumingFromBackground else { return }
         resumingFromBackground = true
         Task { @MainActor [weak self] in
@@ -1429,6 +1429,22 @@ final class Router {
         let cur = botStages[botId] ?? BotStageState()
         botStages[botId] = StageStateOps.close(cur, tabId: tabId, newTabTitle: newTabTitle)
     }
+    func closeTerminalTabs(terminalId: String, newTabTitle: String) {
+        let tid = terminalId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !tid.isEmpty else { return }
+        let zombieTabId = "terminal:\(tid)"
+        for (bid, st) in botStages {
+            var cur = st
+            var changed = false
+            for tb in st.tabs where tb.kind == .terminal && (tb.terminalId == tid || tb.id == zombieTabId) {
+                cur = StageStateOps.close(cur, tabId: tb.id, newTabTitle: newTabTitle)
+                changed = true
+            }
+            if changed {
+                botStages[bid] = cur
+            }
+        }
+    }
     func stripFileTabs(newTabTitle: String) {
         for (bid, st) in botStages {
             let filtered = st.tabs.filter { $0.kind != .files && ($0.kind != .file || $0.isMediaFile) }
@@ -1980,6 +1996,10 @@ struct RootView: View {
             guard let ev else { return }
             router.handleStageOpen(ev)
             hub.pendingStageOpen = nil
+        }.onChange(of: hub.pendingClosedTerminalId) { _, tid in
+            guard let tid, !tid.isEmpty else { return }
+            router.closeTerminalTabs(terminalId: tid, newTabTitle: hub.t("stageNewTab"))
+            hub.pendingClosedTerminalId = nil
         }.onChange(of: showGate) { _, gate in
             if gate {
                 router.sheet = nil
@@ -2112,7 +2132,7 @@ struct RootView: View {
             hub.trimMemoryForBackground(aggressive: true)
         } else if new == .active {
             ClientDiagnosticsLogger.shared.markActive()
-            let streamNeedsRecovery = hub.connState == .connected && (!hub.online || hub.stream.isStale(threshold: 30))
+            let streamNeedsRecovery = hub.connState == .connected && (!hub.online || hub.stream.isStale(threshold: 14))
             if (shouldResume || streamNeedsRecovery) && !resumingFromBackground {
                 resumingFromBackground = true
                 Task {

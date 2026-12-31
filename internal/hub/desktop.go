@@ -1335,3 +1335,89 @@ func (h *Hub) cleanupDesktopWorkdir(taskID, dir string) {
 	}
 	_ = os.RemoveAll(dir)
 }
+
+func matchesOfflineHostTarget(rawTarget, offlineHostID string) bool {
+	target := strings.TrimSpace(rawTarget)
+	host := strings.TrimSpace(offlineHostID)
+	if target == "" || host == "" {
+		return false
+	}
+	if strings.EqualFold(target, host) {
+		return true
+	}
+	normTarget := strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(target), "host:"), "node:")
+	normHost := strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(host), "host:"), "node:")
+	if normTarget == "" || normHost == "" {
+		return false
+	}
+	if normTarget == normHost {
+		return true
+	}
+	if idx := strings.IndexByte(normTarget, ':'); idx > 0 && normTarget[:idx] == normHost {
+		return true
+	}
+	return false
+}
+
+// CleanupHungDesktopLocksForOfflineHost clears hung desktop AI occupation locks,
+// manual control leases, and dangling takeover waiters bound to an offline host.
+func (h *Hub) CleanupHungDesktopLocksForOfflineHost(hostID string) int {
+	if h == nil {
+		return 0
+	}
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" {
+		return 0
+	}
+	cleared := 0
+	targetsToInspect := make(map[string]struct{}, 8)
+	targetsToInspect[hostID] = struct{}{}
+	targetsToInspect["host:"+hostID] = struct{}{}
+	targetsToInspect["node:"+hostID] = struct{}{}
+	targetsToInspect["local"] = struct{}{}
+	if selfID := strings.TrimSpace(h.HostID()); selfID != "" {
+		targetsToInspect["host:"+selfID] = struct{}{}
+	}
+
+	h.desktopTaskMu.Lock()
+	for lockKey := range h.activeDesktopTasks {
+		targetsToInspect[lockKey] = struct{}{}
+		if matchesOfflineHostTarget(lockKey, hostID) {
+			delete(h.activeDesktopTasks, lockKey)
+			cleared++
+		}
+	}
+	h.desktopTaskMu.Unlock()
+
+	if h.desktop != nil {
+		for _, to := range h.desktop.ListTakeovers() {
+			if to.Target != "" {
+				targetsToInspect[to.Target] = struct{}{}
+			}
+			if matchesOfflineHostTarget(to.OriginHostID, hostID) ||
+				matchesOfflineHostTarget(to.DeviceID, hostID) ||
+				matchesOfflineHostTarget(to.Target, hostID) {
+				if to.TaskID != "" {
+					h.desktop.CancelTakeoversByTask(to.TaskID)
+				} else {
+					h.desktop.RevokeTakeover(to.ID, "host offline")
+				}
+				cleared++
+			}
+		}
+		for target := range targetsToInspect {
+			st := h.desktop.ScreenState(target)
+			if st.Owner == desktop.OwnerAI || st.TaskID != "" {
+				if matchesOfflineHostTarget(st.OriginHostID, hostID) || matchesOfflineHostTarget(target, hostID) {
+					h.desktop.EndAITask(target, "")
+					cleared++
+				}
+			}
+			if st.Owner == desktop.OwnerHumanManual && matchesOfflineHostTarget(target, hostID) {
+				h.desktop.ReleaseControl(target, "")
+				cleared++
+			}
+		}
+	}
+	return cleared
+}

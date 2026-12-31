@@ -1944,3 +1944,86 @@ func buildCardDismissPrompt(card state.ChatCard) string {
 	b.WriteString("The user dismissed this card. Stop waiting on this action and either proceed without it or report concisely.")
 	return b.String()
 }
+
+// isExemptFromOfflineGhostCardCleanup returns true for durable cross-host cards
+// that MUST remain actionable on any surviving online host after their origin
+// host goes offline (notably vault_save_proposal / vault_save_overwrite and
+// stale schedule/wakeup decision cards).
+func isExemptFromOfflineGhostCardCleanup(card state.ChatCard) bool {
+	if IsVaultSaveProposalCardCode(card.Code) {
+		return true
+	}
+	switch strings.TrimSpace(card.Code) {
+	case "stale_schedule_confirm", "stale_wakeup_confirm", CardCodeDreamGlobalRule:
+		return true
+	}
+	for _, act := range card.Actions {
+		if act.Kind == CardActionVaultSaveApprove || act.Kind == CardActionVaultSaveReject {
+			return true
+		}
+	}
+	return false
+}
+
+// DismissGhostChatCardsForOfflineHost dismisses dangling pending interactive
+// chat cards owned by an offline host or its paused_offline tasks, while
+// strictly protecting cross-host vault_save_proposal cards from false voiding.
+func (h *Hub) DismissGhostChatCardsForOfflineHost(hostID string, pausedTaskIDs []string) []string {
+	if h == nil || h.store == nil {
+		return nil
+	}
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" && len(pausedTaskIDs) == 0 {
+		return nil
+	}
+	pausedSet := make(map[string]bool, len(pausedTaskIDs))
+	for _, tid := range pausedTaskIDs {
+		if t := strings.TrimSpace(tid); t != "" {
+			pausedSet[t] = true
+		}
+	}
+	pendingMsgs, err := h.store.ListRecentPendingCards(200)
+	if err != nil || len(pendingMsgs) == 0 {
+		return nil
+	}
+	nowStr := h.now().UTC().Format(time.RFC3339)
+	var dismissed []string
+	for _, msg := range pendingMsgs {
+		if msg.Card == nil || msg.Card.Status != state.ChatCardStatusPending {
+			continue
+		}
+		card := *msg.Card
+		if isExemptFromOfflineGhostCardCleanup(card) {
+			continue
+		}
+		taskID := strings.TrimSpace(card.TaskID)
+		matchesTask := taskID != "" && pausedSet[taskID]
+		matchesOrigin := hostID != "" && matchesOfflineHostTarget(msg.OriginHost, hostID)
+		isLiveExecutionCard := card.Code == "takeover" ||
+			card.Code == CardCodeTaskStalled ||
+			card.WakeOnResolve ||
+			taskID != ""
+		if !matchesTask && !(matchesOrigin && isLiveExecutionCard) {
+			continue
+		}
+		if !matchesTask && taskID != "" {
+			if tk, ok, gErr := h.store.GetBotTask(taskID); gErr == nil && ok {
+				if !matchesOfflineHostTarget(tk.DeviceID, hostID) && !matchesOfflineHostTarget(tk.OriginHost, hostID) {
+					continue
+				}
+			}
+		}
+		card.Status = state.ChatCardStatusDismissed
+		card.ResolvedActionID = "host_offline"
+		card.ResolvedReason = "host_offline"
+		card.ResolvedLabel = "Host offline"
+		card.ErrorText = ""
+		card.ResolvedAt = nowStr
+		if updated, ok, uErr := h.store.UpdateMessageCardWithBase(msg, card); uErr == nil && ok {
+			h.unregisterPendingWaitCard(card.ID)
+			h.publishUpdatedMessage(updated)
+			dismissed = append(dismissed, card.ID)
+		}
+	}
+	return dismissed
+}

@@ -3189,7 +3189,7 @@ struct StageTab: Identifiable, Hashable {
     var isMediaFile: Bool { kind == .file && (url?.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/api/media/") ?? false) }
 }
 struct StageOpenEvent: Decodable, Equatable { var id: String?; var kind: String; var title: String?; var subtitle: String?; var botId: String?; var path: String?; var url: String?; var resourceUri: String?; var target: String?; var taskId: String?; var rippleId: String?; var terminalId: String?; var closable: Bool?; var autoOpen: Bool?; var createdAt: String? }
-struct TerminalSession: Codable, Hashable, Identifiable { var id: String; var botId: String; var taskId: String?; var title: String; var target: String; var targetName: String?; var cwd: String; var shell: String; var status: String; var exitCode: Int?; var cols: Int; var rows: Int; var createdAt: String; var lastActivityAt: String }
+struct TerminalSession: Codable, Hashable, Identifiable { var id: String; var botId: String; var taskId: String?; var title: String; var target: String; var targetName: String?; var cwd: String; var shell: String; var status: String; var disconnectReason: String? = nil; var exitCode: Int?; var cols: Int; var rows: Int; var createdAt: String; var lastActivityAt: String }
 struct TerminalTarget: Codable, Hashable, Identifiable { var id: String; var name: String; var local: Bool?; var hostId: String?; var os: String?; var arch: String?; var online: Bool; var kind: String? }
 struct TerminalTargetsResponse: Decodable { var targets: [TerminalTarget]? }
 struct TerminalSessionEnvelope: Decodable { var terminal: TerminalSession }

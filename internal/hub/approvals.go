@@ -275,6 +275,29 @@ func (h *Hub) CancelQuestionsByTask(taskID string) int {
 	zzIf(len(cancelled) > 0, func() { h.broadcastQuestions(items) })
 	return len(cancelled)
 }
+func (h *Hub) CancelQuestionsByHost(hostID string) int {
+	if hostID = strings.TrimSpace(hostID); hostID == "" {
+		return 0
+	}
+	h.questionsMu.Lock()
+	var cancelled []*pendingQuestionEntry
+	for id, entry := range h.questions {
+		if matchesOfflineHostTarget(entry.item.DeviceID, hostID) {
+			delete(h.questions, id)
+			cancelled = append(cancelled, entry)
+		}
+	}
+	items := h.listQuestionsLocked("")
+	h.questionsMu.Unlock()
+	for _, entry := range cancelled {
+		select {
+		case entry.ch <- harness.QuestionResponse{Cancelled: true}:
+		default:
+		}
+	}
+	zzIf(len(cancelled) > 0, func() { h.broadcastQuestions(items) })
+	return len(cancelled)
+}
 func (h *Hub) AnswerQuestion(id string, answers map[string]any, cancelled bool, message string) ([]PendingQuestion, error) {
 	h.questionsMu.Lock()
 	entry, ok := h.questions[id]
@@ -496,6 +519,29 @@ func (h *Hub) CancelApprovalsByBot(botID string) int {
 	for _, entry := range cancelled {
 		select {
 		case entry.ch <- harness.PermissionResponse{Decision: "cancelled", Reason: "cancelled"}:
+		default:
+		}
+	}
+	zzIf(len(cancelled) > 0, func() { h.broadcastApprovals(items) })
+	return len(cancelled)
+}
+func (h *Hub) CancelApprovalsByHost(hostID string) int {
+	if hostID = strings.TrimSpace(hostID); hostID == "" {
+		return 0
+	}
+	h.approvalsMu.Lock()
+	var cancelled []*pendingApprovalEntry
+	for id, entry := range h.approvals {
+		if matchesOfflineHostTarget(entry.item.DeviceID, hostID) {
+			delete(h.approvals, id)
+			cancelled = append(cancelled, entry)
+		}
+	}
+	items := h.listApprovalsLocked("")
+	h.approvalsMu.Unlock()
+	for _, entry := range cancelled {
+		select {
+		case entry.ch <- harness.PermissionResponse{Decision: "cancelled", Reason: "host_offline"}:
 		default:
 		}
 	}

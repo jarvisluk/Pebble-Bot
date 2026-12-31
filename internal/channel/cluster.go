@@ -84,6 +84,7 @@ type clusterHostView struct {
 	GPUName             string                  `json:"gpuName,omitempty"`
 	GPUMemoryGB         int                     `json:"gpuMemoryGb,omitempty"`
 	ComputeScore        int                     `json:"computeScore,omitempty"`
+	WebURL              string                  `json:"webUrl,omitempty"`
 	ActiveBots          []clusterBotBadge       `json:"activeBots,omitempty"`
 }
 type clusterBotBadge struct {
@@ -414,6 +415,55 @@ func remoteAddrIPInList(remote net.Addr, addrs []string) bool {
 	}
 	return false
 }
+func buildLANPeerWebURL(addrs []string, httpPort int) string {
+	if httpPort <= 0 || httpPort > 65535 {
+		return ""
+	}
+	var fallbackIPv6 string
+	for _, raw := range addrs {
+		host := strings.TrimSpace(raw)
+		if host == "" {
+			continue
+		}
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = strings.TrimSpace(h)
+		}
+		host = strings.Trim(host, "[]")
+		ip := net.ParseIP(host)
+		if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			continue
+		}
+		if v4 := ip.To4(); v4 != nil {
+			return fmt.Sprintf("http://%s", net.JoinHostPort(v4.String(), fmt.Sprintf("%d", httpPort)))
+		}
+		if fallbackIPv6 == "" {
+			fallbackIPv6 = fmt.Sprintf("http://%s", net.JoinHostPort(ip.String(), fmt.Sprintf("%d", httpPort)))
+		}
+	}
+	return fallbackIPv6
+}
+
+func (s *HTTPServer) resolvePeerWebURL(hostID, rawURL string) string {
+	cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(rawURL))
+	cleanURL = strings.TrimSpace(cleanURL)
+	if cleanURL != "" && !tunnel.IsMeshURL(cleanURL) {
+		if u, err := url.Parse(cleanURL); err == nil && (u.Scheme == "http" || u.Scheme == "https") && strings.TrimSpace(u.Host) != "" {
+			return u.Scheme + "://" + u.Host
+		}
+	}
+	if s == nil {
+		return ""
+	}
+	s.fleetObsMu.Lock()
+	defer s.fleetObsMu.Unlock()
+	if s.peerLANWebURLs != nil {
+		if u := strings.TrimSpace(s.peerLANWebURLs[hostID]); u != "" {
+			return u
+		}
+	}
+	return ""
+}
+
 func (s *HTTPServer) onLANDiscoveredPeer(discovered mesh.LANDiscoveredPeer) {
 	if s == nil || s.hub == nil || len(discovered.Addrs) == 0 {
 		return
@@ -444,6 +494,14 @@ func (s *HTTPServer) onLANDiscoveredPeer(discovered mesh.LANDiscoveredPeer) {
 	}
 	s.fleetObsMu.Lock()
 	obs := s.fleetPeerObs[peerCfg.ID]
+	if discovered.HTTPPort > 0 {
+		if webURL := buildLANPeerWebURL(discovered.Addrs, discovered.HTTPPort); webURL != "" {
+			if s.peerLANWebURLs == nil {
+				s.peerLANWebURLs = make(map[string]string)
+			}
+			s.peerLANWebURLs[peerCfg.ID] = webURL
+		}
+	}
 	s.fleetObsMu.Unlock()
 	needsDirectWarmOrUpgrade := !aliveDirectLAN && len(discovered.Addrs) > 0
 	if !obs.Online || (addrChanged && !aliveDirectLANStillValid) {
@@ -1754,6 +1812,7 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 			GPUName:             obs.GPUName,
 			GPUMemoryGB:         obs.GPUMemoryGB,
 			ComputeScore:        obs.ComputeScore,
+			WebURL:              s.resolvePeerWebURL(p.ID, p.URL),
 			ActiveBots:          slow.botsByDevice["host:"+p.ID],
 		})
 	}

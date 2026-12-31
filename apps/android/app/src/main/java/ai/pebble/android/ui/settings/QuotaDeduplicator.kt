@@ -13,6 +13,7 @@ import java.util.Locale
 internal data class QuotaMachineTarget(
     val peerId: String,
     val name: String,
+    val offline: Boolean = false,
 )
 
 internal data class QuotaNodeInput(
@@ -46,6 +47,8 @@ internal data class DeduplicatedQuotaCard(
     val displayAccount: String,
     val unaliasedHostName: String?,
     val sourceHosts: List<QuotaMachineTarget>,
+    val allOffline: Boolean = false,
+    val offlineHostNames: List<String> = emptyList(),
     val groups: List<QuotaGroup>,
     val credits: QuotaCreditBalance?,
     val fetchedAt: String?,
@@ -247,6 +250,8 @@ private fun anyBucketSynthetic(q: HarnessQuota): Boolean {
 
 private fun compareObservationPriority(a: QuotaObservation, b: QuotaObservation): Int {
     // Positive result means `a` has higher priority than `b`.
+    if (a.machine.offline != b.machine.offline) return if (!a.machine.offline) 1 else -1
+
     val aOk = a.quota.status == "ok"
     val bOk = b.quota.status == "ok"
     if (aOk != bOk) return if (aOk) 1 else -1
@@ -408,7 +413,7 @@ internal fun deduplicateQuotas(
     val bottomIssues = mutableListOf<QuotaBottomIssue>()
 
     for (node in nodes) {
-        val err = node.error?.trim().orEmpty()
+        val err = if (node.machine.offline) "" else node.error?.trim().orEmpty()
         if (err.isNotEmpty()) {
             bottomIssues.add(
                 QuotaBottomIssue.HostError(
@@ -452,7 +457,7 @@ internal fun deduplicateQuotas(
                         )
                     }
                 }
-            } else {
+            } else if (!node.machine.offline) {
                 issueObservations.add(obs)
             }
         }
@@ -513,6 +518,8 @@ internal fun deduplicateQuotas(
             .map { it.machine }
             .distinctBy { it.peerId.lowercase(Locale.US) }
             .sortedBy { it.name.lowercase(Locale.US) }
+        val offlineHostNames = sourceHosts.filter { it.offline }.map { it.name.ifBlank { it.peerId } }
+        val allOffline = sourceHosts.isNotEmpty() && sourceHosts.all { it.offline }
         val partialIssues = partialIssuesByCard[dedupKey]
             .orEmpty()
             .distinctBy { "${it.peerId.lowercase(Locale.US)}:${it.harnessId.lowercase(Locale.US)}" }
@@ -533,6 +540,8 @@ internal fun deduplicateQuotas(
             displayAccount = displayAccount,
             unaliasedHostName = unaliasedHost,
             sourceHosts = sourceHosts,
+            allOffline = allOffline,
+            offlineHostNames = offlineHostNames,
             groups = mergedGroups,
             credits = mergedCredits,
             fetchedAt = primary.fetchedAtRaw,

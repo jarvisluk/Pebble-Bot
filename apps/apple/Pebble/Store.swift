@@ -128,7 +128,9 @@ final class HubStore {
     var taskUnsequencedToolTick: [String: Int] = [:]; var taskFetchedMaxSeq: [String: Int64] = [:]
     @ObservationIgnored var liveTurns: [String: LiveTurn] = [:]
     var expandedLiveTurnIds: Set<String> = []; var expandedAgentReplyIds: Set<String> = []; var expandedBubbleIds: Set<String> = []; var ripples: [String: [Ripple]] = [:] { didSet { ripplesRevision &+= 1 } }; var ripplePosts: [String: [RipplePost]] = [:]; var rippleEventSeq: [String: Int] = [:]; var rippleFetchedMaxSeq: [String: Int64] = [:]
-    var pendingStageOpen: StageOpenEvent?; var pendingChatInsert: PendingChatInsert?
+    var pendingStageOpen: StageOpenEvent?; var pendingClosedTerminalId: String? = nil; var pendingChatInsert: PendingChatInsert?
+    @ObservationIgnored var clusterStatusRefreshTask: Task<Void, Never>? = nil
+    @ObservationIgnored var lastClusterStatusRefreshAt: TimeInterval = 0
     var toastMessage: String = ""
     var toastActionLabel: String = ""
     @ObservationIgnored var toastAction: (() -> Void)? = nil

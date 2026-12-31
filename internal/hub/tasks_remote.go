@@ -914,11 +914,12 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 		remoteExec.PushExternalEvent(b.taskID, execplane.RemoteTurnEvent{TaskID: b.taskID, Type: execplane.RemoteEventError, Error: "remote device offline"})
 		remoteExec.EvictTask(b.taskID)
 	}
+	var settledTaskIDs []string
 	for tid := range seen {
+		settledTaskIDs = append(settledTaskIDs, tid)
 		h.CancelApprovalsByTask(tid)
 		h.CancelQuestionsByTask(tid)
 		h.CancelSecretsByTask(tid)
-		h.CancelVaultSaveProposalsByTask(tid)
 		if h.desktop != nil {
 			h.desktop.CancelTakeoversByTask(tid)
 		}
@@ -945,10 +946,10 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 				if hasRun {
 					continue
 				}
+				settledTaskIDs = append(settledTaskIDs, t.ID)
 				h.CancelApprovalsByTask(t.ID)
 				h.CancelQuestionsByTask(t.ID)
 				h.CancelSecretsByTask(t.ID)
-				h.CancelVaultSaveProposalsByTask(t.ID)
 				if h.desktop != nil {
 					h.desktop.CancelTakeoversByTask(t.ID)
 				}
@@ -956,6 +957,12 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 			}
 		}
 	}
+	h.CancelApprovalsByHost(nodeID)
+	h.CancelQuestionsByHost(nodeID)
+	h.CancelSecretsByHost(nodeID)
+	h.CleanupHungDesktopLocksForOfflineHost(nodeID)
+	h.CleanupTerminalsForOfflineHost(nodeID)
+	h.DismissGhostChatCardsForOfflineHost(nodeID, settledTaskIDs)
 }
 func (h *Hub) handleRemoteNodeReconnected(nodeID string, info node.NodeInfo, activeTaskIDs []string) {
 	log.Printf("[tasks] remote node %s (%s) reconnected (activeTaskIds=%v)", nodeID, info.Name, activeTaskIDs)

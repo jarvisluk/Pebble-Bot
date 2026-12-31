@@ -523,16 +523,19 @@ internal object ConnectionBannerPolicy {
 }
 internal object ForegroundFailoverPolicy {
     const val SSE_CONSECUTIVE_FAILURE_THRESHOLD = 2
-    const val FAILOVER_COOLDOWN_MS = 8_000L
+    const val SSE_IDLE_TIMEOUT_MS = 10_000L
+    const val FAILOVER_COOLDOWN_MS = 6_000L
     fun shouldTriggerFailover(
         consecutiveFailures: Int,
+        idleTimedOut: Boolean = false,
         inForeground: Boolean,
         hasActiveServer: Boolean,
         lastFailoverAtMs: Long,
         nowMs: Long,
     ): Boolean {
         if (!inForeground || !hasActiveServer) return false
-        if (consecutiveFailures < SSE_CONSECUTIVE_FAILURE_THRESHOLD) return false
+        val threshold = if (idleTimedOut) 1 else SSE_CONSECUTIVE_FAILURE_THRESHOLD
+        if (consecutiveFailures < threshold) return false
         if (lastFailoverAtMs > 0L && (nowMs - lastFailoverAtMs) < FAILOVER_COOLDOWN_MS) return false
         return true
     }

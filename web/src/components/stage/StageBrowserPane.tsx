@@ -66,11 +66,9 @@ export const StageBrowserPane: React.FC<StageBrowserPaneProps> = React.memo(({
         });
         setSessionState(res); setErrCode(res.reachable ? '' : res.code || 'port_unreachable');
       } catch (e) {
-        if (e instanceof APIError) {
-          setErrCode(e.code || 'error');
-        } else {
-          setErrCode('error');
-        }
+        const nextCode = e instanceof APIError ? (e.code || 'error') : 'error';
+        setErrCode(nextCode);
+        setSessionState((prev) => (prev ? { ...prev, reachable: false, code: nextCode } : null));
       } finally {
         if (!silent) setLoading(false);
       }
@@ -81,12 +79,16 @@ export const StageBrowserPane: React.FC<StageBrowserPaneProps> = React.memo(({
     void ensureSession(false); void loadDiscovery(false);
   }, [ensureSession, loadDiscovery]);
   useEffect(() => {
-    if (!active) return; if (sessionState?.reachable) return; if (errCode === 'intranet_disabled' || errCode === 'port_blocked') return;
+    if (!active) return;
+    if (errCode === 'intranet_disabled' || errCode === 'port_blocked') return;
+    // Continue probing even when reachable so offline hosts or stopped ports
+    // never leave a stale green indicator.
+    const intervalMs = sessionState?.reachable ? 8000 : 2500;
     const timer = window.setInterval(() => {
       if (!document.hidden) {
         void ensureSession(true);
       }
-    }, 2500);
+    }, intervalMs);
     return () => window.clearInterval(timer);
   }, [active, sessionState?.reachable, errCode, ensureSession]);
   useEffect(() => {

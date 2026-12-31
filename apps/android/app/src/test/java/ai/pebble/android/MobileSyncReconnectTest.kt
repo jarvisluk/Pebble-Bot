@@ -41,6 +41,17 @@ class MobileSyncReconnectTest {
         )
         assertTrue(
             ForegroundFailoverPolicy.shouldTriggerFailover(
+                consecutiveFailures = 1,
+                idleTimedOut = true,
+                inForeground = true,
+                hasActiveServer = true,
+                lastFailoverAtMs = 0L,
+                nowMs = t0,
+            ),
+        )
+        assertTrue(ForegroundFailoverPolicy.SSE_IDLE_TIMEOUT_MS <= 12_000L)
+        assertTrue(
+            ForegroundFailoverPolicy.shouldTriggerFailover(
                 consecutiveFailures = 2,
                 inForeground = true,
                 hasActiveServer = true,

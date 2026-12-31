@@ -1022,7 +1022,7 @@ final class EventStream {
     private var task: Task<Void, Never>?
     private let cursorLock = NSLock(); private var storedBase: String = ""; private var storedCursor = SSECursorTracker(); private var lastActivityAt: Date? = nil; private func touchActivity() { cursorLock.lock(); lastActivityAt = Date(); cursorLock.unlock() }
     func secondsSinceLastActivity(now: Date = Date()) -> TimeInterval? { cursorLock.lock(); let ts = lastActivityAt; cursorLock.unlock(); return ts.map { now.timeIntervalSince($0) } }
-    func isStale(threshold: TimeInterval = 35, now: Date = Date()) -> Bool { guard let age = secondsSinceLastActivity(now: now) else { return true }; return age >= threshold }
+    func isStale(threshold: TimeInterval = 14, now: Date = Date()) -> Bool { guard let age = secondsSinceLastActivity(now: now) else { return true }; return age >= threshold }
     private func initialCursor(for base: String) -> SSECursorTracker { cursorLock.lock(); defer { cursorLock.unlock() }; if storedBase != base { storedBase = base; storedCursor = SSECursorTracker() }; return storedCursor }
     private func persistCursor(_ cursor: SSECursorTracker, for base: String) { cursorLock.lock(); if storedBase == base { storedCursor = cursor }; cursorLock.unlock() }
     func seedBootstrapCursor(base: String, eventCursor: String?, eventSeq: UInt64?) {
@@ -1035,13 +1035,21 @@ final class EventStream {
         storedCursor.seedFromBootstrap(eventCursor: eventCursor, eventSeq: eventSeq)
         cursorLock.unlock()
     }
-    func start(base: String, token: String, clientId: String = "", onStatus: @escaping @MainActor (Bool) -> Void, onUnauthorized: @escaping @MainActor (HubError?) -> Void, onResyncNeeded: (@MainActor () -> Void)? = nil, onConsecutiveFailure: (@MainActor (Int) -> Void)? = nil, onEvent: @escaping @MainActor (DecodedSSEEvent) -> Void) {
+    func start(base: String, token: String, clientId: String = "", onStatus: @escaping @MainActor (Bool) -> Void, onUnauthorized: @escaping @MainActor (HubError?) -> Void, onResyncNeeded: (@MainActor () -> Void)? = nil, onConsecutiveFailure: (@MainActor (Int, Bool) -> Void)? = nil, onEvent: @escaping @MainActor (DecodedSSEEvent) -> Void) {
         stop(); let seedCursor = initialCursor(for: base)
         task = Task.detached { [weak self] in
             var delay = EventStreamReconnectPolicy.initialDelaySeconds; var openedCount = 0; var consecutiveFailures = 0; var cursor = seedCursor; let decoder = JSONDecoder()
-            let idleTimeoutSec: TimeInterval = 38
+            let idleTimeoutSec: TimeInterval = ForegroundFailoverPolicy.sseIdleTimeoutSeconds
             while !Task.isCancelled {
                 var unauthorizedErr: HubError? = nil
+                let timedOutFlag = NSLock()
+                var idleTimedOut = false
+                let markIdleTimedOut: @Sendable () -> Void = {
+                    timedOutFlag.lock(); idleTimedOut = true; timedOutFlag.unlock()
+                }
+                let readIdleTimedOut: @Sendable () -> Bool = {
+                    timedOutFlag.lock(); defer { timedOutFlag.unlock() }; return idleTimedOut
+                }
                 do {
                     let lastEventId = cursor.lastEventId
                     var queryParts: [String] = []
@@ -1166,16 +1174,16 @@ final class EventStream {
                         }
                         return (localCursor, localOpened, nil)
                     }
-                    let watchdog = Task { while !Task.isCancelled { try? await Task.sleep(nanoseconds: 5_000_000_000); if Task.isCancelled { return }; if let age = self?.secondsSinceLastActivity(), age >= idleTimeoutSec { readerTask.cancel(); return } } }
+                    let watchdog = Task { while !Task.isCancelled { try? await Task.sleep(nanoseconds: 1_500_000_000); if Task.isCancelled { return }; if let age = self?.secondsSinceLastActivity(), age >= idleTimeoutSec { markIdleTimedOut(); readerTask.cancel(); return } } }
                     defer { watchdog.cancel(); readerTask.cancel() }; self?.touchActivity(); let (nextCursor, nextOpened, got401Err) = try await readerTask.value; cursor = nextCursor; if nextOpened > openedCount { delay = EventStreamReconnectPolicy.initialDelaySeconds; consecutiveFailures = 0 }; openedCount = nextOpened
                     unauthorizedErr = got401Err
-                } catch { if Task.isCancelled { return } }
+                } catch { if Task.isCancelled { return }; if (error as? URLError)?.code == .timedOut { markIdleTimedOut() } }
                 if Task.isCancelled { return }
                 if let unauthorizedErr { await onStatus(false); if Task.isCancelled { return }; await onUnauthorized(unauthorizedErr); return }
                 consecutiveFailures += 1
                 await onStatus(false)
                 if Task.isCancelled { return }
-                await onConsecutiveFailure?(consecutiveFailures)
+                await onConsecutiveFailure?(consecutiveFailures, readIdleTimedOut())
                 if Task.isCancelled { return }
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)); delay = EventStreamReconnectPolicy.nextDelay(after: delay)
             }

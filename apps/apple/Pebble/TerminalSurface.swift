@@ -100,6 +100,7 @@ struct TerminalOutputBatcher: Sendable {
 final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
     var connected = false
     var exitCode: Int? = nil
+    var disconnectReason: String? = nil
     var hasSelection = false
     var isInputFocused = false
     @ObservationIgnored var onCopyFeedback: ((TerminalCopyOutcome) -> Void)?
@@ -155,6 +156,7 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
     func reconnect() {
         guard let req = activeRequest else { return }
         exitCode = nil
+        disconnectReason = nil
         connect(request: req)
     }
 
@@ -427,8 +429,8 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
         return text
     }
 
-    nonisolated static func parseServerFrame(_ text: String) -> (type: String, data: String?, exitCode: Int?)? {
-        let fast: (type: String, data: String?, exitCode: Int?)?? = text.utf8.withContiguousStorageIfAvailable { buf -> (type: String, data: String?, exitCode: Int?)? in
+    nonisolated static func parseServerFrame(_ text: String) -> (type: String, data: String?, exitCode: Int?, reason: String?)? {
+        let fast: (type: String, data: String?, exitCode: Int?, reason: String?)?? = text.utf8.withContiguousStorageIfAvailable { buf -> (type: String, data: String?, exitCode: Int?, reason: String?)? in
             let n = buf.count
             guard let base = buf.baseAddress else { return nil }
             let outPrefixLen = terminalOutputPrefix.count
@@ -437,7 +439,7 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
                 let payloadPtr = base.advanced(by: outPrefixLen)
                 if payloadLen == 0 || (memchr(payloadPtr, 0x22, payloadLen) == nil && memchr(payloadPtr, 0x5C, payloadLen) == nil) {
                     let s = String(decoding: UnsafeBufferPointer(start: payloadPtr, count: payloadLen), as: UTF8.self)
-                    return ("output", s, nil)
+                    return ("output", s, nil, nil)
                 }
             }
             let exitPrefixLen = terminalExitPrefix.count
@@ -461,7 +463,7 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
                     }
                 }
                 if valid && p > digitStart {
-                    return ("exit", nil, neg ? -val : val)
+                    return ("exit", nil, neg ? -val : val, nil)
                 }
             }
             return nil
@@ -472,12 +474,13 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
         return parseServerFrameData(Data(text.utf8))
     }
 
-    nonisolated static func parseServerFrameData(_ jsonData: Data) -> (type: String, data: String?, exitCode: Int?)? {
+    nonisolated static func parseServerFrameData(_ jsonData: Data) -> (type: String, data: String?, exitCode: Int?, reason: String?)? {
         guard let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
               let type = obj["type"] as? String else { return nil }
         let b64 = obj["data"] as? String
         let ec = (obj["exitCode"] as? NSNumber)?.intValue
-        return (type, b64, ec)
+        let reason = obj["reason"] as? String
+        return (type, b64, ec, reason)
     }
 
     private func sendJSON(_ obj: [String: Any]) {
@@ -490,7 +493,7 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
         while !Task.isCancelled {
             do {
                 let message = try await ws.receive()
-                let parsed: (type: String, data: String?, exitCode: Int?)?
+                let parsed: (type: String, data: String?, exitCode: Int?, reason: String?)?
                 switch message {
                 case .string(let s): parsed = Self.parseServerFrame(s)
                 case .data(let d): parsed = Self.parseServerFrameData(d)
@@ -500,12 +503,19 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
                 let type = parsed.type
                 let b64 = parsed.data
                 let ec = parsed.exitCode
+                let reason = parsed.reason
                 await MainActor.run { [weak self] in
                     guard let self, self.generation == gen else { return }
                     if type == "output", let b64, !b64.isEmpty {
                         if self.isWebReady { self.enqueueBase64Output(b64, gen: gen) } else { self.pendingChunks.append(b64) }
+                    } else if type == "disconnected" {
+                        self.flushPendingOutput()
+                        self.exitCode = nil
+                        self.disconnectReason = (reason?.isEmpty == false ? reason : "host_offline")
+                        self.connected = false
                     } else if type == "exit" {
                         self.flushPendingOutput()
+                        self.disconnectReason = nil
                         self.exitCode = ec ?? 0
                     }
                 }

@@ -186,6 +186,7 @@ class AndroidPerfRound12BenchmarkTest {
                         when (val m = legacyParseTerminalWsViaJsonTree(f)) {
                             is TerminalWsMessage.Output -> acc += m.data.length
                             is TerminalWsMessage.Exit -> acc += m.exitCode
+                            is TerminalWsMessage.Disconnected -> acc += m.reason.length
                             null -> Unit
                         }
                     }
@@ -209,6 +210,7 @@ class AndroidPerfRound12BenchmarkTest {
                         when (val m = parseTerminalWsMessage(f)) {
                             is TerminalWsMessage.Output -> acc += m.data.length
                             is TerminalWsMessage.Exit -> acc += m.exitCode
+                            is TerminalWsMessage.Disconnected -> acc += m.reason.length
                             null -> Unit
                         }
                     }

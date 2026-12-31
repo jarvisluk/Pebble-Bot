@@ -213,6 +213,9 @@ func (s *HTTPServer) dialIntranetTarget(ctx context.Context, target string, port
 			if resp != nil && resp.StatusCode == http.StatusForbidden {
 				return nil, &intranet.IntranetError{Code: intranet.ErrCodeIntranetDisabled, Message: "peer web service access is disabled on this device"}
 			}
+			if resp == nil {
+				return nil, &intranet.IntranetError{Code: intranet.ErrCodePeerOffline, Message: fmt.Sprintf("device %q is offline or unreachable", hostID)}
+			}
 			return nil, &intranet.IntranetError{Code: intranet.ErrCodePortUnreachable, Message: err.Error()}
 		}
 		return newWSNetConn(ctx, wsConn, cleanup, fmt.Sprintf("host:%s:%d", hostID, port)), nil
