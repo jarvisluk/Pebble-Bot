@@ -41,11 +41,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.R
 import ai.pebble.android.data.BotTask
@@ -589,40 +593,37 @@ fun ActionCardView(
     if (card.kind == "secret_receipt" && card.code == "vault_auto_reused") {
         val itemName = card.resultSummary?.trim()?.takeIf { it.isNotEmpty() } ?: card.title.trim()
         val receiptText = store.t("secretReceiptVaultAuto", mapOf("name" to itemName))
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = CompactReceiptShape,
-            modifier = modifier.then(if (inSidebar) Modifier.fillMaxWidth() else Modifier.widthIn(max = 400.dp)),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    painter = painterResource(PebbleIcons.VpnKey),
-                    contentDescription = null,
-                    tint = p.mute,
-                    modifier = Modifier.size(scaledIconDp(14.dp)),
-                )
-                Text(
-                    text = receiptText,
-                    color = p.text2,
-                    fontSize = PebbleFont.caption,
-                    lineHeight = PebbleFont.caption * 1.4f,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
+        val l1Text = remember(receiptText, taskOrigin, p.text2, p.mute) {
+            buildAnnotatedString {
+                withStyle(SpanStyle(color = p.text2, fontWeight = FontWeight.Medium)) {
+                    append(receiptText)
+                }
                 if (taskOrigin != null) {
-                    Text(
-                        text = taskOrigin,
-                        color = p.mute,
-                        fontSize = PebbleFont.caption,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    withStyle(SpanStyle(color = p.mute)) {
+                        append(" \u00b7 ")
+                        append(taskOrigin)
+                    }
                 }
             }
+        }
+        L1LightRow(
+            testTag = "chat.card.l1",
+            modifier = modifier,
+        ) {
+            Icon(
+                painter = painterResource(PebbleIcons.VpnKey),
+                contentDescription = null,
+                tint = p.mute,
+                modifier = Modifier.size(scaledIconDp(14.dp)),
+            )
+            Text(
+                text = l1Text,
+                fontSize = PebbleFont.caption,
+                lineHeight = PebbleFont.caption * 1.4f,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
         }
         return
     }
@@ -636,44 +637,49 @@ fun ActionCardView(
             "timed_out" -> "secretReceiptTimedOut"
             else -> "secretReceiptCancelled"
         }
-        Surface(
-            color = cardBg,
-            shape = CardShape,
-            modifier = modifier.then(if (inSidebar) Modifier.fillMaxWidth() else Modifier.widthIn(max = 400.dp)),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (saved) p.sageInk else p.mute))
-                Text(
-                    text = card.title,
-                    color = p.text,
-                    fontSize = PebbleFont.secondary,
-                    fontWeight = FontWeight.Medium,
-                    lineHeight = PebbleFont.secondary * 1.4f,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
+        val statusText = store.t(receiptKey)
+        val l1Text = remember(card.title, explicitBadge, p.text2, p.mute) {
+            buildAnnotatedString {
+                withStyle(SpanStyle(color = p.text2, fontWeight = FontWeight.Medium)) {
+                    append(card.title)
+                }
                 if (explicitBadge != null) {
-                    Surface(color = p.s1, shape = CircleShape) {
-                        Text(
-                            text = explicitBadge,
-                            color = p.text2,
-                            fontSize = PebbleFont.caption,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
-                        )
+                    withStyle(SpanStyle(color = p.mute)) {
+                        append(" \u00b7 ")
+                        append(explicitBadge)
                     }
                 }
-                Text(
-                    text = store.t(receiptKey),
-                    color = if (saved) p.sageInk else p.mute,
-                    fontSize = PebbleFont.caption,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(start = 4.dp),
-                )
             }
+        }
+        L1LightRow(
+            testTag = "chat.card.l1",
+            modifier = modifier,
+        ) {
+            if (saved) {
+                Icon(
+                    painter = painterResource(PebbleIcons.Check),
+                    contentDescription = null,
+                    tint = p.sageInk,
+                    modifier = Modifier.size(scaledIconDp(14.dp)),
+                )
+            } else {
+                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(p.mute))
+            }
+            Text(
+                text = l1Text,
+                fontSize = PebbleFont.caption,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = statusText,
+                color = if (saved) p.sageInk else p.mute,
+                fontSize = PebbleFont.caption,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
         return
     }
@@ -687,15 +693,7 @@ fun ActionCardView(
             taskLifecycleTerminal != null -> taskLifecycleTerminal.tone == TaskCardTerminalTone.POSITIVE
             else -> card.status == "confirmed"
         }
-        val statusDotColor = when {
-            taskLifecycleTerminal != null -> when (taskLifecycleTerminal.tone) {
-                TaskCardTerminalTone.POSITIVE -> p.sageInk
-                TaskCardTerminalTone.DANGER -> p.danger
-                TaskCardTerminalTone.NEUTRAL -> p.mute
-            }
-            isPositive -> p.sageInk
-            else -> p.mute
-        }
+        val isDanger = taskLifecycleTerminal?.tone == TaskCardTerminalTone.DANGER
         val statusTextColor = when {
             taskLifecycleTerminal != null -> when (taskLifecycleTerminal.tone) {
                 TaskCardTerminalTone.POSITIVE -> p.sageInk
@@ -726,71 +724,73 @@ fun ActionCardView(
             }
             else -> ""
         }
-        Surface(
-            color = cardBg,
-            shape = CardShape,
-            modifier = modifier.then(if (inSidebar) Modifier.fillMaxWidth() else Modifier.widthIn(max = 400.dp)),
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                if (isVaultSaveProposal && eyebrowText != null) {
-                    Text(
-                        text = eyebrowText,
-                        color = p.mute,
-                        fontSize = PebbleFont.caption,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                } else if (taskTerminalAttribution != null) {
-                    Text(
-                        text = taskTerminalAttribution,
-                        color = p.text2,
-                        fontSize = PebbleFont.caption,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+        val metaSuffix = listOfNotNull(
+            if (isVaultSaveProposal) eyebrowText else taskTerminalAttribution,
+            if (isTakeoverProgress) takeoverDeviceName.takeIf { it.isNotEmpty() } else null,
+        ).joinToString(" \u00b7 ")
+        val l1Headline = remember(displayTitle, metaSuffix, p.text2, p.mute) {
+            buildAnnotatedString {
+                withStyle(SpanStyle(color = p.text2, fontWeight = FontWeight.Medium)) {
+                    append(displayTitle)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(statusDotColor))
-                    Text(
-                        text = displayTitle,
-                        color = p.text,
-                        fontSize = PebbleFont.secondary,
-                        fontWeight = FontWeight.Medium,
-                        lineHeight = PebbleFont.secondary * 1.4f,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (isTakeoverProgress && takeoverDeviceName.isNotEmpty()) {
-                        Text(
-                            text = takeoverDeviceName,
-                            color = p.mute,
-                            fontSize = PebbleFont.caption,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                if (metaSuffix.isNotEmpty()) {
+                    withStyle(SpanStyle(color = p.mute)) {
+                        append(" \u00b7 ")
+                        append(metaSuffix)
                     }
-                    Text(
-                        text = statusText,
-                        color = statusTextColor,
-                        fontSize = PebbleFont.caption,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(start = 4.dp),
-                    )
                 }
-                if (detail.isNotEmpty()) {
-                    Text(
-                        text = detail,
-                        color = p.text2,
-                        fontSize = PebbleFont.caption,
-                        lineHeight = PebbleFont.caption * 1.4f,
-                        maxLines = if (taskLifecycleTerminal != null) 2 else Int.MAX_VALUE,
-                        overflow = if (taskLifecycleTerminal != null) TextOverflow.Ellipsis else TextOverflow.Clip,
-                        modifier = Modifier.padding(start = 14.dp),
+            }
+        }
+        Box(modifier = modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("chat.card.l1"),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+            L1LightRow {
+                when {
+                    isPositive -> Icon(
+                        painter = painterResource(PebbleIcons.Check),
+                        contentDescription = null,
+                        tint = p.sageInk,
+                        modifier = Modifier.size(scaledIconDp(14.dp)),
                     )
+                    isDanger -> Icon(
+                        painter = painterResource(PebbleIcons.Warning),
+                        contentDescription = null,
+                        tint = p.danger,
+                        modifier = Modifier.size(scaledIconDp(14.dp)),
+                    )
+                    else -> Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(p.mute))
                 }
+                Text(
+                    text = l1Headline,
+                    fontSize = PebbleFont.caption,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = statusText,
+                    color = statusTextColor,
+                    fontSize = PebbleFont.caption,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            if (detail.isNotEmpty()) {
+                Text(
+                    text = detail,
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                    lineHeight = PebbleFont.caption * 1.4f,
+                    maxLines = if (taskLifecycleTerminal != null) 2 else Int.MAX_VALUE,
+                    overflow = if (taskLifecycleTerminal != null) TextOverflow.Ellipsis else TextOverflow.Clip,
+                    modifier = Modifier.padding(start = 25.dp, end = 4.dp),
+                )
+            }
             }
         }
         return
@@ -812,40 +812,18 @@ fun ActionCardView(
     val pal = p.bot(botId, botIdx, botObj?.color)
     val effectiveError = localError.ifEmpty { if (!hasItems && card.status == "failed") card.errorText.orEmpty() else "" }
 
-    Surface(
-        color = cardBg,
-        shape = CardShape,
-        modifier = modifier
-            .then(if (inSidebar) Modifier.fillMaxWidth() else Modifier.widthIn(max = 420.dp).fillMaxWidth())
-            .then(if (isWarnCard) Modifier.border(1.dp, p.busy.copy(alpha = 0.5f), CardShape) else Modifier),
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Box(modifier = modifier) {
+        L4DecisionCardShell(
+            warn = isWarnCard,
+            modifier = Modifier.testTag("chat.card.l4"),
+        ) {
+        Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             eyebrowText?.let { eyebrow ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (isTakeoverProgress) {
-                        Icon(
-                            painter = painterResource(PebbleIcons.PanTool),
-                            contentDescription = null,
-                            tint = p.busyInk,
-                            modifier = Modifier.size(scaledIconDp(14.dp)),
-                        )
-                    } else if (isVaultSaveProposal) {
-                        Icon(
-                            painter = painterResource(PebbleIcons.VpnKey),
-                            contentDescription = null,
-                            tint = if (isWarnCard) p.busyInk else p.mute,
-                            modifier = Modifier.size(scaledIconDp(14.dp)),
-                        )
-                    }
-                    Text(
-                        text = eyebrow,
-                        color = if (isWarnCard) p.busyInk else p.mute,
-                        fontSize = PebbleFont.caption,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                L4EyebrowRow(
+                    dotColor = if (isWarnCard) p.busy else p.mute,
+                    text = eyebrow,
+                    textColor = if (isWarnCard) p.busyInk else p.mute,
+                )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1336,6 +1314,7 @@ fun ActionCardView(
                     }
                 }
             }
+        }
         }
     }
 }
