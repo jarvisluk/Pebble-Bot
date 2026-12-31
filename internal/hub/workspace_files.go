@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -69,6 +70,7 @@ type StageOpenPayload struct {
 	Closable    *bool          `json:"closable,omitempty"`
 	AutoOpen    bool           `json:"autoOpen,omitempty"`
 	Silent      bool           `json:"silent,omitempty"`
+	Pin         bool           `json:"pin,omitempty"`
 	CreatedAt   string         `json:"createdAt,omitempty"`
 	Payload     map[string]any `json:"payload,omitempty"`
 }
@@ -429,6 +431,8 @@ func detectWorkspaceMIMEByExt(ext string) (string, bool) {
 		return "text/x-diff; charset=utf-8", true
 	case ".pdf":
 		return "application/pdf", true
+	case ".xlsx":
+		return xlsxMIMEType, true
 	case ".png":
 		return "image/png", true
 	case ".jpg", ".jpeg":
@@ -767,6 +771,27 @@ func (h *Hub) ReadWorkspaceFile(botID, relPath string, maxBytes int) (*Workspace
 		Size:    info.Size(),
 		ModTime: info.ModTime().UTC().Format(time.RFC3339),
 	}
+	// Fast path: .xlsx spreadsheet preview (parse bounded workbook directly from ZIP).
+	if isXlsxExt(ext) {
+		res.MimeType = xlsxMIMEType
+		if info.Size() <= maxXlsxFileBytes {
+			maxRows := defaultXlsxMaxRows
+			if maxBytes > defaultWorkspaceFileMaxBytes {
+				maxRows = fullXlsxMaxRows
+			}
+			if wb, xerr := ParseXlsxFile(absPath, maxRows, maxXlsxCols); xerr == nil {
+				if encoded, merr := json.Marshal(wb); merr == nil {
+					res.Kind = "xlsx"
+					res.Content = string(encoded)
+					res.Truncated = wb.Truncated
+					return res, nil
+				}
+			}
+		}
+		res.Kind = "binary"
+		res.Truncated = false
+		return res, nil
+	}
 	// Fast path: skip reading file bytes for known image/pdf/audio/video extensions.
 	if extMIME, ok := detectWorkspaceMIMEByExt(ext); ok {
 		if mediaKind := classifyBinaryMediaKind(mimeBaseType(extMIME), ext); mediaKind != "" {
@@ -894,6 +919,9 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 		}
 		if out.Subtitle == "" {
 			out.Subtitle = cleanRel
+		}
+		if req.Pin && kind == "file" {
+			_, _ = h.PinArtifact(botID, cleanRel, out.Title, "bot")
 		}
 	} else if kind == "desktop" {
 		if resolved, err := h.ResolveBotDesktopTarget(botID, out.Target); err == nil && strings.TrimSpace(resolved) != "" {

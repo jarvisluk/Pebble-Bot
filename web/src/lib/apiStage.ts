@@ -3,6 +3,7 @@ import type {
   BotTask,
   BotTaskEvent,
   HandbackTerminalResponse,
+  PinnedArtifact,
   Ripple,
   RipplePost,
   TaskDiffResult,
@@ -19,6 +20,37 @@ export async function fetchWorkspaceFileContent(botId: string, path: string, max
 export async function requestWorkspaceFileTicket(botId: string, path: string): Promise<{ ticket: string; path: string; expiresIn: number; }> { return api<{ ticket: string; path: string; expiresIn: number; }>(`/api/bots/${encodeURIComponent(botId)}/files/ticket`, { method: 'POST', body: { path } }); }
 
 export function workspaceFileRawURL(botId: string, path: string, ticket: string, download = false): string { const qs = new URLSearchParams({ path, ticket }); if (download) qs.set('download', '1'); return `/api/bots/${encodeURIComponent(botId)}/files/raw?${qs.toString()}`; }
+
+export async function fetchMediaPreview(mediaUrl: string, name?: string, full = false): Promise<WorkspaceFileContent> {
+  const cleanBase = mediaUrl.trim().split('?')[0].replace(/\/+$/, '');
+  const qs = new URLSearchParams();
+  if (name) qs.set('name', name);
+  if (full) qs.set('full', '1');
+  const q = qs.toString();
+  return api<WorkspaceFileContent>(`${cleanBase}/preview${q ? `?${q}` : ''}`);
+}
+
+export async function fetchPinnedArtifacts(botId: string): Promise<PinnedArtifact[]> {
+  const data = await api<{ artifacts?: PinnedArtifact[] }>(`/api/bots/${encodeURIComponent(botId)}/pinned-artifacts`);
+  return data.artifacts || [];
+}
+
+export async function pinWorkspaceArtifact(
+  botId: string,
+  req: { path?: string; mediaId?: string; filename?: string; title?: string }
+): Promise<PinnedArtifact> {
+  return api<PinnedArtifact>(`/api/bots/${encodeURIComponent(botId)}/pinned-artifacts`, {
+    method: 'POST',
+    body: req,
+  });
+}
+
+export async function unpinWorkspaceArtifact(botId: string, path: string): Promise<void> {
+  await api(`/api/bots/${encodeURIComponent(botId)}/pinned-artifacts/unpin`, {
+    method: 'POST',
+    body: { path },
+  });
+}
 
 export async function fetchTask(taskId: string): Promise<BotTask> { return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}`); }
 

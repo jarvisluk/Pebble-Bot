@@ -309,3 +309,20 @@
 .ctx-receipts-block-detail { font-size: var(--fs-xs); }
 .ctx-receipts-block-list { margin: 2px 0 0 18px; padding: 0; }
 .ctx-receipts-expanded { margin: 4px 0 0; padding: 8px; font-size: var(--fs-xs); white-space: pre-wrap; word-break: break-word; background: var(--s1); border-radius: var(--r-row); max-height: 220px; overflow-y: auto; }
+.p-art-count { font-family: var(--mono); font-size: var(--fs-xs); color: var(--mute); font-variant-numeric: tabular-nums; }
+.p-art-row { display: flex; align-items: center; gap: 4px; border-radius: var(--r-row); background: var(--s1); padding: 4px 4px 4px 6px; min-width: 0; transition: background var(--dur-fast); }
+.p-art-row:hover { background: var(--s2); }
+.p-art-row.is-missing { opacity: 0.7; }
+.p-art-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; padding: 4px 4px; text-align: left; background: transparent; border: 0; border-radius: 8px; cursor: pointer; color: var(--text); }
+.p-art-main:disabled { cursor: default; }
+.p-art-main:focus-visible, .p-art-unpin:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.p-art-ico { width: 28px; height: 28px; border-radius: 8px; background: var(--card); color: var(--text-2); display: grid; place-items: center; flex: none; }
+.p-art-ico svg { width: 15px; height: 15px; }
+.p-art-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.p-art-title { font-size: var(--fs-sm); font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-art-sub { font-size: var(--fs-xs); color: var(--mute); display: flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-art-missing-txt { color: var(--danger); }
+.p-art-unpin { width: 28px; height: 28px; min-width: 28px; min-height: 28px; border-radius: 8px; flex: none; color: var(--mute); }
+.p-art-unpin:hover:not(:disabled) { color: var(--text); background: var(--card); }
+.p-art-unpin svg { width: 14px; height: 14px; }
+@media (max-width: 820px), (pointer: coarse) { .p-art-main { min-height: 44px; } .p-art-unpin { min-width: 44px; min-height: 44px; } }

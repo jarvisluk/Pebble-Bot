@@ -671,6 +671,29 @@ struct APIClient {
         if let maxBytes, maxBytes > 0 { qs += "&maxBytes=\(maxBytes)" }
         return try await call("/api/bots/\(enc(botId))/files/content?\(qs)")
     }
+    func readMediaPreview(mediaURL: String, name: String? = nil, full: Bool = false) async throws -> WorkspaceFileContent {
+        let cleanBase = mediaURL.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "?", maxSplits: 1).first.map(String.init) ?? mediaURL
+        var comps: [String] = []
+        if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { comps.append("name=\(enc(name))") }
+        if full { comps.append("full=1") }
+        let qs = comps.isEmpty ? "" : "?" + comps.joined(separator: "&")
+        return try await call("\(cleanBase)/preview\(qs)")
+    }
+    func listPinnedArtifacts(botId: String) async throws -> [PinnedArtifact] {
+        let resp: PinnedArtifactsResp = try await call("/api/bots/\(enc(botId))/pinned-artifacts")
+        return resp.artifacts
+    }
+    func pinArtifact(botId: String, path: String? = nil, mediaId: String? = nil, filename: String? = nil, title: String? = nil) async throws -> PinnedArtifact {
+        var body: [String: Any] = ["pinnedBy": "user"]
+        if let path = path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty { body["path"] = path }
+        if let mediaId = mediaId?.trimmingCharacters(in: .whitespacesAndNewlines), !mediaId.isEmpty { body["mediaId"] = mediaId }
+        if let filename = filename?.trimmingCharacters(in: .whitespacesAndNewlines), !filename.isEmpty { body["filename"] = filename }
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { body["title"] = title }
+        return try await call("/api/bots/\(enc(botId))/pinned-artifacts", method: "POST", body: body)
+    }
+    func unpinArtifact(botId: String, path: String) async throws {
+        let _: OkResp = try await call("/api/bots/\(enc(botId))/pinned-artifacts/unpin", method: "POST", body: ["path": path])
+    }
     func issueWorkspaceFileTicket(botId: String, path: String) async throws -> WorkspaceFileTicketResp { return try await call("/api/bots/\(enc(botId))/files/ticket", method: "POST", body: ["path": path]) }
     func workspaceFileRawURL(botId: String, path: String, ticket: String, download: Bool = false) -> URL? { var qs = "path=\(enc(path))&ticket=\(enc(ticket))"; if download { qs += "&download=1" }; return URL(string: "\(base)/api/bots/\(enc(botId))/files/raw?\(qs)") }
     func downloadWorkspaceFileToTemp(botId: String, path: String, fileName: String) async throws -> URL {

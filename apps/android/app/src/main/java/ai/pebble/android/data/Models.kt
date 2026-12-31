@@ -124,7 +124,7 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Immutable @Serializable data class LiveTurnSegment(val seq: Long = 0L, val kind: String = "prose", val text: String = "", val createdAt: Long = 0L, val order: Long = 0L)
 @Immutable @Serializable data class LiveTurnPlan(val done: Int = 0, val total: Int = 0, val current: String? = null)
 @Immutable @Serializable data class LiveTurn(val turnId: String = "", val sessionId: String? = null, val turn: Int? = null, val startedAt: Long = 0L, val afterMessageId: String? = null, val steps: List<LiveTurnStep>? = null, val tools: List<String>? = null, val toolCount: Int = 0, val lastTool: String? = null, val text: String? = null, val segmentSeq: Long = 0L, val interimKind: String? = null, val interimText: String? = null, val segments: List<LiveTurnSegment>? = null, val plan: LiveTurnPlan? = null, val interimOrder: Long = 0L)
-@Immutable @Serializable data class MessageMedia(val id: String, val kind: String? = null, val url: String, val mimeType: String? = null, val name: String? = null, val alt: String? = null, val size: Long? = null) {
+@Immutable @Serializable data class MessageMedia(val id: String, val kind: String? = null, val url: String, val mimeType: String? = null, val name: String? = null, val alt: String? = null, val size: Long? = null, val workspacePath: String? = null) {
     companion object {
         internal val PREVIEWABLE_IMAGE_EXTENSIONS: Set<String> = setOf(
             "png", "jpg", "jpeg", "gif", "webp", "bmp", "avif", "heic", "heif", "ico",
@@ -164,9 +164,20 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
                 lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".xhtml")
             }
         }
+    val isXlsxAttachment: Boolean
+        get() {
+            if (isImage) return false
+            val cleanId = id.trim()
+            val cleanUrl = url.trim()
+            if (cleanId.isEmpty() || cleanId.startsWith("pending_") || !cleanUrl.startsWith("/api/media/")) return false
+            val mimeBase = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            if (mimeBase == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" || mimeBase == "application/vnd.ms-excel.sheet.macroenabled.12") return true
+            val candidates = listOf(name.orEmpty(), cleanUrl.substringBefore('?'), cleanId)
+            return candidates.any { raw -> raw.trim().lowercase().endsWith(".xlsx") }
+        }
     val isPreviewableTextAttachment: Boolean
         get() {
-            if (isImage || isHtmlAttachment) return false
+            if (isImage || isHtmlAttachment || isXlsxAttachment) return false
             val cleanId = id.trim()
             val cleanUrl = url.trim()
             if (cleanId.isEmpty() || cleanId.startsWith("pending_") || !cleanUrl.startsWith("/api/media/")) return false
@@ -861,6 +872,25 @@ enum class StageKind(val raw: String) {
 @Immutable @Serializable data class WorkspaceFileEntry(val name: String, val path: String, val isDir: Boolean = false, val isShared: Boolean? = null, val size: Long = 0L, val modTime: String? = null, val mimeType: String? = null) { val id: String get() = path }
 @Serializable data class WorkspaceListResult(val botId: String = "", val path: String = "", val parent: String? = null, val root: String? = null, val truncated: Boolean? = null, val entries: List<WorkspaceFileEntry> = emptyList())
 @Serializable data class WorkspaceFileContent(val botId: String = "", val path: String = "", val name: String = "", val size: Long = 0L, val modTime: String? = null, val mimeType: String = "application/octet-stream", val kind: String = "binary", val language: String = "", val content: String? = null, val truncated: Boolean? = null)
+@Immutable @Serializable data class XlsxSheet(val name: String = "", val rows: List<List<String>> = emptyList(), val totalRows: Int = 0, val totalCols: Int = 0, val truncated: Boolean = false)
+@Immutable @Serializable data class XlsxWorkbook(val sheets: List<XlsxSheet> = emptyList(), val sheetCount: Int = 0, val truncated: Boolean = false)
+@Immutable @Serializable data class PinnedArtifact(
+    val botId: String = "",
+    val path: String = "",
+    val title: String? = null,
+    val mimeType: String? = null,
+    val pinnedBy: String? = null,
+    val pinnedAt: String? = null,
+    val updatedAt: String = "",
+    val deleted: Boolean = false,
+    val originHost: String? = null,
+    val fileModTime: String? = null,
+    val fileSize: Long = 0L,
+    val missing: Boolean = false,
+) {
+    val displayTitle: String get() = title?.trim()?.takeIf { it.isNotEmpty() } ?: path.substringAfterLast('/').ifEmpty { path }
+}
+@Serializable data class PinnedArtifactsResp(val botId: String = "", val artifacts: List<PinnedArtifact> = emptyList())
 @Serializable data class WorkspaceFileTicketResp(val ticket: String = "", val expiresIn: Int? = null)
 @Serializable data class StageOpenEvent(val id: String? = null, val kind: String = "files", val title: String? = null, val subtitle: String? = null, val botId: String? = null, val path: String? = null, val url: String? = null, val resourceUri: String? = null, val target: String? = null, val taskId: String? = null, val rippleId: String? = null, val closable: Boolean? = null, val autoOpen: Boolean? = null, val createdAt: String? = null)
 @Immutable data class PendingChatInsert(val seq: Int, val text: String, val botId: String? = null)

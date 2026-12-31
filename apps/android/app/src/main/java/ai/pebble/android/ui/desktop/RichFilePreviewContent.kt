@@ -1,7 +1,9 @@
 package ai.pebble.android.ui.desktop
 
+import ai.pebble.android.data.HubJson
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.WorkspaceFileContent
+import ai.pebble.android.data.XlsxWorkbook
 import ai.pebble.android.ui.chat.MarkdownText
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
@@ -61,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -134,6 +137,7 @@ internal fun effectivePreviewKind(preview: WorkspaceFileContent): String {
         ext == "svg" || "image/svg" in mt -> "svg"
         ext in HTML_EXTS || "text/html" in mt -> "html"
         ext in CSV_EXTS || "text/csv" in mt || "tab-separated-values" in mt -> "csv"
+        ext == "xlsx" || "spreadsheetml" in mt -> "xlsx"
         ext in DIFF_EXTS || "text/x-diff" in mt || "text/x-patch" in mt -> "diff"
         ext in MD_EXTS || "text/markdown" in mt -> "markdown"
         ext == "pdf" || mt == "application/pdf" -> "pdf"
@@ -253,6 +257,21 @@ internal fun RichFilePreviewContent(
             withContext(Dispatchers.Default) { tryPrettyJson(rawContent) }
         } else null
     }
+    var xlsxWorkbook by remember(rawContent, kind) { mutableStateOf<XlsxWorkbook?>(null) }
+    var xlsxLoaded by remember(rawContent, kind) { mutableStateOf(kind != "xlsx") }
+    var xlsxSheetIdx by remember(preview.path, rawContent) { mutableIntStateOf(0) }
+    LaunchedEffect(rawContent, kind) {
+        if (kind == "xlsx") {
+            xlsxLoaded = false
+            xlsxWorkbook = withContext(Dispatchers.Default) {
+                runCatching { HubJson.decodeFromString(XlsxWorkbook.serializer(), rawContent) }.getOrNull()
+            }
+            xlsxLoaded = true
+        } else {
+            xlsxWorkbook = null
+            xlsxLoaded = true
+        }
+    }
 
     val displaySource = if (isJson && prettyJson && formattedJson != null) formattedJson!! else rawContent
     val showingSourceText = (kind == "code" || kind == "text" || kind == "diff") || (hasModeToggle && showSource)
@@ -272,9 +291,17 @@ internal fun RichFilePreviewContent(
 
     Column(modifier = modifier.fillMaxSize()) {
         if (preview.truncated == true) {
+            val activeSheet = xlsxWorkbook?.sheets?.takeIf { it.isNotEmpty() }?.let { sheets ->
+                sheets[xlsxSheetIdx.coerceIn(0, sheets.lastIndex)]
+            }
+            val shownRows = activeSheet?.rows?.size ?: 0
+            val shownCols = activeSheet?.rows?.maxOfOrNull { it.size } ?: activeSheet?.totalCols ?: 0
             TruncatedFileBanner(
                 store = store,
+                kind = kind,
                 content = preview.content,
+                xlsxShownRows = shownRows,
+                xlsxShownCols = shownCols,
                 onLoadFullFile = onLoadFullFile,
                 loadingFullFile = loadingFullFile,
             )
@@ -344,6 +371,13 @@ internal fun RichFilePreviewContent(
                     content = rawContent,
                     delimiter = if (fileKey.lowercase().endsWith(".tsv")) '\t' else ',',
                 )
+                kind == "xlsx" -> XlsxWorkbookPreview(
+                    store = store,
+                    workbook = xlsxWorkbook,
+                    loaded = xlsxLoaded,
+                    activeSheetIdx = xlsxSheetIdx,
+                    onSelectSheet = { xlsxSheetIdx = it },
+                )
                 kind == "diff" -> VirtualizedLinePreview(
                     lines = lines,
                     lang = "diff",
@@ -376,12 +410,20 @@ internal fun RichFilePreviewContent(
 @Composable
 private fun TruncatedFileBanner(
     store: PebbleStore,
+    kind: String,
     content: String?,
+    xlsxShownRows: Int = 0,
+    xlsxShownCols: Int = 0,
     onLoadFullFile: (() -> Unit)?,
     loadingFullFile: Boolean,
 ) {
     val p = LocalPalette.current
     val sizeStr = remember(content) { formatByteSize(utf8ByteLength(content)) }
+    val hintText = if (kind == "xlsx") {
+        store.t("xlsxTruncatedHint", mapOf("rows" to xlsxShownRows, "cols" to xlsxShownCols))
+    } else {
+        store.t("fileTruncatedHint", mapOf("size" to sizeStr))
+    }
     Surface(
         color = p.s1,
         shape = RoundedCornerShape(10.dp),
@@ -393,7 +435,7 @@ private fun TruncatedFileBanner(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = store.t("fileTruncatedHint", mapOf("size" to sizeStr)),
+                text = hintText,
                 color = p.text2,
                 fontSize = PebbleFont.secondary,
                 modifier = Modifier.weight(1f),
@@ -851,6 +893,110 @@ private fun CsvTablePreview(content: String, delimiter: Char) {
                             .widthIn(min = 96.dp, max = 260.dp)
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun XlsxWorkbookPreview(
+    store: PebbleStore,
+    workbook: XlsxWorkbook?,
+    loaded: Boolean,
+    activeSheetIdx: Int,
+    onSelectSheet: (Int) -> Unit,
+) {
+    val p = LocalPalette.current
+    if (!loaded) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = p.accent, modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+        }
+        return
+    }
+    val wb = workbook
+    if (wb == null || wb.sheets.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text(text = store.t("xlsxEmptySheet"), color = p.text2, fontSize = PebbleFont.secondary)
+        }
+        return
+    }
+    val sheetIdx = activeSheetIdx.coerceIn(0, wb.sheets.lastIndex)
+    val sheet = wb.sheets[sheetIdx]
+    val colCount = remember(sheet) {
+        val maxRowLen = sheet.rows.maxOfOrNull { it.size } ?: 0
+        maxOf(sheet.totalCols, maxRowLen)
+    }
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (wb.sheets.size > 1) {
+                wb.sheets.forEachIndexed { idx, sh ->
+                    FilterChip(
+                        selected = idx == sheetIdx,
+                        onClick = { onSelectSheet(idx) },
+                        label = { Text(sh.name.ifBlank { "Sheet ${idx + 1}" }, fontSize = PebbleFont.caption, maxLines = 1) },
+                    )
+                }
+            } else {
+                Text(
+                    text = sheet.name.ifBlank { store.t("previewSpreadsheet") },
+                    color = p.text,
+                    fontSize = PebbleFont.secondary,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+            Text(
+                text = "${sheet.totalRows} × $colCount",
+                color = p.mute,
+                fontSize = PebbleFont.caption,
+                fontFamily = MonoFont,
+                modifier = Modifier.padding(start = 6.dp),
+            )
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = p.s2)
+        if (sheet.rows.isEmpty() || colCount == 0) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text(text = store.t("xlsxEmptySheet"), color = p.text2, fontSize = PebbleFont.secondary)
+            }
+        } else {
+            key(sheetIdx) {
+                val hScroll = rememberScrollState()
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth().horizontalScroll(hScroll),
+                    contentPadding = PaddingValues(12.dp),
+                ) {
+                    items(count = sheet.rows.size, key = { it }, contentType = { "xlsx_row" }) { rIdx ->
+                        val r = sheet.rows[rIdx]
+                        val isHeader = rIdx == 0
+                        Row(
+                            modifier = Modifier
+                                .background(if (isHeader) p.s1 else if (rIdx % 2 == 0) p.card else Color.Transparent)
+                                .border(0.5.dp, p.s2),
+                        ) {
+                            for (cIdx in 0 until colCount) {
+                                Text(
+                                    text = r.getOrNull(cIdx).orEmpty(),
+                                    color = p.text,
+                                    fontSize = PebbleFont.secondary,
+                                    fontWeight = if (isHeader) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontFamily = MonoFont,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .widthIn(min = 96.dp, max = 260.dp)
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

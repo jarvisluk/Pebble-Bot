@@ -132,6 +132,8 @@ interface ChatMessageListProps {
   onCloseRipple?: (rippleId: string) => void | Promise<void>;
   onPreviewImage: (media: import('../../types').MessageMedia) => void;
   onPreviewTextAttachment?: (media: import('../../types').MessageMedia) => void;
+  pinnedPaths?: ReadonlySet<string>;
+  onTogglePinAttachment?: (file: import('../../types').MessageMedia, isPinned: boolean) => void;
   onReplyMessage?: (msg: ChatMessage, quote?: string) => void;
   onForwardMessage?: (msg: ChatMessage) => void;
   onRetryFailedMessage?: (msg: ChatMessage) => void;
@@ -274,6 +276,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onCloseRipple,
   onPreviewImage,
   onPreviewTextAttachment,
+  pinnedPaths,
+  onTogglePinAttachment,
   onReplyMessage,
   onForwardMessage,
   onRetryFailedMessage,
@@ -1600,6 +1604,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       onToggleReply={handleToggleReply}
                       onPreviewImage={onPreviewImage}
                       onPreviewTextAttachment={onPreviewTextAttachment}
+                      pinnedPaths={pinnedPaths}
+                      onTogglePinAttachment={onTogglePinAttachment}
                       onReplyMessage={onReplyMessage}
                       onForwardMessage={onForwardMessage}
                       onRetryFailedMessage={onRetryFailedMessage}

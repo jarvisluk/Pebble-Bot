@@ -115,8 +115,10 @@ enum SyntaxHighlighter {
             return "code"
         }
         let ext = (lower as NSString).pathExtension
+        if ext == "xlsx" { return "xlsx" }
         if let resolved = extensionToKind[ext] { return resolved }
         let mime = mimeType.lowercased()
+        if mime == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" || mime == "application/vnd.ms-excel.sheet.macroenabled.12" { return "xlsx" }
         if mime.hasPrefix("image/svg") { return "svg" }
         if mime.hasPrefix("image/") { return "image" }
         if mime == "text/html" { return "html" }

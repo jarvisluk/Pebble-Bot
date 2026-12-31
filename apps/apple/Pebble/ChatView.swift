@@ -156,11 +156,12 @@ struct ChatView: View {
                 }
                 guard hub.online, !Task.isCancelled else { return }
                 async let tasksFetch: [BotTask]? = try? await hub.fetchBotTasks(botId)
+                async let pinnedFetch: [PinnedArtifact]? = try? await hub.fetchPinnedArtifacts(botId)
                 async let ripplesFetch: [Ripple]? = try? await hub.fetchBotRipples(botId)
                 async let wakeupsFetch: [DeferredWakeup]? = try? await hub.fetchWakeups(targetKind: "bot", targetId: botId)
                 async let cmdsFetch: [SlashCommandItem]? = try? await hub.fetchCommands(botId)
                 if hub.supports("stage.terminal") { Task { await hub.refreshTerminalTargets() } }
-                _ = await (tasksFetch, ripplesFetch, wakeupsFetch)
+                _ = await (tasksFetch, pinnedFetch, ripplesFetch, wakeupsFetch)
                 if let list = await cmdsFetch, !Task.isCancelled, commands != list { commands = list }
             }.hubDropAttachments(isTargeted: $chatDropTargeted) { urls in let seq = (pendingDrop?.seq ?? 0) + 1; pendingDrop = (seq, urls) }
             .overlay {

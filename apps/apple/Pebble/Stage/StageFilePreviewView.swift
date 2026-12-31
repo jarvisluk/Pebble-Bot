@@ -11,6 +11,14 @@ struct StageFilePreviewView: View {
     @State private var downloading = false; @State private var toastMsg = ""; @State private var actionFeedback = 0
     private var cleanMediaAttachmentURL: String { (mediaAttachmentURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isMediaAttachment: Bool { cleanMediaAttachmentURL.hasPrefix("/api/media/") }
+    private var isXlsxMediaAttachment: Bool {
+        let lowerTitle = displayTitle.lowercased()
+        let lowerPath = (cleanMediaAttachmentURL.split(separator: "?", maxSplits: 1).first.map(String.init) ?? cleanMediaAttachmentURL).lowercased()
+        return lowerTitle.hasSuffix(".xlsx") || lowerPath.hasSuffix(".xlsx")
+    }
+    private var isCurrentFilePinned: Bool {
+        !isMediaAttachment && !filePath.isEmpty && hub.isArtifactPinned(botId: botId, path: filePath)
+    }
     private var displayTitle: String {
         let mt = (mediaTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !mt.isEmpty { return mt }
@@ -42,6 +50,16 @@ struct StageFilePreviewView: View {
                                 .buttonStyle(.bordered).controlSize(platformControlSize).accessibilityLabel(hub.t("insertToChat")).help(hub.t("insertToChat"))
                             }
                             Menu {
+                                if !isMediaAttachment {
+                                    Button {
+                                        Task { await togglePinCurrentFile() }
+                                    } label: {
+                                        Label(
+                                            hub.t(isCurrentFilePinned ? "unpinArtifact" : "pinToWorkspace"),
+                                            systemImage: isCurrentFilePinned ? "pin.slash" : "pin"
+                                        )
+                                    }
+                                }
                                 Button {
                                     Task { await downloadAndPreview() }
                                 } label: { Label(hub.t("openQuickLook"), systemImage: "square.and.arrow.up") }.disabled(downloading)
@@ -56,6 +74,15 @@ struct StageFilePreviewView: View {
                         }
                     } else {
                         if !isMediaAttachment {
+                            Button {
+                                Task { await togglePinCurrentFile() }
+                            } label: {
+                                Image(systemName: isCurrentFilePinned ? "pin.fill" : "pin")
+                                    .font(AppFont.font(.body, weight: .semibold))
+                            }
+                            .buttonStyle(.bordered).controlSize(platformControlSize)
+                            .accessibilityLabel(hub.t(isCurrentFilePinned ? "unpinArtifact" : "pinToWorkspace"))
+                            .help(hub.t(isCurrentFilePinned ? "unpinArtifact" : "pinToWorkspace"))
                             Button {
                                 actionFeedback += 1
                                 onQuotePath(filePath)
@@ -139,12 +166,18 @@ struct StageFilePreviewView: View {
             mediaURL = nil
             pdfLocalURL = nil
             do {
-                let data = try await hub.fetchMediaData(cleanMediaAttachmentURL)
-                guard cur == seq, !Task.isCancelled else { return }
-                let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-                let name = displayTitle.isEmpty ? "preview.html" : displayTitle
-                let inferredKind = SyntaxHighlighter.inferPreviewKind(kind: "", path: name, name: name, mimeType: "text/html")
-                preview = WorkspaceFileContent(botId: botId, path: name, name: name, size: Int64(data.count), modTime: "", mimeType: inferredKind == "html" ? "text/html; charset=utf-8" : "text/plain; charset=utf-8", kind: inferredKind, language: nil, content: text, truncated: false)
+                if isXlsxMediaAttachment {
+                    let doc = try await hub.readMediaPreview(mediaURL: cleanMediaAttachmentURL, name: displayTitle, full: false)
+                    guard cur == seq, !Task.isCancelled else { return }
+                    preview = doc
+                } else {
+                    let data = try await hub.fetchMediaData(cleanMediaAttachmentURL)
+                    guard cur == seq, !Task.isCancelled else { return }
+                    let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+                    let name = displayTitle.isEmpty ? "preview.html" : displayTitle
+                    let inferredKind = SyntaxHighlighter.inferPreviewKind(kind: "", path: name, name: name, mimeType: "text/html")
+                    preview = WorkspaceFileContent(botId: botId, path: name, name: name, size: Int64(data.count), modTime: "", mimeType: inferredKind == "html" ? "text/html; charset=utf-8" : "text/plain; charset=utf-8", kind: inferredKind, language: nil, content: text, truncated: false)
+                }
             } catch is CancellationError {
                 return
             } catch let urlErr as URLError where urlErr.code == .cancelled {
@@ -206,17 +239,39 @@ struct StageFilePreviewView: View {
         if cur == seq, !Task.isCancelled { loading = false }
     }
     private func loadFullFile() async {
-        guard !botId.isEmpty, !filePath.isEmpty, !loadingFull else { return }
+        guard !loadingFull else { return }
         let cur = seq
         loadingFull = true
         defer { loadingFull = false }
         do {
+            if isMediaAttachment && isXlsxMediaAttachment {
+                let doc = try await hub.readMediaPreview(mediaURL: cleanMediaAttachmentURL, name: displayTitle, full: true)
+                guard cur == seq, !Task.isCancelled else { return }
+                preview = doc
+                return
+            }
+            guard !botId.isEmpty, !filePath.isEmpty else { return }
             let doc = try await hub.readWorkspaceFile(botId: botId, path: filePath, maxBytes: 4 * 1024 * 1024)
             guard cur == seq, !Task.isCancelled else { return }
             preview = doc
         } catch {
             guard cur == seq, !Task.isCancelled else { return }
             toastMsg = error.localizedDescription
+        }
+    }
+    private func togglePinCurrentFile() async {
+        guard !botId.isEmpty, !filePath.isEmpty else { return }
+        actionFeedback += 1
+        do {
+            if isCurrentFilePinned {
+                try await hub.unpinArtifact(botId: botId, path: filePath)
+                toastMsg = hub.t("artifactUnpinned")
+            } else {
+                _ = try await hub.pinArtifact(botId: botId, path: filePath, title: displayTitle)
+                toastMsg = hub.t("artifactPinned")
+            }
+        } catch {
+            toastMsg = errText(error, hub.t("opFailed"))
         }
     }
     private func downloadAndPreview() async {

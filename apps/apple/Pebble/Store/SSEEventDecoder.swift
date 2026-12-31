@@ -95,6 +95,7 @@ enum DecodedSSEEvent {
     case messageUpdated(botId: String, message: ChatMessage)
     case botStatus(BotStatus)
     case botRead(BotReadPayload)
+    case botPinnedArtifacts(PinnedArtifactsResp)
     case composerPrediction(ComposerPrediction)
     case liveUsage(SSELiveUsagePayload)
     case toolUse(SSEToolUsePayload)
@@ -1197,6 +1198,13 @@ enum SSEEventDecoder {
                 }
                 return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .botRead(env.payload))
             }
+        case "bot_pinned_artifacts":
+            return decodeFrame(PinnedArtifactsResp.self, from: rawData, using: decoder) { env in
+                guard !env.payload.botId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+                }
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .botPinnedArtifacts(env.payload))
+            }
         case "composer_prediction":
             return decodeFrame(ComposerPrediction.self, from: rawData, using: decoder) { env in
                 DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .composerPrediction(env.payload))
@@ -1408,7 +1416,7 @@ enum SSEEventDecoder {
 
     static func decode(event: String, rawData: Data, decoder: JSONDecoder) -> DecodedSSEFrame? {
         switch event {
-        case "message", "message_updated", "bot_status", "bot_read", "composer_prediction", "live_usage", "tool_use", "turn_chunk", "turn_plan", "turn_steered", "bot_created", "bot_deleted", "bot_trash_updated":
+        case "message", "message_updated", "bot_status", "bot_read", "bot_pinned_artifacts", "composer_prediction", "live_usage", "tool_use", "turn_chunk", "turn_plan", "turn_steered", "bot_created", "bot_deleted", "bot_trash_updated":
             return decodeMessageOrBot(event: event, rawData: rawData, decoder: decoder)
         case "nodes_changed", "mesh_join_request", "mesh_join_request_resolved", "mesh_invite_used", "projects_changed", "project_updated", "project_synced", "vault_updated", "desktop_target", "stage_open", "takeover", "questions", "secret_requests", "approvals":
             return decodeMeshAndWorkspace(event: event, rawData: rawData, decoder: decoder)

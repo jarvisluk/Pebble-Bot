@@ -187,6 +187,7 @@ func (h *Hub) SaveOutboundAttachment(botWorkspace string, att OutboundAttachment
 	zzIf(requireImage, func() { maxBytes, kindLabel = maxOutboundImageBytes, "image" })
 	var raw []byte
 	var name string
+	var workspaceRelPath string
 	if strings.TrimSpace(att.DataBase64) != "" {
 		b64 := strings.TrimSpace(att.DataBase64)
 		if idx := strings.Index(b64, ";base64,"); idx >= 0 {
@@ -224,6 +225,16 @@ func (h *Hub) SaveOutboundAttachment(botWorkspace string, att OutboundAttachment
 			return state.MessageMedia{}, fmt.Errorf("read %s %s: %w", kindLabel, p, err)
 		}
 		raw, name = b, filepath.Base(resolved)
+		if ws := strings.TrimSpace(botWorkspace); ws != "" {
+			wsReal := evalSymlinksOrClean(ws)
+			if isWithinRoot(wsReal, resolved) {
+				if rel, rerr := filepath.Rel(wsReal, resolved); rerr == nil && rel != "." {
+					if cleanRel, cerr := cleanWorkspaceRelPath(filepath.ToSlash(rel)); cerr == nil && cleanRel != "" {
+						workspaceRelPath = cleanRel
+					}
+				}
+			}
+		}
 	}
 	if len(raw) == 0 {
 		return state.MessageMedia{}, fmt.Errorf("%s is empty", kindLabel)
@@ -242,7 +253,8 @@ func (h *Hub) SaveOutboundAttachment(botWorkspace string, att OutboundAttachment
 	} else {
 		rawExt := strings.ToLower(filepath.Ext(name))
 		zzIf(isSafeFileExt(rawExt), func() { ext = rawExt })
-		zzIf(ext != "", func() { mimeType = explicitTextMIMEForExt(ext) })
+		zzIf(ext == ".xlsx", func() { mimeType = xlsxMIMEType })
+		zzIf(mimeType == "" && ext != "", func() { mimeType = explicitTextMIMEForExt(ext) })
 		zzIf(mimeType == "" && ext != "", func() { mimeType = mime.TypeByExtension(ext) })
 		zzIf(mimeType == "", func() { mimeType = http.DetectContentType(raw) })
 		mimeType = cmp.Or(mimeType, "application/octet-stream")
@@ -258,7 +270,7 @@ func (h *Hub) SaveOutboundAttachment(botWorkspace string, att OutboundAttachment
 	if err := os.WriteFile(dst, raw, 0o644); err != nil {
 		return state.MessageMedia{}, fmt.Errorf("write media file: %w", err)
 	}
-	return state.MessageMedia{ID: id, Kind: kindLabel, URL: "/api/media/" + id, MimeType: mimeType, Name: name, Alt: strings.TrimSpace(att.Alt), Size: int64(len(raw))}, nil
+	return state.MessageMedia{ID: id, Kind: kindLabel, URL: "/api/media/" + id, MimeType: mimeType, Name: name, Alt: strings.TrimSpace(att.Alt), Size: int64(len(raw)), WorkspacePath: workspaceRelPath}, nil
 }
 func (h *Hub) ResolveMediaFile(mediaID string) (string, string, error) {
 	id := strings.TrimSpace(mediaID)
@@ -283,7 +295,8 @@ func (h *Hub) ResolveMediaFile(mediaID string) (string, string, error) {
 		return "", "", os.ErrNotExist
 	}
 	ext, mimeType := strings.ToLower(filepath.Ext(id)), ""
-	zzIf(ext != "", func() { mimeType = explicitTextMIMEForExt(ext) })
+	zzIf(ext == ".xlsx", func() { mimeType = xlsxMIMEType })
+	zzIf(mimeType == "" && ext != "", func() { mimeType = explicitTextMIMEForExt(ext) })
 	zzIf(mimeType == "" && ext != "", func() { mimeType = mime.TypeByExtension(ext) })
 	if mimeType == "" {
 		if f, err := os.Open(p); err == nil {

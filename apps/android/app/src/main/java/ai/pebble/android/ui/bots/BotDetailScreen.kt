@@ -5,12 +5,12 @@ import androidx.compose.foundation.layout.Arrangement; import androidx.compose.f
 import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.ModalBottomSheet; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Switch; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.key; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import androidx.compose.ui.input.nestedscroll.nestedScroll; import ai.pebble.android.ui.theme.pebbleTopAppBarColors; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.asImageBitmap; import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.KeyboardType; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotUpdate; import ai.pebble.android.data.HubException; import ai.pebble.android.data.MemoryItem; import ai.pebble.android.data.MemoryList; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.RoutineItem; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.errText; import ai.pebble.android.data.resolveDefaultModel; import ai.pebble.android.ui.settings.localizedMemoryKind; import ai.pebble.android.ui.settings.settingsHarnessList; import ai.pebble.android.ui.chat.BotTasksBlock; import ai.pebble.android.ui.chat.ContextUsageDetailBlock; import ai.pebble.android.ui.chat.rememberContextThermal; import ai.pebble.android.ui.desktop.DesktopGridClient; import ai.pebble.android.ui.desktop.DesktopStreamHub
+import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.KeyboardType; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotUpdate; import ai.pebble.android.data.HubException; import ai.pebble.android.data.MemoryItem; import ai.pebble.android.data.MemoryList; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PinnedArtifact; import ai.pebble.android.data.RoutineItem; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.data.resolveDefaultModel; import ai.pebble.android.ui.settings.localizedMemoryKind; import ai.pebble.android.ui.settings.settingsHarnessList; import ai.pebble.android.ui.chat.BotTasksBlock; import ai.pebble.android.ui.chat.ContextUsageDetailBlock; import ai.pebble.android.ui.chat.rememberContextThermal; import ai.pebble.android.ui.desktop.DesktopGridClient; import ai.pebble.android.ui.desktop.DesktopStreamHub
 import ai.pebble.android.ui.theme.BotAppearancePicker; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmAlertDialog; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LocalIsLifecycleStarted; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.delay; import kotlinx.coroutines.isActive; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import java.util.Locale; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.role; import androidx.compose.ui.semantics.semantics; import ai.pebble.android.ui.theme.PebbleIcons
 @OptIn(ExperimentalMaterial3Api::class) @Composable
-fun BotDetailScreen(store: PebbleStore, botId: String, desktopStream: DesktopStreamHub = remember { DesktopStreamHub() }, showClose: Boolean = true, inSheet: Boolean = false, onClose: () -> Unit, onOpenBotInfo: () -> Unit = {}, onOpenDesktop: (String) -> Unit, onOpenAllScreens: (() -> Unit)? = null, onOpenTask: (BotTask) -> Unit) {
+fun BotDetailScreen(store: PebbleStore, botId: String, desktopStream: DesktopStreamHub = remember { DesktopStreamHub() }, showClose: Boolean = true, inSheet: Boolean = false, onClose: () -> Unit, onOpenBotInfo: () -> Unit = {}, onOpenDesktop: (String) -> Unit, onOpenAllScreens: (() -> Unit)? = null, onOpenTask: (BotTask) -> Unit, onOpenFile: (String, String) -> Unit = { _, _ -> }) {
     val p = LocalPalette.current; var err by remember(botId) { mutableStateOf("") }; val previewGridClient = remember(botId) { DesktopGridClient() }; var previewFallbackBitmap by remember(botId) { mutableStateOf<ImageBitmap?>(null) }; var previewFrameError by remember(botId) { mutableStateOf("") }; var selectedPreviewTarget by remember(botId) { mutableStateOf<String?>(null) }; var targetMenuOpen by remember(botId) { mutableStateOf(false) }; val viewerClientId = remember { "android-side-${java.util.UUID.randomUUID().toString().take(8)}" }; var editingRoutine by remember(botId) { mutableStateOf<RoutineItem?>(null) }; var creatingRoutine by remember(botId) { mutableStateOf(false) }
-    LaunchedEffect(botId, store.isConnected) { if (!store.isConnected) return@LaunchedEffect; runCatching { store.refreshDesktopTargets() }; runCatching { store.fetchBotTasks(botId) }; runCatching { store.fetchRoutines(botId) } }
+    LaunchedEffect(botId, store.isConnected) { if (!store.isConnected) return@LaunchedEffect; runCatching { store.refreshDesktopTargets() }; runCatching { store.fetchPinnedArtifacts(botId) }; runCatching { store.fetchBotTasks(botId) }; runCatching { store.fetchRoutines(botId) } }
     if (creatingRoutine || editingRoutine != null) {
         ModalBottomSheet(onDismissRequest = { creatingRoutine = false; editingRoutine = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = p.page) { RoutineEditorSheet(store = store, botId = botId, routine = editingRoutine, onDismiss = { creatingRoutine = false; editingRoutine = null }) }
     }
@@ -96,8 +96,102 @@ fun BotDetailScreen(store: PebbleStore, botId: String, desktopStream: DesktopStr
                     Box(modifier = Modifier .align(Alignment.TopEnd) .padding(8.dp) .size(28.dp) .clip(CircleShape) .background(Color.Black.copy(alpha = 0.55f)) .border(0.75.dp, Color.White.copy(alpha = 0.22f), CircleShape), contentAlignment = Alignment.Center) { Icon(painterResource(PebbleIcons.OpenInFull), contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp)) }
                 }
             }
+            PinnedArtifactsBlock(store = store, botId = botId, onOpenFile = onOpenFile, onError = { err = it })
             RoutinesBlock(store = store, botId = botId, onCreate = { creatingRoutine = true }, onEdit = { editingRoutine = it }, onSelectTask = { taskId, title -> val existing = store.tasks[botId]?.firstOrNull { it.id == taskId }; onOpenTask(existing ?: BotTask(id = taskId, botId = botId, kind = "routine", title = title.orEmpty(), status = "completed")) }, onError = { err = it }); BotTasksBlock(store = store, botId = botId, onSelectTask = onOpenTask, onError = { err = it })
             Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+private fun pinnedArtifactIconRes(art: PinnedArtifact): Int {
+    val ext = art.path.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    val mt = art.mimeType?.lowercase(Locale.ROOT).orEmpty()
+    return when {
+        ext == "xlsx" || ext == "csv" || ext == "tsv" || "spreadsheetml" in mt -> PebbleIcons.FormatListBulleted
+        ext == "html" || ext == "htm" || "text/html" in mt -> PebbleIcons.Code
+        ext in setOf("png", "jpg", "jpeg", "gif", "webp", "svg") || mt.startsWith("image/") -> PebbleIcons.Image
+        else -> PebbleIcons.Description
+    }
+}
+
+@Composable
+private fun PinnedArtifactsBlock(
+    store: PebbleStore,
+    botId: String,
+    onOpenFile: (String, String) -> Unit,
+    onError: (String) -> Unit,
+) {
+    val p = LocalPalette.current
+    val scope = rememberCoroutineScope()
+    val items = store.pinnedArtifacts[botId].orEmpty()
+    SectionHeader(title = store.t("pinnedArtifacts"))
+    SectionCard {
+        if (items.isEmpty()) {
+            Box(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+                Text(store.t("pinnedArtifactsEmpty"), color = p.mute, fontSize = PebbleFont.secondary)
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                items.forEachIndexed { idx, art ->
+                    if (idx > 0) CardDivider()
+                    val stamp = formatShortTime(art.fileModTime ?: art.updatedAt)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !art.missing) { onOpenFile(art.path, art.displayTitle) }
+                            .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(pinnedArtifactIconRes(art)),
+                            contentDescription = null,
+                            tint = if (art.missing) p.danger else p.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = art.displayTitle,
+                                color = if (art.missing) p.mute else p.text,
+                                fontSize = PebbleFont.cardTitle,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (art.missing) {
+                                Text(
+                                    text = store.t("artifactFileMissing"),
+                                    color = p.danger,
+                                    fontSize = PebbleFont.caption,
+                                    maxLines = 1,
+                                )
+                            } else if (stamp.isNotEmpty()) {
+                                Text(
+                                    text = stamp,
+                                    color = p.text2,
+                                    fontSize = PebbleFont.caption,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    runCatching { store.unpinArtifact(botId, art.path) }
+                                        .onFailure { onError(errText(it, store.t("opFailed"))) }
+                                }
+                            },
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Close),
+                                contentDescription = store.t("unpinArtifact"),
+                                tint = p.mute,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

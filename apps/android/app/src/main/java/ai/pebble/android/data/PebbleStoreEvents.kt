@@ -445,6 +445,12 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             val payload = runCatching { HubJson.decodeFromJsonElement<BotReadPayload>(p) }.getOrNull() ?: return
             applyBotReadEvent(payload)
         }
+        "bot_pinned_artifacts" -> {
+            val payload = runCatching { HubJson.decodeFromJsonElement<PinnedArtifactsResp>(p) }.getOrNull() ?: return
+            if (payload.botId.isNotBlank()) {
+                pinnedArtifacts[payload.botId] = payload.artifacts
+            }
+        }
         "bot_status" -> {
             val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; val wasBusy = botById(st.id)?.isBusy == true; resolveBotOutboxFromQueuedItems(st.id, st.queuedItems); upsertBot(st); syncUnreadFromSingleBotStatus(st); val wk = wakeupKey("bot", st.id); val nextWakeups = filterPendingWakeups(st.pendingWakeups); if (wakeups[wk] != nextWakeups) wakeups[wk] = nextWakeups
             if (st.isBusy && !st.compacting) {

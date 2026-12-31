@@ -11,12 +11,12 @@ private val WorkspaceCardFlatShape = RoundedCornerShape(0.dp)
 private val WorkspaceCardTopShape = RoundedCornerShape(topStart = PebbleDimens.cardRadius, topEnd = PebbleDimens.cardRadius)
 private val WorkspaceCardBottomShape = RoundedCornerShape(bottomStart = PebbleDimens.cardRadius, bottomEnd = PebbleDimens.cardRadius)
 @Composable fun WorkspaceFilesView(store: PebbleStore, botId: String, showHidden: Boolean, refreshTrigger: Int, onOpenFile: (String) -> Unit, modifier: Modifier = Modifier, inWideStage: Boolean = false, initialDir: String = "") { Unit;
-    val p = LocalPalette.current; val scope = rememberCoroutineScope(); val botIdx = store.botIndexOf(botId).coerceAtLeast(0); val botObj = store.botById(botId); val botPal = p.bot(botId, botIdx, botObj?.color); var dirPath by remember(botId, initialDir) { mutableStateOf(initialDir) }; var listResult by remember(botId) { mutableStateOf<WorkspaceListResult?>(null) }; var listLoading by remember(botId) { mutableStateOf(false) }; var listErr by remember(botId) { mutableStateOf("") }; var listSeq by remember(botId) { mutableIntStateOf(0) }; suspend fun loadDir(path: String) { if (botId.isEmpty()) return; listSeq += 1; val seq = listSeq; listLoading = true; listErr = ""; try { val res = store.listWorkspaceFiles(botId, path, showHidden); if (seq != listSeq) return; listResult = res; dirPath = res.path } catch (e: CancellationException) { throw e } catch (e: Throwable) { if (seq != listSeq) return; listErr = errText(e, store.t("opFailed")) }; if (seq == listSeq) listLoading = false }; androidx.activity.compose.BackHandler(enabled = dirPath.isNotEmpty()) { val parent = dirPath.trimEnd('/').substringBeforeLast('/', ""); scope.launch { loadDir(parent) } }; LaunchedEffect(botId, initialDir) { dirPath = initialDir; listResult = null; loadDir(initialDir) }
-    LaunchedEffect(showHidden, refreshTrigger) { if (listResult != null || listErr.isNotEmpty()) { loadDir(dirPath) } }; Box(modifier = modifier .fillMaxSize() .background(p.page)) { WorkspaceListPanel(store = store, botPal = botPal, dirPath = dirPath, listResult = listResult, listLoading = listLoading, listErr = listErr, selectedPath = null, isSplit = false, inCard = inWideStage, onLoadDir = { scope.launch { loadDir(it) } }, onOpenFile = onOpenFile) }
+    val p = LocalPalette.current; val scope = rememberCoroutineScope(); val botIdx = store.botIndexOf(botId).coerceAtLeast(0); val botObj = store.botById(botId); val botPal = p.bot(botId, botIdx, botObj?.color); var dirPath by remember(botId, initialDir) { mutableStateOf(initialDir) }; var listResult by remember(botId) { mutableStateOf<WorkspaceListResult?>(null) }; var listLoading by remember(botId) { mutableStateOf(false) }; var listErr by remember(botId) { mutableStateOf("") }; var listSeq by remember(botId) { mutableIntStateOf(0) }; suspend fun loadDir(path: String) { if (botId.isEmpty()) return; listSeq += 1; val seq = listSeq; listLoading = true; listErr = ""; try { val res = store.listWorkspaceFiles(botId, path, showHidden); if (seq != listSeq) return; listResult = res; dirPath = res.path } catch (e: CancellationException) { throw e } catch (e: Throwable) { if (seq != listSeq) return; listErr = errText(e, store.t("opFailed")) }; if (seq == listSeq) listLoading = false }; androidx.activity.compose.BackHandler(enabled = dirPath.isNotEmpty()) { val parent = dirPath.trimEnd('/').substringBeforeLast('/', ""); scope.launch { loadDir(parent) } }; LaunchedEffect(botId, initialDir) { dirPath = initialDir; listResult = null; if (botId.isNotEmpty()) { launch { runCatching { store.fetchPinnedArtifacts(botId) } } }; loadDir(initialDir) }
+    LaunchedEffect(showHidden, refreshTrigger) { if (listResult != null || listErr.isNotEmpty()) { loadDir(dirPath) } }; Box(modifier = modifier .fillMaxSize() .background(p.page)) { WorkspaceListPanel(store = store, botId = botId, botPal = botPal, dirPath = dirPath, listResult = listResult, listLoading = listLoading, listErr = listErr, selectedPath = null, isSplit = false, inCard = inWideStage, onLoadDir = { scope.launch { loadDir(it) } }, onOpenFile = onOpenFile) }
 }
 @OptIn(ExperimentalMaterial3Api::class) @Composable
-private fun WorkspaceListPanel(store: PebbleStore, botPal: BotAccent, dirPath: String, listResult: WorkspaceListResult?, listLoading: Boolean, listErr: String, selectedPath: String?, isSplit: Boolean, onLoadDir: (String) -> Unit, onOpenFile: (String) -> Unit, inCard: Boolean = false) {
-    val p = LocalPalette.current; val segments = remember(dirPath) { if (dirPath.isEmpty()) emptyList() else dirPath.split('/').filter { it.isNotEmpty() } }
+private fun WorkspaceListPanel(store: PebbleStore, botId: String, botPal: BotAccent, dirPath: String, listResult: WorkspaceListResult?, listLoading: Boolean, listErr: String, selectedPath: String?, isSplit: Boolean, onLoadDir: (String) -> Unit, onOpenFile: (String) -> Unit, inCard: Boolean = false) {
+    val p = LocalPalette.current; val scope = rememberCoroutineScope(); val segments = remember(dirPath) { if (dirPath.isEmpty()) emptyList() else dirPath.split('/').filter { it.isNotEmpty() } }
     Column(modifier = Modifier.fillMaxSize()) { Unit;
         if (segments.isNotEmpty()) {
             Row(modifier = Modifier .fillMaxWidth() .horizontalScroll(rememberScrollState()) .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) { Unit;
@@ -89,7 +89,29 @@ private fun WorkspaceListPanel(store: PebbleStore, botPal: BotAccent, dirPath: S
                                     Surface(color = cardBg, shape = rowCardShape(isFirst = !hasParent && idx == 0, isLast = idx == entries.lastIndex), modifier = Modifier.fillMaxWidth()) {
                                         Column(modifier = Modifier.fillMaxWidth()) {
                                             if (idx > 0 && !isSel && !prevSel) { HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = p.s2) }
-                                            WorkspaceEntryRow(store = store, botPal = botPal, entry = ent, selected = isSel, isSplit = isSplit, onClick = { if (ent.isDir) onLoadDir(ent.path) else onOpenFile(ent.path) })
+                                            val isPinned = !ent.isDir && botId.isNotEmpty() && store.isArtifactPinned(botId, ent.path)
+                                            WorkspaceEntryRow(
+                                                store = store,
+                                                botPal = botPal,
+                                                entry = ent,
+                                                selected = isSel,
+                                                isSplit = isSplit,
+                                                isPinned = isPinned,
+                                                onTogglePin = if (ent.isDir || botId.isEmpty()) null else ({
+                                                    scope.launch {
+                                                        runCatching {
+                                                            if (store.isArtifactPinned(botId, ent.path)) {
+                                                                store.unpinArtifact(botId, ent.path)
+                                                                store.showToast(store.t("artifactUnpinned"))
+                                                            } else {
+                                                                store.pinArtifact(botId = botId, path = ent.path)
+                                                                store.showToast(store.t("artifactPinned"))
+                                                            }
+                                                        }.onFailure { store.showToast(errText(it, store.t("opFailed"))) }
+                                                    }
+                                                }),
+                                                onClick = { if (ent.isDir) onLoadDir(ent.path) else onOpenFile(ent.path) },
+                                            )
                                         }
                                     }
                                 }
@@ -102,10 +124,11 @@ private fun WorkspaceListPanel(store: PebbleStore, botPal: BotAccent, dirPath: S
         }
     }
 }
-@Composable private fun WorkspaceEntryRow(store: PebbleStore, botPal: BotAccent, entry: WorkspaceFileEntry, selected: Boolean, isSplit: Boolean, onClick: () -> Unit) {
+@Composable private fun WorkspaceEntryRow(store: PebbleStore, botPal: BotAccent, entry: WorkspaceFileEntry, selected: Boolean, isSplit: Boolean, isPinned: Boolean = false, onTogglePin: (() -> Unit)? = null, onClick: () -> Unit) {
     val p = LocalPalette.current; val ext = entry.name.substringAfterLast('.', "").lowercase()
     val icon = when {
         entry.isDir && entry.isShared == true -> PebbleIcons.FolderShared; entry.isDir -> PebbleIcons.Folder; ext in WORKSPACE_IMAGE_EXTS -> PebbleIcons.Image
+        ext == "xlsx" || ext == "csv" || ext == "tsv" -> PebbleIcons.FormatListBulleted
         ext in WORKSPACE_CODE_EXTS -> PebbleIcons.Code
         else -> PebbleIcons.Description
     }
@@ -117,12 +140,35 @@ private fun WorkspaceListPanel(store: PebbleStore, botPal: BotAccent, dirPath: S
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = if (isSplit) 4.dp else 0.dp).clip(RoundedCornerShape(if (isSplit) 12.dp else 0.dp)).background(if (selected) p.sel else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(start = 12.dp, end = if (!entry.isDir && onTogglePin != null) 4.dp else 12.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) { Icon(painterResource(icon), contentDescription = null, tint = iconColor, modifier = Modifier.size(20.dp)); Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Text(text = entry.name, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis); if (entry.isShared == true || !entry.isDir) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { if (entry.isShared == true) { TagPill(store.t("sharedBadge"), botPal.collabBg, botPal.collabInk) }; if (!entry.isDir) { Text(formatByteSize(entry.size), color = p.text2, fontSize = PebbleFont.secondary) } } } }; if (entry.isDir) { Icon(painter = painterResource( PebbleIcons.KeyboardArrowRight), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp)) } }
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(painterResource(icon), contentDescription = null, tint = iconColor, modifier = Modifier.size(20.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(text = entry.name, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (entry.isShared == true || !entry.isDir) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (entry.isShared == true) { TagPill(store.t("sharedBadge"), botPal.collabBg, botPal.collabInk) }
+                    if (!entry.isDir) { Text(formatByteSize(entry.size), color = p.text2, fontSize = PebbleFont.secondary) }
+                }
+            }
+        }
+        if (entry.isDir) {
+            Icon(painter = painterResource(PebbleIcons.KeyboardArrowRight), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp))
+        } else if (onTogglePin != null) {
+            IconButton(onClick = onTogglePin) {
+                Icon(
+                    painter = painterResource(PebbleIcons.PushPin),
+                    contentDescription = store.t(if (isPinned) "unpinArtifact" else "pinToWorkspace"),
+                    tint = if (isPinned) p.accent else p.mute,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
 }
-@Composable internal fun WorkspacePreviewPanel(store: PebbleStore, path: String, preview: WorkspaceFileContent?, imageUrl: String?, loading: Boolean, error: String, downloading: Boolean, toastMsg: String, isSplit: Boolean, onBack: () -> Unit, onRetry: () -> Unit, onQuotePath: (() -> Unit)?, onShare: () -> Unit, inCard: Boolean = false, isFullscreen: Boolean = false, onToggleFullscreen: (() -> Unit)? = null, rawUrl: String? = null, onLoadFullFile: (() -> Unit)? = null, loadingFullFile: Boolean = false, onDownloadTempFile: (suspend () -> java.io.File)? = null, onToast: (String) -> Unit = {}) {
+@Composable internal fun WorkspacePreviewPanel(store: PebbleStore, path: String, preview: WorkspaceFileContent?, imageUrl: String?, loading: Boolean, error: String, downloading: Boolean, toastMsg: String, isSplit: Boolean, onBack: () -> Unit, onRetry: () -> Unit, onQuotePath: (() -> Unit)?, onShare: () -> Unit, inCard: Boolean = false, isFullscreen: Boolean = false, onToggleFullscreen: (() -> Unit)? = null, rawUrl: String? = null, onLoadFullFile: (() -> Unit)? = null, loadingFullFile: Boolean = false, onDownloadTempFile: (suspend () -> java.io.File)? = null, onToast: (String) -> Unit = {}, isPinned: Boolean = false, onTogglePin: (() -> Unit)? = null) {
     val p = LocalPalette.current
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) { Unit;
@@ -134,6 +180,9 @@ private fun WorkspaceListPanel(store: PebbleStore, botPal: BotAccent, dirPath: S
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) { Text(text = path.substringAfterLast('/'), color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (path.contains('/')) { Text(text = path, color = p.text2, fontSize = PebbleFont.caption, fontFamily = MonoFont, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) } }
                     if (onQuotePath != null) {
                         OutlinedButton(onClick = onQuotePath, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) { Icon(painterResource(PebbleIcons.FormatQuote), contentDescription = store.t("insertToChat"), tint = p.accent, modifier = Modifier.size(16.dp)); if (isSplit) { Spacer(Modifier.width(4.dp)); Text(store.t("insertToChat"), color = p.text, fontSize = PebbleFont.secondary, maxLines = 1) } }
+                    }
+                    if (onTogglePin != null) {
+                        IconButton(onClick = onTogglePin) { Icon(painterResource(PebbleIcons.PushPin), contentDescription = store.t(if (isPinned) "unpinArtifact" else "pinToWorkspace"), tint = if (isPinned) p.accent else p.text2, modifier = Modifier.size(18.dp)) }
                     }
                     IconButton(onClick = onShare, enabled = !downloading) { LoadingContent(loading = downloading, color = p.accent) { Icon(painterResource(PebbleIcons.IosShare), contentDescription = store.t("openQuickLook"), tint = p.accent, modifier = Modifier.size(18.dp)) } }
                     if (onToggleFullscreen != null) {

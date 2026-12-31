@@ -192,6 +192,8 @@ func detectRawWorkspaceMIME(filePath string, head []byte) string {
 		return "text/css; charset=utf-8"
 	case ".pdf":
 		return "application/pdf"
+	case ".xlsx":
+		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 	case ".png":
 		return "image/png"
 	case ".jpg", ".jpeg":
@@ -764,6 +766,128 @@ func (s *HTTPServer) handleBotFileRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.ServeContent(w, r, dlName, info.ModTime(), f)
+}
+func (s *HTTPServer) handleMediaPreview(w http.ResponseWriter, r *http.Request) {
+	mediaID := r.PathValue("id")
+	rawQ := r.URL.RawQuery
+	displayName := strings.TrimSpace(queryParamFast(rawQ, "name"))
+	full := queryParamFast(rawQ, "full") == "1" || strings.EqualFold(queryParamFast(rawQ, "full"), "true")
+	if _, _, err := s.hub.ResolveMediaFile(mediaID); err != nil {
+		if errors.Is(err, os.ErrNotExist) && s.ensureMediaFileOnDemand(r.Context(), mediaID, queryParamFast(rawQ, "localOnly") != "1") {
+			_, _, err = s.hub.ResolveMediaFile(mediaID)
+		}
+		if err != nil {
+			status := http.StatusNotFound
+			zzSet(strings.Contains(err.Error(), "invalid"), &status, http.StatusBadRequest)
+			writeJSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	res, err := s.hub.ReadMediaPreview(mediaID, displayName, full)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, os.ErrNotExist) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+func (s *HTTPServer) handleListPinnedArtifacts(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && s.hub.IsPrivateFor(botID, p.BotID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot workspace files are private"})
+		return
+	}
+	items, err := s.hub.ListPinnedArtifacts(botID)
+	if err != nil {
+		writeWorkspaceFileErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"botId": botID, "artifacts": items})
+}
+func (s *HTTPServer) handlePinArtifact(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot pin artifacts for another bot"})
+		return
+	}
+	var req struct {
+		Path     string `json:"path"`
+		MediaID  string `json:"mediaId"`
+		Filename string `json:"filename"`
+		Title    string `json:"title"`
+		PinnedBy string `json:"pinnedBy"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	pinnedBy := strings.TrimSpace(req.PinnedBy)
+	if pinnedBy == "" {
+		if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+			pinnedBy = "bot"
+		} else {
+			pinnedBy = "user"
+		}
+	}
+	if strings.TrimSpace(req.Path) != "" {
+		art, err := s.hub.PinArtifact(botID, req.Path, req.Title, pinnedBy)
+		if err != nil {
+			writeWorkspaceFileErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, art)
+		return
+	}
+	if mid := strings.TrimSpace(req.MediaID); mid != "" {
+		if _, _, err := s.hub.ResolveMediaFile(mid); errors.Is(err, os.ErrNotExist) {
+			s.ensureMediaFileOnDemand(r.Context(), mid, true)
+		}
+		art, err := s.hub.PinMediaArtifact(botID, mid, req.Filename, req.Title, pinnedBy)
+		if err != nil {
+			status := http.StatusInternalServerError
+			switch {
+			case errors.Is(err, hub.ErrBotNotFound), errors.Is(err, os.ErrNotExist):
+				status = http.StatusNotFound
+			case errors.Is(err, hub.ErrWorkspacePathBlocked):
+				status = http.StatusForbidden
+			case strings.Contains(err.Error(), "invalid"):
+				status = http.StatusBadRequest
+			}
+			writeJSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, art)
+		return
+	}
+	writeJSON(w, http.StatusBadRequest, map[string]any{"error": "path or mediaId is required"})
+}
+func (s *HTTPServer) handleUnpinArtifact(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot unpin artifacts for another bot"})
+		return
+	}
+	relPath := strings.TrimSpace(queryParamFast(r.URL.RawQuery, "path"))
+	if relPath == "" && r.Body != nil {
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024)).Decode(&req); err == nil {
+			relPath = strings.TrimSpace(req.Path)
+		}
+	}
+	if relPath == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "path is required"})
+		return
+	}
+	if err := s.hub.UnpinArtifact(botID, relPath); err != nil {
+		writeWorkspaceFileErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "botId": botID, "path": relPath})
 }
 func (s *HTTPServer) handleBotStageOpen(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")

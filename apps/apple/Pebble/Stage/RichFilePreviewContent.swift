@@ -60,6 +60,8 @@ struct RichFilePreviewContent: View {
     @State private var cachedCSVBodyRows: [[String]] = []
     @State private var cachedCSVColCount: Int = 0
     @State private var cachedCSVEmpty: Bool = true
+    @State private var cachedXlsxWorkbook: XlsxWorkbook?
+    @State private var xlsxSheetIndex: Int = 0
     @State private var findMatchLines: [Int] = []
     @State private var findMatchSet: Set<Int> = []
 
@@ -168,6 +170,8 @@ struct RichFilePreviewContent: View {
             zoomScale = 1.0
             lastZoomScale = 1.0
             cachedFormattedJSON = nil
+            cachedXlsxWorkbook = nil
+            xlsxSheetIndex = 0
             findMatchLines = []
             findMatchSet = []
         }
@@ -251,6 +255,26 @@ struct RichFilePreviewContent: View {
             cachedCSVBodyRows = bodyRows
             cachedCSVColCount = colCount
             cachedCSVEmpty = parsed.isEmpty || colCount == 0
+        }
+
+        // 4. Decode XLSX JSON workbook off-main when large
+        if kind == "xlsx" {
+            let decoded: XlsxWorkbook?
+            if isLarge {
+                decoded = await Task.detached(priority: .userInitiated) {
+                    guard let data = source.data(using: .utf8) else { return nil }
+                    return try? JSONDecoder().decode(XlsxWorkbook.self, from: data)
+                }.value
+                guard !Task.isCancelled else { return }
+            } else if let data = source.data(using: .utf8) {
+                decoded = try? JSONDecoder().decode(XlsxWorkbook.self, from: data)
+            } else {
+                decoded = nil
+            }
+            cachedXlsxWorkbook = decoded
+            if let sheets = decoded?.sheets, xlsxSheetIndex >= sheets.count {
+                xlsxSheetIndex = 0
+            }
         }
     }
 
@@ -514,12 +538,21 @@ struct RichFilePreviewContent: View {
     }
 
     private var truncatedBanner: some View {
-        HStack(spacing: 10) {
-            Text(hub.t("fileTruncatedHint", ["size": fastFormatByteCount(Int64(rawText.utf8.count))]))
+        let hintText: String = {
+            if resolvedKind == "xlsx", let wb = cachedXlsxWorkbook, !wb.sheets.isEmpty {
+                let safeIdx = min(max(0, xlsxSheetIndex), wb.sheets.count - 1)
+                let sh = wb.sheets[safeIdx]
+                let cols = sh.rows.map(\.count).max() ?? 0
+                return hub.t("xlsxTruncatedHint", ["rows": "\(sh.rows.count)", "cols": "\(cols)"])
+            }
+            return hub.t("fileTruncatedHint", ["size": fastFormatByteCount(Int64(rawText.utf8.count))])
+        }()
+        return HStack(spacing: 10) {
+            Text(hintText)
                 .font(AppFont.font(.secondary))
                 .foregroundStyle(p.text2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if doc.size > Int64(rawText.utf8.count) && doc.size <= 4 * 1024 * 1024 {
+            if resolvedKind == "xlsx" || (doc.size > Int64(rawText.utf8.count) && doc.size <= 4 * 1024 * 1024) {
                 Button {
                     onLoadFullFile()
                 } label: {
@@ -578,6 +611,8 @@ struct RichFilePreviewContent: View {
             } else {
                 sourceCodeRenderer
             }
+        case "xlsx":
+            xlsxRenderer
         case "diff":
             diffRenderer
         case "pdf":
@@ -786,6 +821,117 @@ struct RichFilePreviewContent: View {
             return (p.pinkInk, p.diffDelBg)
         }
         return (p.text, .clear)
+    }
+
+    // MARK: - XLSX Spreadsheet Renderer
+
+    @ViewBuilder
+    private var xlsxRenderer: some View {
+        if let wb = cachedXlsxWorkbook, !wb.sheets.isEmpty {
+            let safeIdx = min(max(0, xlsxSheetIndex), wb.sheets.count - 1)
+            let sheet = wb.sheets[safeIdx]
+            let header = sheet.rows.first ?? []
+            let bodyRows = sheet.rows.count > 1 ? Array(sheet.rows.dropFirst()) : []
+            let colCount = max(header.count, bodyRows.prefix(50).map(\.count).max() ?? 0)
+            VStack(spacing: 0) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(wb.sheets.enumerated()), id: \.offset) { idx, sh in
+                            if idx == safeIdx {
+                                Button(sh.name) {
+                                    xlsxSheetIndex = idx
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(p.accent)
+                                .hubProminentForeground()
+                                .controlSize(platformControlSize)
+                            } else {
+                                Button(sh.name) {
+                                    xlsxSheetIndex = idx
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(platformControlSize)
+                            }
+                        }
+                        if sheet.totalRows > 0 {
+                            Text("\(sheet.totalRows)×\(sheet.totalCols)")
+                                .font(AppFont.font(.caption, design: .monospaced))
+                                .foregroundStyle(p.mute)
+                                .padding(.leading, 4)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                }
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(p.s2).frame(height: 0.5)
+                }
+
+                if sheet.rows.isEmpty || colCount == 0 {
+                    HubEmptyState(hub.t("xlsxEmptySheet"), systemImage: "tablecells")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    spreadsheetTableView(header: header, bodyRows: bodyRows, colCount: colCount)
+                }
+            }
+        } else {
+            binaryFallbackView(messageKey: "binaryFileHint")
+        }
+    }
+
+    private func spreadsheetTableView(header: [String], bodyRows: [[String]], colCount: Int) -> some View {
+        ScrollView([.horizontal, .vertical]) {
+            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                Section {
+                    ForEach(bodyRows.indices, id: \.self) { rIdx in
+                        let row = bodyRows[rIdx]
+                        HStack(spacing: 0) {
+                            ForEach(0..<colCount, id: \.self) { cIdx in
+                                let cell = cIdx < row.count ? row[cIdx] : ""
+                                Text(cell)
+                                    .font(AppFont.font(.caption, design: .monospaced))
+                                    .foregroundStyle(p.text)
+                                    .lineLimit(2)
+                                    .frame(width: 148, alignment: .leading)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .overlay(alignment: .trailing) {
+                                        Rectangle().fill(p.s2).frame(width: 0.5)
+                                    }
+                            }
+                        }
+                        .background(rIdx % 2 == 1 ? p.s1.opacity(0.45) : .clear)
+                        .overlay(alignment: .bottom) {
+                            Rectangle().fill(p.s2).frame(height: 0.5)
+                        }
+                    }
+                } header: {
+                    HStack(spacing: 0) {
+                        ForEach(0..<colCount, id: \.self) { cIdx in
+                            let cell = cIdx < header.count ? header[cIdx] : ""
+                            Text(cell)
+                                .font(AppFont.font(.caption, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(p.text)
+                                .lineLimit(1)
+                                .frame(width: 148, alignment: .leading)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .overlay(alignment: .trailing) {
+                                    Rectangle().fill(p.s2).frame(width: 0.5)
+                                }
+                        }
+                    }
+                    .background(p.s1)
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(p.s2).frame(height: 1)
+                    }
+                }
+            }
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(16)
+        }
+        .refreshable { onRefresh() }
     }
 
     // MARK: - CSV Table Renderer

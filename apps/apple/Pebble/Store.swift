@@ -82,7 +82,7 @@ final class HubStore {
     @ObservationIgnored var distributionChannelResolved = false
     @ObservationIgnored var lastAppStoreLookupFailedAt: TimeInterval = 0
     @ObservationIgnored var appStoreLookupTask: Task<Void, Never>? = nil
-    var updateChecking = false; var dismissedUpdateVersion = ""; var routines: [String: [RoutineItem]] = [:]; var tasks: [String: [BotTask]] = [:] { didSet { tasksRevision &+= 1 } }; var wakeupsByTarget: [String: [DeferredWakeup]] = [:]
+    var updateChecking = false; var dismissedUpdateVersion = ""; var routines: [String: [RoutineItem]] = [:]; var tasks: [String: [BotTask]] = [:] { didSet { tasksRevision &+= 1 } }; var pinnedArtifacts: [String: [PinnedArtifact]] = [:]; var wakeupsByTarget: [String: [DeferredWakeup]] = [:]
     @ObservationIgnored var taskEvents: [String: [BotTaskEvent]] = [:]
     @ObservationIgnored var taskTools: [String: String] = [:]
     @ObservationIgnored var taskStreamText: [String: String] = [:]

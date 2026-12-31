@@ -152,6 +152,7 @@ type Store struct {
 	lastPreviewCache                              map[string]lastPreviewCacheEntry
 	readStateMu                                   sync.RWMutex
 	readStateWriteMu                              sync.Mutex
+	pinnedArtifactWriteMu                         sync.Mutex
 	readStateVer                                  atomic.Uint64
 	readStateBotVer                               map[string]uint64
 	unreadSummaryCache                            map[string]unreadSummaryCacheEntry

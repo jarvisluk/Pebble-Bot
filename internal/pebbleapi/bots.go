@@ -32,7 +32,7 @@ type BotMessageRequest struct {
 }
 type StageOpenRequest struct {
 	BotID, Kind, Path, TaskID, RippleID, TerminalID, Title, Subtitle, URL, Target string
-	AutoOpen                                                                      bool
+	AutoOpen, Pin                                                                 bool
 }
 
 func (c *Client) ListBots(ctx context.Context) ([]byte, error) {
@@ -185,5 +185,46 @@ func (c *Client) OpenStage(ctx context.Context, req StageOpenRequest) ([]byte, e
 		return nil, errors.New("kind is required")
 	}
 	payload := map[string]any{"kind": kind, "path": strings.TrimSpace(req.Path), "taskId": strings.TrimSpace(req.TaskID), "rippleId": strings.TrimSpace(req.RippleID), "terminalId": strings.TrimSpace(req.TerminalID), "title": strings.TrimSpace(req.Title), "subtitle": strings.TrimSpace(req.Subtitle), "url": strings.TrimSpace(req.URL), "target": strings.TrimSpace(req.Target), "autoOpen": req.AutoOpen}
+	zzIf(req.Pin, func() { payload["pin"] = true })
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/stage", payload)
+}
+func (c *Client) ListPinnedArtifacts(ctx context.Context, botID string) ([]byte, error) {
+	if err := c.Check(CapStageOpen, "pin_artifact"); err != nil {
+		return nil, err
+	}
+	target := c.ResolveBotID(botID)
+	if target == "" {
+		return nil, errors.New("caller bot ID is unknown")
+	}
+	return c.DoJSON(ctx, http.MethodGet, "/api/bots/"+url.PathEscape(target)+"/pinned-artifacts", nil)
+}
+func (c *Client) PinArtifact(ctx context.Context, botID, relPath, title string) ([]byte, error) {
+	if err := c.Check(CapStageOpen, "pin_artifact"); err != nil {
+		return nil, err
+	}
+	target := c.ResolveBotID(botID)
+	if target == "" {
+		return nil, errors.New("caller bot ID is unknown")
+	}
+	cleanPath := strings.TrimSpace(relPath)
+	if cleanPath == "" {
+		return nil, errors.New("path is required")
+	}
+	payload := map[string]any{"path": cleanPath, "pinnedBy": "bot"}
+	zzIf(strings.TrimSpace(title) != "", func() { payload["title"] = strings.TrimSpace(title) })
+	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/pinned-artifacts", payload)
+}
+func (c *Client) UnpinArtifact(ctx context.Context, botID, relPath string) ([]byte, error) {
+	if err := c.Check(CapStageOpen, "pin_artifact"); err != nil {
+		return nil, err
+	}
+	target := c.ResolveBotID(botID)
+	if target == "" {
+		return nil, errors.New("caller bot ID is unknown")
+	}
+	cleanPath := strings.TrimSpace(relPath)
+	if cleanPath == "" {
+		return nil, errors.New("path is required")
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/pinned-artifacts/unpin", map[string]any{"path": cleanPath})
 }

@@ -576,4 +576,13 @@
 .att-file-info { display: flex; flex-direction: column; min-width: 0; gap: 1px; line-height: 1.25; }
 .att-meta { font-size: var(--fs-xs); color: var(--mute); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .msg-file-card.is-pending-previewable { cursor: pointer; opacity: 0.88; }
-@media (max-width: 820px), (pointer: coarse) { .att-file-btn { min-height: 44px; } }
+.msg-file-row { display: flex; align-items: center; gap: 4px; width: 100%; min-width: 0; }
+.msg-file-row > .msg-file-card { flex: 1; min-width: 0; width: auto; }
+.msg-file-pin { width: 32px; height: 32px; min-width: 32px; min-height: 32px; border-radius: 10px; display: grid; place-items: center; flex: none; background: var(--s1); color: var(--mute); border: 0; cursor: pointer; transition: background var(--dur-fast), color var(--dur-fast); }
+.msg-file-pin:hover { background: var(--s2); color: var(--text); }
+.msg-file-pin.active { background: var(--bot-accent-soft); color: var(--bot-collab-ink); }
+.msg-file-pin:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.msg-file-pin svg { width: 15px; height: 15px; }
+.msg.me .msg-file-pin { background: var(--bot-bubble-file-bg); color: var(--bot-bubble-file-ink); opacity: 0.88; }
+.msg.me .msg-file-pin:hover, .msg.me .msg-file-pin.active { opacity: 1; }
+@media (max-width: 820px), (pointer: coarse) { .att-file-btn { min-height: 44px; } .msg-file-pin { min-width: 44px; min-height: 44px; } }

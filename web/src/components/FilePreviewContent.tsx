@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ResolvedLang, WorkspaceFileContent } from '../types';
+import type { ResolvedLang, WorkspaceFileContent, XlsxWorkbook } from '../types';
 import { translate } from '../lib/i18n';
 import { renderMarkdownHtml } from '../lib/markdown';
 import {
@@ -18,6 +18,7 @@ export type EffectivePreviewKind =
   | 'html'
   | 'code'
   | 'csv'
+  | 'xlsx'
   | 'diff'
   | 'pdf'
   | 'audio'
@@ -26,6 +27,7 @@ export type EffectivePreviewKind =
   | 'binary';
 
 const CSV_EXT_RE = /\.(csv|tsv)$/i;
+const XLSX_EXT_RE = /\.xlsx$/i;
 const TSV_EXT_RE = /\.tsv$/i;
 const JSON_EXT_RE = /\.(json|jsonc)$/i;
 const SVG_EXT_RE = /\.svg$/i;
@@ -59,6 +61,13 @@ export function resolveEffectivePreviewKind(
   if (mime === 'text/html' || HTML_EXT_RE.test(target)) return 'html';
   if (mime === 'text/csv' || mime === 'text/tab-separated-values' || CSV_EXT_RE.test(target)) {
     return 'csv';
+  }
+  if (
+    mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+    mime === 'application/vnd.ms-excel.sheet.macroenabled.12' ||
+    XLSX_EXT_RE.test(target)
+  ) {
+    return 'xlsx';
   }
   if (mime === 'text/x-diff' || mime === 'text/x-patch' || DIFF_EXT_RE.test(target)) {
     return 'diff';
@@ -161,6 +170,7 @@ export const FilePreviewContent: React.FC<FilePreviewContentProps> = React.memo(
     const [wrapLimit, setWrapLimit] = useState(WRAP_CHUNK_SIZE);
     const [csvScrollTop, setCsvScrollTop] = useState(0);
     const [csvViewportH, setCsvViewportH] = useState(600);
+    const [xlsxSheetIdx, setXlsxSheetIdx] = useState(0);
 
     const containerRef = useRef<HTMLDivElement>(null);
     const codeWrapRef = useRef<HTMLDivElement>(null);
@@ -182,6 +192,7 @@ export const FilePreviewContent: React.FC<FilePreviewContentProps> = React.memo(
       setCodeScrollTop(0);
       setWrapLimit(WRAP_CHUNK_SIZE);
       setCsvScrollTop(0);
+      setXlsxSheetIdx(0);
       if (codeWrapRef.current) codeWrapRef.current.scrollTop = 0;
       if (csvWrapRef.current) csvWrapRef.current.scrollTop = 0;
     }, [preview.path, filePath, effectiveKind]);
@@ -294,15 +305,36 @@ export const FilePreviewContent: React.FC<FilePreviewContentProps> = React.memo(
       return () => ro.disconnect();
     }, [isSourceMode, wordWrap]);
 
+    const xlsxWorkbook = useMemo<XlsxWorkbook | null>(() => {
+      if (effectiveKind !== 'xlsx' || !rawContent) return null;
+      try {
+        const parsed = JSON.parse(rawContent) as XlsxWorkbook;
+        if (parsed && Array.isArray(parsed.sheets)) return parsed;
+      } catch {
+        return null;
+      }
+      return null;
+    }, [effectiveKind, rawContent]);
+
+    const activeXlsxSheet = useMemo(() => {
+      if (!xlsxWorkbook || xlsxWorkbook.sheets.length === 0) return null;
+      const safeIdx = Math.min(Math.max(0, xlsxSheetIdx), xlsxWorkbook.sheets.length - 1);
+      return xlsxWorkbook.sheets[safeIdx] || null;
+    }, [xlsxWorkbook, xlsxSheetIdx]);
+
     const csvRows = useMemo(() => {
+      if (effectiveKind === 'xlsx') {
+        return activeXlsxSheet?.rows || [];
+      }
       if (effectiveKind !== 'csv' || viewMode !== 'rendered') return [];
       const delim = isTsvFile(preview, filePath) ? '\t' : ',';
       return parseCsvRows(rawContent, delim);
-    }, [effectiveKind, viewMode, preview, filePath, rawContent]);
+    }, [effectiveKind, viewMode, preview, filePath, rawContent, activeXlsxSheet]);
 
     const csvBodyRows = useMemo(() => (csvRows.length > 1 ? csvRows.slice(1) : []), [csvRows]);
-    const isCsvVirtualized =
-      effectiveKind === 'csv' && viewMode === 'rendered' && csvBodyRows.length > CSV_VIRT_THRESHOLD;
+    const isTableView =
+      (effectiveKind === 'csv' && viewMode === 'rendered') || effectiveKind === 'xlsx';
+    const isCsvVirtualized = isTableView && csvBodyRows.length > CSV_VIRT_THRESHOLD;
 
     useEffect(() => {
       if (!isCsvVirtualized) return;
@@ -414,7 +446,8 @@ export const FilePreviewContent: React.FC<FilePreviewContentProps> = React.memo(
     const showToolbar =
       hasModeToggle ||
       isSourceMode ||
-      effectiveKind === 'image';
+      effectiveKind === 'image' ||
+      effectiveKind === 'xlsx';
 
     const showTruncationBanner =
       Boolean(preview.truncated) &&
@@ -482,9 +515,39 @@ export const FilePreviewContent: React.FC<FilePreviewContentProps> = React.memo(
                   {imgSize.w} × {imgSize.h}
                 </span>
               )}
+
+              {effectiveKind === 'xlsx' && xlsxWorkbook && (
+                <div className="fp-xlsx-sheets" role="tablist" aria-label={t('previewSpreadsheet')}>
+                  {xlsxWorkbook.sheets.map((sh, idx) => {
+                    const isActive = idx === Math.min(xlsxSheetIdx, xlsxWorkbook.sheets.length - 1);
+                    return (
+                      <button
+                        key={`${sh.name}-${idx}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        className={`fp-xlsx-sheet-btn${isActive ? ' active' : ''}`}
+                        onClick={() => {
+                          setXlsxSheetIdx(idx);
+                          setCsvScrollTop(0);
+                          if (csvWrapRef.current) csvWrapRef.current.scrollTop = 0;
+                        }}
+                      >
+                        {sh.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="fp-toolbar-right">
+              {effectiveKind === 'xlsx' && activeXlsxSheet && (
+                <span className="fp-meta-badge">
+                  {t('xlsxSheetsCount', { n: xlsxWorkbook?.sheetCount || xlsxWorkbook?.sheets.length || 1 })}
+                  {activeXlsxSheet.totalRows > 0 ? ` · ${activeXlsxSheet.totalRows}×${activeXlsxSheet.totalCols}` : ''}
+                </span>
+              )}
               {effectiveKind === 'image' && (
                 <>
                   <button
@@ -637,9 +700,14 @@ export const FilePreviewContent: React.FC<FilePreviewContentProps> = React.memo(
         {showTruncationBanner && (
           <div className="note ws-trunc-note fp-trunc-banner">
             <span>
-              {t('fileTruncatedHint', {
-                size: formatFileSize(preview.content?.length || 0) || '256 KB',
-              })}
+              {effectiveKind === 'xlsx' && activeXlsxSheet
+                ? t('xlsxTruncatedHint', {
+                    rows: activeXlsxSheet.rows.length,
+                    cols: Math.max(...activeXlsxSheet.rows.map((r) => r.length), 0),
+                  })
+                : t('fileTruncatedHint', {
+                    size: formatFileSize(preview.content?.length || 0) || '256 KB',
+                  })}
             </span>
             {onLoadFullFile && (
               <button
@@ -741,9 +809,14 @@ export const FilePreviewContent: React.FC<FilePreviewContentProps> = React.memo(
             />
           )}
 
-          {effectiveKind === 'csv' && viewMode === 'rendered' && (() => {
+          {isTableView && (() => {
             const header = csvRows[0] || [];
-            const colCount = header.length + (showLineNumbers ? 1 : 0);
+            const maxCols = Math.max(
+              header.length,
+              ...csvBodyRows.slice(0, 50).map((r) => r.length)
+            );
+            const paddedHeader = Array.from({ length: maxCols }, (_, i) => header[i] ?? '');
+            const colCount = paddedHeader.length + (showLineNumbers ? 1 : 0);
             const totalCsvRows = csvBodyRows.length;
             const csvStart = isCsvVirtualized
               ? Math.max(0, Math.floor(csvScrollTop / CSV_ROW_HEIGHT) - CSV_OVERSCAN)
@@ -764,13 +837,15 @@ export const FilePreviewContent: React.FC<FilePreviewContentProps> = React.memo(
                 onScroll={isCsvVirtualized ? handleCsvScroll : undefined}
               >
                 {csvRows.length === 0 ? (
-                  <div className="ws-empty">{t('emptyFolder')}</div>
+                  <div className="ws-empty">
+                    {effectiveKind === 'xlsx' ? t('xlsxEmptySheet') : t('emptyFolder')}
+                  </div>
                 ) : (
                   <table className="fp-csv-table">
                     <thead>
                       <tr>
                         {showLineNumbers && <th className="fp-csv-idx">#</th>}
-                        {header.map((cell, ci) => (
+                        {paddedHeader.map((cell, ci) => (
                           <th key={ci}>{cell}</th>
                         ))}
                       </tr>
@@ -786,7 +861,7 @@ export const FilePreviewContent: React.FC<FilePreviewContentProps> = React.memo(
                         return (
                           <tr key={ri}>
                             {showLineNumbers && <td className="fp-csv-idx">{ri + 1}</td>}
-                            {header.map((_, ci) => (
+                            {paddedHeader.map((_, ci) => (
                               <td key={ci}>{row[ci] ?? ''}</td>
                             ))}
                           </tr>

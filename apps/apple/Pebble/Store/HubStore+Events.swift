@@ -849,6 +849,8 @@ extension HubStore {
             mergeLiveTurn(bid, incoming: incoming)
         case let .botRead(payload):
             applyBotReadPayload(payload)
+        case let .botPinnedArtifacts(payload):
+            pinnedArtifacts[payload.botId] = payload.artifacts
         case let .botCreated(st):
             if botIndex(for: st.id) == nil { bots.append(st) }
             applyBotReadStateFromStatus(st)
