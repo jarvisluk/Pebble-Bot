@@ -303,8 +303,18 @@ function buildMergedQuota(sorted: LiveEntry[]): HarnessQuota {
             ? matches.find((cand) => !cand.syntheticReset && typeof cand.remainingPercent === 'number') || b
             : b;
 
+          const liveResetMs = liveBase.resetAt ? parseIsoMs(liveBase.resetAt) : Number.NaN;
           const nonSyntheticHistories = matches
-            .filter((cand) => !cand.syntheticReset)
+            .filter((cand) => {
+              if (cand.syntheticReset) return false;
+              if (!Number.isNaN(liveResetMs) && cand.resetAt) {
+                const candResetMs = parseIsoMs(cand.resetAt);
+                if (!Number.isNaN(candResetMs) && candResetMs < liveResetMs - 300_000) {
+                  return false;
+                }
+              }
+              return true;
+            })
             .map((cand) => cand.history);
           const mergedHistory = mergeQuotaHistoryPoints(nonSyntheticHistories);
 

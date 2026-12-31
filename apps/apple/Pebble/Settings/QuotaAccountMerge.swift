@@ -120,7 +120,7 @@ func parseGrokTeamID(_ raw: String) -> String? {
 func looksLikeQuotaSecretToken(_ raw: String) -> Bool {
     let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     let low = s.lowercased()
-    if low.hasPrefix("sk-") || low.hasPrefix("xai-") || low.hasPrefix("ghp_") || low.hasPrefix("gho_") || low.hasPrefix("bearer ") {
+    if low.hasPrefix("sk-") || low.hasPrefix("xai-") || low.hasPrefix("ghp_") || low.hasPrefix("gho_") || low.hasPrefix("gsk_") || low.hasPrefix("bearer ") {
         return true
     }
     return false
@@ -351,9 +351,15 @@ private func mergeQuotaGroups(from rankedObservations: [QuotaHostObservation]) -
             let sortedCandidates = candidates.sorted(by: isBetterBucketCandidate)
             var winning = sortedCandidates[0].bucket
 
+            let winningResetDate = winning.resetAt.flatMap(parseISO)
             var historySeries: [[QuotaHistoryPoint]] = []
             for cand in sortedCandidates {
                 if cand.bucket.syntheticReset == true { continue }
+                if let winReset = winningResetDate,
+                   let candReset = cand.bucket.resetAt.flatMap(parseISO),
+                   candReset.timeIntervalSince(winReset) < -300.0 {
+                    continue
+                }
                 if let hist = cand.bucket.history, !hist.isEmpty {
                     historySeries.append(hist)
                 } else if cand.bucket.disabled != true,
@@ -561,6 +567,7 @@ func aggregateQuotaAccounts(
             let kind: QuotaCollapsedIssueKind = obs.quota.status == "needs_login" ? .needsLogin : .engineError
             let hLabel = obs.quota.label.isEmpty ? obs.quota.harnessId : obs.quota.label
             let acct = obs.quota.account?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let safeAcct: String? = (acct != nil && !acct!.isEmpty && !looksLikeQuotaSecretToken(acct!)) ? acct : nil
             let errMsg = obs.quota.error?.trimmingCharacters(in: .whitespacesAndNewlines)
             collapsedIssues.append(
                 QuotaCollapsedIssue(
@@ -569,7 +576,7 @@ func aggregateQuotaAccounts(
                     peerName: obs.machine.name,
                     harnessId: obs.quota.harnessId,
                     harnessLabel: hLabel,
-                    account: (acct?.isEmpty == false) ? acct : nil,
+                    account: safeAcct,
                     kind: kind,
                     error: (errMsg?.isEmpty == false) ? errMsg : nil
                 )
