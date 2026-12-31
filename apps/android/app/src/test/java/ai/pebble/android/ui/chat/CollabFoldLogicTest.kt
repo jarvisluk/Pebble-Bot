@@ -385,6 +385,7 @@ class CollabFoldLogicTest {
             "collabStatusRunning",
             "collabStatusCompleted",
             "collabStatusFailed",
+            "collabCount",
             "collabCountParens",
             "collabExpandHint",
             "collabCollapseHint",
@@ -400,6 +401,9 @@ class CollabFoldLogicTest {
             val formattedCount = L.t("collabCountParens", mapOf("count" to 3))
             assertTrue("Expected formatted count to include 3 in $loc, got '$formattedCount'", formattedCount.contains("3"))
             assertFalse("Expected placeholder to be replaced in $loc, got '$formattedCount'", formattedCount.contains("{count}"))
+            val formattedExpandedCount = L.t("collabCount", mapOf("count" to 3))
+            assertTrue("Expected expanded count to include 3 in $loc, got '$formattedExpandedCount'", formattedExpandedCount.contains("3"))
+            assertFalse("Expected expanded count placeholder replaced in $loc, got '$formattedExpandedCount'", formattedExpandedCount.contains("{count}"))
         }
 
         L.lang = "zh-CN"
