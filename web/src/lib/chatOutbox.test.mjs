@@ -585,6 +585,7 @@ test('MessageRow and MessageContextMenu expose failed/sending states, block Repl
   assert.ok(rowSrc.includes("t('msgSendFailedTapRetry')"), 'MessageRow must render msgSendFailedTapRetry in msg-steer-status');
   assert.ok(!rowSrc.includes('msg-task-footer'), 'MessageRow must not render legacy msg-task-footer bar');
   assert.ok(rowSrc.includes('foot-subtask-cue'), 'MessageRow must render subtle foot-subtask-cue branch icon');
+  assert.ok(rowSrc.includes('foot-tail'), 'MessageRow must bind subtask cue inline with trailing metadata token');
 
   const menuSrc = readFileSync(new URL('../components/chat/MessageContextMenu.tsx', import.meta.url), 'utf8');
   assert.ok(menuSrc.includes("t('msgRetrySend')"), 'MessageContextMenu must offer msgRetrySend');
