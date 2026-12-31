@@ -5,11 +5,23 @@ import androidx.compose.foundation.layout.Arrangement; import androidx.compose.f
 import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BatchHarnessInstallStatus; import ai.pebble.android.data.HarnessInfo; import ai.pebble.android.data.MeshPeerItem; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.SetupTaskStatus; import ai.pebble.android.data.errText
 import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionFooter; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.copyToClipboard; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.Job; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch
 @OptIn(ExperimentalLayoutApi::class) @Composable
-fun DeviceHarnessesCard(store: PebbleStore, peers: List<MeshPeerItem>, selectedScope: String, onScopeChange: (String) -> Unit, onOpenDesktop: (String) -> Unit, onError: (String) -> Unit, onSaved: (String) -> Unit) {
+fun DeviceHarnessesCard(
+    store: PebbleStore,
+    peers: List<MeshPeerItem>,
+    selectedScope: String,
+    onScopeChange: (String) -> Unit,
+    onOpenDesktop: (String) -> Unit,
+    onError: (String) -> Unit,
+    onSaved: (String) -> Unit,
+    hideScopeSelector: Boolean = false,
+    showCustomAcp: Boolean = false,
+) {
     val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); val execPeers = remember(peers) { peers.filter { it.scheduleMode != "client_only" } }; val onlineExecPeers = remember(execPeers) { execPeers.filter { it.online } }; val manageableOnlinePeers = remember(execPeers) { execPeers.filter { it.online && (it.isSelf || it.sourceKind == "host") } }; val isMultiDevice = execPeers.size >= 2
-    val effectiveScope = remember(isMultiDevice, execPeers, selectedScope) {
+    val effectiveScope = remember(isMultiDevice, execPeers, selectedScope, hideScopeSelector) {
         when {
-            !isMultiDevice -> execPeers.firstOrNull()?.id ?: "self"; selectedScope == "all" -> "all"
+            hideScopeSelector && selectedScope.isNotBlank() && selectedScope != "all" -> selectedScope
+            !isMultiDevice -> execPeers.firstOrNull()?.id ?: "self"
+            selectedScope == "all" -> "all"
             execPeers.any { it.id == selectedScope } -> selectedScope
             else -> "all"
         }
@@ -111,7 +123,7 @@ fun DeviceHarnessesCard(store: PebbleStore, peers: List<MeshPeerItem>, selectedS
     SectionHeader(title = store.t("enginesTitle"), trailing = { TextButton(onClick = { rechecking = true; onError(""); onSaved(""); peerErr = ""; scope.launch { try { if (isRemotePeer && activePeer != null && !remoteOffline && !remoteUnsupported) { loadRemote(activePeer.id, fresh = true) }; store.loadSettings(fresh = true); store.resetModelsCache(); onSaved(store.t("ubRecheckDone")) } catch (e: Throwable) { onError(errText(e, store.t("opFailed"))) } finally { rechecking = false } } }, enabled = !rechecking && !remoteOffline, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { LoadingContent(loading = rechecking, color = p.accent) { Text(store.t("enginesRecheck"), color = p.accent, fontSize = PebbleFont.secondary) } } })
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
-            if (isMultiDevice) {
+            if (isMultiDevice && !hideScopeSelector) {
                 var scopeOpen by remember { mutableStateOf(false) }; val currentLabel = if (effectiveScope == "all") { store.t("engineAllDevicesScope", mapOf("n" to onlineExecPeers.size)) } else { activePeer?.let { peer -> if (!peer.online) "${peer.name} (${store.t("offline")})" else peer.name } ?: effectiveScope }
                 Box {
                     Row(
@@ -160,5 +172,7 @@ fun DeviceHarnessesCard(store: PebbleStore, peers: List<MeshPeerItem>, selectedS
         }
     }
     SectionFooter(store.t("engineMeshOverviewIntro"))
-    CustomAcpHarnessesSection(store = store, onError = onError, onSaved = onSaved)
+    if (showCustomAcp) {
+        CustomAcpHarnessesSection(store = store, onError = onError, onSaved = onSaved)
+    }
 }

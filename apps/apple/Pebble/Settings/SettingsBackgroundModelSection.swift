@@ -26,6 +26,34 @@ extension SettingsModelsTab {
             || bgClearApiKey
     }
 
+    var asrDirty: Bool {
+        guard hub.settings != nil, asrTouched else { return false }
+        let saved = hub.settings?.voiceAsr
+        let baseUrl = (saved?.baseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseModel = (saved?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return asrBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines) != baseUrl
+            || asrModel.trimmingCharacters(in: .whitespacesAndNewlines) != baseModel
+            || !asrApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || asrClearApiKey
+    }
+
+    var vpOpenAIDirty: Bool {
+        guard hub.settings != nil, vpTouched, vpMode == "dedicated", vpProvider == "openai" else { return false }
+        let saved = hub.settings?.voicePolishModel
+        let baseProv = (saved?.provider ?? "").lowercased() == "openai" ? "openai" : "harness"
+        let baseModel = (saved?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseUrl = (saved?.baseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return vpProvider != baseProv
+            || vpModel.trimmingCharacters(in: .whitespacesAndNewlines) != baseModel
+            || vpBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines) != baseUrl
+            || !vpApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || vpClearApiKey
+    }
+
+    var anyModelsTabDirty: Bool {
+        bgOpenAIDirty || vpOpenAIDirty || asrDirty
+    }
+
     func buildBackgroundModelPayload(
         provider: String,
         harness: String,
@@ -72,6 +100,37 @@ extension SettingsModelsTab {
         bgBaseUrl = baseBgBaseUrl
         bgApiKey = ""
         bgClearApiKey = false
+    }
+
+    func syncVoiceASR() {
+        guard hub.settings != nil, !asrTouched else { return }
+        let cfg = hub.settings?.voiceAsr
+        asrBaseUrl = (cfg?.baseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        asrModel = (cfg?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        asrApiKey = ""
+        asrClearApiKey = false
+    }
+
+    func syncVoicePolishModel() {
+        guard hub.settings != nil, !vpTouched else { return }
+        guard let cfg = hub.settings?.voicePolishModel else {
+            vpMode = "followBg"
+            vpProvider = "harness"
+            vpHarness = ""
+            vpModel = ""
+            vpBaseUrl = ""
+            vpApiKey = ""
+            vpClearApiKey = false
+            return
+        }
+        let isDedicated = (cfg.inheritsBackground == false) || (cfg.configured == true && cfg.inheritsBackground != true)
+        vpMode = isDedicated ? "dedicated" : "followBg"
+        vpProvider = (cfg.provider ?? "").lowercased() == "openai" ? "openai" : "harness"
+        vpHarness = (cfg.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        vpModel = (cfg.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        vpBaseUrl = (cfg.baseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        vpApiKey = ""
+        vpClearApiKey = false
     }
 
     var backgroundModelSection: some View {
@@ -228,6 +287,12 @@ extension SettingsModelsTab {
                         }
                     }
                 }
+                if savedCfg?.apiKeySynced == true && hasSavedKey {
+                    Text(hub.t("apiKeyVaultSyncedHint"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.sageInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             HStack(spacing: 10) {
                 if bgProvider == "openai" {
@@ -295,6 +360,596 @@ extension SettingsModelsTab {
             Text(hub.t("bgModelSection"))
         } footer: {
             Text(hub.t("bgModelDesc"))
+        }
+    }
+
+    var voicePolishSection: some View {
+        let bgLabel = (hub.settings?.backgroundModel?.effectiveLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let savedCfg = hub.settings?.voicePolishModel
+        let hasSavedKey = (savedCfg?.hasApiKey == true) && !vpClearApiKey
+        let hasAnyDedicatedValue: Bool = {
+            if vpProvider == "openai" {
+                return !vpBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !vpModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !vpApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || hasSavedKey
+            }
+            return !vpHarness.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !vpModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }()
+
+        return Section {
+            HubOptionGrid(
+                selection: Binding(
+                    get: { vpMode },
+                    set: { next in
+                        guard next != vpMode else { return }
+                        vpMode = next
+                        vpTestOk = nil
+                        vpTestMessage = ""
+                        vpError = ""
+                        if next == "followBg" {
+                            vpTouched = false
+                            vpProvider = "harness"
+                            vpHarness = ""
+                            vpModel = ""
+                            vpBaseUrl = ""
+                            vpApiKey = ""
+                            vpClearApiKey = false
+                            Task { _ = await clearVoicePolishModelOnHub() }
+                        } else {
+                            vpTouched = true
+                        }
+                    }
+                ),
+                options: [
+                    ("followBg", hub.t("voicePolishModeFollowBg")),
+                    ("dedicated", hub.t("voicePolishModeDedicated")),
+                ],
+                columns: compact ? 1 : 2
+            )
+
+            if vpMode == "followBg" {
+                Text(
+                    bgLabel.isEmpty
+                        ? hub.t("voicePolishFollowUnconfigured")
+                        : hub.t("voicePolishFollowSummary", ["label": bgLabel])
+                )
+                .font(AppFont.font(.caption))
+                .foregroundStyle(bgLabel.isEmpty ? p.mute : p.text2)
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(hub.t("voicePolishDedicatedDesc"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HubOptionGrid(
+                    selection: Binding(
+                        get: { vpProvider },
+                        set: { next in
+                            guard next != vpProvider else { return }
+                            vpProvider = next
+                            vpTouched = true
+                            vpTestOk = nil
+                            vpTestMessage = ""
+                            vpError = ""
+                        }
+                    ),
+                    options: [
+                        ("harness", hub.t("bgModelProviderHarness")),
+                        ("openai", hub.t("bgModelProviderOpenAI")),
+                    ],
+                    columns: compact ? 1 : 2
+                )
+
+                if vpProvider == "harness" {
+                    HubFormField(label: hub.t("bgModelModel")) {
+                        HarnessModelFieldRow(
+                            title: hub.t("bgModelModel"),
+                            harness: $vpHarness,
+                            model: $vpModel,
+                            placeholder: hub.t("bgModelModelPh"),
+                            allowFollowParent: true,
+                            followParentLabel: hub.t("bgModelHarnessAuto"),
+                            onChanged: { nextH, nextM in
+                                vpTouched = false
+                                vpTestOk = nil
+                                vpTestMessage = ""
+                                vpError = ""
+                                if !nextH.isEmpty {
+                                    Task { _ = try? await hub.loadModels(nextH) }
+                                }
+                                let payload = buildVoicePolishPayload(
+                                    provider: "harness",
+                                    harness: nextH,
+                                    model: nextM,
+                                    baseUrl: "",
+                                    apiKey: "",
+                                    clearApiKey: false
+                                )
+                                Task { _ = await saveVoicePolishPayload(payload) }
+                            },
+                            onError: { vpError = $0 }
+                        )
+                    }
+                } else {
+                    HubFormField(label: hub.t("bgModelBaseUrl")) {
+                        TextField(
+                            hub.t("bgModelBaseUrl"),
+                            text: Binding(
+                                get: { vpBaseUrl },
+                                set: {
+                                    guard $0 != vpBaseUrl else { return }
+                                    vpBaseUrl = $0
+                                    vpTouched = true
+                                    vpTestOk = nil
+                                    vpTestMessage = ""
+                                    vpError = ""
+                                }
+                            ),
+                            prompt: Text(hub.t("bgModelBaseUrlPh"))
+                        )
+                        .monoInput()
+                        .urlKeyboard()
+                    }
+                    HubFormField(label: hub.t("bgModelModel")) {
+                        TextField(
+                            hub.t("bgModelModel"),
+                            text: Binding(
+                                get: { vpModel },
+                                set: {
+                                    guard $0 != vpModel else { return }
+                                    vpModel = $0
+                                    vpTouched = true
+                                    vpTestOk = nil
+                                    vpTestMessage = ""
+                                    vpError = ""
+                                }
+                            ),
+                            prompt: Text(hub.t("bgModelOpenAIModelPh"))
+                        )
+                        .monoInput()
+                    }
+                    HubFormField(label: hub.t("bgModelApiKey")) {
+                        HStack(spacing: 8) {
+                            SecureField(
+                                hub.t("bgModelApiKey"),
+                                text: Binding(
+                                    get: { vpApiKey },
+                                    set: {
+                                        guard $0 != vpApiKey else { return }
+                                        vpApiKey = $0
+                                        vpClearApiKey = false
+                                        vpTouched = true
+                                        vpTestOk = nil
+                                        vpTestMessage = ""
+                                        vpError = ""
+                                    }
+                                ),
+                                prompt: Text(hub.t(hasSavedKey ? "bgModelApiKeySetPh" : "bgModelApiKeyPh"))
+                            )
+                            .monoInput()
+                            if hasSavedKey {
+                                Button(hub.t("bgModelApiKeyClear")) {
+                                    vpApiKey = ""
+                                    vpClearApiKey = true
+                                    vpTouched = true
+                                    vpTestOk = nil
+                                    vpTestMessage = ""
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(platformControlSize)
+                            }
+                        }
+                    }
+                    if savedCfg?.apiKeySynced == true && hasSavedKey {
+                        Text(hub.t("apiKeyVaultSyncedHint"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.sageInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    if vpProvider == "openai" {
+                        Button {
+                            Task { _ = await saveOpenAIVoicePolishModel() }
+                        } label: {
+                            HubLoadingLabel(loading: vpSaving) { Text(hub.t("save")) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.accent)
+                        .hubProminentForeground(disabled: !vpOpenAIDirty || vpSaving)
+                        .controlSize(platformControlSize)
+                        .disabled(!vpOpenAIDirty || vpSaving)
+                    }
+                    Button {
+                        runVoicePolishTest()
+                    } label: {
+                        if vpTesting {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(platformInlineProgressControlSize)
+                                Text(hub.t("voicePolishTesting"))
+                            }
+                        } else {
+                            Text(hub.t("voicePolishTestBtn"))
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .disabled(vpTesting || !hasAnyDedicatedValue)
+
+                    Button(hub.t("voicePolishClearBtn")) {
+                        vpMode = "followBg"
+                        vpProvider = "harness"
+                        vpHarness = ""
+                        vpModel = ""
+                        vpBaseUrl = ""
+                        vpApiKey = ""
+                        vpClearApiKey = false
+                        vpTouched = false
+                        vpTestOk = nil
+                        vpTestMessage = ""
+                        vpError = ""
+                        Task { _ = await clearVoicePolishModelOnHub() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .disabled(vpTesting || vpSaving)
+
+                    Spacer(minLength: 0)
+                }
+
+                if !vpError.isEmpty {
+                    Text(vpError)
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !vpTestMessage.isEmpty {
+                    Text(vpTestMessage)
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(vpTestOk == true ? p.sageInk : p.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } header: {
+            Text(hub.t("voicePolishModeLabel"))
+        } footer: {
+            Text(hub.t("voicePolishDesc"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+        }
+    }
+
+    var customAsrSection: some View {
+        let savedAsr = hub.settings?.voiceAsr
+        let hasSavedAsrKey = (savedAsr?.hasApiKey == true) && !asrClearApiKey
+        let hasAnyAsrValue = !asrBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !asrModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !asrApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || hasSavedAsrKey
+        let asrLabel = (savedAsr?.effectiveLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return Section {
+            if savedAsr?.configured == true && !asrLabel.isEmpty {
+                Text(hub.t("voiceAsrReadySummary", ["label": asrLabel]))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.sageInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HubFormField(label: hub.t("voiceAsrBaseUrl")) {
+                TextField(
+                    hub.t("voiceAsrBaseUrl"),
+                    text: Binding(
+                        get: { asrBaseUrl },
+                        set: {
+                            guard $0 != asrBaseUrl else { return }
+                            asrBaseUrl = $0
+                            asrTouched = true
+                            asrTestOk = nil
+                            asrTestMessage = ""
+                            asrError = ""
+                        }
+                    ),
+                    prompt: Text(hub.t("voiceAsrBaseUrlPh"))
+                )
+                .monoInput()
+                .urlKeyboard()
+            }
+
+            HubFormField(label: hub.t("voiceAsrModel")) {
+                TextField(
+                    hub.t("voiceAsrModel"),
+                    text: Binding(
+                        get: { asrModel },
+                        set: {
+                            guard $0 != asrModel else { return }
+                            asrModel = $0
+                            asrTouched = true
+                            asrTestOk = nil
+                            asrTestMessage = ""
+                            asrError = ""
+                        }
+                    ),
+                    prompt: Text(hub.t("voiceAsrModelPh"))
+                )
+                .monoInput()
+            }
+
+            HubFormField(label: hub.t("voiceAsrApiKey")) {
+                HStack(spacing: 8) {
+                    SecureField(
+                        hub.t("voiceAsrApiKey"),
+                        text: Binding(
+                            get: { asrApiKey },
+                            set: {
+                                guard $0 != asrApiKey else { return }
+                                asrApiKey = $0
+                                asrClearApiKey = false
+                                asrTouched = true
+                                asrTestOk = nil
+                                asrTestMessage = ""
+                                asrError = ""
+                            }
+                        ),
+                        prompt: Text(hub.t(hasSavedAsrKey ? "voiceAsrApiKeySetPh" : "voiceAsrApiKeyPh"))
+                    )
+                    .monoInput()
+                    if hasSavedAsrKey {
+                        Button(hub.t("bgModelApiKeyClear")) {
+                            asrApiKey = ""
+                            asrClearApiKey = true
+                            asrTouched = true
+                            asrTestOk = nil
+                            asrTestMessage = ""
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                    }
+                }
+            }
+
+            if savedAsr?.apiKeySynced == true && hasSavedAsrKey {
+                Text(hub.t("apiKeyVaultSyncedHint"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.sageInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    Task { _ = await saveVoiceASR() }
+                } label: {
+                    HubLoadingLabel(loading: asrSaving) { Text(hub.t("save")) }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.accent)
+                .hubProminentForeground(disabled: !asrDirty || asrSaving)
+                .controlSize(platformControlSize)
+                .disabled(!asrDirty || asrSaving)
+
+                Button {
+                    runVoiceASRTest()
+                } label: {
+                    if asrTesting {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(platformInlineProgressControlSize)
+                            Text(hub.t("voiceAsrTesting"))
+                        }
+                    } else {
+                        Text(hub.t("voiceAsrTestBtn"))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+                .disabled(asrTesting || asrBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button(hub.t("voiceAsrClearBtn")) {
+                    asrBaseUrl = ""
+                    asrModel = ""
+                    asrApiKey = ""
+                    asrClearApiKey = true
+                    asrTouched = false
+                    asrTestOk = nil
+                    asrTestMessage = ""
+                    asrError = ""
+                    Task { _ = await clearVoiceASROnHub() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+                .disabled(asrTesting || asrSaving || !hasAnyAsrValue)
+
+                Spacer(minLength: 0)
+            }
+
+            if !asrError.isEmpty {
+                Text(asrError)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !asrTestMessage.isEmpty {
+                Text(asrTestMessage)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(asrTestOk == true ? p.sageInk : p.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            Text(hub.t("voiceAsrSectionTitle"))
+        } footer: {
+            Text(hub.t("voiceAsrSectionDesc"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+        }
+    }
+
+    private func buildVoiceASRPayload(baseUrl: String, model: String, apiKey: String, clearApiKey: Bool) -> [String: Any] {
+        var body: [String: Any] = [
+            "baseUrl": baseUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+            "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
+        ]
+        if clearApiKey {
+            body["clearApiKey"] = true
+        } else {
+            let k = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !k.isEmpty { body["apiKey"] = k }
+        }
+        return body
+    }
+
+    func saveVoiceASR() async -> Bool {
+        let payload = buildVoiceASRPayload(baseUrl: asrBaseUrl, model: asrModel, apiKey: asrApiKey, clearApiKey: asrClearApiKey)
+        return await saveVoiceASRPayload(payload)
+    }
+
+    private func clearVoiceASROnHub() async -> Bool {
+        let payload = buildVoiceASRPayload(baseUrl: "", model: "", apiKey: "", clearApiKey: true)
+        return await saveVoiceASRPayload(payload)
+    }
+
+    private func saveVoiceASRPayload(_ payload: [String: Any]) async -> Bool {
+        hubDismissKeyboard()
+        asrSaving = true
+        asrError = ""
+        defer { asrSaving = false }
+        do {
+            _ = try await hub.updateVoiceASR(payload)
+            asrTouched = false
+            asrApiKey = ""
+            asrClearApiKey = false
+            syncVoiceASR()
+            updateDirtyState()
+            saved = hub.t("settingsSaved")
+            saveFeedbackSeq += 1
+            return true
+        } catch {
+            asrError = errText(error, hub.t("saveFailed"))
+            return false
+        }
+    }
+
+    private func runVoiceASRTest() {
+        hubDismissKeyboard()
+        asrTesting = true
+        asrTestOk = nil
+        asrTestMessage = ""
+        asrError = ""
+        let payload = buildVoiceASRPayload(baseUrl: asrBaseUrl, model: asrModel, apiKey: asrApiKey, clearApiKey: asrClearApiKey)
+        Task {
+            do {
+                let res = try await hub.testVoiceASR(payload)
+                if res.ok {
+                    asrTestOk = true
+                    asrTestMessage = hub.t("voiceAsrTestOk", ["ms": "\(res.latencyMs ?? 0)"])
+                } else {
+                    asrTestOk = false
+                    asrTestMessage = hub.t("voiceAsrTestFailed", ["err": res.error ?? "unknown error"])
+                }
+            } catch {
+                asrTestOk = false
+                asrTestMessage = hub.t("voiceAsrTestFailed", ["err": errText(error, hub.t("saveFailed"))])
+            }
+            asrTesting = false
+        }
+    }
+
+    private func buildVoicePolishPayload(
+        provider: String,
+        harness: String,
+        model: String,
+        baseUrl: String,
+        apiKey: String,
+        clearApiKey: Bool
+    ) -> [String: Any] {
+        var body: [String: Any] = [
+            "provider": provider,
+            "harness": provider == "harness" ? harness.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
+            "baseUrl": provider == "openai" ? baseUrl.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+        ]
+        if provider == "openai" {
+            if clearApiKey {
+                body["clearApiKey"] = true
+            } else {
+                let k = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !k.isEmpty { body["apiKey"] = k }
+            }
+        } else if clearApiKey {
+            body["clearApiKey"] = true
+        }
+        return body
+    }
+
+    func saveOpenAIVoicePolishModel() async -> Bool {
+        let payload = buildVoicePolishPayload(
+            provider: "openai",
+            harness: "",
+            model: vpModel,
+            baseUrl: vpBaseUrl,
+            apiKey: vpApiKey,
+            clearApiKey: vpClearApiKey
+        )
+        return await saveVoicePolishPayload(payload)
+    }
+
+    private func saveVoicePolishPayload(_ payload: [String: Any]) async -> Bool {
+        hubDismissKeyboard()
+        vpSaving = true
+        vpError = ""
+        defer { vpSaving = false }
+        do {
+            _ = try await hub.updateVoicePolishModel(payload)
+            vpTouched = false
+            vpApiKey = ""
+            vpClearApiKey = false
+            syncVoicePolishModel()
+            updateDirtyState()
+            saved = hub.t("settingsSaved")
+            saveFeedbackSeq += 1
+            return true
+        } catch {
+            vpError = errText(error, hub.t("saveFailed"))
+            return false
+        }
+    }
+
+    private func clearVoicePolishModelOnHub() async -> Bool {
+        let cleared = buildVoicePolishPayload(provider: "harness", harness: "", model: "", baseUrl: "", apiKey: "", clearApiKey: true)
+        return await saveVoicePolishPayload(cleared)
+    }
+
+    private func runVoicePolishTest() {
+        hubDismissKeyboard()
+        vpTesting = true
+        vpTestOk = nil
+        vpTestMessage = ""
+        vpError = ""
+        let payload = buildVoicePolishPayload(
+            provider: vpProvider,
+            harness: vpHarness,
+            model: vpModel,
+            baseUrl: vpBaseUrl,
+            apiKey: vpApiKey,
+            clearApiKey: vpClearApiKey
+        )
+        Task {
+            do {
+                let res = try await hub.testVoicePolishModel(payload)
+                if res.ok {
+                    vpTestOk = true
+                    vpTestMessage = hub.t("voicePolishTestOk", ["ms": "\(res.latencyMs ?? 0)"])
+                } else {
+                    vpTestOk = false
+                    vpTestMessage = hub.t("voicePolishTestFailed", ["err": res.error ?? "unknown error"])
+                }
+            } catch {
+                vpTestOk = false
+                vpTestMessage = hub.t("voicePolishTestFailed", ["err": errText(error, hub.t("saveFailed"))])
+            }
+            vpTesting = false
         }
     }
 

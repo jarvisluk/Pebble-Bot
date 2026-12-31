@@ -48,6 +48,7 @@ setApiErrorReporter((level, message, fields) => {
 
 export async function fetchDebugLogs(opts: {
   source?: string;
+  sourceId?: string;
   level?: string;
   query?: string;
   limit?: number;
@@ -56,6 +57,7 @@ export async function fetchDebugLogs(opts: {
   qs.set('limit', String(Math.max(1, Math.min(1000, opts.limit ?? 250))));
   qs.set('scope', 'mesh');
   if (opts.source && opts.source !== 'all') qs.set('source', opts.source);
+  if (opts.sourceId?.trim()) qs.set('sourceId', opts.sourceId.trim());
   if (opts.level && opts.level !== 'all') qs.set('level', opts.level);
   if (opts.query?.trim()) qs.set('q', opts.query.trim());
   return api<DiagLogsResponse>(`/api/debug/logs?${qs.toString()}`);

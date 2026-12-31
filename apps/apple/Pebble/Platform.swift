@@ -2512,6 +2512,11 @@ extension View {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     #endif
 }
+@MainActor func platformOpenMainWindow() {
+    #if os(macOS)
+    NotificationCenter.default.post(name: .hubOpenMainWindow, object: nil)
+    #endif
+}
 extension Notification.Name {
     static let hubFocusSearch = Notification.Name("pebble.focusSearch")
     static let hubFocusChatSearch = Notification.Name("pebble.focusChatSearch")

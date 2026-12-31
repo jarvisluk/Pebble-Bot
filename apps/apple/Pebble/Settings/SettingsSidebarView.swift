@@ -62,7 +62,7 @@ struct SettingsSidebarView: View {
                                     .padding(.horizontal, 12)
                                     .padding(.top, 2)
                                 ForEach(tabs) { tab in
-                                    let active = router.botInfoBotId == nil && (router.settingsTab ?? .general) == tab
+                                    let active = router.botInfoBotId == nil && (router.settingsTab ?? .local) == tab
                                     Button { router.selectSettingsTab(tab) } label: {
                                         tabLabel(tab)
                                             .font(AppFont.font(.body, weight: active ? .semibold : .regular))

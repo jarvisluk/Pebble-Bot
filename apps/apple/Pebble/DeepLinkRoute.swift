@@ -3,7 +3,20 @@ enum DeepLinkBotPanel: String, CaseIterable, Equatable, Hashable, Sendable {
     case chat; case detail; case info; case files; case stage; static func parse(_ raw: String?) -> DeepLinkBotPanel { guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !trimmed.isEmpty, let parsed = DeepLinkBotPanel(rawValue: trimmed) else { return .chat }; return parsed }
 }
 enum DeepLinkSettingsTab: String, CaseIterable, Equatable, Hashable, Sendable {
-    case general; case voice; case system; case models; case quota; case context; case memory; case bots; case projects; case routines; case vault; case remote; case desktop; static func parse(_ raw: String?) -> DeepLinkSettingsTab? { guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !trimmed.isEmpty else { return nil }; return DeepLinkSettingsTab(rawValue: trimmed) }
+    case local; case voice; case chat; case models; case memory; case bots; case projects; case routines; case vault; case devices
+    static func parse(_ raw: String?) -> DeepLinkSettingsTab? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !trimmed.isEmpty else { return nil }
+        if let direct = DeepLinkSettingsTab(rawValue: trimmed) { return direct }
+        switch trimmed {
+        case "general": return .chat
+        case "system": return .devices
+        case "quota": return .models
+        case "context": return .memory
+        case "remote": return .devices
+        case "desktop": return .devices
+        default: return nil
+        }
+    }
 }
 enum DeepLinkAction: Equatable, Sendable { case connect(link: String, token: String?, botId: String? = nil, ephemeral: Bool = false); case bot(id: String, panel: DeepLinkBotPanel, stageKind: String? = nil, taskId: String? = nil, rippleId: String? = nil, path: String? = nil, scroll: String? = nil); case settings(tab: DeepLinkSettingsTab?, sub: String? = nil, harness: String? = nil, account: String? = nil, window: String? = nil); case closeSettings; case createBot; case desktop(target: String, botId: String?); case interrupt(botId: String); case appearance }
 struct PendingDeepLinkConnect: Identifiable, Equatable, Sendable {
@@ -40,7 +53,38 @@ struct DeepLinkRoute: Equatable, Sendable {
     static func parse(_ url: URL) -> DeepLinkRoute? {
         guard let scheme = url.scheme?.lowercased(), supportedSchemes.contains(scheme) else { return nil }; var host = (url.host ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); var parts = url.pathComponents.filter { $0 != "/" }; if host.isEmpty, let first = parts.first { host = first.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); parts = Array(parts.dropFirst()) }; guard !host.isEmpty else { return nil }; let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []; func queryValue(_ name: String) -> String? { for item in queryItems where item.name.caseInsensitiveCompare(name) == .orderedSame { guard let value = item.value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { continue }; return value }; return nil }; let theme = normalizeTheme(queryValue("theme")); let lang = normalizeLang(queryValue("lang")); let action: DeepLinkAction
         switch host {
-        case "connect": guard let link = queryValue("link") else { return nil }; let token = queryValue("token"); let botId = queryValue("bot"); let ephemeral = parseBoolFlag(queryValue("ephemeral")); action = .connect(link: link, token: token, botId: botId, ephemeral: ephemeral); case "bot": guard let botId = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines), !botId.isEmpty else { return nil }; let rawPanel = queryValue("panel"); let taskId = queryValue("taskId"); let rippleId = queryValue("rippleId"); let path = queryValue("path"); let explicitStageKind = normalizeStageKind(queryValue("kind")); let stageKind: String? = { if let explicitStageKind { return explicitStageKind }; if taskId != nil { return "task" }; if rippleId != nil { return "ripple" }; if path != nil { return "file" }; return nil }(); let panel: DeepLinkBotPanel = { if rawPanel == nil, stageKind != nil { return .stage }; return DeepLinkBotPanel.parse(rawPanel) }(); let scroll = normalizeScroll(queryValue("scroll")); action = .bot(id: botId, panel: panel, stageKind: stageKind, taskId: taskId, rippleId: rippleId, path: path, scroll: scroll); case "settings": let tab = DeepLinkSettingsTab.parse(parts.first ?? queryValue("tab")); let sub = queryValue("sub")?.lowercased(); let qHarness = tab == .quota ? normalizeQuotaParam(queryValue("harness"), maxLen: 64) : nil; let qAccount = tab == .quota ? normalizeQuotaParam(queryValue("account"), maxLen: 160) : nil; let qWindow = tab == .quota ? normalizeQuotaParam(queryValue("window"), maxLen: 64) : nil; action = .settings(tab: tab, sub: sub, harness: qHarness, account: qAccount, window: qWindow); case "close-settings": action = .closeSettings; case "create-bot": action = .createBot
+        case "connect": guard let link = queryValue("link") else { return nil }; let token = queryValue("token"); let botId = queryValue("bot"); let ephemeral = parseBoolFlag(queryValue("ephemeral")); action = .connect(link: link, token: token, botId: botId, ephemeral: ephemeral); case "bot": guard let botId = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines), !botId.isEmpty else { return nil }; let rawPanel = queryValue("panel"); let taskId = queryValue("taskId"); let rippleId = queryValue("rippleId"); let path = queryValue("path"); let explicitStageKind = normalizeStageKind(queryValue("kind")); let stageKind: String? = { if let explicitStageKind { return explicitStageKind }; if taskId != nil { return "task" }; if rippleId != nil { return "ripple" }; if path != nil { return "file" }; return nil }(); let panel: DeepLinkBotPanel = { if rawPanel == nil, stageKind != nil { return .stage }; return DeepLinkBotPanel.parse(rawPanel) }(); let scroll = normalizeScroll(queryValue("scroll")); action = .bot(id: botId, panel: panel, stageKind: stageKind, taskId: taskId, rippleId: rippleId, path: path, scroll: scroll);         case "settings":
+            let rawTab = (parts.first ?? queryValue("tab"))?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let rawSub = queryValue("sub")?.lowercased()
+            let resolved: (tab: DeepLinkSettingsTab?, sub: String?) = {
+                switch rawTab {
+                case "general":
+                    return (.chat, rawSub)
+                case "system":
+                    return (.devices, rawSub ?? "maintenance")
+                case "quota":
+                    return (.models, "usage")
+                case "context":
+                    let mappedSub = (rawSub == "diagnostics" || rawSub == "probe") ? "diagnostics" : "context"
+                    return (.memory, mappedSub)
+                case "remote":
+                    let mappedSub = (rawSub == "tunnels") ? "network" : "overview"
+                    return (.devices, mappedSub)
+                case "desktop":
+                    return (.devices, "desktop")
+                case "vault" where rawSub == "bridge":
+                    return (.devices, "maintenance")
+                default:
+                    return (DeepLinkSettingsTab.parse(rawTab), rawSub)
+                }
+            }()
+            let isQuotaLink = rawTab == "quota" || (resolved.tab == .models && resolved.sub == "usage")
+            let qHarness = isQuotaLink ? normalizeQuotaParam(queryValue("harness"), maxLen: 64) : nil
+            let qAccount = isQuotaLink ? normalizeQuotaParam(queryValue("account"), maxLen: 160) : nil
+            let qWindow = isQuotaLink ? normalizeQuotaParam(queryValue("window"), maxLen: 64) : nil
+            action = .settings(tab: resolved.tab, sub: resolved.sub, harness: qHarness, account: qAccount, window: qWindow)
+        case "close-settings": action = .closeSettings
+        case "create-bot": action = .createBot
         case "desktop": let target = queryValue("target") ?? "local"; let botId = queryValue("bot"); action = .desktop(target: target, botId: botId); case "interrupt": guard let botId = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines), !botId.isEmpty else { return nil }; action = .interrupt(botId: botId); case "appearance": action = .appearance; default: return nil
         }
         return DeepLinkRoute(action: action, theme: theme, lang: lang)

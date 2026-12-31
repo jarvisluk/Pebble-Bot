@@ -16,7 +16,7 @@ import type {
   MemoryStatusFilter,
   MemoryReindexResponse,
 } from '../types';
-import { api } from './api.ts';
+import { api, withPeerQuery } from './api.ts';
 export const MEMORY_KINDS: readonly [MemoryKind, string][] = [
   ['fact', 'kindFact'], ['preference', 'kindPreference'], ['rule', 'kindRule'], ['lesson', 'kindLesson'], ['decision', 'kindDecision'], ['reference', 'kindReference'], ['profile', 'kindProfile'], ['procedure', 'kindProcedure'], ['episode', 'kindEpisode']
 ] as const;
@@ -117,16 +117,16 @@ export async function commitMemoryImport(body: PortableMemoryImportPayload): Pro
 export async function rollbackMemoryImport(snapshotId: string): Promise<MemoryImportRollbackResponse> {
   return api<MemoryImportRollbackResponse>('/api/memory/import/rollback', { method: 'POST', body: { snapshotId } });
 }
-export async function fetchLocalEmbedStatus(): Promise<LocalEmbedStatus> { return api<LocalEmbedStatus>('/api/memory/local-embed'); }
-export async function installLocalEmbed(body: { modelId: string; mirrorUrl?: string; activate?: boolean; }): Promise<LocalEmbedStatus> {
-  const payload: { modelId: string; mirrorUrl?: string; activate: boolean; } = { modelId: body.modelId, activate: body.activate ?? true }; if (body.mirrorUrl?.trim()) { payload.mirrorUrl = body.mirrorUrl.trim(); } return api<LocalEmbedStatus>('/api/memory/local-embed/install', { method: 'POST', body: payload });
+export async function fetchLocalEmbedStatus(peerId?: string): Promise<LocalEmbedStatus> { return api<LocalEmbedStatus>(withPeerQuery('/api/memory/local-embed', peerId)); }
+export async function installLocalEmbed(body: { modelId: string; mirrorUrl?: string; activate?: boolean; }, peerId?: string): Promise<LocalEmbedStatus> {
+  const payload: { modelId: string; mirrorUrl?: string; activate: boolean; } = { modelId: body.modelId, activate: body.activate ?? true }; if (body.mirrorUrl?.trim()) { payload.mirrorUrl = body.mirrorUrl.trim(); } return api<LocalEmbedStatus>(withPeerQuery('/api/memory/local-embed/install', peerId), { method: 'POST', body: payload });
 }
-export async function cancelLocalEmbedInstall(): Promise<{ ok?: boolean; cancelled?: boolean; status: LocalEmbedStatus; }> {
-  return api<{ ok?: boolean; cancelled?: boolean; status: LocalEmbedStatus; }>('/api/memory/local-embed/cancel', { method: 'POST', body: {} });
+export async function cancelLocalEmbedInstall(peerId?: string): Promise<{ ok?: boolean; cancelled?: boolean; status: LocalEmbedStatus; }> {
+  return api<{ ok?: boolean; cancelled?: boolean; status: LocalEmbedStatus; }>(withPeerQuery('/api/memory/local-embed/cancel', peerId), { method: 'POST', body: {} });
 }
-export async function uninstallLocalEmbed(body: { modelId?: string; removeRuntime?: boolean; }): Promise<LocalEmbedStatus> {
-  return api<LocalEmbedStatus>('/api/memory/local-embed/uninstall', { method: 'POST', body });
+export async function uninstallLocalEmbed(body: { modelId?: string; removeRuntime?: boolean; }, peerId?: string): Promise<LocalEmbedStatus> {
+  return api<LocalEmbedStatus>(withPeerQuery('/api/memory/local-embed/uninstall', peerId), { method: 'POST', body });
 }
-export async function stopLocalEmbedServer(): Promise<{ ok?: boolean; stopped?: boolean; status: LocalEmbedStatus; }> {
-  return api<{ ok?: boolean; stopped?: boolean; status: LocalEmbedStatus; }>('/api/memory/local-embed/stop', { method: 'POST', body: {} });
+export async function stopLocalEmbedServer(peerId?: string): Promise<{ ok?: boolean; stopped?: boolean; status: LocalEmbedStatus; }> {
+  return api<{ ok?: boolean; stopped?: boolean; status: LocalEmbedStatus; }>(withPeerQuery('/api/memory/local-embed/stop', peerId), { method: 'POST', body: {} });
 }

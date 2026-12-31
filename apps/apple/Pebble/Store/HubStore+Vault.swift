@@ -1,6 +1,11 @@
 import Foundation
 extension HubStore {
     var vaultSupported: Bool { supports("vault") }
+    func fetchVaultStatus(peerId: String? = nil) async throws -> VaultStatus {
+        let st = try await performAPI { try await $0.fetchVaultStatus(peerId: peerId) }
+        if (peerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { vaultStatus = st }
+        return st
+    }
     @discardableResult
     func refreshVault(quiet: Bool = false) async -> String? {
         guard !baseURL.isEmpty else { return nil }
@@ -24,8 +29,8 @@ extension HubStore {
             return error.localizedDescription
         }
     }
-    @discardableResult func updateVaultConfig(externalAgentEnabled: Bool? = nil, sshAgentSockEnabled: Bool? = nil) async throws -> VaultStatus { let seq = connSeq; let patch = VaultConfigPatch(externalAgentEnabled: externalAgentEnabled, sshAgentSockEnabled: sshAgentSockEnabled); let st = try await performAPI { try await $0.updateVaultConfig(patch) }; if seq == connSeq { vaultStatus = st }; return st }
-    func installVaultExternalAgent() async throws -> VaultInstallAgentResult { try await performAPI { try await $0.installVaultExternalAgent() } }
+    @discardableResult func updateVaultConfig(externalAgentEnabled: Bool? = nil, sshAgentSockEnabled: Bool? = nil, peerId: String? = nil) async throws -> VaultStatus { let seq = connSeq; let patch = VaultConfigPatch(externalAgentEnabled: externalAgentEnabled, sshAgentSockEnabled: sshAgentSockEnabled); let st = try await performAPI { try await $0.updateVaultConfig(patch, peerId: peerId) }; if seq == connSeq && (peerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { vaultStatus = st }; return st }
+    func installVaultExternalAgent(peerId: String? = nil) async throws -> VaultInstallAgentResult { try await performAPI { try await $0.installVaultExternalAgent(peerId: peerId) } }
     @discardableResult func createVaultItemWithDedup(_ input: VaultUpsertInput) async throws -> VaultItemUpsertResponse { let resp = try await performAPI { try await $0.createVaultItemWithDedup(input) }; await refreshVault(quiet: true); return resp }
     @discardableResult func createVaultItem(_ input: VaultUpsertInput) async throws -> VaultItemSummary { try await createVaultItemWithDedup(input).item }
     @discardableResult func updateVaultItem(id: String, _ input: VaultUpsertInput) async throws -> VaultItemSummary { let item = try await performAPI { try await $0.updateVaultItem(id: id, input) }; await refreshVault(quiet: true); return item }

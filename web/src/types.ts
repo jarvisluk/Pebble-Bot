@@ -1,4 +1,4 @@
-export type ResolvedLang = 'en' | 'zh-CN' | 'zh-TW' | 'ja' | 'ko' | 'ru' | 'es' | 'fr' | 'de'; export type LangPref = 'system' | ResolvedLang; export type ThemePref = 'system' | 'light' | 'dark'; export type SettingsTab = 'general' | 'voice' | 'system' | 'models' | 'quota' | 'context' | 'memory' | 'bots' | 'projects' | 'routines' | 'vault' | 'remote' | 'desktop'; export type PermissionMode = 'auto' | 'ask' | 'plan'; export type BotPermissionModeValue = PermissionMode | '';
+export type ResolvedLang = 'en' | 'zh-CN' | 'zh-TW' | 'ja' | 'ko' | 'ru' | 'es' | 'fr' | 'de'; export type LangPref = 'system' | ResolvedLang; export type ThemePref = 'system' | 'light' | 'dark'; export type SettingsTab = 'local' | 'voice' | 'chat' | 'models' | 'memory' | 'bots' | 'projects' | 'routines' | 'vault' | 'devices'; export type PermissionMode = 'auto' | 'ask' | 'plan'; export type BotPermissionModeValue = PermissionMode | '';
 export interface QuotaHistoryPoint { ts: string; remainingPercent: number; }
 export interface QuotaBucket { id: string; label: string; window?: string; windowMinutes?: number; usedPercent?: number; remainingPercent?: number; resetAt?: string; disabled?: boolean; note?: string; history?: QuotaHistoryPoint[]; }
 export interface QuotaGroup { id?: string; name: string; description?: string; buckets: QuotaBucket[]; }
@@ -23,7 +23,7 @@ export interface NextStepOption { id: string; label: string; description?: strin
 export interface CustomHarnessConfig { id: string; label?: string; command: string; args?: string[]; env?: Record<string, string>; configDirFlag?: string; configDir?: string; defaultModels?: string[]; summary?: string; } export interface HarnessInfo { id: string; label: string; installed?: boolean; binaryPath?: string; defaultModel?: string; authStatus?: 'ready' | 'needs_login' | 'unknown' | string; authDetail?: string; requiresLogin?: boolean; canAutoInstall?: boolean; category?: 'recommended' | 'advanced' | string; summary?: string; custom?: boolean; supportsCompact?: boolean; permissions?: PermissionCapabilities; permissionCapabilities?: PermissionCapabilities; modelOptions?: ModelOptionDescriptor[]; install?: { command?: string; url?: string; }; meshReadyPeers?: HarnessPeerRef[]; meshInstalledPeers?: HarnessPeerRef[]; } export interface PeerHarnessesResponse { peerId: string; harnesses: HarnessInfo[]; } export interface PeerHarnessInstallResult { peerId: string; peerName: string; isSelf?: boolean; online: boolean; state: 'running' | 'done' | 'already_installed' | 'error' | 'offline' | 'unsupported' | 'idle' | string; error?: string; logs?: string[]; } export interface BatchHarnessInstallStatus { target: string; results: PeerHarnessInstallResult[]; }
 export interface SetupTaskStatus { target: string; kind: 'install' | 'login' | string; state: 'idle' | 'running' | 'done' | 'error' | string; logs?: string[]; error?: string; loginUrl?: string; authStatus?: string; authDetail?: string; updatedAt?: number; } export type PriorityTier = 'primary' | 'standard' | 'on_demand' | 'client_only'; export interface NodeSettings { id?: string; name?: string; priorityTier?: PriorityTier | string; priorityWeight?: number; restrictWorkspaces?: boolean; permissions?: string[]; permissionsExplicit?: boolean; maxPermissionMode?: PermissionMode | ''; } export interface IPv6DirectWarning { code: string; severity?: 'warn' | 'info' | string; summary: string; detail?: string; fixCommand?: string; } export interface MeshStatus { enabled: boolean; peerId?: string; listenAddrs?: string[]; relayAddr?: string; connectedPeers?: string[]; eventLogCount?: number; error?: string; ipv6DirectWarnings?: IPv6DirectWarning[]; } export interface DesktopSharingSettings { allowPeerView: boolean; allowPeerControl: boolean; } export interface IntranetSettings { allowPeerAccess: boolean; hiddenPorts?: number[]; } export interface IntranetServiceItem { id: string; target: string; deviceName: string; isSelf: boolean; port: number; title?: string; process?: string; scheme: string; url: string; }
 export type IntranetForwardStatus = 'listening' | 'disabled' | 'port_in_use' | 'error' | string; export interface IntranetForwardView { id: string; name?: string; target: string; deviceName?: string; remotePort: number; localPort: number; enabled: boolean; status: IntranetForwardStatus; code?: string; error?: string; localUrl?: string; activeConns?: number; } export interface IntranetBrowserSession { id: string; target: string; deviceName?: string; remotePort: number; localPort: number; url: string; } export interface IntranetSuggestedPort { port: number; title?: string; process?: string; scheme?: string; } export interface IntranetServicesResponse { selfHostId: string; selfDeviceName: string; allowPeerAccess: boolean; hiddenPorts: number[]; services: IntranetServiceItem[]; forwards: IntranetForwardView[]; } export interface IntranetCreateSessionResponse { session: IntranetBrowserSession; target: string; deviceName: string; isSelf: boolean; reachable: boolean; code?: string; suggestedPorts: IntranetSuggestedPort[]; } export type BackgroundModelProvider = 'harness' | 'openai';
-export interface BackgroundModelConfig { provider: BackgroundModelProvider; harness?: string; model?: string; baseUrl?: string; hasApiKey?: boolean; apiKeyEnvRef?: string; configured?: boolean; effectiveLabel?: string; legacyDreamModel?: string; } export interface VoicePolishModelConfig extends BackgroundModelConfig { inheritsBackground?: boolean; } export interface VoiceASRConfig { baseUrl?: string; model?: string; hasApiKey?: boolean; apiKeyEnvRef?: string; configured?: boolean; effectiveLabel?: string; } export interface VoiceASRTestResult { ok: boolean; endpoint?: string; model?: string; latencyMs?: number; error?: string; } export interface VoiceTranscribeResult { text: string; model?: string; language?: string; durationMs?: number; } export interface VoicePolishResult { text: string; rawText?: string; changed?: boolean; provider?: string; harness?: string; model?: string; durationMs?: number; } export interface BackgroundModelTestResult { ok: boolean; provider?: string; harness?: string; model?: string; reply?: string; latencyMs?: number; error?: string; } export interface MeshReadyHarnessSummary { id: string; label: string; peers: Array<{ id: string; name: string; isSelf?: boolean; online?: boolean; }>; } export interface MeshInviteRecord { id: string; uri: string; meshId?: string; meshSize?: number; meshLink?: string; tailcatLink?: string; qrUrl: string; createdAt: string; expiresAt: string; maxUses: number; usedCount: number; revoked?: boolean; channels?: string[]; } export interface MeshInviteUsedEvent { inviteId: string; deviceName?: string; os?: string; role?: string; usedCount: number; maxUses: number; remainingUses: number; exhausted?: boolean; joinedAt?: string; }
+export interface BackgroundModelConfig { provider: BackgroundModelProvider; harness?: string; model?: string; baseUrl?: string; hasApiKey?: boolean; apiKeySynced?: boolean; apiKeyEnvRef?: string; configured?: boolean; effectiveLabel?: string; legacyDreamModel?: string; } export interface VoicePolishModelConfig extends BackgroundModelConfig { inheritsBackground?: boolean; } export interface VoiceASRConfig { baseUrl?: string; model?: string; hasApiKey?: boolean; apiKeySynced?: boolean; apiKeyEnvRef?: string; configured?: boolean; effectiveLabel?: string; } export interface VoiceASRTestResult { ok: boolean; endpoint?: string; model?: string; latencyMs?: number; error?: string; } export interface VoiceTranscribeResult { text: string; model?: string; language?: string; durationMs?: number; } export interface VoicePolishResult { text: string; rawText?: string; changed?: boolean; provider?: string; harness?: string; model?: string; durationMs?: number; } export interface BackgroundModelTestResult { ok: boolean; provider?: string; harness?: string; model?: string; reply?: string; latencyMs?: number; error?: string; } export interface MeshReadyHarnessSummary { id: string; label: string; peers: Array<{ id: string; name: string; isSelf?: boolean; online?: boolean; }>; } export interface MeshInviteRecord { id: string; uri: string; meshId?: string; meshSize?: number; meshLink?: string; tailcatLink?: string; qrUrl: string; createdAt: string; expiresAt: string; maxUses: number; usedCount: number; revoked?: boolean; channels?: string[]; } export interface MeshInviteUsedEvent { inviteId: string; deviceName?: string; os?: string; role?: string; usedCount: number; maxUses: number; remainingUses: number; exhausted?: boolean; joinedAt?: string; }
 export interface LANDiscoveredPeer { peerId: string; meshId?: string; hostId?: string; name: string; priorityTier?: string; meshPort: number; httpPort?: number; version?: string; addrs: string[]; meshLink: string; lastSeenAt?: string; } export interface LANMeshGroup { meshId: string; primaryPeer: LANDiscoveredPeer; peers: LANDiscoveredPeer[]; } export interface LANJoinRequestView { id: string; peerId: string; name: string; os?: string; arch?: string; role: string; priorityTier?: string; sasCode: string; status: string; source?: 'lan' | 'invite' | string; direction?: string; targetMeshId?: string; targetMeshName?: string; createdAt: string; expiresAt: string; }
 export type UIModePreset = 'focus' | 'developer';
 export type ChatDetailLevel = 'minimal' | 'compact' | 'standard' | 'detailed';
@@ -45,7 +45,7 @@ export interface NodeInfo { id: string; name?: string; os?: string; arch?: strin
 export interface PendingAttachment { id: string; media?: MessageMedia; name: string; kind: 'image' | 'file'; previewUrl?: string; uploading?: boolean; progress?: number; file?: File; error?: string; uploadPromise?: Promise<{ media: MessageMedia }>; pastedText?: string; charCount?: number; lineCount?: number; mimeType?: string; } export interface LocalNodeState { available?: boolean; enabled?: boolean; connected?: boolean; status: string; name?: string; permissions?: string[]; priorityTier?: PriorityTier | string; priorityWeight?: number; localNodePriorityTier?: PriorityTier | string; localNodePriorityWeight?: number; } export interface TailcatStatus { state: 'disabled' | 'connecting' | 'ready' | 'error' | string; link?: string; error?: string; hasToken?: boolean; tokenEnvRef?: string; apiToken?: string; } export interface TailscaleStatus { enabled?: boolean; state: 'disabled' | 'starting' | 'needs_login' | 'running' | 'error' | string; authUrl?: string; hostname?: string; dnsName?: string; ip?: string; tailnet?: string; link?: string; controlUrl?: string; error?: string; hasToken?: boolean; tokenEnvRef?: string; authKeyEnvRef?: string; apiToken?: string; }
 export type MemoryItemStatus = 'active' | 'candidate' | 'superseded' | 'archived' | string; export type MemoryStatusFilter = 'active' | 'candidate' | 'superseded' | 'archived' | 'all'; export type MemoryKind = | 'fact' | 'preference' | 'rule' | 'lesson' | 'decision' | 'reference' | 'profile' | 'procedure' | 'episode' | string; export interface MemoryMagpieInfo { installed: boolean; hasLegacyItems?: boolean; legacyCount?: number; injectedHarnesses?: string[]; } export interface MemoryCounts { total?: number; active: number; candidate: number; superseded: number; archived: number; global?: number; bot?: number; project?: number; scopeAll?: number; scopeGlobal?: number; scopeBot?: number; } export interface MemoryItem { id: string; path?: string; scope?: string; botId?: string; kind?: MemoryKind; title?: string; text: string; snippet?: string; why?: string; tags?: string[]; status?: MemoryItemStatus; pin?: boolean; confidence?: number; validFrom?: string; validUntil?: string; supersededBy?: string; sourceSession?: string; sourceAuthor?: string; origin?: string; score?: number; createdAt?: string; updatedAt?: string; } export type MemoryEmbedProvider = 'local' | 'custom';
 export interface LocalEmbedModelInfo { id: string; name: string; filename: string; sizeBytes: number; dims: number; contextLen: number; recommended?: boolean; installed: boolean; active?: boolean; } export interface LocalEmbedInstallState { active: boolean; modelId?: string; stage?: 'runtime' | 'extracting' | 'model' | 'verifying' | 'indexing' | 'error' | string; bytesDone?: number; bytesTotal?: number; error?: string; } export interface LocalEmbedStatus { supported: boolean; platform?: string; runtimeTag?: string; runtimeInstalled: boolean; runtimeBytes?: number; running: boolean; runningModel?: string; idleTimeoutSec: number; install?: LocalEmbedInstallState; models: LocalEmbedModelInfo[]; } export interface LocalEmbedStatusEvent { seq: number; status: LocalEmbedStatus; } export interface MeshEmbedPeerInfo { peerId: string; name: string; isLocal?: boolean; warm?: boolean; models?: string[]; }
-export interface MemorySemanticStatus { enabled?: boolean; provider?: MemoryEmbedProvider | string; modelReady?: boolean; indexReady?: boolean; active?: boolean; model?: string; embeddedChunks?: number; totalChunks?: number; error?: string; local?: LocalEmbedStatus; routePeerId?: string; routePeerName?: string; routeIsLocal?: boolean; meshPeers?: MeshEmbedPeerInfo[]; } export interface MemoryResponse { backend?: string; installed?: boolean; available?: boolean; error?: string; magpie?: MemoryMagpieInfo; semantic?: MemorySemanticStatus; counts?: MemoryCounts; items?: MemoryItem[]; } export interface MemoryDreamConfig { enabled?: boolean; dailyAt?: string; model?: string; minNewMessages?: number; } export interface MemoryEmbeddingConfig { enabled?: boolean; provider?: MemoryEmbedProvider | string; localModel?: string; idleTimeoutSec?: number; mirrorUrl?: string; baseUrl?: string; apiKey?: string; hasApiKey?: boolean; clearApiKey?: boolean; model?: string; }
+export interface MemorySemanticStatus { enabled?: boolean; provider?: MemoryEmbedProvider | string; modelReady?: boolean; indexReady?: boolean; active?: boolean; model?: string; embeddedChunks?: number; totalChunks?: number; error?: string; local?: LocalEmbedStatus; routePeerId?: string; routePeerName?: string; routeIsLocal?: boolean; meshPeers?: MeshEmbedPeerInfo[]; } export interface MemoryResponse { backend?: string; installed?: boolean; available?: boolean; error?: string; magpie?: MemoryMagpieInfo; semantic?: MemorySemanticStatus; counts?: MemoryCounts; items?: MemoryItem[]; } export interface MemoryDreamConfig { enabled?: boolean; dailyAt?: string; model?: string; minNewMessages?: number; } export interface MemoryEmbeddingConfig { enabled?: boolean; provider?: MemoryEmbedProvider | string; localModel?: string; idleTimeoutSec?: number; mirrorUrl?: string; baseUrl?: string; apiKey?: string; hasApiKey?: boolean; apiKeySynced?: boolean; clearApiKey?: boolean; model?: string; }
 export interface MemoryConfig { enabled?: boolean; coexistence?: 'auto' | 'isolated' | string; snapshotMaxChars?: number; disableClaudeAutoMemory?: boolean; dream?: MemoryDreamConfig; embedding?: MemoryEmbeddingConfig; } export interface MemoryIndexDoc { ok?: boolean; path?: string; content: string; lines: number; maxLines: number; } export interface MemoryDreamEntry { botId?: string; date: string; path?: string; summary?: string; updatedAt?: string; } export interface MemoryStatus { backend?: string; config?: MemoryConfig; docCount?: number; chunkCount?: number; counts?: MemoryCounts; semantic?: MemorySemanticStatus; localEmbed?: LocalEmbedStatus; magpie?: MemoryMagpieInfo; recentDreams?: MemoryDreamEntry[]; } export interface MemorySaveResponse { ok?: boolean; id?: string; item?: MemoryItem; similarExisting?: MemoryItem[]; } export interface MemoryPatchResponse { ok?: boolean; item?: MemoryItem; } export interface MemoryDreamResponse { ok?: boolean; results?: unknown; } export interface MemoryReindexResponse { ok?: boolean; docsIndexed?: number; chunksIndexed?: number; }
 export interface MemoryImportResponse { ok?: boolean; imported?: number; skipped?: number; }
 export type MemoryImportSource = 'chatgpt' | 'claude' | 'gemini' | 'other';
@@ -187,3 +187,99 @@ export interface VaultDedupMergeResponse { ok: boolean; mergedGroups: number; el
 export interface VaultPreWriteCandidate { existing: VaultItemSummary; matchStatus: 'identical' | 'enrichable' | 'conflict' | string; matchReason: string; matchKeyDigest?: string; conflictFields?: string[]; enrichableFields?: string[]; fieldDiffs?: VaultFieldDiff[]; }
 export interface VaultPreWriteCheckResult { hasDuplicate: boolean; matchStatus: string; recommendedAction: string; candidates: VaultPreWriteCandidate[]; }
 export interface VaultDuplicateDetectedPayload { code: 'vault_duplicate_detected'; error?: string; matchStatus: string; recommendedAction: string; candidates: VaultPreWriteCandidate[]; }
+export interface HostLocalEmbedSettings { idleTimeoutSec?: number; mirrorUrl?: string; }
+export interface HostSettingsData {
+  hostId?: string;
+  name?: string;
+  os?: string;
+  arch?: string;
+  version?: string;
+  commit?: string;
+  installKind?: string;
+  isSelf?: boolean;
+  canResetDesktopMode?: boolean;
+  node?: NodeSettings;
+  desktop?: DesktopSharingSettings;
+  intranet?: IntranetSettings;
+  localEmbedPrefs?: HostLocalEmbedSettings;
+}
+export interface HostSettingsPatch {
+  node?: { name?: string; priorityTier?: PriorityTier | string; priorityWeight?: number; permissions?: string[]; maxPermissionMode?: PermissionMode | ''; };
+  desktop?: { allowPeerView?: boolean; allowPeerControl?: boolean; };
+  intranet?: { allowPeerAccess?: boolean; };
+  localEmbedPrefs?: HostLocalEmbedSettings;
+}
+export interface ConfigSnapshotEntry {
+  rev: string;
+  shortRev: string;
+  timestamp: string;
+  subject: string;
+  trigger?: string;
+  actor?: string;
+  contentHash?: string;
+  files?: string[];
+}
+export interface ConfigSnapshotImpact {
+  scope?: string;
+  propagatesToMesh?: boolean;
+  onlinePeerCount?: number;
+  onlinePeerNames?: string[];
+  globalFieldsChanged?: string[];
+  localFieldsPreserved?: string[];
+  willDeleteBots?: string[];
+  willRestoreBots?: string[];
+  willUpdateBots?: string[];
+  willDeleteProjects?: string[];
+  willRestoreProjects?: string[];
+  willUpdateProjects?: string[];
+}
+export interface ConfigSnapshotStatus {
+  enabled: boolean;
+  repoDir?: string;
+  rollbackScope?: string;
+  rollbackPropagatesToMesh?: boolean;
+  onlinePeerCount?: number;
+  onlinePeerNames?: string[];
+  items: ConfigSnapshotEntry[];
+}
+export interface ConfigSnapshotBotDiff {
+  id: string;
+  changes: string[];
+}
+export interface ConfigSnapshotDiff {
+  rev: string;
+  shortRev: string;
+  timestamp?: string;
+  subject?: string;
+  hasChanges: boolean;
+  settingsChanged: boolean;
+  meshScheduleChanged: boolean;
+  projectsChanged: boolean;
+  botsAdded?: string[];
+  botsRemoved?: string[];
+  botsChanged?: ConfigSnapshotBotDiff[];
+  unifiedDiff?: string;
+  impact?: ConfigSnapshotImpact;
+  propagatesToMesh?: boolean;
+  onlinePeerCount?: number;
+  globalImpactSummary?: string[];
+}
+export interface ConfigSnapshotCreateResp {
+  ok: boolean;
+  created: boolean;
+  snapshot: ConfigSnapshotEntry;
+}
+export interface ConfigRollbackResult {
+  applied: boolean;
+  dryRun: boolean;
+  rev: string;
+  shortRev: string;
+  preRollbackRev?: string;
+  postRollbackRev?: string;
+  changed: boolean;
+  added?: string[];
+  updated?: string[];
+  deleted?: string[];
+  diff: ConfigSnapshotDiff;
+  impact?: ConfigSnapshotImpact;
+}

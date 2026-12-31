@@ -1372,7 +1372,7 @@ fun BotInfoSheet(
                     GlobalSettingsJumpButton(
                         label = store.t("botOpenGlobalDesktop"),
                         icon = PebbleIcons.DesktopWindows,
-                        onClick = { requestOpenGlobal(SettingsTab.DESKTOP) },
+                        onClick = { requestOpenGlobal(SettingsTab.DEVICES) },
                     )
                 }
 

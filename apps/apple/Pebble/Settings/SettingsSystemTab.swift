@@ -2,11 +2,367 @@ import SwiftUI
 
 struct SettingsSystemTab: View {
     @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
     @Environment(\.palette) private var p
+
+    @State private var biometricToggleGate = PebbleBiometricToggleGate()
+    @State private var biometricAuthError = ""
+
+    @AppStorage("pebble.desktop.qualityPreset") private var qualityPresetRaw = DesktopQualityPreset.auto.rawValue
+    @AppStorage("pebble.desktop.targetFps") private var targetFps: Int = 0
+    @AppStorage("pebble.desktop.autoSyncClipboard") private var autoSyncClipboard = true
+    @AppStorage("pebble.desktop.gestureMode") private var gestureModeRaw = DesktopGestureMode.platformDefault.rawValue
+    @AppStorage("pebble.desktop.keyRemapMode") private var keyRemapModeRaw = DesktopKeyRemapMode.auto.rawValue
+    @AppStorage("pebble.desktop.edgeSide") private var edgeSideRaw = PebbleStageEdgeSide.trailing.rawValue
+    @AppStorage("pebble.desktopPointerMode") private var pointerModeRaw = DesktopPointerMode.directTouch.rawValue
+
+    @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 8
+
+    private var hostColor: Color {
+        switch hub.connState {
+        case .connected: return hub.online ? p.sageInk : p.busyInk
+        case .connecting: return p.busyInk
+        case .unauthorized, .error: return p.danger
+        case .idle: return p.mute
+        }
+    }
+
+    private var hostText: String {
+        if let managed = platformManagedHostLabel(hub: hub) { return managed }
+        guard let s = hub.activeServer else { return hub.t("disconnected") }
+        switch hub.connState {
+        case .connecting: return "\(s.label) · \(hub.t("connectingShort"))"
+        case .unauthorized: return "\(s.label) · \(hub.t("needsToken"))"
+        case .error: return "\(s.label) · \(hub.t("connLost"))"
+        case .connected: return hub.online ? s.label : "\(s.label) · \(hub.t("reconnecting"))"
+        case .idle: return hub.t("disconnected")
+        }
+    }
+
+    private var mobileTailscaleText: String {
+        guard let t = hub.mobileTailscale else { return hub.t("tsNotBound") }
+        switch t.state {
+        case "running": return t.tailnet ?? hub.t("tailcatReady")
+        case "starting": return hub.t("tsBinding")
+        case "needs_login": return hub.t("tsNeedsLogin")
+        case "disabled": return hub.t("tsNotBound")
+        default: return (t.error ?? "").isEmpty ? hub.t("tailcatErr") : t.error!
+        }
+    }
+
+    var body: some View {
+        appearanceSection
+        if hub.managedMode {
+            PlatformDesktopHostModeSection()
+        }
+        localNotificationsSection
+        biometricSecuritySection
+        remoteDesktopPrefsSection
+        localClientAppSection
+    }
+
+    private var appearanceSection: some View {
+        @Bindable var h = hub
+        return Section {
+            HubSegmentedPicker(
+                selection: $h.themePref,
+                options: [
+                    ("system", hub.t("followSystem")),
+                    ("light", hub.t("themeLight")),
+                    ("dark", hub.t("themeDark")),
+                ]
+            )
+            HubMenuPicker(
+                title: hub.t("language"),
+                selection: $h.langPref,
+                options: [
+                    ("system", hub.t("followSystem")),
+                    ("en", "English"),
+                    ("zh-CN", "简体中文"), // i18n:allow-cjk
+                    ("zh-TW", "繁體中文"), // i18n:allow-cjk
+                    ("ja", "日本語"), // i18n:allow-cjk
+                    ("ko", "한국어"), // i18n:allow-cjk
+                    ("ru", "Русский"),
+                    ("es", "Español"),
+                    ("fr", "Français"),
+                    ("de", "Deutsch"),
+                ]
+            )
+            PlatformMacMenuBarRow()
+        } header: {
+            Text(hub.t("appearance"))
+        } footer: {
+            Text(hub.t("scopeHintLocal"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+        }
+    }
+
+    private var localNotificationsSection: some View {
+        let pm = PushManager.shared
+        let granted = pm.isAuthorized
+        return Section(hub.t(platformNotificationSectionTitleKey)) {
+            Toggle(
+                hub.t("pushSystemPerm"),
+                isOn: Binding(
+                    get: { granted },
+                    set: { next in
+                        if next {
+                            if pm.authStatus == .denied {
+                                if let u = platformNotificationSettingsURL { openSystemSettingsURL(u) }
+                            } else {
+                                Task { await pm.requestPermissionAndRegister() }
+                            }
+                        } else {
+                            if let u = platformNotificationSettingsURL { openSystemSettingsURL(u) }
+                        }
+                    }
+                )
+            )
+            .tint(p.sageInk)
+            .task { await pm.refreshAuthorizationStatus() }
+            PlatformNotificationExtrasRows()
+        }
+    }
+
+    private var vaultBiometricLockBinding: Binding<Bool> {
+        Binding(
+            get: { hub.vaultBiometricLockEnabled },
+            set: { desiredValue in
+                let currentValue = hub.vaultBiometricLockEnabled
+                let authReason = desiredValue
+                    ? hub.t("vaultBiometricEnableReason")
+                    : hub.t("vaultBiometricDisableReason")
+                Task { @MainActor in
+                    let outcome = await biometricToggleGate.requestToggle(
+                        currentValue: currentValue,
+                        targetValue: desiredValue,
+                        reason: authReason,
+                        authenticate: { reason in
+                            await VaultBiometricGuard.authenticate(reason: reason, forcePrompt: true)
+                        },
+                        commit: { confirmed in
+                            hub.vaultBiometricLockEnabled = confirmed
+                            biometricAuthError = ""
+                        }
+                    )
+                    if case .cancelled = outcome {
+                        biometricAuthError = hub.t("vaultBiometricCancelled")
+                    }
+                }
+            }
+        )
+    }
+
+    private var biometricSecuritySection: some View {
+        let biometry = VaultBiometricGuard.availableBiometry
+        return Section {
+            Toggle(isOn: vaultBiometricLockBinding) {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: biometry.systemImage)
+                        .font(AppFont.font(.body, weight: .semibold))
+                        .foregroundStyle(p.text2)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(hub.t("vaultBiometricLock"))
+                            .font(AppFont.font(.body))
+                            .foregroundStyle(p.text)
+                        Text(hub.t("vaultBiometricLockDesc"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .tint(p.sageInk)
+            .controlSize(platformSwitchControlSize)
+            .disabled(biometricToggleGate.isAuthenticating)
+        } header: {
+            Text(hub.t("vaultSecurityTitle"))
+        } footer: {
+            if !biometricAuthError.isEmpty {
+                Text(biometricAuthError).foregroundStyle(p.danger)
+            }
+        }
+    }
+
+    private var remoteDesktopPrefsSection: some View {
+        Section {
+            HubMenuPicker(
+                title: hub.t("localDesktopQuality"),
+                selection: $qualityPresetRaw,
+                options: DesktopQualityPreset.allCases.map { ($0.rawValue, hub.t($0.i18nKey)) }
+            )
+            HubMenuPicker(
+                title: hub.t("localDesktopFps"),
+                selection: $targetFps,
+                options: [
+                    (0, hub.t("deskPresetAuto")),
+                    (15, "15 fps"),
+                    (30, "30 fps"),
+                    (60, "60 fps"),
+                    (120, "120 fps"),
+                ]
+            )
+            Toggle(hub.t("localDesktopClipboard"), isOn: $autoSyncClipboard)
+                .tint(p.sageInk)
+            HubMenuPicker(
+                title: hub.t("localDesktopGesture"),
+                selection: $gestureModeRaw,
+                options: [
+                    (DesktopGestureMode.localZoom.rawValue, hub.t("deskGestureLocalZoom")),
+                    (DesktopGestureMode.remoteGestures.rawValue, hub.t("deskGestureRemote")),
+                ]
+            )
+            HubMenuPicker(
+                title: hub.t("localDesktopKeymap"),
+                selection: $keyRemapModeRaw,
+                options: [
+                    (DesktopKeyRemapMode.auto.rawValue, hub.t("deskKeyRemapAuto")),
+                    (DesktopKeyRemapMode.swapCmdCtrl.rawValue, hub.t("deskKeyRemapSwap")),
+                    (DesktopKeyRemapMode.raw.rawValue, hub.t("deskKeyRemapRaw")),
+                ]
+            )
+            HubMenuPicker(
+                title: hub.t("localDesktopEdgeSide"),
+                selection: $edgeSideRaw,
+                options: [
+                    (PebbleStageEdgeSide.trailing.rawValue, hub.t("deskEdgeRight")),
+                    (PebbleStageEdgeSide.leading.rawValue, hub.t("deskEdgeLeft")),
+                ]
+            )
+            HubMenuPicker(
+                title: hub.t("localDesktopPointerMode"),
+                selection: $pointerModeRaw,
+                options: [
+                    (DesktopPointerMode.directTouch.rawValue, hub.t("deskInputDirectTouch")),
+                    (DesktopPointerMode.trackpad.rawValue, hub.t("deskInputTrackpad")),
+                ]
+            )
+        } header: {
+            Text(hub.t("localDesktopPrefsTitle"))
+        } footer: {
+            Text(hub.t("localDesktopPrefsDesc"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+        }
+    }
+
+    private var localClientAppSection: some View {
+        let showDev = hub.resolvedUIMode.showDeveloperSettings
+        let clientTargetVer = hub.clientUpdateTargetVersion
+        let isHardGate = hub.isClientHardGatedByUpdate
+        let updateAction = hub.clientUpdateAction
+        return Section {
+            if !hub.managedMode {
+                if let s = hub.activeServer {
+                    Button {
+                        router.sheet = .connect(scan: false)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Circle().fill(hostColor).frame(width: dotSize, height: dotSize).accessibilityHidden(true)
+                            Text(hostText).foregroundStyle(p.text).lineLimit(1)
+                            Spacer()
+                            Text(hub.t("switchHost")).foregroundStyle(p.mute)
+                        }
+                    }
+                    LabeledContent(hub.t("connAddr")) {
+                        Text(s.address)
+                            .font(AppFont.font(.secondary, design: .monospaced))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    HStack(spacing: 6) {
+                        StatusIndicator(text: hub.online ? hub.t("streamConnected") : hub.t("reconnecting"), color: hub.online ? p.sageInk : p.mute)
+                        Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                        Text(hub.isTailscale ? hub.t("tailscaleE2E") : hub.isTailcat ? hub.t("tailcatE2E") : hub.t("httpLan"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                    }
+                    if hub.isClientOutdated {
+                        Text(hub.t(hub.isClientUpgradeRequired ? "clientUpgradeRequired" : "clientUpdateHint"))
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(hub.isClientUpgradeRequired ? p.pinkInk : .secondary)
+                    }
+                } else {
+                    Text(hub.t("notConnectedHost")).foregroundStyle(.secondary)
+                    Button(hub.t("manageConn")) { router.sheet = .connect(scan: false) }
+                }
+                LabeledContent(hub.t("tsMobileStatus")) {
+                    Text(mobileTailscaleText)
+                        .foregroundStyle(hub.mobileTailscale?.state == "running" ? p.sageInk : .secondary)
+                }
+            }
+
+            LabeledContent(hub.t("appVersionLbl")) {
+                Text(platformAppVersionString).foregroundStyle(p.text2).textSelection(.enabled)
+            }
+            if !clientTargetVer.isEmpty {
+                Label(
+                    hub.t(isHardGate ? "updateCompatHard" : "clientUpdateNewerAvailable", ["version": clientTargetVer]),
+                    systemImage: isHardGate ? "exclamationmark.triangle.fill" : "arrow.up.circle"
+                )
+                .font(AppFont.font(.caption))
+                .foregroundStyle(isHardGate ? p.danger : p.accent)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            if let updateAction {
+                Link(destination: updateAction.url) {
+                    HStack {
+                        Text(hub.t(updateAction.buttonKey)).foregroundStyle(p.accent)
+                        Spacer()
+                        Image(systemName: "arrow.up.right")
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(p.mute)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+            }
+            if showDev {
+                LabeledContent(hub.t("serverVersionLbl")) {
+                    Text("\(formatVersionWithCommit(hub.serverInfo?.version, commit: hub.serverInfo?.commit)) · proto v\(ClientProtocol.current)")
+                        .foregroundStyle(p.text2)
+                        .textSelection(.enabled)
+                }
+            }
+            Link(destination: URL(string: "https://github.com/jarvisluk/Pebble-Bot")!) {
+                HStack {
+                    Text(hub.t("openSourceLinkBtn")).foregroundStyle(p.text)
+                    Spacer()
+                    Image(systemName: "arrow.up.right")
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(p.mute)
+                        .accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+        } header: {
+            Text(hub.t("localClientAppSection"))
+        } footer: {
+            Text(hub.t("openSourceDesc"))
+        }
+        .task {
+            if !hub.managedMode {
+                await hub.refreshMobileTailscale(includePeers: false)
+            }
+        }
+    }
+}
+
+struct SettingsHostUpdateSection: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+
+    var peerId: String? = nil
+    var disabled: Bool = false
+
+    @State private var remoteStatus: UpdateStatus? = nil
+    @State private var localChecking = false
     @State private var notesExpanded = false
-    @State private var showDebugLogs = false
-    @State private var diagUploading = false
-    @State private var diagUploadNotice = ""
 
     private static let isoFractionalFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -23,31 +379,20 @@ struct SettingsSystemTab: View {
         return df
     }()
 
-    var body: some View {
-        if hub.isConnected && hub.supports("update.check") {
-            updateSection
-        }
-        if !hub.isConnected || hub.supports("debug.logs") {
-            diagnosticsSection
-        }
-        if hub.isConnected {
-            SettingsMCPServersSection()
-            SettingsConfigSnapshotsSection()
-        }
-        aboutSection
-            .sheet(isPresented: $showDebugLogs) {
-                SettingsDiagnosticsSheet(onClose: { showDebugLogs = false })
-                    .hubSheetFrame(width: 640, height: 520)
-            }
+    private var isSelfHost: Bool {
+        (peerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    @ViewBuilder
-    private var updateSection: some View {
-        let st = hub.updateStatus
+    private var activeStatus: UpdateStatus? {
+        isSelfHost ? hub.updateStatus : remoteStatus
+    }
+
+    var body: some View {
+        let st = activeStatus
         let isApplying = st?.isApplying ?? false
-        let checking = hub.updateChecking || st?.state == "checking"
-        let hasUpdate = hub.effectiveHasUpdate
-        let canSelfUpdate = hub.supports("update.apply") && (st?.selfUpdateSupported ?? false)
+        let checking = (isSelfHost ? hub.updateChecking : localChecking) || st?.state == "checking"
+        let hasUpdate = isSelfHost ? hub.effectiveHasUpdate : (st?.hasUpdate ?? false)
+        let canSelfUpdate = hub.supports("update.apply") && (st?.selfUpdateSupported ?? false) && !disabled
         let latest = st?.latest
         let checkedStr = formattedCheckedAt(st?.checkedAt)
         let autoCheck = st?.config.autoCheck ?? true
@@ -94,7 +439,11 @@ struct SettingsSystemTab: View {
             }
             if !isApplying && hasUpdate && canSelfUpdate {
                 Button {
-                    Task { await hub.applyUpdate() }
+                    Task {
+                        if let next = await hub.applyUpdate(peerId: peerId) {
+                            if !isSelfHost { remoteStatus = next }
+                        }
+                    }
                 } label: {
                     Label(hub.t("updateApplyBtn"), systemImage: "arrow.down.circle")
                 }
@@ -134,8 +483,11 @@ struct SettingsSystemTab: View {
                 Text(hub.t("updateLastChecked", ["time": checkedStr]))
             }
         }
-        .task {
-            if hub.updateStatus == nil { await hub.refreshUpdateStatus() }
+        .task(id: "\(hub.isConnected)|\(peerId ?? "self")|\(disabled)") {
+            guard hub.isConnected, !disabled else { return }
+            if let st = try? await hub.fetchUpdateStatus(peerId: peerId) {
+                if !isSelfHost { remoteStatus = st }
+            }
         }
 
         if st != nil {
@@ -144,20 +496,34 @@ struct SettingsSystemTab: View {
                     hub.t("updateAutoCheck"),
                     isOn: Binding(
                         get: { autoCheck },
-                        set: { next in Task { await hub.saveUpdateConfig(autoCheck: next) } }
+                        set: { next in
+                            Task {
+                                if let updated = await hub.saveUpdateConfig(autoCheck: next, peerId: peerId), !isSelfHost {
+                                    remoteStatus = updated
+                                }
+                            }
+                        }
                     )
                 )
                 .tint(p.sageInk)
+                .disabled(disabled)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle(
                         hub.t("updateAutoApply"),
                         isOn: Binding(
                             get: { autoApply },
-                            set: { next in Task { await hub.saveUpdateConfig(autoApply: next) } }
+                            set: { next in
+                                Task {
+                                    if let updated = await hub.saveUpdateConfig(autoApply: next, peerId: peerId), !isSelfHost {
+                                        remoteStatus = updated
+                                    }
+                                }
+                            }
                         )
                     )
                     .tint(p.sageInk)
+                    .disabled(disabled)
                     Text(hub.t("updateAutoApplyDesc"))
                         .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
@@ -169,10 +535,17 @@ struct SettingsSystemTab: View {
                         hub.t("updateAutoFollowPeers"),
                         isOn: Binding(
                             get: { autoFollowPeers },
-                            set: { next in Task { await hub.saveUpdateConfig(autoFollowPeers: next) } }
+                            set: { next in
+                                Task {
+                                    if let updated = await hub.saveUpdateConfig(autoFollowPeers: next, peerId: peerId), !isSelfHost {
+                                        remoteStatus = updated
+                                    }
+                                }
+                            }
                         )
                     )
                     .tint(p.sageInk)
+                    .disabled(disabled)
                 }
 
                 if autoCheck && showDev {
@@ -180,7 +553,13 @@ struct SettingsSystemTab: View {
                         title: hub.t("updateInterval"),
                         selection: Binding(
                             get: { interval },
-                            set: { next in Task { await hub.saveUpdateConfig(interval: next) } }
+                            set: { next in
+                                Task {
+                                    if let updated = await hub.saveUpdateConfig(interval: next, peerId: peerId), !isSelfHost {
+                                        remoteStatus = updated
+                                    }
+                                }
+                            }
                         ),
                         options: [
                             ("30m", hub.t("updateInterval_30m")),
@@ -189,6 +568,7 @@ struct SettingsSystemTab: View {
                             ("24h", hub.t("updateInterval_24h")),
                         ]
                     )
+                    .disabled(disabled)
                 }
 
                 if showDev {
@@ -196,13 +576,20 @@ struct SettingsSystemTab: View {
                         title: hub.t("updateChannel"),
                         selection: Binding(
                             get: { channel },
-                            set: { next in Task { await hub.saveUpdateConfig(channel: next) } }
+                            set: { next in
+                                Task {
+                                    if let updated = await hub.saveUpdateConfig(channel: next, peerId: peerId), !isSelfHost {
+                                        remoteStatus = updated
+                                    }
+                                }
+                            }
                         ),
                         options: [
                             ("stable", hub.t("updateChannel_stable")),
                             ("prerelease", hub.t("updateChannel_prerelease")),
                         ]
                     )
+                    .disabled(disabled)
                 }
             } footer: {
                 Text(hub.t("updateScopeNote"))
@@ -282,17 +669,28 @@ struct SettingsSystemTab: View {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(platformInlineProgressControlSize)
                     Button(hub.t("updateCancelBtn")) {
-                        Task { await hub.cancelUpdate() }
+                        Task {
+                            if let updated = await hub.cancelUpdate(peerId: peerId), !isSelfHost {
+                                remoteStatus = updated
+                            }
+                        }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(platformControlSize)
+                    .disabled(disabled)
                 }
             }
         } else if checking {
             ProgressView().controlSize(platformInlineProgressControlSize)
         } else {
             Button {
-                Task { await hub.checkForUpdates() }
+                Task {
+                    localChecking = true
+                    defer { localChecking = false }
+                    if let updated = await hub.checkForUpdates(peerId: peerId), !isSelfHost {
+                        remoteStatus = updated
+                    }
+                }
             } label: {
                 Text(hub.t("updateCheckBtn"))
                     .font(AppFont.font(.secondary, weight: .semibold))
@@ -301,6 +699,7 @@ struct SettingsSystemTab: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
+            .disabled(disabled)
         }
     }
 
@@ -333,95 +732,5 @@ struct SettingsSystemTab: View {
         let date = Self.isoFractionalFormatter.date(from: iso) ?? Self.isoBasicFormatter.date(from: iso)
         guard let date else { return iso }
         return Self.checkedAtDateFormatter.string(from: date)
-    }
-
-    private var diagnosticsSection: some View {
-        let canSyncLogs = hub.isConnected && hub.supports("debug.logs")
-        return Section {
-            FlowLayout(spacing: 8) {
-                Button(hub.t("debugLogsOpenBtn")) { showDebugLogs = true }
-                    .buttonStyle(.borderedProminent)
-                    .tint(p.accent)
-                    .hubProminentForeground()
-                    .controlSize(platformControlSize)
-                Button(hub.t("debugLogsUploadBtn")) {
-                    diagUploading = true
-                    diagUploadNotice = ""
-                    Task {
-                        let n = await ClientDiagnosticsLogger.shared.flushNow(includeRecentIfEmpty: true)
-                        diagUploadNotice = hub.t("debugLogsUploaded", ["n": n])
-                        diagUploading = false
-                    }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(platformControlSize)
-                .disabled(diagUploading || !canSyncLogs)
-            }
-            if !diagUploadNotice.isEmpty {
-                Text(diagUploadNotice).font(AppFont.font(.caption)).foregroundStyle(p.text2)
-            }
-        } header: {
-            Text(hub.t("debugLogsSection"))
-        } footer: {
-            Text(hub.t("debugLogsDesc"))
-        }
-    }
-
-    private var aboutSection: some View {
-        let showDev = hub.resolvedUIMode.showDeveloperSettings
-        let clientTargetVer = hub.clientUpdateTargetVersion
-        let isHardGate = hub.isClientHardGatedByUpdate
-        let updateAction = hub.clientUpdateAction
-        return Section {
-            LabeledContent(hub.t("appVersionLbl")) {
-                Text(platformAppVersionString).foregroundStyle(p.text2).textSelection(.enabled)
-            }
-            if !clientTargetVer.isEmpty {
-                Label(
-                    hub.t(isHardGate ? "updateCompatHard" : "clientUpdateNewerAvailable", ["version": clientTargetVer]),
-                    systemImage: isHardGate ? "exclamationmark.triangle.fill" : "arrow.up.circle"
-                )
-                .font(AppFont.font(.caption))
-                .foregroundStyle(isHardGate ? p.danger : p.accent)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            if let updateAction {
-                Link(destination: updateAction.url) {
-                    HStack {
-                        Text(hub.t(updateAction.buttonKey)).foregroundStyle(p.accent)
-                        Spacer()
-                        Image(systemName: "arrow.up.right")
-                            .font(AppFont.font(.caption, weight: .semibold))
-                            .foregroundStyle(p.mute)
-                            .accessibilityHidden(true)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-            }
-            if showDev {
-                LabeledContent(hub.t("serverVersionLbl")) {
-                    Text(formatVersionWithCommit(hub.serverInfo?.version, commit: hub.serverInfo?.commit))
-                        .foregroundStyle(p.text2)
-                        .textSelection(.enabled)
-                }
-            }
-            Link(destination: URL(string: "https://github.com/jarvisluk/Pebble-Bot")!) {
-                HStack {
-                    Text(hub.t("openSourceLinkBtn")).foregroundStyle(p.text)
-                    Spacer()
-                    Image(systemName: "arrow.up.right")
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(p.mute)
-                        .accessibilityHidden(true)
-                }
-                .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-        } header: {
-            Text(hub.t("aboutSection"))
-        } footer: {
-            Text(hub.t("openSourceDesc"))
-        }
     }
 }

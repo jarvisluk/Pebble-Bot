@@ -17,6 +17,7 @@ export type QuotaSubTab = 'buckets' | 'stats';
 
 interface QuotaTabProps {
   active: boolean;
+  embedded?: boolean;
   subTab?: QuotaSubTab;
   onSubTabChange?: (sub: QuotaSubTab) => void;
   selfHostId?: string;
@@ -302,7 +303,7 @@ const QuotaBurnChart: React.FC<BucketChartProps> = ({ analytics, tone, lang, t }
   );
 };
 
-export const QuotaTab: React.FC<QuotaTabProps> = ({ active, subTab: controlledSubTab, onSubTabChange, selfHostId, selfDeviceName, nodes, clusterRefreshSeq = 0, lang, onToast, onOpenModels, onOpenNotifications }) => {
+export const QuotaTab: React.FC<QuotaTabProps> = ({ active, embedded = false, subTab: controlledSubTab, onSubTabChange, selfHostId, selfDeviceName, nodes, clusterRefreshSeq = 0, lang, onToast, onOpenModels, onOpenNotifications }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
   const [localSubTab, setLocalSubTab] = useState<QuotaSubTab>('buckets');
   const subTab = controlledSubTab ?? localSubTab;
@@ -538,30 +539,32 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, subTab: controlledSu
 
   return (
     <div className="quota-page">
-      <div className="set-sub-bar" role="tablist" aria-label={t('tabQuota')}>
-        <button
-          type="button"
-          id="sQuotaSubBuckets"
-          role="tab"
-          aria-selected={subTab === 'buckets'}
-          className={`set-sub-btn${subTab === 'buckets' ? ' on' : ''}`}
-          onClick={() => setSubTab('buckets')}
-        >
-          {t('quotaSubBuckets')}
-        </button>
-        <button
-          type="button"
-          id="sQuotaSubStats"
-          role="tab"
-          aria-selected={subTab === 'stats'}
-          className={`set-sub-btn${subTab === 'stats' ? ' on' : ''}`}
-          onClick={() => setSubTab('stats')}
-        >
-          {t('quotaSubStats')}
-        </button>
-      </div>
+      {!embedded && (
+        <div className="set-sub-bar" role="tablist" aria-label={t('tabQuota')}>
+          <button
+            type="button"
+            id="sQuotaSubBuckets"
+            role="tab"
+            aria-selected={subTab === 'buckets'}
+            className={`set-sub-btn${subTab === 'buckets' ? ' on' : ''}`}
+            onClick={() => setSubTab('buckets')}
+          >
+            {t('quotaSubBuckets')}
+          </button>
+          <button
+            type="button"
+            id="sQuotaSubStats"
+            role="tab"
+            aria-selected={subTab === 'stats'}
+            className={`set-sub-btn${subTab === 'stats' ? ' on' : ''}`}
+            onClick={() => setSubTab('stats')}
+          >
+            {t('quotaSubStats')}
+          </button>
+        </div>
+      )}
 
-      {subTab === 'stats' ? (
+      {!embedded && subTab === 'stats' ? (
         <ContextStatsCard active={active && subTab === 'stats'} lang={lang} />
       ) : (
         <>

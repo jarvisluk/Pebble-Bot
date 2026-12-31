@@ -670,7 +670,11 @@ struct BotInfoSheet: View {
             globalJumpRow(title: hub.t("botOpenGlobalProjects"), systemImage: "arrow.triangle.branch", tab: .projects)
             if canBindDesktop {
                 HubMenuPicker(title: hub.t("botDesktopTarget"), selection: $editDesktopTarget, options: desktopTargetOptions)
-                globalJumpRow(title: hub.t("botOpenGlobalDesktop"), systemImage: "display", tab: .desktop)
+                globalJumpRow(title: hub.t("botOpenGlobalDesktop"), systemImage: "display", tab: .devices) {
+                    let selfId = (hub.serverInfo?.hostId ?? hub.clusterStatus?.selfHostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    router.devicesSelectedHostId = selfId.isEmpty ? "self" : selfId
+                    router.devicesHostSubTab = .desktop
+                }
             }
             if canIsolateBrowser {
                 HubMenuPicker(title: hub.t("botBrowserMode"), selection: $editBrowserMode, options: browserModeOptions)
@@ -736,8 +740,9 @@ struct BotInfoSheet: View {
     }
 
     @ViewBuilder
-    private func globalJumpRow(title: String, systemImage: String, tab: SettingsTab) -> some View {
+    private func globalJumpRow(title: String, systemImage: String, tab: SettingsTab, beforeOpen: (() -> Void)? = nil) -> some View {
         Button {
+            beforeOpen?()
             router.requestOpenGlobalSettingsFromBot(tab: tab, compact: compact)
         } label: {
             HStack(spacing: 8) {

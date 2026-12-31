@@ -16,6 +16,8 @@ struct SettingsModelsTab: View {
     @State private var subagentHarness = ""
     @State private var subagentModel = ""
     @State private var resettingBotId = ""
+    @State private var deskHarness = ""
+    @State private var deskModel = ""
 
     @State var bgProvider = "harness"
     @State var bgHarness = ""
@@ -29,8 +31,32 @@ struct SettingsModelsTab: View {
     @State var bgTestOk: Bool? = nil
     @State var bgTestMessage = ""
 
-    @State private var meshPeers: [MeshPeerItem] = []
-    @State private var saveFeedbackSeq = 0
+    @State var asrBaseUrl = ""
+    @State var asrModel = ""
+    @State var asrApiKey = ""
+    @State var asrClearApiKey = false
+    @State var asrTouched = false
+    @State var asrSaving = false
+    @State var asrTesting = false
+    @State var asrTestOk: Bool? = nil
+    @State var asrTestMessage = ""
+    @State var asrError = ""
+
+    @State var vpMode = "followBg"
+    @State var vpProvider = "harness"
+    @State var vpHarness = ""
+    @State var vpModel = ""
+    @State var vpBaseUrl = ""
+    @State var vpApiKey = ""
+    @State var vpClearApiKey = false
+    @State var vpTouched = false
+    @State var vpSaving = false
+    @State var vpTesting = false
+    @State var vpTestOk: Bool? = nil
+    @State var vpTestMessage = ""
+    @State var vpError = ""
+
+    @State var saveFeedbackSeq = 0
 
     var harnesses: [HarnessInfo] { settingsHarnessList(from: hub) }
     var installedHarnesses: [HarnessInfo] { installedHarnessList(from: hub) }
@@ -80,13 +106,41 @@ struct SettingsModelsTab: View {
 
     var body: some View {
         Group {
-            if router.modelsSubTab == .routing {
-                defaultsSection
-                subagentWorkerSection
-                backgroundModelSection
-                botModelOverridesSection
-            } else {
-                enginesSubTabContent
+            switch router.modelsSubTab {
+            case .routing:
+                if hub.isConnected {
+                    defaultsSection
+                    subagentWorkerSection
+                    backgroundModelSection
+                    desktopWorkerSection
+                    voicePolishSection
+                    customAsrSection
+                    SettingsCustomAcpSection(saved: $saved, error: $error)
+                    botModelOverridesSection
+                    if hub.resolvedUIMode.showDeveloperSettings {
+                        strictIsolationSection
+                    }
+                } else {
+                    Section {
+                        Text(hub.t("notConnectedHost")).foregroundStyle(p.mute)
+                    }
+                }
+            case .mcp:
+                if hub.isConnected {
+                    SettingsMCPServersSection()
+                } else {
+                    Section {
+                        Text(hub.t("notConnectedHost")).foregroundStyle(p.mute)
+                    }
+                }
+            case .usage:
+                SettingsQuotaTab(error: $error)
+                if hub.isConnected {
+                    SettingsContextStatsSection()
+                    if hub.resolvedUIMode.showDeveloperSettings {
+                        SettingsHarnessEvalSection()
+                    }
+                }
             }
         }
         .task(id: "\(hub.isConnected)|\(router.modelsSubTab.rawValue)") {
@@ -94,9 +148,6 @@ struct SettingsModelsTab: View {
             _ = try? await hub.loadSettings()
             try? await hub.refreshBots()
             sync()
-            if router.modelsSubTab == .engines {
-                await refreshMeshPeers()
-            }
         }
         .task(id: modelsPreloadTaskKey) {
             guard hub.isConnected else { return }
@@ -109,7 +160,7 @@ struct SettingsModelsTab: View {
         .onDisappear {
             router.clearSettingsHandlers(for: .models)
         }
-        .onChange(of: bgOpenAIDirty) { _, dirty in
+        .onChange(of: anyModelsTabDirty) { _, dirty in
             if dirty {
                 registerHandlers()
             } else {
@@ -123,7 +174,11 @@ struct SettingsModelsTab: View {
         .onChange(of: hub.settings?.defaultModels) { _, _ in sync() }
         .onChange(of: hub.settings?.subagentHarness) { _, _ in sync() }
         .onChange(of: hub.settings?.subagentModel) { _, _ in sync() }
+        .onChange(of: hub.settings?.desktopHarness) { _, _ in syncDesktopWorker() }
+        .onChange(of: hub.settings?.desktopModel) { _, _ in syncDesktopWorker() }
         .onChange(of: hub.settings?.backgroundModel) { _, _ in syncBackgroundModel() }
+        .onChange(of: hub.settings?.voicePolishModel) { _, _ in syncVoicePolishModel() }
+        .onChange(of: hub.settings?.voiceAsr) { _, _ in syncVoiceASR() }
         .onChange(of: hub.settings?.harnesses) { _, _ in sync() }
         .sensoryFeedback(.success, trigger: saveFeedbackSeq)
     }
@@ -188,7 +243,7 @@ struct SettingsModelsTab: View {
         } header: {
             Text(hub.t("globalDefaults"))
         } footer: {
-            Text(hub.t("permGlobalModeDesc"))
+            Text("\(hub.t("scopeHintGlobal"))\n\(hub.t("permGlobalModeDesc"))")
         }
     }
 
@@ -228,6 +283,29 @@ struct SettingsModelsTab: View {
             Text(hub.t("subagentDefaultTitle"))
         } footer: {
             Text(hub.t("subagentDefaultDesc"))
+        }
+    }
+
+    private var desktopWorkerSection: some View {
+        Section {
+            HubFormField(label: hub.t("deskWorkerModelLabel")) {
+                HarnessModelFieldRow(
+                    title: hub.t("deskWorkerModelLabel"),
+                    harness: $deskHarness,
+                    model: $deskModel,
+                    placeholder: hub.t("deskWorkerModelPh"),
+                    allowFollowParent: true,
+                    followParentLabel: hub.t("deskWorkerFollowBot"),
+                    onChanged: { nextH, nextM in
+                        deskHarness = nextH
+                        deskModel = nextM
+                        Task { await saveDesktopWorkerInstant(harness: nextH, model: nextM) }
+                    },
+                    onError: { error = $0 }
+                )
+            }
+        } header: {
+            Text(hub.t("deskWorkerTitle"))
         }
     }
 
@@ -305,47 +383,28 @@ struct SettingsModelsTab: View {
         }
     }
 
-    @ViewBuilder
-    private var enginesSubTabContent: some View {
-        let showDev = hub.resolvedUIMode.showDeveloperSettings
+    private var strictIsolationSection: some View {
         let strictIso = hub.settings?.strictHarnessIsolation ?? true
-
-        DeviceHarnessesSection(
-            peers: meshPeers,
-            selectedScope: Binding(
-                get: { router.modelsHarnessScope },
-                set: { router.modelsHarnessScope = $0 }
-            ),
-            saved: $saved,
-            error: $error
-        )
-
-        if showDev {
-            Section {
-                Toggle(
-                    hub.t("strictHarnessIsolationLabel"),
-                    isOn: Binding(
-                        get: { strictIso },
-                        set: { next in Task { try? await hub.setStrictHarnessIsolation(next) } }
-                    )
+        return Section {
+            Toggle(
+                hub.t("strictHarnessIsolationLabel"),
+                isOn: Binding(
+                    get: { strictIso },
+                    set: { next in Task { try? await hub.setStrictHarnessIsolation(next) } }
                 )
-                .tint(p.sageInk)
-            } header: {
-                Text(hub.t("strictHarnessIsolationLabel"))
-            } footer: {
-                Text(hub.t("strictHarnessIsolationSub"))
-            }
-
-            SettingsHarnessEvalSection()
+            )
+            .tint(p.sageInk)
+        } header: {
+            Text(hub.t("strictHarnessIsolationLabel"))
+        } footer: {
+            Text(hub.t("strictHarnessIsolationSub"))
         }
     }
 
-    private func refreshMeshPeers() async {
-        if let st = try? await hub.fetchClusterStatus() {
-            meshPeers = st.peers ?? []
-        } else if let peers = hub.clusterStatus?.peers {
-            meshPeers = peers
-        }
+    private func syncDesktopWorker() {
+        guard let s = hub.settings else { return }
+        deskHarness = s.desktopHarness ?? ""
+        deskModel = s.desktopModel ?? ""
     }
 
     private func sync() {
@@ -356,19 +415,42 @@ struct SettingsModelsTab: View {
         defaultModel = baseDefaultModel
         subagentHarness = baseSubagentHarness
         subagentModel = baseSubagentModel
+        syncDesktopWorker()
         syncBackgroundModel()
+        syncVoicePolishModel()
+        syncVoiceASR()
+    }
+
+    func updateDirtyState() {
+        router.updateSettingsDirty(for: .models, dirty: anyModelsTabDirty)
     }
 
     private func registerHandlers() {
         router.registerSettingsHandlers(
             for: .models,
-            dirty: bgOpenAIDirty,
-            save: { await saveOpenAIBackgroundModel() },
+            dirty: anyModelsTabDirty,
+            save: {
+                var ok = true
+                if bgOpenAIDirty { ok = (await saveOpenAIBackgroundModel()) && ok }
+                if vpOpenAIDirty { ok = (await saveOpenAIVoicePolishModel()) && ok }
+                if asrDirty { ok = (await saveVoiceASR()) && ok }
+                return ok
+            },
             discard: {
                 bgTouched = false
                 bgTestOk = nil
                 bgTestMessage = ""
                 syncBackgroundModel()
+                vpTouched = false
+                vpTestOk = nil
+                vpTestMessage = ""
+                vpError = ""
+                syncVoicePolishModel()
+                asrTouched = false
+                asrTestOk = nil
+                asrTestMessage = ""
+                asrError = ""
+                syncVoiceASR()
             }
         )
     }
@@ -442,6 +524,19 @@ struct SettingsModelsTab: View {
         }
     }
 
+    private func saveDesktopWorkerInstant(harness: String, model: String) async {
+        error = ""
+        saved = ""
+        do {
+            try await hub.setDesktopWorker(harness: harness, model: model)
+            syncDesktopWorker()
+            saved = hub.t("deskWorkerSaved")
+            saveFeedbackSeq += 1
+        } catch {
+            self.error = errText(error, hub.t("saveFailed"))
+        }
+    }
+
     func saveBackgroundPayload(_ payload: [String: Any]) async -> Bool {
         hubDismissKeyboard()
         error = ""
@@ -454,7 +549,7 @@ struct SettingsModelsTab: View {
             bgApiKey = ""
             bgClearApiKey = false
             syncBackgroundModel()
-            router.updateSettingsDirty(for: .models, dirty: false)
+            updateDirtyState()
             saved = hub.t("settingsSaved")
             saveFeedbackSeq += 1
             return true

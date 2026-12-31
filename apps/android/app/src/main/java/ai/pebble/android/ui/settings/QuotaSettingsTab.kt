@@ -329,19 +329,16 @@ fun QuotaSettingsTab(
     router: PebbleRouter,
     onError: (String) -> Unit,
 ) {
-    val subTabs = listOf(
-        QuotaSubTab.BUCKETS to store.t("quotaSubBuckets"),
-        QuotaSubTab.STATS to store.t("quotaSubStats"),
-    )
-    ai.pebble.android.ui.theme.PebbleSegmentedSelector(
-        options = subTabs,
-        selected = router.quotaSubTab,
-        onSelect = { router.quotaSubTab = it },
-    )
-    if (router.quotaSubTab == QuotaSubTab.STATS) {
-        ContextStatsCard(store = store, onError = onError)
-        return
-    }
+    QuotaBucketsSection(store = store, router = router, onError = onError)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun QuotaBucketsSection(
+    store: PebbleStore,
+    router: PebbleRouter,
+    onError: (String) -> Unit,
+) {
     val p = LocalPalette.current
     val reducedMotion = rememberPebbleReducedMotion()
     val scope = rememberCoroutineScope()
@@ -546,7 +543,7 @@ fun QuotaSettingsTab(
                 .filter { it.harnessId != "grok" && it.harnessId != "dsh" && it.account.isNullOrBlank() }
                 .map { QuotaAlertAliasTarget(key = "${mv.machine.peerId}:${it.harnessId}", label = "${mv.machine.name} · ${it.label}") }
         },
-        onOpenNotifications = { router.requestSelectSettingsTab(SettingsTab.GENERAL) },
+        onOpenNotifications = { router.requestSelectSettingsTab(SettingsTab.CHAT) },
     )
 
     if (loading && visibleMachines.all { it.resp == null }) {
@@ -571,8 +568,7 @@ fun QuotaSettingsTab(
                 Text(store.t("quotaEmpty"), color = p.mute, fontSize = PebbleFont.body)
                 OutlinedButton(
                     onClick = {
-                        router.modelsSubTab = ModelsSubTab.ENGINES
-                        router.requestSelectSettingsTab(SettingsTab.MODELS)
+                        router.openDeviceHost("__self__", DevicesHostSubTab.NODE)
                     },
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 ) {

@@ -131,6 +131,7 @@ interface StageShellProps {
   onOpenDeviceSettings?: (deviceId?: string) => void;
   onDismissComposerPrediction?: (botId: string) => void;
   onOpenModelsSettings?: () => void;
+  onOpenLocalPrefs?: () => void;
   showToast: (msg: string, action?: import('../types').ToastAction) => void;
 }
 const EMPTY_TERMINALS_MAP: Record<string, TerminalSession> = {}; const EMPTY_TASK_LIVE_EVENTS_MAP: Record<string, BotTaskEvent[]> = {}; const EMPTY_MESSAGES: ChatMessage[] = []; const EMPTY_TASKS: BotTask[] = []; const EMPTY_RIPPLES: Ripple[] = []; const EMPTY_APPROVALS: PendingApproval[] = []; const EMPTY_QUESTIONS: PendingQuestion[] = []; const EMPTY_SECRETS: PendingSecretRequest[] = []; const NOOP = () => {};
@@ -246,6 +247,7 @@ const StageShellInner: React.FC<StageShellProps> = ({
   onOpenDeviceSettings,
   onDismissComposerPrediction,
   onOpenModelsSettings,
+  onOpenLocalPrefs,
   showToast,
 }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]); const [gridLayout, setGridLayout] = useState<GridLayoutMode>('grid'); const [terminalTargets, setTerminalTargets] = useState<TerminalTarget[]>([]); const [switchingTerminalTabId, setSwitchingTerminalTabId] = useState<string | null>(null); useEffect(() => { if (!deskOpen || !canUseTerminal || !authenticated) return; let alive = true; void listTerminalTargets() .then((list) => { if (alive) setTerminalTargets(list); }) .catch(() => {}); return () => { alive = false; }; }, [deskOpen, canUseTerminal, authenticated, nodes]); const [deskFullscreenMode, setDeskFullscreenMode] = useState<DesktopFullscreenMode>('none'); const [fileFullscreen, setFileFullscreen] = useState(false); const viewerClientIdRef = useRef(`web-${Math.random().toString(36).slice(2, 10)}`); const stageBodyRef = useRef<HTMLDivElement>(null); const appliedStageScrollSeqRef = useRef(0); const hadReportedFocusRef = useRef(false); const authenticatedRef = useRef(authenticated); authenticatedRef.current = authenticated; const stageState = ensureNonEmptyStageState(botStageState, t);
@@ -332,7 +334,7 @@ const StageShellInner: React.FC<StageShellProps> = ({
 
             {hasDesktopTab && (
               <div className="stage-pane-slot stage-desktop-slot" hidden={activeTab.kind !== 'desktop'}>
-                <Suspense fallback={null}><DesktopStage open={deskOpen && activeTab.kind === 'desktop'} target={activeDesktopTarget} activeDeskTarget={activeDeskTarget} screenUpdateSeq={screenSeq} liveScreen={liveScreen} takeovers={takeovers} chatOpen={deskChatOpen} embeddedInStage fullscreenMode={deskFullscreenMode} activeBotName={activeBot?.name} lang={lang} supportsV2={supportsV2} supportsV2HEVC={supportsV2HEVC} supportsV2RemoteVideo={supportsV2RemoteVideo} supportsWS={supportsWS} supportsHEVC={supportsHEVC} selfHostId={selfHostId} clientSameHost={clientSameHost} onUnsupportedCap={onUnsupportedCap} onFullscreenModeChange={setDeskFullscreenMode} onChangeTarget={handleDesktopChangeTarget} onActiveTargetSync={handleDesktopActiveTargetSync} onTakeoversChange={setTakeovers} onResolveTakeover={handleResolveTakeover} onToggleChat={handleToggleDeskChat} onOpenPermissions={onOpenPermissions} onClose={handleBackFromDesktop} /></Suspense>
+                <Suspense fallback={null}><DesktopStage open={deskOpen && activeTab.kind === 'desktop'} target={activeDesktopTarget} activeDeskTarget={activeDeskTarget} screenUpdateSeq={screenSeq} liveScreen={liveScreen} takeovers={takeovers} chatOpen={deskChatOpen} embeddedInStage fullscreenMode={deskFullscreenMode} activeBotName={activeBot?.name} lang={lang} supportsV2={supportsV2} supportsV2HEVC={supportsV2HEVC} supportsV2RemoteVideo={supportsV2RemoteVideo} supportsWS={supportsWS} supportsHEVC={supportsHEVC} selfHostId={selfHostId} clientSameHost={clientSameHost} onUnsupportedCap={onUnsupportedCap} onFullscreenModeChange={setDeskFullscreenMode} onChangeTarget={handleDesktopChangeTarget} onActiveTargetSync={handleDesktopActiveTargetSync} onTakeoversChange={setTakeovers} onResolveTakeover={handleResolveTakeover} onToggleChat={handleToggleDeskChat} onOpenPermissions={onOpenPermissions} onOpenLocalPrefs={onOpenLocalPrefs} onClose={handleBackFromDesktop} /></Suspense>
               </div>
             )}
 
