@@ -629,6 +629,7 @@ onRemoveAttachment(att.id) },
             VoiceRecordingHud(
                 store = store,
                 state = voiceState,
+                audioLevelFlow = voiceController.audioLevel,
                 isPolishingInBackground = isVoicePolishingInBackground,
                 onCancel = { voiceController.cancel() },
                 onStopAndCommit = { voiceController.stopAndCommit() },

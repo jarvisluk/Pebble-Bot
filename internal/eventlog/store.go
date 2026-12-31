@@ -365,7 +365,15 @@ type logReadStmts struct {
 	queryAllAfterPeer       *sql.Stmt
 	queryAllAfterPeerLim    *sql.Stmt
 	selectDurableLeaseByStr *sql.Stmt
+	getEventsBatchFull      *sql.Stmt
 }
+
+const eventBatchChunkSize = 256
+
+var eventBatchPlaceholders = func() string {
+	s := strings.Repeat("?,", eventBatchChunkSize)
+	return s[:len(s)-1]
+}()
 
 const (
 	sqlSelectEventsBase = `SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events`
@@ -408,6 +416,7 @@ func (s *logReadStmts) init(rdb *sql.DB) {
 	s.queryAllAfterPeer = prep(sqlQueryAllAfterPeer)
 	s.queryAllAfterPeerLim = prep(sqlQueryAllAfterPeer + ` LIMIT ?`)
 	s.selectDurableLeaseByStr = prep(`SELECT event_id, hlc_ms, hlc_seq, author_peer, payload FROM events WHERE stream_id = ? AND kind = ?`)
+	s.getEventsBatchFull = prep(sqlSelectEventsBase + ` WHERE event_id IN (` + eventBatchPlaceholders + `)`)
 }
 
 func (s *logReadStmts) close() {
@@ -422,6 +431,7 @@ func (s *logReadStmts) close() {
 		s.queryAllAfterHLC, s.queryAllAfterHLCLim,
 		s.queryAllAfterPeer, s.queryAllAfterPeerLim,
 		s.selectDurableLeaseByStr,
+		s.getEventsBatchFull,
 	} {
 		if st != nil {
 			_ = st.Close()
@@ -1265,29 +1275,46 @@ func (l *Log) GetEventsBatch(ctx context.Context, ids [][32]byte) ([]Event, erro
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	const chunkSize = 256
+	if len(ids) == 1 {
+		ev, ok, err := l.GetEvent(ctx, ids[0])
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return []Event{}, nil
+		}
+		return []Event{ev}, nil
+	}
 	byID := make(map[[32]byte]Event, len(ids))
-	for start := 0; start < len(ids); start += chunkSize {
-		end := start + chunkSize
+	argsCap := len(ids)
+	if argsCap > eventBatchChunkSize {
+		argsCap = eventBatchChunkSize
+	}
+	args := make([]any, argsCap)
+	var idBytes, peerBytes sql.RawBytes
+	for start := 0; start < len(ids); start += eventBatchChunkSize {
+		end := start + eventBatchChunkSize
 		if end > len(ids) {
 			end = len(ids)
 		}
 		chunk := ids[start:end]
-		ph := strings.Repeat("?,", len(chunk))
-		ph = ph[:len(ph)-1]
-		args := make([]any, len(chunk))
+		chunkArgs := args[:len(chunk)]
 		for i := range chunk {
-			args[i] = chunk[i][:]
+			chunkArgs[i] = chunk[i][:]
 		}
-		rows, err := l.reader().QueryContext(ctx, `
-			SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig
-			FROM events
-			WHERE event_id IN (`+ph+`)
-		`, args...)
+		var (
+			rows *sql.Rows
+			err  error
+		)
+		if len(chunk) == eventBatchChunkSize && l.readStmts.getEventsBatchFull != nil {
+			rows, err = l.readStmts.getEventsBatchFull.QueryContext(ctx, chunkArgs...)
+		} else {
+			ph := eventBatchPlaceholders[:len(chunk)*2-1]
+			rows, err = l.reader().QueryContext(ctx, sqlSelectEventsBase+` WHERE event_id IN (`+ph+`)`, chunkArgs...)
+		}
 		if err != nil {
 			return nil, err
 		}
-		var idBytes, peerBytes sql.RawBytes
 		for rows.Next() {
 			ev, serr := scanEventRows(rows, &idBytes, &peerBytes)
 			if serr != nil {

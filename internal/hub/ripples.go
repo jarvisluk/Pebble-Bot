@@ -713,6 +713,18 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 		cleanCtx, cancel := detachedGitContext(ctx, taskCleanupTimeout)
 		defer cancel()
 		touchedRepos := make(map[string]bool)
+		mainRepoCache := make(map[string]string)
+		cachedMainRepo := func(dir string) string {
+			if dir == "" {
+				return ""
+			}
+			if root, ok := mainRepoCache[dir]; ok {
+				return root
+			}
+			root, _ := gitMainRepoRoot(cleanCtx, dir)
+			mainRepoCache[dir] = root
+			return root
+		}
 		var preserved []preservedDirtyMember
 		for _, m := range members {
 			h.waitTaskRunStopped(m.ID, 5*time.Second)
@@ -749,13 +761,13 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 			case m.Isolation == state.TaskIsolationWorktree || m.WorktreePath != "" || m.WorktreeBranch != "":
 				var taskRepo string
 				if m.Workdir != "" {
-					taskRepo, _ = gitMainRepoRoot(cleanCtx, m.Workdir)
+					taskRepo = cachedMainRepo(m.Workdir)
 				}
 				if taskRepo == "" && m.WorktreePath != "" {
-					taskRepo, _ = gitMainRepoRoot(cleanCtx, m.WorktreePath)
+					taskRepo = cachedMainRepo(m.WorktreePath)
 				}
 				if taskRepo == "" && m.Workdir == "" && r.RepoRoot != "" {
-					taskRepo, _ = gitMainRepoRoot(cleanCtx, r.RepoRoot)
+					taskRepo = cachedMainRepo(r.RepoRoot)
 				}
 				if !force {
 					dirty := 0
@@ -967,15 +979,81 @@ func (h *Hub) planRippleMembers(ctx context.Context, bot config.BotConfig, r sta
 		taken[al] = true
 	}
 
+	type gitProbeResult struct {
+		val string
+		ok  bool
+	}
+	type gitHeadResult struct {
+		sha string
+		err error
+	}
+	topLevelCache := make(map[string]gitProbeResult)
+	cachedGitTopLevel := func(dir string) (string, bool) {
+		if entry, ok := topLevelCache[dir]; ok {
+			return entry.val, entry.ok
+		}
+		root, isGit := gitRepoTopLevel(ctx, dir)
+		topLevelCache[dir] = gitProbeResult{val: root, ok: isGit}
+		return root, isGit
+	}
+	mainRepoCache := make(map[string]gitProbeResult)
+	cachedGitMainRepo := func(dir string) (string, bool) {
+		if entry, ok := mainRepoCache[dir]; ok {
+			return entry.val, entry.ok
+		}
+		root, ok := gitMainRepoRoot(ctx, dir)
+		mainRepoCache[dir] = gitProbeResult{val: root, ok: ok}
+		return root, ok
+	}
+	cleanPathCache := make(map[string]string)
+	cachedCleanPath := func(p string) string {
+		if cleaned, ok := cleanPathCache[p]; ok {
+			return cleaned
+		}
+		cleaned := evalCleanPath(p)
+		cleanPathCache[p] = cleaned
+		return cleaned
+	}
+	headCache := make(map[string]gitHeadResult)
+	cachedHeadSHA := func(repo string) (string, error) {
+		if entry, ok := headCache[repo]; ok {
+			return entry.sha, entry.err
+		}
+		sha, err := runGit(ctx, repo, nil, "rev-parse", "--verify", "HEAD")
+		headCache[repo] = gitHeadResult{sha: sha, err: err}
+		return sha, err
+	}
+	refFormatCache := make(map[string]error)
+	cachedCheckBranchRef := func(repo, branch string) error {
+		key := repo + "\x00" + branch
+		if err, ok := refFormatCache[key]; ok {
+			return err
+		}
+		_, err := runGit(ctx, repo, nil, "check-ref-format", "--branch", branch)
+		refFormatCache[key] = err
+		return err
+	}
+	targetBranchCache := make(map[string]string)
+	cachedChooseTargetBranch := func(repo string) string {
+		if br, ok := targetBranchCache[repo]; ok {
+			return br
+		}
+		slugSrc := r.Title
+		zzSet(slugSrc == "" || slugSrc == "Ripple", &slugSrc, r.Goal)
+		br := worktree.ChooseRippleTargetBranch(ctx, repo, r.ID, slugSrc)
+		targetBranchCache[repo] = br
+		return br
+	}
+
 	rippleDev := normalizeRippleDeviceID(r.DeviceID)
 	rippleRemote := isRemoteAgentTask(state.TaskKindWorker, rippleDev)
 	rippleMainRepo := ""
 	if !rippleRemote {
 		if strings.TrimSpace(r.RepoRoot) != "" {
-			rippleMainRepo, _ = gitMainRepoRoot(ctx, r.RepoRoot)
+			rippleMainRepo, _ = cachedGitMainRepo(r.RepoRoot)
 		}
 		if rippleMainRepo == "" && strings.TrimSpace(r.Workdir) != "" {
-			rippleMainRepo, _ = gitMainRepoRoot(ctx, r.Workdir)
+			rippleMainRepo, _ = cachedGitMainRepo(r.Workdir)
 		}
 	}
 
@@ -1160,8 +1238,8 @@ func (h *Hub) planRippleMembers(ctx context.Context, bot config.BotConfig, r sta
 					return nil, nil, err
 				}
 			}
-			if repoRoot, isGit := gitRepoTopLevel(ctx, resolvedWorkdir); isGit {
-				memberMainRepo, _ = gitMainRepoRoot(ctx, repoRoot)
+			if repoRoot, isGit := cachedGitTopLevel(resolvedWorkdir); isGit {
+				memberMainRepo, _ = cachedGitMainRepo(repoRoot)
 				if memberMainRepo == "" {
 					memberMainRepo = repoRoot
 				}
@@ -1192,7 +1270,7 @@ func (h *Hub) planRippleMembers(ctx context.Context, bot config.BotConfig, r sta
 			if defaultIso := ResolveRippleWorktreeDefault(role); defaultIso == state.TaskIsolationWorktree {
 				if !remote {
 					if memberMainRepo != "" {
-						if headSHA, herr := runGit(ctx, memberMainRepo, nil, "rev-parse", "--verify", "HEAD"); herr == nil && headSHA != "" {
+						if headSHA, herr := cachedHeadSHA(memberMainRepo); herr == nil && headSHA != "" {
 							isolation = state.TaskIsolationWorktree
 						}
 					}
@@ -1211,14 +1289,14 @@ func (h *Hub) planRippleMembers(ctx context.Context, bot config.BotConfig, r sta
 			if memberMainRepo == "" {
 				return nil, nil, fmt.Errorf("isolation %q requires workdir %q to be inside a git repository", state.TaskIsolationWorktree, resolvedWorkdir)
 			}
-			if headSHA, herr := runGit(ctx, memberMainRepo, nil, "rev-parse", "--verify", "HEAD"); herr != nil || headSHA == "" {
+			if headSHA, herr := cachedHeadSHA(memberMainRepo); herr != nil || headSHA == "" {
 				return nil, nil, fmt.Errorf("git repository %q has no HEAD commit for worktree isolation: %w", memberMainRepo, herr)
 			}
 		}
 
 		sameRepoAsRipple := false
 		if !remote && !rippleRemote && rippleMainRepo != "" && memberMainRepo != "" {
-			sameRepoAsRipple = evalCleanPath(rippleMainRepo) == evalCleanPath(memberMainRepo)
+			sameRepoAsRipple = cachedCleanPath(rippleMainRepo) == cachedCleanPath(memberMainRepo)
 		} else if remote && rippleRemote && deviceID == rippleDev {
 			rRoot := firstNonEmpty(strings.TrimSpace(r.RepoRoot), strings.TrimSpace(r.Workdir))
 			if rRoot != "" && workdir != "" {
@@ -1247,7 +1325,7 @@ func (h *Hub) planRippleMembers(ctx context.Context, bot config.BotConfig, r sta
 				if memberMainRepo == "" {
 					return nil, nil, fmt.Errorf("targetBranch %q for member @%s requires workdir to be inside a git repository", memberTargetBranch, baseAlias)
 				}
-				if _, berr := runGit(ctx, memberMainRepo, nil, "check-ref-format", "--branch", memberTargetBranch); berr != nil {
+				if berr := cachedCheckBranchRef(memberMainRepo, memberTargetBranch); berr != nil {
 					return nil, nil, fmt.Errorf("invalid targetBranch %q for member @%s: %w", memberTargetBranch, baseAlias, berr)
 				}
 			}
@@ -1261,15 +1339,13 @@ func (h *Hub) planRippleMembers(ctx context.Context, bot config.BotConfig, r sta
 			memberTargetBranch = strings.TrimSpace(r.TargetBranch)
 			memberLandToMain = false
 			if !remote && memberMainRepo != "" {
-				if _, berr := runGit(ctx, memberMainRepo, nil, "check-ref-format", "--branch", memberTargetBranch); berr != nil {
+				if berr := cachedCheckBranchRef(memberMainRepo, memberTargetBranch); berr != nil {
 					return nil, nil, fmt.Errorf("invalid targetBranch %q for member @%s: %w", memberTargetBranch, baseAlias, berr)
 				}
 			}
 		case !remote && isolation == state.TaskIsolationWorktree && memberMainRepo != "":
-			if headSHA, herr := runGit(ctx, memberMainRepo, nil, "rev-parse", "--verify", "HEAD"); herr == nil && headSHA != "" {
-				slugSrc := r.Title
-				zzSet(slugSrc == "" || slugSrc == "Ripple", &slugSrc, r.Goal)
-				memberTargetBranch = worktree.ChooseRippleTargetBranch(ctx, memberMainRepo, r.ID, slugSrc)
+			if headSHA, herr := cachedHeadSHA(memberMainRepo); herr == nil && headSHA != "" {
+				memberTargetBranch = cachedChooseTargetBranch(memberMainRepo)
 			}
 		}
 

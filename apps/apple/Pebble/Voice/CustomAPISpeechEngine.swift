@@ -1,3 +1,4 @@
+import Accelerate
 import AVFAudio
 import Foundation
 
@@ -32,16 +33,42 @@ enum WavAudioEncoder {
             ptr[36] = 0x64; ptr[37] = 0x61; ptr[38] = 0x74; ptr[39] = 0x61
             writeUInt32LE(ptr, at: 40, dataSize)
 
-            var outOffset = 44
-            for i in 0..<sampleCount {
-                let sample = samples[i]
-                let clamped = sample < -1.0 ? -1.0 : (sample > 1.0 ? 1.0 : sample)
-                let scaled = clamped < 0 ? clamped * 32768.0 : clamped * 32767.0
-                let int16 = Int16(max(-32768.0, min(32767.0, scaled.rounded())))
-                let bits = UInt16(bitPattern: int16)
-                ptr[outOffset] = UInt8(bits & 0xFF)
-                ptr[outOffset + 1] = UInt8((bits >> 8) & 0xFF)
-                outOffset += 2
+            guard sampleCount > 0 else { return }
+            let pcmPtr = UnsafeMutableRawPointer(ptr.advanced(by: 44)).assumingMemoryBound(to: Int16.self)
+            samples.withUnsafeBufferPointer { srcBuf in
+                guard let src = srcBuf.baseAddress else { return }
+                var negOne: Float = -1.0
+                var posOne: Float = 1.0
+                var scalePos: Float = 32767.0
+                // Use Accelerate vDSP for SIMD clamp + float->int16 conversion on contiguous buffers;
+                // clamp/round semantics match: -1.0 -> -32768, 0.0 -> 0, +1.0 -> +32767.
+                if sampleCount >= 64 {
+                    let clamped = [Float](unsafeUninitializedCapacity: sampleCount) { dst, initialized in
+                        vDSP_vclip(src, 1, &negOne, &posOne, dst.baseAddress!, 1, vDSP_Length(sampleCount))
+                        vDSP_vsmul(dst.baseAddress!, 1, &scalePos, dst.baseAddress!, 1, vDSP_Length(sampleCount))
+                        initialized = sampleCount
+                    }
+                    // Round to nearest int16 using vDSP_vfixr16 (banker's/nearest rounding matches .rounded() on audio range)
+                    clamped.withUnsafeBufferPointer { scaledBuf in
+                        vDSP_vfixr16(scaledBuf.baseAddress!, 1, pcmPtr, 1, vDSP_Length(sampleCount))
+                    }
+                    // Preserve exact -1.0 -> -32768 boundary (since -1.0 * 32767.0 == -32767)
+                    for i in 0..<sampleCount where src[i] <= -1.0 {
+                        pcmPtr[i] = Int16.min.littleEndian
+                    }
+                    #if _endian(big)
+                    for i in 0..<sampleCount {
+                        pcmPtr[i] = pcmPtr[i].littleEndian
+                    }
+                    #endif
+                } else {
+                    for i in 0..<sampleCount {
+                        let sample = src[i]
+                        let clamped = sample < -1.0 ? -1.0 : (sample > 1.0 ? 1.0 : sample)
+                        let scaled = clamped < 0 ? clamped * 32768.0 : clamped * 32767.0
+                        pcmPtr[i] = Int16(max(-32768.0, min(32767.0, scaled.rounded()))).littleEndian
+                    }
+                }
             }
         }
         return data
@@ -96,6 +123,11 @@ final class VoiceVadChunker: @unchecked Sendable {
 
     /// Appends samples and returns any completed speech segment ready for immediate transcription.
     func append(_ samples: [Float]) -> [Float]? {
+        samples.withUnsafeBufferPointer { append($0) }
+    }
+
+    /// Zero-allocation tap-thread entry point: appends PCM samples directly from an audio buffer pointer.
+    func append(_ samples: UnsafeBufferPointer<Float>) -> [Float]? {
         guard !samples.isEmpty else { return nil }
         let rms = Self.computeRMS(samples)
         let isSpeech = rms >= speechRMSThreshold
@@ -143,12 +175,11 @@ final class VoiceVadChunker: @unchecked Sendable {
         lock.unlock()
     }
 
-    private static func computeRMS(_ samples: [Float]) -> Float {
-        var sum: Float = 0
-        for s in samples {
-            sum += s * s
-        }
-        return sqrt(sum / Float(max(1, samples.count)))
+    private static func computeRMS(_ samples: UnsafeBufferPointer<Float>) -> Float {
+        guard let base = samples.baseAddress, !samples.isEmpty else { return 0 }
+        var sumSq: Float = 0
+        vDSP_svesq(base, 1, &sumSq, vDSP_Length(samples.count))
+        return sqrt(sumSq / Float(samples.count))
     }
 }
 
@@ -201,8 +232,10 @@ final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
     }
 
     private func enqueueChunkForStreamingTranscription(_ chunk: [Float], generation: UInt64) {
-        let language = activeLanguage.rawValue
-        let hotwords = activeHotwords
+        let (language, hotwords, sameGen) = segmentLock.withLock { () -> (String, [String], Bool) in
+            (activeLanguage.rawValue, activeHotwords, runGeneration == generation)
+        }
+        guard sameGen else { return }
         let handler = transcribeHandler
         let wavData = WavAudioEncoder.encodePCM16(samples: chunk, sampleRate: VoiceVadChunker.sampleRate)
 
@@ -212,13 +245,13 @@ final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
                 let text = try await handler(wavData, "dictation.wav", "audio/wav", language, hotwords)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !Task.isCancelled, !text.isEmpty else { return nil }
-                let partialToEmit: String? = self.segmentLock.withLock {
-                    guard self.runGeneration == generation else { return nil }
+                let (partialToEmit, onPartial): (String?, (@Sendable (String) -> Void)?) = self.segmentLock.withLock {
+                    guard self.runGeneration == generation else { return (nil, nil) }
                     self.completedSegments.append(text)
-                    return Self.joinTranscriptSegments(self.completedSegments)
+                    return (Self.joinTranscriptSegments(self.completedSegments), self.onPartialCallback)
                 }
                 if let partialToEmit {
-                    self.onPartialCallback?(partialToEmit)
+                    onPartial?(partialToEmit)
                 }
                 return text
             } catch {
@@ -269,12 +302,12 @@ final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
             runGeneration &+= 1
             segmentTasks.removeAll()
             completedSegments.removeAll()
+            activeLanguage = language
+            activeHotwords = hotwords
+            onPartialCallback = onPartial
             return runGeneration
         }
         chunker.reset()
-        activeLanguage = language
-        activeHotwords = hotwords
-        onPartialCallback = onPartial
 
         if let captureSource {
             try await captureSource.start(
@@ -293,7 +326,7 @@ final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
 
         let chunkerRef = chunker
         let engine = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<AVAudioEngine, Error>) in
-            Self.audioQueue.async {
+            Self.audioQueue.async { [weak self] in
                 do {
                     try platformActivateVoiceAudioSession()
                     let engine = AVAudioEngine()
@@ -328,7 +361,7 @@ final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
                         converted.frameLength > 0 else {
                             return
                         }
-                        let samples = Array(UnsafeBufferPointer(start: ptr, count: Int(converted.frameLength)))
+                        let samples = UnsafeBufferPointer(start: ptr, count: Int(converted.frameLength))
                         if let completedChunk = chunkerRef.append(samples) {
                             self?.enqueueChunkForStreamingTranscription(completedChunk, generation: generation)
                         }
@@ -422,9 +455,9 @@ final class CustomAPISpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
 
     func cancel() async {
         isActive = false
-        onPartialCallback = nil
         let tasksToCancel: [Task<String?, Never>] = segmentLock.withLock {
             runGeneration &+= 1
+            onPartialCallback = nil
             let copy = segmentTasks
             segmentTasks.removeAll()
             completedSegments.removeAll()

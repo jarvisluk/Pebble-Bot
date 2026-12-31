@@ -2897,12 +2897,7 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 		return nil, 0, 0, 0, 0
 	}
 	svc := s.syncService()
-	s.fleetObsMu.Lock()
-	obsSnap := make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
-	for k, v := range s.fleetPeerObs {
-		obsSnap[k] = v
-	}
-	s.fleetObsMu.Unlock()
+	incompatible := s.incompatiblePeerIDs(peers)
 	var (
 		mu            sync.Mutex
 		wg            sync.WaitGroup
@@ -2915,7 +2910,7 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 		if ctx.Err() != nil {
 			break
 		}
-		if obs, ok := obsSnap[p.ID]; ok && obs.Incompatible {
+		if incompatible[p.ID] {
 			continue
 		}
 		peer := p

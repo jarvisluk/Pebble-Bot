@@ -1,7 +1,6 @@
 package channel
 
 import (
-	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/state"
@@ -452,6 +451,23 @@ func (s *HTTPServer) runFastPeerSyncWorkerLoop(ctx context.Context) {
 	}
 }
 
+func (s *HTTPServer) incompatiblePeerIDs(peers []config.SyncPeerConfig) map[string]bool {
+	var incompatible map[string]bool
+	s.fleetObsMu.Lock()
+	if len(s.fleetPeerObs) > 0 {
+		for _, p := range peers {
+			if obs, ok := s.fleetPeerObs[p.ID]; ok && obs.Incompatible {
+				if incompatible == nil {
+					incompatible = make(map[string]bool, 1)
+				}
+				incompatible[p.ID] = true
+			}
+		}
+	}
+	s.fleetObsMu.Unlock()
+	return incompatible
+}
+
 func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doSettingsOnly bool, botIDs []string, doMessages, doEventLog, doReadState, doFiles bool, msgUIDs []string) {
 	if s == nil || s.hub == nil || ctx.Err() != nil {
 		return
@@ -463,12 +479,7 @@ func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doSet
 	if len(peers) == 0 {
 		return
 	}
-	s.fleetObsMu.Lock()
-	obsSnap := make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
-	for k, v := range s.fleetPeerObs {
-		obsSnap[k] = v
-	}
-	s.fleetObsMu.Unlock()
+	incompatible := s.incompatiblePeerIDs(peers)
 	svc := s.syncService()
 
 	// Single-export + single-marshal fanout snapshot reuse across all N peers.
@@ -511,7 +522,7 @@ func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doSet
 		if ctx.Err() != nil {
 			break
 		}
-		if obs, ok := obsSnap[p.ID]; ok && obs.Incompatible {
+		if incompatible[p.ID] {
 			continue
 		}
 		dispatcher.Dispatch(p.ID, fastPeerSyncTask{

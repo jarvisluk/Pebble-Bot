@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.215] - 2026-12-31
+
+### Features
+- **ripple**: align prompts, skill, docs, and clients with >=3 parallel Ripple default (`fa29bc373`)
+- **ripple**: promote core MCP tools, batch start, member dependsOn, and multi-repo land/close (`b05fd66c2`)
+- **voice**: distributed ASR, shared vector index, and remote model control (`e07798cc7`)
+- **tailscale**: host system Tailscale reuse and minimal mobile WAN boost in 4x10 settings (`32c11bda5`)
+- **android**: add preset template strip to new routine editor (`2cb7128cd`)
+- add workspace pinned artifacts sync and cross-client xlsx preview (`77fdeef05`)
+- **chat**: add multi-select merged forward and copy across Go, Web, Apple, and Android (`6f1c07b59`)
+- **chat**: redesign mobile attachment sheet with camera, recent photos, and action list (`14deec9c8`)
+- **composer**: proactive predictions, cross-node sync, and 3-client bg-model guidance (`0f105db08`)
+- **compact**: adopt 3-tier watermark default strategy and real-TTL on_cold rollover (`bb3e60979`)
+- **scheduler**: auto-fallback unavailable routine models and alert on failure (`b83d111cb`)
+- **web**: add preset template strip to new routine dialogs (`492bf39fb`)
+- **apple**: add built-in preset template strip to new routine editor (`0bac3fc35`)
+
+### Bug Fixes
+- **site**: expect 2 Pebble version matches in demo/panels.js (`7fa953ff1`)
+- **batch-merge**: wire VoicePolishModels in Apple test runner and memory i18n namespace in VoiceTab (`a39d4fe37`)
+- **apple**: eliminate race in VoiceInputTests background polish check and use withLock in async SystemSpeechEngine (`4d0d5f8f7`)
+- **ripple**: trim core MCP descriptions within budget and pass landToMain in 409 land conflict test (`0a26ee36b`)
+- **apple**: decouple LiveActivityTakeoverPlanner from iOS-only PebbleActivityAttributes (`86e9152ad`)
+- **dream**: render auto-applied global rules as independent per-item cards with demote and revert actions (`0b4f21be9`)
+- **state**: use _txlock=immediate on writer SQLite DSN to prevent Windows SQLITE_BUSY (`f3ee9e4fc`)
+- **voice**: overhaul voice capture, gesture state machine, progressive ASR, and non-blocking polish (`3e9a13189`)
+- **takeover**: show real bot/sub-bot avatar on Live Activity and dismiss immediately on revoke (`8006c9528`)
+- **desktop**: sync pebble-kit@3aead7b, stop background thumbnail/audio capture, and gracefully handle locked/asleep displays (`22e2e3e7d`)
+- **tasks**: avoid subagent false stall alerts and sanitize stall card copy (`d007539ae`)
+- **site**: flush download and outbound analytics instantly via sendBeacon (`9e83fa933`)
+- **hub**: guard task wake nil dereferences and align silent task tests with wake guardrail (`0768fc7d1`)
+- **chat**: align forward target bot order with main chat list across Apple, Android, and Web (`84a685da7`)
+- **compact**: resolve 4 P1 bugs and 3 P2 defects in compact_context (`40d827969`)
+- **chat**: keep subtask branch cue inline with wrapped metadata across Apple, Android, and Web (`1b7cb3c10`)
+
+### Performance
+- **android**: isolate voice audioLevel from composer state and defer ActionCard allocations (`68f24dce3`)
+- **apple**: vectorize voice DSP/WAV hot paths, zero-copy VAD tap, gate callbacks, and fix CustomAPI data race (`4e447b285`)
+- **web**: avoid redundant copies and use Int16Array in voice WAV encoding (`9b8fb66f8`)
+- **network**: avoid peer request clones and full fleetPeerObs map copies (20261231e) (`87c7d454b`)
+- **storage**: avoid O(N) diskSnap lstat scans in ReadIndexFor and prepare full GetEventsBatch query (`68f6d2ad0`)
+- **hub**: memoize per-call git probes in planRippleMembers and UpdateRipple cleanup (`1d977b081`)
+
+### Refactoring
+- **settings**: align 4-scope 10-tab IA across Web, Apple, Android, and host API (`29dc66e5c`)
+
+### Documentation
+- **prompts**: enforce anti-drop task dispatch and default land-to-main guidance (`219ede9e4`)
+
+### Maintenance
+- **deps**: bump pebble-kit to 646d7ce (`1b64871b4`)
+- **channel**: wait for remote live-turn busy state to settle before checking hydrated ComposerPrediction (`ab5671f9e`)
+- **desktop**: sync DesktopV2WireCore mirrors and i18n keys from pebble-kit@3aead7b (`447de8472`)
+
 ## [v0.3.199] - 2026-12-31
 
 ### Features

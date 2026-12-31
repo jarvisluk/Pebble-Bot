@@ -1,3 +1,4 @@
+import Accelerate
 import AVFAudio
 import Foundation
 import Speech
@@ -53,21 +54,19 @@ enum VoiceAudioMeter {
         guard let channelData = buffer.floatChannelData?[0] else { return 0 }
         let frameCount = Int(buffer.frameLength)
         guard frameCount > 0 else { return 0 }
-        var sum: Float = 0
-        for i in 0..<frameCount {
-            let s = channelData[i]
-            sum += s * s
-        }
-        return rmsLevel(fromRMS: sqrt(sum / Float(frameCount)))
+        var sumSq: Float = 0
+        vDSP_svesq(channelData, 1, &sumSq, vDSP_Length(frameCount))
+        return rmsLevel(fromRMS: sqrt(sumSq / Float(frameCount)))
     }
 
     static func rmsLevel(from samples: [Float]) -> Double {
         guard !samples.isEmpty else { return 0 }
-        var sum: Float = 0
-        for s in samples {
-            sum += s * s
+        var sumSq: Float = 0
+        samples.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            vDSP_svesq(base, 1, &sumSq, vDSP_Length(buf.count))
         }
-        return rmsLevel(fromRMS: sqrt(sum / Float(samples.count)))
+        return rmsLevel(fromRMS: sqrt(sumSq / Float(samples.count)))
     }
 
     private static func rmsLevel(fromRMS rms: Float) -> Double {

@@ -66,6 +66,11 @@ class VoiceInputController(
     private val _state = MutableStateFlow<VoiceInputUiState>(VoiceInputUiState.Idle)
     val state: StateFlow<VoiceInputUiState> = _state.asStateFlow()
 
+    // High-frequency mic RMS updates (~10-20 Hz) are kept separate from _state so
+    // ChatComposer and VoiceRecordingHud do not recompose on every audio frame.
+    private val _audioLevel = MutableStateFlow(0f)
+    val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
+
     private val _isPolishingInBackground = MutableStateFlow(false)
     val isPolishingInBackground: StateFlow<Boolean> = _isPolishingInBackground.asStateFlow()
 
@@ -199,6 +204,7 @@ class VoiceInputController(
                 cancel()
                 return
             }
+            _audioLevel.value = 0f
             _state.value = VoiceInputUiState.Transcribing(
                 engine = current.engine,
                 partialText = current.partialText,
@@ -225,6 +231,7 @@ class VoiceInputController(
         eng?.cancel()
         usedFallbackInSession = false
         sessionFallbackNotice = null
+        _audioLevel.value = 0f
         _state.value = VoiceInputUiState.Idle
     }
 
@@ -243,6 +250,7 @@ class VoiceInputController(
         systemEngine.release()
         localEngine.release()
         customApiEngine?.release()
+        _audioLevel.value = 0f
         _state.value = VoiceInputUiState.Idle
     }
 
@@ -260,6 +268,7 @@ class VoiceInputController(
         sessionFallbackNotice = if (isFallback) fallbackTextProvider() else null
 
         val sessionId = ++activeSessionId
+        _audioLevel.value = 0f
         _state.value = VoiceInputUiState.Listening(
             engine = engine.kind,
             partialText = "",
@@ -285,11 +294,10 @@ class VoiceInputController(
 
                 override fun onAudioLevel(level: Float) {
                     if (sessionId != activeSessionId) return
-                    val cur = _state.value
-                    if (cur is VoiceInputUiState.Listening) {
+                    if (_state.value is VoiceInputUiState.Listening) {
                         val clamped = if (level.isNaN()) 0f else level.coerceIn(0f, 1f)
-                        if (clamped != cur.audioLevel) {
-                            _state.value = cur.copy(audioLevel = clamped)
+                        if (clamped != _audioLevel.value) {
+                            _audioLevel.value = clamped
                         }
                     }
                 }
@@ -297,9 +305,9 @@ class VoiceInputController(
                 override fun onPartialText(text: String) {
                     if (sessionId != activeSessionId) return
                     val cur = _state.value
-                    if (cur is VoiceInputUiState.Listening) {
+                    if (cur is VoiceInputUiState.Listening && cur.partialText != text) {
                         _state.value = cur.copy(partialText = text)
-                    } else if (cur is VoiceInputUiState.Transcribing) {
+                    } else if (cur is VoiceInputUiState.Transcribing && cur.partialText != text) {
                         _state.value = cur.copy(partialText = text)
                     }
                 }
@@ -307,6 +315,7 @@ class VoiceInputController(
                 override fun onFinalText(text: String) {
                     if (sessionId != activeSessionId) return
                     activeEngine = null
+                    _audioLevel.value = 0f
                     val cleaned = text.trim()
                     if (cleaned.isEmpty()) {
                         _state.value = VoiceInputUiState.Error(
@@ -401,6 +410,7 @@ class VoiceInputController(
                         return
                     }
                     activeEngine = null
+                    _audioLevel.value = 0f
                     _state.value = VoiceInputUiState.Error(
                         code = code,
                         message = if (code == VoiceEngineErrorCode.NO_SPEECH) noSpeechText() else message,

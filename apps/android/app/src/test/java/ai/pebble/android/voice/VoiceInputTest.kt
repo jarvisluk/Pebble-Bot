@@ -267,7 +267,7 @@ class VoiceInputTest {
         system.listener?.onAudioLevel(0.6f)
         system.listener?.onPartialText("hello peb")
         val updated = controller.state.value as VoiceInputUiState.Listening
-        assertEquals(0.6f, updated.audioLevel, 0.001f)
+        assertEquals(0.6f, controller.audioLevel.value, 0.001f)
         assertEquals("hello peb", updated.partialText)
 
         controller.stopAndCommit()
@@ -651,13 +651,13 @@ class VoiceInputTest {
 
         controller.start()
         system.listener?.onAudioLevel(-0.5f)
-        assertEquals(0f, (controller.state.value as VoiceInputUiState.Listening).audioLevel, 0.0001f)
+        assertEquals(0f, controller.audioLevel.value, 0.0001f)
 
         system.listener?.onAudioLevel(1.8f)
-        assertEquals(1f, (controller.state.value as VoiceInputUiState.Listening).audioLevel, 0.0001f)
+        assertEquals(1f, controller.audioLevel.value, 0.0001f)
 
         system.listener?.onAudioLevel(Float.NaN)
-        assertEquals(0f, (controller.state.value as VoiceInputUiState.Listening).audioLevel, 0.0001f)
+        assertEquals(0f, controller.audioLevel.value, 0.0001f)
     }
 
     @Test
