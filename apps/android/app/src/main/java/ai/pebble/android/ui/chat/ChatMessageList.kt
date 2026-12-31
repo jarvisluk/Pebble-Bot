@@ -1,8 +1,23 @@
 package ai.pebble.android.ui.chat
 import android.content.Context; import android.graphics.BitmapFactory; import android.net.Uri; import android.provider.OpenableColumns; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.PickVisualMediaRequest; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.foundation.Image; import androidx.compose.foundation.background; import androidx.compose.foundation.border
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import ai.pebble.android.data.BotTask
+import ai.pebble.android.data.QueuedItem
+import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.WindowInsets; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.ime; import androidx.compose.foundation.layout.navigationBars; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.union; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.layout.windowInsetsPadding; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.lazy.rememberLazyListState; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.Immutable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateListOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.runtime.snapshotFlow; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.drawBehind; import androidx.compose.ui.geometry.CornerRadius; import androidx.compose.ui.draw.shadow; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.graphics.asImageBitmap; import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.text.TextStyle
@@ -187,7 +202,179 @@ private fun isOver300Seconds(prev: java.time.Instant, cur: java.time.Instant): B
     else if (secs < 0L && cur.nano > prev.nano) secs += 1L
     return secs > 300L
 }
-internal fun buildTimelineEntries(messages: List<ChatMessage>, showContextStats: Boolean): List<TimelineEntry> {
+internal enum class CollabGroupStatus {
+    RUNNING,
+    COMPLETED,
+    FAILED,
+}
+
+private val ACTIVE_COLLAB_TASK_STATUSES: Set<String> = setOf(
+    "queued",
+    "running",
+    "waiting",
+    "paused_quota",
+    "waiting_approval",
+    "waiting_question",
+    "waiting_secret",
+    "waiting_takeover",
+    "waiting_confirm",
+)
+
+private val COLLAB_MD_IMAGE_REGEX = Regex("!\\[([^\\]]*)\\]\\((?:<[^>\\n]+>|[^)\\s]+(?:\\s+\"[^\"]*\")?)\\)")
+private val COLLAB_MD_LINK_REGEX = Regex("\\[([^\\]]+)\\]\\((?:<[^>\\n]+>|[^)\\s]+(?:\\s+\"[^\"]*\")?)\\)")
+private val COLLAB_MD_FENCE_REGEX = Regex("```[a-zA-Z0-9_+.-]*")
+private val COLLAB_MD_INLINE_REGEX = Regex("[#>*`_~\\[\\]]")
+private val COLLAB_WHITESPACE_REGEX = Regex("\\s+")
+
+internal fun isFoldableCollabMessage(msg: ChatMessage): Boolean =
+    (msg.role == "bot_out" || msg.role == "bot_in") && msg.card == null
+
+internal fun stripCollabWrapperHeader(raw: String): String {
+    var s = raw.trim()
+    while (s.startsWith("[")) {
+        val closeBracket = s.indexOf(']')
+        if (closeBracket < 0) break
+        val nl = s.indexOf('\n')
+        if (nl in 0 until closeBracket) break
+        val header = s.substring(0, closeBracket + 1)
+        val isCollabHeader =
+            header.startsWith("[Message from bot:") ||
+                header.startsWith("[Async reply from bot:") ||
+                header.startsWith("[User-facing handoff from bot:")
+        if (!isCollabHeader) break
+        s = s.substring(closeBracket + 1).trim()
+    }
+    return s
+}
+
+internal fun summarizeCollabGroup(items: List<ChatMessage>, fallback: String): String {
+    for (item in items) {
+        val raw = item.text ?: continue
+        val stripped = stripCollabWrapperHeader(raw)
+        if (stripped.isEmpty()) continue
+        var cleaned = COLLAB_MD_IMAGE_REGEX.replace(stripped, "$1")
+        cleaned = COLLAB_MD_LINK_REGEX.replace(cleaned, "$1")
+        cleaned = COLLAB_MD_FENCE_REGEX.replace(cleaned, " ")
+        cleaned = COLLAB_MD_INLINE_REGEX.replace(cleaned, "")
+        cleaned = COLLAB_WHITESPACE_REGEX.replace(cleaned, " ").trim()
+        if (cleaned.isNotEmpty()) return cleaned
+    }
+    return fallback
+}
+
+internal fun formatCollabParticipantsLabel(
+    firstItem: ChatMessage?,
+    activeBotName: String,
+    peerName: String,
+): String {
+    val firstIsOut = firstItem?.role != "bot_in"
+    val firstSenderName = if (firstIsOut) activeBotName else peerName
+    val firstTargetName = if (firstIsOut) peerName else activeBotName
+    return "$firstSenderName ↔ $firstTargetName"
+}
+
+internal fun resolveCollabGroupStatus(
+    items: List<ChatMessage>,
+    activeBotId: String,
+    peerId: String,
+    tasksMap: Map<String, List<BotTask>>,
+    peerQueuedItems: List<QueuedItem> = emptyList(),
+    isLastGroupForPeer: Boolean = true,
+): CollabGroupStatus = resolveCollabGroupStatus(
+    items = items,
+    activeBotId = activeBotId,
+    peerId = peerId,
+    activeTasks = tasksMap[activeBotId].orEmpty(),
+    peerTasks = if (peerId.isNotEmpty() && peerId != activeBotId) tasksMap[peerId].orEmpty() else emptyList(),
+    peerQueuedItems = peerQueuedItems,
+    isLastGroupForPeer = isLastGroupForPeer,
+)
+
+internal fun resolveCollabGroupStatus(
+    items: List<ChatMessage>,
+    activeBotId: String,
+    peerId: String,
+    activeTasks: List<BotTask>,
+    peerTasks: List<BotTask>,
+    peerQueuedItems: List<QueuedItem> = emptyList(),
+    isLastGroupForPeer: Boolean = true,
+): CollabGroupStatus {
+    if (items.isEmpty()) return CollabGroupStatus.COMPLETED
+
+    // Step 1: collect unique non-blank taskIds (latest item first) and inspect active/peer tasks.
+    val taskIds = LinkedHashSet<String>()
+    for (i in items.lastIndex downTo 0) {
+        val tid = items[i].taskId?.trim().orEmpty()
+        if (tid.isNotEmpty()) taskIds.add(tid)
+    }
+    if (taskIds.isNotEmpty() && (activeTasks.isNotEmpty() || peerTasks.isNotEmpty())) {
+        var latestMatchedStatus: String? = null
+        for (tid in taskIds) {
+            val activeMatch = activeTasks.firstOrNull { it.id == tid }
+            val peerMatch = peerTasks.firstOrNull { it.id == tid }
+            if (activeMatch == null && peerMatch == null) continue
+            val activeNorm = activeMatch?.status?.trim()?.lowercase()
+            val peerNorm = peerMatch?.status?.trim()?.lowercase()
+            if (activeNorm in ACTIVE_COLLAB_TASK_STATUSES || peerNorm in ACTIVE_COLLAB_TASK_STATUSES) {
+                return CollabGroupStatus.RUNNING
+            }
+            if (latestMatchedStatus == null) {
+                latestMatchedStatus = activeNorm ?: peerNorm
+            }
+        }
+        if (latestMatchedStatus != null) {
+            return when (latestMatchedStatus) {
+                "failed", "cancelled" -> CollabGroupStatus.FAILED
+                "completed" -> CollabGroupStatus.COMPLETED
+                else -> CollabGroupStatus.COMPLETED
+            }
+        }
+    }
+
+    // Step 2: no taskId or historical fallback.
+    val cleanActiveId = activeBotId.trim().removePrefix("bot:")
+    val cleanPeerId = peerId.trim().removePrefix("bot:")
+    if (isLastGroupForPeer && cleanActiveId.isNotEmpty() && cleanPeerId.isNotEmpty()) {
+        val firstItemMs = items.firstNotNullOfOrNull { parseIsoInstant(it.createdAt)?.toEpochMilli() }
+        fun hasMutualActiveTask(list: List<BotTask>, expectedReplyTo: String): Boolean {
+            for (tk in list) {
+                val norm = tk.status.trim().lowercase()
+                if (norm !in ACTIVE_COLLAB_TASK_STATUSES) continue
+                val replyTo = tk.replyToBotId?.trim()?.removePrefix("bot:").orEmpty()
+                if (replyTo != expectedReplyTo) continue
+                if (firstItemMs != null) {
+                    val taskMs = parseIsoInstant(tk.createdAt)?.toEpochMilli() ?: continue
+                    if (taskMs < firstItemMs - 5_000L) continue
+                }
+                return true
+            }
+            return false
+        }
+        if (hasMutualActiveTask(peerTasks, cleanActiveId) || hasMutualActiveTask(activeTasks, cleanPeerId)) {
+            return CollabGroupStatus.RUNNING
+        }
+        val lastItem = items.lastOrNull()
+        if (lastItem?.role == "bot_out" && peerQueuedItems.any { it.fromBotId?.trim()?.removePrefix("bot:") == cleanActiveId }) {
+            return CollabGroupStatus.RUNNING
+        }
+    }
+
+    val lastText = stripCollabWrapperHeader(items.lastOrNull()?.body.orEmpty()).trimStart()
+    if (
+        lastText.startsWith("Error:", ignoreCase = true) ||
+        lastText.startsWith("Task failed", ignoreCase = true) ||
+        lastText.startsWith("Task cancelled", ignoreCase = true)
+    ) {
+        return CollabGroupStatus.FAILED
+    }
+    return CollabGroupStatus.COMPLETED
+}
+
+internal fun buildTimelineEntries(
+    messages: List<ChatMessage>,
+    showContextStats: Boolean,
+    hiddenStageTaskIds: Set<String> = emptySet(),
+): List<TimelineEntry> {
     if (messages.isEmpty()) return emptyList()
     val ordered = orderMessagesForDisplay(messages)
     val hasAgentReply = ordered !== messages
@@ -228,7 +415,14 @@ internal fun buildTimelineEntries(messages: List<ChatMessage>, showContextStats:
         val m = ordered[idx]
         if (m.role == "internal") continue
         if (m.role == "agent_reply" && (hideAgentReply == null || hideAgentReply[idx])) continue
-        if (m.role == "bot_out" || m.role == "bot_in") {
+        if (m.role == "stage" && hiddenStageTaskIds.isNotEmpty()) {
+            val st = m.stage
+            if (st != null && st.resolvedKind == ai.pebble.android.data.StageKind.TASK) {
+                val tid = st.taskId?.trim().orEmpty()
+                if (tid.isNotEmpty() && tid in hiddenStageTaskIds) continue
+            }
+        }
+        if (isFoldableCollabMessage(m)) {
             val rawPeer = if (m.role == "bot_out") m.to.orEmpty() else m.from.orEmpty()
             val peerId = rawPeer.removePrefix("bot:")
             val curItems = pendingCollabItems
@@ -504,36 +698,208 @@ internal fun isLiveTurnAlreadyPersisted(liveTurn: ai.pebble.android.data.LiveTur
 private fun timelineEntryContentType(entry: TimelineEntry): String = when (entry) { is TimelineEntry.Collab -> "collab"; is TimelineEntry.Message -> "msg_${entry.msg.role}" }
 @Composable private fun LiveTurnSlot(store: PebbleStore, botId: String, bot: ai.pebble.android.data.BotStatus?, index: Int, waiting: Boolean, inSidebar: Boolean, compact: Boolean = false) { val liveTurn = store.liveTurns[botId] ?: return; LiveTurnCard(store = store, liveTurn = liveTurn, inSidebar = inSidebar, compact = compact, expandKey = liveTurn.turnId.ifEmpty { "live_$botId" }, botId = botId, avatarIndex = index, avatar = bot?.avatar, avatarColor = bot?.color, waiting = waiting) }
 @Composable
-private fun CollabEntryPill(
+private fun CollabFoldRow(
     store: PebbleStore,
+    botId: String,
+    botName: String,
     entry: TimelineEntry.Collab,
-    onCollabClick: (String) -> Unit,
+    isLastGroupForPeer: Boolean,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onPreviewMedia: (MessageMedia) -> Unit,
+    onOpenMediaInStage: ((MessageMedia) -> Unit)? = null,
 ) {
     val p = LocalPalette.current
+    val haptic = LocalHapticFeedback.current
     val botIndexById = store.botIndexMap()
+    val botIdx = (botIndexById[botId] ?: -1).coerceAtLeast(0)
+    val botObj = store.bots.getOrNull(botIdx)?.takeIf { it.id == botId } ?: store.botById(botId)
     val peerIdx = botIndexById[entry.peerId] ?: -1
-    val peerBot = if (peerIdx >= 0) store.bots.getOrNull(peerIdx) else null
-    val peerName = peerBot?.displayName ?: entry.peerId
-    val peerPal = p.bot(entry.peerId, peerIdx.coerceAtLeast(0), peerBot?.color)
-    Surface(
-        modifier = Modifier.clip(CircleShape)
-            .clickable { if (entry.peerId.isNotEmpty()) onCollabClick(entry.peerId) },
-        color = peerPal.collabBg,
-        shape = CircleShape,
+    val peerObj = if (peerIdx >= 0) store.bots.getOrNull(peerIdx) else null
+    val peerName = peerObj?.displayName ?: entry.peerId
+    val botPal = p.bot(botId, botIdx, botObj?.color)
+    val peerPal = p.bot(entry.peerId, peerIdx.coerceAtLeast(0), peerObj?.color)
+
+    val activeTasks = store.tasks[botId].orEmpty()
+    val peerTasks = if (entry.peerId.isNotEmpty() && entry.peerId != botId) store.tasks[entry.peerId].orEmpty() else emptyList()
+    val peerQueuedItems = peerObj?.queuedItems.orEmpty()
+    val status = remember(entry.items, botId, entry.peerId, activeTasks, peerTasks, peerQueuedItems, isLastGroupForPeer) {
+        resolveCollabGroupStatus(
+            items = entry.items,
+            activeBotId = botId,
+            peerId = entry.peerId,
+            activeTasks = activeTasks,
+            peerTasks = peerTasks,
+            peerQueuedItems = peerQueuedItems,
+            isLastGroupForPeer = isLastGroupForPeer,
+        )
+    }
+
+    val participants = remember(entry.items, botName, peerName) {
+        formatCollabParticipantsLabel(
+            firstItem = entry.items.firstOrNull(),
+            activeBotName = botName,
+            peerName = peerName,
+        )
+    }
+    val fallbackSummary = store.t("collabFallbackSummary")
+    val summary = remember(entry.items, fallbackSummary) {
+        summarizeCollabGroup(entry.items, fallbackSummary)
+    }
+    val countText = if (entry.items.size >= 2) {
+        store.t("collabCountParens", mapOf("count" to entry.items.size))
+    } else {
+        ""
+    }
+    val statusText = when (status) {
+        CollabGroupStatus.RUNNING -> store.t("collabStatusRunning")
+        CollabGroupStatus.COMPLETED -> store.t("collabStatusCompleted")
+        CollabGroupStatus.FAILED -> store.t("collabStatusFailed")
+    }
+    val statusColor = when (status) {
+        CollabGroupStatus.RUNNING -> p.busyInk
+        CollabGroupStatus.COMPLETED -> p.mute
+        CollabGroupStatus.FAILED -> p.danger
+    }
+    val toggleHint = store.t(if (expanded) "collabCollapseHint" else "collabExpandHint")
+    val leftLine = remember(participants, summary, p.text2, p.mute) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = p.text2, fontWeight = FontWeight.Medium)) {
+                append(participants)
+            }
+            withStyle(SpanStyle(color = p.mute)) {
+                append(" \u00b7 ")
+                append(summary)
+            }
+        }
+    }
+    var expandedItemIds by remember(entry.id) { mutableStateOf<Set<String>>(emptySet()) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(role = Role.Button, onClickLabel = toggleHint) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleExpand()
+                }
+                .testTag("collab.fold.row"),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            BotAvatar(id = entry.peerId, size = 16.dp, index = peerIdx, avatar = peerBot?.avatar, color = peerBot?.color)
-            Text(text = "${store.t("collabWith", mapOf("peer" to peerName))} · ${store.t("collabCount", mapOf("count" to entry.items.size))}", color = peerPal.collabInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
-            Icon(
-                painterResource(PebbleIcons.ChevronRight),
-                contentDescription = null,
-                tint = peerPal.collabInk.copy(alpha = 0.75f),
-                modifier = Modifier.size(16.dp),
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(p.s1)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = leftLine,
+                    fontSize = PebbleFont.caption,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (countText.isNotEmpty()) {
+                    Text(
+                        text = countText,
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                Text(
+                    text = "\u00b7",
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Text(
+                    text = statusText,
+                    color = statusColor,
+                    fontSize = PebbleFont.caption,
+                    fontWeight = if (status == CollabGroupStatus.COMPLETED) FontWeight.Normal else FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Icon(
+                    painter = painterResource(if (expanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
+                    contentDescription = toggleHint,
+                    tint = p.mute,
+                    modifier = Modifier.size(scaledIconDp(14.dp)),
+                )
+            }
+        }
+        AnimatedVisibility(visible = expanded) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .padding(start = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .background(p.s2),
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    entry.items.forEachIndexed { idx, m ->
+                        val stamp = remember(entry.items, idx) {
+                            val cur = m.createdAt
+                            if (cur.isNullOrBlank()) null
+                            else if (idx == 0) null
+                            else {
+                                val prev = entry.items[idx - 1].createdAt
+                                val t1 = parseIsoInstant(prev)?.toEpochMilli()
+                                val t2 = parseIsoInstant(cur)?.toEpochMilli()
+                                if (t1 != null && t2 != null && (t2 - t1) <= 300_000L) null
+                                else formatStamp(cur).ifBlank { null }
+                            }
+                        }
+                        val isOut = m.role == "bot_out"
+                        CollabEntryItem(
+                            store = store,
+                            msg = m,
+                            stamp = stamp,
+                            isOut = isOut,
+                            senderId = if (isOut) botId else entry.peerId,
+                            senderIdx = if (isOut) botIdx else peerIdx.coerceAtLeast(0),
+                            senderObj = if (isOut) botObj else peerObj,
+                            senderName = if (isOut) botName else peerName,
+                            targetName = if (isOut) peerName else botName,
+                            accentInk = if (isOut) botPal.collabInk else peerPal.collabInk,
+                            surface = p.page,
+                            expanded = expandedItemIds.contains(m.id),
+                            onToggleExpand = {
+                                expandedItemIds = if (expandedItemIds.contains(m.id)) {
+                                    expandedItemIds - m.id
+                                } else {
+                                    expandedItemIds + m.id
+                                }
+                            },
+                            onPreviewMedia = onPreviewMedia,
+                            onOpenMediaInStage = onOpenMediaInStage,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -562,6 +928,30 @@ private fun UnreadMessagesDivider(label: String) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
     val expandedBubbleIds = store.expandedBubbleIds
+    val expandedCollabIds = remember(botId) { mutableStateMapOf<String, Boolean>() }
+    val lastCollabEntryIdByPeer = remember(timelineEntries) {
+        var map: HashMap<String, String>? = null
+        for (i in timelineEntries.indices) {
+            val e = timelineEntries[i] as? TimelineEntry.Collab ?: continue
+            (map ?: HashMap<String, String>(4).also { map = it })[e.peerId] = e.id
+        }
+        map ?: emptyMap()
+    }
+    val onOpenCollabMediaInStage: (MessageMedia) -> Unit = remember(onOpenStageRef) {
+        { media ->
+            val displayName = media.name?.trim()?.takeIf { it.isNotEmpty() } ?: media.id
+            onOpenStageRef(
+                ai.pebble.android.data.StageRef(
+                    id = "media:${media.id}",
+                    kind = "file",
+                    title = displayName,
+                    subtitle = media.size?.takeIf { it > 0L }?.let { ai.pebble.android.data.formatByteSize(it, includeGb = false) },
+                    path = displayName,
+                    url = media.url,
+                ),
+            )
+        }
+    }
     val onSteerQueuedMessage: (ChatMessage) -> Unit = remember(store, botId, scope, onQueueError) {
         { target ->
             val qid = target.queueItemId ?: 0L
@@ -739,7 +1129,23 @@ private fun UnreadMessagesDivider(label: String) {
                 if (unreadDividerEntryId != null && entry.id == unreadDividerEntryId) { UnreadMessagesDivider(label = unreadDividerLabel) }
                 if (entry.showStamp) { Text(text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) }, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = Modifier .fillMaxWidth() .padding(top = 6.dp, bottom = 2.dp)) }
                 when (entry) {
-                    is TimelineEntry.Collab -> { CollabEntryPill(store = store, entry = entry, onCollabClick = onCollabClick) }
+                    is TimelineEntry.Collab -> {
+                        val isExpanded = expandedCollabIds[entry.id] == true
+                        CollabFoldRow(
+                            store = store,
+                            botId = botId,
+                            botName = botName,
+                            entry = entry,
+                            isLastGroupForPeer = lastCollabEntryIdByPeer[entry.peerId] == entry.id,
+                            expanded = isExpanded,
+                            onToggleExpand = {
+                                if (expandedCollabIds[entry.id] == true) expandedCollabIds.remove(entry.id)
+                                else expandedCollabIds[entry.id] = true
+                            },
+                            onPreviewMedia = onPreviewMedia,
+                            onOpenMediaInStage = onOpenCollabMediaInStage,
+                        )
+                    }
                     is TimelineEntry.Message -> { val msgId = entry.msg.id; val expandKey = entry.id; val toggleExpanded: () -> Unit = remember(expandedBubbleIds, expandKey) { { if (expandedBubbleIds[expandKey] == true) expandedBubbleIds.remove(expandKey) else expandedBubbleIds[expandKey] = true } }; MessageBubble(store = store, msg = entry.msg, soft = pal.bubbleBg, bubbleText = pal.bubbleText, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.collabInk, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, hasLaterTurn = lastTurnIndex > idx, isBotBusy = isBotBusy, supportsSteer = bot?.supportsSteer == true, userStatus = if (entry.msg.role == "user") userMsgStatuses[msgId] else null, showUserStatus = if (entry.msg.role == "user") showUserStatusFlags[idx] else true, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop, onReply = onReplyMessage, onForward = onForwardMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage, onRetryFailed = onRetryFailedMessage, onDeleteFailed = onDeleteFailedMessage, onSteerQueued = onSteerQueuedMessage, onDeleteQueued = onDeleteQueuedMessage, collabInk = pal.collabInk, isBodyExpanded = expandedBubbleIds[expandKey] == true, onToggleBodyExpanded = toggleExpanded) }
                 }
             }
@@ -753,7 +1159,23 @@ private fun UnreadMessagesDivider(label: String) {
                     if (unreadDividerEntryId != null && entry.id == unreadDividerEntryId) { UnreadMessagesDivider(label = unreadDividerLabel) }
                     if (entry.showStamp) { Text(text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) }, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = Modifier .fillMaxWidth() .padding(top = 6.dp, bottom = 2.dp)) }
                     when (entry) {
-                        is TimelineEntry.Collab -> { CollabEntryPill(store = store, entry = entry, onCollabClick = onCollabClick) }
+                        is TimelineEntry.Collab -> {
+                        val isExpanded = expandedCollabIds[entry.id] == true
+                        CollabFoldRow(
+                            store = store,
+                            botId = botId,
+                            botName = botName,
+                            entry = entry,
+                            isLastGroupForPeer = lastCollabEntryIdByPeer[entry.peerId] == entry.id,
+                            expanded = isExpanded,
+                            onToggleExpand = {
+                                if (expandedCollabIds[entry.id] == true) expandedCollabIds.remove(entry.id)
+                                else expandedCollabIds[entry.id] = true
+                            },
+                            onPreviewMedia = onPreviewMedia,
+                            onOpenMediaInStage = onOpenCollabMediaInStage,
+                        )
+                    }
                         is TimelineEntry.Message -> { val msgId = entry.msg.id; val expandKey = entry.id; val toggleExpanded: () -> Unit = remember(expandedBubbleIds, expandKey) { { if (expandedBubbleIds[expandKey] == true) expandedBubbleIds.remove(expandKey) else expandedBubbleIds[expandKey] = true } }; MessageBubble(store = store, msg = entry.msg, soft = pal.bubbleBg, bubbleText = pal.bubbleText, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.collabInk, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, hasLaterTurn = lastTurnIndex > globalIdx, isBotBusy = isBotBusy, supportsSteer = bot?.supportsSteer == true, userStatus = if (entry.msg.role == "user") userMsgStatuses[msgId] else null, showUserStatus = if (entry.msg.role == "user") showUserStatusFlags[globalIdx] else true, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop, onReply = onReplyMessage, onForward = onForwardMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage, onRetryFailed = onRetryFailedMessage, onDeleteFailed = onDeleteFailedMessage, onSteerQueued = onSteerQueuedMessage, onDeleteQueued = onDeleteQueuedMessage, collabInk = pal.collabInk, isBodyExpanded = expandedBubbleIds[expandKey] == true, onToggleBodyExpanded = toggleExpanded) }
                     }
                 }
