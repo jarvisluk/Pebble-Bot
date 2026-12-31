@@ -310,6 +310,132 @@ func TestWorktreeAutoSyncContinuousAndOfflineFailoverDiffTakeoverLand(t *testing
 	})
 }
 
+// TestPausedOfflineWorktreeFullLifecycleDiffLandTakeoverSendResume verifies all
+// #100 B-class workflows specifically for status="paused_offline" tasks (even when
+// RecoveryState is empty, ensuring no path only checks TaskRecoveryDeviceOffline):
+// GetTaskDiff, GetRippleMemberDiff, direct LandTaskWithOptions, TakeoverTaskWorktree,
+// SendToTaskWithReceipt, and ResumeInterruptedTask.
+func TestPausedOfflineWorktreeFullLifecycleDiffLandTakeoverSendResume(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	repoA := filepath.Join(tmp, "repo-a")
+	baseSHA := initHubTestRepo(t, repoA, "README.md", "base\n")
+	repoB := filepath.Join(tmp, "repo-b")
+	runHubTestGit(t, tmp, "clone", repoA, repoB)
+
+	hA, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "host-a", Name: "Host A"}
+	})
+	hB, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "host-b", Name: "Host B"}
+	})
+
+	const tok = "paused-offline-tok"
+	srvB := newSmartHTTPMirrorServer(t, hB, tok)
+	hA.SetPeerMirrorPushFunc(func(pctx context.Context, projectID, refNamespace, sourceNodeID string) {
+		_ = hA.PushProjectMirrorToPeer(pctx, srvB.URL, tok, projectID, refNamespace, sourceNodeID)
+	})
+	hA.SetProjectSyncIntervals(40*time.Millisecond, 40*time.Millisecond, 60*time.Second)
+	hB.SetProjectSyncIntervals(40*time.Millisecond, 40*time.Millisecond, 60*time.Second)
+
+	_, err := hA.AddProject(ctx, ProjectCreateRequest{ID: "proj-po", Name: "PO", InitialMount: &ProjectInitialMount{NodeID: "local", Path: repoA}})
+	tbMust(t, err)
+	_, err = hB.AddProject(ctx, ProjectCreateRequest{ID: "proj-po", Name: "PO", RootCommit: baseSHA, InitialMount: &ProjectInitialMount{NodeID: "local", Path: repoB}})
+	tbMust(t, err)
+
+	wtPathA := filepath.Join(hA.stateDir(), "worktrees", "tsk_po_base")
+	tbMust(t, os.MkdirAll(filepath.Dir(wtPathA), 0o755))
+	runHubTestGit(t, repoA, "worktree", "add", "-b", "pebble/po-work", wtPathA, baseSHA)
+	runHubTestGit(t, repoA, "update-ref", taskBaseRefName("tsk_po_base"), baseSHA)
+	tbMust(t, os.WriteFile(filepath.Join(wtPathA, "feature.go"), []byte("package po\n// committed\n"), 0o644))
+	runHubTestGit(t, wtPathA, "add", "feature.go")
+	runHubTestGit(t, wtPathA, "commit", "--no-verify", "-m", "feat: add feature")
+	commitSHA := runHubTestGit(t, wtPathA, "rev-parse", "HEAD")
+	tbMust(t, os.WriteFile(filepath.Join(wtPathA, "wip.go"), []byte("package po\n// uncommitted\n"), 0o644))
+
+	wtWaitUntil(t, 6*time.Second, "Host B receives synced worktree", func() bool {
+		snap, serr := project.ResolveSyncedTaskWorktree(ctx, project.ResolveSyncedTaskWorktreeOptions{
+			RepoDir: repoB, SourceNodeID: "host-a", TaskID: "tsk_po_base", Branch: "pebble/po-work",
+		})
+		return serr == nil && snap != nil && snap.Found && snap.HeadSHA == commitSHA && snap.HasUncommittedWIP
+	})
+
+	hA.Close()
+	tbMust(t, os.RemoveAll(repoA))
+	tbMust(t, os.RemoveAll(wtPathA))
+
+	nowStr := time.Now().UTC().Format(state.FixedWidthUTCFormat)
+	rip, err := hB.store.CreateRipple(state.Ripple{
+		ID: "rpl_po_1", BotID: "ops", Title: "PO Ripple", Goal: "test", Status: state.RippleStatusActive,
+		ProjectID: "proj-po", Workdir: repoB, DeviceID: "local", CreatedAt: nowStr, UpdatedAt: nowStr,
+	})
+	tbMust(t, err)
+
+	makePausedTask := func(id, deviceID, rippleID, alias string) state.BotTask {
+		tk := state.BotTask{
+			ID: id, BotID: "ops", Kind: state.TaskKindWorker, Title: id, Prompt: "continue work",
+			Status: state.TaskStatusPausedOffline, RecoveryState: "", // intentionally blank RecoveryState to verify status="paused_offline" alone works
+			DeviceID: deviceID, OriginHost: "host-a", ProjectID: "proj-po",
+			Workdir: "/offline/host-a/repo", Isolation: state.TaskIsolationWorktree,
+			WorktreePath: "/offline/host-a/worktrees/" + id, WorktreeBranch: "pebble/po-work",
+			BaseRef: taskBaseRefName(id), RippleID: rippleID, Alias: alias,
+			Delivery: state.TaskDeliverySilent, CreatedAt: nowStr, UpdatedAt: nowStr,
+		}
+		_, cerr := hB.store.CreateBotTask(tk)
+		tbMust(t, cerr)
+		runHubTestGit(t, repoB, "update-ref", "refs/remotes/pebble/host-a/tasks/base/"+id, baseSHA)
+		return tk
+	}
+
+	// 1. GetTaskDiff & GetRippleMemberDiff on paused_offline task (remote deviceID AND synced local deviceID with OriginHost="host-a").
+	diffTask := makePausedTask("tsk_po_diff", "host-a", rip.ID, "po-worker")
+	dRes, err := hB.GetTaskDiff(ctx, diffTask.ID)
+	tbFailIf(t, err != nil || dRes == nil || len(dRes.Files) != 2, "paused_offline GetTaskDiff failed: res=%+v err=%v", dRes, err)
+	rRes, err := hB.GetRippleMemberDiff(ctx, rip.ID, "po-worker")
+	tbFailIf(t, err != nil || rRes == nil || len(rRes.Files) != 2, "paused_offline GetRippleMemberDiff failed: res=%+v err=%v", rRes, err)
+
+	syncedLocalTask := makePausedTask("tsk_po_synced_local", "local", "", "")
+	dLocalRes, err := hB.GetTaskDiff(ctx, syncedLocalTask.ID)
+	tbFailIf(t, err != nil || dLocalRes == nil || len(dLocalRes.Files) != 2, "paused_offline synced-local GetTaskDiff failed: res=%+v err=%v", dLocalRes, err)
+
+	// 2. Direct LandTaskWithOptions on paused_offline task.
+	landTask := makePausedTask("tsk_po_land", "host-a", "", "")
+	lRes, err := hB.LandTaskWithOptions(ctx, landTask.ID, TaskLandOptions{LandToMain: true, RemoveWorktree: true})
+	tbFailIf(t, err != nil || lRes == nil || !lRes.Landed, "paused_offline LandTaskWithOptions failed: res=%+v err=%v", lRes, err)
+	if _, statErr := os.Stat(filepath.Join(repoB, "wip.go")); statErr != nil {
+		t.Fatalf("expected wip.go landed from paused_offline task: %v", statErr)
+	}
+	runHubTestGit(t, repoB, "reset", "--hard", baseSHA)
+	runHubTestGit(t, repoB, "clean", "-ffd")
+
+	// 3. TakeoverTaskWorktree on paused_offline task transitions status to waiting and rebinds to local.
+	toTask := makePausedTask("tsk_po_takeover", "host-a", "", "")
+	toRes, err := hB.TakeoverTaskWorktree(ctx, toTask.ID)
+	tbFailIf(t, err != nil || toRes == nil || !toRes.RestoredDirtyWT, "paused_offline TakeoverTaskWorktree failed: res=%+v err=%v", toRes, err)
+	afterTo, err := hB.GetTask(toTask.ID)
+	tbFailIf(t, err != nil || afterTo.Status != state.TaskStatusWaiting || afterTo.DeviceID != "local", "expected waiting/local after takeover, got %+v err=%v", afterTo, err)
+
+	// 4. SendToTaskWithReceipt on paused_offline task seamlessly materializes and executes locally.
+	sendTask := makePausedTask("tsk_po_send", "host-a", "", "")
+	sent, _, err := hB.SendToTaskWithReceipt(ctx, sendTask.ID, "finish paused_offline task", TaskSendOptions{})
+	tbFailIf(t, err != nil || sent == nil || sent.DeviceID != "local", "paused_offline SendToTaskWithReceipt failed: res=%+v err=%v", sent, err)
+	wtWaitUntil(t, 4*time.Second, "paused_offline SendToTask settles", func() bool {
+		cur, gErr := hB.GetTask(sendTask.ID)
+		return gErr == nil && cur != nil && (cur.Status == state.TaskStatusWaiting || cur.Status == state.TaskStatusCompleted)
+	})
+
+	// 5. ResumeInterruptedTask on paused_offline task seamlessly materializes and resumes locally.
+	resumeTask := makePausedTask("tsk_po_resume", "host-a", "", "")
+	resumed, err := hB.ResumeInterruptedTask(ctx, resumeTask.ID)
+	tbFailIf(t, err != nil || resumed == nil || resumed.DeviceID != "local", "paused_offline ResumeInterruptedTask failed: res=%+v err=%v", resumed, err)
+	wtWaitUntil(t, 4*time.Second, "paused_offline ResumeInterruptedTask settles", func() bool {
+		cur, gErr := hB.GetTask(resumeTask.ID)
+		return gErr == nil && cur != nil && (cur.Status == state.TaskStatusWaiting || cur.Status == state.TaskStatusCompleted)
+	})
+}
+
 func TestWorktreeAutoSyncTwoHubsMultiRoundConvergence(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

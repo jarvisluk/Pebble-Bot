@@ -2070,7 +2070,13 @@ func (h *Hub) wakeOrDeliverTask(ctx context.Context, taskID string, spec taskWak
 			}
 			return nil, SendReceipt{}, errors.New(spec.cancelledIdleErr)
 		}
-		latest.Status, latest.Error, latest.FinishedAt, latest.InjectedAt, latest.CheckpointRef = state.TaskStatusQueued, "", "", "", ""
+		latest.Status, latest.Error, latest.FinishedAt, latest.InjectedAt, latest.CheckpointRef, latest.StalledAt = state.TaskStatusQueued, "", "", "", "", ""
+		if latest.CurrentAction == "host_offline" {
+			latest.CurrentAction = ""
+		}
+		if latest.RecoveryState == state.TaskRecoveryDeviceOffline {
+			latest.RecoveryState = ""
+		}
 		updated, uerr := h.store.UpdateBotTaskIfNotCancelled(latest)
 		if uerr != nil {
 			rollbackRun(latest.ID, run)
@@ -2173,28 +2179,51 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 		h.commitInboundAttachments(opts.MediaIDs, "", "")
 	}
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
-		info, err := h.validateRemoteAgentNodeWithContext(ctx, task.DeviceID)
-		if err != nil {
-			if isOfflineNodeError(err) && task.Isolation == state.TaskIsolationWorktree {
-				if takeoverRes, tErr := h.TakeoverTaskWorktree(ctx, task.ID); tErr == nil && takeoverRes != nil {
-					if latest, found, gerr := h.store.GetBotTask(task.ID); gerr == nil && found {
-						task = latest
-					}
-					if takeoverRes.WorktreeSync != nil && takeoverRes.WorktreeSync.Warning != "" {
-						message = "[Worktree Failover Notice: " + takeoverRes.WorktreeSync.Warning + "]\n\n" + message
+		hasWorktree := task.Isolation == state.TaskIsolationWorktree || strings.TrimSpace(task.WorktreeBranch) != ""
+		offlinePaused := (task.Status == state.TaskStatusPausedOffline || task.RecoveryState == state.TaskRecoveryDeviceOffline) && !h.isPeerHostOnline(task.DeviceID)
+		tryTakeover := func(origErr error) error {
+			if !hasWorktree {
+				if origErr != nil {
+					return origErr
+				}
+				return fmt.Errorf("remote device %q is offline", task.DeviceID)
+			}
+			takeoverRes, tErr := h.TakeoverTaskWorktree(ctx, task.ID)
+			if tErr != nil || takeoverRes == nil {
+				if origErr != nil {
+					return origErr
+				}
+				return tErr
+			}
+			if latest, found, gerr := h.store.GetBotTask(task.ID); gerr == nil && found {
+				task = latest
+			}
+			if takeoverRes.WorktreeSync != nil && takeoverRes.WorktreeSync.Warning != "" {
+				message = "[Worktree Failover Notice: " + takeoverRes.WorktreeSync.Warning + "]\n\n" + message
+			}
+			return nil
+		}
+		if offlinePaused {
+			if tErr := tryTakeover(nil); tErr != nil {
+				return nil, SendReceipt{}, tErr
+			}
+		} else {
+			info, err := h.validateRemoteAgentNodeWithContext(ctx, task.DeviceID)
+			if err != nil {
+				if isOfflineNodeError(err) || task.Status == state.TaskStatusPausedOffline || task.RecoveryState == state.TaskRecoveryDeviceOffline {
+					if tErr := tryTakeover(err); tErr != nil {
+						return nil, SendReceipt{}, tErr
 					}
 				} else {
 					return nil, SendReceipt{}, err
 				}
-			} else {
-				return nil, SendReceipt{}, err
-			}
-		} else if task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir {
-			if !info.HasCapability(protocol.CapNodeWorktrees) {
-				return nil, SendReceipt{}, &protocol.UpgradeError{Code: protocol.ErrCodeNodeUpgradeRequired, RequiredCapability: protocol.CapNodeWorktrees, Message: fmt.Sprintf("remote node %q is outdated and does not support isolated worktrees", task.DeviceID)}
-			}
-			if strings.TrimSpace(task.WorktreePath) == "" {
-				return nil, SendReceipt{}, errors.New("cannot send follow-up message to task whose isolated workspace was removed")
+			} else if task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir {
+				if !info.HasCapability(protocol.CapNodeWorktrees) {
+					return nil, SendReceipt{}, &protocol.UpgradeError{Code: protocol.ErrCodeNodeUpgradeRequired, RequiredCapability: protocol.CapNodeWorktrees, Message: fmt.Sprintf("remote node %q is outdated and does not support isolated worktrees", task.DeviceID)}
+				}
+				if strings.TrimSpace(task.WorktreePath) == "" {
+					return nil, SendReceipt{}, errors.New("cannot send follow-up message to task whose isolated workspace was removed")
+				}
 			}
 		}
 	}
@@ -2967,7 +2996,7 @@ func (h *Hub) WaitTask(ctx context.Context, taskID string) (*state.BotTask, erro
 			return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 		}
 		active := h.activeTaskRunLocked(taskID) != nil
-		if state.IsTaskTerminalStatus(t.Status) && !active {
+		if (state.IsTaskTerminalStatus(t.Status) || t.Status == state.TaskStatusPausedOffline) && !active {
 			h.tasksMu.Unlock()
 			return &t, nil
 		}

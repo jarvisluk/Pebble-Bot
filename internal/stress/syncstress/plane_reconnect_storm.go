@@ -301,7 +301,7 @@ func RunLedgerRebootReconnectAuthStorm(ctx context.Context, cfg SuiteConfig, han
 	})
 
 	if handler == nil {
-		handler = defaultSafeReconnectStormHandler
+		handler = ProductionReconnectStormHandler
 	}
 
 	baseDir, err := os.MkdirTemp("", "pebble-syncstress-reconnect-storm-*")
@@ -370,49 +370,83 @@ func RunLedgerRebootReconnectAuthStorm(ctx context.Context, cfg SuiteConfig, han
 	var ops int64
 
 	// Group A: tasks that will be taken over & completed on surviving cluster while Acer is down.
+	nowStr := time.Now().UTC().Format(state.FixedWidthUTCFormat)
 	for i := 0; i < takenOverCount; i++ {
 		tid := fmt.Sprintf("tsk_1798734000000_%02d_takenover", i)
 		takenOverSet[tid] = true
 		_, _ = acerStore.CreateBotTask(state.BotTask{
-			ID:       tid,
-			BotID:    "forge",
-			Kind:     state.TaskKindWorker,
-			Title:    fmt.Sprintf("TakenOver task %d", i),
-			Prompt:   "background build",
-			Status:   state.TaskStatusRunning,
-			DeviceID: "acer",
-			Harness:  "agy",
+			ID:         tid,
+			BotID:      "forge",
+			Kind:       state.TaskKindWorker,
+			Title:      fmt.Sprintf("TakenOver task %d", i),
+			Prompt:     "background build",
+			Status:     state.TaskStatusRunning,
+			DeviceID:   "acer",
+			OriginHost: "acer",
+			Harness:    "agy",
+			CreatedAt:  nowStr,
+			UpdatedAt:  nowStr,
 		})
 		// Surviving node took over and completed this task while Acer was offline.
-		_, _ = survStore.CreateBotTask(state.BotTask{
-			ID:       tid,
-			BotID:    "forge",
-			Kind:     state.TaskKindWorker,
-			Title:    fmt.Sprintf("TakenOver task %d", i),
-			Prompt:   "background build",
-			Status:   state.TaskStatusCompleted,
-			DeviceID: "mac-mini",
-			Harness:  "agy",
-		})
+		doneTask := state.BotTask{
+			ID:         tid,
+			BotID:      "forge",
+			Kind:       state.TaskKindWorker,
+			Title:      fmt.Sprintf("TakenOver task %d", i),
+			Prompt:     "background build",
+			Status:     state.TaskStatusCompleted,
+			DeviceID:   "mac-mini",
+			OriginHost: "mac-mini",
+			Harness:    "agy",
+			Output:     "completed on mac-mini",
+			CreatedAt:  nowStr,
+			UpdatedAt:  nowStr,
+			FinishedAt: nowStr,
+		}
+		_, _ = survStore.CreateBotTask(doneTask)
 		p, _ := json.Marshal(map[string]any{"status": state.TaskStatusCompleted, "takenOverBy": "mac-mini"})
 		_, _ = survBridge.Log().AppendLocal(ctx, state.TaskStreamID(tid), state.EventKindTaskEvent, p)
+		ledgerPayload, _ := json.Marshal(map[string]any{
+			"originHost": "mac-mini",
+			"updatedAt":  nowStr,
+			"task":       doneTask,
+		})
+		_, _ = survBridge.Log().AppendLocal(ctx, "mesh:ledger:tasks", "ledger.task.upserted", ledgerPayload)
 		ops++
 	}
 
-	// Group B: independent stale tasks on Acer.
+	// Group B: independent stale tasks on Acer (seed in_flight_runs for half to exercise
+	// both in_flight_runs recovery and abrupt power-loss orphan task recovery).
 	for i := 0; i < staleIndependent; i++ {
 		tid := fmt.Sprintf("tsk_1798734100000_%02d_stale", i)
 		upstreamIDs = append(upstreamIDs, tid)
 		_, _ = acerStore.CreateBotTask(state.BotTask{
-			ID:       tid,
-			BotID:    "forge",
-			Kind:     state.TaskKindWorker,
-			Title:    fmt.Sprintf("Stale worker %d", i),
-			Prompt:   "run audit step",
-			Status:   state.TaskStatusRunning,
-			DeviceID: "acer",
-			Harness:  "agy",
+			ID:         tid,
+			BotID:      "forge",
+			Kind:       state.TaskKindWorker,
+			Title:      fmt.Sprintf("Stale worker %d", i),
+			Prompt:     "run audit step",
+			Status:     state.TaskStatusRunning,
+			DeviceID:   "local",
+			OriginHost: "acer",
+			Harness:    "agy",
+			Delivery:   state.TaskDeliveryWake,
+			CreatedAt:  nowStr,
+			UpdatedAt:  nowStr,
 		})
+		if i%2 == 0 {
+			_ = acerStore.UpsertInFlightRun(state.InFlightRun{
+				RunID:     "run-" + tid,
+				OwnerKind: state.InFlightOwnerTask,
+				OwnerID:   tid,
+				BotID:     "forge",
+				Harness:   "agy",
+				Prompt:    "run audit step",
+				Status:    state.InFlightStatusRunning,
+				CreatedAt: nowStr,
+				UpdatedAt: nowStr,
+			})
+		}
 		ops++
 	}
 
@@ -422,15 +456,19 @@ func RunLedgerRebootReconnectAuthStorm(ctx context.Context, cfg SuiteConfig, han
 		depID := upstreamIDs[i%len(upstreamIDs)]
 		tid := fmt.Sprintf("tsk_1798734200000_%02d_dep", i)
 		_, _ = acerStore.CreateBotTask(state.BotTask{
-			ID:        tid,
-			BotID:     "forge",
-			Kind:      state.TaskKindWorker,
-			Title:     fmt.Sprintf("Dependent worker %d", i),
-			Prompt:    "run downstream verification",
-			Status:    state.TaskStatusQueued,
-			DeviceID:  "acer",
-			Harness:   "agy",
-			DependsOn: []string{depID},
+			ID:         tid,
+			BotID:      "forge",
+			Kind:       state.TaskKindWorker,
+			Title:      fmt.Sprintf("Dependent worker %d", i),
+			Prompt:     "run downstream verification",
+			Status:     state.TaskStatusQueued,
+			DeviceID:   "local",
+			OriginHost: "acer",
+			Harness:    "agy",
+			Delivery:   state.TaskDeliveryWake,
+			DependsOn:  []string{depID},
+			CreatedAt:  nowStr,
+			UpdatedAt:  nowStr,
 		})
 		ops++
 	}

@@ -129,12 +129,22 @@ func (s *Store) mergeExistingSyncedBotTask(cur, in BotTask) (bool, error) {
 	curTerm := IsTaskTerminalStatus(cur.Status)
 	inTerm := IsTaskTerminalStatus(in.Status)
 
+	// paused_offline must NEVER overwrite a locally completed or cancelled task,
+	// regardless of timestamps.
+	if in.Status == TaskStatusPausedOffline && (cur.Status == TaskStatusCompleted || cur.Status == TaskStatusCancelled) {
+		return false, nil
+	}
 	// Never regress a terminal task back to non-terminal via a stale/older peer snapshot.
 	if curTerm && !inTerm && inUpd <= curUpd {
 		return false, nil
 	}
+	// Allow a surviving host's active takeover update to supersede a local
+	// paused_offline snapshot even if the rebooting host stamped a slightly later UpdatedAt.
+	inTakenOverActive := cur.Status == TaskStatusPausedOffline && in.Status != TaskStatusPausedOffline &&
+		((strings.TrimSpace(in.OriginHost) != "" && !strings.EqualFold(strings.TrimSpace(in.OriginHost), strings.TrimSpace(cur.OriginHost))) ||
+			(strings.TrimSpace(in.DeviceID) != "" && !strings.EqualFold(strings.TrimSpace(in.DeviceID), strings.TrimSpace(cur.DeviceID))))
 	// If local snapshot is strictly newer and incoming isn't moving a non-terminal task to terminal, skip.
-	if curUpd != "" && inUpd != "" && inUpd < curUpd && !(inTerm && !curTerm) {
+	if curUpd != "" && inUpd != "" && inUpd < curUpd && !(inTerm && !curTerm) && !inTakenOverActive {
 		return false, nil
 	}
 

@@ -25,10 +25,11 @@ const maxAutoRecoveries, maxInFlightRecoveryAge, inFlightProgressMinStep = 2, 24
 var errTaskShutdownRecoverable = errors.New("task interrupted by hub shutdown; scheduled for recovery")
 
 type HubOptions struct {
-	RunnerClient          *runnerd.Client
-	DisableAutoRecovery   bool
-	SkipStartupSettlement bool
-	InstanceLock          *InstanceLock
+	RunnerClient            *runnerd.Client
+	DisableAutoRecovery     bool
+	SkipStartupSettlement   bool
+	InstanceLock            *InstanceLock
+	ClusterReconcileTimeout time.Duration
 }
 
 func randomRunSuffix() string {
@@ -474,6 +475,34 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 				queuedTasks = append(queuedTasks, tk)
 			}
 		}
+		if clusterMode {
+			// In cluster mode, also pause any pre-crash in-flight tasks that lack an
+			// in_flight_runs row (e.g., abrupt power cut or synced remote tasks) so
+			// SettleInterruptedTasksReturningExcept never fails them prematurely before
+			// first-round cluster reconciliation.
+			for _, st := range []string{
+				state.TaskStatusRunning,
+				state.TaskStatusWaitingApproval,
+				state.TaskStatusWaitingQuestion,
+				state.TaskStatusWaitingSecret,
+				state.TaskStatusWaitingTakeover,
+			} {
+				if lingering, lErr := h.store.ListBotTasks("", state.TaskListFilter{Status: st, Limit: 200}); lErr == nil {
+					for _, tk := range lingering {
+						if protectedTaskIDs[tk.ID] || !botConfigured[tk.BotID] {
+							continue
+						}
+						if tk.Kind != state.TaskKindWorker && tk.Kind != state.TaskKindDesktop {
+							continue
+						}
+						protectedTaskIDs[tk.ID] = true
+						if paused, ok := h.pauseTaskOnClusterRestart(tk, nil, ""); ok {
+							pausedOnRejoinTasks = append(pausedOnRejoinTasks, paused)
+						}
+					}
+				}
+			}
+		}
 	}
 	settledTasks, _ := h.store.SettleInterruptedTasksReturningExcept(protectedTaskIDs, "interrupted by hub restart")
 	_, _ = h.store.RecoverInFlightDeliveriesExcept(attachProtectedTaskIDs)
@@ -492,7 +521,7 @@ func (h *Hub) dispatchInFlightRecoveryActions(plan startupRecoveryPlan) {
 		h.resumeQueuedTaskOnStartup(tk)
 	}
 	if len(plan.pausedOnRejoinTasks) > 0 && !h.isClosed() {
-		h.notifyMainBotsOfRestartPausedTasks(plan.pausedOnRejoinTasks)
+		h.scheduleRestartPausedTasksNotification(plan.pausedOnRejoinTasks)
 	}
 	if !h.isClosed() {
 		for _, row := range plan.settledBots {

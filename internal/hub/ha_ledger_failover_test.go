@@ -768,3 +768,189 @@ func TestClusterNodeRestartReconcilesWithoutBlindBatchRerun(t *testing.T) {
 		}
 	}
 }
+
+// TestLedgerMergePausedOfflineNeverRegressesCompletedOrCancelled verifies that
+// an incoming paused_offline snapshot NEVER overwrites a locally completed or
+// cancelled task, even if the paused_offline timestamp is strictly newer.
+func TestLedgerMergePausedOfflineNeverRegressesCompletedOrCancelled(t *testing.T) {
+	t.Parallel()
+	store, err := state.NewStore(filepath.Join(t.TempDir(), "state", "sessions.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	older := "2026-12-31T10:00:00.000000000Z"
+	newer := "2026-12-31T10:05:00.000000000Z"
+	for _, tc := range []struct {
+		id     string
+		status string
+	}{
+		{id: "tsk_term_completed", status: state.TaskStatusCompleted},
+		{id: "tsk_term_cancelled", status: state.TaskStatusCancelled},
+	} {
+		_, err := store.CreateBotTask(state.BotTask{
+			ID:         tc.id,
+			BotID:      "alpha",
+			Kind:       state.TaskKindWorker,
+			Title:      tc.id,
+			Prompt:     "work",
+			Status:     tc.status,
+			DeviceID:   "mac-mini",
+			OriginHost: "mac-mini",
+			CreatedAt:  older,
+			UpdatedAt:  older,
+			FinishedAt: older,
+		})
+		if err != nil {
+			t.Fatalf("CreateBotTask(%s): %v", tc.id, err)
+		}
+		changed, err := store.UpsertSyncedBotTask(state.BotTask{
+			ID:            tc.id,
+			BotID:         "alpha",
+			Kind:          state.TaskKindWorker,
+			Title:         tc.id,
+			Prompt:        "work",
+			Status:        state.TaskStatusPausedOffline,
+			RecoveryState: state.TaskRecoveryDeviceOffline,
+			DeviceID:      "acer",
+			OriginHost:    "acer",
+			CreatedAt:     older,
+			UpdatedAt:     newer,
+		})
+		if err != nil {
+			t.Fatalf("UpsertSyncedBotTask(%s): %v", tc.id, err)
+		}
+		if changed {
+			t.Fatalf("expected paused_offline to be rejected for %s task, got changed=true", tc.status)
+		}
+		got, ok, _ := store.GetBotTaskFresh(tc.id)
+		if !ok || got.Status != tc.status {
+			t.Fatalf("task %s regressed to %q, want %q", tc.id, got.Status, tc.status)
+		}
+	}
+}
+
+// TestClusterRestartReconcilesBeforeWakingMainBot verifies P0 Rule 3 startup
+// ordering: when a cluster node restarts with pre-crash tasks, it waits for
+// first-round EventLog reconciliation before waking the main Bot, adopts tasks
+// already completed or taken over by a surviving peer, and ONLY wakes the main
+// Bot with the remaining paused_offline tasks.
+func TestClusterRestartReconcilesBeforeWakingMainBot(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "workspaces", "alpha")
+	storePath := filepath.Join(dir, "state", "sessions.json")
+
+	// Seed surviving peer ("mac-mini") where tsk_done was completed and tsk_taken was taken over.
+	survRec := newHARecordingHarness()
+	survHub, survLog := newHATestHub(t, "mac-mini", survRec, []config.SyncPeerConfig{
+		{ID: "acer", Label: "Acer", URL: "http://127.0.0.1:1"},
+	})
+	nowStr := time.Now().UTC().Format(state.FixedWidthUTCFormat)
+	for _, tk := range []state.BotTask{
+		{
+			ID: "tsk_rec_done", BotID: "alpha", Kind: state.TaskKindWorker, Title: "Done on Mac mini",
+			Prompt: "work", Status: state.TaskStatusCompleted, DeviceID: "mac-mini", OriginHost: "mac-mini",
+			CreatedAt: nowStr, UpdatedAt: nowStr, FinishedAt: nowStr,
+		},
+		{
+			ID: "tsk_rec_taken", BotID: "alpha", Kind: state.TaskKindWorker, Title: "Taken over on Mac mini",
+			Prompt: "work", Status: state.TaskStatusRunning, DeviceID: "mac-mini", OriginHost: "mac-mini",
+			CreatedAt: nowStr, UpdatedAt: nowStr,
+		},
+	} {
+		if _, err := survHub.store.CreateBotTask(tk); err != nil {
+			t.Fatalf("surv CreateBotTask(%s): %v", tk.ID, err)
+		}
+		survHub.publishMeshLedgerTask(tk)
+	}
+
+	// Seed pre-crash DB on restarting node ("acer") with 3 running tasks.
+	preStore, err := state.NewStore(storePath)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	_ = preStore.GetOrCreateHostID("acer")
+	for _, id := range []string{"tsk_rec_done", "tsk_rec_taken", "tsk_rec_still_paused"} {
+		if _, err := preStore.CreateBotTask(state.BotTask{
+			ID: id, BotID: "alpha", Kind: state.TaskKindWorker, Title: id, Prompt: "work",
+			Status: state.TaskStatusRunning, DeviceID: "local", OriginHost: "acer",
+			Delivery: state.TaskDeliveryWake, CreatedAt: nowStr, UpdatedAt: nowStr,
+		}); err != nil {
+			t.Fatalf("preStore CreateBotTask(%s): %v", id, err)
+		}
+	}
+	_ = preStore.Close()
+
+	// Reboot Acer in cluster mode and immediately attach EventLog + reconcile with Mac mini.
+	store2, err := state.NewStore(storePath)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	defer store2.Close()
+
+	_, acerPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+
+	rec := newHARecordingHarness()
+	reg := harness.NewRegistry()
+	reg.Register(rec)
+	cfg := &config.HubConfig{
+		ProjectRoot: dir,
+		SharedDir:   filepath.Join(dir, "workspaces", "_shared"),
+		StateFile:   storePath,
+		Sync: &config.SyncConfig{
+			Peers: []config.SyncPeerConfig{
+				{ID: "mac-mini", Label: "Mac mini", URL: "http://127.0.0.1:1"},
+			},
+		},
+		Bots: []config.BotConfig{
+			{ID: "alpha", Name: "Alpha", Harness: "hafake", Workspace: ws},
+		},
+	}
+	h := NewWithOptions(cfg, store2, nil, reg, HubOptions{
+		ClusterReconcileTimeout: 5 * time.Second,
+	})
+	h.setTaskWakeCoalesceWindow(-1)
+	defer h.Close()
+	acerLog, err := h.OpenEventLog(filepath.Join(dir, "state", "eventlog.db"), acerPriv)
+	if err != nil {
+		t.Fatalf("OpenEventLog: %v", err)
+	}
+	defer acerLog.Close()
+
+	// Reconcile EventLog with surviving peer and signal completion.
+	reconcileEventLogsPair(t, acerLog, survLog)
+	h.SyncMeshLedger(context.Background())
+	h.SignalClusterReconciled()
+
+	waitUntil(t, 3*time.Second, "single filtered main bot wake after reconciliation", func() bool {
+		mainN, _ := rec.counts()
+		return mainN >= 1
+	})
+	mainN, taskN := rec.counts()
+	if taskN != 0 {
+		t.Fatalf("expected 0 auto-restarted tasks, got %d", taskN)
+	}
+	if mainN != 1 {
+		t.Fatalf("expected 1 coalesced main bot wake, got %d", mainN)
+	}
+	prompt := rec.prompts()[0]
+	if !strings.Contains(prompt, "tsk_rec_still_paused") {
+		t.Fatalf("expected wake prompt to include still-paused task, got:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "tsk_rec_done") || strings.Contains(prompt, "tsk_rec_taken") {
+		t.Fatalf("expected wake prompt to exclude already completed/taken-over tasks, got:\n%s", prompt)
+	}
+	doneTk, _, _ := store2.GetBotTaskFresh("tsk_rec_done")
+	if doneTk.Status != state.TaskStatusCompleted {
+		t.Fatalf("expected tsk_rec_done to adopt completed status, got %q", doneTk.Status)
+	}
+	takenTk, _, _ := store2.GetBotTaskFresh("tsk_rec_taken")
+	if takenTk.Status != state.TaskStatusRunning || takenTk.OriginHost != "mac-mini" {
+		t.Fatalf("expected tsk_rec_taken to adopt surviving peer state, got status=%q origin=%q", takenTk.Status, takenTk.OriginHost)
+	}
+}

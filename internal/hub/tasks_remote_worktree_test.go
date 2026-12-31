@@ -268,10 +268,10 @@ func TestRemoteBotTaskOfflineSettlementAndReconnect(t *testing.T) {
 	tbIf(ws != nil, func() { _ = ws.Close(websocket.StatusNormalClosure, "drop") })
 	doneTk, err := h.WaitTask(context.Background(), tk.ID)
 	tbMust(t, err)
-	tbFailIf(t, doneTk.Status != state.TaskStatusFailed || !strings.Contains(doneTk.Error, "remote device offline"), "expected failed remote device offline, got %+v", doneTk)
+	tbFailIf(t, doneTk.Status != state.TaskStatusPausedOffline || doneTk.RecoveryState != state.TaskRecoveryDeviceOffline || !strings.Contains(doneTk.Error, "remote device offline"), "expected paused_offline remote device offline, got %+v", doneTk)
 	select {
 	case msg := <-wakeCh:
-		tbFailIf(t, !strings.Contains(msg, "remote device offline"), "expected wake prompt with offline error, got %q", msg)
+		tbFailIf(t, !strings.Contains(msg, "paused_offline") || !strings.Contains(strings.ToLower(msg), "offline"), "expected wake prompt with offline pause decision report, got %q", msg)
 	case <-time.After(3 * time.Second):
 		t.Fatal("expected wake trigger when remote device went offline")
 	}

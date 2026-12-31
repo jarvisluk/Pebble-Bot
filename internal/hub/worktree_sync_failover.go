@@ -206,6 +206,12 @@ func (h *Hub) taskOriginNodeHint(task state.BotTask) string {
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
 		return strings.TrimSpace(task.DeviceID)
 	}
+	if origin := strings.TrimSpace(task.OriginHost); origin != "" &&
+		!strings.EqualFold(origin, "local") &&
+		!strings.EqualFold(origin, h.selfCanonicalScheduleID()) &&
+		!strings.EqualFold(origin, h.localProjectNodeID()) {
+		return origin
+	}
 	if task.Placement != nil {
 		if id := strings.TrimSpace(task.Placement.TargetDeviceID); id != "" && !strings.EqualFold(id, "local") && id != h.localProjectNodeID() {
 			return id
@@ -445,6 +451,10 @@ func (h *Hub) takeoverTaskWorktreeLocked(ctx context.Context, task *state.BotTas
 	}
 
 	task.DeviceID = "local"
+	if selfHost := strings.TrimSpace(h.selfCanonicalScheduleID()); selfHost != "" {
+		task.OriginHost = selfHost
+	}
+	h.clearRemoteLiveTask(task.ID)
 	task.ProjectID = cmp.Or(task.ProjectID, proj.ID)
 	if localWSID != "" {
 		task.WorkspaceID = localWSID
@@ -461,10 +471,14 @@ func (h *Hub) takeoverTaskWorktreeLocked(ctx context.Context, task *state.BotTas
 	} else if !strings.Contains(task.RecoverySummary, "unsynced") {
 		task.RecoverySummary = strings.TrimSpace(task.RecoverySummary) + "\n" + syncStatus.Warning
 	}
-	if task.Status == state.TaskStatusFailed && task.RecoveryState == state.TaskRecoveryDeviceOffline {
+	if task.Status == state.TaskStatusPausedOffline ||
+		(task.Status == state.TaskStatusFailed && task.RecoveryState == state.TaskRecoveryDeviceOffline) ||
+		(task.Status == state.TaskStatusWaitingConfirm && task.RecoveryState == state.TaskRecoveryDeviceOffline) {
 		task.Status = state.TaskStatusWaiting
 		task.Error = ""
 		task.FinishedAt = ""
+		task.CurrentAction = ""
+		task.RecoveryState = ""
 	}
 	task.WorktreeSync = state.CloneWorktreeSyncStatus(syncStatus)
 
@@ -725,7 +739,7 @@ func (h *Hub) hydrateTaskWorktreeSync(t *state.BotTask) {
 		return
 	}
 	remote := isRemoteAgentTask(t.Kind, t.DeviceID)
-	originOffline := t.RecoveryState == state.TaskRecoveryDeviceOffline
+	originOffline := t.Status == state.TaskStatusPausedOffline || t.RecoveryState == state.TaskRecoveryDeviceOffline
 	if remote && !originOffline {
 		if _, err := h.validateRemoteAgentNode(t.DeviceID); err != nil && isOfflineNodeError(err) {
 			originOffline = true

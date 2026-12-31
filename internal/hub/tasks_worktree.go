@@ -860,11 +860,17 @@ func (h *Hub) GetTaskDiff(ctx context.Context, taskID string) (*TaskDiffResult, 
 		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
+		hasWorktree := task.Isolation == state.TaskIsolationWorktree || strings.TrimSpace(task.WorktreeBranch) != ""
+		if hasWorktree && (task.Status == state.TaskStatusPausedOffline || task.RecoveryState == state.TaskRecoveryDeviceOffline) && !h.isPeerHostOnline(task.DeviceID) {
+			if syncedDiff, serr := h.getSyncedTaskDiff(ctx, task); serr == nil {
+				return syncedDiff, nil
+			}
+		}
 		diffRes, derr := h.getRemoteTaskDiff(ctx, task)
 		if derr == nil {
 			return diffRes, nil
 		}
-		if isOfflineNodeError(derr) && (task.Isolation == state.TaskIsolationWorktree || strings.TrimSpace(task.WorktreeBranch) != "") {
+		if (isOfflineNodeError(derr) || task.Status == state.TaskStatusPausedOffline || task.RecoveryState == state.TaskRecoveryDeviceOffline) && hasWorktree {
 			if syncedDiff, serr := h.getSyncedTaskDiff(ctx, task); serr == nil {
 				return syncedDiff, nil
 			}
@@ -872,6 +878,14 @@ func (h *Hub) GetTaskDiff(ctx context.Context, taskID string) (*TaskDiffResult, 
 		return nil, derr
 	}
 	res := &TaskDiffResult{TaskID: task.ID, Branch: task.WorktreeBranch, WorktreePath: task.WorktreePath, CheckpointRef: task.CheckpointRef, Files: []TaskDiffFile{}}
+	if (task.Status == state.TaskStatusPausedOffline || task.RecoveryState == state.TaskRecoveryDeviceOffline) &&
+		(task.Isolation == state.TaskIsolationWorktree || strings.TrimSpace(task.WorktreeBranch) != "") {
+		if info, statErr := os.Stat(task.WorktreePath); strings.TrimSpace(task.WorktreePath) == "" || statErr != nil || !info.IsDir() {
+			if syncedDiff, serr := h.getSyncedTaskDiff(ctx, task); serr == nil {
+				return syncedDiff, nil
+			}
+		}
+	}
 	repoDir, err := h.resolveTaskGitRepo(ctx, task)
 	if err != nil {
 		if task.Isolation == state.TaskIsolationWorktree || strings.TrimSpace(task.WorktreeBranch) != "" {
@@ -1488,21 +1502,27 @@ func (h *Hub) LandTaskWithOptions(ctx context.Context, taskID string, opts TaskL
 					return nil
 				}
 				if isRemoteAgentTask(task.Kind, task.DeviceID) {
-					suffix := rippleTargetWorktreeSuffix(firstNonEmpty(task.Workdir, task.WorkspaceID, task.ID), effTargetBranch)
-					ensured, wtErr := h.ensureRemoteRippleTargetWorktree(ctx, task.DeviceID, task.WorkspaceID, task.Workdir, h.effectiveTaskPermissionMode(task), r.ID+"-"+suffix, effTargetBranch, r.Title, false, "")
-					if wtErr != nil {
-						if isOfflineNodeError(wtErr) {
-							if localErr := ensureLocalEphemeralTarget(); localErr != nil {
+					if (task.Status == state.TaskStatusPausedOffline || task.RecoveryState == state.TaskRecoveryDeviceOffline) && !h.isPeerHostOnline(task.DeviceID) {
+						if localErr := ensureLocalEphemeralTarget(); localErr != nil {
+							return nil, localErr
+						}
+					} else {
+						suffix := rippleTargetWorktreeSuffix(firstNonEmpty(task.Workdir, task.WorkspaceID, task.ID), effTargetBranch)
+						ensured, wtErr := h.ensureRemoteRippleTargetWorktree(ctx, task.DeviceID, task.WorkspaceID, task.Workdir, h.effectiveTaskPermissionMode(task), r.ID+"-"+suffix, effTargetBranch, r.Title, false, "")
+						if wtErr != nil {
+							if isOfflineNodeError(wtErr) || task.Status == state.TaskStatusPausedOffline || task.RecoveryState == state.TaskRecoveryDeviceOffline {
+								if localErr := ensureLocalEphemeralTarget(); localErr != nil {
+									return nil, wtErr
+								}
+							} else {
 								return nil, wtErr
 							}
-						} else {
-							return nil, wtErr
-						}
-					} else if ensured != nil && strings.TrimSpace(ensured.TargetWorktreePath) != "" {
-						targetDir = strings.TrimSpace(ensured.TargetWorktreePath)
-						repoHint := firstNonEmpty(ensured.RepoRoot, task.Workdir)
-						cleanupEphemeralTarget = func() {
-							_ = h.cleanupRemoteRippleTargetWorktree(ctx, task.DeviceID, task.WorkspaceID, repoHint, targetDir, effTargetBranch, false)
+						} else if ensured != nil && strings.TrimSpace(ensured.TargetWorktreePath) != "" {
+							targetDir = strings.TrimSpace(ensured.TargetWorktreePath)
+							repoHint := firstNonEmpty(ensured.RepoRoot, task.Workdir)
+							cleanupEphemeralTarget = func() {
+								_ = h.cleanupRemoteRippleTargetWorktree(ctx, task.DeviceID, task.WorkspaceID, repoHint, targetDir, effTargetBranch, false)
+							}
 						}
 					}
 				} else {
@@ -1541,26 +1561,28 @@ func (h *Hub) landTaskToTargetOpts(ctx context.Context, taskID string, removeWor
 		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
 	switch task.Status {
-	case state.TaskStatusWaiting, state.TaskStatusCompleted, state.TaskStatusPausedQuota:
+	case state.TaskStatusWaiting, state.TaskStatusCompleted, state.TaskStatusPausedQuota, state.TaskStatusPausedOffline:
 	case state.TaskStatusWaitingConfirm, state.TaskStatusFailed:
 		if task.RecoveryState != state.TaskRecoveryDeviceOffline {
-			return nil, fmt.Errorf("cannot land task in status %q (must be waiting, paused_quota, or completed)", task.Status)
+			return nil, fmt.Errorf("cannot land task in status %q (must be waiting, paused_quota, paused_offline, or completed)", task.Status)
 		}
 	default:
-		return nil, fmt.Errorf("cannot land task in status %q (must be waiting, paused_quota, or completed)", task.Status)
+		return nil, fmt.Errorf("cannot land task in status %q (must be waiting, paused_quota, paused_offline, or completed)", task.Status)
 	}
 	if task.Isolation != state.TaskIsolationWorktree || (strings.TrimSpace(task.WorktreePath) == "" && strings.TrimSpace(task.WorktreeBranch) == "") {
 		return nil, errors.New("task does not have an isolated worktree to land")
 	}
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
-		res, stateUpd, lerr := h.landRemoteTask(ctx, task, removeWorktree, targetDir, commitMessage, landToMain)
-		if lerr != nil && isOfflineNodeError(lerr) {
+		landFromReplica := func(origErr error) (*TaskLandResult, error) {
 			repRes, repErr := h.landTaskFromSyncedReplica(ctx, &task, removeWorktree, targetDir, commitMessage, landToMain)
 			if repErr != nil {
 				if errors.Is(repErr, ErrLandConflict) && repRes != nil {
 					return repRes, repErr
 				}
-				return repRes, fmt.Errorf("%v (synced replica failover: %w)", lerr, repErr)
+				if origErr != nil {
+					return repRes, fmt.Errorf("%v (synced replica failover: %w)", origErr, repErr)
+				}
+				return repRes, repErr
 			}
 			releaseOp()
 			zzIf(removeWorktree && repRes.Landed && strings.TrimSpace(task.RippleID) != "", func() { h.completeRippleMemberAfterWorktreeRemoval(task.ID, task.RippleID) })
@@ -1570,6 +1592,13 @@ func (h *Hub) landTaskToTargetOpts(ctx context.Context, taskID string, removeWor
 			h.hydrateTaskLiveState(&task)
 			h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
 			return repRes, nil
+		}
+		if (task.Status == state.TaskStatusPausedOffline || task.RecoveryState == state.TaskRecoveryDeviceOffline) && !h.isPeerHostOnline(task.DeviceID) {
+			return landFromReplica(nil)
+		}
+		res, stateUpd, lerr := h.landRemoteTask(ctx, task, removeWorktree, targetDir, commitMessage, landToMain)
+		if lerr != nil && (isOfflineNodeError(lerr) || task.Status == state.TaskStatusPausedOffline || task.RecoveryState == state.TaskRecoveryDeviceOffline) {
+			return landFromReplica(lerr)
 		}
 		zzIf(stateUpd.CheckpointRef != "" && stateUpd.CheckpointRef != task.CheckpointRef, func() { _ = h.store.UpdateBotTaskCheckpoint(task.ID, stateUpd.CheckpointRef) })
 		if lerr != nil {

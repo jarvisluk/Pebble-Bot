@@ -226,3 +226,27 @@ func TestSameHostAuthFailureStormFoldsIntoSingleHumanAlert(t *testing.T) {
 		t.Fatalf("expected human-friendly re-authorization guidance, got %q", combined)
 	}
 }
+
+func TestSanitizeUserFacingErrorSummaryStripsRPCCodesAndInternalIDs(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{name: "json_rpc_fallback", raw: "upstream backend failed (-32603): internal server error"},
+		{name: "bare_json_rpc_code", raw: "JSON-RPC -32001: unexpected transport failure"},
+		{name: "internal_ripple_id", raw: "failed while coordinating rpl_1798734283687_96947437 (-32099)"},
+		{name: "internal_task_id", raw: "worker tsk_1798734289000_01_abc exited with exit status 2"},
+	}
+	for _, tc := range cases {
+		got := sanitizeUserFacingErrorSummary(tc.raw)
+		if strings.TrimSpace(got) == "" {
+			t.Fatalf("%s: expected non-empty sanitized summary", tc.name)
+		}
+		for _, forbidden := range []string{"-32603", "-32001", "-32099", "tsk_", "rpl_", "json-rpc", "exit status"} {
+			if strings.Contains(strings.ToLower(got), forbidden) {
+				t.Fatalf("%s: sanitized summary %q leaked %q", tc.name, got, forbidden)
+			}
+		}
+	}
+}

@@ -1117,7 +1117,7 @@ func (h *Hub) settleOrphanedRemoteTask(taskID, errMsg string) {
 	if errMsg == "remote device offline" {
 		hostID := cmp.Or(strings.TrimSpace(t.DeviceID), strings.TrimSpace(t.OriginHost), "remote")
 		hostName := h.resolveDeviceDisplayName(hostID)
-		if paused, deps, changed := h.pauseTaskForOfflineHost(t, hostID, hostName); changed {
+		if paused, deps, changed := h.pauseTaskForOfflineHostFenced(t, hostID, hostName, t.DispatchSeq, true); changed {
 			h.wakeMainBotsForOfflineHost(hostID, hostName, []state.BotTask{paused}, deps)
 		}
 		return

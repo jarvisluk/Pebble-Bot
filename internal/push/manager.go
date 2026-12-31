@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -1173,6 +1174,11 @@ func (m *Manager) pushFoldedAuthRequiredAlert(botID, deviceID, originHost, harne
 	)
 }
 
+var (
+	reUserFacingJSONRPC    = regexp.MustCompile(`(?i)\(?-32\d{3}\)?|\bjson-?rpc\b|\brpc\s+error\b|\bacp\s+session/new\s+error\b|\bexit\s+status\s+\d+\b`)
+	reUserFacingInternalID = regexp.MustCompile(`\b(?:tsk|rpl)_[A-Za-z0-9_]+\b`)
+)
+
 func sanitizeUserFacingErrorSummary(rawErr string) string {
 	trimmed := strings.TrimSpace(rawErr)
 	if trimmed == "" {
@@ -1194,7 +1200,14 @@ func sanitizeUserFacingErrorSummary(rawErr string) string {
 	if strings.Contains(low, "dependency task") || strings.Contains(low, "tsk_") {
 		return "Waiting on an interrupted upstream task."
 	}
-	return compactPreview(trimmed, 120)
+	cleaned := reUserFacingInternalID.ReplaceAllString(trimmed, "background task")
+	cleaned = reUserFacingJSONRPC.ReplaceAllString(cleaned, "")
+	cleaned = strings.ReplaceAll(cleaned, "()", "")
+	cleaned = strings.TrimSpace(strings.Trim(cleaned, ":-;, "))
+	if cleaned == "" {
+		return "Task failed"
+	}
+	return compactPreview(cleaned, 120)
 }
 
 func (m *Manager) maybeAlertTaskCompleted(botID, taskID, taskLabel, taskKind, replyToBotID, status, delivery, deviceID, originHost, harnessName, body string) {

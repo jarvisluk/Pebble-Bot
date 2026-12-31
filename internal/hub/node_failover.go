@@ -16,8 +16,10 @@ import (
 )
 
 const (
-	peerOfflineDedupWindow = 15 * time.Second
-	defaultWakeupRemoteGrace = 3 * time.Second
+	peerOfflineDedupWindow             = 15 * time.Second
+	defaultWakeupRemoteGrace           = 3 * time.Second
+	clusterRejoinReconcileMeshTimeout  = 2 * time.Second
+	clusterRejoinReconcileLocalTimeout = 150 * time.Millisecond
 )
 
 // PeerOfflineFailoverResult summarizes actions taken when a peer host is
@@ -151,20 +153,68 @@ func buildOfflineInterruptedSummary(tk state.BotTask, hostName string) string {
 }
 
 func (h *Hub) pauseTaskForOfflineHost(tk state.BotTask, hostID, hostName string) (state.BotTask, []state.BotTask, bool) {
+	return h.pauseTaskForOfflineHostFenced(tk, hostID, hostName, 0, false)
+}
+
+func (h *Hub) pauseTaskForOfflineHostFenced(tk state.BotTask, hostID, hostName string, dispatchSeq int64, requireNoActiveRun bool) (state.BotTask, []state.BotTask, bool) {
 	if h == nil || h.store == nil {
+		return tk, nil, false
+	}
+	displayHost := cmp.Or(strings.TrimSpace(hostName), strings.TrimSpace(hostID), "remote")
+
+	h.tasksMu.Lock()
+	activeRun := h.activeTaskRunLocked(tk.ID)
+	if requireNoActiveRun && activeRun != nil {
+		h.tasksMu.Unlock()
 		return tk, nil, false
 	}
 	fresh, ok, err := h.store.GetBotTaskFresh(tk.ID)
 	if err != nil || !ok {
+		h.tasksMu.Unlock()
 		return tk, nil, false
 	}
 	if state.IsTaskTerminalStatus(fresh.Status) || fresh.Status == state.TaskStatusPausedOffline {
+		h.tasksMu.Unlock()
+		return fresh, nil, false
+	}
+	if dispatchSeq > 0 && fresh.DispatchSeq != dispatchSeq {
+		h.tasksMu.Unlock()
 		return fresh, nil, false
 	}
 	// Never interrupt a task actively running locally on this host unless it is
-	// a remote-execution task whose target execution node is the offline host.
-	if h.lookupTaskRun(fresh.ID) != nil && !strings.EqualFold(strings.TrimSpace(fresh.DeviceID), strings.TrimSpace(hostID)) {
+	// a remote-execution task whose target execution node is the offline host
+	// (and the caller did not require no active run).
+	if activeRun != nil && !strings.EqualFold(strings.TrimSpace(fresh.DeviceID), strings.TrimSpace(hostID)) {
+		h.tasksMu.Unlock()
 		return fresh, nil, false
+	}
+
+	errMsg := fmt.Sprintf("Origin/execution host %q went offline (remote device offline); paused for main bot decision", displayHost)
+	summary := buildOfflineInterruptedSummary(fresh, displayHost)
+
+	fresh.Status = state.TaskStatusPausedOffline
+	fresh.Error = errMsg
+	fresh.StalledAt = ""
+	fresh.CurrentAction = "host_offline"
+	fresh.RecoveryState = state.TaskRecoveryDeviceOffline
+	fresh.RecoverySummary = summary
+	fresh.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
+	if dispatchSeq > 0 {
+		updated, uErr := h.store.UpdateBotTaskFenced(fresh, dispatchSeq)
+		h.tasksMu.Unlock()
+		if uErr != nil || !updated {
+			if uErr != nil {
+				log.Printf("[failover] pauseTaskForOfflineHost fenced update failed task=%s: %v", fresh.ID, uErr)
+			}
+			return fresh, nil, false
+		}
+	} else {
+		uErr := h.store.UpdateBotTask(fresh)
+		h.tasksMu.Unlock()
+		if uErr != nil {
+			log.Printf("[failover] pauseTaskForOfflineHost update failed task=%s: %v", fresh.ID, uErr)
+			return fresh, nil, false
+		}
 	}
 
 	h.CancelApprovalsByTask(fresh.ID)
@@ -175,21 +225,6 @@ func (h *Hub) pauseTaskForOfflineHost(tk state.BotTask, hostID, hostName string)
 		h.desktop.CancelTakeoversByTask(fresh.ID)
 	}
 
-	displayHost := cmp.Or(strings.TrimSpace(hostName), strings.TrimSpace(hostID), "remote")
-	errMsg := fmt.Sprintf("Origin/execution host %q went offline; paused for main bot decision", displayHost)
-	summary := buildOfflineInterruptedSummary(fresh, displayHost)
-
-	fresh.Status = state.TaskStatusPausedOffline
-	fresh.Error = errMsg
-	fresh.StalledAt = ""
-	fresh.CurrentAction = "host_offline"
-	fresh.RecoveryState = state.TaskRecoveryDeviceOffline
-	fresh.RecoverySummary = summary
-	fresh.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
-	if uErr := h.store.UpdateBotTask(fresh); uErr != nil {
-		log.Printf("[failover] pauseTaskForOfflineHost update failed task=%s: %v", fresh.ID, uErr)
-		return fresh, nil, false
-	}
 	_, _ = h.store.AppendBotTaskEvent(fresh.ID, fresh.BotID, state.TaskEventStatus, map[string]any{
 		"status":          state.TaskStatusPausedOffline,
 		"recoveryState":   state.TaskRecoveryDeviceOffline,
@@ -202,6 +237,9 @@ func (h *Hub) pauseTaskForOfflineHost(tk state.BotTask, hostID, hostName string)
 	h.broadcast(Event{Type: "task_updated", BotID: fresh.BotID, Payload: fresh})
 	if fresh.RippleID != "" {
 		h.broadcastRippleUpdated(fresh.RippleID)
+	}
+	if strings.TrimSpace(fresh.ReplyToBotID) != "" && strings.EqualFold(strings.TrimSpace(fresh.ReplyDelivery), state.TaskReplyDeliveryRecord) {
+		h.deliverTaskBotReply(fresh, 0)
 	}
 	h.notifyTaskWaiters(fresh.ID)
 
@@ -365,8 +403,12 @@ func (h *Hub) wakeMainBotsForOfflineHost(hostID, hostName string, affected []sta
 			rippleMembers[rid] = append(rippleMembers[rid], tk)
 			continue
 		}
-		// Cross-bot async dispatch wakes the initiating caller Bot (ReplyToBotID).
+		// Cross-bot async dispatch wakes the initiating caller Bot (ReplyToBotID)
+		// unless ReplyDelivery explicitly requested passive record-only delivery.
 		targetBot := strings.TrimSpace(tk.ReplyToBotID)
+		if targetBot != "" && strings.EqualFold(strings.TrimSpace(tk.ReplyDelivery), state.TaskReplyDeliveryRecord) {
+			continue
+		}
 		if targetBot == "" {
 			targetBot = strings.TrimSpace(tk.BotID)
 		}
@@ -431,7 +473,7 @@ func (h *Hub) wakeMainBotsForOfflineHost(hostID, hostName string, affected []sta
 	sort.Strings(rippleIDs)
 	for _, rid := range rippleIDs {
 		var b strings.Builder
-		fmt.Fprintf(&b, "@coordinator Host `%s` went offline. The following Ripple member(s) were paused in `paused_offline` (NOT auto-rerun):\n", displayHost)
+		fmt.Fprintf(&b, "@coordinator Host `%s` went offline (remote device offline). The following Ripple member(s) were paused in `paused_offline` (NOT auto-rerun):\n", displayHost)
 		for _, tk := range rippleMembers[rid] {
 			b.WriteString(formatTaskLine(tk))
 			b.WriteByte('\n')
@@ -506,6 +548,86 @@ func (h *Hub) wakeMainBotsForOfflineHost(hostID, hostName string, affected []sta
 	}
 	sort.Strings(out)
 	return out
+}
+
+// scheduleRestartPausedTasksNotification delays notifying main Bots of
+// cluster-restart paused tasks until the first Mesh/EventLog reconciliation
+// round completes (with a bounded short timeout fallback), then filters out
+// any task that has already settled to terminal or been taken over by a
+// surviving online peer before emitting one coalesced wake per Bot.
+func (h *Hub) scheduleRestartPausedTasksNotification(paused []state.BotTask) {
+	if h == nil || h.isClosed() || len(paused) == 0 {
+		return
+	}
+	tasksCopy := append([]state.BotTask(nil), paused...)
+	waitDur := clusterRejoinReconcileLocalTimeout
+	if h.MeshNode() != nil || h.EventLog() != nil {
+		waitDur = clusterRejoinReconcileMeshTimeout
+	}
+	if h.clusterReconcileTimeout > 0 {
+		waitDur = h.clusterReconcileTimeout
+	}
+	reconcileCh := h.clusterReconcileCh
+	go func() {
+		if reconcileCh != nil && waitDur > 0 {
+			timer := time.NewTimer(waitDur)
+			select {
+			case <-reconcileCh:
+				timer.Stop()
+			case <-timer.C:
+			case <-h.bgCtx.Done():
+				timer.Stop()
+				return
+			}
+		}
+		if h.isClosed() {
+			return
+		}
+		if h.EventLog() != nil {
+			h.SyncMeshLedger(h.bgCtx)
+		}
+		h.ReconcileAndNotifyRestartPausedTasks(tasksCopy)
+	}()
+}
+
+// ReconcileAndNotifyRestartPausedTasks re-reads candidate paused tasks after
+// cluster reconciliation, drops any tasks that already reached terminal status
+// or were taken over by a surviving peer, and wakes affected main Bots once
+// with the remaining paused_offline tasks.
+func (h *Hub) ReconcileAndNotifyRestartPausedTasks(paused []state.BotTask) (stillPaused []state.BotTask, adopted []state.BotTask) {
+	if h == nil || h.store == nil || len(paused) == 0 {
+		return nil, nil
+	}
+	selfHost := h.selfCanonicalScheduleID()
+	seen := make(map[string]bool, len(paused))
+	for _, tk := range paused {
+		if tk.ID == "" || seen[tk.ID] {
+			continue
+		}
+		seen[tk.ID] = true
+		fresh, ok, err := h.store.GetBotTaskFresh(tk.ID)
+		if err != nil || !ok {
+			continue
+		}
+		if state.IsTaskTerminalStatus(fresh.Status) {
+			adopted = append(adopted, fresh)
+			continue
+		}
+		if fresh.Status != state.TaskStatusPausedOffline {
+			adopted = append(adopted, fresh)
+			continue
+		}
+		origin := strings.TrimSpace(fresh.OriginHost)
+		if origin != "" && !strings.EqualFold(origin, selfHost) && !strings.EqualFold(origin, "local") && h.isPeerHostOnline(origin) {
+			adopted = append(adopted, fresh)
+			continue
+		}
+		stillPaused = append(stillPaused, fresh)
+	}
+	if len(stillPaused) > 0 && !h.isClosed() {
+		h.notifyMainBotsOfRestartPausedTasks(stillPaused)
+	}
+	return stillPaused, adopted
 }
 
 // notifyMainBotsOfRestartPausedTasks emits one coalesced wake-up per affected

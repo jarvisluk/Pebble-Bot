@@ -28,6 +28,7 @@ type remoteTaskForwardOptions struct {
 	idempotent                 bool
 	idempotencyKey             string
 	fallbackLocalOnUnavailable bool
+	fallbackLocalIfUnsent      bool
 }
 
 func isIdempotentRemoteTaskEndpoint(method, endpointPath string, r *http.Request) bool {
@@ -65,8 +66,17 @@ func (s *HTTPServer) tryForwardRemoteTaskRequestWithOptions(w http.ResponseWrite
 	if !ok {
 		return false
 	}
-	writeUnavailable := func(msg string) bool {
-		if opts.fallbackLocalOnUnavailable {
+	// If local ledger already transitioned this task to paused_offline (origin host
+	// confirmed offline), handle directly on this surviving host instead of forwarding
+	// to the offline peer.
+	if opts.fallbackLocalOnUnavailable || opts.fallbackLocalIfUnsent {
+		if localTask, gErr := s.hub.GetTask(taskID); gErr == nil && localTask != nil &&
+			(localTask.Status == state.TaskStatusPausedOffline || localTask.RecoveryState == state.TaskRecoveryDeviceOffline) {
+			return false
+		}
+	}
+	writeUnavailable := func(msg string, sent bool) bool {
+		if opts.fallbackLocalOnUnavailable || (opts.fallbackLocalIfUnsent && !sent) {
 			return false
 		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{
@@ -79,14 +89,14 @@ func (s *HTTPServer) tryForwardRemoteTaskRequestWithOptions(w http.ResponseWrite
 	peer, ok := s.findPeerHost(originHost)
 	if !ok {
 		log.Printf("[task-route] forward failed task=%s target=%s %s %s: peer host not found", taskID, originHost, method, endpointPath)
-		return writeUnavailable(fmt.Sprintf("remote host %q for task %q is unavailable", originHost, taskID))
+		return writeUnavailable(fmt.Sprintf("remote host %q for task %q is unavailable", originHost, taskID), false)
 	}
 	var bodyBytes []byte
 	if body != nil {
 		b, merr := json.Marshal(body)
 		if merr != nil {
 			log.Printf("[task-route] marshal failed task=%s target=%s %s %s: %v", taskID, peer.ID, method, endpointPath, merr)
-			return writeUnavailable("failed to encode remote task request")
+			return writeUnavailable("failed to encode remote task request", false)
 		}
 		bodyBytes = b
 	}
@@ -195,7 +205,7 @@ func (s *HTTPServer) tryForwardRemoteTaskRequestWithOptions(w http.ResponseWrite
 				return true
 			}
 		}
-		return writeUnavailable(fmt.Sprintf("remote host %q unreachable for task %q", peer.ID, taskID))
+		return writeUnavailable(fmt.Sprintf("remote host %q unreachable for task %q", peer.ID, taskID), sent)
 	}
 	if status >= 500 || isUpstreamAuthStatus(status) {
 		log.Printf("[task-route] target rejected task=%s target=%s %s %s status=%d", taskID, peer.ID, method, endpointPath, status)
@@ -204,7 +214,7 @@ func (s *HTTPServer) tryForwardRemoteTaskRequestWithOptions(w http.ResponseWrite
 				return true
 			}
 		}
-		return writeUnavailable(fmt.Sprintf("remote host %q rejected task request (status %d)", peer.ID, status))
+		return writeUnavailable(fmt.Sprintf("remote host %q rejected task request (status %d)", peer.ID, status), sent)
 	}
 	return writeSuccess(status, raw)
 }
@@ -448,9 +458,10 @@ func (s *HTTPServer) handleSendToTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if s.tryForwardRemoteTaskRequestWithOptions(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/send", body, remoteTaskForwardOptions{
-		timeout:        s.warmAsyncTimeout(),
-		idempotent:     body.ClientMsgID != "",
-		idempotencyKey: body.ClientMsgID,
+		timeout:               s.warmAsyncTimeout(),
+		idempotent:            body.ClientMsgID != "",
+		idempotencyKey:        body.ClientMsgID,
+		fallbackLocalIfUnsent: true,
 	}) {
 		return
 	}
@@ -648,7 +659,11 @@ func (s *HTTPServer) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 	if !s.ensureTaskOwned(w, r, taskID) {
 		return
 	}
-	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/cancel", nil) {
+	if s.tryForwardRemoteTaskRequestWithOptions(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/cancel", nil, remoteTaskForwardOptions{
+		idempotent:                 true,
+		idempotencyKey:             requestIdempotencyKey(r),
+		fallbackLocalOnUnavailable: true,
+	}) {
 		return
 	}
 	task, err := s.hub.CancelTask(taskID)
@@ -740,7 +755,11 @@ func (s *HTTPServer) handleResumeTask(w http.ResponseWriter, r *http.Request) {
 	if !s.ensureTaskOwned(w, r, taskID) {
 		return
 	}
-	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/resume", nil) {
+	if s.tryForwardRemoteTaskRequestWithOptions(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/resume", nil, remoteTaskForwardOptions{
+		idempotent:                 true,
+		idempotencyKey:             requestIdempotencyKey(r),
+		fallbackLocalOnUnavailable: true,
+	}) {
 		return
 	}
 	task, err := s.hub.ResumeInterruptedTask(r.Context(), taskID)

@@ -1764,6 +1764,19 @@ func (h *Hub) lookupRemoteLiveTask(taskID string) (state.BotTask, bool) {
 	return cp, true
 }
 
+func (h *Hub) clearRemoteLiveTask(taskID string) {
+	if h == nil {
+		return
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return
+	}
+	h.remoteLiveMu.Lock()
+	delete(h.remoteLiveTasks, taskID)
+	h.remoteLiveMu.Unlock()
+}
+
 func (h *Hub) LookupRemoteTaskOrigin(taskID string) (string, bool) {
 	if h == nil {
 		return "", false

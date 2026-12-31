@@ -127,9 +127,12 @@ func MaterializeSyncedWorktree(ctx context.Context, locker *Locker, req Material
 			if ent.BranchRef == wantRef && EvalCleanPath(ent.Path) != wtClean {
 				// Avoid clobbering another active checkout of the same branch on this host.
 				alt, bErr := ChooseTaskBranch(ctx, mainRepo, BranchNameOptions{
-					TaskID:         taskID,
-					ExplicitBranch: branch + "-takeover",
+					TaskID: taskID,
+					Title:  strings.TrimPrefix(branch, "pebble/") + "-takeover",
 				})
+				if bErr != nil {
+					alt, bErr = ChooseTaskBranch(ctx, mainRepo, BranchNameOptions{TaskID: taskID})
+				}
 				if bErr != nil {
 					return nil, bErr
 				}
