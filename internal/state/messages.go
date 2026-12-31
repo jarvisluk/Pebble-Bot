@@ -49,6 +49,16 @@ const (
 	ChatCardStatusConfirmed = "confirmed"
 	ChatCardStatusDismissed = "dismissed"
 	ChatCardStatusFailed    = "failed"
+
+	CardResolveReasonResumed     = "resumed"
+	CardResolveReasonCompleted   = "completed"
+	CardResolveReasonFailed      = "failed"
+	CardResolveReasonAutoAborted = "auto_aborted"
+	CardResolveReasonKeepWaiting = "keep_waiting"
+	CardResolveReasonStop        = "stop"
+	CardResolveReasonRedispatch  = "redispatch"
+	CardResolveReasonResume      = "resume"
+	CardResolveReasonCancelled   = "cancelled"
 )
 
 type ChatCardField struct {
@@ -106,6 +116,7 @@ type ChatCard struct {
 	Status           string            `json:"status"`
 	ResolvedActionID string            `json:"resolvedActionId,omitempty"`
 	ResolvedLabel    string            `json:"resolvedLabel,omitempty"`
+	ResolvedReason   string            `json:"resolvedReason,omitempty"`
 	ResultSummary    string            `json:"resultSummary,omitempty"`
 	ErrorText        string            `json:"errorText,omitempty"`
 	ResolvedAt       string            `json:"resolvedAt,omitempty"`

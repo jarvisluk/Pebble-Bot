@@ -667,10 +667,33 @@ func (s *HTTPServer) handleKeepWaitingTask(w http.ResponseWriter, r *http.Reques
 	if !s.ensureTaskOwned(w, r, taskID) {
 		return
 	}
-	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/keep-waiting", nil) {
+	var body hub.KeepWaitingOptions
+	var forwardBody any
+	if r.Body != nil {
+		raw, rErr := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+		if rErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
+			return
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			if err := json.Unmarshal(raw, &body); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+				return
+			}
+			forwardBody = body
+		}
+	}
+	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/keep-waiting", forwardBody) {
 		return
 	}
-	task, err := s.hub.KeepWaitingTask(taskID)
+	if strings.TrimSpace(body.Source) == "" {
+		if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+			body.Source = "coordinator"
+		} else {
+			body.Source = "user"
+		}
+	}
+	task, err := s.hub.KeepWaitingTaskWithOptions(taskID, body)
 	if err != nil {
 		writeHubErr(w, err)
 		return

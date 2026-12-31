@@ -996,7 +996,11 @@ func formatSeedMessageLineInLocation(m state.ChatMessage, loc *time.Location) st
 		}
 	}
 	toolSummary := formatCompactToolSummary(m.Tools)
-	text := collapseLargeFencedBlocksForSeed(strings.TrimSpace(m.Text), seedFencedBlockMaxRunes)
+	rawText := strings.TrimSpace(m.Text)
+	if m.Role == "card" && m.Card != nil {
+		rawText = formatCardSeedText(*m.Card, rawText)
+	}
+	text := collapseLargeFencedBlocksForSeed(rawText, seedFencedBlockMaxRunes)
 	if strings.HasPrefix(strings.TrimSpace(m.From), "routine:") {
 		text = compactRoutineTextForContext(text)
 	} else {

@@ -1026,6 +1026,9 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 		if takeoverBlock := h.formatActiveTakeoversContextBlock(bot.ID); takeoverBlock != "" {
 			volatileParts = append(volatileParts, takeoverBlock)
 		}
+		if stallBlock := h.formatStallAlertsContextBlock(bot.ID, pt.sess.ID); stallBlock != "" {
+			volatileParts = append(volatileParts, stallBlock)
+		}
 	}
 	if pt.agentsInstructionsChanged {
 		volatileParts = append(volatileParts, "[Workspace rules updated: re-read changed AGENTS.md/CLAUDE.md before editing]")

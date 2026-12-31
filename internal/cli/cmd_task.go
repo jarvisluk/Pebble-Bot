@@ -12,7 +12,7 @@ import (
 
 func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: pebble task <list|get|spawn|read|send|cancel|approve|diff|rollback|land|update> [flags]")
+		return errors.New("usage: pebble task <list|get|spawn|read|send|cancel|keep-waiting|approve|diff|rollback|land|update> [flags]")
 	}
 	action, rest := args[0], args[1:]
 	var co connOpts
@@ -170,6 +170,32 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 			return err
 		}
 		return writeJSONOut(stdout, body)
+	case "keep-waiting":
+		fs := newSubFlagSet("task keep-waiting", stderr, &co)
+		id, extendMinutes, reason := fs.String("id", "", "task ID"), fs.Int("extend-minutes", 0, "optional minutes to extend stall monitoring window (default uses task phase threshold)"), fs.String("reason", "", "optional diagnostic note confirming the task is healthy")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		c := resolveClient(co, cwd)
+		if err := c.Check(pebbleapi.CapTaskMutate, "task keep-waiting"); err != nil {
+			return err
+		}
+		if *id == "" && fs.NArg() > 0 {
+			*id = fs.Arg(0)
+		}
+		tid := strings.TrimSpace(*id)
+		if tid == "" {
+			return errors.New("--id is required")
+		}
+		body, err := c.KeepWaitingTaskWithOptions(ctx, pebbleapi.TaskKeepWaitingRequest{
+			TaskID:        tid,
+			ExtendMinutes: *extendMinutes,
+			Reason:        *reason,
+		})
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, body)
 	case "approve":
 		fs := newSubFlagSet("task approve", stderr, &co)
 		id, decision, optionID, reason := fs.String("id", "", "approval ID"), fs.String("decision", "", "decision (allow_once|allow_always|reject)"), fs.String("option-id", "", "optional option ID"), fs.String("reason", "", "optional reason")
@@ -298,6 +324,6 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		}
 		return writeJSONOut(stdout, body)
 	default:
-		return fmt.Errorf("unknown task action %q (expected list|get|spawn|read|send|cancel|approve|diff|rollback|land|update)", action)
+		return fmt.Errorf("unknown task action %q (expected list|get|spawn|read|send|cancel|keep-waiting|approve|diff|rollback|land|update)", action)
 	}
 }

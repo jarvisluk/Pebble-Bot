@@ -1472,3 +1472,71 @@ func TestMCPRippleStartBatchMembersAndDependsOnForwarding(t *testing.T) {
 	addDeps, _ := gotAdd["dependsOn"].([]any)
 	tbFailIf(t, len(addDeps) != 2 || addDeps[0] != "api" || addDeps[1] != "verify" || gotAdd["targetBranch"] != "feat/docs" || gotAdd["landToMain"] != false, "unexpected ripple_add payload: %#v", gotAdd)
 }
+
+func TestMCPTaskKeepWaitingCoordinatorOnlyAndForwarding(t *testing.T) {
+	var mu sync.Mutex
+	var gotBody map[string]any
+	var gotPath string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost && r.URL.Path == "/api/tasks/tsk_42/keep-waiting" {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			gotPath = r.URL.Path
+			gotBody = body
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"id":"tsk_42","botId":"ops","status":"running"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer api.Close()
+
+	// 1. Coordinator (slim toolset): discover_tools finds task_keep_waiting, call_tool invokes it with options.
+	t.Setenv("PEBBLE_TASK_ID", "")
+	t.Setenv("PEBBLE_MCP_ROLE", "")
+	slimSrv := NewServerWithOptions(ServerOptions{HubURL: api.URL, SelfBotID: "ops", Toolset: ToolsetSlim})
+	var slimOut bytes.Buffer
+	slimReqs := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"discover_tools","arguments":{"query":"keep waiting"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"task_keep_waiting","arguments":{"taskId":"tsk_42","extendMinutes":25,"reason":"xcodebuild compiling"}}}}`,
+		"",
+	}, "\n")
+	tbMustf(t, slimSrv.ServeStdio(context.Background(), strings.NewReader(slimReqs), &slimOut), "ServeStdio(slim): %v")
+	slimByID, _ := responsesByID(t, slimOut.String())
+	if !strings.Contains(slimByID["1"], `task_keep_waiting`) {
+		t.Fatalf("discover_tools('keep waiting') must find task_keep_waiting: %s", slimByID["1"])
+	}
+	if strings.Contains(slimByID["2"], `"isError":true`) || !strings.Contains(slimByID["2"], `tsk_42`) {
+		t.Fatalf("call_tool(task_keep_waiting) failed: %s", slimByID["2"])
+	}
+	mu.Lock()
+	if gotPath != "/api/tasks/tsk_42/keep-waiting" || gotBody["extendMinutes"] != float64(25) || gotBody["reason"] != "xcodebuild compiling" {
+		mu.Unlock()
+		t.Fatalf("unexpected forwarded keep-waiting payload: path=%q body=%#v", gotPath, gotBody)
+	}
+	mu.Unlock()
+
+	// 2. Sub-task (PEBBLE_TASK_ID set) must NOT see or invoke task_keep_waiting.
+	t.Setenv("PEBBLE_TASK_ID", "tsk_42")
+	subSrv := NewServerWithOptions(ServerOptions{HubURL: api.URL, SelfBotID: "ops", Toolset: ToolsetFull})
+	var subOut bytes.Buffer
+	subReqs := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"discover_tools","arguments":{"query":"task_keep_waiting"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"task_keep_waiting","arguments":{"taskId":"tsk_42"}}}`,
+		"",
+	}, "\n")
+	tbMustf(t, subSrv.ServeStdio(context.Background(), strings.NewReader(subReqs), &subOut), "ServeStdio(sub): %v")
+	subByID, _ := responsesByID(t, subOut.String())
+	if strings.Contains(subByID["1"], `task_keep_waiting`) {
+		t.Fatalf("sub-task must not see task_keep_waiting in tools/list")
+	}
+	if strings.Contains(subByID["2"], `task_keep_waiting`) {
+		t.Fatalf("sub-task must not discover task_keep_waiting: %s", subByID["2"])
+	}
+	if !strings.Contains(subByID["3"], `"isError":true`) || !strings.Contains(subByID["3"], "coordinator scope") {
+		t.Fatalf("sub-task direct task_keep_waiting call must fail: %s", subByID["3"])
+	}
+}

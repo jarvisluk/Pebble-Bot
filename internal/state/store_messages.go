@@ -1250,6 +1250,37 @@ func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMess
 	}
 	return updated, nil
 }
+func (s *Store) ListRecentBotCards(botID string, limit int) ([]ChatMessage, error) {
+	botID = strings.TrimSpace(botID)
+	if s == nil || s.db == nil || botID == "" || limit <= 0 {
+		return []ChatMessage{}, nil
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	rows, err := s.reader().Query(
+		`SELECT `+messageSelectCols+` FROM messages WHERE bot_id = ? AND role = 'card' ORDER BY created_at DESC, id DESC LIMIT ?`,
+		botID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ChatMessage, 0, min(limit, 16))
+	for rows.Next() {
+		m, scanErr := scanMessageRow(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		if m.Card != nil {
+			out = append(out, m)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
 func (s *Store) RecentContextMessages(botID string, limit int) ([]ChatMessage, error) {
 	return s.RecentContextMessagesBefore(botID, limit, "")
 }

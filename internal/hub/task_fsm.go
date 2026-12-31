@@ -117,6 +117,9 @@ func (h *Hub) settleTaskFailureFenced(task *state.BotTask, opts taskFailureSettl
 		mergeExternalTaskFields(task, cur)
 	}
 	oldCardID = strings.TrimSpace(cur.StallAlertCardID)
+	if oldCardID == "" && opts.run != nil {
+		_, _, _, oldCardID = opts.run.progressSnapshot()
+	}
 	if opts.run != nil {
 		mergeRunProgressIntoTask(task, opts.run)
 	}
@@ -157,7 +160,10 @@ func (h *Hub) settleTaskFailureFenced(task *state.BotTask, opts taskFailureSettl
 		if summary == "" {
 			summary = "Task ended with error"
 		}
-		h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusDismissed, "failed", "Failed", summary)
+		if briefErr := firstLineSummary(opts.errMsg, 140); briefErr != "" && summary == "Task ended with error" {
+			summary = "Task failed: " + briefErr
+		}
+		h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusDismissed, state.CardResolveReasonFailed, "Failed", summary)
 	}
 	if opts.logDiag {
 		h.LogDiag("error", "task", fmt.Sprintf("Background task failed: %s", opts.errMsg), map[string]string{
@@ -191,6 +197,11 @@ func (h *Hub) settleTaskFailureFenced(task *state.BotTask, opts taskFailureSettl
 	statusPayload := map[string]any{"status": state.TaskStatusFailed, "error": opts.errMsg}
 	if task.RecoveryState != "" {
 		statusPayload["recoveryState"] = task.RecoveryState
+	}
+	if oldCardID != "" {
+		statusPayload["stallCardId"] = oldCardID
+		statusPayload["stallCardStatus"] = state.ChatCardStatusDismissed
+		statusPayload["stallCardReason"] = state.CardResolveReasonFailed
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, statusPayload)
 

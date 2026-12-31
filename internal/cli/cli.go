@@ -201,7 +201,7 @@ func usageText() string {
   pebble cache    <list|probe|cancel|delete> [flags]             Inspect or manually probe prompt cache TTL windows
   pebble routine  <list|create|upsert|update|delete|run|preflight> [flags] Manage and trigger scheduled routines
   pebble workload <list|claim|heartbeat|release> [flags]         Manage Mesh-replicated stateful workload leases
-  pebble task     <list|get|spawn|read|send|cancel|approve|diff|rollback|land|update> [flags] Manage durable background bot tasks
+  pebble task     <list|get|spawn|read|send|cancel|keep-waiting|approve|diff|rollback|land|update> [flags] Manage durable background bot tasks
   pebble ripple   <start|list|status|add|post|read|diff|model|land|retire|close|pause|resume> [flags] Coordinate parallel named sub-sessions over a shared board
   pebble worktree <list|prune|remove> [flags]                    Inspect and garbage-collect isolated task/Ripple worktrees
   pebble memory   <search|list|get|save|forget|status|dream|reindex|import-magpie|embed> [flags] Manage native Pebble memories

@@ -185,13 +185,20 @@ func TestTaskWatchdogStage1CoordinatorResolvesWithoutUserCard(t *testing.T) {
 		t.Fatal("worker did not start")
 	}
 
-	// 10m silence -> Stage 1 wakes Coordinator with full diagnostic context.
+	// 10m silence during active long build tool ("gradle_assemble") must NOT false-alarm yet.
 	clk.Advance(10 * time.Minute)
+	h.CheckStalledTasksAt(clk.Now())
+	if cur, gErr := h.GetTask(tk.ID); gErr == nil && cur.StalledAt != "" {
+		t.Fatalf("expected NO false stall alert at 10m during active gradle_assemble, got stalledAt=%q", cur.StalledAt)
+	}
+
+	// 30m silence during active long build tool -> Stage 1 wakes Coordinator with full diagnostic context.
+	clk.Advance(20 * time.Minute) // total 30m
 	h.CheckStalledTasksAt(clk.Now())
 
 	select {
 	case prompt := <-coordWakeCh:
-		for _, want := range []string{tk.ID, "Gradle Release Build", "Phase: running_tool", "gradle_assemble", "Last progress at:", "Recent events:"} {
+		for _, want := range []string{tk.ID, "Gradle Release Build", "Phase: running_tool", "gradle_assemble", "Last progress at:", "Recent events:", "task_keep_waiting"} {
 			if !strings.Contains(prompt, want) {
 				t.Fatalf("coordinator self-check prompt missing %q:\n%s", want, prompt)
 			}
@@ -820,8 +827,11 @@ func TestTaskWatchdogStage3AutoStopsAfter30mAndWakesCoordinator(t *testing.T) {
 	}
 
 	cardMsg, found, _ := st.GetMessageByUID(openCardID)
-	if !found || cardMsg.Card == nil || cardMsg.Card.Status != state.ChatCardStatusDismissed || cardMsg.Card.ResolvedActionID != "auto_stopped" {
-		t.Fatalf("expected open stall card dismissed as auto_stopped, got found=%v card=%+v", found, cardMsg.Card)
+	if !found || cardMsg.Card == nil || cardMsg.Card.Status != state.ChatCardStatusDismissed || cardMsg.Card.ResolvedActionID != state.CardResolveReasonAutoAborted || cardMsg.Card.ResolvedReason != state.CardResolveReasonAutoAborted {
+		t.Fatalf("expected open stall card dismissed as auto_aborted, got found=%v card=%+v", found, cardMsg.Card)
+	}
+	if cardMsg.Card.TaskTitle != "Hung Background Worker" {
+		t.Fatalf("expected TaskTitle preserved on resolved card, got %q", cardMsg.Card.TaskTitle)
 	}
 
 	waitUntil(t, 8*time.Second, "coordinator immediately woken on 30m auto-stop", func() bool {

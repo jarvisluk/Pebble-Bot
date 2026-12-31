@@ -460,3 +460,84 @@ func TestHTTPSpawnTaskDeliveryGuardrailAndOverride(t *testing.T) {
 	tbFailIf(t, tk2.Delivery != state.TaskDeliverySilent || tk2.DeliveryGuardrail != nil, "expected allowNonWake=true to keep silent, got %+v", tk2)
 	_, _ = h.WaitTask(context.Background(), tk2.ID)
 }
+
+func TestHTTPKeepWaitingTaskOptionsAndScopedAccess(t *testing.T) {
+	tmp := t.TempDir()
+	store, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), harness.NewRegistry()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	reg.Register(&taskHTTPHarness{
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			select {
+			case <-started:
+			default:
+				close(started)
+			}
+			select {
+			case <-release:
+				return &harness.TurnResult{Text: "ok"}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: "opencode", PermissionMode: config.PermissionModeAuto}},
+	}
+	tbMust(t, os.MkdirAll(cfg.Bots[0].Workspace, 0o755))
+	h := hub.New(cfg, store, nil, reg)
+	defer func() {
+		close(release)
+		h.Close()
+	}()
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-secret"})
+	defer srv.Shutdown(t.Context())
+	mux := srv.srv.Handler
+
+	tk, err := h.SpawnTask(context.Background(), hub.TaskSpawnRequest{BotID: "ops", Title: "Slow Build", Prompt: "build", Delivery: state.TaskDeliverySilent})
+	tbMust(t, err)
+	<-started
+
+	doReq := func(tok, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/tasks/"+tk.ID+"/keep-waiting", strings.NewReader(body))
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Sub-task scoped token MUST be rejected (403).
+	subTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops", TaskID: tk.ID})
+	defer h.RevokeScopedToken(subTok)
+	if rec := doReq(subTok, `{"extendMinutes":20}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("sub-task keep-waiting = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+
+	// 2. Coordinator scoped token succeeds with optional JSON body.
+	coordTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops"})
+	defer h.RevokeScopedToken(coordTok)
+	rec1 := doReq(coordTok, `{"extendMinutes":25,"reason":"compiling cleanly"}`)
+	tbLazyF(t, rec1.Code != http.StatusOK, "coordinator keep-waiting = %d %s", func() []any { return []any{rec1.Code, rec1.Body.String()} })
+
+	// 3. Empty body still works for backward compatibility.
+	rec2 := doReq("master-secret", "")
+	tbLazyF(t, rec2.Code != http.StatusOK, "empty body keep-waiting = %d %s", func() []any { return []any{rec2.Code, rec2.Body.String()} })
+
+	evs, err := h.ListTaskEvents(tk.ID, 0, 50)
+	tbMust(t, err)
+	var sawCoordKeep bool
+	for _, ev := range evs {
+		if m, ok := ev.Payload.(map[string]any); ok && m["action"] == state.CardResolveReasonKeepWaiting && m["source"] == "coordinator" && m["reason"] == "compiling cleanly" {
+			sawCoordKeep = true
+			break
+		}
+	}
+	tbFailIf(t, !sawCoordKeep, "expected keep_waiting event with coordinator source & reason, got %+v", evs)
+}

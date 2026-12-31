@@ -794,7 +794,7 @@ func isMCPRoute(method, reqPath string) bool {
 			switch parts[1] {
 			case "events", "diff", "context-receipt":
 				return method == http.MethodGet
-			case "send", "cancel":
+			case "send", "cancel", "keep-waiting":
 				return method == http.MethodPost
 			default:
 				return false
@@ -966,7 +966,7 @@ func isCoordinatorOnlyScopedRoute(method, cp string) bool {
 		}
 		if len(parts) == 2 && isSingleSegment(parts[0]) && method == http.MethodPost {
 			switch parts[1] {
-			case "land", "rollback", "cancel":
+			case "land", "rollback", "cancel", "keep-waiting":
 				return true
 			}
 		}
@@ -1253,7 +1253,7 @@ func scopedTokenAllowsRequestForHost(p authPrincipal, method, reqPath, selfHostI
 		if len(parts) == 1 && isSingleSegment(parts[0]) && method == http.MethodPatch {
 			return true
 		}
-		if len(parts) == 2 && isSingleSegment(parts[0]) && method == http.MethodPost && (parts[1] == "rollback" || parts[1] == "land") {
+		if len(parts) == 2 && isSingleSegment(parts[0]) && method == http.MethodPost && (parts[1] == "rollback" || parts[1] == "land" || parts[1] == "keep-waiting") {
 			return true
 		}
 	}

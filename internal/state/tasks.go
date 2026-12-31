@@ -37,6 +37,16 @@ type TaskDeliveryGuardrail struct {
 	EffectiveDelivery string `json:"effectiveDelivery"`
 	Reason            string `json:"reason"`
 }
+type TaskStallAlertView struct {
+	CardID     string `json:"cardId"`
+	Status     string `json:"status"`
+	Reason     string `json:"reason,omitempty"`
+	Label      string `json:"label,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+	TaskTitle  string `json:"taskTitle,omitempty"`
+	CreatedAt  string `json:"createdAt,omitempty"`
+	ResolvedAt string `json:"resolvedAt,omitempty"`
+}
 type BotTask struct {
 	ID                      string               `json:"id"`
 	BotID                   string               `json:"botId"`
@@ -101,9 +111,10 @@ type BotTask struct {
 	InjectedAt              string             `json:"injectedAt,omitempty"`
 	LastProgressAt          string             `json:"lastProgressAt,omitempty"`
 	CurrentAction           string             `json:"currentAction,omitempty"`
-	StalledAt               string             `json:"stalledAt,omitempty"`
-	StallAlertCardID        string             `json:"stallAlertCardId,omitempty"`
-	RecoveryState           string             `json:"recoveryState,omitempty"`
+	StalledAt               string              `json:"stalledAt,omitempty"`
+	StallAlertCardID        string              `json:"stallAlertCardId,omitempty"`
+	StallAlert              *TaskStallAlertView `json:"stallAlert,omitempty"`
+	RecoveryState           string              `json:"recoveryState,omitempty"`
 	RecoverySummary         string             `json:"recoverySummary,omitempty"`
 	TimeoutSec              int                `json:"timeoutSec,omitempty"`
 	PendingSummary          bool               `json:"pendingSummary,omitempty"`
