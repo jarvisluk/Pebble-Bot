@@ -354,7 +354,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
         <div className={`composer-input-wrap${ghostPrediction ? ' has-ghost' : ''}`}>
           {ghostPrediction && (
             <div className="composer-ghost" data-testid="chat.composer.ghost">
-              <span className="composer-ghost-text" aria-hidden="true">{ghostPrediction}</span>
+              <div className="composer-ghost-body">
+                <span className="composer-ghost-text" aria-hidden="true">{ghostPrediction}</span>
+              </div>
               <span className="composer-ghost-actions">
                 <button
                   type="button"

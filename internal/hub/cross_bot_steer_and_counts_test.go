@@ -916,3 +916,127 @@ func TestActiveTaskCountExcludesCrossBotCollabTasks(t *testing.T) {
 	// Ensure fmt import is used cleanly in failure messages if needed.
 	_ = fmt.Sprintf("%s", cbTask.ID)
 }
+
+func TestActiveTaskCountExcludesQueuedWaitingDepsTasks(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	runStarted := make(chan string, 10)
+	runRelease := make(chan struct{})
+	depRelease := make(chan struct{})
+
+	th := &crossBotSteerFakeHarness{
+		kind: "queuedcount",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if strings.HasPrefix(opts.Prompt, "run-hold-") {
+				runStarted <- opts.Prompt
+				<-runRelease
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_run", Text: "run-done"}, nil
+			}
+			if strings.HasPrefix(opts.Prompt, "dep-hold-") {
+				runStarted <- opts.Prompt
+				<-depRelease
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_dep", Text: "dep-done"}, nil
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_other", Text: "ok"}, nil
+		},
+	}
+	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+		tmp := cfg.ProjectRoot
+		cfg.Bots = []config.BotConfig{
+			{ID: "forge", Name: "Forge", Workspace: filepath.Join(tmp, "workspaces", "forge"), Harness: th.Kind()},
+		}
+	})
+
+	// Spawn 2 running tasks + 8 queued tasks waiting on prerequisites (matches real-world 2 running + 8 queued regression).
+	var runIDs []string
+	for i := 0; i < 2; i++ {
+		tk, err := h.SpawnTask(ctx, TaskSpawnRequest{
+			BotID:    "forge",
+			Title:    fmt.Sprintf("Running %d", i+1),
+			Prompt:   fmt.Sprintf("run-hold-%d", i+1),
+			Delivery: state.TaskDeliverySilent,
+		})
+		tbMust(t, err)
+		runIDs = append(runIDs, tk.ID)
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-runStarted:
+		case <-time.After(15 * time.Second):
+			t.Fatal("timed out waiting for running tasks to start")
+		}
+	}
+
+	var depIDs []string
+	for i := 0; i < 8; i++ {
+		tk, err := h.SpawnTask(ctx, TaskSpawnRequest{
+			BotID:     "forge",
+			Title:     fmt.Sprintf("Queued %d", i+1),
+			Prompt:    fmt.Sprintf("dep-hold-%d", i+1),
+			DependsOn: []string{runIDs[0]},
+			Delivery:  state.TaskDeliverySilent,
+		})
+		tbMust(t, err)
+		depIDs = append(depIDs, tk.ID)
+	}
+
+	// Wait until all 8 dependent tasks are persisted in queued/waiting_deps state while 2 remain running.
+	waitCondition(t, 10*time.Second, "2 running + 8 queued waiting_deps tasks in ListTasks", func() bool {
+		list, err := h.ListTasks("forge", state.TaskListFilter{Limit: 50})
+		if err != nil || len(list) != 10 {
+			return false
+		}
+		var nRunning, nQueued int
+		for _, tk := range list {
+			switch tk.Status {
+			case state.TaskStatusRunning:
+				nRunning++
+			case state.TaskStatusQueued:
+				if tk.CurrentAction == "waiting_deps" {
+					nQueued++
+				}
+			}
+		}
+		return nRunning == 2 && nQueued == 8
+	})
+
+	assertForgeActiveCount := func(want int, phase string) {
+		t.Helper()
+		one, err := h.Status("forge")
+		tbFailIf(t, err != nil || len(one) != 1 || one[0].ActiveTaskCount != want, "%s: Status(forge).ActiveTaskCount=%+v err=%v want=%d", phase, one, err, want)
+		all, err := h.Status("")
+		tbMust(t, err)
+		for _, item := range all {
+			if item.ID == "forge" {
+				tbFailIf(t, item.ActiveTaskCount != want, "%s: Status(\"\")[forge].ActiveTaskCount=%d want=%d", phase, item.ActiveTaskCount, want)
+			}
+		}
+		counts := h.activeTaskCountsByBot()
+		tbFailIf(t, counts["forge"] != want, "%s: activeTaskCountsByBot()[forge]=%d want=%d", phase, counts["forge"], want)
+	}
+
+	// Core invariant: 2 running + 8 queued (waiting_deps) MUST report ActiveTaskCount == 2 (never 10).
+	assertForgeActiveCount(2, "2 running + 8 queued waiting_deps")
+
+	// Release prerequisites -> 8 dependent tasks transition to running.
+	close(runRelease)
+	for _, id := range runIDs {
+		tbMust(t, tbDrop1(h.WaitTask(ctx, id)))
+	}
+	for i := 0; i < 8; i++ {
+		select {
+		case <-runStarted:
+		case <-time.After(15 * time.Second):
+			t.Fatalf("timed out waiting for dependent task %d/8 to start", i+1)
+		}
+	}
+	assertForgeActiveCount(8, "all 8 dependent tasks now running")
+
+	close(depRelease)
+	for _, id := range depIDs {
+		tbMust(t, tbDrop1(h.WaitTask(ctx, id)))
+	}
+	assertForgeActiveCount(0, "all tasks finished")
+}

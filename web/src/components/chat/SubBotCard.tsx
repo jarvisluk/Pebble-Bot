@@ -11,6 +11,7 @@ import {
   findTaskTakeover,
   formatTaskCurrentAction,
   formatTaskProgressAgo,
+  isMemberWaitingOnDeps,
   isRippleActive,
   isRippleIdle,
   isSubBotBlocked,
@@ -118,7 +119,7 @@ const SubBotCardInner: React.FC<SubBotCardProps> = ({
     const blockedMembers: BotTask[] = [];
     for (let i = 0; i < effectiveMembers.length; i += 1) {
       const mem = effectiveMembers[i];
-      if (isSubBotBlocked(mem.status)) blockedMembers.push(mem);
+      if (isSubBotBlocked(mem.status, mem.stalledAt)) blockedMembers.push(mem);
       else if (isSubBotRunning(mem.status)) runningMembers.push(mem);
     }
 
@@ -221,8 +222,8 @@ const SubBotCardInner: React.FC<SubBotCardProps> = ({
                   key={m.id}
                   id={subBotAvatarSeed(m)}
                   bots={bots}
-                  busy={isSubBotRunning(m.status)}
-                  mood={isSubBotBlocked(m.status) ? 'wait' : isSubBotRunning(m.status) ? pebbleMoodFor(taskToolMap[m.id], '', false) : ''}
+                  busy={isSubBotRunning(m.status) && !isTaskStalled(m)}
+                  mood={isSubBotBlocked(m.status, m.stalledAt) ? 'wait' : isSubBotRunning(m.status) ? pebbleMoodFor(taskToolMap[m.id], '', false) : ''}
                   subBot
                   parentBotId={botId}
                   className="sub-card-av"
@@ -308,7 +309,7 @@ const SubBotCardInner: React.FC<SubBotCardProps> = ({
 
   const metaParts: string[] = [];
   if (status === 'queued') {
-    if (task?.dependsOn && task.dependsOn.length > 0) metaParts.push(t('taskActionWaitingDeps'));
+    if (isMemberWaitingOnDeps(task) || (task?.dependsOn && task.dependsOn.length > 0)) metaParts.push(t('taskActionWaitingDeps'));
     if (task?.harness) metaParts.push(task.harness);
   } else if (status === 'running') {
     if (curAction) metaParts.push(curAction);

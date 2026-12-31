@@ -2414,4 +2414,51 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         XCTAssertFalse(hub.expandedBubbleIds.contains(keyD2), "temporary live-prose key must be removed on handoff clear")
         XCTAssertTrue(hub.expandedBubbleIds.contains("a_d"), "delayed handoff refresh must carry over expanded state to durable assistant id")
     }
+
+    func testHubComposerGhostPredictionLayoutExpandsAndAlignsWithTypedText() {
+        let container = HubComposerTextContainer()
+        XCTAssertEqual(container.textView.textContainerInset.width, HubComposerTextMetrics.textLeadingInset)
+        XCTAssertEqual(container.textView.textContainerInset.height, HubComposerTextMetrics.textTopInset)
+        XCTAssertEqual(HubComposerTextMetrics.textTopInset, 12)
+        XCTAssertEqual(HubComposerTextMetrics.textBottomInset, 12)
+        XCTAssertEqual(HubComposerTextMetrics.ghostMaxLines, 4)
+
+        // Button vertical centering math aligns cleanly with first-line center for both pointer (28pt) and touch (44pt).
+        let macTop = HubComposerTextMetrics.ghostButtonsTopInset(lineHeight: 16, minHitTarget: 28)
+        XCTAssertEqual(macTop, 6, "macOS 28pt ghost buttons must center on first line (12 + 8 - 14 = 6)")
+        let iosTop = HubComposerTextMetrics.ghostButtonsTopInset(lineHeight: 20.3, minHitTarget: 44)
+        XCTAssertEqual(iosTop, 0, "iOS 44pt ghost buttons must sit at top=0 (12 + 10.15 - 22 ≈ 0)")
+
+        func measureComposerHeight(ghost: String, width: CGFloat = 320) -> CGFloat {
+            let view = HubComposerTextView(
+                text: .constant(""),
+                placeholder: "Message Bot...",
+                pendingCursorOffset: .constant(nil),
+                ghostPrediction: ghost,
+                ghostAcceptLabel: "Accept",
+                ghostDismissLabel: "Dismiss",
+                onAcceptGhostPrediction: ghost.isEmpty ? nil : {},
+                onDismissGhostPrediction: ghost.isEmpty ? nil : {}
+            )
+            .frame(width: width, alignment: .leading)
+            .environment(\.palette, Palette.dark)
+            let host = NSHostingView(rootView: view)
+            host.frame = NSRect(x: 0, y: 0, width: width, height: 600)
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.height
+        }
+
+        let emptyH = measureComposerHeight(ghost: "")
+        let oneLineH = measureComposerHeight(ghost: "先部署 staging")
+        let twoLineH = measureComposerHeight(ghost: "第一行预测文案测试\n第二行预测文案测试")
+        let fourLineH = measureComposerHeight(ghost: "第一行预测文案测试\n第二行预测文案测试\n第三行预测文案测试\n第四行预测文案测试")
+        let eightLineH = measureComposerHeight(ghost: (1...8).map { "第\($0)行很长的预测建议文案" }.joined(separator: "\n"))
+
+        XCTAssertGreaterThanOrEqual(emptyH, composerControlHeight)
+        XCTAssertLessThanOrEqual(oneLineH, 48, "1-line ghost must hug single-line height instead of stretching (\(oneLineH))")
+        XCTAssertGreaterThan(twoLineH, oneLineH + 10, "2-line ghost must grow above 1-line height (\(oneLineH) -> \(twoLineH))")
+        XCTAssertGreaterThan(fourLineH, twoLineH + 20, "4-line ghost must expand smoothly beyond 2-line hard cap (\(twoLineH) -> \(fourLineH))")
+        XCTAssertLessThanOrEqual(eightLineH, hubComposerMaxInputHeight + 0.5, "very long ghost must clamp cleanly within maxHeight (\(eightLineH))")
+        XCTAssertLessThanOrEqual(abs(eightLineH - fourLineH), 2.0, "8-line ghost must clamp at 4 lines matching 4-line height (\(fourLineH) vs \(eightLineH))")
+    }
 }

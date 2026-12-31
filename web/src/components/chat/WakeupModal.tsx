@@ -111,7 +111,7 @@ export const WakeupModal: React.FC<WakeupModalProps> = ({
           label: subBotLabel(tk),
           botId: tk.botId,
           meta: parentName || undefined,
-          busy: tk.status === 'running' || tk.status === 'queued',
+          busy: tk.status === 'running',
         });
       }
     }
