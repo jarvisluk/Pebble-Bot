@@ -293,16 +293,23 @@ extension HubStore {
                     last[botId] = msg
                     scheduleBotSnapshotPersist()
                 }
-                if msg.role != "user" {
-                    unread[botId, default: 0] += 1
-                    var st = botReadStates[botId] ?? BotReadStateSnapshot()
-                    if st.unreadCount == 0 && (st.firstUnreadMsgId ?? "").isEmpty && !msg.id.isEmpty {
-                        st.firstUnreadMsgId = msg.id
+                let coveredByRead = serverSupportsReadSync && ChatUnreadLogic.isMessageCoveredByReadCursor(msg, readState: botReadStates[botId])
+                if msg.role != "user" && !coveredByRead {
+                    if serverSupportsReadSync {
+                        if ChatUnreadLogic.isCountableUnreadRole(msg.role) {
+                            var st = botReadStates[botId] ?? BotReadStateSnapshot()
+                            if st.unreadCount == 0 && (st.firstUnreadMsgId ?? "").isEmpty && !msg.id.isEmpty {
+                                st.firstUnreadMsgId = msg.id
+                            }
+                            st.unreadCount = min(100, st.unreadCount + 1)
+                            botReadStates[botId] = st
+                            unread[botId] = st.effectiveUnreadBadgeCount
+                        }
+                    } else {
+                        unread[botId, default: 0] += 1
                     }
-                    st.unreadCount += 1
-                    botReadStates[botId] = st
                 }
-                if msg.role == "assistant" {
+                if msg.role == "assistant" && !coveredByRead {
                     let botIdx = botIndex(for: botId) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = botObj?.displayName ?? botId; let preview = plainPreview(msg.body); let notifBody = preview.isEmpty ? L.t("newMessage") : preview
                     PushManager.shared.postLocalNotification(id: "msg-\(msg.id)", botId: botId, title: botName, body: notifBody, deepLink: "pebble://bot/\(enc(botId))", botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "bot_message", badgeCount: totalBadgeCount)
                 }
@@ -402,15 +409,16 @@ extension HubStore {
             if !existingLastIsNewer {
                 last[botId] = msg; if !isSyntheticLocalMessage(msg) { scheduleBotSnapshotPersist() }
             }
-            if msg.role != "user" {
+            let coveredByRead = serverSupportsReadSync && ChatUnreadLogic.isMessageCoveredByReadCursor(msg, readState: botReadStates[botId])
+            if msg.role != "user" && !coveredByRead {
                 let activelyReadingBottom = isAppActive
                     && effectiveVisibleActiveChatId == botId
                     && (isChatAtBottom[botId] ?? true)
                     && !messageWindow(for: botId).isDetachedHistoryWindow
                 if activelyReadingBottom {
-                    if serverSupportsReadSync {
+                    if serverSupportsReadSync && ChatUnreadLogic.isCountableUnreadRole(msg.role) {
                         var st = botReadStates[botId] ?? BotReadStateSnapshot()
-                        st.unreadCount += 1
+                        st.unreadCount = min(100, st.unreadCount + 1)
                         if (st.firstUnreadMsgId ?? "").isEmpty && !msg.id.isEmpty {
                             st.firstUnreadMsgId = msg.id
                         }
@@ -418,18 +426,22 @@ extension HubStore {
                         scheduleMarkBotRead(botId)
                     }
                 } else {
-                    unread[botId, default: 0] += 1
                     if serverSupportsReadSync {
-                        var st = botReadStates[botId] ?? BotReadStateSnapshot()
-                        if st.unreadCount == 0 && (st.firstUnreadMsgId ?? "").isEmpty && !msg.id.isEmpty {
-                            st.firstUnreadMsgId = msg.id
+                        if ChatUnreadLogic.isCountableUnreadRole(msg.role) {
+                            var st = botReadStates[botId] ?? BotReadStateSnapshot()
+                            if st.unreadCount == 0 && (st.firstUnreadMsgId ?? "").isEmpty && !msg.id.isEmpty {
+                                st.firstUnreadMsgId = msg.id
+                            }
+                            st.unreadCount = min(100, st.unreadCount + 1)
+                            botReadStates[botId] = st
+                            unread[botId] = st.effectiveUnreadBadgeCount
                         }
-                        st.unreadCount += 1
-                        botReadStates[botId] = st
+                    } else {
+                        unread[botId, default: 0] += 1
                     }
                 }
             }
-            if msg.role == "assistant" {
+            if msg.role == "assistant" && !coveredByRead {
                 let botIdx = botIndex(for: botId) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = botObj?.displayName ?? botId; let preview = plainPreview(msg.body); let notifBody = preview.isEmpty ? L.t("newMessage") : preview
                 PushManager.shared.postLocalNotification(id: "msg-\(msg.id)", botId: botId, title: botName, body: notifBody, deepLink: "pebble://bot/\(enc(botId))", botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "bot_message", badgeCount: totalBadgeCount)
             }

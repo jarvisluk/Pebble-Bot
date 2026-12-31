@@ -43,6 +43,61 @@ export function isUnreadCountingRole(role?: string): boolean {
   return Boolean(role && UNREAD_COUNTING_ROLES.has(role));
 }
 
+const ISO_UTC_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?Z$/i;
+
+export function normalizeComparableUTC(raw?: string | null): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  const m = ISO_UTC_RE.exec(s);
+  if (m) {
+    const frac = (m[2] || '').padEnd(9, '0').slice(0, 9);
+    return `${m[1]}.${frac}Z`;
+  }
+  const ms = Date.parse(s);
+  if (Number.isFinite(ms)) {
+    const iso = new Date(ms).toISOString();
+    const im = ISO_UTC_RE.exec(iso);
+    if (im) {
+      const frac = (im[2] || '').padEnd(9, '0').slice(0, 9);
+      return `${im[1]}.${frac}Z`;
+    }
+    return iso;
+  }
+  return s;
+}
+
+export function isMessageCoveredByReadCursor(
+  msg: Pick<ChatMessage, 'id' | 'createdAt'> | null | undefined,
+  readState?: Pick<BotReadCursorState, 'lastReadAt' | 'lastReadMsgId'> | null,
+): boolean {
+  if (!msg || !readState) return false;
+  const msgId = (msg.id || '').trim();
+  const lastReadMsgId = (readState.lastReadMsgId || '').trim();
+  if (msgId && lastReadMsgId && msgId === lastReadMsgId) return true;
+  const lastReadAt = normalizeComparableUTC(readState.lastReadAt);
+  const msgAt = normalizeComparableUTC(msg.createdAt);
+  if (!lastReadAt || !msgAt) return false;
+  if (msgAt < lastReadAt) return true;
+  if (msgAt === lastReadAt) {
+    return lastReadMsgId === '' || msgId <= lastReadMsgId;
+  }
+  return false;
+}
+
+export function applyIncomingMessageToReadState(
+  existing: BotReadCursorState | undefined,
+  msg: Pick<ChatMessage, 'id' | 'role' | 'createdAt'>,
+): BotReadCursorState {
+  const cur = existing ?? EMPTY_BOT_READ_STATE;
+  if (!isUnreadCountingRole(msg.role)) return cur;
+  if (isMessageCoveredByReadCursor(msg, cur)) return cur;
+  return {
+    ...cur,
+    unreadCount: Math.min(100, cur.unreadCount + 1),
+    firstUnreadMsgId: cur.firstUnreadMsgId || msg.id || '',
+  };
+}
+
 export function readStateFromBotStatus(bot: Pick<BotStatus, 'unreadCount' | 'lastReadAt' | 'lastReadMsgId' | 'firstUnreadMsgId' | 'manualUnread'>): BotReadCursorState {
   const unreadCount = typeof bot.unreadCount === 'number' && Number.isFinite(bot.unreadCount) && bot.unreadCount > 0
     ? Math.floor(bot.unreadCount)

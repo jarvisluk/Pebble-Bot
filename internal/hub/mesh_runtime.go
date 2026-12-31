@@ -846,17 +846,16 @@ func (h *Hub) StartMesh() error {
 					h.ReconcileMeshEmbeddingPolicy()
 				}
 				if needPush {
-					h.SyncMeshPushDevices(context.Background())
+					h.SyncMeshPushDevicesFromStats(context.Background(), stats)
 				}
 				if hasMeshQuotaAlertStateEvents(stats) {
-					h.SyncMeshQuotaAlertState(context.Background())
+					h.SyncMeshQuotaAlertStateFromStats(context.Background(), stats)
 				}
 				if hasMeshBotReadStateEvents(stats) {
-					h.SyncMeshBotReadState(context.Background())
+					h.SyncMeshBotReadStateFromStats(context.Background(), stats)
 				}
 				if needTrash {
-					h.invalidateMeshBotTrashCache()
-					h.SyncMeshBotTrash(context.Background())
+					h.SyncMeshBotTrashFromStats(context.Background(), stats)
 				}
 				h.notifyMeshEventSync(peer, stats)
 			}

@@ -253,6 +253,211 @@ func (s *Store) GetBotReadState(botID string) (BotReadState, bool, error) {
 	return normalizeBotReadState(st), true, nil
 }
 
+func getBotReadStateTx(tx *sql.Tx, botID string) (BotReadState, bool, error) {
+	var st BotReadState
+	var manualInt int
+	err := tx.QueryRow(`
+		SELECT bot_id, last_read_at, last_read_msg_id, manual_unread, manual_unread_at, updated_at, origin_host
+		FROM bot_read_state
+		WHERE bot_id = ?
+		LIMIT 1
+	`, botID).Scan(&st.BotID, &st.LastReadAt, &st.LastReadMsgID, &manualInt, &st.ManualUnreadAt, &st.UpdatedAt, &st.OriginHost)
+	if errors.Is(err, sql.ErrNoRows) {
+		return BotReadState{}, false, nil
+	}
+	if err != nil {
+		return BotReadState{}, false, err
+	}
+	st.ManualUnread = manualInt != 0
+	return normalizeBotReadState(st), true, nil
+}
+
+func upsertBotReadStateTx(tx *sql.Tx, st BotReadState) error {
+	manualInt := 0
+	if st.ManualUnread {
+		manualInt = 1
+	}
+	_, err := tx.Exec(`
+		INSERT INTO bot_read_state(
+			bot_id, last_read_at, last_read_msg_id,
+			manual_unread, manual_unread_at, updated_at, origin_host
+		) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(bot_id) DO UPDATE SET
+			last_read_at     = excluded.last_read_at,
+			last_read_msg_id = excluded.last_read_msg_id,
+			manual_unread    = excluded.manual_unread,
+			manual_unread_at = excluded.manual_unread_at,
+			updated_at       = excluded.updated_at,
+			origin_host      = excluded.origin_host
+	`, st.BotID, st.LastReadAt, st.LastReadMsgID, manualInt, st.ManualUnreadAt, st.UpdatedAt, st.OriginHost)
+	return err
+}
+
+func FormatBotReadStateCursor(ts, botID string) string {
+	norm := NormalizeTimestampUTC(ts)
+	id := strings.TrimSpace(botID)
+	if norm == "" && id == "" {
+		return ""
+	}
+	return norm + "|" + id
+}
+
+func ParseBotReadStateCursor(cursor string) (ts, botID string, hasKey bool) {
+	c := strings.TrimSpace(cursor)
+	if c == "" {
+		return "", "", false
+	}
+	if tsPart, idPart, ok := strings.Cut(c, "|"); ok {
+		return NormalizeTimestampUTC(tsPart), strings.TrimSpace(idPart), true
+	}
+	return NormalizeTimestampUTC(c), "", false
+}
+
+func CompareBotReadStateCursor(a, b string) int {
+	tsA, idA, _ := ParseBotReadStateCursor(a)
+	tsB, idB, _ := ParseBotReadStateCursor(b)
+	if tsA != tsB {
+		if tsA < tsB {
+			return -1
+		}
+		return 1
+	}
+	if idA != idB {
+		if idA < idB {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+// ExportBotReadStatesSinceExcludingOrigin exports bot_read_state rows modified
+// after afterCursor, skipping rows originated by excludeOriginHost while still
+// advancing the returned cursor to prevent re-scanning unchanged rows.
+func (s *Store) ExportBotReadStatesSinceExcludingOrigin(afterCursor string, limit int, excludeOriginHost string) ([]BotReadState, string, error) {
+	if s == nil || s.reader() == nil {
+		return nil, afterCursor, nil
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	afterTS, afterBotID, hasKey := ParseBotReadStateCursor(afterCursor)
+	excludeOrigin := strings.TrimSpace(excludeOriginHost)
+
+	tx, err := s.reader().Begin()
+	if err != nil {
+		return nil, afterCursor, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var maxTS, maxBotID string
+	if err := tx.QueryRow(`
+		SELECT MAX(updated_at, manual_unread_at, last_read_at) AS eff_ts, bot_id
+		FROM bot_read_state
+		WHERE bot_id != ''
+		ORDER BY eff_ts DESC, bot_id DESC
+		LIMIT 1
+	`).Scan(&maxTS, &maxBotID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, afterCursor, nil
+		}
+		return nil, afterCursor, err
+	}
+	maxTS = NormalizeTimestampUTC(maxTS)
+	maxCursor := FormatBotReadStateCursor(maxTS, maxBotID)
+	if afterCursor != "" && CompareBotReadStateCursor(maxCursor, afterCursor) <= 0 {
+		return nil, afterCursor, nil
+	}
+
+	conds := []string{`bot_id != ''`}
+	var args []any
+	if afterCursor != "" {
+		if hasKey {
+			conds = append(conds, `(MAX(updated_at, manual_unread_at, last_read_at), bot_id) > (?, ?)`)
+			args = append(args, afterTS, afterBotID)
+		} else {
+			conds = append(conds, `MAX(updated_at, manual_unread_at, last_read_at) > ?`)
+			args = append(args, afterTS)
+		}
+	}
+	conds = append(conds, `(MAX(updated_at, manual_unread_at, last_read_at), bot_id) <= (?, ?)`)
+	args = append(args, maxTS, maxBotID)
+	if excludeOrigin != "" {
+		conds = append(conds, `LOWER(TRIM(origin_host)) != LOWER(?)`)
+		args = append(args, excludeOrigin)
+	}
+	args = append(args, limit)
+
+	rows, err := tx.Query(`
+		SELECT bot_id, last_read_at, last_read_msg_id, manual_unread, manual_unread_at, updated_at, origin_host,
+		       MAX(updated_at, manual_unread_at, last_read_at) AS eff_ts
+		FROM bot_read_state
+		WHERE `+strings.Join(conds, " AND ")+`
+		ORDER BY eff_ts ASC, bot_id ASC
+		LIMIT ?
+	`, args...)
+	if err != nil {
+		return nil, afterCursor, err
+	}
+	defer rows.Close()
+
+	var (
+		out      []BotReadState
+		lastTS   string
+		lastBot  string
+	)
+	for rows.Next() {
+		var st BotReadState
+		var manualInt int
+		var effTS string
+		if err := rows.Scan(&st.BotID, &st.LastReadAt, &st.LastReadMsgID, &manualInt, &st.ManualUnreadAt, &st.UpdatedAt, &st.OriginHost, &effTS); err != nil {
+			return nil, afterCursor, err
+		}
+		st.ManualUnread = manualInt != 0
+		st = normalizeBotReadState(st)
+		out = append(out, st)
+		lastTS = NormalizeTimestampUTC(effTS)
+		lastBot = st.BotID
+	}
+	if err := rows.Err(); err != nil {
+		return nil, afterCursor, err
+	}
+	if len(out) < limit {
+		return out, maxCursor, nil
+	}
+	return out, FormatBotReadStateCursor(lastTS, lastBot), nil
+}
+
+func (s *Store) importBotReadStatesTx(tx *sql.Tx, states []BotReadState) ([]string, error) {
+	if len(states) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(states))
+	var changedBots []string
+	for _, in := range states {
+		in.BotID = strings.TrimSpace(in.BotID)
+		if in.BotID == "" {
+			continue
+		}
+		cur, hasCur, err := getBotReadStateTx(tx, in.BotID)
+		if err != nil {
+			return nil, err
+		}
+		merged, changed := mergeBotReadStateValues(cur, hasCur, in)
+		if !changed {
+			continue
+		}
+		if err := upsertBotReadStateTx(tx, merged); err != nil {
+			return nil, err
+		}
+		if _, dup := seen[in.BotID]; !dup {
+			seen[in.BotID] = struct{}{}
+			changedBots = append(changedBots, in.BotID)
+		}
+	}
+	return changedBots, nil
+}
+
 func (s *Store) upsertBotReadStateLocked(st BotReadState) error {
 	manualInt := 0
 	if st.ManualUnread {

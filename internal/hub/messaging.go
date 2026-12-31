@@ -481,6 +481,26 @@ func (h *Hub) currentMessageTurnContext(botID string) (string, int) {
 	}
 	return sessID, turn
 }
+func isHumanAuthoredUserMessage(msg state.ChatMessage) bool {
+	if msg.Role != "user" || strings.TrimSpace(msg.BotID) == "" || strings.TrimSpace(msg.ID) == "" {
+		return false
+	}
+	src := strings.ToLower(strings.TrimSpace(msg.From))
+	if src == "webhook" ||
+		src == "auto_compact" || src == "pebble_compact" ||
+		src == "routine" || strings.HasPrefix(src, "routine:") ||
+		src == "schedule" || strings.HasPrefix(src, "schedule:") ||
+		src == "task" || strings.HasPrefix(src, "task:") ||
+		src == "ripple" || strings.HasPrefix(src, "ripple:") ||
+		src == "system" || strings.HasPrefix(src, "system:") ||
+		strings.HasPrefix(src, "bot:") || strings.HasPrefix(src, "bot_reply:") ||
+		src == "card" || strings.HasPrefix(src, "card:") ||
+		src == "terminal" || strings.HasPrefix(src, "terminal:") {
+		return false
+	}
+	return true
+}
+
 func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
 	return h.appendMessageWithPushAlert(msg, false)
 }
@@ -513,8 +533,12 @@ func (h *Hub) appendMessageWithPushAlert(msg state.ChatMessage, forcePushAlert b
 			mode = pushModeForceAlert
 		}
 		h.broadcastInternalWithMode(Event{Type: "message", BotID: saved.BotID, Payload: saved}, mode)
-		if strings.EqualFold(strings.TrimSpace(saved.OriginHost), strings.TrimSpace(h.HostID())) {
+		isLocalOrigin := strings.EqualFold(strings.TrimSpace(saved.OriginHost), strings.TrimSpace(h.HostID()))
+		if isLocalOrigin {
 			h.notifyLocalSyncChange("messages", saved.ID)
+			if isHumanAuthoredUserMessage(saved) {
+				_, _ = h.MarkBotRead(saved.BotID, saved.ID, saved.CreatedAt, false)
+			}
 		}
 	}
 	return saved

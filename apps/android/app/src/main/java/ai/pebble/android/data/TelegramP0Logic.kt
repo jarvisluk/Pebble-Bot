@@ -272,6 +272,57 @@ internal fun applyBotReadPayloadToStatus(bot: BotStatus, payload: BotReadPayload
 internal fun isVisibleUnreadRole(role: String): Boolean =
     role == "assistant" || role == "stage" || role == "card" || role == "bot_in" || role == "bot_out"
 
+private val ISO_UTC_REGEX = Regex("""^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?[Zz]$""")
+
+internal fun normalizeComparableUtcTimestamp(raw: String?): String {
+    val s = raw.orEmpty().trim()
+    if (s.isEmpty()) return ""
+    val m = ISO_UTC_REGEX.matchEntire(s)
+    if (m != null) {
+        val base = m.groupValues[1]
+        val rawFrac = m.groupValues[2]
+        val frac9 = if (rawFrac.length >= 9) rawFrac.substring(0, 9) else rawFrac.padEnd(9, '0')
+        return "$base.${frac9}Z"
+    }
+    val inst = parseIsoInstant(s)
+    if (inst != null) {
+        val base = inst.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString().removeSuffix("Z")
+        val nanos = inst.nano.toString().padStart(9, '0')
+        return "$base.${nanos}Z"
+    }
+    return s
+}
+
+internal fun isMessageCoveredByReadCursor(
+    msg: ChatMessage,
+    readState: BotUnreadState?,
+): Boolean {
+    if (readState == null) return false
+    val msgId = msg.id.trim()
+    val lastReadMsgId = readState.lastReadMsgId.trim()
+    if (msgId.isNotEmpty() && lastReadMsgId.isNotEmpty() && msgId == lastReadMsgId) return true
+    val lastReadAt = normalizeComparableUtcTimestamp(readState.lastReadAt)
+    val msgAt = normalizeComparableUtcTimestamp(msg.createdAt)
+    if (lastReadAt.isEmpty() || msgAt.isEmpty()) return false
+    if (msgAt < lastReadAt) return true
+    if (msgAt == lastReadAt) {
+        return lastReadMsgId.isEmpty() || msgId <= lastReadMsgId
+    }
+    return false
+}
+
+internal fun applyIncomingMessageToReadState(
+    current: BotUnreadState?,
+    msg: ChatMessage,
+): BotUnreadState {
+    val cur = current ?: BotUnreadState()
+    if (isSyntheticLocalMessage(msg) || !isVisibleUnreadRole(msg.role)) return cur
+    if (isMessageCoveredByReadCursor(msg, cur)) return cur
+    val nextUnread = (cur.unreadCount + 1).coerceAtMost(100)
+    val firstId = cur.firstUnreadMsgId.ifEmpty { msg.id }
+    return cur.copy(unreadCount = nextUnread, firstUnreadMsgId = firstId)
+}
+
 internal fun resolveFirstUnreadMessageId(
     unreadState: BotUnreadState?,
     messages: List<ChatMessage>,

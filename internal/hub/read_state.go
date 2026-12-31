@@ -6,9 +6,59 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 	"time"
 )
+
+func predecessorHLC(h eventlog.HLC) eventlog.HLC {
+	if h.IsZero() {
+		return eventlog.HLC{}
+	}
+	if h.Logical > 0 {
+		return eventlog.HLC{PhysicalMs: h.PhysicalMs, Logical: h.Logical - 1}
+	}
+	if h.PhysicalMs > 0 {
+		return eventlog.HLC{PhysicalMs: h.PhysicalMs - 1, Logical: math.MaxUint32}
+	}
+	return eventlog.HLC{}
+}
+
+func meshStreamQueryCursor(cur eventlog.HLC, warm bool, stats eventlog.ReconcileStats) eventlog.HLC {
+	if !warm || cur.IsZero() {
+		return eventlog.HLC{}
+	}
+	if stats.Received <= 0 {
+		return cur
+	}
+	if stats.MinReceivedHLC.IsZero() {
+		return eventlog.HLC{}
+	}
+	pred := predecessorHLC(stats.MinReceivedHLC)
+	if pred.IsZero() {
+		return eventlog.HLC{}
+	}
+	if pred.Compare(cur) < 0 {
+		return pred
+	}
+	return cur
+}
+
+func extractStreamEventsSorted(events []eventlog.Event, streamID string) []eventlog.Event {
+	var out []eventlog.Event
+	for i := range events {
+		if events[i].StreamID == streamID {
+			out = append(out, events[i])
+		}
+	}
+	if len(out) > 1 {
+		slices.SortFunc(out, func(a, b eventlog.Event) int {
+			return a.HLC.Compare(b.HLC)
+		})
+	}
+	return out
+}
 
 const (
 	meshBotReadStateStreamID    = "mesh:bot_read_state"
@@ -76,13 +126,27 @@ func (h *Hub) publishMeshBotReadState(st state.BotReadState) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if _, err := evLog.AppendLocal(ctx, meshBotReadStateStreamID, meshBotReadStateUpdatedKind, raw); err == nil {
-		h.notifyLocalSyncChange("eventlog", "")
+	_, _ = evLog.AppendLocal(ctx, meshBotReadStateStreamID, meshBotReadStateUpdatedKind, raw)
+}
+
+// BroadcastBotReadState computes and emits the latest authoritative bot_read SSE
+// payload for botID to local subscribers.
+func (h *Hub) BroadcastBotReadState(botID string) {
+	if h == nil || h.store == nil {
+		return
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" || !h.hasBot(botID) {
+		return
+	}
+	if sum, err := h.store.GetBotUnreadSummary(botID); err == nil {
+		h.BroadcastLocalSSE("bot_read", botID, unreadSummaryToPayload(sum))
 	}
 }
 
 // MarkBotRead updates the bot's read cursor (or manual unread flag), persists it
-// in SQLite, replicates via Mesh EventLog, and broadcasts a local SSE bot_read event.
+// in SQLite, replicates via Mesh EventLog (and HTTP Syncer fallback), and
+// broadcasts a local SSE bot_read event.
 func (h *Hub) MarkBotRead(botID, lastReadMsgID, lastReadAt string, manualUnread bool) (BotReadPayload, error) {
 	if h == nil {
 		return BotReadPayload{}, ErrHubClosed
@@ -115,6 +179,7 @@ func (h *Hub) MarkBotRead(botID, lastReadMsgID, lastReadAt string, manualUnread 
 	payload := unreadSummaryToPayload(sum)
 	if changed {
 		h.publishMeshBotReadState(st)
+		h.notifyLocalSyncChange("read_state", botID)
 		h.BroadcastLocalSSE("bot_read", botID, payload)
 	}
 	return payload, nil
@@ -124,6 +189,15 @@ func (h *Hub) MarkBotRead(botID, lastReadMsgID, lastReadAt string, manualUnread 
 // applies monotonic max-merge / LWW rules locally, broadcasting local SSE bot_read
 // events whenever a bot's effective state changes.
 func (h *Hub) SyncMeshBotReadState(ctx context.Context) {
+	h.SyncMeshBotReadStateFromStats(ctx, eventlog.ReconcileStats{})
+}
+
+// SyncMeshBotReadStateFromStats replays replicated bot_read_state events using
+// stats.ReceivedEvents directly when available and complete (!stats.Partial),
+// bypassing monotonic HLC cursor skips on late/out-of-order peer events. On
+// cold start, partial syncs, or stats without ReceivedEvents, it falls back to
+// QueryStream from min(curCursor, predecessorHLC(stats.MinReceivedHLC)).
+func (h *Hub) SyncMeshBotReadStateFromStats(ctx context.Context, stats eventlog.ReconcileStats) {
 	if h == nil || h.store == nil {
 		return
 	}
@@ -134,14 +208,31 @@ func (h *Hub) SyncMeshBotReadState(ctx context.Context) {
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	h.meshBotReadSyncMu.Lock()
 	defer h.meshBotReadSyncMu.Unlock()
-	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	events, err := evLog.QueryStream(qCtx, meshBotReadStateStreamID, h.meshBotReadSyncCursor, 0)
-	if err != nil || len(events) == 0 {
+	if h.meshBotReadSyncLog != nil && h.meshBotReadSyncLog != evLog {
+		h.meshBotReadSyncCursor = eventlog.HLC{}
+		h.meshBotReadSyncInit = false
+	}
+	h.meshBotReadSyncLog = evLog
+	warm := h.meshBotReadSyncInit || !h.meshBotReadSyncCursor.IsZero()
+	isColdReplay := !warm
+	var events []eventlog.Event
+	if warm && len(stats.ReceivedEvents) > 0 && !stats.Partial {
+		events = extractStreamEventsSorted(stats.ReceivedEvents, meshBotReadStateStreamID)
+	} else {
+		qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		queryCursor := meshStreamQueryCursor(h.meshBotReadSyncCursor, warm, stats)
+		var err error
+		events, err = evLog.QueryStream(qCtx, meshBotReadStateStreamID, queryCursor, 0)
+		if err != nil {
+			return
+		}
+		h.meshBotReadSyncInit = true
+	}
+	if len(events) == 0 {
 		return
 	}
 	selfHost := h.selfCanonicalScheduleID()
-	isColdReplay := h.meshBotReadSyncCursor.IsZero()
 	maxHLC := h.meshBotReadSyncCursor
 	changedBots := make(map[string]struct{})
 	for _, ev := range events {
@@ -170,12 +261,7 @@ func (h *Hub) SyncMeshBotReadState(ctx context.Context) {
 		h.meshBotReadSyncCursor = maxHLC
 	}
 	for botID := range changedBots {
-		if !h.hasBot(botID) {
-			continue
-		}
-		if sum, err := h.store.GetBotUnreadSummary(botID); err == nil {
-			h.BroadcastLocalSSE("bot_read", botID, unreadSummaryToPayload(sum))
-		}
+		h.BroadcastBotReadState(botID)
 	}
 }
 

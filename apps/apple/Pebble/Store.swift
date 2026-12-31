@@ -192,6 +192,8 @@ final class HubStore {
     @ObservationIgnored var presenceLastSentAt: TimeInterval? = nil
     @ObservationIgnored var presenceHeartbeatTask: Task<Void, Never>? = nil
     @ObservationIgnored var markReadTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var markReadTaskGen: [String: UInt64] = [:]
+    @ObservationIgnored var markReadPendingRollbacks: [String: PendingMarkReadRollback] = [:]
     @ObservationIgnored var lastReportedReadMsgId: [String: String] = [:]
     @ObservationIgnored var isChatAtBottom: [String: Bool] = [:]
     @ObservationIgnored var isMainChatOccludedByStage: Bool = false

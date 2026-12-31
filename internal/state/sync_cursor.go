@@ -94,6 +94,8 @@ type SyncDelta struct {
 	NextSessionCursor   string             `json:"nextSessionCursor,omitempty"`
 	TurnTelemetry       []TurnTelemetryRow `json:"turnTelemetry,omitempty"`
 	NextTelemetryCursor string             `json:"nextTelemetryCursor,omitempty"`
+	BotReadStates       []BotReadState     `json:"botReadStates,omitempty"`
+	NextReadStateCursor string             `json:"nextReadStateCursor,omitempty"`
 }
 
 func (s *Store) GetMeta(key string) string {
@@ -1161,18 +1163,25 @@ type ImportSyncDeltaResult struct {
 	CacheWindowProfilesUpdated int
 	RoutineRunsInserted        int
 	RoutineAcksSynced          int
+	BotReadStatesSynced        int
+	BotReadStatesChangedBots   []string
 }
 
-// ImportSyncDelta applies sessions, messages, turn telemetry, routine runs, and
-// routine error acks from a SyncDelta inside a single atomic SQLite transaction,
-// skipping empty slices with zero SQL work and preserving exact per-table semantics.
+// ImportSyncDelta applies sessions, messages, turn telemetry, routine runs,
+// routine error acks, and bot read states from a SyncDelta inside a single
+// atomic SQLite transaction, skipping empty slices with zero SQL work and
+// preserving exact per-table semantics.
 func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) {
 	var out ImportSyncDeltaResult
 	if s == nil || s.db == nil {
 		return out, nil
 	}
-	if len(delta.Sessions) == 0 && len(delta.Messages) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 {
+	if len(delta.Sessions) == 0 && len(delta.Messages) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.BotReadStates) == 0 {
 		return out, nil
+	}
+	if len(delta.BotReadStates) > 0 {
+		s.readStateWriteMu.Lock()
+		defer s.readStateWriteMu.Unlock()
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -1220,6 +1229,13 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 			return ImportSyncDeltaResult{}, err
 		}
 	}
+	if len(delta.BotReadStates) > 0 {
+		out.BotReadStatesChangedBots, err = s.importBotReadStatesTx(tx, delta.BotReadStates)
+		if err != nil {
+			return ImportSyncDeltaResult{}, err
+		}
+		out.BotReadStatesSynced = len(out.BotReadStatesChangedBots)
+	}
 	if err := tx.Commit(); err != nil {
 		return ImportSyncDeltaResult{}, err
 	}
@@ -1228,6 +1244,9 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 	}
 	for _, bid := range out.Messages.TouchedBots {
 		s.bumpBotMessageVersion(bid)
+	}
+	for _, bid := range out.BotReadStatesChangedBots {
+		s.invalidateReadStateCache(bid)
 	}
 	if out.RoutineRunsInserted > 0 || out.RoutineAcksSynced > 0 {
 		s.routineErrCache.bump()

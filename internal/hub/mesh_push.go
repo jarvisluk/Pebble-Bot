@@ -304,6 +304,10 @@ func classifyMeshEventSyncStreams(stats eventlog.ReconcileStats) (needSchedule, 
 }
 
 func (h *Hub) SyncMeshPushDevices(ctx context.Context) {
+	h.SyncMeshPushDevicesFromStats(ctx, eventlog.ReconcileStats{})
+}
+
+func (h *Hub) SyncMeshPushDevicesFromStats(ctx context.Context, stats eventlog.ReconcileStats) {
 	if h == nil || h.store == nil {
 		return
 	}
@@ -314,14 +318,31 @@ func (h *Hub) SyncMeshPushDevices(ctx context.Context) {
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	h.meshPushSyncMu.Lock()
 	defer h.meshPushSyncMu.Unlock()
-	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	events, err := evLog.QueryStream(qCtx, meshPushDevicesStreamID, h.meshPushSyncCursor, 0)
-	if err != nil || len(events) == 0 {
+	if h.meshPushSyncLog != nil && h.meshPushSyncLog != evLog {
+		h.meshPushSyncCursor = eventlog.HLC{}
+		h.meshPushSyncInit = false
+	}
+	h.meshPushSyncLog = evLog
+	warm := h.meshPushSyncInit || !h.meshPushSyncCursor.IsZero()
+	isColdReplay := !warm
+	var events []eventlog.Event
+	if warm && len(stats.ReceivedEvents) > 0 && !stats.Partial {
+		events = extractStreamEventsSorted(stats.ReceivedEvents, meshPushDevicesStreamID)
+	} else {
+		qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		queryCursor := meshStreamQueryCursor(h.meshPushSyncCursor, warm, stats)
+		var err error
+		events, err = evLog.QueryStream(qCtx, meshPushDevicesStreamID, queryCursor, 0)
+		if err != nil {
+			return
+		}
+		h.meshPushSyncInit = true
+	}
+	if len(events) == 0 {
 		return
 	}
 	selfHost := h.selfCanonicalScheduleID()
-	isColdReplay := h.meshPushSyncCursor.IsZero()
 	maxHLC := h.meshPushSyncCursor
 	for _, ev := range events {
 		if ev.HLC.Compare(maxHLC) > 0 {
@@ -404,6 +425,10 @@ func (h *Hub) publishMeshQuotaAlertState(st state.QuotaAlertState) {
 // so a newly elected schedule leader continues alert hysteresis and daily caps
 // without sending duplicate notifications.
 func (h *Hub) SyncMeshQuotaAlertState(ctx context.Context) {
+	h.SyncMeshQuotaAlertStateFromStats(ctx, eventlog.ReconcileStats{})
+}
+
+func (h *Hub) SyncMeshQuotaAlertStateFromStats(ctx context.Context, stats eventlog.ReconcileStats) {
 	if h == nil || h.store == nil {
 		return
 	}
@@ -414,10 +439,27 @@ func (h *Hub) SyncMeshQuotaAlertState(ctx context.Context) {
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	h.meshQuotaAlertSyncMu.Lock()
 	defer h.meshQuotaAlertSyncMu.Unlock()
-	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	events, err := evLog.QueryStream(qCtx, meshQuotaAlertStateStreamID, h.meshQuotaAlertSyncCursor, 0)
-	if err != nil || len(events) == 0 {
+	if h.meshQuotaAlertSyncLog != nil && h.meshQuotaAlertSyncLog != evLog {
+		h.meshQuotaAlertSyncCursor = eventlog.HLC{}
+		h.meshQuotaAlertSyncInit = false
+	}
+	h.meshQuotaAlertSyncLog = evLog
+	warm := h.meshQuotaAlertSyncInit || !h.meshQuotaAlertSyncCursor.IsZero()
+	var events []eventlog.Event
+	if warm && len(stats.ReceivedEvents) > 0 && !stats.Partial {
+		events = extractStreamEventsSorted(stats.ReceivedEvents, meshQuotaAlertStateStreamID)
+	} else {
+		qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		queryCursor := meshStreamQueryCursor(h.meshQuotaAlertSyncCursor, warm, stats)
+		var err error
+		events, err = evLog.QueryStream(qCtx, meshQuotaAlertStateStreamID, queryCursor, 0)
+		if err != nil {
+			return
+		}
+		h.meshQuotaAlertSyncInit = true
+	}
+	if len(events) == 0 {
 		return
 	}
 	selfHost := h.selfCanonicalScheduleID()
