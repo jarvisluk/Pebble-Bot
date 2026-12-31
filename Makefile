@@ -607,3 +607,13 @@ test-voice-ui-apple:
 
 test-voice-ui-android:
 	./scripts/android-gradle.sh :app:testDebugUnitTest --tests "ai.pebble.android.voice.*" :app:compileDebugAndroidTestKotlin
+
+.PHONY: stress-sync stress-sync-fast
+SYNC_STRESS_REPORT_DIR ?= build/sync-stress-report
+SYNC_STRESS_PROFILE ?= standard
+
+stress-sync-fast:
+	SYNC_STRESS_REPORT_DIR="$(SYNC_STRESS_REPORT_DIR)" go test $(GO_JOBS_FLAG) -short -race -count=1 -v $(GO_TAG_FLAGS) ./internal/stress/syncstress/...
+
+stress-sync:
+	SYNC_STRESS_PROFILE="$(SYNC_STRESS_PROFILE)" SYNC_STRESS_REPORT_DIR="$(SYNC_STRESS_REPORT_DIR)" go test $(GO_JOBS_FLAG) -race -count=1 -timeout=10m -v $(GO_TAG_FLAGS) ./internal/stress/syncstress/...

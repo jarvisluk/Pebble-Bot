@@ -46,6 +46,7 @@ type Ripple struct {
 	CreatedAt          string      `json:"createdAt"`
 	UpdatedAt          string      `json:"updatedAt"`
 	FinishedAt         string      `json:"finishedAt,omitempty"`
+	OriginHost         string      `json:"originHost,omitempty"`
 	PostCount          int         `json:"postCount,omitempty"`
 	ActiveCount        int         `json:"activeCount,omitempty"`
 	WaitingCount       int         `json:"waitingCount,omitempty"`
@@ -68,6 +69,8 @@ type RipplePost struct {
 	Attachments map[string]any `json:"attachments,omitempty"`
 	Hop         int            `json:"hop,omitempty"`
 	CreatedAt   string         `json:"createdAt"`
+	OriginHost  string         `json:"originHost,omitempty"`
+	PostUID     string         `json:"postUid,omitempty"`
 }
 type RippleListFilter struct {
 	Status string
@@ -83,13 +86,13 @@ type RipplePostFilter struct {
 const rippleSelectCols = `
   id, bot_id, title, goal, status, workdir, device_id, project_id, workspace_id,
   repo_root, target_branch, target_worktree_path, land_to_main, setup_cmd, coordinator_read_seq,
-  max_turns, total_turns, total_cost_usd, stall_timeout_sec, created_at, updated_at, finished_at
+  max_turns, total_turns, total_cost_usd, stall_timeout_sec, created_at, updated_at, finished_at, origin_host
 `
 
 func scanRippleRow(scanner rowScanner) (Ripple, error) {
 	var r Ripple
 	var landToMain int
-	if err := scanner.Scan(&r.ID, &r.BotID, &r.Title, &r.Goal, &r.Status, &r.Workdir, &r.DeviceID, &r.ProjectID, &r.WorkspaceID, &r.RepoRoot, &r.TargetBranch, &r.TargetWorktreePath, &landToMain, &r.SetupCmd, &r.CoordinatorReadSeq, &r.MaxTurns, &r.TotalTurns, &r.TotalCostUSD, &r.StallTimeoutSec, &r.CreatedAt, &r.UpdatedAt, &r.FinishedAt); err != nil {
+	if err := scanner.Scan(&r.ID, &r.BotID, &r.Title, &r.Goal, &r.Status, &r.Workdir, &r.DeviceID, &r.ProjectID, &r.WorkspaceID, &r.RepoRoot, &r.TargetBranch, &r.TargetWorktreePath, &landToMain, &r.SetupCmd, &r.CoordinatorReadSeq, &r.MaxTurns, &r.TotalTurns, &r.TotalCostUSD, &r.StallTimeoutSec, &r.CreatedAt, &r.UpdatedAt, &r.FinishedAt, &r.OriginHost); err != nil {
 		return Ripple{}, err
 	}
 	r.LandToMain = landToMain != 0
@@ -98,7 +101,7 @@ func scanRippleRow(scanner rowScanner) (Ripple, error) {
 func scanRipplePostRow(scanner rowScanner) (RipplePost, error) {
 	var p RipplePost
 	var mentionsJSON, attJSON string
-	if err := scanner.Scan(&p.Seq, &p.RippleID, &p.BotID, &p.AuthorKind, &p.AuthorID, &p.AuthorAlias, &mentionsJSON, &p.Kind, &p.Body, &attJSON, &p.Hop, &p.CreatedAt); err != nil {
+	if err := scanner.Scan(&p.Seq, &p.RippleID, &p.BotID, &p.AuthorKind, &p.AuthorID, &p.AuthorAlias, &mentionsJSON, &p.Kind, &p.Body, &attJSON, &p.Hop, &p.CreatedAt, &p.OriginHost, &p.PostUID); err != nil {
 		return RipplePost{}, err
 	}
 	if p.Mentions = decodeStringSliceJSON(mentionsJSON); attJSON != "" && attJSON != "{}" && attJSON != "null" {
@@ -119,18 +122,19 @@ func (s *Store) CreateRipple(r Ripple) (Ripple, error) {
 	zzIf(strings.TrimSpace(r.CreatedAt) == "", func() { r.CreatedAt = now })
 	zzIf(strings.TrimSpace(r.UpdatedAt) == "", func() { r.UpdatedAt = now })
 	r.TotalCostUSD = roundCost(r.TotalCostUSD)
+	r.OriginHost = strings.TrimSpace(r.OriginHost)
 	var err error
 	if st := s.getLazyStmt(lazyStmtCreateRipple); st != nil {
 		_, err = st.Exec(
-			r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, boolToInt(r.LandToMain), r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt,
+			r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, boolToInt(r.LandToMain), r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt, r.OriginHost,
 		)
 	} else {
 		_, err = s.db.Exec(
 			`
 		INSERT INTO ripples(`+rippleSelectCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
-			r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, boolToInt(r.LandToMain), r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt,
+			r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, boolToInt(r.LandToMain), r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt, r.OriginHost,
 		)
 	}
 	if err == nil {
@@ -400,23 +404,27 @@ func (s *Store) AppendRipplePost(p RipplePost) (RipplePost, error) {
 		}
 	}
 	rid := strings.TrimSpace(p.RippleID)
+	p.OriginHost = strings.TrimSpace(p.OriginHost)
+	if strings.TrimSpace(p.PostUID) == "" {
+		p.PostUID = formatTimedSeqID("rpost_", s.seq.Add(1))
+	}
 	var (
 		res sql.Result
 		err error
 	)
 	if st := s.getLazyStmt(lazyStmtInsertRipplePost); st != nil {
 		res, err = st.Exec(
-			rid, strings.TrimSpace(p.BotID), p.AuthorKind, strings.TrimSpace(p.AuthorID), strings.TrimSpace(p.AuthorAlias), encodeStringSliceJSON(p.Mentions), p.Kind, p.Body, attJSON, p.Hop, p.CreatedAt,
+			rid, strings.TrimSpace(p.BotID), p.AuthorKind, strings.TrimSpace(p.AuthorID), strings.TrimSpace(p.AuthorAlias), encodeStringSliceJSON(p.Mentions), p.Kind, p.Body, attJSON, p.Hop, p.CreatedAt, p.OriginHost, p.PostUID,
 		)
 	} else {
 		res, err = s.db.Exec(
 			`
 			INSERT INTO ripple_posts(
 				ripple_id, bot_id, author_kind, author_id, author_alias,
-				mentions_json, kind, body, attachments_json, hop, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				mentions_json, kind, body, attachments_json, hop, created_at, origin_host, post_uid
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`,
-			rid, strings.TrimSpace(p.BotID), p.AuthorKind, strings.TrimSpace(p.AuthorID), strings.TrimSpace(p.AuthorAlias), encodeStringSliceJSON(p.Mentions), p.Kind, p.Body, attJSON, p.Hop, p.CreatedAt,
+			rid, strings.TrimSpace(p.BotID), p.AuthorKind, strings.TrimSpace(p.AuthorID), strings.TrimSpace(p.AuthorAlias), encodeStringSliceJSON(p.Mentions), p.Kind, p.Body, attJSON, p.Hop, p.CreatedAt, p.OriginHost, p.PostUID,
 		)
 	}
 	if err != nil {
@@ -468,7 +476,7 @@ func (s *Store) ListRipplePosts(rippleID string, filter RipplePostFilter) ([]Rip
 		rows, err = s.reader().Query(
 			`
 			SELECT seq, ripple_id, bot_id, author_kind, author_id, author_alias,
-			       mentions_json, kind, body, attachments_json, hop, created_at
+			       mentions_json, kind, body, attachments_json, hop, created_at, origin_host, post_uid
 			FROM ripple_posts
 			WHERE `+where+`
 			ORDER BY seq `+order+`
@@ -564,7 +572,7 @@ func (s *Store) LatestRipplePost(rippleID string) (*RipplePost, error) {
 			row = s.reader().QueryRow(
 				`
 				SELECT seq, ripple_id, bot_id, author_kind, author_id, author_alias,
-				       mentions_json, kind, body, attachments_json, hop, created_at
+				       mentions_json, kind, body, attachments_json, hop, created_at, origin_host, post_uid
 				FROM ripple_posts
 				WHERE ripple_id = ?
 				ORDER BY seq DESC

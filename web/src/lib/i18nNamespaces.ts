@@ -111,7 +111,9 @@ const CORE_KEY_OVERRIDES: ReadonlySet<string> = new Set([
   'stageTaskTab',
   'stageTerminalTab',
   // tasks
+  'taskActionHostOffline',
   'taskActionResuming',
+  'taskActionWaitingDepOffline',
   'taskActionWaitingDeps',
   'taskPermClampedBadge',
   'taskProgressAgo',

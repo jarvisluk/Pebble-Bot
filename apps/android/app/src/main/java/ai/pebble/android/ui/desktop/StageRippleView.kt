@@ -20,7 +20,7 @@ private fun isReviewerRole(role: String?): Boolean {
 private fun canLandMember(m: BotTask): Boolean =
     m.isolation == "worktree" &&
         !m.worktreePath.isNullOrBlank() &&
-        (m.status == "completed" || m.status == "waiting" || m.status == "paused_quota")
+        (m.status == "completed" || m.status == "waiting" || m.status == "paused_quota" || m.status == "paused_offline")
 
 internal fun isMemberWaitingOnDeps(m: BotTask): Boolean =
     m.status == "queued" &&

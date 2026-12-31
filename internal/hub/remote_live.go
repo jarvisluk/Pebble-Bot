@@ -343,6 +343,20 @@ func (s *remotePendingStore[T]) reapExpiredLocked(now time.Time) (int, bool) {
 	return reaped, reaped > 0
 }
 
+func (s *remotePendingStore[T]) clearOriginLocked(targetOrigin string) bool {
+	if len(s.byOrigin) == 0 {
+		return false
+	}
+	cleared := false
+	for origin := range s.byOrigin {
+		if strings.EqualFold(strings.TrimSpace(origin), strings.TrimSpace(targetOrigin)) {
+			delete(s.byOrigin, origin)
+			cleared = true
+		}
+	}
+	return cleared
+}
+
 func (s *remotePendingStore[T]) mergeLocked(localItems []T, botID string, now time.Time, spec remotePendingSpec[T]) ([]T, bool) {
 	if len(s.byOrigin) == 0 {
 		if localItems == nil {
@@ -958,16 +972,21 @@ func (h *Hub) ReconcileRemoteLiveHost(originHost string, activeBots []RemoteBotL
 	if len(activeTasks) > 0 && h.remoteLiveTasks == nil {
 		h.remoteLiveTasks = make(map[string]*remoteLiveTaskEntry)
 	}
+	var tasksToPersist []state.BotTask
 	for _, task := range activeTasks {
 		if task.ID == "" || !isActiveTaskStatus(task.Status) || localActiveTasks[task.ID] {
 			continue
 		}
 		seenTasks[task.ID] = true
+		if strings.TrimSpace(task.OriginHost) == "" {
+			task.OriginHost = origin
+		}
 		h.remoteLiveTasks[task.ID] = &remoteLiveTaskEntry{
 			originHost: origin,
 			task:       task,
 			expiresAt:  now.Add(remoteTaskLiveTTL),
 		}
+		tasksToPersist = append(tasksToPersist, task)
 	}
 	for taskID, entry := range h.remoteLiveTasks {
 		if entry != nil && strings.EqualFold(entry.originHost, origin) && !seenTasks[taskID] {
@@ -976,11 +995,73 @@ func (h *Hub) ReconcileRemoteLiveHost(originHost string, activeBots []RemoteBotL
 	}
 	h.remoteLiveMu.Unlock()
 
+	if h.store != nil {
+		for _, tk := range tasksToPersist {
+			_, _ = h.store.UpsertSyncedBotTask(tk)
+		}
+	}
+
 	for _, botID := range clearedBots {
 		if st, err := h.statusOne(botID); err == nil {
 			h.BroadcastLocalSSE("bot_status", botID, st)
 		}
 	}
+}
+
+func (h *Hub) ClearRemoteLiveHost(originHost string) ([]string, []string) {
+	if h == nil {
+		return nil, nil
+	}
+	origin := strings.TrimSpace(originHost)
+	if origin == "" || strings.EqualFold(origin, h.HostID()) {
+		return nil, nil
+	}
+	var clearedBots []string
+	var clearedTasks []string
+	h.remoteLiveMu.Lock()
+	for botID, entry := range h.remoteLiveBots {
+		if entry != nil && strings.EqualFold(entry.state.OriginHost, origin) {
+			delete(h.remoteLiveBots, botID)
+			clearedBots = append(clearedBots, botID)
+		}
+	}
+	h.remoteLiveBotCount.Store(int32(len(h.remoteLiveBots)))
+	for taskID, entry := range h.remoteLiveTasks {
+		if entry != nil && strings.EqualFold(entry.originHost, origin) {
+			delete(h.remoteLiveTasks, taskID)
+			clearedTasks = append(clearedTasks, taskID)
+		}
+	}
+	secretsChanged := h.remoteLiveSecrets.clearOriginLocked(origin)
+	questionsChanged := h.remoteLiveQuestions.clearOriginLocked(origin)
+	approvalsChanged := h.remoteLiveApprovals.clearOriginLocked(origin)
+	takeoversChanged := h.remoteLiveTakeovers.clearOriginLocked(origin)
+	h.remoteLiveMu.Unlock()
+
+	for _, botID := range clearedBots {
+		if h.isLocalBotActive(botID) {
+			continue
+		}
+		if st, err := h.statusOne(botID); err == nil {
+			h.BroadcastLocalSSE("bot_status", botID, st)
+		}
+	}
+	if secretsChanged {
+		h.broadcastMergedSecretsLocal()
+	}
+	if questionsChanged {
+		h.broadcastMergedQuestionsLocal()
+	}
+	if approvalsChanged {
+		h.broadcastMergedApprovalsLocal()
+	}
+	if takeoversChanged {
+		h.broadcastMergedTakeoversLocal()
+	}
+	if h.push != nil {
+		h.push.HandleRemoteHostOffline(origin, clearedBots, clearedTasks)
+	}
+	return clearedBots, clearedTasks
 }
 
 func (h *Hub) ReapExpiredRemoteLiveStates() int {
@@ -989,6 +1070,7 @@ func (h *Hub) ReapExpiredRemoteLiveStates() int {
 	}
 	now := h.now()
 	var expiredBots []string
+	var expiredTasks []string
 	reaped := 0
 	h.remoteLiveMu.Lock()
 	for botID, entry := range h.remoteLiveBots {
@@ -1002,6 +1084,7 @@ func (h *Hub) ReapExpiredRemoteLiveStates() int {
 	for taskID, entry := range h.remoteLiveTasks {
 		if entry == nil || now.After(entry.expiresAt) {
 			delete(h.remoteLiveTasks, taskID)
+			expiredTasks = append(expiredTasks, taskID)
 			reaped++
 		}
 	}
@@ -1034,6 +1117,9 @@ func (h *Hub) ReapExpiredRemoteLiveStates() int {
 	}
 	if takeoversChanged {
 		h.broadcastMergedTakeoversLocal()
+	}
+	if (len(expiredBots) > 0 || len(expiredTasks) > 0) && h.push != nil {
+		h.push.HandleRemoteHostOffline("expired", expiredBots, expiredTasks)
 	}
 	return reaped
 }
@@ -1145,6 +1231,9 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 			bid = strings.TrimSpace(task.BotID)
 		}
 		if task.ID != "" {
+			if strings.TrimSpace(task.OriginHost) == "" {
+				task.OriginHost = origin
+			}
 			now := h.now()
 			h.remoteLiveMu.Lock()
 			if eventType == "task_completed" || !isActiveTaskStatus(task.Status) {
@@ -1160,6 +1249,16 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 				}
 			}
 			h.remoteLiveMu.Unlock()
+			if h.store != nil && strings.TrimSpace(task.BotID) != "" {
+				if changed, uErr := h.store.UpsertSyncedBotTask(task); uErr == nil && changed {
+					if state.IsTaskTerminalStatus(task.Status) || task.Status == state.TaskStatusPausedOffline {
+						h.notifyTaskWaiters(task.ID)
+					}
+					if state.IsTaskTerminalStatus(task.Status) {
+						h.onTaskSettled(task)
+					}
+				}
+			}
 		}
 		h.BroadcastLocalSSE(eventType, bid, rawPayload)
 
@@ -1688,6 +1787,19 @@ func (h *Hub) lookupRemoteLiveTask(taskID string) (state.BotTask, bool) {
 	}
 	h.remoteLiveMu.RUnlock()
 	return cp, true
+}
+
+func (h *Hub) clearRemoteLiveTask(taskID string) {
+	if h == nil {
+		return
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return
+	}
+	h.remoteLiveMu.Lock()
+	delete(h.remoteLiveTasks, taskID)
+	h.remoteLiveMu.Unlock()
 }
 
 func (h *Hub) LookupRemoteTaskOrigin(taskID string) (string, bool) {

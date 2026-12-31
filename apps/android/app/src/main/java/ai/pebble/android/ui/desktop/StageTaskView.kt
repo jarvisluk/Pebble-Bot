@@ -399,7 +399,7 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                             }
                         }
                     }
-                    if (task?.recoveryState == "device_offline" && task.status == "failed") {
+                    if (task?.status == "paused_offline" || (task?.recoveryState == "device_offline" && task.status == "failed")) {
                         item(key = "subbot_recovery_offline") {
                             Column(
                                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.busy.copy(alpha = if (p.dark) 0.14f else 0.10f)).border(0.75.dp, p.busy.copy(alpha = 0.45f), RoundedCornerShape(14.dp)).padding(12.dp),
@@ -410,11 +410,16 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                                 task.recoverySummary?.takeIf { it.isNotBlank() }?.let { sum ->
                                     Text(text = "${store.t("taskRecoverySummaryLabel")}: $sum", color = p.text2, fontSize = PebbleFont.caption, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(p.s1).padding(horizontal = 10.dp, vertical = 6.dp))
                                 }
-                                Button(onClick = { if (!recoveryBusy) { recoveryBusy = true; err = ""; scope.launch { runCatching { store.redispatchTask(task.id) }.onSuccess { fallbackTask = it }.onFailure { err = errText(it, store.t("opFailed")) }; recoveryBusy = false } } }, enabled = !recoveryBusy, colors = ButtonDefaults.buttonColors(containerColor = subPal.accent, contentColor = subPal.onAccent)) { Text(store.t("taskActionRedispatch"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) }
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (task.status == "paused_offline") {
+                                        OutlinedButton(onClick = { if (!recoveryBusy) { recoveryBusy = true; err = ""; scope.launch { runCatching { store.resumeInterruptedTask(task.id) }.onSuccess { fallbackTask = it }.onFailure { err = errText(it, store.t("opFailed")) }; recoveryBusy = false } } }, enabled = !recoveryBusy) { Text(store.t("taskActionResume"), fontSize = PebbleFont.caption) }
+                                    }
+                                    Button(onClick = { if (!recoveryBusy) { recoveryBusy = true; err = ""; scope.launch { runCatching { store.redispatchTask(task.id) }.onSuccess { fallbackTask = it }.onFailure { err = errText(it, store.t("opFailed")) }; recoveryBusy = false } } }, enabled = !recoveryBusy, colors = ButtonDefaults.buttonColors(containerColor = subPal.accent, contentColor = subPal.onAccent)) { Text(store.t("taskActionRedispatch"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) }
+                                }
                             }
                         }
                     }
-                    if (task?.status == "paused_quota") { item(key = "subbot_paused_quota") { Column(modifier = Modifier .fillMaxWidth() .clip(RoundedCornerShape(14.dp)) .background(p.pink) .padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = task.error?.takeIf { it.isNotEmpty() } ?: store.t("subBotQuotaPausedHint"), color = p.pinkInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium); Button(onClick = { openSettingsTrigger += 1 }, colors = ButtonDefaults.buttonColors(containerColor = subPal.accent, contentColor = subPal.onAccent), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Text(store.t("subBotSwitchModelBtn"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } } } } else if (task?.recoveryState != "device_offline") { val errStr = task?.error.orEmpty(); if (errStr.isNotEmpty() && streamItems.none { it is SubBotStreamItem.ErrorItem && it.text == errStr }) { item(key = "subbot_task_error") { StatusTextBanner(errStr) } } }
+                    if (task?.status == "paused_quota") { item(key = "subbot_paused_quota") { Column(modifier = Modifier .fillMaxWidth() .clip(RoundedCornerShape(14.dp)) .background(p.pink) .padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = task.error?.takeIf { it.isNotEmpty() } ?: store.t("subBotQuotaPausedHint"), color = p.pinkInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium); Button(onClick = { openSettingsTrigger += 1 }, colors = ButtonDefaults.buttonColors(containerColor = subPal.accent, contentColor = subPal.onAccent), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Text(store.t("subBotSwitchModelBtn"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } } } } else if (task?.status != "paused_offline" && task?.recoveryState != "device_offline") { val errStr = task?.error.orEmpty(); if (errStr.isNotEmpty() && streamItems.none { it is SubBotStreamItem.ErrorItem && it.text == errStr }) { item(key = "subbot_task_error") { StatusTextBanner(errStr) } } }
                     if (task != null) {
                         val taskWakeups = store.pendingWakeupsFor("task", task.id)
                         item(key = "subbot_queued_tray") {
@@ -690,7 +695,7 @@ internal fun taskHasWorktreeInfo(task: BotTask?): Boolean {
     return (t.isolation == "worktree" && !t.worktreePath.isNullOrBlank()) ||
         !t.checkpointRef.isNullOrBlank()
 }
-internal fun taskCanLand(task: BotTask?): Boolean { val t = task ?: return false; val ready = t.status == "waiting" || t.status == "completed" || t.status == "paused_quota"; return ready && t.isolation == "worktree" && !t.worktreePath.isNullOrBlank() }
+internal fun taskCanLand(task: BotTask?): Boolean { val t = task ?: return false; val ready = t.status == "waiting" || t.status == "completed" || t.status == "paused_quota" || t.status == "paused_offline"; return ready && t.isolation == "worktree" && !t.worktreePath.isNullOrBlank() }
 internal fun taskCanRollback(task: BotTask?, diff: TaskDiffResult?): Boolean {
     val t = task ?: return false; if (t.isActive || t.isolation == "temp_dir") return false
     return !diff?.checkpointRef.isNullOrBlank() ||

@@ -36,7 +36,7 @@ const (
 	defaultMeshCompletedRunRetention   = 2 * time.Minute
 	maxMeshRunBufferedEvents           = 4096
 	maxMeshRunBufferedBytes            = 8 << 20
-	defaultMeshReconnectWindow         = 120 * time.Second
+	defaultMeshReconnectWindow         = 15 * time.Second
 	defaultMeshReconnectInitialBackoff = 250 * time.Millisecond
 	defaultMeshReconnectMaxBackoff     = 5 * time.Second
 	meshTurnErrCodeRunNotFound         = "run_not_found"

@@ -1037,7 +1037,7 @@ func (h *Hub) resolveDeviceDisplayName(deviceID string) string {
 	}
 	st.mu.Unlock()
 	h.lanesMu.RLock()
-	if h.cfg != nil {
+	if h.cfg != nil && h.cfg.Sync != nil {
 		for _, peer := range h.cfg.Sync.Peers {
 			if strings.EqualFold(strings.TrimSpace(peer.ID), id) && strings.TrimSpace(peer.Label) != "" {
 				h.lanesMu.RUnlock()
@@ -1111,21 +1111,20 @@ func (h *Hub) settleOrphanedRemoteTask(taskID, errMsg string) {
 		return
 	}
 	t, ok, err := h.store.GetBotTaskFresh(taskID)
-	if err != nil || !ok || state.IsTaskTerminalStatus(t.Status) {
+	if err != nil || !ok || state.IsTaskTerminalStatus(t.Status) || t.Status == state.TaskStatusPausedOffline {
 		return
 	}
-	var recState, recSummary string
 	if errMsg == "remote device offline" {
-		recState = state.TaskRecoveryDeviceOffline
-		if strings.TrimSpace(t.RecoverySummary) == "" {
-			recSummary = buildTaskRecoverySummary(t, nil, "")
+		hostID := cmp.Or(strings.TrimSpace(t.DeviceID), strings.TrimSpace(t.OriginHost), "remote")
+		hostName := h.resolveDeviceDisplayName(hostID)
+		if paused, deps, changed := h.pauseTaskForOfflineHostFenced(t, hostID, hostName, t.DispatchSeq, true); changed {
+			h.wakeMainBotsForOfflineHost(hostID, hostName, []state.BotTask{paused}, deps)
 		}
+		return
 	}
 	h.settleTaskFailureFenced(&t, taskFailureSettleOpts{
 		errMsg:             errMsg,
 		cardSummary:        "Remote task ended",
-		recoveryState:      recState,
-		recoverySummary:    recSummary,
 		dispatchSeq:        t.DispatchSeq,
 		requireNoActiveRun: true,
 		notifyRippleFailed: true,
