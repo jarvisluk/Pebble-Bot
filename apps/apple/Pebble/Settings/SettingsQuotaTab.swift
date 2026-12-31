@@ -1,22 +1,5 @@
 import SwiftUI
 
-private struct QuotaMachineTarget: Identifiable, Hashable {
-    let peerId: String
-    let name: String
-    var id: String { peerId }
-}
-
-private struct QuotaMachineViewData: Identifiable {
-    let machine: QuotaMachineTarget
-    let resp: HarnessQuotasResp?
-    let liveQuotas: [HarnessQuota]
-    let issueQuotas: [HarnessQuota]
-    let accounts: [String]
-    let error: String?
-    var id: String { machine.peerId }
-    var hasContent: Bool { !liveQuotas.isEmpty || !issueQuotas.isEmpty || (error?.isEmpty == false) }
-}
-
 private struct QuotaBucketAnalytics {
     let rem: Double
     let used: Double
@@ -298,37 +281,6 @@ private struct QuotaBurnChartView: View {
     }
 }
 
-private struct PebbleSilhouetteMark: Shape {
-    func path(in rect: CGRect) -> Path {
-        let w = rect.width
-        let h = rect.height
-        var path = Path()
-        path.move(to: CGPoint(x: w * 0.52, y: h * 0.08))
-        path.addCurve(
-            to: CGPoint(x: w * 0.94, y: h * 0.52),
-            control1: CGPoint(x: w * 0.76, y: h * 0.08),
-            control2: CGPoint(x: w * 0.94, y: h * 0.25)
-        )
-        path.addCurve(
-            to: CGPoint(x: w * 0.48, y: h * 0.93),
-            control1: CGPoint(x: w * 0.94, y: h * 0.79),
-            control2: CGPoint(x: w * 0.76, y: h * 0.93)
-        )
-        path.addCurve(
-            to: CGPoint(x: w * 0.06, y: h * 0.51),
-            control1: CGPoint(x: w * 0.22, y: h * 0.93),
-            control2: CGPoint(x: w * 0.06, y: h * 0.77)
-        )
-        path.addCurve(
-            to: CGPoint(x: w * 0.52, y: h * 0.08),
-            control1: CGPoint(x: w * 0.06, y: h * 0.24),
-            control2: CGPoint(x: w * 0.26, y: h * 0.08)
-        )
-        path.closeSubpath()
-        return path
-    }
-}
-
 private let quotaMaskAlphabet: [Character] = Array("abcdefghjkmnpqrstuvwxyz23456789")
 
 private func scrambleQuotaAccount(_ raw: String, salt: UInt64) -> String {
@@ -354,242 +306,15 @@ private func scrambleQuotaAccount(_ raw: String, salt: UInt64) -> String {
     return out
 }
 
-struct SettingsQuotaTab: View {
+private struct QuotaAccountLabelView: View {
     @Environment(HubStore.self) private var hub
-    @Environment(Router.self) private var router
     @Environment(\.palette) private var p
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Binding var error: String
-
-    @State private var byNode: [String: HarnessQuotasResp] = [:]
-    @State private var nodeErrors: [String: String] = [:]
-    @State private var expandedMap: [String: Bool] = [:]
-    @State private var pinnedBuckets: Set<String> = []
-    @AppStorage("pebble.quota.hideAccounts") private var hideAccounts = false
-    @State private var maskSalt: UInt64 = UInt64.random(in: 1...UInt64.max)
-    @State private var hydratedCache = false
-    @State private var loading = false
-    @State private var refreshing = false
-
-    private var machines: [QuotaMachineTarget] {
-        var list: [QuotaMachineTarget] = []
-        var seen: Set<String> = []
-        func appendTarget(id rawId: String, name rawName: String?) {
-            let trimmedId = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedId.isEmpty else { return }
-            guard seen.insert(trimmedId.lowercased()).inserted else { return }
-            let cleanName = (rawName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let fallbackName = (byNode[trimmedId]?.peerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = !cleanName.isEmpty ? cleanName : (!fallbackName.isEmpty ? fallbackName : trimmedId)
-            list.append(QuotaMachineTarget(peerId: trimmedId, name: title))
-        }
-        for peer in hub.clusterStatus?.peers ?? [] where peer.online && peer.isClientDevice != true && peer.scheduleMode != "client_only" {
-            appendTarget(id: peer.id, name: peer.name)
-        }
-        for host in hub.clusterStatus?.hosts ?? [] where host.online && host.priorityTier != "client_only" {
-            appendTarget(id: host.hostId, name: host.name)
-        }
-        for node in hub.nodes where node.connected == true {
-            appendTarget(id: node.id, name: node.name)
-        }
-        let selfId = (hub.serverInfo?.hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !selfId.isEmpty && !seen.contains(selfId.lowercased()) {
-            let selfName: String = {
-                if let h = hub.clusterStatus?.hosts.first(where: { $0.hostId.caseInsensitiveCompare(selfId) == .orderedSame })?.name.trimmingCharacters(in: .whitespacesAndNewlines), !h.isEmpty { return h }
-                if let p = hub.clusterStatus?.peers?.first(where: { $0.id.caseInsensitiveCompare(selfId) == .orderedSame })?.name.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty { return p }
-                if let n = hub.nodes.first(where: { $0.id.caseInsensitiveCompare(selfId) == .orderedSame })?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
-                if let pn = byNode[selfId]?.peerName?.trimmingCharacters(in: .whitespacesAndNewlines), !pn.isEmpty { return pn }
-                let resolved = hub.selfDeviceDisplayName
-                return resolved.isEmpty ? selfId : resolved
-            }()
-            appendTarget(id: selfId, name: selfName)
-        }
-        return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-    }
-
-    private func buildMachineViews(for list: [QuotaMachineTarget]) -> [QuotaMachineViewData] {
-        list.map { m in
-            let r = byNode[m.peerId]
-            let all = r?.quotas ?? []
-            var live: [HarnessQuota] = []
-            var issues: [HarnessQuota] = []
-            var accountList: [String] = []
-            var seenAccounts: Set<String> = []
-            for q in all where q.installed {
-                if q.status == "ok" {
-                    live.append(q)
-                    let acct = (q.account ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !acct.isEmpty && seenAccounts.insert(acct).inserted {
-                        accountList.append(acct)
-                    }
-                } else if q.status == "needs_login" || q.status == "error" {
-                    issues.append(q)
-                }
-            }
-            return QuotaMachineViewData(
-                machine: m,
-                resp: r,
-                liveQuotas: live,
-                issueQuotas: issues,
-                accounts: accountList,
-                error: nodeErrors[m.peerId]
-            )
-        }
-    }
+    let raw: String
+    let hideAccounts: Bool
+    let maskSalt: UInt64
+    var middleTruncate: Bool = false
 
     var body: some View {
-        liveQuotaBody
-    }
-
-    @ViewBuilder
-    private var liveQuotaBody: some View {
-        let currentMachines = machines
-        let currentViews = buildMachineViews(for: currentMachines)
-        let currentVisible = currentViews.filter { $0.hasContent || $0.resp == nil }
-        let currentAllLoadedEmpty = !loading && !currentViews.isEmpty && currentViews.allSatisfy { $0.resp != nil && !$0.hasContent }
-        let currentSignature = currentMachines.map(\.peerId).joined(separator: ",")
-        let firstPeerId = currentMachines.first?.peerId
-        let updatedText = formattedUpdatedAt(for: currentMachines)
-
-        Section {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(hub.t("quotaIntro"))
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(p.text2)
-                    .fixedSize(horizontal: false, vertical: true)
-                if dynamicTypeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 8) {
-                        quotaOverviewMeta(updatedText: updatedText)
-                        quotaOverviewActions
-                    }
-                } else {
-                    HStack(alignment: .center, spacing: 10) {
-                        quotaOverviewMeta(updatedText: updatedText)
-                        quotaOverviewActions
-                    }
-                }
-            }
-        }
-        .onAppear {
-            if !hydratedCache {
-                byNode = hub.cachedHarnessQuotas()
-                hydratedCache = true
-            }
-        }
-        .task(id: currentSignature) {
-            if !hydratedCache {
-                byNode = hub.cachedHarnessQuotas()
-                hydratedCache = true
-            }
-            if hub.isConnected && hub.clusterStatus == nil {
-                _ = try? await hub.fetchClusterStatus()
-            }
-            await loadAll(fresh: false)
-        }
-
-        SettingsQuotaAlertsSection(
-            aliasTargets: currentVisible.flatMap { mv in
-                mv.liveQuotas
-                    .filter { $0.harnessId != "grok" && $0.harnessId != "dsh" && ($0.account ?? "").isEmpty }
-                    .map { QuotaAlertAliasTarget(key: "\(mv.machine.peerId):\($0.harnessId)", label: "\(mv.machine.name) · \($0.label)") }
-            }
-        )
-
-        if loading && currentVisible.allSatisfy({ $0.resp == nil }) {
-            Section {
-                HStack(spacing: 10) {
-                    ProgressView().controlSize(platformInlineProgressControlSize)
-                    Text(hub.t("quotaLoading"))
-                        .font(AppFont.font(.secondary))
-                        .foregroundStyle(p.mute)
-                }
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.vertical, 8)
-            }
-        } else if currentAllLoadedEmpty {
-            Section {
-                VStack(spacing: 10) {
-                    Text(hub.t("quotaEmpty"))
-                        .font(AppFont.font(.secondary))
-                        .foregroundStyle(p.mute)
-                        .multilineTextAlignment(.center)
-                    Button {
-                        let selfId = (hub.serverInfo?.hostId ?? hub.clusterStatus?.selfHostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        router.openDeviceHost(selfId.isEmpty ? "self" : selfId, subTab: .node)
-                    } label: {
-                        Text(hub.t("quotaOpenModels"))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(platformControlSize)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-            }
-        } else {
-            ForEach(currentVisible) { mv in
-                if mv.resp != nil || !loading {
-                    Section {
-                        DisclosureGroup(isExpanded: expandedBinding(for: mv.machine, defaultExpandedPeerId: firstPeerId)) {
-                            machineBody(mv)
-                        } label: {
-                            HStack(spacing: 8) {
-                                PebbleSilhouetteMark()
-                                    .fill(p.accent.opacity(0.72))
-                                    .frame(width: 13, height: 10)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(mv.machine.name)
-                                        .font(AppFont.font(.cardTitle, weight: .semibold))
-                                        .foregroundStyle(p.text)
-                                        .lineLimit(1)
-                                    if !mv.accounts.isEmpty {
-                                        accountsText(mv.accounts)
-                                    }
-                                }
-                                Spacer(minLength: 4)
-                                if !mv.liveQuotas.isEmpty {
-                                    semanticStatus(hub.t("quotaLiveCount", ["count": mv.liveQuotas.count]), color: p.sageInk)
-                                }
-                                if !mv.issueQuotas.isEmpty {
-                                    semanticStatus(hub.t("quotaIssueCount", ["count": mv.issueQuotas.count]), color: p.busyInk)
-                                }
-                                if let err = mv.error, !err.isEmpty {
-                                    semanticStatus(hub.t("quotaStatusError"), color: p.danger)
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func accountsText(_ accounts: [String]) -> some View {
-        let display = hideAccounts
-            ? accounts.map { scrambleQuotaAccount($0, salt: maskSalt) }.joined(separator: " · ")
-            : accounts.joined(separator: " · ")
-        let base = Text(display)
-            .font(AppFont.font(.caption, design: .monospaced))
-            .foregroundStyle(p.mute)
-            .lineLimit(1)
-        if hideAccounts {
-            base
-                .blur(radius: 4.5)
-                .opacity(0.78)
-                .allowsHitTesting(false)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(hub.t("quotaAccountHidden"))
-        } else {
-            base
-        }
-    }
-
-    @ViewBuilder
-    private func accountText(_ raw: String, middleTruncate: Bool = false) -> some View {
         let display = hideAccounts ? scrambleQuotaAccount(raw, salt: maskSalt) : raw
         let base = Text(display)
             .font(AppFont.font(.caption, design: .monospaced))
@@ -607,67 +332,13 @@ struct SettingsQuotaTab: View {
             base
         }
     }
+}
 
-    @ViewBuilder
-    private func quotaOverviewMeta(updatedText: String?) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if let updated = updatedText {
-                Text(hub.t("quotaUpdatedAt", ["time": updated]))
-                    .font(AppFont.font(.caption, design: .monospaced))
-                    .foregroundStyle(p.mute)
-                    .lineLimit(1)
-            }
-            Text(hub.t("quotaChartToggleHint"))
-                .font(AppFont.font(.caption))
-                .foregroundStyle(p.mute)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
+private struct QuotaSemanticStatusView: View {
+    let text: String
+    let color: Color
 
-    private var quotaOverviewActions: some View {
-        HStack(alignment: .center, spacing: 6) {
-            Button {
-                let next = !hideAccounts
-                if next {
-                    maskSalt = UInt64.random(in: 1...UInt64.max)
-                }
-                hideAccounts = next
-            } label: {
-                ZStack {
-                    Text(" ")
-                        .hidden()
-                        .accessibilityHidden(true)
-                    Image(systemName: hideAccounts ? "eye" : "eye.slash")
-                }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(platformControlSize)
-            .fixedSize(horizontal: true, vertical: false)
-            .accessibilityLabel(hub.t(hideAccounts ? "quotaShowAccounts" : "quotaHideAccounts"))
-            .help(hub.t(hideAccounts ? "quotaShowAccounts" : "quotaHideAccounts"))
-
-            Button {
-                Task { await loadAll(fresh: true) }
-            } label: {
-                HubLoadingLabel(loading: refreshing) {
-                    Label(hub.t("quotaRefresh"), systemImage: "arrow.clockwise")
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(platformControlSize)
-            .fixedSize(horizontal: true, vertical: false)
-            .accessibilityLabel(hub.t(refreshing ? "quotaRefreshing" : "quotaRefresh"))
-            .disabled(loading || refreshing)
-        }
-        .fixedSize(horizontal: true, vertical: false)
-        .layoutPriority(1)
-    }
-
-    @ViewBuilder
-    private func semanticStatus(_ text: String, color: Color) -> some View {
+    var body: some View {
         HStack(spacing: 5) {
             Circle()
                 .fill(color)
@@ -679,132 +350,162 @@ struct SettingsQuotaTab: View {
         }
         .fixedSize(horizontal: true, vertical: false)
     }
+}
 
-    @ViewBuilder
-    private func machineBody(_ mv: QuotaMachineViewData) -> some View {
-        if let err = mv.error, !err.isEmpty {
-            Text(err)
-                .font(AppFont.font(.caption))
-                .foregroundStyle(p.danger)
-        }
-        if mv.resp == nil && (mv.error?.isEmpty ?? true) {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(platformInlineProgressControlSize)
-                Text(hub.t("quotaLoading"))
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(p.mute)
-            }
-            .padding(.vertical, 4)
-        }
+private struct QuotaAccountCardView: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-        ForEach(Array(mv.liveQuotas.enumerated()), id: \.element.id) { idx, q in
-            if idx > 0 {
-                Divider()
-            }
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(q.label.isEmpty ? q.harnessId : q.label)
-                        .font(AppFont.font(.body, weight: .semibold))
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                    if let plan = q.plan, !plan.isEmpty {
-                        Text(plan.uppercased())
-                            .font(AppFont.font(.caption, weight: .semibold))
-                            .foregroundStyle(p.mute)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    if let acct = q.account?.trimmingCharacters(in: .whitespacesAndNewlines), !acct.isEmpty {
-                        accountText(acct, middleTruncate: true)
-                    }
-                    Spacer(minLength: 4)
-                    semanticStatus(hub.t("quotaStatusReady"), color: p.sageInk)
-                        .layoutPriority(1)
+    let card: QuotaAccountCard
+    let hideAccounts: Bool
+    let maskSalt: UInt64
+    @Binding var pinnedBuckets: Set<String>
+
+    private static let resetTimeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "MMM d HH:mm"
+        return df
+    }()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            headerView
+
+            ForEach(Array(card.groups.enumerated()), id: \.element.stableId) { gIdx, group in
+                if gIdx > 0 {
+                    Divider()
                 }
-
-                ForEach(Array((q.groups ?? []).enumerated()), id: \.element.stableId) { gIdx, group in
-                    if gIdx > 0 {
-                        Divider()
-                    }
-                    VStack(alignment: .leading, spacing: 10) {
-                        if (q.groups?.count ?? 0) > 1 || !(group.description ?? "").isEmpty {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(group.name)
-                                    .font(AppFont.font(.secondary, weight: .semibold))
-                                    .foregroundStyle(p.text)
-                                if let desc = group.description, !desc.isEmpty {
-                                    Text(desc)
-                                        .font(AppFont.font(.caption))
-                                        .foregroundStyle(p.mute)
-                                }
+                VStack(alignment: .leading, spacing: 10) {
+                    if card.groups.count > 1 || !(group.description ?? "").isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(group.name)
+                                .font(AppFont.font(.secondary, weight: .semibold))
+                                .foregroundStyle(p.text)
+                            if let desc = group.description, !desc.isEmpty {
+                                Text(desc)
+                                    .font(AppFont.font(.caption))
+                                    .foregroundStyle(p.mute)
                             }
                         }
-                        ForEach(group.buckets) { bucket in
-                            let key = "\(mv.machine.peerId):\(q.harnessId):\(group.stableId):\(bucket.id)"
-                            quotaBucketView(
-                                bucket,
-                                key: key,
-                                harnessId: q.harnessId,
-                                plan: q.plan,
-                                groupName: group.name
-                            )
-                        }
                     }
-                    .padding(.vertical, 2)
-                }
-
-                if let credits = q.credits {
-                    Divider()
-                    LabeledContent(hub.t("quotaCreditsLabel")) {
-                        Text(formatCredits(credits))
-                            .font(AppFont.font(.secondary, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(p.text)
-                            .pebbleNumericTransition()
-                    }
-                }
-            }
-            .padding(.vertical, 4)
-        }
-
-        if !mv.issueQuotas.isEmpty {
-            if !mv.liveQuotas.isEmpty {
-                Divider()
-            }
-            ForEach(mv.issueQuotas) { q in
-                let st = statusTone(q)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Text(q.label.isEmpty ? q.harnessId : q.label)
-                            .font(AppFont.font(.body, weight: .medium))
-                            .foregroundStyle(p.text)
-                            .lineLimit(1)
-                        if let acct = q.account?.trimmingCharacters(in: .whitespacesAndNewlines), !acct.isEmpty {
-                            accountText(acct)
-                        }
-                        Spacer(minLength: 4)
-                        semanticStatus(st.label, color: st.color)
-                            .layoutPriority(1)
-                    }
-                    if q.status == "error", let msg = q.error, !msg.isEmpty {
-                        Text(msg)
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.danger)
+                    ForEach(group.buckets) { bucket in
+                        let key = "\(card.id):\(group.stableId):\(bucket.id)"
+                        quotaBucketView(
+                            bucket,
+                            key: key,
+                            harnessId: card.harnessId,
+                            plan: card.plan,
+                            groupName: group.name
+                        )
                     }
                 }
                 .padding(.vertical, 2)
             }
+
+            if let credits = card.credits {
+                Divider()
+                LabeledContent(hub.t("quotaCreditsLabel")) {
+                    Text(formatCredits(credits))
+                        .font(AppFont.font(.secondary, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.text)
+                        .pebbleNumericTransition()
+                }
+            }
+
+            if !card.partialIssues.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(card.partialIssues) { issue in
+                        partialIssueRow(issue)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var headerView: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(card.label.isEmpty ? card.harnessId : card.label)
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                if let plan = card.plan?.trimmingCharacters(in: .whitespacesAndNewlines), !plan.isEmpty {
+                    Text(plan.uppercased())
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(p.mute)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                Spacer(minLength: 4)
+                if card.partialIssues.isEmpty {
+                    QuotaSemanticStatusView(text: hub.t("quotaStatusReady"), color: p.sageInk)
+                        .layoutPriority(1)
+                } else {
+                    QuotaSemanticStatusView(text: hub.t("quotaIssueCount", ["count": card.partialIssues.count]), color: p.busyInk)
+                        .layoutPriority(1)
+                }
+            }
+
+            let hasDisplayAcct = !(card.displayAccount ?? "").isEmpty
+            let hasUnaliasedHost = !(card.unaliasedHostName ?? "").isEmpty
+            let hasMultiHosts = card.sourceHosts.count > 1
+            if hasDisplayAcct || hasUnaliasedHost || hasMultiHosts {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if let acct = card.displayAccount, !acct.isEmpty {
+                        QuotaAccountLabelView(
+                            raw: acct,
+                            hideAccounts: hideAccounts,
+                            maskSalt: maskSalt,
+                            middleTruncate: true
+                        )
+                    } else if let hostName = card.unaliasedHostName, !hostName.isEmpty {
+                        Text(hostName)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                    }
+                    if hasMultiHosts {
+                        if hasDisplayAcct || hasUnaliasedHost {
+                            Text("·")
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                        }
+                        Text(hub.t("quotaSharedDevices", ["count": card.sourceHosts.count]))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .help(card.sourceHosts.map(\.peerName).joined(separator: ", "))
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
         }
     }
 
-    private func expandedBinding(for m: QuotaMachineTarget, defaultExpandedPeerId: String?) -> Binding<Bool> {
-        Binding(
-            get: { expandedMap[m.peerId] ?? (defaultExpandedPeerId == m.peerId) },
-            set: { next in
-                PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion) {
-                    expandedMap[m.peerId] = next
-                }
+    @ViewBuilder
+    private func partialIssueRow(_ issue: QuotaAccountPartialIssue) -> some View {
+        let isLogin = issue.status == "needs_login"
+        let dotColor = isLogin ? p.busyInk : p.danger
+        let statusText = isLogin ? hub.t("quotaStatusNeedsLogin") : hub.t("quotaStatusError")
+        let detail: String = {
+            if !isLogin, let err = issue.error, !err.isEmpty {
+                return "\(statusText) · \(err)"
             }
-        )
+            return statusText
+        }()
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 5, height: 5)
+            Text("\(issue.peerName) · \(detail)")
+                .font(AppFont.font(.caption))
+                .foregroundStyle(isLogin ? p.text2 : p.danger)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     @ViewBuilder
@@ -1016,15 +717,6 @@ struct SettingsQuotaTab: View {
         return h > 0 ? hub.t("quotaRelDayHour", ["d": d, "h": h]) : hub.t("quotaRelDay", ["d": d])
     }
 
-    private func statusTone(_ q: HarnessQuota) -> (label: String, color: Color) {
-        switch q.status {
-        case "ok": return (hub.t("quotaStatusReady"), p.sageInk)
-        case "needs_login": return (hub.t("quotaStatusNeedsLogin"), p.busyInk)
-        case "error": return (hub.t("quotaStatusError"), p.danger)
-        default: return (hub.t("quotaStatusUnsupported"), p.mute)
-        }
-    }
-
     private func formatCredits(_ c: QuotaCreditBalance) -> String {
         if c.unlimited == true { return hub.t("quotaUnlimited") }
         let cur = (c.currency?.isEmpty == false) ? "\(c.currency!) " : ""
@@ -1037,6 +729,130 @@ struct SettingsQuotaTab: View {
         return c.displayValue ?? "—"
     }
 
+    private func formatResetTime(_ iso: String?) -> String? {
+        guard let iso, let dt = parseISO(iso) else { return nil }
+        let diffSec = dt.timeIntervalSinceNow
+        let rel = diffSec > 0 ? formatDurationMinutes(diffSec / 60.0) : ""
+        let formatted = Self.resetTimeFormatter.string(from: dt)
+        return rel.isEmpty ? formatted : "\(rel) · \(formatted)"
+    }
+}
+
+private struct QuotaCollapsedIssuesView: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let issues: [QuotaCollapsedIssue]
+    let hideAccounts: Bool
+    let maskSalt: UInt64
+    @Binding var isExpanded: Bool
+
+    var body: some View {
+        let hasHardError = issues.contains { $0.kind != .needsLogin }
+        DisclosureGroup(isExpanded: Binding(
+            get: { isExpanded },
+            set: { next in
+                PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion) {
+                    isExpanded = next
+                }
+            }
+        )) {
+            ForEach(Array(issues.enumerated()), id: \.element.id) { idx, issue in
+                if idx > 0 {
+                    Divider()
+                }
+                collapsedIssueRow(issue)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(hasHardError ? p.danger : p.busyInk)
+                Text(collapsedIssuesTitle)
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.text2)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    @ViewBuilder
+    private func collapsedIssueRow(_ issue: QuotaCollapsedIssue) -> some View {
+        let tone = collapsedIssueTone(issue)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(issue.peerName)
+                    .font(AppFont.font(.secondary, weight: .medium))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                if let hLabel = issue.harnessLabel, !hLabel.isEmpty {
+                    Text("· \(hLabel)")
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.text2)
+                        .lineLimit(1)
+                }
+                if let acct = issue.account, !acct.isEmpty {
+                    QuotaAccountLabelView(
+                        raw: acct,
+                        hideAccounts: hideAccounts,
+                        maskSalt: maskSalt,
+                        middleTruncate: true
+                    )
+                }
+                Spacer(minLength: 4)
+                QuotaSemanticStatusView(text: tone.label, color: tone.color)
+                    .layoutPriority(1)
+            }
+            if let err = issue.error, !err.isEmpty {
+                Text(err)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var collapsedIssuesTitle: String {
+        if issues.allSatisfy({ $0.kind == .needsLogin }) {
+            let uniqueHosts = Set(issues.map { $0.peerId.lowercased() }).count
+            return hub.t("quotaCollapsedNeedsLogin", ["count": max(1, uniqueHosts)])
+        }
+        return hub.t("quotaCollapsedIssues", ["count": issues.count])
+    }
+
+    private func collapsedIssueTone(_ issue: QuotaCollapsedIssue) -> (label: String, color: Color) {
+        switch issue.kind {
+        case .needsLogin:
+            return (hub.t("quotaStatusNeedsLogin"), p.busyInk)
+        case .nodeError, .engineError:
+            return (hub.t("quotaStatusError"), p.danger)
+        }
+    }
+}
+
+struct SettingsQuotaTab: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
+    @Environment(\.palette) private var p
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Binding var error: String
+
+    @State private var byNode: [String: HarnessQuotasResp] = [:]
+    @State private var nodeErrors: [String: String] = [:]
+    @State private var alertAccountAliases: [String: String] = [:]
+    @State private var alertsAliasesLoaded = false
+    @State private var issuesExpanded = false
+    @State private var pinnedBuckets: Set<String> = []
+    @AppStorage("pebble.quota.hideAccounts") private var hideAccounts = false
+    @State private var maskSalt: UInt64 = UInt64.random(in: 1...UInt64.max)
+    @State private var hydratedCache = false
+    @State private var loading = false
+    @State private var refreshing = false
+
     private static let updatedAtFormatter: DateFormatter = {
         let df = DateFormatter()
         df.timeStyle = .medium
@@ -1044,31 +860,210 @@ struct SettingsQuotaTab: View {
         return df
     }()
 
-    private static let resetTimeFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.dateFormat = "MMM d HH:mm"
-        return df
-    }()
+    private var machines: [QuotaMachineTarget] {
+        var list: [QuotaMachineTarget] = []
+        var seen: Set<String> = []
+        func appendTarget(id rawId: String, name rawName: String?) {
+            let trimmedId = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedId.isEmpty else { return }
+            guard seen.insert(trimmedId.lowercased()).inserted else { return }
+            let cleanName = (rawName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackName = (byNode[trimmedId]?.peerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = !cleanName.isEmpty ? cleanName : (!fallbackName.isEmpty ? fallbackName : trimmedId)
+            list.append(QuotaMachineTarget(peerId: trimmedId, name: title))
+        }
+        for peer in hub.clusterStatus?.peers ?? [] where peer.online && peer.isClientDevice != true && peer.scheduleMode != "client_only" {
+            appendTarget(id: peer.id, name: peer.name)
+        }
+        for host in hub.clusterStatus?.hosts ?? [] where host.online && host.priorityTier != "client_only" {
+            appendTarget(id: host.hostId, name: host.name)
+        }
+        for node in hub.nodes where node.connected == true {
+            appendTarget(id: node.id, name: node.name)
+        }
+        let selfId = (hub.serverInfo?.hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !selfId.isEmpty && !seen.contains(selfId.lowercased()) {
+            let selfName: String = {
+                if let h = hub.clusterStatus?.hosts.first(where: { $0.hostId.caseInsensitiveCompare(selfId) == .orderedSame })?.name.trimmingCharacters(in: .whitespacesAndNewlines), !h.isEmpty { return h }
+                if let p = hub.clusterStatus?.peers?.first(where: { $0.id.caseInsensitiveCompare(selfId) == .orderedSame })?.name.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty { return p }
+                if let n = hub.nodes.first(where: { $0.id.caseInsensitiveCompare(selfId) == .orderedSame })?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
+                if let pn = byNode[selfId]?.peerName?.trimmingCharacters(in: .whitespacesAndNewlines), !pn.isEmpty { return pn }
+                let resolved = hub.selfDeviceDisplayName
+                return resolved.isEmpty ? selfId : resolved
+            }()
+            appendTarget(id: selfId, name: selfName)
+        }
+        return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
 
-    private func formattedUpdatedAt(for list: [QuotaMachineTarget]) -> String? {
-        var latestDate: Date?
-        for m in list {
-            if let iso = byNode[m.peerId]?.fetchedAt, let dt = parseISO(iso) {
-                if latestDate == nil || dt > latestDate! {
-                    latestDate = dt
+    var body: some View {
+        let currentMachines = machines
+        let aggregation = aggregateQuotaAccounts(
+            machines: currentMachines,
+            byNode: byNode,
+            nodeErrors: nodeErrors,
+            accountAliases: alertsAliasesLoaded ? alertAccountAliases : nil
+        )
+        let currentSignature = currentMachines.map(\.peerId).joined(separator: ",")
+        let updatedText = aggregation.latestFetchedAt.map { Self.updatedAtFormatter.string(from: $0) }
+
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(hub.t("quotaIntro"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        quotaOverviewMeta(updatedText: updatedText)
+                        quotaOverviewActions
+                    }
+                } else {
+                    HStack(alignment: .center, spacing: 10) {
+                        quotaOverviewMeta(updatedText: updatedText)
+                        quotaOverviewActions
+                    }
                 }
             }
         }
-        guard let dt = latestDate else { return nil }
-        return Self.updatedAtFormatter.string(from: dt)
+        .onAppear {
+            if !hydratedCache {
+                byNode = hub.cachedHarnessQuotas()
+                hydratedCache = true
+            }
+        }
+        .task(id: currentSignature) {
+            if !hydratedCache {
+                byNode = hub.cachedHarnessQuotas()
+                hydratedCache = true
+            }
+            if hub.isConnected && hub.clusterStatus == nil {
+                _ = try? await hub.fetchClusterStatus()
+            }
+            await loadAll(fresh: false)
+        }
+
+        SettingsQuotaAlertsSection(
+            aliasTargets: aggregation.aliasTargets,
+            onAliasesChanged: { aliases in
+                alertAccountAliases = aliases
+                alertsAliasesLoaded = true
+            }
+        )
+
+        if loading && !aggregation.hasAnyResponse && aggregation.collapsedIssues.isEmpty {
+            Section {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(platformInlineProgressControlSize)
+                    Text(hub.t("quotaLoading"))
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.mute)
+                }
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 8)
+            }
+        } else if !loading && aggregation.allLoadedEmpty {
+            Section {
+                VStack(spacing: 10) {
+                    Text(hub.t("quotaEmpty"))
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.mute)
+                        .multilineTextAlignment(.center)
+                    Button {
+                        let selfId = (hub.serverInfo?.hostId ?? hub.clusterStatus?.selfHostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        router.openDeviceHost(selfId.isEmpty ? "self" : selfId, subTab: .node)
+                    } label: {
+                        Text(hub.t("quotaOpenModels"))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+            }
+        } else {
+            ForEach(aggregation.cards) { card in
+                Section {
+                    QuotaAccountCardView(
+                        card: card,
+                        hideAccounts: hideAccounts,
+                        maskSalt: maskSalt,
+                        pinnedBuckets: $pinnedBuckets
+                    )
+                }
+            }
+
+            if !aggregation.collapsedIssues.isEmpty {
+                Section {
+                    QuotaCollapsedIssuesView(
+                        issues: aggregation.collapsedIssues,
+                        hideAccounts: hideAccounts,
+                        maskSalt: maskSalt,
+                        isExpanded: $issuesExpanded
+                    )
+                }
+            }
+        }
     }
 
-    private func formatResetTime(_ iso: String?) -> String? {
-        guard let iso, let dt = parseISO(iso) else { return nil }
-        let diffSec = dt.timeIntervalSinceNow
-        let rel = diffSec > 0 ? formatDurationMinutes(diffSec / 60.0) : ""
-        let formatted = Self.resetTimeFormatter.string(from: dt)
-        return rel.isEmpty ? formatted : "\(rel) · \(formatted)"
+    @ViewBuilder
+    private func quotaOverviewMeta(updatedText: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let updated = updatedText {
+                Text(hub.t("quotaUpdatedAt", ["time": updated]))
+                    .font(AppFont.font(.caption, design: .monospaced))
+                    .foregroundStyle(p.mute)
+                    .lineLimit(1)
+            }
+            Text(hub.t("quotaChartToggleHint"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var quotaOverviewActions: some View {
+        HStack(alignment: .center, spacing: 6) {
+            Button {
+                let next = !hideAccounts
+                if next {
+                    maskSalt = UInt64.random(in: 1...UInt64.max)
+                }
+                hideAccounts = next
+            } label: {
+                ZStack {
+                    Text(" ")
+                        .hidden()
+                        .accessibilityHidden(true)
+                    Image(systemName: hideAccounts ? "eye" : "eye.slash")
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(platformControlSize)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel(hub.t(hideAccounts ? "quotaShowAccounts" : "quotaHideAccounts"))
+            .help(hub.t(hideAccounts ? "quotaShowAccounts" : "quotaHideAccounts"))
+
+            Button {
+                Task { await loadAll(fresh: true) }
+            } label: {
+                HubLoadingLabel(loading: refreshing) {
+                    Label(hub.t("quotaRefresh"), systemImage: "arrow.clockwise")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(platformControlSize)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel(hub.t(refreshing ? "quotaRefreshing" : "quotaRefresh"))
+            .disabled(loading || refreshing)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(1)
     }
 
     private func loadAll(fresh: Bool) async {
