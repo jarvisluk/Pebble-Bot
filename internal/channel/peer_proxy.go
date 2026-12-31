@@ -528,6 +528,11 @@ type hostLocalEmbedPrefsDTO struct {
 	MirrorURL      string `json:"mirrorUrl,omitempty"`
 }
 
+type hostLocalASRPrefsDTO struct {
+	IdleTimeoutSec int    `json:"idleTimeoutSec"`
+	MirrorURL      string `json:"mirrorUrl,omitempty"`
+}
+
 type hostSettingsResponse struct {
 	HostID              string                     `json:"hostId"`
 	Name                string                     `json:"name"`
@@ -542,6 +547,7 @@ type hostSettingsResponse struct {
 	Desktop             hub.DesktopSharingSettings `json:"desktop"`
 	Intranet            settingsIntranetDTO        `json:"intranet"`
 	LocalEmbedPrefs     hostLocalEmbedPrefsDTO     `json:"localEmbedPrefs"`
+	LocalAsrPrefs       hostLocalASRPrefsDTO       `json:"localAsrPrefs"`
 }
 
 type hostLocalEmbedPrefsPatch struct {
@@ -554,12 +560,14 @@ type hostSettingsPatch struct {
 	Desktop         *settingsDesktopPatch     `json:"desktop,omitempty"`
 	Intranet        *settingsIntranetPatch    `json:"intranet,omitempty"`
 	LocalEmbedPrefs *hostLocalEmbedPrefsPatch `json:"localEmbedPrefs,omitempty"`
+	LocalAsrPrefs   *hostLocalEmbedPrefsPatch `json:"localAsrPrefs,omitempty"`
 }
 
 func (s *HTTPServer) buildHostSettingsResponse(r *http.Request) hostSettingsResponse {
 	forwarded := isPeerForwardedRequest(r)
 	nodeSnap := s.hub.NodeSettings()
 	memCfg := s.hub.MemoryConfig()
+	asrCfg := s.hub.VoiceASRConfig()
 	updSt := s.updateManager().Status()
 	hostID := cmp.Or(strings.TrimSpace(nodeSnap.ID), strings.TrimSpace(s.selfHostID()))
 	name := cmp.Or(strings.TrimSpace(nodeSnap.Name), strings.TrimSpace(s.localDeviceDisplayName()), hostID)
@@ -579,6 +587,10 @@ func (s *HTTPServer) buildHostSettingsResponse(r *http.Request) hostSettingsResp
 		LocalEmbedPrefs: hostLocalEmbedPrefsDTO{
 			IdleTimeoutSec: memCfg.Embedding.IdleTimeoutSec,
 			MirrorURL:      memCfg.Embedding.MirrorURL,
+		},
+		LocalAsrPrefs: hostLocalASRPrefsDTO{
+			IdleTimeoutSec: asrCfg.IdleTimeoutSec,
+			MirrorURL:      asrCfg.MirrorURL,
 		},
 	}
 }
@@ -664,6 +676,24 @@ func (s *HTTPServer) handlePatchHostSettings(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
+	var asrPatch *hub.VoiceASRConfigPatch
+	if body.LocalAsrPrefs != nil && (body.LocalAsrPrefs.IdleTimeoutSec != nil || body.LocalAsrPrefs.MirrorURL != nil) {
+		if body.LocalAsrPrefs.MirrorURL != nil {
+			if err := validateLocalEmbedMirrorURL(*body.LocalAsrPrefs.MirrorURL); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		asrPatch = &hub.VoiceASRConfigPatch{
+			IdleTimeoutSec: body.LocalAsrPrefs.IdleTimeoutSec,
+			MirrorURL:      body.LocalAsrPrefs.MirrorURL,
+		}
+		if err := s.hub.ValidateVoiceASRPatch(*asrPatch); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+
 	if body.Node != nil {
 		if body.Node.Name != nil {
 			if err := s.hub.SetNodeName(*body.Node.Name); err != nil {
@@ -708,6 +738,12 @@ func (s *HTTPServer) handlePatchHostSettings(w http.ResponseWriter, r *http.Requ
 	}
 	if memPatch != nil {
 		if err := s.hub.SetMemoryConfig(*memPatch); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if asrPatch != nil {
+		if err := s.hub.SetVoiceASRConfig(*asrPatch); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}

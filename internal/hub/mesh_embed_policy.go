@@ -18,6 +18,8 @@ type MeshEmbeddingPolicy struct {
 	Enabled        bool   `json:"enabled"`
 	Provider       string `json:"provider,omitempty"`
 	LocalModel     string `json:"localModel,omitempty"`
+	PreferredHost  string `json:"preferredHost,omitempty"`
+	OwnerHostID    string `json:"ownerHostId,omitempty"`
 	BaseURL        string `json:"baseUrl,omitempty"`
 	APIKeyVaultRef string `json:"apiKeyVaultRef,omitempty"`
 	Model          string `json:"model,omitempty"`
@@ -27,7 +29,7 @@ type MeshEmbeddingPolicy struct {
 func normalizeMeshEmbeddingPolicy(in MeshEmbeddingPolicy) MeshEmbeddingPolicy {
 	provider := strings.ToLower(strings.TrimSpace(in.Provider))
 	if provider != config.MemoryEmbedProviderLocal && provider != config.MemoryEmbedProviderCustom {
-		if strings.TrimSpace(in.BaseURL) != "" || strings.TrimSpace(in.Model) != "" {
+		if strings.TrimSpace(in.BaseURL) != "" || strings.TrimSpace(in.OwnerHostID) != "" || strings.TrimSpace(in.Model) != "" {
 			provider = config.MemoryEmbedProviderCustom
 		} else {
 			provider = config.MemoryEmbedProviderLocal
@@ -39,17 +41,44 @@ func normalizeMeshEmbeddingPolicy(in MeshEmbeddingPolicy) MeshEmbeddingPolicy {
 	if vaultRef != "" && !config.IsValidConfigVaultRef(vaultRef) {
 		vaultRef = ""
 	}
-	return MeshEmbeddingPolicy{Enabled: in.Enabled, Provider: provider, LocalModel: localModel, BaseURL: strings.TrimSpace(in.BaseURL), APIKeyVaultRef: vaultRef, Model: strings.TrimSpace(in.Model), UpdatedAt: strings.TrimSpace(in.UpdatedAt)}
+	return MeshEmbeddingPolicy{
+		Enabled:        in.Enabled,
+		Provider:       provider,
+		LocalModel:     localModel,
+		PreferredHost:  strings.TrimSpace(in.PreferredHost),
+		OwnerHostID:    strings.TrimSpace(in.OwnerHostID),
+		BaseURL:        strings.TrimSpace(in.BaseURL),
+		APIKeyVaultRef: vaultRef,
+		Model:          strings.TrimSpace(in.Model),
+		UpdatedAt:      strings.TrimSpace(in.UpdatedAt),
+	}
 }
 func meshEmbeddingPolicyFromConfig(m *config.MemoryConfig) MeshEmbeddingPolicy {
 	if m == nil || m.Embedding == nil {
 		return MeshEmbeddingPolicy{}
 	}
 	e := m.Embedding
-	return normalizeMeshEmbeddingPolicy(MeshEmbeddingPolicy{Enabled: e.Enabled, Provider: e.Provider, LocalModel: e.LocalModel, BaseURL: e.BaseURL, APIKeyVaultRef: e.APIKeyVaultRef, Model: e.Model, UpdatedAt: e.UpdatedAt})
+	return normalizeMeshEmbeddingPolicy(MeshEmbeddingPolicy{
+		Enabled:        e.Enabled,
+		Provider:       e.Provider,
+		LocalModel:     e.LocalModel,
+		PreferredHost:  e.PreferredHost,
+		OwnerHostID:    e.OwnerHostID,
+		BaseURL:        e.BaseURL,
+		APIKeyVaultRef: e.APIKeyVaultRef,
+		Model:          e.Model,
+		UpdatedAt:      e.UpdatedAt,
+	})
 }
 func meshEmbeddingPolicyFieldsEqual(a, b MeshEmbeddingPolicy) bool {
-	return a.Enabled == b.Enabled && a.Provider == b.Provider && a.LocalModel == b.LocalModel && a.BaseURL == b.BaseURL && a.APIKeyVaultRef == b.APIKeyVaultRef && a.Model == b.Model
+	return a.Enabled == b.Enabled &&
+		a.Provider == b.Provider &&
+		a.LocalModel == b.LocalModel &&
+		a.PreferredHost == b.PreferredHost &&
+		a.OwnerHostID == b.OwnerHostID &&
+		a.BaseURL == b.BaseURL &&
+		a.APIKeyVaultRef == b.APIKeyVaultRef &&
+		a.Model == b.Model
 }
 func nextMonotonicEmbedTimestamp(prev string) string {
 	now := time.Now().UTC()
@@ -66,7 +95,25 @@ func (h *Hub) recordMeshEmbeddingPolicyToEventLog(emb *config.MemoryEmbedConfig)
 	if evLog == nil {
 		return
 	}
-	pol := normalizeMeshEmbeddingPolicy(MeshEmbeddingPolicy{Enabled: emb.Enabled, Provider: emb.Provider, LocalModel: emb.LocalModel, BaseURL: emb.BaseURL, APIKeyVaultRef: emb.APIKeyVaultRef, Model: emb.Model, UpdatedAt: emb.UpdatedAt})
+	baseURL := strings.TrimSpace(emb.BaseURL)
+	ownerHost := strings.TrimSpace(emb.OwnerHostID)
+	if config.IsLoopbackURL(baseURL) {
+		baseURL = ""
+		if ownerHost == "" {
+			ownerHost = strings.TrimSpace(h.HostID())
+		}
+	}
+	pol := normalizeMeshEmbeddingPolicy(MeshEmbeddingPolicy{
+		Enabled:        emb.Enabled,
+		Provider:       emb.Provider,
+		LocalModel:     emb.LocalModel,
+		PreferredHost:  emb.PreferredHost,
+		OwnerHostID:    ownerHost,
+		BaseURL:        baseURL,
+		APIKeyVaultRef: emb.APIKeyVaultRef,
+		Model:          emb.Model,
+		UpdatedAt:      emb.UpdatedAt,
+	})
 	if pol.UpdatedAt == "" {
 		return
 	}
@@ -199,6 +246,19 @@ func (h *Hub) ReconcileMeshEmbeddingPolicy() bool {
 		existingIdle, existingMirror, existingKey, existingBase, existingModel = h.cfg.Memory.Embedding.IdleTimeoutSec, h.cfg.Memory.Embedding.MirrorURL, h.cfg.Memory.Embedding.APIKey, h.cfg.Memory.Embedding.BaseURL, h.cfg.Memory.Embedding.Model
 	}
 	nextBase := evPol.BaseURL
+	nextOwner := strings.TrimSpace(evPol.OwnerHostID)
+	localHost := strings.TrimSpace(h.HostID())
+	if config.IsLoopbackURL(nextBase) {
+		if nextOwner != "" && !strings.EqualFold(nextOwner, localHost) {
+			nextBase = ""
+		} else if nextOwner == "" && !strings.EqualFold(strings.TrimSpace(existingBase), nextBase) {
+			// Guard against legacy nodes publishing raw localhost URLs.
+			nextBase = ""
+		}
+	}
+	if nextBase == "" && nextOwner != "" && strings.EqualFold(nextOwner, localHost) && config.IsLoopbackURL(existingBase) {
+		nextBase = existingBase
+	}
 	zzIf(config.ContainsEnvRef(existingBase), func() { nextBase = existingBase })
 	nextModel := evPol.Model
 	zzIf(config.ContainsEnvRef(existingModel), func() { nextModel = existingModel })
@@ -206,13 +266,28 @@ func (h *Hub) ReconcileMeshEmbeddingPolicy() bool {
 	if evPol.APIKeyVaultRef != "" && !config.ContainsEnvRef(existingKey) {
 		nextKey = ""
 	}
-	h.cfg.Memory.Embedding = &config.MemoryEmbedConfig{Enabled: evPol.Enabled, Provider: evPol.Provider, LocalModel: evPol.LocalModel, IdleTimeoutSec: existingIdle, MirrorURL: existingMirror, BaseURL: nextBase, APIKey: nextKey, APIKeyVaultRef: evPol.APIKeyVaultRef, Model: nextModel, UpdatedAt: evPol.UpdatedAt}
+	h.cfg.Memory.Embedding = &config.MemoryEmbedConfig{
+		Enabled:        evPol.Enabled,
+		Provider:       evPol.Provider,
+		LocalModel:     evPol.LocalModel,
+		PreferredHost:  evPol.PreferredHost,
+		OwnerHostID:    nextOwner,
+		IdleTimeoutSec: existingIdle,
+		MirrorURL:      existingMirror,
+		BaseURL:        nextBase,
+		APIKey:         nextKey,
+		APIKeyVaultRef: evPol.APIKeyVaultRef,
+		Model:          nextModel,
+		UpdatedAt:      evPol.UpdatedAt,
+	}
 	if strings.TrimSpace(h.cfg.ConfigPath) != "" {
 		err := h.cfgPersist.updateRawSync(h.cfg, func(raw *config.HubConfig) error {
 			zzIf(raw.Memory == nil, func() { raw.Memory = &config.MemoryConfig{} })
 			zzIf(raw.Memory.Embedding == nil, func() { raw.Memory.Embedding = &config.MemoryEmbedConfig{} })
 			raw.Memory.Embedding.Enabled, raw.Memory.Embedding.Provider, raw.Memory.Embedding.LocalModel = evPol.Enabled, evPol.Provider, evPol.LocalModel
-			zzIf(!config.ContainsEnvRef(raw.Memory.Embedding.BaseURL), func() { raw.Memory.Embedding.BaseURL = evPol.BaseURL })
+			raw.Memory.Embedding.PreferredHost = evPol.PreferredHost
+			raw.Memory.Embedding.OwnerHostID = nextOwner
+			zzIf(!config.ContainsEnvRef(raw.Memory.Embedding.BaseURL), func() { raw.Memory.Embedding.BaseURL = nextBase })
 			zzIf(!config.ContainsEnvRef(raw.Memory.Embedding.Model), func() { raw.Memory.Embedding.Model = evPol.Model })
 			raw.Memory.Embedding.APIKeyVaultRef = evPol.APIKeyVaultRef
 			if evPol.APIKeyVaultRef != "" && !config.ContainsEnvRef(raw.Memory.Embedding.APIKey) {

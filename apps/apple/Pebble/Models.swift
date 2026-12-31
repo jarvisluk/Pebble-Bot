@@ -852,10 +852,11 @@ struct LocalEmbedStatus: Codable, Equatable, Hashable { var supported: Bool?; va
 struct LocalEmbedActionResp: Codable { var ok: Bool?; var cancelled: Bool?; var stopped: Bool?; var status: LocalEmbedStatus?; var error: String? }
 struct MeshEmbedPeerInfo: Codable, Hashable, Identifiable {
     var peerId: String; var name: String; var isLocal: Bool?; var warm: Bool?; var models: [String]?
+    var onBattery: Bool? = nil; var hasDiscreteGpu: Bool? = nil; var gpuName: String? = nil; var computeScore: Int? = nil
     var id: String { peerId }
 }
 struct MemorySemanticStatus: Codable, Hashable {
-    var enabled: Bool?; var provider: String?; var modelReady: Bool?; var indexReady: Bool?; var active: Bool?; var model: String?; var embeddedChunks: Int?; var totalChunks: Int?; var error: String?; var local: LocalEmbedStatus?; var routePeerId: String?; var routePeerName: String?; var routeIsLocal: Bool?; var meshPeers: [MeshEmbedPeerInfo]?
+    var enabled: Bool?; var provider: String?; var modelReady: Bool?; var indexReady: Bool?; var active: Bool?; var model: String?; var embeddedChunks: Int?; var totalChunks: Int?; var error: String?; var local: LocalEmbedStatus?; var routePeerId: String?; var routePeerName: String?; var routeIsLocal: Bool?; var preferredHost: String? = nil; var ownerHostId: String? = nil; var ownerHostName: String? = nil; var recommendedHostId: String? = nil; var sharedVectorsReused: Int? = nil; var meshPeers: [MeshEmbedPeerInfo]?
     var isEffectiveReady: Bool { active == true || (enabled == true && modelReady == true) }; var isWaitingForProvider: Bool { enabled == true && !isEffectiveReady }
     var remoteMeshPeers: [MeshEmbedPeerInfo] { (meshPeers ?? []).filter { $0.isLocal != true && !($0.models ?? []).isEmpty } }
     func remotePeers(forModel modelId: String) -> [MeshEmbedPeerInfo] { let want = modelId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); guard !want.isEmpty else { return [] }; return remoteMeshPeers.filter { peer in (peer.models ?? []).contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == want } } }
@@ -883,7 +884,7 @@ struct MemorySemanticStatus: Codable, Hashable {
 struct MemoryList: Codable { var backend: String?; var installed: Bool?; var available: Bool?; var error: String?; var magpie: MemoryMagpieStatus?; var semantic: MemorySemanticStatus?; var counts: MemoryCounts?; var items: [MemoryItem]? }
 struct MemoryIndexDoc: Codable, Hashable { var ok: Bool?; var path: String?; var content: String?; var lines: Int?; var maxLines: Int? }
 struct MemoryDreamConfig: Codable, Equatable, Hashable { var enabled: Bool?; var dailyAt: String?; var model: String?; var minNewMessages: Int? }
-struct MemoryEmbeddingConfig: Codable, Equatable, Hashable { var enabled: Bool?; var provider: String?; var localModel: String?; var idleTimeoutSec: Int?; var mirrorUrl: String?; var baseUrl: String?; var apiKey: String?; var hasApiKey: Bool?; var apiKeySynced: Bool? = nil; var apiKeyEnvRef: String?; var model: String? }
+struct MemoryEmbeddingConfig: Codable, Equatable, Hashable { var enabled: Bool?; var provider: String?; var localModel: String?; var preferredHost: String? = nil; var ownerHostId: String? = nil; var idleTimeoutSec: Int?; var mirrorUrl: String?; var baseUrl: String?; var apiKey: String?; var hasApiKey: Bool?; var apiKeySynced: Bool? = nil; var apiKeyEnvRef: String?; var model: String? }
 struct MemoryConfig: Codable, Equatable, Hashable { var enabled: Bool?; var coexistence: String?; var snapshotMaxChars: Int?; var disableClaudeAutoMemory: Bool?; var dream: MemoryDreamConfig?; var embedding: MemoryEmbeddingConfig? }
 struct MemoryDreamRecord: Codable, Identifiable, Hashable {
     var botId: String?; var date: String?; var path: String?; var summary: String?; var updatedAt: String?
@@ -1040,6 +1041,7 @@ struct NodeSettingsSnapshot: Codable, Equatable, Hashable {
 struct HostDesktopSettings: Codable, Equatable, Hashable { var allowPeerView: Bool? = nil; var allowPeerControl: Bool? = nil }
 struct HostIntranetSettings: Codable, Equatable, Hashable { var allowPeerAccess: Bool? = nil }
 struct HostLocalEmbedSettings: Codable, Equatable, Hashable { var idleTimeoutSec: Int? = nil; var mirrorUrl: String? = nil }
+struct HostLocalASRSettings: Codable, Equatable, Hashable { var idleTimeoutSec: Int? = nil; var mirrorUrl: String? = nil }
 struct HostSettingsResponse: Codable, Equatable {
     var hostId: String? = nil
     var isSelf: Bool? = nil
@@ -1050,6 +1052,7 @@ struct HostSettingsResponse: Codable, Equatable {
     var intranet: HostIntranetSettings? = nil
     var localEmbedPrefs: HostLocalEmbedSettings? = nil
     var localEmbed: HostLocalEmbedSettings? = nil
+    var localAsrPrefs: HostLocalASRSettings? = nil
     var memory: MemoryConfig? = nil
     var version: String? = nil
     var commit: String? = nil
@@ -1063,17 +1066,21 @@ struct HostSettingsResponse: Codable, Equatable {
     var effectiveAllowPeerAccess: Bool { intranet?.allowPeerAccess ?? true }
     var effectiveEmbedIdleTimeoutSec: Int { localEmbedPrefs?.idleTimeoutSec ?? localEmbed?.idleTimeoutSec ?? memory?.embedding?.idleTimeoutSec ?? 300 }
     var effectiveEmbedMirrorUrl: String { localEmbedPrefs?.mirrorUrl ?? localEmbed?.mirrorUrl ?? memory?.embedding?.mirrorUrl ?? "" }
+    var effectiveAsrIdleTimeoutSec: Int { localAsrPrefs?.idleTimeoutSec ?? 300 }
+    var effectiveAsrMirrorUrl: String { localAsrPrefs?.mirrorUrl ?? "" }
 }
 struct HostSettingsPatch: Codable, Equatable {
     var node: NodeSettingsSnapshot? = nil
     var desktop: HostDesktopSettings? = nil
     var intranet: HostIntranetSettings? = nil
     var localEmbedPrefs: HostLocalEmbedSettings? = nil
-    init(node: NodeSettingsSnapshot? = nil, desktop: HostDesktopSettings? = nil, intranet: HostIntranetSettings? = nil, localEmbed: HostLocalEmbedSettings? = nil, localEmbedPrefs: HostLocalEmbedSettings? = nil) {
+    var localAsrPrefs: HostLocalASRSettings? = nil
+    init(node: NodeSettingsSnapshot? = nil, desktop: HostDesktopSettings? = nil, intranet: HostIntranetSettings? = nil, localEmbed: HostLocalEmbedSettings? = nil, localEmbedPrefs: HostLocalEmbedSettings? = nil, localAsrPrefs: HostLocalASRSettings? = nil) {
         self.node = node
         self.desktop = desktop
         self.intranet = intranet
         self.localEmbedPrefs = localEmbedPrefs ?? localEmbed
+        self.localAsrPrefs = localAsrPrefs
     }
 }
 struct IPv6DirectWarning: Codable, Equatable, Hashable, Identifiable {
@@ -1246,6 +1253,7 @@ struct SettingsData: Codable {
     var backgroundModel: BackgroundModelConfig? = nil
     var voicePolishModel: VoicePolishModelConfig? = nil
     var voiceAsr: VoiceASRConfig? = nil
+    var voicePrefs: VoicePrefsConfig? = nil
     var defaultHarness: String?; var defaultPermissionMode: String?; var coordinatorCanApprove: Bool? = nil; var defaultRunningSendMode: String?; var defaultTimezone: String? = nil; var defaultTimezoneUpdatedAt: String? = nil; var routineTimezones: RoutineTimezoneSummary? = nil; var strictHarnessIsolation: Bool?; var composerPredictionsEnabled: Bool? = nil; var defaultModel: String?; var defaultModels: [String: String]?; var sharedUserMd: String?; var sharedUserMdStats: SharedUserMDStats? = nil; var harnesses: [HarnessInfo]?; var customHarnesses: [CustomHarnessConfig]? = nil; var memory: MemoryConfig?; var sessionContext: SessionContextConfig?
     var uiMode: UIModeConfig? = nil; var resolvedUiMode: ResolvedUIMode? = nil
     var node: NodeSettingsSnapshot? = nil; var desktop: DesktopSharingSettings? = nil; var intranet: IntranetSettingsSnapshot? = nil; var mesh: MeshStatus? = nil
@@ -2221,7 +2229,7 @@ struct SyncConflictsResp: Decodable { var items: [SyncConflictDetail]? }
 struct MeshPeerItem: Decodable, Identifiable, Hashable {
     var id: String; var name: String; var isSelf: Bool; var isClientDevice: Bool? = nil
     var online: Bool; var os: String?; var arch: String?
-    var version: String? = nil; var commit: String? = nil; var installKind: String? = nil; var minPeerVersion: String? = nil; var updateState: String? = nil; var selfBundleSupported: Bool? = nil; var compatStatus: String? = nil; var compatReason: String? = nil; var requiredVersion: String? = nil; var scheduleMode: String; var scheduleRank: Int; var priorityTier: String? = nil; var priorityWeight: Int? = nil; var onBattery: Bool? = nil; var activeTaskCount: Int? = nil; var rttMs: Int? = nil; var allowPeerView: Bool? = nil; var allowPeerControl: Bool? = nil; var allowPeerIntranet: Bool? = nil; var desktopTarget: String? = nil; var sourceKind: String? = nil; var canRemove: Bool? = nil; var workspaces: [NodeWorkspace]? = nil; var restrictWorkspaces: Bool? = nil; var harnesses: [String]? = nil; var embeddingModels: [String]? = nil; var embeddingWarm: Bool? = nil; var permissions: [String]? = nil; var maxPermissionMode: String? = nil; var activeBots: [ClusterBotBadge]? = nil
+    var version: String? = nil; var commit: String? = nil; var installKind: String? = nil; var minPeerVersion: String? = nil; var updateState: String? = nil; var selfBundleSupported: Bool? = nil; var compatStatus: String? = nil; var compatReason: String? = nil; var requiredVersion: String? = nil; var scheduleMode: String; var scheduleRank: Int; var priorityTier: String? = nil; var priorityWeight: Int? = nil; var onBattery: Bool? = nil; var activeTaskCount: Int? = nil; var rttMs: Int? = nil; var allowPeerView: Bool? = nil; var allowPeerControl: Bool? = nil; var allowPeerIntranet: Bool? = nil; var desktopTarget: String? = nil; var sourceKind: String? = nil; var canRemove: Bool? = nil; var workspaces: [NodeWorkspace]? = nil; var restrictWorkspaces: Bool? = nil; var harnesses: [String]? = nil; var embeddingModels: [String]? = nil; var embeddingWarm: Bool? = nil; var asrModels: [String]? = nil; var asrWarm: Bool? = nil; var cpuCores: Int? = nil; var memoryGb: Int? = nil; var hasDiscreteGpu: Bool? = nil; var gpuName: String? = nil; var gpuMemoryGb: Int? = nil; var computeScore: Int? = nil; var recommendedModelHost: Bool? = nil; var permissions: [String]? = nil; var maxPermissionMode: String? = nil; var activeBots: [ClusterBotBadge]? = nil
     var isHostDevice: Bool { scheduleMode != "client_only" }
     var canEditWorkspaces: Bool { isHostDevice && (isSelf || online) }
     var fallbackAuthorizedWorkspaces: [NodeAuthorizedWorkspace] { (workspaces ?? []).map(NodeAuthorizedWorkspace.init(from:)) }
@@ -2229,7 +2237,7 @@ struct MeshPeerItem: Decodable, Identifiable, Hashable {
 }
 struct MeshDeviceScheduleResp: Decodable { var ok: Bool?; var deviceOrder: [String]; var onDemandDevices: [String]; var updatedAt: String? }
 struct ClusterStatus: Decodable, Equatable {
-    var selfHostId: String; var activeHostId: String; var roleState: String; var version: String? = nil; var minPeerVersion: String? = nil; var minNodeVersion: String? = nil; var minClientVersion: String? = nil; var offline: Bool?; var hosts: [ClusterHostView]; var nodes: [ClusterNodeView]; var peers: [MeshPeerItem]? = nil; var deviceOrder: [String]? = nil; var onDemandDevices: [String]? = nil; var deviceOrderUpdatedAt: String? = nil
+    var selfHostId: String; var activeHostId: String; var roleState: String; var recommendedModelHostId: String? = nil; var version: String? = nil; var minPeerVersion: String? = nil; var minNodeVersion: String? = nil; var minClientVersion: String? = nil; var offline: Bool?; var hosts: [ClusterHostView]; var nodes: [ClusterNodeView]; var peers: [MeshPeerItem]? = nil; var deviceOrder: [String]? = nil; var onDemandDevices: [String]? = nil; var deviceOrderUpdatedAt: String? = nil
     var mobileClients: [ClusterMobileView]; var conflicts: [SyncConflictDetail]?; var lastMergeSummary: String?; var lastMergedAt: String?
     var mesh: MeshStatus? = nil
 }

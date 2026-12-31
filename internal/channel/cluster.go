@@ -73,6 +73,16 @@ type clusterHostView struct {
 	Permissions         *[]string               `json:"permissions,omitempty"`
 	MaxPermissionMode   string                  `json:"maxPermissionMode,omitempty"`
 	Capabilities        []string                `json:"capabilities,omitempty"`
+	EmbeddingModels     []string                `json:"embeddingModels,omitempty"`
+	EmbeddingWarm       bool                    `json:"embeddingWarm,omitempty"`
+	ASRModels           []string                `json:"asrModels,omitempty"`
+	ASRWarm             bool                    `json:"asrWarm,omitempty"`
+	CPUCores            int                     `json:"cpuCores,omitempty"`
+	MemoryGB            int                     `json:"memoryGb,omitempty"`
+	HasDiscreteGPU      bool                    `json:"hasDiscreteGpu,omitempty"`
+	GPUName             string                  `json:"gpuName,omitempty"`
+	GPUMemoryGB         int                     `json:"gpuMemoryGb,omitempty"`
+	ComputeScore        int                     `json:"computeScore,omitempty"`
 	ActiveBots          []clusterBotBadge       `json:"activeBots,omitempty"`
 }
 type clusterBotBadge struct {
@@ -428,6 +438,16 @@ type peerProbeResult struct {
 	workspaces         []cluster.PeerWorkspace
 	restrictWorkspaces bool
 	permissions        []string
+	embeddingModels    []string
+	embeddingWarm      bool
+	asrModels          []string
+	asrWarm            bool
+	cpuCores           int
+	memoryGB           int
+	hasDiscreteGPU     bool
+	gpuName            string
+	gpuMemoryGB        int
+	computeScore       int
 	permsKnown         bool
 	maxPermissionMode  string
 	capabilities       []string
@@ -493,6 +513,16 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			Permissions         *[]string               `json:"permissions"`
 			MaxPermissionMode   string                  `json:"maxPermissionMode"`
 			Capabilities        []string                `json:"capabilities"`
+			EmbeddingModels     []string                `json:"embeddingModels"`
+			EmbeddingWarm       bool                    `json:"embeddingWarm"`
+			ASRModels           []string                `json:"asrModels"`
+			ASRWarm             bool                    `json:"asrWarm"`
+			CPUCores            int                     `json:"cpuCores"`
+			MemoryGB            int                     `json:"memoryGb"`
+			HasDiscreteGPU      bool                    `json:"hasDiscreteGpu"`
+			GPUName             string                  `json:"gpuName"`
+			GPUMemoryGB         int                     `json:"gpuMemoryGb"`
+			ComputeScore        int                     `json:"computeScore"`
 		} `json:"hosts"`
 		Peers []struct {
 			ID                string   `json:"id"`
@@ -599,6 +629,20 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			if len(h.Capabilities) > 0 {
 				res.capabilities = protocol.NormalizeCapabilities(h.Capabilities)
 			}
+			if len(h.EmbeddingModels) > 0 {
+				res.embeddingModels = append([]string(nil), h.EmbeddingModels...)
+			}
+			res.embeddingWarm = h.EmbeddingWarm
+			if len(h.ASRModels) > 0 {
+				res.asrModels = append([]string(nil), h.ASRModels...)
+			}
+			res.asrWarm = h.ASRWarm
+			res.cpuCores = h.CPUCores
+			res.memoryGB = h.MemoryGB
+			res.hasDiscreteGPU = h.HasDiscreteGPU
+			res.gpuName = strings.TrimSpace(h.GPUName)
+			res.gpuMemoryGB = h.GPUMemoryGB
+			res.computeScore = h.ComputeScore
 		}
 	}
 	for _, peer := range payload.Peers {
@@ -708,7 +752,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 	var recoveredPeers []config.SyncPeerConfig
 	for i, p := range filtered {
 		pr := probeResults[i]
-		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, ArtifactRelaySupported: pr.artifactRelaySupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...), RestrictWorkspaces: pr.restrictWorkspaces, Permissions: pr.permissions, PermsKnown: pr.permsKnown, MaxPermissionMode: pr.maxPermissionMode, Capabilities: append([]string(nil), pr.capabilities...)}
+		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, ArtifactRelaySupported: pr.artifactRelaySupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...), RestrictWorkspaces: pr.restrictWorkspaces, Permissions: pr.permissions, PermsKnown: pr.permsKnown, MaxPermissionMode: pr.maxPermissionMode, Capabilities: append([]string(nil), pr.capabilities...), EmbeddingModels: append([]string(nil), pr.embeddingModels...), EmbeddingWarm: pr.embeddingWarm, ASRModels: append([]string(nil), pr.asrModels...), ASRWarm: pr.asrWarm, CPUCores: pr.cpuCores, MemoryGB: pr.memoryGB, HasDiscreteGPU: pr.hasDiscreteGPU, GPUName: pr.gpuName, GPUMemoryGB: pr.gpuMemoryGB, ComputeScore: pr.computeScore}
 		if pr.online {
 			obs.LastSeenAt = now
 			compat := protocol.EvaluatePeerCompat(pr.version, pr.minPeerVersion, selfVersion, protocol.MinPeerVersion)
@@ -811,9 +855,21 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 				HasDesktop:         hasDesktop,
 				AllowPeerView:    allowPeerViewPtr,
 				AllowPeerControl: allowPeerControlPtr,
-				HasShell:         !isClientOnly && allowExec,
-				HasAgent:         !isClientOnly && allowAgent,
-				Permissions:      obs.Permissions,
+				HasShell:          !isClientOnly && allowExec,
+				HasAgent:          !isClientOnly && allowAgent,
+				HasEmbedding:      !isClientOnly && len(obs.EmbeddingModels) > 0,
+				EmbeddingModels:   append([]string(nil), obs.EmbeddingModels...),
+				EmbeddingWarm:     obs.EmbeddingWarm,
+				HasASR:            !isClientOnly && len(obs.ASRModels) > 0,
+				ASRModels:         append([]string(nil), obs.ASRModels...),
+				ASRWarm:           obs.ASRWarm,
+				CPUCores:          obs.CPUCores,
+				MemoryGB:          obs.MemoryGB,
+				HasDiscreteGPU:    obs.HasDiscreteGPU,
+				GPUName:           obs.GPUName,
+				GPUMemoryGB:       obs.GPUMemoryGB,
+				ComputeScore:      obs.ComputeScore,
+				Permissions:       obs.Permissions,
 				PermsKnown:       obs.PermsKnown,
 				MaxPermissionMode: obs.MaxPermissionMode,
 				Capabilities:      append([]string(nil), obs.Capabilities...),
@@ -1018,9 +1074,10 @@ type clusterSlowSnapshot struct {
 }
 
 type clusterStatusResponse struct {
-	SelfHostID           string               `json:"selfHostId"`
-	MeshID               string               `json:"meshId,omitempty"`
-	ActiveHostID         string               `json:"activeHostId"`
+	SelfHostID             string               `json:"selfHostId"`
+	MeshID                 string               `json:"meshId,omitempty"`
+	ActiveHostID           string               `json:"activeHostId"`
+	RecommendedModelHostID string               `json:"recommendedModelHostId,omitempty"`
 	RoleState            cluster.RoleState    `json:"roleState"`
 	Version              string               `json:"version"`
 	MinPeerVersion       string               `json:"minPeerVersion"`
@@ -1502,6 +1559,16 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 		Permissions:         selfPermsPtr,
 		MaxPermissionMode:   selfMaxPerm,
 		Capabilities:        selfCaps,
+		EmbeddingModels:     append([]string(nil), slow.localCap.EmbeddingModels...),
+		EmbeddingWarm:       slow.localCap.EmbeddingWarm,
+		ASRModels:           append([]string(nil), slow.localCap.ASRModels...),
+		ASRWarm:             slow.localCap.ASRWarm,
+		CPUCores:            slow.localCap.CPUCores,
+		MemoryGB:            slow.localCap.MemoryGB,
+		HasDiscreteGPU:      slow.localCap.HasDiscreteGPU,
+		GPUName:             slow.localCap.GPUName,
+		GPUMemoryGB:         slow.localCap.GPUMemoryGB,
+		ComputeScore:        slow.localCap.ComputeScore,
 		ActiveBots:          slow.botsByDevice[f.selfHostID],
 	})
 	peerIDs := make(map[string]bool, len(f.configuredPeers))
@@ -1570,6 +1637,16 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 			Permissions:         peerPermsPtr,
 			MaxPermissionMode:   obs.MaxPermissionMode,
 			Capabilities:        append([]string(nil), obs.Capabilities...),
+			EmbeddingModels:     append([]string(nil), obs.EmbeddingModels...),
+			EmbeddingWarm:       obs.EmbeddingWarm,
+			ASRModels:           append([]string(nil), obs.ASRModels...),
+			ASRWarm:             obs.ASRWarm,
+			CPUCores:            obs.CPUCores,
+			MemoryGB:            obs.MemoryGB,
+			HasDiscreteGPU:      obs.HasDiscreteGPU,
+			GPUName:             obs.GPUName,
+			GPUMemoryGB:         obs.GPUMemoryGB,
+			ComputeScore:        obs.ComputeScore,
 			ActiveBots:          slow.botsByDevice["host:"+p.ID],
 		})
 	}
@@ -1634,10 +1711,26 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 	if onDemandDevices == nil {
 		onDemandDevices = []string{}
 	}
+	recModelHostID := ""
+	if s.hub != nil {
+		if rec, ok := s.hub.RecommendedPrimaryModelHost(context.Background()); ok {
+			if rec.IsLocal {
+				recModelHostID = f.selfHostID
+			} else {
+				recModelHostID = rec.PeerID
+			}
+			for i := range meshPeers {
+				if strings.EqualFold(meshPeers[i].ID, recModelHostID) {
+					meshPeers[i].RecommendedModelHost = true
+				}
+			}
+		}
+	}
 	return &clusterStatusResponse{
-		SelfHostID:           f.selfHostID,
-		MeshID:               s.meshFingerprint(),
-		ActiveHostID:         f.activeHostID,
+		SelfHostID:             f.selfHostID,
+		MeshID:                 s.meshFingerprint(),
+		ActiveHostID:           f.activeHostID,
+		RecommendedModelHostID: recModelHostID,
 		RoleState:            f.roleState,
 		Version:              f.selfVersion,
 		MinPeerVersion:       protocol.MinPeerVersion,

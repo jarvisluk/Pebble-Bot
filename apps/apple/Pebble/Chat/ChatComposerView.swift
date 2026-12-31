@@ -1260,7 +1260,9 @@ struct ChatComposerView: View {
     }
     @MainActor private func configureVoiceHandlers() {
         voiceController.isCustomApiConfigured = {
-            hub.settings?.voiceAsr?.configured == true
+            guard let asr = hub.settings?.voiceAsr else { return false }
+            if let avail = asr.available { return avail }
+            return asr.configured == true
         }
         voiceController.customApiTranscribeHandler = { [hub] data, filename, mimeType, language, hotwords in
             let res = try await hub.transcribeVoiceAudio(

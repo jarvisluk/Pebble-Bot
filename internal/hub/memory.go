@@ -55,7 +55,25 @@ func buildMemoryEngineConfig(m *config.MemoryConfig, localEmbedDir string) memor
 func buildMemoryEngineConfigWithDreamLabel(m *config.MemoryConfig, localEmbedDir, effectiveDreamLabel string) memory.Config {
 	emb, dreamModel := m.EffectiveEmbedding(), strings.TrimSpace(effectiveDreamLabel)
 	zzIf(dreamModel == "", func() { dreamModel = m.EffectiveDreamModel() })
-	return memory.Config{Coexistence: mapMemoryCoexistence(m), Semantic: memory.EmbeddingConfig{Enabled: emb.Enabled, Provider: emb.Provider, LocalModel: emb.LocalModel, IdleTimeoutSec: emb.IdleTimeoutSec, MirrorURL: emb.MirrorURL, BaseURL: emb.BaseURL, APIKey: emb.APIKey, Model: emb.Model}, SnapshotMaxChars: m.EffectiveSnapshotMaxChars(), DreamEnabled: m.DreamEnabled(), DreamModel: dreamModel, LocalEmbedDir: localEmbedDir}
+	return memory.Config{
+		Coexistence: mapMemoryCoexistence(m),
+		Semantic: memory.EmbeddingConfig{
+			Enabled:        emb.Enabled,
+			Provider:       emb.Provider,
+			LocalModel:     emb.LocalModel,
+			PreferredHost:  strings.TrimSpace(emb.PreferredHost),
+			OwnerHostID:    strings.TrimSpace(emb.OwnerHostID),
+			IdleTimeoutSec: emb.IdleTimeoutSec,
+			MirrorURL:      emb.MirrorURL,
+			BaseURL:        emb.BaseURL,
+			APIKey:         emb.APIKey,
+			Model:          emb.Model,
+		},
+		SnapshotMaxChars: m.EffectiveSnapshotMaxChars(),
+		DreamEnabled:     m.DreamEnabled(),
+		DreamModel:       dreamModel,
+		LocalEmbedDir:    localEmbedDir,
+	}
 }
 func (h *Hub) buildMemoryEngineConfigResolved(m *config.MemoryConfig, localEmbedDir, effectiveDreamLabel string) memory.Config {
 	cfg := buildMemoryEngineConfigWithDreamLabel(m, localEmbedDir, effectiveDreamLabel)

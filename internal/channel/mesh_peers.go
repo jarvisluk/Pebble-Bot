@@ -50,9 +50,18 @@ type meshPeerView struct {
 	RestrictWorkspaces  bool              `json:"restrictWorkspaces"`
 	Harnesses           []string          `json:"harnesses,omitempty"`
 	InstalledBins       []string          `json:"installedBins,omitempty"`
-	EmbeddingModels     []string          `json:"embeddingModels,omitempty"`
-	EmbeddingWarm       bool              `json:"embeddingWarm,omitempty"`
-	Permissions         []string          `json:"permissions,omitempty"`
+	EmbeddingModels      []string          `json:"embeddingModels,omitempty"`
+	EmbeddingWarm        bool              `json:"embeddingWarm,omitempty"`
+	ASRModels            []string          `json:"asrModels,omitempty"`
+	ASRWarm              bool              `json:"asrWarm,omitempty"`
+	CPUCores             int               `json:"cpuCores,omitempty"`
+	MemoryGB             int               `json:"memoryGb,omitempty"`
+	HasDiscreteGPU       bool              `json:"hasDiscreteGpu,omitempty"`
+	GPUName              string            `json:"gpuName,omitempty"`
+	GPUMemoryGB          int               `json:"gpuMemoryGb,omitempty"`
+	ComputeScore         int               `json:"computeScore,omitempty"`
+	RecommendedModelHost bool              `json:"recommendedModelHost,omitempty"`
+	Permissions          []string          `json:"permissions,omitempty"`
 	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
 	ActiveBots          []clusterBotBadge `json:"activeBots,omitempty"`
 	LastSyncAt          string            `json:"lastSyncAt,omitempty"`
@@ -188,6 +197,8 @@ func (s *HTTPServer) buildMeshPeersViewWithSchedule(selfHostID string, hosts []c
 				view.Harnesses = localCap.ReadyHarnesses()
 			}
 			view.EmbeddingModels, view.EmbeddingWarm, view.OnBattery, view.ActiveTaskCount = append([]string(nil), localCap.EmbeddingModels...), localCap.EmbeddingWarm, localCap.OnBattery, localCap.ActiveTasks
+			view.ASRModels, view.ASRWarm = append([]string(nil), localCap.ASRModels...), localCap.ASRWarm
+			view.CPUCores, view.MemoryGB, view.HasDiscreteGPU, view.GPUName, view.GPUMemoryGB, view.ComputeScore = localCap.CPUCores, localCap.MemoryGB, localCap.HasDiscreteGPU, localCap.GPUName, localCap.GPUMemoryGB, localCap.ComputeScore
 			view.InstalledBins = append([]string(nil), localCap.InstalledBins...)
 		} else {
 			view.DesktopTarget = "host:" + id
@@ -209,6 +220,30 @@ func (s *HTTPServer) buildMeshPeersViewWithSchedule(selfHostID string, hosts []c
 				}
 				if cap.EmbeddingWarm {
 					view.EmbeddingWarm = true
+				}
+				if len(view.ASRModels) == 0 {
+					view.ASRModels = append([]string(nil), cap.ASRModels...)
+				}
+				if cap.ASRWarm {
+					view.ASRWarm = true
+				}
+				if view.CPUCores == 0 {
+					view.CPUCores = cap.CPUCores
+				}
+				if view.MemoryGB == 0 {
+					view.MemoryGB = cap.MemoryGB
+				}
+				if cap.HasDiscreteGPU {
+					view.HasDiscreteGPU = true
+				}
+				if view.GPUName == "" {
+					view.GPUName = cap.GPUName
+				}
+				if view.GPUMemoryGB == 0 {
+					view.GPUMemoryGB = cap.GPUMemoryGB
+				}
+				if view.ComputeScore == 0 {
+					view.ComputeScore = cap.ComputeScore
 				}
 				if len(view.Workspaces) == 0 {
 					view.Workspaces = workspaceCapsToAny(cap.Workspaces)

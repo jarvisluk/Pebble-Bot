@@ -17,6 +17,9 @@ type RedactedMemoryEmbedConfig struct {
 	Enabled          bool   `json:"enabled"`
 	Provider         string `json:"provider"`
 	LocalModel       string `json:"localModel,omitempty"`
+	PreferredHost    string `json:"preferredHost,omitempty"`
+	OwnerHostID      string `json:"ownerHostId,omitempty"`
+	OwnerHostName    string `json:"ownerHostName,omitempty"`
 	IdleTimeoutSec   int    `json:"idleTimeoutSec,omitempty"`
 	MirrorURL        string `json:"mirrorUrl,omitempty"`
 	BaseURL          string `json:"baseUrl,omitempty"`
@@ -46,6 +49,8 @@ type MemoryEmbedConfigPatch struct {
 	Enabled        *bool   `json:"enabled,omitempty"`
 	Provider       *string `json:"provider,omitempty"`
 	LocalModel     *string `json:"localModel,omitempty"`
+	PreferredHost  *string `json:"preferredHost,omitempty"`
+	OwnerHostID    *string `json:"ownerHostId,omitempty"`
 	IdleTimeoutSec *int    `json:"idleTimeoutSec,omitempty"`
 	MirrorURL      *string `json:"mirrorUrl,omitempty"`
 	BaseURL        *string `json:"baseUrl,omitempty"`
@@ -79,12 +84,15 @@ func (h *Hub) MemoryConfig() RedactedMemoryConfig {
 	out.Embedding.APIKeyConfigured = configured
 	out.Embedding.APIKeySynced = synced
 	out.Embedding.APIKeySyncMode = syncMode
+	if ownerID := strings.TrimSpace(out.Embedding.OwnerHostID); ownerID != "" {
+		out.Embedding.OwnerHostName = h.resolveHostDisplayName(ownerID)
+	}
 	return out
 }
 func redactMemoryConfig(m *config.MemoryConfig, cfgPath string) RedactedMemoryConfig {
 	emb, envRef := m.EffectiveEmbedding(), config.RawMemoryEmbedAPIKeyEnvRef(cfgPath)
 	configured, synced, syncMode := computeAPIKeySyncMeta(emb.APIKey, emb.APIKeyVaultRef, envRef, emb.APIKeyVaultRef != "")
-	return RedactedMemoryConfig{Enabled: m.IsEnabled(), Coexistence: m.EffectiveCoexistence(), SnapshotMaxChars: m.EffectiveSnapshotMaxChars(), DisableClaudeAutoMemory: m.ShouldDisableClaudeAutoMemory(), Dream: RedactedMemoryDreamConfig{Enabled: m.DreamEnabled(), DailyAt: m.EffectiveDreamDailyAt(), Model: m.EffectiveDreamModel(), MinNewMessages: m.EffectiveDreamMinNewMessages()}, Embedding: RedactedMemoryEmbedConfig{Enabled: emb.Enabled, Provider: emb.Provider, LocalModel: emb.LocalModel, IdleTimeoutSec: emb.IdleTimeoutSec, MirrorURL: emb.MirrorURL, BaseURL: emb.BaseURL, Model: emb.Model, HasAPIKey: configured, APIKeyConfigured: configured, APIKeyVaultRef: emb.APIKeyVaultRef, APIKeySynced: synced, APIKeySyncMode: syncMode, APIKeyEnvRef: envRef}}
+	return RedactedMemoryConfig{Enabled: m.IsEnabled(), Coexistence: m.EffectiveCoexistence(), SnapshotMaxChars: m.EffectiveSnapshotMaxChars(), DisableClaudeAutoMemory: m.ShouldDisableClaudeAutoMemory(), Dream: RedactedMemoryDreamConfig{Enabled: m.DreamEnabled(), DailyAt: m.EffectiveDreamDailyAt(), Model: m.EffectiveDreamModel(), MinNewMessages: m.EffectiveDreamMinNewMessages()}, Embedding: RedactedMemoryEmbedConfig{Enabled: emb.Enabled, Provider: emb.Provider, LocalModel: emb.LocalModel, PreferredHost: strings.TrimSpace(emb.PreferredHost), OwnerHostID: strings.TrimSpace(emb.OwnerHostID), IdleTimeoutSec: emb.IdleTimeoutSec, MirrorURL: emb.MirrorURL, BaseURL: emb.BaseURL, Model: emb.Model, HasAPIKey: configured, APIKeyConfigured: configured, APIKeyVaultRef: emb.APIKeyVaultRef, APIKeySynced: synced, APIKeySyncMode: syncMode, APIKeyEnvRef: envRef}}
 }
 func isRedactedPlaceholder(s string) bool {
 	t := strings.TrimSpace(s)
@@ -155,6 +163,22 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 	h.lanesMu.Lock()
 	prevExpanded := cloneMemoryConfig(h.cfg.Memory)
 	nextExpanded := mergeMemoryConfigExpanded(prevExpanded, patch)
+	if patch.Embedding != nil && nextExpanded.Embedding != nil {
+		// Auto-attribute loopback custom embedding endpoints to this host so
+		// localhost URLs are never synced raw to peers and instead forward via Mesh.
+		if patch.Embedding.BaseURL != nil {
+			base := strings.TrimSpace(nextExpanded.Embedding.BaseURL)
+			if config.IsLoopbackURL(base) {
+				if patch.Embedding.OwnerHostID == nil || strings.TrimSpace(*patch.Embedding.OwnerHostID) == "" {
+					nextExpanded.Embedding.OwnerHostID = strings.TrimSpace(h.HostID())
+				}
+			} else if patch.Embedding.OwnerHostID == nil {
+				nextExpanded.Embedding.OwnerHostID = ""
+			}
+		} else if patch.Embedding.Provider != nil && strings.EqualFold(strings.TrimSpace(*patch.Embedding.Provider), config.MemoryEmbedProviderLocal) && patch.Embedding.OwnerHostID == nil {
+			nextExpanded.Embedding.OwnerHostID = ""
+		}
+	}
 	if err := config.ValidateMemoryConfig(nextExpanded); err != nil {
 		h.lanesMu.Unlock()
 		return err
@@ -169,7 +193,7 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 	}
 	var publishEmb *config.MemoryEmbedConfig
 	if patch.Embedding != nil {
-		prevPol, nextPol, clusterPatched := meshEmbeddingPolicyFromConfig(prevExpanded), meshEmbeddingPolicyFromConfig(nextExpanded), patch.Embedding.Enabled != nil || patch.Embedding.Provider != nil || patch.Embedding.LocalModel != nil || patch.Embedding.BaseURL != nil || patch.Embedding.Model != nil || patch.Embedding.APIKeyVaultRef != nil || (patch.Embedding.ClearAPIKey != nil && *patch.Embedding.ClearAPIKey)
+		prevPol, nextPol, clusterPatched := meshEmbeddingPolicyFromConfig(prevExpanded), meshEmbeddingPolicyFromConfig(nextExpanded), patch.Embedding.Enabled != nil || patch.Embedding.Provider != nil || patch.Embedding.LocalModel != nil || patch.Embedding.PreferredHost != nil || patch.Embedding.OwnerHostID != nil || patch.Embedding.BaseURL != nil || patch.Embedding.Model != nil || patch.Embedding.APIKeyVaultRef != nil || (patch.Embedding.ClearAPIKey != nil && *patch.Embedding.ClearAPIKey)
 		if !meshEmbeddingPolicyFieldsEqual(prevPol, nextPol) || (clusterPatched && nextPol.UpdatedAt == "") {
 			zzIf(nextExpanded.Embedding == nil, func() { nextExpanded.Embedding = &config.MemoryEmbedConfig{} })
 			nextExpanded.Embedding.UpdatedAt = nextMonotonicEmbedTimestamp(prevPol.UpdatedAt)
@@ -254,6 +278,8 @@ func mergeMemoryConfigExpanded(cur *config.MemoryConfig, patch MemoryConfigPatch
 		zzIf(patch.Embedding.Enabled != nil, func() { next.Embedding.Enabled = *patch.Embedding.Enabled })
 		zzIf(patch.Embedding.Provider != nil, func() { next.Embedding.Provider = strings.ToLower(strings.TrimSpace(*patch.Embedding.Provider)) })
 		zzIf(patch.Embedding.LocalModel != nil, func() { next.Embedding.LocalModel = strings.ToLower(strings.TrimSpace(*patch.Embedding.LocalModel)) })
+		zzIf(patch.Embedding.PreferredHost != nil, func() { next.Embedding.PreferredHost = strings.TrimSpace(*patch.Embedding.PreferredHost) })
+		zzIf(patch.Embedding.OwnerHostID != nil, func() { next.Embedding.OwnerHostID = strings.TrimSpace(*patch.Embedding.OwnerHostID) })
 		zzIf(patch.Embedding.IdleTimeoutSec != nil, func() { next.Embedding.IdleTimeoutSec = *patch.Embedding.IdleTimeoutSec })
 		zzIf(patch.Embedding.MirrorURL != nil, func() { next.Embedding.MirrorURL = strings.TrimSpace(*patch.Embedding.MirrorURL) })
 		zzIf(patch.Embedding.BaseURL != nil, func() { next.Embedding.BaseURL = strings.TrimSpace(*patch.Embedding.BaseURL) })
@@ -305,6 +331,8 @@ func mergeMemoryConfigOnDisk(curDisk, prevExpanded, nextExpanded *config.MemoryC
 		out.Embedding.Enabled = nextExpanded.Embedding.Enabled
 		zzIf(nextExpanded.Embedding.Provider != "", func() { out.Embedding.Provider = nextExpanded.Embedding.Provider })
 		zzIf(nextExpanded.Embedding.LocalModel != "", func() { out.Embedding.LocalModel = nextExpanded.Embedding.LocalModel })
+		out.Embedding.PreferredHost = strings.TrimSpace(nextExpanded.Embedding.PreferredHost)
+		out.Embedding.OwnerHostID = strings.TrimSpace(nextExpanded.Embedding.OwnerHostID)
 		zzIf(nextExpanded.Embedding.UpdatedAt != "", func() { out.Embedding.UpdatedAt = nextExpanded.Embedding.UpdatedAt })
 		zzIf(nextExpanded.Embedding.IdleTimeoutSec > 0 || (patch.Embedding != nil && patch.Embedding.IdleTimeoutSec != nil), func() { out.Embedding.IdleTimeoutSec = nextExpanded.Embedding.IdleTimeoutSec })
 		prevEmb := prevExpanded.EffectiveEmbedding()

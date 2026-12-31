@@ -12,6 +12,9 @@ import { translate } from '../../lib/i18n';
 import { ModelPickerField } from '../ModelPickerField';
 
 interface VoiceASRDraft {
+  provider: 'local' | 'custom';
+  localModel: string;
+  preferredHost: string;
   baseUrl: string;
   model: string;
   apiKey: string;
@@ -41,6 +44,9 @@ interface VoiceModelsSectionProps {
 }
 
 const EMPTY_ASR_DRAFT: VoiceASRDraft = {
+  provider: 'custom',
+  localModel: 'whisper-large-v3-turbo-q5',
+  preferredHost: '',
   baseUrl: '',
   model: '',
   apiKey: '',
@@ -58,12 +64,15 @@ const EMPTY_DRAFT: VoicePolishDraft = {
 
 function buildAsrPayload(draft: VoiceASRDraft): Record<string, unknown> {
   const body: Record<string, unknown> = {
-    baseUrl: draft.baseUrl.trim(),
-    model: draft.model.trim(),
+    provider: draft.provider,
+    localModel: draft.localModel.trim(),
+    preferredHost: draft.preferredHost.trim(),
+    baseUrl: draft.provider === 'custom' ? draft.baseUrl.trim() : '',
+    model: draft.provider === 'custom' ? draft.model.trim() : '',
   };
   if (draft.clearApiKey) {
     body.clearApiKey = true;
-  } else if (draft.apiKey.trim()) {
+  } else if (draft.provider === 'custom' && draft.apiKey.trim()) {
     body.apiKey = draft.apiKey.trim();
   }
   return body;
@@ -107,7 +116,11 @@ export const VoiceModelsSection: React.FC<VoiceModelsSectionProps> = ({
 
   const asrBaseline = useMemo<VoiceASRDraft>(() => {
     const cfg = settings?.voiceAsr;
+    const prov: 'local' | 'custom' = cfg?.provider === 'local' ? 'local' : 'custom';
     return {
+      provider: prov,
+      localModel: (cfg?.localModel || 'whisper-large-v3-turbo-q5').trim(),
+      preferredHost: (cfg?.preferredHost || '').trim(),
       baseUrl: (cfg?.baseUrl || '').trim(),
       model: (cfg?.model || '').trim(),
       apiKey: '',
@@ -136,6 +149,9 @@ export const VoiceModelsSection: React.FC<VoiceModelsSectionProps> = ({
   const isAsrDirty = useMemo(() => {
     if (!settings || !asrTouched) return false;
     return (
+      asrDraft.provider !== asrBaseline.provider ||
+      asrDraft.localModel.trim() !== asrBaseline.localModel ||
+      asrDraft.preferredHost.trim() !== asrBaseline.preferredHost ||
       asrDraft.baseUrl.trim() !== asrBaseline.baseUrl ||
       asrDraft.model.trim() !== asrBaseline.model ||
       Boolean(asrDraft.apiKey.trim()) ||
@@ -234,7 +250,7 @@ export const VoiceModelsSection: React.FC<VoiceModelsSectionProps> = ({
   }, [saveVoiceAsr, onToast, t]);
 
   const runAsrTest = async () => {
-    if (!asrDraft.baseUrl.trim()) {
+    if (asrDraft.provider === 'custom' && !asrDraft.baseUrl.trim() && !savedAsr?.ownerHostId) {
       setAsrTestMsg({ ok: false, text: t('voiceAsrNotConfigured') });
       return;
     }
@@ -596,63 +612,141 @@ export const VoiceModelsSection: React.FC<VoiceModelsSectionProps> = ({
         <section id="sVoiceAsrCard" className="set-card">
           <div className="set-stack">
             <div className="set-card-desc">{t('voiceAsrSectionDesc')}</div>
-            {savedAsr?.configured && asrLabel && (
+            <div className="set-sub-bar" role="radiogroup" aria-label={t('voiceAsrSectionTitle')}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={asrDraft.provider === 'local'}
+                className={`set-sub-btn${asrDraft.provider === 'local' ? ' on' : ''}`}
+                onClick={() => updateAsrDraft({ provider: 'local' })}
+              >
+                {t('voiceAsrProviderLocal')}
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={asrDraft.provider === 'custom'}
+                className={`set-sub-btn${asrDraft.provider === 'custom' ? ' on' : ''}`}
+                onClick={() => updateAsrDraft({ provider: 'custom' })}
+              >
+                {t('voiceAsrProviderCustom')}
+              </button>
+            </div>
+
+            {savedAsr?.configured && (
               <div className="bg-model-summary">
                 <div className="bg-model-summary-meta">
-                  <span className="bg-model-summary-val">{t('voiceAsrReadySummary', { label: asrLabel })}</span>
+                  <span className="bg-model-summary-val">
+                    {savedAsr.available
+                      ? t('voiceAsrRouteActive', {
+                          peer: savedAsr.routePeerName || savedAsr.ownerHostName || asrLabel || t('voiceAsrProviderLocal'),
+                        })
+                      : savedAsr.hostOffline
+                        ? t('voiceAsrHostOfflineFallback')
+                        : t('voiceAsrReadySummary', { label: asrLabel })}
+                  </span>
+                  {savedAsr.ownerHostId && (
+                    <span className="set-row-sub">
+                      {t('loopbackMeshOwnerHint', { host: savedAsr.ownerHostName || savedAsr.ownerHostId })}
+                    </span>
+                  )}
                 </div>
               </div>
             )}
-            <div className="two">
-              <div className="fld">
-                <label htmlFor="sVoiceAsrBaseUrl">{t('voiceAsrBaseUrl')}</label>
-                <input
-                  id="sVoiceAsrBaseUrl"
-                  className="mono"
-                  spellCheck={false}
-                  placeholder={t('voiceAsrBaseUrlPh')}
-                  value={asrDraft.baseUrl}
-                  onChange={(e) => updateAsrDraft({ baseUrl: e.target.value })}
-                />
+
+            {asrDraft.provider === 'local' ? (
+              <div className="set-stack">
+                <div className="two">
+                  <div className="fld">
+                    <label htmlFor="sVoiceAsrLocalModel">{t('voiceLocalAsrModelLabel')}</label>
+                    <select
+                      id="sVoiceAsrLocalModel"
+                      value={asrDraft.localModel}
+                      onChange={(e) => updateAsrDraft({ localModel: e.target.value })}
+                    >
+                      <option value="whisper-large-v3-turbo-q5">Whisper Large v3 Turbo (Q5_0)</option>
+                      <option value="whisper-medium-q5">Whisper Medium (Q5_0)</option>
+                      <option value="whisper-small-q5">Whisper Small (Q5_0)</option>
+                    </select>
+                  </div>
+                  <div className="fld">
+                    <label htmlFor="sVoiceAsrPreferredHost">{t('modelHostRunLocationLabel')}</label>
+                    <select
+                      id="sVoiceAsrPreferredHost"
+                      value={asrDraft.preferredHost}
+                      onChange={(e) => updateAsrDraft({ preferredHost: e.target.value })}
+                    >
+                      <option value="">
+                        {savedAsr?.recommendedHostName
+                          ? t('modelHostAutoWithRec', { name: savedAsr.recommendedHostName })
+                          : t('modelHostAutoHighCompute')}
+                      </option>
+                      {(savedAsr?.meshPeers || []).map((p) => (
+                        <option key={p.peerId} value={p.peerId}>
+                          {p.name}
+                          {p.hasDiscreteGpu ? ` (${p.gpuName || 'GPU'})` : ''}
+                          {p.onBattery ? ` · ${t('modelHostPowerBattery')}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="set-card-desc">{t('voiceLocalAsrManageInDevicesHint')}</div>
               </div>
-              <div className="fld">
-                <label htmlFor="sVoiceAsrModel">{t('voiceAsrModel')}</label>
-                <input
-                  id="sVoiceAsrModel"
-                  className="mono"
-                  spellCheck={false}
-                  placeholder={t('voiceAsrModelPh')}
-                  value={asrDraft.model}
-                  onChange={(e) => updateAsrDraft({ model: e.target.value })}
-                />
-              </div>
-            </div>
-            <div className="fld">
-              <label htmlFor="sVoiceAsrApiKey">{t('voiceAsrApiKey')}</label>
-              <div className="bg-model-key-row">
-                <input
-                  id="sVoiceAsrApiKey"
-                  type="password"
-                  className="mono"
-                  autoComplete="off"
-                  placeholder={hasSavedAsrKey ? t('voiceAsrApiKeySetPh') : t('voiceAsrApiKeyPh')}
-                  value={asrDraft.apiKey}
-                  onChange={(e) => updateAsrDraft({ apiKey: e.target.value, clearApiKey: false })}
-                />
-                {hasSavedAsrKey && (
-                  <button
-                    type="button"
-                    className="mp"
-                    onClick={() => updateAsrDraft({ apiKey: '', clearApiKey: true })}
-                  >
-                    {t('bgModelApiKeyClear')}
-                  </button>
-                )}
-              </div>
-              {savedAsr?.apiKeySynced && !asrDraft.clearApiKey && (
-                <div className="set-card-desc mt-4">{t('apiKeyVaultSyncedHint')}</div>
-              )}
-            </div>
+            ) : (
+              <>
+                <div className="two">
+                  <div className="fld">
+                    <label htmlFor="sVoiceAsrBaseUrl">{t('voiceAsrBaseUrl')}</label>
+                    <input
+                      id="sVoiceAsrBaseUrl"
+                      className="mono"
+                      spellCheck={false}
+                      placeholder={t('voiceAsrBaseUrlPh')}
+                      value={asrDraft.baseUrl}
+                      onChange={(e) => updateAsrDraft({ baseUrl: e.target.value })}
+                    />
+                  </div>
+                  <div className="fld">
+                    <label htmlFor="sVoiceAsrModel">{t('voiceAsrModel')}</label>
+                    <input
+                      id="sVoiceAsrModel"
+                      className="mono"
+                      spellCheck={false}
+                      placeholder={t('voiceAsrModelPh')}
+                      value={asrDraft.model}
+                      onChange={(e) => updateAsrDraft({ model: e.target.value })}
+                    />
+                  </div>
+                </div>
+                <div className="fld">
+                  <label htmlFor="sVoiceAsrApiKey">{t('voiceAsrApiKey')}</label>
+                  <div className="bg-model-key-row">
+                    <input
+                      id="sVoiceAsrApiKey"
+                      type="password"
+                      className="mono"
+                      autoComplete="off"
+                      placeholder={hasSavedAsrKey ? t('voiceAsrApiKeySetPh') : t('voiceAsrApiKeyPh')}
+                      value={asrDraft.apiKey}
+                      onChange={(e) => updateAsrDraft({ apiKey: e.target.value, clearApiKey: false })}
+                    />
+                    {hasSavedAsrKey && (
+                      <button
+                        type="button"
+                        className="mp"
+                        onClick={() => updateAsrDraft({ apiKey: '', clearApiKey: true })}
+                      >
+                        {t('bgModelApiKeyClear')}
+                      </button>
+                    )}
+                  </div>
+                  {savedAsr?.apiKeySynced && !asrDraft.clearApiKey && (
+                    <div className="set-card-desc mt-4">{t('apiKeyVaultSyncedHint')}</div>
+                  )}
+                </div>
+              </>
+            )}
 
             <div className="bg-model-actions">
               <button
@@ -668,7 +762,7 @@ export const VoiceModelsSection: React.FC<VoiceModelsSectionProps> = ({
                 type="button"
                 id="sVoiceAsrTestBtn"
                 className="mp"
-                disabled={asrTesting || !asrDraft.baseUrl.trim()}
+                disabled={asrTesting || (asrDraft.provider === 'custom' && !asrDraft.baseUrl.trim() && !savedAsr?.ownerHostId)}
                 onClick={() => void runAsrTest()}
               >
                 {asrTesting ? t('voiceAsrTesting') : t('voiceAsrTestBtn')}
@@ -677,7 +771,7 @@ export const VoiceModelsSection: React.FC<VoiceModelsSectionProps> = ({
                 type="button"
                 id="sVoiceAsrClearBtn"
                 className="mp"
-                disabled={asrTesting || asrSaving || !hasAnyAsrValue}
+                disabled={asrTesting || asrSaving || (!hasAnyAsrValue && asrDraft.provider !== 'local')}
                 onClick={() => void clearAsr()}
               >
                 {t('voiceAsrClearBtn')}

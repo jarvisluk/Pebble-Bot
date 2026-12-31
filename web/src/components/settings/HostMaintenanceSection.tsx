@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ConfirmOptions,
   HostSettingsData,
+  LocalASRModelInfo,
+  LocalASRStatus,
   LocalEmbedModelInfo,
   LocalEmbedStatus,
   LocalEmbedStatusEvent,
@@ -17,16 +19,21 @@ import {
   APIError,
   api,
   applyUpdate,
+  cancelLocalASR,
   cancelLocalEmbed,
   cancelUpdate,
   checkUpdate,
+  fetchLocalASRStatus,
   fetchLocalEmbedStatus,
   fetchUpdateStatus,
+  installLocalASR,
   installLocalEmbed,
   patchHostSettings,
   safeHttpsUrl,
   saveUpdateConfig,
+  stopLocalASR,
   stopLocalEmbed,
+  uninstallLocalASR,
   uninstallLocalEmbed,
 } from '../../lib/api';
 import {
@@ -40,6 +47,7 @@ import { DEFAULT_LOCAL_EMBED_IDLE_SEC, MAX_LOCAL_EMBED_IDLE_SEC } from '../../li
 import { fetchMemoryStatus } from '../../lib/memoryApi';
 import { formatMonthDayTime } from '../../lib/theme';
 import { LocalEmbedSection } from '../memory/LocalEmbedSection';
+import { LocalASRSection } from './LocalASRSection';
 import { ConfigSnapshotsSection } from './ConfigSnapshotsSection';
 import { DiagnosticsLogsModal } from './DiagnosticsLogsModal';
 
@@ -51,6 +59,7 @@ interface HostMaintenanceSectionProps {
   readOnly: boolean;
   showDeveloperSettings: boolean;
   peerCount: number;
+  settings?: SettingsData | null;
   hostSettings: HostSettingsData | null;
   serverInfo: ServerInfo | null;
   selfUpdateStatus: UpdateStatus | null;
@@ -74,6 +83,7 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
   readOnly,
   showDeveloperSettings,
   peerCount,
+  settings,
   hostSettings,
   serverInfo,
   selfUpdateStatus,
@@ -107,6 +117,21 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
   const [mirrorUrlIn, setMirrorUrlIn] = useState('');
   const [embedCfgSaving, setEmbedCfgSaving] = useState(false);
   const [embedErr, setEmbedErr] = useState('');
+  const [settingPrimaryEmbed, setSettingPrimaryEmbed] = useState(false);
+
+  // Local ASR Model state
+  const [localAsr, setLocalAsr] = useState<LocalASRStatus | null>(null);
+  const [localAsrLoading, setLocalAsrLoading] = useState(false);
+  const [installingAsrModelId, setInstallingAsrModelId] = useState<string | null>(null);
+  const [cancellingAsrInstall, setCancellingAsrInstall] = useState(false);
+  const [switchingAsrModelId, setSwitchingAsrModelId] = useState<string | null>(null);
+  const [uninstallingAsrModelId, setUninstallingAsrModelId] = useState<string | null>(null);
+  const [unloadingAsrServer, setUnloadingAsrServer] = useState(false);
+  const [asrIdleSecIn, setAsrIdleSecIn] = useState(String(DEFAULT_LOCAL_EMBED_IDLE_SEC));
+  const [asrMirrorUrlIn, setAsrMirrorUrlIn] = useState('');
+  const [asrCfgSaving, setAsrCfgSaving] = useState(false);
+  const [asrErr, setAsrErr] = useState('');
+  const [settingPrimaryAsr, setSettingPrimaryAsr] = useState(false);
 
   // Vault Bridge & SSH Agent state
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
@@ -139,6 +164,10 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
     const rawMirror = hostSettings?.localEmbedPrefs?.mirrorUrl ?? '';
     setIdleSecIn(typeof rawIdle === 'number' && rawIdle >= 0 ? String(rawIdle) : String(DEFAULT_LOCAL_EMBED_IDLE_SEC));
     setMirrorUrlIn(rawMirror);
+    const rawAsrIdle = hostSettings?.localAsrPrefs?.idleTimeoutSec;
+    const rawAsrMirror = hostSettings?.localAsrPrefs?.mirrorUrl ?? '';
+    setAsrIdleSecIn(typeof rawAsrIdle === 'number' && rawAsrIdle >= 0 ? String(rawAsrIdle) : String(DEFAULT_LOCAL_EMBED_IDLE_SEC));
+    setAsrMirrorUrlIn(rawAsrMirror);
   }, [hostId, hostSettings]);
 
   const loadMaintenanceData = useCallback(async () => {
@@ -149,21 +178,48 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
         .catch(() => {});
     }
     setLocalEmbedLoading(true);
+    setLocalAsrLoading(true);
     Promise.all([
       fetchLocalEmbedStatus(hostId).catch(() => null),
+      fetchLocalASRStatus(hostId).catch(() => null),
       fetchMemoryStatus().catch(() => null),
       fetchVaultStatus(hostId).catch(() => null),
     ])
-      .then(([emb, ms, vs]) => {
+      .then(([emb, asrSt, ms, vs]) => {
         if (!mountedRef.current) return;
         if (emb) setLocalEmbed(emb);
+        if (asrSt) setLocalAsr(asrSt);
         if (ms) setMemStatus(ms);
         if (vs) setVaultStatus(vs);
       })
       .finally(() => {
-        if (mountedRef.current) setLocalEmbedLoading(false);
+        if (mountedRef.current) {
+          setLocalEmbedLoading(false);
+          setLocalAsrLoading(false);
+        }
       });
   }, [canCheckUpdate, hostId, readOnly]);
+
+  // Poll remote (or local) host progress while an embed or ASR model download is active.
+  useEffect(() => {
+    if (!active || readOnly || !hostId) return;
+    const embedActive = Boolean(localEmbed?.install?.active);
+    const asrActive = Boolean(localAsr?.install?.active);
+    if (!embedActive && !asrActive) return;
+    const timer = window.setInterval(() => {
+      if (embedActive) {
+        void fetchLocalEmbedStatus(hostId)
+          .then((st) => { if (mountedRef.current) setLocalEmbed(st); })
+          .catch(() => {});
+      }
+      if (asrActive) {
+        void fetchLocalASRStatus(hostId)
+          .then((st) => { if (mountedRef.current) setLocalAsr(st); })
+          .catch(() => {});
+      }
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [active, readOnly, hostId, localEmbed?.install?.active, localAsr?.install?.active]);
 
   useEffect(() => {
     if (!active) return;
@@ -341,6 +397,156 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
       if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') setEmbedErr(e.message);
     } finally {
       if (mountedRef.current) setUnloadingServer(false);
+    }
+  };
+
+  const handleSetPrimaryEmbedHost = async () => {
+    if (readOnly || settingPrimaryEmbed || !hostId) return;
+    setSettingPrimaryEmbed(true);
+    setEmbedErr('');
+    try {
+      const next = await api<SettingsData>('/api/settings', {
+        method: 'PATCH',
+        body: { memory: { embedding: { preferredHost: hostId } } },
+      });
+      onSettingsUpdated?.(next);
+      onToast(t('modelHostPrimarySaved', { host: hostName || hostId }));
+      await loadMaintenanceData();
+    } catch (e) {
+      if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') setEmbedErr(e.message);
+    } finally {
+      if (mountedRef.current) setSettingPrimaryEmbed(false);
+    }
+  };
+
+  const handleSaveAsrHostSettings = async () => {
+    if (readOnly || asrCfgSaving) return;
+    const rawIdle = asrIdleSecIn.trim();
+    const parsedIdle = rawIdle === '' ? DEFAULT_LOCAL_EMBED_IDLE_SEC : Number.parseInt(rawIdle, 10);
+    if (!Number.isFinite(parsedIdle) || parsedIdle < 0 || parsedIdle > MAX_LOCAL_EMBED_IDLE_SEC) {
+      setAsrErr(t('memLocalIdleRangeErr'));
+      return;
+    }
+    setAsrCfgSaving(true);
+    setAsrErr('');
+    try {
+      const updated = await patchHostSettings(
+        {
+          localAsrPrefs: { idleTimeoutSec: parsedIdle, mirrorUrl: asrMirrorUrlIn.trim() },
+        },
+        hostId,
+      );
+      onHostSettingsUpdated(updated);
+      onToast(t('nodeSettingsSaved'));
+    } catch (e) {
+      if (e instanceof Error && e.message !== 'unauthorized') setAsrErr(e.message);
+    } finally {
+      setAsrCfgSaving(false);
+    }
+  };
+
+  const handleInstallLocalAsrModel = async (modelId: string, activate: boolean) => {
+    if (readOnly) return;
+    setInstallingAsrModelId(modelId);
+    setAsrErr('');
+    try {
+      const st = await installLocalASR({ modelId, mirrorUrl: asrMirrorUrlIn.trim() || undefined, activate }, hostId);
+      if (mountedRef.current) setLocalAsr(st);
+    } catch (e) {
+      if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') setAsrErr(e.message);
+    } finally {
+      if (mountedRef.current) setInstallingAsrModelId(null);
+    }
+  };
+
+  const handleCancelLocalAsrInstall = async () => {
+    if (readOnly) return;
+    setCancellingAsrInstall(true);
+    setAsrErr('');
+    try {
+      const res = await cancelLocalASR(hostId);
+      if (mountedRef.current && res?.status) setLocalAsr(res.status);
+    } catch (e) {
+      if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') setAsrErr(e.message);
+    } finally {
+      if (mountedRef.current) setCancellingAsrInstall(false);
+    }
+  };
+
+  const handleUseLocalAsrModel = async (model: LocalASRModelInfo) => {
+    if (readOnly) return;
+    setSwitchingAsrModelId(model.id);
+    setAsrErr('');
+    try {
+      const next = await api<SettingsData>('/api/settings', {
+        method: 'PATCH',
+        body: { voiceAsr: { provider: 'local', localModel: model.id, preferredHost: hostId } },
+      });
+      onSettingsUpdated?.(next);
+      onToast(t('voiceLocalAsrEnabledToast', { name: model.name }));
+      await loadMaintenanceData();
+    } catch (e) {
+      if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') setAsrErr(e.message);
+    } finally {
+      if (mountedRef.current) setSwitchingAsrModelId(null);
+    }
+  };
+
+  const handleUninstallLocalAsrModel = (model: LocalASRModelInfo) => {
+    if (readOnly) return;
+    onConfirm({
+      title: t('voiceLocalAsrUninstallTitle'),
+      text: t('memEmbedRemoveLocalUnused', { name: model.name }),
+      okText: t('memEmbedRemoveLocal'),
+      okClass: 'bad',
+      onOk: async () => {
+        setUninstallingAsrModelId(model.id);
+        setAsrErr('');
+        try {
+          const st = await uninstallLocalASR({ modelId: model.id }, hostId);
+          if (mountedRef.current) setLocalAsr(st);
+          onToast(t('memLocalUninstalled', { name: model.name }));
+          await onReloadSettings?.().catch(() => {});
+        } catch (e) {
+          if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') setAsrErr(e.message);
+        } finally {
+          if (mountedRef.current) setUninstallingAsrModelId(null);
+        }
+      },
+    });
+  };
+
+  const handleUnloadLocalAsrServer = async () => {
+    if (readOnly) return;
+    setUnloadingAsrServer(true);
+    setAsrErr('');
+    try {
+      const res = await stopLocalASR(hostId);
+      if (mountedRef.current && res?.status) setLocalAsr(res.status);
+      onToast(t('memLocalUnloaded'));
+    } catch (e) {
+      if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') setAsrErr(e.message);
+    } finally {
+      if (mountedRef.current) setUnloadingAsrServer(false);
+    }
+  };
+
+  const handleSetPrimaryAsrHost = async () => {
+    if (readOnly || settingPrimaryAsr || !hostId) return;
+    setSettingPrimaryAsr(true);
+    setAsrErr('');
+    try {
+      const next = await api<SettingsData>('/api/settings', {
+        method: 'PATCH',
+        body: { voiceAsr: { provider: 'local', preferredHost: hostId } },
+      });
+      onSettingsUpdated?.(next);
+      onToast(t('modelHostPrimarySaved', { host: hostName || hostId }));
+      await loadMaintenanceData();
+    } catch (e) {
+      if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') setAsrErr(e.message);
+    } finally {
+      if (mountedRef.current) setSettingPrimaryAsr(false);
     }
   };
 
@@ -605,15 +811,31 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
       <div className="set-group">
         <div className="set-group-hd">
           <h2>{t('memLocalEmbedMovedTitle')}</h2>
-          <button
-            type="button"
-            id="sHostLocalEmbedSave"
-            className="mp go"
-            disabled={readOnly || embedCfgSaving}
-            onClick={() => void handleSaveEmbedHostSettings()}
-          >
-            {embedCfgSaving ? t('saving') : t('save')}
-          </button>
+          <div className="row-inline-sm">
+            {settings?.memory?.embedding?.preferredHost &&
+            settings.memory.embedding.preferredHost.toLowerCase() === hostId.toLowerCase() ? (
+              <span className="mp ok">{t('memEmbedPrimaryHostBadge')}</span>
+            ) : (
+              <button
+                type="button"
+                id="sHostLocalEmbedSetPrimary"
+                className="mp"
+                disabled={readOnly || settingPrimaryEmbed}
+                onClick={() => void handleSetPrimaryEmbedHost()}
+              >
+                {settingPrimaryEmbed ? t('saving') : t('memEmbedSetPrimaryHostBtn')}
+              </button>
+            )}
+            <button
+              type="button"
+              id="sHostLocalEmbedSave"
+              className="mp go"
+              disabled={readOnly || embedCfgSaving}
+              onClick={() => void handleSaveEmbedHostSettings()}
+            >
+              {embedCfgSaving ? t('saving') : t('save')}
+            </button>
+          </div>
         </div>
         <section className="set-card">
           <LocalEmbedSection
@@ -638,6 +860,49 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
             onUnloadServer={() => void handleUnloadLocalServer()}
           />
           {embedErr && <div className="msg-err">{embedErr}</div>}
+        </section>
+      </div>
+
+      <div className="set-group">
+        <div className="set-group-hd">
+          <h2>{t('voiceLocalAsrSectionTitle')}</h2>
+          <button
+            type="button"
+            id="sHostLocalAsrSave"
+            className="mp go"
+            disabled={readOnly || asrCfgSaving}
+            onClick={() => void handleSaveAsrHostSettings()}
+          >
+            {asrCfgSaving ? t('saving') : t('save')}
+          </button>
+        </div>
+        <section className="set-card">
+          <LocalASRSection
+            localAsr={localAsr}
+            voiceAsr={settings?.voiceAsr ?? null}
+            hostId={hostId}
+            hostName={hostName}
+            loading={localAsrLoading}
+            readOnly={readOnly}
+            idleSec={asrIdleSecIn}
+            mirrorUrl={asrMirrorUrlIn}
+            installingModelId={installingAsrModelId}
+            cancellingInstall={cancellingAsrInstall}
+            switchingModelId={switchingAsrModelId}
+            uninstallingModelId={uninstallingAsrModelId}
+            unloadingServer={unloadingAsrServer}
+            settingPrimary={settingPrimaryAsr}
+            lang={lang}
+            onIdleSecChange={setAsrIdleSecIn}
+            onMirrorUrlChange={setAsrMirrorUrlIn}
+            onInstallModel={(id, activate) => void handleInstallLocalAsrModel(id, activate)}
+            onCancelInstall={() => void handleCancelLocalAsrInstall()}
+            onUseModel={(m) => void handleUseLocalAsrModel(m)}
+            onUninstallModel={handleUninstallLocalAsrModel}
+            onUnloadServer={() => void handleUnloadLocalAsrServer()}
+            onSetPrimaryHost={() => void handleSetPrimaryAsrHost()}
+          />
+          {asrErr && <div className="msg-err">{asrErr}</div>}
         </section>
       </div>
 

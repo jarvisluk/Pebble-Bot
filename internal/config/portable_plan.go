@@ -28,6 +28,7 @@ type PortableChangeFlags struct {
 	BackgroundModel        bool
 	VoicePolishModel       bool
 	VoiceASR               bool
+	VoicePrefs             bool
 	MeshSchedule           bool
 	DeviceTokens           bool
 	VaultSecurity          bool
@@ -127,6 +128,7 @@ type PortableMergePlan struct {
 	nextBGModel           *BackgroundModelConfig
 	nextVoicePolish       *BackgroundModelConfig
 	nextVoiceASR          *VoiceASRConfig
+	nextVoicePrefs        *VoicePrefsConfig
 	nextMesh              *MeshConfig
 	nextDeviceTokens      []DeviceTokenConfig
 	bundleDeviceTokens    []DeviceTokenConfig
@@ -764,6 +766,13 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 			plan.Result.Changed = true
 		}
 	}
+	if bundle.VoicePrefs != nil {
+		if nextVP, vpChanged := applyPortableVoicePrefs(cfg.VoicePrefs, bundle.VoicePrefs, remoteHost, localHost); vpChanged {
+			plan.Changes.VoicePrefs = true
+			plan.nextVoicePrefs = nextVP
+			plan.Result.Changed = true
+		}
+	}
 	if bundle.MeshSchedule != nil {
 		if nextMesh, meshChanged := applyPortableMeshSchedule(cfg.Mesh, bundle.MeshSchedule, remoteHost, localHost); meshChanged {
 			plan.Changes.MeshSchedule = true
@@ -955,6 +964,9 @@ func (p *PortableMergePlan) ApplyToMemory(cfg *HubConfig) {
 	}
 	if p.Changes.VoiceASR {
 		cfg.VoiceASR = CloneVoiceASRConfig(p.nextVoiceASR)
+	}
+	if p.Changes.VoicePrefs {
+		cfg.VoicePrefs = CloneVoicePrefsConfig(p.nextVoicePrefs)
 	}
 	if p.Changes.MeshSchedule {
 		cfg.Mesh = CloneMeshConfig(p.nextMesh)

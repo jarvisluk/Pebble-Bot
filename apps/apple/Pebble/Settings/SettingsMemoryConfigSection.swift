@@ -86,7 +86,41 @@ extension SettingsMemoryTab {
                         ]
                     )
                     if cfgEmbedMode == "local" {
+                        let meshPeers = effectiveSemantic?.meshPeers ?? []
+                        let recId = (effectiveSemantic?.recommendedHostId ?? hub.clusterStatus?.recommendedModelHostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let recPeerName = meshPeers.first(where: { $0.peerId == recId })?.name
+                            ?? hub.clusterStatus?.peers?.first(where: { $0.id == recId })?.name
+                            ?? ""
+                        let autoLabel = recPeerName.isEmpty
+                            ? hub.t("modelHostAutoHighCompute")
+                            : hub.t("modelHostAutoWithRec", ["name": recPeerName])
+                        let embedHostOpts: [(String, String)] = {
+                            var opts: [(String, String)] = [("", autoLabel)]
+                            var seen: Set<String> = []
+                            for peer in meshPeers {
+                                guard seen.insert(peer.peerId).inserted else { continue }
+                                var label = peer.name.isEmpty ? peer.peerId : peer.name
+                                if peer.peerId == recId { label += " · \(hub.t("modelHostRecommendedBadge"))" }
+                                opts.append((peer.peerId, label))
+                            }
+                            for peer in (hub.clusterStatus?.peers ?? []) where peer.scheduleMode != "client_only" {
+                                guard seen.insert(peer.id).inserted else { continue }
+                                var label = peer.name.isEmpty ? peer.id : peer.name
+                                if peer.id == recId { label += " · \(hub.t("modelHostRecommendedBadge"))" }
+                                opts.append((peer.id, label))
+                            }
+                            return opts
+                        }()
                         VStack(alignment: .leading, spacing: 8) {
+                            HubMenuPicker(
+                                title: hub.t("modelHostRunLocationLabel"),
+                                selection: cfgBinding($cfgEmbedPreferredHost),
+                                options: embedHostOpts
+                            )
+                            Text(hub.t("memSharedVectorsReusedHint"))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.sageInk)
+                                .fixedSize(horizontal: false, vertical: true)
                             Text(hub.t("memLocalEmbedMovedTitle"))
                                 .font(AppFont.font(.secondary, weight: .semibold))
                                 .foregroundStyle(p.text)
@@ -95,13 +129,24 @@ extension SettingsMemoryTab {
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             Button(hub.t("memOpenDevicesBtn")) {
-                                let selfId = (hub.serverInfo?.hostId ?? hub.clusterStatus?.selfHostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                                router.openDeviceHost(selfId.isEmpty ? "self" : selfId, subTab: .maintenance)
+                                let target = !cfgEmbedPreferredHost.isEmpty ? cfgEmbedPreferredHost : (!recId.isEmpty ? recId : (hub.serverInfo?.hostId ?? hub.clusterStatus?.selfHostId ?? "self"))
+                                router.openDeviceHost(target.isEmpty ? "self" : target, subTab: .maintenance)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(platformControlSize)
                         }
                     } else if cfgEmbedMode == "custom" {
+                        let ownerHostName = (effectiveSemantic?.ownerHostName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !ownerHostName.isEmpty {
+                            Text(hub.t("loopbackMeshOwnerHint", ["host": ownerHostName]))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.sageInk)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text(hub.t("memSharedVectorsReusedHint"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         HubFormField(label: hub.t("memEmbeddingBaseUrl")) {
                             TextField(hub.t("memEmbeddingBaseUrl"), text: cfgBinding($cfgEmbedBaseUrl), prompt: Text(hub.t("memEmbeddingBaseUrlPh"))).monoInput().urlKeyboard()
                         }
@@ -248,6 +293,7 @@ extension SettingsMemoryTab {
         if !embedEnabled { cfgEmbedMode = "off" } else if embedProvider == "local" { cfgEmbedMode = "local" } else { cfgEmbedMode = "custom" }
         let lm = (emb?.localModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         cfgEmbedLocalModel = lm.isEmpty ? "embeddinggemma-300m" : lm
+        cfgEmbedPreferredHost = (emb?.preferredHost ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         cfgEmbedBaseUrl = emb?.baseUrl ?? ""
         cfgEmbedApiKey = ""
         cfgEmbedApiKeyTouched = false
@@ -270,14 +316,16 @@ extension SettingsMemoryTab {
         let baseEmbMode: String = !baseEmbEnabled ? "off" : (baseEmbProvider == "local" ? "local" : "custom")
         let baseLocalModelRaw = (baseEmb?.localModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let baseLocalModel = baseLocalModelRaw.isEmpty ? "embeddinggemma-300m" : baseLocalModelRaw
+        let basePreferredHost = (baseEmb?.preferredHost ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let baseBaseUrl = (baseEmb?.baseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let baseModel = (baseEmb?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let lm = cfgEmbedLocalModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefHostTrim = cfgEmbedPreferredHost.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseUrlTrim = cfgEmbedBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         let modelTrim = cfgEmbedModel.trimmingCharacters(in: .whitespacesAndNewlines)
         let keyTrimmed = cfgEmbedApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let embeddingChanged = cfgEmbedMode != baseEmbMode
-            || (cfgEmbedMode == "local" && (lm.isEmpty ? "embeddinggemma-300m" : lm) != baseLocalModel)
+            || (cfgEmbedMode == "local" && ((lm.isEmpty ? "embeddinggemma-300m" : lm) != baseLocalModel || prefHostTrim != basePreferredHost))
             || (cfgEmbedMode == "custom" && (baseUrlTrim != baseBaseUrl || modelTrim != baseModel || (cfgEmbedApiKeyTouched && !keyTrimmed.isEmpty)))
         var body: [String: Any] = ["enabled": cfgEnabled, "coexistence": cfgCoexistence, "disableClaudeAutoMemory": cfgDisableClaudeAuto, "dream": dreamObj]
         if embeddingChanged {
@@ -285,7 +333,7 @@ extension SettingsMemoryTab {
                 let savedProvider = baseEmbProvider == "local" ? "local" : "custom"
                 body["embedding"] = ["enabled": false, "provider": savedProvider]
             } else if cfgEmbedMode == "local" {
-                body["embedding"] = ["enabled": true, "provider": "local", "localModel": lm.isEmpty ? "embeddinggemma-300m" : lm]
+                body["embedding"] = ["enabled": true, "provider": "local", "localModel": lm.isEmpty ? "embeddinggemma-300m" : lm, "preferredHost": prefHostTrim]
             } else {
                 var embedObj: [String: Any] = ["enabled": true, "provider": "custom", "baseUrl": baseUrlTrim, "model": modelTrim]
                 if cfgEmbedApiKeyTouched && !keyTrimmed.isEmpty { embedObj["apiKey"] = keyTrimmed }
@@ -322,6 +370,7 @@ struct SettingsHostLocalEmbedSection: View {
     @Environment(\.palette) private var p
 
     var peerId: String? = nil
+    var targetHostId: String = ""
     var hostName: String = ""
     var disabled: Bool = false
     var hostSettings: HostSettingsResponse? = nil
@@ -341,6 +390,18 @@ struct SettingsHostLocalEmbedSection: View {
         (peerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var resolvedHostId: String {
+        let tid = targetHostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tid.isEmpty { return tid }
+        if let pid = peerId?.trimmingCharacters(in: .whitespacesAndNewlines), !pid.isEmpty { return pid }
+        return (hub.serverInfo?.hostId ?? hub.clusterStatus?.selfHostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isPrimaryEmbedHost: Bool {
+        let pref = (hub.settings?.memory?.embedding?.preferredHost ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return !resolvedHostId.isEmpty && pref == resolvedHostId
+    }
+
     private var effectiveStatus: LocalEmbedStatus? {
         localStatus ?? (isSelfHost ? hub.localEmbedStatus : nil)
     }
@@ -351,6 +412,22 @@ struct SettingsHostLocalEmbedSection: View {
                 .font(AppFont.font(.caption))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if !resolvedHostId.isEmpty {
+                HStack(spacing: 8) {
+                    if isPrimaryEmbedHost {
+                        Tag(text: hub.t("memEmbedPrimaryHostBadge"), bg: p.sage, fg: p.sageInk)
+                    } else {
+                        Button { setAsPrimaryEmbedHost() } label: {
+                            HubLoadingLabel(loading: busy == "primary") { Text(hub.t("memEmbedSetPrimaryHostBtn")) }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(disabled || !busy.isEmpty)
+                    }
+                    Spacer(minLength: 4)
+                }
+            }
 
             if let st = effectiveStatus {
                 let runtimeReady = st.runtimeInstalled == true
@@ -437,6 +514,15 @@ struct SettingsHostLocalEmbedSection: View {
             guard hub.isConnected, !disabled else { return }
             syncFromHostSettings()
             await reloadStatus()
+        }
+        .task(id: "poll-embed|\(peerId ?? "self")|\(effectiveStatus?.install?.active == true)") {
+            guard hub.isConnected, !disabled, effectiveStatus?.install?.active == true else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(1200))
+                if Task.isCancelled { break }
+                await reloadStatus()
+                if effectiveStatus?.install?.active != true { break }
+            }
         }
         .onChange(of: hostSettings) { _, _ in
             if !prefsDirty { syncFromHostSettings() }
@@ -545,6 +631,30 @@ struct SettingsHostLocalEmbedSection: View {
         }
     }
 
+    private func setAsPrimaryEmbedHost() {
+        let hostId = resolvedHostId
+        guard !hostId.isEmpty else { return }
+        busy = "primary"
+        error = ""
+        Task {
+            defer { busy = "" }
+            do {
+                let modelId = (hub.settings?.memory?.embedding?.localModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                try await hub.saveMemoryConfig([
+                    "embedding": [
+                        "enabled": true,
+                        "provider": "local",
+                        "localModel": modelId.isEmpty ? "embeddinggemma-300m" : modelId,
+                        "preferredHost": hostId,
+                    ]
+                ])
+                saved = hub.t("modelHostPrimarySaved")
+            } catch {
+                self.error = errText(error, hub.t("saveFailed"))
+            }
+        }
+    }
+
     private func installModel(_ modelId: String) {
         let mirror = mirrorUrlText.trimmingCharacters(in: .whitespacesAndNewlines)
         busy = "install:\(modelId)"
@@ -631,6 +741,394 @@ struct SettingsHostLocalEmbedSection: View {
     }
 
     private func formatByteSize(_ bytes: Int64) -> String {
+        let clamped = max(Int64(0), bytes)
+        if clamped < 1_048_576 {
+            let kb = max(Int64(1), (clamped + 512) / 1024)
+            return clamped == 0 ? "0 MB" : "\(kb) KB"
+        }
+        let mb = Double(clamped) / 1_048_576.0
+        return mb < 100 ? String(format: "%.1f MB", mb) : String(format: "%.0f MB", mb)
+    }
+}
+
+struct SettingsHostLocalASRSection: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+
+    var peerId: String? = nil
+    var targetHostId: String = ""
+    var hostName: String = ""
+    var disabled: Bool = false
+    var hostSettings: HostSettingsResponse? = nil
+    var onHostSettingsUpdated: ((HostSettingsResponse) -> Void)? = nil
+    @Binding var saved: String
+    @Binding var error: String
+    @Binding var confirm: ConfirmItem?
+
+    @State private var localStatus: LocalASRStatus? = nil
+    @State private var idleSecText = "300"
+    @State private var mirrorUrlText = ""
+    @State private var prefsDirty = false
+    @State private var savingPrefs = false
+    @State private var busy = ""
+
+    private var resolvedHostId: String {
+        let tid = targetHostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tid.isEmpty { return tid }
+        if let pid = peerId?.trimmingCharacters(in: .whitespacesAndNewlines), !pid.isEmpty { return pid }
+        return (hub.serverInfo?.hostId ?? hub.clusterStatus?.selfHostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isPrimaryASRHost: Bool {
+        let pref = (hub.settings?.voiceAsr?.preferredHost ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return !resolvedHostId.isEmpty && pref == resolvedHostId
+    }
+
+    var body: some View {
+        Section {
+            Text(hub.t("voiceLocalAsrHint"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !resolvedHostId.isEmpty {
+                HStack(spacing: 8) {
+                    if isPrimaryASRHost {
+                        Tag(text: hub.t("voiceAsrPrimaryHostBadge"), bg: p.sage, fg: p.sageInk)
+                    } else {
+                        Button { setAsPrimaryASRHost() } label: {
+                            HubLoadingLabel(loading: busy == "primary") { Text(hub.t("voiceAsrSetPrimaryHostBtn")) }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(disabled || !busy.isEmpty)
+                    }
+                    Spacer(minLength: 4)
+                }
+            }
+
+            if let st = localStatus {
+                let runtimeReady = st.runtimeInstalled == true
+                let isRunning = st.running == true
+                HStack(alignment: .center, spacing: 8) {
+                    FlowLayout(spacing: 6) {
+                        Tag(text: hub.t(runtimeReady ? "voiceLocalAsrRuntimeReady" : "voiceLocalAsrRuntimeMissing"), bg: runtimeReady ? p.sage : p.s1, fg: runtimeReady ? p.sageInk : .secondary)
+                        Tag(text: hub.t(isRunning ? "memLocalRunning" : "memLocalIdle"), bg: isRunning ? p.sage : p.s1, fg: isRunning ? p.sageInk : .secondary)
+                    }
+                    if isRunning {
+                        Spacer(minLength: 4)
+                        Button { stopServer() } label: {
+                            HubLoadingLabel(loading: busy == "stop") { Text(hub.t("memLocalUnload")) }
+                        }
+                        .buttonStyle(.bordered).controlSize(platformControlSize).disabled(disabled || !busy.isEmpty)
+                    }
+                }
+                if st.supported != true {
+                    Text(hub.t("memLocalUnsupported"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.busyInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let installErr = st.install?.error?.trimmingCharacters(in: .whitespacesAndNewlines), !installErr.isEmpty {
+                    Text(installErr)
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let models = st.models, !models.isEmpty {
+                    ForEach(models) { model in
+                        asrModelRow(model, status: st)
+                    }
+                }
+            } else {
+                ProgressView().controlSize(platformInlineProgressControlSize)
+            }
+
+            HubInlineField(label: hub.t("memLocalIdleSec")) {
+                TextField(
+                    hub.t("memLocalIdleSec"),
+                    text: Binding(
+                        get: { idleSecText },
+                        set: { idleSecText = $0; prefsDirty = true }
+                    ),
+                    prompt: Text(hub.t("memLocalIdleSecPh"))
+                )
+                .monoInput()
+                .numberPadKeyboard()
+                .disabled(disabled)
+            }
+            HubFormField(label: hub.t("memLocalMirrorUrl")) {
+                TextField(
+                    hub.t("memLocalMirrorUrl"),
+                    text: Binding(
+                        get: { mirrorUrlText },
+                        set: { mirrorUrlText = $0; prefsDirty = true }
+                    ),
+                    prompt: Text(hub.t("memLocalMirrorUrlPh"))
+                )
+                .monoInput()
+                .urlKeyboard()
+                .disabled(disabled)
+            }
+            HStack {
+                Spacer()
+                Button {
+                    Task { await saveHostAsrPrefs() }
+                } label: {
+                    HubLoadingLabel(loading: savingPrefs) { Text(hub.t("save")) }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.accent)
+                .hubProminentForeground(disabled: disabled || !prefsDirty || savingPrefs)
+                .controlSize(platformControlSize)
+                .disabled(disabled || !prefsDirty || savingPrefs)
+            }
+        } header: {
+            Text(hub.t("voiceLocalAsrDeviceSection"))
+        } footer: {
+            Text(hub.t("voiceLocalAsrDeviceHint"))
+        }
+        .task(id: "\(hub.isConnected)|\(peerId ?? "self")|\(disabled)") {
+            guard hub.isConnected, !disabled else { return }
+            syncFromHostSettings()
+            await reloadStatus()
+        }
+        .task(id: "poll-asr|\(peerId ?? "self")|\(localStatus?.install?.active == true)") {
+            guard hub.isConnected, !disabled, localStatus?.install?.active == true else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(1200))
+                if Task.isCancelled { break }
+                await reloadStatus()
+                if localStatus?.install?.active != true { break }
+            }
+        }
+        .onChange(of: hostSettings) { _, _ in
+            if !prefsDirty { syncFromHostSettings() }
+        }
+    }
+
+    @ViewBuilder
+    private func asrModelRow(_ model: LocalASRModelInfo, status: LocalASRStatus) -> some View {
+        let inst = status.install
+        let isInstallingThis = inst?.active == true && inst?.modelId == model.id
+        let anyInstalling = inst?.active == true
+        let isInstalled = model.installed == true
+        let isLocalReady = isInstalled && status.runtimeInstalled == true
+        let canInstall = ((status.supported == true) || (status.runtimeInstalled == true)) && !disabled
+        let installKey = "install:\(model.id)"
+        let useKey = "use:\(model.id)"
+        let uninstallKey = "uninstall:\(model.id)"
+        let sizeLabel: String = {
+            guard let bytes = model.sizeBytes, bytes > 0 else { return "" }
+            let mb = Int((Double(bytes) / 1_048_576.0).rounded())
+            return "~\(mb) MB"
+        }()
+
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.displayName).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text)
+                FlowLayout(spacing: 6) {
+                    if model.recommended == true { Tag(text: hub.t("memLocalRecommended"), bg: p.s2, fg: p.text2) }
+                    if model.active == true { Tag(text: hub.t("memSemanticOn"), bg: p.sage, fg: p.sageInk) }
+                    if isLocalReady {
+                        let label = hostName.isEmpty ? hub.selfDeviceDisplayName : hostName
+                        if !label.isEmpty {
+                            Tag(text: hub.t("memEmbedInstalledOn", ["devices": label]), bg: p.s2, fg: p.text2)
+                        }
+                    }
+                }
+                if !sizeLabel.isEmpty { Text(sizeLabel).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.mute) }
+            }
+            if isInstallingThis, let inst {
+                let done = max(Int64(0), inst.bytesDone ?? 0)
+                let total = max(Int64(0), inst.bytesTotal ?? 0)
+                let stage = (inst.stage ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(platformInlineProgressControlSize)
+                        Text(asrStageLabel(stage)).font(AppFont.font(.caption)).foregroundStyle(p.text2)
+                        Spacer(minLength: 4)
+                        if total > 0 {
+                            Text("\(formatAsrByteSize(done)) / \(formatAsrByteSize(total))").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.mute)
+                        }
+                    }
+                    if total > 0 {
+                        ProgressView(value: Double(min(done, total)), total: Double(total)).tint(p.accent)
+                    }
+                    Button { cancelInstall() } label: {
+                        HubLoadingLabel(loading: busy == "cancel") { Text(hub.t("cancel")) }
+                    }
+                    .buttonStyle(.bordered).controlSize(platformControlSize).disabled(disabled || busy == "cancel")
+                }
+            } else {
+                FlowLayout(spacing: 8) {
+                    if !isLocalReady {
+                        Button { installModel(model.id) } label: {
+                            HubLoadingLabel(loading: busy == installKey) { Text(hub.t("memEmbedDownloadLocal")) }
+                        }
+                        .buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: !canInstall || anyInstalling || !busy.isEmpty)
+                        .controlSize(platformControlSize)
+                        .disabled(!canInstall || anyInstalling || !busy.isEmpty)
+                    } else if model.active != true {
+                        Button { activateModel(model.id) } label: {
+                            HubLoadingLabel(loading: busy == useKey) { Text(hub.t("memLocalUse")) }
+                        }
+                        .buttonStyle(.bordered).controlSize(platformControlSize).disabled(disabled || anyInstalling || !busy.isEmpty)
+                    }
+                    if isInstalled {
+                        Button(role: .destructive) { confirmUninstall(model) } label: {
+                            HubLoadingLabel(loading: busy == uninstallKey) { Text(hub.t("memEmbedRemoveLocal")) }
+                        }
+                        .buttonStyle(.bordered).controlSize(platformControlSize).disabled(disabled || anyInstalling || !busy.isEmpty)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func syncFromHostSettings() {
+        let idle = hostSettings?.effectiveAsrIdleTimeoutSec ?? localStatus?.idleTimeoutSec ?? hub.settings?.voiceAsr?.idleTimeoutSec ?? 300
+        idleSecText = "\(idle > 0 ? idle : 300)"
+        mirrorUrlText = hostSettings?.effectiveAsrMirrorUrl ?? hub.settings?.voiceAsr?.mirrorUrl ?? ""
+        prefsDirty = false
+    }
+
+    private func reloadStatus() async {
+        if let st = try? await hub.fetchLocalASRStatus(peerId: peerId) {
+            localStatus = st
+        }
+    }
+
+    private func saveHostAsrPrefs() async {
+        hubDismissKeyboard()
+        savingPrefs = true
+        error = ""
+        saved = ""
+        defer { savingPrefs = false }
+        let idleVal = Int(idleSecText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 300
+        let mirror = mirrorUrlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let patch = HostSettingsPatch(localAsrPrefs: HostLocalASRSettings(idleTimeoutSec: max(0, idleVal), mirrorUrl: mirror))
+            let updated = try await hub.patchHostSettings(peerId: peerId, patch)
+            onHostSettingsUpdated?(updated)
+            prefsDirty = false
+            saved = hub.t("nodeSettingsSaved")
+        } catch {
+            self.error = errText(error, hub.t("saveFailed"))
+        }
+    }
+
+    private func setAsPrimaryASRHost() {
+        let hostId = resolvedHostId
+        guard !hostId.isEmpty else { return }
+        busy = "primary"
+        error = ""
+        Task {
+            defer { busy = "" }
+            do {
+                let modelId = (hub.settings?.voiceAsr?.localModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                _ = try await hub.updateVoiceASR([
+                    "provider": "local",
+                    "localModel": modelId.isEmpty ? "whisper-large-v3-turbo-q5" : modelId,
+                    "preferredHost": hostId,
+                ])
+                saved = hub.t("modelHostPrimarySaved")
+            } catch {
+                self.error = errText(error, hub.t("saveFailed"))
+            }
+        }
+    }
+
+    private func activateModel(_ modelId: String) {
+        busy = "use:\(modelId)"
+        error = ""
+        Task {
+            defer { busy = "" }
+            do {
+                var body: [String: Any] = ["provider": "local", "localModel": modelId]
+                if !resolvedHostId.isEmpty { body["preferredHost"] = resolvedHostId }
+                _ = try await hub.updateVoiceASR(body)
+                await reloadStatus()
+                saved = hub.t("voiceLocalAsrEnabledToast")
+            } catch {
+                self.error = errText(error, hub.t("opFailed"))
+            }
+        }
+    }
+
+    private func installModel(_ modelId: String) {
+        let mirror = mirrorUrlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        busy = "install:\(modelId)"
+        error = ""
+        Task {
+            defer { busy = "" }
+            do {
+                localStatus = try await hub.installLocalASR(modelId: modelId, mirrorUrl: mirror, activate: true, peerId: peerId)
+            } catch {
+                self.error = errText(error, hub.t("opFailed"))
+            }
+        }
+    }
+
+    private func cancelInstall() {
+        busy = "cancel"
+        error = ""
+        Task {
+            defer { busy = "" }
+            do {
+                let res = try await hub.cancelLocalASRInstall(peerId: peerId)
+                if let st = res.status { localStatus = st }
+                saved = hub.t("memLocalInstallCancelled")
+            } catch {
+                self.error = errText(error, hub.t("opFailed"))
+            }
+        }
+    }
+
+    private func stopServer() {
+        busy = "stop"
+        error = ""
+        Task {
+            defer { busy = "" }
+            do {
+                let res = try await hub.stopLocalASRServer(peerId: peerId)
+                if let st = res.status { localStatus = st }
+                saved = hub.t("memLocalUnloaded")
+            } catch {
+                self.error = errText(error, hub.t("opFailed"))
+            }
+        }
+    }
+
+    private func confirmUninstall(_ model: LocalASRModelInfo) {
+        confirm = ConfirmItem(
+            title: hub.t("voiceLocalAsrUninstallTitle"),
+            message: hub.t("memEmbedRemoveLocalUnused", ["name": model.displayName]),
+            destructive: true
+        ) {
+            busy = "uninstall:\(model.id)"
+            defer { busy = "" }
+            do {
+                localStatus = try await hub.uninstallLocalASR(modelId: model.id, removeRuntime: false, peerId: peerId)
+                saved = hub.t("memLocalUninstalled")
+            } catch {
+                self.error = errText(error, hub.t("opFailed"))
+            }
+        }
+    }
+
+    private func asrStageLabel(_ stage: String) -> String {
+        switch stage {
+        case "runtime": return hub.t("memLocalStageRuntime")
+        case "extracting": return hub.t("memLocalStageExtracting")
+        case "model": return hub.t("memLocalStageModel")
+        case "verifying": return hub.t("memLocalStageVerifying")
+        default: return hub.t("memLocalStageInstalling")
+        }
+    }
+
+    private func formatAsrByteSize(_ bytes: Int64) -> String {
         let clamped = max(Int64(0), bytes)
         if clamped < 1_048_576 {
             let kb = max(Int64(1), (clamped + 512) / 1024)

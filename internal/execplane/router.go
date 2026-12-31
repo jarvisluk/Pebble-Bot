@@ -608,14 +608,40 @@ func buildNoEligibleBrainError(wantHarness, targetPeerID string, diags []string)
 }
 
 type embeddingCandidate struct {
-	peer       PeerCapability
-	score      int
-	isOnDemand bool
+	peer        PeerCapability
+	score       int
+	isOnDemand  bool
+	isPreferred bool
+	warm        bool
 }
 
-func compareEmbeddingCandidates(a, b embeddingCandidate) int {
+func compareModelHostCandidates(a, b embeddingCandidate) int {
+	if a.isPreferred != b.isPreferred {
+		if a.isPreferred {
+			return -1
+		}
+		return 1
+	}
 	if a.isOnDemand != b.isOnDemand {
 		if !a.isOnDemand {
+			return -1
+		}
+		return 1
+	}
+	if a.peer.OnBattery != b.peer.OnBattery {
+		if !a.peer.OnBattery {
+			return -1
+		}
+		return 1
+	}
+	if a.peer.HasDiscreteGPU != b.peer.HasDiscreteGPU {
+		if a.peer.HasDiscreteGPU {
+			return -1
+		}
+		return 1
+	}
+	if a.peer.ComputeScore != b.peer.ComputeScore {
+		if a.peer.ComputeScore > b.peer.ComputeScore {
 			return -1
 		}
 		return 1
@@ -626,8 +652,8 @@ func compareEmbeddingCandidates(a, b embeddingCandidate) int {
 		}
 		return 1
 	}
-	if a.peer.EmbeddingWarm != b.peer.EmbeddingWarm {
-		if a.peer.EmbeddingWarm {
+	if a.warm != b.warm {
+		if a.warm {
 			return -1
 		}
 		return 1
@@ -652,27 +678,129 @@ func compareEmbeddingCandidates(a, b embeddingCandidate) int {
 	}
 	return strings.Compare(a.peer.PeerID, b.peer.PeerID)
 }
+
+func peerMatchesHostTarget(p PeerCapability, target string) bool {
+	want := strings.TrimSpace(target)
+	if want == "" {
+		return false
+	}
+	if strings.EqualFold(want, "local") {
+		return p.IsLocal
+	}
+	return strings.EqualFold(strings.TrimSpace(p.PeerID), want) || strings.EqualFold(strings.TrimSpace(p.Name), want)
+}
+
 func (r *Router) SelectEmbeddingPeers(peers []PeerCapability, model string) []PeerCapability {
+	return r.SelectEmbeddingPeersWithPref(peers, model, "", "")
+}
+
+func (r *Router) SelectEmbeddingPeersWithPref(peers []PeerCapability, model, preferredHost, ownerHostID string) []PeerCapability {
 	var stackCands [8]embeddingCandidate
 	cands := stackCands[:0]
+	owner := strings.TrimSpace(ownerHostID)
+	pref := strings.TrimSpace(preferredHost)
 	for i := range peers {
 		p := &peers[i]
-		if !p.Online || p.IsClientOnly() || !p.SupportsEmbeddingModel(model) {
+		if !p.Online || p.IsClientOnly() {
+			continue
+		}
+		if owner != "" {
+			if !peerMatchesHostTarget(*p, owner) {
+				continue
+			}
+			// Owner host of a loopback custom embedding service may serve even if
+			// embeddingModels hasn't echoed the custom model name yet.
+		} else if !p.SupportsEmbeddingModel(model) {
 			continue
 		}
 		score := r.scoreBrainPeer(*p)
-		if score <= 0 {
+		if score <= 0 && owner == "" {
 			continue
 		}
-		cands = append(cands, embeddingCandidate{peer: *p, score: score, isOnDemand: p.EffectiveTier() == PriorityOnDemand})
+		cands = append(cands, embeddingCandidate{
+			peer:        *p,
+			score:       score,
+			isOnDemand:  p.EffectiveTier() == PriorityOnDemand,
+			isPreferred: pref != "" && peerMatchesHostTarget(*p, pref),
+			warm:        p.EmbeddingWarm,
+		})
 	}
 	if len(cands) == 0 {
 		return nil
 	}
-	slices.SortFunc(cands, compareEmbeddingCandidates)
+	slices.SortFunc(cands, compareModelHostCandidates)
 	out := make([]PeerCapability, len(cands))
 	for i := range cands {
 		out[i] = cands[i].peer
 	}
 	return out
+}
+
+func (r *Router) SelectASRPeers(peers []PeerCapability, model, preferredHost, ownerHostID string) []PeerCapability {
+	var stackCands [8]embeddingCandidate
+	cands := stackCands[:0]
+	owner := strings.TrimSpace(ownerHostID)
+	pref := strings.TrimSpace(preferredHost)
+	for i := range peers {
+		p := &peers[i]
+		if !p.Online || p.IsClientOnly() {
+			continue
+		}
+		if owner != "" {
+			if !peerMatchesHostTarget(*p, owner) {
+				continue
+			}
+		} else if !p.SupportsASRModel(model) {
+			continue
+		}
+		score := r.scoreBrainPeer(*p)
+		if score <= 0 && owner == "" {
+			continue
+		}
+		cands = append(cands, embeddingCandidate{
+			peer:        *p,
+			score:       score,
+			isOnDemand:  p.EffectiveTier() == PriorityOnDemand,
+			isPreferred: pref != "" && peerMatchesHostTarget(*p, pref),
+			warm:        p.ASRWarm,
+		})
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	slices.SortFunc(cands, compareModelHostCandidates)
+	out := make([]PeerCapability, len(cands))
+	for i := range cands {
+		out[i] = cands[i].peer
+	}
+	return out
+}
+
+// RecommendPrimaryModelHost selects the strongest online non-client-only host
+// in the mesh to serve as the primary host for local ASR and vector models
+// (preferring plugged-in, discrete-GPU, high-compute hosts).
+func (r *Router) RecommendPrimaryModelHost(peers []PeerCapability) (PeerCapability, bool) {
+	var stackCands [8]embeddingCandidate
+	cands := stackCands[:0]
+	for i := range peers {
+		p := &peers[i]
+		if !p.Online || p.IsClientOnly() {
+			continue
+		}
+		score := r.scoreBrainPeer(*p)
+		if score <= 0 {
+			score = 1
+		}
+		cands = append(cands, embeddingCandidate{
+			peer:       *p,
+			score:      score,
+			isOnDemand: p.EffectiveTier() == PriorityOnDemand,
+			warm:       p.EmbeddingWarm || p.ASRWarm,
+		})
+	}
+	if len(cands) == 0 {
+		return PeerCapability{}, false
+	}
+	slices.SortFunc(cands, compareModelHostCandidates)
+	return cands[0].peer, true
 }

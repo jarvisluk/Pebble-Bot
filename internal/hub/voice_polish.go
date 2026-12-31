@@ -261,7 +261,8 @@ func (h *Hub) PolishVoiceTranscript(ctx context.Context, req VoicePolishRequest)
 		return nil, ErrVoicePolishModelNotConfigured
 	}
 
-	sysPrompt := buildVoicePolishSystemPrompt(req.Language, req.Hotwords)
+	mergedLang, mergedHotwords := h.mergeGlobalVoicePrefs(req.Language, req.Hotwords)
+	sysPrompt := buildVoicePolishSystemPrompt(mergedLang, mergedHotwords)
 	polishCtx, cancel := context.WithTimeout(ctx, defaultVoicePolishTimeout*time.Second)
 	defer cancel()
 	res, err := h.runBackgroundTaskWithTarget(polishCtx, target, BackgroundRunOptions{

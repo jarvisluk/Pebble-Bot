@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/memory"
 	"github.com/jarvisluk/pebble-kit/mesh"
@@ -68,13 +69,60 @@ func (r *hubMeshEmbedRouter) Embed(ctx context.Context, model string, inputs []s
 	}
 	return nil, memory.ErrLocalEmbedNotReady
 }
+func (h *Hub) SetMeshVectorCache(cache memory.MeshVectorCache) {
+	if h == nil || h.memory == nil {
+		return
+	}
+	h.memory.SetMeshVectorCache(cache)
+}
+
+func (h *Hub) resolveHostDisplayName(hostID string) string {
+	want := strings.TrimSpace(hostID)
+	if want == "" {
+		return ""
+	}
+	if strings.EqualFold(want, "local") || strings.EqualFold(want, strings.TrimSpace(h.HostID())) {
+		snap := h.NodeSettings()
+		return cmp.Or(strings.TrimSpace(snap.Name), strings.TrimSpace(h.HostID()), want)
+	}
+	peers := h.buildExecPlanePeers(context.Background(), "")
+	for _, p := range peers {
+		if strings.EqualFold(strings.TrimSpace(p.PeerID), want) {
+			return p.DisplayName()
+		}
+	}
+	return want
+}
+
+func (h *Hub) embeddingRoutePrefs() (preferredHost, ownerHost string) {
+	if h == nil {
+		return "", ""
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	if h.cfg != nil && h.cfg.Memory != nil && h.cfg.Memory.Embedding != nil {
+		preferredHost = strings.TrimSpace(h.cfg.Memory.Embedding.PreferredHost)
+		if strings.EqualFold(strings.TrimSpace(h.cfg.Memory.Embedding.Provider), config.MemoryEmbedProviderCustom) {
+			ownerHost = strings.TrimSpace(h.cfg.Memory.Embedding.OwnerHostID)
+		}
+	}
+	return preferredHost, ownerHost
+}
+
 func (h *Hub) MeshEmbedCandidates(ctx context.Context, model string) []execplane.PeerCapability {
 	if h == nil {
 		return nil
 	}
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	peers := h.buildExecPlanePeers(ctx, "")
-	return h.ExecPlane().Router().SelectEmbeddingPeers(peers, model)
+	pref, owner := h.embeddingRoutePrefs()
+	if owner != "" && strings.EqualFold(owner, strings.TrimSpace(h.HostID())) {
+		owner = "local"
+	}
+	if pref != "" && strings.EqualFold(pref, strings.TrimSpace(h.HostID())) {
+		pref = "local"
+	}
+	return h.ExecPlane().Router().SelectEmbeddingPeersWithPref(peers, model, pref, owner)
 }
 func (h *Hub) callEmbeddingPeer(ctx context.Context, cand execplane.PeerCapability, model string, inputs []string) ([][]float32, error) {
 	if cand.IsLocal {
@@ -122,26 +170,75 @@ func (h *Hub) serveLocalMeshEmbed(ctx context.Context, model string, inputs []st
 	}
 	return h.memory.ServeLocalEmbed(ctx, model, inputs)
 }
+func (h *Hub) RecommendedPrimaryModelHost(ctx context.Context) (execplane.PeerCapability, bool) {
+	if h == nil {
+		return execplane.PeerCapability{}, false
+	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
+	peers := h.buildExecPlanePeers(ctx, "")
+	return h.ExecPlane().Router().RecommendPrimaryModelHost(peers)
+}
 func (h *Hub) enrichSemanticMeshStatus(ctx context.Context, sem *memory.SemanticStatus) {
 	if h == nil || sem == nil {
 		return
 	}
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	peers, router := h.buildExecPlanePeers(ctx, ""), h.ExecPlane().Router()
+	recHost, hasRec := router.RecommendPrimaryModelHost(peers)
+	if hasRec {
+		recID := recHost.PeerID
+		if recHost.IsLocal {
+			recID = cmp.Or(strings.TrimSpace(h.HostID()), "local")
+		}
+		sem.RecommendedHostID = recID
+		sem.RecommendedHostName = recHost.DisplayName()
+	}
+	if ownerID := strings.TrimSpace(sem.OwnerHostID); ownerID != "" {
+		sem.OwnerHostName = h.resolveHostDisplayName(ownerID)
+	}
 	if allCands := router.SelectEmbeddingPeers(peers, ""); len(allCands) > 0 {
 		out := make([]memory.MeshEmbedPeerInfo, 0, len(allCands))
 		for _, c := range allCands {
-			out = append(out, memory.MeshEmbedPeerInfo{PeerID: c.PeerID, Name: c.DisplayName(), IsLocal: c.IsLocal, Warm: c.EmbeddingWarm, Models: append([]string(nil), c.EmbeddingModels...)})
+			isRec := hasRec && strings.EqualFold(c.PeerID, recHost.PeerID)
+			out = append(out, memory.MeshEmbedPeerInfo{
+				PeerID:         c.PeerID,
+				Name:           c.DisplayName(),
+				IsLocal:        c.IsLocal,
+				Warm:           c.EmbeddingWarm,
+				Models:         append([]string(nil), c.EmbeddingModels...),
+				OnBattery:      c.OnBattery,
+				HasDiscreteGPU: c.HasDiscreteGPU,
+				GPUName:        c.GPUName,
+				MemoryGB:       c.MemoryGB,
+				ComputeScore:   c.ComputeScore,
+				Recommended:    isRec,
+			})
 		}
 		sem.MeshPeers = out
 	}
-	if sem.Enabled && strings.EqualFold(strings.TrimSpace(sem.Provider), memory.EmbedProviderLocal) {
-		modelID := cmp.Or(strings.TrimSpace(sem.Model), memory.DefaultLocalEmbedModelID)
-		if matched := router.SelectEmbeddingPeers(peers, modelID); len(matched) > 0 {
-			best := matched[0]
-			sem.RoutePeerID = best.PeerID
-			sem.RoutePeerName = best.DisplayName()
-			sem.RouteIsLocal = best.IsLocal
+	pref, owner := h.embeddingRoutePrefs()
+	if owner != "" && strings.EqualFold(owner, strings.TrimSpace(h.HostID())) {
+		owner = "local"
+	}
+	if pref != "" && strings.EqualFold(pref, strings.TrimSpace(h.HostID())) {
+		pref = "local"
+	}
+	if sem.Enabled {
+		if strings.EqualFold(strings.TrimSpace(sem.Provider), memory.EmbedProviderLocal) {
+			modelID := cmp.Or(strings.TrimSpace(sem.Model), memory.DefaultLocalEmbedModelID)
+			if matched := router.SelectEmbeddingPeersWithPref(peers, modelID, pref, ""); len(matched) > 0 {
+				best := matched[0]
+				sem.RoutePeerID = best.PeerID
+				sem.RoutePeerName = best.DisplayName()
+				sem.RouteIsLocal = best.IsLocal
+			}
+		} else if owner != "" {
+			if matched := router.SelectEmbeddingPeersWithPref(peers, sem.Model, "", owner); len(matched) > 0 {
+				best := matched[0]
+				sem.RoutePeerID = best.PeerID
+				sem.RoutePeerName = best.DisplayName()
+				sem.RouteIsLocal = best.IsLocal
+			}
 		}
 	}
 }

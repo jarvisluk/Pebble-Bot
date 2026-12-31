@@ -1,6 +1,6 @@
 package ai.pebble.android.data
 import androidx.compose.runtime.Immutable
-import kotlinx.coroutines.async; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.serialization.Serializable; import kotlinx.serialization.encodeToString; internal fun PebbleStore.applySettingsFromServer(s: SettingsData) { settings = s; s.mesh?.let { meshStatus = it }; reconcilePinnedBotsFromSettings(s) }; internal fun PebbleStore.reconcilePinnedBotsFromSettings(s: SettingsData) { if (pinnedSyncJob != null || pendingPinnedSync != null) return; val migratedKey = "pebble.pinnedMigrated"; val ts = s.pinnedBotsUpdatedAt; if (!ts.isNullOrEmpty()) { if (!isEphemeralSession) { prefs.edit().putBoolean(migratedKey, true).apply() }; val serverPinned = s.pinnedBots ?: emptyList(); if (botListLayout.pinnedIds != serverPinned) { applyLocalBotListLayout(botListLayout.copy(pinnedIds = serverPinned)) }; return }; if (isEphemeralSession || bots.isEmpty()) return; if (prefs.getBoolean(migratedKey, false)) return; prefs.edit().putBoolean(migratedKey, true).apply(); val validSet = bots.mapTo(HashSet(bots.size)) { it.id }; val seed = botListLayout.pinnedIds.filter { it in validSet }; if (seed.isNotEmpty()) { syncPinnedBotsToServer(seed) } }
+import kotlinx.coroutines.async; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.serialization.Serializable; import kotlinx.serialization.encodeToString; internal fun PebbleStore.applySettingsFromServer(s: SettingsData) { settings = s; s.mesh?.let { meshStatus = it }; s.voicePrefs?.let { vp -> if (!isEphemeralSession) { val cur = ai.pebble.android.voice.VoiceSettingsStore.loadFromPrefs(prefs); var next = cur; vp.language?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { raw -> next = next.copy(language = ai.pebble.android.voice.VoiceLanguage.fromStorage(raw)) }; vp.polishEnabled?.let { enabled -> next = next.copy(polishEnabled = enabled) }; vp.customVocabulary?.let { vocab -> val norm = ai.pebble.android.voice.parseCustomVocabularyTerms(vocab.joinToString("\n")); if (ai.pebble.android.voice.parseCustomVocabularyTerms(next.customVocabularyRaw) != norm) { next = next.copy(customVocabularyRaw = norm.joinToString("\n")) } }; if (next != cur) { ai.pebble.android.voice.VoiceSettingsStore.saveToPrefs(prefs, next) } } }; reconcilePinnedBotsFromSettings(s) }; internal fun PebbleStore.reconcilePinnedBotsFromSettings(s: SettingsData) { if (pinnedSyncJob != null || pendingPinnedSync != null) return; val migratedKey = "pebble.pinnedMigrated"; val ts = s.pinnedBotsUpdatedAt; if (!ts.isNullOrEmpty()) { if (!isEphemeralSession) { prefs.edit().putBoolean(migratedKey, true).apply() }; val serverPinned = s.pinnedBots ?: emptyList(); if (botListLayout.pinnedIds != serverPinned) { applyLocalBotListLayout(botListLayout.copy(pinnedIds = serverPinned)) }; return }; if (isEphemeralSession || bots.isEmpty()) return; if (prefs.getBoolean(migratedKey, false)) return; prefs.edit().putBoolean(migratedKey, true).apply(); val validSet = bots.mapTo(HashSet(bots.size)) { it.id }; val seed = botListLayout.pinnedIds.filter { it in validSet }; if (seed.isNotEmpty()) { syncPinnedBotsToServer(seed) } }
 internal fun PebbleStore.syncPinnedBotsToServer(nextPinned: List<String>) { if (baseURL.isEmpty()) return; pendingPinnedSync = nextPinned; if (pinnedSyncJob != null) return; val seq = connSeq; val token = ++pinnedSyncRunToken; pinnedSyncJob = scope.launch { try { while (true) { val batch = pendingPinnedSync ?: break; pendingPinnedSync = null; if (seq != connSeq || baseURL.isEmpty()) break; val updated = runCatching { api.call<SettingsData>("/api/settings", method = "PATCH", body = mapOf("pinnedBots" to batch)) }.getOrNull(); if (updated != null && seq == connSeq && pendingPinnedSync == null) { settings = updated; updated.mesh?.let { meshStatus = it }; val serverPinned = updated.pinnedBots ?: batch; if (botListLayout.pinnedIds != serverPinned) { applyLocalBotListLayout(botListLayout.copy(pinnedIds = serverPinned)) } } } } finally { if (pinnedSyncRunToken == token) { pinnedSyncJob = null } } } }; internal suspend fun PebbleStore.loadSettingsImpl(fresh: Boolean = false): SettingsData { val s = api.call<SettingsData>(if (fresh) "/api/settings?fresh=1" else "/api/settings"); applySettingsFromServer(s); return s }
 internal suspend fun PebbleStore.loadModelsImpl(harness: String, force: Boolean = false): List<String> { if (harness.isEmpty()) return emptyList(); val cached = models[harness]; if (!force && !cached.isNullOrEmpty()) return cached; if (force) { modelLoadJobs.remove(harness)?.cancel() } else { modelLoadJobs[harness]?.let { return it.await() } }; val job = scope.async { val resp = api.call<ModelsResp>("/api/models?harness=${encodeURIComponent(harness)}"); val names = resp.modelNames; if (!names.isNullOrEmpty()) { modelNames[harness] = names } else if (force) { modelNames.remove(harness) }; resp.models.orEmpty() }; modelLoadJobs[harness] = job; return try { val list = job.await(); if (list.isNotEmpty() || force || models[harness] == null) { models[harness] = list }; models[harness].orEmpty() } finally { if (modelLoadJobs[harness] === job) { modelLoadJobs.remove(harness) } } }; internal fun PebbleStore.resetModelsCacheImpl() { modelLoadJobs.values.forEach { it.cancel() }; modelLoadJobs.clear(); models.clear(); modelNames.clear(); modelsGeneration += 1 }
 data class BotModelUpdatePatch(val botId: String, val harness: String, val model: String, val subagentHarness: String, val subagentModel: String)
@@ -677,6 +677,38 @@ internal suspend fun PebbleStore.testVoiceASRImpl(override: Map<String, Any?>? =
         method = "POST",
         body = override ?: emptyMap<String, Any?>(),
     )
+
+internal suspend fun PebbleStore.fetchLocalASRStatusImpl(peerId: String? = null): LocalASRStatus =
+    api.call(appendPeerIdParam("/api/voice/local-asr", peerId))
+
+internal suspend fun PebbleStore.installLocalASRImpl(
+    modelId: String,
+    mirrorUrl: String = "",
+    activate: Boolean = true,
+    peerId: String? = null,
+): LocalASRStatus {
+    val body = mutableMapOf<String, Any?>("modelId" to modelId, "activate" to activate)
+    val mirror = mirrorUrl.trim()
+    if (mirror.isNotEmpty()) body["mirrorUrl"] = mirror
+    return api.call(appendPeerIdParam("/api/voice/local-asr/install", peerId), method = "POST", body = body)
+}
+
+internal suspend fun PebbleStore.cancelLocalASRInstallImpl(peerId: String? = null): LocalASRActionResp =
+    api.call(appendPeerIdParam("/api/voice/local-asr/cancel", peerId), method = "POST", body = emptyMap())
+
+internal suspend fun PebbleStore.uninstallLocalASRImpl(
+    modelId: String,
+    removeRuntime: Boolean = false,
+    peerId: String? = null,
+): LocalASRStatus =
+    api.call(
+        appendPeerIdParam("/api/voice/local-asr/uninstall", peerId),
+        method = "POST",
+        body = mapOf("modelId" to modelId, "removeRuntime" to removeRuntime),
+    )
+
+internal suspend fun PebbleStore.stopLocalASRServerImpl(peerId: String? = null): LocalASRActionResp =
+    api.call(appendPeerIdParam("/api/voice/local-asr/stop", peerId), method = "POST", body = emptyMap())
 
 internal suspend fun PebbleStore.transcribeVoiceAudioImpl(
     bytes: ByteArray,

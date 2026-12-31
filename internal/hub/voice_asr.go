@@ -2,8 +2,10 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/secretstore"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -31,6 +33,7 @@ const (
 
 var (
 	ErrVoiceASRNotConfigured = errors.New("custom voice ASR API is not configured")
+	ErrVoiceASRHostOffline   = errors.New("voice ASR host is offline")
 	ErrVoiceASRAudioEmpty    = errors.New("audio file is empty")
 	ErrVoiceASRAudioTooLarge = errors.New("audio file exceeds 25 MB limit")
 
@@ -50,20 +53,56 @@ var (
 	}
 )
 
+type MeshASRPeerInfo struct {
+	PeerID         string   `json:"peerId"`
+	Name           string   `json:"name"`
+	IsLocal        bool     `json:"isLocal,omitempty"`
+	Warm           bool     `json:"warm,omitempty"`
+	Models         []string `json:"models,omitempty"`
+	OnBattery      bool     `json:"onBattery,omitempty"`
+	HasDiscreteGPU bool     `json:"hasDiscreteGpu,omitempty"`
+	GPUName        string   `json:"gpuName,omitempty"`
+	MemoryGB       int      `json:"memoryGb,omitempty"`
+	ComputeScore   int      `json:"computeScore,omitempty"`
+	Recommended    bool     `json:"recommended,omitempty"`
+}
+
 type RedactedVoiceASRConfig struct {
-	BaseURL          string `json:"baseUrl,omitempty"`
-	Model            string `json:"model,omitempty"`
-	HasAPIKey        bool   `json:"hasApiKey,omitempty"`
-	APIKeyConfigured bool   `json:"apiKeyConfigured,omitempty"`
-	APIKeyVaultRef   string `json:"apiKeyVaultRef,omitempty"`
-	APIKeySynced     bool   `json:"apiKeySynced,omitempty"`
-	APIKeySyncMode   string `json:"apiKeySyncMode,omitempty"`
-	APIKeyEnvRef     string `json:"apiKeyEnvRef,omitempty"`
-	Configured       bool   `json:"configured"`
-	EffectiveLabel   string `json:"effectiveLabel,omitempty"`
+	Provider            string            `json:"provider,omitempty"`
+	LocalModel          string            `json:"localModel,omitempty"`
+	PreferredHost       string            `json:"preferredHost,omitempty"`
+	OwnerHostID         string            `json:"ownerHostId,omitempty"`
+	OwnerHostName       string            `json:"ownerHostName,omitempty"`
+	IdleTimeoutSec      int               `json:"idleTimeoutSec,omitempty"`
+	MirrorURL           string            `json:"mirrorUrl,omitempty"`
+	BaseURL             string            `json:"baseUrl,omitempty"`
+	Model               string            `json:"model,omitempty"`
+	HasAPIKey           bool              `json:"hasApiKey,omitempty"`
+	APIKeyConfigured    bool              `json:"apiKeyConfigured,omitempty"`
+	APIKeyVaultRef      string            `json:"apiKeyVaultRef,omitempty"`
+	APIKeySynced        bool              `json:"apiKeySynced,omitempty"`
+	APIKeySyncMode      string            `json:"apiKeySyncMode,omitempty"`
+	APIKeyEnvRef        string            `json:"apiKeyEnvRef,omitempty"`
+	Configured          bool              `json:"configured"`
+	Available           bool              `json:"available"`
+	HostOffline         bool              `json:"hostOffline,omitempty"`
+	EffectiveLabel      string            `json:"effectiveLabel,omitempty"`
+	RoutePeerID         string            `json:"routePeerId,omitempty"`
+	RoutePeerName       string            `json:"routePeerName,omitempty"`
+	RouteIsLocal        bool              `json:"routeIsLocal,omitempty"`
+	RecommendedHostID   string            `json:"recommendedHostId,omitempty"`
+	RecommendedHostName string            `json:"recommendedHostName,omitempty"`
+	MeshPeers           []MeshASRPeerInfo `json:"meshPeers,omitempty"`
+	Local               *LocalASRStatus   `json:"local,omitempty"`
 }
 
 type VoiceASRConfigPatch struct {
+	Provider       *string `json:"provider,omitempty"`
+	LocalModel     *string `json:"localModel,omitempty"`
+	PreferredHost  *string `json:"preferredHost,omitempty"`
+	OwnerHostID    *string `json:"ownerHostId,omitempty"`
+	IdleTimeoutSec *int    `json:"idleTimeoutSec,omitempty"`
+	MirrorURL      *string `json:"mirrorUrl,omitempty"`
 	BaseURL        *string `json:"baseUrl,omitempty"`
 	Model          *string `json:"model,omitempty"`
 	APIKey         *string `json:"apiKey,omitempty"`
@@ -117,10 +156,18 @@ func formatVoiceASREffectiveLabel(v *config.VoiceASRConfig) string {
 	if v == nil || !v.IsConfigured() {
 		return ""
 	}
+	if v.EffectiveProvider() == config.VoiceASRProviderLocal {
+		if preset, ok := FindLocalASRPreset(v.EffectiveLocalModel()); ok {
+			return preset.Name
+		}
+		return v.EffectiveLocalModel()
+	}
 	model := strings.TrimSpace(v.Model)
 	host := ""
 	if parsed, err := url.Parse(strings.TrimSpace(v.BaseURL)); err == nil && parsed.Host != "" {
 		host = parsed.Host
+	} else if owner := strings.TrimSpace(v.OwnerHostID); owner != "" {
+		host = owner
 	}
 	if model != "" && host != "" {
 		return host + " · " + model
@@ -144,6 +191,24 @@ func mergeVoiceASRExpanded(cur *config.VoiceASRConfig, patch VoiceASRConfigPatch
 	next := config.CloneVoiceASRConfig(cur)
 	if next == nil {
 		next = &config.VoiceASRConfig{}
+	}
+	if patch.Provider != nil {
+		next.Provider = strings.ToLower(strings.TrimSpace(*patch.Provider))
+	}
+	if patch.LocalModel != nil {
+		next.LocalModel = strings.ToLower(strings.TrimSpace(*patch.LocalModel))
+	}
+	if patch.PreferredHost != nil {
+		next.PreferredHost = strings.TrimSpace(*patch.PreferredHost)
+	}
+	if patch.OwnerHostID != nil {
+		next.OwnerHostID = strings.TrimSpace(*patch.OwnerHostID)
+	}
+	if patch.IdleTimeoutSec != nil {
+		next.IdleTimeoutSec = *patch.IdleTimeoutSec
+	}
+	if patch.MirrorURL != nil {
+		next.MirrorURL = strings.TrimSpace(*patch.MirrorURL)
 	}
 	if patch.BaseURL != nil {
 		next.BaseURL = strings.TrimSpace(*patch.BaseURL)
@@ -173,6 +238,16 @@ func mergeVoiceASROnDisk(curDisk, prevExpanded, nextExpanded *config.VoiceASRCon
 	out := config.CloneVoiceASRConfig(curDisk)
 	if out == nil {
 		out = &config.VoiceASRConfig{}
+	}
+	out.Provider = nextExpanded.Provider
+	out.LocalModel = nextExpanded.LocalModel
+	out.PreferredHost = nextExpanded.PreferredHost
+	out.OwnerHostID = nextExpanded.OwnerHostID
+	if patch.IdleTimeoutSec != nil || nextExpanded.IdleTimeoutSec > 0 {
+		out.IdleTimeoutSec = nextExpanded.IdleTimeoutSec
+	}
+	if patch.MirrorURL != nil {
+		out.MirrorURL = strings.TrimSpace(*patch.MirrorURL)
 	}
 	out.APIKeyVaultRef = strings.TrimSpace(nextExpanded.APIKeyVaultRef)
 	if nextExpanded.UpdatedAt != "" {
@@ -213,6 +288,131 @@ func mergeVoiceASROnDisk(curDisk, prevExpanded, nextExpanded *config.VoiceASRCon
 	return out
 }
 
+func (h *Hub) LocalASRCapabilities() (models []string, warm bool) {
+	if h == nil {
+		return nil, false
+	}
+	if h.localWhisper != nil {
+		models = h.localWhisper.InstalledModelIDs()
+		warm = h.localWhisper.IsWarm("")
+	}
+	h.lanesMu.RLock()
+	v := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
+	h.lanesMu.RUnlock()
+	if v != nil && v.EffectiveProvider() == config.VoiceASRProviderCustom && strings.TrimSpace(v.BaseURL) != "" {
+		customTag := cmp.Or(strings.TrimSpace(v.Model), "custom")
+		found := false
+		for _, m := range models {
+			if strings.EqualFold(m, customTag) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			models = append(models, customTag)
+		}
+		warm = true
+	}
+	return models, warm
+}
+
+func (h *Hub) LocalASRStatus() LocalASRStatus {
+	if h == nil || h.localWhisper == nil {
+		return LocalASRStatus{IdleTimeoutSec: config.DefaultVoiceASRIdleSec, Models: []LocalASRModelInfo{}}
+	}
+	h.lanesMu.RLock()
+	active := ""
+	if h.cfg != nil && h.cfg.VoiceASR != nil && h.cfg.VoiceASR.EffectiveProvider() == config.VoiceASRProviderLocal {
+		active = h.cfg.VoiceASR.EffectiveLocalModel()
+	}
+	h.lanesMu.RUnlock()
+	return h.localWhisper.Status(active)
+}
+
+func (h *Hub) StartLocalASRInstall(modelID, mirrorURL string, activate bool) (LocalASRStatus, error) {
+	if h == nil || h.localWhisper == nil {
+		return LocalASRStatus{}, ErrLocalASRUnsupported
+	}
+	if strings.TrimSpace(mirrorURL) == "" {
+		h.lanesMu.RLock()
+		if h.cfg != nil && h.cfg.VoiceASR != nil {
+			mirrorURL = strings.TrimSpace(h.cfg.VoiceASR.MirrorURL)
+		}
+		h.lanesMu.RUnlock()
+	}
+	return h.localWhisper.StartInstall(h.bgCtx, modelID, mirrorURL, func(installedID string, err error) {
+		if err != nil || !activate {
+			return
+		}
+		prov := config.VoiceASRProviderLocal
+		id := installedID
+		_ = h.SetVoiceASRConfig(VoiceASRConfigPatch{
+			Provider:   &prov,
+			LocalModel: &id,
+		})
+	})
+}
+
+func (h *Hub) CancelLocalASRInstall() bool {
+	if h == nil || h.localWhisper == nil {
+		return false
+	}
+	return h.localWhisper.CancelInstall()
+}
+
+func (h *Hub) UninstallLocalASR(modelID string, removeRuntime bool) (LocalASRStatus, error) {
+	if h == nil || h.localWhisper == nil {
+		return LocalASRStatus{}, ErrLocalASRUnsupported
+	}
+	return h.localWhisper.Uninstall(modelID, removeRuntime)
+}
+
+func (h *Hub) StopLocalASRServer() bool {
+	if h == nil || h.localWhisper == nil {
+		return false
+	}
+	return h.localWhisper.StopServer()
+}
+
+// ResolveVoiceASRCandidates returns ordered online peers capable of serving the
+// active VoiceASR configuration (either local managed Whisper or loopback-owned
+// custom ASR). Returns nil when a public custom URL is used directly or no peer
+// is available.
+func (h *Hub) ResolveVoiceASRCandidates(ctx context.Context) (provider string, candidates []execplane.PeerCapability, needsMesh bool) {
+	if h == nil {
+		return "", nil, false
+	}
+	h.lanesMu.RLock()
+	v := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
+	h.lanesMu.RUnlock()
+	if v == nil || !v.IsConfigured() {
+		return "", nil, false
+	}
+	prov := v.EffectiveProvider()
+	peers := h.buildExecPlanePeers(ctx, "")
+	router := h.ExecPlane().Router()
+	selfID := strings.TrimSpace(h.HostID())
+	if prov == config.VoiceASRProviderLocal {
+		pref := strings.TrimSpace(v.PreferredHost)
+		if pref != "" && strings.EqualFold(pref, selfID) {
+			pref = "local"
+		}
+		return prov, router.SelectASRPeers(peers, v.EffectiveLocalModel(), pref, ""), true
+	}
+	owner := strings.TrimSpace(v.OwnerHostID)
+	if owner == "" && config.IsLoopbackURL(v.BaseURL) {
+		owner = selfID
+	}
+	if owner != "" {
+		ownerTarget := owner
+		if strings.EqualFold(ownerTarget, selfID) {
+			ownerTarget = "local"
+		}
+		return prov, router.SelectASRPeers(peers, v.Model, "", ownerTarget), true
+	}
+	return prov, nil, false
+}
+
 func (h *Hub) VoiceASRConfig() RedactedVoiceASRConfig {
 	h.lanesMu.RLock()
 	v := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
@@ -224,9 +424,21 @@ func (h *Hub) VoiceASRConfig() RedactedVoiceASRConfig {
 		Configured:     v != nil && v.IsConfigured(),
 		EffectiveLabel: formatVoiceASREffectiveLabel(v),
 		APIKeyEnvRef:   envRef,
+		IdleTimeoutSec: config.DefaultVoiceASRIdleSec,
 	}
 	rawKey, vaultRef := "", ""
 	if v != nil {
+		out.Provider = v.EffectiveProvider()
+		out.LocalModel = v.EffectiveLocalModel()
+		out.PreferredHost = strings.TrimSpace(v.PreferredHost)
+		out.OwnerHostID = strings.TrimSpace(v.OwnerHostID)
+		if out.OwnerHostID != "" {
+			out.OwnerHostName = h.resolveHostDisplayName(out.OwnerHostID)
+		}
+		if v.IdleTimeoutSec > 0 {
+			out.IdleTimeoutSec = v.IdleTimeoutSec
+		}
+		out.MirrorURL = strings.TrimSpace(v.MirrorURL)
 		out.BaseURL = strings.TrimSpace(v.BaseURL)
 		out.Model = strings.TrimSpace(v.Model)
 		rawKey, vaultRef = strings.TrimSpace(v.APIKey), strings.TrimSpace(v.APIKeyVaultRef)
@@ -237,6 +449,62 @@ func (h *Hub) VoiceASRConfig() RedactedVoiceASRConfig {
 	out.APIKeyVaultRef = vaultRef
 	out.APIKeySynced = synced
 	out.APIKeySyncMode = syncMode
+	if h.localWhisper != nil {
+		st := h.LocalASRStatus()
+		out.Local = &st
+	}
+
+	ctx := context.Background()
+	peers := h.buildExecPlanePeers(ctx, "")
+	router := h.ExecPlane().Router()
+	recHost, hasRec := router.RecommendPrimaryModelHost(peers)
+	if hasRec {
+		recID := recHost.PeerID
+		if recHost.IsLocal {
+			recID = cmp.Or(strings.TrimSpace(h.HostID()), "local")
+		}
+		out.RecommendedHostID = recID
+		out.RecommendedHostName = recHost.DisplayName()
+	}
+	if allASR := router.SelectASRPeers(peers, "", "", ""); len(allASR) > 0 {
+		meshList := make([]MeshASRPeerInfo, 0, len(allASR))
+		for _, c := range allASR {
+			isRec := hasRec && strings.EqualFold(c.PeerID, recHost.PeerID)
+			meshList = append(meshList, MeshASRPeerInfo{
+				PeerID:         c.PeerID,
+				Name:           c.DisplayName(),
+				IsLocal:        c.IsLocal,
+				Warm:           c.ASRWarm,
+				Models:         append([]string(nil), c.ASRModels...),
+				OnBattery:      c.OnBattery,
+				HasDiscreteGPU: c.HasDiscreteGPU,
+				GPUName:        c.GPUName,
+				MemoryGB:       c.MemoryGB,
+				ComputeScore:   c.ComputeScore,
+				Recommended:    isRec,
+			})
+		}
+		out.MeshPeers = meshList
+	}
+
+	if out.Configured {
+		_, cands, needsMesh := h.ResolveVoiceASRCandidates(ctx)
+		if needsMesh {
+			if len(cands) > 0 {
+				best := cands[0]
+				out.Available = true
+				out.RoutePeerID = best.PeerID
+				out.RoutePeerName = best.DisplayName()
+				out.RouteIsLocal = best.IsLocal
+			} else {
+				out.Available = false
+				out.HostOffline = true
+			}
+		} else if out.BaseURL != "" {
+			out.Available = true
+			out.RouteIsLocal = true
+		}
+	}
 	return out
 }
 
@@ -284,6 +552,21 @@ func (h *Hub) SetVoiceASRConfig(patch VoiceASRConfigPatch) error {
 	h.lanesMu.Lock()
 	prevExpanded := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
 	nextExpanded := mergeVoiceASRExpanded(prevExpanded, patch)
+	if patch.BaseURL != nil {
+		base := strings.TrimSpace(nextExpanded.BaseURL)
+		if config.IsLoopbackURL(base) {
+			if patch.OwnerHostID == nil || strings.TrimSpace(*patch.OwnerHostID) == "" {
+				nextExpanded.OwnerHostID = strings.TrimSpace(h.HostID())
+			}
+			if patch.Provider == nil {
+				nextExpanded.Provider = config.VoiceASRProviderCustom
+			}
+		} else if patch.OwnerHostID == nil {
+			nextExpanded.OwnerHostID = ""
+		}
+	} else if patch.Provider != nil && strings.EqualFold(strings.TrimSpace(*patch.Provider), config.VoiceASRProviderLocal) && patch.OwnerHostID == nil {
+		nextExpanded.OwnerHostID = ""
+	}
 	if err := config.ValidateVoiceASRConfig(nextExpanded); err != nil {
 		h.lanesMu.Unlock()
 		return err
@@ -296,7 +579,16 @@ func (h *Hub) SetVoiceASRConfig(patch VoiceASRConfigPatch) error {
 	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
 	h.cfg.VoiceASR = nextExpanded
 	nextExpandedSnap := config.CloneVoiceASRConfig(nextExpanded)
+	whisperMgr := h.localWhisper
 	h.lanesMu.Unlock()
+
+	if whisperMgr != nil {
+		activeModel := ""
+		if nextExpandedSnap.EffectiveProvider() == config.VoiceASRProviderLocal {
+			activeModel = nextExpandedSnap.EffectiveLocalModel()
+		}
+		whisperMgr.SetConfig(activeModel, nextExpandedSnap.IdleTimeoutSec)
+	}
 
 	if cfgPath != "" {
 		h.cfgPersist.enqueue(cfgPath, projectRoot, "", func(raw *config.HubConfig) error {
@@ -331,16 +623,35 @@ func (h *Hub) TestVoiceASR(ctx context.Context, override *VoiceASRConfigPatch) V
 	if merged == nil || !merged.IsConfigured() {
 		return VoiceASRTestResult{OK: false, Error: ErrVoiceASRNotConfigured.Error()}
 	}
-	merged.APIKey = h.ResolveConfigAPIKey(merged.APIKey, merged.APIKeyVaultRef)
-	endpoint := NormalizeOpenAITranscriptionEndpoint(merged.BaseURL)
 	started := time.Now()
 	testCtx, cancel := context.WithTimeout(ctx, testVoiceASRTimeoutSec*time.Second)
 	defer cancel()
+	silentWav := buildSilentWav16kHz(8000)
+	if merged.EffectiveProvider() == config.VoiceASRProviderLocal {
+		modelID := merged.EffectiveLocalModel()
+		if h.localWhisper == nil || !h.localWhisper.IsModelInstalled(modelID) {
+			return VoiceASRTestResult{OK: false, Model: modelID, Error: ErrLocalASRNotReady.Error()}
+		}
+		_, err := h.localWhisper.Transcribe(testCtx, modelID, VoiceTranscribeRequest{
+			Audio:       silentWav,
+			Filename:    "pebble-test.wav",
+			ContentType: "audio/wav",
+		})
+		latencyMs := time.Since(started).Milliseconds()
+		if err != nil {
+			return VoiceASRTestResult{OK: false, Endpoint: "local:whisper-server", Model: modelID, LatencyMs: latencyMs, Error: err.Error()}
+		}
+		return VoiceASRTestResult{OK: true, Endpoint: "local:whisper-server", Model: modelID, LatencyMs: latencyMs}
+	}
+	if strings.TrimSpace(merged.BaseURL) == "" {
+		return VoiceASRTestResult{OK: false, Model: strings.TrimSpace(merged.Model), Error: ErrVoiceASRHostOffline.Error()}
+	}
+	merged.APIKey = h.ResolveConfigAPIKey(merged.APIKey, merged.APIKeyVaultRef)
+	endpoint := NormalizeOpenAITranscriptionEndpoint(merged.BaseURL)
 
 	// Send a tiny valid 0.5 s 16 kHz mono silent WAV so every OpenAI-compatible
 	// ASR backend (OpenAI, SiliconFlow, Groq, faster-whisper, FunASR, whisper.cpp)
 	// validates endpoint reachability, authentication, and model availability.
-	silentWav := buildSilentWav16kHz(8000)
 	_, err := callOpenAITranscription(testCtx, merged, VoiceTranscribeRequest{
 		Audio:       silentWav,
 		Filename:    "pebble-test.wav",
@@ -380,12 +691,32 @@ func (h *Hub) TranscribeVoice(ctx context.Context, req VoiceTranscribeRequest) (
 	if cfg == nil || !cfg.IsConfigured() {
 		return nil, ErrVoiceASRNotConfigured
 	}
-	cfg.APIKey = h.ResolveConfigAPIKey(cfg.APIKey, cfg.APIKeyVaultRef)
+	mergedLang, mergedHotwords := h.mergeGlobalVoicePrefs(req.Language, req.Hotwords)
+	req.Language = mergedLang
+	req.Hotwords = mergedHotwords
 
 	started := time.Now()
 	runCtx, cancel := context.WithTimeout(ctx, defaultVoiceASRTimeoutSec*time.Second)
 	defer cancel()
-	res, err := callOpenAITranscription(runCtx, cfg, req, defaultVoiceASRTimeoutSec)
+	var (
+		res *VoiceTranscribeResult
+		err error
+		mdl string
+	)
+	if cfg.EffectiveProvider() == config.VoiceASRProviderLocal {
+		mdl = cfg.EffectiveLocalModel()
+		if h.localWhisper == nil {
+			return nil, ErrLocalASRNotReady
+		}
+		res, err = h.localWhisper.Transcribe(runCtx, mdl, req)
+	} else {
+		if strings.TrimSpace(cfg.BaseURL) == "" {
+			return nil, ErrVoiceASRHostOffline
+		}
+		mdl = cfg.Model
+		cfg.APIKey = h.ResolveConfigAPIKey(cfg.APIKey, cfg.APIKeyVaultRef)
+		res, err = callOpenAITranscription(runCtx, cfg, req, defaultVoiceASRTimeoutSec)
+	}
 	durMs := time.Since(started).Milliseconds()
 	if err != nil {
 		status := "error"
@@ -393,10 +724,10 @@ func (h *Hub) TranscribeVoice(ctx context.Context, req VoiceTranscribeRequest) (
 			status = "cancelled"
 		}
 		if runCtx.Err() == nil {
-			log.Printf("[voice-asr] model=%s failed in %dms: %v", cfg.Model, durMs, err)
+			log.Printf("[voice-asr] model=%s failed in %dms: %v", mdl, durMs, err)
 		}
 		h.LogDiag("warn", "perf", fmt.Sprintf("voice_asr_perf %s (%dms)", status, durMs), map[string]string{
-			"model":      cfg.Model,
+			"model":      mdl,
 			"status":     status,
 			"durationMs": strconv.FormatInt(durMs, 10),
 			"audioBytes": strconv.Itoa(len(req.Audio)),

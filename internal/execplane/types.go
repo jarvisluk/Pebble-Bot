@@ -94,10 +94,19 @@ type PeerCapability struct {
 	AllowPeerControl *bool          `json:"allowPeerControl,omitempty"`
 	HasShell         bool           `json:"hasShell,omitempty"`
 	HasAgent        bool           `json:"hasAgent,omitempty"`
-	HasEmbedding    bool           `json:"hasEmbedding,omitempty"`
-	EmbeddingModels []string       `json:"embeddingModels,omitempty"`
-	EmbeddingWarm   bool           `json:"embeddingWarm,omitempty"`
-	InstalledBins   []string       `json:"installedBins,omitempty"`
+	HasEmbedding        bool           `json:"hasEmbedding,omitempty"`
+	EmbeddingModels     []string       `json:"embeddingModels,omitempty"`
+	EmbeddingWarm       bool           `json:"embeddingWarm,omitempty"`
+	HasASR              bool           `json:"hasAsr,omitempty"`
+	ASRModels           []string       `json:"asrModels,omitempty"`
+	ASRWarm             bool           `json:"asrWarm,omitempty"`
+	CPUCores            int            `json:"cpuCores,omitempty"`
+	MemoryGB            int            `json:"memoryGb,omitempty"`
+	HasDiscreteGPU      bool           `json:"hasDiscreteGpu,omitempty"`
+	GPUName             string         `json:"gpuName,omitempty"`
+	GPUMemoryGB         int            `json:"gpuMemoryGb,omitempty"`
+	ComputeScore        int            `json:"computeScore,omitempty"`
+	InstalledBins       []string       `json:"installedBins,omitempty"`
 	Permissions       []string       `json:"permissions,omitempty"`
 	PermsKnown        bool           `json:"permsKnown,omitempty"`
 	MaxPermissionMode string         `json:"maxPermissionMode,omitempty"`
@@ -308,6 +317,21 @@ func (p PeerCapability) SupportsEmbeddingModel(model string) bool {
 		return len(p.EmbeddingModels) > 0
 	}
 	for _, m := range p.EmbeddingModels {
+		if strings.EqualFold(strings.TrimSpace(m), want) {
+			return true
+		}
+	}
+	return false
+}
+func (p PeerCapability) SupportsASRModel(model string) bool {
+	if !p.HasASR {
+		return false
+	}
+	want := strings.TrimSpace(model)
+	if want == "" {
+		return len(p.ASRModels) > 0
+	}
+	for _, m := range p.ASRModels {
 		if strings.EqualFold(strings.TrimSpace(m), want) {
 			return true
 		}

@@ -157,6 +157,27 @@ class VoiceSettingsStore(private val prefs: SharedPreferences) {
         save(transform(_settings.value))
     }
 
+    fun applySyncedPrefs(synced: ai.pebble.android.data.VoicePrefsConfig) {
+        val cur = _settings.value
+        var next = cur
+        synced.language?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            val parsed = VoiceLanguage.fromStorage(raw)
+            if (next.language != parsed) next = next.copy(language = parsed)
+        }
+        synced.polishEnabled?.let { enabled ->
+            if (next.polishEnabled != enabled) next = next.copy(polishEnabled = enabled)
+        }
+        synced.customVocabulary?.let { incoming ->
+            val normIncoming = parseCustomVocabularyTerms(incoming.joinToString("\n"))
+            if (next.customVocabularyTerms() != normIncoming) {
+                next = next.copy(customVocabularyRaw = normIncoming.joinToString("\n"))
+            }
+        }
+        if (next != cur) {
+            save(next)
+        }
+    }
+
     companion object {
         const val PREFS_NAME = "pebble_prefs"
 

@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SettingsModelsTab: View {
     @Environment(HubStore.self) var hub
-    @Environment(Router.self) private var router
+    @Environment(Router.self) var router
     @Environment(\.palette) var p
     @Environment(\.hubCompact) var compact
     @Binding var error: String
@@ -31,6 +31,9 @@ struct SettingsModelsTab: View {
     @State var bgTestOk: Bool? = nil
     @State var bgTestMessage = ""
 
+    @State var asrProvider = "custom"
+    @State var asrLocalModel = "whisper-large-v3-turbo-q5"
+    @State var asrPreferredHost = ""
     @State var asrBaseUrl = ""
     @State var asrModel = ""
     @State var asrApiKey = ""

@@ -83,6 +83,7 @@ type settingsBody struct {
 	BackgroundModel        *hub.BackgroundModelConfigPatch `json:"backgroundModel,omitempty"`
 	VoicePolishModel       *hub.BackgroundModelConfigPatch `json:"voicePolishModel,omitempty"`
 	VoiceASR               *hub.VoiceASRConfigPatch        `json:"voiceAsr,omitempty"`
+	VoicePrefs             *hub.VoicePrefsConfigPatch      `json:"voicePrefs,omitempty"`
 	SharedUserMD           *string                         `json:"sharedUserMd,omitempty"`
 	OnboardingCompleted    *bool                           `json:"onboardingCompleted,omitempty"`
 	LocalSetupCompleted    *bool                           `json:"localSetupCompleted,omitempty"`
@@ -445,7 +446,8 @@ type settingsResponseDTO struct {
 	SubagentModel          string                            `json:"subagentModel"`
 	BackgroundModel        hub.RedactedBackgroundModelConfig `json:"backgroundModel"`
 	VoicePolishModel       hub.RedactedVoicePolishModelConfig `json:"voicePolishModel"`
-	VoiceASR               hub.RedactedVoiceASRConfig        `json:"voiceAsr"`
+	VoiceASR               hub.RedactedVoiceASRConfig         `json:"voiceAsr"`
+	VoicePrefs             hub.RedactedVoicePrefsConfig       `json:"voicePrefs"`
 	DefaultHarness         string                            `json:"defaultHarness"`
 	CustomHarnesses        []config.CustomHarnessConfig      `json:"customHarnesses"`
 	DefaultPermissionMode      string                            `json:"defaultPermissionMode"`
@@ -557,6 +559,7 @@ func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Re
 		BackgroundModel:        s.hub.BackgroundModelConfig(),
 		VoicePolishModel:       s.hub.VoicePolishModelConfig(),
 		VoiceASR:               s.hub.VoiceASRConfig(),
+		VoicePrefs:             s.hub.VoicePrefsConfig(),
 		DefaultHarness:         s.hub.DefaultHarness(),
 		CustomHarnesses:        s.hub.CustomHarnesses(),
 		DefaultPermissionMode:      s.hub.DefaultPermissionMode(),
@@ -672,6 +675,9 @@ func settingsPatchFields(body settingsBody) []string {
 	}
 	if body.VoiceASR != nil {
 		fields = append(fields, "voiceAsr")
+	}
+	if body.VoicePrefs != nil {
+		fields = append(fields, "voicePrefs")
 	}
 	if body.SharedUserMD != nil {
 		fields = append(fields, "sharedUserMd")
@@ -902,6 +908,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.VoicePrefs != nil {
+		if err := s.hub.ValidateVoicePrefsPatch(*body.VoicePrefs); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
 	if body.Memory != nil {
 		if err := s.hub.ValidateMemoryConfigPatch(*body.Memory); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -1077,6 +1089,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.VoiceASR != nil {
 		if err := s.hub.SetVoiceASRConfig(*body.VoiceASR); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if body.VoicePrefs != nil {
+		if err := s.hub.SetVoicePrefsConfig(*body.VoicePrefs); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -1345,10 +1363,24 @@ func (s *HTTPServer) handleTestVoiceASR(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 			return
 		}
-		zzSet(body.BaseURL != nil || body.Model != nil || body.APIKey != nil || body.ClearAPIKey != nil, &patch, &body)
+		zzSet(body.Provider != nil || body.LocalModel != nil || body.PreferredHost != nil || body.BaseURL != nil || body.Model != nil || body.APIKey != nil || body.ClearAPIKey != nil, &patch, &body)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+	if patch == nil && !isPeerForwardedRequest(r) {
+		if _, cands, needsMesh := s.hub.ResolveVoiceASRCandidates(ctx); needsMesh {
+			if len(cands) == 0 {
+				writeJSON(w, http.StatusOK, hub.VoiceASRTestResult{OK: false, Error: hub.ErrVoiceASRHostOffline.Error()})
+				return
+			}
+			if !cands[0].IsLocal {
+				if res, err := s.forwardVoiceASRTestToPeer(ctx, cands[0].PeerID); err == nil && res != nil {
+					writeJSON(w, http.StatusOK, res)
+					return
+				}
+			}
+		}
+	}
 	res := s.hub.TestVoiceASR(ctx, patch)
 	writeJSON(w, http.StatusOK, res)
 }
@@ -1406,7 +1438,7 @@ func (s *HTTPServer) handleVoiceTranscribe(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
-	res, err := s.hub.TranscribeVoice(r.Context(), hub.VoiceTranscribeRequest{
+	res, err := s.transcribeVoiceDistributed(r.Context(), r, hub.VoiceTranscribeRequest{
 		Audio:       audioBytes,
 		Filename:    filename,
 		ContentType: contentType,
@@ -1425,6 +1457,10 @@ func (s *HTTPServer) handleVoiceTranscribe(w http.ResponseWriter, r *http.Reques
 		}
 		if errors.Is(err, hub.ErrVoiceASRNotConfigured) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "voice_asr_not_configured"})
+			return
+		}
+		if errors.Is(err, hub.ErrVoiceASRHostOffline) || errors.Is(err, hub.ErrLocalASRNotReady) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "voice_asr_host_offline"})
 			return
 		}
 		if errors.Is(err, hub.ErrHubDraining) {

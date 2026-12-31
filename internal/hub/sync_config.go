@@ -983,6 +983,7 @@ func (h *Hub) ConfigSnapshotForJoin() *config.HubConfig {
 		BackgroundModel:                 config.CloneBackgroundModelConfig(h.cfg.BackgroundModel),
 		VoicePolishModel:                config.CloneBackgroundModelConfig(h.cfg.VoicePolishModel),
 		VoiceASR:                        config.CloneVoiceASRConfig(h.cfg.VoiceASR),
+		VoicePrefs:                      config.CloneVoicePrefsConfig(h.cfg.VoicePrefs),
 		VaultSecurity:                   config.CloneVaultSecurityConfig(h.cfg.VaultSecurity),
 		UIMode:                          config.CloneUIModeConfig(h.cfg.UIMode),
 		QuotaAlerts:                     config.CloneQuotaAlertsConfig(h.cfg.QuotaAlerts),
@@ -1040,6 +1041,7 @@ func (h *Hub) ExportPortableSettingsBundle(sourceHost string) config.PortableBun
 		BackgroundModel:                 config.CloneBackgroundModelConfig(h.cfg.BackgroundModel),
 		VoicePolishModel:                config.CloneBackgroundModelConfig(h.cfg.VoicePolishModel),
 		VoiceASR:                        config.CloneVoiceASRConfig(h.cfg.VoiceASR),
+		VoicePrefs:                      config.CloneVoicePrefsConfig(h.cfg.VoicePrefs),
 		VaultSecurity:                   config.CloneVaultSecurityConfig(h.cfg.VaultSecurity),
 		UIMode:                          config.CloneUIModeConfig(h.cfg.UIMode),
 		QuotaAlerts:                     config.CloneQuotaAlertsConfig(h.cfg.QuotaAlerts),
@@ -1171,6 +1173,7 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		BackgroundModel:                 config.CloneBackgroundModelConfig(h.cfg.BackgroundModel),
 		VoicePolishModel:                config.CloneBackgroundModelConfig(h.cfg.VoicePolishModel),
 		VoiceASR:                        config.CloneVoiceASRConfig(h.cfg.VoiceASR),
+		VoicePrefs:                      config.CloneVoicePrefsConfig(h.cfg.VoicePrefs),
 		VaultSecurity:                   config.CloneVaultSecurityConfig(h.cfg.VaultSecurity),
 		UIMode:                          config.CloneUIModeConfig(h.cfg.UIMode),
 		QuotaAlerts:                     config.CloneQuotaAlertsConfig(h.cfg.QuotaAlerts),
@@ -1375,6 +1378,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	bgModelChanged := plan.Changes.BackgroundModel
 	voicePolishModelChanged := plan.Changes.VoicePolishModel
 	voiceASRChanged := plan.Changes.VoiceASR
+	voicePrefsChanged := plan.Changes.VoicePrefs
 	projectsChanged := plan.Changes.Projects
 	meshScheduleChanged := plan.Changes.MeshSchedule
 	primaryChanged := plan.Changes.PrimaryBot
@@ -1626,7 +1630,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	if mcpPolicyChanged {
 		h.InvalidateMCPCatalogCache()
 	}
-	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || customHarnessesChanged || defModelsChanged || deskWorkerChanged || subWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || defTzChanged || coordApproveChanged || composerPredChanged || memChanged || bgModelChanged || voicePolishModelChanged || voiceASRChanged || vaultSecChanged || uiModeChanged || quotaAlertsChanged || pushCatsChanged || mcpPolicyChanged) {
+	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || customHarnessesChanged || defModelsChanged || deskWorkerChanged || subWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || defTzChanged || coordApproveChanged || composerPredChanged || memChanged || bgModelChanged || voicePolishModelChanged || voiceASRChanged || voicePrefsChanged || vaultSecChanged || uiModeChanged || quotaAlertsChanged || pushCatsChanged || mcpPolicyChanged) {
 		h.broadcast(Event{Type: "settings_changed"})
 	}
 	hasSubs := h.hasActiveSubscribers()

@@ -15,11 +15,45 @@ const WEB_RECORDER_TIMESLICE_MS = 250;
 
 interface UseWebVoiceInputOptions {
   enabled: boolean;
+  hostedAsrAvailable?: boolean;
   contextualHotwords: string[];
   onTranscript: (text: string) => void;
   onPolishReplacement?: (rawText: string, polishedText: string) => void;
   permissionErrorText: string;
   noSpeechText: string;
+}
+
+interface BrowserSpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((ev: { results: ArrayLike<{ isFinal?: boolean; 0?: { transcript?: string } }> }) => void) | null;
+  onerror: ((ev: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+function createBrowserSpeechRecognition(): BrowserSpeechRecognitionLike | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: new () => BrowserSpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => BrowserSpeechRecognitionLike;
+  };
+  const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+  if (!Ctor) return null;
+  try {
+    return new Ctor();
+  } catch {
+    return null;
+  }
+}
+
+export function isBrowserSpeechRecognitionSupported(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown };
+  return Boolean(w.SpeechRecognition || w.webkitSpeechRecognition);
 }
 
 export interface WebVoiceController {
@@ -57,6 +91,7 @@ function pickRecorderMimeType(): string {
 
 export function useWebVoiceInput({
   enabled,
+  hostedAsrAvailable = true,
   contextualHotwords,
   onTranscript,
   onPolishReplacement,
@@ -74,6 +109,8 @@ export function useWebVoiceInput({
   stateRef.current = state;
 
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const browserRecRef = useRef<BrowserSpeechRecognitionLike | null>(null);
+  const browserTranscriptRef = useRef('');
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const cancelledRef = useRef(false);
@@ -94,10 +131,11 @@ export function useWebVoiceInput({
   const noSpeechRef = useRef(noSpeechText);
   noSpeechRef.current = noSpeechText;
 
-  const supported =
+  const hostedRecorderSupported =
     typeof navigator !== 'undefined' &&
     Boolean(navigator.mediaDevices?.getUserMedia) &&
     typeof MediaRecorder !== 'undefined';
+  const supported = (hostedAsrAvailable && hostedRecorderSupported) || isBrowserSpeechRecognitionSupported();
 
   const clearTailTimer = useCallback(() => {
     if (tailTimerRef.current !== null) {
@@ -108,6 +146,15 @@ export function useWebVoiceInput({
 
   const cleanupMedia = useCallback(() => {
     clearTailTimer();
+    const brec = browserRecRef.current;
+    browserRecRef.current = null;
+    if (brec) {
+      try {
+        brec.abort();
+      } catch {
+        // Ignore browser SpeechRecognition abort errors.
+      }
+    }
     const rec = recorderRef.current;
     recorderRef.current = null;
     if (rec && rec.state !== 'inactive') {
@@ -210,6 +257,61 @@ export function useWebVoiceInput({
       setError('');
       setNotice('');
       setState('recording');
+
+      // Seamless fallback to browser system speech recognition when primary ASR host is offline.
+      if (!hostedAsrAvailable) {
+        const brec = createBrowserSpeechRecognition();
+        if (!brec) {
+          setState('idle');
+          setError(noSpeechRef.current);
+          return;
+        }
+        const prefs = loadWebVoicePrefs();
+        brec.lang = prefs.language === 'zh' ? 'zh-CN' : prefs.language === 'en' ? 'en-US' : (navigator.language || 'zh-CN');
+        brec.continuous = true;
+        brec.interimResults = true;
+        browserTranscriptRef.current = '';
+        browserRecRef.current = brec;
+        brec.onresult = (ev) => {
+          let combined = '';
+          for (let i = 0; i < ev.results.length; i += 1) {
+            const seg = ev.results[i]?.[0]?.transcript || '';
+            if (seg) combined += seg;
+          }
+          browserTranscriptRef.current = combined.trim();
+        };
+        brec.onerror = (ev) => {
+          if (!mountedRef.current || sessionIdRef.current !== sid) return;
+          browserRecRef.current = null;
+          setState('idle');
+          setError(ev.error === 'not-allowed' ? permissionErrorText : noSpeechRef.current);
+        };
+        brec.onend = () => {
+          if (!mountedRef.current || sessionIdRef.current !== sid) return;
+          browserRecRef.current = null;
+          const text = browserTranscriptRef.current.trim();
+          browserTranscriptRef.current = '';
+          if (cancelledRef.current) {
+            setState('idle');
+            return;
+          }
+          setState('idle');
+          setIsCancelPending(false);
+          if (!text) {
+            setError(noSpeechRef.current);
+            return;
+          }
+          onTranscriptRef.current(text);
+        };
+        try {
+          brec.start();
+        } catch {
+          browserRecRef.current = null;
+          setState('idle');
+          setError(permissionErrorText);
+        }
+        return;
+      }
 
       let stream: MediaStream;
       try {
@@ -386,6 +488,17 @@ export function useWebVoiceInput({
   );
 
   const stop = useCallback(() => {
+    const brec = browserRecRef.current;
+    if (brec) {
+      setState('transcribing');
+      try {
+        brec.stop();
+      } catch {
+        cleanupMedia();
+        setState('idle');
+      }
+      return;
+    }
     const rec = recorderRef.current;
     if (rec && rec.state === 'recording') {
       setState('transcribing');

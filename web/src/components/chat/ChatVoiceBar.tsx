@@ -18,6 +18,7 @@ export interface ChatVoiceHandle {
 
 interface ChatVoiceBarProps {
   enabled: boolean;
+  hostedAsrAvailable?: boolean;
   contextualHotwords: string[];
   lang: ResolvedLang;
   startSeq: number;
@@ -30,6 +31,7 @@ interface ChatVoiceBarProps {
 
 export const ChatVoiceBar: React.FC<ChatVoiceBarProps> = ({
   enabled,
+  hostedAsrAvailable = true,
   contextualHotwords,
   lang,
   startSeq,
@@ -42,6 +44,7 @@ export const ChatVoiceBar: React.FC<ChatVoiceBarProps> = ({
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const voice = useWebVoiceInput({
     enabled,
+    hostedAsrAvailable,
     contextualHotwords,
     permissionErrorText: t('voicePermissionRequired'),
     noSpeechText: t('voiceNoSpeechDetected'),

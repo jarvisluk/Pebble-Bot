@@ -1151,6 +1151,23 @@ export async function uninstallLocalEmbed(body: { modelId?: string; removeRuntim
 export async function stopLocalEmbed(peerId?: string): Promise<{ ok?: boolean; stopped?: boolean; status: LocalEmbedStatus; }> {
   return api<{ ok?: boolean; stopped?: boolean; status: LocalEmbedStatus; }>(withPeerQuery('/api/memory/local-embed/stop', peerId), { method: 'POST', body: {} });
 }
+export async function fetchLocalASRStatus(peerId?: string): Promise<import('../types').LocalASRStatus> {
+  return api<import('../types').LocalASRStatus>(withPeerQuery('/api/voice/local-asr', peerId));
+}
+export async function installLocalASR(body: { modelId: string; mirrorUrl?: string; activate?: boolean; }, peerId?: string): Promise<import('../types').LocalASRStatus> {
+  const payload: { modelId: string; mirrorUrl?: string; activate: boolean; } = { modelId: body.modelId, activate: body.activate ?? true };
+  if (body.mirrorUrl?.trim()) payload.mirrorUrl = body.mirrorUrl.trim();
+  return api<import('../types').LocalASRStatus>(withPeerQuery('/api/voice/local-asr/install', peerId), { method: 'POST', body: payload });
+}
+export async function cancelLocalASR(peerId?: string): Promise<{ ok?: boolean; cancelled?: boolean; status: import('../types').LocalASRStatus; }> {
+  return api<{ ok?: boolean; cancelled?: boolean; status: import('../types').LocalASRStatus; }>(withPeerQuery('/api/voice/local-asr/cancel', peerId), { method: 'POST', body: {} });
+}
+export async function uninstallLocalASR(body: { modelId?: string; removeRuntime?: boolean; }, peerId?: string): Promise<import('../types').LocalASRStatus> {
+  return api<import('../types').LocalASRStatus>(withPeerQuery('/api/voice/local-asr/uninstall', peerId), { method: 'POST', body });
+}
+export async function stopLocalASR(peerId?: string): Promise<{ ok?: boolean; stopped?: boolean; status: import('../types').LocalASRStatus; }> {
+  return api<{ ok?: boolean; stopped?: boolean; status: import('../types').LocalASRStatus; }>(withPeerQuery('/api/voice/local-asr/stop', peerId), { method: 'POST', body: {} });
+}
 export async function fetchConfigSnapshots(limit = 20, peerId?: string): Promise<ConfigSnapshotStatus> {
   return api<ConfigSnapshotStatus>(withPeerQuery(`/api/config/snapshots?limit=${Math.max(1, limit)}`, peerId));
 }

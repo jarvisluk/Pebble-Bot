@@ -6,6 +6,8 @@ struct SettingsVoiceTab: View {
     @Environment(\.palette) private var p
     @Environment(\.hubCompact) private var compact
 
+    @State private var vocabSyncTask: Task<Void, Never>? = nil
+
     var body: some View {
         recognitionSection
         dictionarySection
@@ -21,6 +23,34 @@ struct SettingsVoiceTab: View {
                     VoiceSettings.shared.engineMode = .system
                 }
             }
+            .onDisappear {
+                vocabSyncTask?.cancel()
+                vocabSyncTask = nil
+            }
+    }
+
+    private func pushVoicePrefs(language: String? = nil, polishEnabled: Bool? = nil, vocabulary: [String]? = nil) {
+        guard hub.isConnected else { return }
+        var patch: [String: Any] = [:]
+        if let language { patch["language"] = language }
+        if let polishEnabled { patch["polishEnabled"] = polishEnabled }
+        if let vocabulary { patch["customVocabulary"] = vocabulary }
+        guard !patch.isEmpty else { return }
+        Task {
+            _ = try? await hub.updateVoicePrefs(patch)
+        }
+    }
+
+    private func scheduleVocabularySync(_ raw: String) {
+        vocabSyncTask?.cancel()
+        let terms = VoiceSettings.parseVocabularyTerms(raw)
+        let currentSynced = hub.settings?.voicePrefs?.customVocabulary ?? []
+        if terms == currentSynced { return }
+        vocabSyncTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            pushVoicePrefs(vocabulary: terms)
+        }
     }
 
     private var recognitionSection: some View {
@@ -45,7 +75,12 @@ struct SettingsVoiceTab: View {
                 title: hub.t("voiceLanguageLabel"),
                 selection: Binding(
                     get: { vs.language.rawValue },
-                    set: { vs.language = VoiceLanguageOption(rawValue: $0) ?? .auto }
+                    set: { next in
+                        let parsed = VoiceLanguageOption(rawValue: next) ?? .auto
+                        guard parsed != vs.language else { return }
+                        vs.language = parsed
+                        pushVoicePrefs(language: parsed.rawValue)
+                    }
                 ),
                 options: [
                     (VoiceLanguageOption.auto.rawValue, hub.t("voiceLangAuto")),
@@ -60,13 +95,23 @@ struct SettingsVoiceTab: View {
                 .tint(p.sageInk)
             Toggle(hub.t("voiceAutoSendAfterDictate"), isOn: $vs.autoSendAfterDictate)
                 .tint(p.sageInk)
-            Toggle(hub.t("voicePolishToggle"), isOn: $vs.polishEnabled)
-                .tint(p.sageInk)
-                .accessibilityIdentifier("voice.settings.polishToggle")
+            Toggle(
+                hub.t("voicePolishToggle"),
+                isOn: Binding(
+                    get: { vs.polishEnabled },
+                    set: { next in
+                        guard next != vs.polishEnabled else { return }
+                        vs.polishEnabled = next
+                        pushVoicePrefs(polishEnabled: next)
+                    }
+                )
+            )
+            .tint(p.sageInk)
+            .accessibilityIdentifier("voice.settings.polishToggle")
         } header: {
             Text(hub.t("voiceRecognitionSection"))
         } footer: {
-            Text("\(hub.t("voiceSectionDesc"))\n\(hub.t("scopeHintLocal"))")
+            Text("\(hub.t("voiceSectionDesc"))\n\(hub.t("voicePrefsGlobalScopeHint"))")
                 .font(AppFont.font(.caption))
                 .foregroundStyle(p.mute)
         }
@@ -81,18 +126,45 @@ struct SettingsVoiceTab: View {
     }
 
     private var backendCrossLinkSection: some View {
-        Section {
+        let asr = hub.settings?.voiceAsr
+        let routeName = (asr?.routePeerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isConfigured = asr?.configured == true
+        let isAvailable = asr?.available ?? isConfigured
+        return Section {
             VStack(alignment: .leading, spacing: 8) {
+                if isConfigured {
+                    if isAvailable && !routeName.isEmpty {
+                        Tag(
+                            text: hub.t("voiceAsrRouteActive", ["peer": routeName]),
+                            bg: p.sage,
+                            fg: p.sageInk
+                        )
+                    } else if !isAvailable {
+                        Tag(
+                            text: hub.t("voiceAsrHostOfflineFallback"),
+                            bg: p.busy.opacity(0.16),
+                            fg: p.busyInk
+                        )
+                    }
+                }
                 Text(hub.t("voiceBackendMovedDesc"))
                     .font(AppFont.font(.secondary))
                     .foregroundStyle(p.text2)
                     .fixedSize(horizontal: false, vertical: true)
-                Button(hub.t("voiceOpenModelsBtn")) {
-                    router.modelsSubTab = .routing
-                    router.selectSettingsTab(.models)
+                FlowLayout(spacing: 8) {
+                    Button(hub.t("voiceOpenModelsBtn")) {
+                        router.modelsSubTab = .routing
+                        router.selectSettingsTab(.models)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    Button(hub.t("memOpenDevicesBtn")) {
+                        let recId = (asr?.preferredHost ?? asr?.recommendedHostId ?? hub.clusterStatus?.recommendedModelHostId ?? hub.serverInfo?.hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        router.openDeviceHost(recId.isEmpty ? "self" : recId, subTab: .maintenance)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(platformControlSize)
             }
             .padding(.vertical, 2)
         } header: {
@@ -116,6 +188,8 @@ struct SettingsVoiceTab: View {
                     if !vs.customVocabularyRaw.isEmpty {
                         Button(hub.t("voiceDictionaryClearBtn")) {
                             vs.customVocabularyRaw = ""
+                            vocabSyncTask?.cancel()
+                            pushVoicePrefs(vocabulary: [])
                         }
                         .buttonStyle(.bordered)
                         .controlSize(platformControlSize)
@@ -136,6 +210,8 @@ struct SettingsVoiceTab: View {
                                     Button {
                                         let remaining = parsedTerms.filter { $0 != term }
                                         vs.customVocabularyRaw = remaining.joined(separator: ", ")
+                                        vocabSyncTask?.cancel()
+                                        pushVoicePrefs(vocabulary: remaining)
                                     } label: {
                                         Image(systemName: "xmark.circle.fill")
                                             .font(AppFont.font(.caption))
@@ -159,14 +235,23 @@ struct SettingsVoiceTab: View {
                 }
 
                 ZStack(alignment: .topLeading) {
-                    TextEditor(text: $vs.customVocabularyRaw)
-                        .font(AppFont.font(.secondary, design: .monospaced))
-                        .foregroundStyle(p.text)
-                        .scrollContentBackground(.hidden)
-                        .frame(minHeight: 76, maxHeight: 120)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .accessibilityIdentifier("voice.settings.customVocabInput")
+                    TextEditor(
+                        text: Binding(
+                            get: { vs.customVocabularyRaw },
+                            set: { next in
+                                guard next != vs.customVocabularyRaw else { return }
+                                vs.customVocabularyRaw = next
+                                scheduleVocabularySync(next)
+                            }
+                        )
+                    )
+                    .font(AppFont.font(.secondary, design: .monospaced))
+                    .foregroundStyle(p.text)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 76, maxHeight: 120)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .accessibilityIdentifier("voice.settings.customVocabInput")
                     if isEmpty {
                         Text(hub.t("voiceDictionaryPh"))
                             .font(AppFont.font(.secondary, design: .monospaced))
@@ -186,7 +271,7 @@ struct SettingsVoiceTab: View {
         } header: {
             Text(hub.t("voiceDictionaryTitle"))
         } footer: {
-            Text(hub.t("voiceDictionaryDesc"))
+            Text("\(hub.t("voiceDictionaryDesc"))\n\(hub.t("scopeHintGlobal"))")
                 .font(AppFont.font(.caption))
                 .foregroundStyle(p.mute)
         }

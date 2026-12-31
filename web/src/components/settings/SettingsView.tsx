@@ -418,7 +418,10 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
             {tab === 'voice' && (
               <VoiceTab
                 lang={lang}
+                settings={settings}
+                onSettingsUpdated={onSettingsUpdated}
                 onOpenModelsSettings={onSelectTab ? handleOpenModelsRouting : undefined}
+                onOpenDevicesMaintenance={onSelectTab ? handleOpenDevicesMaintenance : undefined}
               />
             )}
 
