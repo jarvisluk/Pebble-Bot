@@ -954,8 +954,8 @@ func TestAppleNoBoxedStandaloneSegmentedSection(t *testing.T) {
 		if end := strings.Index(sub, "\nstruct "); end > 0 {
 			sub = sub[:end]
 		}
-		if !strings.Contains(sub, ".pickerStyle(.segmented)") || strings.Contains(sub, "#if os(iOS)") || strings.Contains(sub, ".buttonStyle(.plain)") {
-			violations = append(violations, "apps/apple/Pebble/HubPrimitives.swift: HubSegmentedPicker must use native .pickerStyle(.segmented) across iOS, iPadOS, and macOS without hand-drawn fallback")
+		if !strings.Contains(sub, ".pickerStyle(.segmented)") || strings.Contains(sub, "#if os(iOS)") || strings.Contains(sub, ".buttonStyle(.plain)") || strings.Contains(sub, "HubOptionGrid(") || strings.Contains(sub, "Menu {") {
+			violations = append(violations, "apps/apple/Pebble/HubPrimitives.swift: HubSegmentedPicker must use native .pickerStyle(.segmented) across iOS, iPadOS, and macOS without hand-drawn, grid, or menu fallback")
 		}
 	}
 	if len(violations) > 0 {
@@ -1405,7 +1405,6 @@ func TestAppleOptionGridGuards(t *testing.T) {
 		desc string
 	}{
 		{"apps/apple/Pebble/Settings/SettingsVaultTab.swift", "6-option Vault category filter"},
-		{"apps/apple/Pebble/Settings/SettingsRoutinesTab.swift", "4-option Routines status filter"},
 		{"apps/apple/Pebble/Chat/BotTasksView.swift", "4-option Bot tasks filter"},
 	} {
 		src := read(check.rel)

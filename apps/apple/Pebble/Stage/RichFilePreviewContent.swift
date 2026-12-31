@@ -376,8 +376,7 @@ struct RichFilePreviewContent: View {
                     options: [
                         (value: ViewMode.rendered, label: modeLabelRendered),
                         (value: ViewMode.source, label: hub.t("previewSource"))
-                    ],
-                    compactFallback: .menu
+                    ]
                 )
                 .frame(maxWidth: compact ? 210 : 250)
             } else if !resolvedLanguage.isEmpty && isShowingSource {
