@@ -46,9 +46,8 @@ def _create_fixture_site(root: Path, version: str = "0.3.160", build: int = 553)
     )
     (site / "demo" / "panels.js").write_text(
         (
-            f"const a = 'Pebble v{version} · 所有偏好仅存于本地设备。';\n"
-            f"const b = 'Pebble v{version} · Preferences stay local on device.';\n"
-            f"const c = '<div>Pebble v{version}</div>';\n"
+            f"const a = 'Pebble v{version} · 仅应用于当前客户端，不跨设备同步。';\n"
+            f"const b = 'Pebble v{version} · Applies only to this device (not synced).';\n"
         ),
         encoding="utf-8",
     )
@@ -77,7 +76,7 @@ class SyncSiteVersionTests(unittest.TestCase):
             self.assertIn("(v0.3.161)", (site / "llms.txt").read_text())
             self.assertIn("- **Version**: 0.3.161 (build 554)", (site / "llms-full.txt").read_text())
             self.assertIn("const FALLBACK_VERSION = '0.3.161';", (site / "modules/releases.js").read_text())
-            self.assertEqual((site / "demo/panels.js").read_text().count("Pebble v0.3.161"), 3)
+            self.assertEqual((site / "demo/panels.js").read_text().count("Pebble v0.3.161"), 2)
 
             # Second pass is a no-op and --check passes
             self.assertEqual(MOD.sync_site_files(site, "0.3.161", build=554, check_only=True), [])

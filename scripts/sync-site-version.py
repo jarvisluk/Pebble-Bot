@@ -230,7 +230,7 @@ def sync_site_files(
                 (
                     r"(Pebble v)\d+\.\d+\.\d+",
                     rf"\g<1>{version}",
-                    3,
+                    2,
                 ),
             ],
         ),
