@@ -172,7 +172,6 @@ final class BotInfoFormDraft {
 @MainActor @Observable
 final class SettingsContextDraft {
     var scAutoRotate = false
-    var scShowContextStats = false
     var scRecentMessages = "16"
     var scMinRotateTokens = "24000"
     var scSeedMaxChars = "28000"
@@ -184,7 +183,6 @@ final class SettingsContextDraft {
 
     func reset() {
         scAutoRotate = false
-        scShowContextStats = false
         scRecentMessages = "16"
         scMinRotateTokens = "24000"
         scSeedMaxChars = "28000"

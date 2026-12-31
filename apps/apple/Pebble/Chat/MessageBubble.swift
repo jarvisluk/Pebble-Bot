@@ -1434,7 +1434,7 @@ private struct AssistantMessageBubbleView: View {
         let toolCalls = showUsageMetrics ? countToolCalls(msg.tools) : 0
         let dur = showUsageMetrics ? formatDurationMs(msg.durationMs) : ""
         let tps = showUsageMetrics ? formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs, generationDurationMs: msg.generationDurationMs) : ""
-        let contextMeta = (showContextCache && hub.showContextStatsInChat(for: botId))
+        let contextMeta = showContextCache
             ? formatAssistantContextFooter(msg: msg, hub: hub)
             : nil
         let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (showUsageMetrics && (msg.costUsd ?? 0) > 0) ? formatCostUSD4(msg.costUsd!) : nil].compactMap { $0 }
@@ -1959,7 +1959,7 @@ struct AgentReplyBubble: View {
         let showUsageMetrics = hub.resolvedUIMode.chatFlag("usageMetrics")
         let showContextCache = hub.resolvedUIMode.chatFlag("contextCache")
         let tps = showUsageMetrics ? formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs, generationDurationMs: msg.generationDurationMs) : ""
-        let contextMeta = (showContextCache && hub.showContextStatsInChat(for: botId))
+        let contextMeta = showContextCache
             ? formatAssistantContextFooter(msg: msg, hub: hub)
             : nil
         return [clock.isEmpty ? nil : clock, tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta].compactMap { $0 }

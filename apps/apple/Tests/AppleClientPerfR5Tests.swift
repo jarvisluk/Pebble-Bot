@@ -51,7 +51,8 @@ final class HubStore {
     @ObservationIgnored var attentionRevision: UInt64 = 0
     @ObservationIgnored var messageUpdateSeq: Int = 0
     @ObservationIgnored let derivedCache = HubDerivedCacheStore()
-    func showContextStatsInChat(for botId: String?, override: SessionContextConfig? = nil) -> Bool { false }
+    var resolvedUIMode: ResolvedUIMode { .focusDefault }
+    func showContextStatsInChat(for botId: String?, override: SessionContextConfig? = nil) -> Bool { resolvedUIMode.chatFlag("contextCache") }
     func t(_ key: String, _ vars: [String: Any] = [:]) -> String { L.t(key, vars) }
 }
 

@@ -17,7 +17,7 @@ struct BotDetailView: View {
                     }
                 }
                 ContextFillBarView(state: fillState)
-                if hub.showContextStatsInChat(for: botId) { ContextThermalStatusRow(session: session, botId: botId) }
+                if hub.resolvedUIMode.chatFlag("contextCache") { ContextThermalStatusRow(session: session, botId: botId) }
             }.padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
     }
