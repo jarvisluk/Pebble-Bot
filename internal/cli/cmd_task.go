@@ -57,7 +57,7 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		fromRef, branch, isolation, includeDirty, setupCmd, harnessName, model, permMode := fs.String("from-ref", "", "optional starting Git ref for worktree handoff (e.g. refs/nodes/<node>/heads/<branch>)"), fs.String("branch", "", "optional custom Git branch name for isolated worktree (defaults to pebble/<slug>-<id>)"), fs.String("isolation", "", "optional code isolation mode (current|worktree|temp_dir; external Git repos default to worktree)"), fs.Bool("include-dirty", false, "copy uncommitted main workspace changes into isolated worktree (default false: starts from clean HEAD)"), fs.String("setup-cmd", "", "optional shell command to bootstrap a fresh isolated worktree"), fs.String("harness", "", "optional harness override"), fs.String("model", "", "optional model override"), fs.String("permission-mode", "", "optional permission mode (auto|ask|plan)")
 		workdir, delivery, allowNonWake := fs.String("workdir", "", "optional working directory"), fs.String("delivery", "", "delivery mode (wake|receipt|silent; default wake; dev/worktree/project tasks enforce wake unless --allow-non-wake)"), fs.Bool("allow-non-wake", false, "explicitly allow receipt/silent delivery on dev/worktree/project tasks")
 		var dependsOn multiStringFlag
-		fs.Var(&dependsOn, "depends-on", "parent task ID dependency (repeatable or comma-separated)")
+		fs.Var(&dependsOn, "depends-on", "parent task ID dependency to wait for before auto-starting (repeatable or comma-separated; use to chain dependent slices instead of verbal Wave plans)")
 		parentTask, timeout := fs.String("parent-task", "", "optional parent task ID"), fs.Int("timeout", 0, "optional timeout in seconds")
 		if err := fs.Parse(rest); err != nil {
 			return err
@@ -238,7 +238,7 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		return writeJSONOut(stdout, body)
 	case "land":
 		fs := newSubFlagSet("task land", stderr, &co)
-		id, removeWorktree, landToMain, commitMessage := fs.String("id", "", "task ID"), fs.Bool("remove-worktree", false, "remove the temporary worktree directory after landing cleanly (preserves the delivered branch on standalone tasks)"), fs.Bool("land-to-main", false, "apply changes onto the main project checkout instead of committing onto the task's preserved branch"), fs.String("commit-message", "", "optional commit message when committing changes on the task/target branch")
+		id, removeWorktree, landToMain, commitMessage := fs.String("id", "", "task ID"), fs.Bool("remove-worktree", false, "remove the temporary worktree directory after landing cleanly (recommended once verified)"), fs.Bool("land-to-main", false, "apply verified changes directly onto the main checkout instead of leaving them on a standalone task branch (recommended unless held for review)"), fs.String("commit-message", "", "optional commit message when committing changes on the task/target branch")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}

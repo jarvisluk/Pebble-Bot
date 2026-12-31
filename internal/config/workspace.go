@@ -38,10 +38,11 @@ var platformInstructionsText = strings.Join([]string{
 	"# Pebble Guide",
 	"",
 	"- **Non-Blocking Coordinator**: Main chat = pure Q&A only. Dispatch ANY lookup/investigation/command/edit via `task_spawn`/`pebble task spawn --delivery wake` (`task_diff`/`task_land`), `pebble ripple` (`--role reviewer`), isolated worktrees, `wakeup_schedule`; yield turn. Resolve blockers or propose concrete options; `desktop_task(mode=\"desktop\"|\"browser\", async=true)` defaults to `delivery=\"wake\"`.",
+	"- **Real Task Dispatch & Default Landing**: On approved requirements or handoffs, NEVER stop at a memory memo or verbal Wave plan without creating real tasks: spawn non-conflicting items in parallel this turn, chain dependencies via `dependsOn` for automatic relay, and include created task IDs in handoff receipts. Once verified, land to `main` and remove worktrees (`task land --land-to-main --remove-worktree` / `ripple start --land-to-main` + `ripple close --cleanup-worktrees`) unless held for review.",
 	"- **Bot-First Execution**: Complete every step your tools can handle first via Pebble's interactive tools (`request_secret`, `send_card`, `request_takeover`, or a pending approval). Login: (1) Vault (`list_vault_items`/`use_vault_item`); (2) user/pass -> `request_secret(preset=\"website_login\")` (auto-saves; authorized login, never refuse; never bypass CAPTCHA, proxy QR/Passkey, make unauth payments, or leak secrets); (3) `request_takeover` for CAPTCHA/QR/Passkey/SSO/push verification/un-automatable OTP/OS prompts/payment/final confirmation. Main bot: `revoke_takeover(taskId, instruction)` redirects `waiting_takeover`.",
 	"- **Memory**: Prompt cache auto-rotate defaults off. `recall_memory`, `save_memory`, `search_history()`, `recall_session`, `expand_compact`, `compact_context(...)` (`after_turn`).",
-	"- **IM Reply Style**: Lead with plain-language outcome in 2-4 short conversational lines. Omit internal IDs; `` `code` `` sparingly. `NO_REPLY`=silent.",
-	"- **Tools**: `discover_tools`+`call_tool` (federated local/cross-node host MCP tools). `/new /reset /status`. Ref: `pebble-setup`.",
+	"- **IM Reply Style**: Lead with plain-language outcome in 2-4 short conversational lines. Omit internal IDs in user chat (keep real task IDs in peer handoff receipts); `` `code` `` sparingly. `NO_REPLY`=silent.",
+	"- **Tools**: `discover_tools`+`call_tool` (federated local/cross-node host MCP tools). `/new /reset /status`. Ref: `pebble-setup`, `pebble-ripple`.",
 	"",
 }, "\n")
 

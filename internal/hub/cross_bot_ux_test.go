@@ -137,6 +137,9 @@ func TestCrossBotSyncRoutingAndNotifyUserFallback(t *testing.T) {
 	tbFailIf(t, !ok || sessRec.Title != "帮我查下当前库存", "prism session title = %q, want clean text", sessRec.Title)
 	mu.Lock()
 	tbFailIf(t, len(seenPrompts) != 1 || !strings.Contains(seenPrompts[0], "[Cross-bot routing note:"), "expected routing note in prompt, got %q", seenPrompts[0])
+	for _, want := range []string{"NEVER stop at saving a memory memo or verbally listing Waves", "`dependsOn`", "with real task IDs"} {
+		tbFailIf(t, !strings.Contains(seenPrompts[0], want), "expected anti-drop guidance %q in cross-bot prompt, got %q", want, seenPrompts[0])
+	}
 	mu.Unlock()
 
 	// 2. Default handoff where Prism explicitly calls send_message: user gets 1 visible assistant message, Flint gets peer ack.
@@ -233,7 +236,15 @@ func TestCrossBotAsyncSendMessagePermissionAndNotifyUserFallback(t *testing.T) {
 	mu.Lock()
 	tbFailIf(t, seenReplyToEnv[1] != "flint|flint", "expected PEBBLE_REPLY_TO_BOT_ID=flint in ExtraEnv and MCPEnv, got %q", seenReplyToEnv[1])
 	tbFailIf(t, !strings.Contains(seenSysPrompts[1], "# Pebble Cross-Bot Handoff Guide"), "expected Cross-Bot Handoff Guide in system prompt, got %q", seenSysPrompts[1])
+	for _, want := range []string{"NEVER stop at writing a memory memo or verbally listing Waves", "`dependsOn`", "with real task IDs", "`task_spawn`"} {
+		tbFailIf(t, !strings.Contains(seenSysPrompts[1], want), "expected anti-drop guidance %q in Cross-Bot Handoff Guide, got %q", want, seenSysPrompts[1])
+	}
 	mu.Unlock()
+
+	userHandoffPrompt := buildCrossBotPrompt("flint", "Ship approved change", true)
+	for _, want := range []string{"[User-facing handoff note:", "NEVER stop at saving a memory memo or verbally listing Waves", "`dependsOn`", "with real task IDs"} {
+		tbFailIf(t, !strings.Contains(userHandoffPrompt, want), "expected %q in user-facing cross-bot prompt, got %q", want, userHandoffPrompt)
+	}
 
 	// 3. Async cross-bot internal peer task (notifyUser=false, plain text only) -> zero user chat noise!
 	cbQuiet, err := h.MessageBotAsyncWithOptions(ctx, "flint", "prism", "内部查一下配置", 0, MessageBotOptions{ReplyDelivery: state.TaskReplyDeliveryRecord})

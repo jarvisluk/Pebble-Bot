@@ -23,6 +23,13 @@ func TestNoProactiveRefusalPlatformInstructionsAndAgentsTemplate(t *testing.T) {
 		"wakeup_schedule",
 		"task_diff",
 		"task_land",
+		"Real Task Dispatch & Default Landing",
+		"NEVER stop at a memory memo or verbal Wave plan",
+		"`dependsOn`",
+		"created task IDs in handoff receipts",
+		"task land --land-to-main --remove-worktree",
+		"ripple start --land-to-main",
+		"ripple close --cleanup-worktrees",
 		"desktop_task(mode=\"desktop\"|\"browser\", async=true)",
 		"discover_tools",
 		"federated local/cross-node host MCP tools",
@@ -77,12 +84,21 @@ func TestNoProactiveRefusalPlatformInstructionsAndAgentsTemplate(t *testing.T) {
 	rippleSkillRaw := tbVal(os.ReadFile(filepath.Join(ws, ".agents", "skills", PebbleRippleSkillName, "SKILL.md")))(t, "read pebble-ripple SKILL.md: %v")
 	rippleSkill := string(rippleSkillRaw)
 	for _, want := range []string{
+		"Hard Anti-Drop Rule (No Memo-Only / Verbal Wave Planning)",
+		"in parallel in the same turn",
+		"`dependsOn` (`--depends-on <taskId>`)",
+		"real spawned task list with actual `taskId`s",
+		"pebble task land --id <taskId> --land-to-main --remove-worktree",
+		"pebble ripple start \\\n  --title \"Payment & Auth Refactor\" \\\n  --workdir /path/to/project \\\n  --land-to-main",
+		"pebble ripple close --id <rid> --cleanup-worktrees",
+		"Default Land-to-Main & Worktree Cleanup",
 		"End-to-End Delegation & Escalation",
 		"Give workers complete end-to-end goals",
 		"`request_secret`, `request_takeover`, `send_card`, or a pending approval",
 	} {
 		tbFailIf(t, !strings.Contains(rippleSkill, want), "pebble-ripple SKILL.md missing %q", want)
 	}
+	tbFailIf(t, strings.Contains(rippleSkill, "--target-branch feat/payment-auth"), "pebble-ripple SKILL.md default workflow example should demonstrate --land-to-main rather than an unmerged target branch")
 
 	refFiles := PebbleSetupReferenceFiles()
 	tbFailIf(t, len(refFiles) == 0, "expected embedded pebble-setup reference files")
@@ -95,4 +111,45 @@ func TestNoProactiveRefusalPlatformInstructionsAndAgentsTemplate(t *testing.T) {
 		gotBytes := tbVal(os.ReadFile(filepath.Join(ws, ".claude", "skills", PebbleSetupSkillName, filepath.FromSlash(rel))))(t, "read synced claude ref %s: %v", rel)
 		tbFailIf(t, string(gotBytes) != wantContent, "synced claude ref %s content mismatch", rel)
 	}
+}
+
+func TestManagedRulesAndSkillsSyncUpdatesExistingBots(t *testing.T) {
+	root := t.TempDir()
+	sharedDir := filepath.Join(root, "workspaces", "_shared")
+	ws := filepath.Join(root, "workspaces", "existing-bot")
+	tbMust(t, os.MkdirAll(sharedDir, 0o755))
+	tbMust(t, os.MkdirAll(filepath.Join(ws, ".agents", "skills", PebbleRippleSkillName), 0o755))
+	tbMust(t, os.MkdirAll(filepath.Join(ws, ".claude", "skills", PebbleRippleSkillName), 0o755))
+	tbMust(t, os.MkdirAll(filepath.Join(ws, ".agents", "skills", PebbleSetupSkillName, "references"), 0o755))
+
+	// Pre-populate stale managed files as an existing bot would have prior to upgrade.
+	customAgents := "# Existing Bot\nCustom persona instructions.\n"
+	tbMust(t, os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte(customAgents), 0o644))
+	tbMust(t, os.WriteFile(filepath.Join(sharedDir, PlatformInstructionsFilename), []byte("stale pebble.md"), 0o644))
+	tbMust(t, os.WriteFile(filepath.Join(ws, ".agents", "skills", PebbleRippleSkillName, "SKILL.md"), []byte("stale ripple skill"), 0o644))
+	tbMust(t, os.WriteFile(filepath.Join(ws, ".claude", "skills", PebbleRippleSkillName, "SKILL.md"), []byte("stale claude ripple skill"), 0o644))
+	tbMust(t, os.WriteFile(filepath.Join(ws, ".agents", "skills", PebbleSetupSkillName, "references", "projects-and-routines.md"), []byte("stale projects ref"), 0o644))
+
+	cfg := &HubConfig{
+		ProjectRoot: root,
+		SharedDir:   sharedDir,
+		HTTP:        HTTPConfig{Host: "127.0.0.1", Port: 3789},
+	}
+	bot := &BotConfig{ID: "existing-bot", Name: "Existing Bot", Workspace: ws, Harness: "claude"}
+	tbMustf(t, EnsureWorkspace(bot, cfg, ""), "EnsureWorkspace failed: %v")
+
+	// Managed rules & skills are refreshed in place while user AGENTS.md stays untouched.
+	gotAgents := string(tbVal(os.ReadFile(filepath.Join(ws, "AGENTS.md")))(t, "read AGENTS.md: %v"))
+	tbFailIf(t, gotAgents != customAgents, "EnsureWorkspace must preserve existing AGENTS.md, got %q", gotAgents)
+
+	gotPlat := string(tbVal(os.ReadFile(filepath.Join(sharedDir, PlatformInstructionsFilename)))(t, "read PEBBLE.md: %v"))
+	tbFailIf(t, gotPlat != PlatformInstructionsText(), "stale _shared/PEBBLE.md was not refreshed")
+
+	for _, mirror := range []string{".agents", ".claude"} {
+		gotRipple := string(tbVal(os.ReadFile(filepath.Join(ws, mirror, "skills", PebbleRippleSkillName, "SKILL.md")))(t, "read %s ripple skill: %v", mirror))
+		tbFailIf(t, gotRipple != PebbleRippleSkillText(), "stale %s pebble-ripple SKILL.md was not refreshed", mirror)
+	}
+
+	gotProjRef := string(tbVal(os.ReadFile(filepath.Join(ws, ".agents", "skills", PebbleSetupSkillName, "references", "projects-and-routines.md")))(t, "read projects ref: %v"))
+	tbFailIf(t, !strings.Contains(gotProjRef, "pebble task land --id <taskId> --land-to-main --remove-worktree") || strings.Contains(gotProjRef, "--land-to-main` only when requested"), "stale projects-and-routines.md ref not aligned with default landing: %s", gotProjRef)
 }
