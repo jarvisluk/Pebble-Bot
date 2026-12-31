@@ -1654,13 +1654,25 @@ extension View {
         self
         #endif
     }
-    @ViewBuilder func hubDesktopWindowFit(hostKey: String = "local", videoWidth: Int, videoHeight: Int) -> some View {
+    @ViewBuilder func hubDesktopWindowFit(enabled: Bool = true, hostKey: String = "local", videoWidth: Int, videoHeight: Int) -> some View {
         #if os(macOS)
-        self.background(MacDesktopWindowFitBridge(hostKey: hostKey, videoWidth: videoWidth, videoHeight: videoHeight).frame(width: 0, height: 0))
+        self.background {
+            if enabled {
+                MacDesktopWindowFitBridge(hostKey: hostKey, videoWidth: videoWidth, videoHeight: videoHeight)
+                    .frame(width: 0, height: 0)
+            }
+        }
         #else
         self
         #endif
     }
+}
+var platformPrefersDedicatedDesktopWindow: Bool {
+    #if os(macOS)
+    return true
+    #else
+    return false
+    #endif
 }
 var platformSupportsDisplayFullscreen: Bool {
     #if os(macOS)
@@ -2004,6 +2016,47 @@ enum DesktopWindowSizing {
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
     }
 
+    struct WindowFitSnapshot: Equatable {
+        let contentMinSize: NSSize
+        let titleVisibility: NSWindow.TitleVisibility
+        let titlebarAppearsTransparent: Bool
+        let hadFullSizeContentView: Bool
+    }
+
+    @MainActor
+    static func captureWindowFitState(from window: NSWindow) -> WindowFitSnapshot {
+        WindowFitSnapshot(
+            contentMinSize: window.contentMinSize,
+            titleVisibility: window.titleVisibility,
+            titlebarAppearsTransparent: window.titlebarAppearsTransparent,
+            hadFullSizeContentView: window.styleMask.contains(.fullSizeContentView)
+        )
+    }
+
+    @MainActor
+    static func restoreWindowFitState(_ snapshot: WindowFitSnapshot?, on window: NSWindow, didHideToolbar: Bool = false) {
+        clearContentAspectRatio(on: window)
+        if !window.styleMask.contains(.fullScreen) {
+            if let snapshot {
+                if window.titleVisibility != snapshot.titleVisibility {
+                    window.titleVisibility = snapshot.titleVisibility
+                }
+                if window.titlebarAppearsTransparent != snapshot.titlebarAppearsTransparent {
+                    window.titlebarAppearsTransparent = snapshot.titlebarAppearsTransparent
+                }
+                if snapshot.hadFullSizeContentView && !window.styleMask.contains(.fullSizeContentView) {
+                    window.styleMask.insert(.fullSizeContentView)
+                }
+            }
+            if didHideToolbar, let toolbar = window.toolbar, !toolbar.isVisible {
+                toolbar.isVisible = true
+            }
+        }
+        if let snapshot {
+            window.contentMinSize = snapshot.contentMinSize
+        }
+    }
+
     /// Applies a 1:1 content aspect ratio lock when positive dimensions are given, or cleanly unlocks resizing.
     @MainActor
     static func applyContentAspectRatio(videoWidth: Int, videoHeight: Int, unlocked: Bool, to window: NSWindow) {
@@ -2098,6 +2151,8 @@ final class DesktopWindowSizeStore {
 private final class MacDesktopWindowFitView: NSView {
     private static let sizeStore = DesktopWindowSizeStore(keyPrefix: "pebble.desktop.windowSize")
     private weak var managedWindow: NSWindow?
+    private var capturedWindowState: DesktopWindowSizing.WindowFitSnapshot?
+    private var didHideToolbar = false
     private var currentHostKey: String = "local"
     private var currentResolution: (Int, Int) = (0, 0)
     private var lastAppliedSignature: String?
@@ -2145,6 +2200,8 @@ private final class MacDesktopWindowFitView: NSView {
         didDetach = false
         isTransitioningFullScreen = false
         isApplyingProgrammaticResize = false
+        capturedWindowState = DesktopWindowSizing.captureWindowFitState(from: window)
+        didHideToolbar = false
         managedWindow = window
         DesktopWindowSizing.registerRemoteDesktopWindow(window, forHost: currentHostKey)
         let nc = NotificationCenter.default
@@ -2201,6 +2258,7 @@ private final class MacDesktopWindowFitView: NSView {
     private func applyWindowedChrome(to window: NSWindow) {
         guard !isTransitioningFullScreen, !window.styleMask.contains(.fullScreen) else { return }
         if window.toolbar?.isVisible == true {
+            didHideToolbar = true
             window.toolbar?.isVisible = false
         }
         if window.titleVisibility != .hidden {
@@ -2277,7 +2335,14 @@ private final class MacDesktopWindowFitView: NSView {
         removeObservers()
         if let managedWindow {
             DesktopWindowSizing.unregisterRemoteDesktopWindow(managedWindow)
+            DesktopWindowSizing.restoreWindowFitState(
+                capturedWindowState,
+                on: managedWindow,
+                didHideToolbar: didHideToolbar
+            )
         }
+        capturedWindowState = nil
+        didHideToolbar = false
         managedWindow = nil
         lastAppliedSignature = nil
     }

@@ -80,12 +80,14 @@ private struct MacStandaloneDesktopWindowView: View {
         DesktopView(
             initialTarget: targetKey,
             standalone: true,
+            inDedicatedWindow: true,
             onClose: {
-                DesktopWindowSizing.dismissRemoteDesktopWindowSafely(hostKey: targetKey) {
+                let normalizedKey = DesktopWindowSizing.normalizeHostKey(targetKey)
+                DesktopWindowSizing.dismissRemoteDesktopWindowSafely(hostKey: normalizedKey) {
                     if let onCloseWindow {
                         onCloseWindow()
                     } else {
-                        dismissWindow(id: "remote-desktop", value: targetKey)
+                        dismissWindow(id: "remote-desktop", value: normalizedKey)
                     }
                 }
             }
@@ -294,10 +296,15 @@ final class MacAppRuntime {
         notificationTokens.append(nc.addObserver(forName: .hubOpenDesktop, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.mainWindow == nil else { return }
-                self.showMainWindow()
-                if !self.showSetup && !self.showMacUnbox && !self.showMacPermsUnbox && self.hub.isConnected {
-                    self.router.openQuickDesktop(hub: self.hub)
+                if self.showSetup || self.showMacUnbox || self.showMacPermsUnbox {
+                    self.showMainWindow()
+                    return
                 }
+                guard self.hub.isConnected else { return }
+                if self.router.resolveQuickDesktopSingleTarget(hub: self.hub) == nil {
+                    self.showMainWindow()
+                }
+                self.router.openQuickDesktop(hub: self.hub)
             }
         })
         notificationTokens.append(nc.addObserver(forName: .hubFocusSearch, object: nil, queue: .main) { [weak self] _ in
@@ -605,7 +612,14 @@ final class MacAppRuntime {
     }
 
     private func openStandaloneDesktopWindow(targetKey: String) {
-        let key = DesktopWindowSizing.normalizeHostKey(targetKey)
+        let trimmedTarget = targetKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTarget = trimmedTarget.isEmpty ? "local" : trimmedTarget
+        let key = DesktopWindowSizing.normalizeHostKey(resolvedTarget)
+        if MacLaunchAtLoginManager.shared.isWindowlessSession {
+            MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: nil)
+        } else if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
         if let existing = standaloneWindows[key]?.window {
             if existing.isMiniaturized { existing.deminiaturize(nil) }
             existing.makeKeyAndOrderFront(nil)
@@ -629,7 +643,8 @@ final class MacAppRuntime {
             backing: .buffered,
             defer: false
         )
-        win.title = "Remote Desktop"
+        let targetDisplayName = hub.desktopTargets.first(where: { $0.id == resolvedTarget }).map { hub.desktopTargetDisplayName($0) }
+        win.title = (targetDisplayName?.isEmpty == false ? targetDisplayName! : "Remote Desktop")
         win.minSize = MacWindowFramePolicy.minStandaloneDesktopSize
         win.isReleasedWhenClosed = false
         win.toolbarStyle = .unifiedCompact
@@ -653,7 +668,7 @@ final class MacAppRuntime {
         }
         win.delegate = delegate
         applyingStandaloneFrameKeys.insert(key)
-        let content = MacStandaloneDesktopWindowView(targetKey: key, onCloseWindow: { [weak win] in
+        let content = MacStandaloneDesktopWindowView(targetKey: resolvedTarget, onCloseWindow: { [weak win] in
             win?.close()
         })
         .environment(hub)
@@ -1526,6 +1541,12 @@ final class Router {
     func openStandaloneDesktop(target: String = "local") {
         let resolved = target.trimmingCharacters(in: .whitespacesAndNewlines); let dest = resolved.isEmpty ? "local" : resolved
         onPrewarmDesktop?(dest)
+        #if os(macOS)
+        if let openDedicatedWindow = onOpenStandaloneDesktopWindow {
+            openDedicatedWindow(dest)
+            return
+        }
+        #endif
         let hadModal = (sheet != nil) || detailOpen
         sheet = nil
         if inSettings { leaveSettings(ignoreReturnToBot: true) }
@@ -1541,19 +1562,27 @@ final class Router {
         let next = DesktopPresentation(target: "local", botId: nil, standalone: true, gridMode: true)
         if desktop == nil { presentDesktop(next, deferAfterModal: hadModal) } else { setDesktopPresentation(next) }
     }
-    func openQuickDesktop(hub: HubStore) {
+    func resolveQuickDesktopSingleTarget(hub: HubStore) -> String? {
         if let firstTakeover = hub.takeovers.first {
-            openStandaloneDesktop(target: StageStateOps.resolveTakeoverTarget(takeover: firstTakeover))
-            return
+            return StageStateOps.resolveTakeoverTarget(takeover: firstTakeover)
         }
         let targets = hub.desktopTargets
         if targets.count > 1 {
             let remoteTargets = targets.filter { !hub.isSelfControlDesktopTarget($0.id) }
-            if remoteTargets.count == 1, let only = remoteTargets.first { openStandaloneDesktop(target: only.id) } else { openStandaloneDesktopGrid() }
-            return
+            if remoteTargets.count == 1, let only = remoteTargets.first {
+                return only.id
+            }
+            return nil
         }
-        let activeTarget = hub.activeDesktopTarget.target.trimmingCharacters(in: .whitespacesAndNewlines); let fallback = targets.first?.id ?? (activeTarget.isEmpty ? "local" : activeTarget)
-        openStandaloneDesktop(target: fallback)
+        let activeTarget = hub.activeDesktopTarget.target.trimmingCharacters(in: .whitespacesAndNewlines)
+        return targets.first?.id ?? (activeTarget.isEmpty ? "local" : activeTarget)
+    }
+    func openQuickDesktop(hub: HubStore) {
+        if let singleTarget = resolveQuickDesktopSingleTarget(hub: hub) {
+            openStandaloneDesktop(target: singleTarget)
+        } else {
+            openStandaloneDesktopGrid()
+        }
     }
     func openFiles(botId: String, path: String? = nil) {
         let clean = (path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1839,7 +1868,7 @@ struct RootView: View {
                 ConnectView(startScan: false, isGate: true)
                 #endif
             } else if macStage, let pres = router.desktop {
-                DesktopView(initialTarget: pres.target, initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected), standalone: pres.standalone, initialGridMode: pres.gridMode, onClose: { router.closeStage() }).id(pres.id)
+                DesktopView(initialTarget: pres.target, initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected), standalone: pres.standalone, initialGridMode: pres.gridMode, inDedicatedWindow: false, onClose: { router.closeStage() }).id(pres.id)
             } else {
                 let inspectorPresented = Binding<Bool>(
                     get: {
