@@ -44,9 +44,10 @@ enum HubPhotoLibraryAccessState: Equatable, Sendable {
     case denied
 }
 
-enum HubAttachmentActionKind: Equatable, Sendable {
-    case pasteClipboard
-    case chooseFile
+enum HubAttachmentGridActionKind: Equatable, Sendable {
+    case photos
+    case camera
+    case files
     case scheduleWakeup
 }
 
@@ -59,16 +60,36 @@ enum HubAttachmentSheetPolicy {
         access == .authorized || access == .limited
     }
 
-    static func shouldShowAccessPromptCard(access: HubPhotoLibraryAccessState) -> Bool {
-        access == .notDetermined || access == .denied
+    static func shouldShowRecentPhotoStrip(access: HubPhotoLibraryAccessState, photoCount: Int) -> Bool {
+        shouldShowRecentPhotos(access: access) && photoCount > 0
     }
 
-    static func actionListOrder(hasClipboardAttachment: Bool, hasWakeup: Bool) -> [HubAttachmentActionKind] {
-        var items: [HubAttachmentActionKind] = []
-        if hasClipboardAttachment { items.append(.pasteClipboard) }
-        items.append(.chooseFile)
+    static func gridActions(hasWakeup: Bool) -> [HubAttachmentGridActionKind] {
+        var items: [HubAttachmentGridActionKind] = [.photos, .camera, .files]
         if hasWakeup { items.append(.scheduleWakeup) }
         return items
+    }
+
+    static func compactSheetHeight(
+        hasRecentPhotos: Bool,
+        hasClipboardAttachment: Bool,
+        hasPhotoSelection: Bool,
+        showLimitHint: Bool
+    ) -> CGFloat {
+        var height: CGFloat = 140
+        if hasRecentPhotos {
+            height += 104
+            if hasPhotoSelection {
+                height += 64
+                if showLimitHint {
+                    height += 22
+                }
+            }
+        }
+        if hasClipboardAttachment {
+            height += 58
+        }
+        return height
     }
 }
 
