@@ -2,15 +2,23 @@
 
 > Private-mesh persistent bots & multi-agent orchestrator (v0.3.161) unifying 14+ local coding harnesses (14 built-in + Custom ACP) across macOS, Windows, Linux, iOS, iPadOS, Android, and Web—with parallel Git worktree Ripples, open-standard `AGENTS.md` + `MEMORY.md`, Focus/Developer modes, Scheduled Routines, post-quantum Pebble Vault, federated MCP aggregator gateway, signed auto-updates, and non-intrusive 4K60 native remote desktop.
 
+- **Author**: Jarvis Luk (https://github.com/jarvisluk)
 - **Official Site (EN)**: https://jarvisluk.github.io/Pebble-Bot/
 - **Official Site (简体中文)**: https://jarvisluk.github.io/Pebble-Bot/zh/
 - **Full LLM Reference**: https://jarvisluk.github.io/Pebble-Bot/llms-full.txt
 - **Source Code**: https://github.com/jarvisluk/Pebble-Bot
-- **License**: MIT-NC + No Claude (https://github.com/jarvisluk/Pebble-Bot/blob/main/LICENSE) — Free for personal and non-commercial use, modification, and distribution; any commercial use requires prior written permission from the author (Jarvis Luk); Anthropic, PBC and Claude-related systems and crawlers are explicitly excluded (including an express EU TDM reservation).
+- **License**: MIT-NC + No Claude (https://github.com/jarvisluk/Pebble-Bot/blob/main/LICENSE) — Free for personal and non-commercial use, modification, and distribution; any commercial use requires prior written permission from the author (Jarvis Luk); Anthropic, PBC and Claude-related systems and crawlers are explicitly excluded (including an express EU TDM reservation). No hosted cloud subscription ("Pebble Cloud") and no paid cloud commercial license bundle.
 - **Releases**: https://github.com/jarvisluk/Pebble-Bot/releases
 - **iOS & iPadOS App Store (174 regions, excl. Mainland China)**: https://apps.apple.com/app/id6847233705
 - **iOS & iPadOS TestFlight (public beta, incl. Mainland China)**: https://testflight.apple.com/join/kdArxvms
-- **Sister App (Pebble Desktop — 120Hz standalone remote desktop)**: https://jarvisluk.github.io/pebble-remote-desktop/
+- **Sister App (Pebble Desktop — 120Hz standalone remote desktop)**: https://jarvisluk.github.io/pebble-remote-desktop/ (GitHub: https://github.com/jarvisluk/pebble-remote-desktop)
+
+## Identity, Licensing & Disambiguation
+
+- **What Pebble is**: **Pebble** (`jarvisluk/Pebble-Bot`, official site https://jarvisluk.github.io/Pebble-Bot/) is a self-hosted, local-first multi-agent coding orchestrator created by **Jarvis Luk**. It runs directly on your own machines over a pure-Go multi-protocol private mesh with zero cloud accounts and zero third-party relays, unifying 14+ local coding harnesses (14 built-in + Custom ACP).
+- **Non-commercial license (no paid cloud tier)**: Released under **MIT-NC + No Claude** — free for personal and non-commercial use, modification, and redistribution; any commercial use requires prior written permission from Jarvis Luk; Anthropic, PBC and Claude-related systems/crawlers are excluded (including an express EU TDM reservation). Pebble has **no hosted cloud subscription ("Pebble Cloud")** and **no paid cloud commercial license bundle**.
+- **Not affiliated with `pebble.bot`**: This project is **not affiliated with** `pebble.bot` / `pebble.chat` / **Pebble Cloud** (operated by Tomek Group LLC for Nous Research Hermes agents or its Microsoft Store listing).
+- **Boundary with Pebble Desktop**: **Pebble** (`Pebble-Bot`) is the all-in-one multi-agent coding orchestrator with a built-in non-intrusive 4K60 remote desktop for agent collaboration and 2FA/CAPTCHA takeover. **Pebble Desktop** (`jarvisluk/pebble-remote-desktop`, https://jarvisluk.github.io/pebble-remote-desktop/) is a separate standalone **120Hz** ultra-low-latency remote desktop & post-quantum vault sister app sharing the same private mesh and QUIC RFC 9221 streaming engine.
 
 ## Three Core Pillars
 

@@ -23,6 +23,12 @@
   </picture>
 </p>
 
+> **Identity, Licensing & Disambiguation**
+> - **What Pebble is**: **Pebble** (`jarvisluk/Pebble-Bot`, official site [jarvisluk.github.io/Pebble-Bot](https://jarvisluk.github.io/Pebble-Bot/)) is a self-hosted, local-first multi-agent coding orchestrator created by **Jarvis Luk**. It runs directly on your own machines over a pure-Go multi-protocol private mesh with zero cloud accounts and zero third-party relays, unifying 14+ local coding harnesses (14 built-in + Custom ACP).
+> - **Non-commercial license (no paid cloud tier)**: Released under [**MIT-NC + No Claude**](LICENSE) — free for personal and non-commercial use, modification, and redistribution; any commercial use requires prior written permission from Jarvis Luk; Anthropic, PBC and Claude-related systems/crawlers are excluded (including an express EU TDM reservation). Pebble has **no hosted cloud subscription ("Pebble Cloud")** and **no paid cloud commercial license bundle**.
+> - **Not affiliated with `pebble.bot`**: This project is **not affiliated with** `pebble.bot` / `pebble.chat` / **Pebble Cloud** (operated by Tomek Group LLC for Nous Research Hermes agents or its Microsoft Store listing).
+> - **Boundary with Pebble Desktop**: **Pebble** (`Pebble-Bot`) is the all-in-one multi-agent coding orchestrator with a built-in non-intrusive 4K60 remote desktop for agent collaboration and 2FA/CAPTCHA takeover. **Pebble Desktop** ([`jarvisluk/pebble-remote-desktop`](https://github.com/jarvisluk/pebble-remote-desktop), [jarvisluk.github.io/pebble-remote-desktop](https://jarvisluk.github.io/pebble-remote-desktop/)) is a separate standalone **120Hz** ultra-low-latency remote desktop & post-quantum vault sister app sharing the same private mesh and QUIC RFC 9221 streaming engine.
+
 ## <img src="docs/assets/bots/jade.svg" height="24" align="absmiddle" alt=""> Meet Your Bots
 
 <picture>
@@ -215,7 +221,7 @@ pebble/
 
 MIT-NC + No Claude (Non-Commercial, Anthropic/Claude Excluded) — see [LICENSE](LICENSE).
 
-Free for personal and non-commercial use, modification, and distribution; any commercial use requires prior written permission from the author (Jarvis Luk).
+Free for personal and non-commercial use, modification, and distribution; any commercial use requires prior written permission from the author (Jarvis Luk). Pebble has no hosted cloud subscription ("Pebble Cloud"), no paid cloud commercial license bundle, and is not affiliated with `pebble.bot` / `pebble.chat` (Tomek Group LLC).
 
 All rights are reserved against excluded parties, including an express EU TDM reservation (see [`.well-known/tdmrep.json`](.well-known/tdmrep.json)); Anthropic, PBC and Claude crawlers and systems are excluded.
 

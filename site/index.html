@@ -43,7 +43,8 @@
       "@type": ["SoftwareApplication", "SoftwareSourceCode"],
       "@id": "https://jarvisluk.github.io/Pebble-Bot/#software",
       "name": "Pebble",
-      "alternateName": ["Pebble Bot", "Pebble Bot Hub"],
+      "alternateName": ["Pebble Bot"],
+      "disambiguatingDescription": "Self-hosted, local-first multi-agent coding orchestrator by Jarvis Luk (jarvisluk/Pebble-Bot) unifying 14+ local coding harnesses with zero cloud accounts and no Pebble Cloud subscription. Not affiliated with pebble.bot, pebble.chat, or Tomek Group LLC. Distinct from standalone 120Hz sister app Pebble Desktop (jarvisluk/pebble-remote-desktop).",
       "applicationCategory": "DeveloperApplication",
       "softwareVersion": "0.3.161",
       "operatingSystem": "macOS, Windows, Linux, iOS, iPadOS, Android, Web",
@@ -74,7 +75,7 @@
         "@type": "Offer",
         "price": "0",
         "priceCurrency": "USD",
-        "description": "Free for personal & non-commercial use under MIT-NC + No Claude; commercial use requires prior written permission."
+        "description": "Free for personal & non-commercial use under MIT-NC + No Claude; commercial use requires prior written permission from Jarvis Luk. No hosted Pebble Cloud subscription or paid cloud commercial license bundle."
       }
     },
     {
@@ -139,7 +140,7 @@
           "name": "How is Pebble different from Pebble Desktop (4K60 vs. 120Hz)?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Pebble (Pebble Bot) is the all-in-one private-mesh multi-bot & multi-agent orchestration workspace with built-in non-intrusive up-to-4K60 remote desktop tailored for agent collaboration (isolated browsers, virtual displays, mouse-yield leases, and 2FA takeover pause). Pebble Desktop is our dedicated standalone sister app delivering up to 120Hz ultra-low-latency remote screen control on the same multi-protocol private mesh engine."
+            "text": "Pebble (jarvisluk/Pebble-Bot) is the all-in-one private-mesh multi-agent coding orchestrator with a built-in non-intrusive up-to-4K60 remote desktop tailored for agent collaboration (isolated browsers, virtual displays, mouse-yield leases, and 2FA/CAPTCHA takeover pause). Pebble Desktop (jarvisluk/pebble-remote-desktop, https://jarvisluk.github.io/pebble-remote-desktop/) is a separate standalone 120Hz ultra-low-latency remote desktop and post-quantum vault sister app sharing the same private mesh and QUIC RFC 9221 streaming engine."
           }
         },
         {
@@ -147,7 +148,15 @@
           "name": "Is Pebble free? Can it be used for commercial work?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Pebble is completely free for personal study, research, and non-commercial development under the MIT-NC + No Claude license. Any commercial use requires prior written permission from the author (Jarvis Luk). Anthropic, PBC and Claude-related entities and crawlers are explicitly excluded."
+            "text": "Pebble is completely free for personal and non-commercial use, modification, and redistribution under the MIT-NC + No Claude license. Any commercial use requires prior written permission from the author (Jarvis Luk). Anthropic, PBC and Claude-related systems and crawlers are explicitly excluded (including an express EU TDM reservation). Pebble has no hosted cloud subscription (\"Pebble Cloud\") and no paid cloud commercial license bundle."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is Pebble (jarvisluk/Pebble-Bot) affiliated with pebble.bot, pebble.chat, or Pebble Cloud?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Pebble (jarvisluk/Pebble-Bot, https://jarvisluk.github.io/Pebble-Bot/) is a self-hosted, local-first multi-agent coding orchestrator created by Jarvis Luk unifying 14+ local coding harnesses (14 built-in + Custom ACP) over a pure-Go multi-protocol private mesh with zero cloud accounts, zero third-party relays, and no paid cloud tier. It is not affiliated with pebble.bot, pebble.chat, Pebble Cloud (operated by Tomek Group LLC for Nous Research Hermes agents), or its Microsoft Store listing. For standalone 120Hz remote desktop, see the separate sister app Pebble Desktop (jarvisluk/pebble-remote-desktop)."
           }
         }
       ]
@@ -780,13 +789,20 @@ Pebble Vault injects scoped secrets off-prompt; desktop actions use a tool allow
 </details>
 <details class="faq-item" data-track-item="faq.q6">
 <summary class="faq-q" data-i18n="faq.q6">How is Pebble different from Pebble Desktop (4K60 vs. 120Hz)?</summary>
-<div class="faq-a"><p data-i18n="faq.a6">Pebble (Pebble Bot) is the all-in-one private-mesh bot &amp; multi-agent workspace with built-in non-intrusive up-to-4K60 remote desktop tailored for agent collaboration (mouse-yield leases &amp; 2FA pause). Pebble Desktop is our dedicated standalone sister app delivering up to 120Hz ultra-low-latency remote screen control on the same mesh engine.</p></div>
+<div class="faq-a"><p data-i18n="faq.a6">Pebble (jarvisluk/Pebble-Bot) is the all-in-one private-mesh multi-agent coding orchestrator with a built-in non-intrusive up-to-4K60 remote desktop tailored for agent collaboration and 2FA/CAPTCHA takeover. Pebble Desktop (jarvisluk/pebble-remote-desktop) is a separate standalone 120Hz ultra-low-latency remote desktop &amp; post-quantum vault sister app sharing the same private mesh and QUIC RFC 9221 streaming engine.</p></div>
 </details>
 <details class="faq-item" data-track-item="faq.q7">
 <summary class="faq-q" data-i18n="faq.q7">Is Pebble free? Can it be used for commercial work?</summary>
 <div class="faq-a">
-<p data-i18n="faq.a7">Pebble is completely free for personal study, research, and non-commercial development under the MIT-NC + No Claude license. Any commercial use requires prior written permission from the author (Jarvis Luk). Anthropic, PBC and Claude-related entities and crawlers are explicitly excluded.</p>
+<p data-i18n="faq.a7">Pebble is free for personal and non-commercial use, modification, and redistribution under MIT-NC + No Claude. Any commercial use requires prior written permission from Jarvis Luk; Anthropic, PBC and Claude-related systems/crawlers are excluded (including an express EU TDM reservation). Pebble has no hosted cloud subscription ("Pebble Cloud") and no paid cloud commercial license bundle.</p>
 <p class="faq-compare-links"><span data-i18n="faq.compare.prefix">Compare in detail:</span> <a href="./compare/openclaw/" data-i18n="footer.compare.openclaw">Pebble vs. OpenClaw</a> · <a href="./compare/conductor/" data-i18n="footer.compare.conductor">Pebble vs. Conductor</a></p>
+</div>
+</details>
+<details class="faq-item" data-track-item="faq.q8">
+<summary class="faq-q" data-i18n="faq.q8">Is Pebble (jarvisluk/Pebble-Bot) affiliated with pebble.bot, pebble.chat, or Pebble Cloud?</summary>
+<div class="faq-a">
+<p data-i18n="faq.a8">No. Pebble (jarvisluk/Pebble-Bot) is a self-hosted, local-first multi-agent coding orchestrator created by Jarvis Luk unifying 14+ local coding harnesses (14 built-in + Custom ACP) over a pure-Go private mesh with zero cloud accounts, zero third-party relays, and no paid cloud tier. It is not affiliated with Tomek Group LLC's pebble.bot, pebble.chat, Pebble Cloud, or its Microsoft Store listing. For standalone 120Hz remote desktop, see our separate sister app Pebble Desktop (jarvisluk/pebble-remote-desktop).</p>
+<p class="faq-compare-links"><a href="https://github.com/jarvisluk/Pebble-Bot" target="_blank" rel="noopener noreferrer">jarvisluk/Pebble-Bot</a> · <a href="https://github.com/jarvisluk/Pebble-Bot/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="footer.license">License</a> · <a href="https://jarvisluk.github.io/pebble-remote-desktop/" target="_blank" rel="noopener noreferrer" data-i18n="footer.rdSite">Pebble Desktop</a></p>
 </div>
 </details>
 </div>
