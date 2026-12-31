@@ -266,10 +266,11 @@ internal fun initialRoutineEditorInput(routine: RoutineItem?): RoutineEditorInpu
     )
 }
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable
-internal fun RoutineEditorSheet(store: PebbleStore, botId: String, routine: RoutineItem?, onDismiss: () -> Unit, allowBotSelection: Boolean = false) { val p = LocalPalette.current; val scope = rememberCoroutineScope(); val scrollState = rememberScrollState(); val scrolledTop by remember { derivedStateOf { scrollState.canScrollBackward } }
+internal fun RoutineEditorSheet(store: PebbleStore, botId: String, routine: RoutineItem?, onDismiss: () -> Unit, allowBotSelection: Boolean = false) { val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); val scrollState = rememberScrollState(); val scrolledTop by remember { derivedStateOf { scrollState.canScrollBackward } }
     val routineId = routine?.id
     val secretSet = routine?.webhookSecretSet == true
     val initial = remember(routineId) { initialRoutineEditorInput(routine) }
+    var selectedPresetId by remember(routineId) { mutableStateOf<String?>(null) }
     var selectedBotId by remember(routineId, botId) { mutableStateOf(botId.ifBlank { store.bots.firstOrNull()?.id.orEmpty() }) }
     var botMenuOpen by remember(routineId, botId) { mutableStateOf(false) }
     var name by remember(routineId) { mutableStateOf(initial.name) }
@@ -333,6 +334,29 @@ internal fun RoutineEditorSheet(store: PebbleStore, botId: String, routine: Rout
         }
         ScrollEdgeDivider(visible = scrolledTop); if (err.isNotEmpty()) { StatusTextBanner(text = err, error = true, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
         Column(modifier = Modifier .fillMaxWidth() .weight(1f, fill = false) .verticalScroll(scrollState) .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
+            if (routine == null) {
+                val presetStripTitle = remember(context, store.resolvedLang, store.langRevision) {
+                    resolveRoutinePresetStripTitle(context, store.resolvedLang)
+                }
+                val presets = remember(context, store.resolvedLang, store.langRevision) {
+                    resolveRoutinePresets(context, store.resolvedLang)
+                }
+                RoutinePresetStrip(
+                    title = presetStripTitle,
+                    presets = presets,
+                    selectedPresetId = selectedPresetId,
+                    onSelect = { preset ->
+                        selectedPresetId = preset.id
+                        val prevMode = mode
+                        name = preset.name
+                        mode = RoutineMode.CRON
+                        cron = preset.cron
+                        if (prevMode == RoutineMode.WEBHOOK) webhookTrigger = false
+                        prompt = preset.prompt
+                        err = ""
+                    },
+                )
+            }
             if (routine == null && allowBotSelection) {
                 val activeBotName = store.bots.firstOrNull { it.id == selectedBotId }?.displayName ?: selectedBotId.ifBlank { store.t("rtNoBots") }
                 SectionCard {

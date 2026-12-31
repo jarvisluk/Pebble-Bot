@@ -50,4 +50,17 @@
     <string name="desk_stats_hud">Panel de métricas</string>
     <string name="desk_info_rtt">Latencia</string>
     <string name="desk_accessory_bar">Barra de teclas Fn</string>
+    <string name="rt_preset_strip_title">Empezar con una plantilla</string>
+    <string name="rt_preset_daily_branch_cleanup_name">Limpieza diaria de ramas y worktrees</string>
+    <string name="rt_preset_daily_branch_cleanup_desc">Detectar ramas sin fusionar y worktrees sucios para limpiar</string>
+    <string name="rt_preset_daily_branch_cleanup_prompt">Inspecciona todos los repositorios Git y worktrees vinculados, listando las ramas aún no fusionadas en main, los worktrees residuales y los cambios sin confirmar. Responde NO_REPLY si todo está limpio; en caso contrario, resume por repositorio el nombre de la rama, la hora del último commit y la acción recomendada (fusionar en main o eliminar worktree).</string>
+    <string name="rt_preset_cross_bot_reconcile_name">Conciliación de tareas aprobadas entre bots</string>
+    <string name="rt_preset_cross_bot_reconcile_desc">Verificar que entregas aprobadas de las últimas 48 h tengan tarea o fusión</string>
+    <string name="rt_preset_cross_bot_reconcile_prompt">Concilia las entregas y decisiones aprobadas entre bots de las últimas 48 horas frente a las tareas activas/completadas y los commits de Git. Identifica cualquier elemento aprobado sin tarea real creada, con progreso detenido o con cambios sin fusionar. Responde NO_REPLY si todo está cubierto; de lo contrario, lista el origen, el bot responsable, la brecha y la tarea de seguimiento recomendada.</string>
+    <string name="rt_preset_fleet_health_sentinel_name">Centinela de salud de la flota</string>
+    <string name="rt_preset_fleet_health_sentinel_desc">Revisar nodos, servicios clave y rutinas fallidas</string>
+    <string name="rt_preset_fleet_health_sentinel_prompt">Comprueba el estado en línea de los nodos, la salud de los servicios principales y los resultados recientes de las rutinas, centrándote en errores de modelo, fallos repetidos, tareas bloqueadas o nodos desconectados. Responde NO_REPLY si todo está sano; si hay incidencias, enumera de forma concisa los objetivos afectados, el error raíz y la acción de recuperación sugerida.</string>
+    <string name="rt_preset_morning_briefing_name">Resumen matutino de agenda y correo</string>
+    <string name="rt_preset_morning_briefing_desc">Resumir la agenda de hoy, correos clave y tareas prioritarias</string>
+    <string name="rt_preset_morning_briefing_prompt">Recopila la agenda de hoy (usando la fecha absoluta YYYY-MM-DD), los correos importantes sin leer de las últimas 24 horas y las tareas de alta prioridad en un resumen matutino conciso agrupado en Reuniones y conflictos, Correos por responder y Top 3 prioridades.</string>
 </resources>

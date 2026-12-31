@@ -50,4 +50,17 @@
     <string name="desk_stats_hud">통계 HUD</string>
     <string name="desk_info_rtt">지연 시간</string>
     <string name="desk_accessory_bar">기능 키 바</string>
+    <string name="rt_preset_strip_title">템플릿으로 시작</string>
+    <string name="rt_preset_daily_branch_cleanup_name">일일 미병합 브랜치 및 워크트리 정리</string>
+    <string name="rt_preset_daily_branch_cleanup_desc">미병합 브랜치와 잔여 워크트리를 점검해 정리 알림</string>
+    <string name="rt_preset_daily_branch_cleanup_prompt">연결된 모든 Git 저장소와 워크트리를 점검하여 main에 병합되지 않은 브랜치, 남아 있는 워크트리, 커밋되지 않은 변경 사항을 나열하세요. 모두 깨끗하면 NO_REPLY로 응답하고, 정리가 필요한 항목이 있으면 저장소별로 브랜치명, 최근 커밋 시각, 권장 조치(main 병합 또는 워크트리 삭제)를 요약해 알려 주세요.</string>
+    <string name="rt_preset_cross_bot_reconcile_name">봇 간 승인 작업 대조</string>
+    <string name="rt_preset_cross_bot_reconcile_desc">최근 48시간 승인된 인계 항목의 작업 생성·병합 여부 확인</string>
+    <string name="rt_preset_cross_bot_reconcile_prompt">최근 48시간 동안 봇 간 인계되어 승인된 요구사항과 결정 사항을 진행 중/완료된 작업 목록 및 Git 커밋 기록과 대조하세요. 실제 작업이 생성되지 않았거나 진행이 멈췄거나 main에 병합되지 않은 누락 항목을 찾아주세요. 모두 처리되었다면 NO_REPLY로 응답하고, 누락이 있으면 출처, 담당 봇, 공백, 권장 후속 작업을 정리해 주세요.</string>
+    <string name="rt_preset_fleet_health_sentinel_name">전체 상태 감시</string>
+    <string name="rt_preset_fleet_health_sentinel_desc">노드, 핵심 서비스 및 실패한 루틴 실행 점검</string>
+    <string name="rt_preset_fleet_health_sentinel_prompt">노드 온라인 상태, 핵심 서비스 정상 여부, 최근 루틴 실행 결과를 점검하며 모델 오류, 반복 실패, 멈춘 작업, 오프라인 노드를 중점 확인하세요. 모두 정상이면 NO_REPLY로 응답하고, 이상이 있으면 영향 대상, 원인 오류, 권장 복구 조치를 간결히 정리하세요.</string>
+    <string name="rt_preset_morning_briefing_name">아침 일정 및 메일 브리핑</string>
+    <string name="rt_preset_morning_briefing_desc">오늘 일정, 중요 메일, 우선 할 일을 요약</string>
+    <string name="rt_preset_morning_briefing_prompt">오늘(절대 날짜 YYYY-MM-DD 사용) 일정, 최근 24시간 읽지 않은 중요 메일, 높은 우선순위 할 일을 정리하여 「오늘의 회의 및 일정 충돌」「답장이 필요한 메일」「오늘의 핵심 우선순위 Top 3」로 구분한 간결한 아침 브리핑을 작성하세요.</string>
 </resources>

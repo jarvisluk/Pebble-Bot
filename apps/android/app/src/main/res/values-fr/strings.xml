@@ -50,4 +50,17 @@
     <string name="desk_stats_hud">Stats HUD</string>
     <string name="desk_info_rtt">Latence</string>
     <string name="desk_accessory_bar">Barre de touches Fn</string>
+    <string name="rt_preset_strip_title">Partir d\'un modèle</string>
+    <string name="rt_preset_daily_branch_cleanup_name">Nettoyage quotidien des branches et worktrees</string>
+    <string name="rt_preset_daily_branch_cleanup_desc">Repérer les branches non fusionnées et worktrees à nettoyer</string>
+    <string name="rt_preset_daily_branch_cleanup_prompt">Inspecte tous les dépôts Git et worktrees liés afin de lister les branches non encore fusionnées dans main, les worktrees résiduels et les modifications non validées. Réponds NO_REPLY si tout est propre ; sinon, résume par dépôt le nom de la branche, l\'heure du dernier commit et l\'action recommandée (fusionner dans main ou supprimer le worktree).</string>
+    <string name="rt_preset_cross_bot_reconcile_name">Suivi des tâches validées entre bots</string>
+    <string name="rt_preset_cross_bot_reconcile_desc">Vérifier que les transferts validés depuis 48 h ont une tâche active ou fusionnée</string>
+    <string name="rt_preset_cross_bot_reconcile_prompt">Rapproche les transferts et décisions validés entre bots au cours des 48 dernières heures des tâches actives/terminées et des commits Git. Identifie tout élément approuvé sans véritable tâche créée, bloqué ou non fusionné. Réponds NO_REPLY si tout est couvert ; sinon, indique la source, le bot responsable, l\'écart constaté et la tâche de suivi recommandée.</string>
+    <string name="rt_preset_fleet_health_sentinel_name">Sentinelle de santé de la flotte</string>
+    <string name="rt_preset_fleet_health_sentinel_desc">Surveiller les nœuds, services clés et routines en échec</string>
+    <string name="rt_preset_fleet_health_sentinel_prompt">Vérifie l\'état en ligne des nœuds, la santé des services centraux et les résultats récents des routines, en ciblant les erreurs de modèle, échecs répétés, tâches bloquées ou nœuds hors ligne. Réponds NO_REPLY si tout fonctionne normalement ; sinon, liste de façon concise les cibles touchées, les erreurs sources et la remédiation suggérée.</string>
+    <string name="rt_preset_morning_briefing_name">Brief matinal agenda &amp; e-mails</string>
+    <string name="rt_preset_morning_briefing_desc">Résumer l\'agenda du jour, les e-mails clés et les priorités</string>
+    <string name="rt_preset_morning_briefing_prompt">Compile l\'agenda du jour (avec la date absolue YYYY-MM-DD), les e-mails importants non lus des dernières 24 heures et les tâches prioritaires en un brief matinal concis structuré en Réunions &amp; conflits, E-mails à traiter et Top 3 des priorités.</string>
 </resources>

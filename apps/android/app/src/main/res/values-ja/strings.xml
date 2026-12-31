@@ -50,4 +50,17 @@
     <string name="desk_stats_hud">統計 HUD</string>
     <string name="desk_info_rtt">遅延</string>
     <string name="desk_accessory_bar">ファンクションキーバー</string>
+    <string name="rt_preset_strip_title">テンプレートから始める</string>
+    <string name="rt_preset_daily_branch_cleanup_name">未マージブランチと作業領域の日次整理</string>
+    <string name="rt_preset_daily_branch_cleanup_desc">未マージブランチや残存 worktree を確認して整理を促す</string>
+    <string name="rt_preset_daily_branch_cleanup_prompt">連携しているすべての Git リポジトリと worktree を確認し、main に未マージのブランチ、残存している worktree、未コミットの変更を一覧化してください。すべてクリーンであれば NO_REPLY と返信し、対応が必要な項目があればリポジトリごとにブランチ名、最終コミット時刻、推奨アクション（main へのマージまたは worktree 削除）を要約して通知してください。</string>
+    <string name="rt_preset_cross_bot_reconcile_name">Bot 間承認済みタスクの突き合わせ</string>
+    <string name="rt_preset_cross_bot_reconcile_desc">直近48時間の承認済み引き継ぎに着手やマージ漏れがないか確認</string>
+    <string name="rt_preset_cross_bot_reconcile_prompt">直近48時間以内に Bot 間で引き継がれ承認された要件や決定事項を、進行中・完了済みタスク一覧および Git コミット履歴と突き合わせてください。実タスク未作成、進捗停滞、main 未マージの漏れを特定し、すべて完了していれば NO_REPLY と返信してください。漏れがある場合は、依頼元、担当 Bot、ギャップ、推奨フォローアップタスクを一覧で報告してください。</string>
+    <string name="rt_preset_fleet_health_sentinel_name">フリート稼働監視</string>
+    <string name="rt_preset_fleet_health_sentinel_desc">ノード・主要サービス・失敗した Routine 実行を巡回点検</string>
+    <string name="rt_preset_fleet_health_sentinel_prompt">ノードのオンライン状態、主要サービスの健全性、直近の Routine 実行結果を点検し、モデルエラー、連続失敗、スタックしたタスク、オフラインノードを重点確認してください。すべて正常なら NO_REPLY と返信し、異常があれば対象、原因エラー、推奨復旧手順を簡潔に一覧化してください。</string>
+    <string name="rt_preset_morning_briefing_name">朝の予定とメールブリーフ</string>
+    <string name="rt_preset_morning_briefing_desc">本日の予定・重要メール・優先タスクを要約</string>
+    <string name="rt_preset_morning_briefing_prompt">本日（絶対日付 YYYY-MM-DD を使用）の予定、直近24時間の未読重要メール、高優先度タスクを整理し、「本日の会議と時間の重複」「返信が必要なメール」「本日の優先事項 Top 3」に分類した簡潔な朝ブリーフを作成してください。</string>
 </resources>

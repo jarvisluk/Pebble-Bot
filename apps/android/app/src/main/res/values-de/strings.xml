@@ -50,4 +50,17 @@
     <string name="desk_stats_hud">Status-HUD</string>
     <string name="desk_info_rtt">Latenz</string>
     <string name="desk_accessory_bar">Funktionstastenleiste</string>
+    <string name="rt_preset_strip_title">Mit Vorlage starten</string>
+    <string name="rt_preset_daily_branch_cleanup_name">Tägliche Branch- &amp; Worktree-Bereinigung</string>
+    <string name="rt_preset_daily_branch_cleanup_desc">Nicht gemergte Branches und verwaiste Worktrees prüfen</string>
+    <string name="rt_preset_daily_branch_cleanup_prompt">Prüfe alle verknüpften Git-Repositories und Worktrees und liste alle noch nicht in main gemergten Branches, verbliebenen Worktrees und uncommitteten Änderungen auf. Antworte mit NO_REPLY, wenn alles sauber ist; fasse andernfalls nach Repository mit Branch-Namen, letztem Commit-Zeitpunkt und empfohlener Maßnahme (in main mergen oder Worktree entfernen) zusammen.</string>
+    <string name="rt_preset_cross_bot_reconcile_name">Abgleich freigegebener Bot-Aufgaben</string>
+    <string name="rt_preset_cross_bot_reconcile_desc">Prüfen, ob Freigaben der letzten 48 Std. aktive Aufgaben oder Merges haben</string>
+    <string name="rt_preset_cross_bot_reconcile_prompt">Gleiche alle in den letzten 48 Stunden zwischen Bots übergebenen und freigegebenen Aufgaben und Entscheidungen mit aktiven/abgeschlossenen Tasks und Git-Commits ab. Identifiziere freigegebene Punkte ohne erstellte Aufgabe, mit stockendem Fortschritt oder ohne Merge in main. Antworte mit NO_REPLY, wenn alles erledigt ist; liste andernfalls Quelle, zuständigen Bot, Lücke und empfohlene Folgeaufgabe auf.</string>
+    <string name="rt_preset_fleet_health_sentinel_name">Flotten-Statuswächter</string>
+    <string name="rt_preset_fleet_health_sentinel_desc">Nodes, Kerndienste und fehlgeschlagene Routinen prüfen</string>
+    <string name="rt_preset_fleet_health_sentinel_prompt">Prüfe den Online-Status der Nodes, den Zustand der Kerndienste sowie die jüngsten Routine-Läufe mit Fokus auf Modellfehler, wiederholte Fehlschläge, hängende Tasks oder Offline-Nodes. Antworte mit NO_REPLY, wenn alles gesund ist; liste andernfalls knapp die betroffenen Ziele, Ursachenfehler und empfohlenen Maßnahmen auf.</string>
+    <string name="rt_preset_morning_briefing_name">Morgen-Briefing für Kalender &amp; E-Mails</string>
+    <string name="rt_preset_morning_briefing_desc">Heutigen Kalender, wichtige E-Mails und Top-Aufgaben bündeln</string>
+    <string name="rt_preset_morning_briefing_prompt">Stelle den heutigen Zeitplan (mit absolutem Datum YYYY-MM-DD), wichtige ungelesene E-Mails der letzten 24 Stunden sowie hochpriorisierte Aufgaben zu einem knappen Morgen-Briefing zusammen, gegliedert in Termine &amp; Konflikte, Zu beantwortende E-Mails und Top-3-Prioritäten.</string>
 </resources>
