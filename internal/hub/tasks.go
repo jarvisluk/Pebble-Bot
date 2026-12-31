@@ -4958,7 +4958,11 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				taskPrevWin = b.LastContextWindowTokens
 			}
 		}
-		taskCtxWindow := effectiveContextWindowTokensForModel(taskSC, bot.Model, taskPrevWin)
+		taskModel := strings.TrimSpace(bot.Model)
+		if m := strings.TrimSpace(task.Model); m != "" && (task.Harness == "" || task.Harness == bot.Harness) {
+			taskModel = m
+		}
+		taskCtxWindow := effectiveContextWindowTokensForModel(taskSC, taskModel, taskPrevWin)
 		taskAutoCompactPct := taskSC.EffectiveAutoCompactThresholdPct()
 		onTaskUsage := func(usedTokens, windowTokens int) {
 			harness.TouchTurnTimeout(turnCtx)

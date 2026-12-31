@@ -3113,7 +3113,11 @@ func (h *Hub) runPebbleCompactTurn(ctx context.Context, lane *botLane, bot confi
 	if prevContextWindow == 0 && hasBinding {
 		prevContextWindow = binding.LastContextWindowTokens
 	}
-	effCtxWindow := effectiveContextWindowTokensForModel(sc, bot.Model, prevContextWindow)
+	modelForWindow := strings.TrimSpace(bot.Model)
+	if modelForWindow == "" && (sess.Harness == "" || sess.Harness == bot.Harness) {
+		modelForWindow = strings.TrimSpace(sess.Model)
+	}
+	effCtxWindow := effectiveContextWindowTokensForModel(sc, modelForWindow, prevContextWindow)
 	runAutoCompactThresholdPct := sc.EffectiveAutoCompactThresholdPct()
 	extraEnv := maps.Clone(rtEnv.extraEnv)
 	if h.shouldSuppressNativeAutoCompact(sc) {

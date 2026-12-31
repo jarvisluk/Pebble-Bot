@@ -501,7 +501,8 @@ func exceedsResumeContextSafetyForModel(sc *config.SessionContextConfig, model s
 	if sc != nil {
 		pct = sc.EffectiveAutoCompactThresholdPct()
 	}
-	return contextTokens >= window*pct/100
+	thresh := effectiveAutoCompactThresholdTokens(window, pct, model)
+	return thresh > 0 && contextTokens >= thresh
 }
 
 type handoffWindowOpts struct {
