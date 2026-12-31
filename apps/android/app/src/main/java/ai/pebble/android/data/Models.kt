@@ -1232,6 +1232,20 @@ data class VaultImportRequest(val format: String? = null, val source: String? = 
 }
 @Serializable data class VaultImportPreviewItem(val title: String = "", val kind: String = "", val subkind: String? = null, val subtitle: String? = null, val envKeys: List<String> = emptyList(), val conflict: Boolean = false, val existingId: String? = null, val matchStatus: String? = null, val conflictReason: String? = null, val mergedFields: List<String> = emptyList())
 @Serializable data class VaultImportResult(val detectedFormat: String = "", val dryRun: Boolean = false, val total: Int = 0, val added: Int = 0, val updated: Int = 0, val skipped: Int = 0, val conflicts: Int = 0, val identical: Int = 0, val enriched: Int = 0, val availableKeys: List<String> = emptyList(), val preview: List<VaultImportPreviewItem> = emptyList())
+@Immutable @Serializable data class VaultBrowserProfile(val browser: String = "", val profileId: String = "", val displayName: String = "", val hasLoginData: Boolean = false)
+@Immutable @Serializable data class VaultBrowserAvailability(val browser: String = "", val displayName: String = "", val installed: Boolean = false, val profiles: List<VaultBrowserProfile> = emptyList(), val keychainHint: String? = null)
+@Immutable @Serializable data class VaultLocalBrowsersStatus(val supported: Boolean = false, val os: String = "", val browsers: List<VaultBrowserAvailability> = emptyList())
+data class VaultBrowserImportRequest(val browser: String, val profileId: String? = null, val onConflict: String? = null, val autoApprove: Boolean? = null, val dryRun: Boolean? = null) {
+    fun toBodyMap(): Map<String, Any?> = buildMap { put("browser", browser); profileId?.takeIf { it.isNotBlank() }?.let { put("profileId", it) }; onConflict?.takeIf { it.isNotBlank() }?.let { put("onConflict", it) }; autoApprove?.let { put("autoApprove", it) }; dryRun?.let { put("dryRun", it) } }
+}
+@Serializable data class VaultBrowserImportResult(
+    val detectedFormat: String = "browser", val dryRun: Boolean = false, val total: Int = 0, val added: Int = 0, val updated: Int = 0, val skipped: Int = 0, val conflicts: Int = 0, val identical: Int = 0, val enriched: Int = 0, val availableKeys: List<String> = emptyList(), val preview: List<VaultImportPreviewItem> = emptyList(),
+    val browser: String = "", val profileId: String = "", val profileName: String = "", val scannedRows: Int = 0, val decryptedRows: Int = 0, val skippedEmpty: Int = 0, val decryptFailed: Int = 0, val appBoundSkipped: Int = 0,
+) {
+    fun toImportResult(): VaultImportResult = VaultImportResult(
+        detectedFormat = detectedFormat, dryRun = dryRun, total = total, added = added, updated = updated, skipped = skipped, conflicts = conflicts, identical = identical, enriched = enriched, availableKeys = availableKeys, preview = preview,
+    )
+}
 data class VaultExportRequest(val format: String, val mode: String? = null, val passphrase: String? = null, val itemIds: List<String>? = null) {
     fun toBodyMap(): Map<String, Any?> = buildMap { put("format", format); mode?.takeIf { it.isNotBlank() }?.let { put("mode", it) }; passphrase?.takeIf { it.isNotEmpty() }?.let { put("passphrase", it) }; itemIds?.let { put("itemIds", it) } }
 }

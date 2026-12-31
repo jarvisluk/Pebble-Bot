@@ -3410,6 +3410,17 @@ struct VaultUpsertInput: Encodable {
 struct VaultImportRequest: Encodable { var format: String? = nil; var source: String? = nil; var content: String; var filename: String? = nil; var passphrase: String? = nil; var keyPassphrase: String? = nil; var title: String? = nil; var targetNodeId: String? = nil; var dotEnvMode: String? = nil; var selectedKeys: [String]? = nil; var onConflict: String? = nil; var autoApprove: Bool? = nil; var dryRun: Bool? = nil }
 struct VaultImportPreviewItem: Codable, Hashable { var title: String; var kind: String; var subkind: String? = nil; var subtitle: String? = nil; var envKeys: [String]? = nil; var conflict: Bool; var existingId: String? = nil; var matchStatus: String? = nil; var conflictReason: String? = nil; var mergedFields: [String]? = nil }
 struct VaultImportResult: Codable, Hashable { var detectedFormat: String; var dryRun: Bool; var total: Int; var added: Int; var updated: Int; var skipped: Int; var conflicts: Int; var identical: Int? = nil; var enriched: Int? = nil; var availableKeys: [String]? = nil; var preview: [VaultImportPreviewItem]? = nil }
+struct VaultBrowserProfile: Codable, Hashable, Identifiable { var browser: String; var profileId: String; var displayName: String; var hasLoginData: Bool; var id: String { "\(browser):\(profileId)" } }
+struct VaultBrowserAvailability: Codable, Hashable, Identifiable { var browser: String; var displayName: String; var installed: Bool; var profiles: [VaultBrowserProfile]; var keychainHint: String? = nil; var id: String { browser } }
+struct VaultLocalBrowsersStatus: Codable, Hashable { var supported: Bool; var os: String; var browsers: [VaultBrowserAvailability] }
+struct VaultBrowserImportRequest: Encodable { var browser: String; var profileId: String? = nil; var onConflict: String? = nil; var autoApprove: Bool? = nil; var dryRun: Bool? = nil }
+struct VaultBrowserImportResult: Codable, Hashable {
+    var detectedFormat: String; var dryRun: Bool; var total: Int; var added: Int; var updated: Int; var skipped: Int; var conflicts: Int; var identical: Int? = nil; var enriched: Int? = nil; var availableKeys: [String]? = nil; var preview: [VaultImportPreviewItem]? = nil
+    var browser: String; var profileId: String; var profileName: String; var scannedRows: Int; var decryptedRows: Int; var skippedEmpty: Int; var decryptFailed: Int; var appBoundSkipped: Int
+    var asImportResult: VaultImportResult {
+        VaultImportResult(detectedFormat: detectedFormat, dryRun: dryRun, total: total, added: added, updated: updated, skipped: skipped, conflicts: conflicts, identical: identical, enriched: enriched, availableKeys: availableKeys, preview: preview)
+    }
+}
 struct VaultExportRequest: Encodable { var format: String; var mode: String? = nil; var passphrase: String? = nil; var itemIds: [String]? = nil }
 struct VaultExportResult: Codable, Hashable { var filename: String; var mimeType: String; var format: String; var mode: String?; var count: Int; var content: String }
 struct VaultItemsListResponse: Decodable {

@@ -907,6 +907,8 @@ struct APIClient {
     func revealVaultItem(id: String) async throws -> VaultRevealedItem { try await call("/api/vault/items/\(enc(id))/reveal", method: "POST", body: [:]) }
     func fetchVaultOTP(_ req: VaultOTPRequest) async throws -> VaultOTPResult { try await callEncodable("/api/vault/otp", method: "POST", body: req) }
     func importVaultItems(_ req: VaultImportRequest) async throws -> VaultImportResult { try await callEncodable("/api/vault/import", method: "POST", body: req, timeout: 60) }
+    func fetchVaultImportBrowsers(peerId: String? = nil) async throws -> VaultLocalBrowsersStatus { try await call(appendPeerId("/api/vault/import/browsers", peerId: peerId), timeout: 15) }
+    func importVaultFromBrowser(_ req: VaultBrowserImportRequest, peerId: String? = nil, headers: [String: String]? = nil, timeout: TimeInterval = 75) async throws -> VaultBrowserImportResult { try await callEncodable(appendPeerId("/api/vault/import/browser", peerId: peerId), method: "POST", body: req, headers: headers, timeout: timeout) }
     func exportVaultItems(_ req: VaultExportRequest, headers: [String: String]? = nil, timeout: TimeInterval = OwnerAuthHeader.requestTimeout) async throws -> VaultExportResult { try await callEncodable("/api/vault/export", method: "POST", body: req, headers: headers, timeout: timeout) }
     func scanVaultDuplicates(_ req: VaultDedupScanRequest = VaultDedupScanRequest()) async throws -> VaultDedupScanResponse { try await callEncodable("/api/vault/dedup/scan", method: "POST", body: req, timeout: 60) }
     func previewVaultMerge(_ req: VaultDedupPreviewRequest) async throws -> VaultDedupPreviewResponse { try await callEncodable("/api/vault/dedup/preview", method: "POST", body: req, timeout: 60) }

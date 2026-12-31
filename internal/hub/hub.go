@@ -456,6 +456,7 @@ type Hub struct {
 	secretStore                                                  *secretstore.Store
 	vaultMu                                                      sync.Mutex
 	vaultSvc                                                     *vault.Service
+	browserDetector                                              func() vault.LocalBrowsersStatus
 	vaultAutoCache                                               map[string]time.Time
 	vaultSSHSocks                                                map[string]*vault.SSHAgentServer
 	vaultRedirectsLoaded                                         bool
@@ -1607,6 +1608,7 @@ func (h *Hub) notifyMeshEventSync(peer mesh.PeerID, stats eventlog.ReconcileStat
 		fn(peer, stats)
 	}
 }
+
 type broadcastPushMode uint8
 
 const (

@@ -46,6 +46,7 @@ object OwnerAuthProtocol {
     const val ACTION_CLUSTER_HOST_REMOVE = "cluster_host_remove"
     const val ACTION_VAULT_CONFIG = "vault_config"
     const val ACTION_VAULT_EXPORT = "vault_export"
+    const val ACTION_VAULT_BROWSER_IMPORT = "vault_browser_import"
 
     const val CODE_CANCELLED = "owner_auth_cancelled"
     const val CODE_TIMEOUT = "owner_auth_timeout"

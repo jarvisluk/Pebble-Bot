@@ -1,6 +1,7 @@
 import Foundation
 extension HubStore {
     var vaultSupported: Bool { supports("vault") }
+    var vaultBrowserImportSupported: Bool { supports("vault.browser_import") }
     func fetchVaultStatus(peerId: String? = nil) async throws -> VaultStatus {
         let st = try await performAPI { try await $0.fetchVaultStatus(peerId: peerId) }
         if (peerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { vaultStatus = st }
@@ -48,6 +49,16 @@ extension HubStore {
     func revealVaultItem(id: String) async throws -> VaultRevealedItem { try await performAPI { try await $0.revealVaultItem(id: id) } }
     func fetchVaultOTP(itemId: String, advanceCounter: Bool = false) async throws -> VaultOTPResult { let req = VaultOTPRequest(itemId: itemId, advanceCounter: advanceCounter ? true : nil); return try await performAPI { try await $0.fetchVaultOTP(req) } }
     func importVaultItems(_ request: VaultImportRequest) async throws -> VaultImportResult { let res = try await performAPI { try await $0.importVaultItems(request) }; if request.dryRun != true { await refreshVault(quiet: true) }; return res }
+    func fetchVaultImportBrowsers(peerId: String? = nil) async throws -> VaultLocalBrowsersStatus { try await performAPI { try await $0.fetchVaultImportBrowsers(peerId: peerId) } }
+    func importVaultFromBrowser(_ request: VaultBrowserImportRequest, peerId: String? = nil, pinScope: OwnerPINPromptScope = .vaultImport) async throws -> VaultBrowserImportResult {
+        let res = try await performOwnerAuthorized(action: .vaultBrowserImport, reason: t("ownerAuthReasonVaultBrowserImport"), pinScope: pinScope, peerId: peerId) { headers in
+            try await self.performAPI(idempotent: false) { client in
+                try await client.importVaultFromBrowser(request, peerId: peerId, headers: headers, timeout: 75)
+            }
+        }
+        if request.dryRun != true { await refreshVault(quiet: true) }
+        return res
+    }
     func exportVaultItems(_ request: VaultExportRequest, pinScope: OwnerPINPromptScope = .vaultExport) async throws -> VaultExportResult {
         try await performOwnerAuthorized(action: .vaultExport, reason: t("ownerAuthReasonVaultExport"), pinScope: pinScope) { headers in
             try await self.performAPI(idempotent: false) { client in

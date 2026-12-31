@@ -21,6 +21,7 @@ enum OwnerAuthAction: String, Sendable, CaseIterable {
     case clusterHostRemove = "cluster_host_remove"
     case vaultConfig = "vault_config"
     case vaultExport = "vault_export"
+    case vaultBrowserImport = "vault_browser_import"
 }
 
 enum LocalOwnerAuthOutcome: Sendable, Equatable {
@@ -157,6 +158,7 @@ enum OwnerPINPromptScope: Hashable, Sendable {
     case joinApproval
     case peerDetail
     case vaultExport
+    case vaultImport
     case settings
 }
 
