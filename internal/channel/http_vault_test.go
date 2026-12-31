@@ -467,7 +467,7 @@ func TestVaultConfigAndExportRequireHostOwnerAuth(t *testing.T) {
 	_, srv, mux, _ := newVaultTestServer(t)
 	doReq := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		req.Host = "127.0.0.1"
+		req.Host, req.RemoteAddr = "127.0.0.1", "127.0.0.1:50000"
 		req.Header.Set("Authorization", "Bearer admin-tok")
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()

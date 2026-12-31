@@ -38,7 +38,7 @@ func TestMeshPeersStatusReorderAndScheduleAPI(t *testing.T) {
 	}
 	doReq := func(method, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, bytes.NewBufferString(body))
-		r.Host = "127.0.0.1:3789"
+		r.Host, r.RemoteAddr = "127.0.0.1:3789", "127.0.0.1:50000"
 		r.Header.Set("Origin", "http://127.0.0.1:3789")
 		r.Header.Set("Authorization", "Bearer tok")
 		rr := httptest.NewRecorder()
@@ -184,7 +184,7 @@ func TestMeshPeersOfflineStabilityVisibilityAndRemove(t *testing.T) {
 	mux, selfHostID := srv.srv.Handler, h.HostID()
 	doReq := func(method, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, bytes.NewBufferString(body))
-		r.Host = "127.0.0.1:3789"
+		r.Host, r.RemoteAddr = "127.0.0.1:3789", "127.0.0.1:50000"
 		r.Header.Set("Origin", "http://127.0.0.1:3789")
 		r.Header.Set("Authorization", "Bearer tok")
 		rr := httptest.NewRecorder()

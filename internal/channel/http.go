@@ -245,6 +245,9 @@ type HTTPServer struct {
 	bootstrapCache                                      bootstrapSubCache
 	ownerAuthMu                                         sync.RWMutex
 	ownerAuthVerifier                                   OwnerAuthVerifier
+	ownerAuthTimeout                                    time.Duration
+	ownerAuthClock                                      func() time.Time
+	ownerPINLockout                                     ownerPINLockoutState
 	loginLimiter                                        *ipRateLimiter
 	meshJoinLimiter                                     *ipRateLimiter
 }
@@ -772,6 +775,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/cluster/join", s.handleClusterJoin)
 	mux.HandleFunc("POST /api/cluster/hosts/reorder", s.handleClusterHostsReorder)
 	mux.HandleFunc("POST /api/cluster/hosts/remove", s.handleClusterHostsRemove)
+	mux.HandleFunc("DELETE /api/cluster/hosts/{id}", s.handleClusterHostDelete)
 	mux.HandleFunc("PATCH /api/cluster/hosts/{id}", s.handlePatchClusterHost)
 	mux.HandleFunc("GET /api/sync/status", s.handleSyncStatus)
 	mux.HandleFunc("POST /api/sync/now", s.handleSyncNow)

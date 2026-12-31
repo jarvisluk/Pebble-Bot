@@ -162,7 +162,7 @@ func TestLANJoinRequestZeroTrustSASApproveAndReplayGuard(t *testing.T) {
 	handler.ServeHTTP(badNonceRec, badNonceReq)
 	tbFailIf(t, badNonceRec.Code != http.StatusUnauthorized, "expected 401 with wrong nonce, got %d", badNonceRec.Code)
 	approveReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join-requests/"+created.ID+"/approve", nil)
-	approveReq.Host = "127.0.0.1:3789"
+	approveReq.Host, approveReq.RemoteAddr = "127.0.0.1:3789", "127.0.0.1:50000"
 	approveReq.Header.Set("Authorization", "Bearer lan-secret-tok")
 	approveRec := httptest.NewRecorder()
 	handler.ServeHTTP(approveRec, approveReq)
@@ -376,7 +376,7 @@ func TestMeshJoinIncludeBootstrapReturnsBothPayloads(t *testing.T) {
 	}
 	tbMustf(t, json.Unmarshal(joinRec.Body.Bytes(), &pend), "decode pending resp: %v")
 	appReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join-requests/"+pend.RequestID+"/approve", nil)
-	appReq.Host = "127.0.0.1:3789"
+	appReq.Host, appReq.RemoteAddr = "127.0.0.1:3789", "127.0.0.1:50000"
 	appReq.Header.Set("Authorization", "Bearer secret-inline-tok")
 	appRec := httptest.NewRecorder()
 	handler.ServeHTTP(appRec, appReq)

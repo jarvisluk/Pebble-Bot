@@ -97,36 +97,12 @@ func (s *HTTPServer) handleVaultConfig(w http.ResponseWriter, r *http.Request) {
 		(body.ExternalAgentEnabled != nil && *body.ExternalAgentEnabled != curStatus.ExternalAgentEnabled) ||
 		(body.SSHAgentSockEnabled != nil && *body.SSHAgentSockEnabled != curStatus.SSHAgentSockEnabled)
 	if configChanged {
-		if isPeerForwardedRequest(r) {
-			s.ownerAuthMu.RLock()
-			customVerifier := s.ownerAuthVerifier
-			s.ownerAuthMu.RUnlock()
-			authCtx := pairing.WithOwnerPINFromRequest(r.Context(), r)
-			if customVerifier != nil {
-				if err := customVerifier(authCtx, "Update Vault bridge security settings"); err != nil {
-					writeOwnerAuthError(w, err)
-					return
-				}
-			} else {
-				pin := pairing.OwnerPINFromRequest(r)
-				if pin == "" {
-					writeJSON(w, http.StatusForbidden, map[string]any{
-						"error": "owner PIN is required to update remote host Vault bridge settings",
-						"code":  "owner_auth_pin_required",
-					})
-					return
-				}
-				if err := verifyOwnerPIN(pin); err != nil {
-					writeOwnerAuthError(w, err)
-					return
-				}
-			}
-		} else {
-			authCtx := pairing.WithOwnerPINFromRequest(r.Context(), r)
-			if err := s.verifyHostOwnerAuth(authCtx, "Update Vault bridge security settings"); err != nil {
-				writeOwnerAuthError(w, err)
-				return
-			}
+		if err := s.verifyOwnerAuth(r, pairing.OwnerAuthRequest{
+			Action: ownerAuthActionVaultConfig,
+			Reason: "Update Vault bridge security settings",
+		}); err != nil {
+			writeOwnerAuthError(w, err)
+			return
 		}
 	}
 	st, err := svc.SetConfig(body.ExternalAgentEnabled, body.SSHAgentSockEnabled)
@@ -520,8 +496,10 @@ func (s *HTTPServer) handleVaultExport(w http.ResponseWriter, r *http.Request) {
 	if !requireVaultOwnerPrincipal(w, r) {
 		return
 	}
-	authCtx := pairing.WithOwnerPINFromRequest(r.Context(), r)
-	if err := s.verifyHostOwnerAuth(authCtx, "Export vault credentials"); err != nil {
+	if err := s.verifyOwnerAuth(r, pairing.OwnerAuthRequest{
+		Action: ownerAuthActionVaultExport,
+		Reason: "Export vault credentials",
+	}); err != nil {
 		writeOwnerAuthError(w, err)
 		return
 	}
