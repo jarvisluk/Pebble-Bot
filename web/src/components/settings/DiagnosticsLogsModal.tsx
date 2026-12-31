@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react'; import { createPortal } from 'react-dom'; import type { ResolvedLang } from '../../types'; import { translate } from '../../lib/i18n'; import { clearDebugLogs, diagLogger, fetchDebugLogs, type DiagLogEntry } from '../../lib/diagnosticsLogger'; interface DiagnosticsLogsModalProps { open: boolean; lang: ResolvedLang; canSync?: boolean; onClose: () => void; onToast: (msg: string) => void; } function formatTs(ts: number): string { const d = new Date(ts); const pad = (n: number, w = 2) => String(n).padStart(w, '0'); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`; }
-export const DiagnosticsLogsModal: React.FC<DiagnosticsLogsModalProps> = ({ open, lang, canSync = true, onClose, onToast }) => {
+import React, { useCallback, useEffect, useState } from 'react'; import { createPortal } from 'react-dom'; import type { ResolvedLang } from '../../types'; import { translate } from '../../lib/i18n'; import { clearDebugLogs, diagLogger, fetchDebugLogs, type DiagLogEntry } from '../../lib/diagnosticsLogger'; interface DiagnosticsLogsModalProps { open: boolean; lang: ResolvedLang; canSync?: boolean; initialSourceId?: string; onClose: () => void; onToast: (msg: string) => void; } function formatTs(ts: number): string { const d = new Date(ts); const pad = (n: number, w = 2) => String(n).padStart(w, '0'); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`; }
+export const DiagnosticsLogsModal: React.FC<DiagnosticsLogsModalProps> = ({ open, lang, canSync = true, initialSourceId, onClose, onToast }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const [entries, setEntries] = useState<DiagLogEntry[]>([]); const [loading, setLoading] = useState(false); const [uploading, setUploading] = useState(false); const [sourceFilter, setSourceFilter] = useState('all'); const [levelFilter, setLevelFilter] = useState('all'); const [query, setQuery] = useState(''); const [errorMsg, setErrorMsg] = useState('');
   const filterLocal = useCallback(() => {
     const q = query.trim().toLowerCase();
@@ -23,7 +23,7 @@ export const DiagnosticsLogsModal: React.FC<DiagnosticsLogsModalProps> = ({ open
       return;
     }
     try {
-      const res = await fetchDebugLogs({ source: sourceFilter, level: levelFilter, query, limit: 250 });
+      const res = await fetchDebugLogs({ source: sourceFilter, sourceId: initialSourceId, level: levelFilter, query, limit: 250 });
       setEntries(res.entries || []);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : t('failed'));
@@ -31,7 +31,7 @@ export const DiagnosticsLogsModal: React.FC<DiagnosticsLogsModalProps> = ({ open
     } finally {
       setLoading(false);
     }
-  }, [canSync, filterLocal, sourceFilter, levelFilter, query, lang]); useEffect(() => { if (!open) return; void load(); }, [open, load]); useEffect(() => { if (!open) return; const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); }; window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey); }, [open, onClose]); if (!open) return null;
+  }, [canSync, filterLocal, sourceFilter, initialSourceId, levelFilter, query, lang]); useEffect(() => { if (!open) return; void load(); }, [open, load]); useEffect(() => { if (!open) return; const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); }; window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey); }, [open, onClose]); if (!open) return null;
   const localizedSource = (src: string) => { switch (src.toLowerCase()) { case 'peer': case 'hub': return t('debugLogsSrcHub'); case 'node': return t('debugLogsSrcNode'); case 'ios': return t('debugLogsSrcIOS'); case 'ipados': return t('debugLogsSrcIPadOS'); case 'macos': return t('debugLogsSrcMacOS'); case 'android': return t('debugLogsSrcAndroid'); case 'web': return t('debugLogsSrcWeb'); default: return src; } }; const formatSource = (e: DiagLogEntry) => { const base = localizedSource(e.source); const name = (e.sourceName || '').trim(); if (name && name.toLowerCase() !== e.source.toLowerCase()) { return `${base}·${name}`; } return base; }; const handleUpload = async () => { setUploading(true); try { const n = await diagLogger.flushNow(true); onToast(t('debugLogsUploaded', { n })); await load(); } finally { setUploading(false); } };
   const handleCopy = async () => { const lines = entries.map((e) => { const fieldStr = e.fields ? Object.keys(e.fields) .sort() .map((k) => `${k}=${e.fields?.[k] ?? ''}`) .join(' ') : ''; return `[${formatTs(e.ts)}] [${e.level.toUpperCase()}] [${formatSource(e)}] [${e.category}] ${e.message}${fieldStr ? ` ${fieldStr}` : ''}`; }); try { await navigator.clipboard.writeText(lines.join('\n')); onToast(t('debugLogsCopied')); } catch { onToast(t('failed')); } }; const handleClear = async () => { setLoading(true); try { await clearDebugLogs(); setEntries([]); } finally { setLoading(false); } };
   return createPortal(

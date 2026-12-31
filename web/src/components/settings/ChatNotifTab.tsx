@@ -2,16 +2,14 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BotStatus,
   ConfirmOptions,
-  LangPref,
   NodeInfo,
   ResolvedLang,
   ResolvedUIMode,
   RunningSendMode,
-  ThemePref,
   UIModeConfig,
 } from '../../types';
 import { api } from '../../lib/api';
-import { LANG_OPTIONS, translate } from '../../lib/i18n';
+import { translate } from '../../lib/i18n';
 import { COMMON_IANA_TIMEZONES } from '../../lib/timezone';
 import { UIModeCard } from './UIModeCard';
 
@@ -39,10 +37,8 @@ const PUSH_CATEGORY_ITEMS: ReadonlyArray<{ field: keyof PushCategoriesConfig; la
   { field: 'systemAndMesh', labelKey: 'pushCatSystem' },
 ];
 
-interface GeneralTabProps {
+interface ChatNotifTabProps {
   lang: ResolvedLang;
-  langPref: LangPref;
-  themePref: ThemePref;
   bots: BotStatus[];
   primaryBotId: string;
   defaultRunningSendMode: RunningSendMode;
@@ -52,11 +48,8 @@ interface GeneralTabProps {
   composerPredictionsEnabled: boolean;
   uiMode?: UIModeConfig;
   resolvedUiMode: ResolvedUIMode;
-  selfHostId: string;
   nodes: NodeInfo[];
   onSaveUIMode: (next: UIModeConfig) => Promise<void>;
-  onThemeChange: (pref: ThemePref) => void;
-  onLangChange: (pref: LangPref) => void;
   onPrimaryBotChange: (botId: string) => Promise<void>;
   onRunningSendModeChange: (mode: RunningSendMode) => Promise<void>;
   onDefaultTimezoneChange: (tz: string) => Promise<void>;
@@ -65,10 +58,8 @@ interface GeneralTabProps {
   onToast: (msg: string) => void;
 }
 
-export const GeneralTab: React.FC<GeneralTabProps> = ({
+export const ChatNotifTab: React.FC<ChatNotifTabProps> = ({
   lang,
-  langPref,
-  themePref,
   bots,
   primaryBotId,
   defaultRunningSendMode,
@@ -78,11 +69,8 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   composerPredictionsEnabled,
   uiMode,
   resolvedUiMode,
-  selfHostId,
   nodes,
   onSaveUIMode,
-  onThemeChange,
-  onLangChange,
   onPrimaryBotChange,
   onRunningSendModeChange,
   onDefaultTimezoneChange,
@@ -139,78 +127,8 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   }, [onToast, t]);
 
   return (
-    <div id="sTabGeneral" className="tab-pane tab-anim">
-      <div className="set-group">
-        <div className="set-group-hd">
-          <h2>{t('appearance')}</h2>
-        </div>
-        <section className="set-card set-card-rows">
-          <div className="set-row">
-            <div className="set-row-main">
-              <label htmlFor="sTheme" className="set-row-lbl">{t('appearance')}</label>
-            </div>
-            <div className="set-row-ctrl">
-              <select id="sTheme" value={themePref} onChange={(e) => onThemeChange(e.target.value as ThemePref)}>
-                <option value="system">{t('followSystem')}</option>
-                <option value="light">{t('themeLight')}</option>
-                <option value="dark">{t('themeDark')}</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="set-row">
-            <div className="set-row-main">
-              <label htmlFor="sLang" className="set-row-lbl">{t('language')}</label>
-            </div>
-            <div className="set-row-ctrl">
-              <select id="sLang" value={langPref} onChange={(e) => onLangChange(e.target.value as LangPref)}>
-                <option value="system">{t('followSystem')}</option>
-                {LANG_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-        </section>
-      </div>
-
-      {pushCatsLoaded && (
-        <div className="set-group" data-testid="notifications-card">
-          <div className="set-group-hd">
-            <h2>{t('notificationsSection')}</h2>
-          </div>
-          <section className="set-card set-card-rows">
-            <div className="set-row">
-              <div className="set-row-main">
-                <span className="set-row-lbl">{t('pushCategoriesTitle')}</span>
-                <span className="set-row-sub">{t('pushCategoriesHint')}</span>
-              </div>
-            </div>
-            {PUSH_CATEGORY_ITEMS.map(({ field, labelKey }) => {
-              const on = pushCats[field];
-              const switchId = `sPushCat_${field}`;
-              return (
-                <div className="set-row" key={field}>
-                  <div className="set-row-main">
-                    <label htmlFor={switchId} className="set-row-lbl">{t(labelKey)}</label>
-                  </div>
-                  <div className="set-row-ctrl">
-                    <button
-                      type="button"
-                      id={switchId}
-                      role="switch"
-                      aria-checked={on}
-                      className={`sw${on ? ' on' : ''}`}
-                      disabled={pushCatsSaving}
-                      onClick={() => void persistPushCats({ ...pushCats, [field]: !on })}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </section>
-        </div>
-      )}
+    <div id="sTabChat" className="tab-pane tab-anim">
+      <p className="set-scope-hint">{t('scopeHintGlobal')}</p>
 
       <div className="set-group">
         <div className="set-group-hd">
@@ -245,7 +163,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
               <button
                 type="button"
                 id="sComposerPredictions"
-                data-testid="settings.general.composerPredictions"
+                data-testid="settings.chat.composerPredictions"
                 role="switch"
                 aria-checked={composerPredictionsEnabled}
                 className={`sw${composerPredictionsEnabled ? ' on' : ''}`}
@@ -322,11 +240,48 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
         </section>
       </div>
 
+      {pushCatsLoaded && (
+        <div className="set-group" data-testid="notifications-card">
+          <div className="set-group-hd">
+            <h2>{t('notificationsSection')}</h2>
+          </div>
+          <section className="set-card set-card-rows">
+            <div className="set-row">
+              <div className="set-row-main">
+                <span className="set-row-lbl">{t('pushCategoriesTitle')}</span>
+                <span className="set-row-sub">{t('pushCategoriesHint')}</span>
+              </div>
+            </div>
+            {PUSH_CATEGORY_ITEMS.map(({ field, labelKey }) => {
+              const on = pushCats[field];
+              const switchId = `sPushCat_${field}`;
+              return (
+                <div className="set-row" key={field}>
+                  <div className="set-row-main">
+                    <label htmlFor={switchId} className="set-row-lbl">{t(labelKey)}</label>
+                  </div>
+                  <div className="set-row-ctrl">
+                    <button
+                      type="button"
+                      id={switchId}
+                      role="switch"
+                      aria-checked={on}
+                      className={`sw${on ? ' on' : ''}`}
+                      disabled={pushCatsSaving}
+                      onClick={() => void persistPushCats({ ...pushCats, [field]: !on })}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+        </div>
+      )}
+
       <UIModeCard
         lang={lang}
         uiMode={uiMode}
         resolved={resolvedUiMode}
-        selfHostId={selfHostId}
         nodes={nodes}
         onSaveUIMode={onSaveUIMode}
         onConfirm={onConfirm}

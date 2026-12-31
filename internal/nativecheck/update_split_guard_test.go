@@ -119,14 +119,14 @@ func TestHostVsClientUpdateSplitGuards(t *testing.T) {
 		t.Errorf("PebbleStore.kt: latestClientUpdateVersion must resolve only published releases via resolvePublishedClientUpdateVersion")
 	}
 
-	// 4. Web SystemTab must expose clientUpdateDownloadBtn alongside appVersionLbl.
-	webPath := filepath.Join(root, "web/src/components/settings/SystemTab.tsx")
+	// 4. Web LocalPrefsTab must expose clientUpdateDownloadBtn alongside appVersionLbl.
+	webPath := filepath.Join(root, "web/src/components/settings/LocalPrefsTab.tsx")
 	webSrc, err := os.ReadFile(webPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", webPath, err)
 	}
 	if !strings.Contains(string(webSrc), "clientUpdateDownloadBtn") {
-		t.Errorf("web/src/components/settings/SystemTab.tsx: missing clientUpdateDownloadBtn")
+		t.Errorf("web/src/components/settings/LocalPrefsTab.tsx: missing clientUpdateDownloadBtn")
 	}
 }
 

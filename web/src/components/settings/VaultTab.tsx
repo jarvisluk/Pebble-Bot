@@ -14,15 +14,13 @@ import type {
   VaultImportPreviewItem,
   VaultImportResult,
   VaultImportSource,
-  VaultInstallAgentResult,
   VaultItemSummary,
   VaultOTPType,
   VaultRevealedItem,
-  VaultStatus,
   VaultUpsertInput,
 } from '../../types';
 import { APIError } from '../../lib/api';
-import { createVaultItemWithDedup, deleteVaultItem, exportVaultItems, fetchVaultItemsWithMeta, fetchVaultOTP, fetchVaultStatus, importVaultItems, installVaultExternalAgent, revealVaultItem, updateVaultConfig, updateVaultItem } from '../../lib/apiVault';
+import { createVaultItemWithDedup, deleteVaultItem, exportVaultItems, fetchVaultItemsWithMeta, fetchVaultOTP, importVaultItems, revealVaultItem, updateVaultItem } from '../../lib/apiVault';
 import { translate } from '../../lib/i18n';
 import { canSelectForManualMerge, formatVaultFieldLabel, formatVaultMatchReason, parseVaultDuplicateError } from '../../lib/vaultDedup';
 import { buildVaultSearchIndex, filterVaultSearchEntries, type VaultFilterKind } from '../../lib/vaultSearch';
@@ -37,9 +35,9 @@ export interface VaultTabProps {
   lang: ResolvedLang;
   onToast: (msg: string) => void;
   onConfirm: (opts: ConfirmOptions) => void;
+  onOpenDevicesMaintenance?: () => void;
 }
 
-type VaultSubTab = 'credentials' | 'bridge';
 type FilterKind = VaultFilterKind;
 type FormCategory = 'website_login' | 'passkey' | 'ssh_key' | 'os_password' | 'api_env' | 'personal_info';
 
@@ -79,15 +77,6 @@ function draftsToCustomFields(drafts: CustomFieldDraft[]): Record<string, string
     out[k] = row.value.trim();
   }
   return out;
-}
-
-function parseVaultSubFromHash(hash: string): VaultSubTab | null {
-  const qIdx = hash.indexOf('?');
-  if (qIdx < 0) return null;
-  const params = new URLSearchParams(hash.slice(qIdx + 1));
-  const raw = (params.get('sub') || '').trim().toLowerCase();
-  if (raw === 'credentials' || raw === 'bridge') return raw;
-  return null;
 }
 
 function parseEnvLines(text: string): Record<string, string> {
@@ -152,16 +141,10 @@ export const VaultTab: React.FC<VaultTabProps> = ({
   lang,
   onToast,
   onConfirm,
+  onOpenDevicesMaintenance,
 }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
 
-  const [subTab, setSubTab] = useState<VaultSubTab>(() => {
-    if (typeof window !== 'undefined') {
-      return parseVaultSubFromHash(window.location.hash) || 'credentials';
-    }
-    return 'credentials';
-  });
-  const [status, setStatus] = useState<VaultStatus | null>(null);
   const [items, setItems] = useState<VaultItemSummary[]>([]);
   const [protectedItemIds, setProtectedItemIds] = useState<Record<string, string>>({});
   const [boundRefCounts, setBoundRefCounts] = useState<Record<string, number>>({});
@@ -179,8 +162,6 @@ export const VaultTab: React.FC<VaultTabProps> = ({
   const [advancingOtpId, setAdvancingOtpId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
-  const [agentInstallInfo, setAgentInstallInfo] = useState<VaultInstallAgentResult | null>(null);
-  const [installingAgent, setInstallingAgent] = useState(false);
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<VaultItemSummary | null>(null);
@@ -232,23 +213,11 @@ export const VaultTab: React.FC<VaultTabProps> = ({
   const [exportBusy, setExportBusy] = useState(false);
   const [exportErr, setExportErr] = useState('');
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const syncFromHash = () => {
-      const parsed = parseVaultSubFromHash(window.location.hash);
-      if (parsed) setSubTab(parsed);
-    };
-    syncFromHash();
-    window.addEventListener('hashchange', syncFromHash);
-    return () => window.removeEventListener('hashchange', syncFromHash);
-  }, []);
-
   const reloadVault = useCallback(
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const [st, listRes] = await Promise.all([fetchVaultStatus(), fetchVaultItemsWithMeta()]);
-        setStatus(st);
+        const listRes = await fetchVaultItemsWithMeta();
         setItems(listRes.items);
         setProtectedItemIds(listRes.protectedItemIds);
         setBoundRefCounts(listRes.boundRefCounts);
@@ -700,30 +669,6 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     [t]
   );
 
-  const handleToggleConfig = async (patch: { externalAgentEnabled?: boolean; sshAgentSockEnabled?: boolean }) => {
-    try {
-      const next = await updateVaultConfig(patch);
-      setStatus(next);
-    } catch (e) {
-      onToast(formatVaultApiError(e));
-    }
-  };
-
-  const handleInstallAgent = async () => {
-    if (installingAgent) return;
-    setInstallingAgent(true);
-    try {
-      const res = await installVaultExternalAgent();
-      setAgentInstallInfo(res);
-      onToast(t('vaultInstallAgentDone'));
-      await reloadVault(true);
-    } catch (e) {
-      if (e instanceof Error) onToast(e.message);
-    } finally {
-      setInstallingAgent(false);
-    }
-  };
-
   const handleImportFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -813,36 +758,11 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     return { label: t('vaultImportStatusNew'), cls: 'ok' };
   };
 
-  const externalEnabled = status?.externalAgentEnabled !== false;
-  const sshSockEnabled = Boolean(status?.sshAgentSockEnabled);
-
   return (
     <div id="sTabVault" className="tab-pane tab-anim">
-      <div className="set-sub-bar" role="tablist" aria-label={t('tabVault')}>
-        <button
-          type="button"
-          id="sVaultSubCredentials"
-          role="tab"
-          aria-selected={subTab === 'credentials'}
-          className={`set-sub-btn${subTab === 'credentials' ? ' on' : ''}`}
-          onClick={() => setSubTab('credentials')}
-        >
-          {t('vaultSubCredentials')}
-        </button>
-        <button
-          type="button"
-          id="sVaultSubBridge"
-          role="tab"
-          aria-selected={subTab === 'bridge'}
-          className={`set-sub-btn${subTab === 'bridge' ? ' on' : ''}`}
-          onClick={() => setSubTab('bridge')}
-        >
-          {t('vaultSubBridge')}
-        </button>
-      </div>
+      <p className="set-scope-hint">{t('scopeHintGlobal')}</p>
 
-      <div className="set-sub-pane" hidden={subTab !== 'credentials'}>
-        <div className="set-group">
+      <div className="set-group">
           <section className="set-card">
             <div className="set-card-hd">
               <div>
@@ -1302,83 +1222,15 @@ export const VaultTab: React.FC<VaultTabProps> = ({
             )}
           </section>
           <div className="set-group-ft">{t('vaultDesc')}</div>
-        </div>
-      </div>
-
-      <div className="set-sub-pane" hidden={subTab !== 'bridge'}>
-        <div className="set-group">
-          <div className="set-group-hd">
-            <h2>{t('vaultExternalTitle')}</h2>
-          </div>
-          <section className="set-card set-card-rows">
-            <div className="set-row">
-              <div className="set-row-main">
-                <div className="set-row-lbl">{t('vaultExternalToggle')}</div>
-                <div className="set-row-sub">{t('vaultExternalToggleDesc')}</div>
-              </div>
-              <div className="set-row-ctrl">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={externalEnabled}
-                  aria-label={t('vaultExternalToggle')}
-                  className={`sw${externalEnabled ? ' on' : ''}`}
-                  onClick={() => void handleToggleConfig({ externalAgentEnabled: !externalEnabled })}
-                />
-              </div>
-            </div>
-
-            <div className="set-row">
-              <div className="set-row-main">
-                <div className="set-row-lbl">{t('vaultSshAgentToggle')}</div>
-                <div className="set-row-sub">
-                  {status?.sshAgentSockPath && sshSockEnabled
-                    ? `SSH_AUTH_SOCK=${status.sshAgentSockPath}`
-                    : t('vaultSshAgentDesc')}
-                </div>
-              </div>
-              <div className="set-row-ctrl">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={sshSockEnabled}
-                  aria-label={t('vaultSshAgentToggle')}
-                  className={`sw${sshSockEnabled ? ' on' : ''}`}
-                  onClick={() => void handleToggleConfig({ sshAgentSockEnabled: !sshSockEnabled })}
-                />
-              </div>
-            </div>
-
-            <div className="set-row-block">
-              <button
-                type="button"
-                className="mp go self-start"
-                disabled={installingAgent}
-                onClick={() => void handleInstallAgent()}
-              >
-                {t('vaultInstallAgentBtn')}
+          <div className="set-group-ft set-moved-ft">
+            <span>{t('vaultBridgeMovedHint')}</span>
+            {onOpenDevicesMaintenance && (
+              <button type="button" className="link-btn" onClick={onOpenDevicesMaintenance}>
+                {t('memOpenDevicesBtn')}
               </button>
-            </div>
-
-            {agentInstallInfo ? (
-              <div className="set-row-block">
-                <div className="vlt-secret-line">
-                  <span className="vlt-secret-k">{t('vaultMcpSnippetLabel')}</span>
-                  <button
-                    type="button"
-                    className={`mem-act vlt-copy-btn${copiedKey === 'mcp' ? ' copied' : ''}`}
-                    onClick={() => void copyText(agentInstallInfo.mcpConfigJson, 'mcp')}
-                  >
-                    {t('copy')}
-                  </button>
-                </div>
-                <pre className="vlt-pre">{agentInstallInfo.mcpConfigJson}</pre>
-              </div>
-            ) : null}
-          </section>
-          <div className="set-group-ft">{t('vaultExternalDesc')}</div>
+            )}
+          </div>
         </div>
-      </div>
 
       {editorOpen && typeof document !== 'undefined'
         ? createPortal(

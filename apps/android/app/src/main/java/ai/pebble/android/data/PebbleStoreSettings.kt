@@ -265,8 +265,130 @@ internal fun isSemVerNewerImpl(candidate: String, current: String): Boolean {
     }
     return ap < aEnd && bp >= bEnd
 }
-internal suspend fun PebbleStore.refreshUpdateStatusImpl() { if (baseURL.isEmpty() || !supports("update.check")) return; try { updateStatus = api.call<UpdateStatus>("/api/update") } catch (err: HubException) { if (err.isUnsupportedCapability) markUnsupported("update.check") } catch (_: Throwable) {} }; internal suspend fun PebbleStore.checkForUpdatesImpl() { if (baseURL.isEmpty()) return; updateChecking = true; try { updateStatus = api.call<UpdateStatus>("/api/update/check", method = "POST", body = emptyMap<String, Any?>()) } catch (err: HubException) { if (err.isUnsupportedCapability) markUnsupported("update.check") } catch (_: Throwable) {} finally { updateChecking = false } }; internal suspend fun PebbleStore.saveUpdateConfigImpl(autoCheck: Boolean? = null, autoApply: Boolean? = null, autoFollowPeers: Boolean? = null, interval: String? = null, channel: String? = null) { if (baseURL.isEmpty()) return; val body = mutableMapOf<String, Any?>(); if (autoCheck != null) body["autoCheck"] = autoCheck; if (autoApply != null) body["autoApply"] = autoApply; if (autoFollowPeers != null) body["autoFollowPeers"] = autoFollowPeers; if (interval != null) body["interval"] = interval; if (channel != null) body["channel"] = channel; if (body.isEmpty()) return; try { updateStatus = api.call<UpdateStatus>("/api/update/config", method = "PATCH", body = body) } catch (err: HubException) { if (err.isUnsupportedCapability) markUnsupported("update.check") } catch (_: Throwable) {} }
-internal suspend fun PebbleStore.applyUpdateImpl(fromPeer: String? = null) { if (baseURL.isEmpty()) return; val body = mutableMapOf<String, Any?>(); if (!fromPeer.isNullOrBlank()) body["fromPeer"] = fromPeer; try { updateStatus = api.call<UpdateStatus>("/api/update/apply", method = "POST", body = body) } catch (err: HubException) { if (err.code != "self_update_unsupported" && err.isUnsupportedCapability) { markUnsupported("update.apply"); return }; val cur = updateStatus; if (cur != null) { updateStatus = cur.copy(state = "error", error = err.message, errorCode = err.code.ifBlank { "apply_failed" }) } } catch (_: Throwable) {} }; internal suspend fun PebbleStore.cancelUpdateImpl() { if (baseURL.isEmpty()) return; try { updateStatus = api.call<UpdateStatus>("/api/update/cancel", method = "POST", body = emptyMap<String, Any?>()) } catch (_: Throwable) {} }
+internal fun appendPeerIdParam(path: String, peerId: String?): String {
+    val clean = peerId?.trim().orEmpty()
+    if (clean.isEmpty()) return path
+    val sep = if ('?' in path) '&' else '?'
+    return "$path${sep}peerId=${encodeURIComponent(clean)}"
+}
+
+internal suspend fun PebbleStore.loadHostSettingsImpl(peerId: String? = null): HostSettingsResponse =
+    api.call(appendPeerIdParam("/api/host/settings", peerId))
+
+internal suspend fun PebbleStore.patchHostSettingsImpl(peerId: String? = null, patch: HostSettingsPatch): HostSettingsResponse {
+    val res = api.call<HostSettingsResponse>(
+        path = appendPeerIdParam("/api/host/settings", peerId),
+        method = "PATCH",
+        body = patch.toBodyMap(),
+    )
+    if (peerId.isNullOrBlank() || peerId == effectiveSelfHostId) {
+        runCatching { loadSettings() }
+    }
+    runCatching { fetchClusterStatus() }
+    return res
+}
+
+internal suspend fun PebbleStore.fetchUpdateStatusImpl(peerId: String? = null): UpdateStatus {
+    val res = api.call<UpdateStatus>(appendPeerIdParam("/api/update", peerId))
+    if (peerId.isNullOrBlank() || peerId == effectiveSelfHostId) {
+        updateStatus = res
+    }
+    return res
+}
+
+internal suspend fun PebbleStore.refreshUpdateStatusImpl(peerId: String? = null) {
+    if (baseURL.isEmpty() || !supports("update.check")) return
+    try {
+        fetchUpdateStatusImpl(peerId)
+    } catch (err: HubException) {
+        if (peerId.isNullOrBlank() && err.isUnsupportedCapability) markUnsupported("update.check")
+    } catch (_: Throwable) {}
+}
+
+internal suspend fun PebbleStore.checkForUpdatesImpl(peerId: String? = null): UpdateStatus? {
+    if (baseURL.isEmpty()) return null
+    val isSelf = peerId.isNullOrBlank() || peerId == effectiveSelfHostId
+    if (isSelf) updateChecking = true
+    return try {
+        val res = api.call<UpdateStatus>(appendPeerIdParam("/api/update/check", peerId), method = "POST", body = emptyMap<String, Any?>())
+        if (isSelf) updateStatus = res
+        res
+    } catch (err: HubException) {
+        if (isSelf && err.isUnsupportedCapability) markUnsupported("update.check")
+        null
+    } catch (_: Throwable) {
+        null
+    } finally {
+        if (isSelf) updateChecking = false
+    }
+}
+
+internal suspend fun PebbleStore.saveUpdateConfigImpl(
+    autoCheck: Boolean? = null,
+    autoApply: Boolean? = null,
+    autoFollowPeers: Boolean? = null,
+    interval: String? = null,
+    channel: String? = null,
+    proxy: String? = null,
+    peerId: String? = null,
+): UpdateStatus? {
+    if (baseURL.isEmpty()) return null
+    val body = mutableMapOf<String, Any?>()
+    if (autoCheck != null) body["autoCheck"] = autoCheck
+    if (autoApply != null) body["autoApply"] = autoApply
+    if (autoFollowPeers != null) body["autoFollowPeers"] = autoFollowPeers
+    if (interval != null) body["interval"] = interval
+    if (channel != null) body["channel"] = channel
+    if (proxy != null) body["proxy"] = proxy
+    if (body.isEmpty()) return null
+    val isSelf = peerId.isNullOrBlank() || peerId == effectiveSelfHostId
+    return try {
+        val res = api.call<UpdateStatus>(appendPeerIdParam("/api/update/config", peerId), method = "PATCH", body = body)
+        if (isSelf) updateStatus = res
+        res
+    } catch (err: HubException) {
+        if (isSelf && err.isUnsupportedCapability) markUnsupported("update.check")
+        null
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+internal suspend fun PebbleStore.applyUpdateImpl(fromPeer: String? = null, peerId: String? = null): UpdateStatus? {
+    if (baseURL.isEmpty()) return null
+    val body = mutableMapOf<String, Any?>()
+    if (!fromPeer.isNullOrBlank()) body["fromPeer"] = fromPeer
+    val isSelf = peerId.isNullOrBlank() || peerId == effectiveSelfHostId
+    return try {
+        val res = api.call<UpdateStatus>(appendPeerIdParam("/api/update/apply", peerId), method = "POST", body = body)
+        if (isSelf) updateStatus = res
+        res
+    } catch (err: HubException) {
+        if (isSelf && err.code != "self_update_unsupported" && err.isUnsupportedCapability) {
+            markUnsupported("update.apply")
+            return null
+        }
+        val cur = if (isSelf) updateStatus else null
+        val errSt = cur?.copy(state = "error", error = err.message, errorCode = err.code.ifBlank { "apply_failed" })
+            ?: UpdateStatus(state = "error", error = err.message, errorCode = err.code.ifBlank { "apply_failed" })
+        if (isSelf) updateStatus = errSt
+        errSt
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+internal suspend fun PebbleStore.cancelUpdateImpl(peerId: String? = null): UpdateStatus? {
+    if (baseURL.isEmpty()) return null
+    val isSelf = peerId.isNullOrBlank() || peerId == effectiveSelfHostId
+    return try {
+        val res = api.call<UpdateStatus>(appendPeerIdParam("/api/update/cancel", peerId), method = "POST", body = emptyMap<String, Any?>())
+        if (isSelf) updateStatus = res
+        res
+    } catch (_: Throwable) {
+        null
+    }
+}
 
 sealed class ClientApkUpdateState {
     data object Idle : ClientApkUpdateState()
@@ -417,16 +539,15 @@ internal val UI_MODE_ALL_CATEGORIES = listOf(
 
 internal val PebbleStore.resolvedUIModeImpl: ResolvedUIMode
     get() {
+        val u = settings?.uiMode
         val srv = settings?.resolvedUiMode
-        if (srv != null && srv.chatFlags.isNotEmpty()) return srv
+        if (u == null && srv != null && srv.chatFlags.isNotEmpty()) return srv
         val cats = LinkedHashMap<String, Boolean>(UI_MODE_ALL_CATEGORIES.size)
         UI_MODE_ALL_CATEGORIES.forEach { cats[it] = false }
         var mode = "focus"
         var chatDetail = "compact"
         val chatFlags = LinkedHashMap<String, Boolean>(ResolvedUIMode.presetChatFlags(chatDetail))
         var legacy = false
-        var overridden = false
-        val u = settings?.uiMode
         val validDetail: (String?) -> Boolean = { it == "minimal" || it == "compact" || it == "standard" || it == "detailed" }
         if (u != null && (u.mode == "focus" || u.mode == "developer")) {
             mode = u.mode
@@ -457,40 +578,6 @@ internal val PebbleStore.resolvedUIModeImpl: ResolvedUIMode
             }
             u.chatFlags?.forEach { (k, v) -> if (k in chatFlags) chatFlags[k] = v }
         }
-        val hostId = effectiveSelfHostId.trim()
-        if (u != null && hostId.isNotEmpty()) {
-            val ov = u.nodeOverrides?.get(hostId)
-            if (ov != null) {
-                overridden = true
-                if (ov.mode == "focus" || ov.mode == "developer") {
-                    mode = ov.mode
-                    val baseVal = mode == "developer"
-                    UI_MODE_ALL_CATEGORIES.forEach { cats[it] = baseVal }
-                    if (!validDetail(ov.chatDetail)) {
-                        chatDetail = if (mode == "developer") "detailed" else "compact"
-                        chatFlags.clear()
-                        chatFlags.putAll(ResolvedUIMode.presetChatFlags(chatDetail))
-                    }
-                }
-                ov.categories?.forEach { (k, v) ->
-                    if (k in cats) cats[k] = v
-                }
-                if (validDetail(ov.chatDetail)) {
-                    chatDetail = ov.chatDetail!!
-                    chatFlags.clear()
-                    chatFlags.putAll(ResolvedUIMode.presetChatFlags(chatDetail))
-                } else if (ov.chatFlags.isNullOrEmpty()) {
-                    ov.categories?.get("usageCost")?.let { v ->
-                        chatFlags["usageMetrics"] = v
-                        chatFlags["contextCache"] = v
-                    }
-                    ov.categories?.get("chat")?.let { v ->
-                        chatFlags["devChips"] = v
-                    }
-                }
-                ov.chatFlags?.forEach { (k, v) -> if (k in chatFlags) chatFlags[k] = v }
-            }
-        }
         cats["usageCost"] = (chatFlags["usageMetrics"] == true) || (chatFlags["contextCache"] == true)
         cats["chat"] = chatFlags["devChips"] == true
         val preset = ResolvedUIMode.presetChatFlags(chatDetail)
@@ -503,26 +590,23 @@ internal val PebbleStore.resolvedUIModeImpl: ResolvedUIMode
             chatFlags = chatFlags,
             chatCustom = chatCustom,
             categories = cats,
-            isOverridden = overridden,
+            isOverridden = false,
             legacyAutoDetected = legacy,
         )
     }
 
 internal val PebbleStore.visibleSettingsTabsImpl: Set<String>
     get() = setOf(
-        "general",
+        "local",
         "voice",
-        "system",
+        "chat",
         "models",
-        "quota",
-        "context",
         "memory",
         "bots",
         "projects",
         "routines",
         "vault",
-        "remote",
-        "desktop",
+        "devices",
     )
 
 internal suspend fun PebbleStore.saveUIModeImpl(next: UIModeConfig): SettingsData {

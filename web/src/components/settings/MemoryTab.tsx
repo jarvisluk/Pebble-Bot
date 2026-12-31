@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ConfirmOptions,
-  LocalEmbedStatusEvent,
   MemoryResponse,
   MemoryStatus,
   MemoryStatusFilter,
@@ -17,25 +16,32 @@ import { MemoryImportWizard } from '../memory/MemoryImportWizard';
 import { MemoryIndexEditor } from '../memory/MemoryIndexEditor';
 import { MemoryItemRow } from '../memory/MemoryItemRow';
 import { MemorySettingsCard } from '../memory/MemorySettingsCard';
+import { CacheWindowsCard, type CacheProbeEvent } from './CacheWindowsCard';
+import { ContextReceiptsCard } from './ContextReceiptsCard';
+import { ContextTab } from './ContextTab';
 
-export type MemorySubTab = 'items' | 'profile' | 'engine';
+export type MemorySubTab = 'items' | 'profile' | 'policy' | 'context' | 'diagnostics';
 
 interface MemoryTabProps {
   active: boolean;
   subTab?: MemorySubTab;
   onSubTabChange?: (sub: MemorySubTab) => void;
+  showDeveloperSettings: boolean;
   settings: SettingsData | null;
   models: Record<string, string[]>;
   modelNames?: Record<string, Record<string, string>>;
-  localEmbedEvent: LocalEmbedStatusEvent | null;
+  cacheProbeEvent: CacheProbeEvent | null;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
   onConfirm: (opts: ConfirmOptions) => void;
   onSettingsUpdated: (s: SettingsData) => void;
-  onReloadSettings: (fresh?: boolean) => Promise<SettingsData>;
   onLoadModels: (harness: string, force?: boolean) => Promise<string[]>;
+  onPreloadAllModels: (list: SettingsData['harnesses'] | undefined, force?: boolean) => void;
   onOpenModelsSettings?: () => void;
+  onOpenDevicesMaintenance?: () => void;
   onDirtyChange: (dirty: boolean) => void;
+  onContextDirtyChange?: (dirty: boolean) => void;
+  onContextSavingChange?: (saving: boolean) => void;
   saveRef: React.MutableRefObject<(() => Promise<boolean>) | null>;
   resetRef: React.MutableRefObject<(() => void) | null>;
 }
@@ -52,18 +58,22 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
   active,
   subTab: controlledSubTab,
   onSubTabChange,
+  showDeveloperSettings,
   settings,
   models,
   modelNames = {},
-  localEmbedEvent,
+  cacheProbeEvent,
   lang,
   onToast,
   onConfirm,
   onSettingsUpdated,
-  onReloadSettings,
   onLoadModels,
+  onPreloadAllModels,
   onOpenModelsSettings,
+  onOpenDevicesMaintenance,
   onDirtyChange,
+  onContextDirtyChange,
+  onContextSavingChange,
   saveRef,
   resetRef,
 }) => {
@@ -74,8 +84,11 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
   const [userMdSaving, setUserMdSaving] = useState(false);
   const [userMdErr, setUserMdErr] = useState('');
   const [memConfigDirty, setMemConfigDirty] = useState(false);
+  const [ctxDirty, setCtxDirty] = useState(false);
   const memConfigSaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const memConfigResetRef = useRef<(() => void) | null>(null);
+  const ctxSaveRef = useRef<(() => Promise<boolean>) | null>(null);
+  const ctxResetRef = useRef<(() => void) | null>(null);
   const [memData, setMemData] = useState<MemoryResponse | null>(null);
   const [memStatusData, setMemStatusData] = useState<MemoryStatus | null>(null);
   const [memLoading, setMemLoading] = useState(false);
@@ -90,7 +103,8 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
   const [memImportOpen, setMemImportOpen] = useState(false);
   const [memErr, setMemErr] = useState('');
   const [localSubTab, setLocalSubTab] = useState<MemorySubTab>('items');
-  const memSubTab = controlledSubTab ?? localSubTab;
+  const rawSubTab = controlledSubTab ?? localSubTab;
+  const memSubTab: MemorySubTab = !showDeveloperSettings && rawSubTab === 'diagnostics' ? 'context' : rawSubTab;
   const setMemSubTab = (next: MemorySubTab) => {
     setLocalSubTab(next);
     onSubTabChange?.(next);
@@ -102,7 +116,7 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
   const userMdRecMax = settings?.sharedUserMdStats?.recommendedMax || 4000;
   const userMdChars = Array.from(sharedUserMd.trim()).length;
   const userMdOverLimit = userMdChars > userMdRecMax;
-  const anyDirty = userMdDirty || memConfigDirty;
+  const anyDirty = userMdDirty || memConfigDirty || ctxDirty;
 
   useEffect(() => {
     if (!userMdTouched) setSharedUserMd(baseUserMd);
@@ -112,7 +126,14 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
     onDirtyChange(anyDirty);
   }, [anyDirty, onDirtyChange]);
 
-  useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
+  useEffect(() => {
+    onContextDirtyChange?.(ctxDirty);
+  }, [ctxDirty, onContextDirtyChange]);
+
+  useEffect(() => () => {
+    onDirtyChange(false);
+    onContextDirtyChange?.(false);
+  }, [onDirtyChange, onContextDirtyChange]);
 
   const resetUserMd = useCallback(() => {
     setUserMdTouched(false);
@@ -127,7 +148,7 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
       const next = await api<SettingsData>('/api/settings', { method: 'PUT', body: { sharedUserMd } });
       onSettingsUpdated(next);
       setUserMdTouched(false);
-      onToast(translate(lang, 'saved'));
+      onToast(translate(lang, 'settingsSavedToast'));
       return true;
     } catch (e) {
       if (e instanceof Error && e.message !== 'unauthorized') {
@@ -148,12 +169,16 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
     if (ok && memConfigDirty && memConfigSaveRef.current) {
       ok = await memConfigSaveRef.current();
     }
+    if (ok && ctxDirty && ctxSaveRef.current) {
+      ok = await ctxSaveRef.current();
+    }
     return ok;
-  }, [userMdDirty, memConfigDirty, saveUserMd]);
+  }, [userMdDirty, memConfigDirty, ctxDirty, saveUserMd]);
 
   const resetAll = useCallback(() => {
     resetUserMd();
     memConfigResetRef.current?.();
+    ctxResetRef.current?.();
   }, [resetUserMd]);
 
   useEffect(() => {
@@ -237,7 +262,9 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
 
   return (
     <div id="sTabMemory" className="tab-pane tab-anim">
-      <div className="set-sub-bar" role="tablist" aria-label={t('tabMemory')}>
+      <p className="set-scope-hint">{t('scopeHintGlobal')}</p>
+
+      <div className="set-sub-bar" role="tablist" aria-label={t('tabMemoryCtx')}>
         <button
           type="button"
           id="sMemSubItems"
@@ -246,7 +273,7 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
           className={`set-sub-btn${memSubTab === 'items' ? ' on' : ''}`}
           onClick={() => setMemSubTab('items')}
         >
-          <span>{t('memSubItems')}</span>
+          <span>{t('memorySubItems')}</span>
           {candidateCount > 0 && <span className="mem-badge-n">{candidateCount}</span>}
         </button>
         <button
@@ -257,18 +284,40 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
           className={`set-sub-btn${memSubTab === 'profile' ? ' on' : ''}`}
           onClick={() => setMemSubTab('profile')}
         >
-          {t('memSubProfile')}
+          {t('memorySubProfile')}
         </button>
         <button
           type="button"
-          id="sMemSubEngine"
+          id="sMemSubPolicy"
           role="tab"
-          aria-selected={memSubTab === 'engine'}
-          className={`set-sub-btn${memSubTab === 'engine' ? ' on' : ''}`}
-          onClick={() => setMemSubTab('engine')}
+          aria-selected={memSubTab === 'policy'}
+          className={`set-sub-btn${memSubTab === 'policy' ? ' on' : ''}`}
+          onClick={() => setMemSubTab('policy')}
         >
-          {t('memSubEngine')}
+          {t('memorySubPolicy')}
         </button>
+        <button
+          type="button"
+          id="sMemSubContext"
+          role="tab"
+          aria-selected={memSubTab === 'context'}
+          className={`set-sub-btn${memSubTab === 'context' ? ' on' : ''}`}
+          onClick={() => setMemSubTab('context')}
+        >
+          {t('memorySubContext')}
+        </button>
+        {showDeveloperSettings && (
+          <button
+            type="button"
+            id="sMemSubDiagnostics"
+            role="tab"
+            aria-selected={memSubTab === 'diagnostics'}
+            className={`set-sub-btn${memSubTab === 'diagnostics' ? ' on' : ''}`}
+            onClick={() => setMemSubTab('diagnostics')}
+          >
+            {t('memorySubDiagnostics')}
+          </button>
+        )}
       </div>
 
       <div className="set-sub-pane" hidden={memSubTab !== 'items'}>
@@ -525,27 +574,63 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
         />
       </div>
 
-      <div className="set-sub-pane" hidden={memSubTab !== 'engine'}>
+      <div className="set-sub-pane" hidden={memSubTab !== 'policy'}>
         <MemorySettingsCard
-          active={active && memSubTab === 'engine'}
+          active={active && memSubTab === 'policy'}
           settings={settings}
-          models={models}
-          modelNames={modelNames}
           memStatus={memStatusData}
-          localEmbedEvent={localEmbedEvent}
           lang={lang}
           onToast={onToast}
-          onConfirm={onConfirm}
           onSettingsUpdated={onSettingsUpdated}
-          onReloadSettings={onReloadSettings}
-          onLoadModels={onLoadModels}
           onOpenModelsSettings={onOpenModelsSettings}
+          onOpenDevicesMaintenance={onOpenDevicesMaintenance}
           onRefreshAll={refreshAll}
           onConfigDirtyChange={setMemConfigDirty}
           saveConfigRef={memConfigSaveRef}
           resetConfigRef={memConfigResetRef}
         />
       </div>
+
+      <div className="set-sub-pane" hidden={memSubTab !== 'context'}>
+        <ContextTab
+          active={active && memSubTab === 'context'}
+          embedded
+          subTab="policy"
+          onSubTabChange={() => {}}
+          showDeveloperSettings={showDeveloperSettings}
+          settings={settings}
+          models={models}
+          modelNames={modelNames}
+          cacheProbeEvent={cacheProbeEvent}
+          lang={lang}
+          onToast={onToast}
+          onConfirm={onConfirm}
+          onSettingsUpdated={onSettingsUpdated}
+          onLoadModels={onLoadModels}
+          onPreloadAllModels={onPreloadAllModels}
+          onDirtyChange={setCtxDirty}
+          onSavingChange={(s) => onContextSavingChange?.(s)}
+          saveRef={ctxSaveRef}
+          resetRef={ctxResetRef}
+        />
+      </div>
+
+      {showDeveloperSettings && (
+        <div className="set-sub-pane" hidden={memSubTab !== 'diagnostics'}>
+          <CacheWindowsCard
+            active={active && memSubTab === 'diagnostics'}
+            settings={settings}
+            models={models}
+            modelNames={modelNames}
+            lang={lang}
+            cacheProbeEvent={cacheProbeEvent}
+            onToast={onToast}
+            onConfirm={onConfirm}
+            onLoadModels={onLoadModels}
+          />
+          <ContextReceiptsCard active={active && memSubTab === 'diagnostics'} lang={lang} onToast={onToast} />
+        </div>
+      )}
     </div>
   );
 };

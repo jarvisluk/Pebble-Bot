@@ -29,26 +29,49 @@ extension HubStore {
         }
         #endif
     }
-    func refreshTailcat() async throws {
-        tailcat = try await callAPI("/api/tailcat")
+    private func peerQuerySuffix(_ peerId: String?, leadingAmp: Bool = false) -> String {
+        guard let trimmed = peerId?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return "" }
+        return "\(leadingAmp ? "&" : "?")peerId=\(enc(trimmed))"
     }
-    func revealTailcatToken() async throws -> String {
-        let d: TailcatStatus = try await callAPI("/api/tailcat?reveal=1"); return d.apiToken ?? ""
+    func fetchTailcat(peerId: String? = nil) async throws -> TailcatStatus {
+        let q = peerQuerySuffix(peerId)
+        let res: TailcatStatus = try await callAPI("/api/tailcat\(q)")
+        if q.isEmpty { tailcat = res }
+        return res
     }
-    func setTailcat(_ body: [String: Any]) async throws -> TailcatStatus {
-        let res: TailcatStatus = try await callAPI("/api/tailcat", method: "POST", body: body); tailcat = res; applyRotatedAPIToken(res.apiToken); return res
+    func refreshTailcat(peerId: String? = nil) async throws {
+        _ = try await fetchTailcat(peerId: peerId)
     }
-    func fetchTailcatQR() async throws -> Data {
-        try await rawAPI("/api/tailcat/qr.png")
+    func revealTailcatToken(peerId: String? = nil) async throws -> String {
+        let q = peerQuerySuffix(peerId, leadingAmp: true)
+        let d: TailcatStatus = try await callAPI("/api/tailcat?reveal=1\(q)"); return d.apiToken ?? ""
     }
-    func refreshHostTailscale() async throws {
-        hostTailscale = try await callAPI("/api/tailscale")
+    func setTailcat(_ body: [String: Any], peerId: String? = nil) async throws -> TailcatStatus {
+        let q = peerQuerySuffix(peerId)
+        let res: TailcatStatus = try await callAPI("/api/tailcat\(q)", method: "POST", body: body)
+        if q.isEmpty { tailcat = res; applyRotatedAPIToken(res.apiToken) }
+        return res
     }
-    func setHostTailscale(_ body: [String: Any]) async throws -> HostTailscaleStatus {
-        let res: HostTailscaleStatus = try await callAPI("/api/tailscale", method: "POST", body: body); hostTailscale = res; applyRotatedAPIToken(res.apiToken); return res
+    func fetchTailcatQR(peerId: String? = nil) async throws -> Data {
+        try await rawAPI("/api/tailcat/qr.png\(peerQuerySuffix(peerId))")
     }
-    func fetchHostTailscaleQR() async throws -> Data {
-        try await rawAPI("/api/tailscale/qr.png")
+    func fetchHostTailscale(peerId: String? = nil) async throws -> HostTailscaleStatus {
+        let q = peerQuerySuffix(peerId)
+        let res: HostTailscaleStatus = try await callAPI("/api/tailscale\(q)")
+        if q.isEmpty { hostTailscale = res }
+        return res
+    }
+    func refreshHostTailscale(peerId: String? = nil) async throws {
+        _ = try await fetchHostTailscale(peerId: peerId)
+    }
+    func setHostTailscale(_ body: [String: Any], peerId: String? = nil) async throws -> HostTailscaleStatus {
+        let q = peerQuerySuffix(peerId)
+        let res: HostTailscaleStatus = try await callAPI("/api/tailscale\(q)", method: "POST", body: body)
+        if q.isEmpty { hostTailscale = res; applyRotatedAPIToken(res.apiToken) }
+        return res
+    }
+    func fetchHostTailscaleQR(peerId: String? = nil) async throws -> Data {
+        try await rawAPI("/api/tailscale/qr.png\(peerQuerySuffix(peerId))")
     }
     func refreshMobileTailscale(includePeers: Bool = true) async {
         let st = await Tunnel.tailscaleStatus(includePeers: includePeers); mobileTailscale = st; if st.state == "running" { tsBound = true }

@@ -23,24 +23,19 @@ import type { ViewDir, ViewState } from '../../lib/useViewTransition';
 import type { TravelTimezoneConfirmOptions } from '../TravelTimezoneBanner';
 import type { BotsSubTab } from './BotsTab';
 import type { CacheProbeEvent } from './CacheWindowsCard';
-import type { ContextSubTab } from './ContextTab';
+import type { DevicesRequestedSubTab } from './DeviceManagementTab';
 import type { MemorySubTab } from './MemoryTab';
 import type { ModelsSubTab } from './ModelsTab';
-import type { RemoteSubTab } from './NetworkTab';
-import type { QuotaSubTab } from './QuotaTab';
 
 const BotsTab = lazy(() => Promise.all([import('./BotsTab'), ensureI18nNamespaces(['bot', 'settings'])]).then(([m]) => ({ default: m.BotsTab })));
-const ContextTab = lazy(() => Promise.all([import('./ContextTab'), ensureI18nNamespaces(['context', 'settings'])]).then(([m]) => ({ default: m.ContextTab })));
-const DesktopTab = lazy(() => Promise.all([import('./DesktopTab'), ensureI18nNamespaces(['desktop', 'cluster', 'routines'])]).then(([m]) => ({ default: m.DesktopTab })));
-const GeneralTab = lazy(() => Promise.all([import('./GeneralTab'), ensureI18nNamespaces(['settings'])]).then(([m]) => ({ default: m.GeneralTab })));
-const MemoryTab = lazy(() => Promise.all([import('./MemoryTab'), ensureI18nNamespaces(['memory', 'settings'])]).then(([m]) => ({ default: m.MemoryTab })));
-const ModelsTab = lazy(() => Promise.all([import('./ModelsTab'), ensureI18nNamespaces(['settings', 'bot', 'context', 'routines', 'unbox'])]).then(([m]) => ({ default: m.ModelsTab })));
-const NetworkTab = lazy(() => Promise.all([import('./NetworkTab'), ensureI18nNamespaces(['cluster', 'desktop', 'settings', 'stage'])]).then(([m]) => ({ default: m.NetworkTab })));
+const ChatNotifTab = lazy(() => Promise.all([import('./ChatNotifTab'), ensureI18nNamespaces(['settings', 'cluster'])]).then(([m]) => ({ default: m.ChatNotifTab })));
+const DeviceManagementTab = lazy(() => Promise.all([import('./DeviceManagementTab'), ensureI18nNamespaces(['cluster', 'desktop', 'settings', 'stage', 'memory', 'vault', 'unbox', 'routines'])]).then(([m]) => ({ default: m.DeviceManagementTab })));
+const LocalPrefsTab = lazy(() => Promise.all([import('./LocalPrefsTab'), ensureI18nNamespaces(['settings', 'desktop', 'unbox'])]).then(([m]) => ({ default: m.LocalPrefsTab })));
+const MemoryTab = lazy(() => Promise.all([import('./MemoryTab'), ensureI18nNamespaces(['memory', 'context', 'settings', 'bot'])]).then(([m]) => ({ default: m.MemoryTab })));
+const ModelsTab = lazy(() => Promise.all([import('./ModelsTab'), ensureI18nNamespaces(['settings', 'bot', 'context', 'routines', 'unbox', 'cluster', 'desktop'])]).then(([m]) => ({ default: m.ModelsTab })));
 const ProjectsTab = lazy(() => Promise.all([import('./ProjectsTab'), ensureI18nNamespaces(['projects'])]).then(([m]) => ({ default: m.ProjectsTab })));
-const QuotaTab = lazy(() => Promise.all([import('./QuotaTab'), ensureI18nNamespaces(['settings', 'context'])]).then(([m]) => ({ default: m.QuotaTab })));
 const RoutinesTab = lazy(() => Promise.all([import('./RoutinesTab'), ensureI18nNamespaces(['routines', 'tasks'])]).then(([m]) => ({ default: m.RoutinesTab })));
-const SystemTab = lazy(() => Promise.all([import('./SystemTab'), ensureI18nNamespaces(['settings', 'unbox'])]).then(([m]) => ({ default: m.SystemTab })));
-const VaultTab = lazy(() => Promise.all([import('./VaultTab'), ensureI18nNamespaces(['vault'])]).then(([m]) => ({ default: m.VaultTab })));
+const VaultTab = lazy(() => Promise.all([import('./VaultTab'), ensureI18nNamespaces(['vault', 'memory'])]).then(([m]) => ({ default: m.VaultTab })));
 const VoiceTab = lazy(() => Promise.all([import('./VoiceTab'), ensureI18nNamespaces(['settings'])]).then(([m]) => ({ default: m.VoiceTab })));
 
 interface SettingsViewProps {
@@ -57,7 +52,6 @@ interface SettingsViewProps {
   settings: SettingsData | null;
   serverInfo: ServerInfo | null;
   updateStatus: UpdateStatus | null;
-  updateChecking: boolean;
   canCheckUpdate: boolean;
   canApplyUpdate: boolean;
   models: Record<string, string[]>;
@@ -77,15 +71,6 @@ interface SettingsViewProps {
   onOpenMenu: () => void;
   onThemeChange: (pref: ThemePref) => void;
   onLangChange: (pref: LangPref) => void;
-  onCheckUpdates: () => Promise<void>;
-  onApplyUpdate: () => Promise<void>;
-  onCancelUpdate: () => Promise<void>;
-  onSaveUpdateConfig: (patch: {
-    autoCheck?: boolean;
-    autoFollowPeers?: boolean;
-    interval?: string;
-    channel?: string;
-  }) => Promise<void>;
   onToast: (msg: string) => void;
   onConfirm: (opts: ConfirmOptions) => void;
   onSettingsUpdated: (s: SettingsData) => void;
@@ -111,19 +96,16 @@ interface SettingsViewProps {
 const EMPTY_MODEL_NAMES: Record<string, Record<string, string>> = {};
 
 const TAB_TITLE_KEY: Record<SettingsTab, string> = {
-  general: 'tabGeneral',
+  local: 'tabLocalPrefs',
   voice: 'tabVoice',
-  system: 'tabSystem',
-  models: 'tabModels',
-  quota: 'tabQuota',
-  context: 'tabContext',
-  memory: 'tabMemory',
+  chat: 'tabChatNotif',
+  models: 'tabModelsCap',
+  memory: 'tabMemoryCtx',
   bots: 'tabBots',
   projects: 'tabProjects',
   routines: 'tabRoutines',
   vault: 'tabVault',
-  remote: 'tabRemote',
-  desktop: 'tabDesktop',
+  devices: 'tabDeviceMgmt',
 };
 
 const SettingsViewInner: React.FC<SettingsViewProps> = ({
@@ -140,7 +122,6 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
   settings,
   serverInfo,
   updateStatus,
-  updateChecking,
   canCheckUpdate,
   canApplyUpdate,
   models,
@@ -160,10 +141,6 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
   onOpenMenu,
   onThemeChange,
   onLangChange,
-  onCheckUpdates,
-  onApplyUpdate,
-  onCancelUpdate,
-  onSaveUpdateConfig,
   onToast,
   onConfirm,
   onSettingsUpdated,
@@ -187,67 +164,51 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [modelsDirty, setModelsDirty] = useState(false);
-  const [voiceDirty, setVoiceDirty] = useState(false);
-  const [contextDirty, setContextDirty] = useState(false);
   const [memoryDirty, setMemoryDirty] = useState(false);
+  const [memoryContextDirty, setMemoryContextDirty] = useState(false);
   const [, setModelsSaving] = useState(false);
-  const [contextSaving, setContextSaving] = useState(false);
+  const [memoryContextSaving, setMemoryContextSaving] = useState(false);
 
   const [modelsSubTab, setModelsSubTab] = useState<ModelsSubTab>('routing');
-  const [harnessScope, setHarnessScope] = useState<string>('all');
-  const [quotaSubTab, setQuotaSubTab] = useState<QuotaSubTab>('buckets');
-  const [contextSubTab, setContextSubTab] = useState<ContextSubTab>('policy');
   const [memorySubTab, setMemorySubTab] = useState<MemorySubTab>('items');
   const [botsSubTab, setBotsSubTab] = useState<BotsSubTab>('active');
-  const [remoteSubTab, setRemoteSubTab] = useState<RemoteSubTab>('mesh');
+  const [devicesReqSub, setDevicesReqSub] = useState<{ seq: number; sub: DevicesRequestedSubTab; hostId?: string } | null>(null);
+  const devReqSeqRef = useRef(0);
+
+  const triggerDevicesSub = useCallback((sub: DevicesRequestedSubTab, hostId?: string) => {
+    devReqSeqRef.current += 1;
+    setDevicesReqSub({ seq: devReqSeqRef.current, sub, hostId });
+  }, []);
 
   useEffect(() => {
     if (!requestedSubTab) return;
     const s = requestedSubTab.sub;
     switch (requestedSubTab.tab) {
       case 'models':
-        if (s === 'routing' || s === 'engines') setModelsSubTab(s);
-        break;
-      case 'quota':
-        if (s === 'buckets' || s === 'stats') setQuotaSubTab(s);
-        break;
-      case 'context':
-        if (s === 'policy') setContextSubTab('policy');
-        else if (s === 'diagnostics' || s === 'probe') setContextSubTab('diagnostics');
+        if (s === 'routing' || s === 'mcp' || s === 'usage') setModelsSubTab(s);
         break;
       case 'memory':
-        if (s === 'items') setMemorySubTab('items');
-        else if (s === 'profile' || s === 'content') setMemorySubTab('profile');
-        else if (s === 'engine') setMemorySubTab('engine');
+        if (s === 'items' || s === 'profile' || s === 'policy' || s === 'context' || s === 'diagnostics') {
+          setMemorySubTab(s);
+        }
         break;
       case 'bots':
         if (s === 'active' || s === 'trash') setBotsSubTab(s);
         break;
-      case 'remote':
-        if (s === 'mesh' || s === 'tunnels') setRemoteSubTab(s);
+      case 'devices':
+        if (s === 'overview' || s === 'node' || s === 'desktop' || s === 'network' || s === 'maintenance') {
+          triggerDevicesSub(s);
+        }
         break;
     }
-  }, [requestedSubTab]);
+  }, [requestedSubTab, triggerDevicesSub]);
 
   const modelsSaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const modelsResetRef = useRef<(() => void) | null>(null);
-  const voiceSaveRef = useRef<(() => Promise<boolean>) | null>(null);
-  const voiceResetRef = useRef<(() => void) | null>(null);
-  const contextSaveRef = useRef<(() => Promise<boolean>) | null>(null);
-  const contextResetRef = useRef<(() => void) | null>(null);
   const memorySaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const memoryResetRef = useRef<(() => void) | null>(null);
 
-  const activeDirty =
-    tab === 'models'
-      ? modelsDirty
-      : tab === 'voice'
-        ? voiceDirty
-        : tab === 'context'
-          ? contextDirty
-          : tab === 'memory'
-            ? memoryDirty
-            : false;
+  const activeDirty = tab === 'models' ? modelsDirty : tab === 'memory' ? memoryDirty : false;
 
   useEffect(() => {
     onDirtyChange?.(activeDirty);
@@ -255,16 +216,12 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
 
   const activeSave = useCallback(async (): Promise<boolean> => {
     if (tab === 'models' && modelsSaveRef.current) return modelsSaveRef.current();
-    if (tab === 'voice' && voiceSaveRef.current) return voiceSaveRef.current();
-    if (tab === 'context' && contextSaveRef.current) return contextSaveRef.current();
     if (tab === 'memory' && memorySaveRef.current) return memorySaveRef.current();
     return true;
   }, [tab]);
 
   const activeReset = useCallback(() => {
     modelsResetRef.current?.();
-    voiceResetRef.current?.();
-    contextResetRef.current?.();
     memoryResetRef.current?.();
   }, []);
 
@@ -292,13 +249,14 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
         const updated = await api<SettingsData>('/api/settings', { method: 'PATCH', body: { primaryBotId: botId } });
         onSettingsUpdated(updated);
         await onReloadBots();
+        onToast(translate(lang, 'settingsSavedToast'));
       } catch (e) {
         if (e instanceof Error && e.message !== 'unauthorized') {
           onToast(e.message);
         }
       }
     },
-    [onSettingsUpdated, onReloadBots, onToast],
+    [lang, onSettingsUpdated, onReloadBots, onToast],
   );
 
   const handleRunningSendModeChange = useCallback(
@@ -309,13 +267,14 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
           body: { defaultRunningSendMode: mode },
         });
         onSettingsUpdated(updated);
+        onToast(translate(lang, 'settingsSavedToast'));
       } catch (e) {
         if (e instanceof Error && e.message !== 'unauthorized') {
           onToast(e.message);
         }
       }
     },
-    [onSettingsUpdated, onToast],
+    [lang, onSettingsUpdated, onToast],
   );
 
   const handleStrictHarnessIsolationChange = useCallback(
@@ -326,13 +285,14 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
           body: { strictHarnessIsolation: enabled },
         });
         onSettingsUpdated(updated);
+        onToast(translate(lang, 'settingsSavedToast'));
       } catch (e) {
         if (e instanceof Error && e.message !== 'unauthorized') {
           onToast(e.message);
         }
       }
     },
-    [onSettingsUpdated, onToast],
+    [lang, onSettingsUpdated, onToast],
   );
 
   const handleComposerPredictionsChange = useCallback(
@@ -343,13 +303,14 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
           body: { composerPredictionsEnabled: enabled },
         });
         onSettingsUpdated(updated);
+        onToast(translate(lang, 'settingsSavedToast'));
       } catch (e) {
         if (e instanceof Error && e.message !== 'unauthorized') {
           onToast(e.message);
         }
       }
     },
-    [onSettingsUpdated, onToast],
+    [lang, onSettingsUpdated, onToast],
   );
 
   const handleSaveUIMode = useCallback(
@@ -373,30 +334,26 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
     onSelectTab?.('models');
   }, [onSelectTab]);
 
-  const handleOpenModelsEngines = useCallback(() => {
-    setModelsSubTab('engines');
-    onSelectTab?.('models');
-  }, [onSelectTab]);
+  const handleOpenDevicesNode = useCallback(() => {
+    triggerDevicesSub('node');
+    onSelectTab?.('devices');
+  }, [onSelectTab, triggerDevicesSub]);
 
-  const handleManagePeerHarnesses = useCallback(
-    (peerId: string) => {
-      setHarnessScope(peerId || 'all');
-      setModelsSubTab('engines');
-      onSelectTab?.('models');
-    },
-    [onSelectTab],
-  );
+  const handleOpenDevicesMaintenance = useCallback(() => {
+    triggerDevicesSub('maintenance');
+    onSelectTab?.('devices');
+  }, [onSelectTab, triggerDevicesSub]);
 
   const handleOpenBotsTab = useCallback(() => {
     setBotsSubTab('active');
     onSelectTab?.('bots');
   }, [onSelectTab]);
 
-  const handleOpenGeneralTab = useCallback(() => {
-    onSelectTab?.('general');
+  const handleOpenChatTab = useCallback(() => {
+    onSelectTab?.('chat');
   }, [onSelectTab]);
 
-  const titleKey = TAB_TITLE_KEY[tab] || 'tabGeneral';
+  const titleKey = TAB_TITLE_KEY[tab] || 'tabLocalPrefs';
   const activePane = !hidden;
 
   return (
@@ -425,15 +382,15 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
         </button>
         <h1 id="setTitle">{t(titleKey)}</h1>
         <div className="hd-acts">
-          {tab === 'context' && contextDirty && (
+          {tab === 'memory' && memorySubTab === 'context' && memoryContextDirty && (
             <button
               type="button"
               id="settingsSubmit"
               className="btn go set-save"
-              disabled={contextSaving}
-              onClick={() => void contextSaveRef.current?.()}
+              disabled={memoryContextSaving}
+              onClick={() => void memorySaveRef.current?.()}
             >
-              {contextSaving ? t('saving') : t('saveConfig')}
+              {memoryContextSaving ? t('saving') : t('saveConfig')}
             </button>
           )}
         </div>
@@ -442,267 +399,205 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
       <div className="scroll">
         <div id="settingsForm" className="set-body">
           <Suspense fallback={null}>
-          {tab === 'general' && (
-            <GeneralTab
-              lang={lang}
-              langPref={langPref}
-              themePref={themePref}
-              bots={bots}
-              primaryBotId={settings?.primaryBotId || ''}
-              defaultRunningSendMode={settings?.defaultRunningSendMode || 'steer'}
-              defaultTimezone={settings?.defaultTimezone || ''}
-              detectedTimezone={detectedTimezone}
-              tzSaving={tzSwitching}
-              composerPredictionsEnabled={settings?.composerPredictionsEnabled !== false}
-              uiMode={settings?.uiMode}
-              resolvedUiMode={resolvedUiMode}
-              selfHostId={serverInfo?.hostId || ''}
-              nodes={nodes}
-              onSaveUIMode={handleSaveUIMode}
-              onThemeChange={onThemeChange}
-              onLangChange={onLangChange}
-              onPrimaryBotChange={handlePrimaryBotChange}
-              onRunningSendModeChange={handleRunningSendModeChange}
-              onDefaultTimezoneChange={async (tz) => {
-                if (onSwitchDefaultTimezone) {
-                  await onSwitchDefaultTimezone(tz);
-                }
-              }}
-              onComposerPredictionsChange={handleComposerPredictionsChange}
-              onConfirm={onConfirm}
-              onToast={onToast}
-            />
-          )}
+            {tab === 'local' && (
+              <LocalPrefsTab
+                lang={lang}
+                langPref={langPref}
+                themePref={themePref}
+                showDeveloperSettings={resolvedUiMode.showDeveloperSettings}
+                settings={settings}
+                serverInfo={serverInfo}
+                onThemeChange={onThemeChange}
+                onLangChange={onLangChange}
+                onReopenUnbox={onReopenUnbox}
+                onConfirm={onConfirm}
+                onToast={onToast}
+              />
+            )}
 
-          {tab === 'voice' && (
-            <VoiceTab
-              active={activePane}
-              settings={settings}
-              models={models}
-              modelNames={modelNames}
-              lang={lang}
-              onToast={onToast}
-              onSettingsUpdated={onSettingsUpdated}
-              onLoadModels={onLoadModels}
-              onOpenModelsSettings={onSelectTab ? handleOpenModelsRouting : undefined}
-              onDirtyChange={setVoiceDirty}
-              saveRef={voiceSaveRef}
-              resetRef={voiceResetRef}
-            />
-          )}
+            {tab === 'voice' && (
+              <VoiceTab
+                lang={lang}
+                onOpenModelsSettings={onSelectTab ? handleOpenModelsRouting : undefined}
+              />
+            )}
 
-          {tab === 'system' && (
-            <SystemTab
-              lang={lang}
-              resolvedUiMode={resolvedUiMode}
-              nodes={nodes}
-              serverInfo={serverInfo}
-              updateStatus={updateStatus}
-              updateChecking={updateChecking}
-              canCheckUpdate={canCheckUpdate}
-              canApplyUpdate={canApplyUpdate}
-              onCheckUpdates={onCheckUpdates}
-              onApplyUpdate={onApplyUpdate}
-              onCancelUpdate={onCancelUpdate}
-              onSaveUpdateConfig={onSaveUpdateConfig}
-              onReopenUnbox={onReopenUnbox}
-              onToast={onToast}
-              onConfirm={onConfirm}
-              onReloadSettings={onReloadSettings}
-              onReloadBots={onReloadBots}
-            />
-          )}
+            {tab === 'chat' && (
+              <ChatNotifTab
+                lang={lang}
+                bots={bots}
+                primaryBotId={settings?.primaryBotId || ''}
+                defaultRunningSendMode={settings?.defaultRunningSendMode || 'steer'}
+                defaultTimezone={settings?.defaultTimezone || ''}
+                detectedTimezone={detectedTimezone}
+                tzSaving={tzSwitching}
+                composerPredictionsEnabled={settings?.composerPredictionsEnabled !== false}
+                uiMode={settings?.uiMode}
+                resolvedUiMode={resolvedUiMode}
+                nodes={nodes}
+                onSaveUIMode={handleSaveUIMode}
+                onPrimaryBotChange={handlePrimaryBotChange}
+                onRunningSendModeChange={handleRunningSendModeChange}
+                onDefaultTimezoneChange={async (tz) => {
+                  if (onSwitchDefaultTimezone) {
+                    await onSwitchDefaultTimezone(tz);
+                  }
+                }}
+                onComposerPredictionsChange={handleComposerPredictionsChange}
+                onConfirm={onConfirm}
+                onToast={onToast}
+              />
+            )}
 
-          {tab === 'models' && (
-            <ModelsTab
-              active={activePane}
-              subTab={modelsSubTab}
-              onSubTabChange={setModelsSubTab}
-              harnessScope={harnessScope}
-              onHarnessScopeChange={setHarnessScope}
-              showDeveloperSettings={resolvedUiMode.showDeveloperSettings}
-              strictHarnessIsolation={settings?.strictHarnessIsolation ?? true}
-              onStrictHarnessIsolationChange={handleStrictHarnessIsolationChange}
-              bots={bots}
-              settings={settings}
-              models={models}
-              modelNames={modelNames}
-              clusterRefreshSeq={clusterRefreshSeq}
-              lang={lang}
-              onToast={onToast}
-              onSettingsUpdated={onSettingsUpdated}
-              onReloadBots={onReloadBots}
-              onLoadModels={onLoadModels}
-              onResetModels={onResetModels}
-              onOpenDesktopTarget={onOpenDesktopTarget}
-              onOpenBotsTab={onSelectTab ? handleOpenBotsTab : undefined}
-              onOpenBotSettings={onOpenBotSettings}
-              onDirtyChange={setModelsDirty}
-              onSavingChange={setModelsSaving}
-              saveRef={modelsSaveRef}
-              resetRef={modelsResetRef}
-            />
-          )}
+            {tab === 'models' && (
+              <ModelsTab
+                active={activePane}
+                subTab={modelsSubTab}
+                onSubTabChange={setModelsSubTab}
+                showDeveloperSettings={resolvedUiMode.showDeveloperSettings}
+                strictHarnessIsolation={settings?.strictHarnessIsolation ?? true}
+                onStrictHarnessIsolationChange={handleStrictHarnessIsolationChange}
+                bots={bots}
+                settings={settings}
+                selfHostId={serverInfo?.hostId}
+                selfDeviceName={settings?.node?.name || settings?.onboarding?.deviceName}
+                nodes={nodes}
+                models={models}
+                modelNames={modelNames}
+                clusterRefreshSeq={clusterRefreshSeq}
+                lang={lang}
+                onToast={onToast}
+                onConfirm={onConfirm}
+                onSettingsUpdated={onSettingsUpdated}
+                onReloadBots={onReloadBots}
+                onLoadModels={onLoadModels}
+                onResetModels={onResetModels}
+                onOpenBotsTab={onSelectTab ? handleOpenBotsTab : undefined}
+                onOpenBotSettings={onOpenBotSettings}
+                onOpenDevicesNode={onSelectTab ? handleOpenDevicesNode : undefined}
+                onOpenChatNotifications={onSelectTab ? handleOpenChatTab : undefined}
+                onDirtyChange={setModelsDirty}
+                onSavingChange={setModelsSaving}
+                saveRef={modelsSaveRef}
+                resetRef={modelsResetRef}
+              />
+            )}
 
-          {tab === 'quota' && (
-            <QuotaTab
-              active={activePane}
-              subTab={quotaSubTab}
-              onSubTabChange={setQuotaSubTab}
-              selfHostId={serverInfo?.hostId}
-              selfDeviceName={settings?.node?.name || settings?.onboarding?.deviceName}
-              nodes={nodes}
-              clusterRefreshSeq={clusterRefreshSeq}
-              lang={lang}
-              onToast={onToast}
-              onOpenModels={onSelectTab ? handleOpenModelsEngines : undefined}
-              onOpenNotifications={onSelectTab ? handleOpenGeneralTab : undefined}
-            />
-          )}
+            {tab === 'memory' && (
+              <MemoryTab
+                active={activePane}
+                subTab={memorySubTab}
+                onSubTabChange={setMemorySubTab}
+                showDeveloperSettings={resolvedUiMode.showDeveloperSettings}
+                settings={settings}
+                models={models}
+                modelNames={modelNames}
+                cacheProbeEvent={cacheProbeEvent}
+                lang={lang}
+                onToast={onToast}
+                onConfirm={onConfirm}
+                onSettingsUpdated={onSettingsUpdated}
+                onLoadModels={onLoadModels}
+                onPreloadAllModels={preloadAllModels}
+                onOpenModelsSettings={onSelectTab ? handleOpenModelsRouting : undefined}
+                onOpenDevicesMaintenance={onSelectTab ? handleOpenDevicesMaintenance : undefined}
+                onDirtyChange={setMemoryDirty}
+                onContextDirtyChange={setMemoryContextDirty}
+                onContextSavingChange={setMemoryContextSaving}
+                saveRef={memorySaveRef}
+                resetRef={memoryResetRef}
+              />
+            )}
 
-          {tab === 'context' && (
-            <ContextTab
-              active={activePane}
-              subTab={contextSubTab}
-              onSubTabChange={setContextSubTab}
-              showDeveloperSettings={resolvedUiMode.showDeveloperSettings}
-              settings={settings}
-              models={models}
-              modelNames={modelNames}
-              cacheProbeEvent={cacheProbeEvent}
-              lang={lang}
-              onToast={onToast}
-              onConfirm={onConfirm}
-              onSettingsUpdated={onSettingsUpdated}
-              onLoadModels={onLoadModels}
-              onPreloadAllModels={preloadAllModels}
-              onDirtyChange={setContextDirty}
-              onSavingChange={setContextSaving}
-              saveRef={contextSaveRef}
-              resetRef={contextResetRef}
-            />
-          )}
+            {tab === 'bots' && (
+              <BotsTab
+                subTab={botsSubTab}
+                onSubTabChange={setBotsSubTab}
+                bots={bots}
+                nodes={nodes}
+                settings={settings}
+                lang={lang}
+                onOpenBotSettings={(botId) => onOpenBotSettings?.(botId)}
+                onOpenCreate={() => onOpenCreateBot?.()}
+                onConfirm={onConfirm}
+                onToast={onToast}
+                onReloadBots={onReloadBots}
+              />
+            )}
 
-          {tab === 'memory' && (
-            <MemoryTab
-              active={activePane}
-              subTab={memorySubTab}
-              onSubTabChange={setMemorySubTab}
-              settings={settings}
-              models={models}
-              modelNames={modelNames}
-              localEmbedEvent={localEmbedEvent}
-              lang={lang}
-              onToast={onToast}
-              onConfirm={onConfirm}
-              onSettingsUpdated={onSettingsUpdated}
-              onReloadSettings={onReloadSettings}
-              onLoadModels={onLoadModels}
-              onOpenModelsSettings={onSelectTab ? handleOpenModelsRouting : undefined}
-              onDirtyChange={setMemoryDirty}
-              saveRef={memorySaveRef}
-              resetRef={memoryResetRef}
-            />
-          )}
+            {tab === 'projects' && (
+              <ProjectsTab
+                active={activePane}
+                projectRefreshSeq={projectRefreshSeq}
+                selfHostId={serverInfo?.hostId}
+                selfDeviceName={settings?.node?.name || settings?.onboarding?.deviceName}
+                nodes={nodes}
+                lang={lang}
+                onToast={onToast}
+              />
+            )}
 
-          {tab === 'bots' && (
-            <BotsTab
-              subTab={botsSubTab}
-              onSubTabChange={setBotsSubTab}
-              bots={bots}
-              nodes={nodes}
-              settings={settings}
-              lang={lang}
-              onOpenBotSettings={(botId) => onOpenBotSettings?.(botId)}
-              onOpenCreate={() => onOpenCreateBot?.()}
-              onConfirm={onConfirm}
-              onToast={onToast}
-              onReloadBots={onReloadBots}
-            />
-          )}
+            {tab === 'routines' && (
+              <RoutinesTab
+                active={activePane}
+                bots={bots}
+                settings={settings}
+                models={models}
+                modelNames={modelNames}
+                routineRefreshSeq={routineRefreshSeq}
+                lang={lang}
+                detectedTimezone={detectedTimezone}
+                deviceUtcOffsetSec={deviceUtcOffsetSec}
+                dismissedTzPairs={dismissedTzPairs}
+                tzSwitching={tzSwitching}
+                onConfirmTravelTz={onSwitchDefaultTimezone}
+                onDismissTravelTz={onDismissTravelTz}
+                onToast={onToast}
+                onConfirm={onConfirm}
+                onLoadModels={onLoadModels}
+                onInspectTask={onInspectTask}
+              />
+            )}
 
-          {tab === 'projects' && (
-            <ProjectsTab
-              active={activePane}
-              projectRefreshSeq={projectRefreshSeq}
-              selfHostId={serverInfo?.hostId}
-              selfDeviceName={settings?.node?.name || settings?.onboarding?.deviceName}
-              nodes={nodes}
-              lang={lang}
-              onToast={onToast}
-            />
-          )}
+            {tab === 'vault' && (
+              <VaultTab
+                active={activePane}
+                vaultRefreshSeq={vaultRefreshSeq}
+                selfHostId={serverInfo?.hostId}
+                nodes={nodes}
+                lang={lang}
+                onToast={onToast}
+                onConfirm={onConfirm}
+                onOpenDevicesMaintenance={onSelectTab ? handleOpenDevicesMaintenance : undefined}
+              />
+            )}
 
-          {tab === 'routines' && (
-            <RoutinesTab
-              active={activePane}
-              bots={bots}
-              settings={settings}
-              models={models}
-              modelNames={modelNames}
-              routineRefreshSeq={routineRefreshSeq}
-              lang={lang}
-              detectedTimezone={detectedTimezone}
-              deviceUtcOffsetSec={deviceUtcOffsetSec}
-              dismissedTzPairs={dismissedTzPairs}
-              tzSwitching={tzSwitching}
-              onConfirmTravelTz={onSwitchDefaultTimezone}
-              onDismissTravelTz={onDismissTravelTz}
-              onToast={onToast}
-              onConfirm={onConfirm}
-              onLoadModels={onLoadModels}
-              onInspectTask={onInspectTask}
-            />
-          )}
+            {tab === 'devices' && (
+              <DeviceManagementTab
+                active={activePane}
+                requestedSubTab={devicesReqSub}
+                showDeveloperSettings={resolvedUiMode.showDeveloperSettings}
+                settings={settings}
+                serverInfo={serverInfo}
+                updateStatus={updateStatus}
+                canCheckUpdate={canCheckUpdate}
+                canApplyUpdate={canApplyUpdate}
+                localEmbedEvent={localEmbedEvent}
+                clusterRefreshSeq={clusterRefreshSeq}
+                focusPeerRequest={focusPeerRequest}
+                nodesFromEvents={nodesFromEvents}
+                lang={lang}
+                onToast={onToast}
+                onConfirm={onConfirm}
+                onSettingsUpdated={onSettingsUpdated}
+                onReloadSettings={onReloadSettings}
+                onReloadBots={onReloadBots}
+                onResetModels={onResetModels}
+                onOpenDesktopTarget={onOpenDesktopTarget}
+                onClusterJoined={onClusterJoined}
+              />
+            )}
 
-          {tab === 'vault' && (
-            <VaultTab
-              active={activePane}
-              vaultRefreshSeq={vaultRefreshSeq}
-              selfHostId={serverInfo?.hostId}
-              nodes={nodes}
-              lang={lang}
-              onToast={onToast}
-              onConfirm={onConfirm}
-            />
-          )}
-
-          {tab === 'remote' && (
-            <NetworkTab
-              active={activePane}
-              subTab={remoteSubTab}
-              onSubTabChange={setRemoteSubTab}
-              settings={settings}
-              clientSameHost={serverInfo?.clientSameHost}
-              clusterRefreshSeq={clusterRefreshSeq}
-              focusPeerRequest={focusPeerRequest}
-              nodesFromEvents={nodesFromEvents}
-              lang={lang}
-              onToast={onToast}
-              onConfirm={onConfirm}
-              onSettingsUpdated={onSettingsUpdated}
-              onOpenDesktopTarget={onOpenDesktopTarget}
-              onManagePeerHarnesses={onSelectTab ? handleManagePeerHarnesses : undefined}
-              onClusterJoined={onClusterJoined}
-            />
-          )}
-
-          {tab === 'desktop' && (
-            <DesktopTab
-              active={activePane}
-              settings={settings}
-              selfHostId={serverInfo?.hostId}
-              clientSameHost={serverInfo?.clientSameHost}
-              models={models}
-              modelNames={modelNames}
-              lang={lang}
-              onToast={onToast}
-              onSettingsUpdated={onSettingsUpdated}
-              onLoadModels={onLoadModels}
-              onPreloadAllModels={preloadAllModels}
-              onOpenDesktopTarget={onOpenDesktopTarget}
-            />
-          )}
           </Suspense>
         </div>
       </div>

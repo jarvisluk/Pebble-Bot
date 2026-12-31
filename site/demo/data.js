@@ -78,7 +78,7 @@ export const ICONS = {
 export function createInitialState() {
   return {
     view: 'chat',
-    settingsTab: 'general',
+    settingsTab: 'local',
     sideCollapsed: false,
     sortMode: 'recent',
     botFilter: '',

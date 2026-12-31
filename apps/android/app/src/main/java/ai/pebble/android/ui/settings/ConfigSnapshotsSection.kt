@@ -1,9 +1,8 @@
 package ai.pebble.android.ui.settings
 
 import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.data.appendPeerIdParam
 import ai.pebble.android.ui.theme.CardDivider
-import ai.pebble.android.ui.theme.ConfirmAlertDialog
-import ai.pebble.android.ui.theme.ConfirmItem
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleDimens
@@ -26,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -78,6 +78,16 @@ private data class ConfigSnapshotBotDiffDto(
 )
 
 @Serializable
+private data class ConfigSnapshotImpactDto(
+    val scope: String = "",
+    val propagatesToMesh: Boolean = false,
+    val onlinePeerCount: Int = 0,
+    val onlinePeerNames: List<String> = emptyList(),
+    val globalFieldsChanged: List<String> = emptyList(),
+    val localFieldsPreserved: List<String> = emptyList(),
+)
+
+@Serializable
 private data class ConfigSnapshotDiffDto(
     val rev: String = "",
     val shortRev: String = "",
@@ -91,6 +101,10 @@ private data class ConfigSnapshotDiffDto(
     val botsRemoved: List<String> = emptyList(),
     val botsChanged: List<ConfigSnapshotBotDiffDto> = emptyList(),
     val unifiedDiff: String = "",
+    val impact: ConfigSnapshotImpactDto? = null,
+    val propagatesToMesh: Boolean = false,
+    val onlinePeerCount: Int = 0,
+    val globalImpactSummary: List<String> = emptyList(),
 )
 
 @Serializable
@@ -111,28 +125,37 @@ private data class ConfigRollbackResultDto(
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun ConfigSnapshotsSection(store: PebbleStore) {
+fun ConfigSnapshotsSection(
+    store: PebbleStore,
+    peerId: String? = null,
+    readOnly: Boolean = false,
+) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
-    var enabled by remember { mutableStateOf<Boolean?>(null) }
-    var items by remember { mutableStateOf<List<ConfigSnapshotEntryDto>>(emptyList()) }
-    var loading by remember { mutableStateOf(false) }
-    var loadFailed by remember { mutableStateOf(false) }
-    var creating by remember { mutableStateOf(false) }
-    var rollingRev by remember { mutableStateOf<String?>(null) }
+    var enabled by remember(peerId) { mutableStateOf<Boolean?>(null) }
+    var items by remember(peerId) { mutableStateOf<List<ConfigSnapshotEntryDto>>(emptyList()) }
+    var loading by remember(peerId) { mutableStateOf(false) }
+    var loadFailed by remember(peerId) { mutableStateOf(false) }
+    var creating by remember(peerId) { mutableStateOf(false) }
+    var rollingRev by remember(peerId) { mutableStateOf<String?>(null) }
+    var preflightRev by remember(peerId) { mutableStateOf<String?>(null) }
 
-    var diffTarget by remember { mutableStateOf<ConfigSnapshotEntryDto?>(null) }
-    var diffLoading by remember { mutableStateOf(false) }
-    var diffError by remember { mutableStateOf("") }
-    var diffData by remember { mutableStateOf<ConfigSnapshotDiffDto?>(null) }
-    var confirmItem by remember { mutableStateOf<ConfirmItem?>(null) }
+    var diffTarget by remember(peerId) { mutableStateOf<ConfigSnapshotEntryDto?>(null) }
+    var diffLoading by remember(peerId) { mutableStateOf(false) }
+    var diffError by remember(peerId) { mutableStateOf("") }
+    var diffData by remember(peerId) { mutableStateOf<ConfigSnapshotDiffDto?>(null) }
+
+    var pendingRollbackTarget by remember(peerId) { mutableStateOf<ConfigSnapshotEntryDto?>(null) }
+    var pendingRollbackDiff by remember(peerId) { mutableStateOf<ConfigSnapshotDiffDto?>(null) }
 
     suspend fun reload() {
         if (!store.isConnected) return
         loading = true
         loadFailed = false
         try {
-            val resp = store.api.call<ConfigSnapshotStatusDto>("/api/config/snapshots?limit=20")
+            val resp = store.api.call<ConfigSnapshotStatusDto>(
+                appendPeerIdParam("/api/config/snapshots?limit=20", peerId),
+            )
             enabled = resp.enabled
             items = resp.items
         } catch (_: Throwable) {
@@ -142,12 +165,17 @@ fun ConfigSnapshotsSection(store: PebbleStore) {
         }
     }
 
+    suspend fun fetchDiff(item: ConfigSnapshotEntryDto): ConfigSnapshotDiffDto {
+        val enc = URLEncoder.encode(item.rev, StandardCharsets.UTF_8.name())
+        return store.api.call(appendPeerIdParam("/api/config/snapshots/$enc/diff", peerId))
+    }
+
     suspend fun executeRollback(item: ConfigSnapshotEntryDto) {
         rollingRev = item.rev
         try {
             val enc = URLEncoder.encode(item.rev, StandardCharsets.UTF_8.name())
             val resp = store.api.call<ConfigRollbackResultDto>(
-                path = "/api/config/snapshots/$enc/rollback",
+                path = appendPeerIdParam("/api/config/snapshots/$enc/rollback", peerId),
                 method = "POST",
                 body = mapOf("dryRun" to false),
             )
@@ -169,12 +197,20 @@ fun ConfigSnapshotsSection(store: PebbleStore) {
     }
 
     fun requestRollback(item: ConfigSnapshotEntryDto) {
-        confirmItem = ConfirmItem(
-            title = store.t("cfgSnapRollbackConfirmTitle"),
-            message = store.t("cfgSnapRollbackConfirmMsg", mapOf("rev" to item.shortRev)),
-            destructive = true,
-            onConfirm = { scope.launch { executeRollback(item) } },
-        )
+        if (readOnly || preflightRev != null || rollingRev != null) return
+        val cachedDiff = diffData?.takeIf { it.rev == item.rev }
+        if (cachedDiff != null) {
+            pendingRollbackDiff = cachedDiff
+            pendingRollbackTarget = item
+            return
+        }
+        preflightRev = item.rev
+        scope.launch {
+            val fetched = runCatching { fetchDiff(item) }.getOrNull()
+            preflightRev = null
+            pendingRollbackDiff = fetched
+            pendingRollbackTarget = item
+        }
     }
 
     fun openDiff(item: ConfigSnapshotEntryDto) {
@@ -184,9 +220,7 @@ fun ConfigSnapshotsSection(store: PebbleStore) {
         diffData = null
         scope.launch {
             try {
-                val enc = URLEncoder.encode(item.rev, StandardCharsets.UTF_8.name())
-                val resp = store.api.call<ConfigSnapshotDiffDto>("/api/config/snapshots/$enc/diff")
-                diffData = resp
+                diffData = fetchDiff(item)
             } catch (_: Throwable) {
                 diffError = store.t("cfgSnapDiffFailed")
             } finally {
@@ -195,11 +229,109 @@ fun ConfigSnapshotsSection(store: PebbleStore) {
         }
     }
 
-    LaunchedEffect(store.isConnected) {
+    LaunchedEffect(store.isConnected, peerId) {
         reload()
     }
 
-    ConfirmAlertDialog(item = confirmItem, onDismiss = { confirmItem = null })
+    pendingRollbackTarget?.let { item ->
+        val impactDiff = pendingRollbackDiff
+        val onlinePeers = impactDiff?.impact?.onlinePeerCount ?: impactDiff?.onlinePeerCount ?: 0
+        val propagates = (impactDiff?.impact?.propagatesToMesh ?: impactDiff?.propagatesToMesh) == true && onlinePeers > 0
+        val warnBody = if (propagates) {
+            store.t("cfgSnapGlobalWarnBody", mapOf("count" to onlinePeers))
+        } else {
+            store.t("cfgSnapGlobalWarnLocalBody")
+        }
+        val impactAreas = buildList {
+            val summaryFields = impactDiff?.impact?.globalFieldsChanged?.takeIf { it.isNotEmpty() }
+                ?: impactDiff?.globalImpactSummary.orEmpty()
+            if (summaryFields.isNotEmpty()) {
+                addAll(summaryFields)
+            } else if (impactDiff != null) {
+                if (impactDiff.settingsChanged) add(store.t("cfgSnapImpactGlobalSettings"))
+                if (impactDiff.meshScheduleChanged) add(store.t("cfgSnapImpactMeshSchedule"))
+                if (impactDiff.projectsChanged) add(store.t("cfgSnapImpactProjects"))
+                val botCount = impactDiff.botsAdded.size + impactDiff.botsRemoved.size + impactDiff.botsChanged.size
+                if (botCount > 0) add(store.t("cfgSnapImpactBots", mapOf("count" to botCount)))
+            }
+        }
+        AlertDialog(
+            onDismissRequest = {
+                pendingRollbackTarget = null
+                pendingRollbackDiff = null
+            },
+            containerColor = p.card,
+            title = {
+                Text(
+                    text = store.t("cfgSnapRollbackConfirmTitle"),
+                    color = p.text,
+                    fontSize = PebbleFont.title,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = store.t("cfgSnapRollbackConfirmMsg", mapOf("rev" to item.shortRev)),
+                        color = p.text2,
+                        fontSize = PebbleFont.body,
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(PebbleDimens.rowShape)
+                            .background(p.pink)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = store.t("cfgSnapGlobalWarnTitle"),
+                            color = p.pinkInk,
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = warnBody,
+                            color = p.pinkInk,
+                            fontSize = PebbleFont.caption,
+                        )
+                        if (impactAreas.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                impactAreas.forEach { area ->
+                                    TagPill(text = area, bg = p.card, fg = p.text)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingRollbackTarget = null
+                        pendingRollbackDiff = null
+                        scope.launch { executeRollback(item) }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = p.danger, contentColor = p.onAccent),
+                ) {
+                    Text(store.t("cfgSnapRollbackConfirmBtn"), fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingRollbackTarget = null
+                        pendingRollbackDiff = null
+                    },
+                ) {
+                    Text(store.t("cancel"), color = p.text2, fontSize = PebbleFont.body)
+                }
+            },
+        )
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -214,7 +346,7 @@ fun ConfigSnapshotsSection(store: PebbleStore) {
                         creating = true
                         try {
                             val resp = store.api.call<ConfigSnapshotCreateDto>(
-                                path = "/api/config/snapshots",
+                                path = appendPeerIdParam("/api/config/snapshots", peerId),
                                 method = "POST",
                                 body = mapOf("note" to ""),
                             )
@@ -231,7 +363,7 @@ fun ConfigSnapshotsSection(store: PebbleStore) {
                         }
                     }
                 },
-                enabled = !creating && !loading && enabled != false,
+                enabled = !readOnly && !creating && !loading && enabled != false,
                 contentPadding = PaddingValues(horizontal = 8.dp),
             ) {
                 Text(
@@ -278,7 +410,7 @@ fun ConfigSnapshotsSection(store: PebbleStore) {
                             if (item.actor.isNotBlank()) add(item.actor)
                             if (item.files.isNotEmpty()) add(store.t("cfgSnapFilesCount", mapOf("count" to item.files.size)))
                         }
-                        val isRolling = rollingRev == item.rev
+                        val isRolling = rollingRev == item.rev || preflightRev == item.rev
                         Column(
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -319,7 +451,7 @@ fun ConfigSnapshotsSection(store: PebbleStore) {
                                 }
                                 OutlinedButton(
                                     onClick = { requestRollback(item) },
-                                    enabled = rollingRev == null,
+                                    enabled = !readOnly && rollingRev == null && preflightRev == null,
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = p.danger),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
@@ -430,7 +562,7 @@ fun ConfigSnapshotsSection(store: PebbleStore) {
                         }
                         Button(
                             onClick = { requestRollback(target) },
-                            enabled = rollingRev == null,
+                            enabled = !readOnly && rollingRev == null && preflightRev == null,
                             colors = ButtonDefaults.buttonColors(containerColor = p.danger, contentColor = p.onAccent),
                             shape = PebbleDimens.rowShape,
                             modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),

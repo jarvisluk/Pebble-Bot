@@ -112,6 +112,7 @@ interface DesktopStageProps {
   onResolveTakeover: (to: TakeoverRequest) => Promise<void>;
   onToggleChat: () => void;
   onOpenPermissions?: () => void;
+  onOpenLocalPrefs?: () => void;
   onClose: () => void;
 }
 
@@ -127,8 +128,8 @@ function readStoredKeyMapMode(): DesktopKeyMapMode {
 function readStoredBool(key: string, fallback: boolean): boolean {
   try {
     const raw = window.localStorage.getItem(key);
-    if (raw === '1') return true;
-    if (raw === '0') return false;
+    if (raw === '1' || raw === 'true') return true;
+    if (raw === '0' || raw === 'false') return false;
   } catch {}
   return fallback;
 }
@@ -162,6 +163,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
   onResolveTakeover,
   onToggleChat,
   onOpenPermissions,
+  onOpenLocalPrefs,
   onClose,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
@@ -254,6 +256,27 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
   const [autoMatchSize, setAutoMatchSize] = useState<boolean>(() =>
     readStoredBool('pebble.desktop.autoMatchSize', false)
   );
+  useEffect(() => {
+    const syncPrefs = () => {
+      try {
+        setEdgeSide(window.localStorage.getItem('pebble.desktop.edgeSide') === 'left' ? 'left' : 'right');
+        setQualityPreset(normalizeDesktopQualityPreset(window.localStorage.getItem('pebble.desktop.qualityPreset')));
+        const rawFps = Number(window.localStorage.getItem('pebble.desktop.targetFps') || '0');
+        setTargetFps(rawFps === 15 || rawFps === 30 || rawFps === 60 || rawFps === 120 ? rawFps : 0);
+        setKeyMapMode(readStoredKeyMapMode());
+        setCaptureShortcuts(readStoredBool('pebble.desktop.captureShortcuts', true));
+        setAutoClipboardSync(readStoredBool('pebble.desktop.autoClipboardSync', true));
+        setAutoMatchSize(readStoredBool('pebble.desktop.autoMatchSize', false));
+        const isTouchDevice =
+          typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(pointer: coarse)').matches;
+        setGestureMode(resolveInitialDesktopGestureMode(window.localStorage.getItem('pebble.desktop.gestureMode'), isTouchDevice));
+      } catch {}
+    };
+    window.addEventListener('pebble:desktop-prefs-changed', syncPrefs);
+    return () => window.removeEventListener('pebble:desktop-prefs-changed', syncPrefs);
+  }, []);
   const [pointerLocked, setPointerLocked] = useState(false);
   const [dropActive, setDropActive] = useState(false);
   const [transferFiles, setTransferFiles] = useState<DesktopTransferFile[]>([]);
@@ -2692,6 +2715,19 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                   }}
                 >
                   {fullscreenMode === 'display' ? t('deskExitDisplayFullscreen') : t('deskDisplayFullscreen')}
+                </button>
+              )}
+              {onOpenLocalPrefs && (
+                <button
+                  type="button"
+                  id="deskOpenLocalPrefsBtn"
+                  className="d-key-chip"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    onOpenLocalPrefs();
+                  }}
+                >
+                  {t('localDesktopOpenPrefs')}
                 </button>
               )}
             </div>

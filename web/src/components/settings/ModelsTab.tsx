@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   BotStatus,
-  ClusterStatus,
-  MeshPeerView,
+  ConfirmOptions,
+  CustomHarnessConfig,
+  HarnessInfo,
+  NodeInfo,
   PermissionMode,
   ResolvedLang,
   SettingsData,
@@ -20,36 +22,44 @@ import {
 import { installedHarnesses as getInstalledHarnesses, isHarnessAvailableInMesh } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
 import { BotAvatar } from '../BotAvatar';
+import { HarnessIcon } from '../HarnessIcon';
 import { ModelPickerField } from '../ModelPickerField';
 import { BackgroundModelCard, type BackgroundModelDraft } from './BackgroundModelCard';
-import { DeviceHarnessesCard } from './DeviceHarnessesCard';
+import { ContextStatsCard } from './ContextStatsCard';
+import { CustomAcpModal } from './CustomAcpModal';
 import { HarnessEvalCard } from './HarnessEvalCard';
+import { MCPServersSection } from './MCPServersSection';
+import { QuotaTab } from './QuotaTab';
+import { VoiceModelsSection } from './VoiceModelsSection';
 
-export type ModelsSubTab = 'routing' | 'engines';
+export type ModelsSubTab = 'routing' | 'mcp' | 'usage';
 
 interface ModelsTabProps {
   active: boolean;
   subTab: ModelsSubTab;
   onSubTabChange: (sub: ModelsSubTab) => void;
-  harnessScope: string;
-  onHarnessScopeChange: (scope: string) => void;
   showDeveloperSettings: boolean;
   strictHarnessIsolation: boolean;
   onStrictHarnessIsolationChange: (enabled: boolean) => Promise<void>;
   bots: BotStatus[];
   settings: SettingsData | null;
+  selfHostId?: string;
+  selfDeviceName?: string;
+  nodes: NodeInfo[];
   models: Record<string, string[]>;
   modelNames?: Record<string, Record<string, string>>;
   clusterRefreshSeq?: number;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
+  onConfirm: (opts: ConfirmOptions) => void;
   onSettingsUpdated: (s: SettingsData) => void;
   onReloadBots: () => Promise<void>;
   onLoadModels: (harness: string, force?: boolean) => Promise<string[]>;
   onResetModels?: () => void;
-  onOpenDesktopTarget?: (target: string) => void;
   onOpenBotsTab?: () => void;
   onOpenBotSettings?: (botId: string) => void;
+  onOpenDevicesNode?: () => void;
+  onOpenChatNotifications?: () => void;
   onDirtyChange: (dirty: boolean) => void;
   onSavingChange: (saving: boolean) => void;
   saveRef: React.MutableRefObject<(() => Promise<boolean>) | null>;
@@ -60,31 +70,34 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
   active,
   subTab,
   onSubTabChange,
-  harnessScope,
-  onHarnessScopeChange,
   showDeveloperSettings,
   strictHarnessIsolation,
   onStrictHarnessIsolationChange,
   bots,
   settings,
+  selfHostId,
+  selfDeviceName,
+  nodes,
   models,
   modelNames = {},
   clusterRefreshSeq = 0,
   lang,
   onToast,
+  onConfirm,
   onSettingsUpdated,
   onReloadBots,
   onLoadModels,
   onResetModels,
-  onOpenDesktopTarget,
   onOpenBotsTab,
   onOpenBotSettings,
+  onOpenDevicesNode,
+  onOpenChatNotifications,
   onDirtyChange,
   onSavingChange,
   saveRef,
   resetRef,
 }) => {
-  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
+  const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
   const [defaultHarness, setDefaultHarness] = useState('');
   const [defaultPermMode, setDefaultPermMode] = useState<PermissionMode>('auto');
   const [coordCanApprove, setCoordCanApprove] = useState(false);
@@ -92,6 +105,8 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
   const [subagentHarness, setSubagentHarness] = useState('');
   const [subagentModel, setSubagentModel] = useState('');
   const [resettingBotId, setResettingBotId] = useState('');
+  const [deskHarness, setDeskHarness] = useState('');
+  const [deskModel, setDeskModel] = useState('');
   const [bgDraft, setBgDraft] = useState<BackgroundModelDraft>({
     provider: 'harness',
     harness: '',
@@ -102,7 +117,12 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
   });
   const [bgTouched, setBgTouched] = useState(false);
   const [bgSaving, setBgSaving] = useState(false);
-  const [meshPeers, setMeshPeers] = useState<MeshPeerView[]>([]);
+  const [voiceDirty, setVoiceDirty] = useState(false);
+  const voiceSaveRef = useRef<(() => Promise<boolean>) | null>(null);
+  const voiceResetRef = useRef<(() => void) | null>(null);
+  const [customModalOpen, setCustomModalOpen] = useState(false);
+  const [editingCustom, setEditingCustom] = useState<CustomHarnessConfig | null>(null);
+  const [deletingCustomId, setDeletingCustomId] = useState('');
   const [err, setErr] = useState('');
 
   const preloadAllModels = useCallback(
@@ -137,6 +157,8 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
       defaultModel: dm,
       subagentHarness: (settings?.subagentHarness || '').trim(),
       subagentModel: (settings?.subagentModel || '').trim(),
+      desktopHarness: (settings?.desktopHarness || '').trim(),
+      desktopModel: (settings?.desktopModel || '').trim(),
       bg: bgBase,
     };
   }, [settings]);
@@ -149,6 +171,8 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
     setDefaultModel(baseline.defaultModel);
     setSubagentHarness(baseline.subagentHarness);
     setSubagentModel(baseline.subagentModel);
+    setDeskHarness(baseline.desktopHarness);
+    setDeskModel(baseline.desktopModel);
     if (!bgTouched) setBgDraft({ ...baseline.bg });
   }, [settings, baseline, bgTouched]);
 
@@ -156,19 +180,6 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
     if (!active) return;
     preloadAllModels(settings?.harnesses);
   }, [active, settings?.harnesses, preloadAllModels]);
-
-  useEffect(() => {
-    if (!active || subTab !== 'engines') return;
-    let cancelled = false;
-    api<ClusterStatus>('/api/cluster/status')
-      .then((st) => {
-        if (!cancelled) setMeshPeers(st.peers || []);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [active, subTab, clusterRefreshSeq]);
 
   const isBgOpenAIDirty = useMemo(() => {
     if (!settings || !bgTouched || bgDraft.provider !== 'openai') return false;
@@ -181,9 +192,11 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
     );
   }, [settings, bgTouched, bgDraft, baseline.bg]);
 
+  const anyDirty = isBgOpenAIDirty || voiceDirty;
+
   useEffect(() => {
-    onDirtyChange(isBgOpenAIDirty);
-  }, [isBgOpenAIDirty, onDirtyChange]);
+    onDirtyChange(anyDirty);
+  }, [anyDirty, onDirtyChange]);
 
   useEffect(() => {
     return () => {
@@ -195,16 +208,17 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
   const resetDrafts = useCallback(() => {
     setBgTouched(false);
     setBgDraft({ ...baseline.bg });
+    voiceResetRef.current?.();
     setErr('');
   }, [baseline.bg]);
 
   const saveSettingsPatch = useCallback(
-    async (body: Record<string, unknown>, reloadBots = false): Promise<boolean> => {
+    async (body: Record<string, unknown>, reloadBots = false, toastKey = 'settingsSavedToast'): Promise<boolean> => {
       setErr('');
       try {
         const next = await api<SettingsData>('/api/settings', { method: 'PUT', body });
         onSettingsUpdated(next);
-        onToast(translate(lang, 'saved'));
+        onToast(translate(lang, toastKey));
         if (reloadBots) await onReloadBots();
         return true;
       } catch (e) {
@@ -247,14 +261,33 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
 
   const saveOpenAIBg = useCallback(() => saveBackgroundDraft(bgDraft), [bgDraft, saveBackgroundDraft]);
 
+  const saveAllDirty = useCallback(async (): Promise<boolean> => {
+    let ok = true;
+    if (isBgOpenAIDirty) {
+      ok = (await saveOpenAIBg()) && ok;
+    }
+    if (ok && voiceDirty && voiceSaveRef.current) {
+      ok = (await voiceSaveRef.current()) && ok;
+    }
+    return ok;
+  }, [isBgOpenAIDirty, saveOpenAIBg, voiceDirty]);
+
   useEffect(() => {
-    saveRef.current = saveOpenAIBg;
+    saveRef.current = saveAllDirty;
     resetRef.current = resetDrafts;
     return () => {
       saveRef.current = null;
       resetRef.current = null;
     };
-  }, [saveRef, resetRef, saveOpenAIBg, resetDrafts]);
+  }, [saveRef, resetRef, saveAllDirty, resetDrafts]);
+
+  const refreshGlobalSettings = useCallback(async () => {
+    try {
+      const fresh = await api<SettingsData>('/api/settings?fresh=1');
+      onResetModels?.();
+      onSettingsUpdated(fresh);
+    } catch {}
+  }, [onResetModels, onSettingsUpdated]);
 
   const installedHarnesses = getInstalledHarnesses(settings);
   const harnessLabelById = useMemo(() => {
@@ -288,10 +321,44 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
     },
     [lang, onReloadBots, onToast, resettingBotId],
   );
+  const customHarnesses = settings?.customHarnesses || [];
+  const harnessById = useMemo(() => {
+    const map = new Map<string, HarnessInfo>();
+    for (const h of settings?.harnesses || []) map.set(h.id, h);
+    return map;
+  }, [settings?.harnesses]);
+
+  const handleDeleteCustomAcp = (item: CustomHarnessConfig) => {
+    const displayLabel = item.label?.trim() || item.id;
+    onConfirm({
+      title: t('customAcpTitle'),
+      text: t('customAcpDeleteConfirm', { label: displayLabel }),
+      okText: t('delBtn'),
+      okClass: 'bad',
+      onOk: async () => {
+        setDeletingCustomId(item.id);
+        setErr('');
+        try {
+          const nextList = customHarnesses.filter((c) => c.id !== item.id);
+          await api<SettingsData>('/api/settings', { method: 'PUT', body: { customHarnesses: nextList } });
+          await refreshGlobalSettings();
+          onToast(t('customAcpDeleted'));
+        } catch (e) {
+          if (e instanceof Error && e.message !== 'unauthorized') {
+            setErr(e.message);
+          }
+        } finally {
+          setDeletingCustomId('');
+        }
+      },
+    });
+  };
 
   return (
     <div id="sTabModels" className="tab-pane tab-anim">
-      <div className="set-sub-bar" role="tablist" aria-label={t('tabModels')}>
+      <p className="set-scope-hint">{t('scopeHintGlobal')}</p>
+
+      <div className="set-sub-bar" role="tablist" aria-label={t('tabModelsCap')}>
         <button
           type="button"
           id="sModelsSubRouting"
@@ -304,17 +371,27 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
         </button>
         <button
           type="button"
-          id="sModelsSubEngines"
+          id="sModelsSubMcp"
           role="tab"
-          aria-selected={subTab === 'engines'}
-          className={`set-sub-btn${subTab === 'engines' ? ' on' : ''}`}
-          onClick={() => onSubTabChange('engines')}
+          aria-selected={subTab === 'mcp'}
+          className={`set-sub-btn${subTab === 'mcp' ? ' on' : ''}`}
+          onClick={() => onSubTabChange('mcp')}
         >
-          {t('modelsSubEngines')}
+          {t('modelsSubMcp')}
+        </button>
+        <button
+          type="button"
+          id="sModelsSubUsage"
+          role="tab"
+          aria-selected={subTab === 'usage'}
+          className={`set-sub-btn${subTab === 'usage' ? ' on' : ''}`}
+          onClick={() => onSubTabChange('usage')}
+        >
+          {t('modelsSubUsage')}
         </button>
       </div>
 
-      {subTab === 'routing' ? (
+      {subTab === 'routing' && (
         <>
           <div className="set-group">
             <div className="set-group-hd">
@@ -473,6 +550,135 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
 
           <div className="set-group">
             <div className="set-group-hd">
+              <h2>{t('deskWorkerSection')}</h2>
+            </div>
+            <section className="set-card" id="localDeskBox">
+              <div className="fld">
+                <label htmlFor="sDeskModel">
+                  {t('deskWorkerModel')} <em>{t('deskWorkerModelHint')}</em>
+                </label>
+                <ModelPickerField
+                  id="sDeskModel"
+                  title={t('deskWorkerModel')}
+                  value={deskModel}
+                  harness={deskHarness}
+                  harnesses={installedHarnesses}
+                  settings={settings}
+                  defaultHarness={defaultHarness}
+                  models={models}
+                  modelNames={modelNames}
+                  lang={lang}
+                  placeholder={t('rtModelPh')}
+                  allowFollowParent
+                  followParentLabel={t('deskWorkerFollowBot')}
+                  onChangeHarnessModel={(nextH, nextM) => {
+                    if (nextH === deskHarness && nextM === deskModel) return;
+                    setDeskHarness(nextH);
+                    setDeskModel(nextM);
+                    if (nextH) void onLoadModels(nextH);
+                    void saveSettingsPatch({ desktopHarness: nextH, desktopModel: nextM.trim() }, false, 'deskWorkerSaved');
+                  }}
+                  onLoadModels={onLoadModels}
+                  onFocus={() => {
+                    if (deskHarness) void onLoadModels(deskHarness);
+                    else preloadAllModels(settings?.harnesses);
+                  }}
+                />
+              </div>
+            </section>
+            <p className="set-group-ft">{t('deskWorkerDesc')}</p>
+          </div>
+
+          <VoiceModelsSection
+            settings={settings}
+            models={models}
+            modelNames={modelNames}
+            lang={lang}
+            onToast={onToast}
+            onSettingsUpdated={onSettingsUpdated}
+            onLoadModels={onLoadModels}
+            onDirtyChange={setVoiceDirty}
+            saveRef={voiceSaveRef}
+            resetRef={voiceResetRef}
+          />
+
+          <div className="set-group">
+            <div className="set-group-hd">
+              <h2>{t('customAcpTitle')}</h2>
+              <button
+                type="button"
+                id="sCustomAcpAdd"
+                className="mp go"
+                onClick={() => {
+                  setEditingCustom(null);
+                  setCustomModalOpen(true);
+                }}
+              >
+                {t('customAcpAdd')}
+              </button>
+            </div>
+            <section className="set-card">
+              <div className="set-card-desc">{t('customAcpHint')}</div>
+              {customHarnesses.length === 0 ? (
+                <div className="set-card-desc" id="sCustomAcpEmpty">{t('customAcpEmpty')}</div>
+              ) : (
+                <div className="harness-group-list" id="sCustomAcpList">
+                  {customHarnesses.map((item) => {
+                    const displayLabel = item.label?.trim() || item.id;
+                    const harnessStatus = harnessById.get(item.id);
+                    const isInstalled = harnessStatus?.installed === true;
+                    const cmdPreview = [item.command, ...(item.args || [])].filter(Boolean).join(' ');
+                    const deleting = deletingCustomId === item.id;
+                    return (
+                      <div key={item.id} className="mp-native-item">
+                        <div className="mp-hrow">
+                          <div className="mp-hname-row">
+                            <HarnessIcon id={item.id} />
+                            <div className="mp-hname-meta">
+                              <div className="mp-hname-badges">
+                                <span className={`harness-dot${isInstalled ? ' ok' : ''}`} />
+                                <span className="nm">{displayLabel}</span>
+                                <span className="mp harness-sub-mono">{item.id}</span>
+                                <span className="mp">{t('customAcpBadge')}</span>
+                                <span className={`mp${isInstalled ? ' ok' : ''}`}>
+                                  {isInstalled ? t('enginesInstalled') : t('ubNotInstalled')}
+                                </span>
+                              </div>
+                              <small className="harness-sub-mono">{cmdPreview}</small>
+                            </div>
+                          </div>
+                          <div className="mp-hacts">
+                            <button
+                              type="button"
+                              className="mp"
+                              disabled={deleting}
+                              onClick={() => {
+                                setEditingCustom(item);
+                                setCustomModalOpen(true);
+                              }}
+                            >
+                              {t('rtEditBtn')}
+                            </button>
+                            <button
+                              type="button"
+                              className="mp bad"
+                              disabled={deleting}
+                              onClick={() => handleDeleteCustomAcp(item)}
+                            >
+                              {t('delBtn')}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+
+          <div className="set-group">
+            <div className="set-group-hd">
               <h2>{t('botModelOverridesSection')}</h2>
             </div>
             <section className="set-card">
@@ -532,52 +738,70 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
               </div>
             </section>
           </div>
-        </>
-      ) : (
-        <>
-          <DeviceHarnessesCard
-            active={active && subTab === 'engines'}
-            peers={meshPeers}
-            selectedScope={harnessScope}
-            onScopeChange={onHarnessScopeChange}
-            settings={settings}
-            lang={lang}
-            onToast={onToast}
-            onSettingsUpdated={onSettingsUpdated}
-            onResetModels={onResetModels}
-            onOpenDesktopTarget={onOpenDesktopTarget || (() => {})}
-          />
 
           {showDeveloperSettings && (
-            <>
-              <div className="set-group">
-                <div className="set-group-hd">
-                  <h2>{t('strictHarnessIsolationLabel')}</h2>
-                </div>
-                <section className="set-card set-card-rows">
-                  <div className="set-row">
-                    <div className="set-row-main">
-                      <label htmlFor="sStrictHarnessIsolation" className="set-row-lbl">
-                        {t('strictHarnessIsolationLabel')}
-                      </label>
-                      <span className="set-row-sub">{t('strictHarnessIsolationSub')}</span>
-                    </div>
-                    <div className="set-row-ctrl">
-                      <button
-                        type="button"
-                        id="sStrictHarnessIsolation"
-                        role="switch"
-                        aria-checked={strictHarnessIsolation}
-                        className={`sw${strictHarnessIsolation ? ' on' : ''}`}
-                        onClick={() => void onStrictHarnessIsolationChange(!strictHarnessIsolation)}
-                      />
-                    </div>
-                  </div>
-                </section>
+            <div className="set-group">
+              <div className="set-group-hd">
+                <h2>{t('strictHarnessIsolationLabel')}</h2>
               </div>
+              <section className="set-card set-card-rows">
+                <div className="set-row">
+                  <div className="set-row-main">
+                    <label htmlFor="sStrictHarnessIsolation" className="set-row-lbl">
+                      {t('strictHarnessIsolationLabel')}
+                    </label>
+                    <span className="set-row-sub">{t('strictHarnessIsolationSub')}</span>
+                  </div>
+                  <div className="set-row-ctrl">
+                    <button
+                      type="button"
+                      id="sStrictHarnessIsolation"
+                      role="switch"
+                      aria-checked={strictHarnessIsolation}
+                      className={`sw${strictHarnessIsolation ? ' on' : ''}`}
+                      onClick={() => void onStrictHarnessIsolationChange(!strictHarnessIsolation)}
+                    />
+                  </div>
+                </div>
+              </section>
+            </div>
+          )}
 
-              <HarnessEvalCard active={active && subTab === 'engines'} settings={settings} lang={lang} />
-            </>
+          <CustomAcpModal
+            open={customModalOpen}
+            lang={lang}
+            initial={editingCustom}
+            existing={customHarnesses}
+            onClose={() => setCustomModalOpen(false)}
+            onSaved={async () => {
+              await refreshGlobalSettings();
+              onToast(t('customAcpSaved'));
+            }}
+          />
+        </>
+      )}
+
+      {subTab === 'mcp' && (
+        <MCPServersSection lang={lang} onToast={onToast} />
+      )}
+
+      {subTab === 'usage' && (
+        <>
+          <QuotaTab
+            active={active && subTab === 'usage'}
+            embedded
+            selfHostId={selfHostId}
+            selfDeviceName={selfDeviceName}
+            nodes={nodes}
+            clusterRefreshSeq={clusterRefreshSeq}
+            lang={lang}
+            onToast={onToast}
+            onOpenModels={onOpenDevicesNode}
+            onOpenNotifications={onOpenChatNotifications}
+          />
+          <ContextStatsCard active={active && subTab === 'usage'} lang={lang} />
+          {showDeveloperSettings && (
+            <HarnessEvalCard active={active && subTab === 'usage'} settings={settings} lang={lang} />
           )}
         </>
       )}

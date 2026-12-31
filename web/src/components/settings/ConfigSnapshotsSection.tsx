@@ -1,70 +1,27 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import type { ConfirmOptions, ResolvedLang } from '../../types';
-import { api } from '../../lib/api';
+import { createPortal } from 'react-dom';
+import type {
+  ConfigSnapshotDiff,
+  ConfigSnapshotEntry,
+  ConfigSnapshotStatus,
+  ConfirmOptions,
+  ResolvedLang,
+} from '../../types';
+import {
+  createConfigSnapshot,
+  diffConfigSnapshot,
+  fetchConfigSnapshots,
+  rollbackConfigSnapshot,
+} from '../../lib/api';
 import { translate } from '../../lib/i18n';
 import { formatMonthDayTime } from '../../lib/theme';
 
-interface ConfigSnapshotEntry {
-  rev: string;
-  shortRev: string;
-  timestamp: string;
-  subject: string;
-  trigger?: string;
-  actor?: string;
-  contentHash?: string;
-  files?: string[];
-}
-
-interface ConfigSnapshotStatus {
-  enabled: boolean;
-  repoDir?: string;
-  items: ConfigSnapshotEntry[];
-}
-
-interface ConfigSnapshotBotDiff {
-  id: string;
-  changes: string[];
-}
-
-interface ConfigSnapshotDiff {
-  rev: string;
-  shortRev: string;
-  timestamp?: string;
-  subject?: string;
-  hasChanges: boolean;
-  settingsChanged: boolean;
-  meshScheduleChanged: boolean;
-  projectsChanged: boolean;
-  botsAdded?: string[];
-  botsRemoved?: string[];
-  botsChanged?: ConfigSnapshotBotDiff[];
-  unifiedDiff?: string;
-}
-
-interface ConfigSnapshotCreateResp {
-  ok: boolean;
-  created: boolean;
-  snapshot: ConfigSnapshotEntry;
-}
-
-interface ConfigRollbackResult {
-  applied: boolean;
-  dryRun: boolean;
-  rev: string;
-  shortRev: string;
-  preRollbackRev?: string;
-  postRollbackRev?: string;
-  changed: boolean;
-  added?: string[];
-  updated?: string[];
-  deleted?: string[];
-  diff: ConfigSnapshotDiff;
-}
-
 interface ConfigSnapshotsSectionProps {
+  peerId?: string;
+  readOnly?: boolean;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
-  onConfirm: (opts: ConfirmOptions) => void;
+  onConfirm?: (opts: ConfirmOptions) => void;
   onReloadSettings?: (fresh?: boolean) => Promise<unknown>;
   onReloadBots?: () => Promise<void>;
 }
@@ -82,9 +39,10 @@ function diffLineClass(line: string): string {
 }
 
 export const ConfigSnapshotsSection: React.FC<ConfigSnapshotsSectionProps> = ({
+  peerId,
+  readOnly = false,
   lang,
   onToast,
-  onConfirm,
   onReloadSettings,
   onReloadBots,
 }) => {
@@ -101,11 +59,15 @@ export const ConfigSnapshotsSection: React.FC<ConfigSnapshotsSectionProps> = ({
   const [diffError, setDiffError] = useState('');
   const [diffData, setDiffData] = useState<ConfigSnapshotDiff | null>(null);
 
+  const [rollbackConfirmTarget, setRollbackConfirmTarget] = useState<ConfigSnapshotEntry | null>(null);
+  const [rollbackConfirmDiff, setRollbackConfirmDiff] = useState<ConfigSnapshotDiff | null>(null);
+  const [rollbackConfirmLoading, setRollbackConfirmLoading] = useState(false);
+
   const load = useCallback(async () => {
     setLoading(true);
     setLoadFailed(false);
     try {
-      const resp = await api<ConfigSnapshotStatus>('/api/config/snapshots?limit=20');
+      const resp = await fetchConfigSnapshots(20, peerId);
       setStatus({
         enabled: Boolean(resp?.enabled),
         repoDir: resp?.repoDir,
@@ -116,19 +78,17 @@ export const ConfigSnapshotsSection: React.FC<ConfigSnapshotsSectionProps> = ({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [peerId]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   const handleCreate = async () => {
+    if (readOnly) return;
     setCreating(true);
     try {
-      const resp = await api<ConfigSnapshotCreateResp>('/api/config/snapshots', {
-        method: 'POST',
-        body: { note: '' },
-      });
+      const resp = await createConfigSnapshot('', peerId);
       if (resp?.created) {
         onToast(t('cfgSnapCreated', { rev: resp.snapshot?.shortRev || '' }));
       } else {
@@ -149,7 +109,7 @@ export const ConfigSnapshotsSection: React.FC<ConfigSnapshotsSectionProps> = ({
     setDiffError('');
     setDiffData(null);
     try {
-      const resp = await api<ConfigSnapshotDiff>(`/api/config/snapshots/${encodeURIComponent(item.rev)}/diff`);
+      const resp = await diffConfigSnapshot(item.rev, peerId);
       setDiffData(resp);
     } catch {
       setDiffError(t('cfgSnapDiffFailed'));
@@ -161,16 +121,15 @@ export const ConfigSnapshotsSection: React.FC<ConfigSnapshotsSectionProps> = ({
   const executeRollback = async (item: ConfigSnapshotEntry) => {
     setRollingRev(item.rev);
     try {
-      const resp = await api<ConfigRollbackResult>(`/api/config/snapshots/${encodeURIComponent(item.rev)}/rollback`, {
-        method: 'POST',
-        body: { dryRun: false },
-      });
+      const resp = await rollbackConfigSnapshot(item.rev, { dryRun: false }, peerId);
       if (resp?.changed) {
         onToast(t('cfgSnapRollbackSuccess', { rev: resp.shortRev || item.shortRev }));
       } else {
         onToast(t('cfgSnapRollbackUnchanged', { rev: resp?.shortRev || item.shortRev }));
       }
       setDiffOpen(false);
+      setRollbackConfirmTarget(null);
+      setRollbackConfirmDiff(null);
       await load();
       await onReloadSettings?.(true);
       await onReloadBots?.();
@@ -181,16 +140,24 @@ export const ConfigSnapshotsSection: React.FC<ConfigSnapshotsSectionProps> = ({
     }
   };
 
-  const requestRollback = (item: ConfigSnapshotEntry) => {
-    onConfirm({
-      title: t('cfgSnapRollbackConfirmTitle'),
-      text: t('cfgSnapRollbackConfirmMsg', { rev: item.shortRev }),
-      okText: t('cfgSnapRollbackConfirmBtn'),
-      okClass: 'bad',
-      onOk: async () => {
-        await executeRollback(item);
-      },
-    });
+  const requestRollback = async (item: ConfigSnapshotEntry, preloadedDiff?: ConfigSnapshotDiff | null) => {
+    if (readOnly) return;
+    setRollbackConfirmTarget(item);
+    if (preloadedDiff && preloadedDiff.rev === item.rev) {
+      setRollbackConfirmDiff(preloadedDiff);
+      setRollbackConfirmLoading(false);
+      return;
+    }
+    setRollbackConfirmDiff(null);
+    setRollbackConfirmLoading(true);
+    try {
+      const diff = await diffConfigSnapshot(item.rev, peerId);
+      setRollbackConfirmDiff(diff);
+    } catch {
+      setRollbackConfirmDiff(null);
+    } finally {
+      setRollbackConfirmLoading(false);
+    }
   };
 
   const triggerLabel = (raw?: string): string => {
@@ -198,7 +165,36 @@ export const ConfigSnapshotsSection: React.FC<ConfigSnapshotsSectionProps> = ({
     return KNOWN_TRIGGERS.has(raw) ? t(`cfgSnapTrigger_${raw}`) : raw;
   };
 
+  const renderImpactTags = (diff: ConfigSnapshotDiff | null) => {
+    if (!diff) return null;
+    const botsAffected =
+      (diff.botsAdded?.length || 0) +
+      (diff.botsRemoved?.length || 0) +
+      (diff.botsChanged?.length || 0);
+    const hasStructured =
+      diff.settingsChanged || diff.meshScheduleChanged || diff.projectsChanged || botsAffected > 0;
+    const summaryList = diff.impact?.globalFieldsChanged || diff.globalImpactSummary || [];
+    if (!hasStructured && summaryList.length === 0) return null;
+    return (
+      <div className="cfgsnap-pills">
+        {diff.settingsChanged && <span className="mp warn">{t('cfgSnapImpactGlobalSettings')}</span>}
+        {diff.meshScheduleChanged && <span className="mp warn">{t('cfgSnapImpactMeshSchedule')}</span>}
+        {diff.projectsChanged && <span className="mp warn">{t('cfgSnapImpactProjects')}</span>}
+        {botsAffected > 0 && <span className="mp warn">{t('cfgSnapImpactBots', { count: botsAffected })}</span>}
+        {!hasStructured &&
+          summaryList.map((entry, idx) => (
+            <span key={idx} className="mp warn">{entry}</span>
+          ))}
+      </div>
+    );
+  };
+
   const items = status?.items || [];
+  const onlinePeers =
+    rollbackConfirmDiff?.impact?.onlinePeerCount ??
+    rollbackConfirmDiff?.onlinePeerCount ??
+    status?.onlinePeerCount ??
+    0;
 
   return (
     <div className="set-group">
@@ -209,7 +205,7 @@ export const ConfigSnapshotsSection: React.FC<ConfigSnapshotsSectionProps> = ({
             type="button"
             className="btn-link"
             onClick={() => void handleCreate()}
-            disabled={creating || loading || status?.enabled === false}
+            disabled={readOnly || creating || loading || status?.enabled === false}
           >
             {creating ? t('cfgSnapCreating') : t('cfgSnapCreateBtn')}
           </button>
@@ -270,8 +266,8 @@ export const ConfigSnapshotsSection: React.FC<ConfigSnapshotsSectionProps> = ({
                   <button
                     type="button"
                     className="mp"
-                    onClick={() => requestRollback(item)}
-                    disabled={rollingRev !== null}
+                    onClick={() => void requestRollback(item)}
+                    disabled={readOnly || rollingRev !== null}
                   >
                     {isRolling ? t('cfgSnapRollingBack') : t('cfgSnapRollbackBtn')}
                   </button>
@@ -283,78 +279,138 @@ export const ConfigSnapshotsSection: React.FC<ConfigSnapshotsSectionProps> = ({
       </section>
       <p className="set-group-ft">{t('cfgSnapDesc')}</p>
 
-      {diffOpen && diffTarget && (
-        <div
-          className="dlg-wrap"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="cfgSnapDiffHeading"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setDiffOpen(false);
-          }}
-        >
-          <div className="dlg cfgsnap-dlg">
-            <div className="dlg-hd">
-              <h3 id="cfgSnapDiffHeading">{t('cfgSnapDiffTitle', { rev: diffTarget.shortRev })}</h3>
-              <button type="button" className="btn-link" onClick={() => setDiffOpen(false)}>
-                {t('close')}
-              </button>
+      {diffOpen && diffTarget && typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="dlg-wrap open"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cfgSnapDiffHeading"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setDiffOpen(false);
+            }}
+          >
+            <div className="dlg cfgsnap-dlg">
+              <div className="dlg-hd">
+                <h3 id="cfgSnapDiffHeading">{t('cfgSnapDiffTitle', { rev: diffTarget.shortRev })}</h3>
+                <button type="button" className="btn-link" onClick={() => setDiffOpen(false)}>
+                  {t('close')}
+                </button>
+              </div>
+              <div className="dlg-bd cfgsnap-dlg-bd">
+                {diffLoading ? (
+                  <p className="set-row-sub">{t('cfgSnapDiffLoading')}</p>
+                ) : diffError ? (
+                  <p className="update-err">{diffError}</p>
+                ) : diffData && !diffData.hasChanges ? (
+                  <p className="set-row-sub">{t('cfgSnapDiffNoChanges')}</p>
+                ) : diffData ? (
+                  <>
+                    <div className="cfgsnap-pills">
+                      {diffData.settingsChanged && <span className="mp">{t('cfgSnapDiffSettings')}</span>}
+                      {diffData.meshScheduleChanged && <span className="mp">{t('cfgSnapDiffMesh')}</span>}
+                      {diffData.projectsChanged && <span className="mp">{t('cfgSnapDiffProjects')}</span>}
+                    </div>
+                    {diffData.botsAdded && diffData.botsAdded.length > 0 && (
+                      <p className="set-row-sub">{t('cfgSnapDiffBotsAdded', { ids: diffData.botsAdded.join(', ') })}</p>
+                    )}
+                    {diffData.botsRemoved && diffData.botsRemoved.length > 0 && (
+                      <p className="set-row-sub">{t('cfgSnapDiffBotsRemoved', { ids: diffData.botsRemoved.join(', ') })}</p>
+                    )}
+                    {diffData.botsChanged && diffData.botsChanged.length > 0 && (
+                      <p className="set-row-sub">
+                        {t('cfgSnapDiffBotsChanged', { ids: diffData.botsChanged.map((b) => b.id).join(', ') })}
+                      </p>
+                    )}
+                    {diffData.unifiedDiff && (
+                      <pre className="cfgsnap-diff">
+                        {diffData.unifiedDiff.split('\n').map((line, i) => (
+                          <div key={i} className={diffLineClass(line)}>
+                            {line || ' '}
+                          </div>
+                        ))}
+                      </pre>
+                    )}
+                  </>
+                ) : null}
+              </div>
+              <div className="dlg-ft">
+                <button type="button" className="mp" onClick={() => setDiffOpen(false)}>
+                  {t('close')}
+                </button>
+                {diffData?.hasChanges && !readOnly && (
+                  <button
+                    type="button"
+                    className="mp bad"
+                    disabled={rollingRev !== null}
+                    onClick={() => void requestRollback(diffTarget, diffData)}
+                  >
+                    {rollingRev === diffTarget.rev ? t('cfgSnapRollingBack') : t('cfgSnapRollbackBtn')}
+                  </button>
+                )}
+              </div>
             </div>
-            <div className="dlg-bd cfgsnap-dlg-bd">
-              {diffLoading ? (
-                <p className="set-row-sub">{t('cfgSnapDiffLoading')}</p>
-              ) : diffError ? (
-                <p className="update-err">{diffError}</p>
-              ) : diffData && !diffData.hasChanges ? (
-                <p className="set-row-sub">{t('cfgSnapDiffNoChanges')}</p>
-              ) : diffData ? (
-                <>
-                  <div className="cfgsnap-pills">
-                    {diffData.settingsChanged && <span className="mp">{t('cfgSnapDiffSettings')}</span>}
-                    {diffData.meshScheduleChanged && <span className="mp">{t('cfgSnapDiffMesh')}</span>}
-                    {diffData.projectsChanged && <span className="mp">{t('cfgSnapDiffProjects')}</span>}
-                  </div>
-                  {diffData.botsAdded && diffData.botsAdded.length > 0 && (
-                    <p className="set-row-sub">{t('cfgSnapDiffBotsAdded', { ids: diffData.botsAdded.join(', ') })}</p>
+          </div>,
+          document.body,
+        )}
+
+      {rollbackConfirmTarget && typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="dlg-wrap open"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cfgSnapRollbackConfirmHeading"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && rollingRev === null) {
+                setRollbackConfirmTarget(null);
+              }
+            }}
+          >
+            <div className="dlg sm">
+              <div className="dlg-h">
+                <h3 id="cfgSnapRollbackConfirmHeading">{t('cfgSnapRollbackConfirmTitle')}</h3>
+              </div>
+              <div className="dlg-b set-stack">
+                <p>{t('cfgSnapRollbackConfirmMsg', { rev: rollbackConfirmTarget.shortRev })}</p>
+                <div className="cfgsnap-global-warn">
+                  <div className="cfgsnap-global-warn-title">{t('cfgSnapGlobalWarnTitle')}</div>
+                  {rollbackConfirmLoading ? (
+                    <p className="set-row-sub">{t('cfgSnapDiffLoading')}</p>
+                  ) : (
+                    <>
+                      <p className="set-row-sub">
+                        {onlinePeers > 0
+                          ? t('cfgSnapGlobalWarnBody', { count: onlinePeers })
+                          : t('cfgSnapGlobalWarnLocalBody')}
+                      </p>
+                      {renderImpactTags(rollbackConfirmDiff)}
+                    </>
                   )}
-                  {diffData.botsRemoved && diffData.botsRemoved.length > 0 && (
-                    <p className="set-row-sub">{t('cfgSnapDiffBotsRemoved', { ids: diffData.botsRemoved.join(', ') })}</p>
-                  )}
-                  {diffData.botsChanged && diffData.botsChanged.length > 0 && (
-                    <p className="set-row-sub">
-                      {t('cfgSnapDiffBotsChanged', { ids: diffData.botsChanged.map((b) => b.id).join(', ') })}
-                    </p>
-                  )}
-                  {diffData.unifiedDiff && (
-                    <pre className="cfgsnap-diff">
-                      {diffData.unifiedDiff.split('\n').map((line, i) => (
-                        <div key={i} className={diffLineClass(line)}>
-                          {line || ' '}
-                        </div>
-                      ))}
-                    </pre>
-                  )}
-                </>
-              ) : null}
-            </div>
-            <div className="dlg-ft">
-              <button type="button" className="mp" onClick={() => setDiffOpen(false)}>
-                {t('close')}
-              </button>
-              {diffData?.hasChanges && (
+                </div>
+              </div>
+              <div className="dlg-f">
                 <button
                   type="button"
-                  className="mp bad"
+                  className="btn"
                   disabled={rollingRev !== null}
-                  onClick={() => requestRollback(diffTarget)}
+                  onClick={() => setRollbackConfirmTarget(null)}
                 >
-                  {rollingRev === diffTarget.rev ? t('cfgSnapRollingBack') : t('cfgSnapRollbackBtn')}
+                  {t('cancel')}
                 </button>
-              )}
+                <button
+                  type="button"
+                  className="btn bad"
+                  disabled={rollbackConfirmLoading || rollingRev !== null}
+                  onClick={() => void executeRollback(rollbackConfirmTarget)}
+                >
+                  {rollingRev === rollbackConfirmTarget.rev ? t('cfgSnapRollingBack') : t('cfgSnapRollbackConfirmBtn')}
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };

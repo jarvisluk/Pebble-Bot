@@ -7,44 +7,60 @@ import type {
   ResolvedLang,
   SettingsData,
 } from '../../types';
-import { fetchIntranetServices } from '../../lib/api';
+import { fetchIntranetServices, patchHostSettings } from '../../lib/api';
 import { deleteIntranetForward, updateIntranetSettings, upsertIntranetForward } from '../../lib/apiMesh';
 import { translate } from '../../lib/i18n';
 interface IntranetForwardsCardProps {
-  active: boolean; peers: MeshPeerView[]; settings?: SettingsData | null; clientSameHost?: boolean; lang: ResolvedLang; onToast: (msg: string) => void; onSettingsUpdated?: (s: SettingsData) => void;
+  active: boolean;
+  targetPeerId?: string;
+  readOnly?: boolean;
+  hostAllowPeerAccess?: boolean;
+  peers: MeshPeerView[];
+  settings?: SettingsData | null;
+  clientSameHost?: boolean;
+  lang: ResolvedLang;
+  onToast: (msg: string) => void;
+  onSettingsUpdated?: (s: SettingsData) => void;
+  onHostAllowPeerAccessChange?: (val: boolean) => void;
 }
 export const IntranetForwardsCard: React.FC<IntranetForwardsCardProps> = ({
   active,
+  targetPeerId,
+  readOnly = false,
+  hostAllowPeerAccess,
   peers,
   settings,
   clientSameHost,
   lang,
   onToast,
   onSettingsUpdated,
+  onHostAllowPeerAccessChange,
 }) => {
   const t = useCallback(
     (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars),
     [lang]
   );
   const [allowPeerAccess, setAllowPeerAccess] = useState<boolean>(
-    settings?.intranet?.allowPeerAccess ?? true
+    hostAllowPeerAccess ?? settings?.intranet?.allowPeerAccess ?? true
   );
   const [services, setServices] = useState<IntranetServiceItem[]>([]); const [forwards, setForwards] = useState<IntranetForwardView[]>([]); const [selfHostId, setSelfHostId] = useState<string>(''); const [selfDeviceName, setSelfDeviceName] = useState<string>(''); const [loading, setLoading] = useState(false); const [busy, setBusy] = useState(false); const [targetIn, setTargetIn] = useState<string>(''); const [remotePortIn, setRemotePortIn] = useState<string>(''); const [localPortIn, setLocalPortIn] = useState<string>(''); const [localPortTouched, setLocalPortTouched] = useState(false); const [nameIn, setNameIn] = useState<string>(''); const [formErr, setFormErr] = useState<string>('');
   useEffect(() => {
-    if (settings?.intranet?.allowPeerAccess !== undefined) {
+    if (hostAllowPeerAccess !== undefined) {
+      setAllowPeerAccess(hostAllowPeerAccess);
+    } else if (!targetPeerId && settings?.intranet?.allowPeerAccess !== undefined) {
       setAllowPeerAccess(settings.intranet.allowPeerAccess);
     }
-  }, [settings?.intranet?.allowPeerAccess]);
+  }, [hostAllowPeerAccess, targetPeerId, settings?.intranet?.allowPeerAccess]);
   const refresh = useCallback(async (force = false) => {
     setLoading(true);
     try {
-      const res = await fetchIntranetServices(force); setAllowPeerAccess(res.allowPeerAccess); setServices(res.services || []); setForwards(res.forwards || []); setSelfHostId(res.selfHostId || ''); setSelfDeviceName(res.selfDeviceName || '');
+      const res = await fetchIntranetServices(force, targetPeerId); setAllowPeerAccess(res.allowPeerAccess); setServices(res.services || []); setForwards(res.forwards || []); setSelfHostId(res.selfHostId || ''); setSelfDeviceName(res.selfDeviceName || '');
     } catch {
       // ignore
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [targetPeerId]);
   useEffect(() => {
     if (!active) return; void refresh(false);
   }, [active, refresh]);
@@ -79,9 +95,15 @@ export const IntranetForwardsCard: React.FC<IntranetForwardsCardProps> = ({
     [services]
   );
   const handleToggleAllowAccess = async () => {
-    if (busy) return; const nextVal = !allowPeerAccess; setAllowPeerAccess(nextVal); setBusy(true);
+    if (busy || readOnly) return; const nextVal = !allowPeerAccess; setAllowPeerAccess(nextVal); setBusy(true);
     try {
-      const updated = await updateIntranetSettings({ allowPeerAccess: nextVal }); onSettingsUpdated?.(updated); onToast(t('desktopSharingSaved'));
+      if (targetPeerId) {
+        await patchHostSettings({ intranet: { allowPeerAccess: nextVal } }, targetPeerId);
+        onHostAllowPeerAccessChange?.(nextVal);
+        onToast(t('nodeSettingsSaved'));
+      } else {
+        const updated = await updateIntranetSettings({ allowPeerAccess: nextVal }); onSettingsUpdated?.(updated); onToast(t('desktopSharingSaved'));
+      }
     } catch (e) {
       setAllowPeerAccess(!nextVal);
       if (e instanceof Error && e.message !== 'unauthorized') {
@@ -92,7 +114,7 @@ export const IntranetForwardsCard: React.FC<IntranetForwardsCardProps> = ({
     }
   };
   const handleAddForward = async (e: React.FormEvent) => {
-    e.preventDefault(); const rp = Number(remotePortIn); const lp = Number(localPortIn || remotePortIn);
+    e.preventDefault(); if (readOnly) return; const rp = Number(remotePortIn); const lp = Number(localPortIn || remotePortIn);
     if (!targetIn || !Number.isInteger(rp) || rp < 1 || rp > 65535 || !Number.isInteger(lp) || lp < 1 || lp > 65535) {
       return;
     }
@@ -100,7 +122,7 @@ export const IntranetForwardsCard: React.FC<IntranetForwardsCardProps> = ({
     try {
       const res = await upsertIntranetForward({
         name: nameIn.trim() || undefined, target: targetIn, remotePort: rp, localPort: lp, enabled: true
-      });
+      }, targetPeerId);
       setForwards(res.forwards || []); setRemotePortIn(''); setLocalPortIn(''); setLocalPortTouched(false); setNameIn('');
       if (res.forward?.status === 'port_in_use') {
         setFormErr(t('intranetForwardStatusPortInUse', { port: lp }));
@@ -114,11 +136,11 @@ export const IntranetForwardsCard: React.FC<IntranetForwardsCardProps> = ({
     }
   };
   const handleToggleForward = async (fwd: IntranetForwardView) => {
-    if (busy) return; setBusy(true);
+    if (busy || readOnly) return; setBusy(true);
     try {
       const res = await upsertIntranetForward({
         id: fwd.id, name: fwd.name, target: fwd.target, remotePort: fwd.remotePort, localPort: fwd.localPort, enabled: !fwd.enabled
-      });
+      }, targetPeerId);
       setForwards(res.forwards || []);
     } catch (err) {
       if (err instanceof Error && err.message !== 'unauthorized') {
@@ -129,9 +151,9 @@ export const IntranetForwardsCard: React.FC<IntranetForwardsCardProps> = ({
     }
   };
   const handleDeleteForward = async (id: string) => {
-    if (busy) return; setBusy(true);
+    if (busy || readOnly) return; setBusy(true);
     try {
-      const res = await deleteIntranetForward(id); setForwards(res.forwards || []); onToast(t('intranetForwardDeleted'));
+      const res = await deleteIntranetForward(id, targetPeerId); setForwards(res.forwards || []); onToast(t('intranetForwardDeleted'));
     } catch (err) {
       if (err instanceof Error && err.message !== 'unauthorized') {
         onToast(err.message);
@@ -189,7 +211,7 @@ export const IntranetForwardsCard: React.FC<IntranetForwardsCardProps> = ({
           </div>
           <div className="set-row-ctrl">
             <button
-              type="button" role="switch" aria-checked={allowPeerAccess} aria-label={t('intranetAllowPeerAccess')} className={`sw${allowPeerAccess ? ' on' : ''}`} disabled={busy} onClick={() => void handleToggleAllowAccess()}
+              type="button" role="switch" aria-checked={allowPeerAccess} aria-label={t('intranetAllowPeerAccess')} className={`sw${allowPeerAccess ? ' on' : ''}`} disabled={busy || readOnly} onClick={() => void handleToggleAllowAccess()}
             />
           </div>
         </div>
@@ -309,7 +331,7 @@ export const IntranetForwardsCard: React.FC<IntranetForwardsCardProps> = ({
             id="netFwdName" type="text" aria-label={t('intranetForwardNamePh')} placeholder={t('intranetForwardNamePh')} value={nameIn} onChange={(e) => setNameIn(e.target.value)}
           />
           <button
-            type="submit" className="btn go" disabled={busy || !targetIn || !remotePortIn}
+            type="submit" className="btn go" disabled={busy || readOnly || !targetIn || !remotePortIn}
           >
             {t('intranetForwardAdd')}
           </button>

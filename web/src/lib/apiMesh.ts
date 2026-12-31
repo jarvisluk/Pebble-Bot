@@ -1,4 +1,4 @@
-import { api } from './api.ts';
+import { api, withPeerQuery } from './api.ts';
 import type {
   ClusterJoinPreviewRequest,
   ClusterJoinPreviewResponse,
@@ -23,11 +23,11 @@ export async function updateIntranetSettings(patch: { allowPeerAccess: boolean; 
 
 export async function createIntranetSession(req: { target: string; port: number; url?: string; path?: string; }): Promise<IntranetCreateSessionResponse> { return api<IntranetCreateSessionResponse>('/api/intranet/sessions', { method: 'POST', body: req }); }
 
-export async function upsertIntranetForward(req: { id?: string; name?: string; target: string; remotePort: number; localPort: number; enabled?: boolean; }): Promise<{ forward?: IntranetForwardView; forwards: IntranetForwardView[]; }> { if (req.id) { return api<{ forward?: IntranetForwardView; forwards: IntranetForwardView[]; }>(`/api/intranet/forwards/${encodeURIComponent(req.id)}`, { method: 'PATCH', body: req }); } return api<{ forward?: IntranetForwardView; forwards: IntranetForwardView[]; }>('/api/intranet/forwards', { method: 'POST', body: req }); }
+export async function upsertIntranetForward(req: { id?: string; name?: string; target: string; remotePort: number; localPort: number; enabled?: boolean; }, peerId?: string): Promise<{ forward?: IntranetForwardView; forwards: IntranetForwardView[]; }> { if (req.id) { return api<{ forward?: IntranetForwardView; forwards: IntranetForwardView[]; }>(withPeerQuery(`/api/intranet/forwards/${encodeURIComponent(req.id)}`, peerId), { method: 'PATCH', body: req }); } return api<{ forward?: IntranetForwardView; forwards: IntranetForwardView[]; }>(withPeerQuery('/api/intranet/forwards', peerId), { method: 'POST', body: req }); }
 
-export async function deleteIntranetForward(id: string): Promise<{ ok: boolean; forwards: IntranetForwardView[]; }> { return api<{ ok: boolean; forwards: IntranetForwardView[]; }>(`/api/intranet/forwards/${encodeURIComponent(id)}`, { method: 'DELETE' }); }
+export async function deleteIntranetForward(id: string, peerId?: string): Promise<{ ok: boolean; forwards: IntranetForwardView[]; }> { return api<{ ok: boolean; forwards: IntranetForwardView[]; }>(withPeerQuery(`/api/intranet/forwards/${encodeURIComponent(id)}`, peerId), { method: 'DELETE' }); }
 
-export async function setIntranetPortHidden(port: number, hidden: boolean): Promise<{ ok: boolean; hiddenPorts: number[]; }> { return api<{ ok: boolean; hiddenPorts: number[]; }>('/api/intranet/hidden-ports', { method: 'POST', body: { port, hidden } }); }
+export async function setIntranetPortHidden(port: number, hidden: boolean, peerId?: string): Promise<{ ok: boolean; hiddenPorts: number[]; }> { return api<{ ok: boolean; hiddenPorts: number[]; }>(withPeerQuery('/api/intranet/hidden-ports', peerId), { method: 'POST', body: { port, hidden } }); }
 
 export async function reorderMeshDevices(deviceOrder: string[], onDemandDevices?: string[]): Promise<{ ok: boolean; deviceOrder: string[]; onDemandDevices: string[]; updatedAt?: string; }> { return api('/api/mesh/devices/order', { method: 'POST', body: onDemandDevices !== undefined ? { deviceOrder, onDemandDevices } : { deviceOrder } }); }
 

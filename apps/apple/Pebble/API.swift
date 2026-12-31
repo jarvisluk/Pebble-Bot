@@ -813,9 +813,14 @@ struct APIClient {
         }
         return req
     }
-    func fetchVaultStatus() async throws -> VaultStatus { try await call("/api/vault/status") }
-    func updateVaultConfig(_ patch: VaultConfigPatch) async throws -> VaultStatus { try await callEncodable("/api/vault/config", method: "POST", body: patch) }
-    func installVaultExternalAgent() async throws -> VaultInstallAgentResult { try await call("/api/vault/install-agent", method: "POST", body: [:]) }
+    private func appendPeerId(_ path: String, peerId: String?) -> String {
+        guard let trimmed = peerId?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return path }
+        let sep = path.contains("?") ? "&" : "?"
+        return "\(path)\(sep)peerId=\(enc(trimmed))"
+    }
+    func fetchVaultStatus(peerId: String? = nil) async throws -> VaultStatus { try await call(appendPeerId("/api/vault/status", peerId: peerId)) }
+    func updateVaultConfig(_ patch: VaultConfigPatch, peerId: String? = nil) async throws -> VaultStatus { try await callEncodable(appendPeerId("/api/vault/config", peerId: peerId), method: "POST", body: patch) }
+    func installVaultExternalAgent(peerId: String? = nil) async throws -> VaultInstallAgentResult { try await call(appendPeerId("/api/vault/install-agent", peerId: peerId), method: "POST", body: [:]) }
     func listVaultItemsWithMeta(kind: String? = nil, query: String? = nil) async throws -> VaultItemsListResponse { var items: [URLQueryItem] = []; if let kind, !kind.isEmpty { items.append(URLQueryItem(name: "kind", value: kind)) }; if let query, !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }; var qs = ""; if !items.isEmpty { var comps = URLComponents(); comps.queryItems = items; qs = comps.percentEncodedQuery.map { "?\($0)" } ?? "" }; return try await call("/api/vault/items\(qs)") }
     func listVaultItems(kind: String? = nil, query: String? = nil) async throws -> [VaultItemSummary] { try await listVaultItemsWithMeta(kind: kind, query: query).items ?? [] }
     func createVaultItemWithDedup(_ input: VaultUpsertInput) async throws -> VaultItemUpsertResponse { try await callEncodable("/api/vault/items", method: "POST", body: input) }
@@ -832,11 +837,11 @@ struct APIClient {
     func ignoreVaultDuplicateGroup(_ req: VaultDedupIgnoreRequest) async throws -> VaultDedupIgnoreResponse { try await callEncodable("/api/vault/dedup/ignores", method: "POST", body: req) }
     func unignoreVaultDuplicatePair(_ req: VaultDedupUnignoreRequest) async throws -> VaultDedupUnignoreResponse { try await callEncodable("/api/vault/dedup/ignores", method: "DELETE", body: req) }
     func checkVaultDuplicate(_ input: VaultUpsertInput) async throws -> VaultPreWriteCheckResult { try await callEncodable("/api/vault/items/check-duplicate", method: "POST", body: input) }
-    func fetchIntranetServices(force: Bool = false) async throws -> IntranetServicesResponse { let qs = force ? "?force=1" : ""; return try await call("/api/intranet/services\(qs)") }
+    func fetchIntranetServices(force: Bool = false, peerId: String? = nil) async throws -> IntranetServicesResponse { let basePath = force ? "/api/intranet/services?force=1" : "/api/intranet/services"; return try await call(appendPeerId(basePath, peerId: peerId)) }
     func createIntranetSession(target: String, port: Int, url: String? = nil, path: String? = nil) async throws -> IntranetCreateSessionResponse { var body: [String: Any] = ["target": target, "port": port]; if let url, !url.isEmpty { body["url"] = url }; if let path, !path.isEmpty { body["path"] = path }; return try await call("/api/intranet/sessions", method: "POST", body: body) }
-    func upsertIntranetForward(id: String? = nil, name: String? = nil, target: String, remotePort: Int, localPort: Int, enabled: Bool = true) async throws -> IntranetForwardMutationResponse { var body: [String: Any] = ["target": target, "remotePort": remotePort, "localPort": localPort, "enabled": enabled]; if let id, !id.isEmpty { body["id"] = id }; if let name { body["name"] = name }; return try await call("/api/intranet/forwards", method: "POST", body: body) }
-    func deleteIntranetForward(id: String) async throws -> IntranetDeleteForwardResponse { try await call("/api/intranet/forwards/\(enc(id))", method: "DELETE") }
-    func setIntranetPortHidden(port: Int, hidden: Bool) async throws -> IntranetHiddenPortsResponse { try await call("/api/intranet/hidden-ports", method: "POST", body: ["port": port, "hidden": hidden]) }
+    func upsertIntranetForward(id: String? = nil, name: String? = nil, target: String, remotePort: Int, localPort: Int, enabled: Bool = true, peerId: String? = nil) async throws -> IntranetForwardMutationResponse { var body: [String: Any] = ["target": target, "remotePort": remotePort, "localPort": localPort, "enabled": enabled]; if let id, !id.isEmpty { body["id"] = id }; if let name { body["name"] = name }; return try await call(appendPeerId("/api/intranet/forwards", peerId: peerId), method: "POST", body: body) }
+    func deleteIntranetForward(id: String, peerId: String? = nil) async throws -> IntranetDeleteForwardResponse { try await call(appendPeerId("/api/intranet/forwards/\(enc(id))", peerId: peerId), method: "DELETE") }
+    func setIntranetPortHidden(port: Int, hidden: Bool, peerId: String? = nil) async throws -> IntranetHiddenPortsResponse { try await call(appendPeerId("/api/intranet/hidden-ports", peerId: peerId), method: "POST", body: ["port": port, "hidden": hidden]) }
     func intranetConnectWSRequest(target: String, port: Int) throws -> URLRequest {
         var req = try buildRequest("/api/intranet/connect?target=\(enc(target))&port=\(port)")
         if let url = req.url, var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {

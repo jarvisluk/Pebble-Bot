@@ -1,7 +1,7 @@
 import { HARNESS_CATALOG, ICONS, PEBBLE_PALETTE, WORKSPACE_FILES, escapeHtml, getHarnessLogo } from './data.js'; import { renderDesktopCanvas } from './desktop.js';
 export function renderSettingsMain(ctx) {
   const { state, hooks, zh, pick } = ctx; const isZh = zh(); const theme = hooks.getTheme(); const lang = hooks.getLang(); let body = '';
-  if (state.settingsTab === 'general') {
+  if (state.settingsTab === 'local') {
     body = `
       <div class="pb-set-group-lbl">${isZh ? '外观与语言' : 'Appearance & Language'}</div>
       <div class="pb-set-card">
@@ -20,72 +20,77 @@ export function renderSettingsMain(ctx) {
           </div>
         </div>
         <div class="pb-set-row">
+          <div><div class="pb-set-k">${isZh ? '远程桌面偏好' : 'Remote Desktop Preferences'}</div><div class="pb-set-d">${isZh ? '画质、帧率、剪贴板自动同步与键位映射' : 'Quality, FPS, auto clipboard sync, and key mapping'}</div></div>
+          <span class="pb-sem-ok">${isZh ? '仅本机生效' : 'This device'}</span>
+        </div>
+      </div>
+      <div class="pb-set-foot">${isZh ? 'Pebble v0.3.161 · 仅应用于当前客户端，不跨设备同步。' : 'Pebble v0.3.161 · Applies only to this device (not synced).'}</div>
+    `;
+  } else if (state.settingsTab === 'voice') {
+    body = `
+      <div class="pb-set-group-lbl">${isZh ? '本机语音听写偏好' : 'Local Voice Dictation'}</div>
+      <div class="pb-set-card">
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">${isZh ? '识别语言' : 'Recognition Language'}</div><div class="pb-set-d">${isZh ? '自动识别中英文或手动锁定语言' : 'Auto-detect language or lock Chinese / English'}</div></div>
+          <span class="pb-sem-ok">${isZh ? '自动' : 'Auto'}</span>
+        </div>
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">${isZh ? '语音润色与自定义词表' : 'Voice Polish & Custom Vocabulary'}</div><div class="pb-set-d">${isZh ? '识别后自动修正标点、同音字与专有名词' : 'Fixes punctuation, homophones, and domain vocabulary'}</div></div>
+          <span class="pb-sem-ok">${isZh ? '已启用' : 'Enabled'}</span>
+        </div>
+      </div>
+      <div class="pb-set-foot">${isZh ? '后端语音润色模型与自定义 ASR 在「模型与能力」中全局配置。' : 'Backend polish model and custom ASR are configured globally in Models & Capabilities.'}</div>
+    `;
+  } else if (state.settingsTab === 'chat') {
+    body = `
+      <div class="pb-set-group-lbl">${isZh ? '对话与通知（全网同步）' : 'Chat & Notifications (Synced)'}</div>
+      <div class="pb-set-card">
+        <div class="pb-set-row">
           <div><div class="pb-set-k">${isZh ? '运行中默认发送方式' : 'Default send while running'}</div><div class="pb-set-d">${isZh ? '软插话直接引导，或进入虚线气泡排队' : 'Steer mid-turn or queue as dashed bubble'}</div></div>
           <div class="pb-seg">
-            <button type="button" class="${state.defaultRunningSendMode === 'steer' ? 'on' : ''}" data-set-run-mode="steer">${isZh ? '软插话' : 'Steer'}</button>
+            <button type="button" class="${state.defaultRunningSendMode === 'steer' ? 'on' : ''}" data-set-run-mode="steer">${isZh ? '插队' : 'Steer'}</button>
             <button type="button" class="${state.defaultRunningSendMode === 'queue' ? 'on' : ''}" data-set-run-mode="queue">${isZh ? '排队' : 'Queue'}</button>
           </div>
         </div>
         <div class="pb-set-row">
-          <div><div class="pb-set-k">${isZh ? '输入框预测' : 'Composer Predictions'}</div><div class="pb-set-d">${isZh ? '回复后在空输入框内显示单条灰字建议，按 Tab 或轻点填入草稿，不自动发送' : 'Single grey ghost-text suggestion in an empty composer; press Tab or tap to insert without sending'}</div></div>
+          <div><div class="pb-set-k">${isZh ? '输入框预测' : 'Composer Predictions'}</div><div class="pb-set-d">${isZh ? '回复后在空输入框内显示单条灰字建议，按 Tab 或轻点填入草稿' : 'Single grey ghost-text suggestion in an empty composer; press Tab or tap to insert'}</div></div>
           <button type="button" class="pb-switch${state.composerPredictionsEnabled ? ' on' : ''}" data-toggle-flag="composerPredictionsEnabled" aria-pressed="${state.composerPredictionsEnabled}" aria-label="${isZh ? '输入框预测' : 'Composer Predictions'}"></button>
         </div>
       </div>
-      <div class="pb-set-foot">${isZh ? 'Pebble v0.3.161 · 所有偏好仅存于本地设备。' : 'Pebble v0.3.161 · Preferences stay local on device.'}</div>
-    `;
-  } else if (state.settingsTab === 'voice') {
-    body = `
-      <div class="pb-set-group-lbl">${isZh ? '语音识别与输入' : 'Recognition & Input'}</div>
-      <div class="pb-set-card">
-        <div class="pb-set-row">
-          <div><div class="pb-set-k">${isZh ? '识别引擎' : 'Recognition Engine'}</div><div class="pb-set-d">${isZh ? '支持系统自带、设备端本地模型与自定义 OpenAI 兼容 ASR API' : 'Switch between system dictation, on-device ASR, and custom OpenAI-compatible ASR API'}</div></div>
-          <span class="pb-sem-ok">${isZh ? '自定义 API' : 'Custom API'}</span>
-        </div>
-        <div class="pb-set-row">
-          <div><div class="pb-set-k">${isZh ? '自定义语音识别 API' : 'Custom ASR API'}</div><div class="pb-set-d">${isZh ? '在 Hub 配置本机 whisper.cpp / faster-whisper / FunASR，手机与 Web 直接复用' : 'Configure local whisper.cpp / faster-whisper / FunASR on Hub and share across mobile & Web'}</div></div>
-          <span class="pb-sem-ok">127.0.0.1:8000</span>
-        </div>
-        <div class="pb-set-row">
-          <div><div class="pb-set-k">${isZh ? '语音润色代理' : 'Voice Polish Agent'}</div><div class="pb-set-d">${isZh ? '识别后自动修正标点、同音字并结合自定义词表润色' : 'Fixes punctuation, homophones, and code vocabulary after dictation'}</div></div>
-          <span class="pb-sem-ok">${isZh ? '跟随后台模型' : 'Follow Background'}</span>
-        </div>
-      </div>
-      <div class="pb-set-foot">${isZh ? '未聚焦输入框时长按，或点击独立麦克风按钮即可启用语音识别。' : 'Long-press the unfocused input box or tap the mic button to dictate.'}</div>
+      <div class="pb-set-foot">${isZh ? '跨 Mesh 全网自动同步。' : 'Synced across all devices in your Mesh.'}</div>
     `;
   } else if (state.settingsTab === 'models') {
     body = `
-      <div class="pb-set-group-lbl">${isZh ? '已登录的本地 Harness 订阅' : 'Authenticated Local Harnesses'}</div>
+      <div class="pb-set-group-lbl">${isZh ? '全局模型路由 · 外部 MCP · 额度与统计' : 'Model Routing · External MCP · Quota & Usage'}</div>
       <div class="pb-set-card">
-        ${HARNESS_CATALOG.map(
+        ${HARNESS_CATALOG.slice(0, 4).map(
           (h) => `
           <div class="pb-set-row">
             <div class="pb-row-left">${getHarnessLogo(h.id)}<div><div class="pb-set-k">${h.label}</div><div class="pb-set-d">${h.model}</div></div></div>
-            <span class="pb-sem-ok">${isZh ? '本机订阅可用' : 'Local auth ready'}</span>
+            <span class="pb-sem-ok">${isZh ? '已就绪' : 'Ready'}</span>
           </div>`
         ).join('')}
-      </div>
-      <div class="pb-set-foot">${isZh ? 'Pebble 直接调用本机 CLI 会话，登录态仅保留在原设备本地。' : 'Pebble invokes your local CLI sessions directly, keeping OAuth tokens on the host device.'}</div>
-    `;
-  } else if (state.settingsTab === 'quota') {
-    body = `
-      <div class="pb-set-group-lbl">${isZh ? '订阅与配额状态' : 'Quota & Usage Windows'}</div>
-      <div class="pb-set-card">
         <div class="pb-set-row">
-          <div><div class="pb-set-k">Claude Code</div><div class="pb-set-d">${isZh ? '5 小时窗口 · 剩余 78%' : '5-hour window · 78% remaining'}</div></div>
-          <span class="pb-sem-ok">${isZh ? '正常' : 'Healthy'}</span>
-        </div>
-        <div class="pb-set-row">
-          <div><div class="pb-set-k">Codex</div><div class="pb-set-d">${isZh ? '本地订阅已连接 · Mac Studio' : 'Local auth linked · Mac Studio'}</div></div>
+          <div><div class="pb-set-k">${isZh ? 'Claude Code 5h 配额窗口' : 'Claude Code 5h Quota'}</div><div class="pb-set-d">${isZh ? '剩余 78% · 30 天缓存命中率 ~94%' : '78% remaining · 30d cache hit ~94%'}</div></div>
           <span class="pb-sem-ok">${isZh ? '正常' : 'Healthy'}</span>
         </div>
       </div>
+      <div class="pb-set-foot">${isZh ? '统一管理默认模型、后台/桌面/语音模型、自定义 ACP、跨端 MCP 与实时额度。' : 'Manage default, background, desktop, and voice models, custom ACP, MCP servers, and live quotas.'}</div>
     `;
-  } else if (state.settingsTab === 'context') {
+  } else if (state.settingsTab === 'memory') {
     body = `
-      <div class="pb-set-group-lbl">${isZh ? '上下文策略与缓存窗口' : 'Context Policy & Cache Windows'}</div>
+      <div class="pb-set-group-lbl">${isZh ? '记忆列表 · 全局规则 · 整理与向量 · 上下文' : 'Memories · Global Rules · Vectors · Context'}</div>
       <div class="pb-set-card">
         <div class="pb-set-row">
-          <div><div class="pb-set-k">${isZh ? '缓存保活与压缩' : 'Cache Keep-Alive & Compaction'}</div><div class="pb-set-d">${isZh ? '自动统计 Token 命中率并复用热缓存' : 'Tracks cache hit rate and reuses warm prompt caches'}</div></div>
+          <div><div class="pb-set-k">memory/items/</div><div class="pb-set-d">${isZh ? 'SQLite FTS5 + 本机 GGUF 混合索引' : 'SQLite FTS5 + local GGUF hybrid index'}</div></div>
+          <strong>${state.memoryCount} ${isZh ? '条' : 'items'}</strong>
+        </div>
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">${isZh ? '每日 Dream 整合' : 'Daily Dream Consolidation'}</div><div class="pb-set-d">${isZh ? '从近期对话提炼高价值结论写入 Markdown' : 'Promote high-signal notes into durable Markdown'}</div></div>
+          <button type="button" class="pb-mini-btn go" data-action="run-dream">${state.dreamRunning ? (isZh ? '整合中…' : 'Running…') : (isZh ? '立即运行' : 'Run Dream')}</button>
+        </div>
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">${isZh ? '上下文压缩与热缓存保活' : 'Context Compaction & Warm Cache'}</div><div class="pb-set-d">${isZh ? '自动统计 Token 命中率并复用热缓存' : 'Tracks cache hit rate and reuses warm prompt caches'}</div></div>
           <span class="pb-sem-ok">~94% hit</span>
         </div>
       </div>
@@ -119,20 +124,6 @@ export function renderSettingsMain(ctx) {
         </div>
       </div>
     `;
-  } else if (state.settingsTab === 'memory') {
-    body = `
-      <div class="pb-set-group-lbl">${isZh ? '文件优先 Markdown 记忆' : 'File-first Markdown Memory'}</div>
-      <div class="pb-set-card">
-        <div class="pb-set-row">
-          <div><div class="pb-set-k">memory/items/</div><div class="pb-set-d">${isZh ? 'SQLite FTS5 + 本机 GGUF 混合索引' : 'SQLite FTS5 + local GGUF hybrid index'}</div></div>
-          <strong>${state.memoryCount} ${isZh ? '条' : 'items'}</strong>
-        </div>
-        <div class="pb-set-row">
-          <div><div class="pb-set-k">${isZh ? '每日 Dream 整合' : 'Daily Dream Consolidation'}</div><div class="pb-set-d">${isZh ? '从近期对话提炼高价值结论写入 Markdown' : 'Promote high-signal notes into durable Markdown'}</div></div>
-          <button type="button" class="pb-mini-btn go" data-action="run-dream">${state.dreamRunning ? (isZh ? '整合中…' : 'Running…') : (isZh ? '立即运行' : 'Run Dream')}</button>
-        </div>
-      </div>
-    `;
   } else if (state.settingsTab === 'projects') {
     body = `
       <div class="pb-set-group-lbl">${isZh ? '已注册 Git 项目与跨端同步' : 'Registered Git Projects'}</div>
@@ -147,20 +138,6 @@ export function renderSettingsMain(ctx) {
           .join('')}
       </div>
     `;
-  } else if (state.settingsTab === 'system') {
-    body = `
-      <div class="pb-set-group-lbl">${isZh ? '主机更新与诊断' : 'Host Update & Diagnostics'}</div>
-      <div class="pb-set-card">
-        <div class="pb-set-row">
-          <div><div class="pb-set-k">Pebble v0.3.161</div><div class="pb-set-d">${isZh ? '自动检查更新 · 同步更新其他设备' : 'Auto-check · Update peer devices automatically'}</div></div>
-          <span class="pb-sem-ok">${isZh ? '已是最新版本' : 'Up to date'}</span>
-        </div>
-        <div class="pb-set-row">
-          <div><div class="pb-set-k">${isZh ? '诊断日志' : 'Diagnostic Logs'}</div><div class="pb-set-d">${isZh ? '汇总各设备与客户端的连接和远程桌面诊断日志' : 'Connection and remote desktop logs across devices'}</div></div>
-          <span class="pb-lilac-pill">JSONL</span>
-        </div>
-      </div>
-    `;
   } else if (state.settingsTab === 'bots') {
     body = `
       <div class="pb-set-group-lbl">${isZh ? '机器人列表与回收站' : 'Active Bots & Trash'}</div>
@@ -172,23 +149,9 @@ export function renderSettingsMain(ctx) {
           </div>`).join('')}
       </div>
     `;
-  } else if (state.settingsTab === 'desktop') {
-    body = `
-      <div class="pb-set-group-lbl">${isZh ? '低干扰远程桌面策略' : 'Non-Intrusive Remote Desktop'}</div>
-      <div class="pb-set-card">
-        <div class="pb-set-row">
-          <div><div class="pb-set-k">${isZh ? '键鼠自动让位 (HID idle-yield)' : 'HID idle-yield lease'}</div><div class="pb-set-d">${isZh ? '检测到你移动鼠标或打字时立即暂停 Bot 操控' : 'Pause bot input whenever you touch mouse or keyboard'}</div></div>
-          <button type="button" class="pb-switch${state.hidIdleYield ? ' on' : ''}" data-toggle-flag="hidIdleYield" aria-pressed="${state.hidIdleYield}" aria-label="${isZh ? '键鼠自动让位 (HID idle-yield)' : 'HID idle-yield lease'}"></button>
-        </div>
-        <div class="pb-set-row">
-          <div><div class="pb-set-k">${isZh ? '优先隔离浏览器' : 'Prefer isolated browser'}</div><div class="pb-set-d">${isZh ? '后台无头执行，尽量不抢占主桌面焦点' : 'Run background browser tasks without stealing focus'}</div></div>
-          <button type="button" class="pb-switch${state.isolatedBrowser ? ' on' : ''}" data-toggle-flag="isolatedBrowser" aria-pressed="${state.isolatedBrowser}" aria-label="${isZh ? '优先隔离浏览器' : 'Prefer isolated browser'}"></button>
-        </div>
-      </div>
-    `;
   } else {
     body = `
-      <div class="pb-set-group-lbl">${isZh ? '自建 QUIC 私有内网节点' : 'Built-in QUIC Mesh Peers'}</div>
+      <div class="pb-set-group-lbl">${isZh ? '设备管理 · 全网节点与远程配置' : 'Device Management · Mesh Nodes'}</div>
       <div class="pb-set-card">
         ${state.peers .map(
             (peer) => `
@@ -202,10 +165,10 @@ export function renderSettingsMain(ctx) {
           )
           .join('')}
       </div>
-      <div class="pb-set-foot">${isZh ? '纯 Go 用户态 QUIC + Ed25519 后量子 mTLS，无需安装外部 Tailscale / VPN。' : 'Pure-Go userland QUIC + Ed25519 post-quantum mTLS. No external VPN required.'}</div>
+      <div class="pb-set-foot">${isZh ? '按目标宿主机集中管理引擎、远程桌面权限、隧道内网、更新、本地向量模型与配置快照。' : 'Manage per-host engines, desktop permissions, tunnels, updates, local vectors, and config snapshots.'}</div>
     `;
   }
-  const titles = { general: isZh ? '通用' : 'General', voice: isZh ? '语音输入' : 'Voice Input', system: isZh ? '系统' : 'System', models: isZh ? '模型' : 'Models', quota: isZh ? '额度' : 'Quota', context: isZh ? '上下文' : 'Context', memory: isZh ? '记忆' : 'Memory', bots: isZh ? '机器人' : 'Bots', projects: isZh ? '项目' : 'Projects', routines: isZh ? '定时任务' : 'Routines', vault: isZh ? '密钥库' : 'Vault', remote: isZh ? '设备与网络' : 'Devices & Network', desktop: isZh ? '桌面操控' : 'Desktop Control' };
+  const titles = { local: isZh ? '本机偏好' : 'Local Preferences', voice: isZh ? '语音输入' : 'Voice Input', chat: isZh ? '对话与通知' : 'Chat & Notifications', models: isZh ? '模型与能力' : 'Models & Capabilities', memory: isZh ? '记忆与上下文' : 'Memory & Context', bots: isZh ? '机器人' : 'Bots', projects: isZh ? '项目' : 'Projects', routines: isZh ? '定时任务' : 'Routines', vault: isZh ? '密钥库' : 'Vault', devices: isZh ? '设备管理' : 'Device Management' };
   return `
     <div class="pb-set-main">
       <div class="pb-set-hd">

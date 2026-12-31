@@ -170,7 +170,7 @@ struct SettingsQuotaAlertsSection: View {
 
     private var quotaOpenNotificationsButton: some View {
         Button {
-            router.selectSettingsTab(.general)
+            router.selectSettingsTab(.chat)
         } label: {
             Text(hub.t("quotaAlertOpenNotifications"))
                 .lineLimit(1)

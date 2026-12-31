@@ -588,6 +588,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/settings", s.handleSettings)
 	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	mux.HandleFunc("PATCH /api/settings", s.handlePutSettings)
+	mux.HandleFunc("GET /api/host/settings", s.handleGetHostSettings)
+	mux.HandleFunc("PATCH /api/host/settings", s.handlePatchHostSettings)
 	mux.HandleFunc("POST /api/settings/background-model/test", s.handleTestBackgroundModel)
 	mux.HandleFunc("POST /api/settings/voice-polish-model/test", s.handleTestVoicePolishModel)
 	mux.HandleFunc("POST /api/settings/voice-asr/test", s.handleTestVoiceASR)
