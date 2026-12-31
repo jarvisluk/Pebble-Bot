@@ -1871,9 +1871,11 @@ private struct SystemMessageBubbleView: View {
     let radius: CGFloat
 
     var body: some View {
+        let translate: (String, [String: String]) -> String = { k, vars in vars.isEmpty ? hub.t(k) : hub.t(k, vars) }
         if msg.from == "command" {
+            let displayCmd = formatLocalizedNotice(msg.notice, fallbackText: msg.body, t: translate)
             ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) {
-                Text(msg.body)
+                Text(displayCmd)
                     .font(AppFont.font(.secondary, design: .monospaced))
                     .foregroundStyle(p.text)
                     .textSelection(.enabled)
@@ -1883,6 +1885,7 @@ private struct SystemMessageBubbleView: View {
             let errTaskId = msg.stage?.taskId
             ChatErrorCard(
                 text: msg.body,
+                notice: msg.notice,
                 inSidebar: inSidebar,
                 taskId: errTaskId,
                 onOpenTask: (errTaskId ?? "").isEmpty ? nil : {
@@ -1896,8 +1899,9 @@ private struct SystemMessageBubbleView: View {
                 }
             )
         } else {
-            let sysFallback = formatModelFallbackNotice(msg.modelFallback, harnesses: hub.settings?.harnesses ?? [], models: hub.models, modelNames: hub.modelNames, includeRoutineName: true) { k, vars in vars.isEmpty ? hub.t(k) : hub.t(k, vars) }
-            Text(sysFallback.isEmpty ? msg.body : sysFallback)
+            let sysFallback = formatModelFallbackNotice(msg.modelFallback, harnesses: hub.settings?.harnesses ?? [], models: hub.models, modelNames: hub.modelNames, includeRoutineName: true, t: translate)
+            let displaySys = sysFallback.isEmpty ? formatLocalizedNotice(msg.notice, fallbackText: msg.body, t: translate) : sysFallback
+            Text(displaySys)
                 .font(AppFont.font(.caption))
                 .foregroundStyle(p.mute)
                 .multilineTextAlignment(.center)

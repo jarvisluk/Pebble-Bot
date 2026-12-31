@@ -154,8 +154,8 @@ internal suspend fun PebbleStore.sendMessageRawImpl(botId: String, text: String,
 internal suspend fun PebbleStore.sendMessageImpl(botId: String, text: String, mediaIds: List<String> = emptyList(), mode: String? = null, replyTo: MessageReplyTo? = null, clientMsgId: String? = null): String? {
     val d = sendMessageRawImpl(botId = botId, text = text, mediaIds = mediaIds, mode = mode, replyTo = replyTo, clientMsgId = clientMsgId)
     val trimmed = text.trim()
-    if ((trimmed in listOf("/bots", "/status", "/reset", "/mode", "/project") || trimmed.startsWith("/mode ") || trimmed.startsWith("/project ")) && !d.text.isNullOrEmpty()) { pushIncoming(botId, ChatMessage(id = "cmd_${System.currentTimeMillis()}", botId = botId, role = "system", from = "command", text = d.text, createdAt = Instant.now().toString())) }
-    if (trimmed == "/reset" || trimmed.startsWith("/mode ") || trimmed.startsWith("/project ")) refreshBots(); return d.appliedMode
+    if ((trimmed in listOf("/bots", "/status", "/reset", "/clear", "/mode", "/project") || trimmed.startsWith("/mode ") || trimmed.startsWith("/project ")) && !d.text.isNullOrEmpty()) { pushIncoming(botId, ChatMessage(id = "cmd_${System.currentTimeMillis()}", botId = botId, role = "system", from = "command", text = d.text, notice = d.notice, createdAt = Instant.now().toString())) }
+    if (trimmed == "/reset" || trimmed == "/clear" || trimmed.startsWith("/mode ") || trimmed.startsWith("/project ")) refreshBots(); return d.appliedMode
 }
 internal suspend fun PebbleStore.forwardMessageImpl(
     sourceBotId: String,

@@ -1603,12 +1603,15 @@ func (h *Hub) appendTaskWakeStuckNotice(botID string, entries []pendingTaskWakeE
 		return e.taskID
 	}
 	var (
-		text  string
-		stage *state.StageRef
+		text   string
+		stage  *state.StageRef
+		notice *state.LocalizedNotice
 	)
 	if len(completed) == 1 {
-		text = fmt.Sprintf("Background task %q completed. Open the task card to view full details.", entryLabel(completed[0]))
+		lbl := entryLabel(completed[0])
+		text = fmt.Sprintf("Background task %q completed. Open the task card to view full details.", lbl)
 		stage = completed[0].stage
+		notice = state.NewLocalizedNotice(state.NoticeBackgroundTasksCompleted, map[string]string{"count": "1", "labels": lbl})
 	} else {
 		const maxLabels = 3
 		limit := len(completed)
@@ -1623,7 +1626,9 @@ func (h *Hub) appendTaskWakeStuckNotice(botID string, entries []pendingTaskWakeE
 		if len(completed) > maxLabels {
 			suffix = ", ..."
 		}
-		text = fmt.Sprintf("%d background tasks completed (%s%s). Open task details to view full output.", len(completed), strings.Join(labels, ", "), suffix)
+		joinedLabels := strings.Join(labels, ", ") + suffix
+		text = fmt.Sprintf("%d background tasks completed (%s). Open task details to view full output.", len(completed), joinedLabels)
+		notice = state.NewLocalizedNotice(state.NoticeBackgroundTasksCompleted, map[string]string{"count": fmt.Sprintf("%d", len(completed)), "labels": joinedLabels})
 	}
 	var sessID string
 	if h.store != nil {
@@ -1638,6 +1643,7 @@ func (h *Hub) appendTaskWakeStuckNotice(botID string, entries []pendingTaskWakeE
 		Role:      "system",
 		From:      "system",
 		Text:      text,
+		Notice:    notice,
 		Stage:     stage,
 	})
 	return true

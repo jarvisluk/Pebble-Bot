@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react'; import type React from 'react'; import type { BotDetail, BotPermissionModeValue, BotStatus, ChatMessage, MessageReplyTo, PendingApproval, PendingAttachment, PendingForward, PendingQuestion, PendingSecretRequest, SecretRespondPayload, TakeoverRequest } from '../types'; import { api, APIError, formatSendError, SEND_MESSAGE_TIMEOUT_MS, sendBotMessage, uploadBotAttachment, type ForwardBotMessageResponse, type SendBotMessageResponse } from '../lib/api'; import { forwardBotMessage, forwardBotMessages } from '../lib/apiExtra'; import { buildOutboxAttachments, chatOutboxStore, classifySendResponse, generateClientMsgId, isAcceptedOutboxStatus, localOutboxMessageId, type BotOutboxItem } from '../lib/chatOutbox';
+import { useCallback, useRef } from 'react'; import type React from 'react'; import type { BotDetail, BotPermissionModeValue, BotStatus, ChatMessage, LocalizedNotice, MessageReplyTo, PendingApproval, PendingAttachment, PendingForward, PendingQuestion, PendingSecretRequest, SecretRespondPayload, TakeoverRequest } from '../types'; import { api, APIError, formatSendError, SEND_MESSAGE_TIMEOUT_MS, sendBotMessage, uploadBotAttachment, type ForwardBotMessageResponse, type SendBotMessageResponse } from '../lib/api'; import { forwardBotMessage, forwardBotMessages } from '../lib/apiExtra'; import { buildOutboxAttachments, chatOutboxStore, classifySendResponse, generateClientMsgId, isAcceptedOutboxStatus, localOutboxMessageId, type BotOutboxItem } from '../lib/chatOutbox';
 export interface UseHubActionsOpts {
   t: (k: string, vars?: Record<string, string | number>) => string; showToast: (msg: string) => void; activeBotId: string | null; bots?: BotStatus[]; activeBotIdRef: React.MutableRefObject<string | null>; deskOpenRef: React.MutableRefObject<boolean>; viewRef: React.MutableRefObject<'chat' | 'settings'>; settingsDirtyRef: React.MutableRefObject<boolean>; botInfoOpenRef: React.MutableRefObject<boolean>; botInfoDirtyRef: React.MutableRefObject<boolean>; panelDetailRef: React.MutableRefObject<BotDetail | null>; inputRef: React.RefObject<HTMLTextAreaElement | null>; serverSupportsReadSyncRef?: React.MutableRefObject<boolean>; onBeforeSelectBot?: (id: string) => void; closeAllOverlays: () => void; confirmLeaveSettingsThen: (proceed: () => void, isTabSwitch?: boolean) => void; confirmLeaveBotInfoThen: (proceed: () => void) => void; loadMessages: (id: string, initial?: boolean, opts?: { force?: boolean; }) => Promise<void>; loadBotTasks: (id: string) => Promise<void>; loadBotRipples: (id: string) => Promise<void>; loadBots: () => Promise<void>; loadSettings?: () => Promise<unknown>; refreshApprovals: () => Promise<void>; refreshQuestions: () => Promise<void>; refreshSecrets: () => Promise<void>; setActiveBotId: React.Dispatch<React.SetStateAction<string | null>>; setUnreadMap: React.Dispatch<React.SetStateAction<Record<string, number>>>;
   setView: React.Dispatch<React.SetStateAction<'chat' | 'settings'>>; setBotInfoOpen: React.Dispatch<React.SetStateAction<boolean>>; setPanelDetail: React.Dispatch<React.SetStateAction<BotDetail | null>>; setPanelOpen: React.Dispatch<React.SetStateAction<boolean>>; setTakeovers: React.Dispatch<React.SetStateAction<TakeoverRequest[]>>; setApprovals: React.Dispatch<React.SetStateAction<PendingApproval[]>>; setBots: React.Dispatch<React.SetStateAction<BotStatus[]>>; setQuestions: React.Dispatch<React.SetStateAction<PendingQuestion[]>>; setSecrets: React.Dispatch<React.SetStateAction<PendingSecretRequest[]>>; setMsgsMap: React.Dispatch<React.SetStateAction<Record<string, ChatMessage[]>>>;
@@ -21,9 +21,9 @@ export function useHubActions(opts: UseHubActionsOpts) {
       if (!botId || !clientMsgId) return false;
       if (sendingClientMsgIdsRef.current.has(clientMsgId)) return false;
       sendingClientMsgIdsRef.current.add(clientMsgId);
-      const pushLocal = (from: string, msgText: string) => {
+      const pushLocal = (from: string, msgText: string, notice?: LocalizedNotice) => {
         const seq = ++localMsgSeqRef.current;
-        const msg: ChatMessage = { id: `${from}_${Date.now()}_${seq}`, botId, role: 'system', from, text: msgText, createdAt: new Date().toISOString() };
+        const msg: ChatMessage = { id: `${from}_${Date.now()}_${seq}`, botId, role: 'system', from, text: msgText, notice, createdAt: new Date().toISOString() };
         setMsgsMap((prev) => ({ ...prev, [botId]: [...(prev[botId] || []), msg] }));
       };
       let latestItem = chatOutboxStore.updateBotItem(botId, clientMsgId, { sendStatus: 'sending', sendError: undefined }) || {
@@ -97,10 +97,10 @@ export function useHubActions(opts: UseHubActionsOpts) {
         const { isQueued, isInstantCommand, queueItemId, serverMsgId } = classifySendResponse(data);
         if (isInstantCommand) {
           chatOutboxStore.removeBotItem(botId, clientMsgId);
-          if ((/^\/(bots|status|reset|mode|project)$/.test(latestItem.text) || /^\/(mode|project)\s+/.test(latestItem.text)) && 'text' in data && data.text) {
-            pushLocal('command', data.text);
+          if ((/^\/(bots|status|reset|clear|mode|project)$/.test(latestItem.text) || /^\/(mode|project)\s+/.test(latestItem.text)) && 'text' in data && data.text) {
+            pushLocal('command', data.text, 'notice' in data ? data.notice : undefined);
           }
-          if (latestItem.text === '/reset' || latestItem.text === '/mode' || /^\/mode\s+/.test(latestItem.text) || latestItem.text === '/project' || /^\/project\s+/.test(latestItem.text)) {
+          if (latestItem.text === '/reset' || latestItem.text === '/clear' || latestItem.text === '/mode' || /^\/mode\s+/.test(latestItem.text) || latestItem.text === '/project' || /^\/project\s+/.test(latestItem.text)) {
             void loadBots();
           }
           return true;

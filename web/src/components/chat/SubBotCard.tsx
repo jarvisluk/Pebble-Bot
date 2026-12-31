@@ -2,6 +2,7 @@ import '../../styles/features/tasks.css';
 import React, { useState } from 'react';
 import type { BotStatus, BotTask, DesktopTarget, NodeInfo, ResolvedLang, Ripple, StageRef, TakeoverRequest } from '../../types';
 import { formatPermissionClampBadgeText, parsePermissionClampPayload } from '../../lib/permissionClamp';
+import { formatTaskStatusReason } from '../../lib/taskLocalizedNotice';
 import { translate } from '../../lib/i18n';
 import { pebbleMoodFor } from '../../lib/pebbleAvatar';
 import { formatDurationMs } from '../../lib/theme';
@@ -317,14 +318,14 @@ const SubBotCardInner: React.FC<SubBotCardProps> = ({
     if (task?.recoveryState === 'auto_resumed') metaParts.push(t('taskResumedAfterRestart'));
     if (metaParts.length === 0) metaParts.push(t('processing'));
   } else if (status === 'waiting_confirm') {
-    metaParts.push(task?.recoverySummary || t('taskRecoveryConfirmBanner'));
+    metaParts.push(formatTaskStatusReason(task, t, task?.recoverySummary) || t('taskRecoveryConfirmBanner'));
   } else if (status === 'paused_offline') {
-    metaParts.push(task?.recoverySummary || t('taskRecoveryOfflineBanner'));
+    metaParts.push(formatTaskStatusReason(task, t, task?.recoverySummary) || t('taskRecoveryOfflineBanner'));
   } else if (status === 'waiting' && curAction) {
     metaParts.push(curAction);
     if (task?.harness) metaParts.push(task.harness);
-  } else if (status === 'failed' && task?.error) {
-    metaParts.push(task.recoveryState === 'device_offline' && task.recoverySummary ? task.recoverySummary : task.error.trim());
+  } else if ((status === 'failed' || status === 'cancelled') && (task?.statusReason || task?.error)) {
+    metaParts.push(formatTaskStatusReason(task, t, task.recoveryState === 'device_offline' && task.recoverySummary ? task.recoverySummary : task.error?.trim()));
   } else {
     if (task?.recoveryState === 'auto_resumed') metaParts.push(t('taskResumedAfterRestart'));
     if (task?.harness) metaParts.push(task.harness);

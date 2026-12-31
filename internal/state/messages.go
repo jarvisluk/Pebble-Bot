@@ -224,6 +224,100 @@ func CloneModelFallbackInfo(in *ModelFallbackInfo) *ModelFallbackInfo {
 	return &cp
 }
 
+const (
+	NoticeSessionReset                 = "session_reset"
+	NoticeSessionResetNone             = "session_reset_none"
+	NoticeSessionCleared               = "session_cleared"
+	NoticeSessionClearedNone           = "session_cleared_none"
+	NoticeSessionErrorArchived         = "session_error_archived"
+	NoticeTurnStopped                  = "turn_stopped"
+	NoticeNoResponse                   = "no_response"
+	NoticeExecutionInterruptedShutdown = "execution_interrupted_shutdown"
+	NoticeHarnessSwitched              = "harness_switched"
+	NoticeModeSwitched                 = "mode_switched"
+	NoticeApprovalAllowedOnce          = "approval_allowed_once"
+	NoticeApprovalAllowedSession       = "approval_allowed_session"
+	NoticeApprovalRejected             = "approval_rejected"
+	NoticeBackgroundTasksCompleted     = "background_tasks_completed"
+	NoticeTaskFailed                   = "task_failed"
+	NoticeTaskCancelled                = "task_cancelled"
+	NoticeRoutineFailed                = "routine_failed"
+
+	TaskReasonWaitingDeps             = "waiting_deps"
+	TaskReasonWaitingDepOffline       = "waiting_dep_offline"
+	TaskReasonHostOffline             = "host_offline"
+	TaskReasonClusterRestartReconcile = "cluster_restart_reconcile"
+	TaskReasonQuotaPaused             = "quota_paused"
+	TaskReasonCancelledByUser         = "cancelled_by_user"
+	TaskReasonCancelledStalled        = "cancelled_stalled"
+	TaskReasonAutoStoppedSilent       = "auto_stopped_silent"
+	TaskReasonFencedOrphan            = "fenced_orphan"
+	TaskReasonDepFailed               = "dep_failed"
+	TaskReasonDepCancelled            = "dep_cancelled"
+	TaskReasonDepNotFound             = "dep_not_found"
+	TaskReasonInterruptedShutdown     = "interrupted_shutdown"
+)
+
+type LocalizedNotice struct {
+	Code   string            `json:"code"`
+	Params map[string]string `json:"params,omitempty"`
+}
+
+func (n *LocalizedNotice) HasContent() bool {
+	return n != nil && strings.TrimSpace(n.Code) != ""
+}
+
+func NewLocalizedNotice(code string, params map[string]string) *LocalizedNotice {
+	c := strings.TrimSpace(code)
+	if c == "" {
+		return nil
+	}
+	var cleaned map[string]string
+	for k, v := range params {
+		k = strings.TrimSpace(k)
+		if k == "" || v == "" {
+			continue
+		}
+		if cleaned == nil {
+			cleaned = make(map[string]string, len(params))
+		}
+		cleaned[k] = v
+	}
+	return &LocalizedNotice{Code: c, Params: cleaned}
+}
+
+func CloneLocalizedNotice(in *LocalizedNotice) *LocalizedNotice {
+	if in == nil || !in.HasContent() {
+		return nil
+	}
+	cp := LocalizedNotice{Code: strings.TrimSpace(in.Code)}
+	if len(in.Params) > 0 {
+		cp.Params = make(map[string]string, len(in.Params))
+		for k, v := range in.Params {
+			cp.Params[k] = v
+		}
+	}
+	return &cp
+}
+
+func LocalizedNoticesEqual(a, b *LocalizedNotice) bool {
+	if !a.HasContent() && !b.HasContent() {
+		return true
+	}
+	if !a.HasContent() || !b.HasContent() {
+		return false
+	}
+	if strings.TrimSpace(a.Code) != strings.TrimSpace(b.Code) || len(a.Params) != len(b.Params) {
+		return false
+	}
+	for k, v := range a.Params {
+		if b.Params[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
 type ChatMessage struct {
 	ID                     string                 `json:"id"`
 	BotID                  string                 `json:"botId"`
@@ -238,6 +332,7 @@ type ChatMessage struct {
 	ReplyTo                *MessageReplyTo        `json:"replyTo,omitempty"`
 	ForwardedFrom          *MessageForwardedFrom  `json:"forwardedFrom,omitempty"`
 	ModelFallback          *ModelFallbackInfo     `json:"modelFallback,omitempty"`
+	Notice                 *LocalizedNotice       `json:"notice,omitempty"`
 	SessionID              string                 `json:"sessionId,omitempty"`
 	Turn                   int                    `json:"turn,omitempty"`
 	Tools                  []string               `json:"tools,omitempty"`

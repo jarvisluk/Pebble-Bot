@@ -315,6 +315,7 @@ export function upsertIncomingMessage(
       const nextModelFallback = !incoming.modelFallback && existing.modelFallback ? existing.modelFallback : incoming.modelFallback;
       const nextInterrupted = !incoming.interrupted && existing.interrupted ? existing.interrupted : incoming.interrupted;
       const nextInterruptedReason = !incoming.interruptedReason && existing.interruptedReason ? existing.interruptedReason : incoming.interruptedReason;
+      const nextNotice = !incoming.notice && existing.notice ? existing.notice : incoming.notice;
       if (
         existing.id === incoming.id &&
         existing.text === nextText &&
@@ -326,7 +327,8 @@ export function upsertIncomingMessage(
         existing.media === nextMedia &&
         existing.modelFallback === nextModelFallback &&
         existing.interrupted === nextInterrupted &&
-        existing.interruptedReason === nextInterruptedReason
+        existing.interruptedReason === nextInterruptedReason &&
+        existing.notice === nextNotice
       ) {
         return { list, replacedPlaceholder: false, matchedClientMsgId: matchedClientMsgId || undefined, changed: false };
       }

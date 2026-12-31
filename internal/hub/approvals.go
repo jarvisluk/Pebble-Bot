@@ -510,6 +510,7 @@ func (h *Hub) auditApproval(botID, taskID string, req harness.PermissionRequest,
 	tool = cmp.Or(tool, "tool")
 	summary := firstLineSummary(req.Summary, 80)
 	var text string
+	var notice *state.LocalizedNotice
 	switch resp.Decision {
 	case "allow_once":
 		if summary != "" {
@@ -517,17 +518,21 @@ func (h *Hub) auditApproval(botID, taskID string, req harness.PermissionRequest,
 		} else {
 			text = fmt.Sprintf("Approved %s", tool)
 		}
+		notice = state.NewLocalizedNotice(state.NoticeApprovalAllowedOnce, map[string]string{"tool": tool, "summary": summary})
 	case "allow_always":
 		text = fmt.Sprintf("Always allowed for this session: %s", tool)
+		notice = state.NewLocalizedNotice(state.NoticeApprovalAllowedSession, map[string]string{"tool": tool})
 	case "reject":
 		if summary != "" {
 			text = fmt.Sprintf("Rejected %s: %s", tool, summary)
 		} else {
 			text = fmt.Sprintf("Rejected %s", tool)
 		}
-		if r := firstLineSummary(resp.Reason, 80); r != "" {
-			text += fmt.Sprintf(" (%s)", r)
+		rejectReason := firstLineSummary(resp.Reason, 80)
+		if rejectReason != "" {
+			text += fmt.Sprintf(" (%s)", rejectReason)
 		}
+		notice = state.NewLocalizedNotice(state.NoticeApprovalRejected, map[string]string{"tool": tool, "summary": summary, "reason": rejectReason})
 	default:
 		return
 	}
@@ -552,7 +557,7 @@ func (h *Hub) auditApproval(botID, taskID string, req harness.PermissionRequest,
 			sessID, turn = rec.ID, rec.TurnCount
 		}
 	}
-	h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "system", From: "system", Text: text})
+	h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "system", From: "system", Text: text, Notice: notice})
 }
 func (h *Hub) RequestApproval(ctx context.Context, bot config.BotConfig, mode string, req harness.PermissionRequest) (harness.PermissionResponse, error) {
 	return h.RequestApprovalForTask(ctx, bot, "", "", mode, req)

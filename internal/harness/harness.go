@@ -131,12 +131,18 @@ type TurnTiming struct {
 	PauseWaitMs    int64 `json:"pauseWaitMs,omitempty"`
 }
 
+type TurnNotice struct {
+	Code   string            `json:"code"`
+	Params map[string]string `json:"params,omitempty"`
+}
+
 type TurnResult struct {
 	BotID           string        `json:"botId"`
 	SessionID       string        `json:"sessionId"`
 	Provider        string        `json:"provider,omitempty"`
 	Model           string        `json:"model,omitempty"`
 	Text            string        `json:"text"`
+	Notice          *TurnNotice   `json:"notice,omitempty"`
 	Tools           []string      `json:"tools,omitempty"`
 	DurationMs      int64         `json:"durationMs"`
 	Duration        time.Duration `json:"-"`

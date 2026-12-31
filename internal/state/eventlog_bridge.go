@@ -450,6 +450,7 @@ func chatMessageToSyncRow(msg ChatMessage) SyncMessageRow {
 		}
 	}
 	modelFallbackJSON := encodeModelFallbackJSON(msg.ModelFallback)
+	noticeJSON := encodeLocalizedNoticeJSON(msg.Notice)
 	cacheHitRate := -1.0
 	if msg.CacheHitRate != nil {
 		cacheHitRate = *msg.CacheHitRate
@@ -458,7 +459,7 @@ func chatMessageToSyncRow(msg ChatMessage) SyncMessageRow {
 	if msg.Interrupted && interruptedReason == "" {
 		interruptedReason = "interrupted"
 	}
-	return SyncMessageRow{MsgUID: msg.ID, SessionID: msg.SessionID, BotID: msg.BotID, Turn: msg.Turn, Role: msg.Role, Sender: msg.From, Recipient: msg.To, Text: msg.Text, MediaJSON: mediaJSON, StageJSON: stageJSON, CardJSON: cardJSON, NextStepsJSON: nextStepsJSON, ToolsJSON: toolsJSON, DurationMs: msg.DurationMs, GenerationDurationMs: msg.GenerationDurationMs, CostUSD: msg.CostUSD, InputTokens: msg.InputTokens, OutputTokens: msg.OutputTokens, CacheReadTokens: msg.CacheReadTokens, CacheWriteTokens: msg.CacheWriteTokens, ContextTokens: msg.ContextTokens, FirstStepContextTokens: msg.FirstStepContextTokens, CacheHitRate: cacheHitRate, RotationJSON: rotationJSON, ReplyToJSON: replyToJSON, ForwardedFromJSON: forwardedFromJSON, ModelFallbackJSON: modelFallbackJSON, ClientMsgID: msg.ClientMsgID, OriginHost: msg.OriginHost, Steered: msg.Steered, BotReadAt: strings.TrimSpace(msg.BotReadAt), ColdReason: NormalizeColdReason(string(msg.ColdReason)), TaskID: strings.TrimSpace(msg.TaskID), InterruptedReason: interruptedReason, CreatedAt: NormalizeTimestampUTC(msg.CreatedAt)}
+	return SyncMessageRow{MsgUID: msg.ID, SessionID: msg.SessionID, BotID: msg.BotID, Turn: msg.Turn, Role: msg.Role, Sender: msg.From, Recipient: msg.To, Text: msg.Text, MediaJSON: mediaJSON, StageJSON: stageJSON, CardJSON: cardJSON, NextStepsJSON: nextStepsJSON, ToolsJSON: toolsJSON, DurationMs: msg.DurationMs, GenerationDurationMs: msg.GenerationDurationMs, CostUSD: msg.CostUSD, InputTokens: msg.InputTokens, OutputTokens: msg.OutputTokens, CacheReadTokens: msg.CacheReadTokens, CacheWriteTokens: msg.CacheWriteTokens, ContextTokens: msg.ContextTokens, FirstStepContextTokens: msg.FirstStepContextTokens, CacheHitRate: cacheHitRate, RotationJSON: rotationJSON, ReplyToJSON: replyToJSON, ForwardedFromJSON: forwardedFromJSON, ModelFallbackJSON: modelFallbackJSON, NoticeJSON: noticeJSON, ClientMsgID: msg.ClientMsgID, OriginHost: msg.OriginHost, Steered: msg.Steered, BotReadAt: strings.TrimSpace(msg.BotReadAt), ColdReason: NormalizeColdReason(string(msg.ColdReason)), TaskID: strings.TrimSpace(msg.TaskID), InterruptedReason: interruptedReason, CreatedAt: NormalizeTimestampUTC(msg.CreatedAt)}
 }
 
 type TaskEventRecord struct {

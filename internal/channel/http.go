@@ -2213,14 +2213,36 @@ func writeHubErr(w http.ResponseWriter, err error) {
 		status, code = http.StatusServiceUnavailable, cmp.Or(code, "node_offline")
 	case errors.Is(err, scheduler.ErrTargetDeviceOffline):
 		status, code = http.StatusBadGateway, cmp.Or(code, "target_device_offline")
-	case errors.Is(err, hub.ErrBotNotFound), errors.Is(err, hub.ErrRoutineNotFound), errors.Is(err, state.ErrTaskNotFound), errors.Is(err, state.ErrRippleNotFound), errors.Is(err, hub.ErrWorktreeNotFound), errors.Is(err, project.ErrMirrorNotFound):
-		status = http.StatusNotFound
+	case errors.Is(err, hub.ErrBotNotFound):
+		status, code = http.StatusNotFound, cmp.Or(code, "bot_not_found")
+	case errors.Is(err, hub.ErrRoutineNotFound):
+		status, code = http.StatusNotFound, cmp.Or(code, "routine_not_found")
+	case errors.Is(err, state.ErrTaskNotFound):
+		status, code = http.StatusNotFound, cmp.Or(code, "task_not_found")
+	case errors.Is(err, state.ErrRippleNotFound):
+		status, code = http.StatusNotFound, cmp.Or(code, "ripple_not_found")
+	case errors.Is(err, hub.ErrWorktreeNotFound):
+		status, code = http.StatusNotFound, cmp.Or(code, "worktree_not_found")
+	case errors.Is(err, project.ErrMirrorNotFound):
+		status, code = http.StatusNotFound, cmp.Or(code, "mirror_not_found")
 	case errors.Is(err, hub.ErrForbidden), errors.Is(err, hub.ErrProjectForbidden), errors.Is(err, project.ErrRefForbidden), errors.Is(err, project.ErrWriteForbidden):
-		status = http.StatusForbidden
-	case errors.Is(err, scheduler.ErrRoutineAlreadyRunning), errors.Is(err, hub.ErrLandConflict), errors.Is(err, hub.ErrUnlandedWorktreeChanges), errors.Is(err, project.ErrRootCommitMismatch), errors.Is(err, project.ErrRepoBusy), errors.Is(err, project.ErrMountConflict), errors.Is(err, project.ErrNodeAlreadyMounted):
-		status = http.StatusConflict
+		status, code = http.StatusForbidden, cmp.Or(code, "forbidden")
+	case errors.Is(err, scheduler.ErrRoutineAlreadyRunning):
+		status, code = http.StatusConflict, cmp.Or(code, "routine_already_running")
+	case errors.Is(err, hub.ErrLandConflict):
+		status, code = http.StatusConflict, cmp.Or(code, "land_conflict")
+	case errors.Is(err, hub.ErrUnlandedWorktreeChanges):
+		status, code = http.StatusConflict, cmp.Or(code, "worktree_unlanded_changes")
+	case errors.Is(err, project.ErrRootCommitMismatch):
+		status, code = http.StatusConflict, cmp.Or(code, "root_commit_mismatch")
+	case errors.Is(err, project.ErrRepoBusy):
+		status, code = http.StatusConflict, cmp.Or(code, "repo_busy")
+	case errors.Is(err, project.ErrMountConflict):
+		status, code = http.StatusConflict, cmp.Or(code, "mount_conflict")
+	case errors.Is(err, project.ErrNodeAlreadyMounted):
+		status, code = http.StatusConflict, cmp.Or(code, "node_already_mounted")
 	case errors.Is(err, project.ErrPayloadTooLarge):
-		status = http.StatusRequestEntityTooLarge
+		status, code = http.StatusRequestEntityTooLarge, cmp.Or(code, "payload_too_large")
 	case code == project.ErrCodeUpstreamSyncFailed:
 		status = http.StatusBadGateway
 	}
