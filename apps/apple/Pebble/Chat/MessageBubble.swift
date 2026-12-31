@@ -709,8 +709,9 @@ struct MessageBubble: View {
                 ? formatAssistantContextFooter(msg: msg, hub: hub)
                 : nil
             let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (showUsageMetrics && (msg.costUsd ?? 0) > 0) ? formatCostUSD4(msg.costUsd!) : nil].compactMap { $0 }
+            let modelFallbackHint = formatModelFallbackNotice(msg.modelFallback, harnesses: hub.settings?.harnesses ?? [], models: hub.models, modelNames: hub.modelNames) { k, vars in vars.isEmpty ? hub.t(k) : hub.t(k, vars) }
             let actions = makeActionCallbacks(onViewSubsession: viewSubsessionCb, viewSubsessionSubtitle: subtaskOrigin?.subtitle)
-            let showBubble = isRoutine || msg.forwardedFrom != nil || msg.replyTo != nil || hasBody || !assistantFiles.isEmpty || (!hasImages && (!meta.isEmpty || subtaskOrigin != nil))
+            let showBubble = isRoutine || msg.forwardedFrom != nil || msg.replyTo != nil || hasBody || !assistantFiles.isEmpty || (!hasImages && (!meta.isEmpty || !modelFallbackHint.isEmpty || subtaskOrigin != nil))
             wrapSelectable {
             VStack(alignment: .leading, spacing: 6) {
                 if showBubble {
@@ -732,6 +733,14 @@ struct MessageBubble: View {
                                 }
                             }
                             if !assistantFiles.isEmpty { MessageMediaGrid(media: assistantFiles, hideImages: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in router.openMediaAttachment(botId: targetBotId, media: m, compact: compact, verticalIsCompact: verticalCompact) }) }
+                            if !hasImages && !modelFallbackHint.isEmpty {
+                                Text(verbatim: modelFallbackHint)
+                                    .font(AppFont.font(.caption))
+                                    .foregroundStyle(p.mute)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityIdentifier("chat.message.modelFallback")
+                            }
                             if !hasImages && (!meta.isEmpty || subtaskOrigin != nil) {
                                 AssistantMetaFooterText(
                                     metaText: meta.joined(separator: " · "),
@@ -746,6 +755,16 @@ struct MessageBubble: View {
                     ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
                         MessageMediaGrid(media: assistantImages, standalone: true, onPreviewMedia: onPreviewMedia)
                     }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onStartMultiSelect: actions?.onStartMultiSelect, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onViewSubsession: actions?.onViewSubsession, viewSubsessionSubtitle: actions?.viewSubsessionSubtitle)
+                    if !modelFallbackHint.isEmpty {
+                        Text(verbatim: modelFallbackHint)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("chat.message.modelFallback")
+                    }
                     if !meta.isEmpty || subtaskOrigin != nil {
                         AssistantMetaFooterText(
                             metaText: meta.joined(separator: " · "),
@@ -839,7 +858,17 @@ struct MessageBubble: View {
                         if let tid = errTaskId, let liveTask = hub.task(for: tid, botId: targetBotId) { router.openTask(botId: targetBotId, task: liveTask) } else if let ref = msg.stage { router.openStage(botId: targetBotId, ref: ref) } else if let tid = errTaskId { router.openTask(botId: targetBotId, taskId: tid, title: msg.stage?.title) }
                     }
                 )
-            } else { Text(msg.body).font(AppFont.font(.caption)).foregroundStyle(p.mute).multilineTextAlignment(.center).textSelection(.enabled).frame(maxWidth: .infinity) }
+            } else {
+                let sysFallback = formatModelFallbackNotice(msg.modelFallback, harnesses: hub.settings?.harnesses ?? [], models: hub.models, modelNames: hub.modelNames, includeRoutineName: true) { k, vars in vars.isEmpty ? hub.t(k) : hub.t(k, vars) }
+                Text(sysFallback.isEmpty ? msg.body : sysFallback)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier(sysFallback.isEmpty ? "chat.message.system" : "chat.message.modelFallback")
+            }
         }
     }
 }

@@ -914,6 +914,65 @@ internal fun humanizeModelSlugUncached(rawModel: String?): String {
     return sb.toString().ifEmpty { tail }
 }
 fun formatModelDisplayName(rawModel: String?, displayNames: Map<String, String>? = null, stripThinking: Boolean = false): String { val trimmed = fastTrim(rawModel.orEmpty()); if (trimmed.isEmpty()) return ""; val direct = displayNames?.get(trimmed)?.let(::fastTrim); if (!direct.isNullOrEmpty()) { return if (stripThinking) stripParenthesizedThinkingLevel(direct) else direct }; return humanizeModelSlug(trimmed) }
+fun formatModelFallbackNotice(
+    info: ModelFallbackInfo?,
+    harnesses: List<HarnessInfo> = emptyList(),
+    models: Map<String, List<String>> = emptyMap(),
+    modelNames: Map<String, Map<String, String>> = emptyMap(),
+    includeRoutineName: Boolean = false,
+    t: (String, Map<String, Any>) -> String,
+): String {
+    if (info == null || !info.hasContent) return ""
+    fun resolveSide(explicitDisplay: String?, rawModel: String?, rawHarness: String?): Pair<String, String?> {
+        val direct = fastTrim(explicitDisplay.orEmpty())
+        val model = fastTrim(rawModel.orEmpty())
+        val harness = fastTrim(rawHarness.orEmpty())
+        val catalog = if (harness.isNotEmpty()) models[harness] else null
+        val names = if (harness.isNotEmpty()) modelNames[harness] else null
+        if (direct.isNotEmpty()) {
+            val level = if (model.isNotEmpty()) splitCompactModelDisplay(model, catalog, "", names).thinkingLevel else null
+            return direct to level
+        }
+        if (model.isEmpty()) return "" to null
+        val split = splitCompactModelDisplay(model, catalog, model, names)
+        return split.label.ifEmpty { model } to split.thinkingLevel
+    }
+    fun harnessTitle(raw: String?): String {
+        val key = fastTrim(raw.orEmpty())
+        if (key.isEmpty()) return ""
+        val found = harnesses.firstOrNull { it.id.equals(key, ignoreCase = true) }
+        return found?.title?.trim()?.takeIf { it.isNotEmpty() } ?: key
+    }
+    val (fromBase, fromLevel) = resolveSide(info.fromDisplayName, info.fromModel, info.fromHarness)
+    val (toBase, toLevel) = resolveSide(info.toDisplayName, info.toModel, info.toHarness)
+    var fromLabel = fromBase
+    var toLabel = toBase
+    if (fromLabel.isNotEmpty() && toLabel.isNotEmpty() && fromLabel.equals(toLabel, ignoreCase = true)) {
+        if (fromLevel != toLevel) {
+            if (!fromLevel.isNullOrEmpty()) {
+                fromLabel = "$fromLabel (${formatThinkingLevelLabel(fromLevel, translate = { t(it, emptyMap()) })})"
+            }
+            if (!toLevel.isNullOrEmpty()) {
+                toLabel = "$toLabel (${formatThinkingLevelLabel(toLevel, translate = { t(it, emptyMap()) })})"
+            }
+        }
+        if (fromLabel.equals(toLabel, ignoreCase = true)) {
+            val fh = harnessTitle(info.fromHarness)
+            val th = harnessTitle(info.toHarness)
+            if (fh.isNotEmpty() && th.isNotEmpty() && !fh.equals(th, ignoreCase = true)) {
+                fromLabel = "$fromLabel ($fh)"
+                toLabel = "$toLabel ($th)"
+            }
+        }
+    }
+    val body = when {
+        fromLabel.isNotEmpty() && toLabel.isNotEmpty() -> t("msgModelFallback", mapOf("from" to fromLabel, "to" to toLabel))
+        toLabel.isNotEmpty() -> t("msgModelFallbackTo", mapOf("to" to toLabel))
+        else -> t("msgModelFallbackDefault", emptyMap())
+    }
+    val routineName = if (includeRoutineName) fastTrim(info.routineName.orEmpty()) else ""
+    return if (routineName.isNotEmpty()) "$routineName · $body" else body
+}
 fun resolveGroupDisplayName(group: GroupedModel, displayNames: Map<String, String>? = null): String { if (displayNames != null) { val direct = displayNames[group.id]?.let(::fastTrim); if (!direct.isNullOrEmpty()) { return if (group.hasVariants) stripParenthesizedThinkingLevel(direct) else direct }; if (group.hasVariants) { val defName = displayNames[group.defaultModelId]?.let(::fastTrim); if (!defName.isNullOrEmpty()) return stripParenthesizedThinkingLevel(defName); for (i in 0 until group.variants.size) { val vn = displayNames[group.variants[i].modelId]?.let(::fastTrim); if (!vn.isNullOrEmpty()) return stripParenthesizedThinkingLevel(vn) } } }; return humanizeModelSlug(group.id) }
 private const val FORMAT_CACHE_MAX = 256; private const val INSTANT_CACHE_MAX = 512; private val isoInstantCache = java.util.concurrent.ConcurrentHashMap<String, Instant>(INSTANT_CACHE_MAX); private val clockTimeCache = object : LinkedHashMap<String, String>(FORMAT_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > FORMAT_CACHE_MAX }; private val shortTimeCache = object : LinkedHashMap<String, String>(FORMAT_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > FORMAT_CACHE_MAX }; private val stampTimeCache = object : LinkedHashMap<String, String>(FORMAT_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > FORMAT_CACHE_MAX }; private val plainPreviewCache = object : LinkedHashMap<String, String>(FORMAT_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > FORMAT_CACHE_MAX }
 private var shortTimeLang = ""; private var shortTimeZoneId = ""; private var shortTimeEpochDay = Long.MIN_VALUE

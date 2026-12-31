@@ -66,6 +66,7 @@ internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): C
     val useNextSteps = incoming.nextSteps == null && existing.nextSteps != null
     val useReplyTo = incoming.replyTo == null && existing.replyTo != null
     val useForwardedFrom = incoming.forwardedFrom == null && existing.forwardedFrom != null
+    val useModelFallback = incoming.modelFallback == null && existing.modelFallback != null
     val useCreatedAt = incoming.createdAt.isNullOrEmpty() && !existing.createdAt.isNullOrEmpty()
     val useTools = incoming.tools.isNullOrEmpty() && !existing.tools.isNullOrEmpty()
     val useDurationMs = incoming.durationMs == null && existing.durationMs != null
@@ -83,7 +84,7 @@ internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): C
     val useOriginHost = incoming.originHost.isNullOrEmpty() && !existing.originHost.isNullOrEmpty()
     val useClientMsgId = incoming.clientMsgId.isNullOrEmpty() && !existing.clientMsgId.isNullOrEmpty()
     if (!useBotId && !useSessionId && !useTurn && !useFrom && !useTo && !useText &&
-        !useMedia && !useStage && !useCard && !useNextSteps && !useReplyTo && !useForwardedFrom && !useCreatedAt &&
+        !useMedia && !useStage && !useCard && !useNextSteps && !useReplyTo && !useForwardedFrom && !useModelFallback && !useCreatedAt &&
         !useTools && !useDurationMs && !useGenerationDurationMs && !useCostUsd && !useOutputTokens &&
         !useContextTokens && !useCacheReadTokens && !useCacheWriteTokens && !useCacheHitRate &&
         !useColdReason && !useRotation && !useSteered && !useBotReadAt && !useOriginHost && !useClientMsgId
@@ -103,6 +104,7 @@ internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): C
         nextSteps = if (useNextSteps) existing.nextSteps else incoming.nextSteps,
         replyTo = if (useReplyTo) existing.replyTo else incoming.replyTo,
         forwardedFrom = if (useForwardedFrom) existing.forwardedFrom else incoming.forwardedFrom,
+        modelFallback = if (useModelFallback) existing.modelFallback else incoming.modelFallback,
         createdAt = if (useCreatedAt) existing.createdAt else incoming.createdAt,
         tools = if (useTools) existing.tools else incoming.tools,
         durationMs = if (useDurationMs) existing.durationMs else incoming.durationMs,
@@ -171,8 +173,9 @@ internal fun deduplicateDurableMessagesByClientMsgId(messages: List<ChatMessage>
                     val nextSteered = if (canon.steered != true && m.steered == true) true else canon.steered
                     val nextReplyTo = canon.replyTo ?: m.replyTo
                     val nextForwardedFrom = canon.forwardedFrom ?: m.forwardedFrom
-                    if (nextReadAt != canon.botReadAt || nextSteered != canon.steered || nextReplyTo != canon.replyTo || nextForwardedFrom != canon.forwardedFrom) {
-                        out[existingPos] = canon.copy(botReadAt = nextReadAt, steered = nextSteered, replyTo = nextReplyTo, forwardedFrom = nextForwardedFrom)
+                    val nextModelFallback = canon.modelFallback ?: m.modelFallback
+                    if (nextReadAt != canon.botReadAt || nextSteered != canon.steered || nextReplyTo != canon.replyTo || nextForwardedFrom != canon.forwardedFrom || nextModelFallback != canon.modelFallback) {
+                        out[existingPos] = canon.copy(botReadAt = nextReadAt, steered = nextSteered, replyTo = nextReplyTo, forwardedFrom = nextForwardedFrom, modelFallback = nextModelFallback)
                     }
                     continue
                 }

@@ -1647,9 +1647,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       isLatestActiveAssistant={isLatestActiveAssistant}
                       onSelectNextStep={hasNextSteps ? onSelectNextStep : undefined}
                       settings={isCardRow ? settings : undefined}
-                      harnesses={isCardRow ? harnesses : undefined}
-                      models={isCardRow ? models : undefined}
-                      modelNames={isCardRow ? modelNames : undefined}
+                      harnesses={isCardRow || Boolean(m.modelFallback) ? harnesses : undefined}
+                      models={isCardRow || Boolean(m.modelFallback) ? models : undefined}
+                      modelNames={isCardRow || Boolean(m.modelFallback) ? modelNames : undefined}
                       onLoadModels={isCardRow ? onLoadModels : undefined}
                     />
                   </div>

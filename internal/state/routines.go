@@ -11,14 +11,19 @@ import (
 
 const routineRunSelectCols = `
   id, bot_id, routine_id, routine_name, trigger, status, delivery, harness, model,
-  output, error, duration_ms, cost_usd, input_tokens, output_tokens,
+  model_fallback_json, output, error, duration_ms, cost_usd, input_tokens, output_tokens,
   started_at, finished_at, injected_at, slot_key
 `
 
 func scanRoutineRunRow(scanner rowScanner) (RoutineRun, error) {
 	var r RoutineRun
-	err := scanner.Scan(&r.ID, &r.BotID, &r.RoutineID, &r.RoutineName, &r.Trigger, &r.Status, &r.Delivery, &r.Harness, &r.Model, &r.Output, &r.Error, &r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens, &r.StartedAt, &r.FinishedAt, &r.InjectedAt, &r.SlotKey)
-	return r, err
+	var modelFallbackJSON string
+	err := scanner.Scan(&r.ID, &r.BotID, &r.RoutineID, &r.RoutineName, &r.Trigger, &r.Status, &r.Delivery, &r.Harness, &r.Model, &modelFallbackJSON, &r.Output, &r.Error, &r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens, &r.StartedAt, &r.FinishedAt, &r.InjectedAt, &r.SlotKey)
+	if err != nil {
+		return RoutineRun{}, err
+	}
+	r.ModelFallback = decodeModelFallbackJSON(modelFallbackJSON)
+	return r, nil
 }
 func (s *Store) RecordRoutineRun(run RoutineRun) (RoutineRun, error) {
 	if run.ID == "" {
@@ -39,18 +44,19 @@ func (s *Store) RecordRoutineRun(run RoutineRun) (RoutineRun, error) {
 	run.Status = cmp.Or(run.Status, "ok")
 	run.Delivery = cmp.Or(run.Delivery, "receipt")
 	run.CostUSD = roundCost(run.CostUSD)
+	modelFallbackJSON := encodeModelFallbackJSON(run.ModelFallback)
 	var err error
 	if st := s.getLazyStmt(lazyStmtRecordRoutineRun); st != nil {
 		_, err = st.Exec(
-			run.ID, run.BotID, run.RoutineID, run.RoutineName, run.Trigger, run.Status, run.Delivery, run.Harness, run.Model, run.Output, run.Error, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens, run.StartedAt, run.FinishedAt, run.InjectedAt, run.SlotKey,
+			run.ID, run.BotID, run.RoutineID, run.RoutineName, run.Trigger, run.Status, run.Delivery, run.Harness, run.Model, modelFallbackJSON, run.Output, run.Error, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens, run.StartedAt, run.FinishedAt, run.InjectedAt, run.SlotKey,
 		)
 	} else {
 		_, err = s.db.Exec(
 			`
 			INSERT INTO routine_runs(`+routineRunSelectCols+`)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`,
-			run.ID, run.BotID, run.RoutineID, run.RoutineName, run.Trigger, run.Status, run.Delivery, run.Harness, run.Model, run.Output, run.Error, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens, run.StartedAt, run.FinishedAt, run.InjectedAt, run.SlotKey,
+			run.ID, run.BotID, run.RoutineID, run.RoutineName, run.Trigger, run.Status, run.Delivery, run.Harness, run.Model, modelFallbackJSON, run.Output, run.Error, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens, run.StartedAt, run.FinishedAt, run.InjectedAt, run.SlotKey,
 		)
 	}
 	if err != nil {

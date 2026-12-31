@@ -449,11 +449,12 @@ func chatMessageToSyncRow(msg ChatMessage) SyncMessageRow {
 			forwardedFromJSON = string(raw)
 		}
 	}
+	modelFallbackJSON := encodeModelFallbackJSON(msg.ModelFallback)
 	cacheHitRate := -1.0
 	if msg.CacheHitRate != nil {
 		cacheHitRate = *msg.CacheHitRate
 	}
-	return SyncMessageRow{MsgUID: msg.ID, SessionID: msg.SessionID, BotID: msg.BotID, Turn: msg.Turn, Role: msg.Role, Sender: msg.From, Recipient: msg.To, Text: msg.Text, MediaJSON: mediaJSON, StageJSON: stageJSON, CardJSON: cardJSON, NextStepsJSON: nextStepsJSON, ToolsJSON: toolsJSON, DurationMs: msg.DurationMs, GenerationDurationMs: msg.GenerationDurationMs, CostUSD: msg.CostUSD, InputTokens: msg.InputTokens, OutputTokens: msg.OutputTokens, CacheReadTokens: msg.CacheReadTokens, CacheWriteTokens: msg.CacheWriteTokens, ContextTokens: msg.ContextTokens, FirstStepContextTokens: msg.FirstStepContextTokens, CacheHitRate: cacheHitRate, RotationJSON: rotationJSON, ReplyToJSON: replyToJSON, ForwardedFromJSON: forwardedFromJSON, ClientMsgID: msg.ClientMsgID, OriginHost: msg.OriginHost, Steered: msg.Steered, BotReadAt: strings.TrimSpace(msg.BotReadAt), ColdReason: NormalizeColdReason(string(msg.ColdReason)), TaskID: strings.TrimSpace(msg.TaskID), CreatedAt: NormalizeTimestampUTC(msg.CreatedAt)}
+	return SyncMessageRow{MsgUID: msg.ID, SessionID: msg.SessionID, BotID: msg.BotID, Turn: msg.Turn, Role: msg.Role, Sender: msg.From, Recipient: msg.To, Text: msg.Text, MediaJSON: mediaJSON, StageJSON: stageJSON, CardJSON: cardJSON, NextStepsJSON: nextStepsJSON, ToolsJSON: toolsJSON, DurationMs: msg.DurationMs, GenerationDurationMs: msg.GenerationDurationMs, CostUSD: msg.CostUSD, InputTokens: msg.InputTokens, OutputTokens: msg.OutputTokens, CacheReadTokens: msg.CacheReadTokens, CacheWriteTokens: msg.CacheWriteTokens, ContextTokens: msg.ContextTokens, FirstStepContextTokens: msg.FirstStepContextTokens, CacheHitRate: cacheHitRate, RotationJSON: rotationJSON, ReplyToJSON: replyToJSON, ForwardedFromJSON: forwardedFromJSON, ModelFallbackJSON: modelFallbackJSON, ClientMsgID: msg.ClientMsgID, OriginHost: msg.OriginHost, Steered: msg.Steered, BotReadAt: strings.TrimSpace(msg.BotReadAt), ColdReason: NormalizeColdReason(string(msg.ColdReason)), TaskID: strings.TrimSpace(msg.TaskID), CreatedAt: NormalizeTimestampUTC(msg.CreatedAt)}
 }
 
 type TaskEventRecord struct {

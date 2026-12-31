@@ -1019,9 +1019,10 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		s.hub.BroadcastRoutineRun(run)
 		return &run, errors.New(errText)
 	}
-	fallbackNotice := ""
+	var fallbackInfo *state.ModelFallbackInfo
 	if outcome.FellBack {
-		fallbackNotice = formatRoutineModelFallbackNotice(outcome.Primary, outcome.Selected, finHarness, finModel)
+		fallbackInfo = s.buildRoutineModelFallbackInfo(ctx, outcome.Primary, outcome.Selected, finHarness, finModel, sched.Name)
+		run.ModelFallback = state.CloneModelFallbackInfo(fallbackInfo)
 		origRef := formatRoutineModelRef(outcome.Primary.Harness, outcome.Primary.Model, finHarness)
 		usedRef := formatRoutineModelRef(finHarness, finModel, outcome.Primary.Harness)
 		s.hub.LogDiag("warn", "routine", fmt.Sprintf("Routine %q fell back from unavailable model %q to %q", cmp.Or(strings.TrimSpace(sched.Name), rid), origRef, usedRef), map[string]string{
@@ -1069,13 +1070,10 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		} else {
 			run.Status = "silent"
 		}
-		if fallbackNotice != "" {
-			run.Output = fallbackNotice
-		}
 		saved, recErr := s.hub.RecordRoutineRun(run)
 		zzSet(recErr == nil, &run, saved)
-		if fallbackNotice != "" && delivery != config.RoutineDeliveryNone {
-			s.notifyRoutineModelFallback(botID, rid, sched, run, fallbackNotice, trigger)
+		if fallbackInfo != nil && delivery != config.RoutineDeliveryNone {
+			s.notifyRoutineModelFallback(botID, rid, sched, run, fallbackInfo, trigger)
 		}
 		s.commitWatchState(watchOut.pendingState)
 		s.clearRoutineFailureState(botID, rid)
@@ -1096,9 +1094,6 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		return &run, nil
 	}
 	run.Status, run.Output = "ok", strings.TrimSpace(finishedTask.Output)
-	if fallbackNotice != "" {
-		run.Output = run.Output + "\n\n" + fallbackNotice
-	}
 	var taskStage *state.StageRef
 	if finishedTask != nil {
 		taskStage = hub.TaskStageRef(*finishedTask)
@@ -1106,7 +1101,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	effectiveDelivery := delivery
 	if outboundSent == 0 && delivery == config.RoutineDeliveryNotify {
 		msg := fmt.Sprintf("[Routine notification: %s]\n%s\n\n[Coordinator note: background routine notification. Reply with ONLY `NO_REPLY` to stay silent. Plain text is delivered to the user automatically unless your last outbound call (`send_message`/`send_card`/`request_secret`/`request_takeover`) had no subsequent tool calls; if you ran more tools after a mid-turn update, your final non-`NO_REPLY` reply is delivered.]", sched.Name, run.Output)
-		if _, sendErr := s.hub.Send(ctx, botID, msg, hub.SendOptions{Source: "routine:" + sched.Name, Stage: taskStage}); sendErr != nil {
+		if _, sendErr := s.hub.Send(ctx, botID, msg, hub.SendOptions{Source: "routine:" + sched.Name, Stage: taskStage, ModelFallback: state.CloneModelFallbackInfo(fallbackInfo)}); sendErr != nil {
 			log.Printf("[scheduler] main notify failed %s/%s, falling back to receipt: %v", botID, rid, sendErr)
 			effectiveDelivery, run.Delivery, run.InjectedAt = config.RoutineDeliveryReceipt, config.RoutineDeliveryReceipt, ""
 		} else {
@@ -1116,9 +1111,9 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	saved, recErr := s.hub.RecordRoutineRun(run)
 	zzSet(recErr == nil, &run, saved)
 	if outboundSent == 0 && effectiveDelivery == config.RoutineDeliveryReceipt {
-		s.hub.AppendRoutineReceiptWithStage(botID, sched.Name, run.Output, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens, taskStage)
-	} else if outboundSent > 0 && fallbackNotice != "" && delivery != config.RoutineDeliveryNone {
-		s.notifyRoutineModelFallback(botID, rid, sched, run, fallbackNotice, trigger)
+		s.hub.AppendRoutineReceiptWithMeta(botID, sched.Name, run.Output, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens, taskStage, fallbackInfo)
+	} else if outboundSent > 0 && fallbackInfo != nil && delivery != config.RoutineDeliveryNone {
+		s.notifyRoutineModelFallback(botID, rid, sched, run, fallbackInfo, trigger)
 	}
 	s.commitWatchState(watchOut.pendingState)
 	if trigger == "schedule" && effectiveSlotKind == "once" {
