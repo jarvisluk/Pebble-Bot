@@ -2269,6 +2269,8 @@ type taskLiveStreamer struct {
 	timer                         *time.Timer
 	lastFlush                     time.Time
 	liveTextBuf                   strings.Builder
+	liveTextLen                   int
+	liveTextLastByte              byte
 	needNewline                   bool
 	noReplyFilter                 noReplyStreamFilter
 	toolOrder                     []string
@@ -2396,6 +2398,16 @@ func coalesceTaskStreamOps(ops []taskStreamOp) []taskStreamOp {
 	}
 	return out
 }
+// taskEventToolPayload and taskEventChunkPayload avoid per-op map[string]any
+// allocations when persisting streamed task events to the store.
+type taskEventToolPayload struct {
+	Tool string `json:"tool"`
+}
+
+type taskEventChunkPayload struct {
+	Chunk string `json:"chunk"`
+}
+
 func (s *taskLiveStreamer) persistAndBroadcastBatch(ops []taskStreamOp) {
 	merged := coalesceTaskStreamOps(ops)
 	if len(merged) == 0 {
@@ -2403,12 +2415,18 @@ func (s *taskLiveStreamer) persistAndBroadcastBatch(ops []taskStreamOp) {
 	}
 	var persisted []state.BotTaskEvent
 	if s.hub != nil && s.hub.store != nil {
-		inputs := make([]state.BotTaskEventInput, 0, len(merged))
+		var stackInputs [8]state.BotTaskEventInput
+		var inputs []state.BotTaskEventInput
+		if len(merged) <= len(stackInputs) {
+			inputs = stackInputs[:0]
+		} else {
+			inputs = make([]state.BotTaskEventInput, 0, len(merged))
+		}
 		for _, op := range merged {
 			if op.isTool {
-				inputs = append(inputs, state.BotTaskEventInput{TaskID: s.taskID, BotID: s.botID, EventType: state.TaskEventToolUse, Payload: map[string]any{"tool": op.toolName}})
+				inputs = append(inputs, state.BotTaskEventInput{TaskID: s.taskID, BotID: s.botID, EventType: state.TaskEventToolUse, Payload: taskEventToolPayload{Tool: op.toolName}})
 			} else {
-				inputs = append(inputs, state.BotTaskEventInput{TaskID: s.taskID, BotID: s.botID, EventType: state.TaskEventChunk, Payload: map[string]any{"chunk": op.chunk}})
+				inputs = append(inputs, state.BotTaskEventInput{TaskID: s.taskID, BotID: s.botID, EventType: state.TaskEventChunk, Payload: taskEventChunkPayload{Chunk: op.chunk}})
 			}
 		}
 		if evs, err := s.hub.store.AppendBotTaskEventsBatch(inputs); err == nil {
@@ -2454,15 +2472,33 @@ func (s *taskLiveStreamer) appendVisibleChunkLocked(chunk string) {
 	if chunk == "" {
 		return
 	}
-	if rem := liveTextMaxBytes - s.liveTextBuf.Len(); rem > 0 {
-		if len(chunk) > rem {
-			s.liveTextBuf.WriteString(truncateUTF8(chunk, rem))
-		} else {
-			s.liveTextBuf.WriteString(chunk)
-		}
+	curLen := s.liveTextLen
+	if curLen == 0 {
+		curLen = s.liveTextBuf.Len()
+	}
+	if rem := liveTextMaxBytes - curLen; rem > 0 {
 		if s.run != nil {
-			s.run.setLiveText(s.liveTextBuf.String())
+			if written, last := s.run.appendLiveText(chunk, liveTextMaxBytes); written > 0 {
+				s.liveTextLen = curLen + written
+				s.liveTextLastByte = last
+			}
+		} else {
+			toWrite := chunk
+			if len(toWrite) > rem {
+				toWrite = truncateUTF8(toWrite, rem)
+			}
+			if toWrite != "" {
+				if s.liveTextBuf.Cap() == 0 {
+					s.liveTextBuf.Grow(min(liveTextMaxBytes, max(liveTextInitialCap, len(toWrite))))
+				}
+				s.liveTextBuf.WriteString(toWrite)
+				s.liveTextLen = s.liveTextBuf.Len()
+				s.liveTextLastByte = toWrite[len(toWrite)-1]
+			}
 		}
+	}
+	if cap(s.pending) == 0 {
+		s.pending = make([]byte, 0, max(liveChunkFlushBytes, len(chunk)))
 	}
 	s.pending = append(s.pending, chunk...)
 }
@@ -2477,8 +2513,13 @@ func (s *taskLiveStreamer) AppendText(chunk string) {
 	}
 	if s.needNewline {
 		s.needNewline = false
-		cur := s.liveTextBuf.String()
-		zzSet(cur != "" && !strings.HasSuffix(cur, "\n") && !strings.HasPrefix(chunk, "\n"), &chunk, "\n"+chunk)
+		hasText := s.liveTextLen > 0 || s.liveTextBuf.Len() > 0
+		lastIsNL := s.liveTextLen > 0 && s.liveTextLastByte == '\n'
+		if !lastIsNL && s.liveTextLen == 0 && s.liveTextBuf.Len() > 0 {
+			cur := s.liveTextBuf.String()
+			lastIsNL = strings.HasSuffix(cur, "\n")
+		}
+		zzSet(hasText && !lastIsNL && !strings.HasPrefix(chunk, "\n"), &chunk, "\n"+chunk)
 	}
 	visible := s.noReplyFilter.Filter(chunk)
 	if visible == "" {
@@ -2561,11 +2602,15 @@ func (s *taskLiveStreamer) RecordTool(toolName string) {
 		s.formattedTools[idx] = toolName + "×" + strconv.Itoa(cnt)
 	}
 	s.toolTotal++
-	if s.liveTextBuf.Len() > 0 {
+	if s.liveTextLen > 0 || s.liveTextBuf.Len() > 0 {
 		s.needNewline = true
 	}
 	if s.run != nil {
-		s.run.setLiveState(s.liveTextBuf.String(), s.formattedTools)
+		if s.liveTextLen == 0 && s.liveTextBuf.Len() > 0 {
+			s.run.setLiveState(s.liveTextBuf.String(), s.formattedTools)
+		} else {
+			s.run.setLiveTools(s.formattedTools)
+		}
 	}
 	s.ops = append(s.ops, taskStreamOp{isTool: true, toolName: toolName, tools: append([]string(nil), s.formattedTools...), toolCount: s.toolTotal, createdAt: s.hub.now().UnixMilli()})
 	s.signalWriter()

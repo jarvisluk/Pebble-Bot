@@ -139,6 +139,8 @@ type activeTaskRun struct {
 	queued                        atomic.Bool
 	followUps                     []taskFollowUp
 	liveText                      string
+	liveTextBuf                   strings.Builder
+	liveTextDirty                 bool
 	liveTools                     []string
 	liveContextTokens             int
 	liveContextWindowTokens       int
@@ -546,6 +548,8 @@ func (r *activeTaskRun) setLiveState(text string, tools []string) {
 		return
 	}
 	r.mu.Lock()
+	r.liveTextBuf = strings.Builder{}
+	r.liveTextDirty = false
 	if r.liveText = text; len(tools) > 0 {
 		r.liveTools = append([]string(nil), tools...)
 	} else {
@@ -558,8 +562,54 @@ func (r *activeTaskRun) setLiveText(text string) {
 		return
 	}
 	r.mu.Lock()
+	r.liveTextBuf = strings.Builder{}
+	r.liveTextDirty = false
 	r.liveText = text
 	r.mu.Unlock()
+}
+func (r *activeTaskRun) setLiveTools(tools []string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	if len(tools) > 0 {
+		r.liveTools = append([]string(nil), tools...)
+	} else {
+		r.liveTools = nil
+	}
+	r.mu.Unlock()
+}
+func (r *activeTaskRun) appendLiveText(chunk string, maxBytes int) (int, byte) {
+	if r == nil || chunk == "" {
+		return 0, 0
+	}
+	r.mu.Lock()
+	if !r.liveTextDirty && r.liveText != "" && r.liveTextBuf.Len() == 0 {
+		r.liveTextBuf.WriteString(r.liveText)
+	}
+	var writtenLen int
+	var lastByte byte
+	if rem := maxBytes - r.liveTextBuf.Len(); rem > 0 {
+		toWrite := chunk
+		if len(toWrite) > rem {
+			toWrite = truncateUTF8(toWrite, rem)
+		}
+		if toWrite != "" {
+			if r.liveTextBuf.Cap() == 0 {
+				grow := max(liveTextInitialCap, len(toWrite))
+				if grow > maxBytes {
+					grow = maxBytes
+				}
+				r.liveTextBuf.Grow(grow)
+			}
+			r.liveTextBuf.WriteString(toWrite)
+			r.liveTextDirty = true
+			writtenLen = len(toWrite)
+			lastByte = toWrite[len(toWrite)-1]
+		}
+	}
+	r.mu.Unlock()
+	return writtenLen, lastByte
 }
 func (r *activeTaskRun) clearLiveState() {
 	if r == nil {
@@ -567,6 +617,8 @@ func (r *activeTaskRun) clearLiveState() {
 	}
 	r.mu.Lock()
 	r.liveText, r.liveTools = "", nil
+	r.liveTextBuf = strings.Builder{}
+	r.liveTextDirty = false
 	r.mu.Unlock()
 }
 func (r *activeTaskRun) liveSnapshot() (string, []string) {
@@ -574,6 +626,10 @@ func (r *activeTaskRun) liveSnapshot() (string, []string) {
 		return "", nil
 	}
 	r.mu.Lock()
+	if r.liveTextDirty {
+		r.liveText = r.liveTextBuf.String()
+		r.liveTextDirty = false
+	}
 	text := r.liveText
 	var tools []string
 	if len(r.liveTools) > 0 {

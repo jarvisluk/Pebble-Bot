@@ -395,6 +395,7 @@ type Hub struct {
 	remoteLiveQuestions                                          remotePendingStore[PendingQuestion]
 	remoteLiveApprovals                                          remotePendingStore[PendingApproval]
 	remoteLiveTakeovers                                          remotePendingStore[desktop.TakeoverRequest]
+	broadcastMu                                                  sync.Mutex
 	subsMu                                                       sync.Mutex
 	subs                                                         map[uint64]chan Event
 	subList                                                      []chan Event
@@ -1764,11 +1765,25 @@ func (h *Hub) broadcastInternalWithMode(evt Event, pushMode broadcastPushMode) {
 	if h.sseSubCount.Load() > 0 {
 		bodySuffix, pooledSuffix, preErr = preMarshalEventSuffixPooled(evt)
 	}
+	h.broadcastMu.Lock()
 	h.subsMu.Lock()
-	h.eventSeq++
-	evt.Seq = h.eventSeq
+	evt.Seq = h.eventSeq + 1
+	epoch := h.hubEpoch
+	needWire := len(h.sseSubs) > 0
+	h.subsMu.Unlock()
+
 	var wire []byte
-	if len(h.sseSubs) > 0 {
+	if needWire {
+		if bodySuffix != nil && preErr == nil {
+			wire = buildSSEFrameFromSuffix(epoch, evt.Seq, evt.Type, bodySuffix)
+		} else if encoded, err := EncodeSSEFrameWithEpoch(epoch, evt); err == nil {
+			wire = encoded
+		}
+	}
+
+	h.subsMu.Lock()
+	h.eventSeq = evt.Seq
+	if len(wire) == 0 && len(h.sseSubs) > 0 {
 		if bodySuffix != nil && preErr == nil {
 			wire = buildSSEFrameFromSuffix(h.hubEpoch, evt.Seq, evt.Type, bodySuffix)
 		} else if encoded, err := EncodeSSEFrameWithEpoch(h.hubEpoch, evt); err == nil {
@@ -1808,6 +1823,7 @@ func (h *Hub) broadcastInternalWithMode(evt Event, pushMode broadcastPushMode) {
 		}
 	}
 	h.subsMu.Unlock()
+	h.broadcastMu.Unlock()
 	if pooledSuffix != nil && cap(*pooledSuffix) <= 64*1024 {
 		*pooledSuffix = (*pooledSuffix)[:0]
 		sseSuffixBufPool.Put(pooledSuffix)
