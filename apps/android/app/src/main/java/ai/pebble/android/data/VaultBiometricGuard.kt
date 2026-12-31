@@ -1,5 +1,6 @@
 package ai.pebble.android.data
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -188,10 +189,18 @@ object VaultBiometricAuthHelper {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val bm = context.getSystemService(BiometricManager::class.java) ?: return false
             val res = bm.canAuthenticate(
-                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.BIOMETRIC_WEAK or
                     BiometricManager.Authenticators.DEVICE_CREDENTIAL,
             )
             return res == BiometricManager.BIOMETRIC_SUCCESS
+        }
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+            val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            if (km?.isDeviceSecure == true) return true
+            val bm = context.getSystemService(BiometricManager::class.java)
+            @Suppress("DEPRECATION")
+            return bm?.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
         }
         return true
     }
@@ -240,7 +249,8 @@ object VaultBiometricAuthHelper {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             builder.setAllowedAuthenticators(
-                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.BIOMETRIC_WEAK or
                     BiometricManager.Authenticators.DEVICE_CREDENTIAL,
             )
         } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {

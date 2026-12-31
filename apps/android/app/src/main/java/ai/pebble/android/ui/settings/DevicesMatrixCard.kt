@@ -1,19 +1,71 @@
 package ai.pebble.android.ui.settings
-import android.app.KeyguardManager; import android.content.Context; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.foundation.background; import androidx.compose.foundation.border
+import ai.pebble.android.R
+import androidx.compose.foundation.background; import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.AssistChip; import androidx.compose.material3.AssistChipDefaults; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton; import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.Text; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.key; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.input.pointer.pointerInput; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.compose.ui.zIndex; import ai.pebble.android.data.ClusterStatus; import ai.pebble.android.data.MeshPeerItem; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.SyncConflictDetail; import ai.pebble.android.data.countOnlineExecutableHosts; import ai.pebble.android.data.errText; import ai.pebble.android.data.leaveMeshNetwork
-import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusIndicator; import kotlinx.coroutines.launch
+import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.Text; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.key; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.input.pointer.pointerInput; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.compose.ui.zIndex; import ai.pebble.android.data.ClusterStatus; import ai.pebble.android.data.HubException; import ai.pebble.android.data.MeshPeerItem; import ai.pebble.android.data.OwnerAuthCredentials; import ai.pebble.android.data.OwnerAuthExecutionResult; import ai.pebble.android.data.OwnerAuthPromptHelper; import ai.pebble.android.data.OwnerAuthProtocol; import ai.pebble.android.data.OwnerAuthStrings; import ai.pebble.android.data.PairedMeshDevice; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.SyncConflictDetail; import ai.pebble.android.data.countOnlineExecutableHosts; import ai.pebble.android.data.errText; import ai.pebble.android.data.executeWithPlanAOwnerAuth; import ai.pebble.android.data.leaveMeshNetwork; import ai.pebble.android.data.refreshPairedMeshDevices; import ai.pebble.android.data.revokePairedMeshDevice
+import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.OwnerPinFallbackDialog; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusIndicator; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable
 fun DevicesMatrixCard(store: PebbleStore, onOpenDesktop: (String) -> Unit, onError: (String) -> Unit, onSaved: (String) -> Unit, onConfirm: (ConfirmItem) -> Unit, focusPeerId: String? = null, onConsumeFocusPeer: (() -> Unit)? = null, onPeersUpdated: ((List<MeshPeerItem>) -> Unit)? = null, onManageHarnesses: ((String) -> Unit)? = null, onMeshLeft: (() -> Unit)? = null) {
-    val p = LocalPalette.current; val context = LocalContext.current; val density = LocalDensity.current; val scope = rememberCoroutineScope(); var selectedPeerId by remember { mutableStateOf<String?>(null) }; var showConflicts by remember { mutableStateOf(false) }; var showJoinWizard by remember { mutableStateOf(false) }; var busy by remember { mutableStateOf(false) }; var autoOrderOverride by remember { mutableStateOf<List<MeshPeerItem>?>(null) }; var draggedPeerId by remember { mutableStateOf<String?>(null) }; var dragOffsetY by remember { mutableFloatStateOf(0f) }; val rowHeights = remember { mutableStateMapOf<String, Int>() }; var pendingAuthAction by remember { mutableStateOf<(() -> Unit)?>(null) }; val rowGapPx = with(density) { 8.dp.roundToPx() }; val keyguardLauncher = rememberLauncherForActivityResult(contract = ActivityResultContracts.StartActivityForResult()) { res -> val action = pendingAuthAction; pendingAuthAction = null; if (res.resultCode == android.app.Activity.RESULT_OK) { action?.invoke() } }
-    fun requireLocalAuthThen(reason: String, onVerified: () -> Unit) {
-        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-        @Suppress("DEPRECATION") val intent = if (km != null && km.isDeviceSecure) { km.createConfirmDeviceCredentialIntent(store.t("meshDevicesTitle"), reason) } else { null }
-        if (intent != null) { pendingAuthAction = onVerified; keyguardLauncher.launch(intent) } else { onVerified() }
+    val p = LocalPalette.current; val context = LocalContext.current; val density = LocalDensity.current; val scope = rememberCoroutineScope(); var selectedPeerId by remember { mutableStateOf<String?>(null) }; var showConflicts by remember { mutableStateOf(false) }; var showJoinWizard by remember { mutableStateOf(false) }; var busy by remember { mutableStateOf(false) }; var autoOrderOverride by remember { mutableStateOf<List<MeshPeerItem>?>(null) }; var draggedPeerId by remember { mutableStateOf<String?>(null) }; var dragOffsetY by remember { mutableFloatStateOf(0f) }; val rowHeights = remember { mutableStateMapOf<String, Int>() }; val rowGapPx = with(density) { 8.dp.roundToPx() }
+    var pendingPinFallbackAction by remember { mutableStateOf<(suspend (Map<String, String>) -> Unit)?>(null) }
+    var pinFallbackError by remember { mutableStateOf("") }
+    var pinFallbackBusy by remember { mutableStateOf(false) }
+    val authenticator = remember(context) { OwnerAuthPromptHelper.defaultAuthenticator(context) }
+
+    fun runSensitiveDeviceAction(
+        action: String,
+        subtitle: String,
+        execute: suspend (Map<String, String>) -> Unit,
+    ) {
+        if (busy || pinFallbackBusy) return
+        busy = true
+        onError("")
+        onSaved("")
+        val promptTitle = OwnerAuthStrings.resolve(context, store.resolvedLang, R.string.owner_auth_prompt_title)
+        val cancelLabel = store.t("cancel")
+        scope.launch {
+            try {
+                when (
+                    val res = executeWithPlanAOwnerAuth(
+                        action = action,
+                        title = promptTitle,
+                        subtitle = subtitle,
+                        cancelLabel = cancelLabel,
+                        authenticator = authenticator,
+                        localErrorMessage = { OwnerAuthStrings.errorMessageForLocalResult(context, store.resolvedLang, it) },
+                        throwableErrorMessage = { OwnerAuthStrings.errorMessageForThrowable(context, store.resolvedLang, it, store.t("opFailed")) },
+                        block = execute,
+                    )
+                ) {
+                    is OwnerAuthExecutionResult.Success -> Unit
+                    is OwnerAuthExecutionResult.NeedsPinFallback -> {
+                        pendingPinFallbackAction = execute
+                        pinFallbackError = res.message
+                    }
+                    is OwnerAuthExecutionResult.Failed -> {
+                        onError(res.message)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                busy = false
+            }
+        }
     }
-    LaunchedEffect(store.isConnected) { if (store.isConnected) { runCatching { store.refreshClusterStatus() }; runCatching { store.refreshSyncConflicts(diff = false) } } else { store.clusterStatus = null; autoOrderOverride = null } }
+
+    LaunchedEffect(store.isConnected) {
+        if (store.isConnected) {
+            runCatching { store.refreshClusterStatus() }
+            runCatching { store.refreshSyncConflicts(diff = false) }
+            runCatching { store.refreshPairedMeshDevices() }
+        } else {
+            store.clusterStatus = null
+            autoOrderOverride = null
+        }
+    }
     val cluster: ClusterStatus? = store.clusterStatus; val peers = remember(cluster, store.activeServer, store.online, store.nodes, store.langRevision) { resolveMeshPeers(cluster, store) }; LaunchedEffect(peers) { onPeersUpdated?.invoke(peers) }
     LaunchedEffect(focusPeerId, peers) {
         val want = focusPeerId?.trim().orEmpty()
@@ -114,7 +166,93 @@ fun DevicesMatrixCard(store: PebbleStore, onOpenDesktop: (String) -> Unit, onErr
                     }
                 }
             }
-            if (clientOnlyPeers.isNotEmpty() || cluster?.mobileClients.orEmpty().isNotEmpty()) { CardDivider(); FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { Unit; Text(text = store.t("meshMobileCompanions"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.CenterVertically)); clientOnlyPeers.forEach { peer -> OutlinedButton(onClick = { selectedPeerId = peer.id }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Unit; Text(text = "${peer.name.ifBlank { peer.id }} · ${store.t("meshScheduleClientOnly")}", color = if (peer.online) p.sageInk else p.mute, fontSize = PebbleFont.caption) } }; cluster?.mobileClients.orEmpty().forEach { m -> Text(m.name, color = p.text2, fontSize = PebbleFont.caption) } } }; CardDivider()
+            val pairedDevices = remember(store.pairedMeshDevices) { store.pairedMeshDevices.filterNot { it.revoked } }
+            if (clientOnlyPeers.isNotEmpty() || cluster?.mobileClients.orEmpty().isNotEmpty() || pairedDevices.isNotEmpty()) {
+                CardDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (clientOnlyPeers.isNotEmpty() || cluster?.mobileClients.orEmpty().isNotEmpty()) {
+                        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(text = store.t("meshMobileCompanions"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.CenterVertically))
+                            clientOnlyPeers.forEach { peer ->
+                                OutlinedButton(onClick = { selectedPeerId = peer.id }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                                    Text(text = "${peer.name.ifBlank { peer.id }} · ${store.t("meshScheduleClientOnly")}", color = if (peer.online) p.sageInk else p.mute, fontSize = PebbleFont.caption)
+                                }
+                            }
+                            cluster?.mobileClients.orEmpty().forEach { m -> Text(m.name, color = p.text2, fontSize = PebbleFont.caption) }
+                        }
+                    }
+                    if (pairedDevices.isNotEmpty()) {
+                        val pairedTitle = remember(store.resolvedLang) { OwnerAuthStrings.resolve(context, store.resolvedLang, R.string.mesh_paired_devices_title) }
+                        val revokeBtnLabel = remember(store.resolvedLang) { OwnerAuthStrings.resolve(context, store.resolvedLang, R.string.mesh_device_revoke_btn) }
+                        Text(text = pairedTitle, color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            pairedDevices.forEach { dev: PairedMeshDevice ->
+                                val devLabel = dev.displayLabel
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(p.page)
+                                        .border(0.5.dp, p.s2, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(if (dev.connected) p.sageInk else p.s2),
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = devLabel,
+                                            color = p.text,
+                                            fontSize = PebbleFont.secondary,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val platText = dev.platform.trim()
+                                        if (platText.isNotEmpty()) {
+                                            Text(text = platText, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        enabled = !busy && !pinFallbackBusy,
+                                        onClick = {
+                                            val confirmTitle = OwnerAuthStrings.resolve(context, store.resolvedLang, R.string.mesh_device_revoke_confirm_title, devLabel)
+                                            val confirmDesc = OwnerAuthStrings.resolve(context, store.resolvedLang, R.string.mesh_device_revoke_confirm_desc)
+                                            val authSubtitle = OwnerAuthStrings.resolve(context, store.resolvedLang, R.string.owner_auth_reason_mesh_device_revoke, devLabel)
+                                            val doneToast = OwnerAuthStrings.resolve(context, store.resolvedLang, R.string.mesh_device_revoked_toast, devLabel)
+                                            onConfirm(
+                                                ConfirmItem(
+                                                    title = confirmTitle,
+                                                    message = confirmDesc,
+                                                    destructive = true,
+                                                ) {
+                                                    runSensitiveDeviceAction(
+                                                        action = OwnerAuthProtocol.ACTION_MESH_DEVICE_REVOKE,
+                                                        subtitle = authSubtitle,
+                                                    ) { headers ->
+                                                        store.revokePairedMeshDevice(dev.id, ownerAuthHeaders = headers)
+                                                        onSaved(doneToast)
+                                                    }
+                                                },
+                                            )
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(text = revokeBtnLabel, color = p.danger, fontSize = PebbleFont.caption)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            CardDivider()
             FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
                 val tsOn = store.hostTailscale?.state == "running"; val tcOn = store.tailcat?.state == "ready"
                 val routeText = when {
@@ -165,9 +303,27 @@ fun DevicesMatrixCard(store: PebbleStore, onOpenDesktop: (String) -> Unit, onErr
             onOpenDesktop = { target -> onOpenDesktop(target) },
             onManageHarnesses = onManageHarnesses,
             onPullUpdate = { targetPeer -> val peerVer = targetPeer.version?.trim().orEmpty(); busy = true; scope.launch { store.applyUpdate(fromPeer = targetPeer.id); val st = store.updateStatus; if (st?.state == "error") { onError(st.error?.takeIf { it.isNotBlank() } ?: store.t("updateErrApply")) } else { onSaved(store.t("devicesPullUpdateStarted", mapOf("version" to peerVer, "host" to targetPeer.name.ifBlank { targetPeer.id }))); runCatching { store.refreshClusterStatus() } }; busy = false } },
-            onRemovePeer = { targetPeer -> val hid = targetPeer.id
+            onRemovePeer = { targetPeer ->
+                val hid = targetPeer.id
                 val hostLabel = targetPeer.name.ifBlank { targetPeer.id }
-                onConfirm(ConfirmItem(title = store.t("devicesRemoveHostConfirmTitle", mapOf("name" to hostLabel)), message = store.t("devicesRemoveHostConfirmDesc")) { requireLocalAuthThen(store.t("devicesRemoveAuthReason")) { scope.launch { runCatching { store.removeClusterHost(hid, confirmLocalAuth = true); store.refreshClusterStatus(); selectedPeerId = null; onSaved(store.t("devicesRemoved")) }.onFailure { onError(errText(it, store.t("opFailed"))) } } } })
+                val authSubtitle = OwnerAuthStrings.resolve(context, store.resolvedLang, R.string.owner_auth_reason_cluster_host_remove, hostLabel)
+                onConfirm(
+                    ConfirmItem(
+                        title = store.t("devicesRemoveHostConfirmTitle", mapOf("name" to hostLabel)),
+                        message = store.t("devicesRemoveHostConfirmDesc"),
+                        destructive = true,
+                    ) {
+                        runSensitiveDeviceAction(
+                            action = OwnerAuthProtocol.ACTION_CLUSTER_HOST_REMOVE,
+                            subtitle = authSubtitle,
+                        ) { headers ->
+                            store.removeClusterHost(hid, confirmLocalAuth = true, ownerAuthHeaders = headers)
+                            runCatching { store.refreshClusterStatus() }
+                            selectedPeerId = null
+                            onSaved(store.t("devicesRemoved"))
+                        }
+                    },
+                )
             },
             onSaved = onSaved,
         )
@@ -188,6 +344,46 @@ fun DevicesMatrixCard(store: PebbleStore, onOpenDesktop: (String) -> Unit, onErr
         ModalBottomSheet(onDismissRequest = { showJoinWizard = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = p.page) {
             ClusterJoinWizardSheet(store = store, onDismiss = { showJoinWizard = false }, onJoined = { msg -> showJoinWizard = false; onSaved(msg) })
         }
+    }
+    val pinAction = pendingPinFallbackAction
+    if (pinAction != null) {
+        OwnerPinFallbackDialog(
+            lang = store.resolvedLang,
+            cancelText = store.t("cancel"),
+            busy = pinFallbackBusy,
+            errorMessage = pinFallbackError,
+            onDismiss = {
+                pendingPinFallbackAction = null
+                pinFallbackError = ""
+                pinFallbackBusy = false
+            },
+            onSubmit = { pin ->
+                if (pinFallbackBusy) return@OwnerPinFallbackDialog
+                pinFallbackBusy = true
+                pinFallbackError = ""
+                scope.launch {
+                    try {
+                        pinAction(OwnerAuthCredentials.HostPin(pin).toHeaders())
+                        pendingPinFallbackAction = null
+                        pinFallbackError = ""
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Throwable) {
+                        val code = (err as? HubException)?.code.orEmpty()
+                        val msg = OwnerAuthStrings.errorMessageForThrowable(context, store.resolvedLang, err, store.t("opFailed"))
+                        if (OwnerAuthProtocol.isPinFallbackCode(code)) {
+                            pinFallbackError = msg
+                        } else {
+                            pendingPinFallbackAction = null
+                            pinFallbackError = ""
+                            onError(msg)
+                        }
+                    } finally {
+                        pinFallbackBusy = false
+                    }
+                }
+            },
+        )
     }
 }
 internal fun isActiveUpdateState(state: String?): Boolean =
