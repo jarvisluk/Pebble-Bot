@@ -109,25 +109,26 @@ type TurnRecordUpdate struct {
 	IncrementTurn                                                                      bool
 }
 type RoutineRun struct {
-	ID           string  `json:"id"`
-	BotID        string  `json:"botId"`
-	RoutineID    string  `json:"routineId"`
-	RoutineName  string  `json:"routineName,omitempty"`
-	Trigger      string  `json:"trigger"`
-	Status       string  `json:"status"`
-	Delivery     string  `json:"delivery"`
-	Harness      string  `json:"harness,omitempty"`
-	Model        string  `json:"model,omitempty"`
-	Output       string  `json:"output,omitempty"`
-	Error        string  `json:"error,omitempty"`
-	DurationMs   int64   `json:"durationMs,omitempty"`
-	CostUSD      float64 `json:"costUsd,omitempty"`
-	InputTokens  int     `json:"inputTokens,omitempty"`
-	OutputTokens int     `json:"outputTokens,omitempty"`
-	StartedAt    string  `json:"startedAt"`
-	FinishedAt   string  `json:"finishedAt"`
-	InjectedAt   string  `json:"injectedAt,omitempty"`
-	SlotKey      string  `json:"slotKey,omitempty"`
+	ID            string             `json:"id"`
+	BotID         string             `json:"botId"`
+	RoutineID     string             `json:"routineId"`
+	RoutineName   string             `json:"routineName,omitempty"`
+	Trigger       string             `json:"trigger"`
+	Status        string             `json:"status"`
+	Delivery      string             `json:"delivery"`
+	Harness       string             `json:"harness,omitempty"`
+	Model         string             `json:"model,omitempty"`
+	ModelFallback *ModelFallbackInfo `json:"modelFallback,omitempty"`
+	Output        string             `json:"output,omitempty"`
+	Error         string             `json:"error,omitempty"`
+	DurationMs    int64              `json:"durationMs,omitempty"`
+	CostUSD       float64            `json:"costUsd,omitempty"`
+	InputTokens   int                `json:"inputTokens,omitempty"`
+	OutputTokens  int                `json:"outputTokens,omitempty"`
+	StartedAt     string             `json:"startedAt"`
+	FinishedAt    string             `json:"finishedAt"`
+	InjectedAt    string             `json:"injectedAt,omitempty"`
+	SlotKey       string             `json:"slotKey,omitempty"`
 }
 type Store struct {
 	db, readDB                                    *sql.DB

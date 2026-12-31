@@ -190,6 +190,39 @@ type MessageForwardedFrom struct {
 func (f *MessageForwardedFrom) IsMerged() bool {
 	return f != nil && (f.Merged || len(f.Items) > 0)
 }
+
+type ModelFallbackInfo struct {
+	FromHarness     string `json:"fromHarness,omitempty"`
+	FromModel       string `json:"fromModel,omitempty"`
+	FromDisplayName string `json:"fromDisplayName,omitempty"`
+	ToHarness       string `json:"toHarness,omitempty"`
+	ToModel         string `json:"toModel,omitempty"`
+	ToDisplayName   string `json:"toDisplayName,omitempty"`
+	Tier            string `json:"tier,omitempty"`
+	RoutineName     string `json:"routineName,omitempty"`
+}
+
+func (f *ModelFallbackInfo) HasContent() bool {
+	if f == nil {
+		return false
+	}
+	return strings.TrimSpace(f.FromModel) != "" ||
+		strings.TrimSpace(f.FromDisplayName) != "" ||
+		strings.TrimSpace(f.ToModel) != "" ||
+		strings.TrimSpace(f.ToDisplayName) != "" ||
+		strings.TrimSpace(f.FromHarness) != "" ||
+		strings.TrimSpace(f.ToHarness) != "" ||
+		strings.TrimSpace(f.Tier) != ""
+}
+
+func CloneModelFallbackInfo(in *ModelFallbackInfo) *ModelFallbackInfo {
+	if in == nil || !in.HasContent() {
+		return nil
+	}
+	cp := *in
+	return &cp
+}
+
 type ChatMessage struct {
 	ID                     string                 `json:"id"`
 	BotID                  string                 `json:"botId"`
@@ -203,6 +236,7 @@ type ChatMessage struct {
 	NextSteps              *NextStepCard          `json:"nextSteps,omitempty"`
 	ReplyTo                *MessageReplyTo        `json:"replyTo,omitempty"`
 	ForwardedFrom          *MessageForwardedFrom  `json:"forwardedFrom,omitempty"`
+	ModelFallback          *ModelFallbackInfo     `json:"modelFallback,omitempty"`
 	SessionID              string                 `json:"sessionId,omitempty"`
 	Turn                   int                    `json:"turn,omitempty"`
 	Tools                  []string               `json:"tools,omitempty"`

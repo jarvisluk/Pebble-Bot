@@ -183,16 +183,16 @@ func TestRoutineModelFallbackPreflightToBotDefaultAndGlobalDefault(t *testing.T)
 	run1, err := s.RunNow(context.Background(), "ops", "nightly")
 	tbFailIf(t, err != nil || run1 == nil || run1.Status != "ok", "expected fallback to bot default to succeed, got run=%+v err=%v", run1, err)
 	tbFailIf(t, run1.Model != "model-bot-live", "expected fallback model-bot-live, got %q", run1.Model)
-	tbFailIf(t, !strings.Contains(run1.Output, "nightly patrol completed with model-bot-live"), "missing business output: %q", run1.Output)
-	tbFailIf(t, !strings.Contains(run1.Output, "[Model fallback:") || !strings.Contains(run1.Output, `"model-retired-v1"`) || !strings.Contains(run1.Output, `bot default model "model-bot-live"`),
-		"expected concise fallback notice in run.Output, got %q", run1.Output)
+	tbFailIf(t, run1.Output != "nightly patrol completed with model-bot-live", "run.Output must remain clean without appended English fallback notice, got %q", run1.Output)
+	tbFailIf(t, run1.ModelFallback == nil || run1.ModelFallback.FromModel != "model-retired-v1" || run1.ModelFallback.ToModel != "model-bot-live" || run1.ModelFallback.Tier != string(routineModelTierBotDefault),
+		"expected structured ModelFallback metadata on run1, got %+v", run1.ModelFallback)
 	tbFailIf(t, strings.Join(rh.callModels(), ",") != "model-bot-live", "preflight should avoid spawning unavailable model, got calls=%v", rh.callModels())
 
-	// Persisted history & chat receipt both contain the soft fallback notice.
+	// Persisted history & chat receipt carry structured ModelFallback while keeping Text/Output clean.
 	storedRuns, _ := store.ListRoutineRuns("ops", "nightly", 5)
-	tbFailIf(t, len(storedRuns) != 1 || storedRuns[0].Output != run1.Output || storedRuns[0].Model != "model-bot-live", "unexpected stored run: %+v", storedRuns)
+	tbFailIf(t, len(storedRuns) != 1 || storedRuns[0].Output != run1.Output || storedRuns[0].Model != "model-bot-live" || storedRuns[0].ModelFallback == nil || storedRuns[0].ModelFallback.FromModel != "model-retired-v1" || storedRuns[0].ModelFallback.ToModel != "model-bot-live", "unexpected stored run: %+v", storedRuns)
 	msgs, _ := store.ListMessages("ops", 10)
-	tbFailIf(t, len(msgs) != 1 || msgs[0].From != "routine:Nightly Patrol" || !strings.Contains(msgs[0].Text, "[Model fallback:"), "expected 1 receipt with fallback notice, got %+v", msgs)
+	tbFailIf(t, len(msgs) != 1 || msgs[0].From != "routine:Nightly Patrol" || msgs[0].Text != "nightly patrol completed with model-bot-live" || strings.Contains(msgs[0].Text, "[Model fallback:") || msgs[0].ModelFallback == nil || msgs[0].ModelFallback.FromModel != "model-retired-v1" || msgs[0].ModelFallback.ToModel != "model-bot-live", "expected 1 clean receipt with structured ModelFallback, got %+v", msgs)
 
 	// 2. Now retire bot default model-bot-live as well -> falls back to global default model-global-live.
 	rh.mu.Lock()
@@ -203,8 +203,9 @@ func TestRoutineModelFallbackPreflightToBotDefaultAndGlobalDefault(t *testing.T)
 	run2, err := s.RunNow(context.Background(), "ops", "nightly")
 	tbFailIf(t, err != nil || run2 == nil || run2.Status != "ok", "expected fallback to global default to succeed, got run=%+v err=%v", run2, err)
 	tbFailIf(t, run2.Model != "model-global-live", "expected global default model-global-live, got %q", run2.Model)
-	tbFailIf(t, !strings.Contains(run2.Output, `"model-retired-v1"`) || !strings.Contains(run2.Output, `global default model "model-global-live"`),
-		"expected global default fallback notice in run.Output, got %q", run2.Output)
+	tbFailIf(t, run2.Output != "nightly patrol completed with model-global-live", "run2.Output must stay clean, got %q", run2.Output)
+	tbFailIf(t, run2.ModelFallback == nil || run2.ModelFallback.FromModel != "model-retired-v1" || run2.ModelFallback.ToModel != "model-global-live" || run2.ModelFallback.Tier != string(routineModelTierGlobal),
+		"expected global default structured ModelFallback on run2, got %+v", run2.ModelFallback)
 	tbFailIf(t, strings.Join(rh.callModels(), ",") != "model-global-live", "preflight should skip both unavailable routine and bot models, got calls=%v", rh.callModels())
 }
 
@@ -252,8 +253,9 @@ func TestRoutineModelFallbackRuntimeErrorChainBotThenGlobal(t *testing.T) {
 	run, err := s.RunNow(context.Background(), "ops", "runtime-fb")
 	tbFailIf(t, err != nil || run == nil || run.Status != "ok", "expected runtime fallback chain to succeed, got run=%+v err=%v", run, err)
 	tbFailIf(t, run.Model != "global-healthy-model", "expected final model global-healthy-model, got %q", run.Model)
-	tbFailIf(t, !strings.Contains(run.Output, "backlog synced") || !strings.Contains(run.Output, `"legacy-routine-model"`) || !strings.Contains(run.Output, `global default model "global-healthy-model"`),
-		"unexpected run.Output: %q", run.Output)
+	tbFailIf(t, run.Output != "backlog synced", "run.Output must remain clean, got %q", run.Output)
+	tbFailIf(t, run.ModelFallback == nil || run.ModelFallback.FromModel != "legacy-routine-model" || run.ModelFallback.ToModel != "global-healthy-model" || run.ModelFallback.Tier != string(routineModelTierGlobal),
+		"unexpected run.ModelFallback: %+v", run.ModelFallback)
 	tbFailIf(t, strings.Join(rh.callModels(), ",") != "legacy-routine-model,legacy-bot-model,global-healthy-model",
 		"expected exact ordered chain routine -> bot -> global, got %v", rh.callModels())
 
@@ -294,31 +296,31 @@ func TestRoutineModelFallbackNoReplyRecordsHistoryAndSoftNotice(t *testing.T) {
 	tbMust(t, err)
 	t0 := time.Date(2026, 12, 31, 4, 0, 0, 0, time.UTC)
 
-	// 1st scheduled run: NO_REPLY after fallback -> Status="silent", Output records fallback notice, 1 soft system notice in chat.
+	// 1st scheduled run: NO_REPLY after fallback -> Status="silent", Output stays empty, structured ModelFallback recorded on run & 1 soft system notice in chat.
 	run1, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t0, "interval")
 	tbFailIf(t, err != nil || run1 == nil || run1.Status != "silent", "expected silent run after fallback NO_REPLY, got run=%+v err=%v", run1, err)
-	tbFailIf(t, !strings.Contains(run1.Output, "[Model fallback:") || !strings.Contains(run1.Output, `"model-retired"`) || !strings.Contains(run1.Output, `"model-bot-live"`),
-		"expected fallback notice recorded in silent run.Output, got %q", run1.Output)
+	tbFailIf(t, run1.Output != "" || run1.ModelFallback == nil || run1.ModelFallback.FromModel != "model-retired" || run1.ModelFallback.ToModel != "model-bot-live",
+		"expected clean Output and structured ModelFallback on silent run, got output=%q fb=%+v", run1.Output, run1.ModelFallback)
 
 	msgs, _ := store.ListMessages("ops", 20)
-	tbFailIf(t, len(msgs) != 1 || msgs[0].Role != "system" || msgs[0].From != "system" || !strings.Contains(msgs[0].Text, `Routine "Quiet Watch":`) || !strings.Contains(msgs[0].Text, "[Model fallback:"),
-		"expected 1 soft system fallback notice in chat, got %+v", msgs)
+	tbFailIf(t, len(msgs) != 1 || msgs[0].Role != "system" || msgs[0].From != "system" || strings.Contains(msgs[0].Text, "[Model fallback:") || msgs[0].ModelFallback == nil || msgs[0].ModelFallback.RoutineName != "Quiet Watch" || msgs[0].ModelFallback.FromModel != "model-retired" || msgs[0].ModelFallback.ToModel != "model-bot-live",
+		"expected 1 structured system fallback notice in chat, got %+v", msgs)
 
 	// 2nd consecutive scheduled run (next 30m slot) with identical fallback -> deduplicated in chat (still 1 chat message), still recorded in run history.
 	run2, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t0.Add(30*time.Minute), "interval")
-	tbFailIf(t, err != nil || run2 == nil || run2.Status != "silent" || !strings.Contains(run2.Output, "[Model fallback:"),
-		"expected 2nd run to record fallback notice in history, got run=%+v err=%v", run2, err)
+	tbFailIf(t, err != nil || run2 == nil || run2.Status != "silent" || run2.ModelFallback == nil || run2.ModelFallback.ToModel != "model-bot-live",
+		"expected 2nd run to record structured ModelFallback in history, got run=%+v err=%v", run2, err)
 	msgs, _ = store.ListMessages("ops", 20)
 	tbFailIf(t, len(msgs) != 1, "expected consecutive identical scheduled fallback notice to be deduplicated in chat, got %d: %+v", len(msgs), msgs)
 
-	// delivery=none keeps chat untouched while still recording fallback notice in routine_runs history.
+	// delivery=none keeps chat untouched while still recording fallback metadata in routine_runs history.
 	schedNone, err := h.CreateRoutine("ops", config.ScheduleConfig{
 		ID: "quiet-none", Name: "Quiet None", EveryMinutes: 30, Model: "model-retired", Prompt: "check status", MainDelivery: config.RoutineDeliveryNone,
 	})
 	tbMust(t, err)
 	runNone, err := s.executeWithSlotKind(context.Background(), "ops", schedNone, "schedule", "", t0, "interval")
-	tbFailIf(t, err != nil || runNone == nil || runNone.Status != "silent" || !strings.Contains(runNone.Output, "[Model fallback:"),
-		"expected delivery=none run to record fallback notice in history, got run=%+v err=%v", runNone, err)
+	tbFailIf(t, err != nil || runNone == nil || runNone.Status != "silent" || runNone.Output != "" || runNone.ModelFallback == nil || runNone.ModelFallback.ToModel != "model-bot-live",
+		"expected delivery=none run to record structured ModelFallback in history, got run=%+v err=%v", runNone, err)
 	msgs, _ = store.ListMessages("ops", 20)
 	tbFailIf(t, len(msgs) != 1, "delivery=none must not append chat notice, got %d: %+v", len(msgs), msgs)
 }
@@ -462,8 +464,8 @@ func TestRoutineModelFallbackCrossHarnessAndInheritedBotModel(t *testing.T) {
 	run, err := s.RunNow(context.Background(), "ops", "cross-h")
 	tbFailIf(t, err != nil || run == nil || run.Status != "ok", "expected cross-harness fallback to succeed, got run=%+v err=%v", run, err)
 	tbFailIf(t, run.Harness != "primary" || run.Model != "primary-bot-live", "expected fallback to primary/primary-bot-live, got harness=%q model=%q", run.Harness, run.Model)
-	tbFailIf(t, !strings.Contains(run.Output, `"alt/alt-retired"`) || !strings.Contains(run.Output, `"primary/primary-bot-live"`),
-		"expected cross-harness refs in fallback notice, got %q", run.Output)
+	tbFailIf(t, run.ModelFallback == nil || run.ModelFallback.FromHarness != "alt" || run.ModelFallback.FromModel != "alt-retired" || run.ModelFallback.ToHarness != "primary" || run.ModelFallback.ToModel != "primary-bot-live",
+		"expected cross-harness metadata in ModelFallback, got %+v", run.ModelFallback)
 
 	// Routine inherits Bot model (sched.Model=="") when Bot's own model becomes retired -> falls back to global default.
 	primary.mu.Lock()
@@ -476,8 +478,8 @@ func TestRoutineModelFallbackCrossHarnessAndInheritedBotModel(t *testing.T) {
 	run2, err := s.RunNow(context.Background(), "ops", "inherit-bot")
 	tbFailIf(t, err != nil || run2 == nil || run2.Status != "ok", "expected inherited bot model fallback to global default, got run=%+v err=%v", run2, err)
 	tbFailIf(t, run2.Model != "primary-global-live", "expected primary-global-live, got %q", run2.Model)
-	tbFailIf(t, !strings.Contains(run2.Output, `"primary-bot-live"`) || !strings.Contains(run2.Output, `global default model "primary-global-live"`),
-		"expected bot->global fallback notice, got %q", run2.Output)
+	tbFailIf(t, run2.ModelFallback == nil || run2.ModelFallback.FromModel != "primary-bot-live" || run2.ModelFallback.ToModel != "primary-global-live" || run2.ModelFallback.Tier != string(routineModelTierGlobal),
+		"expected bot->global structured ModelFallback, got %+v", run2.ModelFallback)
 }
 
 func TestRoutineModelFallbackNoFallbackConfiguredFailsFastWithAlert(t *testing.T) {

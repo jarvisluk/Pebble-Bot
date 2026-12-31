@@ -1280,6 +1280,71 @@ func humanizeModelSlug(_ rawModel: String) -> String {
     if !ctxSuffix.isEmpty { out += " (\(ctxSuffix.uppercased()))" }; return out.isEmpty ? tail : out
 }
 func formatModelDisplayName(_ rawModel: String, displayNames: [String: String]? = nil, stripThinking: Bool = false) -> String { let trimmed = rawModel.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return "" }; if let direct = displayNames?[trimmed]?.trimmingCharacters(in: .whitespacesAndNewlines), !direct.isEmpty { return stripThinking ? stripParenthesizedThinkingLevel(direct) : direct }; return humanizeModelSlug(trimmed) }
+func formatModelFallbackNotice(
+    _ info: ModelFallbackInfo?,
+    harnesses: [HarnessInfo] = [],
+    models: [String: [String]] = [:],
+    modelNames: [String: [String: String]] = [:],
+    includeRoutineName: Bool = false,
+    t: (String, [String: String]) -> String
+) -> String {
+    guard let info, info.hasContent else { return "" }
+    func resolveSide(explicitDisplay: String?, rawModel: String?, rawHarness: String?) -> (label: String, thinkingLevel: String?) {
+        let direct = (explicitDisplay ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = (rawModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let harness = (rawHarness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let catalog = harness.isEmpty ? nil : models[harness]
+        let names = harness.isEmpty ? nil : modelNames[harness]
+        if !direct.isEmpty {
+            let level = model.isEmpty ? nil : splitCompactModelDisplay(model, catalogModels: catalog, displayNames: names, fallback: "").thinkingLevel
+            return (direct, level)
+        }
+        guard !model.isEmpty else { return ("", nil) }
+        let split = splitCompactModelDisplay(model, catalogModels: catalog, displayNames: names, fallback: model)
+        return (split.label.isEmpty ? model : split.label, split.thinkingLevel)
+    }
+    func harnessTitle(_ raw: String?) -> String {
+        let key = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return "" }
+        if let found = harnesses.first(where: { $0.id.lowercased() == key.lowercased() }) {
+            let title = found.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !title.isEmpty { return title }
+        }
+        return key
+    }
+    let fromSide = resolveSide(explicitDisplay: info.fromDisplayName, rawModel: info.fromModel, rawHarness: info.fromHarness)
+    let toSide = resolveSide(explicitDisplay: info.toDisplayName, rawModel: info.toModel, rawHarness: info.toHarness)
+    var fromLabel = fromSide.label
+    var toLabel = toSide.label
+    if !fromLabel.isEmpty && !toLabel.isEmpty && fromLabel.lowercased() == toLabel.lowercased() {
+        if fromSide.thinkingLevel != toSide.thinkingLevel {
+            if let fl = fromSide.thinkingLevel, !fl.isEmpty {
+                fromLabel += " (\(formatThinkingLevelLabel(fl, translate: { t($0, [:]) })))"
+            }
+            if let tl = toSide.thinkingLevel, !tl.isEmpty {
+                toLabel += " (\(formatThinkingLevelLabel(tl, translate: { t($0, [:]) })))"
+            }
+        }
+        if fromLabel.lowercased() == toLabel.lowercased() {
+            let fh = harnessTitle(info.fromHarness)
+            let th = harnessTitle(info.toHarness)
+            if !fh.isEmpty && !th.isEmpty && fh.lowercased() != th.lowercased() {
+                fromLabel += " (\(fh))"
+                toLabel += " (\(th))"
+            }
+        }
+    }
+    let body: String
+    if !fromLabel.isEmpty && !toLabel.isEmpty {
+        body = t("msgModelFallback", ["from": fromLabel, "to": toLabel])
+    } else if !toLabel.isEmpty {
+        body = t("msgModelFallbackTo", ["to": toLabel])
+    } else {
+        body = t("msgModelFallbackDefault", [:])
+    }
+    let routineName = includeRoutineName ? (info.routineName ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    return routineName.isEmpty ? body : "\(routineName) · \(body)"
+}
 enum ModelLogoVendor: String, Equatable, CaseIterable {
     case google
     case anthropic

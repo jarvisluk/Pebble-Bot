@@ -295,9 +295,12 @@ func applyExternalMCPEnv(mcpEnv map[string]string, allow, deny []string) map[str
 	return mcpEnv
 }
 func (h *Hub) AppendRoutineReceipt(botID, routineName, text string, durMs int64, costUSD float64, inTok, outTok int) state.ChatMessage {
-	return h.AppendRoutineReceiptWithStage(botID, routineName, text, durMs, costUSD, inTok, outTok, nil)
+	return h.AppendRoutineReceiptWithMeta(botID, routineName, text, durMs, costUSD, inTok, outTok, nil, nil)
 }
 func (h *Hub) AppendRoutineReceiptWithStage(botID, routineName, text string, durMs int64, costUSD float64, inTok, outTok int, stage *state.StageRef) state.ChatMessage {
+	return h.AppendRoutineReceiptWithMeta(botID, routineName, text, durMs, costUSD, inTok, outTok, stage, nil)
+}
+func (h *Hub) AppendRoutineReceiptWithMeta(botID, routineName, text string, durMs int64, costUSD float64, inTok, outTok int, stage *state.StageRef, modelFallback *state.ModelFallbackInfo) state.ChatMessage {
 	var sessID string
 	var turn int
 	if h.store != nil {
@@ -305,7 +308,7 @@ func (h *Hub) AppendRoutineReceiptWithStage(botID, routineName, text string, dur
 			sessID, turn = rec.ID, rec.TurnCount
 		}
 	}
-	return h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "assistant", From: "routine:" + routineName, Text: text, Stage: stage, DurationMs: durMs, CostUSD: costUSD, InputTokens: inTok, OutputTokens: outTok})
+	return h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "assistant", From: "routine:" + routineName, Text: text, Stage: stage, ModelFallback: state.CloneModelFallbackInfo(modelFallback), DurationMs: durMs, CostUSD: costUSD, InputTokens: inTok, OutputTokens: outTok})
 }
 func (h *Hub) AppendRoutineError(botID, routineName, errText string) state.ChatMessage {
 	return h.AppendRoutineErrorWithTask(botID, routineName, errText, "")
@@ -351,6 +354,58 @@ func (h *Hub) AppendRoutineNoticeWithTask(botID, routineName, noticeText, taskID
 		stage = &state.StageRef{Kind: "task", Title: name, TaskID: tid}
 	}
 	return h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "system", From: "system", Text: text, Stage: stage})
+}
+func formatLegacyModelFallbackNoticeText(routineName string, info *state.ModelFallbackInfo) string {
+	if info == nil || !info.HasContent() {
+		return ""
+	}
+	from := cmp.Or(strings.TrimSpace(info.FromDisplayName), HumanizeModelSlug(info.FromModel), strings.TrimSpace(info.FromModel))
+	to := cmp.Or(strings.TrimSpace(info.ToDisplayName), HumanizeModelSlug(info.ToModel), strings.TrimSpace(info.ToModel))
+	var body string
+	switch {
+	case from != "" && to != "":
+		body = fmt.Sprintf("Model %s was unavailable; ran with %s instead.", from, to)
+	case to != "":
+		body = fmt.Sprintf("Configured model was unavailable; ran with %s instead.", to)
+	default:
+		body = "Configured model was unavailable; ran with default model instead."
+	}
+	name := cmp.Or(strings.TrimSpace(routineName), strings.TrimSpace(info.RoutineName))
+	if name != "" {
+		return fmt.Sprintf("%s · %s", name, body)
+	}
+	return body
+}
+func (h *Hub) AppendRoutineModelFallbackNotice(botID, routineName string, fallback *state.ModelFallbackInfo, taskID string) state.ChatMessage {
+	cloned := state.CloneModelFallbackInfo(fallback)
+	if cloned == nil {
+		return state.ChatMessage{}
+	}
+	name := cmp.Or(strings.TrimSpace(routineName), strings.TrimSpace(cloned.RoutineName))
+	if name != "" {
+		cloned.RoutineName = name
+	}
+	var sessID string
+	var turn int
+	if h.store != nil {
+		if rec, ok := h.store.Get(botID); ok {
+			sessID, turn = rec.ID, rec.TurnCount
+		}
+	}
+	var stage *state.StageRef
+	if tid := strings.TrimSpace(taskID); tid != "" {
+		stage = &state.StageRef{Kind: "task", Title: name, TaskID: tid}
+	}
+	return h.appendMessage(state.ChatMessage{
+		BotID:         botID,
+		SessionID:     sessID,
+		Turn:          turn,
+		Role:          "system",
+		From:          "system",
+		Text:          formatLegacyModelFallbackNoticeText(name, cloned),
+		Stage:         stage,
+		ModelFallback: cloned,
+	})
 }
 func (h *Hub) ListRoutines(botID string) ([]config.ScheduleConfig, error) {
 	h.lanesMu.RLock()

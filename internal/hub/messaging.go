@@ -134,6 +134,7 @@ type SendOptions struct {
 	ClientMsgID              string
 	TaskID                   string
 	Stage                    *state.StageRef
+	ModelFallback            *state.ModelFallbackInfo
 	ReplyTo                  *state.MessageReplyTo
 	ForwardedFrom            *state.MessageForwardedFrom
 	OnText                   func(chunk string)

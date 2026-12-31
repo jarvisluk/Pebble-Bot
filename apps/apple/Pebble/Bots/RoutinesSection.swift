@@ -147,7 +147,7 @@ struct RoutineRunsSheet: View {
         let badge = statusBadge(run.status); let stamp = fastFormatStamp(run.startedAt ?? run.finishedAt); let dur = formatDurationMs(run.durationMs); let cost = (run.costUsd ?? 0) > 0 ? String(format: "$%.4f", run.costUsd!) : ""
         let meta = [triggerLabel(run.trigger), harnessDisplayLabel(run.harness, from: hub), run.model ?? "", dur, cost, stamp]
             .filter { !$0.isEmpty }.joined(separator: " · ")
-        let outText = (run.output ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let errText = (run.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let canOpenTask = onSelectTask != nil && run.id.hasPrefix("tsk_")
+        let outText = (run.output ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let errText = (run.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let fbHint = formatModelFallbackNotice(run.modelFallback, harnesses: hub.settings?.harnesses ?? [], models: hub.models, modelNames: hub.modelNames) { k, vars in vars.isEmpty ? hub.t(k) : hub.t(k, vars) }; let canOpenTask = onSelectTask != nil && run.id.hasPrefix("tsk_")
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 if !badge.text.isEmpty { Tag(text: badge.text, bg: badge.bg, fg: badge.fg) }; Spacer(minLength: 4)
@@ -156,7 +156,7 @@ struct RoutineRunsSheet: View {
                     .controlSize(platformControlSize)
                 }
             }
-            if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary).lineLimit(2) }; if !errText.isEmpty { Text(errText).font(AppFont.font(.secondary)).foregroundStyle(p.danger).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+            if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary).lineLimit(2) }; if !fbHint.isEmpty { Text(verbatim: fbHint).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading) }; if !errText.isEmpty { Text(errText).font(AppFont.font(.secondary)).foregroundStyle(p.danger).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
             if !outText.isEmpty { Text(outText).font(AppFont.font(.secondary)).foregroundStyle(p.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
