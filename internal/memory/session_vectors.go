@@ -286,6 +286,67 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 		return 0, nil
 	}
 	indexed, nowStr := 0, s.clock().UTC().Format(time.RFC3339Nano)
+	// Reuse precomputed session turn embeddings from online Mesh peers before
+	// computing locally or hitting a paid embedding API.
+	if cache := s.meshVectorCacheRef(); cache != nil {
+		keys := make([]SessionVectorLookupKey, len(pending))
+		for i, item := range pending {
+			keys[i] = SessionVectorLookupKey{MsgUID: item.msgUID, ContentHash: item.hash}
+		}
+		if hits, lErr := cache.LookupSessionVectors(ctx, model, keys); lErr == nil && len(hits) > 0 {
+			var hitItems []pendingItem
+			var hitVecs [][]float32
+			missItems := make([]pendingItem, 0, len(pending))
+			for _, item := range pending {
+				if vec := hits[item.msgUID]; len(vec) > 0 {
+					hitItems = append(hitItems, item)
+					hitVecs = append(hitVecs, vec)
+				} else {
+					missItems = append(missItems, item)
+				}
+			}
+			if len(hitItems) > 0 {
+				if tx, txErr := s.db.BeginTx(ctx, nil); txErr == nil {
+					if insStmt, pErr := tx.PrepareContext(ctx, `
+						INSERT INTO session_turn_embeddings(
+							msg_uid, session_id, bot_id, turn, model, content_hash,
+							excerpt, dims, vector, created_at, updated_at
+						) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+						ON CONFLICT(msg_uid, model) DO UPDATE SET
+							session_id   = excluded.session_id,
+							bot_id       = excluded.bot_id,
+							turn         = excluded.turn,
+							content_hash = excluded.content_hash,
+							excerpt      = excluded.excerpt,
+							dims         = excluded.dims,
+							vector       = excluded.vector,
+							created_at   = excluded.created_at,
+							updated_at   = excluded.updated_at
+					`); pErr == nil {
+						reusedBatch := 0
+						for i, item := range hitItems {
+							rawVec := EncodeFloat32s(hitVecs[i])
+							if _, eErr := insStmt.ExecContext(ctx, item.msgUID, item.sessionID, item.botID, item.turn, model, item.hash, item.excerpt, len(hitVecs[i]), rawVec, item.createdAt, nowStr); eErr == nil {
+								reusedBatch++
+							}
+						}
+						_ = insStmt.Close()
+						if tx.Commit() == nil && reusedBatch > 0 {
+							indexed += reusedBatch
+							s.sharedVectorsReused.Add(int64(reusedBatch))
+							pending = missItems
+						}
+					} else {
+						_ = tx.Rollback()
+					}
+				}
+			}
+		}
+	}
+	if len(pending) == 0 {
+		zzIf(indexed > 0, func() { s.invalidateSessionVecCache() })
+		return indexed, nil
+	}
 	for start := 0; start < len(pending); start += sessionTurnEmbedBatchSize {
 		end := start + sessionTurnEmbedBatchSize
 		zzIf(end > len(pending), func() { end = len(pending) })

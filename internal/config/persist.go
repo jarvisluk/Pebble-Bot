@@ -246,9 +246,21 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 		if err := ValidateVoiceASRConfig(cfg.VoiceASR); err != nil {
 			return nil, cfgPath, err
 		}
+		cfg.VoiceASR.Provider = cfg.VoiceASR.EffectiveProvider()
+		cfg.VoiceASR.LocalModel = strings.ToLower(strings.TrimSpace(cfg.VoiceASR.LocalModel))
+		cfg.VoiceASR.PreferredHost = strings.TrimSpace(cfg.VoiceASR.PreferredHost)
+		cfg.VoiceASR.OwnerHostID = strings.TrimSpace(cfg.VoiceASR.OwnerHostID)
+		cfg.VoiceASR.MirrorURL = strings.TrimSpace(expandEnv(cfg.VoiceASR.MirrorURL))
 		cfg.VoiceASR.BaseURL = strings.TrimSpace(expandEnv(cfg.VoiceASR.BaseURL))
 		cfg.VoiceASR.Model = strings.TrimSpace(expandEnv(cfg.VoiceASR.Model))
 		cfg.VoiceASR.APIKey = strings.TrimSpace(expandEnv(cfg.VoiceASR.APIKey))
+	}
+	if cfg.VoicePrefs != nil {
+		if err := ValidateVoicePrefsConfig(cfg.VoicePrefs); err != nil {
+			return nil, cfgPath, err
+		}
+		cfg.VoicePrefs.Language = cfg.VoicePrefs.EffectiveLanguage()
+		cfg.VoicePrefs.CustomVocabulary = NormalizeVoiceVocabulary(cfg.VoicePrefs.CustomVocabulary)
 	}
 	cfg.OpenCodeServerURL = expandEnv(cfg.OpenCodeServerURL)
 	cfg.HTTP.WebhookSecret = expandEnv(cfg.HTTP.WebhookSecret)

@@ -802,6 +802,24 @@ func ValidateVoiceASRConfig(v *VoiceASRConfig) error {
 	if v == nil {
 		return nil
 	}
+	if p := strings.ToLower(strings.TrimSpace(v.Provider)); p != "" && p != VoiceASRProviderLocal && p != VoiceASRProviderCustom {
+		return fmt.Errorf("invalid voiceAsr provider %q (expected local or custom)", v.Provider)
+	}
+	if lm := strings.ToLower(strings.TrimSpace(v.LocalModel)); lm != "" {
+		switch lm {
+		case "whisper-large-v3-turbo-q5", "whisper-medium-q5", "whisper-small-q5":
+		default:
+			return fmt.Errorf("invalid voiceAsr localModel %q (expected whisper-large-v3-turbo-q5, whisper-medium-q5, or whisper-small-q5)", v.LocalModel)
+		}
+	}
+	if v.IdleTimeoutSec < 0 || v.IdleTimeoutSec > MaxVoiceASRIdleSec {
+		return fmt.Errorf("voiceAsr idleTimeoutSec must be between 0 and %d", MaxVoiceASRIdleSec)
+	}
+	if mirror := strings.TrimSpace(v.MirrorURL); mirror != "" && !ContainsEnvRef(mirror) {
+		if u, err := url.ParseRequestURI(mirror); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("invalid voiceAsr mirrorUrl %q (expected http:// or https:// URL)", v.MirrorURL)
+		}
+	}
 	if base := strings.TrimSpace(v.BaseURL); base != "" && !ContainsEnvRef(base) {
 		if u, err := url.ParseRequestURI(base); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return fmt.Errorf("invalid voiceAsr baseUrl %q (expected http:// or https:// URL)", v.BaseURL)
@@ -814,6 +832,18 @@ func ValidateVoiceASRConfig(v *VoiceASRConfig) error {
 	}
 	if ref := strings.TrimSpace(v.APIKeyVaultRef); ref != "" && !IsValidConfigVaultRef(ref) {
 		return fmt.Errorf("invalid voiceAsr apiKeyVaultRef %q (expected vault:<itemId>)", v.APIKeyVaultRef)
+	}
+	return nil
+}
+func ValidateVoicePrefsConfig(v *VoicePrefsConfig) error {
+	if v == nil {
+		return nil
+	}
+	if lang := strings.ToLower(strings.TrimSpace(v.Language)); lang != "" && lang != "auto" && lang != "zh" && lang != "en" {
+		return fmt.Errorf("invalid voicePrefs language %q (expected auto, zh, or en)", v.Language)
+	}
+	if len(v.CustomVocabulary) > MaxVoiceVocabularyLen {
+		return fmt.Errorf("voicePrefs customVocabulary exceeds %d entries", MaxVoiceVocabularyLen)
 	}
 	return nil
 }

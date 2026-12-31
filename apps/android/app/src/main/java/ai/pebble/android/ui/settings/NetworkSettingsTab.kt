@@ -488,16 +488,55 @@ fun NetworkSettingsTab(
         shape = PebbleDimens.rowShape,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Text(
-            text = store.t(
-                if (isOffline) "devicesOfflineReadOnlyHint" else "devicesRemoteManagedHint",
-                mapOf("name" to hostName),
-            ),
-            color = if (isOffline) p.pinkInk else p.text2,
-            fontSize = PebbleFont.caption,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-        )
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = store.t(
+                    if (isOffline) "devicesOfflineReadOnlyHint" else "devicesRemoteManagedHint",
+                    mapOf("name" to hostName),
+                ),
+                color = if (isOffline) p.pinkInk else p.text2,
+                fontSize = PebbleFont.caption,
+                fontWeight = FontWeight.Medium,
+            )
+            val isRecHost = selectedPeer.recommendedModelHost == true ||
+                (hostId.isNotBlank() && hostId == store.clusterStatus?.recommendedModelHostId)
+            val gpuText = selectedPeer.gpuName?.trim().orEmpty()
+            val hasComputeInfo = isRecHost || selectedPeer.hasDiscreteGpu == true ||
+                (selectedPeer.cpuCores ?: 0) > 0 || (selectedPeer.memoryGb ?: 0) > 0 || selectedPeer.onBattery != null
+            if (hasComputeInfo) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (isRecHost) {
+                        TagPill(text = store.t("modelHostRecommendedBadge"), bg = p.sage, fg = p.sageInk)
+                    }
+                    if (selectedPeer.hasDiscreteGpu == true) {
+                        TagPill(
+                            text = gpuText.ifEmpty { store.t("modelHostDiscreteGpu") },
+                            bg = p.s2,
+                            fg = p.text2,
+                        )
+                    }
+                    if ((selectedPeer.cpuCores ?: 0) > 0 || (selectedPeer.memoryGb ?: 0) > 0) {
+                        val parts = buildList {
+                            selectedPeer.cpuCores?.takeIf { it > 0 }?.let { add("${it}C") }
+                            selectedPeer.memoryGb?.takeIf { it > 0 }?.let { add("${it}GB") }
+                        }
+                        if (parts.isNotEmpty()) {
+                            TagPill(text = parts.joinToString(" / "), bg = p.card, fg = p.text2)
+                        }
+                    }
+                    selectedPeer.onBattery?.let { onBat ->
+                        TagPill(
+                            text = store.t(if (onBat) "modelHostPowerBattery" else "modelHostPowerAC"),
+                            bg = if (onBat) p.busy.copy(alpha = 0.16f) else p.card,
+                            fg = if (onBat) p.busyInk else p.text2,
+                        )
+                    }
+                }
+            }
+        }
     }
 
     val hostSubTabs = listOf(
@@ -1242,6 +1281,16 @@ private fun HostMaintenanceSubTabSection(
         peerId = hostId,
         initialIdleTimeoutSec = hostSettings?.effectiveIdleTimeoutSec ?: 300,
         initialMirrorUrl = hostSettings?.effectiveMirrorUrl.orEmpty(),
+        readOnly = readOnly,
+        onError = onError,
+        onSaved = onSaved,
+    )
+
+    HostLocalASRSection(
+        store = store,
+        peerId = hostId,
+        initialIdleTimeoutSec = hostSettings?.effectiveAsrIdleTimeoutSec ?: 300,
+        initialMirrorUrl = hostSettings?.effectiveAsrMirrorUrl.orEmpty(),
         readOnly = readOnly,
         onError = onError,
         onSaved = onSaved,

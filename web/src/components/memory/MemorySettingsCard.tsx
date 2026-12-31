@@ -66,6 +66,7 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
   const [dreamDailyAt, setDreamDailyAt] = useState(baseDreamDailyAt);
   const [dreamMinMsgs, setDreamMinMsgs] = useState(baseDreamMinMsgs);
   const [embedMode, setEmbedMode] = useState<MemoryEmbedMode>(baseEmbedMode);
+  const [embedPreferredHost, setEmbedPreferredHost] = useState<string>(baseCfg.embedding?.preferredHost || '');
   const [embedBaseUrl, setEmbedBaseUrl] = useState(baseEmbedBaseUrl);
   const [embedModel, setEmbedModel] = useState(baseEmbedModel);
   const [embedApiKey, setEmbedApiKey] = useState('');
@@ -97,6 +98,7 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
     setDreamDailyAt(baseDreamDailyAt);
     setDreamMinMsgs(baseDreamMinMsgs);
     setEmbedMode(baseEmbedMode);
+    setEmbedPreferredHost(baseCfg.embedding?.preferredHost || '');
     setEmbedBaseUrl(baseEmbedBaseUrl);
     setEmbedModel(baseEmbedModel);
     setEmbedApiKey('');
@@ -157,6 +159,7 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
           embedModel,
           embedApiKey,
         }) ||
+        embedPreferredHost.trim() !== (baseCfg.embedding?.preferredHost || '').trim() ||
         snapshotMaxChars.trim() !== baseSnapshotMaxChars ||
         disableClaudeAuto !== baseDisableClaudeAuto),
   );
@@ -189,6 +192,9 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
         setErr(msg);
         onToast(msg);
         return false;
+      }
+      if (built.payload.embedding) {
+        built.payload.embedding.preferredHost = embedPreferredHost.trim();
       }
       const next = await api<SettingsData>('/api/settings', { method: 'PUT', body: { memory: built.payload } });
       prevSettingsMemoryKeyRef.current = JSON.stringify(next.memory ?? null);
@@ -378,21 +384,65 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
         </div>
 
         {embedMode === 'local' && (
-          <div className="bg-model-summary" id="sMemLocalMovedCard">
-            <div className="bg-model-summary-meta">
-              <span className="set-row-lbl">{t('memLocalEmbedMovedTitle')}</span>
-              <span className="set-row-sub">{t('memLocalEmbedMovedDesc')}</span>
+          <div className="set-stack">
+            <div className="fld">
+              <label htmlFor="sMemEmbedPreferredHost">{t('modelHostRunLocationLabel')}</label>
+              <select
+                id="sMemEmbedPreferredHost"
+                value={embedPreferredHost}
+                onChange={(e) => { setEmbedPreferredHost(e.target.value); setTouched(true); }}
+              >
+                <option value="">
+                  {memStatus?.semantic?.recommendedHostName
+                    ? t('modelHostAutoWithRec', { name: memStatus.semantic.recommendedHostName })
+                    : t('modelHostAutoHighCompute')}
+                </option>
+                {(memStatus?.semantic?.meshPeers || []).map((p) => (
+                  <option key={p.peerId} value={p.peerId}>
+                    {p.name}
+                    {p.hasDiscreteGpu ? ` (${p.gpuName || 'GPU'})` : ''}
+                    {p.onBattery ? ` · ${t('modelHostPowerBattery')}` : ''}
+                  </option>
+                ))}
+              </select>
             </div>
-            {onOpenDevicesMaintenance && (
-              <button type="button" id="sMemOpenDevicesBtn" className="mp go" onClick={onOpenDevicesMaintenance}>
-                {t('memOpenDevicesBtn')}
-              </button>
+            {(memStatus?.semantic?.sharedVectorsReused ?? 0) > 0 && (
+              <div className="set-card-desc">
+                {t('memSharedVectorsReusedHint', { n: memStatus?.semantic?.sharedVectorsReused ?? 0 })}
+              </div>
             )}
+            <div className="bg-model-summary" id="sMemLocalMovedCard">
+              <div className="bg-model-summary-meta">
+                <span className="set-row-lbl">{t('memLocalEmbedMovedTitle')}</span>
+                <span className="set-row-sub">{t('memLocalEmbedMovedDesc')}</span>
+              </div>
+              {onOpenDevicesMaintenance && (
+                <button type="button" id="sMemOpenDevicesBtn" className="mp go" onClick={onOpenDevicesMaintenance}>
+                  {t('memOpenDevicesBtn')}
+                </button>
+              )}
+            </div>
           </div>
         )}
 
         {embedMode === 'custom' && (
           <div className="set-stack">
+            {(baseCfg.embedding?.ownerHostId || memStatus?.semantic?.ownerHostId) && (
+              <div className="bg-model-summary">
+                <div className="bg-model-summary-meta">
+                  <span className="set-row-sub">
+                    {t('loopbackMeshOwnerHint', {
+                      host:
+                        baseCfg.embedding?.ownerHostName ||
+                        memStatus?.semantic?.ownerHostName ||
+                        baseCfg.embedding?.ownerHostId ||
+                        memStatus?.semantic?.ownerHostId ||
+                        '',
+                    })}
+                  </span>
+                </div>
+              </div>
+            )}
             <div className="two">
               <div className="fld">
                 <label htmlFor="sMemEmbedBaseUrl">{t('memEmbedBaseUrl')}</label>

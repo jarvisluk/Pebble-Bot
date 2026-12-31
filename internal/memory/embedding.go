@@ -684,6 +684,13 @@ func (s *Store) SyncEmbeddings(ctx context.Context) (int, error) {
 		return liveCfg.Semantic.Enabled && liveClient == embedClient && liveClient.Ready() && liveClient.Model() == model
 	}
 	embedded := 0
+	// Pull precomputed vectors from online Mesh peers first so multiple devices
+	// share the vector index without duplicating local compute or API billing.
+	reused, pending := s.pullMeshMemoryVectors(ctx, embedClient, model, pending)
+	embedded += reused
+	if len(pending) == 0 {
+		return embedded, nil
+	}
 	var lastErr error
 	for start := 0; start < len(pending); start += embeddingBatchSize {
 		if err := ctx.Err(); err != nil {
@@ -886,7 +893,14 @@ func (s *Store) semanticStatus(ctx context.Context) *SemanticStatus {
 			modelName = strings.TrimSpace(cfg.Semantic.LocalModel)
 		}
 	}
-	st := &SemanticStatus{Enabled: cfg.Semantic.Enabled, Provider: provider, Model: modelName}
+	st := &SemanticStatus{
+		Enabled:             cfg.Semantic.Enabled,
+		Provider:            provider,
+		Model:               modelName,
+		PreferredHost:       strings.TrimSpace(cfg.Semantic.PreferredHost),
+		OwnerHostID:         strings.TrimSpace(cfg.Semantic.OwnerHostID),
+		SharedVectorsReused: s.sharedVectorsReused.Load(),
+	}
 	zzIf(embedClient != nil && embedClient.Ready(), func() { st.ModelReady = true })
 	if s.localLlama != nil {
 		activeLocal := zzPick(cfg.Semantic.Enabled && provider == EmbedProviderLocal, modelName, "")

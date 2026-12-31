@@ -12,25 +12,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.PebbleStore
@@ -49,6 +47,8 @@ import ai.pebble.android.voice.VoiceEngineMode
 import ai.pebble.android.voice.VoiceLanguage
 import ai.pebble.android.voice.VoiceSettingsStore
 import ai.pebble.android.voice.customVocabularyTerms
+import ai.pebble.android.voice.parseCustomVocabularyTerms
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun VoiceInputSettingsSection(
@@ -71,6 +71,7 @@ fun VoiceSettingsTab(
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val voiceSettingsStore = voiceSettingsStoreOverride ?: remember(context) { VoiceSettingsStore.fromContext(context) }
     val settings by voiceSettingsStore.settings.collectAsState()
 
@@ -79,8 +80,23 @@ fun VoiceSettingsTab(
             voiceSettingsStore.update { it.copy(engineMode = VoiceEngineMode.SYSTEM) }
         }
     }
+    LaunchedEffect(store.settings?.voicePrefs) {
+        store.settings?.voicePrefs?.let { voiceSettingsStore.applySyncedPrefs(it) }
+    }
 
-    SettingsScopeHint(store.t("scopeHintLocal"))
+    fun pushVoicePrefs(language: String? = null, polishEnabled: Boolean? = null, vocabulary: List<String>? = null) {
+        if (!store.isConnected) return
+        val patch = linkedMapOf<String, Any?>()
+        if (language != null) patch["language"] = language
+        if (polishEnabled != null) patch["polishEnabled"] = polishEnabled
+        if (vocabulary != null) patch["customVocabulary"] = vocabulary
+        if (patch.isEmpty()) return
+        scope.launch {
+            runCatching { store.saveSettings(mapOf("voicePrefs" to patch)) }
+        }
+    }
+
+    SettingsScopeHint(store.t("voicePrefsGlobalScopeHint"))
 
     SectionHeader(store.t("voiceRecognitionSection"))
     SectionCard {
@@ -121,7 +137,10 @@ fun VoiceSettingsTab(
             ai.pebble.android.ui.theme.PebbleSegmentedSelector(
                 options = langs,
                 selected = settings.language,
-                onSelect = { lang -> voiceSettingsStore.update { it.copy(language = lang) } },
+                onSelect = { lang ->
+                    voiceSettingsStore.update { it.copy(language = lang) }
+                    pushVoicePrefs(language = lang.storageKey)
+                },
             )
 
             CardDivider()
@@ -154,26 +173,66 @@ fun VoiceSettingsTab(
                 }
                 PebbleSwitch(
                     checked = settings.polishEnabled,
-                    onCheckedChange = { checked -> voiceSettingsStore.update { it.copy(polishEnabled = checked) } },
+                    onCheckedChange = { checked ->
+                        voiceSettingsStore.update { it.copy(polishEnabled = checked) }
+                        pushVoicePrefs(polishEnabled = checked)
+                    },
                 )
             }
             Text(store.t("voiceSectionDesc"), color = p.mute, fontSize = PebbleFont.caption)
         }
     }
 
+    val asr = store.settings?.voiceAsr
+    val routePeerName = asr?.routePeerName?.trim().orEmpty()
+    val asrConfigured = asr?.configured == true
+    val asrAvailable = asr?.available ?: asrConfigured
+
     SectionHeader(store.t("voiceBackendMovedTitle"))
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (asrConfigured) {
+                if (asrAvailable && routePeerName.isNotEmpty()) {
+                    TagPill(
+                        text = store.t("voiceAsrRouteActive", mapOf("peer" to routePeerName)),
+                        bg = p.sage,
+                        fg = p.sageInk,
+                    )
+                } else if (!asrAvailable) {
+                    TagPill(
+                        text = store.t("voiceAsrHostOfflineFallback"),
+                        bg = p.busy.copy(alpha = 0.16f),
+                        fg = p.busyInk,
+                    )
+                }
+            }
             Text(store.t("voiceBackendMovedDesc"), color = p.text2, fontSize = PebbleFont.secondary)
             if (router != null) {
-                OutlinedButton(
-                    onClick = {
-                        router.modelsSubTab = ModelsSubTab.ROUTING
-                        router.requestSelectSettingsTab(SettingsTab.MODELS)
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(store.t("voiceOpenModelsBtn"), color = p.text, fontSize = PebbleFont.secondary)
+                    OutlinedButton(
+                        onClick = {
+                            router.modelsSubTab = ModelsSubTab.ROUTING
+                            router.requestSelectSettingsTab(SettingsTab.MODELS)
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(store.t("voiceOpenModelsBtn"), color = p.text, fontSize = PebbleFont.secondary)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val target = asr?.preferredHost?.takeIf { it.isNotBlank() }
+                                ?: asr?.recommendedHostId?.takeIf { it.isNotBlank() }
+                                ?: store.clusterStatus?.recommendedModelHostId?.takeIf { it.isNotBlank() }
+                                ?: "__self__"
+                            router.openDeviceHost(target, DevicesHostSubTab.MAINTENANCE)
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(store.t("memOpenDevicesBtn"), color = p.text, fontSize = PebbleFont.secondary)
+                    }
                 }
             }
         }
@@ -188,11 +247,13 @@ fun VoiceSettingsTab(
             if (trimmed.isEmpty()) return
             val updatedRaw = if (settings.customVocabularyRaw.isBlank()) trimmed else "${settings.customVocabularyRaw}\n$trimmed"
             voiceSettingsStore.update { it.copy(customVocabularyRaw = updatedRaw) }
+            pushVoicePrefs(vocabulary = parseCustomVocabularyTerms(updatedRaw))
             newVocabTerm = ""
         }
         fun removeVocabTerm(termToRemove: String) {
             val remaining = customTerms.filterNot { it.equals(termToRemove, ignoreCase = true) }
             voiceSettingsStore.update { it.copy(customVocabularyRaw = remaining.joinToString("\n")) }
+            pushVoicePrefs(vocabulary = remaining)
         }
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
@@ -208,7 +269,10 @@ fun VoiceSettingsTab(
                 )
                 if (settings.customVocabularyRaw.isNotBlank()) {
                     OutlinedButton(
-                        onClick = { voiceSettingsStore.update { it.copy(customVocabularyRaw = "") } },
+                        onClick = {
+                            voiceSettingsStore.update { it.copy(customVocabularyRaw = "") }
+                            pushVoicePrefs(vocabulary = emptyList())
+                        },
                     ) {
                         Text(store.t("voiceDictionaryClearBtn"), fontSize = PebbleFont.secondary)
                     }
@@ -279,7 +343,7 @@ fun VoiceSettingsTab(
                 }
             }
             Text(
-                text = store.t("voiceDictionaryDesc"),
+                text = "${store.t("voiceDictionaryDesc")} · ${store.t("scopeHintGlobal")}",
                 color = p.mute,
                 fontSize = PebbleFont.caption,
             )

@@ -49,6 +49,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.HostSettingsPatch
+import ai.pebble.android.data.LocalASRInstallState
+import ai.pebble.android.data.LocalASRModelInfo
+import ai.pebble.android.data.LocalASRStatus
 import ai.pebble.android.data.LocalEmbedInstallState
 import ai.pebble.android.data.LocalEmbedModelInfo
 import ai.pebble.android.data.LocalEmbedStatus
@@ -70,6 +73,7 @@ import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader
 import ai.pebble.android.ui.theme.TagPill
 import ai.pebble.android.ui.theme.pebbleFieldColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -129,6 +133,7 @@ internal fun MemoryMaintenanceCard(
     dreamEnabled: Boolean,
     dreamDailyAt: String,
     embeddingMode: String,
+    embeddingPreferredHost: String = "",
     embeddingBaseUrl: String,
     embeddingModel: String,
     embeddingApiKey: String,
@@ -143,6 +148,7 @@ internal fun MemoryMaintenanceCard(
     onOpenModelsSettings: () -> Unit,
     onOpenDevicesSettings: () -> Unit,
     onEmbeddingModeChange: (String) -> Unit,
+    onEmbeddingPreferredHostChange: (String) -> Unit = {},
     onEmbeddingBaseUrlChange: (String) -> Unit,
     onEmbeddingModelChange: (String) -> Unit,
     onEmbeddingApiKeyChange: (String) -> Unit,
@@ -366,6 +372,39 @@ internal fun MemoryMaintenanceCard(
                     )
                     when (embeddingMode) {
                         "local" -> {
+                            val recId = semantic?.recommendedHostId?.trim().orEmpty().ifBlank {
+                                store.clusterStatus?.recommendedModelHostId?.trim().orEmpty()
+                            }
+                            val meshPeers = semantic?.meshPeers.orEmpty()
+                            val recName = meshPeers.firstOrNull { it.peerId == recId }?.name
+                                ?: store.clusterStatus?.peers?.firstOrNull { it.id == recId }?.name
+                                ?: ""
+                            val autoLabel = if (recName.isNotBlank()) {
+                                store.t("modelHostAutoWithRec", mapOf("name" to recName))
+                            } else {
+                                store.t("modelHostAutoHighCompute")
+                            }
+                            val hostOptions = remember(meshPeers, store.clusterStatus?.peers, recId, autoLabel) {
+                                val opts = mutableListOf("" to autoLabel)
+                                val seen = HashSet<String>()
+                                for (peer in meshPeers) {
+                                    if (seen.add(peer.peerId)) {
+                                        var lbl = peer.name.ifBlank { peer.peerId }
+                                        if (peer.peerId == recId) lbl += " · ${store.t("modelHostRecommendedBadge")}"
+                                        opts.add(peer.peerId to lbl)
+                                    }
+                                }
+                                for (peer in store.clusterStatus?.peers.orEmpty()) {
+                                    if (peer.scheduleMode != "client_only" && seen.add(peer.id)) {
+                                        var lbl = peer.name.ifBlank { peer.id }
+                                        if (peer.id == recId) lbl += " · ${store.t("modelHostRecommendedBadge")}"
+                                        opts.add(peer.id to lbl)
+                                    }
+                                }
+                                opts
+                            }
+                            var embedHostMenuOpen by remember { mutableStateOf(false) }
+                            val curHostLabel = hostOptions.firstOrNull { it.first == embeddingPreferredHost }?.second ?: autoLabel
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -374,6 +413,38 @@ internal fun MemoryMaintenanceCard(
                                     .padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .clip(PebbleDimens.rowShape)
+                                            .clickable { embedHostMenuOpen = true }
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(store.t("modelHostRunLocationLabel"), color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.weight(1f))
+                                        Text(curHostLabel, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                                        Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
+                                    }
+                                    DropdownMenu(expanded = embedHostMenuOpen, onDismissRequest = { embedHostMenuOpen = false }, containerColor = p.card) {
+                                        hostOptions.forEach { (id, lbl) ->
+                                            DropdownMenuItem(
+                                                text = { Text(lbl, color = if (id == embeddingPreferredHost) p.accent else p.text, fontSize = PebbleFont.body) },
+                                                onClick = {
+                                                    embedHostMenuOpen = false
+                                                    onEmbeddingPreferredHostChange(id)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = store.t("memSharedVectorsReusedHint"),
+                                    color = p.sageInk,
+                                    fontSize = PebbleFont.caption,
+                                )
                                 Text(
                                     text = store.t("memLocalEmbedMovedTitle"),
                                     color = p.text,
@@ -395,6 +466,15 @@ internal fun MemoryMaintenanceCard(
                         }
                         "custom" -> {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val ownerHostName = semantic?.ownerHostName?.trim().orEmpty()
+                                if (ownerHostName.isNotEmpty()) {
+                                    Text(
+                                        text = store.t("loopbackMeshOwnerHint", mapOf("host" to ownerHostName)),
+                                        color = p.sageInk,
+                                        fontSize = PebbleFont.caption,
+                                    )
+                                }
+                                Text(store.t("memSharedVectorsReusedHint"), color = p.mute, fontSize = PebbleFont.caption)
                                 Text(store.t("memEmbeddingBaseUrl"), color = p.text2, fontSize = PebbleFont.caption)
                                 OutlinedTextField(
                                     value = embeddingBaseUrl,
@@ -587,6 +667,14 @@ internal fun HostLocalEmbeddingSection(
     LaunchedEffect(peerId, store.isConnected) {
         reload()
     }
+    LaunchedEffect(peerId, store.isConnected, localStatus?.install?.active) {
+        if (!store.isConnected || readOnly || localStatus?.install?.active != true) return@LaunchedEffect
+        while (true) {
+            delay(1200)
+            reload()
+            if (localStatus?.install?.active != true) break
+        }
+    }
 
     fun runOp(key: String, failKey: String, op: suspend () -> String?) {
         onError("")
@@ -634,10 +722,45 @@ internal fun HostLocalEmbeddingSection(
         )
     }
 
-    SectionHeader(store.t("memLocalEmbedMovedTitle"))
+    val resolvedHostId = peerId?.trim().orEmpty().ifBlank { store.effectiveSelfHostId }
+    val isPrimaryEmbedHost = resolvedHostId.isNotEmpty() &&
+        store.settings?.memory?.embedding?.preferredHost?.trim() == resolvedHostId
+
+    SectionHeader(store.t("memEmbedDeviceSection"))
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(text = store.t("memLocalHint"), color = p.mute, fontSize = PebbleFont.caption)
+            if (resolvedHostId.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (isPrimaryEmbedHost) {
+                        TagPill(text = store.t("memEmbedPrimaryHostBadge"), bg = p.sage, fg = p.sageInk)
+                    } else {
+                        OutlinedButton(
+                            enabled = !readOnly && busy.isEmpty(),
+                            onClick = {
+                                runOp("mem:local:primary", "saveFailed") {
+                                    val lm = store.settings?.memory?.embedding?.localModel?.trim().orEmpty().ifBlank { "embeddinggemma-300m" }
+                                    store.saveMemoryConfig(
+                                        mapOf(
+                                            "embedding" to mapOf(
+                                                "enabled" to true,
+                                                "provider" to "local",
+                                                "localModel" to lm,
+                                                "preferredHost" to resolvedHostId,
+                                            ),
+                                        ),
+                                    )
+                                    store.t("modelHostPrimarySaved")
+                                }
+                            },
+                        ) {
+                            LoadingContent(loading = busy == "mem:local:primary", color = p.accent) {
+                                Text(store.t("memEmbedSetPrimaryHostBtn"), color = p.text, fontSize = PebbleFont.secondary)
+                            }
+                        }
+                    }
+                }
+            }
             val statusSnap = localStatus
             if (statusSnap == null) {
                 Text(text = store.t("loading"), color = p.mute, fontSize = PebbleFont.secondary)
@@ -930,6 +1053,352 @@ private fun LocalEmbedModelCard(
                                 Text(store.t("memEmbedRemoveLocal"), fontSize = PebbleFont.secondary)
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun HostLocalASRSection(
+    store: PebbleStore,
+    peerId: String?,
+    initialIdleTimeoutSec: Int = 300,
+    initialMirrorUrl: String = "",
+    readOnly: Boolean = false,
+    onError: (String) -> Unit,
+    onSaved: (String) -> Unit,
+) {
+    val p = LocalPalette.current
+    val scope = rememberCoroutineScope()
+    var localStatus by remember(peerId) { mutableStateOf<LocalASRStatus?>(null) }
+    var idleTimeoutSec by remember(peerId, initialIdleTimeoutSec) { mutableStateOf(initialIdleTimeoutSec.toString()) }
+    var mirrorUrl by remember(peerId, initialMirrorUrl) { mutableStateOf(initialMirrorUrl) }
+    var busy by remember(peerId) { mutableStateOf("") }
+    var pendingUninstallModel by remember(peerId) { mutableStateOf<LocalASRModelInfo?>(null) }
+
+    suspend fun reload() {
+        if (!store.isConnected) return
+        runCatching { store.fetchLocalASRStatus(peerId) }
+            .onSuccess {
+                localStatus = it
+                if (it.idleTimeoutSec > 0 && idleTimeoutSec == "300" && initialIdleTimeoutSec == 300) {
+                    idleTimeoutSec = it.idleTimeoutSec.toString()
+                }
+            }
+    }
+
+    LaunchedEffect(peerId, store.isConnected) {
+        reload()
+    }
+    LaunchedEffect(peerId, store.isConnected, localStatus?.install?.active) {
+        if (!store.isConnected || readOnly || localStatus?.install?.active != true) return@LaunchedEffect
+        while (true) {
+            delay(1200)
+            reload()
+            if (localStatus?.install?.active != true) break
+        }
+    }
+
+    fun runOp(key: String, failKey: String, op: suspend () -> String?) {
+        onError("")
+        onSaved("")
+        busy = key
+        scope.launch {
+            try {
+                op()?.let(onSaved)
+            } catch (e: Throwable) {
+                onError(errText(e, store.t(failKey)))
+            } finally {
+                busy = ""
+            }
+        }
+    }
+
+    pendingUninstallModel?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingUninstallModel = null },
+            containerColor = p.card,
+            titleContentColor = p.text,
+            textContentColor = p.text2,
+            title = { Text(text = store.t("voiceLocalAsrUninstallTitle"), fontSize = PebbleFont.title, fontWeight = FontWeight.Bold) },
+            text = { Text(text = store.t("memEmbedRemoveLocalUnused", mapOf("name" to target.name.ifBlank { target.id })), fontSize = PebbleFont.body) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val id = target.id
+                        pendingUninstallModel = null
+                        runOp("asr:local:uninstall:$id", "delFailed") {
+                            localStatus = store.uninstallLocalASR(modelId = id, removeRuntime = false, peerId = peerId)
+                            store.t("memLocalUninstalled")
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
+                ) {
+                    Text(text = store.t("memEmbedRemoveLocal"), fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUninstallModel = null }) {
+                    Text(store.t("cancel"), color = p.text2, fontSize = PebbleFont.body)
+                }
+            },
+        )
+    }
+
+    val resolvedHostId = peerId?.trim().orEmpty().ifBlank { store.effectiveSelfHostId }
+    val isPrimaryASRHost = resolvedHostId.isNotEmpty() &&
+        store.settings?.voiceAsr?.preferredHost?.trim() == resolvedHostId
+
+    SectionHeader(store.t("voiceLocalAsrDeviceSection"))
+    SectionCard {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(text = store.t("voiceLocalAsrHint"), color = p.mute, fontSize = PebbleFont.caption)
+            if (resolvedHostId.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (isPrimaryASRHost) {
+                        TagPill(text = store.t("voiceAsrPrimaryHostBadge"), bg = p.sage, fg = p.sageInk)
+                    } else {
+                        OutlinedButton(
+                            enabled = !readOnly && busy.isEmpty(),
+                            onClick = {
+                                runOp("asr:local:primary", "saveFailed") {
+                                    val lm = store.settings?.voiceAsr?.localModel?.trim().orEmpty().ifBlank { "whisper-large-v3-turbo-q5" }
+                                    store.saveSettings(
+                                        mapOf(
+                                            "voiceAsr" to mapOf(
+                                                "provider" to "local",
+                                                "localModel" to lm,
+                                                "preferredHost" to resolvedHostId,
+                                            ),
+                                        ),
+                                    )
+                                    store.t("modelHostPrimarySaved")
+                                }
+                            },
+                        ) {
+                            LoadingContent(loading = busy == "asr:local:primary", color = p.accent) {
+                                Text(store.t("voiceAsrSetPrimaryHostBtn"), color = p.text, fontSize = PebbleFont.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            val statusSnap = localStatus
+            if (statusSnap == null) {
+                Text(text = store.t("loading"), color = p.mute, fontSize = PebbleFont.secondary)
+            } else {
+                val install = statusSnap.install
+                val anyInstallActive = install?.active == true
+                statusSnap.models.forEach { model ->
+                    val activeInstall = install?.takeIf { it.active && it.modelId == model.id }
+                    val canAct = !readOnly && busy.isEmpty() && !anyInstallActive
+                    val isLocalReady = model.installed && statusSnap.runtimeInstalled
+                    val sizePart = if (model.sizeBytes > 0L) {
+                        "~${(model.sizeBytes.toDouble() / (1024.0 * 1024.0)).roundToInt().coerceAtLeast(1)} MB"
+                    } else {
+                        ""
+                    }
+                    Surface(modifier = Modifier.fillMaxWidth(), color = p.s1, shape = PebbleDimens.rowShape) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(text = model.name.ifBlank { model.id }, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (model.recommended) {
+                                    TagPill(text = store.t("memLocalRecommended"), bg = p.s2, fg = p.text)
+                                }
+                                if (model.active) {
+                                    TagPill(text = store.t("memLocalActive"), bg = p.sage, fg = p.sageInk)
+                                }
+                            }
+                            if (sizePart.isNotEmpty()) {
+                                Text(text = sizePart, color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont)
+                            }
+                            if (activeInstall != null) {
+                                val stageLabel = store.t(localEmbedStageKey(activeInstall.stage))
+                                val progressText = formatLocalEmbedProgress(activeInstall.bytesDone, activeInstall.bytesTotal)
+                                val determinate = activeInstall.bytesTotal > 0L && (activeInstall.stage == "runtime" || activeInstall.stage == "model")
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(text = stageLabel, color = p.text2, fontSize = PebbleFont.secondary)
+                                    if (progressText.isNotEmpty()) {
+                                        Text(text = progressText, color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont)
+                                    }
+                                }
+                                if (determinate) {
+                                    val fraction = (activeInstall.bytesDone.toFloat() / activeInstall.bytesTotal.toFloat()).coerceIn(0f, 1f)
+                                    LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(), color = p.accent, trackColor = p.s2)
+                                } else {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = p.accent, trackColor = p.s2)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        runOp("asr:local:cancel", "opFailed") {
+                                            val res = store.cancelLocalASRInstall(peerId = peerId)
+                                            res.status?.let { localStatus = it }
+                                            store.t("memLocalCancelled")
+                                        }
+                                    },
+                                    enabled = !readOnly && busy.isEmpty(),
+                                ) {
+                                    LoadingContent(loading = busy == "asr:local:cancel", color = p.accent) {
+                                        Text(store.t("cancel"), color = p.text, fontSize = PebbleFont.secondary)
+                                    }
+                                }
+                            } else {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (!isLocalReady) {
+                                        Button(
+                                            onClick = {
+                                                runOp("asr:local:install:${model.id}", "opFailed") {
+                                                    localStatus = store.installLocalASR(modelId = model.id, mirrorUrl = mirrorUrl.trim(), activate = true, peerId = peerId)
+                                                    store.t("memLocalInstallStarted")
+                                                }
+                                            },
+                                            enabled = canAct && (statusSnap.supported || statusSnap.runtimeInstalled),
+                                            colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                                        ) {
+                                            LoadingContent(loading = busy == "asr:local:install:${model.id}", color = p.onAccent) {
+                                                Text(store.t("memEmbedDownloadLocal"), fontSize = PebbleFont.secondary)
+                                            }
+                                        }
+                                    } else if (!model.active) {
+                                        Button(
+                                            onClick = {
+                                                runOp("asr:local:use:${model.id}", "saveFailed") {
+                                                    val body = linkedMapOf<String, Any?>("provider" to "local", "localModel" to model.id)
+                                                    if (resolvedHostId.isNotEmpty()) body["preferredHost"] = resolvedHostId
+                                                    store.saveSettings(mapOf("voiceAsr" to body))
+                                                    reload()
+                                                    store.t("voiceLocalAsrEnabledToast")
+                                                }
+                                            },
+                                            enabled = canAct,
+                                            colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                                        ) {
+                                            LoadingContent(loading = busy == "asr:local:use:${model.id}", color = p.onAccent) {
+                                                Text(store.t("memLocalUse"), fontSize = PebbleFont.secondary)
+                                            }
+                                        }
+                                    }
+                                    if (model.installed) {
+                                        TextButton(
+                                            onClick = { pendingUninstallModel = model },
+                                            enabled = canAct,
+                                            colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
+                                        ) {
+                                            LoadingContent(loading = busy == "asr:local:uninstall:${model.id}", color = p.danger) {
+                                                Text(store.t("memEmbedRemoveLocal"), fontSize = PebbleFont.secondary)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val installError = install?.error?.trim().orEmpty()
+                if (installError.isNotEmpty()) {
+                    Text(text = installError, color = p.danger, fontSize = PebbleFont.secondary)
+                }
+                CardDivider()
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    TagPill(
+                        text = store.t(if (statusSnap.runtimeInstalled) "voiceLocalAsrRuntimeReady" else "voiceLocalAsrRuntimeMissing"),
+                        bg = if (statusSnap.runtimeInstalled) p.sage else p.s1,
+                        fg = if (statusSnap.runtimeInstalled) p.sageInk else p.text2,
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                    )
+                    TagPill(
+                        text = store.t(if (statusSnap.running) "memLocalRunning" else "memLocalIdle"),
+                        bg = if (statusSnap.running) p.sage else p.s1,
+                        fg = if (statusSnap.running) p.sageInk else p.text2,
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                    )
+                    if (statusSnap.running) {
+                        OutlinedButton(
+                            onClick = {
+                                runOp("asr:local:stop", "opFailed") {
+                                    val res = store.stopLocalASRServer(peerId = peerId)
+                                    res.status?.let { localStatus = it }
+                                    store.t("memLocalUnloaded")
+                                }
+                            },
+                            enabled = !readOnly && busy.isEmpty(),
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        ) {
+                            LoadingContent(loading = busy == "asr:local:stop", color = p.accent) {
+                                Text(store.t("memLocalUnload"), color = p.text, fontSize = PebbleFont.secondary)
+                            }
+                        }
+                    }
+                }
+                if (!statusSnap.supported) {
+                    Surface(modifier = Modifier.fillMaxWidth(), color = p.pink, shape = PebbleDimens.rowShape) {
+                        Text(
+                            text = store.t("memLocalUnsupported"),
+                            color = p.pinkInk,
+                            fontSize = PebbleFont.secondary,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+            }
+            CardDivider()
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(store.t("memLocalIdleTimeout"), color = p.text2, fontSize = PebbleFont.caption)
+                OutlinedTextField(
+                    value = idleTimeoutSec,
+                    onValueChange = { next -> if (next.all { it.isDigit() } && next.length <= 4) idleTimeoutSec = next },
+                    enabled = !readOnly,
+                    placeholder = { Text("300", fontFamily = MonoFont, fontSize = PebbleFont.secondary) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary),
+                    shape = PebbleDimens.rowShape,
+                    colors = pebbleFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(store.t("memLocalMirrorUrl"), color = p.text2, fontSize = PebbleFont.caption)
+                OutlinedTextField(
+                    value = mirrorUrl,
+                    onValueChange = { mirrorUrl = it },
+                    enabled = !readOnly,
+                    placeholder = { Text(store.t("memLocalMirrorUrlPh"), fontFamily = MonoFont, fontSize = PebbleFont.secondary) },
+                    singleLine = true,
+                    textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary),
+                    shape = PebbleDimens.rowShape,
+                    colors = pebbleFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Button(
+                    enabled = !readOnly && busy.isEmpty(),
+                    onClick = {
+                        val idleVal = idleTimeoutSec.trim().ifEmpty { "0" }.toIntOrNull()
+                        if (idleVal == null || idleVal !in 0..3600) {
+                            onError(store.t("memLocalIdleInvalid"))
+                            return@Button
+                        }
+                        runOp("asr:local:hostcfg", "saveFailed") {
+                            store.patchHostSettings(
+                                peerId = peerId,
+                                patch = HostSettingsPatch(asrIdleTimeoutSec = idleVal, asrMirrorUrl = mirrorUrl.trim()),
+                            )
+                            store.t("nodeSettingsSaved")
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                ) {
+                    LoadingContent(loading = busy == "asr:local:hostcfg", color = p.onAccent) {
+                        Text(store.t("save"), fontSize = PebbleFont.secondary)
                     }
                 }
             }

@@ -69,6 +69,7 @@ fun MemorySettingsTab(
     var cfgDreamDailyAt by remember { mutableStateOf("03:00") }
     var cfgEmbMode by remember { mutableStateOf("off") }
     var cfgEmbLocalModel by remember { mutableStateOf("embeddinggemma-300m") }
+    var cfgEmbPreferredHost by remember { mutableStateOf("") }
     var cfgEmbBaseUrl by remember { mutableStateOf("") }
     var cfgEmbModel by remember { mutableStateOf("") }
     var cfgEmbApiKey by remember { mutableStateOf("") }
@@ -100,6 +101,7 @@ fun MemorySettingsTab(
             cfgDreamDailyAt = cfg.dream?.dailyAt.orEmpty().ifBlank { "03:00" }
             cfgEmbMode = resolveEmbeddingMode(cfg.embedding)
             cfgEmbLocalModel = effectiveLocalModel(cfg)
+            cfgEmbPreferredHost = cfg.embedding?.preferredHost.orEmpty().trim()
             cfgEmbBaseUrl = cfg.embedding?.baseUrl.orEmpty()
             cfgEmbModel = cfg.embedding?.model.orEmpty()
             cfgEmbApiKey = ""
@@ -114,6 +116,9 @@ fun MemorySettingsTab(
     fun isEmbeddingDirty(cfg: MemoryConfig?): Boolean {
         val baseMode = resolveEmbeddingMode(cfg?.embedding)
         if (cfgEmbMode != baseMode) return true
+        if (cfgEmbMode == "local") {
+            return cfgEmbPreferredHost.trim() != cfg?.embedding?.preferredHost.orEmpty().trim()
+        }
         if (cfgEmbMode == "custom") {
             return cfgEmbBaseUrl.trim() != cfg?.embedding?.baseUrl.orEmpty().trim() ||
                 cfgEmbModel.trim() != cfg?.embedding?.model.orEmpty().trim() ||
@@ -213,6 +218,7 @@ fun MemorySettingsTab(
                         "enabled" to true,
                         "provider" to "local",
                         "localModel" to cfgEmbLocalModel.trim().ifEmpty { "embeddinggemma-300m" },
+                        "preferredHost" to cfgEmbPreferredHost.trim(),
                     )
                 } else {
                     val embMap = mutableMapOf<String, Any?>(
@@ -371,6 +377,7 @@ fun MemorySettingsTab(
                 dreamEnabled = cfgDreamEnabled,
                 dreamDailyAt = cfgDreamDailyAt,
                 embeddingMode = cfgEmbMode,
+                embeddingPreferredHost = cfgEmbPreferredHost,
                 embeddingBaseUrl = cfgEmbBaseUrl,
                 embeddingModel = cfgEmbModel,
                 embeddingApiKey = cfgEmbApiKey,
@@ -387,13 +394,19 @@ fun MemorySettingsTab(
                     router.requestSelectSettingsTab(SettingsTab.MODELS)
                 },
                 onOpenDevicesSettings = {
-                    router.openDeviceHost("__self__", DevicesHostSubTab.MAINTENANCE)
+                    val target = cfgEmbPreferredHost.ifBlank {
+                        memStatus?.semantic?.recommendedHostId?.takeIf { it.isNotBlank() }
+                            ?: store.clusterStatus?.recommendedModelHostId?.takeIf { it.isNotBlank() }
+                            ?: "__self__"
+                    }
+                    router.openDeviceHost(target, DevicesHostSubTab.MAINTENANCE)
                 },
                 onEmbeddingModeChange = { nextMode ->
                     cfgEmbMode = nextMode
                     cfgTouched = true
                     onSaved("")
                 },
+                onEmbeddingPreferredHostChange = { cfgEmbPreferredHost = it; cfgTouched = true; onSaved("") },
                 onEmbeddingBaseUrlChange = { cfgEmbBaseUrl = it; cfgTouched = true; onSaved("") },
                 onEmbeddingModelChange = { cfgEmbModel = it; cfgTouched = true; onSaved("") },
                 onEmbeddingApiKeyChange = { cfgEmbApiKey = it; cfgTouched = true; onSaved("") },

@@ -142,6 +142,9 @@ internal fun BoxScope.ChatComposer(
     val tapSlopPx = remember(density) { with(density) { 24.dp.toPx() } }
     val voiceSettingsStore = remember(context) { VoiceSettingsStore.fromContext(context) }
     val voiceSettings by voiceSettingsStore.settings.collectAsState()
+    LaunchedEffect(store.settings?.voicePrefs) {
+        store.settings?.voicePrefs?.let { voiceSettingsStore.applySyncedPrefs(it) }
+    }
     val voiceModelManager = remember(context) { VoiceModelManager.fromContext(context) }
     val latestOnUpdateInput by rememberUpdatedState(onUpdateInput)
     val latestOnSubmit by rememberUpdatedState(onSubmit)
@@ -159,7 +162,10 @@ internal fun BoxScope.ChatComposer(
                 selectedModelIdProvider = { voiceSettingsStore.current.selectedLocalModelId },
             ),
             customApiEngine = CustomApiSpeechEngine(
-                isConfiguredProvider = { latestStore.settings?.voiceAsr?.configured == true },
+                isConfiguredProvider = {
+                    val asr = latestStore.settings?.voiceAsr
+                    asr != null && (asr.available ?: asr.configured)
+                },
                 transcribeHandler = { wavBytes, filename, mimeType, language, hotwords ->
                     latestStore.transcribeVoiceAudio(
                         bytes = wavBytes,

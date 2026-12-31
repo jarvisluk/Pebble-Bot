@@ -27,6 +27,8 @@ type Store struct {
 	embedClient                *EmbeddingClient
 	localLlama                 *LocalLlamaManager
 	meshEmbedRouter            MeshEmbedRouter
+	meshVectorCache            MeshVectorCache
+	sharedVectorsReused        atomic.Int64
 	mu, embedMu                sync.Mutex
 	embedInFlight              atomic.Bool
 	vecCacheMu                 sync.RWMutex
@@ -96,6 +98,12 @@ func buildStoreEmbedClient(mgr *LocalLlamaManager, router MeshEmbedRouter, sem E
 	}
 	if strings.TrimSpace(sem.BaseURL) != "" {
 		return NewEmbeddingClient(sem)
+	}
+	// Host-owned loopback custom embedding service: non-owner peers have BaseURL
+	// stripped and OwnerHostID set, so they route transparently over Mesh.
+	if strings.TrimSpace(sem.OwnerHostID) != "" && strings.TrimSpace(sem.Model) != "" && router != nil {
+		modelID := strings.TrimSpace(sem.Model)
+		return NewRoutedEmbeddingClient(sem, func() bool { return router.Ready(modelID) }, router.Embed)
 	}
 	return nil
 }

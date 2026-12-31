@@ -128,9 +128,10 @@ func TestVoiceASRPersistRoundTripAndEnvRef(t *testing.T) {
 
 func TestVoiceASRPortableExportImport(t *testing.T) {
 	t.Parallel()
+	// 1. Public HTTPS endpoint syncs baseUrl and model normally (APIKey stripped).
 	src := &HubConfig{
 		VoiceASR: &VoiceASRConfig{
-			BaseURL:   "http://127.0.0.1:8000/v1",
+			BaseURL:   "https://asr.example.com/v1",
 			Model:     "large-v3",
 			APIKey:    "sk-must-never-export",
 			UpdatedAt: "2026-12-25T10:00:00Z",
@@ -143,13 +144,13 @@ func TestVoiceASRPortableExportImport(t *testing.T) {
 	if bundle.VoiceASR.APIKey != "" {
 		t.Fatalf("expected APIKey stripped on export, got %q", bundle.VoiceASR.APIKey)
 	}
-	if bundle.VoiceASR.BaseURL != "http://127.0.0.1:8000/v1" || bundle.VoiceASR.Model != "large-v3" {
+	if bundle.VoiceASR.BaseURL != "https://asr.example.com/v1" || bundle.VoiceASR.Model != "large-v3" || bundle.VoiceASR.OwnerHostID != "" {
 		t.Fatalf("unexpected exported VoiceASR: %+v", bundle.VoiceASR)
 	}
 
 	local := &HubConfig{
 		VoiceASR: &VoiceASRConfig{
-			BaseURL:   "http://127.0.0.1:9000",
+			BaseURL:   "https://old.example.com/v1",
 			Model:     "old-model",
 			APIKey:    "sk-local-keep",
 			UpdatedAt: "2026-12-25T09:00:00Z",
@@ -162,10 +163,119 @@ func TestVoiceASRPortableExportImport(t *testing.T) {
 	if !res.Changed {
 		t.Fatal("expected res.Changed=true")
 	}
-	if local.VoiceASR.BaseURL != "http://127.0.0.1:8000/v1" || local.VoiceASR.Model != "large-v3" {
+	if local.VoiceASR.BaseURL != "https://asr.example.com/v1" || local.VoiceASR.Model != "large-v3" {
 		t.Fatalf("expected remote baseUrl/model applied, got %+v", local.VoiceASR)
 	}
 	if local.VoiceASR.APIKey != "sk-local-keep" {
 		t.Fatalf("expected local APIKey preserved, got %q", local.VoiceASR.APIKey)
+	}
+}
+
+func TestVoiceASRAndEmbedLoopbackNeverSyncRawAndConverge(t *testing.T) {
+	t.Parallel()
+	hostA := &HubConfig{
+		VoiceASR: &VoiceASRConfig{
+			Provider:  VoiceASRProviderCustom,
+			BaseURL:   "http://127.0.0.1:8000/v1",
+			Model:     "large-v3",
+			UpdatedAt: "2026-12-30T10:00:00Z",
+		},
+		Memory: &MemoryConfig{
+			Embedding: &MemoryEmbedConfig{
+				Enabled:   true,
+				Provider:  MemoryEmbedProviderCustom,
+				BaseURL:   "http://localhost:11434/v1",
+				Model:     "nomic-embed-text",
+				UpdatedAt: "2026-12-30T10:00:00Z",
+			},
+		},
+		VoicePrefs: &VoicePrefsConfig{
+			Language:         "zh",
+			CustomVocabulary: []string{"Pebble", "Whisper"},
+			UpdatedAt:        "2026-12-30T10:00:00Z",
+		},
+	}
+	bundleA := ExportPortableSettings(hostA, "host-a")
+	if bundleA.VoiceASR.BaseURL != "" {
+		t.Fatalf("loopback VoiceASR baseUrl must NEVER be exported, got %q", bundleA.VoiceASR.BaseURL)
+	}
+	if bundleA.VoiceASR.OwnerHostID != "host-a" {
+		t.Fatalf("expected OwnerHostID=host-a, got %q", bundleA.VoiceASR.OwnerHostID)
+	}
+	if bundleA.Memory == nil || bundleA.Memory.Embedding == nil || bundleA.Memory.Embedding.BaseURL != "" || bundleA.Memory.Embedding.OwnerHostID != "host-a" {
+		t.Fatalf("loopback MemoryEmbed baseUrl must NEVER be exported, got %+v", bundleA.Memory)
+	}
+	if bundleA.VoicePrefs == nil || bundleA.VoicePrefs.Language != "zh" || len(bundleA.VoicePrefs.CustomVocabulary) != 2 {
+		t.Fatalf("expected VoicePrefs exported, got %+v", bundleA.VoicePrefs)
+	}
+
+	hostB := &HubConfig{}
+	// Multi-round bidirectional sync must converge in 1 round with zero churn on rounds 2..4.
+	for round := 1; round <= 4; round++ {
+		resB, err := ApplyPortableWithOptions(hostB, ExportPortableSettings(hostA, "host-a"), PortableApplyOptions{LocalHost: "host-b", SkipDiskPersist: true})
+		if err != nil {
+			t.Fatalf("round %d apply A->B: %v", round, err)
+		}
+		resA, err := ApplyPortableWithOptions(hostA, ExportPortableSettings(hostB, "host-b"), PortableApplyOptions{LocalHost: "host-a", SkipDiskPersist: true})
+		if err != nil {
+			t.Fatalf("round %d apply B->A: %v", round, err)
+		}
+		if round == 1 && !resB.Changed {
+			t.Fatal("round 1 expected hostB changed")
+		}
+		if round >= 2 && (resB.Changed || resA.Changed) {
+			t.Fatalf("round %d expected convergence (no changes), got resA=%v resB=%v", round, resA.Changed, resB.Changed)
+		}
+	}
+	if hostB.VoiceASR.BaseURL != "" || hostB.VoiceASR.OwnerHostID != "host-a" || !hostB.VoiceASR.IsConfigured() {
+		t.Fatalf("hostB should route via owner host-a without raw localhost: %+v", hostB.VoiceASR)
+	}
+	if hostA.VoiceASR.BaseURL != "http://127.0.0.1:8000/v1" {
+		t.Fatalf("hostA must preserve its local loopback BaseURL, got %q", hostA.VoiceASR.BaseURL)
+	}
+	if hostB.Memory.Embedding.BaseURL != "" || hostB.Memory.Embedding.OwnerHostID != "host-a" {
+		t.Fatalf("hostB embedding should route via owner host-a without raw localhost: %+v", hostB.Memory.Embedding)
+	}
+	if hostA.Memory.Embedding.BaseURL != "http://localhost:11434/v1" {
+		t.Fatalf("hostA must preserve its local loopback embedding BaseURL, got %q", hostA.Memory.Embedding.BaseURL)
+	}
+
+	// Heterogeneous legacy node sending raw localhost without OwnerHostID must also converge cleanly.
+	legacyBundle := PortableBundle{
+		Version:      1,
+		SettingsOnly: true,
+		SourceHost:   "legacy-host",
+		VoiceASR: &VoiceASRConfig{
+			BaseURL:   "http://127.0.0.1:8888/v1",
+			Model:     "faster-whisper",
+			UpdatedAt: "2026-12-30T11:00:00Z",
+		},
+		Memory: &PortableMemoryConfig{
+			Embedding: &MemoryEmbedConfig{
+				Enabled:   true,
+				Provider:  MemoryEmbedProviderCustom,
+				BaseURL:   "http://[::1]:11434/v1",
+				Model:     "bge-m3",
+				UpdatedAt: "2026-12-30T11:00:00Z",
+			},
+		},
+	}
+	for round := 1; round <= 3; round++ {
+		res, err := ApplyPortableWithOptions(hostB, legacyBundle, PortableApplyOptions{LocalHost: "host-b", SkipDiskPersist: true})
+		if err != nil {
+			t.Fatalf("legacy round %d: %v", round, err)
+		}
+		if round == 1 && !res.Changed {
+			t.Fatal("legacy round 1 expected change")
+		}
+		if round >= 2 && res.Changed {
+			t.Fatalf("legacy round %d expected zero churn", round)
+		}
+	}
+	if hostB.VoiceASR.BaseURL != "" || hostB.VoiceASR.OwnerHostID != "legacy-host" {
+		t.Fatalf("expected legacy loopback stripped & attributed to legacy-host, got %+v", hostB.VoiceASR)
+	}
+	if hostB.Memory.Embedding.BaseURL != "" || hostB.Memory.Embedding.OwnerHostID != "legacy-host" {
+		t.Fatalf("expected legacy embed loopback stripped & attributed to legacy-host, got %+v", hostB.Memory.Embedding)
 	}
 }

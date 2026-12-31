@@ -1,0 +1,248 @@
+package node
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
+)
+
+const computeCacheTTL = 5 * time.Minute
+
+// ComputeProfile summarizes a host's hardware capabilities for AI model
+// placement (local ASR & local vector embedding scheduling).
+type ComputeProfile struct {
+	CPUCores       int    `json:"cpuCores,omitempty"`
+	MemoryGB       int    `json:"memoryGb,omitempty"`
+	HasDiscreteGPU bool   `json:"hasDiscreteGpu,omitempty"`
+	GPUName        string `json:"gpuName,omitempty"`
+	GPUMemoryGB    int    `json:"gpuMemoryGb,omitempty"`
+	ComputeScore   int    `json:"computeScore,omitempty"`
+}
+
+var computeCache = struct {
+	mu      sync.Mutex
+	val     ComputeProfile
+	checked time.Time
+}{}
+
+// ComputeHostScore computes a deterministic priority score favoring plugged-in
+// hosts with discrete GPUs, larger memory, and more CPU cores.
+func ComputeHostScore(p ComputeProfile, onBattery bool, goos, goarch string) int {
+	score := 0
+	if !onBattery {
+		score += 400
+	} else {
+		score -= 250
+	}
+	if p.HasDiscreteGPU {
+		vram := p.GPUMemoryGB
+		if vram < 0 {
+			vram = 0
+		}
+		if vram > 64 {
+			vram = 64
+		}
+		score += 500 + vram*12
+	} else if strings.EqualFold(goos, "darwin") && strings.EqualFold(goarch, "arm64") {
+		// Apple Silicon unified memory + Metal/ANE provides strong local inference.
+		score += 220
+	}
+	ram := p.MemoryGB
+	if ram < 0 {
+		ram = 0
+	}
+	if ram > 256 {
+		ram = 256
+	}
+	score += ram * 4
+	cores := p.CPUCores
+	if cores < 0 {
+		cores = 0
+	}
+	if cores > 64 {
+		cores = 64
+	}
+	score += cores * 8
+	if score < 1 {
+		score = 1
+	}
+	return score
+}
+
+// DetectComputeProfile probes local CPU, RAM, and discrete GPU hardware with a
+// 5-minute cache so status heartbeats remain zero-overhead.
+func DetectComputeProfile(onBattery bool) ComputeProfile {
+	now := time.Now()
+	computeCache.mu.Lock()
+	if !computeCache.checked.IsZero() && now.Sub(computeCache.checked) < computeCacheTTL {
+		p := computeCache.val
+		computeCache.mu.Unlock()
+		p.ComputeScore = ComputeHostScore(p, onBattery, runtime.GOOS, runtime.GOARCH)
+		return p
+	}
+	computeCache.mu.Unlock()
+
+	p := detectComputeProfileUncached()
+	computeCache.mu.Lock()
+	computeCache.val = p
+	computeCache.checked = time.Now()
+	computeCache.mu.Unlock()
+
+	p.ComputeScore = ComputeHostScore(p, onBattery, runtime.GOOS, runtime.GOARCH)
+	return p
+}
+
+func detectComputeProfileUncached() ComputeProfile {
+	p := ComputeProfile{
+		CPUCores: runtime.NumCPU(),
+		MemoryGB: detectMemoryGB(),
+	}
+	hasGPU, gpuName, gpuMemGB := detectDiscreteGPU()
+	p.HasDiscreteGPU = hasGPU
+	p.GPUName = gpuName
+	p.GPUMemoryGB = gpuMemGB
+	return p
+}
+
+func detectMemoryGB() int {
+	switch runtime.GOOS {
+	case "linux":
+		raw, err := os.ReadFile("/proc/meminfo")
+		if err != nil {
+			return 0
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.HasPrefix(line, "MemTotal:") {
+				fields := strings.Fields(line)
+				if len(fields) >= 2 {
+					if kb, err := strconv.ParseInt(fields[1], 10, 64); err == nil && kb > 0 {
+						gb := int((kb + (1<<19)) >> 20)
+						if gb < 1 {
+							gb = 1
+						}
+						return gb
+					}
+				}
+			}
+		}
+	case "darwin":
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "sysctl", "-n", "hw.memsize")
+		procutil.HideWindow(cmd)
+		out, err := cmd.Output()
+		if err == nil {
+			if bytesVal, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); err == nil && bytesVal > 0 {
+				gb := int((bytesVal + (1 << 29)) >> 30)
+				if gb < 1 {
+					gb = 1
+				}
+				return gb
+			}
+		}
+	}
+	return 0
+}
+
+func detectDiscreteGPU() (bool, string, int) {
+	switch runtime.GOOS {
+	case "linux":
+		if ok, name, vram := detectNvidiaSMI(); ok {
+			return true, name, vram
+		}
+		if ok, name := detectLinuxDRMDiscreteGPU(); ok {
+			return true, name, 0
+		}
+	case "windows":
+		if ok, name, vram := detectNvidiaSMI(); ok {
+			return true, name, vram
+		}
+	case "darwin":
+		if runtime.GOARCH == "arm64" {
+			return false, "Apple Silicon GPU", 0
+		}
+	}
+	return false, "", 0
+}
+
+func detectNvidiaSMI() (bool, string, int) {
+	path, err := exec.LookPath("nvidia-smi")
+	if err != nil || path == "" {
+		return false, "", 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits")
+	procutil.HideWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil || len(bytes.TrimSpace(out)) == 0 {
+		return false, "", 0
+	}
+	var bestName string
+	bestMemMB := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		parts := strings.Split(line, ",")
+		if len(parts) < 1 {
+			continue
+		}
+		name := strings.TrimSpace(parts[0])
+		if name == "" {
+			continue
+		}
+		memMB := 0
+		if len(parts) >= 2 {
+			if v, err := strconv.Atoi(strings.TrimSpace(parts[1])); err == nil && v > 0 {
+				memMB = v
+			}
+		}
+		if bestName == "" || memMB > bestMemMB {
+			bestName = name
+			bestMemMB = memMB
+		}
+	}
+	if bestName == "" {
+		return false, "", 0
+	}
+	vramGB := 0
+	if bestMemMB > 0 {
+		vramGB = (bestMemMB + 512) / 1024
+		if vramGB < 1 {
+			vramGB = 1
+		}
+	}
+	return true, bestName, vramGB
+}
+
+func detectLinuxDRMDiscreteGPU() (bool, string) {
+	entries, err := os.ReadDir("/sys/class/drm")
+	if err != nil {
+		return false, ""
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if !strings.HasPrefix(name, "card") || strings.Contains(name, "-") {
+			continue
+		}
+		vendorRaw, err := os.ReadFile(filepath.Join("/sys/class/drm", name, "device", "vendor"))
+		if err != nil {
+			continue
+		}
+		vendor := strings.ToLower(strings.TrimSpace(string(vendorRaw)))
+		switch vendor {
+		case "0x10de":
+			return true, "NVIDIA GPU"
+		case "0x1002":
+			return true, "AMD Radeon GPU"
+		}
+	}
+	return false, ""
+}

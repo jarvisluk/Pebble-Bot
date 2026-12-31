@@ -973,6 +973,8 @@ type MemoryEmbedConfig struct {
 	Enabled        bool   `json:"enabled"`
 	Provider       string `json:"provider,omitempty"`
 	LocalModel     string `json:"localModel,omitempty"`
+	PreferredHost  string `json:"preferredHost,omitempty"`
+	OwnerHostID    string `json:"ownerHostId,omitempty"`
 	IdleTimeoutSec int    `json:"idleTimeoutSec,omitempty"`
 	MirrorURL      string `json:"mirrorUrl,omitempty"`
 	BaseURL        string `json:"baseUrl,omitempty"`
@@ -1017,7 +1019,23 @@ func CloneBackgroundModelConfig(b *BackgroundModelConfig) *BackgroundModelConfig
 	return &cp
 }
 
+const (
+	VoiceASRProviderLocal  = "local"
+	VoiceASRProviderCustom = "custom"
+	DefaultVoiceLocalModel = "whisper-large-v3-turbo-q5"
+	MaxVoiceASRIdleSec     = 86400
+	DefaultVoiceASRIdleSec = 300
+	MaxVoiceVocabularyLen  = 256
+	MaxVoiceVocabTermRunes = 80
+)
+
 type VoiceASRConfig struct {
+	Provider       string `json:"provider,omitempty"`
+	LocalModel     string `json:"localModel,omitempty"`
+	PreferredHost  string `json:"preferredHost,omitempty"`
+	OwnerHostID    string `json:"ownerHostId,omitempty"`
+	IdleTimeoutSec int    `json:"idleTimeoutSec,omitempty"`
+	MirrorURL      string `json:"mirrorUrl,omitempty"`
 	BaseURL        string `json:"baseUrl,omitempty"`
 	Model          string `json:"model,omitempty"`
 	APIKey         string `json:"apiKey,omitempty"`
@@ -1025,11 +1043,48 @@ type VoiceASRConfig struct {
 	UpdatedAt      string `json:"updatedAt,omitempty"`
 }
 
+func (v *VoiceASRConfig) EffectiveProvider() string {
+	if v == nil {
+		return ""
+	}
+	p := strings.ToLower(strings.TrimSpace(v.Provider))
+	if p == VoiceASRProviderLocal {
+		return VoiceASRProviderLocal
+	}
+	if p == VoiceASRProviderCustom {
+		return VoiceASRProviderCustom
+	}
+	if strings.TrimSpace(v.BaseURL) != "" || strings.TrimSpace(v.OwnerHostID) != "" {
+		return VoiceASRProviderCustom
+	}
+	if strings.TrimSpace(v.LocalModel) != "" {
+		return VoiceASRProviderLocal
+	}
+	return ""
+}
+
+func (v *VoiceASRConfig) EffectiveLocalModel() string {
+	if v == nil {
+		return DefaultVoiceLocalModel
+	}
+	if m := strings.ToLower(strings.TrimSpace(v.LocalModel)); m != "" {
+		return m
+	}
+	return DefaultVoiceLocalModel
+}
+
 func (v *VoiceASRConfig) IsConfigured() bool {
 	if v == nil {
 		return false
 	}
-	return strings.TrimSpace(v.BaseURL) != ""
+	switch v.EffectiveProvider() {
+	case VoiceASRProviderLocal:
+		return true
+	case VoiceASRProviderCustom:
+		return strings.TrimSpace(v.BaseURL) != "" || strings.TrimSpace(v.OwnerHostID) != ""
+	default:
+		return false
+	}
 }
 
 func CloneVoiceASRConfig(v *VoiceASRConfig) *VoiceASRConfig {
@@ -1037,6 +1092,78 @@ func CloneVoiceASRConfig(v *VoiceASRConfig) *VoiceASRConfig {
 		return nil
 	}
 	cp := *v
+	return &cp
+}
+
+type VoicePrefsConfig struct {
+	Language         string   `json:"language,omitempty"`
+	PolishEnabled    *bool    `json:"polishEnabled,omitempty"`
+	CustomVocabulary []string `json:"customVocabulary,omitempty"`
+	UpdatedAt        string   `json:"updatedAt,omitempty"`
+}
+
+func (v *VoicePrefsConfig) EffectiveLanguage() string {
+	if v == nil {
+		return "auto"
+	}
+	switch strings.ToLower(strings.TrimSpace(v.Language)) {
+	case "zh", "en", "auto":
+		return strings.ToLower(strings.TrimSpace(v.Language))
+	default:
+		return "auto"
+	}
+}
+
+func (v *VoicePrefsConfig) EffectivePolishEnabled() bool {
+	if v == nil || v.PolishEnabled == nil {
+		return true
+	}
+	return *v.PolishEnabled
+}
+
+func NormalizeVoiceVocabulary(terms []string) []string {
+	if len(terms) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(terms))
+	out := make([]string, 0, len(terms))
+	for _, raw := range terms {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		runes := []rune(t)
+		if len(runes) > MaxVoiceVocabTermRunes {
+			t = string(runes[:MaxVoiceVocabTermRunes])
+		}
+		key := strings.ToLower(t)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, t)
+		if len(out) >= MaxVoiceVocabularyLen {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func CloneVoicePrefsConfig(v *VoicePrefsConfig) *VoicePrefsConfig {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	if v.PolishEnabled != nil {
+		b := *v.PolishEnabled
+		cp.PolishEnabled = &b
+	}
+	if len(v.CustomVocabulary) > 0 {
+		cp.CustomVocabulary = append([]string(nil), v.CustomVocabulary...)
+	}
 	return &cp
 }
 
@@ -1756,6 +1883,7 @@ type HubConfig struct {
 	BackgroundModel                 *BackgroundModelConfig  `json:"backgroundModel,omitempty"`
 	VoicePolishModel                *BackgroundModelConfig  `json:"voicePolishModel,omitempty"`
 	VoiceASR                        *VoiceASRConfig         `json:"voiceAsr,omitempty"`
+	VoicePrefs                      *VoicePrefsConfig       `json:"voicePrefs,omitempty"`
 	VaultSecurity                   *VaultSecurityConfig    `json:"vaultSecurity,omitempty"`
 	MCPAllow                        []string                `json:"mcpAllow,omitempty"`
 	MCPDeny                         []string                `json:"mcpDeny,omitempty"`

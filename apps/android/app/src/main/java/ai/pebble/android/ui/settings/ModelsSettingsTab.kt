@@ -512,7 +512,7 @@ fun ModelsSettingsTab(
     // Voice Polish Model & Custom ASR (moved from VoiceSettingsTab)
     if (store.isConnected) {
         VoicePolishModelCard(store = store)
-        VoiceASRSettingsCard(store = store)
+        VoiceASRSettingsCard(store = store, router = router)
     }
 
     // Custom ACP Harnesses (moved from DeviceHarnessesCard)

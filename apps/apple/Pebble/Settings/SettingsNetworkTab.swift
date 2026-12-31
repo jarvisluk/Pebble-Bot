@@ -274,6 +274,31 @@ struct SettingsNetworkTab: View {
                         Tag(text: hub.t("devicesCurrentConnectedBadge"), bg: p.sage, fg: p.sageInk)
                     }
                 }
+                if let peer = selectedPeer {
+                    let isRec = peer.recommendedModelHost == true || (!peer.id.isEmpty && peer.id == hub.clusterStatus?.recommendedModelHostId)
+                    let gpuText = (peer.gpuName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let hasComputeInfo = isRec || peer.hasDiscreteGpu == true || (peer.cpuCores ?? 0) > 0 || (peer.memoryGb ?? 0) > 0 || peer.onBattery != nil
+                    if hasComputeInfo {
+                        FlowLayout(spacing: 6) {
+                            if isRec {
+                                Tag(text: hub.t("modelHostRecommendedBadge"), bg: p.sage, fg: p.sageInk)
+                            }
+                            if peer.hasDiscreteGpu == true {
+                                Tag(text: gpuText.isEmpty ? hub.t("modelHostDiscreteGpu") : gpuText, bg: p.s2, fg: p.text2)
+                            }
+                            if (peer.cpuCores ?? 0) > 0 || (peer.memoryGb ?? 0) > 0 {
+                                let parts = [
+                                    (peer.cpuCores ?? 0) > 0 ? "\(peer.cpuCores!)C" : "",
+                                    (peer.memoryGb ?? 0) > 0 ? "\(peer.memoryGb!)GB" : "",
+                                ].filter { !$0.isEmpty }
+                                Tag(text: parts.joined(separator: " / "), bg: p.s1, fg: p.text2)
+                            }
+                            if let onBat = peer.onBattery {
+                                Tag(text: hub.t(onBat ? "modelHostPowerBattery" : "modelHostPowerAC"), bg: onBat ? p.busy.opacity(0.16) : p.s1, fg: onBat ? p.busyInk : p.text2)
+                            }
+                        }
+                    }
+                }
             }
         } footer: {
             Text(hub.t("scopeHintNode"))
@@ -354,6 +379,18 @@ struct SettingsNetworkTab: View {
             }
             SettingsHostLocalEmbedSection(
                 peerId: peerIdParam,
+                targetHostId: effectiveSelectedTarget,
+                hostName: selectedHostDisplayName,
+                disabled: isSelectedOffline,
+                hostSettings: hostSettings,
+                onHostSettingsUpdated: { hostSettings = $0 },
+                saved: $saved,
+                error: $error,
+                confirm: $confirm
+            )
+            SettingsHostLocalASRSection(
+                peerId: peerIdParam,
+                targetHostId: effectiveSelectedTarget,
                 hostName: selectedHostDisplayName,
                 disabled: isSelectedOffline,
                 hostSettings: hostSettings,

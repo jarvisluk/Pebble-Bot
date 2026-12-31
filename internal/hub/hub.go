@@ -302,6 +302,7 @@ type Hub struct {
 	store                                                        *state.Store
 	messages                                                     *state.MessageStore
 	memory                                                       *memory.Store
+	localWhisper                                                 *LocalWhisperManager
 	mediaDir                                                     string
 	registry                                                     *harness.Registry
 	nodes                                                        *node.Registry
@@ -662,8 +663,24 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		}
 	}
 	mediaDir, localEmbedDir := config.MediaDirWithDB(cfg, dbPath), filepath.Join(os.TempDir(), "pebble-local-embed")
+	localASRDir := filepath.Join(os.TempDir(), "pebble-local-asr")
 	if sd := config.StateDir(cfg, dbPath); sd != "" {
 		localEmbedDir = filepath.Join(sd, "local-embed")
+		localASRDir = filepath.Join(sd, "local-asr")
+	}
+	var localWhisperMgr *LocalWhisperManager
+	if ownsStateDir {
+		localWhisperMgr = NewLocalWhisperManager(localASRDir)
+		activeASRModel, asrIdleSec := "", config.DefaultVoiceASRIdleSec
+		if cfg != nil && cfg.VoiceASR != nil {
+			if cfg.VoiceASR.EffectiveProvider() == config.VoiceASRProviderLocal {
+				activeASRModel = cfg.VoiceASR.EffectiveLocalModel()
+			}
+			if cfg.VoiceASR.IdleTimeoutSec > 0 {
+				asrIdleSec = cfg.VoiceASR.IdleTimeoutSec
+			}
+		}
+		localWhisperMgr.SetConfig(activeASRModel, asrIdleSec)
 	}
 	bgCtx, bgCancel := context.WithCancelCause(context.Background())
 	var memStore *memory.Store
@@ -676,7 +693,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	}
 	taskBaseCtx, taskBaseCancel := context.WithCancel(context.Background())
 	h := &Hub{
-		cfg: cfg, store: store, messages: messages, memory: memStore, mediaDir: mediaDir, registry: reg, localDeskCfg: deskCfg, bgCtx: bgCtx, bgCancel: bgCancel, bgModelSem: make(chan struct{}, 2), dreamActive: make(map[string]bool), lanes: make(map[string]*botLane, len(cfg.Bots)), msgVerEpoch: generateHubEpoch(), msgVers: make(map[string]*atomic.Uint64), order: make([]string, 0, len(cfg.Bots)), pendingReload: make(map[string]bool), activeEphemeral: make(map[string]int), isolatedCancels: make(map[string]map[uint64]context.CancelFunc), activeDesktopTasks: make(map[string]string), subs: make(map[uint64]chan Event),
+		cfg: cfg, store: store, messages: messages, memory: memStore, localWhisper: localWhisperMgr, mediaDir: mediaDir, registry: reg, localDeskCfg: deskCfg, bgCtx: bgCtx, bgCancel: bgCancel, bgModelSem: make(chan struct{}, 2), dreamActive: make(map[string]bool), lanes: make(map[string]*botLane, len(cfg.Bots)), msgVerEpoch: generateHubEpoch(), msgVers: make(map[string]*atomic.Uint64), order: make([]string, 0, len(cfg.Bots)), pendingReload: make(map[string]bool), activeEphemeral: make(map[string]int), isolatedCancels: make(map[string]map[uint64]context.CancelFunc), activeDesktopTasks: make(map[string]string), subs: make(map[uint64]chan Event),
 		sseSubs: make(map[uint64]*sseSubscription), hubEpoch: generateHubEpoch(), eventRingCap: 2048, taskBaseCtx: taskBaseCtx, taskBaseCancel: taskBaseCancel, runnerClient: opts.RunnerClient, detachCh: make(chan struct{}), disableAutoRecovery: opts.DisableAutoRecovery, skipStartupSettlement: skipStartupSettlement, ownsStateDir: ownsStateDir, instanceLock: instLock, projectMounts: make(map[string]*projectMountRuntime), projectUpstreamState: make(map[string]*projectUpstreamSyncState), projectSyncWake: make(chan struct{}, 1), tasks: make(map[string]*taskRuntimeState), fencedTasks: make(map[string]fencedTaskRecord),
 		inFlightWorktreeDirs: make(map[string]int), startupGCDone: make(chan struct{}), repoLocks: make(map[string]*sync.Mutex), rippleStallNotified: make(map[string]int64), hops: make(map[string]int), taskHops: make(map[string]int), activeSyncCalls: make(map[string]map[string]int), scopedTokens: make(map[[32]byte]ScopedTokenClaims), botScopedTokens: make(map[string]string), questions: make(map[string]*pendingQuestionEntry), approvals: make(map[string]*pendingApprovalEntry),
 		secrets: make(map[string]*pendingSecretEntry), secretNodes: make(map[string]string), taskSecrets: make(map[string]map[string]struct{}), secretTasks: make(map[string]string), recentSecretReqs: make(map[string]time.Time), vaultSaveProposals: make(map[string]*pendingVaultSaveEntry), resolvingCards: make(map[string]bool), sessionAllow: make(map[string]map[string]bool), inboundAtts: make(map[string]inboundAttEntry), chunkUploads: make(map[string]*ChunkedUploadSession), latestStages: make(map[string]*state.StageRef), stageGen: make(map[string]uint64), botStats: make(map[string]botStatusStats), botStatsGen: make(map[string]uint64), botStatsLoading: make(map[string]chan struct{}), probeJobs: make(map[string]CacheProbeJob), probeRuns: make(map[string]*activeHubProbe), push: push.NewManager(cfg, store),
@@ -729,6 +746,9 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		if h.memory.LocalLlama() != nil {
 			h.memory.LocalLlama().SetOnChange(func(st memory.LocalEmbedStatus) { h.broadcast(Event{Type: "local_embed_status", Payload: st}) })
 		}
+	}
+	if h.localWhisper != nil {
+		h.localWhisper.SetOnChange(func(st LocalASRStatus) { h.broadcast(Event{Type: "local_asr_status", Payload: st}) })
 	}
 	if ownsStateDir {
 		h.migrateLegacyQuotaAndPushConfig()
@@ -1008,6 +1028,9 @@ func (h *Hub) Close() {
 	}
 	if h.memory != nil {
 		h.memory.Close()
+	}
+	if h.localWhisper != nil {
+		h.localWhisper.Close()
 	}
 	h.secretStoreMu.Lock()
 	secStore := h.secretStore

@@ -175,6 +175,7 @@ type PortableBundle struct {
 	BackgroundModel                 *BackgroundModelConfig   `json:"backgroundModel,omitempty"`
 	VoicePolishModel                *BackgroundModelConfig   `json:"voicePolishModel,omitempty"`
 	VoiceASR                        *VoiceASRConfig          `json:"voiceAsr,omitempty"`
+	VoicePrefs                      *VoicePrefsConfig        `json:"voicePrefs,omitempty"`
 	MeshSchedule                    *PortableMeshSchedule    `json:"meshSchedule,omitempty"`
 	VaultSecurity                   *PortableVaultSecurity   `json:"vaultSecurity,omitempty"`
 	UIMode                          *PortableUIMode          `json:"uiMode,omitempty"`
@@ -1031,10 +1032,11 @@ func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
 		ComposerPredictionsEnabled:          cloneBoolPtr(cfg.ComposerPredictionsEnabled),
 		ComposerPredictionsEnabledUpdatedAt: strings.TrimSpace(cfg.ComposerPredictionsEnabledUpdatedAt),
 		SessionContext:                  ExportPortableSessionContext(cfg.SessionContext),
-		Memory:                          exportPortableMemory(cfg.Memory),
+		Memory:                          exportPortableMemory(cfg.Memory, host),
 		BackgroundModel:                 exportPortableBackgroundModel(cfg.BackgroundModel),
 		VoicePolishModel:                exportPortableBackgroundModel(cfg.VoicePolishModel),
-		VoiceASR:                        exportPortableVoiceASR(cfg.VoiceASR),
+		VoiceASR:                        exportPortableVoiceASR(cfg.VoiceASR, host),
+		VoicePrefs:                      exportPortableVoicePrefs(cfg.VoicePrefs),
 		MeshSchedule:                    exportPortableMeshSchedule(cfg.Mesh),
 		DeviceTokens:                    ExportPortableDeviceTokens(cfg.HTTP.DeviceTokens),
 		VaultSecurity:                   exportPortableVaultSecurity(cfg.VaultSecurity),
@@ -1167,10 +1169,11 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		ComposerPredictionsEnabled:          cloneBoolPtr(cfg.ComposerPredictionsEnabled),
 		ComposerPredictionsEnabledUpdatedAt: strings.TrimSpace(cfg.ComposerPredictionsEnabledUpdatedAt),
 		SessionContext:                  ExportPortableSessionContext(cfg.SessionContext),
-		Memory:                          exportPortableMemory(cfg.Memory),
+		Memory:                          exportPortableMemory(cfg.Memory, host),
 		BackgroundModel:                 exportPortableBackgroundModel(cfg.BackgroundModel),
 		VoicePolishModel:                exportPortableBackgroundModel(cfg.VoicePolishModel),
-		VoiceASR:                        exportPortableVoiceASR(cfg.VoiceASR),
+		VoiceASR:                        exportPortableVoiceASR(cfg.VoiceASR, host),
+		VoicePrefs:                      exportPortableVoicePrefs(cfg.VoicePrefs),
 		MeshSchedule:                    exportPortableMeshSchedule(cfg.Mesh),
 		DeviceTokens:                    ExportPortableDeviceTokens(cfg.HTTP.DeviceTokens),
 		VaultSecurity:                   exportPortableVaultSecurity(cfg.VaultSecurity),
@@ -1722,7 +1725,7 @@ func applyPortableMeshSchedule(dst *MeshConfig, src *PortableMeshSchedule, remot
 	next.DeviceOrder, next.OnDemandDevices, next.DeviceOrderUpdatedAt = inOrder, inOnDemand, inUpdated
 	return next, changed
 }
-func exportPortableMemory(m *MemoryConfig) *PortableMemoryConfig {
+func exportPortableMemory(m *MemoryConfig, sourceHost string) *PortableMemoryConfig {
 	if m == nil {
 		return nil
 	}
@@ -1748,7 +1751,23 @@ func exportPortableMemory(m *MemoryConfig) *PortableMemoryConfig {
 		if ref := strings.TrimSpace(m.Embedding.APIKeyVaultRef); IsValidConfigVaultRef(ref) {
 			vaultRef = ref
 		}
-		pm.Embedding = &MemoryEmbedConfig{Enabled: m.Embedding.Enabled, Provider: strings.TrimSpace(m.Embedding.Provider), LocalModel: strings.TrimSpace(m.Embedding.LocalModel), BaseURL: strings.TrimSpace(m.Embedding.BaseURL), APIKeyVaultRef: vaultRef, Model: strings.TrimSpace(m.Embedding.Model), UpdatedAt: strings.TrimSpace(m.Embedding.UpdatedAt)}
+		baseURL := strings.TrimSpace(m.Embedding.BaseURL)
+		ownerHost := strings.TrimSpace(m.Embedding.OwnerHostID)
+		if IsLoopbackURL(baseURL) {
+			baseURL = ""
+			ownerHost = cmp.Or(ownerHost, strings.TrimSpace(sourceHost))
+		}
+		pm.Embedding = &MemoryEmbedConfig{
+			Enabled:        m.Embedding.Enabled,
+			Provider:       strings.TrimSpace(m.Embedding.Provider),
+			LocalModel:     strings.TrimSpace(m.Embedding.LocalModel),
+			PreferredHost:  strings.TrimSpace(m.Embedding.PreferredHost),
+			OwnerHostID:    ownerHost,
+			BaseURL:        baseURL,
+			APIKeyVaultRef: vaultRef,
+			Model:          strings.TrimSpace(m.Embedding.Model),
+			UpdatedAt:      strings.TrimSpace(m.Embedding.UpdatedAt),
+		}
 	}
 	return pm
 }
@@ -1762,7 +1781,7 @@ func exportPortableBackgroundModel(b *BackgroundModelConfig) *BackgroundModelCon
 	}
 	return &BackgroundModelConfig{Provider: b.EffectiveProvider(), Harness: strings.TrimSpace(b.Harness), Model: strings.TrimSpace(b.Model), BaseURL: strings.TrimSpace(b.BaseURL), APIKeyVaultRef: vaultRef, UpdatedAt: strings.TrimSpace(b.UpdatedAt)}
 }
-func exportPortableVoiceASR(v *VoiceASRConfig) *VoiceASRConfig {
+func exportPortableVoiceASR(v *VoiceASRConfig, sourceHost string) *VoiceASRConfig {
 	if v == nil {
 		return nil
 	}
@@ -1770,15 +1789,31 @@ func exportPortableVoiceASR(v *VoiceASRConfig) *VoiceASRConfig {
 	if ref := strings.TrimSpace(v.APIKeyVaultRef); IsValidConfigVaultRef(ref) {
 		vaultRef = ref
 	}
-	return &VoiceASRConfig{BaseURL: strings.TrimSpace(v.BaseURL), Model: strings.TrimSpace(v.Model), APIKeyVaultRef: vaultRef, UpdatedAt: strings.TrimSpace(v.UpdatedAt)}
+	baseURL := strings.TrimSpace(v.BaseURL)
+	ownerHost := strings.TrimSpace(v.OwnerHostID)
+	if IsLoopbackURL(baseURL) {
+		baseURL = ""
+		ownerHost = cmp.Or(ownerHost, strings.TrimSpace(sourceHost))
+	}
+	return &VoiceASRConfig{
+		Provider:       v.EffectiveProvider(),
+		LocalModel:     strings.ToLower(strings.TrimSpace(v.LocalModel)),
+		PreferredHost:  strings.TrimSpace(v.PreferredHost),
+		OwnerHostID:    ownerHost,
+		BaseURL:        baseURL,
+		Model:          strings.TrimSpace(v.Model),
+		APIKeyVaultRef: vaultRef,
+		UpdatedAt:      strings.TrimSpace(v.UpdatedAt),
+	}
 }
 func applyPortableVoiceASR(dst, src *VoiceASRConfig, remoteHost, localHost string) (*VoiceASRConfig, bool) {
 	if src == nil {
 		return dst, false
 	}
-	var existingKey, existingBase, existingModel, curAt string
+	var existingKey, existingBase, existingModel, existingMirror, curAt string
+	var existingIdle int
 	if dst != nil {
-		existingKey, existingBase, existingModel, curAt = dst.APIKey, dst.BaseURL, dst.Model, strings.TrimSpace(dst.UpdatedAt)
+		existingKey, existingBase, existingModel, existingMirror, existingIdle, curAt = dst.APIKey, dst.BaseURL, dst.Model, dst.MirrorURL, dst.IdleTimeoutSec, strings.TrimSpace(dst.UpdatedAt)
 	}
 	remAt := strings.TrimSpace(src.UpdatedAt)
 	if curAt != "" && !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, canonicalTieValue(src), canonicalTieValue(dst)) {
@@ -1792,17 +1827,92 @@ func applyPortableVoiceASR(dst, src *VoiceASRConfig, remoteHost, localHost strin
 	if vaultRef != "" && !ContainsEnvRef(existingKey) {
 		nextKey = ""
 	}
-	next := &VoiceASRConfig{BaseURL: strings.TrimSpace(src.BaseURL), Model: strings.TrimSpace(src.Model), APIKey: nextKey, APIKeyVaultRef: vaultRef, UpdatedAt: cmp.Or(remAt, curAt)}
-	if ContainsEnvRef(existingBase) {
-		next.BaseURL = existingBase
+	nextBase := strings.TrimSpace(src.BaseURL)
+	nextOwner := strings.TrimSpace(src.OwnerHostID)
+	if IsLoopbackURL(nextBase) {
+		if remoteHost != "" && !strings.EqualFold(strings.TrimSpace(remoteHost), strings.TrimSpace(localHost)) {
+			nextBase = ""
+			nextOwner = cmp.Or(nextOwner, strings.TrimSpace(remoteHost))
+		} else {
+			nextOwner = cmp.Or(nextOwner, strings.TrimSpace(localHost))
+		}
 	}
+	if nextBase == "" && nextOwner != "" && strings.EqualFold(nextOwner, strings.TrimSpace(localHost)) && IsLoopbackURL(existingBase) {
+		nextBase = existingBase
+	}
+	if ContainsEnvRef(existingBase) {
+		nextBase = existingBase
+	}
+	nextModel := strings.TrimSpace(src.Model)
 	if ContainsEnvRef(existingModel) {
-		next.Model = existingModel
+		nextModel = existingModel
+	}
+	next := &VoiceASRConfig{
+		Provider:       src.EffectiveProvider(),
+		LocalModel:     strings.ToLower(strings.TrimSpace(src.LocalModel)),
+		PreferredHost:  strings.TrimSpace(src.PreferredHost),
+		OwnerHostID:    nextOwner,
+		IdleTimeoutSec: existingIdle,
+		MirrorURL:      existingMirror,
+		BaseURL:        nextBase,
+		Model:          nextModel,
+		APIKey:         nextKey,
+		APIKeyVaultRef: vaultRef,
+		UpdatedAt:      cmp.Or(remAt, curAt),
 	}
 	if dst != nil && *dst == *next {
 		return dst, false
 	}
 	return next, true
+}
+func exportPortableVoicePrefs(v *VoicePrefsConfig) *VoicePrefsConfig {
+	if v == nil {
+		return nil
+	}
+	cp := &VoicePrefsConfig{
+		Language:         v.EffectiveLanguage(),
+		CustomVocabulary: NormalizeVoiceVocabulary(v.CustomVocabulary),
+		UpdatedAt:        strings.TrimSpace(v.UpdatedAt),
+	}
+	if v.PolishEnabled != nil {
+		b := *v.PolishEnabled
+		cp.PolishEnabled = &b
+	}
+	return cp
+}
+func voicePrefsEqual(a, b *VoicePrefsConfig) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.EffectiveLanguage() == b.EffectiveLanguage() &&
+		boolPtrEqual(a.PolishEnabled, b.PolishEnabled) &&
+		stringSlicesEqual(a.CustomVocabulary, b.CustomVocabulary) &&
+		strings.TrimSpace(a.UpdatedAt) == strings.TrimSpace(b.UpdatedAt)
+}
+func applyPortableVoicePrefs(dst, src *VoicePrefsConfig, remoteHost, localHost string) (*VoicePrefsConfig, bool) {
+	if src == nil {
+		return dst, false
+	}
+	clean := exportPortableVoicePrefs(src)
+	if clean == nil || ValidateVoicePrefsConfig(clean) != nil {
+		return dst, false
+	}
+	curAt := ""
+	if dst != nil {
+		curAt = strings.TrimSpace(dst.UpdatedAt)
+	}
+	remAt := strings.TrimSpace(clean.UpdatedAt)
+	if curAt != "" && !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, canonicalTieValue(clean), canonicalTieValue(dst)) {
+		return dst, false
+	}
+	if curAt == "" && remAt == "" && dst != nil {
+		return dst, false
+	}
+	clean.UpdatedAt = cmp.Or(remAt, curAt)
+	if voicePrefsEqual(dst, clean) {
+		return dst, false
+	}
+	return clean, true
 }
 func applyPortableBackgroundModel(dst, src *BackgroundModelConfig, remoteHost, localHost string) (*BackgroundModelConfig, bool) {
 	if src == nil {
@@ -1865,7 +1975,7 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig, remoteHos
 	}
 	curAt := strings.TrimSpace(next.UpdatedAt)
 	remAt := strings.TrimSpace(src.UpdatedAt)
-	if curAt == "" || isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, canonicalTieValue(src), canonicalTieValue(exportPortableMemory(dst))) {
+	if curAt == "" || isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, canonicalTieValue(src), canonicalTieValue(exportPortableMemory(dst, localHost))) {
 		if src.Enabled != nil {
 			v := *src.Enabled
 			next.Enabled = &v
@@ -1901,6 +2011,18 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig, remoteHos
 		}
 		if srcUpdatedAt := strings.TrimSpace(src.Embedding.UpdatedAt); !(existingUpdatedAt != "" && (srcUpdatedAt == "" || isLocalNewerThanRemote(existingUpdatedAt, srcUpdatedAt))) {
 			baseURL := strings.TrimSpace(src.Embedding.BaseURL)
+			ownerHost := strings.TrimSpace(src.Embedding.OwnerHostID)
+			if IsLoopbackURL(baseURL) {
+				if remoteHost != "" && !strings.EqualFold(strings.TrimSpace(remoteHost), strings.TrimSpace(localHost)) {
+					baseURL = ""
+					ownerHost = cmp.Or(ownerHost, strings.TrimSpace(remoteHost))
+				} else {
+					ownerHost = cmp.Or(ownerHost, strings.TrimSpace(localHost))
+				}
+			}
+			if baseURL == "" && ownerHost != "" && strings.EqualFold(ownerHost, strings.TrimSpace(localHost)) && IsLoopbackURL(existingBase) {
+				baseURL = existingBase
+			}
 			zzSet(ContainsEnvRef(existingBase), &baseURL, existingBase)
 			model := strings.TrimSpace(src.Embedding.Model)
 			zzSet(ContainsEnvRef(existingModel), &model, existingModel)
@@ -1914,7 +2036,20 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig, remoteHos
 			if vaultRef != "" && !ContainsEnvRef(existingKey) {
 				nextKey = ""
 			}
-			next.Embedding = &MemoryEmbedConfig{Enabled: src.Embedding.Enabled, Provider: strings.TrimSpace(src.Embedding.Provider), LocalModel: strings.TrimSpace(src.Embedding.LocalModel), IdleTimeoutSec: existingIdle, MirrorURL: existingMirror, BaseURL: baseURL, APIKey: nextKey, APIKeyVaultRef: vaultRef, Model: model, UpdatedAt: updatedAt}
+			next.Embedding = &MemoryEmbedConfig{
+				Enabled:        src.Embedding.Enabled,
+				Provider:       strings.TrimSpace(src.Embedding.Provider),
+				LocalModel:     strings.TrimSpace(src.Embedding.LocalModel),
+				PreferredHost:  strings.TrimSpace(src.Embedding.PreferredHost),
+				OwnerHostID:    ownerHost,
+				IdleTimeoutSec: existingIdle,
+				MirrorURL:      existingMirror,
+				BaseURL:        baseURL,
+				APIKey:         nextKey,
+				APIKeyVaultRef: vaultRef,
+				Model:          model,
+				UpdatedAt:      updatedAt,
+			}
 		}
 	}
 	if memoryConfigEqual(dst, next) {

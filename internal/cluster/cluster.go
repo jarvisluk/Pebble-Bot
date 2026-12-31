@@ -260,6 +260,16 @@ type PeerObservation struct {
 	PermsKnown          bool            `json:"permsKnown,omitempty"`
 	MaxPermissionMode   string          `json:"maxPermissionMode,omitempty"`
 	Capabilities        []string        `json:"capabilities,omitempty"`
+	EmbeddingModels     []string        `json:"embeddingModels,omitempty"`
+	EmbeddingWarm       bool            `json:"embeddingWarm,omitempty"`
+	ASRModels           []string        `json:"asrModels,omitempty"`
+	ASRWarm             bool            `json:"asrWarm,omitempty"`
+	CPUCores            int             `json:"cpuCores,omitempty"`
+	MemoryGB            int             `json:"memoryGb,omitempty"`
+	HasDiscreteGPU      bool            `json:"hasDiscreteGpu,omitempty"`
+	GPUName             string          `json:"gpuName,omitempty"`
+	GPUMemoryGB         int             `json:"gpuMemoryGb,omitempty"`
+	ComputeScore        int             `json:"computeScore,omitempty"`
 	LastSeenAt          time.Time       `json:"lastSeenAt"`
 }
 type PeerWorkspace struct {

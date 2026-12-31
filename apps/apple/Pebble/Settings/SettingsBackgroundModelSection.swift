@@ -29,12 +29,17 @@ extension SettingsModelsTab {
     var asrDirty: Bool {
         guard hub.settings != nil, asrTouched else { return false }
         let saved = hub.settings?.voiceAsr
+        let baseProv = (saved?.provider ?? "").lowercased() == "local" ? "local" : "custom"
+        let baseLocal = (saved?.localModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let basePref = (saved?.preferredHost ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let baseUrl = (saved?.baseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let baseModel = (saved?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return asrBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines) != baseUrl
-            || asrModel.trimmingCharacters(in: .whitespacesAndNewlines) != baseModel
-            || !asrApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || asrClearApiKey
+        return asrProvider != baseProv
+            || (asrProvider == "local" && (asrLocalModel.trimmingCharacters(in: .whitespacesAndNewlines) != (baseLocal.isEmpty ? "whisper-large-v3-turbo-q5" : baseLocal) || asrPreferredHost.trimmingCharacters(in: .whitespacesAndNewlines) != basePref))
+            || (asrProvider != "local" && (asrBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines) != baseUrl
+                || asrModel.trimmingCharacters(in: .whitespacesAndNewlines) != baseModel
+                || !asrApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || asrClearApiKey))
     }
 
     var vpOpenAIDirty: Bool {
@@ -105,6 +110,10 @@ extension SettingsModelsTab {
     func syncVoiceASR() {
         guard hub.settings != nil, !asrTouched else { return }
         let cfg = hub.settings?.voiceAsr
+        asrProvider = (cfg?.provider ?? "").lowercased() == "local" ? "local" : "custom"
+        let lm = (cfg?.localModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        asrLocalModel = lm.isEmpty ? "whisper-large-v3-turbo-q5" : lm
+        asrPreferredHost = (cfg?.preferredHost ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         asrBaseUrl = (cfg?.baseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         asrModel = (cfg?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         asrApiKey = ""
@@ -626,97 +635,213 @@ extension SettingsModelsTab {
     var customAsrSection: some View {
         let savedAsr = hub.settings?.voiceAsr
         let hasSavedAsrKey = (savedAsr?.hasApiKey == true) && !asrClearApiKey
-        let hasAnyAsrValue = !asrBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasAnyAsrValue = asrProvider == "local"
+            || !asrBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !asrModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !asrApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || hasSavedAsrKey
+            || !(savedAsr?.ownerHostId ?? "").isEmpty
         let asrLabel = (savedAsr?.effectiveLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let routeName = (savedAsr?.routePeerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isAvailable = savedAsr?.available ?? (savedAsr?.configured == true)
+        let ownerHostName = (savedAsr?.ownerHostName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let meshPeers = savedAsr?.meshPeers ?? []
+        let recId = (savedAsr?.recommendedHostId ?? hub.clusterStatus?.recommendedModelHostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let recPeerName = meshPeers.first(where: { $0.peerId == recId })?.name
+            ?? hub.clusterStatus?.peers?.first(where: { $0.id == recId })?.name
+            ?? ""
+        let autoLabel = recPeerName.isEmpty
+            ? hub.t("modelHostAutoHighCompute")
+            : hub.t("modelHostAutoWithRec", ["name": recPeerName])
+        let hostOptions: [(String, String)] = {
+            var opts: [(String, String)] = [("", autoLabel)]
+            var seen: Set<String> = []
+            for peer in meshPeers {
+                guard seen.insert(peer.peerId).inserted else { continue }
+                var label = peer.name.isEmpty ? peer.peerId : peer.name
+                if peer.peerId == recId { label += " · \(hub.t("modelHostRecommendedBadge"))" }
+                opts.append((peer.peerId, label))
+            }
+            for peer in (hub.clusterStatus?.peers ?? []) where peer.scheduleMode != "client_only" {
+                guard seen.insert(peer.id).inserted else { continue }
+                var label = peer.name.isEmpty ? peer.id : peer.name
+                if peer.id == recId { label += " · \(hub.t("modelHostRecommendedBadge"))" }
+                opts.append((peer.id, label))
+            }
+            return opts
+        }()
+        let localModelOptions: [(String, String)] = {
+            if let models = savedAsr?.local?.models, !models.isEmpty {
+                return models.map { ($0.id, $0.displayName) }
+            }
+            return [
+                ("whisper-large-v3-turbo-q5", "Whisper Large V3 Turbo (Q5)"),
+                ("whisper-medium-q5", "Whisper Medium (Q5)"),
+                ("whisper-small-q5", "Whisper Small (Q5)"),
+            ]
+        }()
 
         return Section {
-            if savedAsr?.configured == true && !asrLabel.isEmpty {
-                Text(hub.t("voiceAsrReadySummary", ["label": asrLabel]))
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(p.sageInk)
-                    .fixedSize(horizontal: false, vertical: true)
+            FlowLayout(spacing: 6) {
+                if savedAsr?.configured == true && !asrLabel.isEmpty {
+                    Tag(text: hub.t("voiceAsrReadySummary", ["label": asrLabel]), bg: p.sage, fg: p.sageInk)
+                }
+                if savedAsr?.configured == true {
+                    if isAvailable && !routeName.isEmpty {
+                        Tag(text: hub.t("voiceAsrRouteActive", ["peer": routeName]), bg: p.sage, fg: p.sageInk)
+                    } else if !isAvailable {
+                        Tag(text: hub.t("voiceAsrHostOfflineFallback"), bg: p.busy.opacity(0.16), fg: p.busyInk)
+                    }
+                }
             }
 
-            HubFormField(label: hub.t("voiceAsrBaseUrl")) {
-                TextField(
-                    hub.t("voiceAsrBaseUrl"),
-                    text: Binding(
-                        get: { asrBaseUrl },
-                        set: {
-                            guard $0 != asrBaseUrl else { return }
-                            asrBaseUrl = $0
+            HubOptionGrid(
+                selection: Binding(
+                    get: { asrProvider },
+                    set: { next in
+                        guard next != asrProvider else { return }
+                        asrProvider = next
+                        asrTouched = true
+                        asrTestOk = nil
+                        asrTestMessage = ""
+                        asrError = ""
+                    }
+                ),
+                options: [
+                    ("local", hub.t("voiceAsrProviderLocal")),
+                    ("custom", hub.t("voiceAsrProviderCustom")),
+                ],
+                columns: compact ? 1 : 2
+            )
+
+            if asrProvider == "local" {
+                HubMenuPicker(
+                    title: hub.t("voiceLocalAsrModelLabel"),
+                    selection: Binding(
+                        get: { asrLocalModel },
+                        set: { next in
+                            guard next != asrLocalModel else { return }
+                            asrLocalModel = next
                             asrTouched = true
                             asrTestOk = nil
                             asrTestMessage = ""
                             asrError = ""
                         }
                     ),
-                    prompt: Text(hub.t("voiceAsrBaseUrlPh"))
+                    options: localModelOptions
                 )
-                .monoInput()
-                .urlKeyboard()
-            }
-
-            HubFormField(label: hub.t("voiceAsrModel")) {
-                TextField(
-                    hub.t("voiceAsrModel"),
-                    text: Binding(
-                        get: { asrModel },
-                        set: {
-                            guard $0 != asrModel else { return }
-                            asrModel = $0
+                HubMenuPicker(
+                    title: hub.t("modelHostRunLocationLabel"),
+                    selection: Binding(
+                        get: { asrPreferredHost },
+                        set: { next in
+                            guard next != asrPreferredHost else { return }
+                            asrPreferredHost = next
                             asrTouched = true
                             asrTestOk = nil
                             asrTestMessage = ""
                             asrError = ""
                         }
                     ),
-                    prompt: Text(hub.t("voiceAsrModelPh"))
+                    options: hostOptions
                 )
-                .monoInput()
-            }
-
-            HubFormField(label: hub.t("voiceAsrApiKey")) {
-                HStack(spacing: 8) {
-                    SecureField(
-                        hub.t("voiceAsrApiKey"),
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(hub.t("voiceLocalAsrManageInDevicesHint"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(hub.t("memOpenDevicesBtn")) {
+                        let target = !asrPreferredHost.isEmpty ? asrPreferredHost : (!recId.isEmpty ? recId : "self")
+                        router.openDeviceHost(target, subTab: .maintenance)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                }
+            } else {
+                if !ownerHostName.isEmpty {
+                    Text(hub.t("loopbackMeshOwnerHint", ["host": ownerHostName]))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.sageInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HubFormField(label: hub.t("voiceAsrBaseUrl")) {
+                    TextField(
+                        hub.t("voiceAsrBaseUrl"),
                         text: Binding(
-                            get: { asrApiKey },
+                            get: { asrBaseUrl },
                             set: {
-                                guard $0 != asrApiKey else { return }
-                                asrApiKey = $0
-                                asrClearApiKey = false
+                                guard $0 != asrBaseUrl else { return }
+                                asrBaseUrl = $0
                                 asrTouched = true
                                 asrTestOk = nil
                                 asrTestMessage = ""
                                 asrError = ""
                             }
                         ),
-                        prompt: Text(hub.t(hasSavedAsrKey ? "voiceAsrApiKeySetPh" : "voiceAsrApiKeyPh"))
+                        prompt: Text(hub.t("voiceAsrBaseUrlPh"))
                     )
                     .monoInput()
-                    if hasSavedAsrKey {
-                        Button(hub.t("bgModelApiKeyClear")) {
-                            asrApiKey = ""
-                            asrClearApiKey = true
-                            asrTouched = true
-                            asrTestOk = nil
-                            asrTestMessage = ""
+                    .urlKeyboard()
+                }
+
+                HubFormField(label: hub.t("voiceAsrModel")) {
+                    TextField(
+                        hub.t("voiceAsrModel"),
+                        text: Binding(
+                            get: { asrModel },
+                            set: {
+                                guard $0 != asrModel else { return }
+                                asrModel = $0
+                                asrTouched = true
+                                asrTestOk = nil
+                                asrTestMessage = ""
+                                asrError = ""
+                            }
+                        ),
+                        prompt: Text(hub.t("voiceAsrModelPh"))
+                    )
+                    .monoInput()
+                }
+
+                HubFormField(label: hub.t("voiceAsrApiKey")) {
+                    HStack(spacing: 8) {
+                        SecureField(
+                            hub.t("voiceAsrApiKey"),
+                            text: Binding(
+                                get: { asrApiKey },
+                                set: {
+                                    guard $0 != asrApiKey else { return }
+                                    asrApiKey = $0
+                                    asrClearApiKey = false
+                                    asrTouched = true
+                                    asrTestOk = nil
+                                    asrTestMessage = ""
+                                    asrError = ""
+                                }
+                            ),
+                            prompt: Text(hub.t(hasSavedAsrKey ? "voiceAsrApiKeySetPh" : "voiceAsrApiKeyPh"))
+                        )
+                        .monoInput()
+                        if hasSavedAsrKey {
+                            Button(hub.t("bgModelApiKeyClear")) {
+                                asrApiKey = ""
+                                asrClearApiKey = true
+                                asrTouched = true
+                                asrTestOk = nil
+                                asrTestMessage = ""
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(platformControlSize)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(platformControlSize)
                     }
                 }
-            }
 
-            if savedAsr?.apiKeySynced == true && hasSavedAsrKey {
-                Text(hub.t("apiKeyVaultSyncedHint"))
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(p.sageInk)
-                    .fixedSize(horizontal: false, vertical: true)
+                if savedAsr?.apiKeySynced == true && hasSavedAsrKey {
+                    Text(hub.t("apiKeyVaultSyncedHint"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.sageInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             HStack(spacing: 10) {
@@ -745,9 +870,12 @@ extension SettingsModelsTab {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(platformControlSize)
-                .disabled(asrTesting || asrBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(asrTesting || (asrProvider != "local" && asrBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && ownerHostName.isEmpty))
 
                 Button(hub.t("voiceAsrClearBtn")) {
+                    asrProvider = "custom"
+                    asrLocalModel = "whisper-large-v3-turbo-q5"
+                    asrPreferredHost = ""
                     asrBaseUrl = ""
                     asrModel = ""
                     asrApiKey = ""
@@ -786,14 +914,25 @@ extension SettingsModelsTab {
         }
     }
 
-    private func buildVoiceASRPayload(baseUrl: String, model: String, apiKey: String, clearApiKey: Bool) -> [String: Any] {
+    private func buildVoiceASRPayload(
+        provider: String,
+        localModel: String,
+        preferredHost: String,
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        clearApiKey: Bool
+    ) -> [String: Any] {
         var body: [String: Any] = [
-            "baseUrl": baseUrl.trimmingCharacters(in: .whitespacesAndNewlines),
-            "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
+            "provider": provider,
+            "localModel": provider == "local" ? (localModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "whisper-large-v3-turbo-q5" : localModel.trimmingCharacters(in: .whitespacesAndNewlines)) : "",
+            "preferredHost": provider == "local" ? preferredHost.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            "baseUrl": provider == "local" ? "" : baseUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+            "model": provider == "local" ? "" : model.trimmingCharacters(in: .whitespacesAndNewlines),
         ]
         if clearApiKey {
             body["clearApiKey"] = true
-        } else {
+        } else if provider != "local" {
             let k = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             if !k.isEmpty { body["apiKey"] = k }
         }
@@ -801,12 +940,20 @@ extension SettingsModelsTab {
     }
 
     func saveVoiceASR() async -> Bool {
-        let payload = buildVoiceASRPayload(baseUrl: asrBaseUrl, model: asrModel, apiKey: asrApiKey, clearApiKey: asrClearApiKey)
+        let payload = buildVoiceASRPayload(
+            provider: asrProvider,
+            localModel: asrLocalModel,
+            preferredHost: asrPreferredHost,
+            baseUrl: asrBaseUrl,
+            model: asrModel,
+            apiKey: asrApiKey,
+            clearApiKey: asrClearApiKey
+        )
         return await saveVoiceASRPayload(payload)
     }
 
     private func clearVoiceASROnHub() async -> Bool {
-        let payload = buildVoiceASRPayload(baseUrl: "", model: "", apiKey: "", clearApiKey: true)
+        let payload = buildVoiceASRPayload(provider: "custom", localModel: "", preferredHost: "", baseUrl: "", model: "", apiKey: "", clearApiKey: true)
         return await saveVoiceASRPayload(payload)
     }
 
@@ -837,7 +984,15 @@ extension SettingsModelsTab {
         asrTestOk = nil
         asrTestMessage = ""
         asrError = ""
-        let payload = buildVoiceASRPayload(baseUrl: asrBaseUrl, model: asrModel, apiKey: asrApiKey, clearApiKey: asrClearApiKey)
+        let payload = buildVoiceASRPayload(
+            provider: asrProvider,
+            localModel: asrLocalModel,
+            preferredHost: asrPreferredHost,
+            baseUrl: asrBaseUrl,
+            model: asrModel,
+            apiKey: asrApiKey,
+            clearApiKey: asrClearApiKey
+        )
         Task {
             do {
                 let res = try await hub.testVoiceASR(payload)

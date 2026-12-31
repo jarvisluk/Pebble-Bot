@@ -213,6 +213,28 @@ export const DeviceManagementTab: React.FC<DeviceManagementTabProps> = ({
   const selectedIsSelf = Boolean(selectedHost?.isSelf || (selectedTarget !== 'overview' && selectedTarget === selfHostId));
   const selectedOffline = Boolean(selectedHost && !selectedHost.online && !selectedIsSelf);
   const selectedHostName = selectedHost?.name || (selectedTarget !== 'overview' ? selectedTarget : '');
+  const selectedPeerFull = useMemo(
+    () => (selectedTarget === 'overview' ? null : meshPeers.find((p) => p.id === selectedTarget) || null),
+    [selectedTarget, meshPeers],
+  );
+  const selectedComputeSummary = useMemo(() => {
+    if (!selectedPeerFull) return '';
+    const parts: string[] = [];
+    if (selectedPeerFull.hasDiscreteGpu) {
+      parts.push(selectedPeerFull.gpuName || t('modelHostDiscreteGpu'));
+    }
+    if (selectedPeerFull.memoryGb && selectedPeerFull.memoryGb > 0) {
+      parts.push(`${selectedPeerFull.memoryGb} GB RAM`);
+    }
+    parts.push(selectedPeerFull.onBattery ? t('modelHostPowerBattery') : t('modelHostPowerAC'));
+    return parts.join(' · ');
+  }, [selectedPeerFull, t]);
+  const selectedIsRecommendedPrimary = Boolean(
+    selectedPeerFull?.recommendedModelHost ||
+      (clusterStatus?.recommendedModelHostId &&
+        selectedTarget !== 'overview' &&
+        clusterStatus.recommendedModelHostId.toLowerCase() === selectedTarget.toLowerCase()),
+  );
 
   const loadSelectedHostSettings = useCallback(async (hostId: string) => {
     setNodeErr('');
@@ -405,8 +427,12 @@ export const DeviceManagementTab: React.FC<DeviceManagementTabProps> = ({
                 {selectedOffline
                   ? t('devicesOfflineReadOnlyHint', { name: selectedHostName })
                   : t('devicesRemoteManagedHint', { name: selectedHostName })}
+                {selectedComputeSummary ? ` · ${selectedComputeSummary}` : ''}
               </span>
-              {selectedIsSelf && <span className="mp ok">{t('devicesCurrentConnectedBadge')}</span>}
+              <div className="row-inline-sm">
+                {selectedIsRecommendedPrimary && <span className="mp ok">{t('modelHostRecommendedBadge')}</span>}
+                {selectedIsSelf && <span className="mp ok">{t('devicesCurrentConnectedBadge')}</span>}
+              </div>
             </div>
           </div>
 
@@ -629,6 +655,7 @@ export const DeviceManagementTab: React.FC<DeviceManagementTabProps> = ({
               readOnly={selectedOffline}
               showDeveloperSettings={showDeveloperSettings}
               peerCount={hostOptions.length}
+              settings={settings}
               hostSettings={hostSettings}
               serverInfo={serverInfo}
               selfUpdateStatus={updateStatus}

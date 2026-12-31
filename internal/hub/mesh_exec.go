@@ -253,21 +253,19 @@ func (h *Hub) snapshotMeshOnlyPeerCapabilities(seen map[string]bool, requestedHa
 		return nil
 	}
 	mn := h.MeshNode()
-	if mn == nil {
-		return nil
-	}
-	h.meshMu.Lock()
-	peersCopy := make(map[string]mesh.PeerID, len(h.meshDevicePeers))
-	for id, pid := range h.meshDevicePeers {
-		peersCopy[id] = pid
-	}
-	h.meshMu.Unlock()
-	if len(peersCopy) == 0 {
-		return nil
-	}
-	connected := make(map[mesh.PeerID]bool)
-	for _, p := range mn.ConnectedPeers() {
-		connected[p] = true
+	var peersCopy map[string]mesh.PeerID
+	var connected map[mesh.PeerID]bool
+	if mn != nil {
+		h.meshMu.Lock()
+		peersCopy = make(map[string]mesh.PeerID, len(h.meshDevicePeers))
+		for id, pid := range h.meshDevicePeers {
+			peersCopy[id] = pid
+		}
+		h.meshMu.Unlock()
+		connected = make(map[mesh.PeerID]bool)
+		for _, p := range mn.ConnectedPeers() {
+			connected[p] = true
+		}
 	}
 	st := h.execPlaneState()
 	st.mu.Lock()
@@ -276,28 +274,46 @@ func (h *Hub) snapshotMeshOnlyPeerCapabilities(seen map[string]bool, requestedHa
 		capsCopy[k] = v
 	}
 	st.mu.Unlock()
-	out := make([]execplane.PeerCapability, 0, len(peersCopy))
-	for lowerID, pid := range peersCopy {
-		if seen[lowerID] || pid.IsZero() || pid == mn.PeerID() || h.isMeshPeerRevoked(pid) {
-			continue
-		}
-		online := connected[pid] || len(mn.PeerAddrs(pid)) > 0
-		_, _, mergedCaps, _ := h.lookupMeshPeerCapabilitySnapshot(lowerID, pid)
-		if explicitCap, ok := capsCopy[lowerID]; ok {
-			zzIf(strings.TrimSpace(explicitCap.PeerID) == "", func() { explicitCap.PeerID = lowerID })
-			explicitCap.IsLocal = false
-			zzIf(!explicitCap.Online && connected[pid], func() { explicitCap.Online = true })
-			if len(mergedCaps) > 0 {
-				explicitCap.Capabilities = mergedCaps
+	if len(peersCopy) == 0 && len(capsCopy) == 0 {
+		return nil
+	}
+	emitted := make(map[string]bool, len(peersCopy)+len(capsCopy))
+	out := make([]execplane.PeerCapability, 0, len(peersCopy)+len(capsCopy))
+	if mn != nil {
+		for lowerID, pid := range peersCopy {
+			if seen[lowerID] || pid.IsZero() || pid == mn.PeerID() || h.isMeshPeerRevoked(pid) {
+				continue
 			}
-			out = append(out, explicitCap)
+			emitted[lowerID] = true
+			online := connected[pid] || len(mn.PeerAddrs(pid)) > 0
+			_, _, mergedCaps, _ := h.lookupMeshPeerCapabilitySnapshot(lowerID, pid)
+			if explicitCap, ok := capsCopy[lowerID]; ok {
+				zzIf(strings.TrimSpace(explicitCap.PeerID) == "", func() { explicitCap.PeerID = lowerID })
+				explicitCap.IsLocal = false
+				zzIf(!explicitCap.Online && connected[pid], func() { explicitCap.Online = true })
+				if len(mergedCaps) > 0 {
+					explicitCap.Capabilities = mergedCaps
+				}
+				out = append(out, explicitCap)
+				continue
+			}
+			cap := execplane.PeerCapability{PeerID: lowerID, Name: lowerID, IsLocal: false, Online: online, PriorityTier: execplane.PriorityStandard, PriorityWeight: execplane.DefaultWeightStandard, HasAgent: true, HasShell: true, HasDesktop: true, Capabilities: mergedCaps}
+			if requestedHarness != "" {
+				cap.Harnesses = []execplane.HarnessCap{{Kind: requestedHarness, Installed: true, AuthStatus: "ready"}}
+			}
+			out = append(out, cap)
+		}
+	}
+	for lowerID, explicitCap := range capsCopy {
+		if seen[lowerID] || emitted[lowerID] {
 			continue
 		}
-		cap := execplane.PeerCapability{PeerID: lowerID, Name: lowerID, IsLocal: false, Online: online, PriorityTier: execplane.PriorityStandard, PriorityWeight: execplane.DefaultWeightStandard, HasAgent: true, HasShell: true, HasDesktop: true, Capabilities: mergedCaps}
-		if requestedHarness != "" {
-			cap.Harnesses = []execplane.HarnessCap{{Kind: requestedHarness, Installed: true, AuthStatus: "ready"}}
+		if strings.EqualFold(lowerID, strings.TrimSpace(h.HostID())) {
+			continue
 		}
-		out = append(out, cap)
+		zzIf(strings.TrimSpace(explicitCap.PeerID) == "", func() { explicitCap.PeerID = lowerID })
+		explicitCap.IsLocal = false
+		out = append(out, explicitCap)
 	}
 	return out
 }

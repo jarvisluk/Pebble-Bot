@@ -132,6 +132,23 @@ final class VoiceSettings {
         Self.parseVocabularyTerms(customVocabularyRaw)
     }
 
+    func applySyncedPrefs(_ prefs: VoicePrefsConfig) {
+        if let rawLang = prefs.language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           let parsed = VoiceLanguageOption(rawValue: rawLang),
+           language != parsed {
+            language = parsed
+        }
+        if let polish = prefs.polishEnabled, polishEnabled != polish {
+            polishEnabled = polish
+        }
+        if let vocab = prefs.customVocabulary {
+            let incomingTerms = Self.parseVocabularyTerms(vocab.joined(separator: ", "))
+            if customVocabularyTerms != incomingTerms {
+                customVocabularyRaw = incomingTerms.joined(separator: ", ")
+            }
+        }
+    }
+
     static func parseVocabularyTerms(_ raw: String) -> [String] {
         guard !raw.isEmpty else { return [] }
         var seen: Set<String> = []

@@ -28,6 +28,7 @@ struct SettingsMemoryTab: View {
     @State var cfgDreamMinMsgs = ""
     @State var cfgEmbedMode = "off"
     @State var cfgEmbedLocalModel = "embeddinggemma-300m"
+    @State var cfgEmbedPreferredHost = ""
     @State var cfgEmbedBaseUrl = ""
     @State var cfgEmbedApiKey = ""
     @State var cfgEmbedApiKeyTouched = false
