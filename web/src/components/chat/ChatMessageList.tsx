@@ -20,6 +20,7 @@ import type {
   TakeoverRequest,
 } from '../../types';
 import { ensureI18nNamespaces, translate } from '../../lib/i18n';
+import { bubbleExpandStore, useExpandedLongBubbles } from '../../lib/bubbleExpandStore';
 import type { LiveTurnState } from '../../lib/liveTurn';
 import { useLiveTurn, useLiveTurnMeta, type LiveTurnMeta } from '../../lib/liveTurnStore';
 import { prefersReducedMotion } from '../../lib/reducedMotion';
@@ -323,7 +324,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
   const [expandedReplies, setExpandedReplies] = useState<Record<string, boolean>>({});
   const [expandedCollabs, setExpandedCollabs] = useState<Record<string, boolean>>({});
-  const [expandedLongBubbles, setExpandedLongBubbles] = useState<Record<string, boolean>>({});
+  const expandedLongBubbles = useExpandedLongBubbles();
   const [ctxMenu, setCtxMenu] = useState<MessageContextMenuState | null>(null);
   const [pinnedIndex, setPinnedIndex] = useState<number | null>(null);
   const [measureRev, setMeasureRev] = useState(0);
@@ -390,9 +391,26 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   }, []);
   const handleToggleLongBubble = useCallback((id: string) => {
     heightCacheRef.current.delete(id);
-    setExpandedLongBubbles((prev) => ({ ...prev, [id]: !prev[id] }));
+    bubbleExpandStore.toggle(id);
     setMeasureRev((v) => v + 1);
   }, []);
+
+  const prevExpandedLongBubblesRef = useRef(expandedLongBubbles);
+  if (prevExpandedLongBubblesRef.current !== expandedLongBubbles) {
+    const prev = prevExpandedLongBubblesRef.current;
+    const cache = heightCacheRef.current;
+    for (const k in expandedLongBubbles) {
+      if (Boolean(prev[k]) !== Boolean(expandedLongBubbles[k])) {
+        cache.delete(k);
+      }
+    }
+    for (const k in prev) {
+      if (Boolean(prev[k]) !== Boolean(expandedLongBubbles[k])) {
+        cache.delete(k);
+      }
+    }
+    prevExpandedLongBubblesRef.current = expandedLongBubbles;
+  }
 
   useEffect(() => {
     heightCacheRef.current.clear();

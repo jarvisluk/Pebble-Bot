@@ -8,6 +8,8 @@ import {
   BUBBLE_COLLAPSE_NEWLINE_THRESHOLD,
   bubbleExpandKey,
   getSelectionTextInContainer,
+  liveProseExpandKey,
+  liveProseTurnKey,
   shouldCollapseBubbleText,
   shouldCollapseMessage,
   shouldToggleBubbleOnBodyClick,
@@ -66,7 +68,7 @@ test('shouldCollapseBubbleText collapses long routine reports', () => {
   assert.equal(shouldCollapseBubbleText(report), true);
 });
 
-test('shouldCollapseMessage collapses settled assistant and user messages only', () => {
+test('shouldCollapseMessage collapses settled and live assistant/user messages with shared threshold', () => {
   const longText = 'a'.repeat(451);
   const twelveNewlines = Array.from({ length: 13 }, (_, i) => `L${i + 1}`).join('\n');
   assert.equal(shouldCollapseMessage('assistant', longText), true);
@@ -74,11 +76,23 @@ test('shouldCollapseMessage collapses settled assistant and user messages only',
   assert.equal(shouldCollapseMessage('user', twelveNewlines), true);
   assert.equal(shouldCollapseMessage('user', 'short user prompt'), false);
   assert.equal(shouldCollapseMessage('assistant', 'short reply'), false);
-  assert.equal(shouldCollapseMessage('assistant', longText, true), false);
-  assert.equal(shouldCollapseMessage('user', longText, true), false);
+  assert.equal(shouldCollapseMessage('assistant', longText, true), true);
+  assert.equal(shouldCollapseMessage('assistant', twelveNewlines, true), true);
+  assert.equal(shouldCollapseMessage('assistant', 'a'.repeat(450), true), false);
+  assert.equal(shouldCollapseMessage('user', longText, true), true);
   assert.equal(shouldCollapseMessage('system', longText), false);
+  assert.equal(shouldCollapseMessage('system', longText, true), false);
   assert.equal(shouldCollapseMessage('card', longText), false);
   assert.equal(shouldCollapseMessage('agent_reply', longText), false);
+});
+
+test('liveProseTurnKey and liveProseExpandKey build stable session keys for streaming prose', () => {
+  assert.equal(liveProseTurnKey('sess-1:3', 'bot-a'), 'sess-1:3');
+  assert.equal(liveProseTurnKey('  ', 'bot-a'), 'bot-a:live');
+  assert.equal(liveProseTurnKey('', ''), '');
+  assert.equal(liveProseExpandKey('sess-1:3', 'prose-2'), 'live:sess-1:3:prose-2');
+  assert.equal(liveProseExpandKey('', 'prose-2'), '');
+  assert.equal(liveProseExpandKey('sess-1:3', ''), '');
 });
 
 test('bubbleExpandKey preserves clientMsgId for user messages and uses id otherwise', () => {
@@ -311,6 +325,58 @@ test('MessageRow and CollabPanel wire container-scoped selection and body click 
   assert.ok(meBubbleRule.includes('--bubble-bg: var(--bot-bubble-bg)'), '.msg.me .bubble must set --bubble-bg to --bot-bubble-bg');
   assert.ok(meBubbleRule.includes('--bubble-fold-ink: var(--bot-bubble-fold-ink)'), '.msg.me .bubble must set --bubble-fold-ink');
   assert.ok(meBubbleRule.includes('--bubble-fold-underline: var(--bot-bubble-fold-underline)'), '.msg.me .bubble must set --bubble-fold-underline');
+});
+
+test('LiveTurnCard, ChatMessageList, and useHubEvents wire streaming fold and atomic carryover', () => {
+  const liveCardSrc = readFileSync(new URL('../components/chat/LiveTurnCard.tsx', import.meta.url), 'utf8');
+  const msgListSrc = readFileSync(new URL('../components/chat/ChatMessageList.tsx', import.meta.url), 'utf8');
+  const eventsSrc = readFileSync(new URL('../hooks/useHubEvents.ts', import.meta.url), 'utf8');
+
+  assert.ok(
+    liveCardSrc.includes("shouldCollapseMessage('assistant', effectiveText, isActive)"),
+    'LiveProseItem must evaluate collapsibility via shared shouldCollapseMessage threshold',
+  );
+  assert.ok(
+    liveCardSrc.includes('useBubbleExpanded(expandKey)'),
+    'LiveProseItem must read expansion state from session-level bubbleExpandStore',
+  );
+  assert.ok(
+    liveCardSrc.includes('bubbleExpandStore.toggle(expandKey)'),
+    'LiveProseItem must toggle expansion in session-level bubbleExpandStore',
+  );
+  assert.ok(
+    liveCardSrc.includes('if (!isActive || collapsed) {\n        shell.style.height = \'\';'),
+    'LiveProseItem must clear inline shell.style.height and stop ResizeObserver writes when collapsed',
+  );
+  assert.ok(
+    liveCardSrc.includes('className={`live-prose-shell${isActive && !collapsed ? \' is-active\' : \'\'}`}'),
+    'LiveProseItem must disable height transition class on .live-prose-shell when collapsed',
+  );
+  assert.ok(
+    liveCardSrc.includes('className={collapsible ? `bubble-fold${collapsed ? \' is-collapsed\' : \'\'}` : \'live-prose-wrap\'}'),
+    'LiveProseItem must reuse .bubble-fold.is-collapsed wrapper without remounting tailRef',
+  );
+  // .live-prose-foot must sit outside .bubble-fold so max-height: 240px never clips the streaming indicator dot.
+  const foldCloseIdx = liveCardSrc.indexOf('className="bubble-fold-toggle"');
+  const footIdx = liveCardSrc.indexOf('className="live-prose-foot"');
+  assert.ok(foldCloseIdx > 0 && footIdx > foldCloseIdx, '.live-prose-foot must render after .bubble-fold');
+
+  assert.ok(
+    msgListSrc.includes('useExpandedLongBubbles()'),
+    'ChatMessageList must subscribe to shared session-level expandedLongBubbles store',
+  );
+  assert.ok(
+    eventsSrc.includes('bubbleExpandStore.carryoverLiveTurn(m.botId, lt, m.id)'),
+    'useHubEvents message SSE path must carry over tail prose expansion to settled assistant.id',
+  );
+  assert.ok(
+    eventsSrc.includes('bubbleExpandStore.carryoverLiveTurn(botId, latest, durableAssistant?.id)'),
+    'useHubEvents delayed bot_status handoff onClear must carry over tail prose expansion',
+  );
+  assert.ok(
+    eventsSrc.includes('bubbleExpandStore.carryoverLiveTurn(st.id, activeLt, durableAssistant?.id)'),
+    'useHubEvents immediate bot_status clear path must carry over tail prose expansion',
+  );
 });
 
 test('user bubble fold toggle ink meets WCAG AA contrast across all bot OKLCH palettes in light and dark mode', () => {

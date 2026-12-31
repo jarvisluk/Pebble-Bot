@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react'; import type React from 'react'; import type { ActiveDesktopTarget, BotDetail, BotReadPayload, BotStatus, BotTask, BotTaskEvent, CacheProbeJob, ChatMessage, ComposerPrediction, DeferredWakeup, LocalEmbedStatus, LocalEmbedStatusEvent, NodeInfo, PendingApproval, PendingQuestion, PendingSecretRequest, PinnedArtifact, PinnedArtifactsPayload, Ripple, RipplePost, RoutineRun, ScreenState, SettingsData, StageOpenEvent, TakeoverRequest, UpdateStatus } from '../types'; import { APIError, checkAuthStatus, classifyConnectionErrorKey, withProtocolQuery } from '../lib/api'; import { chatOutboxStore } from '../lib/chatOutbox'; import type { BotPaginationState } from '../lib/chatPagination'; import { applyIncomingMessageToReadState, areBotReadStatesEqual, EMPTY_BOT_READ_STATE, isUnreadCountingRole, readStateFromBotStatus, readStateFromPayload, type BotReadCursorState } from '../lib/chatReadSync'; import { applyComposerPredictionEvent, clearStaleComposerPredictionOnMessage, reconcileBotComposerPrediction } from '../lib/composerPrediction'; import { liveTurnHasOutput } from '../lib/chatTimeline'; import { applyContextRotationToSession } from '../lib/contextStats'; import { diagLogger } from '../lib/diagnosticsLogger'; import { advanceEventSeqCursor, appendBoundedTaskChunk, appendBoundedTaskLiveEvent, hasDurableReplyForLiveTurn, mergeMessageUpdate, nextSseReconnectDelayMs, parseSseEventSeq, scheduleLiveTurnHandoff, upsertIncomingMessage } from '../lib/hubSync'; import { isAgentReplyShadowedByAssistant, messageTurnKey } from '../lib/messagePreview'; import { applyToolUseEvent, applyTurnChunkBatch, applyTurnPlanEvent, applyTurnSteeredEvent, clearLiveTurn, mergeLiveTurnFromStatus, type LiveTurnFromStatus, type ToolUsePayload, type TurnChunkPayload, type TurnPlanPayload, type TurnSteeredPayload } from '../lib/liveTurn'; import { liveTurnStore } from '../lib/liveTurnStore'; import { isTaskTerminal, upsertRippleList, upsertTaskList } from '../lib/tasks'; const AUTH_PROBE_COOLDOWN_MS = 3000;
+import { useCallback, useEffect, useRef } from 'react'; import type React from 'react'; import type { ActiveDesktopTarget, BotDetail, BotReadPayload, BotStatus, BotTask, BotTaskEvent, CacheProbeJob, ChatMessage, ComposerPrediction, DeferredWakeup, LocalEmbedStatus, LocalEmbedStatusEvent, NodeInfo, PendingApproval, PendingQuestion, PendingSecretRequest, PinnedArtifact, PinnedArtifactsPayload, Ripple, RipplePost, RoutineRun, ScreenState, SettingsData, StageOpenEvent, TakeoverRequest, UpdateStatus } from '../types'; import { APIError, checkAuthStatus, classifyConnectionErrorKey, withProtocolQuery } from '../lib/api'; import { chatOutboxStore } from '../lib/chatOutbox'; import type { BotPaginationState } from '../lib/chatPagination'; import { applyIncomingMessageToReadState, areBotReadStatesEqual, EMPTY_BOT_READ_STATE, isUnreadCountingRole, readStateFromBotStatus, readStateFromPayload, type BotReadCursorState } from '../lib/chatReadSync'; import { applyComposerPredictionEvent, clearStaleComposerPredictionOnMessage, reconcileBotComposerPrediction } from '../lib/composerPrediction'; import { liveTurnHasOutput } from '../lib/chatTimeline'; import { applyContextRotationToSession } from '../lib/contextStats'; import { diagLogger } from '../lib/diagnosticsLogger'; import { advanceEventSeqCursor, appendBoundedTaskChunk, appendBoundedTaskLiveEvent, findDurableAssistantForLiveTurn, hasDurableReplyForLiveTurn, mergeMessageUpdate, nextSseReconnectDelayMs, parseSseEventSeq, scheduleLiveTurnHandoff, upsertIncomingMessage } from '../lib/hubSync'; import { bubbleExpandStore } from '../lib/bubbleExpandStore'; import { isAgentReplyShadowedByAssistant, messageTurnKey } from '../lib/messagePreview'; import { applyToolUseEvent, applyTurnChunkBatch, applyTurnPlanEvent, applyTurnSteeredEvent, clearLiveTurn, mergeLiveTurnFromStatus, type LiveTurnFromStatus, type ToolUsePayload, type TurnChunkPayload, type TurnPlanPayload, type TurnSteeredPayload } from '../lib/liveTurn'; import { liveTurnStore } from '../lib/liveTurnStore'; import { isTaskTerminal, upsertRippleList, upsertTaskList } from '../lib/tasks'; const AUTH_PROBE_COOLDOWN_MS = 3000;
 const RESYNC_COOLDOWN_MS = 1500;
 const SYNC_MERGED_SETTINGS_COOLDOWN_MS = 1000;
 const CHUNK_LEADING_WINDOW_MS = 16;
@@ -167,7 +167,35 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         }
         return afterIdx >= 0 && msgIdx >= 0 && msgIdx < afterIdx;
       };
-      if (m.role === 'agent_reply') { const lt = liveTurnStore.getLiveTurn(m.botId); if (lt && !isBeforeLiveAnchor(m.id, lt.afterMessageId) && (!lt.turn || !m.turn || m.turn === lt.turn) && (!lt.sessionId || !m.sessionId || lt.sessionId === m.sessionId)) { cancelLiveTurnHandoff(m.botId); cur.setToolMap((tm) => { if (!(m.botId in tm)) return tm; const copy = { ...tm }; delete copy[m.botId]; return copy; }); liveTurnStore.update((prev) => clearLiveTurn(prev, m.botId)); } } else if (m.role === 'assistant') { const isTurnFinal = (m.durationMs ?? 0) > 0 || (m.costUsd ?? 0) > 0 || (m.contextTokens ?? 0) > 0 || Boolean(m.tools && m.tools.length > 0) || liveTurnHandoffCancelsRef.current.has(m.botId); if (isTurnFinal) { const lt = liveTurnStore.getLiveTurn(m.botId); if (lt && !isBeforeLiveAnchor(m.id, lt.afterMessageId) && (!lt.turn || !m.turn || m.turn === lt.turn) && (!lt.sessionId || !m.sessionId || lt.sessionId === m.sessionId)) { cancelLiveTurnHandoff(m.botId); cur.setToolMap((tm) => { if (!(m.botId in tm)) return tm; const copy = { ...tm }; delete copy[m.botId]; return copy; }); liveTurnStore.update((prev) => clearLiveTurn(prev, m.botId)); } } }
+      if (m.role === 'user' || m.role === 'context_rotation') {
+        bubbleExpandStore.clearPendingCarryover(m.botId);
+      }
+      if (m.role === 'agent_reply') {
+        const lt = liveTurnStore.getLiveTurn(m.botId);
+        if (lt && !isBeforeLiveAnchor(m.id, lt.afterMessageId) && (!lt.turn || !m.turn || m.turn === lt.turn) && (!lt.sessionId || !m.sessionId || lt.sessionId === m.sessionId)) {
+          const durableAssistant = findDurableAssistantForLiveTurn(cur.msgsMapRef?.current[m.botId], lt);
+          bubbleExpandStore.carryoverLiveTurn(m.botId, lt, durableAssistant?.id);
+          cancelLiveTurnHandoff(m.botId);
+          cur.setToolMap((tm) => { if (!(m.botId in tm)) return tm; const copy = { ...tm }; delete copy[m.botId]; return copy; });
+          liveTurnStore.update((prev) => clearLiveTurn(prev, m.botId));
+        }
+      } else if (m.role === 'assistant') {
+        const isTurnFinal = (m.durationMs ?? 0) > 0 || (m.costUsd ?? 0) > 0 || (m.contextTokens ?? 0) > 0 || Boolean(m.tools && m.tools.length > 0) || liveTurnHandoffCancelsRef.current.has(m.botId);
+        const lt = liveTurnStore.getLiveTurn(m.botId);
+        const matchesLiveTurn = Boolean(lt && !isBeforeLiveAnchor(m.id, lt.afterMessageId) && (!lt.turn || !m.turn || m.turn === lt.turn) && (!lt.sessionId || !m.sessionId || lt.sessionId === m.sessionId));
+        if (matchesLiveTurn && lt) {
+          if (isTurnFinal) {
+            bubbleExpandStore.carryoverLiveTurn(m.botId, lt, m.id);
+            cancelLiveTurnHandoff(m.botId);
+            cur.setToolMap((tm) => { if (!(m.botId in tm)) return tm; const copy = { ...tm }; delete copy[m.botId]; return copy; });
+            liveTurnStore.update((prev) => clearLiveTurn(prev, m.botId));
+          } else {
+            bubbleExpandStore.carryoverLiveTurn(m.botId, lt, m.id, { cleanupLiveKeys: false });
+          }
+        } else {
+          bubbleExpandStore.consumePendingCarryover(m.botId, m, { isBeforeAnchor: isBeforeLiveAnchor });
+        }
+      }
       if (m.role === 'context_rotation' && !alreadySeen && m.rotation) {
         const rot = m.rotation;
         cur.setBots((prev) => {
@@ -265,6 +293,8 @@ export function useHubEvents(opts: UseHubEventsOpts) {
                 onClear: () => {
                   const latest = liveTurnStore.getLiveTurn(botId);
                   if (latest && latest.turnId === heldTurnId) {
+                    const durableAssistant = findDurableAssistantForLiveTurn(optsRef.current.msgsMapRef?.current[botId], latest);
+                    bubbleExpandStore.carryoverLiveTurn(botId, latest, durableAssistant?.id);
                     liveTurnStore.update((prev) => clearLiveTurn(prev, botId));
                   }
                 },
@@ -279,10 +309,15 @@ export function useHubEvents(opts: UseHubEventsOpts) {
               liveTurnHandoffCancelsRef.current.set(botId, cancelHandoff);
             }
           } else {
+            const durableAssistant = findDurableAssistantForLiveTurn(msgsList, activeLt);
+            bubbleExpandStore.carryoverLiveTurn(st.id, activeLt, durableAssistant?.id);
             cancelLiveTurnHandoff(st.id);
             liveTurnStore.update((prev) => clearLiveTurn(prev, st.id));
           }
         } else {
+          if (activeLt) {
+            bubbleExpandStore.clearLiveTurn(st.id, activeLt.turnId);
+          }
           cancelLiveTurnHandoff(st.id);
           liveTurnStore.update((prev) => clearLiveTurn(prev, st.id));
         }

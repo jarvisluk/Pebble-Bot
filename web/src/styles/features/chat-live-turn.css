@@ -19,6 +19,7 @@
 .live-prose-shell { min-width: 0; }
 .live-prose-shell.is-active { overflow: hidden; transition: height var(--dur-view) var(--ease-out); will-change: height; }
 .live-prose-inner { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.live-prose-wrap, .live-prose-content { min-width: 0; width: 100%; }
 .live-prose-body { min-width: 0; }
 .live-prose-stable, .live-prose-tail { display: contents; }
 .live-prose-tok { display: inline-block; white-space: pre-wrap; animation: liveProseRise 170ms var(--ease-out) both; }

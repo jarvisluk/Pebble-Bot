@@ -206,4 +206,20 @@ test('estimateVirtualItemHeight distinguishes collapsed vs expanded agent_reply 
   });
   assert.ok(collapsedLongUser <= 280, `expected collapsed user estimate <= 280, got ${collapsedLongUser}`);
   assert.ok(expandedLongUser > collapsedLongUser + 200);
+
+  // Threshold alignment: textLength > 450 (e.g. 550 chars, which previously fell below 600) clamps to 276 when collapsed.
+  const collapsedMidAssistant = estimateVirtualItemHeight({
+    kind: 'msg',
+    role: 'assistant',
+    textLength: 550,
+    isBubbleExpanded: false,
+  });
+  const expandedMidAssistant = estimateVirtualItemHeight({
+    kind: 'msg',
+    role: 'assistant',
+    textLength: 550,
+    isBubbleExpanded: true,
+  });
+  assert.equal(collapsedMidAssistant, 276);
+  assert.ok(expandedMidAssistant > collapsedMidAssistant);
 });
