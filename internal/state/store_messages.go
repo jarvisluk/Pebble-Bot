@@ -665,6 +665,15 @@ func cloneInteractiveChatMessage(msg ChatMessage) ChatMessage {
 		if len(msg.Card.Options) > 0 {
 			cp.Options = append([]ChatCardOption(nil), msg.Card.Options...)
 		}
+		if len(msg.Card.Items) > 0 {
+			cp.Items = make([]ChatCardItem, len(msg.Card.Items))
+			copy(cp.Items, msg.Card.Items)
+			for i := range cp.Items {
+				if len(cp.Items[i].Actions) > 0 {
+					cp.Items[i].Actions = append([]ChatCardAction(nil), cp.Items[i].Actions...)
+				}
+			}
+		}
 		if len(msg.Card.Actions) > 0 {
 			cp.Actions = append([]ChatCardAction(nil), msg.Card.Actions...)
 		}
@@ -1376,6 +1385,15 @@ func cloneChatMessage(m ChatMessage) ChatMessage {
 	}
 	if m.Card != nil {
 		cp := *m.Card
+		if len(cp.Items) > 0 {
+			cp.Items = make([]ChatCardItem, len(m.Card.Items))
+			copy(cp.Items, m.Card.Items)
+			for i := range cp.Items {
+				if len(cp.Items[i].Actions) > 0 {
+					cp.Items[i].Actions = append([]ChatCardAction(nil), cp.Items[i].Actions...)
+				}
+			}
+		}
 		if len(cp.Actions) > 0 {
 			cp.Actions = append([]ChatCardAction(nil), cp.Actions...)
 		}

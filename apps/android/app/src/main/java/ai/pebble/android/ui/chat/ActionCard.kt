@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.ChatCard
 import ai.pebble.android.data.ChatCardAction
+import ai.pebble.android.data.ChatCardItem
 import ai.pebble.android.data.DesktopTarget
 import ai.pebble.android.data.HubException
 import ai.pebble.android.data.NodeInfo
@@ -111,6 +112,71 @@ internal fun resolveVaultCardErrorKey(errCode: String?): String? =
         "vault_system_managed_protected" -> "cardVaultErrSystemProtected"
         else -> null
     }
+
+internal fun resolveActionCardItems(card: ChatCard): List<ChatCardItem> {
+    val explicit = card.items.orEmpty()
+    if (explicit.isNotEmpty()) return explicit
+    if (card.code == "dream_global_rule" && card.status != "confirmed" && card.status != "dismissed") {
+        val opts = card.options.orEmpty()
+        if (opts.isNotEmpty()) {
+            return opts.map { opt ->
+                val projectId = opt.badge?.trim().orEmpty()
+                val acts = buildList {
+                    if (projectId.isNotEmpty()) {
+                        add(
+                            ChatCardAction(
+                                id = "demote",
+                                label = "Keep in project only",
+                                style = "secondary",
+                                kind = "memory_demote_to_project",
+                            ),
+                        )
+                    }
+                    add(
+                        ChatCardAction(
+                            id = "revert",
+                            label = "Revert",
+                            style = "danger",
+                            kind = "memory_revert_global",
+                        ),
+                    )
+                }
+                ChatCardItem(
+                    id = opt.id,
+                    title = opt.label,
+                    description = opt.description,
+                    badge = projectId.ifEmpty { null },
+                    actions = acts,
+                    status = "pending",
+                )
+            }
+        }
+    }
+    return emptyList()
+}
+
+internal fun isCardItemResolved(item: ChatCardItem): Boolean =
+    item.status == "confirmed" || item.status == "dismissed"
+
+internal fun resolveCardItemStatusKey(item: ChatCardItem): String? {
+    val kind = item.resolvedActionKind?.trim().orEmpty()
+    val actionId = item.resolvedActionId?.trim().orEmpty()
+    return when {
+        kind == "memory_revert_global" || actionId == "revert" -> "cardDreamGlobalRuleStatusReverted"
+        kind == "memory_demote_to_project" || actionId == "demote" -> "cardDreamGlobalRuleStatusDemoted"
+        else -> null
+    }
+}
+
+internal fun hasDreamDemoteAction(card: ChatCard, items: List<ChatCardItem>): Boolean {
+    if (items.isNotEmpty()) {
+        return items.any { item ->
+            item.actions.orEmpty().any { it.kind == "memory_demote_to_project" } ||
+                !item.badge.isNullOrBlank()
+        }
+    }
+    return card.actions.orEmpty().any { it.kind == "memory_demote_to_project" }
+}
 
 internal fun resolveTakeoverProgressTerminalKey(status: String, resolvedActionId: String?): String? {
     val action = resolvedActionId?.trim()?.lowercase().orEmpty()
@@ -282,10 +348,12 @@ fun ActionCardView(
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val options = card.options.orEmpty()
+    val items = resolveActionCardItems(card)
+    val hasItems = items.isNotEmpty()
+    val options = if (hasItems) emptyList() else card.options.orEmpty()
     val fields = card.fields.orEmpty()
     val settingsItems = card.settings.orEmpty()
-    val actions = card.actions.orEmpty()
+    val actions = if (hasItems) emptyList() else card.actions.orEmpty()
     val isSettingsCard = card.kind == "settings" || settingsItems.isNotEmpty()
     val isTakeoverProgress = card.code == "takeover_progress"
     val isVaultSaveProposal = isVaultSaveCardCode(card.code)
@@ -294,7 +362,9 @@ fun ActionCardView(
     var selectedOpt by remember(card.id, card.selectedOption, card.status) { mutableStateOf(initialOption) }
     var draftValues by remember(card.id, card.status) { mutableStateOf(buildInitialCardSettingValues(settingsItems)) }
     var submittingActionId by remember(card.id) { mutableStateOf<String?>(null) }
+    var submittingItemKey by remember(card.id) { mutableStateOf<String?>(null) }
     var localError by remember(card.id, card.errorText, card.status) { mutableStateOf("") }
+    var itemErrors by remember(card.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
     val botIdx = store.botIndexOf(botId).coerceAtLeast(0)
     val botObj = store.botById(botId)
     val pal = p.bot(botId, botIdx, botObj?.color)
@@ -305,8 +375,8 @@ fun ActionCardView(
         null
     }
     val vaultSaveTerminal = resolveVaultSaveTerminalKey(card.code, card.status, card.resolvedActionId)
-    val isTerminal = card.status == "confirmed" || card.status == "dismissed" || takeoverTerminalKey != null
-    val effectiveError = localError.ifEmpty { if (card.status == "failed") card.errorText.orEmpty() else "" }
+    val isTerminal = !hasItems && (card.status == "confirmed" || card.status == "dismissed" || takeoverTerminalKey != null)
+    val effectiveError = localError.ifEmpty { if (!hasItems && card.status == "failed") card.errorText.orEmpty() else "" }
     val isWarnCard = isTakeoverProgress || isVaultSaveOverwrite || card.code == "task_stalled" || card.code == "task_recovery_confirm" || card.code == "task_recovery_offline"
     val openDesktopAction = if (isTakeoverProgress) actions.firstOrNull { it.kind == "takeover_open_desktop" } else null
     val takeoverPayload = openDesktopAction?.payload
@@ -356,7 +426,9 @@ fun ActionCardView(
         "task_stalled" -> store.t("cardTaskStalledDesc")
         "task_recovery_confirm" -> store.t("cardTaskRecoveryConfirmDesc")
         "task_recovery_offline" -> store.t("cardTaskRecoveryOfflineDesc")
-        "dream_global_rule" -> store.t("cardDreamGlobalRuleDesc")
+        "dream_global_rule" -> store.t(
+            if (hasDreamDemoteAction(card, items)) "cardDreamGlobalRuleDesc" else "cardDreamGlobalRuleDescRevertOnly",
+        )
         else -> card.description
     }
     val explicitBadge = when (card.code) {
@@ -727,6 +799,146 @@ fun ActionCardView(
                         if (localError.isNotEmpty()) localError = ""
                     },
                 )
+            }
+            if (hasItems) {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items.forEach { item ->
+                        val resolved = isCardItemResolved(item)
+                        val itemActs = item.actions.orEmpty()
+                        val itemErr = itemErrors[item.id]
+                            ?: if (item.status == "failed") item.errorText.orEmpty() else ""
+                        val itemStatusLabel = if (resolved) {
+                            resolveCardItemStatusKey(item)?.let { store.t(it) }
+                                ?: item.resolvedLabel?.takeIf { it.isNotBlank() }
+                                ?: store.t(if (item.status == "dismissed") "cardStatusDismissed" else "cardStatusConfirmed")
+                        } else {
+                            ""
+                        }
+                        Surface(
+                            color = if (resolved) p.s1.copy(alpha = 0.62f) else p.s1,
+                            shape = OptionShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    FlowRow(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = item.title,
+                                            color = if (resolved) p.mute else p.text,
+                                            fontSize = PebbleFont.secondary,
+                                            fontWeight = if (resolved) FontWeight.Medium else FontWeight.SemiBold,
+                                            lineHeight = PebbleFont.secondary * 1.4f,
+                                        )
+                                        item.badge?.trim()?.takeIf { it.isNotEmpty() }?.let { badge ->
+                                            Surface(color = p.s2, shape = CircleShape) {
+                                                Text(
+                                                    text = badge,
+                                                    color = if (resolved) p.mute else p.text2,
+                                                    fontSize = PebbleFont.caption,
+                                                    fontWeight = FontWeight.Medium,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (resolved) {
+                                        Surface(color = p.s2, shape = CircleShape) {
+                                            Text(
+                                                text = itemStatusLabel,
+                                                color = p.text2,
+                                                fontSize = PebbleFont.caption,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                item.description?.trim()?.takeIf { it.isNotEmpty() }?.let { desc ->
+                                    Text(
+                                        text = desc,
+                                        color = if (resolved) p.mute else p.text2,
+                                        fontSize = PebbleFont.caption,
+                                        lineHeight = PebbleFont.caption * 1.45f,
+                                    )
+                                }
+                                if (itemErr.isNotEmpty()) {
+                                    Surface(color = p.pink, shape = OptionShape, modifier = Modifier.fillMaxWidth()) {
+                                        Text(
+                                            text = store.t("cardFailedPrefix") + itemErr,
+                                            color = p.pinkInk,
+                                            fontSize = PebbleFont.caption,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                                if (!resolved && itemActs.isNotEmpty()) {
+                                    val itemBusy = submittingItemKey != null
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        itemActs.forEach { act ->
+                                            val itemKey = "${item.id}::${act.id}"
+                                            val thisBusy = submittingItemKey == itemKey
+                                            val actLabel = when (act.kind) {
+                                                "memory_revert_global" -> store.t("cardActionRevertGlobalRule")
+                                                "memory_demote_to_project" -> store.t("cardActionDemoteToProject")
+                                                else -> act.label
+                                            }
+                                            val btnLabel = if (thisBusy) store.t("cardSubmitting") else actLabel
+                                            TextButton(
+                                                onClick = {
+                                                    if (itemBusy) return@TextButton
+                                                    itemErrors = itemErrors - item.id
+                                                    submittingItemKey = itemKey
+                                                    if (act.kind != "dismiss") {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                    scope.launch {
+                                                        try {
+                                                            store.respondCard(card.id, act.id, itemId = item.id)
+                                                        } catch (t: Throwable) {
+                                                            val codeKey = (t as? HubException)?.let { resolveVaultCardErrorKey(it.code) }
+                                                            val msg = codeKey?.let { store.t(it) } ?: errText(t, store.t("cardStatusFailed"))
+                                                            itemErrors = itemErrors + (item.id to msg)
+                                                        } finally {
+                                                            submittingItemKey = null
+                                                        }
+                                                    }
+                                                },
+                                                enabled = !itemBusy,
+                                                colors = ButtonDefaults.textButtonColors(
+                                                    contentColor = if (act.style == "danger") p.danger else p.text2,
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                            ) {
+                                                Text(
+                                                    text = btnLabel,
+                                                    fontSize = PebbleFont.caption,
+                                                    fontWeight = FontWeight.Medium,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if (options.isNotEmpty()) {
                 Column(modifier = Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {

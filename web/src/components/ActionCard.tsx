@@ -1,13 +1,16 @@
 import '../styles/features/cards.css';
 import React, { useEffect, useState } from 'react';
-import type { ChatCard, ChatCardAction, HarnessInfo, ResolvedLang, SettingsData } from '../types';
+import type { ChatCard, ChatCardAction, ChatCardItem, HarnessInfo, ResolvedLang, SettingsData } from '../types';
 import { translate } from '../lib/i18n';
 import { APIError } from '../lib/api';
 import {
   formatVaultAutoReuseText,
+  isCardItemResolved,
   isVaultAutoReusedReceipt,
+  resolveActionCardItems,
   resolveCardActionLabel,
   resolveCardEyebrow,
+  resolveCardItemStatusLabel,
   resolveSystemCardCopy,
   resolveSystemFieldLabel,
   resolveSystemFieldValue,
@@ -29,7 +32,7 @@ interface ActionCardProps {
   modelNames?: Record<string, Record<string, string>>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
   onOpenDesktopTarget?: (target: string, botId?: string) => void;
-  onRespond?: (cardId: string, actionId: string, selectedOption?: string, values?: Record<string, unknown>) => Promise<void>;
+  onRespond?: (cardId: string, actionId: string, selectedOption?: string, values?: Record<string, unknown>, itemId?: string) => Promise<void>;
 }
 
 function statusLabelKey(status: string, isSettings: boolean): string {
@@ -64,34 +67,61 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
   onRespond,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
-  const options = card.options || [];
+  const items = resolveActionCardItems(card);
+  const hasItems = items.length > 0;
+  const options = hasItems ? [] : (card.options || []);
   const fields = card.fields || [];
   const settingsItems = card.settings || [];
-  const actions = card.actions || [];
+  const actions = hasItems ? [] : (card.actions || []);
   const initialOpt = card.selectedOption || options[0]?.id || '';
   const isSettingsCard = card.kind === 'settings' || settingsItems.length > 0;
   const [selectedOpt, setSelectedOpt] = useState<string>(initialOpt);
   const [draftValues, setDraftValues] = useState<Record<string, unknown>>(() => buildInitialSettingValues(settingsItems));
   const [submittingActionId, setSubmittingActionId] = useState<string | null>(null);
+  const [submittingItemKey, setSubmittingItemKey] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string>('');
+  const [itemErrors, setItemErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setSelectedOpt(card.selectedOption || (card.options?.[0]?.id ?? ''));
     setDraftValues(buildInitialSettingValues(card.settings || []));
     setLocalError('');
+    setItemErrors({});
   }, [card.id, card.selectedOption, card.status, card.errorText]);
 
   const takeoverTerminal = resolveTakeoverTerminalState(card);
   const vaultSaveTerminal = resolveVaultSaveTerminalState(card);
-  const isTerminal = card.status === 'confirmed' || card.status === 'dismissed' || takeoverTerminal !== null;
+  const isTerminal = !hasItems && (card.status === 'confirmed' || card.status === 'dismissed' || takeoverTerminal !== null);
   const busy = submittingActionId !== null;
-  const effectiveError = localError || (card.status === 'failed' ? card.errorText || '' : '');
+  const effectiveError = localError || (!hasItems && card.status === 'failed' ? card.errorText || '' : '');
   const sysCopy = resolveSystemCardCopy(card, t);
   const explicitBadge = sysCopy.badge;
   const displayTitle = sysCopy.title;
   const displayDesc = sysCopy.description;
   const taskOrigin = card.taskAlias?.trim() ? `@${card.taskAlias.trim()}` : (card.taskTitle?.trim() || '');
   const eyebrow = resolveCardEyebrow(card, explicitBadge);
+
+  const handleItemAction = async (item: ChatCardItem, act: ChatCardAction) => {
+    if (isCardItemResolved(item) || !onRespond) return;
+    const itemKey = `${item.id}::${act.id}`;
+    if (submittingItemKey !== null) return;
+    setItemErrors((prev) => {
+      if (!prev[item.id]) return prev;
+      const next = { ...prev };
+      delete next[item.id];
+      return next;
+    });
+    setSubmittingItemKey(itemKey);
+    try {
+      await onRespond(card.id, act.id, undefined, undefined, item.id);
+    } catch (e) {
+      const code = e instanceof APIError ? e.code : undefined;
+      const fallback = e instanceof Error ? e.message : String(e);
+      setItemErrors((prev) => ({ ...prev, [item.id]: resolveVaultCardErrorText(code, fallback, t) }));
+    } finally {
+      setSubmittingItemKey(null);
+    }
+  };
 
   const handleAction = async (act: ChatCardAction) => {
     if (isTerminal) return;
@@ -286,6 +316,62 @@ const ActionCardInner: React.FC<ActionCardProps> = ({
             if (localError) setLocalError('');
           }}
         />
+      ) : null}
+
+      {hasItems ? (
+        <div className="ac-items" role="list" aria-label={displayTitle}>
+          {items.map((item) => {
+            const resolved = isCardItemResolved(item);
+            const itemActs = item.actions || [];
+            const itemErr = itemErrors[item.id] || (item.status === 'failed' ? item.errorText || '' : '');
+            const statusText = resolved ? resolveCardItemStatusLabel(item, t) : '';
+            const isItemBusy = submittingItemKey !== null && submittingItemKey.startsWith(`${item.id}::`);
+            return (
+              <div
+                key={item.id}
+                role="listitem"
+                className={`ac-item${resolved ? ' is-resolved' : ''}`}
+                data-item-status={item.status || 'pending'}
+              >
+                <div className="ac-item-top">
+                  <div className="ac-item-hd">
+                    <span className="ac-item-title">{item.title}</span>
+                    {item.badge ? <span className="ac-item-badge">{item.badge}</span> : null}
+                  </div>
+                  {resolved ? (
+                    <span className="ac-item-status">{statusText}</span>
+                  ) : null}
+                </div>
+                {item.description ? <p className="ac-item-desc">{item.description}</p> : null}
+                {itemErr ? (
+                  <div className="ac-item-err" role="alert">
+                    {`${t('cardFailedPrefix')}${itemErr}`}
+                  </div>
+                ) : null}
+                {!resolved && itemActs.length > 0 ? (
+                  <div className="ac-item-acts">
+                    {itemActs.map((act) => {
+                      const thisBusy = submittingItemKey === `${item.id}::${act.id}`;
+                      const btnKindCls = act.style === 'danger' ? 'ac-item-btn-danger' : 'ac-item-btn-ghost';
+                      return (
+                        <button
+                          key={act.id}
+                          type="button"
+                          disabled={submittingItemKey !== null || !onRespond}
+                          aria-busy={isItemBusy || undefined}
+                          className={`btn ac-item-btn ${btnKindCls}`}
+                          onClick={() => void handleItemAction(item, act)}
+                        >
+                          {thisBusy ? t('cardSubmitting') : resolveCardActionLabel(act, t)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
       ) : null}
 
       {options.length > 0 ? (

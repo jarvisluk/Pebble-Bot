@@ -431,13 +431,16 @@ const importMessageUpsertSQL = `
 				  AND json_valid(excluded.card_json)
 				  AND (
 				    NOT json_valid(messages.card_json)
-				    OR (COALESCE(json_extract(messages.card_json, '$.status'), '') IN ('', 'pending')
-				        AND COALESCE(json_extract(messages.card_json, '$.resolvedAt'), '') = '')
-				  )
-				  AND (
-				    COALESCE(json_extract(excluded.card_json, '$.status'), '') NOT IN ('', 'pending')
-				    OR COALESCE(json_extract(excluded.card_json, '$.resolvedAt'), '') != ''
-				    OR COALESCE(json_extract(excluded.card_json, '$.errorText'), '') != ''
+				    OR COALESCE(json_extract(excluded.card_json, '$.revision'), 0) > COALESCE(json_extract(messages.card_json, '$.revision'), 0)
+				    OR (
+				      COALESCE(json_extract(messages.card_json, '$.status'), '') IN ('', 'pending')
+				      AND COALESCE(json_extract(messages.card_json, '$.resolvedAt'), '') = ''
+				      AND (
+				        COALESCE(json_extract(excluded.card_json, '$.status'), '') NOT IN ('', 'pending')
+				        OR COALESCE(json_extract(excluded.card_json, '$.resolvedAt'), '') != ''
+				        OR COALESCE(json_extract(excluded.card_json, '$.errorText'), '') != ''
+				      )
+				    )
 				  )
 				  THEN excluded.card_json
 				ELSE messages.card_json
@@ -495,13 +498,16 @@ const importMessageUpsertSQL = `
 			  AND json_valid(excluded.card_json)
 			  AND (
 			    NOT json_valid(messages.card_json)
-			    OR (COALESCE(json_extract(messages.card_json, '$.status'), '') IN ('', 'pending')
-			        AND COALESCE(json_extract(messages.card_json, '$.resolvedAt'), '') = '')
-			  )
-			  AND (
-			    COALESCE(json_extract(excluded.card_json, '$.status'), '') NOT IN ('', 'pending')
-			    OR COALESCE(json_extract(excluded.card_json, '$.resolvedAt'), '') != ''
-			    OR COALESCE(json_extract(excluded.card_json, '$.errorText'), '') != ''
+			    OR COALESCE(json_extract(excluded.card_json, '$.revision'), 0) > COALESCE(json_extract(messages.card_json, '$.revision'), 0)
+			    OR (
+			      COALESCE(json_extract(messages.card_json, '$.status'), '') IN ('', 'pending')
+			      AND COALESCE(json_extract(messages.card_json, '$.resolvedAt'), '') = ''
+			      AND (
+			        COALESCE(json_extract(excluded.card_json, '$.status'), '') NOT IN ('', 'pending')
+			        OR COALESCE(json_extract(excluded.card_json, '$.resolvedAt'), '') != ''
+			        OR COALESCE(json_extract(excluded.card_json, '$.errorText'), '') != ''
+			      )
+			    )
 			  )) OR
 			(messages.next_steps_json = '' AND excluded.next_steps_json != '') OR
 			(messages.next_steps_json != '' AND excluded.next_steps_json != ''
@@ -557,6 +563,7 @@ func (s *Store) ImportMessagesDetailed(rows []SyncMessageRow) (ImportMessagesRes
 		return out, err
 	}
 	for _, bid := range out.TouchedBots {
+		s.clearInteractiveMsgCache(bid)
 		s.bumpBotMessageVersion(bid)
 	}
 	return out, nil
@@ -1274,6 +1281,7 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 		s.activeSessionCache.bump()
 	}
 	for _, bid := range out.Messages.TouchedBots {
+		s.clearInteractiveMsgCache(bid)
 		s.bumpBotMessageVersion(bid)
 	}
 	for _, bid := range out.BotReadStatesChangedBots {

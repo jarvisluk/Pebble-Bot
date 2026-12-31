@@ -465,6 +465,7 @@ type Hub struct {
 	onVaultChanged                                               func()
 	cardsMu                                                      sync.Mutex
 	resolvingCards                                               map[string]bool
+	cardItemLocks                                                map[string]*sync.Mutex
 	cardHooksMu                                                  sync.RWMutex
 	updateConfigHook                                             func(update.ConfigPatch) error
 	remoteNodePriorityHook                                       func(nodeID string, tier *string, weight *int) error

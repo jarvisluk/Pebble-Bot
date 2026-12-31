@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -28,6 +29,11 @@ const (
 	maxCardOptionLabelLen    = 120
 	maxCardOptionDescLen     = 500
 	maxCardOptionBadgeLen    = 64
+	maxCardItems             = 16
+	maxCardItemIDLen         = 64
+	maxCardItemTitleLen      = 120
+	maxCardItemDescLen       = 500
+	maxCardItemBadgeLen      = 64
 	maxCardActions           = 8
 	maxCardActionIDLen       = 64
 	maxCardActionLabelLen    = 80
@@ -486,6 +492,7 @@ type ChatCardCreateRequest struct {
 	Fields         []state.ChatCardField   `json:"fields,omitempty"`
 	Settings       []state.ChatCardSetting `json:"settings,omitempty"`
 	Options        []state.ChatCardOption  `json:"options,omitempty"`
+	Items          []state.ChatCardItem    `json:"items,omitempty"`
 	SelectedOption string                  `json:"selectedOption,omitempty"`
 	Actions        []state.ChatCardAction  `json:"actions,omitempty"`
 	WakeOnResolve  *bool                   `json:"wakeOnResolve,omitempty"`
@@ -494,6 +501,7 @@ type ChatCardCreateRequest struct {
 }
 type ChatCardRespondRequest struct {
 	ActionID       string         `json:"actionId"`
+	ItemID         string         `json:"itemId,omitempty"`
 	SelectedOption string         `json:"selectedOption,omitempty"`
 	Values         map[string]any `json:"values,omitempty"`
 }
@@ -798,6 +806,9 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 	if len(req.Options) > maxCardOptions {
 		return state.ChatMessage{}, fmt.Errorf("at most %d card options are allowed", maxCardOptions)
 	}
+	if len(req.Items) > maxCardItems {
+		return state.ChatMessage{}, fmt.Errorf("at most %d card items are allowed", maxCardItems)
+	}
 	if len(req.Actions) > maxCardActions {
 		return state.ChatMessage{}, fmt.Errorf("at most %d card actions are allowed", maxCardActions)
 	}
@@ -872,6 +883,84 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 		}
 		options = append(options, state.ChatCardOption{ID: id, Label: lbl, Description: optDesc, Badge: optBadge, Payload: cleanPayload})
 	}
+	items, itemIDs := make([]state.ChatCardItem, 0, len(req.Items)), make(map[string]bool, len(req.Items))
+	for _, it := range req.Items {
+		id, itemTitle := strings.TrimSpace(it.ID), strings.TrimSpace(it.Title)
+		if id == "" {
+			return state.ChatMessage{}, fmt.Errorf("item id is required")
+		}
+		if err := validateCardText("item.id", id, maxCardItemIDLen, false); err != nil {
+			return state.ChatMessage{}, err
+		}
+		if itemTitle == "" {
+			return state.ChatMessage{}, fmt.Errorf("item %q title is required", id)
+		}
+		if err := validateCardText("item.title", itemTitle, maxCardItemTitleLen, false); err != nil {
+			return state.ChatMessage{}, err
+		}
+		if itemIDs[id] {
+			return state.ChatMessage{}, fmt.Errorf("duplicate item id %q", id)
+		}
+		itemIDs[id] = true
+		itemDesc := strings.TrimSpace(it.Description)
+		if err := validateCardText("item.description", itemDesc, maxCardItemDescLen, false); err != nil {
+			return state.ChatMessage{}, err
+		}
+		itemBadge := strings.TrimSpace(it.Badge)
+		if err := validateCardText("item.badge", itemBadge, maxCardItemBadgeLen, false); err != nil {
+			return state.ChatMessage{}, err
+		}
+		if len(it.Actions) > maxCardActions {
+			return state.ChatMessage{}, fmt.Errorf("item %q allows at most %d actions", id, maxCardActions)
+		}
+		itemActions, itemActionIDs := make([]state.ChatCardAction, 0, len(it.Actions)), make(map[string]bool, len(it.Actions))
+		for _, act := range it.Actions {
+			aid, albl := strings.TrimSpace(act.ID), strings.TrimSpace(act.Label)
+			if aid == "" {
+				return state.ChatMessage{}, fmt.Errorf("item %q action id is required", id)
+			}
+			if err := validateCardText("item.action.id", aid, maxCardActionIDLen, false); err != nil {
+				return state.ChatMessage{}, err
+			}
+			if albl == "" {
+				return state.ChatMessage{}, fmt.Errorf("item %q action %q label is required", id, aid)
+			}
+			if err := validateCardText("item.action.label", albl, maxCardActionLabelLen, false); err != nil {
+				return state.ChatMessage{}, err
+			}
+			if itemActionIDs[aid] {
+				return state.ChatMessage{}, fmt.Errorf("item %q duplicate action id %q", id, aid)
+			}
+			itemActionIDs[aid] = true
+			aKind, err := normalizeCardActionKind(act.Kind)
+			if err != nil {
+				return state.ChatMessage{}, err
+			}
+			if aKind == "apply_settings" {
+				return state.ChatMessage{}, fmt.Errorf("item %q action %q cannot use apply_settings", id, aid)
+			}
+			aStyle, err := normalizeCardActionStyle(act.Style, aKind, false)
+			if err != nil {
+				return state.ChatMessage{}, err
+			}
+			cleanPayload := cloneCardPayload(act.Payload)
+			if err := validateCardPayloadURLs("item.action.payload", cleanPayload); err != nil {
+				return state.ChatMessage{}, err
+			}
+			if err := h.validateCardPayloadSyntax(botID, aKind, cleanPayload, true); err != nil {
+				return state.ChatMessage{}, fmt.Errorf("item %q action %q: %w", id, aid, err)
+			}
+			itemActions = append(itemActions, state.ChatCardAction{ID: aid, Label: albl, Style: aStyle, Kind: aKind, Payload: cleanPayload})
+		}
+		items = append(items, state.ChatCardItem{
+			ID:          id,
+			Title:       itemTitle,
+			Description: itemDesc,
+			Badge:       itemBadge,
+			Actions:     itemActions,
+			Status:      state.ChatCardStatusPending,
+		})
+	}
 	selectedOption := strings.TrimSpace(req.SelectedOption)
 	if selectedOption != "" {
 		if !optionIDs[selectedOption] {
@@ -881,7 +970,7 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 		selectedOption = options[0].ID
 	}
 	rawActions := req.Actions
-	if len(rawActions) == 0 {
+	if len(rawActions) == 0 && len(items) == 0 {
 		if len(settingsItems) > 0 {
 			rawActions = []state.ChatCardAction{{ID: "dismiss", Label: "Dismiss", Style: "secondary", Kind: "dismiss"}, {ID: "apply", Label: "Apply", Style: "primary", Kind: "apply_settings"}}
 		} else {
@@ -950,7 +1039,7 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 		taskAlias, taskTitle, rippleID = h.lookupTaskAttribution(taskID)
 	}
 	cardID := newCardID()
-	card := state.ChatCard{ID: cardID, Kind: kind, Code: strings.TrimSpace(req.Code), Badge: badge, Title: title, Description: description, Fields: fields, Settings: settingsItems, Options: options, SelectedOption: selectedOption, Actions: actions, Status: state.ChatCardStatusPending, WakeOnResolve: wakeOnResolve, ContinuePrompt: continuePrompt, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID}
+	card := state.ChatCard{ID: cardID, Kind: kind, Code: strings.TrimSpace(req.Code), Badge: badge, Title: title, Description: description, Fields: fields, Settings: settingsItems, Options: options, Items: items, SelectedOption: selectedOption, Actions: actions, Status: state.ChatCardStatusPending, WakeOnResolve: wakeOnResolve, ContinuePrompt: continuePrompt, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID}
 	lane.turnMu.Lock()
 	sessID, turn := lane.activeSessionID, lane.activeTurn
 	lane.turnMu.Unlock()
@@ -1253,17 +1342,220 @@ func (h *Hub) MessageBotID(msgID string) (string, bool) {
 	return botID, botID != ""
 }
 
+func (h *Hub) cardItemLock(cardID string) *sync.Mutex {
+	h.cardsMu.Lock()
+	defer h.cardsMu.Unlock()
+	if h.cardItemLocks == nil {
+		h.cardItemLocks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := h.cardItemLocks[cardID]
+	if !ok {
+		mu = &sync.Mutex{}
+		h.cardItemLocks[cardID] = mu
+	}
+	return mu
+}
+
+func upgradeLegacyDreamNoticeCardItems(card *state.ChatCard) bool {
+	if card == nil || card.Code != CardCodeDreamGlobalRule || len(card.Items) > 0 || len(card.Options) == 0 {
+		return false
+	}
+	items := make([]state.ChatCardItem, 0, len(card.Options))
+	for _, opt := range card.Options {
+		memID, _ := cardPayloadString(opt.Payload, "memoryId", "memory_id")
+		if memID == "" {
+			memID = strings.TrimSpace(opt.ID)
+		}
+		projID, _ := cardPayloadString(opt.Payload, "projectId", "project_id")
+		if projID == "" {
+			projID = strings.TrimSpace(opt.Badge)
+		}
+		acts := make([]state.ChatCardAction, 0, 2)
+		if projID != "" {
+			acts = append(acts, state.ChatCardAction{
+				ID:      "demote",
+				Label:   "Keep in project only",
+				Style:   "secondary",
+				Kind:    "memory_demote_to_project",
+				Payload: map[string]any{"memoryId": memID, "projectId": projID},
+			})
+		}
+		acts = append(acts, state.ChatCardAction{
+			ID:      "revert",
+			Label:   "Revert",
+			Style:   "danger",
+			Kind:    "memory_revert_global",
+			Payload: map[string]any{"memoryId": memID},
+		})
+		items = append(items, state.ChatCardItem{
+			ID:          opt.ID,
+			Title:       opt.Label,
+			Description: opt.Description,
+			Badge:       projID,
+			Actions:     acts,
+			Status:      state.ChatCardStatusPending,
+		})
+	}
+	card.Kind = "info"
+	card.Items = items
+	card.Options = nil
+	card.SelectedOption = ""
+	card.Actions = nil
+	return true
+}
+
+func (h *Hub) respondChatCardItem(ctx context.Context, cardID, itemID, actionID string) (*ChatCardRespondResult, error) {
+	mu := h.cardItemLock(cardID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	msg, found, err := h.store.GetMessageByUID(cardID)
+	if err != nil {
+		return nil, err
+	}
+	if !found || msg.Role != "card" || msg.Card == nil {
+		return nil, ErrCardNotFound
+	}
+	card := *msg.Card
+	if len(card.Items) > 0 {
+		itemsCopy := make([]state.ChatCardItem, len(card.Items))
+		copy(itemsCopy, card.Items)
+		card.Items = itemsCopy
+	}
+	if len(card.Items) == 0 && card.Code == CardCodeDreamGlobalRule && len(card.Options) > 0 {
+		if card.Status == state.ChatCardStatusConfirmed || card.Status == state.ChatCardStatusDismissed {
+			return nil, ErrCardAlreadyResolved
+		}
+		upgradeLegacyDreamNoticeCardItems(&card)
+	}
+	if len(card.Items) == 0 {
+		return nil, fmt.Errorf("card has no items")
+	}
+
+	itemIdx := -1
+	for i := range card.Items {
+		if card.Items[i].ID == itemID {
+			itemIdx = i
+			break
+		}
+	}
+	if itemIdx < 0 {
+		return nil, fmt.Errorf("unknown card item %q", itemID)
+	}
+
+	item := &card.Items[itemIdx]
+	if item.Status == state.ChatCardStatusConfirmed || item.Status == state.ChatCardStatusDismissed {
+		if item.ResolvedActionID == actionID {
+			return &ChatCardRespondResult{
+				Message:       msg,
+				ResultSummary: item.ResultSummary,
+				MutatedMemory: false,
+			}, nil
+		}
+		return nil, ErrCardAlreadyResolved
+	}
+
+	var matchedAction *state.ChatCardAction
+	for i := range item.Actions {
+		if item.Actions[i].ID == actionID {
+			matchedAction = &item.Actions[i]
+			break
+		}
+	}
+	if matchedAction == nil {
+		return nil, fmt.Errorf("unknown action %q", actionID)
+	}
+
+	nextStatus, summary, execErr := h.executeCardAction(ctx, msg.BotID, card.Code, *matchedAction, nil, matchedAction.Payload)
+	now := time.Now().UTC().Format(time.RFC3339)
+	card.Revision++
+	if execErr != nil {
+		item.Status = state.ChatCardStatusFailed
+		item.ErrorText = execErr.Error()
+		if updated, ok, uerr := h.store.UpdateMessageCardWithBase(msg, card); uerr == nil && ok {
+			h.publishUpdatedMessage(updated)
+		}
+		return nil, execErr
+	}
+
+	resolvedLabel := matchedAction.Label
+	switch matchedAction.Kind {
+	case "memory_revert_global":
+		resolvedLabel = "Reverted"
+	case "memory_demote_to_project":
+		resolvedLabel = "Kept in project only"
+	}
+	item.Status = nextStatus
+	item.ResolvedActionID = matchedAction.ID
+	item.ResolvedActionKind = matchedAction.Kind
+	item.ResolvedLabel = resolvedLabel
+	item.ResultSummary = summary
+	item.ErrorText = ""
+	item.ResolvedAt = now
+
+	allResolved := true
+	for i := range card.Items {
+		st := card.Items[i].Status
+		if st != state.ChatCardStatusConfirmed && st != state.ChatCardStatusDismissed {
+			allResolved = false
+			break
+		}
+	}
+	card.ErrorText = ""
+	if allResolved {
+		card.Status = state.ChatCardStatusConfirmed
+		card.ResolvedActionID = matchedAction.ID
+		card.ResolvedLabel = resolvedLabel
+		card.ResultSummary = summary
+		card.ResolvedAt = now
+	} else {
+		card.Status = state.ChatCardStatusPending
+	}
+
+	updated, ok, err := h.store.UpdateMessageCardWithBase(msg, card)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrCardNotFound
+	}
+	h.publishUpdatedMessage(updated)
+
+	mutatedBots, mutatedSettings, mutatedMemory := false, false, false
+	switch matchedAction.Kind {
+	case "update_bot", "update_bot_model":
+		mutatedBots = true
+	case "update_desktop_worker", "set_desktop_worker":
+		mutatedSettings = true
+	case "update_defaults", "set_default_models":
+		mutatedBots = true
+		mutatedSettings = true
+	case "memory_revert_global", "memory_demote_to_project":
+		mutatedMemory = true
+	}
+	return &ChatCardRespondResult{
+		Message:         updated,
+		ResultSummary:   summary,
+		MutatedBots:     mutatedBots,
+		MutatedSettings: mutatedSettings,
+		MutatedMemory:   mutatedMemory,
+	}, nil
+}
+
 func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRespondRequest) (*ChatCardRespondResult, error) {
 	if h == nil || h.store == nil {
 		return nil, fmt.Errorf("card store unavailable")
 	}
 	cardID = strings.TrimSpace(cardID)
-	actionID, selectedOptionReq := strings.TrimSpace(req.ActionID), strings.TrimSpace(req.SelectedOption)
+	actionID, itemID, selectedOptionReq := strings.TrimSpace(req.ActionID), strings.TrimSpace(req.ItemID), strings.TrimSpace(req.SelectedOption)
 	if cardID == "" {
 		return nil, ErrCardNotFound
 	}
 	if actionID == "" {
 		return nil, fmt.Errorf("actionId is required")
+	}
+	if itemID != "" {
+		return h.respondChatCardItem(ctx, cardID, itemID, actionID)
 	}
 	h.cardsMu.Lock()
 	if h.resolvingCards == nil {
@@ -1275,11 +1567,17 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 	}
 	h.resolvingCards[cardID] = true
 	h.cardsMu.Unlock()
-	defer func() {
+	released := false
+	releaseResolving := func() {
+		if released {
+			return
+		}
+		released = true
 		h.cardsMu.Lock()
 		delete(h.resolvingCards, cardID)
 		h.cardsMu.Unlock()
-	}()
+	}
+	defer releaseResolving()
 	msg, found, err := h.store.GetMessageByUID(cardID)
 	if err != nil {
 		return nil, err
@@ -1288,6 +1586,14 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 		return nil, ErrCardNotFound
 	}
 	card := *msg.Card
+	if len(card.Items) > 0 && len(card.Actions) == 0 {
+		if len(card.Items) == 1 {
+			singleItemID := card.Items[0].ID
+			releaseResolving()
+			return h.respondChatCardItem(ctx, cardID, singleItemID, actionID)
+		}
+		return nil, fmt.Errorf("itemId is required")
+	}
 	if card.Status == state.ChatCardStatusConfirmed || card.Status == state.ChatCardStatusDismissed {
 		return nil, ErrCardAlreadyResolved
 	}

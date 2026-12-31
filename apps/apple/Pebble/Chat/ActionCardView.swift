@@ -1,6 +1,35 @@
 import SwiftUI
 struct ActionCardView: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var card: ChatCard; var botId: String = ""; var inSidebar: Bool = false; @State private var selectedOpt: String = ""; @State private var draftValues: [String: JSONValue] = [:]; @State private var submittingActionID: String? = nil; @State private var localError: String = ""; @State private var selectSeq: Int = 0; @State private var confirmSeq: Int = 0; @State private var errorSeq: Int = 0; private var options: [ChatCardOption] { card.options ?? [] }; private var fields: [ChatCardField] { card.fields ?? [] }; private var settingsItems: [ChatCardSetting] { card.settings ?? [] }; private var actions: [ChatCardAction] { card.actions ?? [] }; private var isSettingsCard: Bool { card.kind == "settings" || !settingsItems.isEmpty }
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var card: ChatCard; var botId: String = ""; var inSidebar: Bool = false; @State private var selectedOpt: String = ""; @State private var draftValues: [String: JSONValue] = [:]; @State private var submittingActionID: String? = nil; @State private var submittingItemKey: String? = nil; @State private var localError: String = ""; @State private var itemErrors: [String: String] = [:]; @State private var selectSeq: Int = 0; @State private var confirmSeq: Int = 0; @State private var errorSeq: Int = 0
+    private var effectiveItems: [ChatCardItem] {
+        if let explicit = card.items, !explicit.isEmpty { return explicit }
+        if card.code == "dream_global_rule" && card.status != "confirmed" && card.status != "dismissed",
+           let opts = card.options, !opts.isEmpty {
+            return opts.map { opt in
+                let projectId = (opt.badge ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                var acts: [ChatCardAction] = []
+                if !projectId.isEmpty {
+                    acts.append(ChatCardAction(id: "demote", label: "Keep in project only", style: "secondary", kind: "memory_demote_to_project"))
+                }
+                acts.append(ChatCardAction(id: "revert", label: "Revert", style: "danger", kind: "memory_revert_global"))
+                return ChatCardItem(
+                    id: opt.id,
+                    title: opt.label,
+                    description: opt.description,
+                    badge: projectId.isEmpty ? nil : projectId,
+                    actions: acts,
+                    status: "pending"
+                )
+            }
+        }
+        return []
+    }
+    private var hasItems: Bool { !effectiveItems.isEmpty }
+    private var options: [ChatCardOption] { hasItems ? [] : (card.options ?? []) }
+    private var fields: [ChatCardField] { card.fields ?? [] }
+    private var settingsItems: [ChatCardSetting] { card.settings ?? [] }
+    private var actions: [ChatCardAction] { hasItems ? [] : (card.actions ?? []) }
+    private var isSettingsCard: Bool { card.kind == "settings" || !settingsItems.isEmpty }
     private var isVaultAutoReused: Bool { card.kind == "secret_receipt" && card.code == "vault_auto_reused" }
     private var isVaultSaveProposal: Bool { card.code == "vault_save_proposal" || card.code == "vault_save_overwrite" }
     private var isVaultSaveOverwrite: Bool { card.code == "vault_save_overwrite" }
@@ -8,6 +37,7 @@ struct ActionCardView: View {
     private var takeoverOpenAction: ChatCardAction? { actions.first(where: { $0.kind == "takeover_open_desktop" }) }
     private var effectiveSelectedOpt: String { if !selectedOpt.isEmpty { return selectedOpt }; if let explicit = card.selectedOption, !explicit.isEmpty { return explicit }; return options.first?.id ?? "" }
     private var isTerminal: Bool {
+        if hasItems { return false }
         if card.status == "confirmed" || card.status == "dismissed" { return true }
         if isTakeoverProgress {
             switch card.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -17,7 +47,33 @@ struct ActionCardView: View {
         }
         return false
     }
-    private var effectiveError: String { if !localError.isEmpty { return localError }; if card.status == "failed" { return card.errorText ?? "" }; return "" }
+    private var effectiveError: String { if !localError.isEmpty { return localError }; if !hasItems && card.status == "failed" { return card.errorText ?? "" }; return "" }
+    private var hasDreamDemoteAction: Bool {
+        if hasItems {
+            return effectiveItems.contains { item in
+                if (item.actions ?? []).contains(where: { $0.kind == "memory_demote_to_project" }) { return true }
+                return !(item.badge ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }
+        return (card.actions ?? []).contains(where: { $0.kind == "memory_demote_to_project" })
+    }
+    private func isItemResolved(_ item: ChatCardItem) -> Bool {
+        item.status == "confirmed" || item.status == "dismissed"
+    }
+    private func resolvedItemStatusLabel(_ item: ChatCardItem) -> String {
+        let kind = (item.resolvedActionKind ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let actionId = (item.resolvedActionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if kind == "memory_revert_global" || actionId == "revert" {
+            return hub.t("cardDreamGlobalRuleStatusReverted")
+        }
+        if kind == "memory_demote_to_project" || actionId == "demote" {
+            return hub.t("cardDreamGlobalRuleStatusDemoted")
+        }
+        if let lbl = item.resolvedLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !lbl.isEmpty {
+            return lbl
+        }
+        return hub.t(item.status == "dismissed" ? "cardStatusDismissed" : "cardStatusConfirmed")
+    }
     private func matchedTakeoverContext(for act: ChatCardAction) -> (takeover: TakeoverRequest?, task: BotTask?, effectiveBotId: String?) {
         let payload = act.payload
         let takeoverId = payload?["takeoverId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -78,7 +134,7 @@ struct ActionCardView: View {
         case "task_recovery_offline":
             return (hub.t("cardTaskRecoveryOfflineBadge"), hub.t("cardTaskRecoveryOfflineTitle"), hub.t("cardTaskRecoveryOfflineDesc"), true)
         case "dream_global_rule":
-            return (hub.t("cardDreamGlobalRuleBadge"), hub.t("cardDreamGlobalRuleTitle"), hub.t("cardDreamGlobalRuleDesc"), false)
+            return (hub.t("cardDreamGlobalRuleBadge"), hub.t("cardDreamGlobalRuleTitle"), hub.t(hasDreamDemoteAction ? "cardDreamGlobalRuleDesc" : "cardDreamGlobalRuleDescRevertOnly"), false)
         case "takeover_progress":
             let dev = takeoverDeviceLabel
             let badge = dev.isEmpty ? hub.t("cardTakeoverBadge") : "\(hub.t("cardTakeoverBadge")) · \(dev)"
@@ -361,6 +417,9 @@ struct ActionCardView: View {
                             }
                         )
                     }
+                    if hasItems {
+                        cardItemsSection
+                    }
                     if !options.isEmpty {
                         VStack(spacing: 2) {
                             ForEach(options) { opt in
@@ -405,7 +464,121 @@ struct ActionCardView: View {
                     }
                 }.padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: inSidebar ? .infinity : 420, alignment: .leading).background(cardFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(isWarn ? p.busy.opacity(0.45) : Color.clear, lineWidth: 0.75))
             }
-        }.onAppear { if selectedOpt.isEmpty { selectedOpt = card.selectedOption ?? options.first?.id ?? "" }; if draftValues.isEmpty && !settingsItems.isEmpty { draftValues = buildInitialCardSettingValues(settingsItems) } }.onChange(of: card.id) { _, _ in selectedOpt = card.selectedOption ?? options.first?.id ?? ""; draftValues = buildInitialCardSettingValues(settingsItems); localError = "" }.onChange(of: card.selectedOption) { _, next in if let next, !next.isEmpty { selectedOpt = next } }.onChange(of: card.status) { _, _ in localError = "" }.sensoryFeedback(.selection, trigger: selectSeq).sensoryFeedback(.impact(weight: .light), trigger: confirmSeq).sensoryFeedback(.error, trigger: errorSeq).accessibilityElement(children: .contain).accessibilityLabel(cardA11yLabel)
+        }.onAppear { if selectedOpt.isEmpty { selectedOpt = card.selectedOption ?? options.first?.id ?? "" }; if draftValues.isEmpty && !settingsItems.isEmpty { draftValues = buildInitialCardSettingValues(settingsItems) } }.onChange(of: card.id) { _, _ in selectedOpt = card.selectedOption ?? options.first?.id ?? ""; draftValues = buildInitialCardSettingValues(settingsItems); localError = ""; itemErrors = [:] }.onChange(of: card.selectedOption) { _, next in if let next, !next.isEmpty { selectedOpt = next } }.onChange(of: card.status) { _, _ in localError = "" }.sensoryFeedback(.selection, trigger: selectSeq).sensoryFeedback(.impact(weight: .light), trigger: confirmSeq).sensoryFeedback(.error, trigger: errorSeq).accessibilityElement(children: .contain).accessibilityLabel(cardA11yLabel)
+    }
+    @ViewBuilder private var cardItemsSection: some View {
+        VStack(spacing: 6) {
+            ForEach(effectiveItems) { item in
+                cardItemRow(item)
+            }
+        }
+    }
+    @ViewBuilder private func cardItemRow(_ item: ChatCardItem) -> some View {
+        let resolved = isItemResolved(item)
+        let itemActs = item.actions ?? []
+        let itemErr = itemErrors[item.id] ?? (item.status == "failed" ? (item.errorText ?? "") : "")
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(item.title)
+                    .font(AppFont.font(.secondary, weight: resolved ? .medium : .semibold))
+                    .foregroundStyle(resolved ? p.mute : p.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                if resolved {
+                    Text(resolvedItemStatusLabel(item))
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(p.text2)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 1)
+                        .background(p.s2, in: Capsule())
+                        .fixedSize()
+                } else if let b = item.badge?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty {
+                    Text(b)
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(p.text2)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 1)
+                        .background(p.s2, in: Capsule())
+                        .fixedSize()
+                }
+            }
+            if let desc = item.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
+                Text(desc)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(resolved ? p.mute : p.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !itemErr.isEmpty {
+                Text(hub.t("cardFailedPrefix") + itemErr)
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(p.pinkInk)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(p.pink, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            if !resolved && !itemActs.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        Spacer(minLength: 0)
+                        itemActionButtons(item: item, itemActs: itemActs)
+                    }
+                    FlowLayout(spacing: 6) {
+                        itemActionButtons(item: item, itemActs: itemActs)
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(resolved ? p.s1.opacity(0.62) : p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+    @ViewBuilder private func itemActionButtons(item: ChatCardItem, itemActs: [ChatCardAction]) -> some View {
+        let busy = submittingItemKey != nil
+        ForEach(itemActs) { act in
+            let thisBusy = submittingItemKey == "\(item.id)::\(act.id)"
+            let label = thisBusy ? hub.t("cardSubmitting") : resolvedActionLabel(act)
+            Button {
+                triggerItemAction(item: item, action: act)
+            } label: {
+                Text(label)
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(act.style == "danger" ? p.danger : p.text2)
+            .disabled(busy)
+        }
+    }
+    private func triggerItemAction(item: ChatCardItem, action act: ChatCardAction) {
+        guard !isItemResolved(item), submittingItemKey == nil else { return }
+        let key = "\(item.id)::\(act.id)"
+        itemErrors.removeValue(forKey: item.id)
+        submittingItemKey = key
+        if act.kind != "dismiss" { confirmSeq += 1 }
+        Task {
+            defer { submittingItemKey = nil }
+            do {
+                try await hub.respondCard(cardID: card.id, actionID: act.id, itemID: item.id)
+            } catch {
+                if let hubErr = error as? HubError {
+                    switch hubErr.code {
+                    case "vault_proposal_expired":
+                        itemErrors[item.id] = hub.t("cardVaultErrExpired")
+                    case "vault_system_managed_protected":
+                        itemErrors[item.id] = hub.t("cardVaultErrSystemProtected")
+                    default:
+                        itemErrors[item.id] = error.localizedDescription
+                    }
+                } else {
+                    itemErrors[item.id] = error.localizedDescription
+                }
+                errorSeq += 1
+            }
+        }
     }
     @ViewBuilder private func actionButtons(pal: BotPalette) -> some View {
         let busy = submittingActionID != nil

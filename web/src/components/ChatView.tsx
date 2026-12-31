@@ -85,7 +85,8 @@ interface ChatViewProps {
     cardId: string,
     actionId: string,
     selectedOption?: string,
-    values?: Record<string, unknown>
+    values?: Record<string, unknown>,
+    itemId?: string
   ) => Promise<void>;
   onSelectNextStep?: (messageId: string, optionId: string) => Promise<boolean>;
   onReplyQuestion: (id: string, answers: Record<string, unknown>, cancelled: boolean) => Promise<void>;

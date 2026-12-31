@@ -3,11 +3,14 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   formatVaultAutoReuseText,
+  isCardItemResolved,
   isVaultAutoReusedReceipt,
   isVaultOverwriteCard,
   isVaultSaveCard,
+  resolveActionCardItems,
   resolveCardActionLabel,
   resolveCardEyebrow,
+  resolveCardItemStatusLabel,
   resolveSystemCardCopy,
   resolveSystemFieldLabel,
   resolveSystemFieldValue,
@@ -187,30 +190,104 @@ test('ActionCard wiring and non-truncating takeover banner CSS remain intact', (
   assert.equal(dReasonRule.includes('ellipsis'), false, '.d-takeover-reason must not use ellipsis');
 });
 
-test('dream_global_rule card localizes badge, title, description, fields, and revert/demote actions', () => {
+test('dream_global_rule card localizes badge, title, description, per-item actions, statuses, and legacy choice compatibility', () => {
   const tEn = (k) => translate('en', k);
   const tZh = (k) => translate('zh-CN', k);
 
-  const card = {
+  const perItemCard = {
     id: 'card_dream_1',
-    kind: 'confirm',
+    kind: 'info',
     code: 'dream_global_rule',
     badge: 'Dream',
     title: 'Global rule auto-activated',
     description: 'Active by default.',
-    actions: [
-      { id: 'demote', label: 'Keep in project only', kind: 'memory_demote_to_project', style: 'secondary' },
-      { id: 'revert', label: 'Revert', kind: 'memory_revert_global', style: 'danger' },
+    items: [
+      {
+        id: 'mem_1',
+        title: 'Rule With Project',
+        description: 'Run race tests.',
+        badge: 'pebble',
+        status: 'pending',
+        actions: [
+          { id: 'demote', label: 'Keep in project only', kind: 'memory_demote_to_project', style: 'secondary' },
+          { id: 'revert', label: 'Revert', kind: 'memory_revert_global', style: 'danger' },
+        ],
+      },
+      {
+        id: 'mem_2',
+        title: 'Rule Without Project',
+        description: 'Use explicit dates.',
+        status: 'confirmed',
+        resolvedActionId: 'revert',
+        resolvedActionKind: 'memory_revert_global',
+      },
     ],
     status: 'pending',
   };
 
-  assert.equal(resolveSystemCardCopy(card, tEn).title, 'Global rule auto-activated');
-  assert.equal(resolveSystemCardCopy(card, tZh).title, '已自动生效全局规则');
+  assert.equal(resolveSystemCardCopy(perItemCard, tEn).title, 'Global rule auto-activated');
+  assert.equal(resolveSystemCardCopy(perItemCard, tZh).title, '已自动生效全局规则');
+  assert.equal(resolveSystemCardCopy(perItemCard, tZh).description, '默认持续生效，可随时一键撤回或降为仅留本项目。');
   assert.equal(resolveSystemFieldLabel('dream_global_rule', 'Rule', tZh), '规则');
   assert.equal(resolveSystemFieldLabel('dream_global_rule', 'Project', tZh), '项目');
-  assert.equal(resolveCardActionLabel(card.actions[0], tZh), '降为仅留本项目');
-  assert.equal(resolveCardActionLabel(card.actions[1], tZh), '撤回');
+  assert.equal(resolveCardActionLabel(perItemCard.items[0].actions[0], tZh), '降为仅留本项目');
+  assert.equal(resolveCardActionLabel(perItemCard.items[0].actions[1], tZh), '撤回');
+  assert.equal(isCardItemResolved(perItemCard.items[0]), false);
+  assert.equal(isCardItemResolved(perItemCard.items[1]), true);
+  assert.equal(resolveCardItemStatusLabel(perItemCard.items[1], tZh), '已撤回');
+  assert.equal(resolveCardItemStatusLabel(perItemCard.items[1], tEn), 'Reverted');
+  assert.equal(
+    resolveCardItemStatusLabel({ status: 'confirmed', resolvedActionId: 'demote', resolvedActionKind: 'memory_demote_to_project' }, tZh),
+    '已降为仅留本项目',
+  );
+
+  // When no rule has a source project, subtitle drops the demote mention.
+  const revertOnlyCard = {
+    ...perItemCard,
+    items: [
+      {
+        id: 'mem_only',
+        title: 'Global Only Rule',
+        status: 'pending',
+        actions: [{ id: 'revert', label: 'Revert', kind: 'memory_revert_global', style: 'danger' }],
+      },
+    ],
+  };
+  assert.equal(resolveSystemCardCopy(revertOnlyCard, tZh).description, '默认持续生效，可随时一键撤回。');
+  assert.equal(resolveSystemCardCopy(revertOnlyCard, tEn).description, 'Active by default. Revert anytime.');
+
+  // Legacy choice dream_global_rule card converts safely to non-radio per-item entries.
+  const legacyChoiceCard = {
+    id: 'card_dream_legacy',
+    kind: 'choice',
+    code: 'dream_global_rule',
+    title: 'Global rule auto-activated',
+    status: 'pending',
+    selectedOption: 'mem_a',
+    options: [
+      { id: 'mem_a', label: 'Rule A', description: 'Desc A', badge: 'pebble' },
+      { id: 'mem_b', label: 'Rule B', description: 'Desc B' },
+    ],
+    actions: [{ id: 'revert', label: 'Revert', kind: 'memory_revert_global', style: 'danger' }],
+  };
+  const derived = resolveActionCardItems(legacyChoiceCard);
+  assert.equal(derived.length, 2);
+  assert.deepEqual(derived[0].actions.map((a) => a.kind), ['memory_demote_to_project', 'memory_revert_global']);
+  assert.deepEqual(derived[1].actions.map((a) => a.kind), ['memory_revert_global']);
+
+  // New 9-locale Dream card i18n keys exist across all supported locales.
+  for (const key of ['cardDreamGlobalRuleDescRevertOnly', 'cardDreamGlobalRuleStatusDemoted', 'cardDreamGlobalRuleStatusReverted']) {
+    assert.equal(classifyI18nKey(key), 'core', `${key} should belong to core namespace`);
+    for (const loc of SUPPORTED_LANGS) {
+      const val = translate(loc, key);
+      assert.notEqual(val, key, `missing translation for ${key} in ${loc}`);
+      assert.ok(val.trim().length > 0, `empty translation for ${key} in ${loc}`);
+    }
+  }
+
+  const actionCardSrc = readFileSync(new URL('../components/ActionCard.tsx', import.meta.url), 'utf8');
+  assert.ok(actionCardSrc.includes('resolveActionCardItems(card)'), 'ActionCard must use resolveActionCardItems');
+  assert.ok(actionCardSrc.includes('className="ac-items"'), 'ActionCard must render non-radio per-item list');
 });
 
 const VAULT_SAVE_I18N_KEYS = [

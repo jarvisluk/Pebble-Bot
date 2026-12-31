@@ -1,7 +1,78 @@
-import type { ChatCard, ChatCardAction } from '../types.ts';
+import type { ChatCard, ChatCardAction, ChatCardItem } from '../types.ts';
 import { normalizeTakeoverTarget } from './tasks.ts';
 
 export type CardTranslateFn = (k: string, vars?: Record<string, string | number>) => string;
+
+export function resolveActionCardItems(card: Pick<ChatCard, 'code' | 'status' | 'items' | 'options'>): ChatCardItem[] {
+  if (card.items && card.items.length > 0) {
+    return card.items;
+  }
+  if (
+    card.code === 'dream_global_rule' &&
+    card.status !== 'confirmed' &&
+    card.status !== 'dismissed' &&
+    card.options &&
+    card.options.length > 0
+  ) {
+    return card.options.map((opt) => {
+      const projectId = (opt.badge || '').trim();
+      const acts: ChatCardAction[] = [];
+      if (projectId) {
+        acts.push({
+          id: 'demote',
+          label: 'Keep in project only',
+          style: 'secondary',
+          kind: 'memory_demote_to_project',
+        });
+      }
+      acts.push({
+        id: 'revert',
+        label: 'Revert',
+        style: 'danger',
+        kind: 'memory_revert_global',
+      });
+      return {
+        id: opt.id,
+        title: opt.label,
+        description: opt.description,
+        badge: projectId || undefined,
+        actions: acts,
+        status: 'pending',
+      };
+    });
+  }
+  return [];
+}
+
+export function isCardItemResolved(item: Pick<ChatCardItem, 'status'>): boolean {
+  return item.status === 'confirmed' || item.status === 'dismissed';
+}
+
+export function resolveCardItemStatusLabel(
+  item: Pick<ChatCardItem, 'status' | 'resolvedActionId' | 'resolvedActionKind' | 'resolvedLabel'>,
+  t: (k: string) => string,
+): string {
+  const kind = (item.resolvedActionKind || '').trim();
+  const actionId = (item.resolvedActionId || '').trim();
+  if (kind === 'memory_revert_global' || actionId === 'revert') {
+    return t('cardDreamGlobalRuleStatusReverted');
+  }
+  if (kind === 'memory_demote_to_project' || actionId === 'demote') {
+    return t('cardDreamGlobalRuleStatusDemoted');
+  }
+  if (item.resolvedLabel?.trim()) {
+    return item.resolvedLabel.trim();
+  }
+  return item.status === 'dismissed' ? t('cardStatusDismissed') : t('cardStatusConfirmed');
+}
+
+function hasDreamDemoteAction(card: ChatCard): boolean {
+  const items = resolveActionCardItems(card);
+  if (items.length > 0) {
+    return items.some((it) => (it.actions || []).some((a) => a.kind === 'memory_demote_to_project') || Boolean(it.badge?.trim()));
+  }
+  return (card.actions || []).some((a) => a.kind === 'memory_demote_to_project');
+}
 
 export function isVaultAutoReusedReceipt(card: Pick<ChatCard, 'kind' | 'code'>): boolean {
   return card.kind === 'secret_receipt' && card.code === 'vault_auto_reused';
@@ -140,7 +211,7 @@ export function resolveSystemCardCopy(
       return {
         badge: t('cardDreamGlobalRuleBadge'),
         title: t('cardDreamGlobalRuleTitle'),
-        description: t('cardDreamGlobalRuleDesc'),
+        description: hasDreamDemoteAction(card) ? t('cardDreamGlobalRuleDesc') : t('cardDreamGlobalRuleDescRevertOnly'),
         isWarn: false,
         isTakeover: false,
         isVaultSave: false,

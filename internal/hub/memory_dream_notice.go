@@ -252,30 +252,17 @@ func (h *Hub) FlushPendingDreamGlobalNotices(ctx context.Context, _ time.Time) (
 		return 0, nil
 	}
 
-	wakeFalse := false
-	req := ChatCardCreateRequest{
-		Code:          CardCodeDreamGlobalRule,
-		Badge:         "Dream",
-		Title:         "Global rule auto-activated",
-		Description:   "Active by default. Revert or move back to its project anytime.",
-		WakeOnResolve: &wakeFalse,
+	if len(active) > maxCardItems {
+		active = active[:maxCardItems]
 	}
 
-	if len(active) == 1 {
-		it := active[0]
-		req.Kind = "confirm"
-		summaryVal := it.Title
-		if txt := truncateRunes(strings.Join(strings.Fields(it.Text), " "), 240); txt != "" && !strings.EqualFold(txt, it.Title) {
-			summaryVal = it.Title + " — " + txt
-		}
-		req.Fields = append(req.Fields, state.ChatCardField{Label: "Rule", Value: summaryVal})
+	items := make([]state.ChatCardItem, 0, len(active))
+	anyHasProject := false
+	for _, it := range active {
+		itemActions := make([]state.ChatCardAction, 0, 2)
 		if it.SourceProjectID != "" {
-			req.Fields = append(req.Fields, state.ChatCardField{Label: "Project", Value: it.SourceProjectID})
-		} else if it.SourceBotID != "" {
-			req.Fields = append(req.Fields, state.ChatCardField{Label: "Source", Value: "@" + it.SourceBotID})
-		}
-		if it.SourceProjectID != "" {
-			req.Actions = append(req.Actions, state.ChatCardAction{
+			anyHasProject = true
+			itemActions = append(itemActions, state.ChatCardAction{
 				ID:      "demote",
 				Label:   "Keep in project only",
 				Style:   "secondary",
@@ -283,49 +270,37 @@ func (h *Hub) FlushPendingDreamGlobalNotices(ctx context.Context, _ time.Time) (
 				Payload: map[string]any{"memoryId": it.MemoryID, "projectId": it.SourceProjectID},
 			})
 		}
-		req.Actions = append(req.Actions, state.ChatCardAction{
+		itemActions = append(itemActions, state.ChatCardAction{
 			ID:      "revert",
 			Label:   "Revert",
 			Style:   "danger",
 			Kind:    "memory_revert_global",
 			Payload: map[string]any{"memoryId": it.MemoryID},
 		})
-	} else {
-		req.Kind = "choice"
-		if len(active) > maxCardOptions {
-			active = active[:maxCardOptions]
-		}
-		allHaveProject := true
-		for _, it := range active {
-			optPayload := map[string]any{"memoryId": it.MemoryID}
-			if it.SourceProjectID != "" {
-				optPayload["projectId"] = it.SourceProjectID
-			} else {
-				allHaveProject = false
-			}
-			req.Options = append(req.Options, state.ChatCardOption{
-				ID:          it.MemoryID,
-				Label:       truncateRunes(it.Title, maxCardOptionLabelLen),
-				Description: truncateRunes(strings.Join(strings.Fields(it.Text), " "), 240),
-				Badge:       it.SourceProjectID,
-				Payload:     optPayload,
-			})
-		}
-		req.SelectedOption = active[0].MemoryID
-		if allHaveProject {
-			req.Actions = append(req.Actions, state.ChatCardAction{
-				ID:    "demote",
-				Label: "Keep in project only",
-				Style: "secondary",
-				Kind:  "memory_demote_to_project",
-			})
-		}
-		req.Actions = append(req.Actions, state.ChatCardAction{
-			ID:    "revert",
-			Label: "Revert",
-			Style: "danger",
-			Kind:  "memory_revert_global",
+		items = append(items, state.ChatCardItem{
+			ID:          it.MemoryID,
+			Title:       truncateRunes(it.Title, maxCardItemTitleLen),
+			Description: truncateRunes(strings.Join(strings.Fields(it.Text), " "), 240),
+			Badge:       it.SourceProjectID,
+			Actions:     itemActions,
+			Status:      state.ChatCardStatusPending,
 		})
+	}
+
+	desc := "Active by default. Revert anytime."
+	if anyHasProject {
+		desc = "Active by default. Revert or move back to its project anytime."
+	}
+
+	wakeFalse := false
+	req := ChatCardCreateRequest{
+		Kind:          "info",
+		Code:          CardCodeDreamGlobalRule,
+		Badge:         "Dream",
+		Title:         "Global rule auto-activated",
+		Description:   desc,
+		Items:         items,
+		WakeOnResolve: &wakeFalse,
 	}
 
 	if _, err := h.CreateChatCard(targetBotID, req); err != nil {

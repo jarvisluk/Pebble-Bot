@@ -107,7 +107,8 @@ interface StageShellProps {
     cardId: string,
     actionId: string,
     selectedOption?: string,
-    values?: Record<string, unknown>
+    values?: Record<string, unknown>,
+    itemId?: string
   ) => Promise<void>;
   handleSelectNextStep: (messageId: string, optionId: string) => Promise<boolean>;
   handleReplyQuestion: (id: string, answers: Record<string, unknown>, cancelled: boolean) => Promise<void>;

@@ -91,6 +91,20 @@ type ChatCardAction struct {
 	Kind    string         `json:"kind,omitempty"`
 	Payload map[string]any `json:"payload,omitempty"`
 }
+type ChatCardItem struct {
+	ID                 string           `json:"id"`
+	Title              string           `json:"title"`
+	Description        string           `json:"description,omitempty"`
+	Badge              string           `json:"badge,omitempty"`
+	Actions            []ChatCardAction `json:"actions,omitempty"`
+	Status             string           `json:"status,omitempty"`
+	ResolvedActionID   string           `json:"resolvedActionId,omitempty"`
+	ResolvedActionKind string           `json:"resolvedActionKind,omitempty"`
+	ResolvedLabel      string           `json:"resolvedLabel,omitempty"`
+	ResultSummary      string           `json:"resultSummary,omitempty"`
+	ErrorText          string           `json:"errorText,omitempty"`
+	ResolvedAt         string           `json:"resolvedAt,omitempty"`
+}
 type ChatCard struct {
 	ID               string            `json:"id"`
 	Kind             string            `json:"kind,omitempty"`
@@ -101,9 +115,11 @@ type ChatCard struct {
 	Fields           []ChatCardField   `json:"fields,omitempty"`
 	Settings         []ChatCardSetting `json:"settings,omitempty"`
 	Options          []ChatCardOption  `json:"options,omitempty"`
+	Items            []ChatCardItem    `json:"items,omitempty"`
 	SelectedOption   string            `json:"selectedOption,omitempty"`
 	Actions          []ChatCardAction  `json:"actions,omitempty"`
 	Status           string            `json:"status"`
+	Revision         int               `json:"revision,omitempty"`
 	ResolvedActionID string            `json:"resolvedActionId,omitempty"`
 	ResolvedLabel    string            `json:"resolvedLabel,omitempty"`
 	ResultSummary    string            `json:"resultSummary,omitempty"`
