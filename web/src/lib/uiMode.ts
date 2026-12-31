@@ -1,5 +1,14 @@
 import type { ChatDetailFlag, ChatDetailLevel, ResolvedUIMode, SettingsData, SettingsTab, UIModeCategory, UIModeConfig, UIModePreset } from '../types';
 
+export const LOCAL_CHAT_DETAIL_STORAGE_KEY = 'pebble.chatDetail.local.v1';
+export const LOCAL_CHAT_DETAIL_EVENT = 'pebble:local-chat-detail-changed';
+
+export interface LocalChatDetailPref {
+  chatDetail: ChatDetailLevel;
+  chatFlags?: Partial<Record<ChatDetailFlag, boolean>>;
+  baseGlobalUpdatedAt: string;
+}
+
 export const ALL_CHAT_DETAIL_LEVELS: ChatDetailLevel[] = [
   'minimal',
   'compact',
@@ -67,7 +76,7 @@ export function chatDetailPresetFlags(level: ChatDetailLevel): Record<ChatDetail
   }
 }
 
-function isValidChatDetail(v: unknown): v is ChatDetailLevel {
+export function isValidChatDetail(v: unknown): v is ChatDetailLevel {
   return v === 'minimal' || v === 'compact' || v === 'standard' || v === 'detailed';
 }
 
@@ -76,9 +85,91 @@ function chatFlagsDiffer(level: ChatDetailLevel, flags: Record<ChatDetailFlag, b
   return ALL_CHAT_DETAIL_FLAGS.some((k) => flags[k] !== preset[k]);
 }
 
-export function resolveClientUIMode(settings: SettingsData | null, hostId?: string): ResolvedUIMode {
+/**
+ * Returns true when serverUpdatedAt is strictly newer than baseGlobalUpdatedAt.
+ * Handles RFC3339Nano timestamps safely (including sub-ms nanosecond bumps).
+ */
+export function isGlobalUIModeNewer(serverUpdatedAt: string, baseGlobalUpdatedAt: string): boolean {
+  const srv = serverUpdatedAt.trim();
+  const base = baseGlobalUpdatedAt.trim();
+  if (!srv) return false;
+  if (!base) return true;
+  if (srv === base) return false;
+  const srvMs = Date.parse(srv);
+  const baseMs = Date.parse(base);
+  if (!Number.isNaN(srvMs) && !Number.isNaN(baseMs)) {
+    if (srvMs !== baseMs) return srvMs > baseMs;
+    // Same millisecond: compare fractional nanoseconds numerically.
+    const frac = (iso: string): string => {
+      const m = iso.match(/\.(\d+)/);
+      return (m ? m[1] : '').padEnd(9, '0').slice(0, 9);
+    };
+    return frac(srv) > frac(base);
+  }
+  return srv > base;
+}
+
+export function notifyLocalChatDetailChanged(): void {
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new Event(LOCAL_CHAT_DETAIL_EVENT));
+    }
+  } catch {}
+}
+
+export function loadLocalChatDetail(): LocalChatDetailPref | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(LOCAL_CHAT_DETAIL_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalChatDetailPref> | null;
+    if (!parsed || !isValidChatDetail(parsed.chatDetail)) return null;
+    const cleanFlags: Partial<Record<ChatDetailFlag, boolean>> = {};
+    if (parsed.chatFlags && typeof parsed.chatFlags === 'object') {
+      for (const k of ALL_CHAT_DETAIL_FLAGS) {
+        if (typeof parsed.chatFlags[k] === 'boolean') {
+          cleanFlags[k] = Boolean(parsed.chatFlags[k]);
+        }
+      }
+    }
+    return {
+      chatDetail: parsed.chatDetail,
+      ...(Object.keys(cleanFlags).length > 0 ? { chatFlags: cleanFlags } : {}),
+      baseGlobalUpdatedAt: typeof parsed.baseGlobalUpdatedAt === 'string' ? parsed.baseGlobalUpdatedAt.trim() : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveLocalChatDetail(pref: LocalChatDetailPref): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(LOCAL_CHAT_DETAIL_STORAGE_KEY, JSON.stringify(pref));
+    }
+  } catch {}
+  notifyLocalChatDetailChanged();
+}
+
+export function clearLocalChatDetail(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(LOCAL_CHAT_DETAIL_STORAGE_KEY);
+    }
+  } catch {}
+  notifyLocalChatDetailChanged();
+}
+
+function resolveServerUIMode(settings: SettingsData | null, hostId?: string): ResolvedUIMode {
+  const globalUpdatedAt = (settings?.resolvedUiMode?.globalUpdatedAt || settings?.uiMode?.updatedAt || '').trim();
   if (settings?.resolvedUiMode && settings.resolvedUiMode.chatFlags && (!hostId || !settings.uiMode?.nodeOverrides?.[hostId])) {
-    return settings.resolvedUiMode;
+    return {
+      ...settings.resolvedUiMode,
+      chatFlags: { ...settings.resolvedUiMode.chatFlags },
+      categories: { ...settings.resolvedUiMode.categories },
+      globalUpdatedAt,
+      isLocalOverride: false,
+    };
   }
   const u: UIModeConfig | undefined = settings?.uiMode;
   const cats: Record<UIModeCategory, boolean> = {
@@ -170,6 +261,54 @@ export function resolveClientUIMode(settings: SettingsData | null, hostId?: stri
     categories: cats,
     isOverridden,
     legacyAutoDetected: Boolean(u?.legacyAutoDetected),
+    globalUpdatedAt,
+    isLocalOverride: false,
+  };
+}
+
+export function resolveClientUIMode(
+  settings: SettingsData | null,
+  hostId?: string,
+  localPrefOverride?: LocalChatDetailPref | null,
+): ResolvedUIMode {
+  const base = resolveServerUIMode(settings, hostId);
+  const localPref = localPrefOverride !== undefined ? localPrefOverride : loadLocalChatDetail();
+  if (!localPref) return base;
+
+  const serverUpdatedAt = base.globalUpdatedAt || '';
+  if (isGlobalUIModeNewer(serverUpdatedAt, localPref.baseGlobalUpdatedAt)) {
+    // Another device explicitly synced a newer global default; converge cleanly.
+    if (localPrefOverride === undefined) {
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.removeItem(LOCAL_CHAT_DETAIL_STORAGE_KEY);
+        }
+      } catch {}
+    }
+    return base;
+  }
+
+  const nextFlags = chatDetailPresetFlags(localPref.chatDetail);
+  if (localPref.chatFlags) {
+    for (const k of ALL_CHAT_DETAIL_FLAGS) {
+      if (typeof localPref.chatFlags[k] === 'boolean') {
+        nextFlags[k] = Boolean(localPref.chatFlags[k]);
+      }
+    }
+  }
+  const nextCats: Record<UIModeCategory, boolean> = {
+    ...base.categories,
+    usageCost: nextFlags.usageMetrics || nextFlags.contextCache,
+    chat: nextFlags.devChips,
+  };
+
+  return {
+    ...base,
+    chatDetail: localPref.chatDetail,
+    chatFlags: nextFlags,
+    chatCustom: chatFlagsDiffer(localPref.chatDetail, nextFlags),
+    categories: nextCats,
+    isLocalOverride: true,
   };
 }
 
@@ -181,14 +320,14 @@ export interface VisibleTabsInput {
 
 /**
  * Returns the set of visible top-level Settings tabs.
- * All top-level Settings categories stay visible in every mode;
- * the Settings Exposure toggle only controls low-level/developer controls inside each tab.
+ * All 4 scope groups and 11 top-level Settings tabs stay visible;
+ * low-level diagnostics & developer tools live cleanly in the dedicated 'diagnostics' tab.
  */
 export function getVisibleSettingsTabs(_input: VisibleTabsInput): Set<SettingsTab> {
   return new Set<SettingsTab>([
     'local',
-    'voice',
     'chat',
+    'voice',
     'models',
     'memory',
     'bots',
@@ -196,5 +335,6 @@ export function getVisibleSettingsTabs(_input: VisibleTabsInput): Set<SettingsTa
     'routines',
     'vault',
     'devices',
+    'diagnostics',
   ]);
 }

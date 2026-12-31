@@ -5,6 +5,12 @@ extension HubStore {
         let prevEnabled = settings?.composerPredictionsEnabled ?? true
         let prevBgConfigured = ComposerPredictionLogic.isBackgroundModelConfigured(settings?.backgroundModel)
         settings = s
+        if let local = localChatDetailPref {
+            let serverAt = (s.resolvedUiMode?.globalUpdatedAt ?? s.uiMode?.updatedAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if ResolvedUIMode.isGlobalTimestampNewer(serverAt, than: local.baseGlobalUpdatedAt) {
+                clearLocalChatDetail()
+            }
+        }
         if let m = s.mesh { meshStatus = m }
         if let vp = s.voicePrefs { VoiceSettings.shared.applySyncedPrefs(vp) }
         reconcilePinnedBotsFromSettings(s)
@@ -311,9 +317,32 @@ extension HubStore {
         composerPredRequestTasks[trimmed] = (reqToken, task)
     }
     func setPrimaryBot(_ botId: String) async throws { let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return }; let updated: SettingsData = try await callAPI("/api/settings", method: "PATCH", body: ["primaryBotId": trimmed]); settings = updated; try? await refreshBots() }
-    var resolvedUIMode: ResolvedUIMode { settings?.resolvedUiMode ?? .focusDefault }
+    var resolvedUIMode: ResolvedUIMode {
+        var base = settings?.resolvedUiMode ?? .focusDefault
+        if (base.globalUpdatedAt ?? "").isEmpty, let uAt = settings?.uiMode?.updatedAt, !uAt.isEmpty {
+            base.globalUpdatedAt = uAt
+        }
+        if let local = localChatDetailPref {
+            let serverAt = (base.globalUpdatedAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if ResolvedUIMode.isGlobalTimestampNewer(serverAt, than: local.baseGlobalUpdatedAt) {
+                return base
+            }
+            return base.applyingLocalOverride(local)
+        }
+        return base
+    }
     var visibleSettingsTabs: Set<SettingsTab> {
         Set(SettingsTab.allCases)
+    }
+    func setLocalChatDetail(level: String, flags: [String: Bool]? = nil) {
+        let baseAt = (settings?.resolvedUiMode?.globalUpdatedAt ?? settings?.uiMode?.updatedAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let pref = LocalChatDetailPref(chatDetail: level, chatFlags: flags, baseGlobalUpdatedAt: baseAt)
+        localChatDetailPref = pref
+        LocalChatDetailStore.save(pref)
+    }
+    func clearLocalChatDetail() {
+        localChatDetailPref = nil
+        LocalChatDetailStore.clear()
     }
     func saveUIMode(_ next: UIModeConfig) async {
         guard !baseURL.isEmpty else { return }
@@ -322,6 +351,7 @@ extension HubStore {
             guard let raw = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
             let updated: SettingsData = try await callAPI("/api/settings", method: "PATCH", body: ["uiMode": raw])
             applySettings(updated)
+            clearLocalChatDetail()
         } catch {
             showToast(errText(error, t("opFailed")))
         }

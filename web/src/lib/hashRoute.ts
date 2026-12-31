@@ -1,10 +1,11 @@
 import type { LangPref, SettingsTab, ThemePref } from '../types'; export type BotHashPanel = 'chat' | 'detail' | 'info' | 'files' | 'stage'; export type BotStageKind = 'task' | 'ripple' | 'terminal' | 'file' | 'files' | 'desktop' | 'new'; export type HashScrollPosition = 'top' | 'bottom'; export interface HashRouteScrollRequest { seq: number; botId: string; position: HashScrollPosition; } export interface HashRouteAppearance { theme?: ThemePref; lang?: LangPref; } export type HashRoute = | ({ kind: 'chat'; } & HashRouteAppearance) | ({ kind: 'bot'; botId: string; panel: BotHashPanel; stageKind?: BotStageKind; taskId?: string; rippleId?: string; path?: string; scroll?: HashScrollPosition; } & HashRouteAppearance) | ({ kind: 'settings'; tab: SettingsTab; sub?: string; } & HashRouteAppearance) | ({ kind: 'close-settings'; } & HashRouteAppearance) | ({ kind: 'create-bot'; } & HashRouteAppearance) | ({ kind: 'desktop'; target?: string; botId?: string; } & HashRouteAppearance) | ({ kind: 'appearance'; } & HashRouteAppearance);
-export const VALID_SETTINGS_TABS: readonly SettingsTab[] = ['local', 'voice', 'chat', 'models', 'memory', 'bots', 'projects', 'routines', 'vault', 'devices'];
+export const VALID_SETTINGS_TABS: readonly SettingsTab[] = ['local', 'voice', 'chat', 'models', 'memory', 'bots', 'projects', 'routines', 'vault', 'devices', 'diagnostics'];
 export const VALID_SETTINGS_SUBTABS: readonly string[] = [
   'routing', 'mcp', 'usage',
-  'items', 'profile', 'policy', 'context', 'diagnostics',
+  'items', 'profile', 'policy', 'context',
   'active', 'trash',
   'overview', 'node', 'desktop', 'network', 'maintenance',
+  'logs', 'cache', 'eval',
 ];
 export const VALID_BOT_PANELS: readonly BotHashPanel[] = ['chat', 'detail', 'info', 'files', 'stage'];
 export const VALID_BOT_STAGE_KINDS: readonly BotStageKind[] = ['task', 'ripple', 'terminal', 'file', 'files', 'desktop', 'new'];
@@ -139,7 +140,16 @@ function resolveSettingsTabAndSub(rawTab: string | null, rawSub: string | null):
     case 'quota':
       return { tab: 'models', sub: 'usage' };
     case 'context':
-      return { tab: 'memory', sub: rawSubNorm === 'diagnostics' || rawSubNorm === 'probe' ? 'diagnostics' : 'context' };
+      if (rawSubNorm === 'diagnostics' || rawSubNorm === 'probe') {
+        return { tab: 'diagnostics', sub: 'cache' };
+      }
+      return { tab: 'memory', sub: 'context' };
+    case 'developer':
+    case 'dev':
+      return {
+        tab: 'diagnostics',
+        ...(rawSubNorm === 'logs' || rawSubNorm === 'cache' || rawSubNorm === 'eval' ? { sub: rawSubNorm } : {}),
+      };
     case 'remote':
       return { tab: 'devices', sub: rawSubNorm === 'tunnels' ? 'network' : 'overview' };
     case 'desktop':
@@ -160,7 +170,11 @@ function resolveSettingsTabAndSub(rawTab: string | null, rawSub: string | null):
   if (tab === 'memory') {
     if (rawSubNorm === 'content') return { tab: 'memory', sub: 'profile' };
     if (rawSubNorm === 'engine') return { tab: 'memory', sub: 'policy' };
-    if (rawSubNorm === 'probe') return { tab: 'memory', sub: 'diagnostics' };
+    if (rawSubNorm === 'diagnostics' || rawSubNorm === 'probe') return { tab: 'diagnostics', sub: 'cache' };
+  }
+  if (tab === 'diagnostics') {
+    if (rawSubNorm === 'probe') return { tab: 'diagnostics', sub: 'cache' };
+    if (rawSubNorm === 'snapshots') return { tab: 'diagnostics', sub: 'logs' };
   }
   const sub = rawSubNorm && VALID_SETTINGS_SUBTAB_SET.has(rawSubNorm) ? rawSubNorm : undefined;
   return sub ? { tab, sub } : { tab };

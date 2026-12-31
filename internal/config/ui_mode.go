@@ -372,9 +372,10 @@ func DetectLegacyAdvancedCategories(cfg *HubConfig) []string {
 	return out
 }
 
-// ResolvedUIMode is the effective two-axis UI density state for a single node:
-// - Axis 1 (Chat / Timeline Detail): ChatDetail preset + resolved ChatFlags + ChatCustom indicator.
-// - Axis 2 (Settings Exposure): ShowDeveloperSettings + backward-compatible Mode and Categories.
+// ResolvedUIMode is the effective UI density state for a single node:
+// - Chat / Timeline Detail: ChatDetail preset + resolved ChatFlags + ChatCustom indicator.
+// - Legacy Settings Exposure: ShowDeveloperSettings + backward-compatible Mode and Categories.
+// - GlobalUpdatedAt carries the server-issued sync timestamp for per-device convergence.
 type ResolvedUIMode struct {
 	Mode                  string          `json:"mode"`
 	ShowDeveloperSettings bool            `json:"showDeveloperSettings"`
@@ -384,6 +385,7 @@ type ResolvedUIMode struct {
 	Categories            map[string]bool `json:"categories"`
 	IsOverridden          bool            `json:"isOverridden"`
 	LegacyAutoDetected    bool            `json:"legacyAutoDetected"`
+	GlobalUpdatedAt       string          `json:"globalUpdatedAt,omitempty"`
 }
 
 func chatFlagsDifferFromPreset(level string, flags map[string]bool) bool {
@@ -509,6 +511,10 @@ func ResolveEffectiveUIMode(cfg *HubConfig, hostID string) ResolvedUIMode {
 	cats[UIModeCatUsageCost] = chatFlags[ChatFlagUsageMetrics] || chatFlags[ChatFlagContextCache]
 	cats[UIModeCatChat] = chatFlags[ChatFlagDevChips]
 	showDevSettings := mode == UIModeDeveloper || cats[UIModeCatDevDiag]
+	globalUpdatedAt := ""
+	if u != nil {
+		globalUpdatedAt = strings.TrimSpace(u.UpdatedAt)
+	}
 
 	return ResolvedUIMode{
 		Mode:                  mode,
@@ -519,5 +525,6 @@ func ResolveEffectiveUIMode(cfg *HubConfig, hostID string) ResolvedUIMode {
 		Categories:            cats,
 		IsOverridden:          isOverridden,
 		LegacyAutoDetected:    legacyDetected,
+		GlobalUpdatedAt:       globalUpdatedAt,
 	}
 }
