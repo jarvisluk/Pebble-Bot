@@ -4,7 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.content.ReceiveContentListener; import androidx.compose.foundation.content.consume; import androidx.compose.foundation.content.contentReceiver; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.interaction.MutableInteractionSource; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.BoxScope; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.BasicTextField; import androidx.compose.foundation.text.input.InputTransformation; import androidx.compose.foundation.text.input.TextFieldLineLimits; import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.FilledIconButton; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults; import androidx.compose.material3.LocalTextStyle; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.produceState; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.shadow; import androidx.compose.ui.focus.FocusRequester; import androidx.compose.ui.focus.focusRequester; import androidx.compose.ui.focus.onFocusChanged; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.geometry.Size; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.graphics.StrokeCap; import androidx.compose.ui.graphics.asImageBitmap; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.withContext; import androidx.compose.ui.graphics.drawscope.Stroke; import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import android.Manifest; import android.content.Intent; import android.content.pm.PackageManager; import android.net.Uri as AndroidUri; import android.provider.Settings; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.collectAsState; import androidx.core.content.ContextCompat; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.input.pointer.positionChange; import ai.pebble.android.voice.CustomApiSpeechEngine; import ai.pebble.android.voice.LocalOnDeviceSpeechEngine; import ai.pebble.android.voice.SystemSpeechEngine; import ai.pebble.android.voice.VoiceDraftPolishAnchor; import ai.pebble.android.voice.VoiceHoldGestureStateMachine; import ai.pebble.android.voice.VoiceInputController; import ai.pebble.android.voice.VoiceInputUiState; import ai.pebble.android.voice.VoiceModelManager; import ai.pebble.android.voice.VoiceRecordingHud; import ai.pebble.android.voice.VoiceRecordingMode; import ai.pebble.android.voice.VoiceSettingsStore; import ai.pebble.android.voice.customVocabularyTerms; import ai.pebble.android.voice.mergeVoiceHotwords
+import android.Manifest; import android.content.Intent; import android.content.pm.PackageManager; import android.net.Uri as AndroidUri; import android.provider.Settings; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.collectAsState; import androidx.core.content.ContextCompat; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.input.pointer.positionChange; import ai.pebble.android.voice.CustomApiSpeechEngine; import ai.pebble.android.voice.LocalOnDeviceSpeechEngine; import ai.pebble.android.voice.PendingVoiceRecordingStore; import ai.pebble.android.voice.SystemSpeechEngine; import ai.pebble.android.voice.VoiceDraftPolishAnchor; import ai.pebble.android.voice.VoiceHoldGestureStateMachine; import ai.pebble.android.voice.VoiceInputController; import ai.pebble.android.voice.VoiceInputUiState; import ai.pebble.android.voice.VoiceModelManager; import ai.pebble.android.voice.VoiceRecordingHud; import ai.pebble.android.voice.VoiceRecordingMode; import ai.pebble.android.voice.VoiceSettingsStore; import ai.pebble.android.voice.customVocabularyTerms; import ai.pebble.android.voice.mergeVoiceHotwords; import ai.pebble.android.voice.voiceErrorI18nKey
 import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.layout.SubcomposeLayout; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.unit.Constraints; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.platform.LocalSoftwareKeyboardController; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.semantics.stateDescription; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ContextFillLevel; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.formatCompactModelLabelWithLogo; import ai.pebble.android.data.resolveEffectiveBotHarness; import ai.pebble.android.data.resolveEffectiveBotModel; import ai.pebble.android.data.splitCompactModelDisplay; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.theme.HarnessIcon; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.ui.input.key.Key; import androidx.compose.ui.input.key.KeyEventType; import androidx.compose.ui.input.key.isCtrlPressed; import androidx.compose.ui.input.key.isMetaPressed; import androidx.compose.ui.input.key.isShiftPressed; import androidx.compose.ui.input.key.key; import androidx.compose.ui.input.key.onPreviewKeyEvent; import androidx.compose.ui.input.key.type; import androidx.compose.ui.input.pointer.PointerEventPass; import androidx.compose.ui.input.pointer.pointerInput; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import ai.pebble.android.data.QueuedItem; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.bottomFadeScrim
 
@@ -163,9 +163,24 @@ internal fun BoxScope.ChatComposer(
     val voicePermissionLauncherHolder = remember { arrayOf<(() -> Unit)?>(null) }
     val voicePolishAnchorHolder = remember(botId) { arrayOf<VoiceDraftPolishAnchor?>(null) }
     val voiceController = voiceControllerOverride ?: remember(context, botId) {
+        val sysEngine = SystemSpeechEngine(context)
+        val pendingVoiceStore = PendingVoiceRecordingStore(context.cacheDir)
+        val hubTranscribe: suspend (ByteArray, String, String, String, List<String>) -> String = { wavBytes, filename, mimeType, language, hotwords ->
+            val res = latestStore.transcribeVoiceAudio(
+                bytes = wavBytes,
+                filename = filename,
+                mimeType = mimeType,
+                language = language,
+                hotwords = hotwords,
+            )
+            if (res.fallbackUsed && !res.routePeerName.isNullOrBlank()) {
+                onError(latestStore.t("voiceAsrBackupHostFallback", mapOf("peer" to res.routePeerName)))
+            }
+            res.text
+        }
         VoiceInputController(
             settingsProvider = { voiceSettingsStore.current },
-            systemEngine = SystemSpeechEngine(context),
+            systemEngine = sysEngine,
             localEngine = LocalOnDeviceSpeechEngine(
                 modelManager = voiceModelManager,
                 selectedModelIdProvider = { voiceSettingsStore.current.selectedLocalModelId },
@@ -175,15 +190,7 @@ internal fun BoxScope.ChatComposer(
                     val asr = latestStore.settings?.voiceAsr
                     asr != null && (asr.available ?: asr.configured)
                 },
-                transcribeHandler = { wavBytes, filename, mimeType, language, hotwords ->
-                    latestStore.transcribeVoiceAudio(
-                        bytes = wavBytes,
-                        filename = filename,
-                        mimeType = mimeType,
-                        language = language,
-                        hotwords = hotwords,
-                    ).text
-                },
+                transcribeHandler = hubTranscribe,
             ),
             hasAudioPermission = {
                 ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -218,6 +225,7 @@ internal fun BoxScope.ChatComposer(
             },
             fallbackNoticeText = { latestStore.t("voiceFallbackNotice") },
             customApiFallbackNoticeText = { latestStore.t("voiceAsrFallbackNotice") },
+            hostOfflineFallbackNoticeText = { latestStore.t("voiceAsrHostOfflineFallback") },
             permissionRequiredText = { latestStore.t("voicePermissionRequired") },
             noSpeechText = { latestStore.t("voiceNoSpeechDetected") },
             polishTranscript = { text, language, hotwords ->
@@ -237,6 +245,15 @@ internal fun BoxScope.ChatComposer(
             },
             coroutineScope = scope,
             allowLegacyLocalEngine = false,
+            pendingStore = pendingVoiceStore,
+            retryCustomApiTranscribe = hubTranscribe,
+            systemFileTranscriber = { wavFile, lang, hw -> sysEngine.transcribeAudioFile(wavFile, lang, hw) },
+            isCustomApiHostOffline = { latestStore.settings?.voiceAsr?.hostOffline == true },
+            isCustomApiConfiguredForSwitch = { latestStore.settings?.voiceAsr?.configured == true },
+            errorMessageResolver = { code, _ -> latestStore.t(voiceErrorI18nKey(code)) },
+            switchedToSystemHintText = { latestStore.t("voiceSwitchedToSystemHint") },
+            onEngineModeChanged = { nextMode -> voiceSettingsStore.update { it.copy(engineMode = nextMode) } },
+            onFallbackNotice = { notice -> onError(notice) },
         )
     }
     LaunchedEffect(voiceController) {
@@ -713,6 +730,9 @@ onRemoveAttachment(att.id) },
                 onStopAndCommit = { voiceController.stopAndCommit() },
                 onDismissError = { voiceController.dismissError() },
                 onOpenSettings = openAppSettings,
+                onRetryPending = { voiceController.retryPendingRecording() },
+                onSwitchEnginePending = { voiceController.switchEngineAndRetryPending() },
+                onDiscardPending = { voiceController.discardPendingRecording() },
             )
             if (showBgModelHint) {
                 Surface(

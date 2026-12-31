@@ -2,13 +2,30 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { polishVoiceTranscript, transcribeVoiceAudio } from '../lib/apiExtra';
 import {
   blobToWav16kHz,
+  classifyVoiceASRError,
+  clearPersistedPendingVoiceRecording,
+  estimateWavDurationSec,
+  isOfflineOrTimeoutVoiceError,
+  loadPersistedPendingVoiceRecording,
   loadWebVoicePrefs,
   mergeVoiceHotwords,
   parseVoiceVocabularyTerms,
+  persistPendingVoiceRecording,
+  type PendingVoiceRecording,
+  type PendingVoiceRecordingMeta,
+  type VoiceASRErrorKind,
+  type WebVoiceLanguage,
 } from '../lib/voiceAudio';
 
 export type WebVoiceState = 'idle' | 'recording' | 'transcribing' | 'polishing';
 export type WebVoiceRecordingMode = 'hold' | 'locked';
+export type WebVoiceEngineMode = 'hosted' | 'browser';
+export type WebVoiceNoticeKind =
+  | ''
+  | 'polish_fallback'
+  | 'host_offline_fallback'
+  | 'backup_host_fallback'
+  | 'switched_to_system';
 
 const WEB_TAIL_FLUSH_MS = 180;
 const WEB_RECORDER_TIMESLICE_MS = 250;
@@ -16,11 +33,11 @@ const WEB_RECORDER_TIMESLICE_MS = 250;
 interface UseWebVoiceInputOptions {
   enabled: boolean;
   hostedAsrAvailable?: boolean;
+  hostedAsrConfigured?: boolean;
+  hostOffline?: boolean;
   contextualHotwords: string[];
   onTranscript: (text: string) => void;
   onPolishReplacement?: (rawText: string, polishedText: string) => void;
-  permissionErrorText: string;
-  noSpeechText: string;
 }
 
 interface BrowserSpeechRecognitionLike {
@@ -59,15 +76,22 @@ export function isBrowserSpeechRecognitionSupported(): boolean {
 export interface WebVoiceController {
   state: WebVoiceState;
   recordingMode: WebVoiceRecordingMode;
+  activeEngineMode: WebVoiceEngineMode;
+  canSwitchEngine: boolean;
   isCancelPending: boolean;
   polishingInBackground: boolean;
-  error: string;
-  notice: string;
+  errorKind: VoiceASRErrorKind | null;
+  notice: WebVoiceNoticeKind;
+  backupPeerName: string;
+  pendingRecording: PendingVoiceRecordingMeta | null;
   supported: boolean;
   start: (mode?: WebVoiceRecordingMode) => Promise<void>;
   stop: () => void;
   cancel: () => void;
   cancelBackgroundPolish: () => void;
+  retryPending: () => Promise<void>;
+  switchEngine: () => Promise<void>;
+  discardPending: () => void;
   setRecordingMode: (mode: WebVoiceRecordingMode) => void;
   setCancelPending: (pending: boolean) => void;
   dismissError: () => void;
@@ -92,18 +116,29 @@ function pickRecorderMimeType(): string {
 export function useWebVoiceInput({
   enabled,
   hostedAsrAvailable = true,
+  hostedAsrConfigured,
+  hostOffline = false,
   contextualHotwords,
   onTranscript,
   onPolishReplacement,
-  permissionErrorText,
-  noSpeechText,
 }: UseWebVoiceInputOptions): WebVoiceController {
+  const browserSupported = isBrowserSpeechRecognitionSupported();
+  const hostedRecorderSupported =
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices?.getUserMedia) &&
+    typeof MediaRecorder !== 'undefined';
+  const effectiveHostedConfigured = hostedAsrConfigured ?? (hostedAsrAvailable || hostOffline);
+
   const [state, setState] = useState<WebVoiceState>('idle');
   const [recordingMode, setRecordingModeState] = useState<WebVoiceRecordingMode>('locked');
+  const [engineOverride, setEngineOverride] = useState<WebVoiceEngineMode | null>(null);
+  const [hostedTemporarilyDown, setHostedTemporarilyDown] = useState(false);
   const [isCancelPending, setIsCancelPending] = useState(false);
   const [polishingInBackground, setPolishingInBackground] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [errorKind, setErrorKind] = useState<VoiceASRErrorKind | null>(null);
+  const [notice, setNotice] = useState<WebVoiceNoticeKind>('');
+  const [backupPeerName, setBackupPeerName] = useState('');
+  const [pendingMeta, setPendingMeta] = useState<PendingVoiceRecordingMeta | null>(null);
 
   const stateRef = useRef<WebVoiceState>('idle');
   stateRef.current = state;
@@ -113,6 +148,8 @@ export function useWebVoiceInput({
   const browserTranscriptRef = useRef('');
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const recordStartedAtRef = useRef<number>(0);
+  const pendingRecRef = useRef<PendingVoiceRecording | null>(null);
   const cancelledRef = useRef(false);
   const stopRequestedRef = useRef(false);
   const tailTimerRef = useRef<number | null>(null);
@@ -128,14 +165,68 @@ export function useWebVoiceInput({
   onPolishReplacementRef.current = onPolishReplacement;
   const hotwordsRef = useRef(contextualHotwords);
   hotwordsRef.current = contextualHotwords;
-  const noSpeechRef = useRef(noSpeechText);
-  noSpeechRef.current = noSpeechText;
 
-  const hostedRecorderSupported =
-    typeof navigator !== 'undefined' &&
-    Boolean(navigator.mediaDevices?.getUserMedia) &&
-    typeof MediaRecorder !== 'undefined';
-  const supported = (hostedAsrAvailable && hostedRecorderSupported) || isBrowserSpeechRecognitionSupported();
+  // Reset temporary down flag when Hub reports ASR is back online.
+  useEffect(() => {
+    if (hostedAsrAvailable && !hostOffline) {
+      setHostedTemporarilyDown(false);
+    }
+  }, [hostedAsrAvailable, hostOffline]);
+
+  const activeEngineMode: WebVoiceEngineMode = (() => {
+    if (engineOverride === 'browser' && browserSupported) return 'browser';
+    if (engineOverride === 'hosted' && effectiveHostedConfigured && hostedRecorderSupported) return 'hosted';
+    if (hostedAsrAvailable && !hostedTemporarilyDown && hostedRecorderSupported) return 'hosted';
+    if (browserSupported) return 'browser';
+    return 'hosted';
+  })();
+
+  const canSwitchEngine =
+    (activeEngineMode === 'hosted' && browserSupported) ||
+    (activeEngineMode === 'browser' && effectiveHostedConfigured && hostedRecorderSupported);
+
+  const supported =
+    (effectiveHostedConfigured && hostedRecorderSupported) || browserSupported;
+
+  const clearPendingAudio = useCallback(() => {
+    pendingRecRef.current = null;
+    if (mountedRef.current) {
+      setPendingMeta(null);
+    }
+    void clearPersistedPendingVoiceRecording();
+  }, []);
+
+  const storePendingAudio = useCallback((rec: PendingVoiceRecording) => {
+    pendingRecRef.current = rec;
+    if (mountedRef.current) {
+      setPendingMeta({
+        id: rec.id,
+        durationSec: rec.durationSec,
+        errorKind: rec.errorKind,
+        createdAt: rec.createdAt,
+      });
+    }
+    void persistPendingVoiceRecording(rec);
+  }, []);
+
+  // Restore any unexpired failed recording from IndexedDB on mount.
+  useEffect(() => {
+    let active = true;
+    void loadPersistedPendingVoiceRecording().then((rec) => {
+      if (!active || !mountedRef.current || !rec || pendingRecRef.current) return;
+      pendingRecRef.current = rec;
+      setPendingMeta({
+        id: rec.id,
+        durationSec: rec.durationSec,
+        errorKind: rec.errorKind,
+        createdAt: rec.createdAt,
+      });
+      setErrorKind(rec.errorKind);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const clearTailTimer = useCallback(() => {
     if (tailTimerRef.current !== null) {
@@ -186,6 +277,133 @@ export function useWebVoiceInput({
     }
   }, []);
 
+  const runBackgroundPolish = useCallback(
+    (rawText: string, language: WebVoiceLanguage, hotwords: string[]) => {
+      const prefs = loadWebVoicePrefs();
+      if (!prefs.polishEnabled || !onPolishReplacementRef.current) return;
+      polishAbortRef.current?.abort();
+      const polishCtrl = new AbortController();
+      polishAbortRef.current = polishCtrl;
+      polishGenRef.current += 1;
+      const polishGen = polishGenRef.current;
+      setPolishingInBackground(true);
+
+      void (async () => {
+        try {
+          const polished = await polishVoiceTranscript(rawText, {
+            language,
+            hotwords,
+            signal: polishCtrl.signal,
+          });
+          if (polishCtrl.signal.aborted || !mountedRef.current || polishGenRef.current !== polishGen) {
+            return;
+          }
+          const trimmed = (polished.text || '').trim();
+          if (trimmed && trimmed !== rawText) {
+            onPolishReplacementRef.current?.(rawText, trimmed);
+          }
+        } catch {
+          if (polishCtrl.signal.aborted || !mountedRef.current || polishGenRef.current !== polishGen) {
+            return;
+          }
+          setNotice('polish_fallback');
+        } finally {
+          if (polishAbortRef.current === polishCtrl) {
+            polishAbortRef.current = null;
+          }
+          if (mountedRef.current && polishGenRef.current === polishGen) {
+            setPolishingInBackground(false);
+          }
+        }
+      })();
+    },
+    [],
+  );
+
+  const transcribeWavBlob = useCallback(
+    async (
+      blob: Blob,
+      filename: string,
+      durationSec: number,
+      language: WebVoiceLanguage,
+      hotwords: string[],
+      sid: number,
+    ) => {
+      setState('transcribing');
+      setErrorKind(null);
+      setBackupPeerName('');
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+
+      try {
+        const res = await transcribeVoiceAudio(blob, {
+          filename,
+          language,
+          hotwords,
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted || !mountedRef.current || sessionIdRef.current !== sid) return;
+
+        const rawText = (res.text || '').trim();
+        if (!rawText) {
+          setState('idle');
+          storePendingAudio({
+            id: `rec_${Date.now()}`,
+            blob,
+            filename,
+            durationSec,
+            language,
+            hotwords,
+            createdAt: Date.now(),
+            errorKind: 'no_speech',
+          });
+          setErrorKind('no_speech');
+          return;
+        }
+
+        // Transcription succeeded: immediately clean up any retained audio so storage never leaks.
+        clearPendingAudio();
+        setHostedTemporarilyDown(false);
+        setState('idle');
+        setIsCancelPending(false);
+        if (res.fallbackUsed && res.routePeerName) {
+          setBackupPeerName(res.routePeerName);
+          setNotice('backup_host_fallback');
+        } else {
+          setNotice('');
+        }
+        onTranscriptRef.current(rawText);
+        runBackgroundPolish(rawText, language, hotwords);
+      } catch (err) {
+        if (ctrl.signal.aborted || !mountedRef.current || sessionIdRef.current !== sid) return;
+        setState('idle');
+        if (err instanceof Error && err.message === 'unauthorized') {
+          return;
+        }
+        const kind = classifyVoiceASRError(err);
+        if (isOfflineOrTimeoutVoiceError(kind)) {
+          setHostedTemporarilyDown(true);
+        }
+        storePendingAudio({
+          id: `rec_${Date.now()}`,
+          blob,
+          filename,
+          durationSec,
+          language,
+          hotwords,
+          createdAt: Date.now(),
+          errorKind: kind,
+        });
+        setErrorKind(kind);
+      } finally {
+        if (abortRef.current === ctrl) {
+          abortRef.current = null;
+        }
+      }
+    },
+    [clearPendingAudio, runBackgroundPolish, storePendingAudio],
+  );
+
   const cancel = useCallback(() => {
     sessionIdRef.current += 1;
     cancelledRef.current = true;
@@ -198,8 +416,11 @@ export function useWebVoiceInput({
     if (mountedRef.current) {
       setState('idle');
       setIsCancelPending(false);
-      setError('');
-      setNotice('');
+      // Keep any previously saved failed recording untouched unless user explicitly discards it.
+      if (!pendingRecRef.current) {
+        setErrorKind(null);
+        setNotice('');
+      }
     }
   }, [cancelBackgroundPolish, cleanupMedia]);
 
@@ -252,18 +473,22 @@ export function useWebVoiceInput({
       cancelledRef.current = false;
       stopRequestedRef.current = false;
       chunksRef.current = [];
+      recordStartedAtRef.current = Date.now();
       setRecordingModeState(mode);
       setIsCancelPending(false);
-      setError('');
-      setNotice('');
+      setErrorKind(null);
+      setBackupPeerName('');
       setState('recording');
 
-      // Seamless fallback to browser system speech recognition when primary ASR host is offline.
-      if (!hostedAsrAvailable) {
+      const useBrowserSpeech = activeEngineMode === 'browser';
+      if (useBrowserSpeech) {
+        const isAutoOfflineFallback =
+          engineOverride !== 'browser' && (hostOffline || hostedTemporarilyDown || !hostedAsrAvailable);
+        setNotice(isAutoOfflineFallback && effectiveHostedConfigured ? 'host_offline_fallback' : '');
         const brec = createBrowserSpeechRecognition();
         if (!brec) {
           setState('idle');
-          setError(noSpeechRef.current);
+          setErrorKind('generic');
           return;
         }
         const prefs = loadWebVoicePrefs();
@@ -284,7 +509,7 @@ export function useWebVoiceInput({
           if (!mountedRef.current || sessionIdRef.current !== sid) return;
           browserRecRef.current = null;
           setState('idle');
-          setError(ev.error === 'not-allowed' ? permissionErrorText : noSpeechRef.current);
+          setErrorKind(ev.error === 'not-allowed' ? 'permission' : ev.error === 'no-speech' ? 'no_speech' : 'generic');
         };
         brec.onend = () => {
           if (!mountedRef.current || sessionIdRef.current !== sid) return;
@@ -298,33 +523,35 @@ export function useWebVoiceInput({
           setState('idle');
           setIsCancelPending(false);
           if (!text) {
-            setError(noSpeechRef.current);
+            setErrorKind('no_speech');
             return;
           }
+          clearPendingAudio();
           onTranscriptRef.current(text);
+          const mergedHotwords = mergeVoiceHotwords(
+            parseVoiceVocabularyTerms(prefs.customVocabularyRaw),
+            hotwordsRef.current,
+          );
+          runBackgroundPolish(text, prefs.language, mergedHotwords);
         };
         try {
           brec.start();
         } catch {
           browserRecRef.current = null;
           setState('idle');
-          setError(permissionErrorText);
+          setErrorKind('permission');
         }
         return;
       }
 
+      setNotice('');
       let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       } catch (e) {
         if (!mountedRef.current || sessionIdRef.current !== sid) return;
         setState('idle');
-        const name = e instanceof Error ? e.name : '';
-        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-          setError(permissionErrorText);
-        } else {
-          setError(e instanceof Error && e.message ? e.message : permissionErrorText);
-        }
+        setErrorKind(classifyVoiceASRError(e));
         return;
       }
 
@@ -333,6 +560,8 @@ export function useWebVoiceInput({
         return;
       }
 
+      // Starting a fresh hosted recording replaces any stale failed recording.
+      clearPendingAudio();
       streamRef.current = stream;
       const mimeType = pickRecorderMimeType();
       let recorder: MediaRecorder;
@@ -341,7 +570,7 @@ export function useWebVoiceInput({
       } catch (e) {
         cleanupMedia();
         setState('idle');
-        setError(e instanceof Error && e.message ? e.message : permissionErrorText);
+        setErrorKind(classifyVoiceASRError(e));
         return;
       }
 
@@ -355,7 +584,7 @@ export function useWebVoiceInput({
         if (!mountedRef.current || sessionIdRef.current !== sid) return;
         cleanupMedia();
         setState('idle');
-        setError(permissionErrorText);
+        setErrorKind('permission');
       };
       recorder.onstop = () => {
         clearTailTimer();
@@ -381,93 +610,23 @@ export function useWebVoiceInput({
         chunksRef.current = [];
         if (rawBlob.size === 0) {
           setState('idle');
-          setError(noSpeechRef.current);
+          setErrorKind('no_speech');
           return;
         }
 
+        const elapsedSec = Math.max(0.5, (Date.now() - recordStartedAtRef.current) / 1000);
         setState('transcribing');
-        const ctrl = new AbortController();
-        abortRef.current = ctrl;
 
         void (async () => {
-          try {
-            const prefs = loadWebVoicePrefs();
-            const mergedHotwords = mergeVoiceHotwords(
-              parseVoiceVocabularyTerms(prefs.customVocabularyRaw),
-              hotwordsRef.current,
-            );
-            const { blob, filename } = await blobToWav16kHz(rawBlob);
-            if (ctrl.signal.aborted || !mountedRef.current || sessionIdRef.current !== sid) return;
-
-            const res = await transcribeVoiceAudio(blob, {
-              filename,
-              language: prefs.language,
-              hotwords: mergedHotwords,
-              signal: ctrl.signal,
-            });
-            if (ctrl.signal.aborted || !mountedRef.current || sessionIdRef.current !== sid) return;
-
-            const rawText = (res.text || '').trim();
-            if (!rawText) {
-              setState('idle');
-              setError(noSpeechRef.current);
-              return;
-            }
-
-            // Insert raw transcript immediately (0ms wait) so user can edit or send right away.
-            setState('idle');
-            setIsCancelPending(false);
-            onTranscriptRef.current(rawText);
-
-            // Run AI polish non-blockingly in the background and backfill smoothly if unchanged.
-            if (prefs.polishEnabled && onPolishReplacementRef.current) {
-              polishAbortRef.current?.abort();
-              const polishCtrl = new AbortController();
-              polishAbortRef.current = polishCtrl;
-              polishGenRef.current += 1;
-              const polishGen = polishGenRef.current;
-              setPolishingInBackground(true);
-
-              void (async () => {
-                try {
-                  const polished = await polishVoiceTranscript(rawText, {
-                    language: prefs.language,
-                    hotwords: mergedHotwords,
-                    signal: polishCtrl.signal,
-                  });
-                  if (polishCtrl.signal.aborted || !mountedRef.current || polishGenRef.current !== polishGen) {
-                    return;
-                  }
-                  const trimmed = (polished.text || '').trim();
-                  if (trimmed && trimmed !== rawText) {
-                    onPolishReplacementRef.current?.(rawText, trimmed);
-                  }
-                } catch {
-                  if (polishCtrl.signal.aborted || !mountedRef.current || polishGenRef.current !== polishGen) {
-                    return;
-                  }
-                  setNotice('polish_fallback');
-                } finally {
-                  if (polishAbortRef.current === polishCtrl) {
-                    polishAbortRef.current = null;
-                  }
-                  if (mountedRef.current && polishGenRef.current === polishGen) {
-                    setPolishingInBackground(false);
-                  }
-                }
-              })();
-            }
-          } catch (err) {
-            if (ctrl.signal.aborted || !mountedRef.current || sessionIdRef.current !== sid) return;
-            setState('idle');
-            if (err instanceof Error && err.message !== 'unauthorized') {
-              setError(err.message);
-            }
-          } finally {
-            if (abortRef.current === ctrl) {
-              abortRef.current = null;
-            }
-          }
+          const prefs = loadWebVoicePrefs();
+          const mergedHotwords = mergeVoiceHotwords(
+            parseVoiceVocabularyTerms(prefs.customVocabularyRaw),
+            hotwordsRef.current,
+          );
+          const { blob, filename } = await blobToWav16kHz(rawBlob);
+          if (!mountedRef.current || sessionIdRef.current !== sid || cancelledRef.current) return;
+          const durationSec = estimateWavDurationSec(blob, elapsedSec);
+          await transcribeWavBlob(blob, filename, durationSec, prefs.language, mergedHotwords, sid);
         })();
       };
 
@@ -481,11 +640,71 @@ export function useWebVoiceInput({
       } catch (e) {
         cleanupMedia();
         setState('idle');
-        setError(e instanceof Error && e.message ? e.message : permissionErrorText);
+        setErrorKind(classifyVoiceASRError(e));
       }
     },
-    [cleanupMedia, clearTailTimer, enabled, permissionErrorText, stopRecorderAfterTail, supported],
+    [
+      activeEngineMode,
+      cleanupMedia,
+      clearPendingAudio,
+      clearTailTimer,
+      effectiveHostedConfigured,
+      enabled,
+      engineOverride,
+      hostOffline,
+      hostedAsrAvailable,
+      hostedTemporarilyDown,
+      runBackgroundPolish,
+      stopRecorderAfterTail,
+      supported,
+      transcribeWavBlob,
+    ],
   );
+
+  const retryPending = useCallback(async () => {
+    const rec = pendingRecRef.current;
+    if (!rec || stateRef.current !== 'idle') return;
+    sessionIdRef.current += 1;
+    const sid = sessionIdRef.current;
+    cancelledRef.current = false;
+    await transcribeWavBlob(rec.blob, rec.filename, rec.durationSec, rec.language, rec.hotwords, sid);
+  }, [transcribeWavBlob]);
+
+  const switchEngine = useCallback(async () => {
+    if (stateRef.current !== 'idle' || !canSwitchEngine) return;
+    if (activeEngineMode === 'hosted' && browserSupported) {
+      setEngineOverride('browser');
+      setErrorKind(null);
+      setNotice('switched_to_system');
+      return;
+    }
+    if (activeEngineMode === 'browser' && effectiveHostedConfigured && hostedRecorderSupported) {
+      setEngineOverride('hosted');
+      setHostedTemporarilyDown(false);
+      setNotice('');
+      if (pendingRecRef.current) {
+        const rec = pendingRecRef.current;
+        sessionIdRef.current += 1;
+        const sid = sessionIdRef.current;
+        cancelledRef.current = false;
+        await transcribeWavBlob(rec.blob, rec.filename, rec.durationSec, rec.language, rec.hotwords, sid);
+      }
+    }
+  }, [
+    activeEngineMode,
+    browserSupported,
+    canSwitchEngine,
+    effectiveHostedConfigured,
+    hostedRecorderSupported,
+    transcribeWavBlob,
+  ]);
+
+  const discardPending = useCallback(() => {
+    clearPendingAudio();
+    setErrorKind(null);
+    setNotice('');
+    setBackupPeerName('');
+  }, [clearPendingAudio]);
 
   const stop = useCallback(() => {
     const brec = browserRecRef.current;
@@ -507,7 +726,7 @@ export function useWebVoiceInput({
       // User released while getUserMedia() is still opening: defer stop cleanly instead of dropping.
       stopRequestedRef.current = true;
     }
-  }, [stopRecorderAfterTail]);
+  }, [cleanupMedia, stopRecorderAfterTail]);
 
   const setRecordingMode = useCallback((mode: WebVoiceRecordingMode) => {
     setRecordingModeState(mode);
@@ -521,22 +740,31 @@ export function useWebVoiceInput({
   }, []);
 
   const dismissError = useCallback(() => {
-    setError('');
+    clearPendingAudio();
+    setErrorKind(null);
     setNotice('');
-  }, []);
+    setBackupPeerName('');
+  }, [clearPendingAudio]);
 
   return {
     state,
     recordingMode,
+    activeEngineMode,
+    canSwitchEngine,
     isCancelPending,
     polishingInBackground,
-    error,
+    errorKind,
     notice,
+    backupPeerName,
+    pendingRecording: pendingMeta,
     supported,
     start,
     stop,
     cancel,
     cancelBackgroundPolish,
+    retryPending,
+    switchEngine,
+    discardPending,
     setRecordingMode,
     setCancelPending,
     dismissError,

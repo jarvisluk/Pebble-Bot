@@ -2,13 +2,18 @@ package ai.pebble.android.voice
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioFormat
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.util.Locale
 
 class SystemSpeechEngine(
@@ -53,6 +58,96 @@ class SystemSpeechEngine(
      * Pre-binds an idle [SpeechRecognizer] instance on the main thread so the first
      * touch-down dictation skips Android RecognitionService IPC bind latency.
      */
+    /**
+     * Attempts to transcribe a saved 16 kHz mono PCM16 WAV file using Android 13+
+     * [RecognizerIntent.EXTRA_AUDIO_SOURCE]. Returns null cleanly on Android < 13 or
+     * when the device's RecognitionService does not support file-backed audio input.
+     */
+    suspend fun transcribeAudioFile(
+        wavFile: File,
+        language: VoiceLanguage,
+        hotwords: List<String>,
+        timeoutMs: Long = 20_000L,
+    ): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        if (!wavFile.isFile || wavFile.length() <= 44L) return null
+
+        val pcmTempFile = runCatching {
+            val wavBytes = wavFile.readBytes()
+            if (wavBytes.size <= 44) return null
+            val tmp = File(appContext.cacheDir, "pebble-sys-asr-${System.nanoTime()}.pcm")
+            tmp.outputStream().use { out ->
+                out.write(wavBytes, 44, wavBytes.size - 44)
+            }
+            tmp
+        }.getOrNull() ?: return null
+
+        val result = CompletableDeferred<String?>()
+        var pfd: ParcelFileDescriptor? = null
+        var fileRecognizer: SpeechRecognizer? = null
+
+        try {
+            pfd = ParcelFileDescriptor.open(pcmTempFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            val audioPfd = pfd
+            runOnMain {
+                val created = createBestRecognizer()
+                if (created == null) {
+                    result.complete(null)
+                    return@runOnMain
+                }
+                fileRecognizer = created.recognizer
+                created.recognizer.setRecognitionListener(object : RecognitionListener {
+                    private var latestPartial = ""
+                    override fun onReadyForSpeech(params: Bundle?) = Unit
+                    override fun onBeginningOfSpeech() = Unit
+                    override fun onRmsChanged(rmsdB: Float) = Unit
+                    override fun onBufferReceived(buffer: ByteArray?) = Unit
+                    override fun onEndOfSpeech() = Unit
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()?.trim().orEmpty()
+                        if (p.isNotEmpty()) latestPartial = p
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()?.trim().orEmpty()
+                            .ifEmpty { latestPartial }
+                        result.complete(best.ifBlank { null })
+                    }
+                    override fun onError(error: Int) {
+                        result.complete(latestPartial.ifBlank { null })
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                })
+                val intent = buildRecognitionIntent(
+                    language = language,
+                    hotwords = hotwords,
+                    preferOffline = created.isOnDevice,
+                ).apply {
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, audioPfd)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16_000)
+                }
+                runCatching {
+                    created.recognizer.startListening(intent)
+                }.onFailure {
+                    result.complete(null)
+                }
+            }
+            return withTimeoutOrNull(timeoutMs) { result.await() }
+        } catch (_: Throwable) {
+            return null
+        } finally {
+            runOnMain {
+                runCatching { fileRecognizer?.cancel() }
+                runCatching { fileRecognizer?.destroy() }
+            }
+            runCatching { pfd?.close() }
+            runCatching { pcmTempFile.delete() }
+        }
+    }
+
     override fun prewarm() {
         runOnMain {
             if (isListeningActive || recognizer != null) return@runOnMain
