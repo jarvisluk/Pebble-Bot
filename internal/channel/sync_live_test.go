@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -940,9 +941,21 @@ func TestCrossNodeComposerPredictionLiveSyncAndHTTPDelta(t *testing.T) {
 		}
 	}
 
-	// 1. Node A finishes a turn -> generates prediction -> Live Sync delivers to Node B.
+	// 1. Node A finishes a turn -> on-demand trigger generates prediction -> Live Sync delivers to Node B.
 	if _, err := hubA.Send(context.Background(), "alpha", "Check status", hub.SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("hubA.Send: %v", err)
+	}
+	reqTrig1, _ := http.NewRequest(http.MethodPost, tsA.URL+"/api/bots/alpha/composer-prediction/trigger", nil)
+	reqTrig1.Header.Set("Authorization", "Bearer sync-tok")
+	respTrig1, trigErr := tsA.Client().Do(reqTrig1)
+	if trigErr != nil {
+		t.Fatalf("POST trigger 1: %v", trigErr)
+	}
+	var trigBody1 hub.ComposerPredictionTriggerResult
+	_ = json.NewDecoder(respTrig1.Body).Decode(&trigBody1)
+	respTrig1.Body.Close()
+	if respTrig1.StatusCode != http.StatusOK || trigBody1.Status != "triggered" {
+		t.Fatalf("POST trigger 1 status=%d body=%+v", respTrig1.StatusCode, trigBody1)
 	}
 	predB := waitPredOnB("Run verification and push")
 	if predB.SessionID == "" || predB.MessageID == "" || predB.Epoch == 0 {
@@ -996,6 +1009,9 @@ func TestCrossNodeComposerPredictionLiveSyncAndHTTPDelta(t *testing.T) {
 	defer hubA.Unsubscribe(subA)
 	if _, err := hubA.Send(context.Background(), "alpha", "Second turn", hub.SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("hubA.Send 2: %v", err)
+	}
+	if trigRes, err := hubA.TriggerComposerPrediction("alpha", ""); err != nil || trigRes.Status != "triggered" {
+		t.Fatalf("hubA.TriggerComposerPrediction 2 = (%+v, %v), want triggered", trigRes, err)
 	}
 	deadlineA := time.NewTimer(3 * time.Second)
 	for {
@@ -1098,13 +1114,64 @@ func TestHTTPDismissComposerPredictionAndHeterogeneousMultiRoundConvergence(t *t
 		}
 	}
 
-	// 1. Turn generates prediction on A and syncs to B.
+	// 1. Turn + on-demand trigger generates prediction on A and syncs to B.
 	if _, err := hubA.Send(context.Background(), "alpha", "Ready to ship?", hub.SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("hubA.Send: %v", err)
+	}
+	reqTrig, _ := http.NewRequest(http.MethodPost, tsA.URL+"/api/bots/alpha/composer-prediction/trigger", nil)
+	reqTrig.Header.Set("Authorization", "Bearer sync-tok")
+	respTrig, err := tsA.Client().Do(reqTrig)
+	if err != nil {
+		t.Fatalf("POST trigger: %v", err)
+	}
+	var trigBody hub.ComposerPredictionTriggerResult
+	_ = json.NewDecoder(respTrig.Body).Decode(&trigBody)
+	respTrig.Body.Close()
+	if respTrig.StatusCode != http.StatusOK || trigBody.Status != "triggered" {
+		t.Fatalf("POST trigger status=%d body=%+v", respTrig.StatusCode, trigBody)
 	}
 	predB := waitPredOnB("Merge and deploy now")
 	if predB.Epoch == 0 {
 		t.Fatalf("expected non-zero synced epoch, got %+v", predB)
+	}
+
+	// Verify HTTP trigger cache hit returns 200 cached + prediction.
+	reqCached, _ := http.NewRequest(http.MethodPost, tsA.URL+"/api/bots/alpha/composer-prediction/trigger", strings.NewReader(`{"sessionId":"`+predB.SessionID+`"}`))
+	reqCached.Header.Set("Authorization", "Bearer sync-tok")
+	reqCached.Header.Set("Content-Type", "application/json")
+	respCached, err := tsA.Client().Do(reqCached)
+	if err != nil {
+		t.Fatalf("POST trigger cached: %v", err)
+	}
+	var cachedBody hub.ComposerPredictionTriggerResult
+	_ = json.NewDecoder(respCached.Body).Decode(&cachedBody)
+	respCached.Body.Close()
+	if respCached.StatusCode != http.StatusOK || cachedBody.Status != "cached" || cachedBody.Prediction == nil || cachedBody.Prediction.Text != "Merge and deploy now" {
+		t.Fatalf("POST trigger cached status=%d body=%+v", respCached.StatusCode, cachedBody)
+	}
+
+	// Verify HTTP trigger 404 on unknown bot & 400 on malformed JSON.
+	reqTrig404, _ := http.NewRequest(http.MethodPost, tsA.URL+"/api/bots/unknown/composer-prediction/trigger", nil)
+	reqTrig404.Header.Set("Authorization", "Bearer sync-tok")
+	respTrig404, err := tsA.Client().Do(reqTrig404)
+	if err != nil {
+		t.Fatalf("POST trigger unknown: %v", err)
+	}
+	respTrig404.Body.Close()
+	if respTrig404.StatusCode != http.StatusNotFound {
+		t.Fatalf("POST trigger unknown status = %d, want 404", respTrig404.StatusCode)
+	}
+
+	reqTrig400, _ := http.NewRequest(http.MethodPost, tsA.URL+"/api/bots/alpha/composer-prediction/trigger", strings.NewReader(`{not-json`))
+	reqTrig400.Header.Set("Authorization", "Bearer sync-tok")
+	reqTrig400.Header.Set("Content-Type", "application/json")
+	respTrig400, err := tsA.Client().Do(reqTrig400)
+	if err != nil {
+		t.Fatalf("POST trigger invalid json: %v", err)
+	}
+	respTrig400.Body.Close()
+	if respTrig400.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST trigger invalid json status = %d, want 400", respTrig400.StatusCode)
 	}
 
 	// 2. Manual HTTP POST /api/bots/unknown/composer-prediction/clear -> 404.
@@ -1147,11 +1214,38 @@ func TestHTTPDismissComposerPredictionAndHeterogeneousMultiRoundConvergence(t *t
 		t.Fatalf("expected nil on node-b after DELETE sync, got %+v", predOnB)
 	}
 
+	// Verify HTTP trigger on A after manual dismiss returns 200 skipped/dismissed (does not re-run model).
+	reqAfterDismiss, _ := http.NewRequest(http.MethodPost, tsA.URL+"/api/bots/alpha/composer-prediction/trigger", nil)
+	reqAfterDismiss.Header.Set("Authorization", "Bearer sync-tok")
+	respAfterDismiss, err := tsA.Client().Do(reqAfterDismiss)
+	if err != nil {
+		t.Fatalf("POST trigger after dismiss: %v", err)
+	}
+	var dismissTrigBody hub.ComposerPredictionTriggerResult
+	_ = json.NewDecoder(respAfterDismiss.Body).Decode(&dismissTrigBody)
+	respAfterDismiss.Body.Close()
+	if respAfterDismiss.StatusCode != http.StatusOK || dismissTrigBody.Status != "skipped" || dismissTrigBody.Reason != "dismissed" {
+		t.Fatalf("POST trigger after dismiss status=%d body=%+v, want skipped/dismissed", respAfterDismiss.StatusCode, dismissTrigBody)
+	}
+
+	// Verify cross-node dismiss propagation: once Node B pulls messages and has a background model,
+	// triggering on Node B for the same message ALSO returns skipped/dismissed without calling the model.
+	provB, baseB, modB, keyB := config.BackgroundModelProviderOpenAI, bgSrv.URL, "gpt-4o-mini", "test-key"
+	if err := hubB.SetBackgroundModelConfig(hub.BackgroundModelConfigPatch{
+		Provider: &provB, BaseURL: &baseB, Model: &modB, APIKey: &keyB,
+	}); err != nil {
+		t.Fatalf("hubB.SetBackgroundModelConfig: %v", err)
+	}
+
 	// 4. Multi-round (4 rounds) convergence between new node-b and new node-a:
 	// round 1 converges messages/sessions/predictions, rounds 2..4 perform zero redundant writes.
 	verBefore := hubB.Store().ComposerPredictionVersion()
 	if _, err := srvB.syncService().PullFromPeer(context.Background(), tsA.Client(), tsA.URL, "sync-tok"); err != nil {
 		t.Fatalf("round 1 PullFromPeer: %v", err)
+	}
+	resOnB, err := hubB.TriggerComposerPrediction("alpha", "")
+	if err != nil || resOnB.Status != "skipped" || resOnB.Reason != "dismissed" {
+		t.Fatalf("node-b TriggerComposerPrediction after cross-node dismiss = (%+v, %v), want skipped/dismissed", resOnB, err)
 	}
 	verAfterR1 := hubB.Store().ComposerPredictionVersion()
 	for round := 2; round <= 4; round++ {

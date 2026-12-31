@@ -409,7 +409,7 @@ func (s *Store) loadDreamDedupIndex(ctx context.Context) *dreamDedupIndex {
 		return idx
 	}
 	rows, err := rdb.QueryContext(ctx, `
-		SELECT doc_id, scope, bot_id, status, title, body
+		SELECT doc_id, scope, bot_id, project_id, status, title, body
 		FROM memory_docs
 		WHERE doc_type = ? AND status IN (?, ?)
 	`, DocTypeItem, StatusActive, StatusCandidate)
@@ -418,11 +418,15 @@ func (s *Store) loadDreamDedupIndex(ctx context.Context) *dreamDedupIndex {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, sc, bid, st, title, body string
-		if rows.Scan(&id, &sc, &bid, &st, &title, &body) != nil {
+		var id, sc, bid, projID, st, title, body string
+		if rows.Scan(&id, &sc, &bid, &projID, &st, &title, &body) != nil {
 			continue
 		}
-		fp := Fingerprint(sc, bid, title, body)
+		ownerID := bid
+		if sc == ScopeProject {
+			ownerID = projID
+		}
+		fp := Fingerprint(sc, ownerID, title, body)
 		if st == StatusActive {
 			idx.activeFPs[fp] = true
 			if sc == ScopeGlobal {
@@ -431,7 +435,7 @@ func (s *Store) loadDreamDedupIndex(ctx context.Context) *dreamDedupIndex {
 			continue
 		}
 		idx.candidateByFP[fp] = id
-		if tk := candidateTitleKey(sc, bid, title); tk != "" {
+		if tk := candidateTitleKey(sc, ownerID, title); tk != "" {
 			if prev, exists := idx.candidateByTitle[tk]; exists && prev != id {
 				delete(idx.candidateByTitle, tk)
 				idx.ambiguousTitles[tk] = true
@@ -633,8 +637,12 @@ func (s *Store) listScopeItemMetaByStatuses(ctx context.Context, scope, botID st
 		stPH[i], args = "?", append(args, st)
 	}
 	where := "doc_type = ? AND scope = ? AND status IN (" + strings.Join(stPH, ",") + ")"
-	if scope == ScopeBot {
+	switch scope {
+	case ScopeBot:
 		where += " AND bot_id = ?"
+		args = append(args, botID)
+	case ScopeProject:
+		where += " AND project_id = ?"
 		args = append(args, botID)
 	}
 	rows, err := s.readerDB().QueryContext(ctx, `SELECT doc_id, status, path, kind, title, pin, confidence, evidence_count, last_confirmed_at, valid_until, created_at, updated_at, meta_v FROM memory_docs WHERE `+where, args...)

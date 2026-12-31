@@ -917,6 +917,23 @@ func (h *Hub) applyProjectDreamPlan(ctx context.Context, projectID string, plan 
 				res.Blocked++
 				continue
 			}
+			titleChanged := strings.TrimSpace(op.Title) != ""
+			textChanged := strings.TrimSpace(op.Text) != ""
+			if titleChanged || textChanged {
+				checkText := got.Item.Text
+				if v := strings.TrimSpace(op.Text); v != "" {
+					checkText = v
+				}
+				checkTitle := got.Item.Title
+				if v := strings.TrimSpace(op.Title); v != "" {
+					checkTitle = memory.DeriveTitle(v, checkText)
+				}
+				if h.memory.IsDismissed(ctx, memory.ScopeProject, projectID, checkTitle, checkText) {
+					res.Blocked++
+					res.Warnings = append(res.Warnings, fmt.Sprintf("blocked UPDATE %s: resulting item matches dismissed memory", targetID))
+					continue
+				}
+			}
 			patch := memory.PatchReq{}
 			if v := strings.TrimSpace(op.Title); v != "" {
 				patch.Title = &v
@@ -992,7 +1009,7 @@ func (h *Hub) applyProjectDreamPlan(ctx context.Context, projectID string, plan 
 			created, err := h.memory.Save(ctx, memory.SaveReq{
 				Scope:            memory.ScopeProject,
 				ProjectID:        projectID,
-				Kind:             memory.NormalizeKind(op.Kind),
+				Kind:             memory.NormalizeKind(firstNonEmpty(op.Kind, got.Item.Kind)),
 				Title:            title,
 				Text:             strings.TrimSpace(op.Text),
 				Why:              strings.TrimSpace(op.Why),
@@ -1028,6 +1045,44 @@ func (h *Hub) applyProjectDreamPlan(ctx context.Context, projectID string, plan 
 		res.DiaryPath = diaryPath
 	}
 	return res, nil
+}
+
+// projectEligibleForGlobalDream enforces fail-closed project ACL isolation for
+// ScopeGlobal consolidation without letting a specialized public bot starve
+// unrelated projects.
+func projectEligibleForGlobalDream(bots []config.BotConfig, projID string) bool {
+	projID = strings.TrimSpace(projID)
+	if projID == "" {
+		return false
+	}
+	var privateExplicit, publicExplicit, publicCanAccess bool
+	for _, b := range bots {
+		if b.PrivateSessions {
+			for _, allowed := range b.AllowedProjects {
+				if strings.TrimSpace(allowed) == projID {
+					privateExplicit = true
+					break
+				}
+			}
+			continue
+		}
+		if b.CanAccessProject(projID) {
+			publicCanAccess = true
+		}
+		for _, allowed := range b.AllowedProjects {
+			if strings.TrimSpace(allowed) == projID {
+				publicExplicit = true
+				break
+			}
+		}
+	}
+	if !publicCanAccess {
+		return false
+	}
+	if privateExplicit && !publicExplicit {
+		return false
+	}
+	return true
 }
 
 func (h *Hub) runGlobalDream(ctx context.Context, bots []config.BotConfig, bgConfigured, force, anyPublicBotRan bool) DreamRunResult {
@@ -1082,6 +1137,9 @@ func (h *Hub) runGlobalDream(ctx context.Context, bots []config.BotConfig, bgCon
 	var crossProjectLessons []memory.Item
 	if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeProject, Status: memory.StatusActive, Limit: 100}); err == nil && list != nil {
 		for _, it := range list.Items {
+			if !projectEligibleForGlobalDream(bots, it.ProjectID) {
+				continue
+			}
 			if memory.IsHighPriorityLessonOrRule(it.Kind, it.Tags) {
 				crossProjectLessons = append(crossProjectLessons, it)
 				if len(crossProjectLessons) >= 40 {

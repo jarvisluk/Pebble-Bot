@@ -99,4 +99,14 @@
     <string name="mesh_device_revoked_toast">Revoked %1$s</string>
     <string name="lan_approve_dismiss_expired">Dismiss</string>
     <string name="lan_approve_on_device_hint">Approving requires biometric or screen-lock verification on this device.</string>
+    <string name="quota_source_host">From %1$s</string>
+    <string name="quota_shared_hosts">%1$d devices</string>
+    <string name="quota_issues_relogin_one">1 device needs sign-in</string>
+    <string name="quota_issues_relogin_many">%1$d devices need sign-in</string>
+    <string name="quota_issues_summary_one">1 device issue</string>
+    <string name="quota_issues_summary_many">%1$d device issues</string>
+    <string name="quota_issues_expand">Expand</string>
+    <string name="quota_issues_collapse">Hide</string>
+    <string name="quota_partial_issue_relogin">%1$s needs sign-in</string>
+    <string name="quota_partial_issue_error">%1$s fetch failed</string>
 </resources>

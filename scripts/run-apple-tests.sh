@@ -191,6 +191,7 @@ CONTRACT_TESTS=(
   "NotificationAvatarTests|apps/apple/Tests/NotificationAvatarTests.swift apps/apple/Shared/PebbleBotNotificationAvatar.swift apps/apple/Pebble/PebbleCore.swift"
   "PastedTextAttachmentTests|apps/apple/Tests/PastedTextAttachmentTests.swift apps/apple/Pebble/Chat/PastedTextAttachment.swift"
   "PebbleCoreGoldenTests|apps/apple/Tests/PebbleCoreGoldenTests.swift apps/apple/Pebble/PebbleCore.swift"
+  "QuotaAccountMergeTests|apps/apple/Tests/QuotaAccountMergeTests.swift apps/apple/Pebble/Settings/QuotaAccountMerge.swift apps/apple/Pebble/Settings/QuotaCycleCurve.swift apps/apple/Pebble/Models.swift @LAN @ISO"
   "QuotaAnalyticsTests|apps/apple/Tests/QuotaAnalyticsTests.swift apps/apple/Pebble/Settings/QuotaCycleCurve.swift"
   "RoutineContractTests|apps/apple/Tests/RoutineContractTests.swift apps/apple/Pebble/Models.swift @LAN @ISO"
   "SplitColumnLayoutTests|apps/apple/Tests/SplitColumnLayoutTests.swift apps/apple/Pebble/SplitColumnLayoutPolicy.swift apps/apple/Pebble/MacWindowFrameStore.swift"

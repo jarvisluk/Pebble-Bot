@@ -99,4 +99,14 @@
     <string name="mesh_device_revoked_toast">已撤销 %1$s</string>
     <string name="lan_approve_dismiss_expired">关闭</string>
     <string name="lan_approve_on_device_hint">批准前将在本机进行生物识别或锁屏验证。</string>
+    <string name="quota_source_host">来自 %1$s</string>
+    <string name="quota_shared_hosts">%1$d 台设备</string>
+    <string name="quota_issues_relogin_one">1 台设备需重新登录</string>
+    <string name="quota_issues_relogin_many">%1$d 台设备需重新登录</string>
+    <string name="quota_issues_summary_one">1 项设备异常</string>
+    <string name="quota_issues_summary_many">%1$d 项设备异常</string>
+    <string name="quota_issues_expand">展开查看</string>
+    <string name="quota_issues_collapse">收起</string>
+    <string name="quota_partial_issue_relogin">%1$s 需重新登录</string>
+    <string name="quota_partial_issue_error">%1$s 拉取异常</string>
 </resources>

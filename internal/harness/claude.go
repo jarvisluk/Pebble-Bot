@@ -771,7 +771,14 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 		cmd.Env = setEnvVar(cmd.Env, "ENABLE_TOOL_SEARCH", "true")
 	}
 	if !textOnly && opts.AutoCompactThresholdPct > 0 && lookupEnvMaps("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", opts.ExtraEnv, opts.Bot.Env) == "" {
-		cmd.Env = setEnvVar(cmd.Env, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", strconv.Itoa(opts.AutoCompactThresholdPct))
+		pct := opts.AutoCompactThresholdPct
+		if opts.ContextWindowTokens > 0 {
+			raw := opts.ContextWindowTokens * pct / 100
+			if eff := EffectiveAutoCompactThresholdTokens(opts); eff > 0 && eff < raw {
+				pct = max(1, eff*100/opts.ContextWindowTokens)
+			}
+		}
+		cmd.Env = setEnvVar(cmd.Env, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", strconv.Itoa(pct))
 	}
 	lp, err := startLineProc(cmd)
 	if err != nil {

@@ -47,70 +47,34 @@ type ComposerPrediction struct {
 	CreatedAt string `json:"createdAt,omitempty"`
 }
 
-type composerPredTarget struct {
-	sessionID string
-	messageID string
-}
-
-func (t composerPredTarget) valid() bool {
-	return t.messageID != ""
+type ComposerPredictionTriggerResult struct {
+	Status     string              `json:"status"`
+	Reason     string              `json:"reason,omitempty"`
+	Prediction *ComposerPrediction `json:"prediction,omitempty"`
 }
 
 type composerPredState struct {
-	epoch           uint64
-	updatedAt       string
-	broadcastEpoch  uint64
-	broadcastText   string
-	cancel          context.CancelFunc
-	inFlightTarget  composerPredTarget
-	completedTarget composerPredTarget
-	current         *ComposerPrediction
-	loaded          bool
-	storeVer        uint64
+	epoch             uint64
+	updatedAt         string
+	broadcastEpoch    uint64
+	broadcastText     string
+	cancel            context.CancelFunc
+	inFlightKey       string
+	inFlightSessionID string
+	inFlightMessageID string
+	dismissedKey      string
+	emptyKey          string
+	current           *ComposerPrediction
+	loaded            bool
+	storeVer          uint64
 }
 
-func adoptComposerPredictionRecordLocked(st *composerPredState, rec state.ComposerPredictionRecord) {
-	shouldAdopt := !st.loaded ||
-		rec.Epoch > st.epoch ||
-		(rec.Epoch == st.epoch && rec.UpdatedAt > st.updatedAt)
-	if !shouldAdopt {
-		return
+func makeComposerPredKey(sessionID, messageID string) string {
+	msgID := strings.TrimSpace(messageID)
+	if msgID == "" {
+		return ""
 	}
-	st.epoch = max(st.epoch, rec.Epoch)
-	st.updatedAt = rec.UpdatedAt
-	if strings.TrimSpace(rec.Text) == "" {
-		st.current = nil
-		st.completedTarget = composerPredTarget{}
-		return
-	}
-	st.current = &ComposerPrediction{
-		BotID:     rec.BotID,
-		SessionID: rec.SessionID,
-		MessageID: rec.MessageID,
-		Text:      rec.Text,
-		Epoch:     rec.Epoch,
-		CreatedAt: rec.CreatedAt,
-	}
-	if rec.MessageID != "" {
-		st.completedTarget = composerPredTarget{
-			sessionID: rec.SessionID,
-			messageID: rec.MessageID,
-		}
-	} else {
-		st.completedTarget = composerPredTarget{}
-	}
-}
-
-func (h *Hub) hasInFlightComposerPredictionFor(botID, sessionID, msgID string) bool {
-	if h == nil || strings.TrimSpace(botID) == "" || msgID == "" {
-		return false
-	}
-	target := composerPredTarget{sessionID: sessionID, messageID: msgID}
-	h.composerPredMu.Lock()
-	st := h.composerPreds[botID]
-	ok := st != nil && st.cancel != nil && st.inFlightTarget == target
-	h.composerPredMu.Unlock()
-	return ok
+	return strings.TrimSpace(sessionID) + "\x00" + msgID
 }
 
 type composerPredictionContext struct {
@@ -143,29 +107,20 @@ func (h *Hub) nextComposerPredictionEpochLocked(st *composerPredState, floor uin
 	return st.epoch
 }
 
-func (h *Hub) ComposerPredictionForBot(botID string) *ComposerPrediction {
-	if h == nil || strings.TrimSpace(botID) == "" || !h.ComposerPredictionsEnabled() {
-		return nil
+func (h *Hub) ensureComposerPredictionLoaded(botID string) {
+	if h == nil || strings.TrimSpace(botID) == "" || h.store == nil {
+		return
 	}
 	store := h.store
-	var curStoreVer uint64
-	if store != nil {
-		curStoreVer = store.ComposerPredictionVersion()
-	}
+	curStoreVer := store.ComposerPredictionVersion()
 
 	h.composerPredMu.Lock()
 	st := h.composerPreds[botID]
-	needLoad := store != nil && (st == nil || !st.loaded || st.storeVer != curStoreVer)
-	if !needLoad {
-		var cp *ComposerPrediction
-		if st != nil && st.current != nil && strings.TrimSpace(st.current.Text) != "" {
-			v := *st.current
-			cp = &v
-		}
-		h.composerPredMu.Unlock()
-		return cp
-	}
+	needLoad := st == nil || !st.loaded || st.storeVer != curStoreVer
 	h.composerPredMu.Unlock()
+	if !needLoad {
+		return
+	}
 
 	rec, found, err := store.GetComposerPrediction(botID)
 
@@ -180,13 +135,48 @@ func (h *Hub) ComposerPredictionForBot(botID string) *ComposerPrediction {
 	}
 	if err == nil {
 		if found {
-			adoptComposerPredictionRecordLocked(st, rec)
+			shouldAdopt := !st.loaded ||
+				rec.Epoch > st.epoch ||
+				(rec.Epoch == st.epoch && rec.UpdatedAt > st.updatedAt)
+			if shouldAdopt {
+				st.epoch = max(st.epoch, rec.Epoch)
+				st.updatedAt = rec.UpdatedAt
+				if strings.TrimSpace(rec.Text) == "" {
+					st.current = nil
+					if rec.SessionID != "" && rec.MessageID != "" {
+						st.dismissedKey = makeComposerPredKey(rec.SessionID, rec.MessageID)
+					} else {
+						st.dismissedKey = ""
+					}
+				} else {
+					st.current = &ComposerPrediction{
+						BotID:     rec.BotID,
+						SessionID: rec.SessionID,
+						MessageID: rec.MessageID,
+						Text:      rec.Text,
+						Epoch:     rec.Epoch,
+						CreatedAt: rec.CreatedAt,
+					}
+					st.dismissedKey = ""
+				}
+			}
 		}
 		st.loaded = true
 		st.storeVer = curStoreVer
 	}
+	h.composerPredMu.Unlock()
+}
+
+func (h *Hub) ComposerPredictionForBot(botID string) *ComposerPrediction {
+	if h == nil || strings.TrimSpace(botID) == "" || !h.ComposerPredictionsEnabled() {
+		return nil
+	}
+	h.ensureComposerPredictionLoaded(botID)
+
+	h.composerPredMu.Lock()
+	st := h.composerPreds[botID]
 	var cp *ComposerPrediction
-	if st.current != nil && strings.TrimSpace(st.current.Text) != "" {
+	if st != nil && st.current != nil && strings.TrimSpace(st.current.Text) != "" {
 		v := *st.current
 		cp = &v
 	}
@@ -252,8 +242,11 @@ func (h *Hub) ClearComposerPrediction(botID string) {
 	}
 	cancel := st.cancel
 	st.cancel = nil
-	st.inFlightTarget = composerPredTarget{}
-	st.completedTarget = composerPredTarget{}
+	st.inFlightKey = ""
+	st.inFlightSessionID = ""
+	st.inFlightMessageID = ""
+	st.dismissedKey = ""
+	st.emptyKey = ""
 	hadCurrent = hadCurrent || st.current != nil
 	st.current = nil
 	h.composerPredMu.Unlock()
@@ -277,6 +270,43 @@ func (h *Hub) ClearComposerPrediction(botID string) {
 	}
 }
 
+func (h *Hub) clearStaleComposerPredictionOnMessage(botID, sessionID, messageID string) {
+	if h == nil || strings.TrimSpace(botID) == "" {
+		return
+	}
+	msgID := strings.TrimSpace(messageID)
+	sessID := strings.TrimSpace(sessionID)
+	msgKey := makeComposerPredKey(sessID, msgID)
+
+	h.composerPredMu.Lock()
+	st := h.composerPreds[botID]
+	needClear := false
+	loaded := st != nil && st.loaded
+	if st != nil {
+		if st.cancel != nil && (msgKey == "" || st.inFlightKey != msgKey) {
+			needClear = true
+		}
+		if st.current != nil && (st.current.MessageID != msgID || (sessID != "" && st.current.SessionID != "" && st.current.SessionID != sessID)) {
+			needClear = true
+		}
+		if st.emptyKey != "" && (msgKey == "" || st.emptyKey != msgKey) {
+			st.emptyKey = ""
+		}
+	}
+	h.composerPredMu.Unlock()
+
+	if !needClear && !loaded && h.store != nil {
+		if rec, found, err := h.store.GetComposerPrediction(botID); err == nil && found && strings.TrimSpace(rec.Text) != "" {
+			if rec.MessageID != msgID || (sessID != "" && rec.SessionID != "" && rec.SessionID != sessID) {
+				needClear = true
+			}
+		}
+	}
+	if needClear {
+		h.ClearComposerPrediction(botID)
+	}
+}
+
 // DismissComposerPrediction explicitly clears a bot's composer prediction (e.g.
 // from user manual dismiss) and ALWAYS persists and syncs a monotonic clear
 // tombstone across SSE, Live Sync, Mesh EventLog, and HTTP SyncDelta so no
@@ -293,11 +323,22 @@ func (h *Hub) DismissComposerPrediction(botID string) (uint64, error) {
 		return 0, fmt.Errorf("bot %q not found: %w", bid, ErrBotNotFound)
 	}
 	var storeEpoch uint64
+	var storeSessID, storeMsgID string
 	if h.store != nil {
 		if rec, found, err := h.store.GetComposerPrediction(bid); err == nil && found {
 			storeEpoch = rec.Epoch
+			if strings.TrimSpace(rec.Text) != "" {
+				storeSessID = rec.SessionID
+				storeMsgID = rec.MessageID
+			}
 		}
 	}
+	var latestSessID, latestAssistantMsgID string
+	if sID, lastMsg, ok := h.latestVisibleSessionMessage(bid); ok && lastMsg.Role == "assistant" {
+		latestSessID = sID
+		latestAssistantMsgID = lastMsg.ID
+	}
+
 	nowTS := h.now().UTC().Format(state.FixedWidthUTCFormat)
 	h.composerPredMu.Lock()
 	if h.composerPreds == nil {
@@ -308,20 +349,31 @@ func (h *Hub) DismissComposerPrediction(botID string) (uint64, error) {
 		st = &composerPredState{}
 		h.composerPreds[bid] = st
 	}
+	dismissSessID, dismissMsgID := "", ""
+	switch {
+	case st.current != nil && strings.TrimSpace(st.current.MessageID) != "":
+		dismissSessID = st.current.SessionID
+		dismissMsgID = st.current.MessageID
+	case st.inFlightMessageID != "":
+		dismissSessID = st.inFlightSessionID
+		dismissMsgID = st.inFlightMessageID
+	case latestAssistantMsgID != "":
+		dismissSessID = latestSessID
+		dismissMsgID = latestAssistantMsgID
+	case storeMsgID != "":
+		dismissSessID = storeSessID
+		dismissMsgID = storeMsgID
+	}
 	epoch := h.nextComposerPredictionEpochLocked(st, storeEpoch)
 	st.updatedAt = nowTS
 	st.loaded = true
-	if st.current != nil && st.current.MessageID != "" {
-		st.completedTarget = composerPredTarget{
-			sessionID: st.current.SessionID,
-			messageID: st.current.MessageID,
-		}
-	} else if st.cancel != nil && st.inFlightTarget.valid() {
-		st.completedTarget = st.inFlightTarget
-	}
 	cancel := st.cancel
 	st.cancel = nil
-	st.inFlightTarget = composerPredTarget{}
+	st.inFlightKey = ""
+	st.inFlightSessionID = ""
+	st.inFlightMessageID = ""
+	st.emptyKey = ""
+	st.dismissedKey = makeComposerPredKey(dismissSessID, dismissMsgID)
 	st.current = nil
 	h.composerPredMu.Unlock()
 
@@ -330,15 +382,19 @@ func (h *Hub) DismissComposerPrediction(botID string) (uint64, error) {
 	}
 	rec := state.ComposerPredictionRecord{
 		BotID:      bid,
+		SessionID:  dismissSessID,
+		MessageID:  dismissMsgID,
 		Text:       "",
 		Epoch:      epoch,
 		UpdatedAt:  nowTS,
 		OriginHost: h.HostID(),
 	}
 	h.persistAndSyncComposerPrediction(rec, ComposerPrediction{
-		BotID: bid,
-		Text:  "",
-		Epoch: epoch,
+		BotID:     bid,
+		SessionID: dismissSessID,
+		MessageID: dismissMsgID,
+		Text:      "",
+		Epoch:     epoch,
 	})
 	return epoch, nil
 }
@@ -367,8 +423,11 @@ func (h *Hub) ClearAllComposerPredictions() {
 			cancels = append(cancels, st.cancel)
 			st.cancel = nil
 		}
-		st.inFlightTarget = composerPredTarget{}
-		st.completedTarget = composerPredTarget{}
+		st.inFlightKey = ""
+		st.inFlightSessionID = ""
+		st.inFlightMessageID = ""
+		st.emptyKey = ""
+		st.dismissedKey = ""
 		if st.current != nil {
 			st.current = nil
 			cleared = append(cleared, clearedItem{botID: botID, epoch: epoch, nowTS: nowTS})
@@ -406,8 +465,10 @@ func (h *Hub) clearLocalComposerPredictionForRemoteBusy(botID string) {
 	}
 	cancel := st.cancel
 	st.cancel = nil
-	st.inFlightTarget = composerPredTarget{}
-	st.completedTarget = composerPredTarget{}
+	st.inFlightKey = ""
+	st.inFlightSessionID = ""
+	st.inFlightMessageID = ""
+	st.emptyKey = ""
 	hadCurrent := st.current != nil
 	st.current = nil
 	epoch := st.epoch
@@ -441,8 +502,10 @@ func (h *Hub) cancelAllComposerPredictionsSilent() {
 			cancels = append(cancels, st.cancel)
 			st.cancel = nil
 		}
-		st.inFlightTarget = composerPredTarget{}
-		st.completedTarget = composerPredTarget{}
+		st.inFlightKey = ""
+		st.inFlightSessionID = ""
+		st.inFlightMessageID = ""
+		st.emptyKey = ""
 		st.current = nil
 	}
 	h.composerPredMu.Unlock()
@@ -605,15 +668,24 @@ func (h *Hub) applySyncedComposerPredictionMemory(rec state.ComposerPredictionRe
 		cancel = st.cancel
 		st.cancel = nil
 	}
-	st.inFlightTarget = composerPredTarget{}
+	st.inFlightKey = ""
+	st.inFlightSessionID = ""
+	st.inFlightMessageID = ""
+	st.emptyKey = ""
 	var payload ComposerPrediction
 	if text == "" || !enabled {
 		st.current = nil
-		st.completedTarget = composerPredTarget{}
+		if text == "" && rec.SessionID != "" && rec.MessageID != "" {
+			st.dismissedKey = makeComposerPredKey(rec.SessionID, rec.MessageID)
+		} else {
+			st.dismissedKey = ""
+		}
 		payload = ComposerPrediction{
-			BotID: botID,
-			Text:  "",
-			Epoch: rec.Epoch,
+			BotID:     botID,
+			SessionID: rec.SessionID,
+			MessageID: rec.MessageID,
+			Text:      "",
+			Epoch:     rec.Epoch,
 		}
 	} else {
 		cp := ComposerPrediction{
@@ -625,14 +697,7 @@ func (h *Hub) applySyncedComposerPredictionMemory(rec state.ComposerPredictionRe
 			CreatedAt: rec.CreatedAt,
 		}
 		st.current = &cp
-		if rec.MessageID != "" {
-			st.completedTarget = composerPredTarget{
-				sessionID: rec.SessionID,
-				messageID: rec.MessageID,
-			}
-		} else {
-			st.completedTarget = composerPredTarget{}
-		}
+		st.dismissedKey = ""
 		payload = cp
 	}
 	h.composerPredMu.Unlock()
@@ -894,6 +959,9 @@ func (h *Hub) isComposerPredictionFresh(botID string, epoch uint64, sessionID, l
 	if !h.isLaneIdleForPrediction(botID) {
 		return false
 	}
+	if remote, ok := h.lookupRemoteBotLive(botID); ok && remote.IsActive() {
+		return false
+	}
 	h.composerPredMu.Lock()
 	st := h.composerPreds[botID]
 	epochOK := st != nil && st.epoch == epoch
@@ -918,89 +986,132 @@ func (h *Hub) isComposerPredictionFresh(botID string, epoch uint64, sessionID, l
 }
 
 func (h *Hub) TriggerComposerPredictionAsync(botID string) {
-	if h == nil || strings.TrimSpace(botID) == "" {
-		return
+	_, _ = h.TriggerComposerPrediction(botID, "")
+}
+
+// TriggerComposerPrediction evaluates on-demand composer prediction for botID.
+// It enforces pre-gates (toggle enabled, background model configured, bot idle,
+// latest visible non-internal message is a substantive assistant reply),
+// deduplicates by (sessionID, lastVisibleAssistantMessageID) across cached,
+// dismissed, intentional-empty, and in-flight states, and launches at most one
+// asynchronous background model call per key.
+func (h *Hub) TriggerComposerPrediction(botID, requestedSessionID string) (ComposerPredictionTriggerResult, error) {
+	if h == nil {
+		return ComposerPredictionTriggerResult{}, ErrBotNotFound
 	}
-	if h.isHubClosed() || h.IsDraining() || !h.ComposerPredictionsEnabled() || !h.BackgroundModelConfigured() {
-		return
+	bid := strings.TrimSpace(botID)
+	if bid == "" {
+		return ComposerPredictionTriggerResult{}, ErrBotNotFound
 	}
-	if !h.isLaneIdleForPrediction(botID) {
-		return
+	if _, ok := h.GetBot(bid); !ok {
+		return ComposerPredictionTriggerResult{}, fmt.Errorf("bot %q not found: %w", bid, ErrBotNotFound)
 	}
-	pctx, ok := h.collectComposerPredictionContext(botID)
-	if !ok {
-		return
+	if h.isHubClosed() {
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "hub_closed"}, nil
 	}
-	target := composerPredTarget{
-		sessionID: pctx.sessionID,
-		messageID: pctx.lastMsgID,
+	if h.IsDraining() {
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "draining"}, nil
 	}
-	if !target.valid() {
-		return
+	if !h.ComposerPredictionsEnabled() {
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "disabled"}, nil
+	}
+	if !h.BackgroundModelConfigured() {
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "background_model_unconfigured"}, nil
+	}
+	if !h.isLaneIdleForPrediction(bid) {
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "generating"}, nil
+	}
+	if remote, ok := h.lookupRemoteBotLive(bid); ok && remote.IsActive() {
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "generating"}, nil
 	}
 
-	store := h.store
-	var curStoreVer uint64
-	if store != nil {
-		curStoreVer = store.ComposerPredictionVersion()
+	reqSessID := strings.TrimSpace(requestedSessionID)
+	sessID, lastMsg, hasVisible := h.latestVisibleSessionMessage(bid)
+	if reqSessID != "" && sessID != reqSessID {
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "session_mismatch"}, nil
+	}
+	if !hasVisible {
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "no_visible_message"}, nil
+	}
+	if lastMsg.Role != "assistant" {
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "last_message_not_assistant"}, nil
+	}
+	lastText := strings.TrimSpace(lastMsg.Text)
+	if lastText == "" || strings.EqualFold(lastText, "NO_REPLY") {
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "empty_or_no_reply"}, nil
+	}
+
+	h.ensureComposerPredictionLoaded(bid)
+	key := makeComposerPredKey(sessID, lastMsg.ID)
+
+	checkDedupeLocked := func(st *composerPredState) (ComposerPredictionTriggerResult, bool) {
+		if st == nil || key == "" {
+			return ComposerPredictionTriggerResult{}, false
+		}
+		if st.dismissedKey == key {
+			return ComposerPredictionTriggerResult{Status: "skipped", Reason: "dismissed"}, true
+		}
+		if st.current != nil && strings.TrimSpace(st.current.Text) != "" &&
+			st.current.SessionID == sessID && st.current.MessageID == lastMsg.ID {
+			cp := *st.current
+			return ComposerPredictionTriggerResult{Status: "cached", Reason: "cached", Prediction: &cp}, true
+		}
+		if st.emptyKey == key {
+			return ComposerPredictionTriggerResult{Status: "skipped", Reason: "empty_cached"}, true
+		}
+		if st.cancel != nil && st.inFlightKey == key {
+			return ComposerPredictionTriggerResult{Status: "triggered", Reason: "in_flight"}, true
+		}
+		return ComposerPredictionTriggerResult{}, false
 	}
 
 	h.composerPredMu.Lock()
-	st := h.composerPreds[botID]
-	needLoad := store != nil && (st == nil || !st.loaded || st.storeVer != curStoreVer)
+	if res, done := checkDedupeLocked(h.composerPreds[bid]); done {
+		h.composerPredMu.Unlock()
+		return res, nil
+	}
 	h.composerPredMu.Unlock()
 
-	var (
-		storeRec   state.ComposerPredictionRecord
-		storeFound bool
-		storeErr   error
-	)
-	if needLoad {
-		storeRec, storeFound, storeErr = store.GetComposerPrediction(botID)
+	pctx, ok := h.collectComposerPredictionContext(bid)
+	if !ok {
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "no_dialog_context"}, nil
 	}
+	if reqSessID != "" && pctx.sessionID != reqSessID {
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "session_mismatch"}, nil
+	}
+	sessID = pctx.sessionID
+	lastMsg.ID = pctx.lastMsgID
+	key = makeComposerPredKey(pctx.sessionID, pctx.lastMsgID)
+
+	var storeEpoch uint64
+	if h.store != nil {
+		if rec, found, err := h.store.GetComposerPrediction(bid); err == nil && found {
+			storeEpoch = rec.Epoch
+		}
+	}
+
+	runCtx, cancel := context.WithTimeout(h.composerPredBaseContext(), time.Duration(composerPredictionTimeoutSec)*time.Second)
 
 	h.composerPredMu.Lock()
 	if h.composerPreds == nil {
 		h.composerPreds = make(map[string]*composerPredState)
 	}
-	st = h.composerPreds[botID]
+	st := h.composerPreds[bid]
 	if st == nil {
 		st = &composerPredState{}
-		h.composerPreds[botID] = st
+		h.composerPreds[bid] = st
 	}
-	if needLoad && storeErr == nil {
-		if storeFound {
-			adoptComposerPredictionRecordLocked(st, storeRec)
-		}
-		st.loaded = true
-		st.storeVer = curStoreVer
-	}
-
-	// Deduplicate by (sessionID, lastVisibleAssistantMessageID): skip if already
-	// in-flight or already completed for the exact same visible assistant message.
-	if st.cancel != nil && st.inFlightTarget == target {
+	if res, done := checkDedupeLocked(st); done {
 		h.composerPredMu.Unlock()
-		return
+		cancel()
+		return res, nil
 	}
-	if st.completedTarget == target {
-		h.composerPredMu.Unlock()
-		return
-	}
-	if st.current != nil && st.current.SessionID == target.sessionID && st.current.MessageID == target.messageID && strings.TrimSpace(st.current.Text) != "" {
-		st.completedTarget = target
-		h.composerPredMu.Unlock()
-		return
-	}
-
-	var storeEpoch uint64
-	if storeFound {
-		storeEpoch = storeRec.Epoch
-	}
-	runCtx, cancel := context.WithTimeout(h.composerPredBaseContext(), time.Duration(composerPredictionTimeoutSec)*time.Second)
 	prevCancel := st.cancel
 	epoch := h.nextComposerPredictionEpochLocked(st, storeEpoch)
 	st.cancel = cancel
-	st.inFlightTarget = target
+	st.inFlightKey = key
+	st.inFlightSessionID = pctx.sessionID
+	st.inFlightMessageID = pctx.lastMsgID
 	h.composerPredMu.Unlock()
 
 	if prevCancel != nil {
@@ -1011,18 +1122,20 @@ func (h *Hub) TriggerComposerPredictionAsync(botID string) {
 		defer func() {
 			cancel()
 			h.composerPredMu.Lock()
-			if cur := h.composerPreds[botID]; cur != nil && cur.epoch == epoch {
+			if cur := h.composerPreds[bid]; cur != nil && cur.epoch == epoch {
 				cur.cancel = nil
-				cur.inFlightTarget = composerPredTarget{}
+				cur.inFlightKey = ""
+				cur.inFlightSessionID = ""
+				cur.inFlightMessageID = ""
 			}
 			h.composerPredMu.Unlock()
 		}()
-		if !h.isComposerPredictionFresh(botID, epoch, pctx.sessionID, pctx.lastMsgID) {
+		if !h.isComposerPredictionFresh(bid, epoch, pctx.sessionID, pctx.lastMsgID) {
 			return
 		}
 		res, err := h.RunBackgroundTask(runCtx, BackgroundRunOptions{
 			Kind:         BgTaskComposerPrediction,
-			BotID:        botID,
+			BotID:        bid,
 			SystemPrompt: composerPredictionSystemPrompt,
 			Prompt:       pctx.prompt,
 			TimeoutSec:   composerPredictionTimeoutSec,
@@ -1031,21 +1144,21 @@ func (h *Hub) TriggerComposerPredictionAsync(botID string) {
 			return
 		}
 		predText := parseComposerPredictionResponse(res.Text)
-		if !h.isComposerPredictionFresh(botID, epoch, pctx.sessionID, pctx.lastMsgID) {
+		if !h.isComposerPredictionFresh(bid, epoch, pctx.sessionID, pctx.lastMsgID) {
 			return
 		}
 		nowTS := h.now().UTC().Format(state.FixedWidthUTCFormat)
 		if predText == "" {
 			var clearRec *state.ComposerPredictionRecord
 			h.composerPredMu.Lock()
-			if cur := h.composerPreds[botID]; cur != nil && cur.epoch == epoch && h.ComposerPredictionsEnabled() {
-				cur.completedTarget = target
-				if cur.current != nil && (cur.current.SessionID != target.sessionID || cur.current.MessageID != target.messageID) {
+			if cur := h.composerPreds[bid]; cur != nil && cur.epoch == epoch && h.ComposerPredictionsEnabled() {
+				cur.emptyKey = key
+				if cur.current != nil && (cur.current.SessionID != pctx.sessionID || cur.current.MessageID != pctx.lastMsgID) {
 					cur.current = nil
 					cur.updatedAt = nowTS
 					cur.loaded = true
 					clearRec = &state.ComposerPredictionRecord{
-						BotID:      botID,
+						BotID:      bid,
 						Text:       "",
 						Epoch:      epoch,
 						UpdatedAt:  nowTS,
@@ -1056,7 +1169,7 @@ func (h *Hub) TriggerComposerPredictionAsync(botID string) {
 			h.composerPredMu.Unlock()
 			if clearRec != nil {
 				h.persistAndSyncComposerPrediction(*clearRec, ComposerPrediction{
-					BotID: botID,
+					BotID: bid,
 					Text:  "",
 					Epoch: epoch,
 				})
@@ -1064,7 +1177,7 @@ func (h *Hub) TriggerComposerPredictionAsync(botID string) {
 			return
 		}
 		pred := ComposerPrediction{
-			BotID:     botID,
+			BotID:     bid,
 			SessionID: pctx.sessionID,
 			MessageID: pctx.lastMsgID,
 			Text:      predText,
@@ -1072,20 +1185,21 @@ func (h *Hub) TriggerComposerPredictionAsync(botID string) {
 			CreatedAt: nowTS,
 		}
 		h.composerPredMu.Lock()
-		cur := h.composerPreds[botID]
+		cur := h.composerPreds[bid]
 		if cur == nil || cur.epoch != epoch || !h.ComposerPredictionsEnabled() {
 			h.composerPredMu.Unlock()
 			return
 		}
 		cp := pred
 		cur.current = &cp
-		cur.completedTarget = target
 		cur.updatedAt = nowTS
 		cur.loaded = true
+		cur.emptyKey = ""
+		cur.dismissedKey = ""
 		h.composerPredMu.Unlock()
 
 		rec := state.ComposerPredictionRecord{
-			BotID:      botID,
+			BotID:      bid,
 			SessionID:  pctx.sessionID,
 			MessageID:  pctx.lastMsgID,
 			Text:       predText,
@@ -1099,12 +1213,16 @@ func (h *Hub) TriggerComposerPredictionAsync(botID string) {
 	if !started {
 		cancel()
 		h.composerPredMu.Lock()
-		if cur := h.composerPreds[botID]; cur != nil && cur.epoch == epoch {
+		if cur := h.composerPreds[bid]; cur != nil && cur.epoch == epoch {
 			cur.cancel = nil
-			cur.inFlightTarget = composerPredTarget{}
+			cur.inFlightKey = ""
+			cur.inFlightSessionID = ""
+			cur.inFlightMessageID = ""
 		}
 		h.composerPredMu.Unlock()
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "hub_closed"}, nil
 	}
+	return ComposerPredictionTriggerResult{Status: "triggered", Reason: "started"}, nil
 }
 
 func parseComposerPredictionResponse(raw string) string {

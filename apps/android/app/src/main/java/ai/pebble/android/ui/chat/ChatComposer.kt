@@ -586,7 +586,62 @@ onRemoveAttachment(att.id) },
                     }
                 }
             val defaultRunningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"; val runningWithContent = running && hasContent && !isImmediateSlashDraft; val effectiveRunningMode = if (isSlashDraft) "queue" else defaultRunningMode; val canFlipMode = runningWithContent && !isSlashDraft; val showResume = !running && queueHeld && !hasContent && (queuedItems.isNotEmpty() || queuedCount > 0); val floatBg = if (p.dark) p.card else Color.White; val cardTapInteraction = remember { MutableInteractionSource() }
-            val latestVisibleMessage = if (allowComposerPrediction) ai.pebble.android.data.findLatestVisibleMessage(store.msgs[botId]) else null
+            val latestVisibleMessage = if (allowComposerPrediction) {
+                ai.pebble.android.data.resolveLatestVisibleMessageForPrediction(store.msgs[botId], bot?.lastMessage)
+            } else null
+            val predictionTriggerOwner = remember { Any() }
+            val isComposerLayerActive = ai.pebble.android.ui.theme.LocalIsLifecycleStarted.current
+            val isDraftEmpty by remember(textFieldState) { derivedStateOf { textFieldState.text.isEmpty() } }
+            if (allowComposerPrediction) {
+                val isChatVisibleForPrediction = isComposerLayerActive && store.inForeground && store.activeChat == botId
+                val isVoiceActive = voiceState !is VoiceInputUiState.Idle
+                val isTurnRunning = running || showStop
+                val hasPendingForward = pendingForward != null
+                val attachmentCount = pendingAttachments.size
+                LaunchedEffect(
+                    botId,
+                    store.isConnected,
+                    isChatVisibleForPrediction,
+                    store.settings != null,
+                    store.settings?.composerPredictionsEnabled,
+                    bot?.id,
+                    bot?.isBusy,
+                    bot?.compacting,
+                    bot?.queued,
+                    bot?.session?.id,
+                    bot?.session?.sessionId,
+                    bot?.composerPrediction,
+                    isDraftEmpty,
+                    attachmentCount,
+                    hasPendingForward,
+                    isTurnRunning,
+                    queuedCount,
+                    isVoiceActive,
+                    latestVisibleMessage?.id,
+                    latestVisibleMessage?.role,
+                    latestVisibleMessage?.sessionId,
+                    latestVisibleMessage?.body?.isNotBlank(),
+                ) {
+                    store.evaluateComposerPredictionTrigger(
+                        owner = predictionTriggerOwner,
+                        botId = botId,
+                        isChatVisible = isChatVisibleForPrediction,
+                        bot = bot,
+                        draftEmpty = isDraftEmpty,
+                        attachmentCount = attachmentCount,
+                        pendingForward = hasPendingForward,
+                        running = isTurnRunning,
+                        queuedCount = queuedCount,
+                        voiceActive = isVoiceActive,
+                        latestVisibleMessage = latestVisibleMessage,
+                    )
+                }
+                DisposableEffect(botId) {
+                    onDispose {
+                        store.onComposerPredictionChatDisposed(predictionTriggerOwner, botId)
+                    }
+                }
+            }
             val prefs = remember(context) { context.getSharedPreferences("pebble_prefs", android.content.Context.MODE_PRIVATE) }
             var bgModelHintDismissed by remember(prefs) { mutableStateOf(prefs.getBoolean("composer_pred_bg_hint_dismissed", false)) }
             val ghostPrediction = if (allowComposerPrediction && pendingForward == null) {

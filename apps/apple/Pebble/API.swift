@@ -447,6 +447,16 @@ struct APIClient {
         if !activeBotId.isEmpty { body["activeBotId"] = activeBotId }
         _ = try await raw("/api/presence", method: "PUT", body: body, timeout: 10)
     }
+    func triggerComposerPrediction(
+        botId: String,
+        sessionId: String? = nil
+    ) async throws -> ComposerPredictionTriggerResponse {
+        var body: [String: Any] = [:]
+        if let sid = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
+            body["sessionId"] = sid
+        }
+        return try await call("/api/bots/\(enc(botId))/composer-prediction/trigger", method: "POST", body: body, timeout: 15)
+    }
     func searchGlobalMessages(
         query: String,
         limit: Int = 20,

@@ -1,6 +1,8 @@
-import type { BackgroundModelConfig, BotStatus, ChatMessage, ComposerPrediction, SettingsData } from '../types';
+import type { BackgroundModelConfig, BotStatus, ChatMessage, ComposerPrediction, ComposerPredictionTriggerResponse, SettingsData } from '../types';
 
 export const COMPOSER_PRED_BG_HINT_DISMISSED_KEY = 'bothub.composerPredBgHintDismissed';
+export const COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS = 350;
+const MAX_COMPOSER_PREDICTION_TRIGGER_KEYS = 512;
 
 export const defaultComposerPredictionEpochs = new Map<string, number>();
 
@@ -74,7 +76,7 @@ export function resolveActiveComposerPrediction(input: ResolveComposerPrediction
   if (!text) return '';
 
   const predSessionId = (pred?.sessionId || '').trim();
-  const activeSessionId = (bot.session?.id || '').trim();
+  const activeSessionId = (bot.session?.id || bot.session?.sessionId || '').trim();
   if (predSessionId && activeSessionId && predSessionId !== activeSessionId) {
     return '';
   }
@@ -259,4 +261,415 @@ export function clearStaleComposerPredictionOnMessage(
   const copy = [...prevBots];
   copy[idx] = { ...curBot, composerPrediction: undefined };
   return copy;
+}
+
+export interface ComposerPredictionTriggerTarget {
+  botId: string;
+  sessionId: string;
+  messageId: string;
+  key: string;
+}
+
+export interface ComposerPredictionTriggerState {
+  enabled: boolean;
+  backgroundModelConfigured?: boolean;
+  viewingChat: boolean;
+  pageVisible: boolean;
+  composerEmpty: boolean;
+  activeBot?: BotStatus | null;
+  latestVisibleMessage?: Pick<ChatMessage, 'id' | 'role' | 'sessionId' | 'text'> | null;
+  hasPendingOutbox?: boolean;
+}
+
+export function buildComposerPredictionTriggerKey(
+  botId: string,
+  sessionId?: string | null,
+  messageId?: string | null,
+): string {
+  const bid = botId.trim();
+  const mid = (messageId || '').trim();
+  if (!bid || !mid) return '';
+  const sid = (sessionId || '').trim();
+  return `${bid}\u0000${sid}\u0000${mid}`;
+}
+
+export function resolveBotSessionId(
+  bot?: Pick<BotStatus, 'session'> | null,
+  latestMessage?: Pick<ChatMessage, 'sessionId'> | null,
+): string {
+  return (bot?.session?.id || bot?.session?.sessionId || latestMessage?.sessionId || '').trim();
+}
+
+export function hasMatchingComposerPrediction(
+  bot: Pick<BotStatus, 'composerPrediction' | 'session'> | null | undefined,
+  sessionId: string,
+  messageId: string,
+): boolean {
+  const pred = bot?.composerPrediction;
+  if (!pred || !(pred.text || '').trim()) return false;
+  const predSid = (pred.sessionId || '').trim();
+  if (predSid && sessionId && predSid !== sessionId) return false;
+  const predMid = (pred.messageId || '').trim();
+  if (predMid && messageId && predMid !== messageId) return false;
+  return true;
+}
+
+export function resolveLatestVisibleMessageForTrigger(
+  messages?: readonly ChatMessage[] | null,
+  fallbackLastMessage?: ChatMessage | null,
+  opts?: { detached?: boolean; messagesLoading?: boolean },
+): ChatMessage | null {
+  const isVisible = (m?: ChatMessage | null): m is ChatMessage =>
+    Boolean(m && m.role !== 'internal' && m.role !== 'context_rotation');
+
+  if (opts?.detached) {
+    return isVisible(fallbackLastMessage) ? fallbackLastMessage : null;
+  }
+  const fromMessages = findLatestVisibleMessage(messages);
+  if (fromMessages) return fromMessages;
+  if (opts?.messagesLoading) return null;
+  return isVisible(fallbackLastMessage) ? fallbackLastMessage : null;
+}
+
+export function collectComposerPredictionDismissTargets(
+  bot?: Pick<BotStatus, 'id' | 'session' | 'composerPrediction'> | null,
+  latestVisibleMessage?: Pick<ChatMessage, 'id' | 'role' | 'sessionId'> | null,
+): Array<{ botId: string; sessionId: string; messageId: string }> {
+  const botId = (bot?.id || '').trim();
+  if (!botId) return [];
+  const out: Array<{ botId: string; sessionId: string; messageId: string }> = [];
+  const seen = new Set<string>();
+  const push = (sessionId: string, messageId: string) => {
+    const mid = messageId.trim();
+    if (!mid) return;
+    const sid = sessionId.trim();
+    const key = buildComposerPredictionTriggerKey(botId, sid, mid);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push({ botId, sessionId: sid, messageId: mid });
+  };
+
+  const activeSid = resolveBotSessionId(bot, latestVisibleMessage);
+  const predSid = (bot?.composerPrediction?.sessionId || '').trim();
+  const predMid = (bot?.composerPrediction?.messageId || '').trim();
+  const latestMid = latestVisibleMessage?.role === 'assistant' ? (latestVisibleMessage.id || '').trim() : '';
+
+  if (predMid) {
+    push(predSid || activeSid, predMid);
+    if (activeSid && predSid && activeSid !== predSid) {
+      push(activeSid, predMid);
+    }
+  }
+  if (latestMid) {
+    push(activeSid || predSid, latestMid);
+  }
+  return out;
+}
+
+export function resolveComposerPredictionTriggerTarget(
+  state: ComposerPredictionTriggerState,
+): ComposerPredictionTriggerTarget | null {
+  if (!state.enabled) return null;
+  if (state.backgroundModelConfigured === false) return null;
+  if (!state.viewingChat || !state.pageVisible) return null;
+  if (!state.composerEmpty) return null;
+  if (state.hasPendingOutbox) return null;
+
+  const bot = state.activeBot;
+  const botId = (bot?.id || '').trim();
+  if (!bot || !botId) return null;
+  if (bot.busy || bot.compacting || (bot.queued ?? 0) > 0) return null;
+
+  const latest = state.latestVisibleMessage;
+  if (!latest || latest.role !== 'assistant') return null;
+  const messageId = (latest.id || '').trim();
+  if (!messageId) return null;
+  if (typeof latest.text === 'string') {
+    const trimmed = latest.text.trim();
+    if (!trimmed || trimmed.toUpperCase() === 'NO_REPLY') return null;
+  }
+
+  const botSessionId = (bot.session?.id || bot.session?.sessionId || '').trim();
+  const msgSessionId = (latest.sessionId || '').trim();
+  if (botSessionId && msgSessionId && botSessionId !== msgSessionId) {
+    return null;
+  }
+  const sessionId = botSessionId || msgSessionId;
+
+  if (hasMatchingComposerPrediction(bot, sessionId, messageId)) {
+    return null;
+  }
+
+  const key = buildComposerPredictionTriggerKey(botId, sessionId, messageId);
+  if (!key) return null;
+  return { botId, sessionId, messageId, key };
+}
+
+function addBoundedSetKey(set: Set<string>, key: string, maxSize: number): void {
+  if (!key) return;
+  if (set.has(key)) {
+    set.delete(key);
+  }
+  set.add(key);
+  while (set.size > maxSize) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
+
+function isTransientSkippedTriggerReason(status?: string, reason?: string): boolean {
+  if ((status || '').trim().toLowerCase() !== 'skipped') return false;
+  const r = (reason || '').trim().toLowerCase();
+  return r === 'busy' || r === 'generating' || r === 'running' || r === 'in_progress' || r === 'lane_busy';
+}
+
+export interface ComposerPredictionTriggerControllerOpts {
+  debounceMs?: number;
+  now?: () => number;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
+  trigger: (
+    botId: string,
+    sessionId: string,
+    signal?: AbortSignal,
+  ) => Promise<ComposerPredictionTriggerResponse | null | undefined>;
+  onPrediction?: (botId: string, prediction: ComposerPrediction) => void;
+  isUnsupportedError?: (err: unknown) => boolean;
+}
+
+export class ComposerPredictionTriggerController {
+  private readonly debounceMs: number;
+  private readonly now: () => number;
+  private readonly setTimer: (fn: () => void, ms: number) => unknown;
+  private readonly clearTimer: (handle: unknown) => void;
+  private readonly trigger: ComposerPredictionTriggerControllerOpts['trigger'];
+  private readonly onPrediction?: (botId: string, prediction: ComposerPrediction) => void;
+  private readonly isUnsupportedError?: (err: unknown) => boolean;
+
+  private prevBotId = '';
+  private prevViewingChat = false;
+  private prevPageVisible = false;
+  private prevComposerEmpty = false;
+  private prevEnabled: boolean | null = null;
+  private debounceUntil = 0;
+
+  private pendingTimer: unknown = null;
+  private pendingKey = '';
+  private inFlightKey = '';
+  private inFlightController: AbortController | null = null;
+
+  private readonly handledKeys = new Set<string>();
+  private readonly dismissedKeys = new Set<string>();
+  private unsupported = false;
+
+  constructor(opts: ComposerPredictionTriggerControllerOpts) {
+    this.debounceMs = opts.debounceMs ?? COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS;
+    this.now = opts.now ?? (() => Date.now());
+    this.setTimer = opts.setTimer ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
+    this.clearTimer = opts.clearTimer ?? ((handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
+    this.trigger = opts.trigger;
+    this.onPrediction = opts.onPrediction;
+    this.isUnsupportedError = opts.isUnsupportedError;
+  }
+
+  private cancelPending(): void {
+    if (this.pendingTimer !== null) {
+      this.clearTimer(this.pendingTimer);
+      this.pendingTimer = null;
+    }
+    this.pendingKey = '';
+  }
+
+  private abortInFlight(): void {
+    if (this.inFlightController) {
+      this.inFlightController.abort();
+      this.inFlightController = null;
+    }
+    this.inFlightKey = '';
+  }
+
+  private isKeyDismissed(botId: string, sessionId: string, messageId: string): boolean {
+    const exact = buildComposerPredictionTriggerKey(botId, sessionId, messageId);
+    if (exact && this.dismissedKeys.has(exact)) return true;
+    if (sessionId) {
+      const wildcardSession = buildComposerPredictionTriggerKey(botId, '', messageId);
+      if (wildcardSession && this.dismissedKeys.has(wildcardSession)) return true;
+    }
+    return false;
+  }
+
+  private isKeyHandled(botId: string, sessionId: string, messageId: string): boolean {
+    const exact = buildComposerPredictionTriggerKey(botId, sessionId, messageId);
+    if (exact && this.handledKeys.has(exact)) return true;
+    return false;
+  }
+
+  markDismissed(botId: string, sessionId?: string | null, messageId?: string | null): void {
+    const key = buildComposerPredictionTriggerKey(botId, sessionId, messageId);
+    if (!key) return;
+    addBoundedSetKey(this.dismissedKeys, key, MAX_COMPOSER_PREDICTION_TRIGGER_KEYS);
+    if (this.pendingKey === key) {
+      this.cancelPending();
+    }
+    if (this.inFlightKey === key) {
+      this.abortInFlight();
+    }
+  }
+
+  markServerCleared(botId: string, sessionId?: string | null, messageId?: string | null): void {
+    const key = buildComposerPredictionTriggerKey(botId, sessionId, messageId);
+    if (!key) return;
+    addBoundedSetKey(this.handledKeys, key, MAX_COMPOSER_PREDICTION_TRIGGER_KEYS);
+    if (this.pendingKey === key) {
+      this.cancelPending();
+    }
+    if (this.inFlightKey === key) {
+      this.abortInFlight();
+    }
+  }
+
+  pause(): void {
+    this.cancelPending();
+    this.abortInFlight();
+    this.prevViewingChat = false;
+  }
+
+  reset(): void {
+    this.cancelPending();
+    this.abortInFlight();
+    this.handledKeys.clear();
+    this.dismissedKeys.clear();
+    this.unsupported = false;
+    this.prevBotId = '';
+    this.prevViewingChat = false;
+    this.prevPageVisible = false;
+    this.prevComposerEmpty = false;
+    this.prevEnabled = null;
+    this.debounceUntil = 0;
+  }
+
+  dispose(): void {
+    this.cancelPending();
+    this.abortInFlight();
+  }
+
+  update(state: ComposerPredictionTriggerState): void {
+    const nowMs = this.now();
+    const curBotId = (state.activeBot?.id || '').trim();
+    const curViewingChat = Boolean(state.viewingChat);
+    const curPageVisible = Boolean(state.pageVisible);
+    const curComposerEmpty = Boolean(state.composerEmpty);
+    const curEnabled = Boolean(state.enabled);
+
+    if (curEnabled && this.prevEnabled === false) {
+      this.handledKeys.clear();
+    }
+    this.prevEnabled = curEnabled;
+
+    const botChanged = curBotId !== this.prevBotId;
+    const enteredChat = curViewingChat && !this.prevViewingChat;
+    const becameVisible = curPageVisible && !this.prevPageVisible;
+    const becameEmpty = curComposerEmpty && !this.prevComposerEmpty;
+
+    this.prevBotId = curBotId;
+    this.prevViewingChat = curViewingChat;
+    this.prevPageVisible = curPageVisible;
+    this.prevComposerEmpty = curComposerEmpty;
+
+    const needsDebounceReset = botChanged || enteredChat || becameVisible || becameEmpty;
+    if (needsDebounceReset) {
+      this.debounceUntil = nowMs + this.debounceMs;
+    }
+
+    const target = this.unsupported ? null : resolveComposerPredictionTriggerTarget(state);
+    if (!target || this.isKeyDismissed(target.botId, target.sessionId, target.messageId) || this.isKeyHandled(target.botId, target.sessionId, target.messageId)) {
+      this.cancelPending();
+      if (botChanged || !curViewingChat || !curPageVisible || !curEnabled || (target && this.inFlightKey === target.key)) {
+        this.abortInFlight();
+      }
+      return;
+    }
+
+    if (this.inFlightKey === target.key) {
+      this.cancelPending();
+      return;
+    }
+
+    if (this.inFlightKey && this.inFlightKey !== target.key) {
+      this.abortInFlight();
+    }
+
+    const delayMs = Math.max(0, this.debounceUntil - nowMs);
+    if (this.pendingTimer !== null) {
+      if (this.pendingKey === target.key && !needsDebounceReset) {
+        return;
+      }
+      this.cancelPending();
+    }
+
+    if (delayMs === 0) {
+      this.fire(target);
+      return;
+    }
+
+    this.pendingKey = target.key;
+    this.pendingTimer = this.setTimer(() => {
+      this.pendingTimer = null;
+      this.pendingKey = '';
+      this.fire(target);
+    }, delayMs);
+  }
+
+  private fire(target: ComposerPredictionTriggerTarget): void {
+    if (this.unsupported) return;
+    if (this.isKeyDismissed(target.botId, target.sessionId, target.messageId) || this.isKeyHandled(target.botId, target.sessionId, target.messageId)) {
+      return;
+    }
+    if (this.inFlightKey === target.key) return;
+    this.abortInFlight();
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    this.inFlightKey = target.key;
+    this.inFlightController = controller;
+
+    void Promise.resolve(this.trigger(target.botId, target.sessionId, controller?.signal)).then(
+      (res) => {
+        if (this.inFlightController === controller) {
+          this.inFlightController = null;
+          this.inFlightKey = '';
+        }
+        if (controller?.signal.aborted) return;
+        if (this.isKeyDismissed(target.botId, target.sessionId, target.messageId)) return;
+
+        if (!isTransientSkippedTriggerReason(res?.status, res?.reason)) {
+          addBoundedSetKey(this.handledKeys, target.key, MAX_COMPOSER_PREDICTION_TRIGGER_KEYS);
+          if (res?.prediction) {
+            const respKey = buildComposerPredictionTriggerKey(
+              target.botId,
+              res.prediction.sessionId || target.sessionId,
+              res.prediction.messageId || target.messageId,
+            );
+            if (respKey) {
+              addBoundedSetKey(this.handledKeys, respKey, MAX_COMPOSER_PREDICTION_TRIGGER_KEYS);
+            }
+          }
+        }
+
+        if (res?.prediction && (res.prediction.text || '').trim()) {
+          this.onPrediction?.(target.botId, res.prediction);
+        }
+      },
+      (err) => {
+        if (this.inFlightController === controller) {
+          this.inFlightController = null;
+          this.inFlightKey = '';
+        }
+        if (controller?.signal.aborted) return;
+        if (this.isUnsupportedError?.(err)) {
+          this.unsupported = true;
+        }
+      },
+    );
+  }
 }

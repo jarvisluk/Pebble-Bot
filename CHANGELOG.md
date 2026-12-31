@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.224] - 2026-12-31
+
+### Features
+- **android**: trigger composer predictions on demand with 350ms debounce and dedup (`9335f44ed`)
+- **hub**: on-demand composer prediction trigger and auto thinking downgrade (`5c3187b31`)
+- **apple**: trigger composer prediction on-demand when viewing active chat (`0ffd79f9e`)
+- **web**: trigger composer prediction on demand with debounce and dedupe (`17258fda5`)
+- **android**: unify chat 6/12/22dp spacing rhythm and L1-L4 card tiers (`5fe30b7da`)
+- **web**: unify chat 3-tier spacing rhythm (6/12/22) and 4-tier card hierarchy (L1-L4) (`9dc0b64de`)
+- **apple**: converge chat stream spacing (6/12/22pt) and L1-L4 card hierarchy (`571d542ff`)
+- **android**: implement Plan A on-device owner auth and join approval anti-hang (`91373854e`)
+- **web**: implement Plan A owner-auth PIN fallback and Mesh join approval anti-hang (`c9d4336ac`)
+- **apple**: implement Plan A on-device owner auth and Mesh join approval anti-hang (`56701841a`)
+- **channel**: enforce Plan A on-device owner auth and PIN lockout across sensitive endpoints (`4dd03f5fb`)
+- **apple**: adapt width-driven layout, state preservation, and keyboard avoidance for iPhone Duo (`40115437a`)
+- **routines**: structured model fallback metadata and localized client hints (`aeb009a36`)
+- **android**: render task attribution and structured terminal states on stall cards (`e676e95b4`)
+- **web**: render task attribution and structured terminal outcomes on stall cards (`004c00c5a`)
+- **apple**: render structured stall card terminal states, task attribution, and 9-locale i18n (`b1f6c7c13`)
+- **watchdog**: structured stall card terminal semantics, long-command thresholds, and task_keep_waiting closed loop (`edf1caa9d`)
+
+### Bug Fixes
+- **voice-asr**: forward non-owner test patches via mesh to ownerHostId (`0e5809661`)
+- **apple**: align takeover_progress resolvedActionId and distinct-turn auxiliary spacing (`5f548d342`)
+- **hub**: deduplicate composer predictions and preserve on silent internal wakeups (`cf25cc442`)
+- **apple**: align composer ghost prediction text and action buttons (`16ad26cd2`)
+- **android**: fold long streaming prose live and carry over expand state (`c76299cef`)
+- **apple**: fold long live streaming prose at 240pt with atomic expand carryover (`f9f54b23f`)
+- **web**: fold streaming prose at shared threshold with atomic expand carryover (`24c1e2d01`)
+- **hub**: preserve pre-turn session LastActiveAt before user message append for cold-turn fallback (`23018edb2`)
+- **apple**: flatten BotInfoSheet, RootView, and RootWideWorkspaceView to stay within iOS stack budget (`674d9758a`)
+- **ios**: flatten StageTaskTimelineScrollView and tighten nativecheck onDisappear/ratchet guards (`d5c980659`)
+- **ios**: flatten MessageBubble views, wrap contextMenu modifier, and stabilize thumb strip IDs (`df3a0fbfe`)
+- **apple**: resolve iPhone Duo Stage sheet, Inspector overflow, BotInfo draft, and Settings overlay regressions (`09ebabe8d`)
+- **ios**: flatten ChatView body, unify ChatSheetRoute, and deduplicate onChange observers (`9d9ea6234`)
+- **ios**: fix outbox/pasteboard/crash-frame issues and flatten high-risk SwiftUI views (`c9a5611ee`)
+- **ios**: flatten ChatComposerView body and unify composer sheets (`1203403f8`)
+- **harness**: align routine model preflight and catalog validation across all harnesses (`ead515046`)
+
+### Refactoring
+- **apple**: flatten cross-bot collab expanded view into unified light container (`96e22e6a7`)
+- **android**: flatten expanded cross-bot collab fold into unified light container (`1fcd2f521`)
+- **web**: flatten cross-bot expanded fold row to unified light container (`13f12b3a7`)
+
+### Documentation
+- **design**: codify 3-tier chat spacing (6/12/22) and 4-tier card system (L1-L4) (`9b85c6b59`)
+
+### Maintenance
+- **hub**: avoid wall-clock drift in compact_context_3tier_test (`51b430fb8`)
+- **deps**: update pebble-kit to ed373fb (`0327af076`)
+- **diaglog**: sync Apple PebbleDiagnosticsLogger from pebble-kit (adfb6eb) (`e9a911ea6`)
+- **i18n**: update collabCount to 条协作/則協作 across all platforms (`4812099fa`)
+- **diaglog**: sync PebbleDiagnosticsLogger from pebble-kit (adfb6eb) (`e90d3b361`)
+- **desktophost**: measure /api/settings non-blocking budget after /api/meta ready (`babfadbd2`)
+- **nativecheck**: guard Apple view stack budget, single sheet, lifecycle observers, and contextMenu ViewModifier (`173ddc500`)
+- **i18n**: reconcile stall card terminal keys into canonical i18n/*.json (`9d7769564`)
+
 ## [v0.3.215] - 2026-12-31
 
 ### Features

@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/state"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -104,5 +105,27 @@ func TestHTTPHarnessQuotasRemotePeerRouting(t *testing.T) {
 		tbFailIf(t, out.PeerID != "mac-mini" && out.PeerID != peerHub.HostID(), "unexpected remote peerId=%q", out.PeerID)
 		tbFailIf(t, out.PeerName != "Mac mini", "expected remote peerName Mac mini, got %q", out.PeerName)
 		tbFailIf(t, len(out.Quotas) != 1 || out.Quotas[0].PeerName != "Mac mini", "expected quota item peerName Mac mini, got %+v", out.Quotas)
+	}
+
+	// Verify accountAliases are attached on both local and remote /api/harnesses/quota responses
+	// without breaking backward-compatible fields.
+	qaCfg := state.DefaultQuotaAlertsConfig()
+	qaCfg.AccountAliases = map[string]string{
+		"macbook-pro:claude": "Work Claude",
+		"mac-mini:claude":    "Work Claude",
+	}
+	tbMust(t, localHub.SetQuotaAlertsConfig(qaCfg))
+
+	for _, ep := range []string{"/api/harnesses/quota?harness=opencode", "/api/harnesses/quota?harness=opencode&peerId=mac-mini"} {
+		req := tbVal(http.NewRequest(http.MethodGet, localTS.URL+ep, nil))(t)
+		req.Header.Set("Authorization", "Bearer local-tok")
+		resp := tbVal(http.DefaultClient.Do(req))(t)
+		tbFailIf(t, resp.StatusCode != http.StatusOK, "%s expected 200, got %d", ep, resp.StatusCode)
+		var out harnessQuotasResponse
+		tbMust(t, json.NewDecoder(resp.Body).Decode(&out))
+		resp.Body.Close()
+		tbFailIf(t, out.AccountAliases["macbook-pro:claude"] != "Work Claude" || out.AccountAliases["mac-mini:claude"] != "Work Claude",
+			"%s expected accountAliases propagated, got %+v", ep, out.AccountAliases)
+		tbFailIf(t, len(out.Quotas) != 1, "%s expected backward-compatible quotas list", ep)
 	}
 }

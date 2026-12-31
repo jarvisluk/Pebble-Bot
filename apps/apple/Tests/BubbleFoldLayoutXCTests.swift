@@ -1776,6 +1776,252 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         )
     }
 
+    func testComposerPredictionOnDemandTriggerAndDedup() throws {
+        XCTAssertEqual(ComposerPredictionLogic.onDemandDebounceMs, 350)
+
+        var bots = [
+            BotStatus(
+                id: "alpha",
+                name: "Alpha",
+                busy: false,
+                queued: 0,
+                session: SessionRecord(id: "ses_1", sessionId: "ses_1")
+            ),
+            BotStatus(
+                id: "beta",
+                name: "Beta",
+                busy: false,
+                queued: 0,
+                session: SessionRecord(id: "ses_b1", sessionId: "ses_b1")
+            )
+        ]
+        let configuredSettings = SettingsData(
+            backgroundModel: BackgroundModelConfig(provider: "harness", configured: true, effectiveLabel: "Haiku"),
+            composerPredictionsEnabled: true
+        )
+        let disabledSettings = SettingsData(
+            backgroundModel: BackgroundModelConfig(provider: "harness", configured: true, effectiveLabel: "Haiku"),
+            composerPredictionsEnabled: false
+        )
+        let unconfiguredSettings = SettingsData(
+            backgroundModel: BackgroundModelConfig(provider: "harness", configured: false, effectiveLabel: ""),
+            composerPredictionsEnabled: true
+        )
+        let asstMsg = ChatMessage(id: "msg_2", botId: "alpha", sessionId: "ses_1", role: "assistant", text: "Deploy staging or prod?")
+        let internalMsg = ChatMessage(id: "msg_int", botId: "alpha", sessionId: "ses_1", role: "internal", text: "silent wakeup")
+        let userMsg = ChatMessage(id: "msg_3", botId: "alpha", sessionId: "ses_1", role: "user", text: "staging")
+        let latestSkippingInternal = ComposerPredictionLogic.findLatestVisibleMessage([asstMsg, internalMsg])
+        XCTAssertEqual(latestSkippingInternal?.id, "msg_2")
+
+        var tracker = ComposerPredictionTriggerTracker()
+        var epochs: [String: UInt64] = [:]
+
+        // 1. Only eligible when connected, foreground active, main window open, viewing this bot, empty composer, enabled, idle
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: false, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: latestSkippingInternal, tracker: tracker
+        ))
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: false, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: latestSkippingInternal, tracker: tracker
+        ))
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: false, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: latestSkippingInternal, tracker: tracker
+        ))
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "beta",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: latestSkippingInternal, tracker: tracker
+        ))
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: true, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: latestSkippingInternal, tracker: tracker
+        ))
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: disabledSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: latestSkippingInternal, tracker: tracker
+        ))
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: unconfiguredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: latestSkippingInternal, tracker: tracker
+        ))
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: false,
+            latestVisibleMessage: latestSkippingInternal, tracker: tracker
+        ))
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: true, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: latestSkippingInternal, tracker: tracker
+        ))
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: true, isComposerEmpty: true,
+            latestVisibleMessage: latestSkippingInternal, tracker: tracker
+        ))
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: userMsg, tracker: tracker
+        ))
+
+        // Session mismatch (e.g. after /new) must not trigger for old session message
+        let oldSessionAsst = ChatMessage(id: "msg_old", botId: "alpha", sessionId: "ses_0", role: "assistant", text: "Old reply")
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: oldSessionAsst, tracker: tracker
+        ))
+
+        // 2. Eligible trigger returns canonical (botId, sessionId, messageId) key
+        let key1 = ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: latestSkippingInternal, tracker: tracker
+        )
+        XCTAssertEqual(key1, ComposerPredictionTriggerKey(botId: "alpha", sessionId: "ses_1", messageId: "msg_2"))
+
+        // 3. Cached response decodes and hydrates local bot prediction, and deduplicates subsequent re-entry
+        tracker.beginRequest(key1!)
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: latestSkippingInternal, tracker: tracker
+        ))
+
+        let cachedJSON = Data(#"{"status":"cached","prediction":{"botId":"alpha","sessionId":"ses_1","messageId":"msg_2","text":"先部署 staging","epoch":7}}"#.utf8)
+        let cachedResp = try JSONDecoder().decode(ComposerPredictionTriggerResponse.self, from: cachedJSON)
+        XCTAssertEqual(cachedResp.status, "cached")
+        XCTAssertTrue(ComposerPredictionLogic.applyTriggerResponse(
+            cachedResp,
+            for: key1!,
+            latestVisibleMessage: latestSkippingInternal,
+            to: &bots,
+            epochs: &epochs,
+            tracker: &tracker
+        ))
+        XCTAssertEqual(bots[0].composerPrediction?.text, "先部署 staging")
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: latestSkippingInternal, tracker: tracker
+        ))
+
+        // 4. Manual dismiss permanently suppresses re-trigger for the same (botId, sessionId, messageId),
+        // even after switching away/back or clearing attempted cache on settings toggle
+        let dKey = ComposerPredictionLogic.dismissKey(bot: bots[0], latestVisibleMessage: latestSkippingInternal)
+        XCTAssertEqual(dKey, key1)
+        tracker.markDismissed(dKey!)
+        XCTAssertTrue(ComposerPredictionLogic.optimisticClear(botId: "alpha", in: &bots, epochs: &epochs))
+        tracker.clearAttempted()
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: latestSkippingInternal, tracker: tracker
+        ))
+
+        // 5. New visible assistant message in the same bot gets a fresh key and triggers
+        let asstMsg2 = ChatMessage(id: "msg_4", botId: "alpha", sessionId: "ses_1", role: "assistant", text: "Staging passed smoke tests.")
+        let key2 = ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: asstMsg2, tracker: tracker
+        )
+        XCTAssertEqual(key2, ComposerPredictionTriggerKey(botId: "alpha", sessionId: "ses_1", messageId: "msg_4"))
+
+        // 6. Retryable skipped reason ("busy") releases attempt; terminal skipped ("dismissed") locks it out
+        tracker.beginRequest(key2!)
+        let busySkipResp = try JSONDecoder().decode(
+            ComposerPredictionTriggerResponse.self,
+            from: Data(#"{"status":"skipped","reason":"busy"}"#.utf8)
+        )
+        XCTAssertFalse(ComposerPredictionLogic.applyTriggerResponse(
+            busySkipResp, for: key2!, latestVisibleMessage: asstMsg2,
+            to: &bots, epochs: &epochs, tracker: &tracker
+        ))
+        XCTAssertEqual(
+            ComposerPredictionLogic.evaluateTrigger(
+                isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+                isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+                hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+                latestVisibleMessage: asstMsg2, tracker: tracker
+            ),
+            key2
+        )
+
+        tracker.beginRequest(key2!)
+        let dismissedSkipResp = try JSONDecoder().decode(
+            ComposerPredictionTriggerResponse.self,
+            from: Data(#"{"status":"skipped","reason":"dismissed"}"#.utf8)
+        )
+        XCTAssertFalse(ComposerPredictionLogic.applyTriggerResponse(
+            dismissedSkipResp, for: key2!, latestVisibleMessage: asstMsg2,
+            to: &bots, epochs: &epochs, tracker: &tracker
+        ))
+        XCTAssertTrue(tracker.isDismissed(key2!))
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "alpha",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[0],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: asstMsg2, tracker: tracker
+        ))
+
+        // 7. Incoming SSE prediction marks hydrated; accepted empty clear tombstone marks dismissed
+        let betaMsg = ChatMessage(id: "msg_b1", botId: "beta", sessionId: "ses_b1", role: "assistant", text: "Ready to run checks?")
+        let betaPred = ComposerPrediction(botId: "beta", sessionId: "ses_b1", messageId: "msg_b1", text: "跑一下单测", epoch: 10)
+        let appliedPred = ComposerPredictionLogic.applyEvent(betaPred, to: &bots, epochs: &epochs)
+        XCTAssertTrue(appliedPred)
+        ComposerPredictionLogic.recordIncomingEvent(
+            betaPred, applied: appliedPred, bot: bots[1], latestVisibleMessage: betaMsg, tracker: &tracker
+        )
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "beta",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[1],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: betaMsg, tracker: tracker
+        ))
+
+        let betaClear = ComposerPrediction(botId: "beta", sessionId: "ses_b1", messageId: "msg_b1", text: "", epoch: 11)
+        let appliedClear = ComposerPredictionLogic.applyEvent(betaClear, to: &bots, epochs: &epochs)
+        XCTAssertTrue(appliedClear)
+        ComposerPredictionLogic.recordIncomingEvent(
+            betaClear, applied: appliedClear, bot: bots[1], latestVisibleMessage: betaMsg, tracker: &tracker
+        )
+        XCTAssertTrue(tracker.isDismissed(ComposerPredictionTriggerKey(botId: "beta", sessionId: "ses_b1", messageId: "msg_b1")))
+        tracker.clearAttempted()
+        XCTAssertNil(ComposerPredictionLogic.evaluateTrigger(
+            isConnected: true, isAppActive: true, isMainWindowOpen: true, visibleActiveBotId: "beta",
+            isDetachedHistoryWindow: false, settings: configuredSettings, bot: bots[1],
+            hasLiveTurn: false, hasPendingOutbox: false, isComposerEmpty: true,
+            latestVisibleMessage: betaMsg, tracker: tracker
+        ))
+    }
+
     func testLiveProseBubbleClampsStreamingAndArchivedHeightWithTailDotOutsideClip() {
         let longMarkdown = Self.richTaskMarkdown
         XCTAssertTrue(ChatBubbleFold.shouldCollapse(role: "assistant", text: longMarkdown, isLive: true))

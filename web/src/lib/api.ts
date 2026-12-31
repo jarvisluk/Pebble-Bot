@@ -1,4 +1,4 @@
-import type { ActiveDesktopTarget, AttachProjectRequest, BotReadPayload, BotStatus, BotTask, BotTaskEvent, BotUpdate, CacheProbeJob, CacheWindowsResponse, ChatMessage, CheckoutProjectRequest, ClusterJoinPreviewRequest, ClusterJoinPreviewResponse, ClusterJoinRequest, ClusterJoinResponse, ConfigRollbackResult, ConfigSnapshotCreateResp, ConfigSnapshotDiff, ConfigSnapshotStatus, ContextStatsSummary, CreateBotRequest, CreateProjectRequest, DesktopTarget, HostSettingsData, HostSettingsPatch, IntranetCreateSessionResponse, IntranetForwardView, IntranetServicesResponse, LocalEmbedStatus, MentionCandidate, MeshStatus, MessageMedia, MessagePageResult, MessageReplyTo, NodeInfo, PendingApproval, PendingQuestion, PendingSecretRequest, PresencePutRequest, PriorityTier, ProjectCheckoutResult, ProjectDiffResult, ProjectLogResponse, ProjectStatus, ProjectSummary, ProjectSyncResponse, Ripple, RipplePost, RoutineItem, ServerInfo, SettingsData, SlashCommandItem, SpawnTaskRequest, SyncProjectRequest, TailcatStatus, TailscaleStatus, TakeoverRequest, TaskDiffResult, TaskLandResult, TaskRollbackResult, TerminalSession, TerminalTarget, HandbackTerminalResponse, UpdateProjectRequest, UpdateStatus, VoicePolishResult, VoiceTranscribeResult, WorkspaceFileContent, WorkspaceListResult } from '../types'; import { globalSearchPath, type HistorySearchResult } from './chatSearch.ts'; export const CLIENT_PROTOCOL = 2; const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/; const HTTPS_PREFIX_RE = /^https:\/\//i; const UNLANDED_ERR_RE = /unlanded|force=true/i; const DEFAULT_GET_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'X-Pebble-App': 'pebble' }); const DEFAULT_JSON_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'X-Pebble-App': 'pebble', 'Content-Type': 'application/json' });
+import type { ActiveDesktopTarget, AttachProjectRequest, BotReadPayload, BotStatus, BotTask, BotTaskEvent, BotUpdate, CacheProbeJob, CacheWindowsResponse, ChatMessage, CheckoutProjectRequest, ClusterJoinPreviewRequest, ClusterJoinPreviewResponse, ClusterJoinRequest, ClusterJoinResponse, ComposerPredictionTriggerResponse, ConfigRollbackResult, ConfigSnapshotCreateResp, ConfigSnapshotDiff, ConfigSnapshotStatus, ContextStatsSummary, CreateBotRequest, CreateProjectRequest, DesktopTarget, HostSettingsData, HostSettingsPatch, IntranetCreateSessionResponse, IntranetForwardView, IntranetServicesResponse, LocalEmbedStatus, MentionCandidate, MeshStatus, MessageMedia, MessagePageResult, MessageReplyTo, NodeInfo, PendingApproval, PendingQuestion, PendingSecretRequest, PresencePutRequest, PriorityTier, ProjectCheckoutResult, ProjectDiffResult, ProjectLogResponse, ProjectStatus, ProjectSummary, ProjectSyncResponse, Ripple, RipplePost, RoutineItem, ServerInfo, SettingsData, SlashCommandItem, SpawnTaskRequest, SyncProjectRequest, TailcatStatus, TailscaleStatus, TakeoverRequest, TaskDiffResult, TaskLandResult, TaskRollbackResult, TerminalSession, TerminalTarget, HandbackTerminalResponse, UpdateProjectRequest, UpdateStatus, VoicePolishResult, VoiceTranscribeResult, WorkspaceFileContent, WorkspaceListResult } from '../types'; import { globalSearchPath, type HistorySearchResult } from './chatSearch.ts'; export const CLIENT_PROTOCOL = 2; const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/; const HTTPS_PREFIX_RE = /^https:\/\//i; const UNLANDED_ERR_RE = /unlanded|force=true/i; const DEFAULT_GET_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'X-Pebble-App': 'pebble' }); const DEFAULT_JSON_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'X-Pebble-App': 'pebble', 'Content-Type': 'application/json' });
 const SAFE_HTTPS_URL_CACHE_MAX = 256;
 const safeHttpsUrlCache = new Map<string, string>();
 
@@ -1295,6 +1295,21 @@ export async function clearBotComposerPrediction(
   return api<{ ok?: boolean; botId?: string; epoch?: number }>(
     `/api/bots/${encodeURIComponent(botId)}/composer-prediction/clear`,
     { method: 'POST' },
+  );
+}
+
+export async function triggerBotComposerPrediction(
+  botId: string,
+  opts?: { sessionId?: string; signal?: AbortSignal },
+): Promise<ComposerPredictionTriggerResponse> {
+  const sid = (opts?.sessionId || '').trim();
+  return api<ComposerPredictionTriggerResponse>(
+    `/api/bots/${encodeURIComponent(botId)}/composer-prediction/trigger`,
+    {
+      method: 'POST',
+      body: sid ? { sessionId: sid } : {},
+      signal: opts?.signal,
+    },
   );
 }
 

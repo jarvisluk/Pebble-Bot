@@ -320,12 +320,36 @@ func TestPricing20261229KimiGLMAndGPT6Sol(t *testing.T) {
 		}
 	}
 
-	// Kimi K3.1 Pro & K3.
+	// Kimi K3.1 Pro, K3.1 Pro Highspeed & K3 (5m=1.0x, 1h=2.0x).
 	if p, ok := LookupModelPricing("kimi-k3.1-pro"); !ok || !almostEqualCost(p.InputPerMTok, 2.00) || !almostEqualCost(p.OutputPerMTok, 10.00) || !almostEqualCost(p.CacheReadPerMTok, 0.20) {
 		t.Fatalf("kimi-k3.1-pro pricing = %+v (ok=%v)", p, ok)
 	}
 	if p, ok := LookupModelPricing("k3.1-pro"); !ok || !almostEqualCost(p.InputPerMTok, 2.00) {
 		t.Fatalf("k3.1-pro pricing = %+v (ok=%v)", p, ok)
+	}
+	for _, id := range []string{"kimi-k3.1-pro-highspeed", "k3.1-pro-highspeed", "moonshotai/kimi-k3.1-pro-highspeed"} {
+		got := EstimateUsageCostUSD(id, Usage{
+			InputTokens:        100_000,
+			OutputTokens:       50_000,
+			CacheReadTokens:    500_000,
+			CacheWriteTokens:   300_000, // 200k 5m ($4/M) + 100k 1h ($8/M)
+			CacheWrite1hTokens: 100_000,
+		})
+		// 100k*4 (0.40) + 50k*20 (1.00) + 500k*0.20 (0.10) + 200k*4 (0.80) + 100k*8 (0.80) = 3.10
+		if !almostEqualCost(got, 3.10) {
+			t.Fatalf("%s cost = %.9f, want 3.10", id, got)
+		}
+	}
+	k3Cost := EstimateUsageCostUSD("kimi-k3", Usage{
+		InputTokens:        100_000,
+		OutputTokens:       50_000,
+		CacheReadTokens:    100_000,
+		CacheWriteTokens:   200_000, // 100k 5m ($3/M) + 100k 1h ($6/M)
+		CacheWrite1hTokens: 100_000,
+	})
+	// 100k*3 (0.30) + 50k*15 (0.75) + 100k*0.30 (0.03) + 100k*3 (0.30) + 100k*6 (0.60) = 1.98
+	if !almostEqualCost(k3Cost, 1.98) {
+		t.Fatalf("kimi-k3 cost = %.9f, want 1.98", k3Cost)
 	}
 
 	// GPT-6 Sol cached input is $0.20 short / $0.40 long (>272K), distinct from GPT-6.1/6.2 Sol ($0.10/$0.20).

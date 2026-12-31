@@ -549,9 +549,22 @@ internal fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, t
         }
         "composer_prediction" -> {
             val pred = runCatching { HubJson.decodeFromJsonElement<ComposerPrediction>(p) }.getOrNull() ?: return
+            val bid = pred.botId.trim()
+            val prevBot = if (bid.isNotEmpty()) botById(bid) else null
+            val prevEpoch = if (bid.isNotEmpty()) maxOf(prevBot?.composerPrediction?.epoch ?: 0L, composerPredEpochs[bid] ?: 0L) else 0L
             val nextBots = applyComposerPredictionEvent(bots, pred, composerPredEpochs)
             if (nextBots !== bots) {
                 bots = nextBots
+            }
+            if (bid.isNotEmpty() && pred.text.isBlank() && (pred.epoch == 0L || pred.epoch >= prevEpoch)) {
+                val curBot = botById(bid) ?: prevBot
+                val latestVisible = resolveLatestVisibleMessageForPrediction(msgs[bid], curBot?.lastMessage)
+                composerPredTrigger.recordDismissed(
+                    botId = bid,
+                    prediction = pred.takeIf { !it.messageId.isNullOrBlank() } ?: prevBot?.composerPrediction,
+                    bot = curBot,
+                    latestVisibleMessage = latestVisible,
+                )
             }
         }
         "bot_read" -> {

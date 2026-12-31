@@ -99,4 +99,14 @@
     <string name="mesh_device_revoked_toast">已撤銷 %1$s</string>
     <string name="lan_approve_dismiss_expired">關閉</string>
     <string name="lan_approve_on_device_hint">核准前將在本機進行生物辨識或螢幕鎖定驗證。</string>
+    <string name="quota_source_host">來自 %1$s</string>
+    <string name="quota_shared_hosts">%1$d 台裝置</string>
+    <string name="quota_issues_relogin_one">1 台裝置需重新登入</string>
+    <string name="quota_issues_relogin_many">%1$d 台裝置需重新登入</string>
+    <string name="quota_issues_summary_one">1 項裝置異常</string>
+    <string name="quota_issues_summary_many">%1$d 項裝置異常</string>
+    <string name="quota_issues_expand">展開檢視</string>
+    <string name="quota_issues_collapse">收合</string>
+    <string name="quota_partial_issue_relogin">%1$s 需重新登入</string>
+    <string name="quota_partial_issue_error">%1$s 讀取異常</string>
 </resources>

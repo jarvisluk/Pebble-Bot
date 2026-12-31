@@ -99,4 +99,14 @@
     <string name="mesh_device_revoked_toast">%1$s widerrufen</string>
     <string name="lan_approve_dismiss_expired">Schließen</string>
     <string name="lan_approve_on_device_hint">Zum Genehmigen ist eine Biometrie- oder Bildschirmsperren-Prüfung auf diesem Gerät erforderlich.</string>
+    <string name="quota_source_host">Von %1$s</string>
+    <string name="quota_shared_hosts">%1$d Geräte</string>
+    <string name="quota_issues_relogin_one">1 Gerät erfordert erneute Anmeldung</string>
+    <string name="quota_issues_relogin_many">%1$d Geräte erfordern erneute Anmeldung</string>
+    <string name="quota_issues_summary_one">1 Geräteproblem</string>
+    <string name="quota_issues_summary_many">%1$d Geräteprobleme</string>
+    <string name="quota_issues_expand">Anzeigen</string>
+    <string name="quota_issues_collapse">Ausblenden</string>
+    <string name="quota_partial_issue_relogin">%1$s erfordert Anmeldung</string>
+    <string name="quota_partial_issue_error">%1$s: Abruf fehlgeschlagen</string>
 </resources>

@@ -99,4 +99,14 @@
     <string name="mesh_device_revoked_toast">%1$s を取り消しました</string>
     <string name="lan_approve_dismiss_expired">閉じる</string>
     <string name="lan_approve_on_device_hint">承認するにはこの端末での生体認証または画面ロック認証が必要です。</string>
+    <string name="quota_source_host">%1$s より</string>
+    <string name="quota_shared_hosts">%1$d 台のデバイス</string>
+    <string name="quota_issues_relogin_one">1 台のデバイスで再ログインが必要</string>
+    <string name="quota_issues_relogin_many">%1$d 台のデバイスで再ログインが必要</string>
+    <string name="quota_issues_summary_one">1 件のデバイス異常</string>
+    <string name="quota_issues_summary_many">%1$d 件のデバイス異常</string>
+    <string name="quota_issues_expand">詳細を表示</string>
+    <string name="quota_issues_collapse">閉じる</string>
+    <string name="quota_partial_issue_relogin">%1$s で再ログインが必要</string>
+    <string name="quota_partial_issue_error">%1$s の取得エラー</string>
 </resources>

@@ -721,7 +721,14 @@ func (h *Hub) runQuotaAlertsTick(ctx context.Context) {
 	}
 	h.SyncMeshQuotaAlertState(ctx)
 	quotas := h.collectAllClusterQuotas(ctx)
-	now := time.Now()
+	h.evaluateClusterQuotasForAlerts(cfg, quotas, time.Now())
+}
+
+func (h *Hub) evaluateClusterQuotasForAlerts(cfg state.QuotaAlertsConfig, quotas []harness.HarnessQuota, now time.Time) {
+	if h == nil || h.store == nil || h.push == nil {
+		return
+	}
+	merged := harness.MergeClusterQuotas(quotas, nil, cfg.AccountAliases, now)
 	sentToday := 0
 	if cfg.DailyCap > 0 {
 		dayStart := now.UTC().Truncate(24 * time.Hour)
@@ -729,11 +736,12 @@ func (h *Hub) runQuotaAlertsTick(ctx context.Context) {
 			sentToday = n
 		}
 	}
-	for _, q := range quotas {
+	for _, acct := range merged.Accounts {
+		q := acct.Quota
 		if !harness.IsPercentageQuotaHarness(q.HarnessID) {
 			continue
 		}
-		acctKey, displayLabel := harness.NormalizeAccountKey(q.HarnessID, q.PeerID, q.Account, cfg.AccountAliases)
+		acctKey, displayLabel := acct.AccountKey, acct.DisplayLabel
 		for _, g := range q.Groups {
 			for _, b := range g.Buckets {
 				if b.Disabled || b.RemainingPercent == nil {

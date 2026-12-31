@@ -40,11 +40,12 @@ const DEFAULT_CFG: QuotaAlertsConfig = {
 interface QuotaAlertsCardProps {
   lang: ResolvedLang;
   aliasTargets: Array<{ key: string; label: string }>;
+  onAccountAliasesChange?: (aliases: Record<string, string>) => void;
   onToast: (msg: string) => void;
   onOpenNotifications?: () => void;
 }
 
-export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTargets, onToast, onOpenNotifications }) => {
+export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTargets, onAccountAliasesChange, onToast, onOpenNotifications }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
   const [cfg, setCfg] = useState<QuotaAlertsConfig>(DEFAULT_CFG);
   const [loaded, setLoaded] = useState(false);
@@ -59,14 +60,16 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
       .then((res) => {
         if (cancelled) return;
         if (res && typeof res === 'object') {
-          setCfg({ ...DEFAULT_CFG, ...res, accountAliases: res.accountAliases ?? {} });
+          const aliases = res.accountAliases ?? {};
+          setCfg({ ...DEFAULT_CFG, ...res, accountAliases: aliases });
+          onAccountAliasesChange?.(aliases);
         }
         setLoaded(true);
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [onAccountAliasesChange]);
 
   const persist = useCallback(async (next: QuotaAlertsConfig) => {
     if (next.criticalPercent >= next.warnPercent) {
@@ -80,14 +83,16 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
         method: 'PUT',
         body: next,
       });
-      setCfg({ ...DEFAULT_CFG, ...saved, accountAliases: saved.accountAliases ?? {} });
+      const aliases = saved.accountAliases ?? {};
+      setCfg({ ...DEFAULT_CFG, ...saved, accountAliases: aliases });
+      onAccountAliasesChange?.(aliases);
       onToast(t('quotaAlertSaved'));
     } catch {
       onToast(t('quotaAlertInvalidThresholds'));
     } finally {
       setSaving(false);
     }
-  }, [onToast, t]);
+  }, [onAccountAliasesChange, onToast, t]);
 
   const sendTest = useCallback(async () => {
     setTesting(true);

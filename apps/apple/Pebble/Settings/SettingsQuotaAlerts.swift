@@ -17,12 +17,6 @@ struct QuotaAlertsConfigDTO: Codable, Equatable {
     var accountAliases: [String: String]? = [:]
 }
 
-struct QuotaAlertAliasTarget: Identifiable {
-    let key: String
-    let label: String
-    var id: String { key }
-}
-
 extension HubStore {
     func loadQuotaAlertsConfig() async throws -> QuotaAlertsConfigDTO {
         try await callAPI("/api/harnesses/quota/alerts/config")
@@ -46,6 +40,7 @@ struct SettingsQuotaAlertsSection: View {
     @Environment(\.palette) private var p
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let aliasTargets: [QuotaAlertAliasTarget]
+    var onAliasesChanged: (([String: String]) -> Void)? = nil
 
     @State private var cfg = QuotaAlertsConfigDTO()
     @State private var loaded = false
@@ -151,6 +146,7 @@ struct SettingsQuotaAlertsSection: View {
             guard hub.isConnected, !loaded else { return }
             if let remote = try? await hub.loadQuotaAlertsConfig() {
                 cfg = remote
+                onAliasesChanged?(remote.accountAliases ?? [:])
             }
             loaded = true
         }
@@ -191,6 +187,7 @@ struct SettingsQuotaAlertsSection: View {
         defer { saving = false }
         do {
             cfg = try await hub.saveQuotaAlertsConfig(cfg)
+            onAliasesChanged?(cfg.accountAliases ?? [:])
             statusMessage = hub.t("quotaAlertSaved")
         } catch {
             statusMessage = error.localizedDescription
