@@ -589,6 +589,18 @@ onRemoveAttachment(att.id) },
             val latestVisibleMessage = if (allowComposerPrediction) {
                 ai.pebble.android.data.resolveLatestVisibleMessageForPrediction(store.msgs[botId], bot?.lastMessage)
             } else null
+            val hasPendingInteraction = if (allowComposerPrediction) {
+                ai.pebble.android.data.hasPendingComposerPredictionInteraction(
+                    botId = botId,
+                    sessionId = ai.pebble.android.data.resolveComposerPredictionSessionId(bot, latestVisibleMessage),
+                    messages = store.msgs[botId],
+                    latestVisibleMessage = latestVisibleMessage,
+                    approvals = store.approvals,
+                    questions = store.questions,
+                    secrets = store.secrets,
+                    takeovers = store.takeovers,
+                )
+            } else false
             val predictionTriggerOwner = remember { Any() }
             val isComposerLayerActive = ai.pebble.android.ui.theme.LocalIsLifecycleStarted.current
             val isDraftEmpty by remember(textFieldState) { derivedStateOf { textFieldState.text.isEmpty() } }
@@ -614,6 +626,7 @@ onRemoveAttachment(att.id) },
                     isDraftEmpty,
                     attachmentCount,
                     hasPendingForward,
+                    hasPendingInteraction,
                     isTurnRunning,
                     queuedCount,
                     isVoiceActive,
@@ -654,6 +667,7 @@ onRemoveAttachment(att.id) },
                     queuedCount = queuedCount,
                     voiceActive = voiceState !is VoiceInputUiState.Idle,
                     latestVisibleMessage = latestVisibleMessage,
+                    hasPendingInteraction = hasPendingInteraction,
                 )
             } else ""
             val showBgModelHint = ai.pebble.android.data.shouldShowComposerPredictionBgModelHint(

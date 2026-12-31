@@ -214,6 +214,7 @@ private val ACTIVE_COLLAB_TASK_STATUSES: Set<String> = setOf(
     "running",
     "waiting",
     "paused_quota",
+    "paused_offline",
     "waiting_approval",
     "waiting_question",
     "waiting_secret",

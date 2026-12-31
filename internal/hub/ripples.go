@@ -573,7 +573,7 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 			}
 		}
 	}
-	created, err := h.store.CreateRipple(state.Ripple{ID: rippleID, BotID: botID, Title: title, Goal: goal, Status: state.RippleStatusActive, Workdir: workdir, DeviceID: deviceID, ProjectID: projectID, WorkspaceID: workspaceID, RepoRoot: repoRoot, TargetBranch: targetBranch, TargetWorktreePath: targetWorktreePath, LandToMain: req.LandToMain, SetupCmd: setupCmd, MaxTurns: req.MaxTurns, StallTimeoutSec: req.StallTimeoutSec})
+	created, err := h.store.CreateRipple(state.Ripple{ID: rippleID, BotID: botID, Title: title, Goal: goal, Status: state.RippleStatusActive, Workdir: workdir, DeviceID: deviceID, ProjectID: projectID, WorkspaceID: workspaceID, RepoRoot: repoRoot, TargetBranch: targetBranch, TargetWorktreePath: targetWorktreePath, LandToMain: req.LandToMain, SetupCmd: setupCmd, MaxTurns: req.MaxTurns, StallTimeoutSec: req.StallTimeoutSec, OriginHost: h.selfCanonicalScheduleID()})
 	if err != nil {
 		rollbackTargetWT()
 		return nil, err
@@ -592,7 +592,9 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 	if created.TargetBranch != "" {
 		briefLines = append(briefLines, "Target branch: `"+created.TargetBranch+"`")
 	}
-	_, _ = h.store.AppendRipplePost(state.RipplePost{RippleID: created.ID, BotID: botID, AuthorKind: state.RippleAuthorCoordinator, AuthorID: "coordinator", AuthorAlias: "coordinator", Kind: state.RipplePostKindBrief, Body: strings.Join(briefLines, "\n\n")})
+	if initPost, pErr := h.store.AppendRipplePost(state.RipplePost{RippleID: created.ID, BotID: botID, AuthorKind: state.RippleAuthorCoordinator, AuthorID: "coordinator", AuthorAlias: "coordinator", Kind: state.RipplePostKindBrief, Body: strings.Join(briefLines, "\n\n"), OriginHost: h.selfCanonicalScheduleID()}); pErr == nil {
+		h.publishMeshLedgerRipplePost(initPost)
+	}
 	if len(plannedMembers) > 0 {
 		if _, spawnErr := h.spawnPlannedRippleMembers(ctx, created, plannedMembers, plannedBriefGroups); spawnErr != nil {
 			rollbackTargetWT()
@@ -601,6 +603,7 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 		}
 	}
 	hydrated := h.hydrateRipple(created, true)
+	h.clearComposerPredictionIfActive(botID)
 	h.broadcast(Event{Type: "ripple_created", BotID: botID, Payload: hydrated})
 	if req.OpenStage == nil || *req.OpenStage {
 		_, _ = h.OpenBotStage(botID, StageOpenPayload{Kind: "ripple", RippleID: created.ID, Title: created.Title, Subtitle: state.CleanAutoTitle(created.Goal, 80)})
@@ -852,7 +855,7 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 			if state.IsTaskTerminalStatus(m.Status) {
 				continue
 			}
-			if m.Status == state.TaskStatusWaiting || m.Status == state.TaskStatusPausedQuota {
+			if m.Status == state.TaskStatusWaiting || m.Status == state.TaskStatusPausedQuota || m.Status == state.TaskStatusPausedOffline {
 				var settled *state.BotTask
 				h.tasksMu.Lock()
 				if cur, found, gerr := h.store.GetBotTask(m.ID); gerr == nil && found && !state.IsTaskTerminalStatus(cur.Status) {

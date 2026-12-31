@@ -25,18 +25,30 @@ const (
 	meshComposerPredUpdatedKind       = "composer_prediction.updated"
 )
 
-const composerPredictionSystemPrompt = `You predict the single most likely next message the user would type into the chat composer right now.
-Rules:
-1. Be proactive: whenever the assistant's latest message leaves any natural, useful next action or follow-up, generate a concise prediction in the user's voice. Typical cases include:
-   - Diagnosis or root cause found -> ask the assistant to fix it, add tests, or verify;
-   - Proposal, comparison, or research -> tell the assistant to proceed with the recommended option or a concrete plan;
-   - Completed edit, build, or delivery -> ask to run checks, merge, deploy, release, or verify other platforms;
-   - Status report, error, or metrics -> ask to inspect details, triage anomalies, or take action;
-   - Open question, confirmation, or blocker -> give the most likely direct answer or instruction.
-2. Stay silent ONLY when the conversation is completely concluded and there is no meaningful next step beyond empty pleasantries; in that case output {"prediction":""}. Strictly NEVER output filler or pure pleasantries (such as "OK", "Thanks", "Got it", "Sounds good", or their equivalents in any language).
-3. Match the user's exact language (e.g., Simplified Chinese if the user writes in Chinese, English if in English) and concise, direct tone.
-4. Keep the prediction short, natural, single-line, at most 120 characters, with no surrounding quotes and no markdown.
-5. Output ONLY a single valid JSON object: {"prediction":"..."} or {"prediction":""}.`
+const composerPredictionSystemPrompt = `You decide whether the user actually needs to type a reply right now, and ONLY if so, predict one short, high-value next message in the user's voice.
+
+Gate 1 — Silence first (default to {"needReply":false,"prediction":""}):
+Prefer silence whenever you are unsure. Output {"needReply":false,"prediction":""} in ALL of these cases:
+- Background tasks, sub-agents, or Ripples are currently running and the assistant only gave a handoff, dispatch, or progress update (e.g., dispatched/checking/working in background, will update later) without explicitly blocking on a user decision right now.
+- The task is naturally concluded, wrapped up, settled, or the assistant merely gave a status report, summary, or acknowledgment with no pending decision.
+- An interactive card (approval, choice, confirmation, credential/secret, or manual takeover) is active or expected, so the user will click the card rather than type.
+- The only plausible reply would be filler or pleasantries (such as "OK", "Thanks", "Got it", "Sounds good", or their equivalents in any language).
+
+ONLY set needReply=true and output a prediction when the assistant's latest message EXPLICITLY:
+- asks the user a direct question that requires an answer,
+- presents concrete options or trade-offs (e.g., Option A vs Option B) awaiting the user's decision, or
+- reports a blocker or missing key information that requires the user's input or approval to proceed.
+
+Gate 2 — High-signal, zero-fluff single sentence:
+When needReply=true:
+- Write exactly ONE short, concrete, actionable sentence in the user's voice that moves the decision forward.
+- NEVER repeat or restate what the assistant just said.
+- NEVER output pleasantries, thanks, or empty acknowledgments.
+- NEVER generate progress-nudging follow-ups (e.g., asking for status or hurrying running background work).
+- Match the user's exact language (e.g., Simplified Chinese if the user writes in Chinese, English if in English) and concise, direct tone.
+- Keep the prediction short, natural, single-line, at most 120 characters, with no surrounding quotes and no markdown.
+
+Output ONLY a single valid JSON object: {"needReply":false,"prediction":""} or {"needReply":true,"prediction":"..."}.`
 
 type ComposerPrediction struct {
 	BotID     string `json:"botId"`
@@ -78,9 +90,21 @@ func makeComposerPredKey(sessionID, messageID string) string {
 }
 
 type composerPredictionContext struct {
-	sessionID string
-	lastMsgID string
-	prompt    string
+	sessionID               string
+	lastMsgID               string
+	latestAssistantText     string
+	hasActiveBackgroundWork bool
+	prompt                  string
+}
+
+type activeBackgroundWorkSummary struct {
+	activeTasks   int
+	activeRipples int
+	taskTitles    []string
+}
+
+func (s activeBackgroundWorkSummary) hasActive() bool {
+	return s.activeTasks > 0 || s.activeRipples > 0
 }
 
 type meshComposerPredictionEvent struct {
@@ -184,8 +208,8 @@ func (h *Hub) ComposerPredictionForBot(botID string) *ComposerPrediction {
 	return cp
 }
 
-func (h *Hub) getBotComposerPrediction(botID, activeSessionID, lastMsgID, lastMsgRole string) *ComposerPrediction {
-	if lastMsgRole != "" && lastMsgRole != "assistant" {
+func (h *Hub) getBotComposerPrediction(botID, activeSessionID string, lastMsg *state.ChatMessage, activeTaskCount int) *ComposerPrediction {
+	if lastMsg != nil && lastMsg.Role != "" && lastMsg.Role != "assistant" {
 		return nil
 	}
 	cp := h.ComposerPredictionForBot(botID)
@@ -195,10 +219,33 @@ func (h *Hub) getBotComposerPrediction(botID, activeSessionID, lastMsgID, lastMs
 	if activeSessionID != "" && cp.SessionID != "" && cp.SessionID != activeSessionID {
 		return nil
 	}
-	if lastMsgID != "" && cp.MessageID != "" && cp.MessageID != lastMsgID {
+	if lastMsg != nil && lastMsg.ID != "" && cp.MessageID != "" && cp.MessageID != lastMsg.ID {
+		return nil
+	}
+	if hasPendingNextSteps(lastMsg) {
+		return nil
+	}
+	if h.hasPendingInteractivePromptForBot(botID) {
+		return nil
+	}
+	if activeTaskCount > 0 && (lastMsg == nil || !assistantMessageExplicitlyRequestsUserInput(lastMsg.Text)) {
 		return nil
 	}
 	return cp
+}
+
+func (h *Hub) clearComposerPredictionIfActive(botID string) {
+	if h == nil || strings.TrimSpace(botID) == "" {
+		return
+	}
+	bid := strings.TrimSpace(botID)
+	h.composerPredMu.Lock()
+	st := h.composerPreds[bid]
+	shouldClear := st == nil || !st.loaded || st.current != nil || st.cancel != nil
+	h.composerPredMu.Unlock()
+	if shouldClear {
+		h.ClearComposerPrediction(bid)
+	}
 }
 
 func (h *Hub) ClearComposerPrediction(botID string) {
@@ -841,17 +888,164 @@ func isVisibleForPrediction(m state.ChatMessage) bool {
 	return m.Role != "internal" && m.Role != "context_rotation"
 }
 
-func (h *Hub) latestVisibleSessionMessage(botID string) (sessionID string, msg state.ChatMessage, ok bool) {
+func isPendingInteractiveChatCard(card *state.ChatCard) bool {
+	if card == nil {
+		return false
+	}
+	status := strings.TrimSpace(card.Status)
+	if status != "" && status != state.ChatCardStatusPending {
+		return false
+	}
+	return len(card.Actions) > 0 || len(card.Options) > 0 || len(card.Settings) > 0 || len(card.Items) > 0
+}
+
+func hasPendingNextSteps(msg *state.ChatMessage) bool {
+	if msg == nil || msg.NextSteps == nil {
+		return false
+	}
+	return len(msg.NextSteps.Options) > 0 && strings.TrimSpace(msg.NextSteps.SelectedOptionID) == ""
+}
+
+func hasPendingChatCardInCurrentTurn(msgs []state.ChatMessage, sessionID string) bool {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if sessionID != "" && m.SessionID != sessionID {
+			continue
+		}
+		if !isVisibleForPrediction(m) {
+			continue
+		}
+		if m.Role == "user" {
+			break
+		}
+		if m.Role == "card" && isPendingInteractiveChatCard(m.Card) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) hasPendingTakeoverForBot(botID string) bool {
+	if h == nil || strings.TrimSpace(botID) == "" {
+		return false
+	}
+	for _, item := range h.ListTakeovers() {
+		if strings.TrimSpace(item.BotID) == botID {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) hasPendingInteractivePromptForBot(botID string) bool {
+	if h == nil || strings.TrimSpace(botID) == "" {
+		return false
+	}
+	if len(h.ListApprovals(botID)) > 0 {
+		return true
+	}
+	if len(h.ListQuestions(botID)) > 0 {
+		return true
+	}
+	if len(h.ListSecrets(botID)) > 0 {
+		return true
+	}
+	return h.hasPendingTakeoverForBot(botID)
+}
+
+var activePredictionTaskStatuses = []string{
+	state.TaskStatusQueued,
+	state.TaskStatusRunning,
+	state.TaskStatusWaiting,
+	state.TaskStatusPausedQuota,
+	state.TaskStatusWaitingApproval,
+	state.TaskStatusWaitingQuestion,
+	state.TaskStatusWaitingSecret,
+	state.TaskStatusWaitingTakeover,
+	state.TaskStatusWaitingConfirm,
+}
+
+func isBackgroundTaskRelevantForPrediction(kind, delivery, replyToBotID string) bool {
+	if strings.TrimSpace(replyToBotID) != "" {
+		return false
+	}
+	if kind == state.TaskKindRoutine && delivery == state.TaskDeliverySilent {
+		return false
+	}
+	return true
+}
+
+func (h *Hub) inspectActiveBackgroundWorkForPrediction(botID string) activeBackgroundWorkSummary {
+	var out activeBackgroundWorkSummary
+	if h == nil || strings.TrimSpace(botID) == "" {
+		return out
+	}
+	seenTasks := make(map[string]struct{}, 4)
+	addTitle := func(title string) {
+		t := truncatePredictionRunes(collapseWhitespace(title), 48)
+		if t == "" || len(out.taskTitles) >= 3 {
+			return
+		}
+		out.taskTitles = append(out.taskTitles, t)
+	}
+
+	h.tasksMu.Lock()
+	for id, st := range h.tasks {
+		if st == nil || st.run == nil || st.run.botID != botID {
+			continue
+		}
+		if !isBackgroundTaskRelevantForPrediction(st.run.kind, st.run.req.Delivery, st.run.replyToBotID) {
+			continue
+		}
+		seenTasks[id] = struct{}{}
+		out.activeTasks++
+		addTitle(st.run.title)
+	}
+	h.tasksMu.Unlock()
+
+	if h.store != nil {
+		if tasks, err := h.store.ListBotTasks(botID, state.TaskListFilter{
+			Statuses: activePredictionTaskStatuses,
+			Limit:    20,
+		}); err == nil {
+			for _, t := range tasks {
+				if _, dup := seenTasks[t.ID]; dup {
+					continue
+				}
+				if !isBackgroundTaskRelevantForPrediction(t.Kind, t.Delivery, t.ReplyToBotID) {
+					continue
+				}
+				seenTasks[t.ID] = struct{}{}
+				out.activeTasks++
+				addTitle(t.Title)
+			}
+		}
+		if ripples, err := h.store.ListRipples(botID, state.RippleListFilter{
+			Status: state.RippleStatusActive,
+			Limit:  10,
+		}); err == nil {
+			for _, r := range ripples {
+				if r.Status == state.RippleStatusActive {
+					out.activeRipples++
+					addTitle(r.Title)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (h *Hub) latestVisibleSessionContext(botID string) (sessionID string, msg state.ChatMessage, recent []state.ChatMessage, ok bool) {
 	if h.store != nil {
 		sess, exists := h.store.Get(botID)
 		if !exists || strings.TrimSpace(sess.ID) == "" {
-			return "", state.ChatMessage{}, false
+			return "", state.ChatMessage{}, nil, false
 		}
 		sessionID = sess.ID
 	}
 	msgs, err := h.Messages(botID, 32)
 	if err != nil || len(msgs) == 0 {
-		return sessionID, state.ChatMessage{}, false
+		return sessionID, state.ChatMessage{}, nil, false
 	}
 	for i := len(msgs) - 1; i >= 0; i-- {
 		m := msgs[i]
@@ -861,22 +1055,27 @@ func (h *Hub) latestVisibleSessionMessage(botID string) (sessionID string, msg s
 		if !isVisibleForPrediction(m) {
 			continue
 		}
-		return sessionID, m, true
+		return sessionID, m, msgs, true
 	}
-	return sessionID, state.ChatMessage{}, false
+	return sessionID, state.ChatMessage{}, msgs, false
+}
+
+func (h *Hub) latestVisibleSessionMessage(botID string) (sessionID string, msg state.ChatMessage, ok bool) {
+	sessID, m, _, found := h.latestVisibleSessionContext(botID)
+	return sessID, m, found
 }
 
 func (h *Hub) collectComposerPredictionContext(botID string) (composerPredictionContext, bool) {
-	var sessionID string
-	if h.store != nil {
-		sess, exists := h.store.Get(botID)
-		if !exists || strings.TrimSpace(sess.ID) == "" {
-			return composerPredictionContext{}, false
-		}
-		sessionID = sess.ID
+	sessID, _, msgs, ok := h.latestVisibleSessionContext(botID)
+	if !ok {
+		return composerPredictionContext{}, false
 	}
-	msgs, err := h.Messages(botID, 32)
-	if err != nil || len(msgs) == 0 {
+	bgWork := h.inspectActiveBackgroundWorkForPrediction(botID)
+	return collectComposerPredictionContextFromMessages(sessID, msgs, bgWork)
+}
+
+func collectComposerPredictionContextFromMessages(sessionID string, msgs []state.ChatMessage, bgWork activeBackgroundWorkSummary) (composerPredictionContext, bool) {
+	if len(msgs) == 0 {
 		return composerPredictionContext{}, false
 	}
 	var lastVisible *state.ChatMessage
@@ -944,11 +1143,26 @@ func (h *Hub) collectComposerPredictionContext(botID string) (composerPrediction
 	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
 		lines[i], lines[j] = lines[j], lines[i]
 	}
-	prompt := "Recent conversation:\n" + strings.Join(lines, "\n") + "\n\nReturn JSON {\"prediction\":\"...\"} or {\"prediction\":\"\"}."
+	var pb strings.Builder
+	if bgWork.hasActive() {
+		pb.WriteString("Runtime status:\n")
+		pb.WriteString(fmt.Sprintf("- Active background work running: %d task(s), %d ripple(s)", bgWork.activeTasks, bgWork.activeRipples))
+		if len(bgWork.taskTitles) > 0 {
+			pb.WriteString(" (")
+			pb.WriteString(strings.Join(bgWork.taskTitles, "; "))
+			pb.WriteString(")")
+		}
+		pb.WriteString(".\n- ONLY set needReply=true if the assistant's latest message explicitly blocks on a user decision, choice, or missing key information right now. Otherwise return {\"needReply\":false,\"prediction\":\"\"}. Never suggest progress-check or status-nudging follow-ups.\n\n")
+	}
+	pb.WriteString("Recent conversation:\n")
+	pb.WriteString(strings.Join(lines, "\n"))
+	pb.WriteString("\n\nReturn JSON {\"needReply\":false,\"prediction\":\"\"} or {\"needReply\":true,\"prediction\":\"...\"}.")
 	return composerPredictionContext{
-		sessionID: sessionID,
-		lastMsgID: lastVisible.ID,
-		prompt:    prompt,
+		sessionID:               sessionID,
+		lastMsgID:               lastVisible.ID,
+		latestAssistantText:     lastText,
+		hasActiveBackgroundWork: bgWork.hasActive(),
+		prompt:                  pb.String(),
 	}, true
 }
 
@@ -962,6 +1176,9 @@ func (h *Hub) isComposerPredictionFresh(botID string, epoch uint64, sessionID, l
 	if remote, ok := h.lookupRemoteBotLive(botID); ok && remote.IsActive() {
 		return false
 	}
+	if h.hasPendingInteractivePromptForBot(botID) {
+		return false
+	}
 	h.composerPredMu.Lock()
 	st := h.composerPreds[botID]
 	epochOK := st != nil && st.epoch == epoch
@@ -969,7 +1186,7 @@ func (h *Hub) isComposerPredictionFresh(botID string, epoch uint64, sessionID, l
 	if !epochOK {
 		return false
 	}
-	curSessID, lastMsg, ok := h.latestVisibleSessionMessage(botID)
+	curSessID, lastMsg, recentMsgs, ok := h.latestVisibleSessionContext(botID)
 	if !ok {
 		return false
 	}
@@ -980,6 +1197,12 @@ func (h *Hub) isComposerPredictionFresh(botID string, epoch uint64, sessionID, l
 		return false
 	}
 	if lastMsg.Role != "assistant" {
+		return false
+	}
+	if hasPendingNextSteps(&lastMsg) || hasPendingChatCardInCurrentTurn(recentMsgs, curSessID) {
+		return false
+	}
+	if bgWork := h.inspectActiveBackgroundWorkForPrediction(botID); bgWork.hasActive() && !assistantMessageExplicitlyRequestsUserInput(lastMsg.Text) {
 		return false
 	}
 	return true
@@ -1026,7 +1249,7 @@ func (h *Hub) TriggerComposerPrediction(botID, requestedSessionID string) (Compo
 	}
 
 	reqSessID := strings.TrimSpace(requestedSessionID)
-	sessID, lastMsg, hasVisible := h.latestVisibleSessionMessage(bid)
+	sessID, lastMsg, recentMsgs, hasVisible := h.latestVisibleSessionContext(bid)
 	if reqSessID != "" && sessID != reqSessID {
 		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "session_mismatch"}, nil
 	}
@@ -1039,6 +1262,19 @@ func (h *Hub) TriggerComposerPrediction(botID, requestedSessionID string) (Compo
 	lastText := strings.TrimSpace(lastMsg.Text)
 	if lastText == "" || strings.EqualFold(lastText, "NO_REPLY") {
 		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "empty_or_no_reply"}, nil
+	}
+	if hasPendingNextSteps(&lastMsg) || hasPendingChatCardInCurrentTurn(recentMsgs, sessID) || h.hasPendingInteractivePromptForBot(bid) {
+		h.clearComposerPredictionIfActive(bid)
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "pending_interaction"}, nil
+	}
+	bgWork := h.inspectActiveBackgroundWorkForPrediction(bid)
+	if bgWork.hasActive() && !assistantMessageExplicitlyRequestsUserInput(lastText) {
+		h.clearComposerPredictionIfActive(bid)
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "active_background_tasks"}, nil
+	}
+	if isTransitionalDispatchAck(lastText) {
+		h.clearComposerPredictionIfActive(bid)
+		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "transitional_reply"}, nil
 	}
 
 	h.ensureComposerPredictionLoaded(bid)
@@ -1072,7 +1308,7 @@ func (h *Hub) TriggerComposerPrediction(botID, requestedSessionID string) (Compo
 	}
 	h.composerPredMu.Unlock()
 
-	pctx, ok := h.collectComposerPredictionContext(bid)
+	pctx, ok := collectComposerPredictionContextFromMessages(sessID, recentMsgs, bgWork)
 	if !ok {
 		return ComposerPredictionTriggerResult{Status: "skipped", Reason: "no_dialog_context"}, nil
 	}
@@ -1143,7 +1379,7 @@ func (h *Hub) TriggerComposerPrediction(botID, requestedSessionID string) (Compo
 		if err != nil || res == nil {
 			return
 		}
-		predText := parseComposerPredictionResponse(res.Text)
+		predText := parseComposerPredictionResponseForContext(res.Text, pctx.latestAssistantText, pctx.hasActiveBackgroundWork)
 		if !h.isComposerPredictionFresh(bid, epoch, pctx.sessionID, pctx.lastMsgID) {
 			return
 		}
@@ -1153,7 +1389,7 @@ func (h *Hub) TriggerComposerPrediction(botID, requestedSessionID string) (Compo
 			h.composerPredMu.Lock()
 			if cur := h.composerPreds[bid]; cur != nil && cur.epoch == epoch && h.ComposerPredictionsEnabled() {
 				cur.emptyKey = key
-				if cur.current != nil && (cur.current.SessionID != pctx.sessionID || cur.current.MessageID != pctx.lastMsgID) {
+				if cur.current != nil {
 					cur.current = nil
 					cur.updatedAt = nowTS
 					cur.loaded = true
@@ -1226,6 +1462,10 @@ func (h *Hub) TriggerComposerPrediction(botID, requestedSessionID string) (Compo
 }
 
 func parseComposerPredictionResponse(raw string) string {
+	return parseComposerPredictionResponseForContext(raw, "", false)
+}
+
+func parseComposerPredictionResponseForContext(raw, latestAssistantText string, hasActiveBackgroundWork bool) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
@@ -1247,12 +1487,26 @@ func parseComposerPredictionResponse(raw string) string {
 		return ""
 	}
 	var payload struct {
+		NeedReply  *bool  `json:"needReply"`
 		Prediction string `json:"prediction"`
 	}
 	if err := json.Unmarshal([]byte(s[start:end+1]), &payload); err != nil {
 		return ""
 	}
-	return sanitizeComposerPredictionText(payload.Prediction)
+	if payload.NeedReply != nil && !*payload.NeedReply {
+		return ""
+	}
+	cleaned := sanitizeComposerPredictionText(payload.Prediction)
+	if cleaned == "" {
+		return ""
+	}
+	if hasActiveBackgroundWork && isBackgroundProgressNudgePrediction(cleaned) {
+		return ""
+	}
+	if isEchoOfLatestAssistantMessage(cleaned, latestAssistantText) {
+		return ""
+	}
+	return cleaned
 }
 
 func sanitizeComposerPredictionText(raw string) string {
@@ -1271,13 +1525,34 @@ func sanitizeComposerPredictionText(raw string) string {
 		return ""
 	}
 	switch strings.ToLower(s) {
-	case "no_reply", "none", "null", "n/a", "nil":
+	case "no_reply", "none", "null", "n/a", "nil", "silence", "silent", "empty", "skip":
+		return ""
+	case "无", "无需回复", "不用回复", "留空": // i18n:allow-cjk
 		return ""
 	}
 	if isEmptyPleasantryPrediction(s) {
 		return ""
 	}
 	return truncatePredictionRunes(s, composerPredictionMaxOutputRunes)
+}
+
+func isSinglePleasantryClause(clause string) bool {
+	trimmed := strings.TrimFunc(clause, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsPunct(r) || r == '~'
+	})
+	if trimmed == "" {
+		return true
+	}
+	switch strings.ToLower(trimmed) {
+	case "ok", "okay", "k", "thanks", "thank you", "thx", "ty", "got it", "sounds good", "noted", "understood", "sure", "cool", "great", "nice", "awesome", "roger", "ack",
+		"lgtm", "looks good", "all good", "nice work", "great job", "appreciate it", "no worries", "will wait", "i'll wait", "ill wait", "standing by", "waiting for update", "thanks for the update":
+		return true
+	case "好的", "好", "好哒", "好滴", "好嘞", "好咧", "行", "行吧", "可以", "收到", "谢谢", "感谢", "多谢", "明白了", "明白", "明白啦", "知道了", "了解", "了解啦", "嗯", "嗯嗯", // i18n:allow-cjk
+		"好的收到", "好收到", "收到谢谢", "好的谢谢", "辛苦了", "辛苦", "太好了", "棒", "太棒了", "赞", "不错", "没问题", "好的没问题", "知道了谢谢", "多谢啦", "谢谢啦", "感谢啦", "妥了", "稳", "ok收到", "收到辛苦了", "好的辛苦了", "等你好消息", "等你消息", "等结果", "我等你", "我等结果": // i18n:allow-cjk
+		return true
+	default:
+		return false
+	}
 }
 
 func isEmptyPleasantryPrediction(s string) bool {
@@ -1287,14 +1562,198 @@ func isEmptyPleasantryPrediction(s string) bool {
 	if trimmed == "" {
 		return true
 	}
-	switch strings.ToLower(trimmed) {
-	case "ok", "okay", "k", "thanks", "thank you", "thx", "ty", "got it", "sounds good", "noted", "understood", "sure", "cool", "great", "nice", "awesome", "roger", "ack":
+	if isSinglePleasantryClause(trimmed) {
 		return true
-	case "好的", "好", "好哒", "好滴", "行", "行吧", "可以", "收到", "谢谢", "感谢", "多谢", "明白了", "知道了", "了解", "嗯", "嗯嗯": // i18n:allow-cjk
-		return true
-	default:
+	}
+	// Multi-clause pure pleasantries like "好的，收到" / "收到，辛苦了" / "OK, thanks".
+	clauses := strings.FieldsFunc(trimmed, func(r rune) bool {
+		switch r {
+		case ',', '，', '、', ';', '；', '!', '！', '。', '.': // i18n:allow-cjk
+			return true
+		default:
+			return false
+		}
+	})
+	if len(clauses) > 1 {
+		allPleasantry := true
+		for _, c := range clauses {
+			if !isSinglePleasantryClause(c) {
+				allPleasantry = false
+				break
+			}
+		}
+		if allPleasantry {
+			return true
+		}
+	}
+	return false
+}
+
+func isBackgroundProgressNudgePrediction(s string) bool {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	if lower == "" {
 		return false
 	}
+	for _, kw := range []string{
+		"any update", "status update", "how is it going", "how's it going", "hows it going",
+		"is it done", "done yet", "finished yet", "how much longer", "what's the status", "whats the status", "eta?", "progress?",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	for _, kw := range []string{
+		"进展怎么样", "进度怎么样", "进度如何", "查得怎么样", "排查得怎么样", "跑完了吗", "好了吗", "搞定了吗", "有结果了吗", "有进展吗", "还要多久", "什么时候好", "催一下", "帮我催", // i18n:allow-cjk
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeForEchoComparison(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func isEchoOfLatestAssistantMessage(pred, latestAssistantText string) bool {
+	if strings.TrimSpace(pred) == "" || strings.TrimSpace(latestAssistantText) == "" {
+		return false
+	}
+	normPred := normalizeForEchoComparison(pred)
+	normLast := normalizeForEchoComparison(latestAssistantText)
+	if normPred == "" || normLast == "" {
+		return false
+	}
+	if normPred == normLast {
+		return true
+	}
+	predRunes := utf8.RuneCountInString(normPred)
+	lastRunes := utf8.RuneCountInString(normLast)
+	if predRunes >= 12 && lastRunes > 0 && strings.Contains(normLast, normPred) {
+		if float64(predRunes)/float64(lastRunes) >= 0.85 {
+			return true
+		}
+	}
+	return false
+}
+
+func stripCodeAndURLsForIntentCheck(text string) string {
+	if text == "" {
+		return ""
+	}
+	var out strings.Builder
+	out.Grow(len(text))
+	inFence := false
+	inInline := false
+	for i := 0; i < len(text); {
+		if !inInline && strings.HasPrefix(text[i:], "```") {
+			inFence = !inFence
+			i += 3
+			continue
+		}
+		if inFence {
+			i++
+			continue
+		}
+		if text[i] == '`' {
+			inInline = !inInline
+			i++
+			continue
+		}
+		if inInline {
+			i++
+			continue
+		}
+		if strings.HasPrefix(text[i:], "http://") || strings.HasPrefix(text[i:], "https://") {
+			for i < len(text) && !unicode.IsSpace(rune(text[i])) {
+				i++
+			}
+			continue
+		}
+		out.WriteByte(text[i])
+		i++
+	}
+	return out.String()
+}
+
+func assistantMessageExplicitlyRequestsUserInput(text string) bool {
+	cleaned := stripCodeAndURLsForIntentCheck(text)
+	if strings.TrimSpace(cleaned) == "" {
+		return false
+	}
+	if strings.ContainsAny(cleaned, "?？") { // i18n:allow-cjk
+		return true
+	}
+	lower := strings.ToLower(cleaned)
+	for _, cue := range []string{
+		"please confirm", "please choose", "please select", "please provide", "please let me know",
+		"need your input", "need your decision", "need your confirmation", "waiting for your", "blocked on your",
+		"which option", "which one", "option a", "plan a",
+	} {
+		if strings.Contains(lower, cue) {
+			if cue == "option a" {
+				if strings.Contains(lower, "option b") {
+					return true
+				}
+				continue
+			}
+			if cue == "plan a" {
+				if strings.Contains(lower, "plan b") {
+					return true
+				}
+				continue
+			}
+			return true
+		}
+	}
+	for _, cue := range []string{
+		"请确认", "请选择", "请提供", "请拍板", "需要你确认", "需要你拍板", "需要你补充", "需要你提供", "需要你决定", "等你拍板", "等你确认", "等你决定", "选哪个", "定哪个", // i18n:allow-cjk
+	} {
+		if strings.Contains(lower, cue) {
+			return true
+		}
+	}
+	if (strings.Contains(lower, "方案a") || strings.Contains(lower, "方案 a") || strings.Contains(lower, "选项a") || strings.Contains(lower, "选项 a")) && // i18n:allow-cjk
+		(strings.Contains(lower, "方案b") || strings.Contains(lower, "方案 b") || strings.Contains(lower, "选项b") || strings.Contains(lower, "选项 b")) { // i18n:allow-cjk
+		return true
+	}
+	return false
+}
+
+func isTransitionalDispatchAck(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || utf8.RuneCountInString(trimmed) > 180 {
+		return false
+	}
+	if assistantMessageExplicitlyRequestsUserInput(trimmed) {
+		return false
+	}
+	lower := strings.ToLower(stripCodeAndURLsForIntentCheck(trimmed))
+	for _, kw := range []string{
+		"dispatched to background", "handed off", "investigating in background", "checking in the background",
+		"working on it in the background", "will update you once", "will sync back", "will let you know once",
+		"will report back", "on it, will update", "started a background task",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	for _, kw := range []string{
+		"已派后台", "派后台", "已转交", "后台排查", "后台处理", "后台跑", "正在后台", "已接单", "正在排查", "正在查", "稍后同步", "有结果同步", "有结果第一时间同步", "完成后同步", "完成后通知", "跑完同步", "弄完同步", // i18n:allow-cjk
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func stripMatchingOuterQuotes(s string) string {

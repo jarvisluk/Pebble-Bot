@@ -650,5 +650,114 @@ class ComposerPredictionLogicTest {
         val skippedDismissedJson = """{"status":"skipped","reason":"dismissed"}"""
         val skippedDismissed = HubJson.decodeFromString<ComposerPredictionTriggerResp>(skippedDismissedJson)
         assertFalse(isTransientComposerPredictionSkip(skippedDismissed))
+        assertFalse(isTransientComposerPredictionSkip(ComposerPredictionTriggerResp(status = "skipped", reason = "active_background_tasks")))
+        assertFalse(isTransientComposerPredictionSkip(ComposerPredictionTriggerResp(status = "skipped", reason = "pending_interaction")))
+        assertFalse(isTransientComposerPredictionSkip(ComposerPredictionTriggerResp(status = "skipped", reason = "transitional_reply")))
+    }
+
+    @Test
+    fun silenceFirstPendingInteractionSuppressionAndClearForBots() {
+        val pred = ComposerPrediction(botId = "alpha", sessionId = "ses_1", messageId = "m1", text = "Go with option A", epoch = 10L)
+        val alpha = BotStatus(id = "alpha", name = "Alpha", busy = false, queued = 0, session = SessionRecord(id = "ses_1"), composerPrediction = pred)
+        val beta = BotStatus(id = "beta", name = "Beta", composerPrediction = ComposerPrediction(botId = "beta", text = "Keep beta", epoch = 2L))
+        val asst = ChatMessage(id = "m1", botId = "alpha", sessionId = "ses_1", role = "assistant", text = "Pick A or B?")
+        val asstWithNextSteps = asst.copy(
+            nextSteps = NextStepCard(title = "Next", options = listOf(NextStepOption(id = "a", label = "A", prompt = "Go A"))),
+        )
+        val pendingCard = ChatMessage(
+            id = "c1",
+            botId = "alpha",
+            sessionId = "ses_1",
+            role = "card",
+            text = "Confirm",
+            card = ChatCard(id = "c1", title = "Confirm", status = "pending", actions = listOf(ChatCardAction(id = "ok", label = "OK"))),
+        )
+        val userMsg = ChatMessage(id = "u1", botId = "alpha", sessionId = "ses_1", role = "user", text = "go")
+
+        assertTrue(
+            hasPendingComposerPredictionInteraction(
+                botId = "alpha",
+                sessionId = "ses_1",
+                messages = listOf(userMsg, pendingCard, asst),
+                latestVisibleMessage = asst,
+                approvals = emptyList(),
+                questions = emptyList(),
+                secrets = emptyList(),
+                takeovers = emptyList(),
+            ),
+        )
+        assertTrue(
+            hasPendingComposerPredictionInteraction(
+                botId = "alpha",
+                sessionId = "ses_1",
+                messages = listOf(asst),
+                latestVisibleMessage = asst,
+                approvals = listOf(PendingApproval(id = "ap1", botId = "alpha", toolName = "bash")),
+                questions = emptyList(),
+                secrets = emptyList(),
+                takeovers = emptyList(),
+            ),
+        )
+        assertFalse(
+            hasPendingComposerPredictionInteraction(
+                botId = "alpha",
+                sessionId = "ses_1",
+                messages = listOf(pendingCard, userMsg, asst),
+                latestVisibleMessage = asst,
+                approvals = emptyList(),
+                questions = emptyList(),
+                secrets = emptyList(),
+                takeovers = emptyList(),
+            ),
+        )
+
+        assertEquals(
+            "",
+            resolveActiveComposerPrediction(
+                enabled = true,
+                bot = alpha,
+                draft = "",
+                attachmentCount = 0,
+                running = false,
+                queuedCount = 0,
+                voiceActive = false,
+                latestVisibleMessage = asstWithNextSteps,
+            ),
+        )
+        assertEquals(
+            "",
+            resolveActiveComposerPrediction(
+                enabled = true,
+                bot = alpha,
+                draft = "",
+                attachmentCount = 0,
+                running = false,
+                queuedCount = 0,
+                voiceActive = false,
+                latestVisibleMessage = asst,
+                hasPendingInteraction = true,
+            ),
+        )
+        assertNull(
+            resolveComposerPredictionTriggerCandidate(
+                isConnected = true,
+                isChatVisible = true,
+                inForeground = true,
+                settings = SettingsData(composerPredictionsEnabled = true),
+                bot = alpha.copy(composerPrediction = null),
+                draftEmpty = true,
+                attachmentCount = 0,
+                pendingForward = false,
+                running = false,
+                queuedCount = 0,
+                voiceActive = false,
+                latestVisibleMessage = asst,
+                hasPendingInteraction = true,
+            ),
+        )
+
+        val cleared = clearComposerPredictionForBots(listOf(alpha, beta), listOf("alpha"))
+        assertNull(cleared[0].composerPrediction)
+        assertEquals("Keep beta", cleared[1].composerPrediction?.text)
     }
 }

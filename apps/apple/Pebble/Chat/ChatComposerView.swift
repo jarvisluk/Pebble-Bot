@@ -450,6 +450,16 @@ struct ChatComposerView: View {
         guard onCustomSend == nil, onCustomSendAttachments == nil, runtimeOverride == nil, pendingForward == nil else { return "" }
         let enabled = hub.settings?.composerPredictionsEnabled ?? true
         let latest = ComposerPredictionLogic.findLatestVisibleMessage(hub.msgs[botId])
+        let pendingInteraction = ComposerPredictionLogic.hasPendingInteraction(
+            botId: botId,
+            sessionId: ComposerPredictionLogic.resolveSessionId(bot: currentBot, fallbackSessionId: latest?.sessionId),
+            messages: hub.msgs[botId],
+            latestVisibleMessage: latest,
+            approvals: hub.approvals,
+            questions: hub.questions,
+            secrets: hub.secrets,
+            takeovers: hub.takeovers
+        )
         return ComposerPredictionLogic.resolve(
             enabled: enabled,
             bot: currentBot,
@@ -458,6 +468,7 @@ struct ChatComposerView: View {
             isBusy: isBusy,
             queuedCount: effectiveQueuedCount,
             voiceBusy: voiceController.isBusy,
+            hasPendingInteraction: pendingInteraction,
             latestVisibleMessage: latest
         )
     }

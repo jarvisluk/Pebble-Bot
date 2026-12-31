@@ -292,12 +292,19 @@ func TestManagerLiveActivityExcludesCrossBotTasks(t *testing.T) {
 	}})
 	tbGotEq(t, len(sender.list()), 0, "completed silent cross-bot task must not trigger push alert, got %d requests")
 
-	// 3. Failed cross-bot task STILL sends a failure alert (without polluting Live Activity).
+	// 3. Ordinary failed cross-bot task does NOT bypass main bot to push a lock-screen alert.
 	mgr.processEvent(rawEvent{Type: "task_completed", BotID: "prism", Payload: state.BotTask{
 		ID: "tsk_cb_2", BotID: "prism", Kind: state.TaskKindWorker, Title: "Check deploy", Status: state.TaskStatusFailed, ReplyToBotID: "flint", Delivery: state.TaskDeliverySilent, Error: "connection refused",
 	}})
 	reqs := sender.list()
-	tbFailIf(t, len(reqs) != 1 || reqs[0].PushType != PushTypeAlert, "expected 1 failure alert for failed cross-bot task, got %+v", reqs)
+	tbFailIf(t, len(reqs) != 0, "expected ordinary failed cross-bot task not to push alert, got %+v", reqs)
+
+	// 3b. User-actionable auth-expired failure DOES push a single human-readable alert.
+	mgr.processEvent(rawEvent{Type: "task_completed", BotID: "prism", Payload: state.BotTask{
+		ID: "tsk_cb_2b", BotID: "prism", Kind: state.TaskKindWorker, Title: "Check deploy", Status: state.TaskStatusFailed, ReplyToBotID: "flint", Delivery: state.TaskDeliverySilent, DeviceID: "acer", Harness: "agy", Error: "agy acp session/new error (-32000): Authentication required",
+	}})
+	reqs = sender.list()
+	tbFailIf(t, len(reqs) != 1 || reqs[0].PushType != PushTypeAlert, "expected 1 auth-expired alert for failed cross-bot task, got %+v", reqs)
 
 	// 4. Normal sub-bot task alongside a cross-bot task only counts the normal sub-bot in Live Activity.
 	mgr.processEvent(rawEvent{Type: "task_created", BotID: "prism", Payload: state.BotTask{

@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+SCRIPT_SELF="$SCRIPT_DIR/$(basename "$0")"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 ANDROID_DIR="$ROOT/apps/android"
+HEAVY_SLOT_PY="$ROOT/scripts/heavy_slot.py"
+HEAVY_SLOT_SH="$ROOT/scripts/heavy-slot.sh"
 
 usage() {
   cat <<'EOF'
@@ -14,12 +18,20 @@ Host-serialized wrapper around apps/android/gradlew that prevents concurrent
 Android Gradle/Kotlin builds across multiple worktrees from thrashing memory or
 deadlocking on shared daemons.
 
+Lock hierarchy & priority:
+  Level 1: /tmp/pebble-android-gradle.lock (strict Android serialization; waiting
+           Android builds do NOT occupy host heavy slots)
+  Level 2: scripts/heavy-slot.sh --priority high (host heavy build slot acquired
+           right before invoking ./gradlew so the Android lock holder gets prompt
+           access and avoids priority inversion / AB-BA deadlock)
+
 Locking environment variables:
   PEBBLE_ANDROID_LOCK_FILE       Shared lock path (default: /tmp/pebble-android-gradle.lock)
   PEBBLE_ANDROID_LOCK_SLOTS      Max concurrent builds on host (default: 1)
   PEBBLE_ANDROID_LOCK_TIMEOUT    Lock wait timeout in seconds, 0 = wait forever (default: 1800)
-  PEBBLE_ANDROID_LOCK_BACKEND    auto | flock | mkdir (default: auto)
-  PEBBLE_NO_GRADLE_LOCK=1        Bypass host lock (debugging / standalone opt-out)
+  PEBBLE_ANDROID_LOCK_BACKEND    auto | pyflock | flock | mkdir (default: auto)
+  PEBBLE_NO_GRADLE_LOCK=1        Bypass Android host lock (debugging / standalone opt-out)
+  PEBBLE_ANDROID_USE_HEAVY_SLOT  1 = coordinate with host heavy-slot pool (default: 1), 0 = skip
 
 Local standalone override environment variables (also readable from apps/android/local.properties):
   PEBBLE_GRADLE_DAEMON               1/true -> --daemon, 0/false -> --no-daemon (prop: pebble.gradle.daemon)
@@ -103,12 +115,79 @@ detect_flock_bin() {
   return 1
 }
 
+has_pyflock() {
+  command -v python3 >/dev/null 2>&1 && [ -f "$HEAVY_SLOT_PY" ]
+}
+
 FLOCK_BIN=""
-if [ "$LOCK_BACKEND" = "auto" ] || [ "$LOCK_BACKEND" = "flock" ]; then
-  FLOCK_BIN="$(detect_flock_bin || true)"
-  if [ "$LOCK_BACKEND" = "flock" ] && [ -z "$FLOCK_BIN" ]; then
-    echo "[android-gradle] ERROR: PEBBLE_ANDROID_LOCK_BACKEND=flock requested but flock not found" >&2
+RESOLVED_BACKEND=""
+case "$LOCK_BACKEND" in
+  auto)
+    if has_pyflock; then
+      RESOLVED_BACKEND="pyflock"
+    else
+      FLOCK_BIN="$(detect_flock_bin || true)"
+      if [ -n "$FLOCK_BIN" ]; then
+        RESOLVED_BACKEND="flock"
+      else
+        RESOLVED_BACKEND="mkdir"
+      fi
+    fi
+    ;;
+  pyflock)
+    if ! has_pyflock; then
+      echo "[android-gradle] ERROR: PEBBLE_ANDROID_LOCK_BACKEND=pyflock requires python3 and $HEAVY_SLOT_PY" >&2
+      exit 2
+    fi
+    RESOLVED_BACKEND="pyflock"
+    ;;
+  flock)
+    FLOCK_BIN="$(detect_flock_bin || true)"
+    if [ -n "$FLOCK_BIN" ]; then
+      RESOLVED_BACKEND="flock"
+    elif has_pyflock; then
+      # Kernel flock(2) via Python fcntl.flock interoperates on the same lock file
+      # when external util-linux flock is absent on macOS.
+      RESOLVED_BACKEND="pyflock"
+    else
+      echo "[android-gradle] ERROR: PEBBLE_ANDROID_LOCK_BACKEND=flock requested but neither flock nor python3 heavy_slot.py found" >&2
+      exit 2
+    fi
+    ;;
+  mkdir)
+    RESOLVED_BACKEND="mkdir"
+    ;;
+  *)
+    echo "[android-gradle] ERROR: invalid PEBBLE_ANDROID_LOCK_BACKEND '$LOCK_BACKEND' (expected: auto|pyflock|flock|mkdir)" >&2
     exit 2
+    ;;
+esac
+
+# Level 1 lock via pyflock (unified macOS + Linux kernel flock(2) with O_CLOEXEC,
+# FIFO queueing, crash auto-release, and clear wait diagnostics).
+if [ "${PEBBLE_NO_GRADLE_LOCK:-0}" != "1" ] \
+  && [ "${PEBBLE_ANDROID_LOCK_HELD_PATH:-}" != "$LOCK_FILE" ] \
+  && [ "$RESOLVED_BACKEND" = "pyflock" ]; then
+  if [ "$RUN_LOCKED_CMD" -eq 1 ]; then
+    exec python3 "$HEAVY_SLOT_PY" \
+      --lock-file "$LOCK_FILE" \
+      --slots "$LOCK_SLOTS" \
+      --timeout "$LOCK_TIMEOUT" \
+      --label android-gradle \
+      --log-prefix "[android-gradle]" \
+      --held-env PEBBLE_ANDROID_LOCK_HELD_PATH \
+      --held-value "$LOCK_FILE" \
+      -- "$@"
+  else
+    exec python3 "$HEAVY_SLOT_PY" \
+      --lock-file "$LOCK_FILE" \
+      --slots "$LOCK_SLOTS" \
+      --timeout "$LOCK_TIMEOUT" \
+      --label android-gradle \
+      --log-prefix "[android-gradle]" \
+      --held-env PEBBLE_ANDROID_LOCK_HELD_PATH \
+      --held-value "$LOCK_FILE" \
+      -- "$SCRIPT_SELF" "$@"
   fi
 fi
 
@@ -167,8 +246,10 @@ acquire_flock_lock() {
   mkdir -p "$(dirname "$LOCK_FILE")"
   if [ "$LOCK_SLOTS" -eq 1 ]; then
     local lf="$LOCK_FILE"
+    local wait_start=0
     exec 9>>"$lf"
     if ! "$FLOCK_BIN" -n 9; then
+      wait_start="$(date +%s)"
       echo "[android-gradle] waiting for host lock $lf (held by: $(format_holder_info "${lf}.holder"))" >&2
       if [ "$LOCK_TIMEOUT" -eq 0 ]; then
         "$FLOCK_BIN" 9
@@ -176,6 +257,7 @@ acquire_flock_lock() {
         echo "[android-gradle] ERROR: timed out after ${LOCK_TIMEOUT}s waiting for $lf (held by: $(format_holder_info "${lf}.holder"))" >&2
         exit 124
       fi
+      echo "[android-gradle] acquired host lock $lf after $(( $(date +%s) - wait_start ))s" >&2
     fi
     LOCK_MODE="flock"
     LOCK_HOLDER_FILE="${lf}.holder"
@@ -183,13 +265,17 @@ acquire_flock_lock() {
     return 0
   fi
 
-  local start_ts now_ts logged=0 slot lf poll_sleep=0.05
+  local start_ts now_ts last_hb logged=0 slot lf poll_sleep=0.05
   start_ts="$(date +%s)"
+  last_hb="$start_ts"
   while true; do
     for slot in $(seq 1 "$LOCK_SLOTS"); do
       lf="$(slot_lock_file "$slot")"
       exec 9>>"$lf"
       if "$FLOCK_BIN" -n 9; then
+        if [ "$logged" -eq 1 ]; then
+          echo "[android-gradle] acquired slot ${slot}/${LOCK_SLOTS} after $(( $(date +%s) - start_ts ))s" >&2
+        fi
         LOCK_MODE="flock"
         LOCK_HOLDER_FILE="${lf}.holder"
         write_holder_info "$LOCK_HOLDER_FILE" "$@"
@@ -197,12 +283,16 @@ acquire_flock_lock() {
       fi
       exec 9>&-
     done
+    now_ts="$(date +%s)"
     if [ "$logged" -eq 0 ]; then
       echo "[android-gradle] all ${LOCK_SLOTS} host lock slots busy under $LOCK_FILE; waiting..." >&2
       logged=1
+      last_hb="$now_ts"
+    elif [ $((now_ts - last_hb)) -ge 30 ]; then
+      echo "[android-gradle] still waiting for host lock slot after $((now_ts - start_ts))s..." >&2
+      last_hb="$now_ts"
     fi
     if [ "$LOCK_TIMEOUT" -gt 0 ]; then
-      now_ts="$(date +%s)"
       if [ $((now_ts - start_ts)) -ge "$LOCK_TIMEOUT" ]; then
         echo "[android-gradle] ERROR: timed out after ${LOCK_TIMEOUT}s waiting for a lock slot under $LOCK_FILE" >&2
         exit 124
@@ -229,44 +319,99 @@ dir_age_seconds() {
   echo $((now - mtime))
 }
 
+pid_is_alive() {
+  local p="$1"
+  case "$p" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  if kill -0 "$p" 2>/dev/null; then
+    return 0
+  fi
+  # kill -0 fails with EPERM for live processes owned by another user; verify with ps.
+  if ps -p "$p" >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
+try_reclaim_stale_mkdir() {
+  local ld="$1"
+  local reclaim_guard="${ld}.reclaim"
+  if ! mkdir "$reclaim_guard" 2>/dev/null; then
+    # Clean orphaned reclaim guard older than 10s.
+    if [ -d "$reclaim_guard" ] && [ "$(dir_age_seconds "$reclaim_guard")" -ge 10 ]; then
+      rmdir "$reclaim_guard" 2>/dev/null || true
+    fi
+    return 1
+  fi
+  local reclaimed=1
+  if [ -d "$ld" ]; then
+    if [ -f "$ld/pid" ]; then
+      local cur_holder
+      cur_holder="$(cat "$ld/pid" 2>/dev/null || true)"
+      if [ -n "$cur_holder" ] && ! pid_is_alive "$cur_holder"; then
+        rm -rf "$ld" 2>/dev/null || true
+        reclaimed=0
+      fi
+    else
+      local age
+      age="$(dir_age_seconds "$ld")"
+      if [ "$age" -ge 5 ]; then
+        rm -rf "$ld" 2>/dev/null || true
+        reclaimed=0
+      fi
+    fi
+  fi
+  rmdir "$reclaim_guard" 2>/dev/null || true
+  return "$reclaimed"
+}
+
 acquire_mkdir_lock() {
   mkdir -p "$(dirname "$LOCK_FILE")"
-  local start_ts now_ts logged=0 slot ld holder age poll_sleep=0.05
+  local start_ts now_ts last_hb logged=0 slot ld holder age poll_sleep=0.05
   start_ts="$(date +%s)"
+  last_hb="$start_ts"
   while true; do
     for slot in $(seq 1 "$LOCK_SLOTS"); do
       ld="$(slot_lock_file "$slot").d"
       if mkdir "$ld" 2>/dev/null; then
         printf '%s\n' "$$" >"$ld/pid" 2>/dev/null || true
+        if [ "$logged" -eq 1 ]; then
+          echo "[android-gradle] acquired mkdir lock $ld after $(( $(date +%s) - start_ts ))s" >&2
+        fi
         LOCK_MODE="mkdir"
         LOCK_MKDIR_PATH="$ld"
         LOCK_HOLDER_FILE="$ld/holder"
         write_holder_info "$LOCK_HOLDER_FILE" "$@"
         return 0
       fi
-      # Reclaim stale lock directory if holder PID is no longer alive.
+      # Reclaim stale lock directory atomically if holder PID is no longer alive.
       if [ -f "$ld/pid" ]; then
         holder="$(cat "$ld/pid" 2>/dev/null || true)"
-        if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
-          rm -rf "$ld" 2>/dev/null || true
-          continue
+        if [ -n "$holder" ] && ! pid_is_alive "$holder"; then
+          try_reclaim_stale_mkdir "$ld" && continue
         fi
       else
         age="$(dir_age_seconds "$ld")"
         if [ "$age" -ge 5 ]; then
-          rm -rf "$ld" 2>/dev/null || true
-          continue
+          try_reclaim_stale_mkdir "$ld" && continue
         fi
       fi
     done
+    now_ts="$(date +%s)"
     if [ "$logged" -eq 0 ]; then
       local first_ld
       first_ld="$(slot_lock_file 1).d"
       echo "[android-gradle] waiting for mkdir lock $first_ld (held by: $(format_holder_info "$first_ld/holder"))" >&2
       logged=1
+      last_hb="$now_ts"
+    elif [ $((now_ts - last_hb)) -ge 30 ]; then
+      local first_ld
+      first_ld="$(slot_lock_file 1).d"
+      echo "[android-gradle] still waiting for mkdir lock $first_ld after $((now_ts - start_ts))s (held by: $(format_holder_info "$first_ld/holder"))" >&2
+      last_hb="$now_ts"
     fi
     if [ "$LOCK_TIMEOUT" -gt 0 ]; then
-      now_ts="$(date +%s)"
       if [ $((now_ts - start_ts)) -ge "$LOCK_TIMEOUT" ]; then
         echo "[android-gradle] ERROR: timed out after ${LOCK_TIMEOUT}s waiting for mkdir lock under $LOCK_FILE" >&2
         exit 124
@@ -282,7 +427,7 @@ acquire_mkdir_lock() {
 }
 
 if [ "${PEBBLE_NO_GRADLE_LOCK:-0}" != "1" ] && [ "${PEBBLE_ANDROID_LOCK_HELD_PATH:-}" != "$LOCK_FILE" ]; then
-  if [ -n "$FLOCK_BIN" ] && [ "$LOCK_BACKEND" != "mkdir" ]; then
+  if [ "$RESOLVED_BACKEND" = "flock" ]; then
     acquire_flock_lock "$@"
   else
     acquire_mkdir_lock "$@"
@@ -383,17 +528,25 @@ if [ -n "$OPT_JVMARGS" ]; then
 fi
 
 GRADLE_NICE="${PEBBLE_GRADLE_NICE:-10}"
-cd "$ANDROID_DIR"
+GRADLE_CMD=()
 if [ "$GRADLE_NICE" != "0" ] && command -v nice >/dev/null 2>&1; then
-  if [ "$LOCK_MODE" = "flock" ]; then
-    nice -n "$GRADLE_NICE" ./gradlew ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} "$@" 9>&-
-  else
-    nice -n "$GRADLE_NICE" ./gradlew ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} "$@"
-  fi
+  GRADLE_CMD+=(nice -n "$GRADLE_NICE")
+fi
+GRADLE_CMD+=(./gradlew ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} "$@")
+
+# Level 2 lock: coordinate with the host heavy-slot pool at high priority so the
+# Android lock holder does not starve behind normal-priority jobs and waiting
+# Android builds never hold heavy slots.
+RUN_PREFIX=()
+if [ "${PEBBLE_ANDROID_USE_HEAVY_SLOT:-1}" != "0" ] \
+  && [ "${PEBBLE_NO_HEAVY_SLOT:-0}" != "1" ] \
+  && [ -x "$HEAVY_SLOT_SH" ]; then
+  RUN_PREFIX=("$HEAVY_SLOT_SH" --priority high --label android-gradle --)
+fi
+
+cd "$ANDROID_DIR"
+if [ "$LOCK_MODE" = "flock" ]; then
+  ${RUN_PREFIX[@]+"${RUN_PREFIX[@]}"} "${GRADLE_CMD[@]}" 9>&-
 else
-  if [ "$LOCK_MODE" = "flock" ]; then
-    ./gradlew ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} "$@" 9>&-
-  else
-    ./gradlew ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} "$@"
-  fi
+  ${RUN_PREFIX[@]+"${RUN_PREFIX[@]}"} "${GRADLE_CMD[@]}"
 fi

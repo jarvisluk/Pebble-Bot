@@ -561,10 +561,10 @@ func TestManagerCloneHandoverPushToStartAndCompletionAlerts(t *testing.T) {
 		if pl.Kind == "task_completed" && pl.APS.Alert != nil && pl.APS.Alert.Title == "Alpha · @scanner" && pl.APS.Alert.Body == "Scan complete" {
 			foundSilent = true
 		}
-		if pl.Kind == "task_failed" && pl.APS.Alert != nil && pl.APS.Alert.Title == "Alpha · @deployer" && pl.APS.Alert.Body == "exit status 1" {
+		if pl.Kind == "task_failed" {
 			foundFailed = true
 		}
 	}
 	tbFailIf(t, !foundSilent, "expected task_completed alert for silent sub-bot")
-	tbFailIf(t, !foundFailed, "expected task_failed alert for failed sub-bot")
+	tbFailIf(t, foundFailed, "expected ordinary background sub-task failure NOT to bypass main bot and push alert")
 }

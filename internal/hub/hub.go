@@ -578,6 +578,17 @@ type Hub struct {
 	meshPinnedArtifactsSyncCursor                                eventlog.HLC
 	meshPinnedArtifactsSyncLog                                   *eventlog.Log
 	meshPinnedArtifactsSyncInit                                  bool
+	meshLedgerSyncMu                                             sync.Mutex
+	meshLedgerSyncCursor                                         eventlog.HLC
+	meshLedgerSyncLog                                            *eventlog.Log
+	meshLedgerSyncInit                                           bool
+	meshWakeupClaimMu                                            sync.Mutex
+	clusterReconcileOnce                                         sync.Once
+	clusterReconcileCh                                           chan struct{}
+	clusterReconcileTimeout                                      time.Duration
+	peerOfflineMu                                                sync.Mutex
+	peerOfflineNotified                                          map[string]time.Time
+	wakeupRemoteGrace                                            time.Duration
 	presenceMu                                                   sync.Mutex
 	localPresences                                               map[string]presenceEntry
 	remotePresences                                              map[string]map[string]presenceEntry
@@ -704,7 +715,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		inFlightWorktreeDirs: make(map[string]int), startupGCDone: make(chan struct{}), repoLocks: make(map[string]*sync.Mutex), rippleStallNotified: make(map[string]int64), hops: make(map[string]int), taskHops: make(map[string]int), activeSyncCalls: make(map[string]map[string]int), scopedTokens: make(map[[32]byte]ScopedTokenClaims), botScopedTokens: make(map[string]string), questions: make(map[string]*pendingQuestionEntry), approvals: make(map[string]*pendingApprovalEntry),
 		secrets: make(map[string]*pendingSecretEntry), secretNodes: make(map[string]string), taskSecrets: make(map[string]map[string]struct{}), secretTasks: make(map[string]string), recentSecretReqs: make(map[string]time.Time), vaultSaveProposals: make(map[string]*pendingVaultSaveEntry), resolvingCards: make(map[string]bool), sessionAllow: make(map[string]map[string]bool), inboundAtts: make(map[string]inboundAttEntry), chunkUploads: make(map[string]*ChunkedUploadSession), latestStages: make(map[string]*state.StageRef), stageGen: make(map[string]uint64), botStats: make(map[string]botStatusStats), botStatsGen: make(map[string]uint64), botStatsLoading: make(map[string]chan struct{}), probeJobs: make(map[string]CacheProbeJob), probeRuns: make(map[string]*activeHubProbe), push: push.NewManager(cfg, store),
 		drainNotify: make(chan struct{}, 1), execPlane: newHubExecPlaneState(), durableLeases: make(map[string]durable.Lease), trackedBrowserSessions: make(map[string]struct{}),
-		cfgPersist: newConfigPersistFlusher(), appliedPortableHashes: make(map[uint64]struct{}, 16),
+		cfgPersist: newConfigPersistFlusher(), appliedPortableHashes: make(map[uint64]struct{}, 16), clusterReconcileCh: make(chan struct{}), clusterReconcileTimeout: opts.ClusterReconcileTimeout,
 	}
 	h.portableEntitiesDirty.Store(true)
 	h.rebuildMeshTrustSnapshot()
@@ -826,13 +837,13 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	if ownsStateDir {
 		h.initDurableRuntime()
 		h.recomputeAllCacheWindowProfiles()
-		if !h.skipStartupSettlement {
-			h.dispatchInFlightRecoveryActions(startupRecoveryPlan)
-		}
 		if cfg != nil && cfg.Mesh != nil && cfg.Mesh.IsEnabled() {
 			if err := h.StartMesh(); err != nil {
 				log.Printf("[mesh] startup failed: %v", err)
 			}
+		}
+		if !h.skipStartupSettlement {
+			h.dispatchInFlightRecoveryActions(startupRecoveryPlan)
 		}
 		if store != nil && !isTempVaultPath(h.stateDir()) {
 			if _, err := h.EnsureVault(); err != nil {
@@ -1528,6 +1539,66 @@ func (h *Hub) SetOnMeshEventSync(fn func(peer mesh.PeerID, stats eventlog.Reconc
 	h.onMeshEventSync = fn
 	h.syncHookMu.Unlock()
 }
+func (h *Hub) signalClusterReconciled() {
+	if h == nil || h.clusterReconcileCh == nil {
+		return
+	}
+	h.clusterReconcileOnce.Do(func() {
+		close(h.clusterReconcileCh)
+	})
+}
+
+// SignalClusterReconciled notifies startup cluster recovery that at least one
+// peer EventLog/Mesh reconciliation round has completed.
+func (h *Hub) SignalClusterReconciled() {
+	h.signalClusterReconciled()
+}
+
+// SetPushManager replaces the hub's push.Manager (used by tests and chaos
+// harnesses to capture real push alerts without external APNs calls).
+func (h *Hub) SetPushManager(m *push.Manager) {
+	if h == nil {
+		return
+	}
+	old := h.push
+	h.push = m
+	if m != nil {
+		m.SetBotLookup(func(botID string) (push.BotProfile, bool) {
+			h.lanesMu.RLock()
+			defer h.lanesMu.RUnlock()
+			lane, ok := h.lanes[botID]
+			if !ok || lane == nil {
+				return push.BotProfile{}, false
+			}
+			idx := -1
+			for i, id := range h.order {
+				if id == botID {
+					idx = i
+					break
+				}
+			}
+			return push.BotProfile{ID: lane.bot.ID, Name: lane.bot.Name, Avatar: lane.bot.Avatar, Color: lane.bot.Color, Index: idx}, true
+		})
+		m.SetTaskLookup(func(taskID string) (push.TaskProfile, bool) {
+			tid := strings.TrimSpace(taskID)
+			if tid == "" {
+				return push.TaskProfile{}, false
+			}
+			alias, title, _ := h.lookupTaskAttribution(tid)
+			if alias == "" && title == "" {
+				return push.TaskProfile{}, false
+			}
+			return push.TaskProfile{ID: tid, Alias: alias, Title: title}, true
+		})
+		if hostID := strings.TrimSpace(h.selfCanonicalScheduleID()); hostID != "" {
+			m.SetSelfHostID(hostID)
+		}
+	}
+	if old != nil && old != m {
+		old.Close()
+	}
+}
+
 func (h *Hub) notifyMeshEventSync(peer mesh.PeerID, stats eventlog.ReconcileStats) {
 	if h == nil {
 		return
@@ -1612,6 +1683,7 @@ func (h *Hub) broadcastInternalWithMode(evt Event, pushMode broadcastPushMode) {
 		sseSuffixBufPool.Put(pooledSuffix)
 	}
 	if pushMode != pushModeSkip {
+		h.publishLedgerFromLocalEvent(evt)
 		h.notifyLocalLiveEvent(evt)
 		if h.push != nil {
 			if pushMode == pushModeForceAlert && evt.Type == "message" {

@@ -147,7 +147,8 @@ type ProjectSyncResponse struct {
 
 type projectMountRuntime struct {
 	lastSyncAt, lastError, lastDigest, pendingDigest string
-	pendingSince, lastReconcile                      time.Time
+	lastWIPDigest, pendingWIPDigest                  string
+	pendingSince, lastReconcile, lastWIPCheck        time.Time
 	fetchQueued                                      bool
 	currentBranch                                    string
 	dirty                                            bool

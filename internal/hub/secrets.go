@@ -964,6 +964,7 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 			}
 			h.setTaskWaitingState(taskID, botCfg.ID, state.TaskStatusWaitingSecret, state.TaskEventSecret, evPayload)
 		}
+		h.clearComposerPredictionIfActive(botCfg.ID)
 		h.broadcastSecrets(items)
 		if preset == SecretPresetWebsiteLogin && normURL != "" {
 			go h.populateSecretProviderMatches(id, normURL)
@@ -1051,6 +1052,7 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		}
 		h.setTaskWaitingState(taskID, botCfg.ID, state.TaskStatusWaitingSecret, state.TaskEventSecret, evPayload)
 	}
+	h.clearComposerPredictionIfActive(botCfg.ID)
 	h.broadcastSecrets(items)
 	if preset == SecretPresetWebsiteLogin && normURL != "" {
 		go h.populateSecretProviderMatches(id, normURL)

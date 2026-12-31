@@ -249,6 +249,16 @@ PYEOF
 
 LOG_DIR="$(mktemp -d)"
 CROSS_TMP_DIR=""
+HEAVY_SLOT="$ROOT/scripts/heavy-slot.sh"
+run_heavy() {
+  local label="$1"
+  shift
+  if [[ -x "$HEAVY_SLOT" ]]; then
+    "$HEAVY_SLOT" --label "$label" -- "$@"
+  else
+    "$@"
+  fi
+}
 cleanup() {
   rm -rf "$LOG_DIR"
   if [[ -n "$CROSS_TMP_DIR" ]]; then
@@ -366,18 +376,18 @@ if has_match '(\.(go|c|cc|cpp|cxx|h|hh|hpp|hxx|m|mm)$|^go\.mod$|^go\.sum$|^scrip
   go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-120s}"
   if [[ "$FULL_PREPUSH" == "1" ]]; then
     go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-420s}"
-    start_job "go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} ./...
+    start_job "go-vet" run_heavy "pre-push-go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} ./...
     go_test_ran_all=1
-    start_job "go-test" go test ${go_p_args[@]+"${go_p_args[@]}"} -race ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${vet_tag_args[@]+"${vet_tag_args[@]}"} ./...
+    start_job "go-test" run_heavy "pre-push-go-test" go test ${go_p_args[@]+"${go_p_args[@]}"} -race ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${vet_tag_args[@]+"${vet_tag_args[@]}"} ./...
   elif has_match '(^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$)'; then
-    start_job "go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} ./...
+    start_job "go-vet" run_heavy "pre-push-go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} ./...
     fast_pkgs=()
     while IFS= read -r pkg_line; do
       [[ -n "$pkg_line" ]] && fast_pkgs+=("$pkg_line")
     done < <(go list ${vet_tag_args[@]+"${vet_tag_args[@]}"} ./... | grep -Ev '/internal/stress(/|$)' || true)
     if [[ "${#fast_pkgs[@]}" -gt 0 ]]; then
       go_test_ran_all=1
-      start_job "go-test-short" go test ${go_p_args[@]+"${go_p_args[@]}"} -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${vet_tag_args[@]+"${vet_tag_args[@]}"} "${fast_pkgs[@]}"
+      start_job "go-test-short" run_heavy "pre-push-go-test" go test ${go_p_args[@]+"${go_p_args[@]}"} -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${vet_tag_args[@]+"${vet_tag_args[@]}"} "${fast_pkgs[@]}"
     fi
   else
     go_dirs="$(printf '%s\n' "$changed_files" | grep -E '\.(go|c|cc|cpp|cxx|h|hh|hpp|hxx|m|mm)$' | xargs -r -n1 dirname 2>/dev/null | grep -Ev '^internal/stress(/|$)' | sort -u || true)"
@@ -393,8 +403,8 @@ if has_match '(\.(go|c|cc|cpp|cxx|h|hh|hpp|hxx|m|mm)$|^go\.mod$|^go\.sum$|^scrip
       done <<< "$go_dirs"
       if [[ "${#go_pkgs_arr[@]}" -gt 0 ]]; then
         go_test_covered_pkgs="$(printf '%s\n' "${go_pkgs_arr[@]}")"
-        start_job "go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} "${go_pkgs_arr[@]}"
-        start_job "go-test-short" go test ${go_p_args[@]+"${go_p_args[@]}"} -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${vet_tag_args[@]+"${vet_tag_args[@]}"} "${go_pkgs_arr[@]}"
+        start_job "go-vet" run_heavy "pre-push-go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} "${go_pkgs_arr[@]}"
+        start_job "go-test-short" run_heavy "pre-push-go-test" go test ${go_p_args[@]+"${go_p_args[@]}"} -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${vet_tag_args[@]+"${vet_tag_args[@]}"} "${go_pkgs_arr[@]}"
       fi
     fi
   fi
@@ -407,11 +417,11 @@ if has_match '(\.(go|c|cc|cpp|cxx|h|hh|hpp|hxx|m|mm)$|^go\.mod$|^go\.sum$|^scrip
     if [[ -n "$GO_TAGS" ]]; then
       linux_desktop_tags="${GO_TAGS},purego"
     fi
-    start_job "cross-win-pebble" env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath ${go_tag_args[@]+"${go_tag_args[@]}"} -o "$CROSS_TMP_DIR/pebble-windows-amd64.exe" ./cmd/pebble
-    start_job "cross-win-desktop" env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath ${go_tag_args[@]+"${go_tag_args[@]}"} -o "$CROSS_TMP_DIR/bot-hub-desktop-windows-amd64.exe" ./cmd/bot-hub-desktop
-    start_job "cross-win-vet" env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ${go_tag_args[@]+"${go_tag_args[@]}"} ./internal/... ./cmd/pebble ./cmd/bot-hub-desktop
-    start_job "cross-linux-arm64-pebble" env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath ${go_tag_args[@]+"${go_tag_args[@]}"} -o "$CROSS_TMP_DIR/pebble-linux-arm64" ./cmd/pebble
-    start_job "cross-linux-arm64-desktop" env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath -tags="$linux_desktop_tags" -o "$CROSS_TMP_DIR/bot-hub-desktop-linux-arm64" ./cmd/bot-hub-desktop
+    start_job "cross-win-pebble" run_heavy "pre-push-cross" env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath ${go_tag_args[@]+"${go_tag_args[@]}"} -o "$CROSS_TMP_DIR/pebble-windows-amd64.exe" ./cmd/pebble
+    start_job "cross-win-desktop" run_heavy "pre-push-cross" env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath ${go_tag_args[@]+"${go_tag_args[@]}"} -o "$CROSS_TMP_DIR/bot-hub-desktop-windows-amd64.exe" ./cmd/bot-hub-desktop
+    start_job "cross-win-vet" run_heavy "pre-push-cross" env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ${go_tag_args[@]+"${go_tag_args[@]}"} ./internal/... ./cmd/pebble ./cmd/bot-hub-desktop
+    start_job "cross-linux-arm64-pebble" run_heavy "pre-push-cross" env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath ${go_tag_args[@]+"${go_tag_args[@]}"} -o "$CROSS_TMP_DIR/pebble-linux-arm64" ./cmd/pebble
+    start_job "cross-linux-arm64-desktop" run_heavy "pre-push-cross" env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath -tags="$linux_desktop_tags" -o "$CROSS_TMP_DIR/bot-hub-desktop-linux-arm64" ./cmd/bot-hub-desktop
   else
     echo "[pre-push] -> skipping cross-compile (covered by CI verify-cross/verify-windows; set PEBBLE_FULL_PREPUSH=1 to run locally)"
   fi
@@ -439,7 +449,7 @@ fi
 
 if has_match '^rust/'; then
   if command -v cargo >/dev/null 2>&1; then
-    start_job "rust-check" bash -c 'cd rust && cargo check --workspace --all-targets'
+    start_job "rust-check" run_heavy "pre-push-rust" bash -c 'cd rust && cargo check --workspace --all-targets'
   else
     echo "[pre-push] -> skipping Rust check (cargo not installed)"
   fi
@@ -487,7 +497,7 @@ if printf '%s\n' "$changed_files" | grep -E '^apps/apple/' | grep -vqE '\.(md|tx
         apple_platforms="all"
       fi
     fi
-    start_job "xcode-build" bash -c '
+    start_job "xcode-build" run_heavy "pre-push-xcode" bash -c '
       set -euo pipefail
       apple_platforms="$1"; shift
       if [[ "$apple_platforms" == "all" || "$apple_platforms" == "macos" ]]; then
@@ -505,7 +515,7 @@ fi
 if has_match '^(web/|internal/web/|internal/channel/|scripts/web-layout-audit\.mjs$)'; then
   if [[ "$FULL_PREPUSH" != "1" ]]; then
     if has_match '^web/' && [[ -d web/node_modules ]] && command -v npm >/dev/null 2>&1; then
-      start_job "web-unit-tests" npm --prefix web test
+      start_job "web-unit-tests" run_heavy "pre-push-web-test" npm --prefix web test
     fi
     echo "[pre-push] -> skipping full Web build, browser layout/FPS audit & PEBBLE_REQUIRE_WEB_DIST -race tests (covered by CI verify-web; set PEBBLE_FULL_PREPUSH=1 to run locally)"
   else
@@ -527,7 +537,7 @@ if has_match '^(web/|internal/web/|internal/channel/|scripts/web-layout-audit\.m
     fi
   fi
   if [[ "$need_web_build" -eq 1 ]]; then
-    start_job "web-build-test-audit-and-dist" bash -c '
+    start_job "web-build-test-audit-and-dist" run_heavy "pre-push-web-full" bash -c '
       set -euo pipefail
       run_web="$1"; run_channel="$2"; shift 2
       if [[ -d web/node_modules ]] && command -v npm >/dev/null 2>&1; then
@@ -550,7 +560,7 @@ if has_match '^(web/|internal/web/|internal/channel/|scripts/web-layout-audit\.m
     ' _ "$run_web_dist_web" "$run_web_dist_channel" ${go_p_args[@]+"${go_p_args[@]}"} ${go_cache_args[@]+"${go_cache_args[@]}"} ${go_tag_args[@]+"${go_tag_args[@]}"}
   elif [[ "$run_web_dist_web" -eq 1 || "$run_web_dist_channel" -eq 1 ]]; then
     if [[ -f internal/web/dist/index.html ]]; then
-      start_job "web-dist-go-tests" bash -c '
+      start_job "web-dist-go-tests" run_heavy "pre-push-web-go" bash -c '
         set -euo pipefail
         run_web="$1"; run_channel="$2"; shift 2
         if [[ "$run_web" == "1" ]]; then

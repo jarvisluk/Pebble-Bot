@@ -191,10 +191,12 @@ func (h *Hub) ScheduleWakeup(ctx context.Context, callerBotID string, req Schedu
 		CreatedByTaskID: createdByTaskID,
 		CreatedAt:       nowStr,
 		UpdatedAt:       nowStr,
+		OriginHost:      h.selfCanonicalScheduleID(),
 	})
 	if err != nil {
 		return ScheduleWakeupResult{}, err
 	}
+	h.publishMeshLedgerWakeup(w)
 
 	// Check-on-register immediate satisfaction.
 	if len(w.WaitTargets) > 0 && waitTargetsSatisfied(w.WaitTargets, w.WaitMode) {
@@ -323,6 +325,7 @@ func (h *Hub) CancelWakeup(callerBotID, id string) (state.DeferredWakeup, error)
 		return state.DeferredWakeup{}, err
 	}
 	if transitioned {
+		h.publishMeshLedgerWakeup(updated)
 		h.broadcastWakeupsUpdated(updated.TargetKind, updated.TargetID)
 		h.notifyLocalLiveEvent(Event{
 			Type:    "wakeup_stopped",
@@ -501,6 +504,71 @@ func parseWakeupTime(raw string) (time.Time, error) {
 	return time.Parse(time.RFC3339, raw)
 }
 
+// SetWakeupRemoteGrace overrides the grace delay before a non-origin peer fires
+// a synced wakeup while its origin host still appears online (intended for tests).
+func (h *Hub) SetWakeupRemoteGrace(d time.Duration) {
+	if h == nil {
+		return
+	}
+	h.wakeupsMu.Lock()
+	h.wakeupRemoteGrace = d
+	h.wakeupsMu.Unlock()
+}
+
+func (h *Hub) effectiveWakeupRemoteGrace() time.Duration {
+	if h == nil {
+		return defaultWakeupRemoteGrace
+	}
+	h.wakeupsMu.Lock()
+	d := h.wakeupRemoteGrace
+	h.wakeupsMu.Unlock()
+	if d <= 0 {
+		return defaultWakeupRemoteGrace
+	}
+	return d
+}
+
+// SweepDueWakeupsForOfflineHost immediately evaluates all pending wakeups
+// originated by offlineHostID (and any overdue synced wakeups) so surviving
+// online hosts trigger due wakeups directly without ever missing a trigger.
+func (h *Hub) SweepDueWakeupsForOfflineHost(offlineHostID string) []string {
+	if h == nil || h.isClosed() || h.IsDraining() || h.store == nil {
+		return nil
+	}
+	pending, err := h.store.ListDeferredWakeups(state.WakeupListFilter{
+		Status: state.WakeupStatusPending,
+		Limit:  500,
+	})
+	if err != nil || len(pending) == 0 {
+		return nil
+	}
+	now := h.now().UTC()
+	var firedIDs []string
+	for _, w := range pending {
+		if offlineHostID != "" && w.OriginHost != "" && !strings.EqualFold(strings.TrimSpace(w.OriginHost), strings.TrimSpace(offlineHostID)) {
+			continue
+		}
+		if w.TimeoutAt != "" {
+			if t, tErr := parseWakeupTime(w.TimeoutAt); tErr == nil && !t.After(now) {
+				if _, ok, _ := h.fireWakeup(w.ID, state.WakeupStatusExpired, "timeout"); ok {
+					firedIDs = append(firedIDs, w.ID)
+				}
+				continue
+			}
+		}
+		if w.FireAt != "" {
+			if t, tErr := parseWakeupTime(w.FireAt); tErr == nil && !t.After(now) {
+				if _, ok, _ := h.fireWakeup(w.ID, state.WakeupStatusFired, "failover_timer"); ok {
+					firedIDs = append(firedIDs, w.ID)
+				}
+				continue
+			}
+		}
+		h.armWakeupTimer(w)
+	}
+	return firedIDs
+}
+
 func (h *Hub) armWakeupTimer(w state.DeferredWakeup) {
 	if h == nil || h.isClosed() || w.Status != state.WakeupStatusPending {
 		return
@@ -528,7 +596,20 @@ func (h *Hub) armWakeupTimer(w state.DeferredWakeup) {
 		return
 	}
 
-	delay := deadline.Sub(h.now().UTC())
+	now := h.now().UTC()
+	selfHost := h.selfCanonicalScheduleID()
+	origin := strings.TrimSpace(w.OriginHost)
+	isRemoteOrigin := origin != "" && !strings.EqualFold(origin, selfHost)
+	if isRemoteOrigin && h.isPeerHostOnline(origin) {
+		// Give the origin host a short head start while it is online so it fires first;
+		// if it goes offline or fails to fire, this online peer triggers right after grace.
+		deadline = deadline.Add(h.effectiveWakeupRemoteGrace())
+		if fireReason == "timer" {
+			fireReason = "failover_timer"
+		}
+	}
+
+	delay := deadline.Sub(now)
 	if delay < 0 {
 		delay = 0
 	}
@@ -649,6 +730,7 @@ func (h *Hub) onBotTurnFinished(botID, sessionID string, _ error) {
 		if err := h.store.UpdateDeferredWakeup(w); err != nil {
 			continue
 		}
+		h.publishMeshLedgerWakeup(w)
 		if waitTargetsSatisfied(w.WaitTargets, w.WaitMode) {
 			wid := w.ID
 			h.GoBackground(func() {
@@ -693,6 +775,7 @@ func (h *Hub) onTaskSettled(task state.BotTask) {
 		if err := h.store.UpdateDeferredWakeup(w); err != nil {
 			continue
 		}
+		h.publishMeshLedgerWakeup(w)
 		if waitTargetsSatisfied(w.WaitTargets, w.WaitMode) {
 			wid := w.ID
 			h.GoBackground(func() {
@@ -787,9 +870,6 @@ func (h *Hub) SweepWakeupsAt(now time.Time) {
 		log.Printf("[wakeups] periodic lease sweep failed: %v", err)
 		return
 	}
-	if swept <= 0 {
-		return
-	}
 	pending, pErr := h.store.ListDeferredWakeups(state.WakeupListFilter{
 		Status: state.WakeupStatusPending,
 		Limit:  500,
@@ -797,7 +877,31 @@ func (h *Hub) SweepWakeupsAt(now time.Time) {
 	if pErr != nil || len(pending) == 0 {
 		return
 	}
-	h.recoverPendingWakeups(pending, nil)
+	if swept > 0 {
+		h.recoverPendingWakeups(pending, nil)
+		return
+	}
+	// Also sweep any overdue wakeups whose origin host went offline.
+	for _, w := range pending {
+		origin := strings.TrimSpace(w.OriginHost)
+		if origin == "" || strings.EqualFold(origin, h.selfCanonicalScheduleID()) {
+			continue
+		}
+		if h.isPeerHostOnline(origin) {
+			continue
+		}
+		if w.FireAt != "" {
+			if t, tErr := parseWakeupTime(w.FireAt); tErr == nil && !t.After(now) {
+				_, _, _ = h.fireWakeup(w.ID, state.WakeupStatusFired, "failover_timer")
+				continue
+			}
+		}
+		if w.TimeoutAt != "" {
+			if t, tErr := parseWakeupTime(w.TimeoutAt); tErr == nil && !t.After(now) {
+				_, _, _ = h.fireWakeup(w.ID, state.WakeupStatusExpired, "timeout")
+			}
+		}
+	}
 }
 
 func (h *Hub) recoverPendingWakeups(pending []state.DeferredWakeup, pendingTaskWakes []state.PendingTaskWakeRow) {
@@ -917,6 +1021,26 @@ func (h *Hub) fireWakeup(id, status, triggerReason string) (state.DeferredWakeup
 	}
 	h.stopWakeupTimer(id)
 	now := h.now().UTC()
+	if cur, ok, gErr := h.store.GetDeferredWakeup(id); gErr == nil && ok && cur.Status == state.WakeupStatusPending {
+		origin := strings.TrimSpace(cur.OriginHost)
+		selfHost := h.selfCanonicalScheduleID()
+		if origin != "" && !strings.EqualFold(origin, selfHost) && triggerReason != "manual" {
+			// If the origin host is still online and within the grace window, re-arm instead of racing.
+			if h.isPeerHostOnline(origin) && cur.FireAt != "" {
+				if ft, fErr := parseWakeupTime(cur.FireAt); fErr == nil && now.Before(ft.Add(h.effectiveWakeupRemoteGrace())) {
+					h.armWakeupTimer(cur)
+					return cur, false, nil
+				}
+			}
+			// Claim cross-node fire lease in EventLog so multiple online peers never double-fire.
+			if !h.claimMeshWakeupFire(h.bgCtx, id) {
+				return cur, false, nil
+			}
+		} else if h.EventLog() != nil {
+			// Origin host also records its claim in EventLog so peers know it was claimed.
+			_ = h.claimMeshWakeupFire(h.bgCtx, id)
+		}
+	}
 	w, won, _, err := h.store.ClaimWakeupForDelivery(id, state.DefaultWakeupLeaseDuration, triggerReason, now)
 	if err != nil {
 		return state.DeferredWakeup{}, false, err
@@ -930,6 +1054,9 @@ func (h *Hub) fireWakeup(id, status, triggerReason string) (state.DeferredWakeup
 	if status == state.WakeupStatusExpired {
 		_ = h.store.MarkWakeupDeliverySucceeded(w.ID, status, triggerReason, h.now().UTC())
 		w.Status = status
+		w.TriggerReason = triggerReason
+		w.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
+		h.publishMeshLedgerWakeup(w)
 		h.broadcastWakeupsUpdated(w.TargetKind, w.TargetID)
 		return w, true, nil
 	}
@@ -976,6 +1103,14 @@ func (h *Hub) fireWakeup(id, status, triggerReason string) (state.DeferredWakeup
 	}
 	_ = h.store.MarkWakeupDeliverySucceeded(w.ID, status, triggerReason, h.now().UTC())
 	w.Status = status
+	w.TriggerReason = triggerReason
+	w.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
+	h.publishMeshLedgerWakeup(w)
+	h.notifyLocalLiveEvent(Event{
+		Type:    "wakeup_stopped",
+		BotID:   h.wakeupOwnerBotID(w.TargetKind, w.TargetID),
+		Payload: map[string]any{"id": w.ID, "status": w.Status},
+	})
 	h.broadcastWakeupsUpdated(w.TargetKind, w.TargetID)
 	return w, true, nil
 }
@@ -1040,6 +1175,14 @@ func (h *Hub) wakeupOwnerBotID(targetKind, targetID string) string {
 }
 
 func (h *Hub) broadcastWakeupsUpdated(targetKind, targetID string) {
+	h.broadcastWakeupsUpdatedMode(targetKind, targetID, false)
+}
+
+func (h *Hub) broadcastWakeupsUpdatedLocal(targetKind, targetID string) {
+	h.broadcastWakeupsUpdatedMode(targetKind, targetID, true)
+}
+
+func (h *Hub) broadcastWakeupsUpdatedMode(targetKind, targetID string, localOnly bool) {
 	if h == nil || h.store == nil {
 		return
 	}
@@ -1054,14 +1197,19 @@ func (h *Hub) broadcastWakeupsUpdated(targetKind, targetID string) {
 	if targetKind == state.WakeupTargetBot && ownerBotID != "" {
 		h.updateCachedBotPendingWakeups(ownerBotID, pending)
 	}
+	payload := map[string]any{
+		"targetKind": targetKind,
+		"targetId":   targetID,
+		"wakeups":    pending,
+	}
+	if localOnly {
+		h.BroadcastLocalSSE("wakeup_updated", ownerBotID, payload)
+		return
+	}
 	h.broadcast(Event{
-		Type:  "wakeup_updated",
-		BotID: ownerBotID,
-		Payload: map[string]any{
-			"targetKind": targetKind,
-			"targetId":   targetID,
-			"wakeups":    pending,
-		},
+		Type:    "wakeup_updated",
+		BotID:   ownerBotID,
+		Payload: payload,
 	})
 	if targetKind == state.WakeupTargetBot && ownerBotID != "" {
 		h.lanesMu.RLock()

@@ -18,6 +18,7 @@ const ACTIVE_COLLAB_TASK_STATUSES: ReadonlySet<string> = new Set([
   'running',
   'waiting',
   'paused_quota',
+  'paused_offline',
   'waiting_approval',
   'waiting_question',
   'waiting_secret',

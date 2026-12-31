@@ -860,11 +860,15 @@ func (h *Hub) StartMesh() error {
 				if hasMeshPinnedArtifactEvents(stats) {
 					h.SyncMeshPinnedArtifactsFromStats(context.Background(), stats)
 				}
+				if hasMeshLedgerEvents(stats) {
+					h.SyncMeshLedgerFromStats(context.Background(), stats)
+				}
 				if needTrash {
 					h.SyncMeshBotTrashFromStats(context.Background(), stats)
 				}
 				h.notifyMeshEventSync(peer, stats)
 			}
+			h.signalClusterReconciled()
 		}),
 	)
 	if err != nil {
@@ -938,6 +942,7 @@ func (h *Hub) StartMesh() error {
 	if bridge := h.EventLogBridge(); bridge != nil {
 		_, _ = bridge.ReplayCompactionBlocks(context.Background(), "", eventlog.HLC{}, 0)
 	}
+	h.SyncMeshLedger(context.Background())
 	addrStr := ""
 	if la := mn.LocalAddr(); la != nil {
 		addrStr = la.String()

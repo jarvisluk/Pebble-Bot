@@ -214,7 +214,7 @@ build_sidecar() {
   if [ -n "${PEBBLE_GO_JOBS:-}" ]; then
     go_p_args=(-p "$PEBBLE_GO_JOBS")
   fi
-  nice -n 10 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="$GO_LDFLAGS" -o "$SIDECAR_OUT" ./cmd/pebble
+  "$ROOT/scripts/heavy-slot.sh" --label macos-sidecar -- nice -n 10 go build ${go_p_args[@]+"${go_p_args[@]}"} -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="$GO_LDFLAGS" -o "$SIDECAR_OUT" ./cmd/pebble
   if [ "$SIDECAR_OUT" = "bin/pebble" ]; then ln -sf pebble bin/bot-hub; fi
   python3 "$ROOT/scripts/build-cache.py" store "${SIDECAR_CACHE_ARGS[@]}" \
     --key "$SIDECAR_KEY" --output "$SIDECAR_OUT" --stamp "$stamp" --max-entries 3
@@ -239,7 +239,7 @@ build_xcode() {
   fi
   local cas_limit_mb="${PEBBLE_CAS_LIMIT_MB:-2048}"; local cas_limit_bytes=$(( cas_limit_mb * 1024 * 1024 ))
   mkdir -p "$XCODE_SHARED_CACHE" "$XCODE_SHARED_CACHE/ModuleCache.noindex" "$SPM_CACHE_PATH"
-  nice -n 10 xcodebuild ${xcode_jobs_args[@]+"${xcode_jobs_args[@]}"} -project apps/apple/Pebble.xcodeproj -scheme PebbleMac -configuration "$APP_CONFIG" \
+  "$ROOT/scripts/heavy-slot.sh" --label macos-xcode -- nice -n 10 xcodebuild ${xcode_jobs_args[@]+"${xcode_jobs_args[@]}"} -project apps/apple/Pebble.xcodeproj -scheme PebbleMac -configuration "$APP_CONFIG" \
     -derivedDataPath build/apple-mac \
     -clonedSourcePackagesDirPath "$SPM_CACHE_PATH" \
     -destination "platform=macOS,arch=$ARCH" ONLY_ACTIVE_ARCH=YES \

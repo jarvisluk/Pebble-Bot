@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/state"
 	"cmp"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -760,4 +761,173 @@ func (m *Manager) enqueueTimerAction(fn func()) {
 	case <-m.stopCh:
 	case m.timerCh <- fn:
 	}
+}
+
+type remoteHostOfflinePayload struct {
+	HostID         string   `json:"hostId"`
+	ClearedBotIDs  []string `json:"clearedBotIds,omitempty"`
+	ClearedTaskIDs []string `json:"clearedTaskIds,omitempty"`
+}
+
+// HandleRemoteHostOffline reconciles iOS Live Activities when a peer host goes
+// offline or its remote live state expires. Any stale remote bots/sub-bots are
+// removed; if other bots remain active on online hosts an immediate downgrade
+// update is pushed, otherwise any lingering Live Activity is ended immediately
+// (including across hosts via synced APNs activity tokens).
+func (m *Manager) HandleRemoteHostOffline(offlineHostID string, clearedBotIDs, clearedTaskIDs []string) {
+	if m == nil || m.sender == nil {
+		return
+	}
+	m.enqueueRawEvent(rawEvent{
+		Type: "remote_host_offline",
+		Payload: remoteHostOfflinePayload{
+			HostID:         strings.TrimSpace(offlineHostID),
+			ClearedBotIDs:  cloneStrings(clearedBotIDs),
+			ClearedTaskIDs: cloneStrings(clearedTaskIDs),
+		},
+	})
+}
+
+func (m *Manager) handleRemoteHostOffline(payload any) {
+	var p remoteHostOfflinePayload
+	switch v := payload.(type) {
+	case remoteHostOfflinePayload:
+		p = v
+	case *remoteHostOfflinePayload:
+		if v != nil {
+			p = *v
+		}
+	default:
+		if !decodePayload(payload, &p) {
+			return
+		}
+	}
+	parentCtx := m.parentContext()
+	if parentCtx.Err() != nil {
+		return
+	}
+	// Run dispatch guard and beforeDispatch (SyncMeshPushDevices) so we hold
+	// up-to-date synced APNs Live Activity tokens registered on the offline host.
+	if !m.shouldDispatch(parentCtx) {
+		return
+	}
+
+	now := m.now()
+	clearedTaskSet := make(map[string]struct{}, len(p.ClearedTaskIDs))
+	for _, tid := range p.ClearedTaskIDs {
+		if id := strings.TrimSpace(tid); id != "" {
+			clearedTaskSet[id] = struct{}{}
+		}
+	}
+	clearedBotSet := make(map[string]struct{}, len(p.ClearedBotIDs))
+	for _, bid := range p.ClearedBotIDs {
+		if id := strings.TrimSpace(bid); id != "" {
+			clearedBotSet[id] = struct{}{}
+		}
+	}
+
+	var firstClearedBotID, firstClearedBotName string
+	var firstStartedAt time.Time
+	var firstSteps int
+	var stateChanged bool
+
+	m.mu.Lock()
+	if len(clearedTaskSet) > 0 {
+		for botID, clones := range m.activeClones {
+			for tid := range clones {
+				if _, match := clearedTaskSet[tid]; match {
+					delete(clones, tid)
+					if botApprs := m.taskApprovals[botID]; botApprs != nil {
+						delete(botApprs, tid)
+						if len(botApprs) == 0 {
+							delete(m.taskApprovals, botID)
+						}
+					}
+					stateChanged = true
+				}
+			}
+			if len(clones) == 0 {
+				delete(m.activeClones, botID)
+				if run := m.botRuns[botID]; run != nil && run.Busy && !run.MainBusy {
+					if firstClearedBotID == "" {
+						firstClearedBotID, firstClearedBotName, firstStartedAt, firstSteps = botID, run.BotName, run.StartedAt, run.StepCount
+					}
+					run.Busy, run.Queued, run.RecentTools, run.ActiveCloneTaskID, run.LastCloneTool = false, 0, nil, "", ""
+					stateChanged = true
+				}
+			}
+		}
+	}
+	for botID := range clearedBotSet {
+		if run := m.botRuns[botID]; run != nil && run.Busy {
+			if firstClearedBotID == "" {
+				firstClearedBotID, firstClearedBotName, firstStartedAt, firstSteps = botID, run.BotName, run.StartedAt, run.StepCount
+			}
+			run.MainBusy = false
+			if len(m.activeClones[botID]) == 0 {
+				run.Busy, run.Queued, run.RecentTools, run.ActiveCloneTaskID, run.LastCloneTool = false, 0, nil, "", ""
+			}
+			stateChanged = true
+		}
+	}
+	if stateChanged {
+		m.botStateSeq++
+	}
+	wasAlive := m.botActivityAlive
+	m.mu.Unlock()
+
+	attrs, stateVal, activeCount, snapSeq := m.buildUnifiedBotActivitySnapshotWithSeq()
+	if activeCount > 0 {
+		if stateChanged {
+			m.mu.Lock()
+			m.cancelEndTimerLocked()
+			m.cancelToolFlushLocked()
+			m.pendingCompleted, m.pendingCompletedAttrs, m.botActivityAlive = nil, nil, true
+			m.lastBotPushAt = now
+			m.mu.Unlock()
+			m.deliverUnifiedBotActivityWithSeq(attrs, stateVal, snapSeq, false)
+		}
+		return
+	}
+
+	if !wasAlive && !m.hasAnyUnifiedActivityToken() {
+		return
+	}
+	m.mu.Lock()
+	m.cancelStartTimerLocked()
+	m.cancelToolFlushLocked()
+	m.cancelEndTimerLocked()
+	m.pendingCompleted, m.pendingCompletedAttrs, m.botActivityAlive = nil, nil, false
+	m.clearStartCooldownLocked()
+	m.clearDeviceDeliveredLocked()
+	m.mu.Unlock()
+
+	prof := m.resolveBotProfile(firstClearedBotID, firstClearedBotName)
+	resolvedName := cmp.Or(strings.TrimSpace(firstClearedBotName), prof.Name, "Pebble")
+	if firstStartedAt.IsZero() {
+		firstStartedAt = now
+	}
+	summary := "Host offline; waiting for main bot decision"
+	if host := strings.TrimSpace(p.HostID); host != "" && !strings.EqualFold(host, "expired") {
+		summary = compactPreview(fmt.Sprintf("%s went offline; waiting for decision", host), 90)
+	}
+	endAttrs := LiveActivityAttributes{
+		Kind:      "bot",
+		BotID:     firstClearedBotID,
+		BotName:   resolvedName,
+		BotAvatar: prof.Avatar,
+		BotColor:  prof.Color,
+	}
+	endState := LiveActivityContentState{
+		Phase:      "completed",
+		StatusText: "Host offline",
+		StepCount:  firstSteps,
+		StartedAt:  float64(firstStartedAt.UnixMilli()) / 1000.0,
+		Summary:    summary,
+		BotID:      firstClearedBotID,
+		BotName:    resolvedName,
+		BotAvatar:  prof.Avatar,
+		BotColor:   prof.Color,
+	}
+	m.sendUnifiedBotEnd(endAttrs, endState, true)
 }

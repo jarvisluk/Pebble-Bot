@@ -427,9 +427,9 @@ func TestRemoteTaskOfflineOnRestartPreservesSummaryAndPostsCard(t *testing.T) {
 	}
 	h.resumeQueuedTaskOnStartup(qTask)
 
-	waitUntil(t, 2*time.Second, "offline remote task settles with device_offline summary and card", func() bool {
+	waitUntil(t, 2*time.Second, "offline remote task pauses with paused_offline summary and card", func() bool {
 		got, gErr := h.GetTask(qTask.ID)
-		return gErr == nil && got.Status == state.TaskStatusFailed && got.RecoveryState == state.TaskRecoveryDeviceOffline && got.StallAlertCardID != "" && got.RecoverySummary != ""
+		return gErr == nil && got.Status == state.TaskStatusPausedOffline && got.RecoveryState == state.TaskRecoveryDeviceOffline && got.StallAlertCardID != "" && got.RecoverySummary != ""
 	})
 	gotQ, _ := h.GetTask(qTask.ID)
 	cardMsg, found, _ := st2.GetMessageByUID(gotQ.StallAlertCardID)
@@ -683,9 +683,9 @@ func TestOfflineRemoteTaskSettlementWakesDependentTask(t *testing.T) {
 
 	h.settleTaskDeviceOfflineAfterRestart(depTask, nil, "")
 
-	waitUntil(t, 3*time.Second, "child wakes up and fails after parent settles offline", func() bool {
+	waitUntil(t, 3*time.Second, "child pauses in waiting_dep_offline instead of cascading permanent failure", func() bool {
 		cur, gErr := h.GetTask(child.ID)
-		return gErr == nil && cur.Status == state.TaskStatusFailed && strings.Contains(cur.Error, "dependency task")
+		return gErr == nil && cur.Status == state.TaskStatusWaiting && cur.CurrentAction == "waiting_dep_offline" && cur.RecoveryState == state.TaskRecoveryDeviceOffline
 	})
 }
 

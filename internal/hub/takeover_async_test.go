@@ -407,7 +407,7 @@ func TestRemoteNodeOfflineAndReconnectClearWaitingTakeover(t *testing.T) {
 	tbLazyF(t, len(h.Desktop().ListTakeovers()) != 1, "expected 1 pending takeover before offline, got %+v", func() []any { return []any{h.Desktop().ListTakeovers()} })
 	h.handleRemoteNodeOffline("mac-remote", nil)
 	gotOff := tbVal(h.GetTask(offTask.ID))(t, "GetTask offline: %v")
-	tbFailIf(t, gotOff.Status != state.TaskStatusFailed || gotOff.Error != "remote device offline", "expected offline task failed with 'remote device offline', got status=%s err=%q", gotOff.Status, gotOff.Error)
+	tbFailIf(t, gotOff.Status != state.TaskStatusPausedOffline || gotOff.RecoveryState != state.TaskRecoveryDeviceOffline || !strings.Contains(gotOff.Error, "remote device offline"), "expected offline task paused_offline with 'remote device offline', got status=%s recovery=%s err=%q", gotOff.Status, gotOff.RecoveryState, gotOff.Error)
 	tbLazyF(t, len(h.Desktop().ListTakeovers()) != 0, "expected takeovers cleared on offline, got %+v", func() []any { return []any{h.Desktop().ListTakeovers()} })
 	reconnTask := tbVal(store.CreateBotTask(state.BotTask{BotID: "ops", Kind: state.TaskKindWorker, Prompt: "remote reconnect orphan takeover", Status: state.TaskStatusWaitingTakeover, DeviceID: "mac-remote"}))(t, "CreateBotTask reconnect: %v")
 	h.Desktop().StartTakeover("mac-remote", "ops", "Ops", "Scan QR", "App", reconnTask.ID, "mac-remote", h.HostID())

@@ -465,7 +465,7 @@ enum ActionCardTerminalLogic {
             return ActionCardTerminalState(key: "cardTaskStallStatusResumed", tone: .positive)
         case "completed", "complete":
             return ActionCardTerminalState(key: "cardTaskStallStatusCompleted", tone: .positive)
-        case "failed", "fail", "error", "paused_quota":
+        case "failed", "fail", "error", "paused_quota", "paused_offline":
             return ActionCardTerminalState(key: "cardTaskStallStatusFailed", tone: .danger)
         case "auto_aborted", "auto-aborted", "auto_stopped", "auto-stopped":
             return ActionCardTerminalState(key: "cardTaskStallStatusAutoAborted", tone: .danger)
@@ -2344,6 +2344,9 @@ struct TaskStallAlertView: Codable, Hashable {
     var createdAt: String? = nil
     var resolvedAt: String? = nil
 }
+struct WorktreeSyncStatus: Codable, Hashable {
+    var state: String? = nil; var source: String? = nil; var originHostId: String? = nil; var originHostName: String? = nil; var originOffline: Bool? = nil; var syncedAt: String? = nil; var headSha: String? = nil; var snapshotSha: String? = nil; var hasUncommittedWip: Bool? = nil; var mayHaveUnsyncedTail: Bool? = nil; var warningCode: String? = nil; var warning: String? = nil
+}
 struct BotTask: Codable, Identifiable, Hashable {
     var id: String; var botId: String; var kind: String; var title: String?; var prompt: String; var status: String; var deviceId: String?
     var placement: TaskPlacementView? = nil
@@ -2353,6 +2356,7 @@ struct BotTask: Codable, Identifiable, Hashable {
     var lastContextTokens: Int? = nil; var lastContextWindowTokens: Int? = nil; var contextWindowTokens: Int? = nil
     var replyToBotId: String? = nil; var replyDelivery: String? = nil
     var projectId: String? = nil; var targetBranch: String? = nil; var landToMain: Bool? = nil; var dependsOnAliases: [String]? = nil; var waitingOnDeps: [String]? = nil
+    var worktreeSync: WorktreeSyncStatus? = nil
     private static func stripTaskDisplayWrappers(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return "" }
@@ -2402,7 +2406,7 @@ struct BotTask: Codable, Identifiable, Hashable {
     var isCrossBotCollab: Bool { !(replyToBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var isStalled: Bool { status == "running" && !(stalledAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var isPendingSummary: Bool { status == "completed" && pendingSummary == true }
-    var isTerminal: Bool { status == "completed" || status == "failed" || status == "cancelled" }; var isWaiting: Bool { status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "waiting_confirm" || status == "paused_quota" }; var isStandingBy: Bool { status == "waiting" }; var isActive: Bool { !isTerminal }
+    var isTerminal: Bool { status == "completed" || status == "failed" || status == "cancelled" }; var isWaiting: Bool { status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "waiting_confirm" || status == "paused_quota" || status == "paused_offline" }; var isStandingBy: Bool { status == "waiting" }; var isActive: Bool { !isTerminal }
     var canAcceptMessages: Bool { let k = kind.trimmingCharacters(in: .whitespacesAndNewlines); if k == "desktop" { return isActive }; if k.isEmpty || k == "worker" { return status != "cancelled" }; return false }
     var effectiveWorktreeBranch: String? { if let wb = worktreeBranch?.trimmingCharacters(in: .whitespacesAndNewlines), !wb.isEmpty { return wb }; if let b = branch?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty { return b }; return nil }
 }
@@ -2416,9 +2420,9 @@ struct TaskDiffFile: Codable, Hashable, Identifiable {
     var path: String; var status: String?; var additions: Int?; var deletions: Int?; var binary: Bool?
     var id: String { path }
 }
-struct TaskDiffResult: Codable, Hashable { var taskId: String; var branch: String?; var worktreePath: String?; var checkpointRef: String?; var files: [TaskDiffFile]; var patch: String; var truncated: Bool? }
+struct TaskDiffResult: Codable, Hashable { var taskId: String; var branch: String?; var worktreePath: String?; var checkpointRef: String?; var files: [TaskDiffFile]; var patch: String; var truncated: Bool?; var worktreeSync: WorktreeSyncStatus? = nil }
 struct TaskRollbackResult: Codable, Hashable { var taskId: String; var rolledBack: Bool; var removedWorktree: Bool?; var branch: String?; var worktreePath: String? }
-struct TaskLandResult: Codable, Hashable { var taskId: String; var landed: Bool; var clean: Bool?; var branch: String?; var targetBranch: String?; var commitSha: String?; var appliedFiles: [String]?; var conflicts: [String]?; var removedWorktree: Bool?; var error: String? }
+struct TaskLandResult: Codable, Hashable { var taskId: String; var landed: Bool; var clean: Bool?; var branch: String?; var targetBranch: String?; var commitSha: String?; var appliedFiles: [String]?; var conflicts: [String]?; var removedWorktree: Bool?; var error: String?; var worktreeSync: WorktreeSyncStatus? = nil }
 struct Ripple: Codable, Identifiable, Hashable {
     var id: String; var botId: String; var title: String?; var goal: String?; var status: String; var workdir: String?; var repoRoot: String?; var targetBranch: String?; var targetWorktreePath: String?; var setupCmd: String?; var coordinatorReadSeq: Int64?; var maxTurns: Int?; var totalTurns: Int?; var totalCostUsd: Double?; var stallTimeoutSec: Int?; var postCount: Int?; var activeCount: Int?; var waitingCount: Int?; var pausedCount: Int?
     var retiredCount: Int?; var latestPost: RipplePost?; var members: [BotTask]?; var createdAt: String?; var updatedAt: String?; var finishedAt: String?
