@@ -1105,7 +1105,7 @@ func sqliteDSN(dbPath string) (string, error) {
 		mmapSize = "0"
 	}
 	if dbPath == ":memory:" {
-		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(" + syncMode + ")&_pragma=foreign_keys(ON)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)", nil
+		return "file::memory:?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=synchronous(" + syncMode + ")&_pragma=foreign_keys(ON)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)", nil
 	}
 	absPath, err := filepath.Abs(dbPath)
 	if err != nil {
@@ -1115,7 +1115,7 @@ func sqliteDSN(dbPath string) (string, error) {
 	if !strings.HasPrefix(slash, "/") {
 		slash = "/" + slash
 	}
-	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=busy_timeout(5000)&_pragma=auto_vacuum(INCREMENTAL)&_pragma=journal_mode(WAL)&_pragma=synchronous(" + syncMode + ")&_pragma=foreign_keys(ON)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)&_pragma=wal_autocheckpoint(2000)&_pragma=mmap_size(" + mmapSize + ")"}
+	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=auto_vacuum(INCREMENTAL)&_pragma=journal_mode(WAL)&_pragma=synchronous(" + syncMode + ")&_pragma=foreign_keys(ON)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)&_pragma=wal_autocheckpoint(2000)&_pragma=mmap_size(" + mmapSize + ")"}
 	return u.String(), nil
 }
 func sqliteReadOnlyDSN(dbPath string) (string, error) {

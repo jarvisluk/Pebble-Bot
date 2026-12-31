@@ -176,7 +176,13 @@ func TestSyncMessageClientMsgIDOriginHostAndRandomIDs(t *testing.T) {
 }
 func TestSQLitePragmasSessionsRecallAndPushTransactions(t *testing.T) {
 	t.Parallel()
-	st, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
+	dbPath := filepath.Join(t.TempDir(), "hub.db")
+	dsn, err := sqliteDSN(dbPath)
+	tbMust(t, err)
+	if !strings.Contains(dsn, "_txlock=immediate") {
+		t.Fatalf("sqliteDSN missing _txlock=immediate: %q", dsn)
+	}
+	st, err := NewStore(dbPath)
 	tbMust(t, err)
 	defer st.Close()
 	var busyTimeout, fk int
