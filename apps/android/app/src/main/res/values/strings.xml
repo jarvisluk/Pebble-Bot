@@ -50,4 +50,17 @@
     <string name="desk_stats_hud">Stats HUD</string>
     <string name="desk_info_rtt">Latency</string>
     <string name="desk_accessory_bar">Function Key Bar</string>
+    <string name="rt_preset_strip_title">Start from a template</string>
+    <string name="rt_preset_daily_branch_cleanup_name">Daily Branch &amp; Worktree Cleanup</string>
+    <string name="rt_preset_daily_branch_cleanup_desc">Scan unmerged branches and dirty worktrees for cleanup</string>
+    <string name="rt_preset_daily_branch_cleanup_prompt">Inspect all linked Git repositories and worktrees, listing any branches not yet merged into main, lingering worktrees, and uncommitted changes. Reply NO_REPLY if everything is clean; otherwise summarize by repo with branch name, last commit time, and recommended action (merge to main or remove worktree).</string>
+    <string name="rt_preset_cross_bot_reconcile_name">Cross-Bot Approved Task Reconcile</string>
+    <string name="rt_preset_cross_bot_reconcile_desc">Verify approved handoffs from the past 48h have active tasks or merged PRs</string>
+    <string name="rt_preset_cross_bot_reconcile_prompt">Reconcile approved cross-bot handoffs and decisions from the past 48 hours against active/completed tasks and Git commits. Identify any approved item with no real spawned task, stalled progress, or unmerged changes. Reply NO_REPLY if all items are accounted for; otherwise list source, owner bot, gap, and recommended follow-up task.</string>
+    <string name="rt_preset_fleet_health_sentinel_name">Fleet Health Sentinel</string>
+    <string name="rt_preset_fleet_health_sentinel_desc">Check nodes, core services, and failed routine runs</string>
+    <string name="rt_preset_fleet_health_sentinel_prompt">Check node online status, core service health, and recent Routine execution results, focusing on model errors, repeated failures, stuck tasks, or offline nodes. Reply NO_REPLY if everything is healthy; otherwise concisely list affected targets, root errors, and suggested remediation.</string>
+    <string name="rt_preset_morning_briefing_name">Morning Schedule &amp; Mail Brief</string>
+    <string name="rt_preset_morning_briefing_desc">Summarize today\'s calendar, key emails, and top todos</string>
+    <string name="rt_preset_morning_briefing_prompt">Compile today\'s schedule (using absolute date YYYY-MM-DD), important unread emails from the last 24 hours, and high-priority todos into a concise morning brief grouped by Meetings &amp; Conflicts, Emails Needing Reply, and Top 3 Priorities.</string>
 </resources>

@@ -50,4 +50,17 @@
     <string name="desk_stats_hud">Статистика HUD</string>
     <string name="desk_info_rtt">Задержка</string>
     <string name="desk_accessory_bar">Панель функц. клавиш</string>
+    <string name="rt_preset_strip_title">Начать с шаблона</string>
+    <string name="rt_preset_daily_branch_cleanup_name">Ежедневная очистка веток и worktree</string>
+    <string name="rt_preset_daily_branch_cleanup_desc">Поиск неслитых веток и незавершённых worktree для очистки</string>
+    <string name="rt_preset_daily_branch_cleanup_prompt">Проверь все связанные Git-репозитории и worktree, перечислив ветки, ещё не слитые в main, оставшиеся worktree и незакоммиченные изменения. Если всё чисто, ответь NO_REPLY; иначе сгруппируй по репозиториям имя ветки, время последнего коммита и рекомендуемое действие (слить в main или удалить worktree).</string>
+    <string name="rt_preset_cross_bot_reconcile_name">Сверка согласованных задач между ботами</string>
+    <string name="rt_preset_cross_bot_reconcile_desc">Проверить, что согласованные за 48 ч передачи взяты в работу или слиты</string>
+    <string name="rt_preset_cross_bot_reconcile_prompt">Сверь согласованные за последние 48 часов передачи и решения между ботами со списком активных/завершённых задач и коммитами Git. Найди утверждённые пункты без созданной задачи, с зависшим прогрессом или неслитыми изменениями. Если всё закрыто, ответь NO_REPLY; иначе укажи источник, ответственного бота, пробел и рекомендуемую задачу.</string>
+    <string name="rt_preset_fleet_health_sentinel_name">Мониторинг состояния флота</string>
+    <string name="rt_preset_fleet_health_sentinel_desc">Проверка узлов, ключевых сервисов и сбоев рутин</string>
+    <string name="rt_preset_fleet_health_sentinel_prompt">Проверь онлайн-статус узлов, состояние ключевых сервисов и недавние запуски рутин, уделяя особое внимание ошибкам моделей, повторяющимся сбоям, зависшим задачам и офлайн-узлам. Если всё в норме, ответь NO_REPLY; при проблемах кратко перечисли затронутые объекты, первопричины ошибок и шаги восстановления.</string>
+    <string name="rt_preset_morning_briefing_name">Утренний бриф по расписанию и почте</string>
+    <string name="rt_preset_morning_briefing_desc">Сводка расписания на день, важных писем и главных задач</string>
+    <string name="rt_preset_morning_briefing_prompt">Собери расписание на сегодня (с абсолютной датой YYYY-MM-DD), важные непрочитанные письма за последние 24 часа и приоритетные задачи в краткий утренний бриф по разделам «Встречи и пересечения», «Письма, требующие ответа» и «Топ-3 приоритета».</string>
 </resources>
