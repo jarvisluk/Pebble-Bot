@@ -438,6 +438,11 @@ type Hub struct {
 	interactionWaitThresholds                                    []time.Duration
 	interactionWaitTick                                          time.Duration
 	push                                                         *push.Manager
+	primaryHostMonitorMu                                         sync.Mutex
+	primaryHostMonitor                                           map[string]*primaryHostMonitorEntry
+	primaryHostOfflineDelay                                      time.Duration
+	apnsVaultMu                                                  sync.Mutex
+	apnsVaultActiveFP                                            string
 	diagLogs                                                     *diaglog.Store
 	closeMu                                                      sync.Mutex
 	closed                                                       bool
@@ -863,6 +868,8 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		if store != nil && !isTempVaultPath(h.stateDir()) {
 			if _, err := h.EnsureVault(); err != nil {
 				log.Printf("[vault] startup init failed: %v", err)
+			} else if err := h.SyncAPNsCredentialsWithVault(); err != nil {
+				log.Printf("[push] startup APNs vault sync warning: %v", err)
 			}
 		}
 		if !h.skipStartupSettlement {
@@ -1004,6 +1011,7 @@ func (h *Hub) Close() {
 	h.cancelAllCacheProbes()
 	h.cancelAllComposerPredictionsSilent()
 	h.stopAllWakeupTimers()
+	h.stopPrimaryHostMonitorTimers()
 	h.cleanupTaskWakeCoalescer()
 	h.closeMCPCatalogCache()
 	h.lanesMu.RLock()

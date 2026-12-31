@@ -2090,8 +2090,9 @@ private struct ChatTopBannersView: View {
         let showStandby = !inDesktopSidebar && hub.usingStandby
         let showTemp = !inDesktopSidebar && hub.activeDesktopTarget.temporary
         let showTravelTz = !inDesktopSidebar && hub.activeTravelTimezoneChange != nil
+        let showPrimaryHostOffline = !inDesktopSidebar && !hub.effectiveOfflinePrimaryHosts.isEmpty
         let takeover = hub.takeovers.first
-        if showConn || showStandby || showTemp || showTravelTz || takeover != nil {
+        if showConn || showStandby || showTemp || showPrimaryHostOffline || showTravelTz || takeover != nil {
             VStack(spacing: 0) {
                 if showConn {
                     let isErr = hub.connState == .error
@@ -2146,6 +2147,9 @@ private struct ChatTopBannersView: View {
                         }
                         .buttonStyle(.bordered)
                     }
+                }
+                if showPrimaryHostOffline {
+                    PrimaryHostOfflineBanner(embeddedInCard: false)
                 }
                 if showTravelTz {
                     TravelTimezoneBanner(embeddedInCard: false)

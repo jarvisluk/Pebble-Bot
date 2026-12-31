@@ -215,6 +215,19 @@ func (h *Hub) CheckoutVault(ctx context.Context, actorKind string, params VaultC
 	if err != nil {
 		return VaultCheckoutResult{}, err
 	}
+	if len(cands) > 0 {
+		filteredCands := cands[:0]
+		for _, c := range cands {
+			if IsAPNsVaultRecord(c) {
+				continue
+			}
+			filteredCands = append(filteredCands, c)
+		}
+		cands = filteredCands
+		if len(cands) == 0 {
+			return VaultCheckoutResult{}, vault.ErrItemNotFound
+		}
+	}
 	actorLabel := strings.TrimSpace(params.BotID)
 	if actorKind == "external_agent" {
 		proc := strings.TrimSpace(params.CallerProcess)

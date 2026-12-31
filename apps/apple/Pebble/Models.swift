@@ -2611,9 +2611,19 @@ struct PairedMeshDevice: Codable, Identifiable, Hashable {
     }
 }
 struct PairedMeshDevicesResp: Decodable { var devices: [PairedMeshDevice]? }
+struct PrimaryHostOfflineAlert: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var hostId: String
+    var hostName: String
+    var offlineSince: String
+    var alertedAt: String
+    var durationSec: Int64? = nil
+    var priorityTier: String? = nil
+    var id: String { hostId }
+}
 struct ClusterStatus: Decodable, Equatable {
     var selfHostId: String; var activeHostId: String; var roleState: String; var recommendedModelHostId: String? = nil; var version: String? = nil; var minPeerVersion: String? = nil; var minNodeVersion: String? = nil; var minClientVersion: String? = nil; var offline: Bool?; var hosts: [ClusterHostView]; var nodes: [ClusterNodeView]; var peers: [MeshPeerItem]? = nil; var deviceOrder: [String]? = nil; var onDemandDevices: [String]? = nil; var deviceOrderUpdatedAt: String? = nil
     var mobileClients: [ClusterMobileView]; var conflicts: [SyncConflictDetail]?; var lastMergeSummary: String?; var lastMergedAt: String?
+    var offlinePrimaryHosts: [PrimaryHostOfflineAlert]? = nil
     var mesh: MeshStatus? = nil
 }
 struct ClusterManifestHost: Codable, Identifiable, Hashable {
@@ -3506,7 +3516,58 @@ struct VaultOTPCountdownAnchor: Equatable, Hashable, Sendable {
     }
 }
 struct VaultAuditEntry: Codable, Identifiable, Hashable { var id: Int64; var itemId: String; var itemTitle: String; var actorKind: String; var actorId: String; var callerCwd: String?; var action: String; var createdAt: String }
-struct VaultStatus: Codable, Hashable { var unlocked: Bool; var suite: String; var activeKeyId: String; var keyCount: Int; var kemPublicFingerprint: String; var totalItems: Int; var systemKeyCount: Int; var sshKeyCount: Int; var websiteLoginCount: Int; var passkeyCount: Int? = nil; var personalInfoCount: Int? = nil; var externalAgentEnabled: Bool; var externalAgentTokenPath: String?; var sshAgentSockEnabled: Bool; var sshAgentSockPath: String?; var recentAudit: [VaultAuditEntry]? }
+struct VaultStatus: Codable, Hashable { var unlocked: Bool; var suite: String; var activeKeyId: String; var keyCount: Int; var kemPublicFingerprint: String; var totalItems: Int; var systemKeyCount: Int; var sshKeyCount: Int; var websiteLoginCount: Int; var passkeyCount: Int? = nil; var personalInfoCount: Int? = nil; var externalAgentEnabled: Bool; var externalAgentTokenPath: String?; var sshAgentSockEnabled: Bool; var sshAgentSockPath: String?; var pendingConflictCount: Int? = nil; var recentAudit: [VaultAuditEntry]? }
+struct VaultConflictVersionView: Codable, Hashable, Sendable {
+    var revision: String
+    var originHost: String? = nil
+    var originPeerId: String? = nil
+    var updatedAt: String
+    var deletedAt: String? = nil
+    var isDeleted: Bool? = nil
+    var isLocalOrigin: Bool? = nil
+    var summary: VaultItemSummary
+}
+struct VaultSyncConflict: Codable, Hashable, Identifiable, Sendable {
+    var id: String { conflictId }
+    var conflictId: String
+    var itemId: String
+    var kind: String
+    var subkind: String? = nil
+    var title: String
+    var baseRevision: String? = nil
+    var detectedAt: String
+    var localVersion: VaultConflictVersionView
+    var remoteVersion: VaultConflictVersionView
+    var conflictFields: [String]? = nil
+    var fieldDiffs: [VaultFieldDiff]? = nil
+}
+struct VaultConflictsListResponse: Decodable {
+    var conflicts: [VaultSyncConflict]?
+    var pendingConflictCount: Int?
+}
+struct VaultGetConflictResponse: Decodable {
+    var conflict: VaultSyncConflict
+}
+struct VaultResolveConflictRequest: Encodable {
+    var strategy: String
+    var keepRevision: String? = nil
+    var fieldSelections: [String: String]? = nil
+    var copyTitle: String? = nil
+}
+struct VaultResolveConflictResult: Decodable {
+    var conflictId: String
+    var itemId: String
+    var strategy: String
+    var resolvedItem: VaultItemSummary?
+    var deleted: Bool?
+    var copyItem: VaultItemSummary?
+    var mergedFields: [String]?
+}
+struct VaultResolveConflictResponse: Decodable {
+    var ok: Bool?
+    var result: VaultResolveConflictResult
+    var pendingConflictCount: Int?
+}
 struct VaultConfigPatch: Encodable { var externalAgentEnabled: Bool?; var sshAgentSockEnabled: Bool? }
 struct VaultInstallAgentResult: Codable, Hashable { var skillPath: String; var tokenPath: String; var mcpCommand: String; var mcpConfigJson: String }
 struct VaultUpsertInput: Encodable {

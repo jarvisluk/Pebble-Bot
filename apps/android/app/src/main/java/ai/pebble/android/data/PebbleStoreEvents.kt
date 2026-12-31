@@ -656,6 +656,11 @@ internal fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, t
         "nodes_changed" -> { val arr = p["nodes"] as? JsonArray ?: return; val nextNodes = runCatching { HubJson.decodeFromJsonElement<List<NodeInfo>>(arr) }.getOrDefault(nodes); if (nodes != nextNodes) nodes = nextNodes; scheduleClusterStatusRefresh(seq) }
         "settings_changed" -> { scheduleSettingsRefresh(seq) }
         "cluster_status", "cluster_handback", "sync_conflict_resolved" -> { scheduleClusterStatusRefresh(seq) }
+        "primary_host_offline_alerts" -> {
+            val arr = p["alerts"] as? JsonArray
+            val list = if (arr != null) runCatching { HubJson.decodeFromJsonElement<List<PrimaryHostOfflineAlert>>(arr) }.getOrDefault(emptyList()) else emptyList()
+            liveOfflinePrimaryHosts = list
+        }
         "projects_changed", "project_updated" -> { val projectId = p["projectId"]?.asDisplayString().orEmpty(); val action = p["action"]?.asDisplayString().orEmpty(); scope.launch { if (seq != connSeq || !supports("projects")) return@launch; if (action == "deleted" && projectId.isNotBlank()) { projects = projects.filterNot { it.config.id == projectId }; projectStatuses.remove(projectId) }; runCatching { refreshProjects() }; if (projectId.isNotBlank() && action != "deleted" && projectStatuses.containsKey(projectId)) { runCatching { fetchProjectStatus(projectId) } } } }
         "project_synced" -> { val projectId = p["projectId"]?.asDisplayString().orEmpty(); scope.launch { if (seq != connSeq || !supports("projects")) return@launch; if (projectId.isNotBlank()) { runCatching { refreshProject(projectId) }; runCatching { fetchProjectStatus(projectId) } } else { runCatching { refreshProjects() } } } }
         "vault_updated" -> { vaultRefreshSeq += 1; if (vaultStatus != null || vaultItems.isNotEmpty()) { scope.launch { if (seq != connSeq || !supports("vault")) return@launch; runCatching { refreshVault(quiet = true) } } } }

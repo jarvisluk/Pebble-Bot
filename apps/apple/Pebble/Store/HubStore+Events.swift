@@ -1167,7 +1167,16 @@ extension HubStore {
                 try? await self.refreshBots()
             }
         case .clusterStatusChanged:
-            scheduleClusterStatusRefresh(seq: connSeq)
+            let seq = connSeq
+            scheduleClusterStatusRefresh(seq: seq)
+            Task { [weak self] in
+                guard let self, self.connSeq == seq else { return }
+                if let st = try? await self.fetchClusterStatus() {
+                    self.liveOfflinePrimaryHosts = st.offlinePrimaryHosts ?? []
+                }
+            }
+        case let .primaryHostOfflineAlerts(alerts):
+            self.liveOfflinePrimaryHosts = alerts
         case let .cacheProbeUpdated(job):
             upsertCacheProbe(job)
             if job.isTerminal {

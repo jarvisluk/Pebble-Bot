@@ -893,8 +893,12 @@ func (m *Manager) sendAlertToDevice(parentCtx context.Context, d state.PushDevic
 			return false
 		}
 		attempts = attempt
+		sender := m.activeSender()
+		if sender == nil {
+			return false
+		}
 		ctx, cancel := context.WithTimeout(parentCtx, sendTimeout)
-		err := m.sender.Send(ctx, SendRequest{
+		err := sender.Send(ctx, SendRequest{
 			Platform:   d.Platform,
 			Env:        d.Env,
 			BundleID:   d.BundleID,
@@ -972,7 +976,8 @@ func (m *Manager) pushAlertWithOptions(alert APSAlert, level, collapseID, deepLi
 
 func (m *Manager) pushAlertInternal(alert APSAlert, level, collapseID, deepLink, botID, target, kind, explicitDedupKey string, dedupWindow time.Duration, taskID, taskLabel string) bool {
 	parentCtx := m.parentContext()
-	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || !m.isKindEnabled(kind) || !m.shouldDispatch(parentCtx) {
+	sender := m.activeSender()
+	if parentCtx.Err() != nil || m.store == nil || sender == nil || !m.isKindEnabled(kind) || !m.shouldDispatch(parentCtx) {
 		return false
 	}
 	devices, err := m.store.ListPushDevices()
@@ -987,7 +992,7 @@ func (m *Manager) pushAlertInternal(alert APSAlert, level, collapseID, deepLink,
 	}
 	eligible := make([]state.PushDevice, 0, len(devices))
 	for _, d := range devices {
-		if !d.Enabled || d.PushToken == "" || !senderSupportsPlatform(m.sender, d.Platform) {
+		if !d.Enabled || d.PushToken == "" || !senderSupportsPlatform(sender, d.Platform) {
 			continue
 		}
 		eligible = append(eligible, d)
@@ -1088,7 +1093,8 @@ func (m *Manager) pushDesktopActivity(activityKey, target, botID, event string, 
 
 func (m *Manager) pushDesktopTakeoverStart(entry *activeTakeoverEntry, attrs LiveActivityAttributes, stateVal LiveActivityContentState, isRemote bool) {
 	parentCtx := m.parentContext()
-	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || entry == nil {
+	sender := m.activeSender()
+	if parentCtx.Err() != nil || m.store == nil || sender == nil || entry == nil {
 		return
 	}
 	devices, err := m.store.ListPushDevices()
@@ -1123,7 +1129,7 @@ func (m *Manager) pushDesktopTakeoverStart(entry *activeTakeoverEntry, attrs Liv
 		if parentCtx.Err() != nil {
 			return
 		}
-		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
+		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(sender, d.Platform) {
 			continue
 		}
 		var existingKey, existingTok string
@@ -1153,7 +1159,8 @@ func (m *Manager) pushDesktopTakeoverStart(entry *activeTakeoverEntry, attrs Liv
 
 func (m *Manager) pushDesktopTakeoverEnd(entry *activeTakeoverEntry) {
 	parentCtx := m.parentContext()
-	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || entry == nil {
+	sender := m.activeSender()
+	if parentCtx.Err() != nil || m.store == nil || sender == nil || entry == nil {
 		return
 	}
 	devices, err := m.store.ListPushDevices()
@@ -1168,7 +1175,7 @@ func (m *Manager) pushDesktopTakeoverEnd(entry *activeTakeoverEntry) {
 		if parentCtx.Err() != nil {
 			return
 		}
-		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
+		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(sender, d.Platform) {
 			continue
 		}
 		for _, key := range entry.AliasKeys {
@@ -1185,7 +1192,8 @@ func (m *Manager) pushDesktopTakeoverEnd(entry *activeTakeoverEntry) {
 
 func (m *Manager) deliverDesktopTakeoverActivityToDevice(deviceID, activityKey string) {
 	parentCtx := m.parentContext()
-	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || strings.TrimSpace(deviceID) == "" || strings.TrimSpace(activityKey) == "" {
+	sender := m.activeSender()
+	if parentCtx.Err() != nil || m.store == nil || sender == nil || strings.TrimSpace(deviceID) == "" || strings.TrimSpace(activityKey) == "" {
 		return
 	}
 	m.mu.Lock()
@@ -1202,7 +1210,7 @@ func (m *Manager) deliverDesktopTakeoverActivityToDevice(deviceID, activityKey s
 		return
 	}
 	d, ok, err := m.store.GetPushDevice(deviceID)
-	if err != nil || !ok || !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
+	if err != nil || !ok || !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(sender, d.Platform) {
 		return
 	}
 	tok := strings.TrimSpace(d.ActivityTokens[activityKey])
@@ -1216,7 +1224,8 @@ func (m *Manager) deliverDesktopTakeoverActivityToDevice(deviceID, activityKey s
 
 func (m *Manager) deliverDesktopTakeoverEndToDevice(deviceID, activityKey, expectedToken string) {
 	parentCtx := m.parentContext()
-	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || strings.TrimSpace(deviceID) == "" || strings.TrimSpace(activityKey) == "" {
+	sender := m.activeSender()
+	if parentCtx.Err() != nil || m.store == nil || sender == nil || strings.TrimSpace(deviceID) == "" || strings.TrimSpace(activityKey) == "" {
 		return
 	}
 	m.mu.Lock()
@@ -1226,7 +1235,7 @@ func (m *Manager) deliverDesktopTakeoverEndToDevice(deviceID, activityKey, expec
 		return
 	}
 	d, ok, err := m.store.GetPushDevice(deviceID)
-	if err != nil || !ok || !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
+	if err != nil || !ok || !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(sender, d.Platform) {
 		return
 	}
 	tok := strings.TrimSpace(d.ActivityTokens[activityKey])
@@ -1247,11 +1256,15 @@ func (m *Manager) sendSingleLiveActivity(parentCtx context.Context, d state.Push
 	if !m.shouldDispatch(parentCtx) {
 		return nil
 	}
+	sender := m.activeSender()
+	if sender == nil {
+		return nil
+	}
 	aps := APSBody{Event: sendEvent, ContentState: &stateVal, Timestamp: nowUnix}
 	zzIf(sendEvent == "start", func() { aps.AttributesType, aps.Attributes = "PebbleActivityAttributes", &attrs })
 	zzIf(sendEvent == "end" && dismissDate > 0, func() { aps.DismissalDate = dismissDate })
 	ctx, cancel := context.WithTimeout(parentCtx, m.effectiveAlertSendTimeout())
-	err := m.sender.Send(ctx, SendRequest{Platform: d.Platform, Env: d.Env, BundleID: d.BundleID, PushType: PushTypeLiveActivity, Token: token, Priority: 10, Payload: APNSPayload{APS: aps, BotID: attrs.BotID, BotName: attrs.BotName, BotAvatar: attrs.BotAvatar, BotColor: attrs.BotColor, Target: attrs.Target, Kind: attrs.Kind}})
+	err := sender.Send(ctx, SendRequest{Platform: d.Platform, Env: d.Env, BundleID: d.BundleID, PushType: PushTypeLiveActivity, Token: token, Priority: 10, Payload: APNSPayload{APS: aps, BotID: attrs.BotID, BotName: attrs.BotName, BotAvatar: attrs.BotAvatar, BotColor: attrs.BotColor, Target: attrs.Target, Kind: attrs.Kind}})
 	cancel()
 	if err != nil {
 		if errors.Is(err, ErrInvalidToken) && parentCtx.Err() == nil {
@@ -1274,7 +1287,8 @@ func (m *Manager) sendSingleLiveActivity(parentCtx context.Context, d state.Push
 }
 func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttributes, event string, stateVal LiveActivityContentState) {
 	parentCtx := m.parentContext()
-	if parentCtx.Err() != nil || m.store == nil || m.sender == nil {
+	sender := m.activeSender()
+	if parentCtx.Err() != nil || m.store == nil || sender == nil {
 		return
 	}
 	devices, err := m.store.ListPushDevices()
@@ -1292,7 +1306,7 @@ func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttribu
 	}
 	jobs := make([]laJob, 0, len(devices))
 	for _, d := range devices {
-		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
+		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(sender, d.Platform) {
 			continue
 		}
 		actToken, sendEvent := strings.TrimSpace(d.ActivityTokens[activityKey]), event

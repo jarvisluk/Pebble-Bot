@@ -64,6 +64,7 @@ type clusterHostView struct {
 	AllowPeerIntranet   bool                    `json:"allowPeerIntranet"`
 	PriorityTier        string                  `json:"priorityTier,omitempty"`
 	PriorityWeight      int                     `json:"priorityWeight,omitempty"`
+	AlwaysOn            bool                    `json:"alwaysOn,omitempty"`
 	OnBattery           bool                    `json:"onBattery,omitempty"`
 	ActiveTaskCount     int                     `json:"activeTaskCount,omitempty"`
 	Harnesses           []string                `json:"harnesses,omitempty"`
@@ -897,7 +898,10 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 	var recoveredPeers []config.SyncPeerConfig
 	for i, p := range filtered {
 		pr := probeResults[i]
-		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, ArtifactRelaySupported: pr.artifactRelaySupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...), RestrictWorkspaces: pr.restrictWorkspaces, Permissions: pr.permissions, PermsKnown: pr.permsKnown, MaxPermissionMode: pr.maxPermissionMode, Capabilities: append([]string(nil), pr.capabilities...), EmbeddingModels: append([]string(nil), pr.embeddingModels...), EmbeddingWarm: pr.embeddingWarm, ASRModels: append([]string(nil), pr.asrModels...), ASRWarm: pr.asrWarm, CPUCores: pr.cpuCores, MemoryGB: pr.memoryGB, HasDiscreteGPU: pr.hasDiscreteGPU, GPUName: pr.gpuName, GPUMemoryGB: pr.gpuMemoryGB, ComputeScore: pr.computeScore}
+		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, ArtifactRelaySupported: pr.artifactRelaySupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, AlwaysOn: p.AlwaysOn, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...), RestrictWorkspaces: pr.restrictWorkspaces, Permissions: pr.permissions, PermsKnown: pr.permsKnown, MaxPermissionMode: pr.maxPermissionMode, Capabilities: append([]string(nil), pr.capabilities...), EmbeddingModels: append([]string(nil), pr.embeddingModels...), EmbeddingWarm: pr.embeddingWarm, ASRModels: append([]string(nil), pr.asrModels...), ASRWarm: pr.asrWarm, CPUCores: pr.cpuCores, MemoryGB: pr.memoryGB, HasDiscreteGPU: pr.hasDiscreteGPU, GPUName: pr.gpuName, GPUMemoryGB: pr.gpuMemoryGB, ComputeScore: pr.computeScore}
+		if obs.PriorityTier == "" && strings.TrimSpace(p.PriorityTier) != "" {
+			obs.PriorityTier = strings.TrimSpace(p.PriorityTier)
+		}
 		if pr.online {
 			obs.LastSeenAt = now
 			compat := protocol.EvaluatePeerCompat(pr.version, pr.minPeerVersion, selfVersion, protocol.MinPeerVersion)
@@ -922,6 +926,9 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			obs.AllowPeerIntranet = prev.AllowPeerIntranet
 			obs.PriorityTier = prev.PriorityTier
 			obs.PriorityWeight = prev.PriorityWeight
+			if obs.AlwaysOn == nil {
+				obs.AlwaysOn = prev.AlwaysOn
+			}
 			obs.Harnesses = append([]string(nil), prev.Harnesses...)
 			obs.InstalledBins = append([]string(nil), prev.InstalledBins...)
 			obs.Workspaces = append([]cluster.PeerWorkspace(nil), prev.Workspaces...)
@@ -942,6 +949,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			if peerName == "" {
 				peerName = p.ID
 			}
+			s.hub.ObservePrimaryHostPeer(p.ID, peerName, obs.PriorityTier, obs.AlwaysOn, obs.Online)
 			s.hub.SetPeerProjectWorkspaces(p.ID, peerName, obs.Online, obs.Workspaces)
 			cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(p.URL))
 			if tunnel.IsMeshURL(cleanURL) {
@@ -1238,9 +1246,10 @@ type clusterStatusResponse struct {
 	MobileClients        []clusterMobileView  `json:"mobileClients"`
 	Conflicts            []state.SyncConflict `json:"conflicts"`
 	LastSync             *syncer.SyncSummary  `json:"lastSync"`
-	LastMergeSummary     string               `json:"lastMergeSummary"`
-	LastMergedAt         string               `json:"lastMergedAt"`
-	Mesh                 hub.MeshStatus       `json:"mesh"`
+	LastMergeSummary       string                       `json:"lastMergeSummary"`
+	LastMergedAt           string                       `json:"lastMergedAt"`
+	OfflinePrimaryHosts    []hub.PrimaryHostOfflineAlert `json:"offlinePrimaryHosts,omitempty"`
+	Mesh                   hub.MeshStatus               `json:"mesh"`
 }
 
 func (s *HTTPServer) collectClusterStatusFastState(rt *cluster.FleetRuntime) clusterStatusFastState {
@@ -1409,6 +1418,15 @@ func (s *HTTPServer) collectClusterStatusFastState(rt *cluster.FleetRuntime) clu
 	sh.writeInt(len(f.schedSnap.OnDemandDevices))
 	for _, id := range f.schedSnap.OnDemandDevices {
 		sh.writeString(id)
+	}
+	if s.hub != nil {
+		offlineAlerts := s.hub.ActivePrimaryHostOfflineAlerts()
+		sh.writeInt(len(offlineAlerts))
+		for _, a := range offlineAlerts {
+			sh.writeString(a.HostID)
+			sh.writeString(a.OfflineSince)
+			sh.writeString(a.AlertedAt)
+		}
 	}
 	f.stateHash = uint64(sh)
 	return f
@@ -1695,6 +1713,7 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 		AllowPeerIntranet:   f.allowPeerIntranet,
 		PriorityTier:        f.selfPriorityTier,
 		PriorityWeight:      f.selfPriorityWeight,
+		AlwaysOn:            s.hub != nil && s.hub.IsLocalAlwaysOnPrimary(),
 		OnBattery:           slow.localCap.OnBattery,
 		ActiveTaskCount:     slow.localCap.ActiveTasks,
 		Harnesses:           slow.localCap.ReadyHarnesses(),
@@ -1773,6 +1792,7 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 			AllowPeerIntranet:   peerAllowIntranet,
 			PriorityTier:        obs.PriorityTier,
 			PriorityWeight:      obs.PriorityWeight,
+			AlwaysOn:            protocol.IsAlwaysOnPrimaryHost(obs.PriorityTier, obs.AlwaysOn),
 			OnBattery:           obs.OnBattery,
 			ActiveTaskCount:     obs.ActiveTaskCount,
 			Harnesses:           append([]string(nil), obs.Harnesses...),
@@ -1872,29 +1892,34 @@ func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, sl
 			}
 		}
 	}
+	var offlinePrimaryHosts []hub.PrimaryHostOfflineAlert
+	if s.hub != nil {
+		offlinePrimaryHosts = s.hub.ActivePrimaryHostOfflineAlerts()
+	}
 	return &clusterStatusResponse{
 		SelfHostID:             f.selfHostID,
 		MeshID:                 s.meshFingerprint(),
 		ActiveHostID:           f.activeHostID,
 		RecommendedModelHostID: recModelHostID,
-		RoleState:            f.roleState,
-		Version:              f.selfVersion,
-		MinPeerVersion:       protocol.MinPeerVersion,
-		MinNodeVersion:       protocol.MinNodeVersion,
-		MinClientVersion:     protocol.MinClientVersion,
-		Offline:              f.roleState == cluster.RoleOfflineLocal,
-		Hosts:                hosts,
-		Nodes:                nodesOut,
-		Peers:                meshPeers,
-		DeviceOrder:          deviceOrder,
-		OnDemandDevices:      onDemandDevices,
-		DeviceOrderUpdatedAt: schedSnap.UpdatedAt,
-		MobileClients:        mobiles,
-		Conflicts:            conflicts,
-		LastSync:             slow.lastSync,
-		LastMergeSummary:     f.lastMergeSummary,
-		LastMergedAt:         f.lastMergedAt,
-		Mesh:                 slow.mesh,
+		RoleState:              f.roleState,
+		Version:                f.selfVersion,
+		MinPeerVersion:         protocol.MinPeerVersion,
+		MinNodeVersion:         protocol.MinNodeVersion,
+		MinClientVersion:       protocol.MinClientVersion,
+		Offline:                f.roleState == cluster.RoleOfflineLocal,
+		Hosts:                  hosts,
+		Nodes:                  nodesOut,
+		Peers:                  meshPeers,
+		DeviceOrder:            deviceOrder,
+		OnDemandDevices:        onDemandDevices,
+		DeviceOrderUpdatedAt:   schedSnap.UpdatedAt,
+		MobileClients:          mobiles,
+		Conflicts:              conflicts,
+		LastSync:               slow.lastSync,
+		LastMergeSummary:       f.lastMergeSummary,
+		LastMergedAt:           f.lastMergedAt,
+		OfflinePrimaryHosts:    offlinePrimaryHosts,
+		Mesh:                   slow.mesh,
 	}
 }
 

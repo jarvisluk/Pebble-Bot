@@ -166,9 +166,21 @@ func (s *HTTPServer) handleVaultListItems(w http.ResponseWriter, r *http.Request
 	if items == nil {
 		items = []vault.ItemSummary{}
 	}
+	if len(items) > 0 {
+		visible := make([]vault.ItemSummary, 0, len(items))
+		for _, it := range items {
+			if hub.IsAPNsVaultSummary(it) {
+				continue
+			}
+			visible = append(visible, it)
+		}
+		items = visible
+	}
 	resp := map[string]any{"items": items}
 	if p.Kind != principalScoped && p.Kind != principalExternalAgent {
 		protectedIDs, refCounts := s.hub.VaultListDedupMetadata()
+		delete(protectedIDs, hub.VaultAPNsCredentialsItemID)
+		delete(refCounts, hub.VaultAPNsCredentialsItemID)
 		resp["protectedItemIds"] = protectedIDs
 		resp["boundRefCounts"] = refCounts
 	}
@@ -314,6 +326,10 @@ func (s *HTTPServer) handleVaultRevealItem(w http.ResponseWriter, r *http.Reques
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing vault item id"})
+		return
+	}
+	if strings.EqualFold(id, hub.VaultAPNsCredentialsItemID) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": vault.ErrItemNotFound.Error(), "code": "vault_item_not_found"})
 		return
 	}
 	rev, err := svc.RevealItem(id)
@@ -522,6 +538,36 @@ func (s *HTTPServer) handleVaultExport(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, res)
 }
+func (s *HTTPServer) isPeerAlwaysOnPrimaryForVault(peerID, hostHint string) bool {
+	if s == nil || s.hub == nil {
+		return false
+	}
+	for _, candidate := range []string{strings.TrimSpace(hostHint), strings.TrimSpace(peerID)} {
+		if candidate == "" {
+			continue
+		}
+		if s.hub.IsPeerAlwaysOnPrimary(candidate) {
+			return true
+		}
+		// Resolve mesh PeerID -> configured host ID.
+		for _, p := range s.configuredPeerHosts() {
+			if strings.EqualFold(strings.TrimSpace(p.ID), candidate) {
+				if s.hub.IsPeerAlwaysOnPrimary(p.ID) {
+					return true
+				}
+			}
+		}
+	}
+	if pidStr := strings.TrimSpace(peerID); pidStr != "" {
+		if pid, err := parsePeerIDForVaultSync(pidStr); err == nil {
+			if peerCfg, ok := s.findConfiguredPeerByMeshID(pid); ok && strings.TrimSpace(peerCfg.ID) != "" {
+				return s.hub.IsPeerAlwaysOnPrimary(peerCfg.ID)
+			}
+		}
+	}
+	return false
+}
+
 func (s *HTTPServer) handleSyncVaultGet(w http.ResponseWriter, r *http.Request) {
 	if !requireVaultOwnerPrincipal(w, r) {
 		return
@@ -541,11 +587,24 @@ func (s *HTTPServer) handleSyncVaultGet(w http.ResponseWriter, r *http.Request) 
 	if rawKeys := strings.TrimSpace(queryParamFast(rawQ, "hasKeys")); rawKeys != "" {
 		hasKeys = strings.Split(rawKeys, ",")
 	}
-	bundle, err := svc.BuildSyncBundle(after, recPub, queryParamFast(rawQ, "peerId"), hasKeys)
+	var wantAuthors []string
+	if rawWant := strings.TrimSpace(queryParamFast(rawQ, "wantAuthors")); rawWant != "" {
+		wantAuthors = strings.Split(rawWant, ",")
+	}
+	reqPeerID := queryParamFast(rawQ, "peerId")
+	reqHostID := queryParamFast(rawQ, "hostId")
+	bundle, err := svc.BuildSyncBundleWithOptions(vault.SyncBundleOptions{
+		AfterUpdatedAt:   after,
+		RecipientPub:     recPub,
+		RecipientPeerID:  reqPeerID,
+		RecipientHasKeys: hasKeys,
+		WantAuthorPeers:  wantAuthors,
+	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	bundle = hub.FilterVaultSyncBundleForPeer(bundle, s.isPeerAlwaysOnPrimaryForVault(reqPeerID, reqHostID))
 	writeJSON(w, http.StatusOK, bundle)
 }
 const (
@@ -723,18 +782,22 @@ func (s *HTTPServer) handleSyncVaultPost(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
+	incoming = hub.FilterVaultSyncBundleForPeer(incoming, s.hub != nil && s.hub.IsLocalAlwaysOnPrimary())
 	var (
 		importedKeys int
 		mergedItems  int
+		applyRes     vault.ApplySyncResult
 	)
 	peerNeedsGrants := !peerHasAllVaultKeys(svc.Keyring().KeyIDs(), incoming.KeyIDs)
-	if len(incoming.Records) > 0 || len(incoming.Grants) > 0 || peerNeedsGrants {
-		importedKeys, mergedItems, err = svc.ApplySyncBundle(incoming)
+	if len(incoming.Records) > 0 || len(incoming.Grants) > 0 || len(incoming.AuthorCredentials) > 0 || peerNeedsGrants {
+		applyRes, err = svc.ApplySyncBundleDetailed(incoming)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		if importedKeys > 0 || mergedItems > 0 {
+		importedKeys = applyRes.ImportedKeys
+		mergedItems = applyRes.MergedItems + applyRes.ReplayedRecords
+		if importedKeys > 0 || mergedItems > 0 || applyRes.ConflictsDetected > 0 {
 			s.onVaultSyncApplied()
 		}
 	}
@@ -742,11 +805,18 @@ func (s *HTTPServer) handleSyncVaultPost(w http.ResponseWriter, r *http.Request)
 	if peerNeedsGrants {
 		recPub = &incoming.KEMPublic.KEMPublic
 	}
-	reply, err := svc.BuildSyncBundle(strings.TrimSpace(incoming.After), recPub, incoming.PeerID, incoming.KeyIDs)
+	reply, err := svc.BuildSyncBundleWithOptions(vault.SyncBundleOptions{
+		AfterUpdatedAt:   strings.TrimSpace(incoming.After),
+		RecipientPub:     recPub,
+		RecipientPeerID:  incoming.PeerID,
+		RecipientHasKeys: incoming.KeyIDs,
+		WantAuthorPeers:  incoming.WantAuthorPeers,
+	})
 	if err != nil {
 		writeJSON(w, http.StatusOK, syncVaultPostReply{OK: true, ImportedKeys: importedKeys, MergedItems: mergedItems})
 		return
 	}
+	reply = hub.FilterVaultSyncBundleForPeer(reply, s.isPeerAlwaysOnPrimaryForVault(incoming.PeerID, incoming.HostID))
 	writeJSON(w, http.StatusOK, syncVaultPostReply{OK: true, ImportedKeys: importedKeys, MergedItems: mergedItems, Bundle: &reply})
 }
 func vaultPeerCursorTag(base, peerID, hostID string) string {
@@ -798,10 +868,17 @@ func (s *HTTPServer) maybeGrantMissingVaultKeys(ctx context.Context, cli *http.C
 	if !needGrant {
 		return
 	}
-	grantBundle, gErr := svc.BuildSyncBundle(afterCursor, &remoteBundle.KEMPublic.KEMPublic, remoteBundle.PeerID, remoteBundle.KeyIDs)
+	grantBundle, gErr := svc.BuildSyncBundleWithOptions(vault.SyncBundleOptions{
+		AfterUpdatedAt:   afterCursor,
+		RecipientPub:     &remoteBundle.KEMPublic.KEMPublic,
+		RecipientPeerID:  remoteBundle.PeerID,
+		RecipientHasKeys: remoteBundle.KeyIDs,
+		WantAuthorPeers:  remoteBundle.WantAuthorPeers,
+	})
 	if gErr != nil || len(grantBundle.Grants) == 0 {
 		return
 	}
+	grantBundle = hub.FilterVaultSyncBundleForPeer(grantBundle, s.isPeerAlwaysOnPrimaryForVault(remoteBundle.PeerID, remoteBundle.HostID))
 	rawGrant, gmErr := json.Marshal(grantBundle)
 	if gmErr != nil {
 		return
@@ -844,11 +921,15 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 	if mn := s.hub.MeshNode(); mn != nil {
 		localPeerID = mn.PeerID().String()
 	}
+	peerIsAlwaysOn := s.isPeerAlwaysOnPrimaryForVault("", hint)
+	localIsAlwaysOn := s.hub.IsLocalAlwaysOnPrimary()
+	missingAuthors, _ := svc.MissingAuthorPeers()
 	if direction == "both" || direction == "" {
-		if pushBundle, bErr := svc.BuildSyncBundle(pushAfter, nil, "", nil); bErr == nil {
+		if pushBundle, bErr := svc.BuildSyncBundleWithOptions(vault.SyncBundleOptions{AfterUpdatedAt: pushAfter}); bErr == nil {
+			pushBundle = hub.FilterVaultSyncBundleForPeer(pushBundle, peerIsAlwaysOn)
 			// Lightweight cursor-based GET fast path when nothing changed locally
 			// and we have already completed initial pull pairing with this peer.
-			if len(pushBundle.Records) == 0 && len(pushBundle.Grants) == 0 && pullAfter != "" {
+			if len(pushBundle.Records) == 0 && len(pushBundle.Grants) == 0 && len(missingAuthors) == 0 && pullAfter != "" {
 				v := url.Values{}
 				v.Set("after", pullAfter)
 				if localKeys != "" {
@@ -856,6 +937,9 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 				}
 				if localPeerID != "" {
 					v.Set("peerId", localPeerID)
+				}
+				if selfID := strings.TrimSpace(s.selfHostID()); selfID != "" {
+					v.Set("hostId", selfID)
 				}
 				if gReq, grErr := http.NewRequestWithContext(vctx, http.MethodGet, base+"/api/sync/vault?"+v.Encode(), nil); grErr == nil {
 					if tok != "" {
@@ -868,9 +952,10 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 							// If peer advertises a vault key we do not yet possess,
 							// fall through to POST with our KEMPublic so the peer can grant it.
 							if peerHasAllVaultKeys(remoteBundle.KeyIDs, localKeyIDs) {
-								if len(remoteBundle.Records) > 0 || len(remoteBundle.Grants) > 0 {
-									if kCount, mCount, aErr := svc.ApplySyncBundle(remoteBundle); aErr == nil {
-										if kCount > 0 || mCount > 0 {
+								remoteBundle = hub.FilterVaultSyncBundleForPeer(remoteBundle, localIsAlwaysOn)
+								if len(remoteBundle.Records) > 0 || len(remoteBundle.Grants) > 0 || len(remoteBundle.AuthorCredentials) > 0 {
+									if res, aErr := svc.ApplySyncBundleDetailed(remoteBundle); aErr == nil {
+										if res.ImportedKeys > 0 || res.MergedItems > 0 || res.ReplayedRecords > 0 || res.ConflictsDetected > 0 {
 											s.onVaultSyncApplied()
 										}
 										if store != nil {
@@ -888,6 +973,7 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 				}
 			}
 			pushBundle.After = pullAfter
+			pushBundle.WantAuthorPeers = missingAuthors
 			if rawPush, mErr := json.Marshal(pushBundle); mErr == nil {
 				if pReq, prErr := newVaultPostRequest(vctx, base+"/api/sync/vault", tok, rawPush); prErr == nil {
 					if pResp, pdErr := cli.Do(pReq); pdErr == nil {
@@ -902,11 +988,11 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 								metaUpdates[pushCursorKey] = nextPush
 							}
 							if postReply.Bundle != nil {
-								remoteBundle := *postReply.Bundle
+								remoteBundle := hub.FilterVaultSyncBundleForPeer(*postReply.Bundle, localIsAlwaysOn)
 								applyOK := true
-								if len(remoteBundle.Records) > 0 || len(remoteBundle.Grants) > 0 {
-									if kCount, mCount, aErr := svc.ApplySyncBundle(remoteBundle); aErr == nil {
-										if kCount > 0 || mCount > 0 {
+								if len(remoteBundle.Records) > 0 || len(remoteBundle.Grants) > 0 || len(remoteBundle.AuthorCredentials) > 0 {
+									if res, aErr := svc.ApplySyncBundleDetailed(remoteBundle); aErr == nil {
+										if res.ImportedKeys > 0 || res.MergedItems > 0 || res.ReplayedRecords > 0 || res.ConflictsDetected > 0 {
 											s.onVaultSyncApplied()
 										}
 										if nextPull := maxVaultRecordUpdatedAt(remoteBundle.Records, pullAfter); nextPull > pullAfter {
@@ -942,6 +1028,12 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 		if localPeerID != "" {
 			v.Set("peerId", localPeerID)
 		}
+		if selfID := strings.TrimSpace(s.selfHostID()); selfID != "" {
+			v.Set("hostId", selfID)
+		}
+		if len(missingAuthors) > 0 {
+			v.Set("wantAuthors", strings.Join(missingAuthors, ","))
+		}
 		if pullAfter != "" {
 			v.Set("after", pullAfter)
 		}
@@ -953,11 +1045,12 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 				var remoteBundle vault.SyncBundle
 				decErr := decodeVaultJSONResponse(resp, &remoteBundle)
 				if resp.StatusCode == http.StatusOK && decErr == nil {
-					if len(remoteBundle.Records) == 0 && len(remoteBundle.Grants) == 0 {
+					remoteBundle = hub.FilterVaultSyncBundleForPeer(remoteBundle, localIsAlwaysOn)
+					if len(remoteBundle.Records) == 0 && len(remoteBundle.Grants) == 0 && len(remoteBundle.AuthorCredentials) == 0 {
 						return true
 					}
-					if kCount, mCount, aErr := svc.ApplySyncBundle(remoteBundle); aErr == nil {
-						if okAny = true; kCount > 0 || mCount > 0 {
+					if res, aErr := svc.ApplySyncBundleDetailed(remoteBundle); aErr == nil {
+						if okAny = true; res.ImportedKeys > 0 || res.MergedItems > 0 || res.ReplayedRecords > 0 || res.ConflictsDetected > 0 {
 							s.onVaultSyncApplied()
 						}
 						if store != nil {
@@ -972,11 +1065,13 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 		}
 	}
 	if direction == "push" {
-		if pushBundle, bErr := svc.BuildSyncBundle(pushAfter, nil, "", nil); bErr == nil {
-			if len(pushBundle.Records) == 0 && len(pushBundle.Grants) == 0 && pushAfter != "" {
+		if pushBundle, bErr := svc.BuildSyncBundleWithOptions(vault.SyncBundleOptions{AfterUpdatedAt: pushAfter}); bErr == nil {
+			pushBundle = hub.FilterVaultSyncBundleForPeer(pushBundle, peerIsAlwaysOn)
+			if len(pushBundle.Records) == 0 && len(pushBundle.Grants) == 0 && len(missingAuthors) == 0 && pushAfter != "" {
 				return true
 			}
 			pushBundle.After = pullAfter
+			pushBundle.WantAuthorPeers = missingAuthors
 			if rawPush, mErr := json.Marshal(pushBundle); mErr == nil {
 				if pReq, prErr := newVaultPostRequest(vctx, base+"/api/sync/vault", tok, rawPush); prErr == nil {
 					if pResp, pdErr := cli.Do(pReq); pdErr == nil {
@@ -992,9 +1087,9 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 								metaUpdates[pushCursorKey] = nextPush
 							}
 							if postReply.Bundle != nil {
-								remoteBundle := *postReply.Bundle
-								if len(remoteBundle.Records) > 0 || len(remoteBundle.Grants) > 0 {
-									if kCount, mCount, aErr := svc.ApplySyncBundle(remoteBundle); aErr == nil && (kCount > 0 || mCount > 0) {
+								remoteBundle := hub.FilterVaultSyncBundleForPeer(*postReply.Bundle, localIsAlwaysOn)
+								if len(remoteBundle.Records) > 0 || len(remoteBundle.Grants) > 0 || len(remoteBundle.AuthorCredentials) > 0 {
+									if res, aErr := svc.ApplySyncBundleDetailed(remoteBundle); aErr == nil && (res.ImportedKeys > 0 || res.MergedItems > 0 || res.ReplayedRecords > 0 || res.ConflictsDetected > 0) {
 										s.onVaultSyncApplied()
 									}
 									if nextPull := maxVaultRecordUpdatedAt(remoteBundle.Records, pullAfter); nextPull > pullAfter {
@@ -1018,6 +1113,7 @@ func (s *HTTPServer) onVaultSyncApplied() {
 	if s == nil || s.hub == nil {
 		return
 	}
+	s.hub.ReloadAPNsSenderFromVault()
 	s.hub.BroadcastVaultUpdated()
 	s.hub.RefreshMemoryEngineAfterVaultSync()
 }

@@ -14,6 +14,10 @@ const (
 	ConflictDuplicate             = kitvault.ConflictDuplicate
 	ConflictMerge                 = kitvault.ConflictMerge
 	ConflictOverwrite             = kitvault.ConflictOverwrite
+	ConflictResolutionKeepLocal   = kitvault.ConflictResolutionKeepLocal
+	ConflictResolutionKeepRemote  = kitvault.ConflictResolutionKeepRemote
+	ConflictResolutionMergeFields = kitvault.ConflictResolutionMergeFields
+	ConflictResolutionSaveAsCopy  = kitvault.ConflictResolutionSaveAsCopy
 	ConflictSkip                  = kitvault.ConflictSkip
 	DedupSeverityConflict         = kitvault.DedupSeverityConflict
 	DedupSeveritySafe             = kitvault.DedupSeveritySafe
@@ -49,6 +53,7 @@ const (
 	KindPaymentCard               = kitvault.KindPaymentCard
 	KindPersonalInfo              = kitvault.KindPersonalInfo
 	KindSSHKey                    = kitvault.KindSSHKey
+	KindSyncConflict              = kitvault.KindSyncConflict
 	KindSystemKey                 = kitvault.KindSystemKey
 	KindWebsiteLogin              = kitvault.KindWebsiteLogin
 	MatchStatusConflict           = kitvault.MatchStatusConflict
@@ -73,11 +78,13 @@ const (
 )
 
 type (
+	ApplySyncResult            = kitvault.ApplySyncResult
 	ArchiveEntry               = kitvault.ArchiveEntry
 	ArchiveFile                = kitvault.ArchiveFile
 	ArchivePayload             = kitvault.ArchivePayload
 	ArgonParams                = kitvault.ArgonParams
 	AuditEntry                 = kitvault.AuditEntry
+	AuthorCredential           = kitvault.AuthorCredential
 	BatchMergeSafeRequest      = kitvault.BatchMergeSafeRequest
 	BatchMergeSafeResult       = kitvault.BatchMergeSafeResult
 	BrowserAvailability        = kitvault.BrowserAvailability
@@ -92,6 +99,7 @@ type (
 	CXFItem                    = kitvault.CXFItem
 	CXFScope                   = kitvault.CXFScope
 	CXFVersion                 = kitvault.CXFVersion
+	ConflictVersionView        = kitvault.ConflictVersionView
 	DedupGroup                 = kitvault.DedupGroup
 	DedupIgnorePayload         = kitvault.DedupIgnorePayload
 	DedupOptions               = kitvault.DedupOptions
@@ -123,8 +131,12 @@ type (
 	PasskeyAssertion           = kitvault.PasskeyAssertion
 	PasskeyMaterial            = kitvault.PasskeyMaterial
 	PasskeySummary             = kitvault.PasskeySummary
+	PendingAuthorRecord        = kitvault.PendingAuthorRecord
 	PreWriteCandidate          = kitvault.PreWriteCandidate
 	PreWriteCheckResult        = kitvault.PreWriteCheckResult
+	RecordVersion              = kitvault.RecordVersion
+	ResolveConflictRequest     = kitvault.ResolveConflictRequest
+	ResolveConflictResult      = kitvault.ResolveConflictResult
 	RevealedItem               = kitvault.RevealedItem
 	SSHAgentServer             = kitvault.SSHAgentServer
 	SSHConfigEntry             = kitvault.SSHConfigEntry
@@ -140,6 +152,10 @@ type (
 	StorageBackend             = kitvault.StorageBackend
 	StoredRecord               = kitvault.StoredRecord
 	SyncBundle                 = kitvault.SyncBundle
+	SyncBundleOptions          = kitvault.SyncBundleOptions
+	SyncConflict               = kitvault.SyncConflict
+	SyncConflictPayload        = kitvault.SyncConflictPayload
+	SyncConflictVersion        = kitvault.SyncConflictVersion
 	TOTPConfig                 = kitvault.TOTPConfig
 	UpsertInput                = kitvault.UpsertInput
 	VaultKeyGrant              = kitvault.VaultKeyGrant
@@ -158,6 +174,7 @@ var (
 	ErrBrowserUnsupportedOS       = kitvault.ErrBrowserUnsupportedOS
 	ErrClockSkewTooLarge          = kitvault.ErrClockSkewTooLarge
 	ErrClusterKeyNeeded           = kitvault.ErrClusterKeyNeeded
+	ErrConflictNotFound           = kitvault.ErrConflictNotFound
 	ErrCrossKindMerge             = kitvault.ErrCrossKindMerge
 	ErrDecryptFailed              = kitvault.ErrDecryptFailed
 	ErrExternalDisabled           = kitvault.ErrExternalDisabled
@@ -184,7 +201,10 @@ var (
 	ComputeDedupGroupID             = kitvault.ComputeDedupGroupID
 	ComputeMatchKeyDigest           = kitvault.ComputeMatchKeyDigest
 	ComputeOTP                      = kitvault.ComputeOTP
+	ComputeRecordRevision           = kitvault.ComputeRecordRevision
+	ComputeSyncConflictID           = kitvault.ComputeSyncConflictID
 	ConvertBrowserRowsToEntries     = kitvault.ConvertBrowserRowsToEntries
+	CreateVouchedAuthorCredential   = kitvault.CreateVouchedAuthorCredential
 	DecapsulateHybrid               = kitvault.DecapsulateHybrid
 	DecryptChromiumAES128CBC        = kitvault.DecryptChromiumAES128CBC
 	DecryptChromiumAES256GCM        = kitvault.DecryptChromiumAES256GCM
@@ -201,6 +221,7 @@ var (
 	EncapsulateHybrid               = kitvault.EncapsulateHybrid
 	ExportCXF                       = kitvault.ExportCXF
 	ExportLoginCSV                  = kitvault.ExportLoginCSV
+	ExportSelfAuthorCredential      = kitvault.ExportSelfAuthorCredential
 	ExtractHost                     = kitvault.ExtractHost
 	FormatDotEnv                    = kitvault.FormatDotEnv
 	FormatEnvExport                 = kitvault.FormatEnvExport
@@ -213,6 +234,7 @@ var (
 	GenerateTOTP                    = kitvault.GenerateTOTP
 	HostsMatch                      = kitvault.HostsMatch
 	IsInternalKind                  = kitvault.IsInternalKind
+	JoinVersionVectors              = kitvault.JoinVersionVectors
 	LoadOrCreateKeyring             = kitvault.LoadOrCreateKeyring
 	NaturalDedupKey                 = kitvault.NaturalDedupKey
 	NewItemID                       = kitvault.NewItemID
@@ -230,6 +252,7 @@ var (
 	NormalizeUsername               = kitvault.NormalizeUsername
 	OpenArchive                     = kitvault.OpenArchive
 	OriginMatchesRPID               = kitvault.OriginMatchesRPID
+	ParseAuthorCredentialPQKey      = kitvault.ParseAuthorCredentialPQKey
 	ParseCXF                        = kitvault.ParseCXF
 	ParseDotEnv                     = kitvault.ParseDotEnv
 	ParseLoginCSV                   = kitvault.ParseLoginCSV
@@ -256,6 +279,7 @@ var (
 	ValidateSSHPort                 = kitvault.ValidateSSHPort
 	ValidateSSHPublicKeyLine        = kitvault.ValidateSSHPublicKeyLine
 	ValidateSSHUser                 = kitvault.ValidateSSHUser
+	VerifyAuthorCredential          = kitvault.VerifyAuthorCredential
 	VerifyPasskeyAssertion          = kitvault.VerifyPasskeyAssertion
 	VerifyPasskeyAssertionWithHash  = kitvault.VerifyPasskeyAssertionWithHash
 	VerifyRecordHybrid              = kitvault.VerifyRecordHybrid
