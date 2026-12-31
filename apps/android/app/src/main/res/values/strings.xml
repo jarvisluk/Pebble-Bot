@@ -50,4 +50,12 @@
     <string name="desk_stats_hud">Stats HUD</string>
     <string name="desk_info_rtt">Latency</string>
     <string name="desk_accessory_bar">Function Key Bar</string>
+    <string name="card_task_status_resumed">Resumed</string>
+    <string name="card_task_status_completed">Completed</string>
+    <string name="card_task_status_failed">Failed</string>
+    <string name="card_task_status_auto_aborted">Auto-aborted</string>
+    <string name="card_task_status_keep_waiting">Kept waiting</string>
+    <string name="card_task_status_stopped">Stopped</string>
+    <string name="card_task_status_redispatched">Re-dispatched</string>
+    <string name="card_task_status_cancelled">Cancelled</string>
 </resources>

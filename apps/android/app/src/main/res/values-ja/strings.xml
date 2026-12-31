@@ -50,4 +50,12 @@
     <string name="desk_stats_hud">統計 HUD</string>
     <string name="desk_info_rtt">遅延</string>
     <string name="desk_accessory_bar">ファンクションキーバー</string>
+    <string name="card_task_status_resumed">再開済み</string>
+    <string name="card_task_status_completed">完了</string>
+    <string name="card_task_status_failed">失敗</string>
+    <string name="card_task_status_auto_aborted">自動中止済み</string>
+    <string name="card_task_status_keep_waiting">待機を継続</string>
+    <string name="card_task_status_stopped">中止済み</string>
+    <string name="card_task_status_redispatched">再実行済み</string>
+    <string name="card_task_status_cancelled">キャンセル済み</string>
 </resources>

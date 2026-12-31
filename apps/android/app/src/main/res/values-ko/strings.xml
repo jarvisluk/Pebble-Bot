@@ -50,4 +50,12 @@
     <string name="desk_stats_hud">통계 HUD</string>
     <string name="desk_info_rtt">지연 시간</string>
     <string name="desk_accessory_bar">기능 키 바</string>
+    <string name="card_task_status_resumed">재개됨</string>
+    <string name="card_task_status_completed">완료됨</string>
+    <string name="card_task_status_failed">실패함</string>
+    <string name="card_task_status_auto_aborted">자동 중지됨</string>
+    <string name="card_task_status_keep_waiting">계속 대기함</string>
+    <string name="card_task_status_stopped">중지됨</string>
+    <string name="card_task_status_redispatched">재실행됨</string>
+    <string name="card_task_status_cancelled">취소됨</string>
 </resources>

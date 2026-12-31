@@ -50,4 +50,12 @@
     <string name="desk_stats_hud">Status-HUD</string>
     <string name="desk_info_rtt">Latenz</string>
     <string name="desk_accessory_bar">Funktionstastenleiste</string>
+    <string name="card_task_status_resumed">Fortgesetzt</string>
+    <string name="card_task_status_completed">Abgeschlossen</string>
+    <string name="card_task_status_failed">Fehlgeschlagen</string>
+    <string name="card_task_status_auto_aborted">Automatisch gestoppt</string>
+    <string name="card_task_status_keep_waiting">Weiter gewartet</string>
+    <string name="card_task_status_stopped">Gestoppt</string>
+    <string name="card_task_status_redispatched">Neu gestartet</string>
+    <string name="card_task_status_cancelled">Abgebrochen</string>
 </resources>

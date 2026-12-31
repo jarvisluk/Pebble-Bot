@@ -50,4 +50,12 @@
     <string name="desk_stats_hud">Статистика HUD</string>
     <string name="desk_info_rtt">Задержка</string>
     <string name="desk_accessory_bar">Панель функц. клавиш</string>
+    <string name="card_task_status_resumed">Возобновлено</string>
+    <string name="card_task_status_completed">Завершено</string>
+    <string name="card_task_status_failed">Ошибка</string>
+    <string name="card_task_status_auto_aborted">Автоостановка</string>
+    <string name="card_task_status_keep_waiting">Ожидание продлено</string>
+    <string name="card_task_status_stopped">Остановлено</string>
+    <string name="card_task_status_redispatched">Перезапущено</string>
+    <string name="card_task_status_cancelled">Отменено</string>
 </resources>

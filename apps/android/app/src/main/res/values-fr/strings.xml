@@ -50,4 +50,12 @@
     <string name="desk_stats_hud">Stats HUD</string>
     <string name="desk_info_rtt">Latence</string>
     <string name="desk_accessory_bar">Barre de touches Fn</string>
+    <string name="card_task_status_resumed">Repris</string>
+    <string name="card_task_status_completed">Terminé</string>
+    <string name="card_task_status_failed">Échec</string>
+    <string name="card_task_status_auto_aborted">Arrêté automatiquement</string>
+    <string name="card_task_status_keep_waiting">Attente prolongée</string>
+    <string name="card_task_status_stopped">Arrêté</string>
+    <string name="card_task_status_redispatched">Relancé</string>
+    <string name="card_task_status_cancelled">Annulé</string>
 </resources>

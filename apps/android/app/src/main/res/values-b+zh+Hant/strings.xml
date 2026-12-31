@@ -50,4 +50,12 @@
     <string name="desk_stats_hud">效能浮窗</string>
     <string name="desk_info_rtt">延遲</string>
     <string name="desk_accessory_bar">功能鍵列</string>
+    <string name="card_task_status_resumed">已恢復</string>
+    <string name="card_task_status_completed">已完成</string>
+    <string name="card_task_status_failed">已失敗</string>
+    <string name="card_task_status_auto_aborted">已自動中止</string>
+    <string name="card_task_status_keep_waiting">已繼續等</string>
+    <string name="card_task_status_stopped">已中止</string>
+    <string name="card_task_status_redispatched">已重派</string>
+    <string name="card_task_status_cancelled">已取消</string>
 </resources>

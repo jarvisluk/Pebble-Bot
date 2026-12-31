@@ -50,4 +50,12 @@
     <string name="desk_stats_hud">Panel de métricas</string>
     <string name="desk_info_rtt">Latencia</string>
     <string name="desk_accessory_bar">Barra de teclas Fn</string>
+    <string name="card_task_status_resumed">Reanudado</string>
+    <string name="card_task_status_completed">Completado</string>
+    <string name="card_task_status_failed">Fallido</string>
+    <string name="card_task_status_auto_aborted">Detenido automáticamente</string>
+    <string name="card_task_status_keep_waiting">Siguiendo en espera</string>
+    <string name="card_task_status_stopped">Detenido</string>
+    <string name="card_task_status_redispatched">Relanzado</string>
+    <string name="card_task_status_cancelled">Cancelado</string>
 </resources>
