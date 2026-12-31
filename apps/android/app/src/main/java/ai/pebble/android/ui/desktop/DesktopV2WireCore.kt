@@ -71,6 +71,8 @@ object DesktopV2WireCore {
     const val ERR_CONTROL_HELD = "control_held"
     const val ERR_AUDIO_UNAVAILABLE = "audio_unavailable"
     const val ERR_FFMPEG_MISSING = "ffmpeg_missing"
+    const val ERR_DISPLAY_ASLEEP = "display_asleep"
+    const val ERR_SCREEN_LOCKED = "screen_locked"
     const val ERR_PERMISSION_DENIED = "permission_denied"
     const val ERR_UNAUTHORIZED = "unauthorized"
     const val ERR_FORBIDDEN = "forbidden"
@@ -99,6 +101,8 @@ object DesktopV2WireCore {
         ERR_CONTROL_HELD to "deskControlHeld",
         ERR_AUDIO_UNAVAILABLE to "deskAudioUnavailable",
         ERR_FFMPEG_MISSING to "deskFFmpegMissing",
+        ERR_DISPLAY_ASLEEP to "deskDisplayAsleep",
+        ERR_SCREEN_LOCKED to "deskScreenLocked",
     )
 
     private val TERMINAL_SESSION_CODES: Set<String> = setOf(
@@ -340,6 +344,8 @@ object DesktopV2WireCore {
         ERR_PEER_VIEW_DISABLED -> "desktop_err_peer_view_disabled"
         ERR_SELF_CONTROL_BLOCKED -> "desktop_err_self_control_blocked"
         ERR_FFMPEG_MISSING -> "desktop_err_ffmpeg_missing"
+        ERR_DISPLAY_ASLEEP -> "desktop_err_display_asleep"
+        ERR_SCREEN_LOCKED -> "desktop_err_screen_locked"
         ERR_FATAL_ERROR -> "desktop_err_fatal"
         ERR_POLICY_VIOLATION -> "desktop_err_policy_violation"
         else -> "desktop_err_generic"
@@ -362,6 +368,8 @@ object DesktopV2WireCore {
             ERR_PEER_VIEW_DISABLED -> "Remote desktop viewing is disabled on this host."
             ERR_SELF_CONTROL_BLOCKED -> "Cannot connect a host to itself."
             ERR_FFMPEG_MISSING -> "FFmpeg is required on this host to enable video streaming."
+            ERR_DISPLAY_ASLEEP -> "Host display is asleep."
+            ERR_SCREEN_LOCKED -> "Host screen is locked."
             ERR_FATAL_ERROR -> "Remote desktop stream failed with a fatal error."
             ERR_POLICY_VIOLATION -> "Connection rejected by remote host (policy violation)."
             else -> trimmedMsg.ifEmpty { cleanCode.ifEmpty { "Desktop stream error" } }

@@ -1013,6 +1013,8 @@ public enum DesktopV2ErrorClassifier {
         case "peer_view_disabled": return "desktop_err_peer_view_disabled"
         case "self_control_blocked": return "desktop_err_self_control_blocked"
         case "ffmpeg_missing": return "desktop_err_ffmpeg_missing"
+        case "display_asleep": return "desktop_err_display_asleep"
+        case "screen_locked": return "desktop_err_screen_locked"
         case "fatal_error": return "desktop_err_fatal"
         case "policy_violation": return "desktop_err_policy_violation"
         default: return "desktop_err_generic"
@@ -1046,6 +1048,10 @@ public enum DesktopV2ErrorClassifier {
             return "Cannot connect a host to itself."
         case "ffmpeg_missing":
             return "FFmpeg is required on this host to enable video streaming."
+        case "display_asleep":
+            return "Host display is asleep."
+        case "screen_locked":
+            return "Host screen is locked."
         case "fatal_error":
             return "Remote desktop stream failed with a fatal error."
         case "policy_violation":
