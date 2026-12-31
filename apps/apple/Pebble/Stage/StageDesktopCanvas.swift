@@ -631,7 +631,7 @@ struct StageDesktopCanvas: View {
                 controlClient.setSoftPaused(paused)
                 coordinator.setBackgroundPaused(paused)
             }
-        let v2Supported = hub.supports("desktop.v2"); let v2HevcSupported = hub.supports("desktop.v2_hevc"); let v2RemoteVideoSupported = hub.supports("desktop.v2_remote_video"); let hostId = hub.serverInfo?.hostId ?? ""; let ctrlTaskKey = "ctrl-\(target)-\(reconnectSeq)-\(isActive)-\(desktopKeepalive)-\(v2Supported)-\(hub.baseURL)-\(hub.authToken)"; let videoTaskKey = "video-\(target)-\(reconnectSeq)-\(isActive)-\(desktopKeepalive)-\(v2Supported)-\(v2HevcSupported)-\(v2RemoteVideoSupported)-\(hostId)-\(hub.baseURL)"; let stateTaskKey = "state-\(target)-\(streaming)-\(isActive)-\(desktopKeepalive)-\(v2Supported)"; let audioTaskKey = "audio-\(target)-\(isActive)-\(desktopKeepalive)-\(audioEnabled)-\(hub.baseURL)-\(hub.authToken)"
+        let v2Supported = hub.supports("desktop.v2"); let v2HevcSupported = hub.supports("desktop.v2_hevc"); let v2RemoteVideoSupported = hub.supports("desktop.v2_remote_video"); let hostId = hub.serverInfo?.hostId ?? ""; let ctrlTaskKey = "ctrl-\(target)-\(reconnectSeq)-\(isActive)-\(desktopKeepalive)-\(v2Supported)-\(hub.baseURL)-\(hub.authToken)"; let videoTaskKey = "video-\(target)-\(reconnectSeq)-\(isActive)-\(desktopKeepalive)-\(v2Supported)-\(v2HevcSupported)-\(v2RemoteVideoSupported)-\(hostId)-\(hub.baseURL)"; let stateTaskKey = "state-\(target)-\(streaming)-\(isActive)-\(desktopKeepalive)-\(v2Supported)"; let audioTaskKey = "audio-\(target)-\(isActive)-\(desktopKeepalive)-\(desktopBackgroundPaused)-\(audioEnabled)-\(hub.baseURL)-\(hub.authToken)"
         let canvasWithTasks = canvasWithControl
             .task(id: ctrlTaskKey) {
                 guard isActive, desktopKeepalive, hub.supports("desktop.v2"), let req = hub.makeDesktopV2ControlWSRequest(target: target) else { controlClient.disconnect(); return }
@@ -642,7 +642,7 @@ struct StageDesktopCanvas: View {
                 }
             }
             .task(id: audioTaskKey) {
-                guard isActive, desktopKeepalive, audioEnabled, let req = hub.makeDesktopV2AudioWSRequest(target: target) else {
+                guard isActive, desktopKeepalive, !desktopBackgroundPaused, audioEnabled, let req = hub.makeDesktopV2AudioWSRequest(target: target) else {
                     await Task.yield()
                     guard !Task.isCancelled else { return }
                     audioClient.stop()
@@ -928,9 +928,10 @@ struct StageDesktopCanvas: View {
                 }
             }.padding(24).background(p.stagePill.opacity(0.92), in: RoundedRectangle(cornerRadius: 16, style: .continuous)).padding(20)
         case .error:
-            let errMessage = localizedErrorText(); let canSwitchCompat = !DesktopV2ErrorMapper.isTerminalTargetError(coordinator.fsm.lastErrorCode) && coordinator.fsm.currentTier != .degradedPolling; let isAsleep = coordinator.lastTargetState == "frozen" || coordinator.lastTargetState == "stopped"
+            let errMessage = localizedErrorText(); let errCode = coordinator.fsm.lastErrorCode; let isLocked = errCode == "screen_locked"; let isDisplayAsleep = errCode == "display_asleep"; let canSwitchCompat = !DesktopV2ErrorMapper.isTerminalTargetError(errCode) && coordinator.fsm.currentTier != .degradedPolling; let isAsleep = coordinator.lastTargetState == "frozen" || coordinator.lastTargetState == "stopped"
+            let errIcon = isLocked ? "lock.fill" : (isDisplayAsleep || isAsleep ? "moon.zzz.fill" : "exclamationmark.triangle")
             VStack(spacing: 12) {
-                HubEmptyIcon("exclamationmark.triangle").foregroundStyle(p.stageMute)
+                HubEmptyIcon(errIcon).foregroundStyle(p.stageMute)
                 Text(errMessage).font(AppFont.font(.body)).foregroundStyle(p.stageText).multilineTextAlignment(.center).frame(maxWidth: 420)
                 FlowLayout(spacing: 8) {
                     Button(hub.t("retry")) {

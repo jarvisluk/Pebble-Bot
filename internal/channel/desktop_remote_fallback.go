@@ -624,16 +624,17 @@ func (s *HTTPServer) probeRemoteDesktopPeer(ctx context.Context, requireScreen, 
 }
 
 func (s *HTTPServer) tryFallbackRemoteDesktopFrameRaw(ctx context.Context, r *http.Request, maxDim, quality int) ([]byte, bool) {
-	return s.tryFallbackRemoteDesktopFrameRawWithHop(ctx, hasDesktopHopHeader(r), maxDim, quality)
+	raw, ok, _ := s.tryFallbackRemoteDesktopFrameRawWithHop(ctx, hasDesktopHopHeader(r), maxDim, quality)
+	return raw, ok
 }
 
-func (s *HTTPServer) tryFallbackRemoteDesktopFrameRawWithHop(ctx context.Context, hasHop bool, maxDim, quality int) ([]byte, bool) {
+func (s *HTTPServer) tryFallbackRemoteDesktopFrameRawWithHop(ctx context.Context, hasHop bool, maxDim, quality int) ([]byte, bool, error) {
 	if hasHop {
-		return nil, false
+		return nil, false, nil
 	}
 	baseURL, ok := s.probeRemoteDesktopPeer(ctx, true, false)
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
 	var qBuf [96]byte
 	qb := append(qBuf[:0], "target=local"...)
@@ -662,18 +663,43 @@ func (s *HTTPServer) tryFallbackRemoteDesktopFrameRawWithHop(ctx context.Context
 		if ctx.Err() == nil {
 			markRemoteDesktopPeerDown(baseURL)
 		}
-		return nil, false
+		return nil, false, nil
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		return nil, false
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		var errPayload struct {
+			Error string `json:"error"`
+			Code  string `json:"code"`
+		}
+		if json.Unmarshal(errBody, &errPayload) == nil {
+			code := strings.ToLower(strings.TrimSpace(errPayload.Code))
+			msg := strings.TrimSpace(errPayload.Error)
+			switch code {
+			case ErrCodeScreenLocked:
+				if msg != "" {
+					return nil, false, fmt.Errorf("%w: %s", desktop.ErrScreenLocked, msg)
+				}
+				return nil, false, desktop.ErrScreenLocked
+			case ErrCodeDisplayAsleep:
+				if msg != "" {
+					return nil, false, fmt.Errorf("%w: %s", desktop.ErrDisplayAsleep, msg)
+				}
+				return nil, false, desktop.ErrDisplayAsleep
+			case ErrCodeScreenRecordingDenied:
+				if msg != "" {
+					return nil, false, fmt.Errorf("%w: %s", desktop.ErrScreenRecordingDenied, msg)
+				}
+				return nil, false, desktop.ErrScreenRecordingDenied
+			}
+		}
+		return nil, false, nil
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil || len(raw) == 0 {
-		return nil, false
+		return nil, false, nil
 	}
-	return raw, true
+	return raw, true, nil
 }
 
 func (s *HTTPServer) tryFallbackRemoteDesktopFrame(ctx context.Context, r *http.Request, maxDim, quality int) (desktop.FrameResult, bool) {

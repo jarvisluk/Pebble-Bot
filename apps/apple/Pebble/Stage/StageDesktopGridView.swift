@@ -1,6 +1,6 @@
 import SwiftUI
 struct StageDesktopGridView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; var isActive: Bool; var inWideStage: Bool; var onOpenScreen: (String, String, String?) -> Void; @State private var screens: [GridScreenItem] = []; @State private var splitMode = false; @AppStorage("pebble.grid.hideSelf") private var hideSelfScreens = true; @State private var waking: Set<String> = []; @State private var client = DesktopGridClient(); @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 6; @State private var selectionFeedback = 0
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubAppActive) private var appActive; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; var isActive: Bool; var inWideStage: Bool; var onOpenScreen: (String, String, String?) -> Void; @State private var screens: [GridScreenItem] = []; @State private var splitMode = false; @AppStorage("pebble.grid.hideSelf") private var hideSelfScreens = true; @State private var waking: Set<String> = []; @State private var client = DesktopGridClient(); @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 6; @State private var selectionFeedback = 0
     private struct GridScreenItem: Identifiable, Hashable {
     var id: String; var canonicalId: String; var name: String; var online: Bool; var selfControl: Bool; var powerState: String?; var owner: String?
     }
@@ -33,24 +33,24 @@ struct StageDesktopGridView: View {
                 }
             } else { baseGrid }
         }.background(pageBg).sensoryFeedback(.selection, trigger: selectionFeedback)
-        .task(id: GridStreamTaskKey(isActive: isActive, desktopKeepalive: desktopKeepalive)) {
-            guard isActive, desktopKeepalive else { client.disconnect(clearImages: !isActive); return }
+        .task(id: GridStreamTaskKey(isActive: isActive, desktopKeepalive: desktopKeepalive, windowVisible: windowVisible, appActive: appActive)) {
+            guard isActive, desktopKeepalive, windowVisible, appActive else { client.disconnect(clearImages: !isActive); return }
             if !visibleScreens.isEmpty { reconnectStream(preserveImages: true) }
             await refreshDirectory()
-            guard !Task.isCancelled, isActive, desktopKeepalive else { return }
+            guard !Task.isCancelled, isActive, desktopKeepalive, windowVisible, appActive else { return }
             reconnectStream(preserveImages: true)
         }.onChange(of: desktopBackgroundPaused) { _, paused in
             guard isActive else { return }
             client.setPaused(paused)
         }.onChange(of: splitMode) { _, _ in
-            guard isActive, desktopKeepalive else { return }
+            guard isActive, desktopKeepalive, windowVisible, appActive else { return }
             reconnectStream(preserveImages: true)
         }.onChange(of: hideSelfScreens) { _, _ in
-            guard isActive, desktopKeepalive else { return }
+            guard isActive, desktopKeepalive, windowVisible, appActive else { return }
             reconnectStream(preserveImages: true)
         }.onDisappear { client.disconnect() }
     }
-    private struct GridStreamTaskKey: Equatable { let isActive: Bool; let desktopKeepalive: Bool }
+    private struct GridStreamTaskKey: Equatable { let isActive: Bool; let desktopKeepalive: Bool; let windowVisible: Bool; let appActive: Bool }
     @ViewBuilder private func gridTopBarControls(showSelfToggle: Bool, showLayoutPicker: Bool) -> some View {
         if showSelfToggle {
             if filteringSelf { Text(hub.t("stageGridSelfHiddenPill")).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
@@ -63,17 +63,19 @@ struct StageDesktopGridView: View {
         if showLayoutPicker { HubSegmentedPicker(selection: $splitMode, options: [(value: false, label: hub.t("stageGridLayout")), (value: true, label: hub.t("stageSplitLayout"))], compactFallback: .menu).frame(minWidth: 160, idealWidth: 220, maxWidth: 280) }
     }
     @ViewBuilder private func screenTile(_ sc: GridScreenItem) -> some View {
-        let takeover = hub.takeovers.first { $0.target == sc.id || $0.target == sc.canonicalId }; let liveSt = client.states[sc.id] ?? (sc.online ? "connecting" : "offline"); let isAsleep = liveSt == "frozen" || liveSt == "stopped" || sc.powerState == "frozen" || sc.powerState == "stopped"; let isOffline = !sc.online || liveSt == "offline"; let isPermDenied = liveSt == "permission_denied"; let isAi = sc.owner == "ai"
+        let takeover = hub.takeovers.first { $0.target == sc.id || $0.target == sc.canonicalId }; let liveSt = client.states[sc.id] ?? (sc.online ? "connecting" : "offline"); let isLocked = liveSt == "locked"; let isDisplayAsleep = liveSt == "asleep"; let isAsleep = liveSt == "frozen" || liveSt == "stopped" || sc.powerState == "frozen" || sc.powerState == "stopped"; let isOffline = !sc.online || liveSt == "offline"; let isPermDenied = liveSt == "permission_denied"; let isAi = sc.owner == "ai"
         let statusTag: String = {
             if takeover != nil { return hub.t("stageTakeoverAction") }
             if isPermDenied { return hub.t("stageScreenPermDenied") }
+            if isLocked { return hub.t("deskScreenLocked") }
+            if isDisplayAsleep { return hub.t("deskDisplayAsleep") }
             if isAsleep { return hub.t("stageScreenFrozen") }
             if isOffline { return hub.t("stageScreenOffline") }
             return ""
         }()
         ZStack {
             Button {
-                if let img = client.images[sc.id] {
+                if !isLocked && !isDisplayAsleep, let img = client.images[sc.id] {
                     hub.desktopStream.cachePreviewImage(target: sc.id, image: img)
                 }
                 hub.prewarmDesktopSession(target: sc.id)
@@ -81,8 +83,19 @@ struct StageDesktopGridView: View {
             } label: {
                 ZStack(alignment: .bottom) {
                     p.stage
-                    if let img = client.images[sc.id] { Image(platform: img).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: .infinity, maxHeight: .infinity) }
-                    if !isAsleep && (isOffline || isPermDenied) { Text(isPermDenied ? hub.t("stageScreenPermDenied") : hub.t("stageScreenOffline")).font(AppFont.font(.secondary)).foregroundStyle(p.stageMute).multilineTextAlignment(.center).padding(12).frame(maxWidth: .infinity, maxHeight: .infinity) } else if !isAsleep && client.images[sc.id] == nil {
+                    if !isLocked && !isDisplayAsleep && !isPermDenied && !isOffline, let img = client.images[sc.id] { Image(platform: img).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: .infinity, maxHeight: .infinity) }
+                    if isLocked || isDisplayAsleep {
+                        VStack(spacing: 6) {
+                            Image(systemName: isLocked ? "lock.fill" : "moon.zzz.fill")
+                                .font(AppFont.font(.title))
+                                .foregroundStyle(p.stageMute)
+                            Text(isLocked ? hub.t("deskScreenLocked") : hub.t("deskDisplayAsleep"))
+                                .font(AppFont.font(.secondary))
+                                .foregroundStyle(p.stageMute)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                        }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if !isAsleep && (isOffline || isPermDenied) { Text(isPermDenied ? hub.t("stageScreenPermDenied") : hub.t("stageScreenOffline")).font(AppFont.font(.secondary)).foregroundStyle(p.stageMute).multilineTextAlignment(.center).padding(12).frame(maxWidth: .infinity, maxHeight: .infinity) } else if !isAsleep && client.images[sc.id] == nil {
                         VStack(spacing: 6) {
                             ProgressView()
                                 .controlSize(platformProgressControlSize)

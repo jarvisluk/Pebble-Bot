@@ -1804,10 +1804,17 @@ internal fun StageDesktopCanvas(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
+                                val isLocked = errorCode == DesktopV2Protocol.ERR_SCREEN_LOCKED
+                                val isDisplayAsleep = errorCode == DesktopV2Protocol.ERR_DISPLAY_ASLEEP
+                                val errIcon = when {
+                                    isLocked -> PebbleIcons.VisibilityOff
+                                    isDisplayAsleep -> PebbleIcons.Pause
+                                    else -> PebbleIcons.Warning
+                                }
                                 Icon(
-                                    painter = painterResource(PebbleIcons.Warning),
+                                    painter = painterResource(errIcon),
                                     contentDescription = null,
-                                    tint = p.danger,
+                                    tint = if (isLocked || isDisplayAsleep) pillMute else p.danger,
                                     modifier = Modifier.size(44.dp),
                                 )
                                 Text(
@@ -1826,7 +1833,7 @@ internal fun StageDesktopCanvas(
                                     ) {
                                         Text(store.t("retry"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
                                     }
-                                    if (activeTier != DesktopTransportTier.DEGRADED_POLLING) {
+                                    if (activeTier != DesktopTransportTier.DEGRADED_POLLING && !DesktopV2Protocol.isTerminalSessionError(errorCode)) {
                                         FilledTonalButton(onClick = onSwitchCompatMode) {
                                             Text(
                                                 store.t("deskSwitchCompat"),

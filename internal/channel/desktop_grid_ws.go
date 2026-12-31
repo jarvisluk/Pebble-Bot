@@ -203,7 +203,7 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 				switch {
 				case ferr != nil:
 					slot.nextPollAt = time.Now().Add(3 * time.Second)
-				case stateStr == "frozen" || stateStr == "stopped" || stateStr == "offline" || stateStr == "permission_denied":
+				case stateStr == "frozen" || stateStr == "stopped" || stateStr == "offline" || stateStr == "permission_denied" || stateStr == "locked" || stateStr == "asleep":
 					slot.nextPollAt = time.Now().Add(3 * time.Second)
 				case unchanged || len(jpegBytes) == 0:
 					slot.staticCount++
@@ -221,7 +221,16 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 				}
 				mu.Unlock()
 				if stateChanged {
-					_ = writeText(map[string]any{"type": "target_state", "target": slot.target, "idx": slot.idx, "state": stateStr})
+					msg := map[string]any{"type": "target_state", "target": slot.target, "idx": slot.idx, "state": stateStr}
+					switch stateStr {
+					case "locked":
+						msg["code"] = ErrCodeScreenLocked
+					case "asleep":
+						msg["code"] = ErrCodeDisplayAsleep
+					case "permission_denied":
+						msg["code"] = ErrCodeScreenRecordingDenied
+					}
+					_ = writeText(msg)
 				}
 				if sendFrame {
 					seq := frameSeq.Add(1)
@@ -242,6 +251,12 @@ func (s *HTTPServer) fetchGridThumb(ctx context.Context, selfHostID, target stri
 			if ferr != nil {
 				if desktop.IsScreenRecordingDeniedError(ferr) {
 					return nil, "", "permission_denied", false, ferr
+				}
+				if desktop.IsScreenLockedError(ferr) {
+					return nil, "", "locked", false, nil
+				}
+				if desktop.IsDisplayAsleepError(ferr) {
+					return nil, "", "asleep", false, nil
 				}
 				return nil, "", "offline", false, ferr
 			}
@@ -268,6 +283,12 @@ func (s *HTTPServer) fetchGridThumb(ctx context.Context, selfHostID, target stri
 			st = cmp.Or(st, "frozen")
 			return nil, "", st, false, nil
 		}
+		if desktop.IsScreenLockedError(ferr) {
+			return nil, "", "locked", false, nil
+		}
+		if desktop.IsDisplayAsleepError(ferr) {
+			return nil, "", "asleep", false, nil
+		}
 		if ferr != nil {
 			if desktop.IsScreenRecordingDeniedError(ferr) {
 				return nil, "", "permission_denied", false, ferr
@@ -290,18 +311,33 @@ func (s *HTTPServer) fetchGridThumb(ctx context.Context, selfHostID, target stri
 		return nil, "", "offline", false, nil
 	}
 	var thumbResp struct {
+		Locked     bool   `json:"locked"`
 		Asleep     bool   `json:"asleep"`
 		Unchanged  bool   `json:"unchanged"`
 		PowerState string `json:"powerState"`
+		Code       string `json:"code"`
+		Error      string `json:"error"`
 		Hash       string `json:"hash"`
 		JPEGBase64 string `json:"jpegBase64"`
 	}
 	if rerr := s.callRemoteDesktop(ctx, spec.NodeID, "desktop_thumb", withSlotArg(map[string]any{"maxDim": maxDim, "quality": quality, "ifNoneMatchHash": ifNoneMatchHash}, spec.VirtualSlot), 3500*time.Millisecond, &thumbResp); rerr != nil {
+		if desktop.IsScreenLockedError(rerr) {
+			return nil, "", "locked", false, nil
+		}
+		if desktop.IsDisplayAsleepError(rerr) {
+			return nil, "", "asleep", false, nil
+		}
 		if errLower := strings.ToLower(rerr.Error()); strings.Contains(errLower, "unknown desktop action") || strings.Contains(errLower, "unsupported node action") || strings.Contains(errLower, "unsupported action") {
 			var fr desktop.FrameResult
 			if ferr := s.callRemoteDesktop(ctx, spec.NodeID, "desktop_frame", withSlotArg(map[string]any{"maxDim": maxDim, "quality": quality}, spec.VirtualSlot), 3500*time.Millisecond, &fr); ferr != nil {
 				if desktop.IsScreenRecordingDeniedError(ferr) {
 					return nil, "", "permission_denied", false, ferr
+				}
+				if desktop.IsScreenLockedError(ferr) {
+					return nil, "", "locked", false, nil
+				}
+				if desktop.IsDisplayAsleepError(ferr) {
+					return nil, "", "asleep", false, nil
 				}
 				return nil, "", "offline", false, ferr
 			}
@@ -319,6 +355,12 @@ func (s *HTTPServer) fetchGridThumb(ctx context.Context, selfHostID, target stri
 			return nil, "", "permission_denied", false, rerr
 		}
 		return nil, "", "offline", false, rerr
+	}
+	if thumbResp.Locked || thumbResp.Code == ErrCodeScreenLocked {
+		return nil, "", "locked", false, nil
+	}
+	if thumbResp.Code == ErrCodeDisplayAsleep {
+		return nil, "", "asleep", false, nil
 	}
 	if thumbResp.Asleep {
 		st := thumbResp.PowerState

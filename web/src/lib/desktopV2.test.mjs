@@ -22,7 +22,7 @@ test('Unified 9-state FSM enforces exact timers, backoff jitter, fallback ladder
   for (const expectedDelay of expectedDelays) { tr = singleFsm.dispatch({ type: 'ws_error', attemptId: tr.snapshot.attemptId }); assert.equal(tr.snapshot.state, 'reconnecting'); assert.equal(tr.reconnectDelayMs, expectedDelay); } tr = singleFsm.dispatch({ type: 'ws_error', attemptId: tr.snapshot.attemptId }); assert.equal(tr.snapshot.state, 'error'); tr = fsm.dispatch({ type: 'permission_denied', code: 'screen_recording_denied' }); assert.equal(tr.snapshot.state, 'blocked_permission'); assert.equal(tr.snapshot.errorCode, 'screen_recording_denied');
 });
 test('All structured desktop error codes and i18n keys exist in EN and ZH dictionaries', () => {
-  const expectedErrorCodes = ['screen_recording_denied', 'accessibility_denied', 'capture_stalled', 'capture_interrupted', 'stream_timeout', 'decoder_failed', 'target_offline', 'input_disabled', 'input_overloaded', 'too_many_viewers', 'unsupported_slot', 'peer_view_disabled', 'peer_control_disabled', 'self_control_blocked', 'control_held', 'ffmpeg_missing']; assert.equal(Object.keys(DESKTOP_ERROR_I18N_KEYS).length, expectedErrorCodes.length); for (const code of expectedErrorCodes) { const key = desktopErrorCodeToI18nKey(code); assert.ok(key, `missing i18n key for error code ${code}`); assert.ok(I18N.en[key]?.length > 0, `missing en translation for ${key}`); assert.ok(I18N['zh-CN'][key]?.length > 0, `missing zh-CN translation for ${key}`); } assert.equal(desktopErrorCodeToI18nKey('control_held'), 'deskControlHeld'); assert.ok(I18N.en.deskControlHeldBy?.includes('{name}')); assert.ok(I18N['zh-CN'].deskControlHeldBy?.includes('{name}'));
+  const expectedErrorCodes = ['screen_recording_denied', 'accessibility_denied', 'capture_stalled', 'capture_interrupted', 'stream_timeout', 'decoder_failed', 'target_offline', 'input_disabled', 'input_overloaded', 'too_many_viewers', 'unsupported_slot', 'peer_view_disabled', 'peer_control_disabled', 'self_control_blocked', 'control_held', 'ffmpeg_missing', 'display_asleep', 'screen_locked']; assert.equal(Object.keys(DESKTOP_ERROR_I18N_KEYS).length, expectedErrorCodes.length); for (const code of expectedErrorCodes) { const key = desktopErrorCodeToI18nKey(code); assert.ok(key, `missing i18n key for error code ${code}`); assert.ok(I18N.en[key]?.length > 0, `missing en translation for ${key}`); assert.ok(I18N['zh-CN'][key]?.length > 0, `missing zh-CN translation for ${key}`); } assert.equal(desktopErrorCodeToI18nKey('control_held'), 'deskControlHeld'); assert.ok(I18N.en.deskControlHeldBy?.includes('{name}')); assert.ok(I18N['zh-CN'].deskControlHeldBy?.includes('{name}'));
   const newKeys22 = ['deskAccessibilityDenied', 'deskCaptureStalled', 'deskCaptureInterrupted', 'deskStreamTimeout', 'deskDecoderFailed', 'deskTargetOffline', 'deskInputDisabled', 'deskInputOverloaded', 'deskTooManyViewers', 'deskUnsupportedSlot', 'deskPeerViewDisabled', 'deskPeerControlDisabled', 'deskSelfControlBlocked', 'deskSelfControlTitle', 'deskSelfControlDesc', 'deskSelfControlGotIt', 'deskSelfControlSwitchBtn', 'deskSelfControlTag', 'deskSelfControlViewOnlyBadge', 'stageGridHideSelf', 'stageGridShowSelf', 'stageGridSelfHiddenPill', 'deskStateConnecting', 'deskStateWaitingFrame', 'deskStateReconnecting', 'deskStatePaused', 'deskSwitchCompat', 'deskRestartToApplyPerm', 'deskInputTrackpad', 'deskInputDirectTouch', 'deskLockCanvas', 'deskCaptureShortcuts']; const cjkRe = /[\u3000-\u303F\u3400-\u4DBF\u4E00-\u9FFF\uFF01-\uFF5E]/; for (const key of newKeys22) { assert.ok(I18N.en[key]?.length > 0, `missing EN key ${key}`); assert.ok(I18N['zh-CN'][key]?.length > 0, `missing ZH key ${key}`); assert.equal(cjkRe.test(I18N.en[key]), false, `EN key ${key} must not contain CJK`); }
 });
 test('Shared testdata/desktop_v2/*.json conformance fixtures pass when present', () => {
@@ -66,4 +66,28 @@ test('Transient target_offline during startup/reconnecting retries before enteri
   tr = fsm.dispatch({ type: 'frame_rendered', attemptId: tr.snapshot.attemptId, nowMs: 1_000, codec: 'hevc' });
   assert.equal(tr.snapshot.state, 'streaming');
   assert.equal(tr.snapshot.transientOfflineRetries, 0);
+});
+test('screen_locked and display_asleep stop immediately without tier step-down or polling retries', () => {
+  for (const code of ['screen_locked', 'display_asleep']) {
+    const fsm = new DesktopSessionFSM(['v2-hevc', 'v2-h264', 'v2-jpeg', 'degraded_polling'], () => 0.5);
+    let tr = fsm.dispatch({ type: 'open' });
+    tr = fsm.dispatch({ type: 'ws_error', attemptId: tr.snapshot.attemptId, code, retryable: true });
+    assert.equal(tr.snapshot.state, 'error', `${code} ws_error enters error immediately`);
+    assert.equal(tr.snapshot.errorCode, code);
+    assert.equal(tr.effect, 'stop_streams');
+    tr = fsm.dispatch({ type: 'switch_compat' });
+    tr = fsm.dispatch({ type: 'poll_error', attemptId: tr.snapshot.attemptId, code });
+    assert.equal(tr.snapshot.state, 'error', `${code} poll_error enters error immediately`);
+    assert.equal(tr.snapshot.errorCode, code);
+    assert.equal(tr.effect, 'stop_streams');
+  }
+  const fsm2 = new DesktopSessionFSM(['v2-hevc', 'degraded_polling'], () => 0.5);
+  fsm2.dispatch({ type: 'open' });
+  let tr = fsm2.dispatch({ type: 'target_state', state: 'locked' });
+  assert.equal(tr.snapshot.state, 'error');
+  assert.equal(tr.snapshot.errorCode, 'screen_locked');
+  fsm2.dispatch({ type: 'manual_retry' });
+  tr = fsm2.dispatch({ type: 'target_state', state: 'asleep' });
+  assert.equal(tr.snapshot.state, 'error');
+  assert.equal(tr.snapshot.errorCode, 'display_asleep');
 });

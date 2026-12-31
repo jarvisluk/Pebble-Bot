@@ -846,13 +846,16 @@ private struct MacWindowVisibilityBridge: NSViewRepresentable {
 private struct MacWindowVisibilityModifier: ViewModifier {
     @State private var visible = true
     @State private var appActive = NSApp?.isActive ?? true
+    @State private var screenLocked = false
+    @State private var displayAsleep = false
     func body(content: Content) -> some View {
+        let effectiveVisible = visible && !screenLocked && !displayAsleep
         content
-            .environment(\.hubWindowVisible, visible)
-            .environment(\.hubAppActive, appActive)
-            .environment(\.hubDesktopKeepalive, visible)
-            .environment(\.hubDesktopBackgroundPaused, false)
-            .environment(\.pebbleStageAnimationsActive, visible && appActive)
+            .environment(\.hubWindowVisible, effectiveVisible)
+            .environment(\.hubAppActive, appActive && !screenLocked && !displayAsleep)
+            .environment(\.hubDesktopKeepalive, effectiveVisible)
+            .environment(\.hubDesktopBackgroundPaused, screenLocked || displayAsleep)
+            .environment(\.pebbleStageAnimationsActive, effectiveVisible && appActive)
             .background(MacWindowVisibilityBridge(visible: $visible))
             .onReceive(NotificationCenter.default.publisher(for: .hubMacWindowRevealing)) { _ in
                 if !visible { visible = true }
@@ -862,6 +865,18 @@ private struct MacWindowVisibilityModifier: ViewModifier {
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
                 if appActive { appActive = false }
+            }
+            .onReceive(DistributedNotificationCenter.default().publisher(for: Notification.Name("com.apple.screenIsLocked"))) { _ in
+                if !screenLocked { screenLocked = true }
+            }
+            .onReceive(DistributedNotificationCenter.default().publisher(for: Notification.Name("com.apple.screenIsUnlocked"))) { _ in
+                if screenLocked { screenLocked = false }
+            }
+            .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)) { _ in
+                if !displayAsleep { displayAsleep = true }
+            }
+            .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidWakeNotification)) { _ in
+                if displayAsleep { displayAsleep = false }
             }
     }
 }
@@ -874,8 +889,12 @@ final class MacWindowVisibilityMonitor {
     @ObservationIgnored private weak var window: NSWindow?
     @ObservationIgnored private var closingWindowID: ObjectIdentifier?
     @ObservationIgnored private var appObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var distributedObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var workspaceObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var windowObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var hasOpenWindow: Bool
+    @ObservationIgnored private var screenLocked: Bool = false
+    @ObservationIgnored private var displayAsleep: Bool = false
     @ObservationIgnored private var revealGraceUntil: CFAbsoluteTime = 0
 
     init(isRegressionMode: Bool = false) {
@@ -898,6 +917,8 @@ final class MacWindowVisibilityMonitor {
 
     deinit {
         for obs in appObservers { NotificationCenter.default.removeObserver(obs) }
+        for obs in distributedObservers { DistributedNotificationCenter.default().removeObserver(obs) }
+        for obs in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(obs) }
         for obs in windowObservers { NotificationCenter.default.removeObserver(obs) }
     }
 
@@ -997,6 +1018,36 @@ final class MacWindowVisibilityMonitor {
             }
             appObservers.append(token)
         }
+        let dnc = DistributedNotificationCenter.default()
+        distributedObservers.append(dnc.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.screenLocked = true
+                self.recompute()
+            }
+        })
+        distributedObservers.append(dnc.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.screenLocked = false
+                self.recompute()
+            }
+        })
+        let wnc = NSWorkspace.shared.notificationCenter
+        workspaceObservers.append(wnc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.displayAsleep = true
+                self.recompute()
+            }
+        })
+        workspaceObservers.append(wnc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.displayAsleep = false
+                self.recompute()
+            }
+        })
     }
 
     private func removeWindowObservers() {
@@ -1015,11 +1066,12 @@ final class MacWindowVisibilityMonitor {
             guard let w = window else { return false }
             return !w.occlusionState.contains(.visible)
         }()
-        let effectiveOccluded = inRevealGrace ? false : rawOccluded
+        let screenUnavailable = screenLocked || displayAsleep
+        let effectiveOccluded = (inRevealGrace ? false : rawOccluded) || screenUnavailable
         if !rawOccluded && !isMini && hasOpenWindow {
             revealGraceUntil = 0
         }
-        let active = NSApp?.isActive ?? true
+        let active = (NSApp?.isActive ?? true) && !screenUnavailable
         if isAppActive != active { isAppActive = active }
         let next = PebbleVisibilityPolicy.resolve(
             isWindowlessSession: windowless,

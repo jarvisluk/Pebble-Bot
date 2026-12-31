@@ -485,6 +485,19 @@ func writeDesktopFrameResponse(w http.ResponseWriter, r *http.Request, frame *ca
 	_, _ = w.Write(payload)
 }
 
+func writeDesktopFrameError(w http.ResponseWriter, err error) {
+	status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
+	switch {
+	case desktop.IsScreenRecordingDeniedError(err):
+		status, payload["code"] = http.StatusForbidden, ErrCodeScreenRecordingDenied
+	case desktop.IsScreenLockedError(err):
+		status, payload["code"] = http.StatusServiceUnavailable, ErrCodeScreenLocked
+	case desktop.IsDisplayAsleepError(err):
+		status, payload["code"] = http.StatusServiceUnavailable, ErrCodeDisplayAsleep
+	}
+	writeJSON(w, status, payload)
+}
+
 func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	target := s.resolveDesktopTarget(r, "")
 	rawQ := r.URL.RawQuery
@@ -513,14 +526,22 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 			triedFallbackFirst := false
 			if spec.VirtualSlot == "" && !hasHop && winID == "" && s.shouldFallbackToRemoteDesktop(fctx, true, false) {
 				triedFallbackFirst = true
-				if raw, ok := s.tryFallbackRemoteDesktopFrameRawWithHop(fctx, hasHop, maxDim, quality); ok {
+				raw, ok, ferr := s.tryFallbackRemoteDesktopFrameRawWithHop(fctx, hasHop, maxDim, quality)
+				if ferr != nil {
+					return nil, ferr
+				}
+				if ok {
 					return newCachedDesktopFrameFromRawJPEG(raw, time.Now().UnixNano()), nil
 				}
 			}
 			fr, err := eng.Frame(fctx, winID, maxDim, quality)
 			if err != nil {
-				if spec.VirtualSlot == "" && !triedFallbackFirst && winID == "" {
-					if raw, ok := s.tryFallbackRemoteDesktopFrameRawWithHop(fctx, hasHop, maxDim, quality); ok {
+				if !desktop.IsDisplayAsleepOrLockedError(err) && spec.VirtualSlot == "" && !triedFallbackFirst && winID == "" {
+					raw, ok, ferr := s.tryFallbackRemoteDesktopFrameRawWithHop(fctx, hasHop, maxDim, quality)
+					if ferr != nil {
+						return nil, ferr
+					}
+					if ok {
 						return newCachedDesktopFrameFromRawJPEG(raw, time.Now().UnixNano()), nil
 					}
 				}
@@ -532,11 +553,7 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 			return newCachedDesktopFrameFromResult(*fr, time.Now().UnixNano()), nil
 		})
 		if err != nil {
-			status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
-			if desktop.IsScreenRecordingDeniedError(err) {
-				status, payload["code"] = http.StatusForbidden, "screen_recording_denied"
-			}
-			writeJSON(w, status, payload)
+			writeDesktopFrameError(w, err)
 			return
 		}
 		if throttled != "" {
@@ -603,11 +620,7 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 		return newCachedDesktopFrameFromResult(fr, time.Now().UnixNano()), nil
 	})
 	if err != nil {
-		status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
-		if desktop.IsScreenRecordingDeniedError(err) {
-			status, payload["code"] = http.StatusForbidden, "screen_recording_denied"
-		}
-		writeJSON(w, status, payload)
+		writeDesktopFrameError(w, err)
 		return
 	}
 	if throttled != "" {

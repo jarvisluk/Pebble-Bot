@@ -35,6 +35,8 @@ const (
 	ErrCodePeerControlDisabled   = v2wire.ErrCodePeerControlDisabled
 	ErrCodeSelfControlBlocked    = v2wire.ErrCodeSelfControlBlocked
 	ErrCodeAudioUnavailable      = v2wire.ErrCodeAudioUnavailable
+	ErrCodeDisplayAsleep         = v2wire.ErrCodeDisplayAsleep
+	ErrCodeScreenLocked          = v2wire.ErrCodeScreenLocked
 
 	V2ConnectStageMeshResolving        = v2wire.ConnectStageMeshResolving
 	V2ConnectStageMeshDialing          = v2wire.ConnectStageMeshDialing
