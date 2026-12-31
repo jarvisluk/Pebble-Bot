@@ -1,5 +1,5 @@
 "NSLocalNetworkUsageDescription" = "Connect to your Pebble host on the local network.";
-"NSCameraUsageDescription" = "Scan the pairing QR code from your Pebble host to connect.";
+"NSCameraUsageDescription" = "Pebble uses the camera to take photos for chat attachments and scan pairing QR codes.";
 "NSFaceIDUsageDescription" = "Authenticate with Face ID to reveal secrets in Pebble Vault.";
 "NSAppleEventsUsageDescription" = "Pebble needs Automation permission to control apps on this Mac when remote computer control is enabled.";
 "NSDesktopFolderUsageDescription" = "Pebble needs access to your Desktop folder to read and write files when remote computer control is enabled.";
@@ -7,4 +7,5 @@
 "NSDownloadsFolderUsageDescription" = "Pebble needs access to your Downloads folder to read and write files when remote computer control is enabled.";
 "NSMicrophoneUsageDescription" = "Pebble uses the microphone for built-in voice input in chat.";
 "NSSpeechRecognitionUsageDescription" = "Pebble uses on-device speech recognition to convert your voice into chat messages.";
+"NSPhotoLibraryUsageDescription" = "Pebble accesses your recent photos so you can quickly attach images in chat.";
 "NSPhotoLibraryAddUsageDescription" = "Save chat images to your Photo Library.";

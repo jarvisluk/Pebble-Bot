@@ -973,12 +973,17 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
         : session.activeCodec === 'jpeg'
           ? 'JPEG'
           : 'H.264';
+  const isDisplayUnavailable =
+    session.state === 'error' &&
+    (session.errorCode === 'screen_locked' || session.errorCode === 'display_asleep');
+  const isAsleepOrUnavailable =
+    isDisplayUnavailable || (session.state === 'error' && session.errorCode === 'asleep');
   const dotClass =
     session.state === 'streaming' || (session.state === 'degraded_polling' && hasRenderedFrame)
       ? 'd-dot ok'
       : session.state === 'waiting_first_frame' || session.state === 'reconnecting'
         ? 'd-dot warn'
-        : session.state === 'blocked_permission' || session.state === 'error'
+        : session.state === 'blocked_permission' || (session.state === 'error' && !isAsleepOrUnavailable)
           ? 'd-dot err'
           : 'd-dot';
   const isLiveStream = session.state === 'streaming' || (session.state === 'degraded_polling' && hasRenderedFrame);
@@ -999,7 +1004,9 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
       case 'blocked_permission':
         return t('deskStatusBlocked');
       case 'error':
-        return session.errorCode === 'asleep' ? t('deskSleeping') : t('deskStatusError');
+        if (session.errorCode === 'screen_locked') return t('deskScreenLocked');
+        if (session.errorCode === 'display_asleep' || session.errorCode === 'asleep') return t('deskSleeping');
+        return t('deskStatusError');
       default:
         return t('deskStatusDisconnected');
     }
@@ -1482,7 +1489,9 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                 </button>
               )}
 
-              {session.state === 'error' && session.errorCode !== 'asleep' && session.errorCode !== 'missing_deps' && (
+              {session.state === 'error' &&
+                !isAsleepOrUnavailable &&
+                session.errorCode !== 'missing_deps' && (
                 <button type="button" id="deskCompatBtn" className="btn" onClick={() => switchToCompatMode()}>
                   {t('deskSwitchCompat')}
                 </button>
@@ -2018,7 +2027,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
           resolution={effectiveRes}
           transportLabel={modeDetailsLabel}
           viewOnly={viewOnly}
-          hasAlert={Boolean(activeTakeover) || session.state === 'error'}
+          hasAlert={Boolean(activeTakeover) || (session.state === 'error' && !isAsleepOrUnavailable)}
           drawerOpen={drawerOpen}
           keyboardOpen={showTypeBarVisibly}
           samples={healthSamples}

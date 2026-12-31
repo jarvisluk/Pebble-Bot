@@ -58,6 +58,12 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 			zzIf(args.MaxDim <= 0, func() { args.MaxDim = 640 })
 			zzIf(args.Quality <= 0, func() { args.Quality = 62 })
 			fr, ferr := hooks.Frame(ctx, slotArgs.Slot, "", args.MaxDim, args.Quality)
+			if desktop.IsScreenLockedError(ferr) {
+				return jsonOut(map[string]any{"locked": true, "asleep": false, "code": "screen_locked", "error": ferr.Error()}, nil)
+			}
+			if desktop.IsDisplayAsleepError(ferr) {
+				return jsonOut(map[string]any{"asleep": true, "powerState": "asleep", "code": "display_asleep", "error": ferr.Error()}, nil)
+			}
 			if ferr != nil {
 				return Result{OK: false, Error: ferr.Error()}
 			}
@@ -134,6 +140,12 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 		if errors.Is(err, desktop.ErrVirtualScreenAsleep) {
 			return jsonOut(map[string]any{"asleep": true, "powerState": string(powerState)}, nil)
 		}
+		if desktop.IsScreenLockedError(err) {
+			return jsonOut(map[string]any{"locked": true, "asleep": false, "code": "screen_locked", "error": err.Error()}, nil)
+		}
+		if desktop.IsDisplayAsleepError(err) {
+			return jsonOut(map[string]any{"asleep": true, "powerState": "asleep", "code": "display_asleep", "error": err.Error()}, nil)
+		}
 		if err != nil {
 			a.emitDiag("warn", "desktop", "node desktop_thumb failed", map[string]string{"slot": slotArgs.Slot, "err": err.Error()})
 			return Result{OK: false, Error: err.Error()}
@@ -175,6 +187,11 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 	}
 }
 func (a *Agent) takeScreenshot(ctx context.Context, raw json.RawMessage) Result {
+	if !a.desktopEngine().VirtualActive() {
+		if err := desktop.PhysicalDisplayUnavailableError(); err != nil {
+			return Result{OK: false, Error: err.Error()}
+		}
+	}
 	var args struct {
 		MaxWidth int `json:"maxWidth"`
 	}

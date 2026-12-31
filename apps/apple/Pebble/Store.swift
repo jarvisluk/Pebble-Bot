@@ -59,7 +59,7 @@ final class HubStore {
         }
     }
     @ObservationIgnored var tools: [String: String] = [:]
-    @ObservationIgnored var composerPredEpochs: [String: Int64] = [:]
+    @ObservationIgnored var composerPredEpochs: [String: UInt64] = [:]
     var settings: SettingsData?
     var botListLayout: BotListLayoutState = BotListLayoutState.load()
     var botSortMode: BotSortMode = BotSortMode(rawValue: UserDefaults.standard.string(forKey: "bothub_bot_sort_mode") ?? "") ?? .recent {

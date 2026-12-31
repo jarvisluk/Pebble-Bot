@@ -659,7 +659,8 @@
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Pebble;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Scan the pairing QR code from your Pebble host to connect.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Pebble uses the camera to take photos for chat attachments and scan pairing QR codes.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Pebble accesses your recent photos so you can quickly attach images in chat.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Authenticate with Face ID to reveal secrets in Pebble Vault.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your Pebble host on the local network.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -696,7 +697,8 @@
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Pebble;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Scan the pairing QR code from your Pebble host to connect.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Pebble uses the camera to take photos for chat attachments and scan pairing QR codes.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Pebble accesses your recent photos so you can quickly attach images in chat.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Authenticate with Face ID to reveal secrets in Pebble Vault.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your Pebble host on the local network.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

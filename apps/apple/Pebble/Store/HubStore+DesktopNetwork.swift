@@ -92,8 +92,8 @@ extension HubStore {
     func fetchDesktopFrame(_ target: String, viewOnly: Bool = false) async throws -> DesktopFrame {
         let vo = viewOnly ? "&viewOnly=1" : ""; return try await callAPI("/api/desktop/frame?target=\(enc(target))&windowId=&maxDim=1280&quality=72\(vo)", timeout: TimeInterval(DesktopSessionTiming.framePollTimeoutMs) / 1000.0)
     }
-    func fetchDesktopPreviewFrame(_ target: String, viewOnly: Bool = false) async throws -> DesktopFrame {
-        let vo = viewOnly ? "&viewOnly=1" : ""; return try await callAPI("/api/desktop/frame?target=\(enc(target))&windowId=&maxDim=640&quality=45\(vo)", timeout: 2.0)
+    func fetchDesktopPreviewFrame(_ target: String, viewOnly: Bool = false, maxDim: Int = 640, quality: Int = 45) async throws -> DesktopFrame {
+        let vo = viewOnly ? "&viewOnly=1" : ""; return try await callAPI("/api/desktop/frame?target=\(enc(target))&windowId=&maxDim=\(maxDim)&quality=\(quality)\(vo)", timeout: 3.0)
     }
     func prewarmDesktopSession(target: String, preset: String? = nil) {
         guard !baseURL.isEmpty else { return }

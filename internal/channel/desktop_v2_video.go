@@ -783,9 +783,12 @@ func (s *HTTPServer) fetchPeerStillJPEGV2(ctx context.Context, hostID, slot stri
 		q.Set("ifNoneMatchHash", ifNoneMatch)
 	}
 	var resp struct {
+		Locked        bool    `json:"locked"`
 		Asleep        bool    `json:"asleep"`
 		Unchanged     bool    `json:"unchanged"`
 		PowerState    string  `json:"powerState"`
+		Code          string  `json:"code"`
+		Error         string  `json:"error"`
 		Hash          string  `json:"hash"`
 		JPEGBase64    string  `json:"jpegBase64"`
 		ImageWidth    int     `json:"imageWidth"`
@@ -797,10 +800,29 @@ func (s *HTTPServer) fetchPeerStillJPEGV2(ctx context.Context, hostID, slot stri
 	}
 	if err := s.callPeerDesktopJSON(ctx, hostID, http.MethodGet, "/api/peer/desktop/thumb?"+q.Encode(), nil, &resp); err != nil {
 		var pe *peerHTTPError
-		if errors.As(err, &pe) && (pe.Code == ErrCodePeerViewDisabled || pe.Code == ErrCodeScreenRecordingDenied) {
-			return v2RemoteFrame{State: "permission_denied", Code: pe.Code}, err
+		if errors.As(err, &pe) {
+			switch pe.Code {
+			case ErrCodePeerViewDisabled, ErrCodeScreenRecordingDenied:
+				return v2RemoteFrame{State: "permission_denied", Code: pe.Code}, err
+			case ErrCodeScreenLocked:
+				return v2RemoteFrame{State: "locked", Code: ErrCodeScreenLocked}, err
+			case ErrCodeDisplayAsleep:
+				return v2RemoteFrame{State: "asleep", Code: ErrCodeDisplayAsleep}, err
+			}
+		}
+		if desktop.IsScreenLockedError(err) {
+			return v2RemoteFrame{State: "locked", Code: ErrCodeScreenLocked}, err
+		}
+		if desktop.IsDisplayAsleepError(err) {
+			return v2RemoteFrame{State: "asleep", Code: ErrCodeDisplayAsleep}, err
 		}
 		return v2RemoteFrame{State: "offline", Code: ErrCodeTargetOffline, Transient: true}, err
+	}
+	if resp.Locked || resp.Code == ErrCodeScreenLocked {
+		return v2RemoteFrame{State: "locked", Code: ErrCodeScreenLocked}, nil
+	}
+	if resp.Code == ErrCodeDisplayAsleep {
+		return v2RemoteFrame{State: "asleep", Code: ErrCodeDisplayAsleep}, nil
 	}
 	if resp.Asleep {
 		st := resp.PowerState
@@ -881,9 +903,12 @@ func (s *HTTPServer) fetchNodeStillJPEGV2(ctx context.Context, nodeID, slot stri
 		return v2RemoteFrame{State: "offline", Code: ErrCodeTargetOffline}, errors.New(V2ErrorMessage(ErrCodeTargetOffline))
 	}
 	var resp struct {
+		Locked        bool    `json:"locked"`
 		Asleep        bool    `json:"asleep"`
 		Unchanged     bool    `json:"unchanged"`
 		PowerState    string  `json:"powerState"`
+		Code          string  `json:"code"`
+		Error         string  `json:"error"`
 		Hash          string  `json:"hash"`
 		JPEGBase64    string  `json:"jpegBase64"`
 		ImageWidth    int     `json:"imageWidth"`
@@ -894,11 +919,23 @@ func (s *HTTPServer) fetchNodeStillJPEGV2(ctx context.Context, nodeID, slot stri
 		LogicalHeight float64 `json:"logicalHeight"`
 	}
 	if rerr := s.callRemoteDesktop(ctx, nodeID, "desktop_thumb", withSlotArg(map[string]any{"maxDim": maxDim, "quality": quality, "ifNoneMatchHash": ifNoneMatch}, slot), 4*time.Second, &resp); rerr != nil {
+		if desktop.IsScreenLockedError(rerr) {
+			return v2RemoteFrame{State: "locked", Code: ErrCodeScreenLocked}, rerr
+		}
+		if desktop.IsDisplayAsleepError(rerr) {
+			return v2RemoteFrame{State: "asleep", Code: ErrCodeDisplayAsleep}, rerr
+		}
 		if errLower := strings.ToLower(rerr.Error()); strings.Contains(errLower, "unknown desktop action") || strings.Contains(errLower, "unsupported node action") || strings.Contains(errLower, "unsupported action") {
 			var fr desktop.FrameResult
 			if ferr := s.callRemoteDesktop(ctx, nodeID, "desktop_frame", withSlotArg(map[string]any{"maxDim": maxDim, "quality": quality}, slot), 4*time.Second, &fr); ferr != nil {
 				if desktop.IsScreenRecordingDeniedError(ferr) {
 					return v2RemoteFrame{State: "permission_denied", Code: ErrCodeScreenRecordingDenied}, ferr
+				}
+				if desktop.IsScreenLockedError(ferr) {
+					return v2RemoteFrame{State: "locked", Code: ErrCodeScreenLocked}, ferr
+				}
+				if desktop.IsDisplayAsleepError(ferr) {
+					return v2RemoteFrame{State: "asleep", Code: ErrCodeDisplayAsleep}, ferr
 				}
 				n2, ok2 := s.nodes().Get(nodeID)
 				return v2RemoteFrame{State: "offline", Code: ErrCodeTargetOffline, Transient: ok2 && n2.Connected}, ferr
@@ -919,6 +956,12 @@ func (s *HTTPServer) fetchNodeStillJPEGV2(ctx context.Context, nodeID, slot stri
 		}
 		n2, ok2 := s.nodes().Get(nodeID)
 		return v2RemoteFrame{State: "offline", Code: ErrCodeTargetOffline, Transient: ok2 && n2.Connected}, rerr
+	}
+	if resp.Locked || resp.Code == ErrCodeScreenLocked {
+		return v2RemoteFrame{State: "locked", Code: ErrCodeScreenLocked}, nil
+	}
+	if resp.Code == ErrCodeDisplayAsleep {
+		return v2RemoteFrame{State: "asleep", Code: ErrCodeDisplayAsleep}, nil
 	}
 	if resp.Asleep {
 		st := resp.PowerState

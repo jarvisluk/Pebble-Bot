@@ -1,6 +1,6 @@
 import SwiftUI
 struct BotDetailView: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; @ScaledMetric(relativeTo: .caption) private var expandIconSize: CGFloat = 28; var botId: String; @Binding var isPresented: Bool; @State private var previewGrid = DesktopGridClient(); @State private var selectedPreviewTarget: String? = nil; @State private var viewerClientId = "apple-side-\(UUID().uuidString.prefix(8))"; private var effectiveTarget: String { if let manual = selectedPreviewTarget, !manual.isEmpty { return manual }; if let to = hub.takeovers.first(where: { $0.botId == botId }), let t = to.target, !t.isEmpty { return t }; if let bound = hub.bot(for: botId)?.desktopTarget, !bound.isEmpty { return bound }; let active = hub.activeDesktopTarget.target; return active.isEmpty ? "local" : active }; private var previewImage: PlatformImage? { previewGrid.images[effectiveTarget] ?? previewGrid.images.values.first }; private var previewState: String { previewGrid.states[effectiveTarget] ?? previewGrid.states.values.first ?? "connecting" }
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubAppActive) private var appActive; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; @ScaledMetric(relativeTo: .caption) private var expandIconSize: CGFloat = 28; var botId: String; @Binding var isPresented: Bool; @State private var previewImage: PlatformImage? = nil; @State private var previewState: String = "idle"; @State private var previewFetching = false; @State private var previewRefreshSeq = 0; @State private var selectedPreviewTarget: String? = nil; @State private var viewerClientId = "apple-side-\(UUID().uuidString.prefix(8))"; private var effectiveTarget: String { if let manual = selectedPreviewTarget, !manual.isEmpty { return manual }; if let to = hub.takeovers.first(where: { $0.botId == botId }), let t = to.target, !t.isEmpty { return t }; if let bound = hub.bot(for: botId)?.desktopTarget, !bound.isEmpty { return bound }; let active = hub.activeDesktopTarget.target; return active.isEmpty ? "local" : active }; private var isPreviewActive: Bool { isPresented && hub.isConnected && windowVisible && appActive && desktopKeepalive && !desktopBackgroundPaused }
     private var targetBadgeLabel: String { if let matched = hub.desktopTarget(for: effectiveTarget), let name = matched.name, !name.isEmpty { return name }; return effectiveTarget }; private var previewAspectRatio: CGFloat { 16.0 / 10.0 }; private var currentBot: BotStatus? { hub.bot(for: botId) }
     @ViewBuilder private var botContextSummaryCard: some View {
         if let session = currentBot?.session, let fillState = computeContextFillState(session: session, fallbackWindowTokens: hub.effectiveContextWindowTokens(for: botId)) {
@@ -69,32 +69,106 @@ struct BotDetailView: View {
         Group {
             if platformInspectorUsesWindowToolbarTitle { panelScrollBody.hubInspectorToolbarTitle(isPresented ? hub.t("rightPanelTitle") : nil) } else { HubSheetScaffold(title: hub.t("rightPanelTitle"), onClose: { isPresented = false }, enableCancelShortcut: false) { panelScrollBody } }
         }.onChange(of: botId) { _, _ in selectedPreviewTarget = nil }
+        .onChange(of: effectiveTarget) { _, _ in
+            previewImage = nil
+            previewState = "idle"
+        }
         .task(id: PanelLoadKey(botId: botId, isPresented: isPresented, isConnected: hub.isConnected)) {
             guard isPresented, hub.isConnected else { return }
             try? await Task.sleep(for: .milliseconds(280))
             guard !Task.isCancelled, isPresented, hub.isConnected else { return }; _ = try? await hub.refreshDesktopTargets(); _ = try? await hub.fetchRoutines(botId)
         }
-        .task(id: PanelViewerFocusKey(botId: botId, isPresented: isPresented, isConnected: hub.isConnected, desktopKeepalive: desktopKeepalive, target: effectiveTarget)) {
-            guard isPresented, desktopKeepalive, hub.isConnected else { let cid = viewerClientId; await hub.reportViewerFocus(clientId: cid, clear: true); return }
+        .task(id: PanelViewerFocusKey(botId: botId, isActive: isPreviewActive, target: effectiveTarget)) {
+            guard isPreviewActive else { let cid = viewerClientId; await hub.reportViewerFocus(clientId: cid, clear: true); return }
             try? await Task.sleep(for: .milliseconds(320))
-            while !Task.isCancelled && isPresented { await hub.reportViewerFocus(clientId: viewerClientId, botId: botId, mode: "single", target: effectiveTarget, name: targetBadgeLabel); try? await Task.sleep(nanoseconds: 45_000_000_000) }
+            while !Task.isCancelled && isPreviewActive { await hub.reportViewerFocus(clientId: viewerClientId, botId: botId, mode: "single", target: effectiveTarget, name: targetBadgeLabel); try? await Task.sleep(nanoseconds: 45_000_000_000) }
         }
-        .task(id: PanelPreviewStreamKey(botId: botId, isPresented: isPresented, isConnected: hub.isConnected, desktopKeepalive: desktopKeepalive, target: effectiveTarget, baseURL: hub.baseURL, authToken: hub.authToken)) {
-            guard isPresented, desktopKeepalive, hub.isConnected, let req = hub.makeDesktopGridWSRequest() else { previewGrid.disconnect(clearImages: !isPresented); return }
-            try? await Task.sleep(for: .milliseconds(100))
-            guard !Task.isCancelled, isPresented else { return }
-            previewGrid.connect(request: req, targets: [effectiveTarget], maxDim: 640, maxFps: 2.0, preserveImages: true)
-        }.onChange(of: desktopBackgroundPaused) { _, paused in
-            guard isPresented else { return }
-            previewGrid.setPaused(paused)
-        }.onDisappear { previewGrid.disconnect(); let cid = viewerClientId; Task { await hub.reportViewerFocus(clientId: cid, clear: true) } }
+        .task(id: PanelStaticPreviewKey(botId: botId, isActive: isPreviewActive, target: effectiveTarget, baseURL: hub.baseURL, authToken: hub.authToken, refreshSeq: previewRefreshSeq)) {
+            guard isPreviewActive else {
+                if !isPresented {
+                    previewImage = nil
+                    previewState = "idle"
+                }
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, isPreviewActive else { return }
+            await fetchStaticThumbnail(for: effectiveTarget)
+        }.onDisappear { previewImage = nil; previewState = "idle"; let cid = viewerClientId; Task { await hub.reportViewerFocus(clientId: cid, clear: true) } }
+    }
+    private func fetchStaticThumbnail(for target: String) async {
+        previewFetching = true
+        defer { previewFetching = false }
+        let viewOnly = hub.isSelfControlDesktopTarget(target)
+        do {
+            let fr = try await hub.fetchDesktopPreviewFrame(target, viewOnly: viewOnly, maxDim: 640, quality: 62)
+            guard !Task.isCancelled, isPreviewActive, effectiveTarget == target else { return }
+            guard !fr.jpegBase64.isEmpty, let raw = Data(base64Encoded: fr.jpegBase64) else {
+                if previewImage == nil { previewState = "offline" }
+                return
+            }
+            let decoded = await decodePlatformImage(from: raw, maxPixelSize: 640)
+            guard !Task.isCancelled, isPreviewActive, effectiveTarget == target else { return }
+            if let decoded {
+                previewImage = decoded
+                previewState = "ready"
+            } else if previewImage == nil {
+                previewState = "offline"
+            }
+        } catch {
+            guard !Task.isCancelled, effectiveTarget == target else { return }
+            let code = (error as? HubError)?.code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            switch code {
+            case "screen_locked":
+                previewImage = nil
+                previewState = "locked"
+            case "display_asleep":
+                previewImage = nil
+                previewState = "asleep"
+            case "screen_recording_denied":
+                previewImage = nil
+                previewState = "permission_denied"
+            default:
+                if previewImage == nil {
+                    previewState = "offline"
+                }
+            }
+        }
     }
     private struct PanelLoadKey: Equatable { let botId: String; let isPresented: Bool; let isConnected: Bool }
-    private struct PanelViewerFocusKey: Equatable { let botId: String; let isPresented: Bool; let isConnected: Bool; let desktopKeepalive: Bool; let target: String }
-    private struct PanelPreviewStreamKey: Equatable { let botId: String; let isPresented: Bool; let isConnected: Bool; let desktopKeepalive: Bool; let target: String; let baseURL: String; let authToken: String }
+    private struct PanelViewerFocusKey: Equatable { let botId: String; let isActive: Bool; let target: String }
+    private struct PanelStaticPreviewKey: Equatable { let botId: String; let isActive: Bool; let target: String; let baseURL: String; let authToken: String; let refreshSeq: Int }
     private var desktopPreviewCard: some View {
-        let img = previewImage; let st = previewState; let statusMessage: String? = switch st { case "permission_denied": hub.t("deskScreenRecordingDenied"); case "frozen", "stopped": hub.t("stageScreenFrozen"); case "offline": hub.t("deskTargetOffline"); default: nil }; let cardSurface = p.dark ? p.formCard : p.s1; let shape = RoundedRectangle(cornerRadius: 16, style: .continuous); let badgeSize = min(expandIconSize, 36)
-        return Button { router.openDesktop(effectiveTarget) } label: { ZStack { cardSurface; if let img { Image(platform: img).resizable().aspectRatio(contentMode: .fit) }; if img == nil { VStack(spacing: 6) { if let statusMessage { HubEmptyIcon("display", size: .compact).foregroundStyle(.secondary); Text(statusMessage).font(AppFont.font(.caption)).foregroundStyle(.secondary).multilineTextAlignment(.center).lineLimit(2).padding(.horizontal, 12) } else { ProgressView().tint(p.dark ? .white : .primary) } } } }.frame(minWidth: 0, maxWidth: .infinity).aspectRatio(previewAspectRatio, contentMode: .fit).clipShape(shape).overlay(alignment: .topTrailing) { Image(systemName: "arrow.up.left.and.arrow.down.right").font(AppFont.font(.caption, weight: .semibold)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(.white).frame(width: badgeSize, height: badgeSize).background(.black.opacity(0.55), in: Circle()).overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 0.75)).padding(8).accessibilityHidden(true) }.overlay(shape.stroke(Color.primary.opacity(p.dark ? 0.12 : 0.08), lineWidth: 0.5)).contentShape(shape) }.buttonStyle(PressStyle()).accessibilityLabel(hub.t("remoteDesktop"))
+        let img = previewImage; let st = previewState
+        let statusIcon: String = switch st { case "locked": "lock.fill"; case "asleep", "frozen", "stopped": "moon.zzz.fill"; default: "display" }
+        let statusMessage: String? = switch st { case "locked": hub.t("deskScreenLocked"); case "asleep": hub.t("deskDisplayAsleep"); case "permission_denied": hub.t("deskScreenRecordingDenied"); case "frozen", "stopped": hub.t("stageScreenFrozen"); case "offline": hub.t("deskTargetOffline"); default: nil }
+        let cardSurface = p.dark ? p.formCard : p.s1; let shape = RoundedRectangle(cornerRadius: 16, style: .continuous); let badgeSize = min(expandIconSize, 36)
+        return Button { router.openDesktop(effectiveTarget) } label: { ZStack { cardSurface; if let img { Image(platform: img).resizable().aspectRatio(contentMode: .fit) }; if img == nil { VStack(spacing: 6) { if let statusMessage { HubEmptyIcon(statusIcon, size: .compact).foregroundStyle(.secondary); Text(statusMessage).font(AppFont.font(.caption)).foregroundStyle(.secondary).multilineTextAlignment(.center).lineLimit(2).padding(.horizontal, 12) } else { ProgressView().tint(p.dark ? .white : .primary) } } } }.frame(minWidth: 0, maxWidth: .infinity).aspectRatio(previewAspectRatio, contentMode: .fit).clipShape(shape).overlay(shape.stroke(Color.primary.opacity(p.dark ? 0.12 : 0.08), lineWidth: 0.5)).contentShape(shape) }.buttonStyle(PressStyle()).accessibilityLabel(hub.t("remoteDesktop"))
+        .overlay(alignment: .topTrailing) {
+            HStack(spacing: 6) {
+                Button { previewRefreshSeq += 1 } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                        .foregroundStyle(.white)
+                        .frame(width: badgeSize, height: badgeSize)
+                        .background(.black.opacity(0.55), in: Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 0.75))
+                }
+                .buttonStyle(.plain) // nativecheck:allow
+                .disabled(previewFetching)
+                .accessibilityLabel(hub.t("refresh"))
+                .help(hub.t("refresh"))
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                    .foregroundStyle(.white)
+                    .frame(width: badgeSize, height: badgeSize)
+                    .background(.black.opacity(0.55), in: Circle())
+                    .overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 0.75))
+                    .accessibilityHidden(true)
+            }.padding(8)
+        }
         .overlay(alignment: .bottomLeading) {
             if hub.desktopTargets.count > 1 {
                 Menu { ForEach(hub.desktopTargets, id: \.id) { tr in let lbl = (tr.name?.isEmpty == false ? tr.name! : tr.id); Button { selectedPreviewTarget = tr.id } label: { if effectiveTarget == tr.id { Label(lbl, systemImage: "checkmark") } else { Text(lbl) } } }; Divider(); Button { let tab = StageStateOps.desktopGridTab(title: hub.t("stageAllScreens")); router.openStage(botId: botId, tab: tab, replaceNew: false) } label: { Label(hub.t("stageAllScreens"), systemImage: "square.grid.2x2") } } label: { HStack(spacing: 4) { Text(targetBadgeLabel).lineLimit(1); Image(systemName: "chevron.up.chevron.down").font(AppFont.font(.caption, weight: .semibold)).imageScale(.small) }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(.white).padding(.horizontal, 9).padding(.vertical, 4).background(.black.opacity(0.60), in: Capsule()).padding(8).frame(minWidth: platformMinHitTarget, alignment: .bottomLeading).hubCompactPillHitTarget() }

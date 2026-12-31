@@ -150,6 +150,28 @@ export function useDesktopAudio(opts: UseDesktopAudioOpts): DesktopAudioHandle {
     wsRef.current = ws;
     nextPlayTimeRef.current = 0;
 
+    const syncAudioPause = () => {
+      if (disposed || wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) return;
+      if (document.hidden) {
+        try {
+          ws.send(JSON.stringify({ type: 'pause' }));
+        } catch {}
+        nextPlayTimeRef.current = 0;
+        if (ctxRef.current && ctxRef.current.state === 'running') {
+          void ctxRef.current.suspend().catch(() => {});
+        }
+      } else {
+        if (ctxRef.current && ctxRef.current.state === 'suspended') {
+          void ctxRef.current.resume().catch(() => {});
+        }
+        try {
+          ws.send(JSON.stringify({ type: 'resume' }));
+        } catch {}
+      }
+    };
+
+    document.addEventListener('visibilitychange', syncAudioPause);
+
     ws.onopen = () => {
       if (disposed || wsRef.current !== ws) {
         try {
@@ -159,6 +181,9 @@ export function useDesktopAudio(opts: UseDesktopAudioOpts): DesktopAudioHandle {
       }
       setActive(true);
       setError('');
+      if (document.hidden) {
+        syncAudioPause();
+      }
     };
 
     ws.onmessage = (ev) => {
@@ -213,6 +238,7 @@ export function useDesktopAudio(opts: UseDesktopAudioOpts): DesktopAudioHandle {
 
     return () => {
       disposed = true;
+      document.removeEventListener('visibilitychange', syncAudioPause);
       try {
         ws.onopen = null;
         ws.onmessage = null;

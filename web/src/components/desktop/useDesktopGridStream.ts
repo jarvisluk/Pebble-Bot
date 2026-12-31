@@ -11,6 +11,8 @@ export type GridTileState =
   | 'live'
   | 'frozen'
   | 'stopped'
+  | 'locked'
+  | 'asleep'
   | 'offline'
   | 'reconnecting'
   | 'permission_denied'
@@ -63,6 +65,7 @@ export function useDesktopGridStream({
     }
 
     let disposed = false;
+    let windowFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
     let reconnectTimer: number | null = null;
     let backoffIndex = 0;
     let connectedSinceMs: number | null = null;
@@ -79,6 +82,7 @@ export function useDesktopGridStream({
 
     const scheduleReconnect = () => {
       if (disposed || !activeRef.current || document.visibilityState === 'hidden') return;
+      if (!windowFocused) return;
       clearReconnectTimer();
       if (connectedSinceMs !== null && Date.now() - connectedSinceMs >= STREAMING_RESET_BACKOFF_MS) {
         backoffIndex = 0;
@@ -132,7 +136,7 @@ export function useDesktopGridStream({
 
     const sendSubscribe = (ws: WebSocket) => {
       if (ws.readyState !== WebSocket.OPEN) return;
-      if (document.visibilityState === 'hidden' || !activeRef.current) {
+      if (document.visibilityState === 'hidden' || !windowFocused || !activeRef.current) {
         ws.send(JSON.stringify({ type: 'pause' }));
         return;
       }
@@ -142,6 +146,7 @@ export function useDesktopGridStream({
 
     const connect = () => {
       if (disposed || !activeRef.current || document.visibilityState === 'hidden') return;
+      if (!windowFocused) return;
       clearReconnectTimer();
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = withProtocolQuery(`${proto}//${location.host}/api/desktop/grid/ws`);
@@ -215,6 +220,13 @@ export function useDesktopGridStream({
         }
         return;
       }
+      if (!windowFocused) {
+        clearReconnectTimer();
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'pause' }));
+        }
+        return;
+      }
       if (!activeRef.current) return;
       if (ws && ws.readyState === WebSocket.OPEN) {
         if (subscribedWs !== ws) {
@@ -229,13 +241,26 @@ export function useDesktopGridStream({
       }
     };
 
+    const onWindowBlur = () => {
+      windowFocused = false;
+      onVisibility();
+    };
+    const onWindowFocus = () => {
+      windowFocused = true;
+      onVisibility();
+    };
+
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
     connect();
     return () => {
       disposed = true;
       pendingTileFrames.clear();
       decodingTiles.clear();
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
       clearReconnectTimer();
       if (wsRef.current) {
         try {

@@ -93,7 +93,7 @@ enum ComposerPredictionLogic {
         return latestVisibleMessage?.role == "assistant"
     }
 
-    static func recordEpoch(botId: String, epoch: Int64, epochs: inout [String: Int64]) {
+    static func recordEpoch(botId: String, epoch: UInt64, epochs: inout [String: UInt64]) {
         let bid = botId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !bid.isEmpty, epoch > 0 else { return }
         if epoch > (epochs[bid] ?? 0) {
@@ -101,7 +101,7 @@ enum ComposerPredictionLogic {
         }
     }
 
-    static func reconcileBotStatus(_ st: BotStatus, epochs: inout [String: Int64]) -> BotStatus {
+    static func reconcileBotStatus(_ st: BotStatus, epochs: inout [String: UInt64]) -> BotStatus {
         let bid = st.id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !bid.isEmpty, let pred = st.composerPrediction else { return st }
         let tracked = epochs[bid] ?? 0
@@ -117,12 +117,12 @@ enum ComposerPredictionLogic {
         return st
     }
 
-    static func reconcileBotList(_ list: [BotStatus], epochs: inout [String: Int64]) -> [BotStatus] {
+    static func reconcileBotList(_ list: [BotStatus], epochs: inout [String: UInt64]) -> [BotStatus] {
         list.map { reconcileBotStatus($0, epochs: &epochs) }
     }
 
     @discardableResult
-    static func optimisticClear(botId: String, in bots: inout [BotStatus], epochs: inout [String: Int64]) -> Bool {
+    static func optimisticClear(botId: String, in bots: inout [BotStatus], epochs: inout [String: UInt64]) -> Bool {
         let bid = botId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !bid.isEmpty, let idx = bots.firstIndex(where: { $0.id == bid }) else { return false }
         let curEpoch = max(bots[idx].composerPrediction?.epoch ?? 0, epochs[bid] ?? 0)
@@ -136,12 +136,12 @@ enum ComposerPredictionLogic {
 
     @discardableResult
     static func applyEvent(_ pred: ComposerPrediction, to bots: inout [BotStatus]) -> Bool {
-        var ignored: [String: Int64] = [:]
+        var ignored: [String: UInt64] = [:]
         return applyEvent(pred, to: &bots, epochs: &ignored)
     }
 
     @discardableResult
-    static func applyEvent(_ pred: ComposerPrediction, to bots: inout [BotStatus], epochs: inout [String: Int64]) -> Bool {
+    static func applyEvent(_ pred: ComposerPrediction, to bots: inout [BotStatus], epochs: inout [String: UInt64]) -> Bool {
         let bid = pred.botId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !bid.isEmpty, let idx = bots.firstIndex(where: { $0.id == bid }) else { return false }
         let curEpoch = max(bots[idx].composerPrediction?.epoch ?? 0, epochs[bid] ?? 0)

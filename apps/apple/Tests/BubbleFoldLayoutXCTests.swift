@@ -1732,7 +1732,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         XCTAssertNil(bots[0].composerPrediction)
 
         // 4. Optimistic dismiss + epoch guard prevents stale bot_status / SSE resurrection
-        var epochs: [String: Int64] = [:]
+        var epochs: [String: UInt64] = [:]
         XCTAssertTrue(ComposerPredictionLogic.applyEvent(pred, to: &bots, epochs: &epochs))
         XCTAssertTrue(ComposerPredictionLogic.optimisticClear(botId: "alpha", in: &bots, epochs: &epochs))
         XCTAssertNil(bots[0].composerPrediction)

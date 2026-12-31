@@ -36,3 +36,74 @@ enum HubComposerAttachmentUploadGate {
         !sending && !hasBlockingLoad(states) && (hasText || readyMediaCount > 0 || sendableAttachmentCount(states) > 0)
     }
 }
+
+enum HubPhotoLibraryAccessState: Equatable, Sendable {
+    case authorized
+    case limited
+    case notDetermined
+    case denied
+}
+
+enum HubAttachmentActionKind: Equatable, Sendable {
+    case pasteClipboard
+    case chooseFile
+    case scheduleWakeup
+}
+
+enum HubAttachmentSheetPolicy {
+    static let defaultMaxPhotoSelection = 5
+
+    static func shouldAutoRequestPhotoPermissionOnOpen() -> Bool { false }
+
+    static func shouldShowRecentPhotos(access: HubPhotoLibraryAccessState) -> Bool {
+        access == .authorized || access == .limited
+    }
+
+    static func shouldShowAccessPromptCard(access: HubPhotoLibraryAccessState) -> Bool {
+        access == .notDetermined || access == .denied
+    }
+
+    static func actionListOrder(hasClipboardAttachment: Bool, hasWakeup: Bool) -> [HubAttachmentActionKind] {
+        var items: [HubAttachmentActionKind] = []
+        if hasClipboardAttachment { items.append(.pasteClipboard) }
+        items.append(.chooseFile)
+        if hasWakeup { items.append(.scheduleWakeup) }
+        return items
+    }
+}
+
+struct HubRecentPhotoSelectionState: Equatable, Sendable {
+    private(set) var selectedIds: [String] = []
+    let maxSelection: Int
+
+    init(maxSelection: Int = HubAttachmentSheetPolicy.defaultMaxPhotoSelection) {
+        self.maxSelection = max(1, maxSelection)
+    }
+
+    var count: Int { selectedIds.count }
+    var isEmpty: Bool { selectedIds.isEmpty }
+    var isAtLimit: Bool { selectedIds.count >= maxSelection }
+
+    func isSelected(_ id: String) -> Bool {
+        selectedIds.contains(id)
+    }
+
+    func selectionOrder(_ id: String) -> Int? {
+        selectedIds.firstIndex(of: id).map { $0 + 1 }
+    }
+
+    @discardableResult
+    mutating func toggle(_ id: String) -> Bool {
+        if let idx = selectedIds.firstIndex(of: id) {
+            selectedIds.remove(at: idx)
+            return true
+        }
+        guard selectedIds.count < maxSelection else { return false }
+        selectedIds.append(id)
+        return true
+    }
+
+    mutating func clear() {
+        selectedIds.removeAll()
+    }
+}

@@ -2085,6 +2085,7 @@ private enum CompactNavRoute: Hashable {
 private struct RootCompactWorkspaceView: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
+    @Environment(\.hubAppActive) private var appActive
     let inspectorPresented: Binding<Bool>
     let palette: Palette
     let compact: Bool
@@ -2211,7 +2212,8 @@ private struct RootCompactWorkspaceView: View {
             .environment(\.palette, palette)
             .environment(\.hubCompact, compact)
             .environment(\.hubWindowVisible, windowVisible)
-            .environment(\.hubDesktopKeepalive, desktopKeepalive)
+            .environment(\.hubAppActive, appActive)
+            .environment(\.hubDesktopKeepalive, desktopKeepalive && router.desktop == nil)
             .environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused)
             .environment(router)
             .environment(hub)
@@ -2230,6 +2232,7 @@ private struct RootCompactWorkspaceView: View {
 private struct RootWideWorkspaceView: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
+    @Environment(\.hubAppActive) private var appActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let inspectorPresented: Binding<Bool>
     @Binding var columnVisibility: NavigationSplitViewVisibility
@@ -2336,7 +2339,8 @@ private struct RootWideWorkspaceView: View {
             .environment(\.palette, palette)
             .environment(\.hubCompact, compact)
             .environment(\.hubWindowVisible, workspaceVisible)
-            .environment(\.hubDesktopKeepalive, desktopKeepalive && !router.inSettings)
+            .environment(\.hubAppActive, appActive)
+            .environment(\.hubDesktopKeepalive, desktopKeepalive && !router.inSettings && router.desktop == nil)
             .environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused)
             .environment(router)
             .environment(hub)

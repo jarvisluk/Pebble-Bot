@@ -33,9 +33,15 @@ object DesktopV2Protocol {
     const val ERR_SELF_CONTROL_BLOCKED = DesktopV2WireCore.ERR_SELF_CONTROL_BLOCKED
     const val ERR_CONTROL_HELD = DesktopV2WireCore.ERR_CONTROL_HELD
     const val ERR_AUDIO_UNAVAILABLE = DesktopV2WireCore.ERR_AUDIO_UNAVAILABLE
+    const val ERR_DISPLAY_ASLEEP = DesktopV2WireCore.ERR_DISPLAY_ASLEEP
+    const val ERR_SCREEN_LOCKED = DesktopV2WireCore.ERR_SCREEN_LOCKED
     const val ERR_FFMPEG_MISSING = "ffmpeg_missing"
     fun errorI18nKey(code: String): String? = if (code.trim().lowercase() == ERR_FFMPEG_MISSING) "deskFFmpegMissing" else DesktopV2WireCore.errorI18nKey(code)
-    fun isTerminalSessionError(code: String): Boolean = DesktopV2WireCore.isTerminalSessionError(code)
+    fun isTerminalSessionError(code: String): Boolean {
+        val clean = code.trim().lowercase()
+        if (clean == ERR_SCREEN_LOCKED || clean == ERR_DISPLAY_ASLEEP) return true
+        return DesktopV2WireCore.isTerminalSessionError(code)
+    }
     fun codecLabel(codec: Int): String = DesktopV2WireCore.codecLabel(codec)
     fun resolveErrorMessage(code: String, rawError: String, translate: (String) -> String, ownerClientName: String = "", translateWithVars: ((String, Map<String, Any>) -> String)? = null): String { val normalized = code.trim().lowercase(); if (normalized == ERR_CONTROL_HELD) { val cleanOwner = ownerClientName.trim(); if (cleanOwner.isNotEmpty() && translateWithVars != null) { return translateWithVars("deskControlHeldBy", mapOf("name" to cleanOwner)) }; return translate("deskControlHeld") }; val key = errorI18nKey(code); if (key != null) return translate(key); return rawError.trim().ifEmpty { translate("connFailed") } }; fun computeReconnectDelayMs(backoffIndex: Int, jitterUnit: Double = (Math.random() * 2.0 - 1.0)): Long { val idx = backoffIndex.coerceIn(0, RECONNECT_BACKOFF_MS.lastIndex); val base = RECONNECT_BACKOFF_MS[idx]; val clampedJitter = jitterUnit.coerceIn(-1.0, 1.0); val factor = 1.0 + clampedJitter * RECONNECT_JITTER_FRACTION; return (base * factor).toLong().coerceAtLeast(100L) }
     fun parseHeader(raw: ByteArray, offset: Int = 0, totalLen: Int = raw.size - offset): DesktopV2FrameHeader? {
@@ -112,6 +118,16 @@ class DesktopSessionFsm(initialTiers: List<DesktopTransportTier> = listOf( Deskt
             DesktopSessionState.WaitingFirstFrame,
             -> onPreFirstFrameFailure(eventAttemptId, DesktopV2Protocol.ERR_DECODER_FAILED, message, nowMs)
             DesktopSessionState.Reconnecting -> onPreFirstFrameFailure(eventAttemptId, DesktopV2Protocol.ERR_DECODER_FAILED, message, nowMs); DesktopSessionState.Streaming -> { consecStreamingDecodeFails += 1; if (consecStreamingDecodeFails >= DesktopV2Protocol.MAX_CONSEC_DECODE_FAILS_STREAMING) { onStreamingDrop(eventAttemptId, DesktopV2Protocol.ERR_DECODER_FAILED, message, nowMs) } else { snapshot() } } else -> snapshot()
+        }
+    }
+    fun onTargetState(stateStr: String, code: String = "", message: String = ""): DesktopSessionSnapshot {
+        if (state == DesktopSessionState.Disconnected) return snapshot()
+        return when (stateStr.trim().lowercase()) {
+            "permission_denied" -> enterBlockedPermission(code.ifBlank { DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED }, message)
+            "locked" -> enterError(code.ifBlank { DesktopV2Protocol.ERR_SCREEN_LOCKED }, message)
+            "asleep" -> enterError(code.ifBlank { DesktopV2Protocol.ERR_DISPLAY_ASLEEP }, message)
+            "frozen", "stopped" -> enterError(code.ifBlank { DesktopV2Protocol.ERR_TARGET_OFFLINE }, message)
+            else -> snapshot()
         }
     }
     fun onPollingError(code: String, message: String): DesktopSessionSnapshot { if (state != DesktopSessionState.DegradedPolling) return snapshot(); if (code == DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED) { return enterBlockedPermission(code, message) }; if (DesktopV2Protocol.isTerminalSessionError(code)) { return enterError(code, message) }; consecPollingErrors += 1; if (consecPollingErrors >= DesktopV2Protocol.FRAME_POLL_MAX_CONSEC_ERRORS) { return enterError(code.ifBlank { DesktopV2Protocol.ERR_STREAM_TIMEOUT }, message) }; return snapshot() }; private fun maybeResetBackoffOnStableStream(nowMs: Long) { if (streamingSinceMs > 0L && nowMs >= streamingSinceMs && nowMs - streamingSinceMs >= DesktopV2Protocol.STREAMING_RESET_BACKOFF_MS) { backoffIndex = 0; totalReconnectAttempts = 0 } }
