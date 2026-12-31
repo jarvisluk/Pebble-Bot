@@ -1,6 +1,14 @@
 import '../../styles/features/chat-live-turn.css';
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { BotStatus, ResolvedLang } from '../../types';
+import {
+  getSelectionTextInContainer,
+  liveProseExpandKey,
+  liveProseTurnKey,
+  shouldCollapseMessage,
+  shouldToggleBubbleOnBodyClick,
+} from '../../lib/chatBubbleCollapse';
+import { bubbleExpandStore, useBubbleExpanded } from '../../lib/bubbleExpandStore';
 import {
   buildLinearTimeline,
   isNoReplyMarker,
@@ -203,6 +211,7 @@ const LiveToolBurstItem: React.FC<LiveToolBurstItemProps> = React.memo(({ steps,
 
 interface LiveProseItemProps {
   seq: number;
+  expandKey: string;
   text: string;
   isActive: boolean;
   lang: ResolvedLang;
@@ -234,8 +243,12 @@ const LiveProseStableHtml: React.FC<{ html: string }> = React.memo(({ html }) =>
 });
 
 const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
-  ({ seq, text, isActive, lang, shimmerLabel, htmlCache }) => {
+  ({ seq, expandKey, text, isActive, lang, shimmerLabel, htmlCache }) => {
     const displayedText = useStreamDrip(text, isActive);
+    const effectiveText = isActive ? displayedText : text;
+    const isBubbleExpanded = useBubbleExpanded(expandKey);
+    const collapsible = shouldCollapseMessage('assistant', effectiveText, isActive);
+    const collapsed = collapsible && !isBubbleExpanded;
     const hasFencedCode =
       displayedText.includes('```') ||
       displayedText.includes('~~~') ||
@@ -250,6 +263,32 @@ const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
     const innerRef = useRef<HTMLDivElement | null>(null);
     const prevLenRef = useRef(0);
     const prevTailHtmlRef = useRef<string>('');
+
+    const handleToggleBubble = useCallback(() => {
+      if (!expandKey) return;
+      bubbleExpandStore.toggle(expandKey);
+    }, [expandKey]);
+
+    const handleBubbleBodyClick = useCallback(
+      (e: React.MouseEvent<HTMLDivElement>) => {
+        const selectionText =
+          typeof window !== 'undefined'
+            ? getSelectionTextInContainer(window.getSelection(), e.currentTarget)
+            : '';
+        if (
+          !shouldToggleBubbleOnBodyClick({
+            target: e.target as (EventTarget & { closest?: (s: string) => Element | null; parentElement?: Element | null }) | null,
+            defaultPrevented: e.defaultPrevented,
+            selectionText,
+            hasModifierKey: e.metaKey || e.ctrlKey || e.altKey || e.shiftKey,
+          })
+        ) {
+          return;
+        }
+        handleToggleBubble();
+      },
+      [handleToggleBubble],
+    );
 
     const mdLabels = useMemo(
       () => ({
@@ -281,12 +320,21 @@ const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
       return renderStreamingMarkdownParts(displayedText, mdLabels.copy, mdLabels.labels);
     }, [displayedText, isActive, mdLabels, hlVer]);
 
+    // Clear inline height synchronously before paint when collapsed or inactive so it never conflicts with max-height: 240px.
+    useLayoutEffect(() => {
+      const shell = shellRef.current;
+      if (!shell) return;
+      if (!isActive || collapsed) {
+        shell.style.height = '';
+      }
+    }, [isActive, collapsed]);
+
     // Decoupled height transition via ResizeObserver (avoids synchronous offsetHeight forced reflow).
     useEffect(() => {
       const shell = shellRef.current;
       const inner = innerRef.current;
       if (!shell || !inner) return;
-      if (!isActive) {
+      if (!isActive || collapsed) {
         shell.style.height = '';
         return;
       }
@@ -300,7 +348,7 @@ const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
       });
       ro.observe(inner);
       return () => ro.disconnect();
-    }, [isActive]);
+    }, [isActive, collapsed]);
 
     useLayoutEffect(() => {
       if (!isActive) {
@@ -312,12 +360,13 @@ const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
       const tailHtml = streamParts?.tailHtml ?? '';
       const displayedLen = displayedText.length;
       const htmlChanged = tailHtml !== prevTailHtmlRef.current;
+      const needsReseed = Boolean(tailEl && tailHtml && tailEl.childNodes.length === 0);
       const delta = displayedLen - prevLenRef.current;
-      if (!htmlChanged && delta <= 0) {
+      if (!htmlChanged && !needsReseed && delta <= 0) {
         if (delta < 0) prevLenRef.current = displayedLen;
         return;
       }
-      if (tailEl && htmlChanged) {
+      if (tailEl && (htmlChanged || needsReseed)) {
         tailEl.innerHTML = tailHtml;
         prevTailHtmlRef.current = tailHtml;
       }
@@ -344,28 +393,52 @@ const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
       lastTextNode.parentNode.replaceChild(frag, lastTextNode);
     }, [streamParts?.tailHtml, displayedText, isActive, text.length]);
 
-    if (isActive ? !displayedText.trim() : !text.trim()) {
+    if (!effectiveText.trim()) {
       return null;
     }
+
+    const proseBodyEl = isActive ? (
+      <div className="live-prose-body">
+        <div className="md">
+          <LiveProseStableHtml html={streamParts?.stableHtml ?? ''} />
+          <div ref={tailRef} className="live-prose-tail" />
+        </div>
+      </div>
+    ) : (
+      <div className="live-prose-body" dangerouslySetInnerHTML={{ __html: staticHtml }} />
+    );
 
     return (
       <div
         className={`bubble live-tl-prose-bubble${isActive ? ' is-active' : ''}`}
         data-live-prose-active={isActive ? 'true' : 'false'}
-        data-displayed-chars={isActive ? displayedText.length : text.length}
+        data-displayed-chars={effectiveText.length}
       >
-        <div ref={shellRef} className={`live-prose-shell${isActive ? ' is-active' : ''}`}>
+        <div ref={shellRef} className={`live-prose-shell${isActive && !collapsed ? ' is-active' : ''}`}>
           <div ref={innerRef} className="live-prose-inner">
-            {isActive ? (
-              <div className="live-prose-body">
-                <div className="md">
-                  <LiveProseStableHtml html={streamParts?.stableHtml ?? ''} />
-                  <div ref={tailRef} className="live-prose-tail" />
-                </div>
+            <div className={collapsible ? `bubble-fold${collapsed ? ' is-collapsed' : ''}` : 'live-prose-wrap'}>
+              <div
+                className={collapsible ? `bubble-fold-body${collapsed ? ' is-collapsed' : ''}` : 'live-prose-content'}
+                data-collapsed={collapsible ? (collapsed ? 'true' : 'false') : undefined}
+                data-testid={collapsible ? 'chat.bubble.foldBody' : undefined}
+                onClick={collapsible ? handleBubbleBodyClick : undefined}
+              >
+                {proseBodyEl}
               </div>
-            ) : (
-              <div className="live-prose-body" dangerouslySetInnerHTML={{ __html: staticHtml }} />
-            )}
+              {collapsible && (
+                <button
+                  type="button"
+                  className="bubble-fold-toggle"
+                  data-testid="chat.bubble.expandToggle"
+                  aria-expanded={!collapsed}
+                  onClick={handleToggleBubble}
+                >
+                  <span className="bubble-fold-toggle-label">
+                    {translate(lang, collapsed ? 'expand' : 'collapse')}
+                  </span>
+                </button>
+              )}
+            </div>
             {isActive && (
               <div className="live-prose-foot" aria-label={shimmerLabel || undefined}>
                 <span className="live-prose-dot" aria-hidden="true" />
@@ -442,6 +515,9 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
         : 0;
 
     if (baseLen > 0) {
+      if (liveTurn.segmentSeq <= 0) {
+        return buildLinearTimeline(liveTurn);
+      }
       let maxOrder = 0;
       let allOrdered = true;
       for (let i = 0; i < baseLen; i += 1) {
@@ -550,6 +626,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
   const lastItem = visibleTimeline.length > 0 ? visibleTimeline[visibleTimeline.length - 1] : undefined;
   const tailHasActiveProse = Boolean(lastItem && lastItem.kind === 'prose' && lastItem.isActive);
   const footerLabel = lastItem?.kind === 'thought' ? t('thinking') : shimmerLabel;
+  const liveTurnKey = liveProseTurnKey(liveTurn.turnId, botId);
 
   return (
     <div className="msg bot live-turn-row">
@@ -657,6 +734,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
                 <LiveProseItem
                   key={item.id}
                   seq={item.seq}
+                  expandKey={liveProseExpandKey(liveTurnKey, item.id)}
                   text={item.text}
                   isActive={item.isActive}
                   lang={lang}

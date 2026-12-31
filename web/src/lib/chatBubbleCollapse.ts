@@ -113,14 +113,24 @@ export function shouldCollapseBubbleText(text: string): boolean {
   return false;
 }
 
-export function shouldCollapseMessage(role: string, text: string, isLive = false): boolean {
-  if (isLive) return false;
+export function shouldCollapseMessage(role: string, text: string, _isLive = false): boolean {
   if (role !== 'assistant' && role !== 'user') return false;
   return shouldCollapseBubbleText(text);
 }
 
 export function bubbleExpandKey(msg: { id: string; role?: string; clientMsgId?: string }): string {
   return msg.role === 'user' && msg.clientMsgId ? msg.clientMsgId : msg.id;
+}
+
+export function liveProseTurnKey(turnId?: string | null, botId?: string | null): string {
+  const trimmed = typeof turnId === 'string' ? turnId.trim() : '';
+  if (trimmed) return trimmed;
+  const bid = typeof botId === 'string' ? botId.trim() : '';
+  return bid ? `${bid}:live` : '';
+}
+
+export function liveProseExpandKey(turnKey: string, itemId: string): string {
+  return turnKey && itemId ? `live:${turnKey}:${itemId}` : '';
 }
 
 export function shouldToggleBubbleOnBodyClick(ctx: BubbleBodyClickContext): boolean {

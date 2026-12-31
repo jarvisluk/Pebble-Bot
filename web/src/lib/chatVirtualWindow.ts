@@ -1,3 +1,5 @@
+import { BUBBLE_COLLAPSE_CHAR_THRESHOLD } from './chatBubbleCollapse.ts';
+
 export const DEFAULT_VIRTUAL_GAP_PX = 6;
 export const DEFAULT_VIRTUAL_OVERSCAN_PX = 640;
 export const DEFAULT_VIRTUAL_OVERSCAN_ITEMS = 6;
@@ -45,7 +47,7 @@ export function estimateVirtualItemHeightRaw(
     role === 'assistant' || role === 'user'
       ? isBubbleExpanded
         ? 1200
-        : textLen >= 600
+        : textLen > BUBBLE_COLLAPSE_CHAR_THRESHOLD
           ? 276
           : 440
       : 440;
