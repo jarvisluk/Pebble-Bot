@@ -71,7 +71,7 @@ func TestHTTPWorktreesAndStructured409Conflicts(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 		return rec
 	}
-	crRec := doReq(http.MethodPost, "/api/bots/alpha/ripples", "master-secret", `{"title":"Conflict Test","goal":"Test diff, 409 retire, 409 land","openStage":false}`)
+	crRec := doReq(http.MethodPost, "/api/bots/alpha/ripples", "master-secret", `{"title":"Conflict Test","goal":"Test diff, 409 retire, 409 land","landToMain":true,"openStage":false}`)
 	tbLazyF(t, crRec.Code != http.StatusCreated, "create ripple = %d %s", func() []any { return []any{crRec.Code, crRec.Body.String()} })
 	var rip state.Ripple
 	_ = json.Unmarshal(crRec.Body.Bytes(), &rip)
