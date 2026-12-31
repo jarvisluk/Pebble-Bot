@@ -149,6 +149,7 @@ CREATE TABLE IF NOT EXISTS messages (
   bot_read_at        TEXT NOT NULL DEFAULT '',
   cold_reason        TEXT NOT NULL DEFAULT '',
   task_id            TEXT NOT NULL DEFAULT '',
+  interrupted_reason TEXT NOT NULL DEFAULT '',
   created_at         TEXT NOT NULL
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
@@ -1973,7 +1974,7 @@ var schemaMigrations = []struct {
 	cols    []schemaColSpec
 	indexes []string
 }{
-	{table: "messages", cols: []schemaColSpec{{"media_json", "TEXT NOT NULL DEFAULT '[]'"}, {"stage_json", "TEXT NOT NULL DEFAULT ''"}, {"card_json", "TEXT NOT NULL DEFAULT ''"}, {"next_steps_json", "TEXT NOT NULL DEFAULT ''"}, {"generation_duration_ms", "INTEGER NOT NULL DEFAULT 0"}, {"client_msg_id", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"steered", "INTEGER NOT NULL DEFAULT 0"}, {"bot_read_at", "TEXT NOT NULL DEFAULT ''"}, {"cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"first_step_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_hit_rate", "REAL NOT NULL DEFAULT -1"}, {"rotation_json", "TEXT NOT NULL DEFAULT ''"}, {"reply_to_json", "TEXT NOT NULL DEFAULT ''"}, {"forwarded_from_json", "TEXT NOT NULL DEFAULT ''"}, {"model_fallback_json", "TEXT NOT NULL DEFAULT ''"}, {"task_id", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "messages", cols: []schemaColSpec{{"media_json", "TEXT NOT NULL DEFAULT '[]'"}, {"stage_json", "TEXT NOT NULL DEFAULT ''"}, {"card_json", "TEXT NOT NULL DEFAULT ''"}, {"next_steps_json", "TEXT NOT NULL DEFAULT ''"}, {"generation_duration_ms", "INTEGER NOT NULL DEFAULT 0"}, {"client_msg_id", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"steered", "INTEGER NOT NULL DEFAULT 0"}, {"bot_read_at", "TEXT NOT NULL DEFAULT ''"}, {"cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"first_step_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_hit_rate", "REAL NOT NULL DEFAULT -1"}, {"rotation_json", "TEXT NOT NULL DEFAULT ''"}, {"reply_to_json", "TEXT NOT NULL DEFAULT ''"}, {"forwarded_from_json", "TEXT NOT NULL DEFAULT ''"}, {"model_fallback_json", "TEXT NOT NULL DEFAULT ''"}, {"task_id", "TEXT NOT NULL DEFAULT ''"}, {"interrupted_reason", "TEXT NOT NULL DEFAULT ''"}}},
 	{table: "routine_runs", cols: []schemaColSpec{{"slot_key", "TEXT NOT NULL DEFAULT ''"}, {"harness", "TEXT NOT NULL DEFAULT ''"}, {"model_fallback_json", "TEXT NOT NULL DEFAULT ''"}}},
 	{table: "bot_tasks", cols: []schemaColSpec{{"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"isolation", "TEXT NOT NULL DEFAULT ''"}, {"worktree_branch", "TEXT NOT NULL DEFAULT ''"}, {"worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"checkpoint_ref", "TEXT NOT NULL DEFAULT ''"}, {"base_ref", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"land_to_main", "INTEGER NOT NULL DEFAULT 0"}, {"ripple_id", "TEXT NOT NULL DEFAULT ''"}, {"alias", "TEXT NOT NULL DEFAULT ''"}, {"role", "TEXT NOT NULL DEFAULT ''"}, {"group_name", "TEXT NOT NULL DEFAULT ''"}, {"last_read_seq", "INTEGER NOT NULL DEFAULT 0"}, {"forked_from", "TEXT NOT NULL DEFAULT ''"}, {"dispatch_seq", "INTEGER NOT NULL DEFAULT 0"}, {"reply_to_bot_id", "TEXT NOT NULL DEFAULT ''"}, {"reply_delivery", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_progress_at", "TEXT NOT NULL DEFAULT ''"}, {"current_action", "TEXT NOT NULL DEFAULT ''"}, {"stalled_at", "TEXT NOT NULL DEFAULT ''"}, {"stall_alert_card_id", "TEXT NOT NULL DEFAULT ''"}, {"recovery_state", "TEXT NOT NULL DEFAULT ''"}, {"recovery_summary", "TEXT NOT NULL DEFAULT ''"}, {"permission_clamp_json", "TEXT NOT NULL DEFAULT ''"}, {"timeout_sec", "INTEGER NOT NULL DEFAULT 0"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"updated_at", "TEXT NOT NULL DEFAULT ''"}, {"stall_meta_json", "TEXT NOT NULL DEFAULT ''"}}},
 	{table: "ripples", cols: []schemaColSpec{{"workdir", "TEXT NOT NULL DEFAULT ''"}, {"device_id", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"repo_root", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"target_worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"land_to_main", "INTEGER NOT NULL DEFAULT 0"}, {"setup_cmd", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}}},
@@ -2401,11 +2402,13 @@ func scanMessageRow(scanner rowScanner) (ChatMessage, error) {
 	var rotationJSON, replyToJSON, forwardedFromJSON, modelFallbackJSON string
 	var steeredInt int
 	var coldReason string
-	if err := scanner.Scan(&m.ID, &m.SessionID, &m.BotID, &m.Turn, &m.Role, &m.From, &m.To, &m.Text, &mediaJSON, &stageJSON, &cardJSON, &nextStepsJSON, &toolsJSON, &m.DurationMs, &m.GenerationDurationMs, &m.CostUSD, &m.InputTokens, &m.OutputTokens, &m.CacheReadTokens, &m.CacheWriteTokens, &m.ContextTokens, &m.FirstStepContextTokens, &cacheHitRate, &rotationJSON, &replyToJSON, &forwardedFromJSON, &modelFallbackJSON, &m.ClientMsgID, &m.OriginHost, &steeredInt, &m.BotReadAt, &coldReason, &m.TaskID, &m.CreatedAt); err != nil {
+	if err := scanner.Scan(&m.ID, &m.SessionID, &m.BotID, &m.Turn, &m.Role, &m.From, &m.To, &m.Text, &mediaJSON, &stageJSON, &cardJSON, &nextStepsJSON, &toolsJSON, &m.DurationMs, &m.GenerationDurationMs, &m.CostUSD, &m.InputTokens, &m.OutputTokens, &m.CacheReadTokens, &m.CacheWriteTokens, &m.ContextTokens, &m.FirstStepContextTokens, &cacheHitRate, &rotationJSON, &replyToJSON, &forwardedFromJSON, &modelFallbackJSON, &m.ClientMsgID, &m.OriginHost, &steeredInt, &m.BotReadAt, &coldReason, &m.TaskID, &m.InterruptedReason, &m.CreatedAt); err != nil {
 		return ChatMessage{}, err
 	}
 	m.Steered = steeredInt != 0
 	m.ColdReason = ColdReason(coldReason)
+	m.InterruptedReason = strings.TrimSpace(m.InterruptedReason)
+	m.Interrupted = m.InterruptedReason != ""
 	m.Media = decodeMediaJSON(mediaJSON)
 	m.Stage = decodeStageJSON(stageJSON)
 	m.Card = decodeCardJSON(cardJSON)

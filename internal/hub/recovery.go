@@ -426,9 +426,24 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 			if ts, ok := parseTimestamp(refTS); ok && now.Sub(ts) > maxInFlightRecoveryAge {
 				tooOld = true
 			}
-			if h.disableAutoRecovery || tooOld || row.RecoveryCount >= maxAutoRecoveries {
+			if h.disableAutoRecovery || tooOld || row.RecoveryCount >= maxAutoRecoveries || (clusterMode && row.OwnerKind == state.InFlightOwnerBot) {
 				if _ = h.store.DeleteInFlightRun(row.RunID); row.OwnerKind == state.InFlightOwnerBot {
-					h.appendMessage(state.ChatMessage{BotID: row.BotID, SessionID: row.SessionID, Turn: row.TurnNum, Tools: row.Tools, Role: "system", From: "error", Text: "Execution failed: interrupted by hub shutdown"})
+					if partial := strings.TrimSpace(row.PartialText); partial != "" && !IsNoReplyMarker(partial) {
+						h.appendMessage(state.ChatMessage{
+							BotID:             row.BotID,
+							SessionID:         row.SessionID,
+							Turn:              row.TurnNum,
+							Tools:             row.Tools,
+							Role:              "assistant",
+							From:              "bot:" + row.BotID,
+							Text:              partial,
+							ClientMsgID:       "freeze:restart:" + row.RunID,
+							Interrupted:       true,
+							InterruptedReason: "hub_restart",
+						})
+					} else {
+						h.appendMessage(state.ChatMessage{BotID: row.BotID, SessionID: row.SessionID, Turn: row.TurnNum, Tools: row.Tools, Role: "system", From: "error", Text: "Execution failed: interrupted by hub shutdown"})
+					}
 					settledBots = append(settledBots, row)
 				}
 				continue

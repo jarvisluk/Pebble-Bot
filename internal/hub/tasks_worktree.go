@@ -477,6 +477,7 @@ func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, aut
 		}
 		mainRepo, ok := gitMainRepoRoot(ctx, repoRoot)
 		zzIf(!ok, func() { mainRepo = repoRoot })
+		h.checkAndAlertGitCrashLocks(ctx, mainRepo, firstNonEmptyTrimmed(task.ProjectID, projectID), "worktree_prepare")
 		unlockRepo := h.lockRepos(mainRepo)
 		defer unlockRepo()
 		headSHA, err := runGit(ctx, repoRoot, nil, "rev-parse", "--verify", "HEAD")

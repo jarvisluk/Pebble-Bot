@@ -1445,6 +1445,8 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		hasPinnedParam     bool
 		afterCompactionAt  string
 		hasCompactionParam bool
+		afterWatchStateAt  string
+		hasWatchStateParam bool
 		excludeOrigin      string
 		skipMessages      bool
 	)
@@ -1480,6 +1482,9 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		var rawCompAt string
 		rawCompAt, hasCompactionParam = queryParamFastOK(rawQ, "afterCompactionBlockAt")
 		afterCompactionAt = strings.TrimSpace(rawCompAt)
+		var rawWatchStateAt string
+		rawWatchStateAt, hasWatchStateParam = queryParamFastOK(rawQ, "afterWatchStateAt")
+		afterWatchStateAt = strings.TrimSpace(rawWatchStateAt)
 		excludeOrigin = strings.TrimSpace(queryParamFast(rawQ, "excludeOrigin"))
 		if rawLim := strings.TrimSpace(queryParamFast(rawQ, "limit")); rawLim != "" {
 			if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 2000 {
@@ -1586,6 +1591,16 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	var (
+		watchStates    []state.RoutineWatchState
+		nextWatchState string
+	)
+	if hasWatchStateParam {
+		if watchStates, nextWatchState, err = store.ExportRoutineWatchStatesSince(afterWatchStateAt, limit); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, state.SyncDelta{
 		Messages:                  msgs,
 		NextMsgCursor:             nextMsg,
@@ -1593,6 +1608,8 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		NextRunCursor:             nextRun,
 		RoutineErrorAcks:          acks,
 		NextAckCursor:             nextAck,
+		RoutineWatchStates:        watchStates,
+		NextWatchStateCursor:      nextWatchState,
 		Sessions:                  sessions,
 		NextSessionCursor:         nextSession,
 		TurnTelemetry:             turnTelemetry,
@@ -1631,8 +1648,9 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 	msgIns := msgRes.Affected
 	runIns := deltaRes.RoutineRunsInserted
 	ackIns := deltaRes.RoutineAcksSynced
+	watchIns := deltaRes.RoutineWatchStatesSynced
 	predIns := deltaRes.ComposerPredictionsSynced
-	if msgIns > 0 || runIns > 0 || sessIns > 0 || ackIns > 0 || deltaRes.CacheWindowProfilesUpdated > 0 || deltaRes.BotReadStatesSynced > 0 || predIns > 0 || deltaRes.CompactionBlocksSynced > 0 {
+	if msgIns > 0 || runIns > 0 || sessIns > 0 || ackIns > 0 || watchIns > 0 || deltaRes.CacheWindowProfilesUpdated > 0 || deltaRes.BotReadStatesSynced > 0 || predIns > 0 || deltaRes.CompactionBlocksSynced > 0 {
 		s.hub.InvalidateBotStatusCache("")
 	}
 	if msgIns > 0 {
@@ -1640,7 +1658,7 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 			mem.TriggerEmbedBackfill()
 		}
 	}
-	if runIns > 0 || ackIns > 0 {
+	if runIns > 0 || ackIns > 0 || watchIns > 0 {
 		seenBots := make(map[string]struct{})
 		for _, r := range delta.RoutineRuns {
 			if bid := strings.TrimSpace(r.BotID); bid != "" {
@@ -1649,6 +1667,11 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 		}
 		for _, a := range delta.RoutineErrorAcks {
 			if bid := strings.TrimSpace(a.BotID); bid != "" {
+				seenBots[bid] = struct{}{}
+			}
+		}
+		for _, ws := range delta.RoutineWatchStates {
+			if bid := strings.TrimSpace(ws.BotID); bid != "" {
 				seenBots[bid] = struct{}{}
 			}
 		}

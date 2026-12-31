@@ -1388,6 +1388,19 @@ func (h *Hub) emitTurnPerf(bot config.BotConfig, pt *preparedTurn, inv *turnInvo
 // streamed to the user on a user-visible turn (and is neither NO_REPLY, a leaked
 // control tag, nor a duplicate of an outbound message already sent), it is saved
 // as a visible "assistant" message instead of a hidden "internal" record.
+func classifyStreamInterruptedReason(err error) string {
+	if err == nil {
+		return "stream_interrupted"
+	}
+	if errors.Is(err, errTurnHubShutdown) {
+		return "hub_restart"
+	}
+	if isRemoteOfflineTaskError(err.Error()) {
+		return "host_offline"
+	}
+	return "stream_interrupted"
+}
+
 func resolveTurnErrorPartialMessage(opts SendOptions, lane *botLane, inv *turnInvocation) (text string, role string) {
 	userVisibleTurn := opts.FromBotID == "" && (isUserDirectSource(opts) || (lane != nil && lane.turnSteeredByUser.Load()))
 	var resText string
@@ -1544,6 +1557,8 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 				if partialRole == "assistant" {
 					partialMsg.OriginHost = pt.localHost
 					partialMsg.DurationMs = max(int64(0), h.now().Sub(pt.harnessStart).Milliseconds())
+					partialMsg.Interrupted = true
+					partialMsg.InterruptedReason = classifyStreamInterruptedReason(err)
 				}
 				commitIn.AppendMessages = append(commitIn.AppendMessages, partialMsg)
 			}
@@ -1576,7 +1591,7 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 		} else {
 			if partialText, partialRole := resolveTurnErrorPartialMessage(opts, lane, inv); partialText != "" {
 				if partialRole == "assistant" {
-					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "assistant", From: "bot:" + bot.ID, Text: partialText, DurationMs: max(int64(0), h.now().Sub(pt.harnessStart).Milliseconds()), OriginHost: pt.localHost})
+					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "assistant", From: "bot:" + bot.ID, Text: partialText, DurationMs: max(int64(0), h.now().Sub(pt.harnessStart).Milliseconds()), OriginHost: pt.localHost, Interrupted: true, InterruptedReason: classifyStreamInterruptedReason(err)})
 				} else {
 					h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, From: "bot:" + bot.ID, Text: partialText})
 				}
@@ -1730,6 +1745,8 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 			if partialRole == "assistant" {
 				partialMsg.OriginHost = pt.localHost
 				partialMsg.DurationMs = max(int64(0), h.now().Sub(pt.harnessStart).Milliseconds())
+				partialMsg.Interrupted = true
+				partialMsg.InterruptedReason = classifyStreamInterruptedReason(err)
 			}
 			commitIn.AppendMessages = append(commitIn.AppendMessages, partialMsg)
 		}
@@ -1751,7 +1768,7 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 	} else {
 		if partialText, partialRole := resolveTurnErrorPartialMessage(opts, lane, inv); partialText != "" {
 			if partialRole == "assistant" {
-				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "assistant", From: "bot:" + bot.ID, Text: partialText, DurationMs: max(int64(0), h.now().Sub(pt.harnessStart).Milliseconds()), OriginHost: pt.localHost})
+				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "assistant", From: "bot:" + bot.ID, Text: partialText, DurationMs: max(int64(0), h.now().Sub(pt.harnessStart).Milliseconds()), OriginHost: pt.localHost, Interrupted: true, InterruptedReason: classifyStreamInterruptedReason(err)})
 			} else {
 				h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, From: "bot:" + bot.ID, Text: partialText})
 			}

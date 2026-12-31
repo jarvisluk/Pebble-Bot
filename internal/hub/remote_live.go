@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -1008,19 +1009,116 @@ func (h *Hub) ReconcileRemoteLiveHost(originHost string, activeBots []RemoteBotL
 	}
 }
 
+type frozenRemoteBotTurn struct {
+	botID     string
+	sessionID string
+	turn      int
+	turnID    string
+	text      string
+	tools     []string
+}
+
+func extractFrozenRemoteBotTurnLocked(botID string, entry *remoteLiveBotEntry) (frozenRemoteBotTurn, bool) {
+	if entry == nil || entry.state.LiveTurn == nil {
+		return frozenRemoteBotTurn{}, false
+	}
+	snap := entry.snapshotState()
+	lt := snap.LiveTurn
+	if lt == nil {
+		return frozenRemoteBotTurn{}, false
+	}
+	var parts []string
+	for _, seg := range lt.Segments {
+		if strings.EqualFold(strings.TrimSpace(seg.Kind), "thought") {
+			continue
+		}
+		if t := strings.TrimSpace(seg.Text); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	if !strings.EqualFold(strings.TrimSpace(lt.InterimKind), "thought") {
+		if it := strings.TrimSpace(lt.InterimText); it != "" {
+			if len(parts) == 0 || parts[len(parts)-1] != it {
+				parts = append(parts, it)
+			}
+		}
+	}
+	text := strings.TrimSpace(strings.Join(parts, "\n\n"))
+	if text == "" {
+		text = strings.TrimSpace(lt.Text)
+	}
+	if text == "" {
+		return frozenRemoteBotTurn{}, false
+	}
+	var tools []string
+	if len(lt.Tools) > 0 {
+		tools = append([]string(nil), lt.Tools...)
+	}
+	return frozenRemoteBotTurn{
+		botID:     botID,
+		sessionID: strings.TrimSpace(lt.SessionID),
+		turn:      lt.Turn,
+		turnID:    strings.TrimSpace(lt.TurnID),
+		text:      text,
+		tools:     tools,
+	}, true
+}
+
+func (h *Hub) freezeInterruptedStreamMessage(botID, sessionID string, turn int, text string, tools []string, reason, clientMsgID string) (state.ChatMessage, bool) {
+	if h == nil || h.isClosed() {
+		return state.ChatMessage{}, false
+	}
+	body := strings.TrimSpace(text)
+	if body == "" || IsNoReplyMarker(body) {
+		return state.ChatMessage{}, false
+	}
+	if strings.TrimSpace(sessionID) == "" && h.store != nil {
+		if rec, ok := h.store.Get(botID); ok {
+			sessionID = rec.ID
+			if turn <= 0 {
+				turn = rec.TurnCount
+			}
+		}
+	}
+	reason = cmp.Or(strings.TrimSpace(reason), "stream_interrupted")
+	saved := h.appendMessage(state.ChatMessage{
+		BotID:             botID,
+		SessionID:         sessionID,
+		Turn:              turn,
+		Role:              "assistant",
+		From:              "bot:" + botID,
+		Text:              body,
+		Tools:             tools,
+		ClientMsgID:       strings.TrimSpace(clientMsgID),
+		Interrupted:       true,
+		InterruptedReason: reason,
+	})
+	return saved, saved.ID != ""
+}
+
 func (h *Hub) ClearRemoteLiveHost(originHost string) ([]string, []string) {
+	clearedBots, clearedTasks, _ := h.clearRemoteLiveHostWithTaskText(originHost)
+	return clearedBots, clearedTasks
+}
+
+func (h *Hub) clearRemoteLiveHostWithTaskText(originHost string) ([]string, []string, map[string]string) {
 	if h == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	origin := strings.TrimSpace(originHost)
 	if origin == "" || strings.EqualFold(origin, h.HostID()) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var clearedBots []string
 	var clearedTasks []string
+	var frozenBots []frozenRemoteBotTurn
+	var frozenTaskText map[string]string
 	h.remoteLiveMu.Lock()
 	for botID, entry := range h.remoteLiveBots {
 		if entry != nil && strings.EqualFold(entry.state.OriginHost, origin) {
+			if frozen, ok := extractFrozenRemoteBotTurnLocked(botID, entry); ok {
+				frozenBots = append(frozenBots, frozen)
+			}
 			delete(h.remoteLiveBots, botID)
 			clearedBots = append(clearedBots, botID)
 		}
@@ -1028,6 +1126,16 @@ func (h *Hub) ClearRemoteLiveHost(originHost string) ([]string, []string) {
 	h.remoteLiveBotCount.Store(int32(len(h.remoteLiveBots)))
 	for taskID, entry := range h.remoteLiveTasks {
 		if entry != nil && strings.EqualFold(entry.originHost, origin) {
+			liveTxt := entry.task.LiveText
+			if entry.liveTextDirty {
+				liveTxt = string(entry.liveTextBuf)
+			}
+			if trimmed := strings.TrimSpace(liveTxt); trimmed != "" {
+				if frozenTaskText == nil {
+					frozenTaskText = make(map[string]string)
+				}
+				frozenTaskText[taskID] = trimmed
+			}
 			delete(h.remoteLiveTasks, taskID)
 			clearedTasks = append(clearedTasks, taskID)
 		}
@@ -1037,6 +1145,17 @@ func (h *Hub) ClearRemoteLiveHost(originHost string) ([]string, []string) {
 	approvalsChanged := h.remoteLiveApprovals.clearOriginLocked(origin)
 	takeoversChanged := h.remoteLiveTakeovers.clearOriginLocked(origin)
 	h.remoteLiveMu.Unlock()
+
+	// Persist frozen main-turn partial replies BEFORE emitting idle bot_status
+	// so clients transition seamlessly from live streaming bubble to frozen message.
+	for _, fb := range frozenBots {
+		if h.isLocalBotActive(fb.botID) {
+			continue
+		}
+		key := cmp.Or(fb.turnID, fb.sessionID+":"+strconv.Itoa(fb.turn))
+		cid := "freeze:" + strings.ToLower(origin) + ":" + fb.botID + ":" + key
+		h.freezeInterruptedStreamMessage(fb.botID, fb.sessionID, fb.turn, fb.text, fb.tools, "host_offline", cid)
+	}
 
 	for _, botID := range clearedBots {
 		if h.isLocalBotActive(botID) {
@@ -1061,7 +1180,7 @@ func (h *Hub) ClearRemoteLiveHost(originHost string) ([]string, []string) {
 	if h.push != nil {
 		h.push.HandleRemoteHostOffline(origin, clearedBots, clearedTasks)
 	}
-	return clearedBots, clearedTasks
+	return clearedBots, clearedTasks, frozenTaskText
 }
 
 func (h *Hub) ReapExpiredRemoteLiveStates() int {

@@ -258,6 +258,8 @@ type ChatMessage struct {
 	BotReadAt              string                 `json:"botReadAt,omitempty"`
 	ColdReason             ColdReason             `json:"coldReason,omitempty"`
 	TaskID                 string                 `json:"taskId,omitempty"`
+	Interrupted            bool                   `json:"interrupted,omitempty"`
+	InterruptedReason      string                 `json:"interruptedReason,omitempty"`
 	CreatedAt              string                 `json:"createdAt"`
 }
 type MessageStore struct {
