@@ -135,6 +135,19 @@ class TestFaultProxyAndHelpers(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_headless_shell_args_omit_headless_new(self):
+        chs = "/Users/test/.t3/tools/chrome-headless-shell/mac-arm64/158.0.8127.88/chrome-headless-shell"
+        self.assertTrue(e2e.is_headless_shell_binary(chs))
+        chs_args = e2e.build_headless_browser_args(chs, 1280, 860, "/tmp/prof", 9222)
+        self.assertNotIn("--headless=new", chs_args)
+        self.assertIn("--disable-gpu", chs_args)
+
+        chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        self.assertFalse(e2e.is_headless_shell_binary(chrome))
+        chrome_args = e2e.build_headless_browser_args(chrome, 1280, 860, "/tmp/prof", 9222)
+        self.assertIn("--headless=new", chrome_args)
+        self.assertIn("--disable-gpu", chrome_args)
+
 
 if __name__ == "__main__":
     unittest.main()

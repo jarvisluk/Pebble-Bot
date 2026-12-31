@@ -15,8 +15,13 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  buildHeadlessModeArgs,
+  captureScreenshotPng,
+  findHeadlessBrowser,
+} from './headless-browser.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -97,60 +102,7 @@ Options:
 }
 
 function findBrowser(preferred) {
-  if (preferred && fs.existsSync(preferred)) return preferred;
-  const alias = String(preferred || '').trim().toLowerCase();
-  const aliasMap = {
-    edge: {
-      mac: ['/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'],
-      bin: ['microsoft-edge', 'microsoft-edge-stable'],
-    },
-    chrome: {
-      mac: ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'],
-      bin: ['google-chrome', 'google-chrome-stable'],
-    },
-    chromium: {
-      mac: ['/Applications/Chromium.app/Contents/MacOS/Chromium'],
-      bin: ['chromium', 'chromium-browser'],
-    },
-  };
-  if (alias && aliasMap[alias]) {
-    for (const c of aliasMap[alias].mac) {
-      if (fs.existsSync(c)) return c;
-    }
-    for (const name of aliasMap[alias].bin) {
-      try {
-        const resolved = execFileSync('which', [name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-        if (resolved && fs.existsSync(resolved)) return resolved;
-      } catch {
-        // ignore
-      }
-    }
-  }
-  const macCandidates = [
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-  ];
-  for (const c of macCandidates) {
-    if (fs.existsSync(c)) return c;
-  }
-  const pathNames = [
-    'google-chrome',
-    'google-chrome-stable',
-    'chromium',
-    'chromium-browser',
-    'microsoft-edge',
-    'microsoft-edge-stable',
-  ];
-  for (const name of pathNames) {
-    try {
-      const resolved = execFileSync('which', [name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-      if (resolved && fs.existsSync(resolved)) return resolved;
-    } catch {
-      // ignore
-    }
-  }
-  throw new Error('No headless Edge/Chrome/Chromium binary found. Pass --browser <path> or set WEB_LAYOUT_AUDIT_BROWSER.');
+  return findHeadlessBrowser(preferred, { headed: false });
 }
 
 const MIME_TYPES = {
@@ -822,11 +774,10 @@ class CDPClient {
 async function launchBrowser(browserBin) {
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pebble-win-layout-audit-'));
   const args = [
-    '--headless=new',
+    ...buildHeadlessModeArgs(browserBin, { headed: false }),
     '--remote-debugging-port=0',
     '--disable-features=OverlayScrollbar',
     '--no-sandbox',
-    ...(process.platform === 'darwin' ? ['--disable-frame-rate-limit'] : ['--disable-gpu']),
     '--disable-dev-shm-usage',
     '--disable-background-timer-throttling',
     '--disable-backgrounding-occluded-windows',
@@ -1649,10 +1600,13 @@ async function main() {
                 const slug = `${mode}_${lang}_${vp.name}_${route.name}`;
                 const shotPath = path.join(opts.outDir, `${slug}.png`);
                 try {
-                  const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
-                  if (shot?.data) {
-                    fs.writeFileSync(shotPath, Buffer.from(shot.data, 'base64'));
-                  }
+                  await captureScreenshotPng(cdp, {
+                    outPath: shotPath,
+                    width: vp.width,
+                    height: vp.height,
+                    deviceScaleFactor: mode === 'win-app' ? 1.25 : 1,
+                    headed: false,
+                  });
                 } catch {
                   // ignore screenshot error
                 }
@@ -1666,8 +1620,13 @@ async function main() {
                 const slug = `ok_${mode}_${lang}_${vp.name}_${route.name}`;
                 const shotPath = path.join(opts.outDir, `${slug}.png`);
                 try {
-                  const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
-                  if (shot?.data) fs.writeFileSync(shotPath, Buffer.from(shot.data, 'base64'));
+                  await captureScreenshotPng(cdp, {
+                    outPath: shotPath,
+                    width: vp.width,
+                    height: vp.height,
+                    deviceScaleFactor: mode === 'win-app' ? 1.25 : 1,
+                    headed: false,
+                  });
                 } catch {}
               }
             }

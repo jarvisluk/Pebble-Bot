@@ -22,8 +22,13 @@ import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  buildHeadlessModeArgs,
+  captureScreenshotPng,
+  findHeadlessBrowser,
+} from '../headless-browser.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -128,33 +133,8 @@ function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
 
-function findBrowser(preferred) {
-  if (preferred && fs.existsSync(preferred)) return preferred;
-  const macCandidates = [
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-  ];
-  for (const c of macCandidates) {
-    if (fs.existsSync(c)) return c;
-  }
-  const names = [
-    'google-chrome',
-    'google-chrome-stable',
-    'chromium',
-    'chromium-browser',
-    'microsoft-edge',
-    'microsoft-edge-stable',
-  ];
-  for (const name of names) {
-    try {
-      const resolved = execFileSync('which', [name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-      if (resolved && fs.existsSync(resolved)) return resolved;
-    } catch {
-      // ignore
-    }
-  }
-  throw new Error('No Chrome/Chromium/Edge binary found. Pass --browser <path>.');
+function findBrowser(preferred, headed = false) {
+  return findHeadlessBrowser(preferred, { headed });
 }
 
 async function allocateFreePort() {
@@ -391,6 +371,7 @@ class CDPClient {
 async function launchBrowser(browserBin, headed) {
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pebble-fold-chrome-'));
   const args = [
+    ...buildHeadlessModeArgs(browserBin, { headed, preferFrameRateLimitOnMacFullChrome: false }),
     '--remote-debugging-port=0',
     `--user-data-dir=${userDataDir}`,
     '--no-first-run',
@@ -409,7 +390,6 @@ async function launchBrowser(browserBin, headed) {
     '--disable-dev-shm-usage',
     'about:blank',
   ];
-  if (!headed) args.unshift('--headless=new');
   const proc = spawn(browserBin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   const stderrChunks = [];
   let wsUrl = '';
@@ -467,9 +447,14 @@ async function openNewPageWsUrl(debugPort) {
   return target.webSocketDebuggerUrl;
 }
 
-async function saveScreenshot(cdp, outPath) {
-  const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' });
-  fs.writeFileSync(outPath, Buffer.from(data, 'base64'));
+async function saveScreenshot(cdp, outPath, opts = {}, vp = {}) {
+  await captureScreenshotPng(cdp, {
+    outPath,
+    width: vp.width,
+    height: vp.height,
+    deviceScaleFactor: 1,
+    headed: Boolean(opts.headed),
+  });
 }
 
 async function loginToHubViaCookie(baseUrl, token) {
@@ -602,7 +587,7 @@ async function runViewportChecks(cdp, opts, baseUrl, vp) {
   );
 
   if (opts.keepScreenshots) {
-    await saveScreenshot(cdp, path.join(opts.outDir, `${vp.name}_1_collapsed.png`));
+    await saveScreenshot(cdp, path.join(opts.outDir, `${vp.name}_1_collapsed.png`), opts, vp);
   }
 
   // Click expand toggle and wait for DOM state flip + layout settle.
@@ -650,7 +635,7 @@ async function runViewportChecks(cdp, opts, baseUrl, vp) {
       if (sc) sc.scrollTop = sc.scrollHeight;
     })()`);
     await sleep(100);
-    await saveScreenshot(cdp, path.join(opts.outDir, `${vp.name}_2_expanded.png`));
+    await saveScreenshot(cdp, path.join(opts.outDir, `${vp.name}_2_expanded.png`), opts, vp);
   }
 
   // Click collapse toggle again and wait for DOM state flip + layout settle.
@@ -692,7 +677,7 @@ async function runViewportChecks(cdp, opts, baseUrl, vp) {
   );
 
   if (opts.keepScreenshots) {
-    await saveScreenshot(cdp, path.join(opts.outDir, `${vp.name}_3_recollapsed.png`));
+    await saveScreenshot(cdp, path.join(opts.outDir, `${vp.name}_3_recollapsed.png`), opts, vp);
   }
 
   return {
@@ -714,7 +699,7 @@ async function main() {
   const cdps = [];
 
   try {
-    const browserBin = findBrowser(opts.browser);
+    const browserBin = findBrowser(opts.browser, opts.headed);
     const tBoot = performance.now();
     const [sb, br] = await Promise.all([
       opts.url ? Promise.resolve(null) : startPebbleSandbox(opts),
