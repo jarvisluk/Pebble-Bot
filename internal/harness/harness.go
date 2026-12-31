@@ -340,11 +340,22 @@ func HandlesNativeAutoCompact(h Harness, opts RunOptions) bool {
 	}
 	return false
 }
+// LongContextCliffSafetyPct is the percentage of a model's long-context
+// pricing cliff used as a ceiling for native auto-compact thresholds.
+const LongContextCliffSafetyPct = 90
+
 func EffectiveAutoCompactThresholdTokens(opts RunOptions) int {
 	if opts.ContextWindowTokens <= 0 || opts.AutoCompactThresholdPct <= 0 {
 		return 0
 	}
-	return opts.ContextWindowTokens * opts.AutoCompactThresholdPct / 100
+	thresh := opts.ContextWindowTokens * opts.AutoCompactThresholdPct / 100
+	if cliff := LongContextThresholdForModel(opts.Bot.Model); cliff > 0 {
+		capTokens := cliff * LongContextCliffSafetyPct / 100
+		if capTokens > 0 && (thresh <= 0 || thresh > capTokens) {
+			thresh = capTokens
+		}
+	}
+	return thresh
 }
 
 type SteerCapable interface {
