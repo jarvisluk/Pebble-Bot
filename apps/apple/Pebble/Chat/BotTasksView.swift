@@ -69,7 +69,7 @@ private func matchingTakeoverForTask(_ task: BotTask?, taskId: String, botId: St
     return nil
 }
 struct BotChatTaskStrip: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var pal: BotPalette; var onSelectTask: (BotTask) -> Void; var onSelectRipple: (Ripple) -> Void; var onOpenTakeoverDesktop: ((BotTask, String) -> Void)? = nil; private var blockedItems: [BotTask] { hub.botTaskSummaryChannel(botId).blockedDockTasks }
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var pal: BotPalette; var onSelectTask: (BotTask) -> Void; var onSelectRipple: (Ripple) -> Void; var onOpenTakeoverDesktop: ((BotTask, String) -> Void)? = nil; private var blockedItems: [BotTask] { StageStateOps.visibleBlockedTasksForDock(blockedTasks: hub.botTaskSummaryChannel(botId).blockedDockTasks, takeovers: hub.takeovers, botId: botId) }
     var body: some View {
         if let top = blockedItems.first {
             let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: false); let topLabel = subBotLabel(top); let statusLabel = taskStatusText(top.status, stalled: top.isStalled, pendingSummary: top.isPendingSummary, hub: hub)
