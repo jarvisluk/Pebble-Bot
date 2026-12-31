@@ -1,10 +1,35 @@
-import React, { Suspense, lazy, useId, useState } from 'react'; import type { ActiveDesktopTarget, BotStatus, BotTask, DesktopTarget, NodeInfo, ResolvedLang, ResolvedUIMode, TakeoverRequest } from '../../types'; import { ensureI18nNamespaces, translate } from '../../lib/i18n'; import { pebbleMoodFor, type PebbleMood } from '../../lib/pebbleAvatar'; import { isExtremeTakeoverReason, resolveTakeoverDeviceName, resolveTakeoverTarget, type SubBotHeaderSummary } from '../../lib/tasks'; import { BotAvatar } from '../BotAvatar'; const StageBotSwitcher = lazy(() => Promise.all([import('../stage/StageBotSwitcher'), ensureI18nNamespaces(['desktop'])]).then(([m]) => ({ default: m.StageBotSwitcher }))); interface ChatHeaderProps { inDesktopSidebar: boolean; bots: BotStatus[]; activeBot?: BotStatus; tasks?: BotTask[]; takeovers: TakeoverRequest[]; desktopTargets?: DesktopTarget[]; nodes?: NodeInfo[]; selfDeviceName?: string; activeDeskTarget?: ActiveDesktopTarget; deskOpen: boolean; hasUnreadLatestStage?: boolean; subBotSummary?: SubBotHeaderSummary; lang: ResolvedLang; resolvedUiMode?: ResolvedUIMode; onOpenMenu: () => void; onToggleDesktop: () => void; onOpenStage?: () => void; onOpenDesktopTarget: (target: string, botId?: string) => void; onSwitchBackLocal?: () => void; onResolveTakeover: (to: TakeoverRequest, opts?: { cancelled?: boolean }) => void; detailOpen?: boolean; onOpenDetail: () => void; onOpenBotInfo?: () => void; onSelectBot?: (id: string) => void; onCloseDesktopChat?: () => void; onBackFromDesktop?: () => void; searchOpen?: boolean; onToggleSearch?: () => void; }
+import React, { Suspense, lazy, useId, useState, useSyncExternalStore } from 'react'; import type { ActiveDesktopTarget, BotStatus, BotTask, DesktopTarget, NodeInfo, ResolvedLang, ResolvedUIMode, TakeoverRequest } from '../../types'; import { ensureI18nNamespaces, translate } from '../../lib/i18n'; import { pebbleMoodFor, type PebbleMood } from '../../lib/pebbleAvatar'; import { buildChatTakeoverBannerModel, resolveTakeoverDeviceName, resolveTakeoverTarget, selectChatBannerTakeover, type SubBotHeaderSummary } from '../../lib/tasks'; import { BotAvatar } from '../BotAvatar'; const StageBotSwitcher = lazy(() => Promise.all([import('../stage/StageBotSwitcher'), ensureI18nNamespaces(['desktop'])]).then(([m]) => ({ default: m.StageBotSwitcher })));
+const NARROW_TAKEOVER_QUERY = '(max-width: 820px)';
+function subscribeNarrowViewport(cb: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {};
+  const mq = window.matchMedia(NARROW_TAKEOVER_QUERY);
+  mq.addEventListener('change', cb);
+  return () => mq.removeEventListener('change', cb);
+}
+function getNarrowViewportSnapshot(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia(NARROW_TAKEOVER_QUERY).matches;
+}
+interface ChatHeaderProps { inDesktopSidebar: boolean; bots: BotStatus[]; activeBot?: BotStatus; tasks?: BotTask[]; takeovers: TakeoverRequest[]; desktopTargets?: DesktopTarget[]; nodes?: NodeInfo[]; selfDeviceName?: string; activeDeskTarget?: ActiveDesktopTarget; deskOpen: boolean; hasUnreadLatestStage?: boolean; subBotSummary?: SubBotHeaderSummary; lang: ResolvedLang; resolvedUiMode?: ResolvedUIMode; onOpenMenu: () => void; onToggleDesktop: () => void; onOpenStage?: () => void; onOpenDesktopTarget: (target: string, botId?: string) => void; onSwitchBackLocal?: () => void; onResolveTakeover: (to: TakeoverRequest, opts?: { cancelled?: boolean }) => void; detailOpen?: boolean; onOpenDetail: () => void; onOpenBotInfo?: () => void; onSelectBot?: (id: string) => void; onCloseDesktopChat?: () => void; onBackFromDesktop?: () => void; searchOpen?: boolean; onToggleSearch?: () => void; }
 const ChatHeaderInner: React.FC<ChatHeaderProps> = ({ inDesktopSidebar, bots, activeBot, tasks, takeovers, desktopTargets, nodes, selfDeviceName, activeDeskTarget, deskOpen, hasUnreadLatestStage = false, subBotSummary, lang, onOpenMenu, onToggleDesktop, onOpenStage, onOpenDesktopTarget, onSwitchBackLocal, onResolveTakeover, detailOpen = false, onOpenDetail, onOpenBotInfo, onSelectBot, onCloseDesktopChat, onBackFromDesktop, searchOpen = false, onToggleSearch }) => {
-  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const uid = useId(); const [expandedTakeoverId, setExpandedTakeoverId] = useState<string | null>(null); const firstTakeover = takeovers[0] || null; const firstTakeoverTask = firstTakeover?.taskId ? tasks?.find((tk) => tk.id === firstTakeover.taskId) : undefined; const firstTakeoverTarget = firstTakeover ? resolveTakeoverTarget(firstTakeover, firstTakeoverTask) : 'local'; const firstTakeoverDevice = firstTakeover ? resolveTakeoverDeviceName(firstTakeover, firstTakeoverTask, desktopTargets, nodes, selfDeviceName) : ''; const firstTakeoverBotLabel = (firstTakeover?.botName || '').trim(); const firstTakeoverTitleParts = [t('takeoverTitle'), firstTakeoverDevice, firstTakeoverBotLabel && firstTakeover?.botId !== activeBot?.id ? firstTakeoverBotLabel : ''].filter((p, idx, arr) => Boolean(p) && arr.indexOf(p) === idx); const firstTakeoverTitle = firstTakeoverTitleParts.join(' · '); const firstTakeoverReason = (firstTakeover?.reason || '').trim(); const firstTakeoverLongReason = isExtremeTakeoverReason(firstTakeoverReason); const firstTakeoverExpanded = Boolean(firstTakeover && expandedTakeoverId === firstTakeover.id); const latestTitle = activeBot?.latestStage?.title || activeBot?.latestStage?.path || ''; const stageLabel = latestTitle ? t('stageLatestTab', { title: latestTitle }) : t('stageOpenWorkspace');
+  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const uid = useId(); const [expandedTakeoverId, setExpandedTakeoverId] = useState<string | null>(null); const narrowViewport = useSyncExternalStore(subscribeNarrowViewport, getNarrowViewportSnapshot, () => false); const compactTakeover = inDesktopSidebar || narrowViewport; const firstTakeover = selectChatBannerTakeover(takeovers, activeBot?.id); const firstTakeoverTask = firstTakeover?.taskId ? tasks?.find((tk) => tk.id === firstTakeover.taskId) : undefined; const firstTakeoverTarget = firstTakeover ? resolveTakeoverTarget(firstTakeover, firstTakeoverTask) : 'local'; const firstTakeoverDevice = firstTakeover ? resolveTakeoverDeviceName(firstTakeover, firstTakeoverTask, desktopTargets, nodes, selfDeviceName) : ''; const firstTakeoverExpanded = Boolean(firstTakeover && expandedTakeoverId === firstTakeover.id); const takeoverModel = firstTakeover ? buildChatTakeoverBannerModel({ titleBase: t('takeoverTitle'), deviceName: firstTakeoverDevice, botName: firstTakeover.botName, takeoverBotId: firstTakeover.botId, activeBotId: activeBot?.id, reason: firstTakeover.reason, compact: compactTakeover, expanded: firstTakeoverExpanded }) : null; const latestTitle = activeBot?.latestStage?.title || activeBot?.latestStage?.path || ''; const stageLabel = latestTitle ? t('stageLatestTab', { title: latestTitle }) : t('stageOpenWorkspace');
   const hdSubBusy = (subBotSummary?.runningCount ?? 0) + (subBotSummary?.blockedCount ?? 0);
   const hdSubWait = (subBotSummary?.blockedCount ?? 0) > 0;
   const hdBusy = Boolean(activeBot?.busy || activeBot?.compacting);
   const hdMood: PebbleMood = hdSubWait ? 'wait' : activeBot?.compacting ? 'think' : activeBot?.busy ? pebbleMoodFor(activeBot.liveTurn?.lastTool, '', false) : '';
+  const toggleTakeoverExpanded = () => {
+    if (!firstTakeover) return;
+    setExpandedTakeoverId((cur) => (cur === firstTakeover.id ? null : firstTakeover.id));
+  };
+  const renderTakeoverActions = (includeCancel: boolean, extraClass?: string) => (
+    <div className={`to-banner-acts${extraClass ? ` ${extraClass}` : ''}`}>
+      {includeCancel && (
+        <button type="button" id={inDesktopSidebar ? `${uid}-toBannerCancel` : 'toBannerCancel'} className="btn ghost" onClick={() => { if (!firstTakeover) return; setExpandedTakeoverId(null); onResolveTakeover(firstTakeover, { cancelled: true }); }}>{t('cancel')}</button>
+      )}
+      <button type="button" id={inDesktopSidebar ? `${uid}-toBannerResolve` : 'toBannerResolve'} className="btn" onClick={() => { if (!firstTakeover) return; onResolveTakeover(firstTakeover); }}>{t('resumeShort')}</button>
+      <button type="button" id={inDesktopSidebar ? `${uid}-toBannerOpen` : 'toBannerOpen'} className="btn takeover-primary" onClick={() => { if (!firstTakeover) return; onOpenDesktopTarget(firstTakeoverTarget, firstTakeover.botId); }}>{t('subBotHandleAction')}</button>
+    </div>
+  );
   return (
     <>
     <div className="chat-hd">
@@ -28,30 +53,46 @@ const ChatHeaderInner: React.FC<ChatHeaderProps> = ({ inDesktopSidebar, bots, ac
 
     {!inDesktopSidebar && activeDeskTarget?.temporary && (<div className="to-banner temp-target"><span className="to-banner-txt">{t('tempDesktopBanner', { name: activeDeskTarget.name || activeDeskTarget.target })}</span><div className="to-banner-acts"><button type="button" className="btn" onClick={() => onOpenDesktopTarget(activeDeskTarget.target, activeBot?.id)}>{t('openDesktop')}</button>{onSwitchBackLocal && (<button type="button" className="btn" onClick={onSwitchBackLocal}>{t('switchBackLocal')}</button>)}</div></div>)}
 
-    {firstTakeover && (
-      <div id={inDesktopSidebar ? `${uid}-takeoverBanner` : 'takeoverBanner'} className={`to-banner${firstTakeoverExpanded ? ' expanded' : ''}`}>
+    {firstTakeover && takeoverModel && (
+      <div id={inDesktopSidebar ? `${uid}-takeoverBanner` : 'takeoverBanner'} className={`to-banner is-takeover${takeoverModel.showExpandedDetails ? ' expanded' : ''}${compactTakeover ? ' is-compact' : ''}`}>
         <div className="to-banner-row">
-          <div className="to-banner-head">
-            <svg className="to-banner-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0v4" /><path d="M14 10V4a2 2 0 0 0-4 0v6" /><path d="M10 10.5V6a2 2 0 0 0-4 0v8" /><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.7-2.8L3.4 14a2 2 0 0 1 3.1-2.5L6 12" /></svg>
-            <span className="to-banner-title">{firstTakeoverTitle}</span>
-          </div>
-          <div className="to-banner-acts">
-            <button type="button" id={inDesktopSidebar ? `${uid}-toBannerCancel` : 'toBannerCancel'} className="btn ghost" onClick={() => { setExpandedTakeoverId(null); onResolveTakeover(firstTakeover, { cancelled: true }); }}>{t('cancel')}</button>
-            <button type="button" id={inDesktopSidebar ? `${uid}-toBannerResolve` : 'toBannerResolve'} className="btn" onClick={() => onResolveTakeover(firstTakeover)}>{t('resumeShort')}</button>
-            <button type="button" id={inDesktopSidebar ? `${uid}-toBannerOpen` : 'toBannerOpen'} className="btn takeover-primary" onClick={() => onOpenDesktopTarget(firstTakeoverTarget, firstTakeover.botId)}>{t('subBotHandleAction')}</button>
-          </div>
-        </div>
-        {firstTakeoverReason && (
-          <div className="to-banner-reason-wrap">
-            <div id={inDesktopSidebar ? `${uid}-takeoverBannerText` : 'takeoverBannerText'} className={`to-banner-reason${firstTakeoverLongReason && !firstTakeoverExpanded ? ' is-clamped' : ''}`}>
-              {firstTakeoverReason}
+          {takeoverModel.canExpand ? (
+            <button
+              type="button"
+              className="to-banner-trigger"
+              aria-expanded={takeoverModel.showExpandedDetails}
+              aria-label={`${takeoverModel.wideTitle} · ${t(takeoverModel.showExpandedDetails ? 'collapse' : 'expand')}`}
+              title={takeoverModel.wideTitle}
+              onClick={toggleTakeoverExpanded}
+            >
+              <svg className="to-banner-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0v4" /><path d="M14 10V4a2 2 0 0 0-4 0v6" /><path d="M10 10.5V6a2 2 0 0 0-4 0v8" /><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.7-2.8L3.4 14a2 2 0 0 1 3.1-2.5L6 12" /></svg>
+              <span className={`to-banner-title${takeoverModel.showExpandedDetails ? ' is-expanded' : ''}`}>{takeoverModel.headerTitle}</span>
+              <svg className={`to-banner-chev${takeoverModel.showExpandedDetails ? ' is-open' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+            </button>
+          ) : (
+            <div className="to-banner-head">
+              <svg className="to-banner-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0v4" /><path d="M14 10V4a2 2 0 0 0-4 0v6" /><path d="M10 10.5V6a2 2 0 0 0-4 0v8" /><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.7-2.8L3.4 14a2 2 0 0 1 3.1-2.5L6 12" /></svg>
+              <span className="to-banner-title">{takeoverModel.headerTitle}</span>
             </div>
-            {firstTakeoverLongReason && (
-              <button type="button" className="to-banner-toggle" aria-expanded={firstTakeoverExpanded} onClick={() => setExpandedTakeoverId((cur) => (cur === firstTakeover.id ? null : firstTakeover.id))}>
-                {t(firstTakeoverExpanded ? 'collapse' : 'expand')}
-              </button>
+          )}
+          {takeoverModel.showHeaderActions && renderTakeoverActions(takeoverModel.showHeaderCancel)}
+        </div>
+        {takeoverModel.showExpandedDetails && (
+          <>
+            {(takeoverModel.showExpandedDeviceInfo || takeoverModel.showReason) && (
+              <div className="to-banner-detail">
+                {takeoverModel.showExpandedDeviceInfo && (
+                  <div className="to-banner-device">{takeoverModel.deviceInfo}</div>
+                )}
+                {takeoverModel.showReason && (
+                  <div id={inDesktopSidebar ? `${uid}-takeoverBannerText` : 'takeoverBannerText'} className="to-banner-reason">
+                    {takeoverModel.reason}
+                  </div>
+                )}
+              </div>
             )}
-          </div>
+            {takeoverModel.showExpandedActions && renderTakeoverActions(true, 'to-banner-acts-expanded')}
+          </>
         )}
       </div>
     )}

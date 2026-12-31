@@ -542,6 +542,108 @@ export function findTaskTakeover(
   return null;
 }
 
+export function selectChatBannerTakeover(
+  takeovers?: readonly TakeoverRequest[] | null,
+  activeBotId?: string | null,
+): TakeoverRequest | null {
+  if (!takeovers || takeovers.length === 0) return null;
+  const bid = (activeBotId || '').trim();
+  if (bid) {
+    const matched = takeovers.find((item) => (item.botId || '').trim() === bid);
+    if (matched) return matched;
+  }
+  return takeovers[0] || null;
+}
+
+export function isTaskCoveredByTopTakeover(
+  task?: Pick<BotTask, 'id' | 'botId' | 'status'> | null,
+  topTakeover?: Pick<TakeoverRequest, 'id' | 'botId' | 'taskId'> | null,
+  allTakeovers?: readonly Pick<TakeoverRequest, 'id' | 'botId' | 'taskId'>[] | null,
+  activeBotId?: string | null,
+): boolean {
+  if (!task || !topTakeover || task.status !== 'waiting_takeover') return false;
+  const topTaskId = (topTakeover.taskId || '').trim();
+  if (topTaskId) {
+    return topTaskId === task.id;
+  }
+  const topBotId = (topTakeover.botId || '').trim();
+  const taskBotId = (task.botId || '').trim() || (activeBotId || '').trim();
+  if (topBotId && taskBotId && topBotId !== taskBotId) {
+    return false;
+  }
+  if (allTakeovers && allTakeovers.length > 0) {
+    const ownedByOther = allTakeovers.some(
+      (item) => item.id !== topTakeover.id && (item.taskId || '').trim() === task.id,
+    );
+    if (ownedByOther) return false;
+  }
+  return true;
+}
+
+export function visibleBlockedTasksForDock(
+  tasks: BotTask[],
+  takeovers?: readonly TakeoverRequest[] | null,
+  activeBotId?: string | null,
+): BotTask[] {
+  const blocked = blockedTasksForDock(tasks);
+  if (blocked.length === 0) return blocked;
+  const bid = (activeBotId || '').trim() || (blocked[0]?.botId || '').trim();
+  const topTakeover = selectChatBannerTakeover(takeovers, bid);
+  if (!topTakeover) return blocked;
+  return blocked.filter((tk) => !isTaskCoveredByTopTakeover(tk, topTakeover, takeovers, bid));
+}
+
+export interface ChatTakeoverBannerModel {
+  headerTitle: string;
+  wideTitle: string;
+  deviceInfo: string;
+  reason: string;
+  canExpand: boolean;
+  showExpandedDetails: boolean;
+  showExpandedDeviceInfo: boolean;
+  showReason: boolean;
+  showHeaderActions: boolean;
+  showHeaderCancel: boolean;
+  showExpandedActions: boolean;
+}
+
+export function buildChatTakeoverBannerModel(input: {
+  titleBase: string;
+  deviceName?: string | null;
+  botName?: string | null;
+  takeoverBotId?: string | null;
+  activeBotId?: string | null;
+  reason?: string | null;
+  compact: boolean;
+  expanded: boolean;
+}): ChatTakeoverBannerModel {
+  const titleBase = (input.titleBase || '').trim();
+  const deviceName = (input.deviceName || '').trim();
+  const botName = (input.botName || '').trim();
+  const showBotSuffix = Boolean(botName && (input.takeoverBotId || '').trim() !== (input.activeBotId || '').trim());
+  const deviceParts = [deviceName, showBotSuffix ? botName : ''].filter(
+    (part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx,
+  );
+  const deviceInfo = deviceParts.join(' · ');
+  const wideTitle = [titleBase, deviceInfo].filter(Boolean).join(' · ');
+  const reason = (input.reason || '').trim();
+  const canExpand = input.compact || Boolean(reason) || Boolean(deviceInfo);
+  const showExpandedDetails = input.expanded && canExpand;
+  return {
+    headerTitle: input.compact ? titleBase : wideTitle,
+    wideTitle,
+    deviceInfo,
+    reason,
+    canExpand,
+    showExpandedDetails,
+    showExpandedDeviceInfo: showExpandedDetails && input.compact && Boolean(deviceInfo),
+    showReason: showExpandedDetails && Boolean(reason),
+    showHeaderActions: !input.compact || !showExpandedDetails,
+    showHeaderCancel: !input.compact,
+    showExpandedActions: input.compact && showExpandedDetails,
+  };
+}
+
 function collectTargetEquivalenceKeys(raw: string, desktopTargets?: readonly DesktopTarget[]): Set<string> {
   const keys = new Set<string>();
   const clean = (raw || '').trim();

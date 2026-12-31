@@ -17,10 +17,12 @@ import ai.pebble.android.i18n.L
 import ai.pebble.android.notify.NotificationHelper
 import ai.pebble.android.ui.chat.hasDreamDemoteAction
 import ai.pebble.android.ui.chat.isCardItemResolved
+import ai.pebble.android.ui.chat.isTaskCoveredByTopTakeover
 import ai.pebble.android.ui.chat.isVaultSaveCardCode
 import ai.pebble.android.ui.chat.resolveActionCardItems
 import ai.pebble.android.ui.chat.resolveCardEyebrow
 import ai.pebble.android.ui.chat.resolveCardItemStatusKey
+import ai.pebble.android.ui.chat.resolveChatTakeoverBannerModel
 import ai.pebble.android.ui.chat.resolveTakeoverActionBotId
 import ai.pebble.android.ui.chat.resolveTakeoverActionDesktopTarget
 import ai.pebble.android.ui.chat.resolveTakeoverCardDeviceName
@@ -28,10 +30,13 @@ import ai.pebble.android.ui.chat.resolveTakeoverProgressTerminalKey
 import ai.pebble.android.ui.chat.resolveVaultCardErrorKey
 import ai.pebble.android.ui.chat.resolveVaultKindLabelKey
 import ai.pebble.android.ui.chat.resolveVaultSaveTerminalKey
+import ai.pebble.android.ui.chat.selectChatBannerTakeover
+import ai.pebble.android.ui.chat.visibleBlockedTasksForDock
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -624,5 +629,157 @@ class TakeoverCardAndVaultReceiptTest {
         assertEquals(2, migrated.size)
         assertEquals(listOf("memory_demote_to_project", "memory_revert_global"), migrated[0].actions?.map { it.kind })
         assertEquals(listOf("memory_revert_global"), migrated[1].actions?.map { it.kind })
+    }
+
+    @Test
+    fun bottomTaskDockHidesSameSourceTakeoverTaskWhenTopBannerShowsIt() {
+        val takeoverTask = BotTask(
+            id = "tsk_to_1",
+            botId = "b1",
+            kind = "desktop",
+            title = "Virtual screen login",
+            status = "waiting_takeover",
+            deviceId = "host:mac:virtual:1",
+        )
+        val secondTakeoverTask = BotTask(
+            id = "tsk_to_2",
+            botId = "b1",
+            kind = "desktop",
+            title = "Second screen login",
+            status = "waiting_takeover",
+            deviceId = "host:mac:virtual:2",
+        )
+        val desktopApprovalTask = BotTask(
+            id = "tsk_appr",
+            botId = "b1",
+            kind = "desktop",
+            title = "Confirm desktop action",
+            status = "waiting_approval",
+            deviceId = "host:mac:virtual:1",
+        )
+        val topTakeover = TakeoverRequest(
+            id = "to_1",
+            target = "host:mac:virtual:1",
+            botId = "b1",
+            taskId = "tsk_to_1",
+            reason = "Complete CAPTCHA",
+        )
+        val otherBotTakeover = TakeoverRequest(
+            id = "to_other",
+            target = "local",
+            botId = "b2",
+            taskId = "tsk_other",
+            reason = "Other bot takeover",
+        )
+
+        assertEquals("to_1", selectChatBannerTakeover(listOf(otherBotTakeover, topTakeover), "b1")?.id)
+        assertEquals("to_other", selectChatBannerTakeover(listOf(otherBotTakeover), "b1")?.id)
+        assertNull(selectChatBannerTakeover(emptyList(), "b1"))
+
+        assertTrue(isTaskCoveredByTopTakeover(takeoverTask, topTakeover, listOf(topTakeover), "b1"))
+        assertTrue(visibleBlockedTasksForDock(listOf(takeoverTask), listOf(topTakeover), "b1").isEmpty())
+
+        // Non-takeover desktop task remains visible in bottom dock
+        assertEquals(
+            listOf("tsk_appr"),
+            visibleBlockedTasksForDock(listOf(takeoverTask, desktopApprovalTask), listOf(topTakeover), "b1").map { it.id },
+        )
+
+        // Second waiting_takeover task with distinct taskId remains visible while first is on top
+        val secondTakeover = TakeoverRequest(id = "to_2", target = "host:mac:virtual:2", botId = "b1", taskId = "tsk_to_2")
+        assertEquals(
+            listOf("tsk_to_2"),
+            visibleBlockedTasksForDock(listOf(takeoverTask, secondTakeoverTask), listOf(topTakeover, secondTakeover), "b1").map { it.id },
+        )
+
+        // Bot-level takeover without taskId hides same-bot waiting_takeover task unless owned by another takeover
+        val botLevelTakeover = TakeoverRequest(id = "to_bot", target = "host:mac:virtual:1", botId = "b1")
+        assertTrue(visibleBlockedTasksForDock(listOf(takeoverTask), listOf(botLevelTakeover), "b1").isEmpty())
+        assertEquals(
+            listOf("tsk_to_1"),
+            visibleBlockedTasksForDock(listOf(takeoverTask), listOf(botLevelTakeover, topTakeover), "b1").map { it.id },
+        )
+
+        // Empty takeovers or unrelated bot takeover never hide bottom dock
+        assertEquals(listOf("tsk_to_1"), visibleBlockedTasksForDock(listOf(takeoverTask), emptyList(), "b1").map { it.id })
+        assertEquals(listOf("tsk_to_1"), visibleBlockedTasksForDock(listOf(takeoverTask), listOf(otherBotTakeover), "b1").map { it.id })
+    }
+
+    @Test
+    fun chatTakeoverBannerModelCollapsesToSingleSlimRowAndExpandsFully() {
+        val longReason = "Finish auth at https://example.com/auth/callback?file=/home/acer/srv/pebble/long/path\nLine 2\nLine 3"
+
+        val mobileCollapsed = resolveChatTakeoverBannerModel(
+            titleBase = "人工接管",
+            deviceName = "Mac mini 虚拟屏",
+            botName = "OpsBot",
+            takeoverBotId = "ops",
+            activeBotId = "ops",
+            reason = longReason,
+            compact = true,
+            expanded = false,
+        )
+        assertEquals("人工接管", mobileCollapsed.headerTitle)
+        assertTrue(mobileCollapsed.canExpand)
+        assertFalse(mobileCollapsed.showExpandedDetails)
+        assertFalse(mobileCollapsed.showExpandedDeviceInfo)
+        assertFalse(mobileCollapsed.showReason)
+        assertTrue(mobileCollapsed.showHeaderActions)
+        assertFalse(mobileCollapsed.showHeaderCancel)
+        assertFalse(mobileCollapsed.showExpandedActions)
+
+        val mobileExpanded = resolveChatTakeoverBannerModel(
+            titleBase = "人工接管",
+            deviceName = "Mac mini 虚拟屏",
+            botName = "OtherBot",
+            takeoverBotId = "other",
+            activeBotId = "ops",
+            reason = longReason,
+            compact = true,
+            expanded = true,
+        )
+        assertEquals("人工接管", mobileExpanded.headerTitle)
+        assertEquals("Mac mini 虚拟屏 · OtherBot", mobileExpanded.deviceInfo)
+        assertTrue(mobileExpanded.showExpandedDetails)
+        assertTrue(mobileExpanded.showExpandedDeviceInfo)
+        assertTrue(mobileExpanded.showReason)
+        assertEquals(longReason, mobileExpanded.reason)
+        assertFalse(mobileExpanded.showHeaderActions)
+        assertTrue(mobileExpanded.showExpandedActions)
+
+        val wideCollapsed = resolveChatTakeoverBannerModel(
+            titleBase = "人工接管",
+            deviceName = "Mac mini 虚拟屏",
+            botName = "OpsBot",
+            takeoverBotId = "ops",
+            activeBotId = "ops",
+            reason = longReason,
+            compact = false,
+            expanded = false,
+        )
+        assertEquals("人工接管 · Mac mini 虚拟屏", wideCollapsed.headerTitle)
+        assertTrue(wideCollapsed.canExpand)
+        assertFalse(wideCollapsed.showExpandedDetails)
+        assertFalse(wideCollapsed.showReason)
+        assertTrue(wideCollapsed.showHeaderActions)
+        assertTrue(wideCollapsed.showHeaderCancel)
+        assertFalse(wideCollapsed.showExpandedActions)
+
+        val wideExpanded = resolveChatTakeoverBannerModel(
+            titleBase = "人工接管",
+            deviceName = "Mac mini 虚拟屏",
+            botName = "OpsBot",
+            takeoverBotId = "ops",
+            activeBotId = "ops",
+            reason = longReason,
+            compact = false,
+            expanded = true,
+        )
+        assertTrue(wideExpanded.showExpandedDetails)
+        assertFalse(wideExpanded.showExpandedDeviceInfo)
+        assertTrue(wideExpanded.showReason)
+        assertTrue(wideExpanded.showHeaderActions)
+        assertTrue(wideExpanded.showHeaderCancel)
+        assertFalse(wideExpanded.showExpandedActions)
     }
 }
