@@ -36,9 +36,10 @@ type bootstrapSubCacheEntry struct {
 }
 
 type bootstrapSubCache struct {
-	mu            sync.Mutex
-	entries       map[string]*bootstrapSubCacheEntry
-	testOverrides map[string]func(http.ResponseWriter, *http.Request)
+	mu               sync.Mutex
+	entries          map[string]*bootstrapSubCacheEntry
+	testOverrides    map[string]func(http.ResponseWriter, *http.Request)
+	beforeStatusHook func(attempt int)
 }
 
 type rawJSONCapture struct {
@@ -340,8 +341,42 @@ type bootstrapResponse struct {
 	EventCursor               string                     `json:"eventCursor,omitempty"`
 }
 
+const maxBootstrapStatusCursorAttempts = 3
+
+func (s *HTTPServer) captureBootstrapStatusAndCursor() ([]hub.BotStatus, uint64, string, error) {
+	s.bootstrapCache.mu.Lock()
+	hook := s.bootstrapCache.beforeStatusHook
+	s.bootstrapCache.mu.Unlock()
+
+	var (
+		sts         []hub.BotStatus
+		err         error
+		eventSeq    uint64
+		eventCursor string
+	)
+	for attempt := 0; attempt < maxBootstrapStatusCursorAttempts; attempt++ {
+		_, seqBefore, curBefore := s.hub.CurrentSSECursor()
+		if hook != nil {
+			hook(attempt)
+		}
+		sts, err = s.hub.Status("")
+		if err != nil {
+			return nil, 0, "", err
+		}
+		_, seqAfter, curAfter := s.hub.CurrentSSECursor()
+		if seqBefore == seqAfter {
+			return sts, seqAfter, curAfter, nil
+		}
+		// An SSE event landed while Status("") ran. Retry so the snapshot and cursor
+		// align on a clean boundary; if streaming keeps advancing through the final
+		// attempt, anchor to seqBefore so no post-snapshot event is ever dropped
+		// (any overlapping turn_chunk is deduplicated via monotonic UTF-16 offsets).
+		eventSeq, eventCursor = seqBefore, curBefore
+	}
+	return sts, eventSeq, eventCursor, nil
+}
+
 func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse, error) {
-	_, eventSeq, eventCursor := s.hub.CurrentSSECursor()
 	rawQ := ""
 	if r != nil && r.URL != nil {
 		rawQ = r.URL.RawQuery
@@ -371,7 +406,7 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 		}
 	}
 
-	sts, err := s.hub.Status("")
+	sts, eventSeq, eventCursor, err := s.captureBootstrapStatusAndCursor()
 	if err != nil {
 		return nil, err
 	}

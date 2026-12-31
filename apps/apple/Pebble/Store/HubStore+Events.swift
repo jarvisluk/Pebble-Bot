@@ -1,7 +1,28 @@
 import Foundation
 import UserNotifications
 struct PendingTurnChunkBatch {
-    var turnId: String; var sessionId: String?; var turnNum: Int?; var startedAt: Int64?; var afterMessageId: String?; var chunk: String; var segSeq: Int?; var interimKind: String?; var interimText: String?; var interimOrder: Int64?; var rawSegmentsData: Data?
+    var turnId: String; var sessionId: String?; var turnNum: Int?; var startedAt: Int64?; var afterMessageId: String?; var chunk: String; var segSeq: Int?; var interimKind: String?; var interimText: String?; var interimOrder: Int64?; var rawSegmentsData: Data?; var textOffset: Int? = nil; var interimOffset: Int? = nil
+}
+@inline(__always)
+private func canCoalescePendingTurnChunk(_ existing: PendingTurnChunkBatch, with incoming: PendingTurnChunkBatch) -> Bool {
+    let existingLen = existing.chunk.utf16.count
+    let textOk: Bool = {
+        switch (existing.textOffset, incoming.textOffset) {
+        case (nil, nil): return true
+        case let (a?, b?): return a >= 0 && b >= 0 && (a + existingLen == b)
+        default: return false
+        }
+    }()
+    guard textOk else { return false }
+    switch (existing.interimOffset, incoming.interimOffset) {
+    case (nil, nil): return true
+    case let (a?, b?):
+        if !(existing.interimText ?? "").isEmpty || !(incoming.interimText ?? "").isEmpty {
+            return false
+        }
+        return a >= 0 && b >= 0 && (a + existingLen == b)
+    default: return false
+    }
 }
 @inline(__always)
 private func mergePendingTurnChunk(
@@ -225,6 +246,61 @@ extension HubStore {
             expandedBubbleIds: &expandedBubbleIds
         )
     }
+    func reconcileLiveTurnWithDurableMessages(botId: String, messages: [ChatMessage]) {
+        if let curLive = liveTurns[botId],
+           hasDurableReplyForLiveTurn(messages: messages, liveTurn: curLive) {
+            liveTurnHandoffTasks.removeValue(forKey: botId)?.cancel()
+            pendingTurnChunks.removeValue(forKey: botId)
+            if let finished = removeLiveTurn(botId) {
+                let assistantId = durableAssistantIdForLiveTurn(messages: messages, liveTurn: finished)
+                finalizeRemovedLiveTurn(botId: botId, finished: finished, settledAssistantId: assistantId)
+            }
+            setBotTool(botId, nil)
+            if let idx = botIndex(for: botId), bots[idx].isBusy, !bots[idx].isCompacting {
+                let botLive = bots[idx].liveTurn
+                let botLiveSettled = (botLive == nil)
+                    || (botLive?.turnId == curLive.turnId && !curLive.turnId.isEmpty)
+                    || hasDurableReplyForLiveTurn(messages: messages, liveTurn: botLive)
+                if botLiveSettled {
+                    bots[idx].busy = false
+                    bots[idx].liveTurn = nil
+                }
+            }
+            return
+        }
+        if let idx = botIndex(for: botId),
+           bots[idx].isBusy,
+           !bots[idx].isCompacting,
+           let botLive = bots[idx].liveTurn,
+           hasDurableReplyForLiveTurn(messages: messages, liveTurn: botLive) {
+            liveTurnHandoffTasks.removeValue(forKey: botId)?.cancel()
+            pendingTurnChunks.removeValue(forKey: botId)
+            setBotTool(botId, nil)
+            bots[idx].busy = false
+            bots[idx].liveTurn = nil
+        }
+    }
+    private func convergeStaleBusyStateForTerminalMessage(botId: String, message: ChatMessage, clearedLiveTurn: Bool) {
+        guard liveTurns[botId] == nil else { return }
+        guard let idx = botIndex(for: botId), bots[idx].isBusy, !bots[idx].isCompacting else { return }
+        let mTurn = message.turn ?? 0
+        let mSid = fastTrimWhitespace(message.sessionId ?? "")
+        if !clearedLiveTurn, let botLive = bots[idx].liveTurn {
+            let blSid = fastTrimWhitespace(botLive.sessionId ?? "")
+            let sameOrUnscoped = blSid.isEmpty || mSid.isEmpty || blSid == mSid
+            if !sameOrUnscoped { return }
+            let blTurn = botLive.turn ?? 0
+            if blTurn > 0 && mTurn > 0 && blTurn > mTurn { return }
+        }
+        if !clearedLiveTurn, mTurn > 0, let sess = bots[idx].session {
+            let sSid = fastTrimWhitespace(sess.sessionId ?? sess.id ?? "")
+            let sameSession = sSid.isEmpty || mSid.isEmpty || sSid == mSid
+            if sameSession, let tc = sess.turnCount, tc > mTurn { return }
+        }
+        bots[idx].busy = false
+        bots[idx].liveTurn = nil
+        setBotTool(botId, nil)
+    }
     func syncLiveTurns(from list: [BotStatus]) {
         flushAllPendingTurnChunks(); let validIds = Set(list.map(\.id))
         for key in Array(liveTurns.keys) where !validIds.contains(key) {
@@ -237,7 +313,29 @@ extension HubStore {
                     let assistantId = st.isCompacting ? nil : durableAssistantIdForLiveTurn(messages: msgs[st.id] ?? [], liveTurn: old)
                     finalizeRemovedLiveTurn(botId: st.id, finished: old, settledAssistantId: assistantId)
                 }
-            } else if let lt = st.liveTurn { mergeLiveTurn(st.id, incoming: lt) } else if let old = removeLiveTurn(st.id) {
+            } else if let lt = st.liveTurn {
+                let botMsgs = msgs[st.id] ?? []
+                if hasTerminalAssistantReplyForTurn(
+                    messages: botMsgs,
+                    turn: lt.turn,
+                    sessionId: lt.sessionId ?? st.session?.sessionId ?? st.session?.id,
+                    afterMessageId: lt.afterMessageId
+                ) {
+                    liveTurnHandoffTasks.removeValue(forKey: st.id)?.cancel()
+                    pendingTurnChunks.removeValue(forKey: st.id)
+                    setBotTool(st.id, nil)
+                    if let old = removeLiveTurn(st.id) {
+                        let assistantId = durableAssistantIdForLiveTurn(messages: botMsgs, liveTurn: old)
+                        finalizeRemovedLiveTurn(botId: st.id, finished: old, settledAssistantId: assistantId)
+                    }
+                    if let idx = botIndex(for: st.id), bots[idx].isBusy, !bots[idx].isCompacting {
+                        bots[idx].busy = false
+                        bots[idx].liveTurn = nil
+                    }
+                } else {
+                    mergeLiveTurn(st.id, incoming: lt)
+                }
+            } else if let old = removeLiveTurn(st.id) {
                 let assistantId = durableAssistantIdForLiveTurn(messages: msgs[st.id] ?? [], liveTurn: old)
                 finalizeRemovedLiveTurn(botId: st.id, finished: old, settledAssistantId: assistantId)
             }
@@ -260,7 +358,27 @@ extension HubStore {
                 let steps = mergeLiveTurnSteps(existing: cur.steps ?? [], incoming: incoming.sortedSteps)
                 merged.steps = steps.isEmpty ? nil : steps; let curToolTotal = cur.toolCount ?? countToolCalls(cur.tools); let inToolTotal = incoming.toolCount ?? countToolCalls(incoming.tools); let bestCount = max(curToolTotal, inToolTotal, steps.count); merged.toolCount = bestCount > 0 ? bestCount : nil; if countToolCalls(incoming.tools) >= countToolCalls(cur.tools), let inTools = incoming.tools, !inTools.isEmpty { merged.tools = inTools } else if merged.tools == nil, let inTools = incoming.tools, !inTools.isEmpty { merged.tools = inTools }; if let latestStepTool = steps.last?.tool, !latestStepTool.isEmpty { merged.lastTool = latestStepTool } else if let lt = incoming.lastTool, !lt.isEmpty { merged.lastTool = lt }; let curText = cur.text ?? ""; let inText = incoming.text ?? ""
                 let isTailShifted = inText.utf8.count >= maxLiveChars && inText != curText
-                if inText.isEmpty { merged.text = curText.isEmpty ? nil : curText } else if curText.isEmpty || isTextLongerOrEqual(inText, than: curText) || isTailShifted { merged.text = inText } else { merged.text = curText }; mergeInterimState(into: &merged, from: incoming); setLiveTurn(botId, merged)
+                if inText.isEmpty {
+                    merged.text = curText.isEmpty ? nil : curText
+                } else if let inOff = incoming.textOffset {
+                    let curEffOff = max(cur.textOffset ?? 0, curText.utf16.count)
+                    let inEffOff = max(inOff, inText.utf16.count)
+                    if curText.isEmpty || inEffOff >= curEffOff {
+                        merged.text = inText
+                        merged.textOffset = max(inEffOff, curEffOff)
+                    } else {
+                        merged.text = curText
+                        merged.textOffset = curEffOff
+                    }
+                } else if curText.isEmpty || isTextLongerOrEqual(inText, than: curText) || isTailShifted {
+                    merged.text = inText
+                    if let curOff = cur.textOffset {
+                        merged.textOffset = max(curOff, inText.utf16.count)
+                    }
+                } else {
+                    merged.text = curText
+                }
+                mergeInterimState(into: &merged, from: incoming); setLiveTurn(botId, merged)
                 return
             } else {
                 if isStaleLiveTurnEvent(current: cur, incomingTurnId: incoming.turnId, incomingSessionId: incoming.sessionId, incomingTurn: incoming.turn) { return }
@@ -277,35 +395,84 @@ extension HubStore {
             let t = fastTrimWhitespace(rawText)
             if !t.isEmpty {
                 fresh.interimText = t; if (fresh.interimKind ?? "").isEmpty { fresh.interimKind = "prose" }; if (fresh.segmentSeq ?? 0) == 0 { fresh.segmentSeq = 1 }
+                if fresh.interimOffset == nil { fresh.interimOffset = fresh.textOffset }
             }
         }
         setLiveTurn(botId, fresh)
     }
-    private func mergeInterimState(into target: inout LiveTurn, from incoming: LiveTurn, deltaChunk: String = "") {
+    private func mergeInterimState(into target: inout LiveTurn, from incoming: LiveTurn, deltaChunk: String = "", deltaInterimOffset: Int? = nil) {
         let curSeq = target.segmentSeq ?? 0; let inSeq = incoming.segmentSeq ?? 0; let inKind = fastTrimWhitespace(incoming.interimKind ?? ""); let inInterim = incoming.interimText ?? ""; let maxLiveChars = 64 * 1024
         if inSeq > curSeq {
             target.segmentSeq = inSeq; if !inKind.isEmpty { target.interimKind = inKind }; target.interimOrder = (incoming.interimOrder ?? 0) > 0 ? incoming.interimOrder : nil
-            if !inInterim.isEmpty { target.interimText = inInterim } else if (target.interimKind ?? "") == "prose", !deltaChunk.isEmpty {
+            target.interimOffset = nil
+            if !inInterim.isEmpty {
+                target.interimText = inInterim
+                if let inOff = incoming.interimOffset {
+                    target.interimOffset = max(inOff, inInterim.utf16.count)
+                } else if let dOff = deltaInterimOffset, dOff >= 0 {
+                    target.interimOffset = max(dOff, inInterim.utf16.count)
+                }
+            } else if (target.interimKind ?? "") == "prose", !deltaChunk.isEmpty {
                 let startTrimmed = String(deltaChunk.drop(while: { $0.isWhitespace }))
                 target.interimText = startTrimmed.utf8.count <= maxLiveChars ? startTrimmed : (startTrimmed.count > maxLiveChars ? String(startTrimmed.suffix(maxLiveChars)) : startTrimmed)
-            } else { target.interimText = "" }
+                if let dOff = deltaInterimOffset, dOff >= 0 {
+                    target.interimOffset = dOff + startTrimmed.utf16.count
+                }
+            } else {
+                target.interimText = ""
+                target.interimOffset = incoming.interimOffset
+            }
         } else if inSeq == curSeq, inSeq > 0 {
             if !inKind.isEmpty && (target.interimKind ?? "").isEmpty { target.interimKind = inKind }
             if (target.interimOrder ?? 0) <= 0, let inOrder = incoming.interimOrder, inOrder > 0 { target.interimOrder = inOrder }
             let curInterim = target.interimText ?? ""
+            let curEffOff = max(target.interimOffset ?? 0, curInterim.utf16.count)
             let isTailShifted = inInterim.utf8.count >= maxLiveChars && inInterim != curInterim
-            if inInterim != curInterim && (isTextLongerOrEqual(inInterim, than: curInterim) || isTailShifted) { target.interimText = inInterim } else if inKind == "thought" && !inInterim.isEmpty && inInterim != curInterim { target.interimText = inInterim } else if (target.interimKind ?? "") == "prose" && inInterim.isEmpty && !deltaChunk.isEmpty {
-                var buf = curInterim
-                target.interimText = nil
-                fastBoundedSuffixAppendInPlace(&buf, chunk: deltaChunk, maxChars: maxLiveChars)
-                target.interimText = buf
+            if !inInterim.isEmpty {
+                let isOlderOffsetSnapshot = deltaChunk.isEmpty
+                    && incoming.interimOffset != nil
+                    && target.interimOffset != nil
+                    && max(incoming.interimOffset!, inInterim.utf16.count) < curEffOff
+                if inKind == "thought" && inInterim != curInterim {
+                    target.interimText = inInterim
+                    if let inOff = incoming.interimOffset { target.interimOffset = max(inOff, inInterim.utf16.count) }
+                } else if !isOlderOffsetSnapshot && inInterim != curInterim && (isTextLongerOrEqual(inInterim, than: curInterim) || isTailShifted || (incoming.interimOffset != nil && incoming.interimOffset! >= curEffOff)) {
+                    target.interimText = inInterim
+                    if let inOff = incoming.interimOffset {
+                        target.interimOffset = max(inOff, inInterim.utf16.count)
+                    } else if target.interimOffset != nil {
+                        target.interimOffset = max(curEffOff, inInterim.utf16.count)
+                    }
+                } else if inInterim == curInterim, let inOff = incoming.interimOffset, inOff > (target.interimOffset ?? 0) {
+                    target.interimOffset = inOff
+                }
+            } else if (target.interimKind ?? "") == "prose" && !deltaChunk.isEmpty {
+                let res = mergeStreamChunkByUTF16Offset(
+                    existing: curInterim,
+                    currentOffset: target.interimOffset,
+                    chunk: deltaChunk,
+                    chunkOffset: deltaInterimOffset,
+                    maxChars: maxLiveChars
+                )
+                target.interimText = res.text
+                target.interimOffset = res.nextOffset
             }
         } else if curSeq == 0, (!inInterim.isEmpty || !deltaChunk.isEmpty) {
             target.segmentSeq = inSeq > 0 ? inSeq : 1; target.interimKind = inKind.isEmpty ? "prose" : inKind
             if let inOrder = incoming.interimOrder, inOrder > 0 { target.interimOrder = inOrder }
-            if !inInterim.isEmpty { target.interimText = inInterim } else {
+            if !inInterim.isEmpty {
+                target.interimText = inInterim
+                if let inOff = incoming.interimOffset {
+                    target.interimOffset = max(inOff, inInterim.utf16.count)
+                } else if let dOff = deltaInterimOffset, dOff >= 0 {
+                    target.interimOffset = max(dOff, inInterim.utf16.count)
+                }
+            } else {
                 let startTrimmed = String(deltaChunk.drop(while: { $0.isWhitespace }))
                 target.interimText = startTrimmed.utf8.count <= maxLiveChars ? startTrimmed : (startTrimmed.count > maxLiveChars ? String(startTrimmed.suffix(maxLiveChars)) : startTrimmed)
+                if let dOff = deltaInterimOffset, dOff >= 0 {
+                    target.interimOffset = dOff + startTrimmed.utf16.count
+                }
             }
         }
         if let inSegments = incoming.segments, !inSegments.isEmpty {
@@ -622,8 +789,18 @@ extension HubStore {
             try? await Task.sleep(for: .milliseconds(delayMs)); guard let self, !Task.isCancelled else { return }; self.turnChunkFlushTask = nil; self.flushAllPendingTurnChunks()
         }
     }
-    private func applyTurnChunkBatch(botId bid: String, batch: PendingTurnChunkBatch) {
+    func applyTurnChunkBatch(botId bid: String, batch: PendingTurnChunkBatch) {
         let chunk = batch.chunk; let segSeq = batch.segSeq; let interimKind = batch.interimKind; let interimText = batch.interimText; let interimOrder = batch.interimOrder; let hasInterim = !(interimText ?? "").isEmpty || (segSeq ?? 0) > 0; if chunk.isEmpty && !hasInterim { return }; let segments = batch.rawSegmentsData.flatMap { SSEEventDecoder.decodeTurnChunkSegments(from: $0) }; let turnId = batch.turnId; let startedAt = batch.startedAt; let afterMessageId = batch.afterMessageId; let sessionId = batch.sessionId; let turnNum = batch.turnNum; let maxLiveChars = 64 * 1024
+        let existingLive = liveTurns[bid]
+        let sameAsExistingLive = existingLive != nil && (existingLive!.turnId == turnId || turnId.isEmpty || existingLive!.turnId.isEmpty)
+        if hasTerminalAssistantReplyForTurn(
+            messages: msgs[bid] ?? [],
+            turn: turnNum ?? (sameAsExistingLive ? existingLive?.turn : nil),
+            sessionId: sessionId ?? (sameAsExistingLive ? existingLive?.sessionId : nil),
+            afterMessageId: afterMessageId ?? (sameAsExistingLive ? existingLive?.afterMessageId : nil)
+        ) {
+            return
+        }
         if let curPreview = liveTurns[bid],
            (curPreview.turnId == turnId || turnId.isEmpty || curPreview.turnId.isEmpty),
            var cur = liveTurns.removeValue(forKey: bid) {
@@ -632,23 +809,43 @@ extension HubStore {
                 cur.turnId = turnId
             }; if (cur.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { cur.startedAt = startedAt }; if let afterMessageId, !afterMessageId.isEmpty { cur.afterMessageId = afterMessageId }; if (cur.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { cur.sessionId = sessionId }; if (cur.turn ?? 0) <= 0, let turnNum, turnNum > 0 { cur.turn = turnNum }
             if !chunk.isEmpty {
-                var textBuf = cur.text ?? ""
-                cur.text = nil
-                fastBoundedSuffixAppendInPlace(&textBuf, chunk: chunk, maxChars: maxLiveChars)
-                cur.text = textBuf
+                let textRes = mergeStreamChunkByUTF16Offset(
+                    existing: cur.text ?? "",
+                    currentOffset: cur.textOffset,
+                    chunk: chunk,
+                    chunkOffset: batch.textOffset,
+                    maxChars: maxLiveChars
+                )
+                cur.text = textRes.text
+                cur.textOffset = textRes.nextOffset
             }
             if !hasInterim && !chunk.isEmpty {
                 if (cur.segmentSeq ?? 0) > 0 && (cur.interimKind ?? "") == "prose" {
-                    var interimBuf = cur.interimText ?? ""
-                    cur.interimText = nil
-                    fastBoundedSuffixAppendInPlace(&interimBuf, chunk: chunk, maxChars: maxLiveChars)
-                    cur.interimText = interimBuf
+                    let interimRes = mergeStreamChunkByUTF16Offset(
+                        existing: cur.interimText ?? "",
+                        currentOffset: cur.interimOffset,
+                        chunk: chunk,
+                        chunkOffset: batch.interimOffset,
+                        maxChars: maxLiveChars
+                    )
+                    cur.interimText = interimRes.text
+                    cur.interimOffset = interimRes.nextOffset
                 } else {
                     let fallbackInterim = fastTrimWhitespace(cur.text ?? "")
-                    mergeInterimState(into: &cur, from: LiveTurn(turnId: turnId, segmentSeq: segSeq, interimKind: "prose", interimText: fallbackInterim, interimOrder: interimOrder, segments: segments), deltaChunk: chunk)
+                    mergeInterimState(
+                        into: &cur,
+                        from: LiveTurn(turnId: turnId, segmentSeq: segSeq, interimKind: "prose", interimText: fallbackInterim, interimOrder: interimOrder, segments: segments, interimOffset: batch.interimOffset),
+                        deltaChunk: chunk,
+                        deltaInterimOffset: batch.interimOffset
+                    )
                 }
             } else {
-                mergeInterimState(into: &cur, from: LiveTurn(turnId: turnId, segmentSeq: segSeq, interimKind: interimKind, interimText: interimText, interimOrder: interimOrder, segments: segments), deltaChunk: chunk)
+                mergeInterimState(
+                    into: &cur,
+                    from: LiveTurn(turnId: turnId, segmentSeq: segSeq, interimKind: interimKind, interimText: interimText, interimOrder: interimOrder, segments: segments, interimOffset: batch.interimOffset),
+                    deltaChunk: chunk,
+                    deltaInterimOffset: batch.interimOffset
+                )
             }
             setLiveTurn(bid, cur)
         } else {
@@ -660,7 +857,16 @@ extension HubStore {
             let effectiveInterim = (interimText ?? "").isEmpty
                 ? fastTrimWhitespace(trimmedChunk)
                 : (interimText ?? "")
-            let effectiveKind = (interimKind ?? "").isEmpty && !effectiveInterim.isEmpty ? "prose" : interimKind; setLiveTurn(bid, LiveTurn(turnId: turnId, sessionId: sessionId, turn: turnNum, startedAt: startedAt ?? Int64(Date().timeIntervalSince1970 * 1000), afterMessageId: afterMessageId, steps: nil, tools: nil, toolCount: nil, lastTool: nil, text: trimmedChunk.isEmpty ? nil : trimmedChunk, segmentSeq: segSeq ?? (effectiveInterim.isEmpty ? nil : 1), interimKind: effectiveKind, interimText: effectiveInterim.isEmpty ? nil : effectiveInterim, interimOrder: interimOrder, segments: segments, plan: nil))
+            let effectiveKind = (interimKind ?? "").isEmpty && !effectiveInterim.isEmpty ? "prose" : interimKind
+            let initialTextOffset: Int? = batch.textOffset.flatMap { $0 >= 0 ? ($0 + chunk.utf16.count) : nil }
+            let initialInterimOffset: Int? = batch.interimOffset.flatMap { off -> Int? in
+                guard off >= 0 else { return nil }
+                if !(interimText ?? "").isEmpty {
+                    return max(off, effectiveInterim.utf16.count)
+                }
+                return off + effectiveInterim.utf16.count
+            }
+            setLiveTurn(bid, LiveTurn(turnId: turnId, sessionId: sessionId, turn: turnNum, startedAt: startedAt ?? Int64(Date().timeIntervalSince1970 * 1000), afterMessageId: afterMessageId, steps: nil, tools: nil, toolCount: nil, lastTool: nil, text: trimmedChunk.isEmpty ? nil : trimmedChunk, segmentSeq: segSeq ?? (effectiveInterim.isEmpty ? nil : 1), interimKind: effectiveKind, interimText: effectiveInterim.isEmpty ? nil : effectiveInterim, interimOrder: interimOrder, segments: segments, plan: nil, textOffset: initialTextOffset, interimOffset: initialInterimOffset))
         }
     }
     private func appendBoundedTaskStream(_ taskId: String, chunk: String) {
@@ -772,23 +978,27 @@ extension HubStore {
                     setBotTool(bid, nil)
                 }
             } else if m.role == "assistant" {
-                let isTurnFinal = (m.durationMs ?? 0) > 0 || (m.costUsd ?? 0) > 0 || (m.contextTokens ?? 0) > 0 || !(m.tools ?? []).isEmpty
+                let isTurnFinal = isTurnFinalAssistantMessage(m)
+                var clearedLiveForFinal = false
                 if let cur = liveTurns[bid], !isBeforeLiveAnchor(m.id, cur.afterMessageId) {
                     let curSid = fastTrimWhitespace(cur.sessionId ?? "")
                     let mSid = fastTrimWhitespace(m.sessionId ?? "")
                     let sameOrUnscopedSession = curSid.isEmpty || mSid.isEmpty || curSid == mSid
                     let curTurn = cur.turn ?? 0
                     let mTurn = m.turn ?? 0
-                    let sameTurn = curTurn > 0 && mTurn == curTurn && sameOrUnscopedSession
                     let turnCompatible = sameOrUnscopedSession && (curTurn <= 0 || mTurn <= 0 || mTurn == curTurn)
                     let inHandoffGrace = liveTurnHandoffTasks[bid] != nil
-                    if (isTurnFinal && sameTurn) || (inHandoffGrace && turnCompatible) {
+                    if (isTurnFinal && turnCompatible) || (inHandoffGrace && turnCompatible) {
                         liveTurnHandoffTasks.removeValue(forKey: bid)?.cancel()
                         if let finished = removeLiveTurn(bid) {
                             finalizeRemovedLiveTurn(botId: bid, finished: finished, settledAssistantId: m.id)
                         }
                         setBotTool(bid, nil)
+                        clearedLiveForFinal = true
                     }
+                }
+                if isTurnFinal && !isSyntheticLocalMessage(m) {
+                    convergeStaleBusyStateForTerminalMessage(botId: bid, message: m, clearedLiveTurn: clearedLiveForFinal)
                 }
             }
             pushIncoming(bid, m)
@@ -838,6 +1048,16 @@ extension HubStore {
             )
         case let .botStatus(st):
             flushPendingTurnChunks(for: st.id)
+            if st.isBusy && !st.isCompacting,
+               let lt = st.liveTurn,
+               hasTerminalAssistantReplyForTurn(
+                   messages: msgs[st.id] ?? [],
+                   turn: lt.turn,
+                   sessionId: lt.sessionId ?? st.session?.sessionId ?? st.session?.id,
+                   afterMessageId: lt.afterMessageId
+               ) {
+                break
+            }
             let prevBot = bot(for: st.id)
             let prevQueued = prevBot?.queuedItems
             let wasActiveTurn = (prevBot?.isBusy == true) || (prevBot?.isCompacting == true) || liveTurns[st.id] != nil
@@ -925,39 +1145,68 @@ extension HubStore {
             }()
             LiveActivityManager.shared.handleBotStatus(st, bots: bots, latestSummary: latestPreview)
         case let .toolUse(payload):
-            guard let bid = payload.botId, !bid.isEmpty else { break }; liveTurnHandoffTasks.removeValue(forKey: bid)?.cancel(); flushPendingTurnChunks(for: bid); let tool = payload.tool ?? ""; setBotTool(bid, tool); let seqVal = payload.seq ?? 0; let step = LiveTurnStep(seq: seqVal, kind: "tool", tool: tool, createdAt: payload.createdAt, order: payload.order); let incoming = LiveTurn(turnId: payload.turnId ?? "", sessionId: payload.sessionId, turn: payload.turn, startedAt: payload.startedAt, afterMessageId: payload.afterMessageId, steps: tool.isEmpty && seqVal <= 0 ? nil : [step], tools: payload.tools, toolCount: payload.toolCount, lastTool: tool.isEmpty ? nil : tool, text: nil, segmentSeq: payload.segmentSeq, interimKind: payload.interimKind, interimText: payload.interimText, interimOrder: payload.interimOrder, segments: payload.segments, plan: payload.plan); mergeLiveTurn(bid, incoming: incoming)
+            guard let bid = payload.botId, !bid.isEmpty else { break }
+            if hasTerminalAssistantReplyForTurn(
+                messages: msgs[bid] ?? [],
+                turn: payload.turn,
+                sessionId: payload.sessionId,
+                afterMessageId: payload.afterMessageId
+            ) { break }
+            liveTurnHandoffTasks.removeValue(forKey: bid)?.cancel(); flushPendingTurnChunks(for: bid); let tool = payload.tool ?? ""; setBotTool(bid, tool); let seqVal = payload.seq ?? 0; let step = LiveTurnStep(seq: seqVal, kind: "tool", tool: tool, createdAt: payload.createdAt, order: payload.order); let incoming = LiveTurn(turnId: payload.turnId ?? "", sessionId: payload.sessionId, turn: payload.turn, startedAt: payload.startedAt, afterMessageId: payload.afterMessageId, steps: tool.isEmpty && seqVal <= 0 ? nil : [step], tools: payload.tools, toolCount: payload.toolCount, lastTool: tool.isEmpty ? nil : tool, text: nil, segmentSeq: payload.segmentSeq, interimKind: payload.interimKind, interimText: payload.interimText, interimOrder: payload.interimOrder, segments: payload.segments, plan: payload.plan, textOffset: payload.textOffset, interimOffset: payload.interimOffset); mergeLiveTurn(bid, incoming: incoming)
             LiveActivityManager.shared.handleToolUse(botId: bid, tool: tool)
         case let .turnChunk(payload, rawSegmentsData):
-            guard let bid = payload.botId, !bid.isEmpty else { break }; let chunk = payload.chunk ?? ""; let segSeq = payload.segmentSeq; let interimKind = payload.interimKind; let interimText = payload.interimText; let interimOrder = payload.interimOrder; let hasInterim = !(interimText ?? "").isEmpty || (segSeq ?? 0) > 0; if chunk.isEmpty && !hasInterim { break }; liveTurnHandoffTasks.removeValue(forKey: bid)?.cancel(); let turnId = payload.turnId ?? ""; let startedAt = payload.startedAt; let afterMessageId = payload.afterMessageId; let sessionId = payload.sessionId; let turnNum = payload.turn; let incomingBatch = PendingTurnChunkBatch(turnId: turnId, sessionId: sessionId, turnNum: turnNum, startedAt: startedAt, afterMessageId: afterMessageId, chunk: chunk, segSeq: segSeq, interimKind: interimKind, interimText: interimText, interimOrder: interimOrder, rawSegmentsData: rawSegmentsData)
+            guard let bid = payload.botId, !bid.isEmpty else { break }; let chunk = payload.chunk ?? ""; let segSeq = payload.segmentSeq; let interimKind = payload.interimKind; let interimText = payload.interimText; let interimOrder = payload.interimOrder; let hasInterim = !(interimText ?? "").isEmpty || (segSeq ?? 0) > 0; if chunk.isEmpty && !hasInterim { break }; let turnId = payload.turnId ?? ""; let startedAt = payload.startedAt; let afterMessageId = payload.afterMessageId; let sessionId = payload.sessionId; let turnNum = payload.turn
+            let existingLive = liveTurns[bid]
+            let sameAsExistingLive = existingLive != nil && (existingLive!.turnId == turnId || turnId.isEmpty || existingLive!.turnId.isEmpty)
+            if hasTerminalAssistantReplyForTurn(
+                messages: msgs[bid] ?? [],
+                turn: turnNum ?? (sameAsExistingLive ? existingLive?.turn : nil),
+                sessionId: sessionId ?? (sameAsExistingLive ? existingLive?.sessionId : nil),
+                afterMessageId: afterMessageId ?? (sameAsExistingLive ? existingLive?.afterMessageId : nil)
+            ) { break }
+            liveTurnHandoffTasks.removeValue(forKey: bid)?.cancel(); let incomingBatch = PendingTurnChunkBatch(turnId: turnId, sessionId: sessionId, turnNum: turnNum, startedAt: startedAt, afterMessageId: afterMessageId, chunk: chunk, segSeq: segSeq, interimKind: interimKind, interimText: interimText, interimOrder: interimOrder, rawSegmentsData: rawSegmentsData, textOffset: payload.textOffset, interimOffset: payload.interimOffset)
             if let cur = liveTurns[bid],
                (cur.turnId == turnId || turnId.isEmpty || cur.turnId.isEmpty) {
                 let curSeq = pendingTurnChunks[bid]?.segSeq ?? cur.segmentSeq ?? 0; let inSeq = segSeq ?? 0
                 if inSeq > curSeq {
                     flushPendingTurnChunks(for: bid)
                     applyTurnChunkBatch(botId: bid, batch: incomingBatch)
-                } else if pendingTurnChunks[bid] != nil {
-                    mergePendingTurnChunk(
-                        &pendingTurnChunks[bid]!,
-                        turnId: turnId,
-                        sessionId: sessionId,
-                        turnNum: turnNum,
-                        startedAt: startedAt,
-                        afterMessageId: afterMessageId,
-                        chunk: chunk,
-                        segSeq: segSeq,
-                        interimKind: interimKind,
-                        interimText: interimText,
-                        interimOrder: interimOrder,
-                        rawSegmentsData: rawSegmentsData
-                    )
-                    scheduleTurnChunkFlush()
+                } else if let pendingExisting = pendingTurnChunks[bid] {
+                    if canCoalescePendingTurnChunk(pendingExisting, with: incomingBatch) {
+                        mergePendingTurnChunk(
+                            &pendingTurnChunks[bid]!,
+                            turnId: turnId,
+                            sessionId: sessionId,
+                            turnNum: turnNum,
+                            startedAt: startedAt,
+                            afterMessageId: afterMessageId,
+                            chunk: chunk,
+                            segSeq: segSeq,
+                            interimKind: interimKind,
+                            interimText: interimText,
+                            interimOrder: interimOrder,
+                            rawSegmentsData: rawSegmentsData
+                        )
+                        scheduleTurnChunkFlush()
+                    } else {
+                        flushPendingTurnChunks(for: bid)
+                        pendingTurnChunks[bid] = incomingBatch
+                        scheduleTurnChunkFlush()
+                    }
                 } else { pendingTurnChunks[bid] = incomingBatch; scheduleTurnChunkFlush() }
             } else {
                 if let cur = liveTurns[bid], isStaleLiveTurnEvent(current: cur, incomingTurnId: turnId, incomingSessionId: sessionId, incomingTurn: turnNum) { break }
                 flushPendingTurnChunks(for: bid); applyTurnChunkBatch(botId: bid, batch: incomingBatch)
             }
         case let .turnPlan(payload):
-            guard let bid = payload.botId, !bid.isEmpty, let plan = payload.plan else { break }; flushPendingTurnChunks(for: bid); let incoming = LiveTurn(turnId: payload.turnId ?? "", sessionId: payload.sessionId, turn: payload.turn, startedAt: payload.startedAt, afterMessageId: payload.afterMessageId, plan: plan)
+            guard let bid = payload.botId, !bid.isEmpty, let plan = payload.plan else { break }
+            if hasTerminalAssistantReplyForTurn(
+                messages: msgs[bid] ?? [],
+                turn: payload.turn,
+                sessionId: payload.sessionId,
+                afterMessageId: payload.afterMessageId
+            ) { break }
+            flushPendingTurnChunks(for: bid); let incoming = LiveTurn(turnId: payload.turnId ?? "", sessionId: payload.sessionId, turn: payload.turn, startedAt: payload.startedAt, afterMessageId: payload.afterMessageId, plan: plan)
             mergeLiveTurn(bid, incoming: incoming)
         case let .botRead(payload):
             applyBotReadPayload(payload)

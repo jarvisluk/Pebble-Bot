@@ -1024,7 +1024,19 @@ final class EventStream {
     func secondsSinceLastActivity(now: Date = Date()) -> TimeInterval? { cursorLock.lock(); let ts = lastActivityAt; cursorLock.unlock(); return ts.map { now.timeIntervalSince($0) } }
     func isStale(threshold: TimeInterval = 14, now: Date = Date()) -> Bool { guard let age = secondsSinceLastActivity(now: now) else { return true }; return age >= threshold }
     private func initialCursor(for base: String) -> SSECursorTracker { cursorLock.lock(); defer { cursorLock.unlock() }; if storedBase != base { storedBase = base; storedCursor = SSECursorTracker() }; return storedCursor }
-    private func persistCursor(_ cursor: SSECursorTracker, for base: String) { cursorLock.lock(); if storedBase == base { storedCursor = cursor }; cursorLock.unlock() }
+    private func syncCursor(_ cursor: SSECursorTracker, for base: String) -> SSECursorTracker {
+        cursorLock.lock()
+        defer { cursorLock.unlock() }
+        guard storedBase == base else { return cursor }
+        var merged = cursor
+        merged.syncBootstrapSeed(from: storedCursor)
+        return merged
+    }
+    private func persistCursor(_ cursor: SSECursorTracker, for base: String) {
+        cursorLock.lock()
+        if storedBase == base { storedCursor.mergeObserved(from: cursor) }
+        cursorLock.unlock()
+    }
     func seedBootstrapCursor(base: String, eventCursor: String?, eventSeq: UInt64?) {
         guard !(eventCursor ?? "").isEmpty || (eventSeq ?? 0) > 0 else { return }
         cursorLock.lock()
@@ -1051,6 +1063,7 @@ final class EventStream {
                     timedOutFlag.lock(); defer { timedOutFlag.unlock() }; return idleTimedOut
                 }
                 do {
+                    if let synced = self?.syncCursor(cursor, for: base) { cursor = synced }
                     let lastEventId = cursor.lastEventId
                     var queryParts: [String] = []
                     if !lastEventId.isEmpty { queryParts.append("since=\(enc(lastEventId))") }
@@ -1091,6 +1104,7 @@ final class EventStream {
                                 self?.touchActivity()
                             case let .chunk(chunk):
                                 self?.touchActivity()
+                                if let synced = self?.syncCursor(localCursor, for: base) { localCursor = synced }
                                 pending.removeAll(keepingCapacity: true)
                                 var cursorDirty = false
                                 parser.feed(chunk) { evName, evId, rawData, hasData in
@@ -1098,6 +1112,9 @@ final class EventStream {
                                         pending.append(.ready)
                                     } else if hasData {
                                         if let frame = SSEEventDecoder.decode(event: evName, rawData: rawData, decoder: decoder) {
+                                            if localCursor.isCoveredByBootstrapFloor(event: evName, eventId: evId, payloadSeq: frame.seq) {
+                                                return
+                                            }
                                             let needsResync = localCursor.observe(event: evName, eventId: evId, payloadSeq: frame.seq, payloadEpoch: frame.epoch, payloadLatestSeq: frame.latestSeq)
                                             cursorDirty = true
                                             if case .ignored = frame.event {
@@ -1106,6 +1123,9 @@ final class EventStream {
                                                 pending.append(.event(frame.event, needsResync: needsResync))
                                             }
                                         } else if !evId.isEmpty {
+                                            if localCursor.isCoveredByBootstrapFloor(event: evName, eventId: evId, payloadSeq: nil) {
+                                                return
+                                            }
                                             let needsResync = localCursor.observe(event: evName, eventId: evId, payloadSeq: nil)
                                             cursorDirty = true
                                             if needsResync { pending.append(.resyncOnly) }

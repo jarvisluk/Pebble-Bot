@@ -32,26 +32,27 @@ private struct SSECacheProbePayload: Decodable {
     init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); if c.contains(.job), let wrapped = try? c.decode(CacheProbeJob.self, forKey: .job) { job = wrapped } else { job = try? CacheProbeJob(from: decoder) } }
 }
 struct SSEToolUsePayload: Decodable {
-    var botId: String?; var tool: String?; var seq: Int?; var order: Int64?; var createdAt: Int64?; var turnId: String?; var sessionId: String?; var turn: Int?; var startedAt: Int64?; var afterMessageId: String?; var tools: [String]?; var toolCount: Int?; var segmentSeq: Int?; var interimKind: String?; var interimText: String?; var interimOrder: Int64?; var segments: [LiveTurnSegment]?; var plan: LiveTurnPlan?
-    init(botId: String? = nil, tool: String? = nil, seq: Int? = nil, order: Int64? = nil, createdAt: Int64? = nil, turnId: String? = nil, sessionId: String? = nil, turn: Int? = nil, startedAt: Int64? = nil, afterMessageId: String? = nil, tools: [String]? = nil, toolCount: Int? = nil, segmentSeq: Int? = nil, interimKind: String? = nil, interimText: String? = nil, interimOrder: Int64? = nil, segments: [LiveTurnSegment]? = nil, plan: LiveTurnPlan? = nil) {
-        self.botId = botId; self.tool = tool; self.seq = seq; self.order = order; self.createdAt = createdAt; self.turnId = turnId; self.sessionId = sessionId; self.turn = turn; self.startedAt = startedAt; self.afterMessageId = afterMessageId; self.tools = tools; self.toolCount = toolCount; self.segmentSeq = segmentSeq; self.interimKind = interimKind; self.interimText = interimText; self.interimOrder = interimOrder; self.segments = segments; self.plan = plan
+    var botId: String?; var tool: String?; var seq: Int?; var order: Int64?; var createdAt: Int64?; var turnId: String?; var sessionId: String?; var turn: Int?; var startedAt: Int64?; var afterMessageId: String?; var tools: [String]?; var toolCount: Int?; var segmentSeq: Int?; var interimKind: String?; var interimText: String?; var interimOrder: Int64?; var segments: [LiveTurnSegment]?; var plan: LiveTurnPlan?; var textOffset: Int?; var interimOffset: Int?
+    init(botId: String? = nil, tool: String? = nil, seq: Int? = nil, order: Int64? = nil, createdAt: Int64? = nil, turnId: String? = nil, sessionId: String? = nil, turn: Int? = nil, startedAt: Int64? = nil, afterMessageId: String? = nil, tools: [String]? = nil, toolCount: Int? = nil, segmentSeq: Int? = nil, interimKind: String? = nil, interimText: String? = nil, interimOrder: Int64? = nil, segments: [LiveTurnSegment]? = nil, plan: LiveTurnPlan? = nil, textOffset: Int? = nil, interimOffset: Int? = nil) {
+        self.botId = botId; self.tool = tool; self.seq = seq; self.order = order; self.createdAt = createdAt; self.turnId = turnId; self.sessionId = sessionId; self.turn = turn; self.startedAt = startedAt; self.afterMessageId = afterMessageId; self.tools = tools; self.toolCount = toolCount; self.segmentSeq = segmentSeq; self.interimKind = interimKind; self.interimText = interimText; self.interimOrder = interimOrder; self.segments = segments; self.plan = plan; self.textOffset = textOffset; self.interimOffset = interimOffset
     }
     private enum CodingKeys: String, CodingKey {
         case botId, tool, seq, order, createdAt, turnId, sessionId, turn, startedAt, afterMessageId
-        case tools, toolCount, segmentSeq, interimKind, interimText, interimOrder, segments, plan
+        case tools, toolCount, segmentSeq, interimKind, interimText, interimOrder, segments, plan, textOffset, interimOffset
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self); botId = try? c.decodeIfPresent(String.self, forKey: .botId); tool = try? c.decodeIfPresent(String.self, forKey: .tool); seq = try? c.decodeIfPresent(Int.self, forKey: .seq); order = try? c.decodeIfPresent(Int64.self, forKey: .order); createdAt = decodeFlexibleEpochMs(from: c, forKey: .createdAt); turnId = try? c.decodeIfPresent(String.self, forKey: .turnId); sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId); turn = try? c.decodeIfPresent(Int.self, forKey: .turn); startedAt = decodeFlexibleEpochMs(from: c, forKey: .startedAt); afterMessageId = try? c.decodeIfPresent(String.self, forKey: .afterMessageId); tools = try? c.decodeIfPresent([String].self, forKey: .tools); toolCount = try? c.decodeIfPresent(Int.self, forKey: .toolCount); segmentSeq = try? c.decodeIfPresent(Int.self, forKey: .segmentSeq); interimKind = try? c.decodeIfPresent(String.self, forKey: .interimKind); interimText = try? c.decodeIfPresent(String.self, forKey: .interimText); interimOrder = try? c.decodeIfPresent(Int64.self, forKey: .interimOrder)
         segments = try? c.decodeIfPresent([LiveTurnSegment].self, forKey: .segments); if let p = try? c.decodeIfPresent(LiveTurnPlan.self, forKey: .plan), p.total > 0 { plan = p } else { plan = nil }
+        textOffset = try? c.decodeIfPresent(Int.self, forKey: .textOffset); interimOffset = try? c.decodeIfPresent(Int.self, forKey: .interimOffset)
     }
 }
 struct SSETurnChunkPayload: Decodable {
-    var botId: String?; var chunk: String?; var segmentSeq: Int?; var interimKind: String?; var interimText: String?; var interimOrder: Int64?; var turnId: String?; var startedAt: Int64?; var afterMessageId: String?; var sessionId: String?; var turn: Int?
-    private enum CodingKeys: String, CodingKey { case botId, chunk, segmentSeq, interimKind, interimText, interimOrder, turnId, startedAt, afterMessageId, sessionId, turn }
-    init(botId: String? = nil, chunk: String? = nil, segmentSeq: Int? = nil, interimKind: String? = nil, interimText: String? = nil, interimOrder: Int64? = nil, turnId: String? = nil, startedAt: Int64? = nil, afterMessageId: String? = nil, sessionId: String? = nil, turn: Int? = nil) {
-        self.botId = botId; self.chunk = chunk; self.segmentSeq = segmentSeq; self.interimKind = interimKind; self.interimText = interimText; self.interimOrder = interimOrder; self.turnId = turnId; self.startedAt = startedAt; self.afterMessageId = afterMessageId; self.sessionId = sessionId; self.turn = turn
+    var botId: String?; var chunk: String?; var segmentSeq: Int?; var interimKind: String?; var interimText: String?; var interimOrder: Int64?; var turnId: String?; var startedAt: Int64?; var afterMessageId: String?; var sessionId: String?; var turn: Int?; var textOffset: Int?; var interimOffset: Int?
+    private enum CodingKeys: String, CodingKey { case botId, chunk, segmentSeq, interimKind, interimText, interimOrder, turnId, startedAt, afterMessageId, sessionId, turn, textOffset, interimOffset }
+    init(botId: String? = nil, chunk: String? = nil, segmentSeq: Int? = nil, interimKind: String? = nil, interimText: String? = nil, interimOrder: Int64? = nil, turnId: String? = nil, startedAt: Int64? = nil, afterMessageId: String? = nil, sessionId: String? = nil, turn: Int? = nil, textOffset: Int? = nil, interimOffset: Int? = nil) {
+        self.botId = botId; self.chunk = chunk; self.segmentSeq = segmentSeq; self.interimKind = interimKind; self.interimText = interimText; self.interimOrder = interimOrder; self.turnId = turnId; self.startedAt = startedAt; self.afterMessageId = afterMessageId; self.sessionId = sessionId; self.turn = turn; self.textOffset = textOffset; self.interimOffset = interimOffset
     }
-    init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); botId = try? c.decodeIfPresent(String.self, forKey: .botId); chunk = try? c.decodeIfPresent(String.self, forKey: .chunk); segmentSeq = try? c.decodeIfPresent(Int.self, forKey: .segmentSeq); interimKind = try? c.decodeIfPresent(String.self, forKey: .interimKind); interimText = try? c.decodeIfPresent(String.self, forKey: .interimText); interimOrder = try? c.decodeIfPresent(Int64.self, forKey: .interimOrder); turnId = try? c.decodeIfPresent(String.self, forKey: .turnId); startedAt = decodeFlexibleEpochMs(from: c, forKey: .startedAt); afterMessageId = try? c.decodeIfPresent(String.self, forKey: .afterMessageId); sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId); turn = try? c.decodeIfPresent(Int.self, forKey: .turn) }
+    init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); botId = try? c.decodeIfPresent(String.self, forKey: .botId); chunk = try? c.decodeIfPresent(String.self, forKey: .chunk); segmentSeq = try? c.decodeIfPresent(Int.self, forKey: .segmentSeq); interimKind = try? c.decodeIfPresent(String.self, forKey: .interimKind); interimText = try? c.decodeIfPresent(String.self, forKey: .interimText); interimOrder = try? c.decodeIfPresent(Int64.self, forKey: .interimOrder); turnId = try? c.decodeIfPresent(String.self, forKey: .turnId); startedAt = decodeFlexibleEpochMs(from: c, forKey: .startedAt); afterMessageId = try? c.decodeIfPresent(String.self, forKey: .afterMessageId); sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId); turn = try? c.decodeIfPresent(Int.self, forKey: .turn); textOffset = try? c.decodeIfPresent(Int.self, forKey: .textOffset); interimOffset = try? c.decodeIfPresent(Int.self, forKey: .interimOffset) }
 }
 private struct SSETurnChunkSegmentsOnly: Decodable { var segments: [LiveTurnSegment]? }
 struct SSETurnPlanPayload: Decodable {
@@ -574,6 +575,12 @@ enum SSEEventDecoder {
                     } else if keyEquals(keyStart, keyLen, "afterMessageId") {
                         if ptr[i] == 0x6E { guard parseNull() else { return false }; if !sawPayload || !allowEnvelope { out.afterMessageId = nil } }
                         else { guard let s = parseString() else { return false }; if !sawPayload || !allowEnvelope { out.afterMessageId = s } }
+                    } else if keyEquals(keyStart, keyLen, "textOffset") {
+                        if ptr[i] == 0x6E { guard parseNull() else { return false }; if !sawPayload || !allowEnvelope { out.textOffset = nil } }
+                        else { guard let v = parseInt64(), let iv = Int(exactly: v) else { return false }; if !sawPayload || !allowEnvelope { out.textOffset = iv } }
+                    } else if keyEquals(keyStart, keyLen, "interimOffset") {
+                        if ptr[i] == 0x6E { guard parseNull() else { return false }; if !sawPayload || !allowEnvelope { out.interimOffset = nil } }
+                        else { guard let v = parseInt64(), let iv = Int(exactly: v) else { return false }; if !sawPayload || !allowEnvelope { out.interimOffset = iv } }
                     } else {
                         guard skipJSONValue() else { return false }
                     }
@@ -871,6 +878,12 @@ enum SSEEventDecoder {
                     } else if keyEquals(keyStart, keyLen, "afterMessageId") {
                         if ptr[i] == 0x6E { guard parseNull() else { return false }; if !sawPayload || !allowEnvelope { out.afterMessageId = nil } }
                         else { guard let s = parseString() else { return false }; if !sawPayload || !allowEnvelope { out.afterMessageId = s } }
+                    } else if keyEquals(keyStart, keyLen, "textOffset") {
+                        if ptr[i] == 0x6E { guard parseNull() else { return false }; if !sawPayload || !allowEnvelope { out.textOffset = nil } }
+                        else { guard let v = parseInt64(), let iv = Int(exactly: v) else { return false }; if !sawPayload || !allowEnvelope { out.textOffset = iv } }
+                    } else if keyEquals(keyStart, keyLen, "interimOffset") {
+                        if ptr[i] == 0x6E { guard parseNull() else { return false }; if !sawPayload || !allowEnvelope { out.interimOffset = nil } }
+                        else { guard let v = parseInt64(), let iv = Int(exactly: v) else { return false }; if !sawPayload || !allowEnvelope { out.interimOffset = iv } }
                     } else {
                         guard skipJSONValue() else { return false }
                     }
@@ -1471,7 +1484,9 @@ enum SSEEventDecoder {
                    ((prevPayload.interimKind ?? "").isEmpty || prevPayload.interimKind == "prose"),
                    prevPayload.botId == curBot,
                    prevPayload.turnId == curTurn,
-                   (prevPayload.segmentSeq ?? 0) == (curPayload.segmentSeq ?? 0) {
+                   (prevPayload.segmentSeq ?? 0) == (curPayload.segmentSeq ?? 0),
+                   ((prevPayload.textOffset == nil && curPayload.textOffset == nil) || (prevPayload.textOffset != nil && curPayload.textOffset != nil && prevPayload.textOffset! >= 0 && curPayload.textOffset! >= 0 && prevPayload.textOffset! + (prevPayload.chunk?.utf16.count ?? 0) == curPayload.textOffset!)),
+                   ((prevPayload.interimOffset == nil && curPayload.interimOffset == nil) || (prevPayload.interimOffset != nil && curPayload.interimOffset != nil && prevPayload.interimOffset! >= 0 && curPayload.interimOffset! >= 0 && prevPayload.interimOffset! + (prevPayload.chunk?.utf16.count ?? 0) == curPayload.interimOffset!)) {
                     var prevItem = out.removeLast()
                     let prevNeedsResync = prevItem.needsResync
                     if case .turnChunk(var merged, _) = prevItem.event {
