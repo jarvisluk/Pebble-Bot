@@ -13,7 +13,7 @@ var (
 	reSheetCall               = regexp.MustCompile(`\.sheet\s*\(`)
 	rePopoverCall             = regexp.MustCompile(`\.popover\s*\(`)
 	reHubSheetFrameCall       = regexp.MustCompile(`\.hubSheetFrame\s*\(`)
-	reFramedSheetTargetView   = regexp.MustCompile(`\b(?:MediaPreviewSheet|CollabSheetView|ShareSheet|ProjectAddSheet|ProjectCloneSheet|ProjectAdoptSheet|ProjectRenameSheet|ProjectHistoryDiffSheet|ProjectBranchesSheet)\s*\(`)
+	reFramedSheetTargetView   = regexp.MustCompile(`\b(?:SheetHost|MediaPreviewSheet|CollabSheetView|ShareSheet|ProjectAddSheet|ProjectCloneSheet|ProjectAdoptSheet|ProjectRenameSheet|ProjectHistoryDiffSheet|ProjectBranchesSheet)\s*\(`)
 	reRaw44FrameCall          = regexp.MustCompile(`\.frame\s*\([^)]*(?:minWidth|minHeight|width|height)\s*:\s*44(?:\.0)?\b`)
 	reRawControlSizeGlobal    = regexp.MustCompile(`\.controlSize\s*\(\s*\.(?:small|mini|regular|large)\b`)
 	reGlobalCapsuleFill       = regexp.MustCompile(`(?:in:\s*Capsule\s*\(|\.clipShape\s*\(\s*Capsule\s*\(|\bCapsule\s*\([^)]*\)\s*\.fill\s*\(|\bRoundedRectangle\s*\([^)]*\).*?\.fill\s*\(\s*p\.accent\b)`)
@@ -1450,7 +1450,7 @@ func TestRemoteDesktopIOSTopPillHitTestingGuard(t *testing.T) {
 	}
 
 	desktopSrc := read("apps/apple/Pebble/DesktopView.swift")
-	if !strings.Contains(desktopSrc, "if desktopFullscreen {\n                        stageBody") {
+	if !regexp.MustCompile(`if desktopFullscreen \{\n[ \t]+stageBody\b`).MatchString(desktopSrc) {
 		t.Errorf("DesktopView.swift: iOS standalone fullscreen desktop must render stageBody without NavigationStack so hidden UINavigationBar / iOS 26 _UIScrollPocket cannot block the top pill")
 	}
 	if strings.Count(desktopSrc, "if !isDesktopFullscreen {") < 3 {
@@ -1460,5 +1460,35 @@ func TestRemoteDesktopIOSTopPillHitTestingGuard(t *testing.T) {
 	platSrc := read("apps/apple/Pebble/Platform.swift")
 	if !strings.Contains(platSrc, ".toolbarVisibility((hidden || hideNavBar) ? .hidden : .visible, for: .navigationBar)") {
 		t.Errorf("Platform.swift: hubDesktopChromeHidden must use .toolbarVisibility(..., for: .navigationBar) on iOS 18+")
+	}
+}
+
+func TestAppleNoSiblingFullScreenCoversAndFlattenedStageViews(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	read := func(rel string) string {
+		raw, err := readFileCached(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(raw)
+	}
+
+	rootSrc := read("apps/apple/Pebble/PebbleApp.swift")
+	if got := strings.Count(rootSrc, ".fullScreenCover("); got > 1 {
+		t.Errorf("PebbleApp.swift: expected at most 1 unified .fullScreenCover(...) on RootView to avoid iOS sibling cover conflicts and stack blowup, got %d", got)
+	}
+
+	desktopSrc := read("apps/apple/Pebble/DesktopView.swift")
+	if got := strings.Count(desktopSrc, ".fullScreenCover("); got > 1 {
+		t.Errorf("DesktopView.swift: expected at most 1 unified .fullScreenCover(...) on DesktopView, got %d", got)
+	}
+	if strings.Contains(desktopSrc, ".hubImageGalleryHost(") {
+		t.Errorf("DesktopView.swift: must route imageGallery through unified DesktopStageOverlayCover instead of chaining a second .fullScreenCover via .hubImageGalleryHost")
+	}
+	if !strings.Contains(desktopSrc, "private struct DesktopStageBodyView: View") ||
+		!strings.Contains(desktopSrc, "private struct DesktopCompactShell: View") ||
+		!strings.Contains(desktopSrc, "private struct DesktopWideShell: View") {
+		t.Errorf("DesktopView.swift: must keep layout shells and stage body extracted into concrete child View structs to keep Release -Osize stack frames small on physical iOS devices (1 MB main-thread stack)")
 	}
 }
