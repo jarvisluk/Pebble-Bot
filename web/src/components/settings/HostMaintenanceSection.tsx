@@ -41,6 +41,11 @@ import {
   installVaultExternalAgent,
   updateVaultConfig,
 } from '../../lib/apiVault';
+import {
+  executeWithOwnerAuth,
+  formatOwnerAuthError,
+  isRemoteWebContext,
+} from '../../lib/ownerAuth';
 import { diagLogger } from '../../lib/diagnosticsLogger';
 import { translate } from '../../lib/i18n';
 import { DEFAULT_LOCAL_EMBED_IDLE_SEC, MAX_LOCAL_EMBED_IDLE_SEC } from '../../lib/localEmbed';
@@ -135,6 +140,8 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
 
   // Vault Bridge & SSH Agent state
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
+  const [vaultBridgeBusy, setVaultBridgeBusy] = useState(false);
+  const [vaultBridgeErr, setVaultBridgeErr] = useState('');
   const [installingAgent, setInstallingAgent] = useState(false);
   const [agentInstallInfo, setAgentInstallInfo] = useState<VaultInstallAgentResult | null>(null);
   const [copiedMcp, setCopiedMcp] = useState(false);
@@ -145,6 +152,11 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
   const canDebugLogs = Boolean(serverInfo?.capabilities?.includes('debug.logs'));
   const mountedRef = useRef(true);
   const lastLocalEmbedSeqRef = useRef(0);
+
+  useEffect(() => {
+    setVaultBridgeErr('');
+    setVaultBridgeBusy(false);
+  }, [hostId]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -551,13 +563,28 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
   };
 
   const handleToggleVaultBridge = async (patch: { externalAgentEnabled?: boolean; sshAgentSockEnabled?: boolean }) => {
-    if (readOnly) return;
+    if (readOnly || vaultBridgeBusy) return;
+    const isRemoteTarget = !isSelf || isRemoteWebContext(serverInfo?.clientSameHost);
+    setVaultBridgeBusy(true);
+    setVaultBridgeErr('');
     try {
-      const next = await updateVaultConfig(patch, hostId);
+      const next = await executeWithOwnerAuth(
+        (ctx) => updateVaultConfig(patch, hostId, ctx),
+        {
+          title: t('vaultExternalTitle'),
+          isRemoteWeb: isRemoteTarget,
+        },
+      );
       if (mountedRef.current) setVaultStatus(next);
       onToast(t('nodeSettingsSaved'));
     } catch (e) {
-      if (e instanceof Error && e.message !== 'unauthorized') onToast(e.message);
+      const msg = formatOwnerAuthError(e, t, { isRemoteWeb: isRemoteTarget });
+      if (msg) {
+        if (mountedRef.current) setVaultBridgeErr(msg);
+        onToast(msg);
+      }
+    } finally {
+      if (mountedRef.current) setVaultBridgeBusy(false);
     }
   };
 
@@ -922,7 +949,7 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
                 role="switch"
                 aria-checked={externalEnabled}
                 aria-label={t('vaultExternalToggle')}
-                disabled={readOnly}
+                disabled={readOnly || vaultBridgeBusy}
                 className={`sw${externalEnabled ? ' on' : ''}`}
                 onClick={() => void handleToggleVaultBridge({ externalAgentEnabled: !externalEnabled })}
               />
@@ -944,12 +971,18 @@ export const HostMaintenanceSection: React.FC<HostMaintenanceSectionProps> = ({
                 role="switch"
                 aria-checked={sshSockEnabled}
                 aria-label={t('vaultSshAgentToggle')}
-                disabled={readOnly}
+                disabled={readOnly || vaultBridgeBusy}
                 className={`sw${sshSockEnabled ? ' on' : ''}`}
                 onClick={() => void handleToggleVaultBridge({ sshAgentSockEnabled: !sshSockEnabled })}
               />
             </div>
           </div>
+
+          {vaultBridgeErr ? (
+            <div className="set-row-block">
+              <div className="msg-err" role="alert">{vaultBridgeErr}</div>
+            </div>
+          ) : null}
 
           <div className="set-row-block">
             <button

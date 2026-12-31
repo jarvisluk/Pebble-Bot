@@ -1,4 +1,5 @@
 import { api, withPeerQuery } from './api.ts';
+import { ownerAuthHeaders, type OwnerAuthRequestOptions } from './ownerAuth.ts';
 import type {
   VaultCreateItemRequest,
   VaultCreateItemResponse,
@@ -27,11 +28,20 @@ export async function fetchVaultStatus(peerId?: string): Promise<VaultStatus> {
   return api<VaultStatus>(withPeerQuery('/api/vault/status', peerId));
 }
 
-export async function updateVaultConfig(patch: {
-  externalAgentEnabled?: boolean;
-  sshAgentSockEnabled?: boolean;
-}, peerId?: string): Promise<VaultStatus> {
-  return api<VaultStatus>(withPeerQuery('/api/vault/config', peerId), { method: 'POST', body: patch });
+export async function updateVaultConfig(
+  patch: {
+    externalAgentEnabled?: boolean;
+    sshAgentSockEnabled?: boolean;
+  },
+  peerId?: string,
+  opts: OwnerAuthRequestOptions = {},
+): Promise<VaultStatus> {
+  return api<VaultStatus>(withPeerQuery('/api/vault/config', peerId), {
+    method: 'POST',
+    body: patch,
+    headers: ownerAuthHeaders(opts.ownerPin),
+    signal: opts.signal,
+  });
 }
 
 export async function installVaultExternalAgent(peerId?: string): Promise<VaultInstallAgentResult> {
@@ -95,8 +105,16 @@ export async function importVaultItems(body: VaultImportRequest): Promise<VaultI
   return api<VaultImportResult>('/api/vault/import', { method: 'POST', body });
 }
 
-export async function exportVaultItems(body: VaultExportRequest): Promise<VaultExportResult> {
-  return api<VaultExportResult>('/api/vault/export', { method: 'POST', body });
+export async function exportVaultItems(
+  body: VaultExportRequest,
+  opts: OwnerAuthRequestOptions = {},
+): Promise<VaultExportResult> {
+  return api<VaultExportResult>('/api/vault/export', {
+    method: 'POST',
+    body,
+    headers: ownerAuthHeaders(opts.ownerPin),
+    signal: opts.signal,
+  });
 }
 
 export async function fetchVaultOTP(req: VaultOTPRequest): Promise<VaultOTPResult> {

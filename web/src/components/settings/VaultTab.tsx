@@ -19,8 +19,8 @@ import type {
   VaultRevealedItem,
   VaultUpsertInput,
 } from '../../types';
-import { APIError } from '../../lib/api';
 import { createVaultItemWithDedup, deleteVaultItem, exportVaultItems, fetchVaultItemsWithMeta, fetchVaultOTP, importVaultItems, revealVaultItem, updateVaultItem } from '../../lib/apiVault';
+import { executeWithOwnerAuth, formatOwnerAuthError, isRemoteWebContext } from '../../lib/ownerAuth';
 import { translate } from '../../lib/i18n';
 import { canSelectForManualMerge, formatVaultFieldLabel, formatVaultMatchReason, parseVaultDuplicateError } from '../../lib/vaultDedup';
 import { buildVaultSearchIndex, filterVaultSearchEntries, type VaultFilterKind } from '../../lib/vaultSearch';
@@ -31,6 +31,7 @@ export interface VaultTabProps {
   active: boolean;
   vaultRefreshSeq?: number;
   selfHostId?: string;
+  clientSameHost?: boolean;
   nodes: NodeInfo[];
   lang: ResolvedLang;
   onToast: (msg: string) => void;
@@ -137,6 +138,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
   active,
   vaultRefreshSeq = 0,
   selfHostId = '',
+  clientSameHost,
   nodes,
   lang,
   onToast,
@@ -651,22 +653,19 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     });
   };
 
+  const isRemoteWeb = isRemoteWebContext(clientSameHost);
+  const exportAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      exportAbortRef.current?.abort();
+      exportAbortRef.current = null;
+    };
+  }, []);
+
   const formatVaultApiError = useCallback(
-    (err: unknown): string => {
-      if (err instanceof APIError) {
-        switch (err.code) {
-          case 'owner_auth_cancelled':
-            return t('ownerAuthCancelled');
-          case 'owner_auth_failed':
-          case 'owner_auth_locked':
-            return t('ownerAuthFailed');
-          case 'owner_auth_unavailable':
-            return t('ownerAuthUnavailable');
-        }
-      }
-      return err instanceof Error ? err.message : String(err);
-    },
-    [t]
+    (err: unknown): string => formatOwnerAuthError(err, t, { isRemoteWeb }),
+    [t, isRemoteWeb]
   );
 
   const handleImportFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -714,22 +713,50 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     }
   };
 
+  const handleCancelExport = () => {
+    if (exportAbortRef.current) {
+      exportAbortRef.current.abort();
+      exportAbortRef.current = null;
+      setExportBusy(false);
+      setExportErr(t('ownerAuthCancelled'));
+      return;
+    }
+    setExportOpen(false);
+  };
+
   const handleRunExport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (exportBusy) return;
+    const ac = new AbortController();
+    exportAbortRef.current = ac;
     setExportBusy(true);
     setExportErr('');
     try {
-      const res = await exportVaultItems({
-        format: exportFormat,
-        mode: exportFormat === 'pebble_vault' ? exportMode : undefined,
-        passphrase: exportFormat === 'pebble_vault' && exportMode === 'passphrase' ? exportPassphrase : undefined,
-      });
+      const res = await executeWithOwnerAuth(
+        (ctx) =>
+          exportVaultItems(
+            {
+              format: exportFormat,
+              mode: exportFormat === 'pebble_vault' ? exportMode : undefined,
+              passphrase: exportFormat === 'pebble_vault' && exportMode === 'passphrase' ? exportPassphrase : undefined,
+            },
+            ctx,
+          ),
+        {
+          title: t('vaultExportTitle'),
+          isRemoteWeb,
+          signal: ac.signal,
+        },
+      );
       downloadBlobText(res.filename, res.mimeType, res.content);
       setExportOpen(false);
     } catch (err) {
-      setExportErr(formatVaultApiError(err));
+      const msg = formatVaultApiError(err);
+      if (msg) setExportErr(msg);
     } finally {
+      if (exportAbortRef.current === ac) {
+        exportAbortRef.current = null;
+      }
       setExportBusy(false);
     }
   };
@@ -2063,7 +2090,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                   {exportErr ? <div className="msg-err">{exportErr}</div> : null}
                 </div>
                 <div className="dlg-f">
-                  <button type="button" className="btn" disabled={exportBusy} onClick={() => setExportOpen(false)}>
+                  <button type="button" className="btn" onClick={handleCancelExport}>
                     {t('cancel')}
                   </button>
                   <button
@@ -2074,7 +2101,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                       (exportFormat === 'pebble_vault' && exportMode === 'passphrase' && !exportPassphrase.trim())
                     }
                   >
-                    {t('vaultExportDownloadBtn')}
+                    {exportBusy ? t('ownerAuthVerifying') : t('vaultExportDownloadBtn')}
                   </button>
                 </div>
               </form>
