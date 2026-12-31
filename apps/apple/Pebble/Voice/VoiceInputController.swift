@@ -238,6 +238,67 @@ struct VoiceHoldGestureStateMachine: Equatable, Sendable {
     }
 }
 
+/// Thread-safe synchronous gate that throttles high-frequency audio-level callbacks
+/// (~47 Hz tap) and deduplicates repeated partial transcripts BEFORE spawning
+/// `@MainActor` tasks or triggering `@Observable` SwiftUI invalidations.
+final class VoiceCallbackGate: @unchecked Sendable {
+    static let defaultLevelMinIntervalNs: UInt64 = 33_000_000 // ~30 Hz max
+    static let defaultLevelMinDelta: Double = 0.015
+
+    private let lock = NSLock()
+    private let minIntervalNs: UInt64
+    private let minDelta: Double
+    private var lastLevelNs: UInt64 = 0
+    private var lastLevel: Double = -1.0
+    private var lastPartial: String?
+
+    init(
+        minIntervalNs: UInt64 = defaultLevelMinIntervalNs,
+        minDelta: Double = defaultLevelMinDelta
+    ) {
+        self.minIntervalNs = minIntervalNs
+        self.minDelta = minDelta
+    }
+
+    func shouldEmitLevel(_ level: Double, nowNs: UInt64 = VoiceCallbackGate.monotonicNowNs()) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        // Always let explicit drop to zero settle immediately when coming from a non-zero level.
+        if level == 0 && lastLevel != 0 {
+            lastLevel = 0
+            lastLevelNs = nowNs
+            return true
+        }
+        if lastLevel >= 0 {
+            if abs(level - lastLevel) < minDelta {
+                return false
+            }
+            if nowNs >= lastLevelNs && (nowNs - lastLevelNs) < minIntervalNs {
+                return false
+            }
+        }
+        lastLevel = level
+        lastLevelNs = nowNs
+        return true
+    }
+
+    func shouldEmitPartial(_ text: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if lastPartial == text {
+            return false
+        }
+        lastPartial = text
+        return true
+    }
+
+    private static func monotonicNowNs() -> UInt64 {
+        var ts = timespec()
+        clock_gettime(CLOCK_MONOTONIC, &ts)
+        return UInt64(ts.tv_sec) * 1_000_000_000 + UInt64(ts.tv_nsec)
+    }
+}
+
 @MainActor
 @Observable
 final class VoiceInputController {
@@ -484,16 +545,23 @@ final class VoiceInputController {
         }
 
         let language = settings.language
+        let callbackGate = VoiceCallbackGate()
         let onPartial: @Sendable (String) -> Void = { [weak self] text in
+            guard callbackGate.shouldEmitPartial(text) else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.activeSessionId == sessionId, self.isBusy else { return }
-                self.partialText = text
+                if self.partialText != text {
+                    self.partialText = text
+                }
             }
         }
         let onLevel: @Sendable (Double) -> Void = { [weak self] level in
+            guard callbackGate.shouldEmitLevel(level) else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.activeSessionId == sessionId, self.isRecording else { return }
-                self.audioLevel = level
+                if self.audioLevel != level {
+                    self.audioLevel = level
+                }
             }
         }
 

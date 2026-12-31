@@ -1133,6 +1133,49 @@ struct VoiceInputTestsRunner {
         check(prodCtrl.state == .listening && prodCtrl.activeEngineBadge == "ProdSys" && !prodCtrl.fallbackNoticeVisible, "production controller seamlessly routes legacy .local setting to system engine without error or warning")
         _ = await prodCtrl.stopAndCommit()
 
+        // 28. Run 20261231e: VoiceCallbackGate throttling, dedup, and zero-copy chunker / SIMD WAV parity
+        let gate = VoiceCallbackGate(minIntervalNs: 33_000_000, minDelta: 0.015)
+        check(gate.shouldEmitLevel(0.20, nowNs: 1_000_000_000), "VoiceCallbackGate emits first level sample")
+        check(!gate.shouldEmitLevel(0.80, nowNs: 1_010_000_000), "VoiceCallbackGate throttles level within 33ms")
+        check(!gate.shouldEmitLevel(0.205, nowNs: 1_050_000_000), "VoiceCallbackGate suppresses level jitter below delta")
+        check(gate.shouldEmitLevel(0.45, nowNs: 1_050_000_000), "VoiceCallbackGate emits level after interval and delta")
+        check(gate.shouldEmitLevel(0.0, nowNs: 1_051_000_000), "VoiceCallbackGate passes immediate drop to zero")
+        check(!gate.shouldEmitLevel(0.0, nowNs: 1_100_000_000), "VoiceCallbackGate suppresses duplicate zero level")
+        check(gate.shouldEmitPartial("hello"), "VoiceCallbackGate emits first partial transcript")
+        check(!gate.shouldEmitPartial("hello"), "VoiceCallbackGate suppresses duplicate partial transcript")
+        check(gate.shouldEmitPartial("hello world"), "VoiceCallbackGate emits changed partial transcript")
+
+        // SIMD WavAudioEncoder parity on large (>=64 samples) buffer including boundary clamping
+        var waveSamples: [Float] = (0..<256).map { sin(Float($0) * 0.1) * 0.8 }
+        waveSamples[0] = -1.5
+        waveSamples[1] = -1.0
+        waveSamples[2] = 0.0
+        waveSamples[3] = 1.0
+        waveSamples[4] = 1.5
+        let simdWav = WavAudioEncoder.encodePCM16(samples: waveSamples, sampleRate: 16_000)
+        let readSimdWav = try! WavFixtureReader.read(data: simdWav)
+        let raw0 = simdWav.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 44, as: Int16.self).littleEndian }
+        let raw1 = simdWav.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 46, as: Int16.self).littleEndian }
+        let raw2 = simdWav.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 48, as: Int16.self).littleEndian }
+        let raw3 = simdWav.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 50, as: Int16.self).littleEndian }
+        let raw4 = simdWav.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 52, as: Int16.self).littleEndian }
+        check(readSimdWav.samples.count == 256 && raw0 == -32768 && raw1 == -32768 && raw2 == 0 && raw3 == 32767 && raw4 == 32767, "SIMD WavAudioEncoder preserves exact clamping boundaries")
+
+        // Zero-copy UnsafeBufferPointer overload matches [Float] overload
+        let chunkerArr = VoiceVadChunker(minSpeechSamples: 1000, silenceFlushSamples: 500, minFinalSamples: 100)
+        let chunkerPtr = VoiceVadChunker(minSpeechSamples: 1000, silenceFlushSamples: 500, minFinalSamples: 100)
+        let loud = [Float](repeating: 0.25, count: 600)
+        let quiet = [Float](repeating: 0.0005, count: 600)
+        _ = chunkerArr.append(loud); _ = chunkerArr.append(loud)
+        let outArr = chunkerArr.append(quiet)
+        let outPtr: [Float]? = loud.withUnsafeBufferPointer { lp in
+            quiet.withUnsafeBufferPointer { qp in
+                _ = chunkerPtr.append(lp); _ = chunkerPtr.append(lp)
+                return chunkerPtr.append(qp)
+            }
+        }
+        check(outArr != nil && outArr == outPtr, "VoiceVadChunker UnsafeBufferPointer append matches Array append")
+
         print("Results: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
     }
