@@ -1,5 +1,5 @@
 package ai.pebble.android.data
-import android.content.Context; import android.net.ConnectivityManager; import android.net.NetworkCapabilities; import android.net.Uri; import android.os.Build; import androidx.compose.runtime.Immutable; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.delay; import kotlinx.serialization.Serializable; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.decodeFromJsonElement; import java.security.SecureRandom; import java.time.Instant; import java.util.UUID
+import android.content.Context; import android.net.ConnectivityManager; import android.net.NetworkCapabilities; import android.net.Uri; import android.os.Build; import androidx.compose.runtime.Immutable; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.TimeoutCancellationException; import kotlinx.coroutines.delay; import kotlinx.coroutines.withTimeout; import kotlinx.serialization.Serializable; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.decodeFromJsonElement; import java.security.SecureRandom; import java.time.Instant; import java.util.UUID
 @Immutable @Serializable data class MeshInviteRecord(val id: String, val uri: String, val meshId: String = "", val meshSize: Int = 1, val qrUrl: String = "", val qrPath: String = "", val meshLink: String = "", val tailcatLink: String = "", val peerId: String = "", val inviterName: String = "", val createdAt: String = "", val expiresAt: String = "", val maxUses: Int = 1, val usedCount: Int = 0, val revoked: Boolean = false, val channels: List<String> = emptyList()) {
     val effectiveChannels: List<String>
         get() { if (channels.isNotEmpty()) return channels; val out = mutableListOf<String>(); if (uri.contains("&a=") || uri.contains("?a=")) out.add("lan"); if (uri.contains("&tc=") || uri.contains("?tc=")) out.add("tailcat"); if (uri.contains("&r=") || uri.contains("?r=")) out.add("relay"); return out }
@@ -461,50 +461,113 @@ fun PebbleStore.expireLANJoinRequest(req: LANJoinRequestView) {
     lanJoinRequests = lanJoinRequests.filterNot { it.id == req.id }
     showToast(t("lanApproveExpired"))
 }
-fun PebbleStore.ownerAuthErrorText(err: Throwable, fallback: String): String {
-    if (err is HubException) {
-        when (err.code) {
-            "owner_auth_cancelled" -> return t("ownerAuthCancelled")
-            "owner_auth_failed" -> return t("ownerAuthFailed")
-            "owner_auth_unavailable" -> return t("ownerAuthUnavailable")
+fun PebbleStore.ownerAuthErrorText(err: Throwable, fallback: String): String =
+    OwnerAuthStrings.errorMessageForThrowable(appContext, resolvedLang, err, fallback)
+
+sealed interface ApproveJoinRequestOutcome {
+    data object Approved : ApproveJoinRequestOutcome
+    data object ExpiredOrStale : ApproveJoinRequestOutcome
+    data class NeedsPinFallback(val message: String) : ApproveJoinRequestOutcome
+    data class Failed(val message: String, val code: String = "") : ApproveJoinRequestOutcome
+}
+
+suspend fun PebbleStore.approveLANJoinRequestDetailed(
+    req: LANJoinRequestView,
+    allowReplaceNonEmptyMesh: Boolean = false,
+    ownerAuthHeaders: Map<String, String> = emptyMap(),
+    timeoutMs: Long = OwnerAuthProtocol.REQUEST_TIMEOUT_MS,
+): ApproveJoinRequestOutcome {
+    val body: Map<String, Any?> = if (allowReplaceNonEmptyMesh) mapOf("allowReplaceNonEmptyMesh" to true) else emptyMap()
+    return try {
+        withTimeout(timeoutMs) {
+            api.call<OkResp>(
+                "/api/mesh/join-requests/${encodeURIComponent(req.id)}/approve",
+                method = "POST",
+                body = body,
+                headers = ownerAuthHeaders,
+            )
+        }
+        lanJoinRequests = lanJoinRequests.filterNot { it.id == req.id }
+        if (req.direction == "pull") {
+            val targetMesh = req.targetMeshName.trim().ifEmpty { "Pebble" }
+            showToast(t("lanApprovePullDone", mapOf("mesh" to targetMesh)))
+        } else {
+            showToast(t("lanApproveDone", mapOf("name" to req.name.ifEmpty { "Device" })))
+        }
+        ApproveJoinRequestOutcome.Approved
+    } catch (te: TimeoutCancellationException) {
+        val msg = ownerAuthErrorText(te, t("netTimeout"))
+        showToast(msg)
+        ApproveJoinRequestOutcome.Failed(message = msg, code = OwnerAuthProtocol.CODE_TIMEOUT)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (err: Throwable) {
+        if (isStaleJoinRequestError(err)) {
+            lanJoinRequests = lanJoinRequests.filterNot { it.id == req.id }
+            showToast(t("lanApproveExpired"))
+            return ApproveJoinRequestOutcome.ExpiredOrStale
+        }
+        val code = (err as? HubException)?.code.orEmpty()
+        val msg = ownerAuthErrorText(err, t("opFailed"))
+        if (OwnerAuthProtocol.isPinFallbackCode(code)) {
+            return ApproveJoinRequestOutcome.NeedsPinFallback(message = msg)
+        }
+        showToast(msg)
+        ApproveJoinRequestOutcome.Failed(message = msg, code = code)
+    }
+}
+
+suspend fun PebbleStore.approveLANJoinRequest(
+    req: LANJoinRequestView,
+    allowReplaceNonEmptyMesh: Boolean = false,
+    ownerAuthHeaders: Map<String, String> = emptyMap(),
+): String? = when (val res = approveLANJoinRequestDetailed(req, allowReplaceNonEmptyMesh, ownerAuthHeaders)) {
+    ApproveJoinRequestOutcome.Approved, ApproveJoinRequestOutcome.ExpiredOrStale -> null
+    is ApproveJoinRequestOutcome.NeedsPinFallback -> res.message
+    is ApproveJoinRequestOutcome.Failed -> res.message
+}
+
+suspend fun PebbleStore.refreshPairedMeshDevices(): List<PairedMeshDevice> {
+    return try {
+        val list = api.listPairedMeshDevices().filterNot { it.revoked }
+        pairedMeshDevices = list
+        list
+    } catch (err: HubException) {
+        if (err.isUnsupportedCapability) {
+            pairedMeshDevices = emptyList()
+            emptyList()
+        } else {
+            throw err
         }
     }
-    return errText(err, fallback)
 }
-suspend fun PebbleStore.approveLANJoinRequest(req: LANJoinRequestView, allowReplaceNonEmptyMesh: Boolean = false): String? {
-    val body: Map<String, Any?> = if (allowReplaceNonEmptyMesh) mapOf("allowReplaceNonEmptyMesh" to true) else emptyMap()
-    return runCatching {
-        api.call<OkResp>("/api/mesh/join-requests/${encodeURIComponent(req.id)}/approve", method = "POST", body = body)
-    }.fold(
-        onSuccess = {
-            lanJoinRequests = lanJoinRequests.filterNot { it.id == req.id }
-            if (req.direction == "pull") {
-                val targetMesh = req.targetMeshName.trim().ifEmpty { "Pebble" }
-                showToast(t("lanApprovePullDone", mapOf("mesh" to targetMesh)))
-            } else {
-                showToast(t("lanApproveDone", mapOf("name" to req.name.ifEmpty { "Device" })))
-            }
-            null
-        },
-        onFailure = { err ->
-            if (isStaleJoinRequestError(err)) {
-                lanJoinRequests = lanJoinRequests.filterNot { it.id == req.id }
-                showToast(t("lanApproveExpired"))
-                return@fold null
-            }
-            val msg = ownerAuthErrorText(err, t("opFailed"))
-            showToast(msg)
-            msg
-        },
-    )
+
+suspend fun PebbleStore.revokePairedMeshDevice(
+    deviceId: String,
+    ownerAuthHeaders: Map<String, String> = emptyMap(),
+) {
+    withTimeout(OwnerAuthProtocol.REQUEST_TIMEOUT_MS) {
+        api.revokePairedMeshDevice(deviceId, ownerAuthHeaders = ownerAuthHeaders)
+    }
+    pairedMeshDevices = pairedMeshDevices.filterNot { it.id == deviceId }
+    runCatching { refreshClusterStatus() }
 }
+
 suspend fun PebbleStore.rejectLANJoinRequest(req: LANJoinRequestView) {
-    runCatching {
-        api.call<OkResp>("/api/mesh/join-requests/${encodeURIComponent(req.id)}/reject", method = "POST", body = emptyMap<String, Any?>())
-    }.onSuccess {
+    try {
+        withTimeout(OwnerAuthProtocol.REQUEST_TIMEOUT_MS) {
+            api.call<OkResp>("/api/mesh/join-requests/${encodeURIComponent(req.id)}/reject", method = "POST", body = emptyMap<String, Any?>())
+        }
         lanJoinRequests = lanJoinRequests.filterNot { it.id == req.id }
         showToast(t("lanRejectDone", mapOf("name" to req.name.ifEmpty { "Device" })))
-    }.onFailure { err ->
+    } catch (ce: CancellationException) {
+        if (ce is TimeoutCancellationException) {
+            lanJoinRequests = lanJoinRequests.filterNot { it.id == req.id }
+            showToast(t("netTimeout"))
+        } else {
+            throw ce
+        }
+    } catch (err: Throwable) {
         if (isStaleJoinRequestError(err)) {
             lanJoinRequests = lanJoinRequests.filterNot { it.id == req.id }
             showToast(t("lanApproveExpired"))
@@ -519,6 +582,7 @@ suspend fun PebbleStore.leaveMeshNetwork(): MeshLeaveResponse {
     clusterStatus = null
     nodes = emptyList()
     lanJoinRequests = emptyList()
+    pairedMeshDevices = emptyList()
     val sid = activeServerId
     if (!sid.isNullOrBlank()) {
         removeServer(sid)

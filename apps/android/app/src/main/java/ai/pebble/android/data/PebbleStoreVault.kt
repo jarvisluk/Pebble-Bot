@@ -49,9 +49,10 @@ internal suspend fun PebbleStore.updateVaultConfigImpl(
     externalAgentEnabled: Boolean? = null,
     sshAgentSockEnabled: Boolean? = null,
     peerId: String? = null,
+    ownerAuthHeaders: Map<String, String> = emptyMap(),
 ): VaultStatus {
     val startSeq = connSeq
-    val st = api.updateVaultConfig(externalAgentEnabled, sshAgentSockEnabled, peerId)
+    val st = api.updateVaultConfig(externalAgentEnabled, sshAgentSockEnabled, peerId, ownerAuthHeaders)
     if (startSeq == connSeq && (peerId.isNullOrBlank() || peerId == effectiveSelfHostId)) {
         vaultStatus = st
     }
@@ -110,8 +111,10 @@ internal suspend fun PebbleStore.importVaultItemsImpl(req: VaultImportRequest): 
     return res
 }
 
-internal suspend fun PebbleStore.exportVaultItemsImpl(req: VaultExportRequest): VaultExportResult =
-    api.exportVaultItems(req)
+internal suspend fun PebbleStore.exportVaultItemsImpl(
+    req: VaultExportRequest,
+    ownerAuthHeaders: Map<String, String> = emptyMap(),
+): VaultExportResult = api.exportVaultItems(req, ownerAuthHeaders = ownerAuthHeaders)
 
 internal suspend fun PebbleStore.scanVaultDuplicatesImpl(
     req: VaultDedupScanRequest = VaultDedupScanRequest(),

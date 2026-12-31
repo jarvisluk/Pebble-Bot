@@ -1,4 +1,14 @@
 package ai.pebble.android.ui.settings
+import ai.pebble.android.R
+import ai.pebble.android.data.HubException
+import ai.pebble.android.data.OwnerAuthCredentials
+import ai.pebble.android.data.OwnerAuthExecutionResult
+import ai.pebble.android.data.OwnerAuthPromptHelper
+import ai.pebble.android.data.OwnerAuthProtocol
+import ai.pebble.android.data.OwnerAuthStrings
+import ai.pebble.android.data.executeWithPlanAOwnerAuth
+import ai.pebble.android.ui.theme.OwnerPinFallbackDialog
+import kotlinx.coroutines.CancellationException
 import android.net.Uri; import android.os.SystemClock; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.animation.AnimatedContent; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.animateColorAsState; import androidx.compose.animation.core.animateFloatAsState; import androidx.compose.animation.expandVertically; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.shrinkVertically; import androidx.compose.animation.togetherWith; import androidx.compose.foundation.background; import androidx.compose.foundation.clickable; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.text.KeyboardOptions; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.Checkbox; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults; import androidx.compose.material3.Icon; import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableLongStateOf; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.KeyboardType; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.VaultDedupMergeResponse; import ai.pebble.android.data.VaultDuplicateDetectedPayload; import ai.pebble.android.data.VaultExportRequest; import ai.pebble.android.data.VaultExportResult; import ai.pebble.android.data.VaultOTPCountdownAnchor; import ai.pebble.android.data.canSelectForManualMerge; import ai.pebble.android.data.containsIgnoreCaseAsciiFast; import ai.pebble.android.data.parseVaultDuplicateError
@@ -1411,8 +1421,13 @@ private fun VaultImportBottomSheet(store: PebbleStore, onDismiss: () -> Unit, on
 }
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable
 private fun VaultExportBottomSheet(store: PebbleStore, onDismiss: () -> Unit, onExportReady: (VaultExportResult) -> Unit) {
-    val p = LocalPalette.current; val scope = rememberCoroutineScope(); val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true); var format by remember { mutableStateOf("pebble_vault") }; var mode by remember { mutableStateOf("cluster_kem") }; var passphrase by remember { mutableStateOf("") }; var busy by remember { mutableStateOf(false) }; var formError by remember { mutableStateOf("") }; var formatMenuOpen by remember { mutableStateOf(false) }; val canExport = !busy && !(format == "pebble_vault" && mode == "passphrase" && passphrase.isBlank())
-    ModalBottomSheet(onDismissRequest = { if (!busy) onDismiss() }, sheetState = sheetState, containerColor = p.card) {
+    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true); var format by remember { mutableStateOf("pebble_vault") }; var mode by remember { mutableStateOf("cluster_kem") }; var passphrase by remember { mutableStateOf("") }; var busy by remember { mutableStateOf(false) }; var formError by remember { mutableStateOf("") }; var formatMenuOpen by remember { mutableStateOf(false) }; val canExport = !busy && !(format == "pebble_vault" && mode == "passphrase" && passphrase.isBlank())
+    var pendingPinExportReq by remember { mutableStateOf<VaultExportRequest?>(null) }
+    var pinError by remember { mutableStateOf("") }
+    var pinBusy by remember { mutableStateOf(false) }
+    val authenticator = remember(context) { OwnerAuthPromptHelper.defaultAuthenticator(context) }
+
+    ModalBottomSheet(onDismissRequest = { if (!busy && !pinBusy) onDismiss() }, sheetState = sheetState, containerColor = p.card) {
         Column(modifier = Modifier .fillMaxWidth() .verticalScroll(rememberScrollState()) .navigationBarsPadding() .imePadding() .padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
             Text(text = store.t("vaultExportTitle"), color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold); if (formError.isNotEmpty()) { StatusTextBanner(text = formError, error = true) }; val formatOptions = listOf("pebble_vault" to "vaultExportFormatVault", "cxf" to "vaultExportFormatCxf", "csv" to "vaultExportFormatCsv", "dotenv" to "vaultExportFormatDotEnv")
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1425,25 +1440,106 @@ private fun VaultExportBottomSheet(store: PebbleStore, onDismiss: () -> Unit, on
             }
             if (format == "pebble_vault") { Text(store.t("vaultExportModeLabel"), color = p.mute, fontSize = PebbleFont.caption); Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { listOf("cluster_kem" to "vaultExportModeCluster", "passphrase" to "vaultExportModePassphrase", "plain" to "vaultExportModePlain").forEach { (m, key) -> FilterChip(selected = mode == m, onClick = { mode = m }, label = { Text(store.t(key), fontSize = PebbleFont.caption) }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = p.sel, selectedLabelColor = p.text, labelColor = p.text2)) } }; if (mode == "passphrase") { OutlinedTextField(value = passphrase, onValueChange = { passphrase = it }, singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text(store.t("vaultExportPassphrasePh"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()) }; if (mode == "plain") { Text(text = store.t("vaultExportPlainWarn"), color = p.busyInk, fontSize = PebbleFont.caption) } }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) { Unit;
-                TextButton(onClick = onDismiss, enabled = !busy) { Text(store.t("cancel"), color = p.text2, fontSize = PebbleFont.secondary) }
+                TextButton(onClick = onDismiss, enabled = !busy && !pinBusy) { Text(store.t("cancel"), color = p.text2, fontSize = PebbleFont.secondary) }
                 Spacer(Modifier.size(8.dp))
                 Button(
                     onClick = {
-                        if (!canExport) return@Button
-                        busy = true; formError = ""; val req = VaultExportRequest(format = format, mode = if (format == "pebble_vault") mode else null, passphrase = if (format == "pebble_vault" && mode == "passphrase") passphrase else null)
+                        if (!canExport || pinBusy) return@Button
+                        busy = true
+                        formError = ""
+                        val req = VaultExportRequest(
+                            format = format,
+                            mode = if (format == "pebble_vault") mode else null,
+                            passphrase = if (format == "pebble_vault" && mode == "passphrase") passphrase else null,
+                        )
+                        val promptTitle = OwnerAuthStrings.resolve(context, store.resolvedLang, R.string.owner_auth_prompt_title)
+                        val promptSubtitle = OwnerAuthStrings.resolve(context, store.resolvedLang, R.string.owner_auth_reason_vault_export)
+                        val cancelLabel = store.t("cancel")
                         scope.launch {
-                            runCatching { store.exportVaultItems(req) }
-                                .onSuccess { res -> onExportReady(res) }
-                                .onFailure { err -> formError = err.message ?: "" }
-                            busy = false
+                            try {
+                                when (
+                                    val res = executeWithPlanAOwnerAuth(
+                                        action = OwnerAuthProtocol.ACTION_VAULT_EXPORT,
+                                        title = promptTitle,
+                                        subtitle = promptSubtitle,
+                                        cancelLabel = cancelLabel,
+                                        authenticator = authenticator,
+                                        localErrorMessage = { OwnerAuthStrings.errorMessageForLocalResult(context, store.resolvedLang, it) },
+                                        throwableErrorMessage = { OwnerAuthStrings.errorMessageForThrowable(context, store.resolvedLang, it, store.t("opFailed")) },
+                                    ) { headers ->
+                                        store.exportVaultItems(req, ownerAuthHeaders = headers)
+                                    }
+                                ) {
+                                    is OwnerAuthExecutionResult.Success -> onExportReady(res.value)
+                                    is OwnerAuthExecutionResult.NeedsPinFallback -> {
+                                        pendingPinExportReq = req
+                                        pinError = res.message
+                                    }
+                                    is OwnerAuthExecutionResult.Failed -> {
+                                        formError = res.message
+                                    }
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } finally {
+                                busy = false
+                            }
                         }
                     },
-                    enabled = canExport,
+                    enabled = canExport && !pinBusy,
                     colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                ) { Text(text = store.t("vaultExportDownloadBtn"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold) }
+                ) {
+                    LoadingContent(loading = busy, color = p.onAccent) {
+                        Text(text = store.t("vaultExportDownloadBtn"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
             Spacer(Modifier.height(8.dp))
         }
+    }
+    val pinReq = pendingPinExportReq
+    if (pinReq != null) {
+        OwnerPinFallbackDialog(
+            lang = store.resolvedLang,
+            cancelText = store.t("cancel"),
+            busy = pinBusy,
+            errorMessage = pinError,
+            onDismiss = {
+                pendingPinExportReq = null
+                pinError = ""
+                pinBusy = false
+            },
+            onSubmit = { pin ->
+                if (pinBusy) return@OwnerPinFallbackDialog
+                pinBusy = true
+                pinError = ""
+                scope.launch {
+                    try {
+                        val exported = store.exportVaultItems(
+                            pinReq,
+                            ownerAuthHeaders = OwnerAuthCredentials.HostPin(pin).toHeaders(),
+                        )
+                        pendingPinExportReq = null
+                        pinError = ""
+                        onExportReady(exported)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Throwable) {
+                        val code = (err as? HubException)?.code.orEmpty()
+                        val msg = OwnerAuthStrings.errorMessageForThrowable(context, store.resolvedLang, err, store.t("opFailed"))
+                        if (OwnerAuthProtocol.isPinFallbackCode(code)) {
+                            pinError = msg
+                        } else {
+                            pendingPinExportReq = null
+                            pinError = ""
+                            formError = msg
+                        }
+                    } finally {
+                        pinBusy = false
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -1460,8 +1556,13 @@ internal fun HostVaultBridgeSection(
     val scope = rememberCoroutineScope()
     val isSelf = peerId.isNullOrBlank() || peerId == store.effectiveSelfHostId
     var status by remember(peerId) { mutableStateOf(if (isSelf) store.vaultStatus else null) }
+    var configBusy by remember(peerId) { mutableStateOf(false) }
     var installingAgent by remember(peerId) { mutableStateOf(false) }
     var agentInstallInfo by remember(peerId) { mutableStateOf<VaultInstallAgentResult?>(null) }
+    var pendingPinConfigUpdate by remember(peerId) { mutableStateOf<Pair<Boolean?, Boolean?>?>(null) }
+    var pinError by remember(peerId) { mutableStateOf("") }
+    var pinBusy by remember(peerId) { mutableStateOf(false) }
+    val authenticator = remember(context) { OwnerAuthPromptHelper.defaultAuthenticator(context) }
 
     LaunchedEffect(peerId, store.isConnected) {
         if (!store.isConnected || !store.supports("vault")) return@LaunchedEffect
@@ -1472,6 +1573,52 @@ internal fun HostVaultBridgeSection(
     if (!store.supports("vault")) return
 
     val activeStatus = if (isSelf) (status ?: store.vaultStatus) else status
+
+    fun submitVaultConfigChange(externalAgentEnabled: Boolean? = null, sshAgentSockEnabled: Boolean? = null) {
+        if (readOnly || configBusy || pinBusy) return
+        configBusy = true
+        onError("")
+        val promptTitle = OwnerAuthStrings.resolve(context, store.resolvedLang, R.string.owner_auth_prompt_title)
+        val promptSubtitle = OwnerAuthStrings.resolve(context, store.resolvedLang, R.string.owner_auth_reason_vault_config)
+        val cancelLabel = store.t("cancel")
+        scope.launch {
+            try {
+                when (
+                    val res = executeWithPlanAOwnerAuth(
+                        action = OwnerAuthProtocol.ACTION_VAULT_CONFIG,
+                        title = promptTitle,
+                        subtitle = promptSubtitle,
+                        cancelLabel = cancelLabel,
+                        authenticator = authenticator,
+                        localErrorMessage = { OwnerAuthStrings.errorMessageForLocalResult(context, store.resolvedLang, it) },
+                        throwableErrorMessage = { OwnerAuthStrings.errorMessageForThrowable(context, store.resolvedLang, it, store.t("opFailed")) },
+                    ) { headers ->
+                        store.updateVaultConfig(
+                            externalAgentEnabled = externalAgentEnabled,
+                            sshAgentSockEnabled = sshAgentSockEnabled,
+                            peerId = peerId,
+                            ownerAuthHeaders = headers,
+                        )
+                    }
+                ) {
+                    is OwnerAuthExecutionResult.Success -> {
+                        status = res.value
+                    }
+                    is OwnerAuthExecutionResult.NeedsPinFallback -> {
+                        pendingPinConfigUpdate = externalAgentEnabled to sshAgentSockEnabled
+                        pinError = res.message
+                    }
+                    is OwnerAuthExecutionResult.Failed -> {
+                        onError(res.message)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                configBusy = false
+            }
+        }
+    }
 
     SectionHeader(store.t("vaultExternalTitle"))
     SectionCard {
@@ -1487,13 +1634,9 @@ internal fun HostVaultBridgeSection(
                 }
                 PebbleSwitch(
                     checked = activeStatus?.externalAgentEnabled ?: true,
-                    enabled = !readOnly,
+                    enabled = !readOnly && !configBusy && !pinBusy,
                     onCheckedChange = { enabled ->
-                        scope.launch {
-                            runCatching { store.updateVaultConfig(externalAgentEnabled = enabled, peerId = peerId) }
-                                .onSuccess { status = it }
-                                .onFailure { onError(it.message ?: "") }
-                        }
+                        submitVaultConfigChange(externalAgentEnabled = enabled)
                     },
                 )
             }
@@ -1514,13 +1657,9 @@ internal fun HostVaultBridgeSection(
                 }
                 PebbleSwitch(
                     checked = activeStatus?.sshAgentSockEnabled ?: false,
-                    enabled = !readOnly,
+                    enabled = !readOnly && !configBusy && !pinBusy,
                     onCheckedChange = { enabled ->
-                        scope.launch {
-                            runCatching { store.updateVaultConfig(sshAgentSockEnabled = enabled, peerId = peerId) }
-                                .onSuccess { status = it }
-                                .onFailure { onError(it.message ?: "") }
-                        }
+                        submitVaultConfigChange(sshAgentSockEnabled = enabled)
                     },
                 )
             }
@@ -1586,4 +1725,50 @@ internal fun HostVaultBridgeSection(
         lineHeight = PebbleFont.caption * 1.4f,
         modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
     )
+    val pinConfig = pendingPinConfigUpdate
+    if (pinConfig != null) {
+        OwnerPinFallbackDialog(
+            lang = store.resolvedLang,
+            cancelText = store.t("cancel"),
+            busy = pinBusy,
+            errorMessage = pinError,
+            onDismiss = {
+                pendingPinConfigUpdate = null
+                pinError = ""
+                pinBusy = false
+            },
+            onSubmit = { pin ->
+                if (pinBusy) return@OwnerPinFallbackDialog
+                pinBusy = true
+                pinError = ""
+                scope.launch {
+                    try {
+                        val updated = store.updateVaultConfig(
+                            externalAgentEnabled = pinConfig.first,
+                            sshAgentSockEnabled = pinConfig.second,
+                            peerId = peerId,
+                            ownerAuthHeaders = OwnerAuthCredentials.HostPin(pin).toHeaders(),
+                        )
+                        status = updated
+                        pendingPinConfigUpdate = null
+                        pinError = ""
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Throwable) {
+                        val code = (err as? HubException)?.code.orEmpty()
+                        val msg = OwnerAuthStrings.errorMessageForThrowable(context, store.resolvedLang, err, store.t("opFailed"))
+                        if (OwnerAuthProtocol.isPinFallbackCode(code)) {
+                            pinError = msg
+                        } else {
+                            pendingPinConfigUpdate = null
+                            pinError = ""
+                            onError(msg)
+                        }
+                    } finally {
+                        pinBusy = false
+                    }
+                }
+            },
+        )
+    }
 }

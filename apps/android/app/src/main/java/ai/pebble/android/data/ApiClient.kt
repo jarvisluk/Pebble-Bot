@@ -1,7 +1,7 @@
 package ai.pebble.android.data
 import ai.pebble.android.BuildConfig; import ai.pebble.android.i18n.L; import androidx.compose.runtime.snapshots.Snapshot; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.CoroutineScope; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.ExperimentalCoroutinesApi; import kotlinx.coroutines.Job; import kotlinx.coroutines.channels.Channel; import kotlinx.coroutines.channels.ChannelResult; import kotlinx.coroutines.delay; import kotlinx.coroutines.ensureActive; import kotlinx.coroutines.isActive; import kotlinx.coroutines.launch; import kotlinx.coroutines.selects.onTimeout; import kotlinx.coroutines.selects.select; import kotlinx.coroutines.suspendCancellableCoroutine; import kotlinx.coroutines.withContext; import kotlin.coroutines.resume; import kotlin.coroutines.resumeWithException; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.decodeFromJsonElement; import kotlinx.serialization.json.jsonObject; import kotlinx.serialization.json.longOrNull; import okhttp3.Call; import okhttp3.ConnectionPool; import okhttp3.Dispatcher; import okhttp3.HttpUrl; import okhttp3.HttpUrl.Companion.toHttpUrlOrNull; import okhttp3.Interceptor; import okhttp3.MediaType.Companion.toMediaType; import okhttp3.MultipartBody; import okhttp3.OkHttpClient; import okhttp3.Request; import okhttp3.RequestBody.Companion.toRequestBody; import okhttp3.Response; import okio.BufferedSource; import java.io.IOException; import java.net.ConnectException; import java.net.SocketTimeoutException; import java.net.URLDecoder
 import java.net.URLEncoder; import java.net.UnknownHostException; import java.net.UnknownServiceException; import java.util.concurrent.TimeUnit; import kotlin.math.min
-class HubException(override val message: String, val unauthorized: Boolean = false, val status: Int = 0, val isKey: Boolean = false, val code: String = "", val detail: String? = null, val peerId: String? = null, val retryable: Boolean? = null, val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "", val missingMediaIds: List<String> = emptyList(), val rawBodyJson: JsonObject? = null) : Exception(message) {
+class HubException(override val message: String, val unauthorized: Boolean = false, val status: Int = 0, val isKey: Boolean = false, val code: String = "", val detail: String? = null, val peerId: String? = null, val retryable: Boolean? = null, val retryAfterSec: Int? = null, val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "", val missingMediaIds: List<String> = emptyList(), val rawBodyJson: JsonObject? = null) : Exception(message) {
     companion object {
         const val CODE_AUTH_REVOKED = "auth_revoked"
         const val CODE_PEER_TOKEN_MISMATCH = "peer_token_mismatch"
@@ -45,10 +45,11 @@ class HubException(override val message: String, val unauthorized: Boolean = fal
             return (unauthorized || status == 401) && (code.isEmpty() || code == "unauthorized" || code == "invalid_token" || code == "missing_token")
         }
 }
-internal data class ParsedHubError(val message: String? = null, val code: String = "", val detail: String? = null, val peerId: String? = null, val retryable: Boolean? = null, val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "", val missingMediaIds: List<String> = emptyList(), val rawBodyJson: JsonObject? = null)
+internal data class ParsedHubError(val message: String? = null, val code: String = "", val detail: String? = null, val peerId: String? = null, val retryable: Boolean? = null, val retryAfterSec: Int? = null, val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "", val missingMediaIds: List<String> = emptyList(), val rawBodyJson: JsonObject? = null)
 internal fun parseHubErrorDetails(bytes: ByteArray, response: Response? = null): ParsedHubError {
     val headerCode = HubException.normalizeCode(response?.header("X-Pebble-Error-Code").orEmpty())
     val headerPeerId = response?.header("X-Pebble-Peer-Id")?.trim()?.takeIf { it.isNotEmpty() }
+    val headerRetryAfterSec = response?.header("Retry-After")?.trim()?.toIntOrNull()?.takeIf { it > 0 }
     val bodyParsed = runCatching {
         val obj = HubJson.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject
         val msg = obj["error"]?.asDisplayString()?.takeIf { it.isNotBlank() }
@@ -56,16 +57,18 @@ internal fun parseHubErrorDetails(bytes: ByteArray, response: Response? = null):
         val bodyCode = HubException.normalizeCode(obj["code"]?.asDisplayString().orEmpty())
         val bodyPeerId = obj["peerId"]?.asDisplayString()?.trim()?.takeIf { it.isNotEmpty() }
         val retryable = (obj["retryable"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
+        val bodyRetryAfterSec = (obj["retryAfterSec"] as? JsonPrimitive)?.content?.toDoubleOrNull()?.toInt()?.takeIf { it > 0 }
         val conflicts = obj["conflicts"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty()
         val files = obj["files"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty()
         val branch = obj["branch"]?.asDisplayString()?.trim()?.takeIf { it.isNotEmpty() }
         val ownerClientId = obj["ownerClientId"]?.asDisplayString()?.trim().orEmpty()
         val ownerClientName = obj["ownerClientName"]?.asDisplayString()?.trim().orEmpty()
         val missingMediaIds = obj["missingMediaIds"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty()
-        ParsedHubError(message = msg, code = bodyCode, detail = detail, peerId = bodyPeerId, retryable = retryable, conflicts = conflicts, files = files, branch = branch, ownerClientId = ownerClientId, ownerClientName = ownerClientName, missingMediaIds = missingMediaIds, rawBodyJson = obj)
+        ParsedHubError(message = msg, code = bodyCode, detail = detail, peerId = bodyPeerId, retryable = retryable, retryAfterSec = bodyRetryAfterSec, conflicts = conflicts, files = files, branch = branch, ownerClientId = ownerClientId, ownerClientName = ownerClientName, missingMediaIds = missingMediaIds, rawBodyJson = obj)
     }.getOrDefault(ParsedHubError())
     val effectiveCode = headerCode.ifEmpty { bodyParsed.code }
     val effectivePeerId = headerPeerId ?: bodyParsed.peerId
+    val effectiveRetryAfterSec = bodyParsed.retryAfterSec ?: headerRetryAfterSec
     val effectiveRetryable = bodyParsed.retryable ?: when (effectiveCode) {
         HubException.CODE_PEER_TOKEN_MISMATCH,
         HubException.CODE_TUNNEL_TRANSIENT,
@@ -77,7 +80,7 @@ internal fun parseHubErrorDetails(bytes: ByteArray, response: Response? = null):
         HubException.CODE_AUTH_REVOKED -> false
         else -> null
     }
-    return bodyParsed.copy(code = effectiveCode, peerId = effectivePeerId, retryable = effectiveRetryable)
+    return bodyParsed.copy(code = effectiveCode, peerId = effectivePeerId, retryable = effectiveRetryable, retryAfterSec = effectiveRetryAfterSec)
 }
 internal fun buildHubExceptionFromResponse(status: Int, bytes: ByteArray, response: Response? = null, defaultUnauthorizedMessage: String? = null): HubException {
     val details = parseHubErrorDetails(bytes, response)
@@ -90,6 +93,7 @@ internal fun buildHubExceptionFromResponse(status: Int, bytes: ByteArray, respon
         detail = details.detail,
         peerId = details.peerId,
         retryable = details.retryable,
+        retryAfterSec = details.retryAfterSec,
         conflicts = details.conflicts,
         files = details.files,
         branch = details.branch,
@@ -1151,14 +1155,14 @@ class ApiClient(
     suspend fun getProjectLog(id: String, ref: String, limit: Int = 20): ProjectLogResp { val params = mutableListOf<String>(); if (ref.isNotBlank()) params.add("ref=${encodeURIComponent(ref)}"); if (limit > 0) params.add("limit=$limit"); val qs = if (params.isEmpty()) "" else "?" + params.joinToString("&"); return call("/api/projects/${encodeURIComponent(id)}/log$qs") }
     suspend fun getProjectDiff(id: String, fromRef: String, toRef: String, maxBytes: Int? = null): ProjectDiffResult { val params = mutableListOf("from=${encodeURIComponent(fromRef)}", "to=${encodeURIComponent(toRef)}"); if (maxBytes != null && maxBytes > 0) params.add("maxBytes=$maxBytes"); return call("/api/projects/${encodeURIComponent(id)}/diff?${params.joinToString("&")}") }
     suspend fun fetchVaultStatus(peerId: String? = null): VaultStatus = call(appendPeerIdParam("/api/vault/status", peerId))
-    suspend fun updateVaultConfig(externalAgentEnabled: Boolean? = null, sshAgentSockEnabled: Boolean? = null, peerId: String? = null): VaultStatus { val body = buildMap<String, Any?> { externalAgentEnabled?.let { put("externalAgentEnabled", it) }; sshAgentSockEnabled?.let { put("sshAgentSockEnabled", it) } }; return call(appendPeerIdParam("/api/vault/config", peerId), method = "POST", body = body) }
+    suspend fun updateVaultConfig(externalAgentEnabled: Boolean? = null, sshAgentSockEnabled: Boolean? = null, peerId: String? = null, ownerAuthHeaders: Map<String, String> = emptyMap()): VaultStatus { val body = buildMap<String, Any?> { externalAgentEnabled?.let { put("externalAgentEnabled", it) }; sshAgentSockEnabled?.let { put("sshAgentSockEnabled", it) } }; return call(appendPeerIdParam("/api/vault/config", peerId), method = "POST", body = body, headers = ownerAuthHeaders) }
     suspend fun installVaultExternalAgent(peerId: String? = null): VaultInstallAgentResult = call(appendPeerIdParam("/api/vault/install-agent", peerId), method = "POST", body = emptyMap())
     suspend fun listVaultItemsWithMeta(kind: String? = null, query: String? = null): VaultItemsResp { val params = mutableListOf<String>(); if (!kind.isNullOrBlank()) params.add("kind=${encodeURIComponent(kind)}"); if (!query.isNullOrBlank()) params.add("q=${encodeURIComponent(query)}"); val qs = if (params.isEmpty()) "" else "?" + params.joinToString("&"); return call("/api/vault/items$qs") }
     suspend fun listVaultItems(kind: String? = null, query: String? = null): List<VaultItemSummary> = listVaultItemsWithMeta(kind, query).items
     suspend fun createVaultItemWithDedup(input: VaultUpsertInput): VaultItemUpsertResp = call("/api/vault/items", method = "POST", body = input.toBodyMap())
     suspend fun createVaultItem(input: VaultUpsertInput): VaultItemSummary = createVaultItemWithDedup(input).item; suspend fun updateVaultItem(id: String, input: VaultUpsertInput): VaultItemSummary = call<VaultItemUpsertResp>("/api/vault/items/${encodeURIComponent(id)}", method = "PATCH", body = input.toBodyMap()).item
     suspend fun deleteVaultItem(id: String) { rawText("/api/vault/items/${encodeURIComponent(id)}", method = "DELETE") }
-    suspend fun revealVaultItem(id: String): VaultRevealedItem = call("/api/vault/items/${encodeURIComponent(id)}/reveal", method = "POST", body = emptyMap()); suspend fun fetchVaultOTP(req: VaultOTPRequest): VaultOTPResult = call("/api/vault/otp", method = "POST", body = req.toBodyMap()); suspend fun importVaultItems(req: VaultImportRequest): VaultImportResult = call("/api/vault/import", method = "POST", body = req.toBodyMap(), longTimeout = true); suspend fun exportVaultItems(req: VaultExportRequest): VaultExportResult = call("/api/vault/export", method = "POST", body = req.toBodyMap(), longTimeout = true)
+    suspend fun revealVaultItem(id: String): VaultRevealedItem = call("/api/vault/items/${encodeURIComponent(id)}/reveal", method = "POST", body = emptyMap()); suspend fun fetchVaultOTP(req: VaultOTPRequest): VaultOTPResult = call("/api/vault/otp", method = "POST", body = req.toBodyMap()); suspend fun importVaultItems(req: VaultImportRequest): VaultImportResult = call("/api/vault/import", method = "POST", body = req.toBodyMap(), longTimeout = true); suspend fun exportVaultItems(req: VaultExportRequest, ownerAuthHeaders: Map<String, String> = emptyMap()): VaultExportResult = call("/api/vault/export", method = "POST", body = req.toBodyMap(), headers = ownerAuthHeaders, longTimeout = true)
     suspend fun scanVaultDuplicates(req: VaultDedupScanRequest = VaultDedupScanRequest()): VaultDedupScanResponse = call("/api/vault/dedup/scan", method = "POST", body = req.toBodyMap(), longTimeout = true)
     suspend fun previewVaultMerge(req: VaultDedupPreviewRequest): VaultDedupPreviewResponse = call("/api/vault/dedup/preview", method = "POST", body = req.toBodyMap())
     suspend fun mergeVaultItems(req: VaultDedupMergeRequest): VaultDedupMergeResponse = call("/api/vault/dedup/merge", method = "POST", body = req.toBodyMap(), longTimeout = true)
@@ -1172,6 +1176,26 @@ class ApiClient(
     suspend fun runBotBootstrap(botId: String, setupCommand: String? = null, force: Boolean = true): RuntimeBootstrapResult = call("/api/bots/${encodeURIComponent(botId)}/bootstrap", method = "POST", body = buildMap<String, Any?> { put("force", force); setupCommand?.trim()?.takeIf { it.isNotEmpty() }?.let { put("setupCommand", it) } }, longTimeout = true)
     suspend fun patchNodePriority(nodeId: String, priorityTier: String, priorityWeight: Int? = null): NodeInfo { val body = buildMap<String, Any?> { put("priorityTier", priorityTier.trim()); priorityWeight?.let { put("priorityWeight", it) } }; return call("/api/nodes/${encodeURIComponent(nodeId)}", method = "PATCH", body = body) }
     suspend fun updateDesktopSharing(allowPeerView: Boolean? = null, allowPeerControl: Boolean? = null): SettingsData { val desktopBody = buildMap<String, Any?> { allowPeerView?.let { put("allowPeerView", it) }; allowPeerControl?.let { put("allowPeerControl", it) } }; return call("/api/settings", method = "PUT", body = mapOf("desktop" to desktopBody)) }
+    suspend fun listPairedMeshDevices(): List<PairedMeshDevice> = call<PairedMeshDevicesResp>("/api/mesh/devices").devices
+    suspend fun revokePairedMeshDevice(deviceId: String, ownerAuthHeaders: Map<String, String> = emptyMap()) {
+        rawText("/api/mesh/devices/${encodeURIComponent(deviceId)}", method = "DELETE", headers = ownerAuthHeaders)
+    }
+    suspend fun removeClusterHost(hostId: String, confirmLocalAuth: Boolean = true, ownerAuthHeaders: Map<String, String> = emptyMap()) {
+        try {
+            rawText("/api/cluster/hosts/${encodeURIComponent(hostId)}", method = "DELETE", headers = ownerAuthHeaders)
+        } catch (err: HubException) {
+            if (err.status == 404 || err.status == 405) {
+                rawText(
+                    "/api/cluster/hosts/remove",
+                    method = "POST",
+                    body = mapOf("hostId" to hostId, "confirmLocalAuth" to confirmLocalAuth),
+                    headers = ownerAuthHeaders,
+                )
+            } else {
+                throw err
+            }
+        }
+    }
     suspend fun reorderMeshDevices(deviceOrder: List<String>, onDemandDevices: List<String>? = null): MeshDeviceScheduleResp { val body = buildMap<String, Any?> { put("deviceOrder", deviceOrder); onDemandDevices?.let { put("onDemandDevices", it) } }; return call("/api/mesh/devices/order", method = "POST", body = body) }
     suspend fun setPeerScheduleMode(peerId: String, scheduleMode: String): MeshDeviceScheduleResp = call("/api/mesh/devices/${encodeURIComponent(peerId)}/schedule", method = "POST", body = mapOf("scheduleMode" to scheduleMode))
     suspend fun fetchNodeWorkspaces(peerId: String? = null): NodeWorkspacesResponse =
