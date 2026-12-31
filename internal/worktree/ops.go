@@ -1146,16 +1146,23 @@ func EnsureTargetWorktree(ctx context.Context, locker *Locker, req EnsureTargetR
 		unlockRepo()
 		return nil, err
 	}
+	wtPath := filepath.Join(wtRoot, "ripple-"+SanitizeSegment(rippleID))
+	wantWT := EvalCleanPath(wtPath)
 	if out, err := RunGit(ctx, mainRepo, nil, "worktree", "list", "--porcelain"); err == nil {
 		wantRef := "refs/heads/" + targetBranch
 		for _, ent := range ParseWorktreeListPorcelain(out) {
 			if ent.BranchRef == wantRef {
+				if EvalCleanPath(ent.Path) == wantWT {
+					if info, serr := os.Stat(wtPath); serr == nil && info.IsDir() {
+						unlockRepo()
+						return &EnsureTargetResult{RepoRoot: repoRoot, MainRepo: mainRepo, TargetBranch: targetBranch, TargetWorktreePath: wtPath, CreatedBranch: false}, nil
+					}
+				}
 				unlockRepo()
 				return nil, fmt.Errorf("target branch %q is already checked out at %s; pick another branch or close the existing worktree first", targetBranch, ent.Path)
 			}
 		}
 	}
-	wtPath := filepath.Join(wtRoot, "ripple-"+SanitizeSegment(rippleID))
 	var createdBranch bool
 	if branchExists(ctx, mainRepo, targetBranch) {
 		if _, err := RunGit(ctx, mainRepo, nil, "worktree", "add", wtPath, targetBranch); err != nil {

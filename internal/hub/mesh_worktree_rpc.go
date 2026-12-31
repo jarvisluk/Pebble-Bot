@@ -128,7 +128,11 @@ func (s *meshProjectRPCServer) rpcWorktreePrepare(ctx context.Context, peer mesh
 	if err != nil {
 		return node.Result{OK: false, Error: err.Error()}
 	}
-	return meshJSONRPCResult(node.WorktreePrepareResult{PrepareResult: *prep, BaseDir: baseDir})
+	canonicalBaseDir := baseDir
+	if canon := worktree.EvalCleanPath(baseDir); canon != "" {
+		canonicalBaseDir = canon
+	}
+	return meshJSONRPCResult(node.WorktreePrepareResult{PrepareResult: *prep, BaseDir: canonicalBaseDir})
 }
 
 func (s *meshProjectRPCServer) rpcWorktreeCheckpoint(ctx context.Context, peer mesh.PeerID, raw json.RawMessage) node.Result {

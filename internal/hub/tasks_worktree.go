@@ -1322,6 +1322,57 @@ func normalizeRippleDeviceID(deviceID string) string {
 	return d
 }
 
+func normalizeRemoteComparePath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	clean := filepath.Clean(p)
+	for _, prefix := range []string{"/private/var", "/private/tmp", "/private/etc"} {
+		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
+			return strings.TrimPrefix(clean, "/private")
+		}
+	}
+	return clean
+}
+
+func isRemoteLexicalSubpath(parent, child string) bool {
+	if parent == "" || child == "" {
+		return false
+	}
+	if parent == child {
+		return true
+	}
+	if parent == "/" {
+		return strings.HasPrefix(child, "/")
+	}
+	return strings.HasPrefix(child, parent+"/")
+}
+
+func isSameRemoteRippleRepo(rippleRepoRoot, rippleWorkdir, rippleWorkspaceID, rippleProjectID, memberWorkdir, memberWorkspaceID, memberProjectID string) bool {
+	tDir := normalizeRemoteComparePath(memberWorkdir)
+	rRoot := normalizeRemoteComparePath(rippleRepoRoot)
+	rWorkdir := normalizeRemoteComparePath(rippleWorkdir)
+	wsR, wsM := strings.TrimSpace(rippleWorkspaceID), strings.TrimSpace(memberWorkspaceID)
+	sameWS := wsR != "" && wsM != "" && wsR == wsM
+	if tDir != "" && (rRoot != "" || rWorkdir != "") {
+		if (rRoot != "" && rRoot == tDir) || (rWorkdir != "" && rWorkdir == tDir) {
+			return true
+		}
+		if sameWS && rWorkdir == "" && (tDir == "." || (rRoot != "" && isRemoteLexicalSubpath(rRoot, tDir))) {
+			return true
+		}
+		return false
+	}
+	if wsR != "" && wsM != "" {
+		return sameWS
+	}
+	if pR, pM := strings.TrimSpace(rippleProjectID), strings.TrimSpace(memberProjectID); pR != "" && pM != "" {
+		return pR == pM
+	}
+	return false
+}
+
 func (h *Hub) isSameRippleTargetRepo(ctx context.Context, task state.BotTask, r state.Ripple) bool {
 	taskDev := normalizeRippleDeviceID(task.DeviceID)
 	rippleDev := normalizeRippleDeviceID(r.DeviceID)
@@ -1329,21 +1380,7 @@ func (h *Hub) isSameRippleTargetRepo(ctx context.Context, task state.BotTask, r 
 		return false
 	}
 	if isRemoteAgentTask(task.Kind, taskDev) {
-		rRoot := strings.TrimSpace(r.RepoRoot)
-		if rRoot == "" {
-			rRoot = strings.TrimSpace(r.Workdir)
-		}
-		tDir := strings.TrimSpace(task.Workdir)
-		if rRoot != "" && tDir != "" {
-			return filepath.Clean(rRoot) == filepath.Clean(tDir)
-		}
-		if strings.TrimSpace(r.WorkspaceID) != "" && strings.TrimSpace(task.WorkspaceID) != "" {
-			return strings.TrimSpace(r.WorkspaceID) == strings.TrimSpace(task.WorkspaceID)
-		}
-		if strings.TrimSpace(r.ProjectID) != "" && strings.TrimSpace(task.ProjectID) != "" {
-			return strings.TrimSpace(r.ProjectID) == strings.TrimSpace(task.ProjectID)
-		}
-		return false
+		return isSameRemoteRippleRepo(r.RepoRoot, r.Workdir, r.WorkspaceID, r.ProjectID, task.Workdir, task.WorkspaceID, task.ProjectID)
 	}
 	var rippleMain string
 	if strings.TrimSpace(r.TargetWorktreePath) != "" {

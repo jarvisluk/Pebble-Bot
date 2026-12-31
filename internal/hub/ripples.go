@@ -1298,14 +1298,7 @@ func (h *Hub) planRippleMembers(ctx context.Context, bot config.BotConfig, r sta
 		if !remote && !rippleRemote && rippleMainRepo != "" && memberMainRepo != "" {
 			sameRepoAsRipple = cachedCleanPath(rippleMainRepo) == cachedCleanPath(memberMainRepo)
 		} else if remote && rippleRemote && deviceID == rippleDev {
-			rRoot := firstNonEmpty(strings.TrimSpace(r.RepoRoot), strings.TrimSpace(r.Workdir))
-			if rRoot != "" && workdir != "" {
-				sameRepoAsRipple = filepath.Clean(rRoot) == filepath.Clean(workdir)
-			} else if strings.TrimSpace(r.WorkspaceID) != "" && workspaceID != "" {
-				sameRepoAsRipple = strings.TrimSpace(r.WorkspaceID) == workspaceID
-			} else if strings.TrimSpace(r.ProjectID) != "" && projectID != "" {
-				sameRepoAsRipple = strings.TrimSpace(r.ProjectID) == projectID
-			}
+			sameRepoAsRipple = isSameRemoteRippleRepo(r.RepoRoot, r.Workdir, r.WorkspaceID, r.ProjectID, workdir, workspaceID, projectID)
 		}
 
 		setupCmd := strings.TrimSpace(req.SetupCmd)

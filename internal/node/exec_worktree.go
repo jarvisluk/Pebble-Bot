@@ -238,7 +238,11 @@ func (a *Agent) rpcWorktreePrepare(ctx context.Context, raw json.RawMessage) Res
 	if err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
-	return jsonRPCResult(WorktreePrepareResult{PrepareResult: *prep, BaseDir: baseDir})
+	canonicalBaseDir := baseDir
+	if canon := worktree.EvalCleanPath(baseDir); canon != "" {
+		canonicalBaseDir = canon
+	}
+	return jsonRPCResult(WorktreePrepareResult{PrepareResult: *prep, BaseDir: canonicalBaseDir})
 }
 func (a *Agent) rpcWorktreeCheckpoint(ctx context.Context, raw json.RawMessage) Result {
 	var args WorktreeCheckpointArgs

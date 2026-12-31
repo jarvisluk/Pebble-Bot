@@ -76,3 +76,18 @@ func TestEnsureTargetWorktreeAutoBranchAndWorkerLand(t *testing.T) {
 		t.Fatalf("expected theme.go committed on %s, got %q err=%v", tgt.TargetBranch, got, err)
 	}
 }
+
+func TestEnsureTargetWorktreeIdempotentAndRejectsDifferentCheckout(t *testing.T) {
+	t.Parallel()
+	ctx, repo, stateDir, locker := context.Background(), initTestRepo(t, nil), t.TempDir(), NewLocker()
+	first, err := EnsureTargetWorktree(ctx, locker, EnsureTargetRequest{StateDir: stateDir, RepoDir: repo, RippleID: "rpl_idem_1", TargetBranch: "feat/remote-idem"})
+	tbFailIf(t, err != nil || !first.CreatedBranch || first.TargetWorktreePath == "", "first EnsureTargetWorktree failed: res=%+v err=%v", first, err)
+
+	second, err := EnsureTargetWorktree(ctx, locker, EnsureTargetRequest{StateDir: stateDir, RepoDir: repo, RippleID: "rpl_idem_1", TargetBranch: "feat/remote-idem"})
+	tbFailIf(t, err != nil || second.CreatedBranch || EvalCleanPath(second.TargetWorktreePath) != EvalCleanPath(first.TargetWorktreePath), "idempotent EnsureTargetWorktree failed: res=%+v err=%v", second, err)
+
+	if _, err := EnsureTargetWorktree(ctx, locker, EnsureTargetRequest{StateDir: stateDir, RepoDir: repo, RippleID: "rpl_other_2", TargetBranch: "feat/remote-idem"}); err == nil || !strings.Contains(err.Error(), "already checked out at") {
+		t.Fatalf("expected conflict when targetBranch is checked out at a different ripple worktree, got %v", err)
+	}
+	tbMustf(t, CleanupTargetWorktree(ctx, locker, CleanupTargetRequest{StateDir: stateDir, RepoRoot: repo, TargetWorktreePath: first.TargetWorktreePath, TargetBranch: first.TargetBranch, DeleteBranch: false}), "CleanupTargetWorktree: %v")
+}
