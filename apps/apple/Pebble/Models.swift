@@ -642,6 +642,7 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var contextTokens: Int?; var cacheReadTokens: Int?; var cacheWriteTokens: Int?; var cacheHitRate: Double?; var coldReason: String? = nil; var rotation: ContextRotationRecord?
     var steered: Bool? = nil; var botReadAt: String? = nil; var originHost: String? = nil
     var clientMsgId: String? = nil; var sendStatus: MessageSendStatus? = nil; var sendError: String? = nil; var appliedMode: String? = nil; var queueItemId: Int64? = nil
+    var taskId: String? = nil
     var body: String { text ?? "" }
     var isLocalOutboxPlaceholder: Bool { sendStatus != nil || id.hasPrefix("local_") }
     var isForwardable: Bool {
