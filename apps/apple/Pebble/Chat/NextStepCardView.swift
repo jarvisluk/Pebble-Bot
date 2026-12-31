@@ -48,61 +48,45 @@ struct NextStepCardView: View {
 
     var body: some View {
         if isSelected {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Circle()
-                    .fill(p.sageInk)
-                    .frame(width: 6, height: 6)
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Image(systemName: "checkmark")
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(p.sageInk)
+                    .frame(width: 14)
                     .accessibilityHidden(true)
                 Text(hub.t("nextStepSelected", ["label": resolvedSelectedLabel]))
                     .font(AppFont.font(.caption, weight: .medium))
                     .foregroundStyle(p.text2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
+            .padding(.vertical, 3)
+            .frame(maxWidth: inSidebar ? .infinity : ChatStreamMetrics.l1MaxWidth, alignment: .leading)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("chat.message.nextSteps.selected")
         } else if isSuperseded || card.options.isEmpty {
             EmptyView()
         } else {
             let pal = botColorMeta
-            let useTwoColumns = !compact && !inSidebar && card.options.count >= 2
-            VStack(alignment: .leading, spacing: 8) {
+            let cardShape = RoundedRectangle(cornerRadius: ChatStreamMetrics.l3CornerRadius, style: .continuous)
+            VStack(alignment: .leading, spacing: 6) {
                 if let title = card.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
                     Text(title)
                         .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(p.mute)
-                        .padding(.horizontal, 2)
+                        .padding(.horizontal, 4)
                 }
-                if useTwoColumns {
+                VStack(alignment: .leading, spacing: 3) {
                     let opts = card.options
-                    let rowCount = (opts.count + 1) / 2
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(0..<rowCount, id: \.self) { row in
-                            let leftIdx = row * 2
-                            let rightIdx = leftIdx + 1
-                            HStack(alignment: .top, spacing: 8) {
-                                optionCard(opts[leftIdx], index: leftIdx, pal: pal, stretchHeight: true)
-                                if rightIdx < opts.count {
-                                    optionCard(opts[rightIdx], index: rightIdx, pal: pal, stretchHeight: true)
-                                } else {
-                                    Color.clear
-                                        .frame(maxWidth: .infinity)
-                                        .accessibilityHidden(true)
-                                }
-                            }
-                            .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        let opts = card.options
-                        ForEach(opts.indices, id: \.self) { idx in
-                            optionCard(opts[idx], index: idx, pal: pal, stretchHeight: false)
-                        }
+                    ForEach(opts.indices, id: \.self) { idx in
+                        optionRow(opts[idx], index: idx, pal: pal)
                     }
                 }
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .frame(maxWidth: inSidebar ? .infinity : ChatStreamMetrics.l3MaxWidth, alignment: .leading)
+            .background(ChatStreamMetrics.l3Fill(p), in: cardShape)
+            .overlay(cardShape.stroke(ChatStreamMetrics.l3Border(p), lineWidth: 1))
             .sensoryFeedback(.impact(weight: .light), trigger: selectSeq)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat.message.nextSteps")
@@ -110,74 +94,72 @@ struct NextStepCardView: View {
     }
 
     @ViewBuilder
-    private func optionCard(_ opt: NextStepOption, index: Int, pal: BotPalette, stretchHeight: Bool) -> some View {
+    private func optionRow(_ opt: NextStepOption, index: Int, pal: BotPalette) -> some View {
         let isSubmitting = submittingId != nil
         let primary = isPrimaryOption(opt, index: index)
         let isThisBusy = submittingId == opt.id
-        let cardShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        let fillColor = primary ? pal.soft : (inSidebar ? p.s1 : p.card)
-        let strokeColor = primary ? pal.ink.opacity(p.dark ? 0.34 : 0.26) : p.s2
+        let rowShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let rowFill: Color = primary ? pal.soft.opacity(p.dark ? 0.55 : 0.72) : Color.clear
+        let accentInk: Color = primary ? pal.ink : p.mute
 
         Button {
             trigger(opt)
         } label: {
-            optionLabel(opt, pal: pal, isPrimary: primary, isThisBusy: isThisBusy)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .frame(
-                    maxWidth: .infinity,
-                    minHeight: platformIsTouch ? platformMinHitTarget : 0,
-                    maxHeight: stretchHeight ? .infinity : nil,
-                    alignment: .topLeading
-                )
-                .background(fillColor, in: cardShape)
-                .overlay(cardShape.stroke(strokeColor, lineWidth: 1))
-                .contentShape(cardShape)
+            HStack(alignment: .center, spacing: 9) {
+                Image(systemName: primary ? "sparkles" : "arrow.turn.down.right")
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(accentInk)
+                    .frame(width: 22, height: 22)
+                    .background(primary ? pal.ink.opacity(p.dark ? 0.18 : 0.12) : p.s1, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(opt.label)
+                        .font(AppFont.font(.secondary, weight: primary ? .semibold : .medium))
+                        .foregroundStyle(p.text)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let desc = opt.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
+                        Text(desc)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(2)
+                            .truncationMode(.tail)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 6)
+                if isThisBusy {
+                    ProgressView()
+                        .controlSize(platformInlineProgressControlSize)
+                } else {
+                    HStack(spacing: 3) {
+                        if primary {
+                            Text(hub.t("nextStepRecommended"))
+                                .font(AppFont.font(.caption, weight: .medium))
+                                .foregroundStyle(accentInk)
+                                .lineLimit(1)
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(p.mute)
+                            .accessibilityHidden(true)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
+            .background(rowFill, in: rowShape)
+            .contentShape(rowShape)
         }
         .buttonStyle(PressStyle())
         .opacity(isSubmitting && !isThisBusy ? 0.55 : (isThisBusy ? 0.8 : 1))
         .disabled(isSubmitting)
         .accessibilityIdentifier("chat.message.nextSteps.option.\(opt.id)")
-    }
-
-    @ViewBuilder
-    private func optionLabel(_ opt: NextStepOption, pal: BotPalette, isPrimary: Bool, isThisBusy: Bool) -> some View {
-        let accentInk = isPrimary ? pal.ink : p.mute
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center, spacing: 6) {
-                Text(isThisBusy ? hub.t("nextStepSending") : hub.t(isPrimary ? "nextStepRecommended" : "nextStepAlternative"))
-                    .font(AppFont.font(.caption, weight: .semibold))
-                    .foregroundStyle(accentInk)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if isThisBusy {
-                    ProgressView()
-                        .controlSize(platformInlineProgressControlSize)
-                } else {
-                    Image(systemName: "arrow.right")
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(accentInk)
-                        .accessibilityHidden(true)
-                }
-            }
-            Text(opt.label)
-                .font(AppFont.font(.secondary, weight: .semibold))
-                .foregroundStyle(p.text)
-                .lineLimit(2)
-                .truncationMode(.tail)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-            if let desc = opt.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
-                Text(desc)
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(p.text2)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func trigger(_ opt: NextStepOption) {
