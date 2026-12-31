@@ -251,21 +251,25 @@ type PushOptions struct {
 	Dir, NodeID, RemoteName, RemoteURL, RefNamespace, BearerToken, CredEnvVar string
 	ShadowWIP                                                                 bool
 	IncludeUntracked                                                          bool
+	SyncWorktrees                                                             bool
 	MaxWIPFileBytes                                                           int64
 	MaxWIPUntrackedFiles                                                      int
 	ExpectedRoot                                                              string
 }
 type PushResult struct {
-	Pushed            bool     `json:"pushed"`
-	Deferred          bool     `json:"deferred,omitempty"`
-	BusyOp            string   `json:"busyOp,omitempty"`
-	RefsDigest        string   `json:"refsDigest,omitempty"`
-	PushedRefs        []string `json:"pushedRefs,omitempty"`
-	WIPRef            string   `json:"wipRef,omitempty"`
-	WIPSkipped        int      `json:"wipSkippedSensitive,omitempty"`
-	WIPUntrackedCount int      `json:"wipUntrackedCount,omitempty"`
-	WIPSkippedLarge   int      `json:"wipSkippedLarge,omitempty"`
-	RootCommit        string   `json:"rootCommit,omitempty"`
+	Pushed             bool     `json:"pushed"`
+	Deferred           bool     `json:"deferred,omitempty"`
+	BusyOp             string   `json:"busyOp,omitempty"`
+	RefsDigest         string   `json:"refsDigest,omitempty"`
+	PushedRefs         []string `json:"pushedRefs,omitempty"`
+	WIPRef             string   `json:"wipRef,omitempty"`
+	WorktreeWIPRefs    []string `json:"worktreeWipRefs,omitempty"`
+	TaskBaseRefs       []string `json:"taskBaseRefs,omitempty"`
+	TaskCheckpointRefs []string `json:"taskCheckpointRefs,omitempty"`
+	WIPSkipped         int      `json:"wipSkippedSensitive,omitempty"`
+	WIPUntrackedCount  int      `json:"wipUntrackedCount,omitempty"`
+	WIPSkippedLarge    int      `json:"wipSkippedLarge,omitempty"`
+	RootCommit         string   `json:"rootCommit,omitempty"`
 }
 
 func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
@@ -301,7 +305,7 @@ func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
 			return nil, err
 		}
 	}
-	digest, err := ComputeRefsDigest(ctx, opts.Dir)
+	digest, err := ComputeSyncRefsDigest(ctx, opts.Dir, opts.SyncWorktrees)
 	if err != nil {
 		return nil, err
 	}
@@ -319,20 +323,30 @@ func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
 	} else if roots, rErr := runGitReadOnly(ctx, opts.Dir, "rev-list", "--max-parents=0", "--first-parent", "HEAD", "--"); rErr == nil {
 		res.RootCommit = lastNonEmptyLine(roots)
 	}
-	if opts.ShadowWIP {
-		wipRes, wipErr := captureShadowWIP(ctx, opts.Dir, opts.NodeID, shadowWIPOptions{
-			IncludeUntracked:  opts.IncludeUntracked,
-			MaxFileBytes:      opts.MaxWIPFileBytes,
-			MaxUntrackedFiles: opts.MaxWIPUntrackedFiles,
+	if opts.ShadowWIP || opts.SyncWorktrees {
+		wipCap, wipErr := captureWorktreesShadowWIP(ctx, opts.Dir, opts.NodeID, worktreeWIPCaptureOptions{
+			IncludeMain:            opts.ShadowWIP,
+			IncludeMainUntracked:   opts.IncludeUntracked,
+			IncludeLinked:          opts.SyncWorktrees,
+			IncludeLinkedUntracked: true,
+			MaxFileBytes:           opts.MaxWIPFileBytes,
+			MaxUntrackedFiles:      opts.MaxWIPUntrackedFiles,
 		})
 		if wipErr != nil {
 			return nil, wipErr
 		}
-		res.WIPSkipped = wipRes.SkippedSensitive
-		res.WIPUntrackedCount = wipRes.UntrackedCount
-		res.WIPSkippedLarge = wipRes.SkippedLarge
-		zzIf(wipRes.Created, func() { res.WIPRef = wipRes.WIPRef })
+		res.WIPSkipped = wipCap.SkippedSensitive
+		res.WIPUntrackedCount = wipCap.UntrackedCount
+		res.WIPSkippedLarge = wipCap.SkippedLarge
+		res.WIPRef = wipCap.MainWIPRef
+		res.WorktreeWIPRefs = wipCap.WorktreeWIPRefs
 		refspecs = append(refspecs, fmt.Sprintf("+%s/*:%s/%s/wip/*", LocalWIPRefPrefix, ns, opts.NodeID))
+	}
+	if opts.SyncWorktrees {
+		refspecs = append(refspecs,
+			fmt.Sprintf("+%s/*:%s/%s/%s/*", LocalTaskBaseRefPrefix, ns, opts.NodeID, MirrorTaskBaseSubPrefix),
+			fmt.Sprintf("+%s/*:%s/%s/%s/*", LocalTaskCheckpointRefPrefix, ns, opts.NodeID, MirrorTaskCheckpointSubPrefix),
+		)
 	}
 	authEnv, err := prepareGitAuth(gitAuthConfig{BearerToken: opts.BearerToken, CredEnvVar: opts.CredEnvVar})
 	if err != nil {
@@ -344,7 +358,7 @@ func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
 		return nil, err
 	}
 	res.Pushed = true
-	res.PushedRefs = collectLocalNodePushTargets(ctx, opts.Dir, ns, opts.NodeID, opts.ShadowWIP)
+	res.PushedRefs, res.TaskBaseRefs, res.TaskCheckpointRefs = collectLocalNodePushTargetsWithWorktrees(ctx, opts.Dir, ns, opts.NodeID, opts.ShadowWIP || opts.SyncWorktrees, opts.SyncWorktrees)
 	snapshotAndPersistLocalBranchState(ctx, opts.Dir)
 	return res, nil
 }
@@ -375,7 +389,10 @@ func verifyLocalRootCommit(ctx context.Context, dir, expectedRoot string) error 
 	return newError(ErrCodeRootCommitMismatch, fmt.Sprintf("local repository root commit does not match expected %s", expectedRoot), ErrRootCommitMismatch)
 }
 func collectLocalNodePushTargets(ctx context.Context, dir, ns, nodeID string, includeWIP bool) []string {
-	var targets []string
+	targets, _, _ := collectLocalNodePushTargetsWithWorktrees(ctx, dir, ns, nodeID, includeWIP, false)
+	return targets
+}
+func collectLocalNodePushTargetsWithWorktrees(ctx context.Context, dir, ns, nodeID string, includeWIP, includeTaskRefs bool) (targets, taskBases, taskCheckpoints []string) {
 	if out, err := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/tags"); err == nil {
 		for _, line := range strings.Split(out, "\n") {
 			ref := strings.TrimSpace(line)
@@ -397,7 +414,26 @@ func collectLocalNodePushTargets(ctx context.Context, dir, ns, nodeID string, in
 			}
 		}
 	}
-	return targets
+	if includeTaskRefs {
+		if out, err := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname)", LocalTaskBaseRefPrefix, LocalTaskCheckpointRefPrefix); err == nil {
+			baseStrip := LocalTaskBaseRefPrefix + "/"
+			ckptStrip := LocalTaskCheckpointRefPrefix + "/"
+			for _, line := range strings.Split(out, "\n") {
+				ref := strings.TrimSpace(line)
+				switch {
+				case strings.HasPrefix(ref, baseStrip):
+					target := fmt.Sprintf("%s/%s/%s/%s", ns, nodeID, MirrorTaskBaseSubPrefix, strings.TrimPrefix(ref, baseStrip))
+					targets = append(targets, target)
+					taskBases = append(taskBases, target)
+				case strings.HasPrefix(ref, ckptStrip):
+					target := fmt.Sprintf("%s/%s/%s/%s", ns, nodeID, MirrorTaskCheckpointSubPrefix, strings.TrimPrefix(ref, ckptStrip))
+					targets = append(targets, target)
+					taskCheckpoints = append(taskCheckpoints, target)
+				}
+			}
+		}
+	}
+	return targets, taskBases, taskCheckpoints
 }
 
 type shadowWIPOptions struct {

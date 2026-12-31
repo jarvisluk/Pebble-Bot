@@ -328,6 +328,10 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 			shadowWIP = *ws.ShadowWIP
 		}
 		reconcileInterval, key := time.Duration(proj.Sync.EffectiveIntervalSec())*time.Second, h.mountRuntimeKey(proj.ID, localNodeID, ws.Path)
+		wipInterval := defaultHubProjectDebounce
+		if debounce > 0 && debounce < wipInterval {
+			wipInterval = debounce
+		}
 		h.projectsMu.Lock()
 		if h.projectMounts == nil {
 			h.projectMounts = make(map[string]*projectMountRuntime)
@@ -338,6 +342,8 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 			h.projectMounts[key] = st
 		}
 		needFetch, lastDigest, pendingDigest, pendingSince, dueReconcile := st.fetchQueued, st.lastDigest, st.pendingDigest, st.pendingSince, !st.lastReconcile.IsZero() && now.Sub(st.lastReconcile) >= reconcileInterval
+		lastWIPDigest, pendingWIPDigest := st.lastWIPDigest, st.pendingWIPDigest
+		dueWIPCheck := st.lastWIPCheck.IsZero() || now.Sub(st.lastWIPCheck) >= wipInterval
 		h.projectsMu.Unlock()
 		if (needFetch || dueReconcile) && proj.Sync.IsAutoFetch() {
 			if busy, _ := project.IsRepoBusy(ws.Path); !busy {
@@ -371,7 +377,7 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 			continue
 		}
 		dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
-		digest, derr := project.ComputeRefsDigest(dctx, ws.Path)
+		digest, derr := project.ComputeSyncRefsDigest(dctx, ws.Path, true)
 		dcancel()
 		if derr != nil {
 			h.recordMountSync(proj.ID, localNodeID, ws.Path, "", false, derr)
@@ -380,11 +386,33 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 		if digest == "" {
 			continue
 		}
+		effectiveWIPDigest := lastWIPDigest
+		if dueWIPCheck {
+			if busy, _ := project.IsRepoBusy(ws.Path); !busy {
+				wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+				wipDigest, werr := project.ComputeWorktreesWIPDigest(wctx, ws.Path, shadowWIP, true)
+				wcancel()
+				if werr == nil && wipDigest != "" {
+					h.projectsMu.Lock()
+					st.lastWIPCheck = now
+					if st.lastWIPDigest == "" && wipDigest == project.WIPCleanDigest {
+						st.lastWIPDigest = project.WIPCleanDigest
+						lastWIPDigest = project.WIPCleanDigest
+					}
+					h.projectsMu.Unlock()
+					effectiveWIPDigest = wipDigest
+				}
+			}
+		} else if pendingWIPDigest != "" {
+			effectiveWIPDigest = pendingWIPDigest
+		}
+		refsChanged := digest != lastDigest
+		wipChanged := effectiveWIPDigest != "" && effectiveWIPDigest != lastWIPDigest
 		shouldPush := false
-		if digest != lastDigest {
-			if pendingDigest != digest {
+		if refsChanged || wipChanged {
+			if pendingDigest != digest || pendingWIPDigest != effectiveWIPDigest {
 				h.projectsMu.Lock()
-				st.pendingDigest, st.pendingSince = digest, now
+				st.pendingDigest, st.pendingWIPDigest, st.pendingSince = digest, effectiveWIPDigest, now
 				h.projectsMu.Unlock()
 			} else if now.Sub(pendingSince) >= debounce {
 				shouldPush = true
@@ -399,7 +427,7 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 			continue
 		}
 		pctx, pcancel := context.WithTimeout(ctx, 60*time.Second)
-		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: localNodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, CredEnvVar: credEnv, ShadowWIP: shadowWIP, IncludeUntracked: shadowWIP && proj.Sync.IsShadowWIPUntracked(), ExpectedRoot: proj.RootCommit})
+		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: localNodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, CredEnvVar: credEnv, ShadowWIP: shadowWIP, IncludeUntracked: shadowWIP && proj.Sync.IsShadowWIPUntracked(), SyncWorktrees: true, ExpectedRoot: proj.RootCommit})
 		pcancel()
 		if perr != nil {
 			h.recordMountSync(proj.ID, localNodeID, ws.Path, "", false, perr)
@@ -412,7 +440,10 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 		if pres.RefsDigest != "" {
 			st.lastDigest = pres.RefsDigest
 		}
-		st.pendingDigest, st.lastReconcile = "", now
+		if effectiveWIPDigest != "" {
+			st.lastWIPDigest = effectiveWIPDigest
+		}
+		st.pendingDigest, st.pendingWIPDigest, st.lastReconcile = "", "", now
 		h.projectsMu.Unlock()
 		h.recordMountSync(proj.ID, localNodeID, ws.Path, "", false, nil)
 		if pres.Pushed {

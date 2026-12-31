@@ -630,11 +630,13 @@ type RefInfo struct {
 	CommittedAt string `json:"committedAt,omitempty"`
 }
 type NodeMirrorState struct {
-	NodeID    string    `json:"nodeId"`
-	Branches  []RefInfo `json:"branches"`
-	Tags      []RefInfo `json:"tags,omitempty"`
-	WIPRefs   []RefInfo `json:"wipRefs,omitempty"`
-	UpdatedAt string    `json:"updatedAt,omitempty"`
+	NodeID          string    `json:"nodeId"`
+	Branches        []RefInfo `json:"branches"`
+	Tags            []RefInfo `json:"tags,omitempty"`
+	WIPRefs         []RefInfo `json:"wipRefs,omitempty"`
+	TaskBases       []RefInfo `json:"taskBases,omitempty"`
+	TaskCheckpoints []RefInfo `json:"taskCheckpoints,omitempty"`
+	UpdatedAt       string    `json:"updatedAt,omitempty"`
 }
 type UpstreamMirrorState struct {
 	URL           string    `json:"url,omitempty"`
@@ -703,6 +705,12 @@ func cloneMirrorStatus(src *MirrorStatus) *MirrorStatus {
 			}
 			if n.WIPRefs != nil {
 				ncp.WIPRefs = append([]RefInfo(nil), n.WIPRefs...)
+			}
+			if n.TaskBases != nil {
+				ncp.TaskBases = append([]RefInfo(nil), n.TaskBases...)
+			}
+			if n.TaskCheckpoints != nil {
+				ncp.TaskCheckpoints = append([]RefInfo(nil), n.TaskCheckpoints...)
 			}
 			cp.Nodes[i] = ncp
 		}
@@ -865,6 +873,10 @@ func inspectMirrorUncached(ctx context.Context, mirrorPath, projectID, ns string
 				nm.Tags = append(nm.Tags, RefInfo{Name: strings.TrimPrefix(sub, "tags/"), FullRef: fullRef, SHA: sha, ShortSHA: shortSHA, Author: author, Subject: subject, CommittedAt: committedAt})
 			case strings.HasPrefix(sub, "wip/"):
 				nm.WIPRefs = append(nm.WIPRefs, RefInfo{Name: strings.TrimPrefix(sub, "wip/"), FullRef: fullRef, SHA: sha, ShortSHA: shortSHA, Author: author, Subject: subject, CommittedAt: committedAt})
+			case strings.HasPrefix(sub, MirrorTaskBaseSubPrefix+"/"):
+				nm.TaskBases = append(nm.TaskBases, RefInfo{Name: strings.TrimPrefix(sub, MirrorTaskBaseSubPrefix+"/"), FullRef: fullRef, SHA: sha, ShortSHA: shortSHA, Author: author, Subject: subject, CommittedAt: committedAt})
+			case strings.HasPrefix(sub, MirrorTaskCheckpointSubPrefix+"/"):
+				nm.TaskCheckpoints = append(nm.TaskCheckpoints, RefInfo{Name: strings.TrimPrefix(sub, MirrorTaskCheckpointSubPrefix+"/"), FullRef: fullRef, SHA: sha, ShortSHA: shortSHA, Author: author, Subject: subject, CommittedAt: committedAt})
 			}
 		}
 	}

@@ -24,9 +24,10 @@ import (
 )
 
 type remoteTaskForwardOptions struct {
-	timeout        time.Duration
-	idempotent     bool
-	idempotencyKey string
+	timeout                    time.Duration
+	idempotent                 bool
+	idempotencyKey             string
+	fallbackLocalOnUnavailable bool
 }
 
 func isIdempotentRemoteTaskEndpoint(method, endpointPath string, r *http.Request) bool {
@@ -65,6 +66,9 @@ func (s *HTTPServer) tryForwardRemoteTaskRequestWithOptions(w http.ResponseWrite
 		return false
 	}
 	writeUnavailable := func(msg string) bool {
+		if opts.fallbackLocalOnUnavailable {
+			return false
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"error": msg,
 			"code":  "remote_task_unavailable",
@@ -756,7 +760,11 @@ func (s *HTTPServer) handleTaskDiff(w http.ResponseWriter, r *http.Request) {
 	if !s.ensureTaskAccessible(w, r, taskID) {
 		return
 	}
-	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodGet, "/api/tasks/"+url.PathEscape(taskID)+"/diff", nil) {
+	if s.tryForwardRemoteTaskRequestWithOptions(w, r, taskID, http.MethodGet, "/api/tasks/"+url.PathEscape(taskID)+"/diff", nil, remoteTaskForwardOptions{
+		idempotent:                 true,
+		idempotencyKey:             requestIdempotencyKey(r),
+		fallbackLocalOnUnavailable: true,
+	}) {
 		return
 	}
 	diff, err := s.hub.GetTaskDiff(r.Context(), taskID)
@@ -832,7 +840,11 @@ func (s *HTTPServer) handleTaskLand(w http.ResponseWriter, r *http.Request) {
 	}
 	zzSet(!body.RemoveWorktree && queryBool(r, "removeWorktree"), &body.RemoveWorktree, true)
 	zzSet(!body.LandToMain && queryBool(r, "landToMain"), &body.LandToMain, true)
-	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/land", body) {
+	if s.tryForwardRemoteTaskRequestWithOptions(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/land", body, remoteTaskForwardOptions{
+		idempotent:                 isIdempotentRemoteTaskEndpoint(http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/land", r),
+		idempotencyKey:             requestIdempotencyKey(r),
+		fallbackLocalOnUnavailable: true,
+	}) {
 		return
 	}
 	res, err := s.hub.LandTaskWithOptions(r.Context(), taskID, hub.TaskLandOptions{RemoveWorktree: body.RemoveWorktree, LandToMain: body.LandToMain, CommitMessage: body.CommitMessage})
