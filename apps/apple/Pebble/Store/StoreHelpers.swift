@@ -3188,6 +3188,111 @@ func computeReadUserMessageIds(messages: [ChatMessage], liveTurn: LiveTurn?) -> 
 }
 let liveTurnHandoffProbeDelaysMs: [Int] = [1200, 2500, 5000, 10000, 15000]
 
+func isTurnFinalAssistantMessage(_ m: ChatMessage) -> Bool {
+    guard m.role == "assistant" else { return false }
+    return (m.durationMs ?? 0) > 0
+        || (m.generationDurationMs ?? 0) > 0
+        || (m.costUsd ?? 0) > 0
+        || (m.contextTokens ?? 0) > 0
+        || (m.outputTokens ?? 0) > 0
+        || !(m.tools ?? []).isEmpty
+}
+
+func hasTerminalAssistantReplyForTurn(
+    messages: [ChatMessage],
+    turn: Int?,
+    sessionId: String?,
+    afterMessageId: String? = nil
+) -> Bool {
+    guard !messages.isEmpty else { return false }
+    let targetTurn = turn ?? 0
+    let targetSid = fastTrimWhitespace(sessionId ?? "")
+    let afterId = fastTrimWhitespace(afterMessageId ?? "")
+    guard targetTurn > 0 || !afterId.isEmpty else { return false }
+    for idx in stride(from: messages.count - 1, through: 0, by: -1) {
+        let m = messages[idx]
+        if !afterId.isEmpty && m.id == afterId { return false }
+        if m.role == "context_rotation" { return false }
+        let mSid = fastTrimWhitespace(m.sessionId ?? "")
+        let sameOrUnscopedSession = targetSid.isEmpty || mSid.isEmpty || mSid == targetSid
+        let mTurn = m.turn ?? 0
+        if targetTurn > 0 && mTurn > 0 && mTurn < targetTurn && sameOrUnscopedSession {
+            return false
+        }
+        if isTurnFinalAssistantMessage(m) && sameOrUnscopedSession {
+            if targetTurn > 0 {
+                if mTurn == targetTurn { return true }
+                if mTurn <= 0 && !afterId.isEmpty { return true }
+            } else if !afterId.isEmpty {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+struct UTF16OffsetMergeResult: Equatable {
+    var text: String
+    var nextOffset: Int?
+    var appended: String
+}
+
+/// Drops the first `skipUTF16` UTF-16 code units from `chunk`, snapping safely to a
+/// `UnicodeScalar` boundary if an offset ever lands inside a surrogate pair.
+func utf16Suffix(of chunk: String, droppingUTF16Prefix skipUTF16: Int) -> String {
+    guard skipUTF16 > 0 else { return chunk }
+    let utf16 = chunk.utf16
+    let total = utf16.count
+    guard skipUTF16 < total else { return "" }
+    let cutIdx = utf16.index(utf16.startIndex, offsetBy: skipUTF16)
+    if let scalarIdx = cutIdx.samePosition(in: chunk.unicodeScalars) {
+        return String(chunk[scalarIdx...])
+    }
+    if let nextIdx = utf16.index(cutIdx, offsetBy: 1, limitedBy: utf16.endIndex),
+       let scalarIdx = nextIdx.samePosition(in: chunk.unicodeScalars) {
+        return String(chunk[scalarIdx...])
+    }
+    return ""
+}
+
+/// Idempotently merges a streaming `chunk` into `existing` using UTF-16 code-unit offsets.
+/// Backward compatible with older servers that omit `chunkOffset` (`nil`).
+func mergeStreamChunkByUTF16Offset(
+    existing: String,
+    currentOffset: Int?,
+    chunk: String,
+    chunkOffset: Int?,
+    maxChars: Int
+) -> UTF16OffsetMergeResult {
+    guard !chunk.isEmpty else {
+        return UTF16OffsetMergeResult(text: existing, nextOffset: currentOffset, appended: "")
+    }
+    let chunkUTF16Len = chunk.utf16.count
+    guard let offset = chunkOffset, offset >= 0 else {
+        var out = existing
+        fastBoundedSuffixAppendInPlace(&out, chunk: chunk, maxChars: maxChars)
+        let nextOff = currentOffset.map { $0 + chunkUTF16Len }
+        return UTF16OffsetMergeResult(text: out, nextOffset: nextOff, appended: chunk)
+    }
+    let curEnd = max(currentOffset ?? 0, existing.utf16.count)
+    let chunkEnd = offset + chunkUTF16Len
+    if chunkEnd <= curEnd {
+        return UTF16OffsetMergeResult(text: existing, nextOffset: curEnd, appended: "")
+    }
+    let toAppend: String
+    if offset <= curEnd {
+        toAppend = utf16Suffix(of: chunk, droppingUTF16Prefix: curEnd - offset)
+    } else {
+        toAppend = chunk
+    }
+    guard !toAppend.isEmpty else {
+        return UTF16OffsetMergeResult(text: existing, nextOffset: max(curEnd, chunkEnd), appended: "")
+    }
+    var out = existing
+    fastBoundedSuffixAppendInPlace(&out, chunk: toAppend, maxChars: maxChars)
+    return UTF16OffsetMergeResult(text: out, nextOffset: max(curEnd, chunkEnd), appended: toAppend)
+}
+
 func hasDurableReplyForLiveTurn(messages: [ChatMessage], liveTurn: LiveTurn?) -> Bool {
     guard !messages.isEmpty, let lt = liveTurn else { return false }
     let afterId = fastTrimWhitespace(lt.afterMessageId ?? "")
