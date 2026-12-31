@@ -311,10 +311,10 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
     }
     BackHandler(enabled = searchActive && isLayerActive) { closeSearch() }
     var imageGallery by remember(botId) { mutableStateOf<ImageGalleryPresentation?>(null) }
-    val orderedMessages = remember(messages) { orderMessagesForDisplay(messages) }
     fun openChatImageGallery(media: MessageMedia) {
         val fallback = store.t("imageAltFallback")
         val allowForward = store.bots.size > 1
+        val orderedMessages = orderMessagesForDisplay(messages)
         val gallery = buildChatImageGallery(orderedMessages, allowForward = allowForward, fallbackName = fallback)
         val forwardCb: ((String) -> Unit)? = if (allowForward) {
             { msgId -> orderedMessages.firstOrNull { it.id == msgId }?.let { forwardMessage = it } }
@@ -335,6 +335,7 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
     fun openChatMarkdownImage(rawUrl: String, alt: String) {
         val fallback = store.t("imageAltFallback")
         val allowForward = store.bots.size > 1
+        val orderedMessages = orderMessagesForDisplay(messages)
         val gallery = buildChatImageGallery(orderedMessages, allowForward = allowForward, fallbackName = fallback)
         val forwardCb: ((String) -> Unit)? = if (allowForward) {
             { msgId -> orderedMessages.firstOrNull { it.id == msgId }?.let { forwardMessage = it } }
@@ -416,7 +417,8 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
     }
     val markdownFileLinkHandler: (String) -> Unit = remember(botId, bot?.workspace, onOpenStageRef, context) { { rawHref -> when (val resolved = WorkspaceLinkResolver.resolve(rawHref, botId, bot?.workspace)) { is ResolvedWorkspaceLink.File -> onOpenStageRef(botId, StageRef(id = "file:${resolved.relPath}", kind = "file", title = resolved.relPath.substringAfterLast('/').ifEmpty { resolved.relPath }, subtitle = resolved.relPath, path = resolved.relPath)); is ResolvedWorkspaceLink.Files -> onOpenStageRef(botId, StageRef(id = "files", kind = "files", title = resolved.relPath.substringAfterLast('/').ifEmpty { store.t("stageFilesTab") }, subtitle = resolved.relPath.ifEmpty { null }, path = resolved.relPath.ifEmpty { null })); is ResolvedWorkspaceLink.UnmappedFile -> { copyToClipboard(context, resolved.path); android.widget.Toast.makeText(context, store.t("filePathCopied"), android.widget.Toast.LENGTH_SHORT).show() }; null -> Unit } } }
     val markdownLoopbackLinkHandler: (String, MarkdownMessageContext) -> Unit = remember(store, botId, onOpenStageRef, scope) { { rawHref, msgCtx -> scope.launch { val tab = store.resolveLoopbackBrowserTab(rawHref = rawHref, botId = botId, messageRole = msgCtx.role, messageOriginHost = msgCtx.originHost); if (tab != null) { onOpenStageRef(botId, StageRef(id = tab.id, kind = "browser", title = tab.title, subtitle = tab.subtitle, path = tab.path, url = tab.url, target = tab.target)) } } } }
-    val markdownImageHandler: (String, String) -> Unit = remember(orderedMessages, store.bots.size, store.langRevision) { { rawUrl, alt -> openChatMarkdownImage(rawUrl, alt) } }
+    val currentOpenChatMarkdownImage by rememberUpdatedState(::openChatMarkdownImage)
+    val markdownImageHandler: (String, String) -> Unit = remember(botId) { { rawUrl, alt -> currentOpenChatMarkdownImage(rawUrl, alt) } }
     CompositionLocalProvider(LocalMarkdownFileLinkHandler provides markdownFileLinkHandler, LocalMarkdownLoopbackLinkHandler provides markdownLoopbackLinkHandler, LocalMarkdownImagePreviewHandler provides markdownImageHandler, LocalMarkdownMediaStore provides store) {
     collabPeerId?.let { peerId -> val collabSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(onDismissRequest = { collabPeerId = null }, sheetState = collabSheetState, containerColor = if (p.dark) p.card else p.page) {

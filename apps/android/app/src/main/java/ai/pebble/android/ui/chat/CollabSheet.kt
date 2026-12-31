@@ -84,7 +84,8 @@ private fun isLongCollabBody(text: String): Boolean {
             )
         }
     }
-    val collabMdImageHandler: (String, String) -> Unit = remember(items, store.langRevision) { { rawUrl, alt -> openCollabMarkdownImage(rawUrl, alt) } }
+    val currentOpenCollabMarkdownImage by rememberUpdatedState(::openCollabMarkdownImage)
+    val collabMdImageHandler: (String, String) -> Unit = remember(botId, peerId) { { rawUrl, alt -> currentOpenCollabMarkdownImage(rawUrl, alt) } }
     CompositionLocalProvider(LocalMarkdownImagePreviewHandler provides collabMdImageHandler, LocalMarkdownMediaStore provides store) {
     Column(modifier = Modifier .fillMaxWidth() .background(surface)) { Unit;
         Row(modifier = Modifier .fillMaxWidth() .padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
