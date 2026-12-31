@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -204,7 +205,9 @@ internal fun MessageForwardSheet(
 ) {
     val p = LocalPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val candidates = remember(store.bots, sourceBotId) { store.bots.filter { it.id != sourceBotId } }
+    val candidates by remember(store, sourceBotId) {
+        derivedStateOf { store.orderedBots().filter { it.id != sourceBotId } }
+    }
 
     var query by remember(message.id, sourceBotId) { mutableStateOf("") }
 

@@ -1,6 +1,14 @@
 import '../../styles/features/chat-fwd-modal.css';
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { BotStatus, ChatMessage, ResolvedLang } from '../../types';
+import {
+  getSharedBotLastTimestamps,
+  getSharedBotListLayout,
+  resolveOrderedBots,
+  subscribeBotLastTimestamps,
+  subscribeBotListLayout,
+  type BotListLayoutState,
+} from '../../lib/botListLayout';
 import { buildForwardPreviewSnippet } from '../../lib/forwardMessage';
 import { translate } from '../../lib/i18n';
 import { BotAvatar } from '../BotAvatar';
@@ -10,6 +18,8 @@ export interface ForwardMessageModalProps {
   sourceBotId: string;
   message: ChatMessage;
   bots: BotStatus[];
+  layout?: BotListLayoutState;
+  lastTimestamps?: Record<string, string>;
   lang: ResolvedLang;
   onClose: () => void;
   onSelectTarget: (targetBot: BotStatus) => void;
@@ -20,6 +30,8 @@ export const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
   sourceBotId,
   message,
   bots,
+  layout,
+  lastTimestamps,
   lang,
   onClose,
   onSelectTarget,
@@ -31,15 +43,41 @@ export const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement | null>(null);
 
+  const sharedLayout = useSyncExternalStore(
+    subscribeBotListLayout,
+    getSharedBotListLayout,
+    getSharedBotListLayout,
+  );
+  const sharedLastTimestamps = useSyncExternalStore(
+    subscribeBotLastTimestamps,
+    getSharedBotLastTimestamps,
+    getSharedBotLastTimestamps,
+  );
+  const effectiveLayout = layout ?? sharedLayout;
+  const effectiveLastTimestamps = lastTimestamps ?? sharedLastTimestamps;
+
+  const orderedBots = useMemo(() => {
+    let ts = effectiveLastTimestamps;
+    let mergedTs: Record<string, string> | null = null;
+    for (let i = 0; i < bots.length; i += 1) {
+      const b = bots[i];
+      if (!ts[b.id] && b.lastMessage?.createdAt) {
+        if (!mergedTs) mergedTs = { ...ts };
+        mergedTs[b.id] = b.lastMessage.createdAt;
+      }
+    }
+    return resolveOrderedBots(effectiveLayout, bots, mergedTs ?? ts, '');
+  }, [effectiveLayout, bots, effectiveLastTimestamps]);
+
   const indexedCandidates = useMemo(
     () =>
-      bots
+      orderedBots
         .filter((b) => b.id !== sourceBotId)
         .map((bot) => ({
           bot,
           hay: `${bot.name || ''} ${bot.id} ${bot.tag || ''} ${bot.description || ''}`.toLowerCase(),
         })),
-    [bots, sourceBotId],
+    [orderedBots, sourceBotId],
   );
 
   const candidates = useMemo(

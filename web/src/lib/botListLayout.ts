@@ -7,7 +7,84 @@ export function loadBotListLayout(): BotListLayoutState {
     return createEmptyBotListLayout();
   }
 }
-export function saveBotListLayout(state: BotListLayoutState): void { try { localStorage.setItem(SORT_KEY, state.sortMode); localStorage.setItem(PINNED_KEY, JSON.stringify(state.pinnedIds)); localStorage.setItem(GROUPS_KEY, JSON.stringify(state.groups)); localStorage.setItem(ENTRIES_KEY, JSON.stringify(state.entries)); } catch {} }
+let sharedBotListLayout: BotListLayoutState | null = null;
+const layoutListeners = new Set<() => void>();
+let layoutStorageBound = false;
+
+function notifyLayoutListeners(): void {
+  layoutListeners.forEach((fn) => fn());
+}
+
+function ensureLayoutStorageListener(): void {
+  if (layoutStorageBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  layoutStorageBound = true;
+  window.addEventListener('storage', (e) => {
+    if (e.key && e.key !== SORT_KEY && e.key !== PINNED_KEY && e.key !== GROUPS_KEY && e.key !== ENTRIES_KEY) return;
+    sharedBotListLayout = loadBotListLayout();
+    notifyLayoutListeners();
+  });
+}
+
+export function getSharedBotListLayout(): BotListLayoutState {
+  if (sharedBotListLayout === null) {
+    sharedBotListLayout = loadBotListLayout();
+  }
+  return sharedBotListLayout;
+}
+
+export function setSharedBotListLayout(state: BotListLayoutState, persist = true): void {
+  if (persist) {
+    try { localStorage.setItem(SORT_KEY, state.sortMode); localStorage.setItem(PINNED_KEY, JSON.stringify(state.pinnedIds)); localStorage.setItem(GROUPS_KEY, JSON.stringify(state.groups)); localStorage.setItem(ENTRIES_KEY, JSON.stringify(state.entries)); } catch {}
+  }
+  if (sharedBotListLayout === state) return;
+  sharedBotListLayout = state;
+  notifyLayoutListeners();
+}
+
+export function subscribeBotListLayout(listener: () => void): () => void {
+  ensureLayoutStorageListener();
+  layoutListeners.add(listener);
+  return () => {
+    layoutListeners.delete(listener);
+  };
+}
+
+let sharedBotLastTimestamps: Record<string, string> = {};
+const lastTimestampsListeners = new Set<() => void>();
+
+export function getSharedBotLastTimestamps(): Record<string, string> {
+  return sharedBotLastTimestamps;
+}
+
+export function syncSharedBotLastTimestamps(lastMessages: Record<string, { createdAt?: string } | undefined>): void {
+  const prev = sharedBotLastTimestamps;
+  const prevKeys = Object.keys(prev);
+  let nextCount = 0;
+  let same = true;
+  for (const [id, msg] of Object.entries(lastMessages)) {
+    const ts = msg?.createdAt || '';
+    if (!ts) continue;
+    nextCount += 1;
+    if (prev[id] !== ts) same = false;
+  }
+  if (same && nextCount === prevKeys.length) return;
+  const next: Record<string, string> = {};
+  for (const [id, msg] of Object.entries(lastMessages)) {
+    const ts = msg?.createdAt || '';
+    if (ts) next[id] = ts;
+  }
+  sharedBotLastTimestamps = next;
+  lastTimestampsListeners.forEach((fn) => fn());
+}
+
+export function subscribeBotLastTimestamps(listener: () => void): () => void {
+  lastTimestampsListeners.add(listener);
+  return () => {
+    lastTimestampsListeners.delete(listener);
+  };
+}
+
+export function saveBotListLayout(state: BotListLayoutState): void { setSharedBotListLayout(state, true); }
 interface BotLayoutIndex {
   pinnedLen: number;
   groupsLen: number;
@@ -317,4 +394,38 @@ export function resolveBotList<T extends BotLike>(
     manualItems.push({ kind: 'group', group: g, members: collectGroupMembers(g.botIds) });
   }
   for (const b of bots) { if (!pinnedSet.has(b.id) && !emittedBots.has(b.id)) { emittedBots.add(b.id); manualItems.push({ kind: 'bot', bot: b }); } } return { pinned, recentUnpinned: [], manualItems, searchResults: [], isSearching: false, showPinnedDivider: pinned.length > 0 && manualItems.length > 0, isEmpty: pinned.length === 0 && manualItems.length === 0 };
+}
+
+export function flattenResolvedBotList<T extends BotLike>(resolved: ResolvedBotList<T>): T[] {
+  if (resolved.isSearching) return resolved.searchResults;
+  const out: T[] = [];
+  for (let i = 0; i < resolved.pinned.length; i += 1) {
+    out.push(resolved.pinned[i]);
+  }
+  if (resolved.recentUnpinned.length > 0) {
+    for (let i = 0; i < resolved.recentUnpinned.length; i += 1) {
+      out.push(resolved.recentUnpinned[i]);
+    }
+    return out;
+  }
+  for (let i = 0; i < resolved.manualItems.length; i += 1) {
+    const item = resolved.manualItems[i];
+    if (item.kind === 'bot') {
+      out.push(item.bot);
+    } else {
+      for (let j = 0; j < item.members.length; j += 1) {
+        out.push(item.members[j]);
+      }
+    }
+  }
+  return out;
+}
+
+export function resolveOrderedBots<T extends BotLike>(
+  state: BotListLayoutState,
+  bots: T[],
+  lastTimestamps: Record<string, string>,
+  query = '',
+): T[] {
+  return flattenResolvedBotList(resolveBotList(state, bots, lastTimestamps, query));
 }

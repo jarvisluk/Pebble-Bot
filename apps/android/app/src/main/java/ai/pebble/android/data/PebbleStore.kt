@@ -600,6 +600,23 @@ class PebbleStore(context: Context) {
     fun updateLangPref(value: String, persist: Boolean = !isEphemeralSession) { langPref = value; if (persist) { prefs.edit().putString("pebble.lang", value).apply() }; L.lang = resolvedLang; langRevision += 1; NotificationHelper.ensureChannels(appContext) }
     fun markUnboxPermsDone() { unboxPermsDone = true; if (!isEphemeralSession) { prefs.edit().putBoolean("pebble.unboxPermsDone", true).apply() } }
     fun updateSortMode(mode: BotSortMode) { sortMode = mode; prefs.edit().putString("pebble.sortMode", mode.raw).apply() }
+    fun resolveBotList(query: String = ""): ResolvedBotList {
+        val mode = sortMode
+        val currentBots = bots
+        val timestamps = if (mode == BotSortMode.RECENT) {
+            buildMap<String, String>(currentBots.size) {
+                for (b in currentBots) {
+                    val ts = last[b.id]?.createdAt ?: b.lastMessage?.createdAt
+                    if (!ts.isNullOrEmpty()) put(b.id, ts)
+                }
+            }
+        } else {
+            emptyMap()
+        }
+        return botListLayout.resolve(bots = currentBots, lastTimestamps = timestamps, sortMode = mode, query = query)
+    }
+    fun orderedBotItems(query: String = ""): List<ResolvedBotItem> = resolveBotList(query).flattenedItems()
+    fun orderedBots(query: String = ""): List<BotStatus> = resolveBotList(query).flattenedBots()
     fun togglePin(id: String) { updateBotListLayout(botListLayout.togglePin(id)) }
     fun moveManualOrder(newOrder: List<String>) { updateBotListLayout(botListLayout.copy(entries = newOrder.map { BotManualEntry.bot(it) })) }
     fun reorderPinned(draggedId: String, targetId: String) { val next = botListLayout.reorderPinned(draggedId, targetId, bots.map { it.id }); if (next != botListLayout) updateBotListLayout(next) }

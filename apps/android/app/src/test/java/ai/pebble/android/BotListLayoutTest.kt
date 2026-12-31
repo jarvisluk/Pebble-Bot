@@ -7,4 +7,24 @@ class BotListLayoutTest {
         assertEquals(listOf("c", "d", "b"), updatedGroup.members.map { it.id }); layout = layout.renameGroup(gid!!, "Core").toggleGroupCollapsed(gid); assertTrue(layout.groups.first().collapsed); val search = layout.resolve(bots, emptyMap(), BotSortMode.MANUAL, "d"); assertTrue(search.isSearching); assertEquals(listOf("d"), search.searchResults.map { it.id }); layout = layout.dissolveGroup(gid); assertTrue(layout.groups.isEmpty()); val afterDissolve = layout.resolve(bots, emptyMap(), BotSortMode.MANUAL, ""); assertEquals(listOf("c", "d", "b"), afterDissolve.manualItems.map { (it as ResolvedManualItem.BotEntry).item.id })
     }
     @Test fun groupReorderRelativeToEntries() { val bots = listOf(bot("a"), bot("b"), bot("c")); val ids = bots.map { it.id }; val (s1, g1) = BotListLayoutState().createGroup("G1", "a", ids); val (s2, g2) = s1.createGroup("G2", "b", ids); val reordered = s2.reorderManualGroup(g2!!, BotManualEntry.group(g1!!), ids); val resolved = reordered.resolve(bots, emptyMap(), BotSortMode.MANUAL, ""); assertEquals(listOf("group:$g2", "group:$g1", "bot:c"), resolved.manualItems.map { it.key }) }
+    @Test fun orderedBotsMatchesMainListOrderForForwardTargets() {
+        val bots = listOf(bot("a", "Alpha"), bot("b", "Beta"), bot("c", "Gamma"), bot("d", "Delta"))
+        val ts = mapOf(
+            "a" to "2026-01-01T00:00:01Z",
+            "b" to "2026-01-01T00:00:04Z",
+            "c" to "2026-01-01T00:00:02Z",
+            "d" to "2026-01-01T00:00:03Z",
+        )
+        val layout = BotListLayoutState(pinnedIds = listOf("c", "a"))
+        assertEquals(listOf("c", "a", "b", "d"), layout.orderedBots(bots, ts, BotSortMode.RECENT).map { it.id })
+        assertEquals(
+            listOf("c", "b", "d"),
+            layout.orderedBots(bots, ts, BotSortMode.RECENT).filter { it.id != "a" }.map { it.id },
+        )
+        val updatedTs = ts + ("d" to "2026-01-01T00:00:10Z")
+        assertEquals(listOf("c", "a", "d", "b"), layout.orderedBots(bots, updatedTs, BotSortMode.RECENT).map { it.id })
+        val (grouped, gid) = BotListLayoutState(pinnedIds = listOf("d")).createGroup("Core", "b", bots.map { it.id })
+        val withTwo = grouped.moveBotToGroup("c", gid, bots.map { it.id })
+        assertEquals(listOf("d", "a", "b", "c"), withTwo.orderedBots(bots, ts, BotSortMode.MANUAL).map { it.id })
+    }
 }
