@@ -796,8 +796,8 @@ func (s *HTTPServer) handleMediaPreview(w http.ResponseWriter, r *http.Request) 
 }
 func (s *HTTPServer) handleListPinnedArtifacts(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
-	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && s.hub.IsPrivateFor(botID, p.BotID) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot workspace files are private"})
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot list pinned artifacts for another bot"})
 		return
 	}
 	items, err := s.hub.ListPinnedArtifacts(botID)
