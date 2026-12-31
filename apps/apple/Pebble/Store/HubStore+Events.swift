@@ -172,7 +172,7 @@ extension HubStore {
     func removeBotState(_ id: String) {
         resetTelegramP0BotState(id)
         liveTurnHandoffTasks.removeValue(forKey: id)?.cancel()
-        pendingTurnChunks.removeValue(forKey: id); bots.removeAll { $0.id == id }; msgs[id] = nil; liveMessageIds[id] = nil; messageSyncSeq[id] = nil; loadingMessageBots.remove(id); last[id] = nil; unread[id] = nil; setBotTool(id, nil); if let old = removeLiveTurn(id) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: id, turnId: old.turnId)) }; cancelPersistTask(for: id); cancelMessageRetry(for: id); hydratedMessageBots.remove(id); syncedMessageBots.remove(id); messageGapBots.remove(id); messageEtags.removeValue(forKey: id); derivedCache.removeBot(id)
+        pendingTurnChunks.removeValue(forKey: id); bots.removeAll { $0.id == id }; msgs[id] = nil; liveMessageIds[id] = nil; messageSyncSeq[id] = nil; loadingMessageBots.remove(id); last[id] = nil; unread[id] = nil; setBotTool(id, nil); if let old = removeLiveTurn(id) { finalizeRemovedLiveTurn(botId: id, finished: old) }; cancelPersistTask(for: id); cancelMessageRetry(for: id); hydratedMessageBots.remove(id); syncedMessageBots.remove(id); messageGapBots.remove(id); messageEtags.removeValue(forKey: id); derivedCache.removeBot(id)
         if canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty {
             let cache = chatCache; Task { await cache.deleteBot(scope: scope, botId: id) }; scheduleBotSnapshotPersist()
             messageOutbox.deleteTarget(scope: scope, targetKind: "bot", targetId: id)
@@ -204,16 +204,43 @@ extension HubStore {
         }
     }
     func liveTurnExpandKey(botId: String, turnId: String) -> String { turnId.isEmpty ? "bot:\(botId)" : turnId }
+    func liveProseExpandKey(botId: String, turnId: String, seq: Int) -> String {
+        LiveProseFoldState.expandKey(botId: botId, turnId: turnId, seq: seq)
+    }
+    func finalizeRemovedLiveTurn(
+        botId: String,
+        finished: LiveTurn,
+        settledAssistantId: String? = nil,
+        carryAgentReplyId: String? = nil
+    ) {
+        let key = liveTurnExpandKey(botId: botId, turnId: finished.turnId)
+        let wasTurnExpanded = expandedLiveTurnIds.remove(key) != nil
+        if wasTurnExpanded, let agentReplyId = carryAgentReplyId, !agentReplyId.isEmpty {
+            expandedAgentReplyIds.insert(agentReplyId)
+        }
+        LiveProseFoldState.finishLiveTurn(
+            botId: botId,
+            liveTurn: finished,
+            settledAssistantId: settledAssistantId,
+            expandedBubbleIds: &expandedBubbleIds
+        )
+    }
     func syncLiveTurns(from list: [BotStatus]) {
         flushAllPendingTurnChunks(); let validIds = Set(list.map(\.id))
         for key in Array(liveTurns.keys) where !validIds.contains(key) {
-            if let old = removeLiveTurn(key) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: key, turnId: old.turnId)) }
+            if let old = removeLiveTurn(key) { finalizeRemovedLiveTurn(botId: key, finished: old) }
         }
         for st in list {
             if !st.isBusy || st.isCompacting {
                 setBotTool(st.id, nil)
-                if let old = removeLiveTurn(st.id) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: old.turnId)) }
-            } else if let lt = st.liveTurn { mergeLiveTurn(st.id, incoming: lt) } else if let old = removeLiveTurn(st.id) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: old.turnId)) }
+                if let old = removeLiveTurn(st.id) {
+                    let assistantId = st.isCompacting ? nil : durableAssistantIdForLiveTurn(messages: msgs[st.id] ?? [], liveTurn: old)
+                    finalizeRemovedLiveTurn(botId: st.id, finished: old, settledAssistantId: assistantId)
+                }
+            } else if let lt = st.liveTurn { mergeLiveTurn(st.id, incoming: lt) } else if let old = removeLiveTurn(st.id) {
+                let assistantId = durableAssistantIdForLiveTurn(messages: msgs[st.id] ?? [], liveTurn: old)
+                finalizeRemovedLiveTurn(botId: st.id, finished: old, settledAssistantId: assistantId)
+            }
         }
     }
     func mergeLiveTurn(_ botId: String, incoming: LiveTurn) {
@@ -222,7 +249,14 @@ extension HubStore {
         if let cur = liveTurns[botId] {
             let sameTurn = (cur.turnId == incoming.turnId) || incoming.turnId.isEmpty || cur.turnId.isEmpty
             if sameTurn {
-                var merged = cur; if !incoming.turnId.isEmpty { merged.turnId = incoming.turnId }; if let sid = incoming.sessionId, !sid.isEmpty { merged.sessionId = sid }; if let tn = incoming.turn { merged.turn = tn }; if let sa = incoming.startedAt, sa > 0 { merged.startedAt = sa }; if let aid = incoming.afterMessageId, !aid.isEmpty { merged.afterMessageId = aid }
+                var merged = cur
+                if !incoming.turnId.isEmpty {
+                    if cur.turnId.isEmpty {
+                        LiveProseFoldState.migrateTurnKeys(botId: botId, fromTurnId: cur.turnId, toTurnId: incoming.turnId, expandedBubbleIds: &expandedBubbleIds)
+                    }
+                    merged.turnId = incoming.turnId
+                }
+                if let sid = incoming.sessionId, !sid.isEmpty { merged.sessionId = sid }; if let tn = incoming.turn { merged.turn = tn }; if let sa = incoming.startedAt, sa > 0 { merged.startedAt = sa }; if let aid = incoming.afterMessageId, !aid.isEmpty { merged.afterMessageId = aid }
                 let steps = mergeLiveTurnSteps(existing: cur.steps ?? [], incoming: incoming.sortedSteps)
                 merged.steps = steps.isEmpty ? nil : steps; let curToolTotal = cur.toolCount ?? countToolCalls(cur.tools); let inToolTotal = incoming.toolCount ?? countToolCalls(incoming.tools); let bestCount = max(curToolTotal, inToolTotal, steps.count); merged.toolCount = bestCount > 0 ? bestCount : nil; if countToolCalls(incoming.tools) >= countToolCalls(cur.tools), let inTools = incoming.tools, !inTools.isEmpty { merged.tools = inTools } else if merged.tools == nil, let inTools = incoming.tools, !inTools.isEmpty { merged.tools = inTools }; if let latestStepTool = steps.last?.tool, !latestStepTool.isEmpty { merged.lastTool = latestStepTool } else if let lt = incoming.lastTool, !lt.isEmpty { merged.lastTool = lt }; let curText = cur.text ?? ""; let inText = incoming.text ?? ""
                 let isTailShifted = inText.utf8.count >= maxLiveChars && inText != curText
@@ -230,7 +264,9 @@ extension HubStore {
                 return
             } else {
                 if isStaleLiveTurnEvent(current: cur, incomingTurnId: incoming.turnId, incomingSessionId: incoming.sessionId, incomingTurn: incoming.turn) { return }
-                expandedLiveTurnIds.remove(liveTurnExpandKey(botId: botId, turnId: cur.turnId)); if (incoming.lastTool ?? "").isEmpty { setBotTool(botId, nil) }
+                let assistantId = durableAssistantIdForLiveTurn(messages: msgs[botId] ?? [], liveTurn: cur)
+                finalizeRemovedLiveTurn(botId: botId, finished: cur, settledAssistantId: assistantId)
+                if (incoming.lastTool ?? "").isEmpty { setBotTool(botId, nil) }
             }
         }
         var fresh = incoming; if (fresh.startedAt ?? 0) <= 0 { fresh.startedAt = Int64(Date().timeIntervalSince1970 * 1000) }
@@ -584,7 +620,10 @@ extension HubStore {
         if let curPreview = liveTurns[bid],
            (curPreview.turnId == turnId || turnId.isEmpty || curPreview.turnId.isEmpty),
            var cur = liveTurns.removeValue(forKey: bid) {
-            if !turnId.isEmpty && cur.turnId.isEmpty { cur.turnId = turnId }; if (cur.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { cur.startedAt = startedAt }; if let afterMessageId, !afterMessageId.isEmpty { cur.afterMessageId = afterMessageId }; if (cur.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { cur.sessionId = sessionId }; if (cur.turn ?? 0) <= 0, let turnNum, turnNum > 0 { cur.turn = turnNum }
+            if !turnId.isEmpty && cur.turnId.isEmpty {
+                LiveProseFoldState.migrateTurnKeys(botId: bid, fromTurnId: cur.turnId, toTurnId: turnId, expandedBubbleIds: &expandedBubbleIds)
+                cur.turnId = turnId
+            }; if (cur.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { cur.startedAt = startedAt }; if let afterMessageId, !afterMessageId.isEmpty { cur.afterMessageId = afterMessageId }; if (cur.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { cur.sessionId = sessionId }; if (cur.turn ?? 0) <= 0, let turnNum, turnNum > 0 { cur.turn = turnNum }
             if !chunk.isEmpty {
                 var textBuf = cur.text ?? ""
                 cur.text = nil
@@ -607,7 +646,10 @@ extension HubStore {
             setLiveTurn(bid, cur)
         } else {
             if let old = liveTurns[bid], isStaleLiveTurnEvent(current: old, incomingTurnId: turnId, incomingSessionId: sessionId, incomingTurn: turnNum) { return }
-            if let old = liveTurns[bid] { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: old.turnId)) }; let trimmedChunk = chunk.utf8.count <= maxLiveChars ? chunk : (chunk.count > maxLiveChars ? String(chunk.suffix(maxLiveChars)) : chunk)
+            if let old = liveTurns[bid] {
+                let assistantId = durableAssistantIdForLiveTurn(messages: msgs[bid] ?? [], liveTurn: old)
+                finalizeRemovedLiveTurn(botId: bid, finished: old, settledAssistantId: assistantId)
+            }; let trimmedChunk = chunk.utf8.count <= maxLiveChars ? chunk : (chunk.count > maxLiveChars ? String(chunk.suffix(maxLiveChars)) : chunk)
             let effectiveInterim = (interimText ?? "").isEmpty
                 ? fastTrimWhitespace(trimmedChunk)
                 : (interimText ?? "")
@@ -668,7 +710,7 @@ extension HubStore {
             _ = await (s, c)
         }
     }
-    private func handleEvent(_ ev: DecodedSSEEvent, url: String, tok: String) {
+    func handleEvent(_ ev: DecodedSSEEvent, url: String = "", tok: String = "") {
         switch ev {
         case let .message(bid, m):
             flushPendingTurnChunks(for: bid)
@@ -693,7 +735,8 @@ extension HubStore {
                 if matchesLive {
                     liveTurnHandoffTasks.removeValue(forKey: bid)?.cancel()
                     if let finished = removeLiveTurn(bid) {
-                        let key = liveTurnExpandKey(botId: bid, turnId: finished.turnId); if expandedLiveTurnIds.remove(key) != nil { expandedAgentReplyIds.insert(m.id) }
+                        let assistantId = durableAssistantIdForLiveTurn(messages: msgs[bid] ?? [], liveTurn: finished)
+                        finalizeRemovedLiveTurn(botId: bid, finished: finished, settledAssistantId: assistantId, carryAgentReplyId: m.id)
                     }
                     setBotTool(bid, nil)
                 }
@@ -710,7 +753,9 @@ extension HubStore {
                     let inHandoffGrace = liveTurnHandoffTasks[bid] != nil
                     if (isTurnFinal && sameTurn) || (inHandoffGrace && turnCompatible) {
                         liveTurnHandoffTasks.removeValue(forKey: bid)?.cancel()
-                        if let finished = removeLiveTurn(bid) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: finished.turnId)) }
+                        if let finished = removeLiveTurn(bid) {
+                            finalizeRemovedLiveTurn(botId: bid, finished: finished, settledAssistantId: m.id)
+                        }
                         setBotTool(bid, nil)
                     }
                 }
@@ -762,7 +807,7 @@ extension HubStore {
                 setBotTool(st.id, nil)
                 if st.isCompacting {
                     liveTurnHandoffTasks.removeValue(forKey: st.id)?.cancel()
-                    if let finished = removeLiveTurn(st.id) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: finished.turnId)) }
+                    if let finished = removeLiveTurn(st.id) { finalizeRemovedLiveTurn(botId: st.id, finished: finished) }
                 } else if let cur = liveTurns[st.id], liveTurnHasOutput(cur) {
                     // Cross-node end-of-turn atomic handoff: if bot_status(busy=false) races ahead of
                     // durable assistant/agent_reply, hold liveTurn and probe via loadMessages(force: true)
@@ -770,7 +815,10 @@ extension HubStore {
                     let hasDurableReply = hasDurableReplyForLiveTurn(messages: msgs[st.id] ?? [], liveTurn: cur)
                     if hasDurableReply {
                         liveTurnHandoffTasks.removeValue(forKey: st.id)?.cancel()
-                        if let finished = removeLiveTurn(st.id) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: finished.turnId)) }
+                        if let finished = removeLiveTurn(st.id) {
+                            let assistantId = durableAssistantIdForLiveTurn(messages: msgs[st.id] ?? [], liveTurn: finished)
+                            finalizeRemovedLiveTurn(botId: st.id, finished: finished, settledAssistantId: assistantId)
+                        }
                     } else if liveTurnHandoffTasks[st.id] == nil {
                         let holdTurnId = cur.turnId
                         let bid = st.id
@@ -796,7 +844,8 @@ extension HubStore {
                                 clearLiveTurn: { [weak self] in
                                     guard let self, let stillCur = self.liveTurns[bid], stillCur.turnId == holdTurnId else { return }
                                     if let finished = self.removeLiveTurn(bid) {
-                                        self.expandedLiveTurnIds.remove(self.liveTurnExpandKey(botId: bid, turnId: finished.turnId))
+                                        let assistantId = durableAssistantIdForLiveTurn(messages: self.msgs[bid] ?? [], liveTurn: finished)
+                                        self.finalizeRemovedLiveTurn(botId: bid, finished: finished, settledAssistantId: assistantId)
                                     }
                                 }
                             )
@@ -804,7 +853,8 @@ extension HubStore {
                     }
                 } else if let finished = removeLiveTurn(st.id) {
                     liveTurnHandoffTasks.removeValue(forKey: st.id)?.cancel()
-                    expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: finished.turnId))
+                    let assistantId = durableAssistantIdForLiveTurn(messages: msgs[st.id] ?? [], liveTurn: finished)
+                    finalizeRemovedLiveTurn(botId: st.id, finished: finished, settledAssistantId: assistantId)
                 }
             } else if let lt = st.liveTurn {
                 liveTurnHandoffTasks.removeValue(forKey: st.id)?.cancel()
@@ -812,7 +862,8 @@ extension HubStore {
             } else if let cur = liveTurns[st.id], !cur.turnId.isEmpty {
                 liveTurnHandoffTasks.removeValue(forKey: st.id)?.cancel()
                 removeLiveTurn(st.id)
-                expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: cur.turnId))
+                let assistantId = durableAssistantIdForLiveTurn(messages: msgs[st.id] ?? [], liveTurn: cur)
+                finalizeRemovedLiveTurn(botId: st.id, finished: cur, settledAssistantId: assistantId)
             }
             let latestPreview: String? = {
                 guard !st.isBusy, let m = last[st.id], m.role != "user" else { return nil }; let p = plainPreview(m.body)
@@ -1072,14 +1123,19 @@ extension HubStore {
                 }
                 if nextTurnId.isEmpty || cur.turnId == nextTurnId || cur.turnId.isEmpty {
                     var updated = cur
-                    if !nextTurnId.isEmpty { updated.turnId = nextTurnId }
+                    if !nextTurnId.isEmpty {
+                        if cur.turnId.isEmpty {
+                            LiveProseFoldState.migrateTurnKeys(botId: bid, fromTurnId: cur.turnId, toTurnId: nextTurnId, expandedBubbleIds: &expandedBubbleIds)
+                        }
+                        updated.turnId = nextTurnId
+                    }
                     if let sid = payload.sessionId, !sid.isEmpty { updated.sessionId = sid }
                     if let tn = payload.turn, tn > 0 { updated.turn = tn }
                     if let sa = payload.startedAt, sa > 0, (updated.startedAt ?? 0) <= 0 { updated.startedAt = sa }
                     if let aid = nextAfterId { updated.afterMessageId = aid }
                     setLiveTurn(bid, updated)
                 } else {
-                    expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: cur.turnId))
+                    finalizeRemovedLiveTurn(botId: bid, finished: cur)
                     setBotTool(bid, nil)
                     let fresh = LiveTurn(
                         turnId: nextTurnId,

@@ -329,9 +329,11 @@ enum ChatBubbleFold {
 
     static func shouldCollapseText(_ text: String) -> Bool {
         guard !text.isEmpty else { return false }
-        if text.count > charThreshold { return true }
+        var chars = 0
         var newlines = 0
         for ch in text {
+            chars += 1
+            if chars > charThreshold { return true }
             if ch == "\n" {
                 newlines += 1
                 if newlines >= newlineThreshold { return true }
@@ -341,7 +343,7 @@ enum ChatBubbleFold {
     }
 
     static func shouldCollapse(role: String, text: String, isLive: Bool = false) -> Bool {
-        guard !isLive, role == "assistant" || role == "user" else { return false }
+        guard role == "assistant" || role == "user" else { return false }
         return shouldCollapseText(text)
     }
 

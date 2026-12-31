@@ -3212,6 +3212,109 @@ func hasDurableReplyForLiveTurn(messages: [ChatMessage], liveTurn: LiveTurn?) ->
     return false
 }
 
+func durableAssistantIdForLiveTurn(messages: [ChatMessage], liveTurn: LiveTurn?) -> String? {
+    guard !messages.isEmpty, let lt = liveTurn else { return nil }
+    let afterId = fastTrimWhitespace(lt.afterMessageId ?? "")
+    let ltTurn = lt.turn ?? 0
+    let ltSid = fastTrimWhitespace(lt.sessionId ?? "")
+    for idx in stride(from: messages.count - 1, through: 0, by: -1) {
+        let m = messages[idx]
+        if !afterId.isEmpty && m.id == afterId { return nil }
+        if m.role == "context_rotation" { return nil }
+        let mSid = fastTrimWhitespace(m.sessionId ?? "")
+        let sameOrUnscopedSession = ltSid.isEmpty || mSid.isEmpty || mSid == ltSid
+        let mTurn = m.turn ?? 0
+        if ltTurn > 0 && mTurn > 0 && mTurn < ltTurn && sameOrUnscopedSession {
+            return nil
+        }
+        if m.role == "assistant" &&
+            !m.id.isEmpty &&
+            (ltTurn <= 0 || mTurn <= 0 || mTurn == ltTurn) &&
+            sameOrUnscopedSession {
+            return m.id
+        }
+    }
+    return nil
+}
+
+enum LiveProseFoldState {
+    static let keyPrefix = "live-prose:"
+
+    static func turnScope(botId: String, turnId: String) -> String {
+        let trimmed = fastTrimWhitespace(turnId)
+        return trimmed.isEmpty ? "bot:\(botId)" : trimmed
+    }
+
+    static func expandKey(botId: String, turnId: String, seq: Int) -> String {
+        "\(keyPrefix)\(turnScope(botId: botId, turnId: turnId)):\(max(0, seq))"
+    }
+
+    static func turnPrefix(botId: String, turnId: String) -> String {
+        "\(keyPrefix)\(turnScope(botId: botId, turnId: turnId)):"
+    }
+
+    static func trailingProseSeq(for live: LiveTurn) -> Int? {
+        let items = buildLiveTimeline(for: live)
+        for item in items.reversed() {
+            if case let .prose(_, seq, _, _, _) = item {
+                return seq
+            }
+        }
+        return nil
+    }
+
+    static func migrateTurnKeys(
+        botId: String,
+        fromTurnId: String,
+        toTurnId: String,
+        expandedBubbleIds: inout Set<String>
+    ) {
+        let oldPrefix = turnPrefix(botId: botId, turnId: fromTurnId)
+        let newPrefix = turnPrefix(botId: botId, turnId: toTurnId)
+        guard oldPrefix != newPrefix, !expandedBubbleIds.isEmpty else { return }
+        var migrated: [String] = []
+        for key in expandedBubbleIds where key.hasPrefix(oldPrefix) {
+            migrated.append(key)
+        }
+        guard !migrated.isEmpty else { return }
+        for oldKey in migrated {
+            expandedBubbleIds.remove(oldKey)
+            let suffix = oldKey.dropFirst(oldPrefix.count)
+            expandedBubbleIds.insert(newPrefix + suffix)
+        }
+    }
+
+    @discardableResult
+    static func finishLiveTurn(
+        botId: String,
+        liveTurn: LiveTurn,
+        settledAssistantId: String?,
+        expandedBubbleIds: inout Set<String>
+    ) -> Bool {
+        let prefix = turnPrefix(botId: botId, turnId: liveTurn.turnId)
+        let trailingKey = trailingProseSeq(for: liveTurn).map {
+            expandKey(botId: botId, turnId: liveTurn.turnId, seq: $0)
+        }
+        let wasTrailingExpanded = trailingKey.map { expandedBubbleIds.contains($0) } ?? false
+        if !expandedBubbleIds.isEmpty {
+            var toRemove: [String] = []
+            for key in expandedBubbleIds where key.hasPrefix(prefix) {
+                toRemove.append(key)
+            }
+            for key in toRemove {
+                expandedBubbleIds.remove(key)
+            }
+        }
+        if wasTrailingExpanded,
+           let assistantId = settledAssistantId,
+           !assistantId.isEmpty {
+            expandedBubbleIds.insert(assistantId)
+            return true
+        }
+        return false
+    }
+}
+
 @MainActor
 func runLiveTurnHandoff(
     delaysMs: [Int] = liveTurnHandoffProbeDelaysMs,

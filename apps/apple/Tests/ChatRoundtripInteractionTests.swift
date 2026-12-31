@@ -970,5 +970,74 @@ enum ChatRoundtripInteractionTests {
         } else {
             expect(false, "CaseL: TakeoverRequest.targetName decoded")
         }
+
+        // 13. LiveProseFoldState key scoping, trailing prose carryover, migration, and durable assistant lookup
+        let longBodyA = String(repeating: "Line of intermediate prose output.\n", count: 16)
+        let longBodyB = String(repeating: "Line of final trailing prose output.\n", count: 18)
+        let singleLive = LiveTurn(
+            turnId: "turn_fold_1",
+            sessionId: "s1",
+            turn: 3,
+            afterMessageId: "u3",
+            segmentSeq: 1,
+            interimKind: "prose",
+            interimText: longBodyB
+        )
+        expectEqual(LiveProseFoldState.trailingProseSeq(for: singleLive), 1, "CaseM: single streaming prose trailing seq is 1")
+        let key1 = LiveProseFoldState.expandKey(botId: "b1", turnId: "turn_fold_1", seq: 1)
+        var expanded: Set<String> = ["old_msg_9", key1]
+        let carried1 = LiveProseFoldState.finishLiveTurn(botId: "b1", liveTurn: singleLive, settledAssistantId: "a3", expandedBubbleIds: &expanded)
+        expectEqual(carried1, true, "CaseM: expanded trailing live prose carries over to settled assistant id")
+        expectEqual(expanded, Set(["old_msg_9", "a3"]), "CaseM: temporary live-prose key cleaned up while unrelated settled id preserved")
+
+        let multiLive = LiveTurn(
+            turnId: "turn_fold_2",
+            sessionId: "s1",
+            turn: 4,
+            afterMessageId: "u4",
+            steps: [LiveTurnStep(seq: 1, kind: "tool", tool: "read_file", createdAt: 1002, order: 2)],
+            segmentSeq: 2,
+            interimKind: "prose",
+            interimText: longBodyB,
+            interimOrder: 3,
+            segments: [LiveTurnSegment(seq: 1, kind: "prose", text: longBodyA, createdAt: 1001, order: 1)]
+        )
+        expectEqual(LiveProseFoldState.trailingProseSeq(for: multiLive), 2, "CaseM: multi-segment live turn trailing seq picks last prose segment")
+        var expandedEarlierOnly: Set<String> = [LiveProseFoldState.expandKey(botId: "b1", turnId: "turn_fold_2", seq: 1)]
+        let carriedEarlier = LiveProseFoldState.finishLiveTurn(botId: "b1", liveTurn: multiLive, settledAssistantId: "a4", expandedBubbleIds: &expandedEarlierOnly)
+        expectEqual(carriedEarlier, false, "CaseM: expanding only earlier intermediate prose does not force-expand final assistant")
+        expectEqual(expandedEarlierOnly.isEmpty, true, "CaseM: earlier intermediate live-prose keys cleaned up on finish")
+
+        var migratedSet: Set<String> = [LiveProseFoldState.expandKey(botId: "b1", turnId: "", seq: 1)]
+        LiveProseFoldState.migrateTurnKeys(botId: "b1", fromTurnId: "", toTurnId: "turn_fold_3", expandedBubbleIds: &migratedSet)
+        expectEqual(migratedSet, Set([LiveProseFoldState.expandKey(botId: "b1", turnId: "turn_fold_3", seq: 1)]), "CaseM: empty turnId expand key migrates cleanly when turnId arrives")
+
+        let archivedThenToolLive = LiveTurn(
+            turnId: "turn_fold_4",
+            sessionId: "s1",
+            turn: 5,
+            steps: [LiveTurnStep(seq: 2, kind: "tool", tool: "shell", createdAt: 2002, order: 2)],
+            segments: [LiveTurnSegment(seq: 1, kind: "prose", text: longBodyA, createdAt: 2001, order: 1)]
+        )
+        expectEqual(LiveProseFoldState.trailingProseSeq(for: archivedThenToolLive), 1, "CaseM: archived prose followed by trailing tool still resolves trailing prose seq")
+
+        let thoughtOnlyLive = LiveTurn(
+            turnId: "turn_fold_5",
+            sessionId: "s1",
+            turn: 6,
+            segmentSeq: 1,
+            interimKind: "thought",
+            interimText: "thinking quietly"
+        )
+        expectEqual(LiveProseFoldState.trailingProseSeq(for: thoughtOnlyLive), nil, "CaseM: thought-only live turn has no trailing prose seq")
+
+        let uPrev = ChatMessage(id: "u2", botId: "b1", sessionId: "s1", turn: 2, role: "user", text: "old")
+        let aPrev = ChatMessage(id: "a2", botId: "b1", sessionId: "s1", turn: 2, role: "assistant", text: "old reply")
+        let uCur = ChatMessage(id: "u3", botId: "b1", sessionId: "s1", turn: 3, role: "user", text: "new")
+        let arCur = ChatMessage(id: "ar3", botId: "b1", sessionId: "s1", turn: 3, role: "agent_reply", text: "trace")
+        let aCur = ChatMessage(id: "a3", botId: "b1", sessionId: "s1", turn: 3, role: "assistant", text: longBodyB)
+        expectEqual(durableAssistantIdForLiveTurn(messages: [uPrev, aPrev, uCur], liveTurn: singleLive), nil, "CaseM: durableAssistantIdForLiveTurn respects afterMessageId boundary")
+        expectEqual(durableAssistantIdForLiveTurn(messages: [uPrev, aPrev, uCur, arCur], liveTurn: singleLive), nil, "CaseM: durableAssistantIdForLiveTurn skips agent_reply")
+        expectEqual(durableAssistantIdForLiveTurn(messages: [uPrev, aPrev, uCur, arCur, aCur], liveTurn: singleLive), "a3", "CaseM: durableAssistantIdForLiveTurn finds matching assistant after anchor")
     }
 }
