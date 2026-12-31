@@ -34,7 +34,9 @@ func setupCursorBenchHub(b *testing.B) (*Hub, func()) {
 		Bots: []config.BotConfig{{ID: "pebble", Name: "Pebble", Harness: "claude"}},
 	}
 	h := New(cfg, store, nil, nil)
+	h.durableMu.Lock()
 	h.durableEventLog = evLog
+	h.durableMu.Unlock()
 	cleanup := func() {
 		h.Close()
 		_ = evLog.Close()

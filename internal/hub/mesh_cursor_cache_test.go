@@ -35,7 +35,9 @@ func TestMeshEventLogCursorCachesAdvanceAndInvalidate(t *testing.T) {
 		Bots: []config.BotConfig{{ID: "pebble", Name: "Pebble", Harness: "claude"}},
 	}
 	h := New(cfg, store, nil, nil)
+	h.durableMu.Lock()
 	h.durableEventLog = evLog
+	h.durableMu.Unlock()
 	defer h.Close()
 
 	ctx := context.Background()
@@ -143,7 +145,9 @@ func TestSyncMeshBotTrash_DoesNotAdvanceCursorPastActiveLane(t *testing.T) {
 		Bots: []config.BotConfig{{ID: "active-bot", Name: "Active", Harness: "claude"}},
 	}
 	h := New(cfg, store, nil, nil)
+	h.durableMu.Lock()
 	h.durableEventLog = evLog
+	h.durableMu.Unlock()
 	defer h.Close()
 
 	ctx := context.Background()
