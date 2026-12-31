@@ -668,20 +668,11 @@ struct MessageBubble: View {
                             }
                             if !assistantFiles.isEmpty { MessageMediaGrid(media: assistantFiles, hideImages: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in router.openMediaAttachment(botId: targetBotId, media: m, compact: compact, verticalIsCompact: verticalCompact) }) }
                             if !hasImages && (!meta.isEmpty || subtaskOrigin != nil) {
-                                HStack(spacing: 4) {
-                                    if !meta.isEmpty {
-                                        Text(meta.joined(separator: " · "))
-                                            .font(AppFont.font(.caption))
-                                            .foregroundStyle(p.mute)
-                                    }
-                                    if subtaskOrigin != nil {
-                                        Image(systemName: "arrow.triangle.branch")
-                                            .font(AppFont.font(.caption))
-                                            .foregroundStyle(p.mute.opacity(0.82))
-                                            .accessibilityLabel(hub.t("msgFromSubtask"))
-                                            .accessibilityIdentifier("chat.message.subtaskCue")
-                                    }
-                                }
+                                AssistantMetaFooterText(
+                                    metaText: meta.joined(separator: " · "),
+                                    hasSubtaskCue: subtaskOrigin != nil,
+                                    subtaskLabel: hub.t("msgFromSubtask")
+                                )
                             }
                         }.environment(\.messageActionCallbacks, actions)
                     }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onViewSubsession: actions?.onViewSubsession, viewSubsessionSubtitle: actions?.viewSubsessionSubtitle).accessibilityIdentifier("chat.message.assistant")
@@ -691,20 +682,11 @@ struct MessageBubble: View {
                         MessageMediaGrid(media: assistantImages, standalone: true, onPreviewMedia: onPreviewMedia)
                     }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onViewSubsession: actions?.onViewSubsession, viewSubsessionSubtitle: actions?.viewSubsessionSubtitle)
                     if !meta.isEmpty || subtaskOrigin != nil {
-                        HStack(spacing: 4) {
-                            if !meta.isEmpty {
-                                Text(meta.joined(separator: " · "))
-                                    .font(AppFont.font(.caption))
-                                    .foregroundStyle(p.mute)
-                            }
-                            if subtaskOrigin != nil {
-                                Image(systemName: "arrow.triangle.branch")
-                                    .font(AppFont.font(.caption))
-                                    .foregroundStyle(p.mute.opacity(0.82))
-                                    .accessibilityLabel(hub.t("msgFromSubtask"))
-                                    .accessibilityIdentifier("chat.message.subtaskCue")
-                            }
-                        }
+                        AssistantMetaFooterText(
+                            metaText: meta.joined(separator: " · "),
+                            hasSubtaskCue: subtaskOrigin != nil,
+                            subtaskLabel: hub.t("msgFromSubtask")
+                        )
                         .padding(.leading, 4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -792,6 +774,37 @@ struct MessageBubble: View {
                     }
                 )
             } else { Text(msg.body).font(AppFont.font(.caption)).foregroundStyle(p.mute).multilineTextAlignment(.center).textSelection(.enabled).frame(maxWidth: .infinity) }
+        }
+    }
+}
+private struct AssistantMetaFooterText: View {
+    @Environment(\.palette) private var p
+    let metaText: String
+    let hasSubtaskCue: Bool
+    let subtaskLabel: String
+
+    var body: some View {
+        if !hasSubtaskCue {
+            if !metaText.isEmpty {
+                Text(verbatim: metaText)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .multilineTextAlignment(.leading)
+            }
+        } else if metaText.isEmpty {
+            Image(systemName: "arrow.triangle.branch")
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute.opacity(0.82))
+                .accessibilityLabel(subtaskLabel)
+                .accessibilityIdentifier("chat.message.subtaskCue")
+        } else {
+            let metaRun = Text(verbatim: metaText).foregroundStyle(p.mute)
+            let cueRun = Text(Image(systemName: "arrow.triangle.branch")).foregroundStyle(p.mute.opacity(0.82))
+            Text("\(metaRun)\u{00A0}\(cueRun)")
+                .font(AppFont.font(.caption))
+                .multilineTextAlignment(.leading)
+                .accessibilityLabel("\(metaText), \(subtaskLabel)")
+                .accessibilityIdentifier("chat.message.subtaskCue")
         }
     }
 }

@@ -555,23 +555,48 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
             </div>
           )}
           {assistantImages.length > 0 && (<MessageAttachments media={assistantImages} standalone lang={lang} onPreviewImage={onPreviewImage} />)}
-          {(baseFoot || ctxFoot || costFoot || subtaskOrigin) && (
-            <div className="foot">
-              {baseFoot}
-              {ctxFoot && (<span className="foot-ctx">{baseFoot ? ' · ' : ''} {ctxFoot}</span>)}
-              {costFoot && (<span>{baseFoot || ctxFoot ? ' · ' : ''} {costFoot}</span>)}
-              {subtaskOrigin && (
-                <span className={`foot-subtask-cue${baseFoot || ctxFoot || costFoot ? ' has-prev' : ''}`} data-testid="chat.message.subtaskCue" title={t('msgFromSubtask')} aria-label={t('msgFromSubtask')}>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <circle cx="6" cy="5.5" r="2.2" />
-                    <circle cx="18" cy="7.5" r="2.2" />
-                    <circle cx="6" cy="18.5" r="2.2" />
-                    <path d="M6 7.8v8.4M18 9.8c0 4.2-3 5.2-12 5.2" />
-                  </svg>
-                </span>
-              )}
-            </div>
-          )}
+          {(baseFoot || ctxFoot || costFoot || subtaskOrigin) && (() => {
+            const hasPrev = Boolean(baseFoot || ctxFoot || costFoot);
+            const cueEl = subtaskOrigin ? (
+              <span className={`foot-subtask-cue${hasPrev ? ' has-prev' : ''}`} data-testid="chat.message.subtaskCue" title={t('msgFromSubtask')} aria-label={t('msgFromSubtask')}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="6" cy="5.5" r="2.2" />
+                  <circle cx="18" cy="7.5" r="2.2" />
+                  <circle cx="6" cy="18.5" r="2.2" />
+                  <path d="M6 7.8v8.4M18 9.8c0 4.2-3 5.2-12 5.2" />
+                </svg>
+              </span>
+            ) : null;
+            const renderInlineTail = (text: string) => {
+              const idx = text.lastIndexOf(' · ');
+              const head = idx >= 0 ? text.slice(0, idx + 3) : '';
+              const tail = idx >= 0 ? text.slice(idx + 3) : text;
+              return (
+                <>
+                  {head}
+                  <span className="foot-tail">{tail}{cueEl}</span>
+                </>
+              );
+            };
+            return (
+              <div className="foot">
+                {baseFoot && (cueEl && !ctxFoot && !costFoot ? renderInlineTail(baseFoot) : baseFoot)}
+                {ctxFoot && (
+                  <span className="foot-ctx">
+                    {baseFoot ? ' · ' : ''}
+                    {cueEl && !costFoot ? renderInlineTail(ctxFoot) : ctxFoot}
+                  </span>
+                )}
+                {costFoot && (
+                  <span>
+                    {baseFoot || ctxFoot ? ' · ' : ''}
+                    {cueEl ? (<span className="foot-tail">{costFoot}{cueEl}</span>) : costFoot}
+                  </span>
+                )}
+                {!hasPrev && cueEl}
+              </div>
+            );
+          })()}
           {m.nextSteps && (<Suspense fallback={null}><NextStepCard messageId={m.id} card={m.nextSteps} isLatestActive={Boolean(isLatestActiveAssistant)} lang={lang} onSelect={onSelectNextStep} /></Suspense>)}
         </div>
       </>
