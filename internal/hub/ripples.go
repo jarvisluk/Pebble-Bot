@@ -2953,6 +2953,7 @@ func (h *Hub) checkStalledRipplesAt(now time.Time) {
 			_, _ = h.UpdateRipple(context.Background(), r.ID, RippleUpdateRequest{Status: &cancelled, Summary: "Ripple cancelled automatically because owning bot no longer exists.", CleanupWorktrees: true})
 			h.rippleMu.Lock()
 			delete(h.rippleStallNotified, r.ID)
+			delete(h.rippleStallNoticeCount, r.ID)
 			h.rippleMu.Unlock()
 			continue
 		}
@@ -2988,8 +2989,21 @@ func (h *Hub) checkStalledRipplesAt(now time.Time) {
 			continue
 		}
 		h.rippleStallNotified[r.ID] = lastSeq
+		if h.rippleStallNoticeCount == nil {
+			h.rippleStallNoticeCount = make(map[string]int)
+		}
+		h.rippleStallNoticeCount[r.ID]++
+		noticeNum := h.rippleStallNoticeCount[r.ID]
 		h.rippleMu.Unlock()
-		if post, perr := h.PostRippleBoard(context.Background(), r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Mentions: []string{"coordinator"}, Body: fmt.Sprintf("@coordinator Watchdog notice: all %d active member(s) in Ripple **%s** have been idle for %ds (%d waiting, %d paused). Review progress, assign next steps, or close the Ripple.", hydrated.WaitingCount+hydrated.PausedCount, r.Title, timeoutSec, hydrated.WaitingCount, hydrated.PausedCount)}); perr == nil && post != nil {
+		idleDur := now.Sub(lastTime)
+		var elapsedPart string
+		if createdAt, ok := parseTimestamp(r.CreatedAt); ok && !now.Before(createdAt) {
+			elapsedPart = fmt.Sprintf(", ripple elapsed %s", formatCompactSilentDuration(now.Sub(createdAt)))
+		}
+		hostCong := h.computeHostCongestionForDevice(now, r.DeviceID, "")
+		congPart := fmt.Sprintf("; same-host congestion: %s", hostCong.FormatDetail())
+		body := fmt.Sprintf("@coordinator Watchdog notice #%d: all %d active member(s) in Ripple **%s** have been idle for %s (threshold %s%s; %d waiting, %d paused%s). Inspect member status before nudging; if repeatedly stalled or host is congested, stop/retire stuck members, pause new dispatches to this host, or close the Ripple.", noticeNum, hydrated.WaitingCount+hydrated.PausedCount, r.Title, formatCompactSilentDuration(idleDur), formatCompactSilentDuration(time.Duration(timeoutSec)*time.Second), elapsedPart, hydrated.WaitingCount, hydrated.PausedCount, congPart)
+		if post, perr := h.PostRippleBoard(context.Background(), r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Mentions: []string{"coordinator"}, Body: body}); perr == nil && post != nil {
 			h.rippleMu.Lock()
 			if post.Seq > h.rippleStallNotified[r.ID] {
 				h.rippleStallNotified[r.ID] = post.Seq
@@ -3017,6 +3031,7 @@ func (h *Hub) cleanupBotRipplesAndWorktrees(botID, botWorkspace string) {
 			h.cancelRippleCoordWake(r.ID)
 			h.rippleMu.Lock()
 			delete(h.rippleStallNotified, r.ID)
+			delete(h.rippleStallNoticeCount, r.ID)
 			h.rippleMu.Unlock()
 		}
 	}

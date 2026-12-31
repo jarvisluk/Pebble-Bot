@@ -520,13 +520,26 @@ func TestHTTPKeepWaitingTaskOptionsAndScopedAccess(t *testing.T) {
 		t.Fatalf("sub-task keep-waiting = %d %s, want 403", rec.Code, rec.Body.String())
 	}
 
-	// 2. Coordinator scoped token succeeds with optional JSON body.
+	// 2. Coordinator scoped token WITHOUT verification evidence MUST be rejected (400),
+	// even if it tries to spoof source="user" or pass generic boilerplate.
 	coordTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops"})
 	defer h.RevokeScopedToken(coordTok)
+	for _, badBody := range []string{
+		`{"extendMinutes":25}`,
+		`{"extendMinutes":25,"reason":"keep waiting"}`,
+		`{"source":"user"}`,
+	} {
+		recBad := doReq(coordTok, badBody)
+		if recBad.Code != http.StatusBadRequest || !strings.Contains(recBad.Body.String(), "keep_waiting_reason_required") {
+			t.Fatalf("coordinator blind keep-waiting (%s) = %d %s, want 400 keep_waiting_reason_required", badBody, recBad.Code, recBad.Body.String())
+		}
+	}
+
+	// 3. Coordinator scoped token succeeds with concrete verification reason.
 	rec1 := doReq(coordTok, `{"extendMinutes":25,"reason":"compiling cleanly"}`)
 	tbLazyF(t, rec1.Code != http.StatusOK, "coordinator keep-waiting = %d %s", func() []any { return []any{rec1.Code, rec1.Body.String()} })
 
-	// 3. Empty body still works for backward compatibility.
+	// 4. Empty body still works for human user/master token (Web/Apple/Android UI compatibility).
 	rec2 := doReq("master-secret", "")
 	tbLazyF(t, rec2.Code != http.StatusOK, "empty body keep-waiting = %d %s", func() []any { return []any{rec2.Code, rec2.Body.String()} })
 

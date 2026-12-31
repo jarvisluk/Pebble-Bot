@@ -172,7 +172,7 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		return writeJSONOut(stdout, body)
 	case "keep-waiting":
 		fs := newSubFlagSet("task keep-waiting", stderr, &co)
-		id, extendMinutes, reason := fs.String("id", "", "task ID"), fs.Int("extend-minutes", 0, "optional minutes to extend stall monitoring window (default uses task phase threshold)"), fs.String("reason", "", "optional diagnostic note confirming the task is healthy")
+		id, extendMinutes, reason := fs.String("id", "", "task ID"), fs.Int("extend-minutes", 0, "optional minutes to extend stall monitoring window (default uses task phase threshold)"), fs.String("reason", "", "required verification evidence explaining what you inspected and why the task is still making progress")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -186,6 +186,9 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		tid := strings.TrimSpace(*id)
 		if tid == "" {
 			return errors.New("--id is required")
+		}
+		if strings.TrimSpace(*reason) == "" {
+			return errors.New("--reason is required: inspect task progress first (e.g. task_read, logs, workspace) and provide concrete verification evidence")
 		}
 		body, err := c.KeepWaitingTaskWithOptions(ctx, pebbleapi.TaskKeepWaitingRequest{
 			TaskID:        tid,

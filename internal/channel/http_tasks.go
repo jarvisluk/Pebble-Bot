@@ -687,7 +687,6 @@ func (s *HTTPServer) handleKeepWaitingTask(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var body hub.KeepWaitingOptions
-	var forwardBody any
 	if r.Body != nil {
 		raw, rErr := io.ReadAll(io.LimitReader(r.Body, 1<<16))
 		if rErr != nil {
@@ -699,18 +698,22 @@ func (s *HTTPServer) handleKeepWaitingTask(w http.ResponseWriter, r *http.Reques
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 				return
 			}
-			forwardBody = body
 		}
 	}
-	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/keep-waiting", forwardBody) {
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped || p.IsChief {
+		// Bot/Coordinator tokens must never spoof source="user" to bypass verification evidence.
+		body.Source = "coordinator"
+	} else if strings.TrimSpace(body.Source) == "" {
+		body.Source = "user"
+	}
+	if strings.ToLower(strings.TrimSpace(body.Source)) != "user" {
+		if err := hub.ValidateKeepWaitingReason(body.Reason); err != nil {
+			writeHubErr(w, err)
+			return
+		}
+	}
+	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/keep-waiting", body) {
 		return
-	}
-	if strings.TrimSpace(body.Source) == "" {
-		if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
-			body.Source = "coordinator"
-		} else {
-			body.Source = "user"
-		}
 	}
 	task, err := s.hub.KeepWaitingTaskWithOptions(taskID, body)
 	if err != nil {
