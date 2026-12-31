@@ -1,22 +1,188 @@
-import SwiftUI; private func cleanCollabDisplayText(_ raw: String) -> String { let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines); guard trimmed.hasPrefix("[") else { return trimmed }; guard let nl = trimmed.firstIndex(of: "\n") else { return trimmed }; let header = String(trimmed[..<nl]); if (header.hasPrefix("[Message from bot:") || header.hasPrefix("[Async reply from bot:")) && header.hasSuffix("]") { let rest = String(trimmed[trimmed.index(after: nl)...]).trimmingCharacters(in: .whitespacesAndNewlines); if !rest.isEmpty { return rest } }; return trimmed }; private func isLongCollabBody(_ text: String) -> Bool { if text.count > 260 { return true }; var lines = 0; for ch in text where ch == "\n" { lines += 1; if lines >= 6 { return true } }; return false }
-struct CollabPillRow: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubVerticalCompact) private var verticalCompact; var botId: String; var peerId: String; var items: [ChatMessage]; @State private var showDetail = false; @State private var hasExpandedItem = false; private var peerIdx: Int { hub.botIndex(for: peerId) ?? -1 }; private var peerBot: BotStatus? { peerIdx >= 0 ? hub.bots[peerIdx] : nil }; private var peerName: String { peerBot?.displayName ?? peerId }; private var popoverHeight: CGFloat { if hasExpandedItem { return 540 }; let count = items.count; if count <= 1 { return 260 }; if count == 2 { return 380 }; if count <= 4 { return 440 }; return 500 }
+import SwiftUI
+
+private func cleanCollabDisplayText(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let stripped = stripCollabWrapperHeaders(trimmed)
+    return stripped.isEmpty ? trimmed : stripped
+}
+
+private func isLongCollabBody(_ text: String) -> Bool {
+    if text.count > 260 { return true }
+    var lines = 0
+    for ch in text where ch == "\n" {
+        lines += 1
+        if lines >= 6 { return true }
+    }
+    return false
+}
+
+struct CollabFoldRow: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
+    @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
+    @Environment(\.hubVerticalCompact) private var verticalCompact
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var botId: String
+    var peerId: String
+    var items: [ChatMessage]
+    var status: CollabGroupStatus
+    var inSidebar: Bool = false
+    var expanded: Bool
+    var onToggleExpand: () -> Void
+    var onPreviewMedia: ((MessageMedia) -> Void)? = nil
+
+    @State private var expandedItemIds: Set<String> = []
+
+    private var botIdx: Int { hub.botIndex(for: botId) ?? 0 }
+    private var peerIdx: Int { hub.botIndex(for: peerId) ?? -1 }
+    private var botObj: BotStatus? { hub.bot(for: botId) }
+    private var peerObj: BotStatus? { peerIdx >= 0 ? hub.bots[peerIdx] : nil }
+    private var botName: String { botObj?.displayName ?? botId }
+    private var peerName: String { peerObj?.displayName ?? peerId }
+
+    private var statusText: String {
+        switch status {
+        case .running: return hub.t("collabStatusRunning")
+        case .completed: return hub.t("collabStatusCompleted")
+        case .failed: return hub.t("collabStatusFailed")
+        }
+    }
+
+    private var statusColor: Color {
+        switch status {
+        case .running: return p.busyInk
+        case .completed: return p.mute
+        case .failed: return p.danger
+        }
+    }
+
     var body: some View {
-        let peerCollab = p.botCollab(peerId, max(0, peerIdx), custom: peerBot?.color)
-        Button {
-            if !peerId.isEmpty { showDetail = true }
-        } label: {
-            HStack(spacing: 8) {
-                BotAvatar(id: peerId, size: 16, index: peerIdx, avatar: peerBot?.avatar, color: peerBot?.color)
-                Text("\(hub.t("collabWith", ["peer": peerName])) · \(hub.t("collabCount", ["count": "\(items.count)"]))").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(peerCollab.ink).lineLimit(1)
-                Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(peerCollab.ink.opacity(0.75))
-            }.padding(.horizontal, 12).padding(.vertical, 7).background(peerCollab.bg, in: Capsule()).hubCompactPillHitTarget()
-        }.buttonStyle(PressStyle()).hubMacScrollSafeClick(peerId.isEmpty ? nil : { showDetail = true }).accessibilityIdentifier("chat.collab.pill.\(peerId)")
-        .popover(isPresented: $showDetail) {
-            CollabSheetView(botId: botId, peerId: peerId, initialItems: items, onExpandedChange: { hasExpandedItem = $0 }, onClose: { showDetail = false }, onOpenMediaInStage: { m in showDetail = false; router.openMediaAttachment(botId: botId, media: m, compact: compact, verticalIsCompact: verticalCompact, fromPresentedSheet: true) }).frame(width: compact ? nil : 480, height: compact ? nil : popoverHeight).environment(hub)
-            .environment(router)
-            .environment(\.palette, p).environment(\.hubCompact, compact).environment(\.colorScheme, p.dark ? .dark : .light).presentationCompactAdaptation(.sheet)
-        }.onChange(of: showDetail) { _, open in if !open { hasExpandedItem = false } }
+        let participants = resolveCollabParticipantNames(items: items, activeBotName: botName, peerName: peerName)
+        let pairLabel = "\(participants.firstSenderName) ↔ \(participants.firstTargetName)"
+        let summary = summarizeCollabGroup(items: items, fallback: hub.t("collabFallbackSummary"))
+        let countParens = items.count >= 2 ? hub.t("collabCountParens", ["count": "\(items.count)"]) : ""
+        let a11ySummary = countParens.isEmpty ? summary : "\(summary) \(countParens)"
+        let a11yLabel = "\(pairLabel), \(a11ySummary), \(statusText)"
+
+        ChatBubbleRowLayout(
+            alignment: .leading,
+            maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false),
+            maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
+        ) {
+            VStack(alignment: .leading, spacing: 6) {
+                Button(action: onToggleExpand) {
+                    HStack(spacing: 5) {
+                        Text(pairLabel)
+                            .font(AppFont.font(.caption, weight: .medium))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(2)
+                        Text("·")
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .fixedSize()
+                        Text(summary)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if !countParens.isEmpty {
+                            Text(countParens)
+                                .font(AppFont.font(.caption))
+                                .monospacedDigit()
+                                .foregroundStyle(p.mute)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .layoutPriority(3)
+                        }
+                        Text("·")
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .fixedSize()
+                        Text(statusText)
+                            .font(AppFont.font(.caption, weight: status == .completed ? .regular : .medium))
+                            .foregroundStyle(statusColor)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(3)
+                        Image(systemName: "chevron.right")
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(p.mute)
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                            .fixedSize()
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .hubCompactPillHitTarget()
+                }
+                .buttonStyle(PressStyle())
+                .hubMacScrollSafeClick(onToggleExpand)
+                .sensoryFeedback(.selection, trigger: expanded)
+                .accessibilityLabel(a11yLabel)
+                .accessibilityHint(hub.t(expanded ? "collabCollapseHint" : "collabExpandHint"))
+                .accessibilityIdentifier("chat.collab.fold.\(peerId)")
+
+                if expanded {
+                    let surface: Color = p.dark ? p.card : p.page
+                    let botCollab = p.botCollab(botId, botIdx, custom: botObj?.color)
+                    let peerCollab = p.botCollab(peerId, max(0, peerIdx), custom: peerObj?.color)
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(items) { m in
+                            let isOut = m.role == "bot_out"
+                            CollabEntryRow(
+                                msg: m,
+                                isOut: isOut,
+                                senderId: isOut ? botId : peerId,
+                                senderIdx: isOut ? botIdx : max(0, peerIdx),
+                                senderObj: isOut ? botObj : peerObj,
+                                senderName: isOut ? botName : peerName,
+                                targetName: isOut ? peerName : botName,
+                                accentInk: isOut ? botCollab.ink : peerCollab.ink,
+                                surface: surface,
+                                expanded: expandedItemIds.contains(m.id),
+                                onToggleExpand: {
+                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                                        if expandedItemIds.contains(m.id) {
+                                            expandedItemIds.remove(m.id)
+                                        } else {
+                                            expandedItemIds.insert(m.id)
+                                        }
+                                    }
+                                },
+                                onPreviewMedia: { media in
+                                    onPreviewMedia?(media)
+                                },
+                                onOpenMediaInStage: { media in
+                                    router.openMediaAttachment(
+                                        botId: botId,
+                                        media: media,
+                                        compact: compact,
+                                        verticalIsCompact: verticalCompact
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    .padding(.leading, 12)
+                    .padding(.vertical, 4)
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(p.s2).frame(width: 2)
+                    }
+                    .padding(.leading, 6)
+                    .transition(.opacity)
+                }
+            }
+        }
+        .onChange(of: expanded) { _, isOpen in
+            if !isOpen && !expandedItemIds.isEmpty {
+                expandedItemIds.removeAll()
+            }
+        }
     }
 }
 struct CollabSheetView: View {

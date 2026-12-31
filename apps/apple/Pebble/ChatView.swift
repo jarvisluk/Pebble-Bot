@@ -10,7 +10,7 @@ struct ChatView: View {
     @State private var flashEntryId: String?
     @State private var flashVisible = false; @State private var flashSeq = 0; @State private var awayFromBottom = false
     @State private var newSinceBaseline: Set<String>?
-    @State private var jumpLatestFeedbackSeq = 0; @State private var jumpToBottomSeq = 0; @State private var visibleRowLimit = ChatTimelineWindow.initialLimit; @State private var prependAnchor: HubScrollPrependAnchor? = nil; @State private var isExpandingHistory = false; @State private var expandResetTask: Task<Void, Never>? = nil; @State private var serverPageTask: Task<Void, Never>? = nil; @State private var jumpAroundTask: Task<Void, Never>? = nil; @State private var unreadAutoMarkTask: Task<Void, Never>? = nil; @State private var unreadDividerMsgId: String? = nil; @State private var unreadDividerResolved = false; @State private var unreadScrollJump: SearchJump? = nil; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var showSyncIndicator = false; @State private var showDelayedConnecting = false; @State private var rowActions = ChatRowActions()
+    @State private var jumpLatestFeedbackSeq = 0; @State private var jumpToBottomSeq = 0; @State private var visibleRowLimit = ChatTimelineWindow.initialLimit; @State private var prependAnchor: HubScrollPrependAnchor? = nil; @State private var isExpandingHistory = false; @State private var expandResetTask: Task<Void, Never>? = nil; @State private var serverPageTask: Task<Void, Never>? = nil; @State private var jumpAroundTask: Task<Void, Never>? = nil; @State private var unreadAutoMarkTask: Task<Void, Never>? = nil; @State private var unreadDividerMsgId: String? = nil; @State private var unreadDividerResolved = false; @State private var unreadScrollJump: SearchJump? = nil; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var expandedCollabIds: Set<String> = []; @State private var showSyncIndicator = false; @State private var showDelayedConnecting = false; @State private var rowActions = ChatRowActions()
     private struct SearchJump: Equatable { let seq: Int; let entryId: String }
     private struct SearchKey: Equatable { let botId: String; let query: String }
     private struct TailBodyKey: Equatable { let id: String; let utf8Count: Int }
@@ -121,7 +121,7 @@ struct ChatView: View {
                 resetDetachedWindowIfNeeded(for: oldBotId)
                 hub.clearActiveChat(ifMatching: oldBotId, owner: ObjectIdentifier(activeChatOwner))
                 hub.setActiveChat(nextBotId, owner: ObjectIdentifier(activeChatOwner), inSidebar: inDesktopSidebar)
-                if !sendErr.isEmpty { sendErr = "" }; if previewMedia != nil { previewMedia = nil }; if replyingTo != nil { replyingTo = nil }; if selectTextMessage != nil { selectTextMessage = nil }; if forwardMessage != nil { forwardMessage = nil }; let nextCmds = hub.cachedCommands(for: nextBotId); if commands != nextCmds { commands = nextCmds }; if pendingDrop != nil { pendingDrop = nil }; if chatDropTargeted { chatDropTargeted = false }; if takeoverExpanded { takeoverExpanded = false }; if expandedTakeoverId != nil { expandedTakeoverId = nil }; if searchJump != nil { searchJump = nil }; if flashVisible { flashVisible = false }
+                if !sendErr.isEmpty { sendErr = "" }; if previewMedia != nil { previewMedia = nil }; if replyingTo != nil { replyingTo = nil }; if selectTextMessage != nil { selectTextMessage = nil }; if forwardMessage != nil { forwardMessage = nil }; let nextCmds = hub.cachedCommands(for: nextBotId); if commands != nextCmds { commands = nextCmds }; if pendingDrop != nil { pendingDrop = nil }; if chatDropTargeted { chatDropTargeted = false }; if takeoverExpanded { takeoverExpanded = false }; if expandedTakeoverId != nil { expandedTakeoverId = nil }; if !expandedCollabIds.isEmpty { expandedCollabIds.removeAll() }; if searchJump != nil { searchJump = nil }; if flashVisible { flashVisible = false }
                 resetSearch()
                 cancelJumpToLatest()
                 if awayFromBottom { awayFromBottom = false }; if newSinceBaseline != nil { newSinceBaseline = nil }; scrollCtl.didInitialScroll = false; scrollCtl.hasUserScrolledAway = false; scrollCtl.suppressAwayUntil = .distantPast; if showSyncIndicator { showSyncIndicator = false }
@@ -434,12 +434,12 @@ struct ChatView: View {
         } else {
             let entries = snapshot.entries; let allRows = snapshot.rows; let liveIdx = liveTurnInsertIndex(in: entries); let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: allRows.count, visibleLimit: visibleRowLimit); let adjustedLiveIdx = max(0, liveIdx - startIdx); let visibleCount = allRows.count - startIdx; let splitOffset = min(adjustedLiveIdx, visibleCount); let splitGlobalIdx = startIdx + splitOffset; let beforeRows = allRows[startIdx..<splitGlobalIdx]; let afterRows = allRows[splitGlobalIdx..<allRows.count]
             ScrollViewReader { proxy in
-                let baseScroll = threadScrollBody(entries: entries, allRows: allRows, startIdx: startIdx, splitGlobalIdx: splitGlobalIdx, beforeRows: beforeRows, afterRows: afterRows, totalRowCount: entries.count, hasHiddenEarlier: startIdx > 0, suppressedTaskIds: snapshot.stageTaskIds, latestTurnMsgId: snapshot.latestTurnMsgId, pal: pal, composerFade: composerFade, proxy: proxy)
+                let baseScroll = threadScrollBody(entries: entries, allRows: allRows, startIdx: startIdx, splitGlobalIdx: splitGlobalIdx, beforeRows: beforeRows, afterRows: afterRows, totalRowCount: entries.count, hasHiddenEarlier: startIdx > 0, suppressedTaskIds: snapshot.stageTaskIds, latestTurnMsgId: snapshot.latestTurnMsgId, lastCollabEntryIdByPeer: snapshot.lastCollabEntryIdByPeer, pal: pal, composerFade: composerFade, proxy: proxy)
                 applyLiveScrollObservers(to: applyCoreScrollObservers(to: baseScroll, proxy: proxy))
             }
         }
     }
-    private func threadScrollBody(entries: [CachedTimelineEntry], allRows: [CachedTimelineRow], startIdx: Int, splitGlobalIdx: Int, beforeRows: ArraySlice<CachedTimelineRow>, afterRows: ArraySlice<CachedTimelineRow>, totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, pal: BotPalette, composerFade: Color?, proxy: ScrollViewProxy) -> some View {
+    private func threadScrollBody(entries: [CachedTimelineEntry], allRows: [CachedTimelineRow], startIdx: Int, splitGlobalIdx: Int, beforeRows: ArraySlice<CachedTimelineRow>, afterRows: ArraySlice<CachedTimelineRow>, totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, lastCollabEntryIdByPeer: [String: String], pal: BotPalette, composerFade: Color?, proxy: ScrollViewProxy) -> some View {
         let userMsgStatuses = hub.cachedUserMessageStatuses(
             for: botId,
             messages: list,
@@ -477,6 +477,15 @@ struct ChatView: View {
                     hub.expandedBubbleIds.remove(msgId)
                 } else {
                     hub.expandedBubbleIds.insert(msgId)
+                }
+            }
+        }
+        rowActions.onToggleCollabExpand = { entryId in
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                if expandedCollabIds.contains(entryId) {
+                    expandedCollabIds.remove(entryId)
+                } else {
+                    expandedCollabIds.insert(entryId)
                 }
             }
         }
@@ -592,7 +601,7 @@ struct ChatView: View {
                     if let anchored = overlayByRowId[row.id], !anchored.isEmpty {
                         ForEach(anchored) { overlay in anchoredOverlayView(overlay, pal: pal) }
                     }
-                    timelineRowView(row, pal: pal, latestTurnMsgId: latestTurnMsgId, userMsgStatuses: userMsgStatuses, showDeliveryStatus: !hiddenUserStatusRowIds.contains(row.id), lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
+                    timelineRowView(row, pal: pal, latestTurnMsgId: latestTurnMsgId, lastCollabEntryIdByPeer: lastCollabEntryIdByPeer, userMsgStatuses: userMsgStatuses, showDeliveryStatus: !hiddenUserStatusRowIds.contains(row.id), lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
                 }
                 if hasLiveTurnSection && !isDetachedHistoryWindow {
                     liveTurnSection
@@ -605,7 +614,7 @@ struct ChatView: View {
                     if let anchored = overlayByRowId[row.id], !anchored.isEmpty {
                         ForEach(anchored) { overlay in anchoredOverlayView(overlay, pal: pal) }
                     }
-                    timelineRowView(row, pal: pal, latestTurnMsgId: latestTurnMsgId, userMsgStatuses: userMsgStatuses, showDeliveryStatus: !hiddenUserStatusRowIds.contains(row.id), lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
+                    timelineRowView(row, pal: pal, latestTurnMsgId: latestTurnMsgId, lastCollabEntryIdByPeer: lastCollabEntryIdByPeer, userMsgStatuses: userMsgStatuses, showDeliveryStatus: !hiddenUserStatusRowIds.contains(row.id), lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
                 }
                 if !isDetachedHistoryWindow {
                     ForEach(overlayPlan.trailing) { overlay in anchoredOverlayView(overlay, pal: pal) }
@@ -877,19 +886,31 @@ struct ChatView: View {
                 }
             }
     }
-    private func timelineRowView(_ row: CachedTimelineRow, pal: BotPalette, latestTurnMsgId: String?, userMsgStatuses: [String: UserMessageDeliveryStatus], showDeliveryStatus: Bool, lang: String, uiMode: ResolvedUIMode, showCtxStats: Bool) -> some View {
+    private func timelineRowView(_ row: CachedTimelineRow, pal: BotPalette, latestTurnMsgId: String?, lastCollabEntryIdByPeer: [String: String], userMsgStatuses: [String: UserMessageDeliveryStatus], showDeliveryStatus: Bool, lang: String, uiMode: ResolvedUIMode, showCtxStats: Bool) -> some View {
         let isFlashing = flashEntryId == row.entry.id
         let isMsgNextSteps: Bool
         let deliveryStatus: UserMessageDeliveryStatus?
         let isExpanded: Bool
-        if case let .message(m) = row.entry {
+        let collabStatus: CollabGroupStatus?
+        switch row.entry {
+        case let .message(m):
             isMsgNextSteps = m.nextSteps != nil
             deliveryStatus = (m.role == "user" && m.sendStatus == nil) ? (userMsgStatuses[m.id] ?? .delivered) : nil
             isExpanded = hub.expandedBubbleIds.contains(row.entry.id)
-        } else {
+            collabStatus = nil
+        case let .collab(entryId, peerId, items, _):
             isMsgNextSteps = false
             deliveryStatus = nil
-            isExpanded = false
+            isExpanded = expandedCollabIds.contains(entryId)
+            collabStatus = resolveCollabGroupStatus(
+                activeBotId: botId,
+                peerId: peerId,
+                items: items,
+                isLastGroupForPeer: lastCollabEntryIdByPeer[peerId] == entryId,
+                activeBotTasks: hub.tasks[botId] ?? [],
+                peerBotTasks: hub.tasks[peerId] ?? [],
+                peerQueuedItems: hub.bot(for: peerId)?.queuedItems ?? []
+            )
         }
         return EquatableTimelineRow(
             row: row,
@@ -907,6 +928,7 @@ struct ChatView: View {
             deliveryStatus: deliveryStatus,
             showDeliveryStatus: showDeliveryStatus,
             isExpanded: isExpanded,
+            collabStatus: collabStatus,
             isFlashing: isFlashing,
             flashVisible: isFlashing && flashVisible,
             lang: lang,
@@ -1307,6 +1329,9 @@ struct ChatView: View {
             if case let .message(m) = targetEntry, m.role == "agent_reply", !hub.expandedAgentReplyIds.contains(m.id) {
                 hub.expandedAgentReplyIds.insert(m.id)
                 needsDelay = true
+            } else if case .collab = targetEntry, !expandedCollabIds.contains(targetEntry.id) {
+                expandedCollabIds.insert(targetEntry.id)
+                needsDelay = true
             }
             let neededLimit = ChatTimelineWindow.limitCovering(index: idx, totalCount: entries.count, currentLimit: visibleRowLimit)
             if visibleRowLimit < neededLimit {
@@ -1349,6 +1374,9 @@ struct ChatView: View {
                 hub.expandedAgentReplyIds.insert(targetId)
             }
             let entryId = timelineEntryId(forMessage: targetId)
+            if entryId.hasPrefix("collab_") {
+                expandedCollabIds.insert(entryId)
+            }
             try? await Task.sleep(for: .milliseconds(70))
             guard !Task.isCancelled, botId == targetBot else { return }
             searchJump = SearchJump(seq: (searchJump?.seq ?? 0) + 1, entryId: entryId)
@@ -1492,6 +1520,7 @@ internal final class ChatRowActions {
     var onSelectText: ((ChatMessage) -> Void)?
     var onJumpToMessage: ((String) -> Void)?
     var onToggleExpand: ((String) -> Void)?
+    var onToggleCollabExpand: ((String) -> Void)?
     var onRetryFailed: ((ChatMessage) -> Void)?
     var onDeleteFailed: ((ChatMessage) -> Void)?
     var onSteerQueued: ((ChatMessage) -> Void)?
@@ -1573,6 +1602,7 @@ internal struct EquatableTimelineRow: View, Equatable {
     let deliveryStatus: UserMessageDeliveryStatus?
     var showDeliveryStatus: Bool = true
     let isExpanded: Bool
+    var collabStatus: CollabGroupStatus? = nil
     let isFlashing: Bool
     let flashVisible: Bool
     let lang: String
@@ -1597,6 +1627,7 @@ internal struct EquatableTimelineRow: View, Equatable {
             && lhs.deliveryStatus == rhs.deliveryStatus
             && lhs.showDeliveryStatus == rhs.showDeliveryStatus
             && lhs.isExpanded == rhs.isExpanded
+            && lhs.collabStatus == rhs.collabStatus
             && lhs.isFlashing == rhs.isFlashing
             && lhs.flashVisible == rhs.flashVisible
             && lhs.lang == rhs.lang
@@ -1619,7 +1650,16 @@ internal struct EquatableTimelineRow: View, Equatable {
             Group {
                 switch row.entry {
                 case let .collab(_, peerId, items, _):
-                    CollabPillRow(botId: botId, peerId: peerId, items: items)
+                    CollabFoldRow(
+                        botId: botId,
+                        peerId: peerId,
+                        items: items,
+                        status: collabStatus ?? .completed,
+                        inSidebar: inSidebar,
+                        expanded: isExpanded,
+                        onToggleExpand: { actions.onToggleCollabExpand?(row.entry.id) },
+                        onPreviewMedia: { actions.onPreviewMedia?($0) }
+                    )
                 case let .message(m):
                     MessageBubble(
                         msg: m,

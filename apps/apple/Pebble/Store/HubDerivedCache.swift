@@ -24,7 +24,7 @@ struct CachedTimelineRow: Identifiable, Equatable {
 }
 struct HubTimelineCacheKey: Equatable { let count: Int; let firstId: String; let lastId: String; let lastBodyCount: Int; let lastRole: String; let lastToolsCount: Int; let updateSeq: Int; let showContextStats: Bool; let lang: String; let minuteBucket: Int64 }
 struct HubTimelineSnapshot {
-    var key: HubTimelineCacheKey; var entries: [CachedTimelineEntry]; var rows: [CachedTimelineRow]; var stageTaskIds: Set<String>; var entryIdByMessageId: [String: String]; var latestTurnMsgId: String?
+    var key: HubTimelineCacheKey; var entries: [CachedTimelineEntry]; var rows: [CachedTimelineRow]; var stageTaskIds: Set<String>; var entryIdByMessageId: [String: String]; var latestTurnMsgId: String?; var lastCollabEntryIdByPeer: [String: String] = [:]
     func rowsExcludingHeldAssistant(heldId: String?) -> (entries: [CachedTimelineEntry], rows: [CachedTimelineRow]) {
         guard let heldId, !heldId.isEmpty else { return (entries, rows) }
         if !entryIdByMessageId.isEmpty && entryIdByMessageId[heldId] == nil { return (entries, rows) }
@@ -194,6 +194,60 @@ final class HubDerivedCacheStore {
         return false
     }
 }
+
+struct TimelineBuildResult {
+    var entries: [CachedTimelineEntry]
+    var stageTaskIds: Set<String>
+    var entryIdByMessageId: [String: String]
+    var latestTurnMsgId: String?
+    var lastCollabEntryIdByPeer: [String: String]
+}
+
+func buildTimelineEntries(from list: [ChatMessage]) -> TimelineBuildResult {
+    var entries: [CachedTimelineEntry] = []
+    entries.reserveCapacity(list.count)
+    var stageIds: Set<String> = []
+    var entryIdByMsgId: [String: String] = [:]
+    entryIdByMsgId.reserveCapacity(list.count)
+    var latestTurnId: String? = nil
+    var lastCollabByPeer: [String: String] = [:]
+    let ordered = orderMessagesForDisplay(list)
+    for (idx, m) in ordered.enumerated() {
+        if m.role == "user" || m.role == "assistant" { latestTurnId = m.id }
+        if m.role == "internal" { continue }
+        if m.role == "agent_reply" && !shouldDisplayAgentReply(at: idx, in: ordered) { continue }
+        if m.role == "stage", let ref = m.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty {
+            stageIds.insert(tid)
+        }
+        if (m.role == "bot_out" || m.role == "bot_in") && m.card == nil {
+            let rawPeer = (m.role == "bot_out" ? (m.to ?? "") : (m.from ?? ""))
+            let peerId = rawPeer.hasPrefix("bot:") ? String(rawPeer.dropFirst(4)) : rawPeer
+            if case .collab(let popId, let popPeer, var popItems, let popTs) = entries.last, popPeer == peerId {
+                _ = entries.removeLast()
+                popItems.append(m)
+                entries.append(.collab(id: popId, peerId: popPeer, items: popItems, createdAt: popTs))
+                entryIdByMsgId[m.id] = popId
+                lastCollabByPeer[peerId] = popId
+            } else {
+                let cid = "collab_\(m.id)"
+                entries.append(.collab(id: cid, peerId: peerId, items: [m], createdAt: m.createdAt))
+                entryIdByMsgId[m.id] = cid
+                lastCollabByPeer[peerId] = cid
+            }
+        } else {
+            let entry = CachedTimelineEntry.message(m)
+            entries.append(entry)
+            entryIdByMsgId[m.id] = entry.id
+        }
+    }
+    return TimelineBuildResult(
+        entries: entries,
+        stageTaskIds: stageIds,
+        entryIdByMessageId: entryIdByMsgId,
+        latestTurnMsgId: latestTurnId,
+        lastCollabEntryIdByPeer: lastCollabByPeer
+    )
+}
 private let fastTimeCacheLock = NSLock(); private var fastShortTimeCacheBucket: Int64 = -1; private var fastShortTimeCacheLang: String = ""; private var fastShortTimeCache: [String: String] = [:]; private var fastStampCacheBucket: Int64 = -1; private var fastStampCacheLang: String = ""; private var fastStampCache: [String: String] = [:]; private let fastTimeCacheLimit = 2048
 func clearFastTimeCaches() {
     fastTimeCacheLock.lock()
@@ -313,10 +367,19 @@ extension HubStore {
                 return previous
             }
         }
-        var entries: [CachedTimelineEntry] = []; entries.reserveCapacity(list.count); var stageIds: Set<String> = []; var entryIdByMsgId: [String: String] = [:]; entryIdByMsgId.reserveCapacity(list.count); var brokeCollabChain = false; var latestTurnId: String? = nil; var lastCollabItemMs: Int64? = nil
-        let ordered = orderMessagesForDisplay(list)
-        for (idx, m) in ordered.enumerated() { if m.role == "user" || m.role == "assistant" { latestTurnId = m.id }; if m.role == "internal" { continue }; if m.role == "agent_reply" && !shouldDisplayAgentReply(at: idx, in: ordered) { continue }; if m.role == "stage", let ref = m.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty { stageIds.insert(tid) }; if m.role == "context_rotation" { brokeCollabChain = true; lastCollabItemMs = nil; let entry = CachedTimelineEntry.message(m); entries.append(entry); entryIdByMsgId[m.id] = entry.id; continue }; if m.role == "bot_out" || m.role == "bot_in" { let rawPeer = (m.role == "bot_out" ? (m.to ?? "") : (m.from ?? "")); let peerId = rawPeer.hasPrefix("bot:") ? String(rawPeer.dropFirst(4)) : rawPeer; let curMs = fastEpochMs(m.createdAt); var mergedIntoLast = false; let canMerge: Bool = { guard !brokeCollabChain, case let .collab(_, lastPeer, items, _) = entries.last, lastPeer == peerId, let prevItem = items.last, (prevItem.sessionId ?? "") == (m.sessionId ?? ""), (prevItem.turn ?? 0) == (m.turn ?? 0) else { return false }; if let t1 = lastCollabItemMs, let t2 = curMs { return abs(t2 - t1) <= 300_000 }; return true }(); if canMerge, case .collab(let popId, let popPeer, var popItems, let popTs) = entries.removeLast() { popItems.append(m); entries.append(.collab(id: popId, peerId: popPeer, items: popItems, createdAt: popTs)); entryIdByMsgId[m.id] = popId; mergedIntoLast = true }; if !mergedIntoLast { let cid = "collab_\(m.id)"; entries.append(.collab(id: cid, peerId: peerId, items: [m], createdAt: m.createdAt)); entryIdByMsgId[m.id] = cid }; lastCollabItemMs = curMs; brokeCollabChain = false } else { let entry = CachedTimelineEntry.message(m); entries.append(entry); entryIdByMsgId[m.id] = entry.id; lastCollabItemMs = nil; brokeCollabChain = false } }
-        let rows = HubDerivedCacheStore.buildRows(from: entries); let snap = HubTimelineSnapshot(key: key, entries: entries, rows: rows, stageTaskIds: stageIds, entryIdByMessageId: entryIdByMsgId, latestTurnMsgId: latestTurnId); derivedCache.timelines[botId] = snap; return snap
+        let built = buildTimelineEntries(from: list)
+        let rows = HubDerivedCacheStore.buildRows(from: built.entries)
+        let snap = HubTimelineSnapshot(
+            key: key,
+            entries: built.entries,
+            rows: rows,
+            stageTaskIds: built.stageTaskIds,
+            entryIdByMessageId: built.entryIdByMessageId,
+            latestTurnMsgId: built.latestTurnMsgId,
+            lastCollabEntryIdByPeer: built.lastCollabEntryIdByPeer
+        )
+        derivedCache.timelines[botId] = snap
+        return snap
     }
     func cachedUserMessageStatuses(
         for botId: String,
