@@ -191,6 +191,19 @@ func TestComposerPredictionHappyPathAndHydration(t *testing.T) {
 	if _, err := h.Send(context.Background(), "alpha", "Ready to release?", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("Send failed: %v", err)
 	}
+	// Plan A: Send must NOT auto-trigger composer prediction in the background.
+	waitComposerPredIdle(t, h, "alpha", 2*time.Second)
+	if calls.Load() != 0 {
+		t.Fatalf("expected 0 automatic background calls after Send, got %d", calls.Load())
+	}
+
+	trigRes, err := h.TriggerComposerPrediction("alpha", "")
+	if err != nil {
+		t.Fatalf("TriggerComposerPrediction failed: %v", err)
+	}
+	if trigRes.Status != "triggered" || trigRes.Reason != "started" {
+		t.Fatalf("TriggerComposerPrediction = %+v, want triggered/started", trigRes)
+	}
 
 	pred := waitComposerPredictionEvent(t, evCh, 3*time.Second, func(p ComposerPrediction) bool {
 		return p.BotID == "alpha" && p.Text != ""
@@ -203,6 +216,18 @@ func TestComposerPredictionHappyPathAndHydration(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("expected 1 background call, got %d", calls.Load())
+	}
+
+	// Subsequent trigger for the same (sessionID, messageID) returns cached without calling model.
+	cachedRes, err := h.TriggerComposerPrediction("alpha", pred.SessionID)
+	if err != nil {
+		t.Fatalf("cached TriggerComposerPrediction failed: %v", err)
+	}
+	if cachedRes.Status != "cached" || cachedRes.Prediction == nil || cachedRes.Prediction.Text != pred.Text {
+		t.Fatalf("cached TriggerComposerPrediction = %+v, want cached prediction %q", cachedRes, pred.Text)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected cached trigger to make 0 extra LLM calls, got %d", calls.Load())
 	}
 
 	// Verify BotStatus hydration includes the matching prediction.
@@ -273,11 +298,18 @@ func TestComposerPredictionPreGatesZeroCalls(t *testing.T) {
 	h, _ := newComposerPredTestHub(t, bgSrv.URL, runner)
 
 	// 1. Empty session -> 0 calls.
-	h.TriggerComposerPredictionAsync("alpha")
+	res, err := h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "skipped" {
+		t.Fatalf("empty session trigger = (%+v, %v), want skipped", res, err)
+	}
 
 	// 2. NO_REPLY assistant message -> 0 calls.
 	if _, err := h.Send(context.Background(), "alpha", "ping", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("Send failed: %v", err)
+	}
+	res, err = h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "skipped" {
+		t.Fatalf("NO_REPLY trigger = (%+v, %v), want skipped", res, err)
 	}
 
 	// 3. Toggle disabled -> 0 calls even with normal assistant message.
@@ -287,6 +319,10 @@ func TestComposerPredictionPreGatesZeroCalls(t *testing.T) {
 	}
 	if _, err := h.Send(context.Background(), "alpha", "show options", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("Send failed: %v", err)
+	}
+	res, err = h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "skipped" || res.Reason != "disabled" {
+		t.Fatalf("disabled trigger = (%+v, %v), want skipped/disabled", res, err)
 	}
 
 	// 4. Re-enable, but last visible message is user (not assistant) -> 0 calls.
@@ -301,12 +337,19 @@ func TestComposerPredictionPreGatesZeroCalls(t *testing.T) {
 		From:      "web",
 		Text:      "pending user message",
 	})
-	h.TriggerComposerPredictionAsync("alpha")
+	res, err = h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "skipped" || res.Reason != "last_message_not_assistant" {
+		t.Fatalf("last-user trigger = (%+v, %v), want skipped/last_message_not_assistant", res, err)
+	}
 
 	// 5. Unconfigured background model -> 0 calls.
 	hNoBG, _ := newComposerPredTestHub(t, "", runner)
 	if _, err := hNoBG.Send(context.Background(), "alpha", "hello", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("Send no-bg failed: %v", err)
+	}
+	res, err = hNoBG.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "skipped" || res.Reason != "background_model_unconfigured" {
+		t.Fatalf("no-bg trigger = (%+v, %v), want skipped/background_model_unconfigured", res, err)
 	}
 
 	waitComposerPredIdle(t, h, "alpha", 3*time.Second)
@@ -344,12 +387,22 @@ func TestComposerPredictionIntentionalSilence(t *testing.T) {
 	if _, err := h.Send(context.Background(), "alpha", "Thanks", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("Send failed: %v", err)
 	}
+	res, err := h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "triggered" {
+		t.Fatalf("TriggerComposerPrediction = (%+v, %v), want triggered", res, err)
+	}
 	select {
 	case <-called:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for background call")
 	}
 	waitComposerPredIdle(t, h, "alpha", 3*time.Second)
+
+	// Re-triggering same message after intentional silence must skip without another LLM call.
+	res2, err := h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res2.Status != "skipped" || res2.Reason != "empty_cached" {
+		t.Fatalf("second TriggerComposerPrediction after silence = (%+v, %v), want skipped/empty_cached", res2, err)
+	}
 
 	// Drain channel and confirm no composer_prediction event was emitted.
 	for {
@@ -406,6 +459,9 @@ func TestComposerPredictionSingleFlightCancelAndStaleEpochDiscard(t *testing.T) 
 
 	if _, err := h.Send(context.Background(), "alpha", "Step 1?", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("Send failed: %v", err)
+	}
+	if res, err := h.TriggerComposerPrediction("alpha", ""); err != nil || res.Status != "triggered" {
+		t.Fatalf("TriggerComposerPrediction = (%+v, %v), want triggered", res, err)
 	}
 	select {
 	case <-started1:
@@ -594,6 +650,9 @@ func TestComposerPredictionPersistsAcrossRestartAndClears(t *testing.T) {
 	subID, evCh := h1.Subscribe()
 	if _, err := h1.Send(context.Background(), "alpha", "Ready?", SendOptions{Source: "web"}); err != nil {
 		t.Fatalf("Send failed: %v", err)
+	}
+	if res, err := h1.TriggerComposerPrediction("alpha", ""); err != nil || res.Status != "triggered" {
+		t.Fatalf("TriggerComposerPrediction = (%+v, %v), want triggered", res, err)
 	}
 	pred := waitComposerPredictionEvent(t, evCh, 3*time.Second, func(p ComposerPrediction) bool {
 		return p.BotID == "alpha" && p.Text != ""
@@ -906,5 +965,518 @@ func TestDismissComposerPredictionAndMeshOutOfOrderHLC(t *testing.T) {
 	})
 	if pred := h.ComposerPredictionForBot("alpha"); pred != nil {
 		t.Fatalf("expected nil prediction after late lower-HLC clear tombstone, got %+v", pred)
+	}
+}
+
+func TestComposerPredictionSilentTurnsZeroCallsAndInternalWakeupPreservesPrediction(t *testing.T) {
+	var calls atomic.Int32
+	bgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "gpt-4o-mini",
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": `{"prediction":"Deploy to staging now"}`}},
+			},
+		})
+	}))
+	defer bgSrv.Close()
+
+	var replyMu sync.Mutex
+	curReply := "Root cause identified. Ready to deploy?"
+	runner := &composerPredFakeRunner{
+		kind: "fake-silent-turn",
+		reply: func(_ string) string {
+			replyMu.Lock()
+			defer replyMu.Unlock()
+			return curReply
+		},
+	}
+	h, _ := newComposerPredTestHub(t, bgSrv.URL, runner)
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	// 1. User turn, routine wakeup, task wakeup, and ripple wakeup must NOT auto-trigger background calls.
+	if _, err := h.Send(context.Background(), "alpha", "Check deploy readiness", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("Send web failed: %v", err)
+	}
+	replyMu.Lock()
+	curReply = "NO_REPLY"
+	replyMu.Unlock()
+	for _, src := range []string{"routine:daily", "task:sub1", "ripple:r1"} {
+		if _, err := h.Send(context.Background(), "alpha", "internal wakeup "+src, SendOptions{Source: src}); err != nil {
+			t.Fatalf("Send %s failed: %v", src, err)
+		}
+	}
+	waitComposerPredIdle(t, h, "alpha", 2*time.Second)
+	if calls.Load() != 0 {
+		t.Fatalf("expected 0 auto background calls across web/routine/task/ripple turns, got %d", calls.Load())
+	}
+
+	// 2. On-demand trigger skips trailing internal messages and generates prediction for latest visible assistant reply.
+	res, err := h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "triggered" || res.Reason != "started" {
+		t.Fatalf("TriggerComposerPrediction = (%+v, %v), want triggered/started", res, err)
+	}
+	pred1 := waitComposerPredictionEvent(t, evCh, 3*time.Second, func(p ComposerPrediction) bool {
+		return p.BotID == "alpha" && p.Text == "Deploy to staging now"
+	})
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 background call after on-demand trigger, got %d", calls.Load())
+	}
+
+	// 3. Another silent internal wakeup (NO_REPLY) must NOT clear the valid existing prediction.
+	if _, err := h.Send(context.Background(), "alpha", "silent routine tick", SendOptions{Source: "routine:watch"}); err != nil {
+		t.Fatalf("Send silent routine failed: %v", err)
+	}
+	if got := h.ComposerPredictionForBot("alpha"); got == nil || got.Text != pred1.Text || got.MessageID != pred1.MessageID {
+		t.Fatalf("silent internal wakeup must preserve valid prediction, got %+v (want %+v)", got, pred1)
+	}
+	sts, err := h.Status("alpha")
+	if err != nil || len(sts) != 1 || sts[0].ComposerPrediction == nil || sts[0].ComposerPrediction.Text != pred1.Text {
+		t.Fatalf("BotStatus must retain prediction after silent internal wakeup, got %+v err=%v", sts, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("silent internal wakeup must not trigger extra background calls, got %d", calls.Load())
+	}
+
+	// 4. An internal wakeup that DOES emit a new visible assistant message clears the stale prediction.
+	replyMu.Lock()
+	curReply = "Alert: disk usage crossed 90% on prod."
+	replyMu.Unlock()
+	if _, err := h.Send(context.Background(), "alpha", "loud routine alert", SendOptions{Source: "routine:alert"}); err != nil {
+		t.Fatalf("Send loud routine failed: %v", err)
+	}
+	if got := h.ComposerPredictionForBot("alpha"); got != nil {
+		t.Fatalf("loud internal wakeup emitting visible assistant reply must clear stale prediction, got %+v", got)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("loud internal wakeup must still not auto-trigger background call, got %d", calls.Load())
+	}
+
+	// 5. Triggering on the new visible assistant message generates a fresh prediction;
+	// sending a new visible user message clears it.
+	res2, err := h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res2.Status != "triggered" {
+		t.Fatalf("second TriggerComposerPrediction = (%+v, %v), want triggered", res2, err)
+	}
+	pred2 := waitComposerPredictionEvent(t, evCh, 3*time.Second, func(p ComposerPrediction) bool {
+		return p.BotID == "alpha" && p.Text == "Deploy to staging now" && p.MessageID != pred1.MessageID
+	})
+	if pred2.MessageID == pred1.MessageID {
+		t.Fatalf("expected new messageID for fresh prediction, got same %q", pred2.MessageID)
+	}
+	replyMu.Lock()
+	curReply = "Cleaned up logs."
+	replyMu.Unlock()
+	if _, err := h.Send(context.Background(), "alpha", "Clean old logs", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("Send user turn failed: %v", err)
+	}
+	if got := h.ComposerPredictionForBot("alpha"); got != nil {
+		t.Fatalf("new visible user turn must clear previous prediction, got %+v", got)
+	}
+}
+
+func TestComposerPredictionConcurrentDedupeCacheAndDismissAcrossRestart(t *testing.T) {
+	var calls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+
+	bgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 1 {
+			startOnce.Do(func() { close(started) })
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "gpt-4o-mini",
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": `{"prediction":"Merge and run CI"}`}},
+			},
+		})
+	}))
+	defer bgSrv.Close()
+
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "bots.json")
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		ConfigPath:     cfgPath,
+		SharedDir:      filepath.Join(tmp, "_shared"),
+		StateFile:      filepath.Join(tmp, "hub.db"),
+		DefaultHarness: "fake-dedupe",
+		BackgroundModel: &config.BackgroundModelConfig{
+			Provider: config.BackgroundModelProviderOpenAI,
+			BaseURL:  bgSrv.URL,
+			Model:    "gpt-4o-mini",
+			APIKey:   "test-key",
+		},
+		Bots: []config.BotConfig{
+			{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "fake-dedupe"},
+		},
+	}
+	rawCfg, _ := json.MarshalIndent(cfg, "", "  ")
+	if err := os.WriteFile(cfgPath, rawCfg, 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	openHub := func() *Hub {
+		reg := harness.NewRegistry()
+		reg.Register(&composerPredFakeRunner{kind: "fake-dedupe"})
+		st, err := state.NewStore(cfg.StateFile)
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		return New(cfg, st, nil, reg)
+	}
+
+	h := openHub()
+	subID, evCh := h.Subscribe()
+
+	if _, err := h.Send(context.Background(), "alpha", "Ready to merge?", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("Send failed: %v", err)
+	}
+	sess, ok := h.store.Get("alpha")
+	if !ok || sess.ID == "" {
+		t.Fatal("expected active session")
+	}
+
+	// Session mismatch skips cleanly.
+	mismatch, err := h.TriggerComposerPrediction("alpha", "ses_wrong")
+	if err != nil || mismatch.Status != "skipped" || mismatch.Reason != "session_mismatch" {
+		t.Fatalf("session mismatch trigger = (%+v, %v), want skipped/session_mismatch", mismatch, err)
+	}
+
+	// Fan out 20 concurrent triggers for the exact same (sessionID, messageID) under -race.
+	const workers = 20
+	results := make([]ComposerPredictionTriggerResult, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	gate := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-gate
+			results[idx], errs[idx] = h.TriggerComposerPrediction("alpha", sess.ID)
+		}(i)
+	}
+	close(gate)
+	wg.Wait()
+
+	startedCount, inFlightCount := 0, 0
+	for i := 0; i < workers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("worker %d err: %v", i, errs[i])
+		}
+		if results[i].Status != "triggered" {
+			t.Fatalf("worker %d status = %+v, want triggered", i, results[i])
+		}
+		switch results[i].Reason {
+		case "started":
+			startedCount++
+		case "in_flight":
+			inFlightCount++
+		default:
+			t.Fatalf("worker %d unexpected reason: %+v", i, results[i])
+		}
+	}
+	if startedCount != 1 || inFlightCount != workers-1 {
+		t.Fatalf("coalescing mismatch: started=%d in_flight=%d (want 1 and %d)", startedCount, inFlightCount, workers-1)
+	}
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for single background prediction request")
+	}
+	close(release)
+
+	pred := waitComposerPredictionEvent(t, evCh, 3*time.Second, func(p ComposerPrediction) bool {
+		return p.BotID == "alpha" && p.Text == "Merge and run CI"
+	})
+	waitComposerPredIdle(t, h, "alpha", 3*time.Second)
+	if calls.Load() != 1 {
+		t.Fatalf("expected exactly 1 background call across %d concurrent triggers, got %d", workers, calls.Load())
+	}
+
+	// Cache reuse: subsequent trigger returns cached + prediction without calling model.
+	cached, err := h.TriggerComposerPrediction("alpha", sess.ID)
+	if err != nil || cached.Status != "cached" || cached.Prediction == nil || cached.Prediction.Text != pred.Text || cached.Prediction.MessageID != pred.MessageID {
+		t.Fatalf("cached trigger = (%+v, %v), want cached prediction %+v", cached, err, pred)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("cache hit must not call background model, got %d calls", calls.Load())
+	}
+
+	// Manual dismiss suppresses re-generation for the same (sessionID, messageID).
+	if _, err := h.DismissComposerPrediction("alpha"); err != nil {
+		t.Fatalf("DismissComposerPrediction: %v", err)
+	}
+	dismissed, err := h.TriggerComposerPrediction("alpha", sess.ID)
+	if err != nil || dismissed.Status != "skipped" || dismissed.Reason != "dismissed" {
+		t.Fatalf("post-dismiss trigger = (%+v, %v), want skipped/dismissed", dismissed, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("dismissed trigger must not call background model, got %d calls", calls.Load())
+	}
+
+	// Restart Hub on the same SQLite DB: dismissed key must persist and still skip.
+	h.Unsubscribe(subID)
+	h.Close()
+
+	h2 := openHub()
+	defer h2.Close()
+	dismissedAfterRestart, err := h2.TriggerComposerPrediction("alpha", sess.ID)
+	if err != nil || dismissedAfterRestart.Status != "skipped" || dismissedAfterRestart.Reason != "dismissed" {
+		t.Fatalf("post-restart dismissed trigger = (%+v, %v), want skipped/dismissed", dismissedAfterRestart, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("post-restart dismissed trigger must not call background model, got %d calls", calls.Load())
+	}
+
+	// New assistant message breaks the old dismiss and allows fresh prediction.
+	sub2, evCh2 := h2.Subscribe()
+	defer h2.Unsubscribe(sub2)
+	if _, err := h2.Send(context.Background(), "alpha", "Next step?", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("Send after dismiss failed: %v", err)
+	}
+	fresh, err := h2.TriggerComposerPrediction("alpha", sess.ID)
+	if err != nil || fresh.Status != "triggered" || fresh.Reason != "started" {
+		t.Fatalf("fresh trigger after new message = (%+v, %v), want triggered/started", fresh, err)
+	}
+	_ = waitComposerPredictionEvent(t, evCh2, 3*time.Second, func(p ComposerPrediction) bool {
+		return p.BotID == "alpha" && p.Text == "Merge and run CI" && p.MessageID != pred.MessageID
+	})
+	if calls.Load() != 2 {
+		t.Fatalf("expected 2 total background calls after new assistant message, got %d", calls.Load())
+	}
+}
+
+type captureBgHarness struct {
+	kind   string
+	mu     sync.Mutex
+	calls  []config.BotConfig
+	optDescs []harness.ModelOptionDescriptor
+}
+
+func (c *captureBgHarness) Kind() string                           { return c.kind }
+func (c *captureBgHarness) Label() string                          { return c.kind }
+func (c *captureBgHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (c *captureBgHarness) Close()                                 {}
+func (c *captureBgHarness) ModelOptionDescriptors() []harness.ModelOptionDescriptor {
+	return c.optDescs
+}
+func (c *captureBgHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	c.mu.Lock()
+	botCopy := opts.Bot
+	botCopy.ModelOptions = config.CloneModelOptions(opts.Bot.ModelOptions)
+	c.calls = append(c.calls, botCopy)
+	c.mu.Unlock()
+	return &harness.TurnResult{
+		BotID: opts.Bot.ID,
+		Text:  `{"prediction":"Ship it"}`,
+		Model: opts.Bot.Model,
+	}, nil
+}
+
+func TestComposerPredictionAutoDowngradeAllDefaultRegistryHarnesses(t *testing.T) {
+	// 1. Audit EVERY harness registered in harness.NewDefaultRegistry (all 14 built-ins).
+	defaultReg := harness.NewDefaultRegistry(&config.HubConfig{})
+	allHarnesses := defaultReg.All()
+	if len(allHarnesses) < 14 {
+		t.Fatalf("expected >=14 built-in harnesses in NewDefaultRegistry, got %d", len(allHarnesses))
+	}
+
+	type harnessExpect struct {
+		inModel     string
+		wantModel   string
+		wantEffort  string
+		keepModel   string
+	}
+	expectations := map[string]harnessExpect{
+		"opencode":  {inModel: "openai/gpt-5.4:high", wantModel: "openai/gpt-5.4", wantEffort: "low", keepModel: "openai/gpt-5.4:low"},
+		"codebuddy": {inModel: "claude-sonnet-4-6:high", wantModel: "claude-sonnet-4-6", wantEffort: "low", keepModel: "claude-sonnet-4-6:low"},
+		"qoder":     {inModel: "qoder-pro:xhigh", wantModel: "qoder-pro", wantEffort: "low", keepModel: "qoder-pro"},
+		"codex":     {inModel: "gpt-5.4:xhigh", wantModel: "gpt-5.4", wantEffort: "low", keepModel: "gpt-5.4:minimal"},
+		"claude":    {inModel: "claude-opus-4-6[1m]:high", wantModel: "claude-opus-4-6[1m]", wantEffort: "low", keepModel: "haiku"},
+		"grok":      {inModel: "grok-4:max", wantModel: "grok-4", wantEffort: "low", keepModel: "grok-4"},
+		"trae":      {inModel: "trae-pro:medium", wantModel: "trae-pro", wantEffort: "low", keepModel: "trae-pro"},
+		"pi":        {inModel: "anthropic/claude-sonnet-4-5:high", wantModel: "anthropic/claude-sonnet-4-5:off", wantEffort: "", keepModel: "anthropic/claude-sonnet-4-5:off"},
+		"dsh":       {inModel: "deepseek-account/deepseek-v4-pro:high", wantModel: "deepseek-account/deepseek-v4-pro", wantEffort: "low", keepModel: "deepseek-account/deepseek-v4-pro"},
+		"agy":       {inModel: "gemini-4-neon-high", wantModel: "gemini-4-neon-low", wantEffort: "low", keepModel: "gemini-4-neon-low"},
+		"copilot":   {inModel: "claude-sonnet-4-6-high", wantModel: "claude-sonnet-4-6-low", wantEffort: "low", keepModel: "gpt-4o-mini"},
+		"kimi":      {inModel: "kimi-k2.5:high", wantModel: "kimi-k2.5", wantEffort: "low", keepModel: "kimi-k2.5"},
+		"qwen":      {inModel: "qwen3-coder:max", wantModel: "qwen3-coder", wantEffort: "low", keepModel: "qwen-max"},
+		"minimax":   {inModel: "MiniMax-M2.5:medium", wantModel: "MiniMax-M2.5", wantEffort: "low", keepModel: "MiniMax-M2.5"},
+	}
+
+	for _, r := range allHarnesses {
+		kind := r.Kind()
+		exp, ok := expectations[kind]
+		if !ok {
+			t.Fatalf("built-in harness %q missing from downgrade audit table", kind)
+		}
+		gotModel, gotOpts := downgradeComposerPredictionModel(kind, exp.inModel, r)
+		if gotModel != exp.wantModel {
+			t.Errorf("harness %q downgrade(%q) model = %q, want %q", kind, exp.inModel, gotModel, exp.wantModel)
+		}
+		gotEffort := ""
+		if gotOpts != nil {
+			gotEffort = gotOpts[harness.ModelOptionIDEffort]
+		}
+		if gotEffort != exp.wantEffort {
+			t.Errorf("harness %q downgrade(%q) effort = %q, want %q (opts=%v)", kind, exp.inModel, gotEffort, exp.wantEffort, gotOpts)
+		}
+		// Already low/off or non-thinking model (including qwen-max) must remain untouched.
+		keptModel, keptOpts := downgradeComposerPredictionModel(kind, exp.keepModel, r)
+		if keptModel != exp.keepModel || len(keptOpts) != 0 {
+			t.Errorf("harness %q keep(%q) = (%q, %v), want (%q, nil)", kind, exp.keepModel, keptModel, keptOpts, exp.keepModel)
+		}
+	}
+
+	// 2. Additional edge cases across thinking suffixes & harness formats.
+	extraCases := []struct {
+		name       string
+		kind       string
+		in         string
+		runner     harness.Harness
+		wantModel  string
+		wantOptKey string
+		wantOptVal string
+	}{
+		{name: "pi xhigh", kind: "pi", in: "openai/gpt-5.4:xhigh", wantModel: "openai/gpt-5.4:off"},
+		{name: "pi max", kind: "pi", in: "magpie/auto/deepseek-v4.1-flash:max", wantModel: "magpie/auto/deepseek-v4.1-flash:off"},
+		{name: "pi medium", kind: "pi", in: "anthropic/claude-sonnet-4-5:medium", wantModel: "anthropic/claude-sonnet-4-5:off"},
+		{name: "pi dash untouched", kind: "pi", in: "openai/gpt-5-high", wantModel: "openai/gpt-5-high"},
+		{name: "claude dash max", kind: "claude", in: "claude-opus-4-6-max", wantModel: "claude-opus-4-6", wantOptKey: "effort", wantOptVal: "low"},
+		{name: "claude dash medium", kind: "claude", in: "claude-sonnet-4-6-medium", wantModel: "claude-sonnet-4-6", wantOptKey: "effort", wantOptVal: "low"},
+		{name: "codex dash xhigh", kind: "codex", in: "gpt-5.4-xhigh", wantModel: "gpt-5.4", wantOptKey: "effort", wantOptVal: "low"},
+		{name: "opencode dash high", kind: "opencode", in: "google/gemini-2.5-pro-high", wantModel: "google/gemini-2.5-pro-low", wantOptKey: "effort", wantOptVal: "low"},
+		{name: "opencode qwen-max untouched", kind: "opencode", in: "qwen/qwen-max", wantModel: "qwen/qwen-max"},
+		{name: "opencode qwen-max:high", kind: "opencode", in: "qwen/qwen-max:high", wantModel: "qwen/qwen-max", wantOptKey: "effort", wantOptVal: "low"},
+		{name: "agy colon high", kind: "agy", in: "gemini-4-neon:high", wantModel: "gemini-4-neon-low", wantOptKey: "effort", wantOptVal: "low"},
+		{
+			name:       "custom acp boolean thinking descriptor",
+			kind:       "custom-acp",
+			in:         "my-model:high",
+			runner:     &captureBgHarness{kind: "custom-acp", optDescs: []harness.ModelOptionDescriptor{{ID: "thinking", Kind: harness.ModelOptionKindBoolean}}},
+			wantModel:  "my-model",
+			wantOptKey: "thinking",
+			wantOptVal: "false",
+		},
+		{
+			name: "custom acp select with off choice",
+			kind: "custom-acp",
+			in:   "my-model:high",
+			runner: &captureBgHarness{kind: "custom-acp", optDescs: []harness.ModelOptionDescriptor{{
+				ID:   "reasoning_effort",
+				Kind: harness.ModelOptionKindSelect,
+				Options: []harness.OptionChoice{
+					{Value: "high"}, {Value: "medium"}, {Value: "low"}, {Value: "off"},
+				},
+			}}},
+			wantModel:  "my-model",
+			wantOptKey: "reasoning_effort",
+			wantOptVal: "off",
+		},
+	}
+	for _, tc := range extraCases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotModel, gotOpts := downgradeComposerPredictionModel(tc.kind, tc.in, tc.runner)
+			if gotModel != tc.wantModel {
+				t.Fatalf("model = %q, want %q", gotModel, tc.wantModel)
+			}
+			if tc.wantOptKey == "" {
+				if len(gotOpts) != 0 {
+					t.Fatalf("opts = %v, want empty", gotOpts)
+				}
+			} else if gotOpts[tc.wantOptKey] != tc.wantOptVal {
+				t.Fatalf("opts[%q] = %q, want %q (all=%v)", tc.wantOptKey, gotOpts[tc.wantOptKey], tc.wantOptVal, gotOpts)
+			}
+		})
+	}
+
+	// 3. OpenAI provider downgrade only strips high/medium suffixes, preserves non-thinking models.
+	if got := downgradeComposerPredictionOpenAIModel("gpt-5.4:high"); got != "gpt-5.4" {
+		t.Fatalf("openai downgrade(gpt-5.4:high) = %q, want gpt-5.4", got)
+	}
+	if got := downgradeComposerPredictionOpenAIModel("o3-mini-high"); got != "o3-mini" {
+		t.Fatalf("openai downgrade(o3-mini-high) = %q, want o3-mini", got)
+	}
+	if got := downgradeComposerPredictionOpenAIModel("qwen-max"); got != "qwen-max" {
+		t.Fatalf("openai downgrade(qwen-max) = %q, want qwen-max", got)
+	}
+
+	// 4. End-to-end Hub.RunBackgroundTask isolation:
+	// BgTaskComposerPrediction downgrades; BgTaskMemoryDream & BgTaskSessionFlush keep full high tier;
+	// user's backgroundModel config is NEVER mutated.
+	for _, tc := range []struct {
+		kind          string
+		cfgModel      string
+		wantPredModel string
+		wantPredEff   string
+	}{
+		{kind: "pi", cfgModel: "anthropic/claude-sonnet-4-5:high", wantPredModel: "anthropic/claude-sonnet-4-5:off", wantPredEff: ""},
+		{kind: "codex", cfgModel: "gpt-5.4:xhigh", wantPredModel: "gpt-5.4", wantPredEff: "low"},
+		{kind: "claude", cfgModel: "claude-opus-4-6[1m]:max", wantPredModel: "claude-opus-4-6[1m]", wantPredEff: "low"},
+		{kind: "opencode", cfgModel: "openai/gpt-5.4:high", wantPredModel: "openai/gpt-5.4", wantPredEff: "low"},
+		{kind: "agy", cfgModel: "gemini-4-neon-high", wantPredModel: "gemini-4-neon-low", wantPredEff: "low"},
+	} {
+		t.Run("e2e_"+tc.kind, func(t *testing.T) {
+			capRunner := &captureBgHarness{kind: tc.kind}
+			reg := harness.NewRegistry()
+			reg.Register(capRunner)
+			tmp := t.TempDir()
+			cfg := &config.HubConfig{
+				ProjectRoot:    tmp,
+				DefaultHarness: tc.kind,
+				BackgroundModel: &config.BackgroundModelConfig{
+					Provider: config.BackgroundModelProviderHarness,
+					Harness:  tc.kind,
+					Model:    tc.cfgModel,
+				},
+				Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: tmp, Harness: tc.kind}},
+			}
+			h := New(cfg, nil, nil, reg)
+			defer h.Close()
+
+			if _, err := h.RunBackgroundTask(context.Background(), BackgroundRunOptions{Kind: BgTaskComposerPrediction, BotID: "alpha", Prompt: "predict"}); err != nil {
+				t.Fatalf("BgTaskComposerPrediction: %v", err)
+			}
+			if _, err := h.RunBackgroundTask(context.Background(), BackgroundRunOptions{Kind: BgTaskMemoryDream, BotID: "alpha", Prompt: "dream"}); err != nil {
+				t.Fatalf("BgTaskMemoryDream: %v", err)
+			}
+			if _, err := h.RunBackgroundTask(context.Background(), BackgroundRunOptions{Kind: BgTaskSessionFlush, BotID: "alpha", Prompt: "flush"}); err != nil {
+				t.Fatalf("BgTaskSessionFlush: %v", err)
+			}
+
+			if len(capRunner.calls) != 3 {
+				t.Fatalf("expected 3 calls, got %d", len(capRunner.calls))
+			}
+			// Call 0: composer_prediction -> downgraded.
+			if capRunner.calls[0].Model != tc.wantPredModel {
+				t.Fatalf("composer_prediction model = %q, want %q", capRunner.calls[0].Model, tc.wantPredModel)
+			}
+			if capRunner.calls[0].ModelOptions[harness.ModelOptionIDEffort] != tc.wantPredEff {
+				t.Fatalf("composer_prediction effort = %q, want %q", capRunner.calls[0].ModelOptions[harness.ModelOptionIDEffort], tc.wantPredEff)
+			}
+			// Call 1 & 2: dream & session_flush -> untouched original high-thinking model.
+			for idx, name := range []string{"memory_dream", "session_flush"} {
+				got := capRunner.calls[idx+1]
+				if got.Model != tc.cfgModel || len(got.ModelOptions) != 0 {
+					t.Fatalf("%s must keep original model %q with nil options, got (%q, %v)", name, tc.cfgModel, got.Model, got.ModelOptions)
+				}
+			}
+			// Config must NEVER be mutated.
+			if gotCfg := h.BackgroundModelConfig().Model; gotCfg != tc.cfgModel {
+				t.Fatalf("user backgroundModel config mutated: got %q, want %q", gotCfg, tc.cfgModel)
+			}
+		})
 	}
 }

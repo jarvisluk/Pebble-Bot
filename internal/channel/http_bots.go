@@ -1384,6 +1384,32 @@ func (s *HTTPServer) handleClearComposerPrediction(w http.ResponseWriter, r *htt
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "botId": botID, "epoch": epoch})
 }
+func (s *HTTPServer) handleTriggerComposerPrediction(w http.ResponseWriter, r *http.Request) {
+	botID := strings.TrimSpace(r.PathValue("id"))
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped token cannot trigger another bot's composer prediction"})
+		return
+	}
+	var req struct {
+		SessionID string `json:"sessionId"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+			return
+		}
+	}
+	res, err := s.hub.TriggerComposerPrediction(botID, req.SessionID)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, hub.ErrBotNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
 func (s *HTTPServer) ensureBotQueueAccess(w http.ResponseWriter, r *http.Request, botID string) bool {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped token cannot manage another bot's queue"})

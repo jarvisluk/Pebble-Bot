@@ -571,7 +571,9 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	}
 	if !isSyntheticCompactSource(opts) {
 		h.cancelIdleCompactTimer(lane, "new_user_turn")
-		h.ClearComposerPrediction(botID)
+		if !isInternalSystemWakeupSource(opts) {
+			h.ClearComposerPrediction(botID)
+		}
 	}
 	if opts.rotateBeforeTurn {
 		reqMode = DeliveryModeQueue

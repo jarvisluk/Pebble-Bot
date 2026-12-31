@@ -1510,6 +1510,11 @@ func (c *acpClient) setModelOptionsBestEffort(ctx context.Context, opts map[stri
 				} else {
 					compareVal = "false"
 				}
+			} else if strings.EqualFold(val, "off") || strings.EqualFold(val, "none") {
+				val = "false"
+				compareVal = "false"
+			} else {
+				continue
 			}
 		}
 		if strings.EqualFold(c.appliedOptions[targetID], compareVal) {

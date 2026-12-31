@@ -406,7 +406,11 @@ func (h *Hub) runBackgroundTaskWithTarget(ctx context.Context, target resolvedBa
 	started := time.Now()
 	var res *BackgroundRunResult
 	if target.provider == config.BackgroundModelProviderOpenAI {
-		res, err = runBackgroundOpenAITurn(runCtx, target, opts, timeoutSec)
+		effectiveTarget := target
+		if opts.Kind == BgTaskComposerPrediction {
+			effectiveTarget.model = downgradeComposerPredictionOpenAIModel(effectiveTarget.model)
+		}
+		res, err = runBackgroundOpenAITurn(runCtx, effectiveTarget, opts, timeoutSec)
 	} else {
 		res, err = h.runBackgroundHarnessTurn(runCtx, target, opts, timeoutSec)
 	}
@@ -477,6 +481,10 @@ func (h *Hub) runBackgroundHarnessTurn(ctx context.Context, target resolvedBackg
 	if err != nil {
 		return nil, err
 	}
+	var synthModelOptions map[string]string
+	if opts.Kind == BgTaskComposerPrediction {
+		targetModel, synthModelOptions = downgradeComposerPredictionModel(targetHarness, targetModel, runner)
+	}
 	h.activeEphemeralMu.Lock()
 	h.activeEphemeral[targetHarness]++
 	h.activeEphemeralMu.Unlock()
@@ -501,7 +509,7 @@ func (h *Hub) runBackgroundHarnessTurn(ctx context.Context, target resolvedBackg
 	if sp := strings.TrimSpace(opts.SystemPrompt); sp != "" {
 		prompt = sp + "\n\n" + prompt
 	}
-	synthBot := config.BotConfig{ID: "_bg_" + string(opts.Kind), Name: "Background Task", Workspace: tmpDir, Harness: targetHarness, Model: targetModel, PermissionMode: config.PermissionModePlan, TimeoutSec: timeoutSec, Env: botEnv}
+	synthBot := config.BotConfig{ID: "_bg_" + string(opts.Kind), Name: "Background Task", Workspace: tmpDir, Harness: targetHarness, Model: targetModel, ModelOptions: synthModelOptions, PermissionMode: config.PermissionModePlan, TimeoutSec: timeoutSec, Env: botEnv}
 	turnRes, err := runner.RunTurn(ctx, harness.RunOptions{Bot: synthBot, Prompt: prompt, SessionID: "", Ephemeral: true, NoPool: true, TextOnly: true, SkipWorkspaceWrites: true, PermissionMode: config.PermissionModePlan, ExtraEnv: extraEnv})
 	if err != nil {
 		return nil, err
@@ -513,6 +521,180 @@ func (h *Hub) runBackgroundHarnessTurn(ctx context.Context, target resolvedBackg
 		res.InputTokens, res.OutputTokens = turnRes.Usage.InputTokens, turnRes.Usage.OutputTokens
 	}
 	return res, nil
+}
+
+func isHighOrMediumThinkingLevel(level string) bool {
+	switch level {
+	case "medium", "high", "xhigh", "max":
+		return true
+	default:
+		return false
+	}
+}
+
+func splitModelThinkingSuffixForDowngrade(harnessKind, rawModel string) (base string, sep byte, normLevel string) {
+	s := strings.TrimSpace(rawModel)
+	if s == "" {
+		return "", 0, ""
+	}
+	kind := strings.ToLower(strings.TrimSpace(harnessKind))
+	if idx := strings.LastIndexByte(s, ':'); idx > 0 && idx < len(s)-1 {
+		if norm := normalizeModelThinkingLevel(s[idx+1:]); norm != "" {
+			if b := strings.TrimSpace(s[:idx]); b != "" && !strings.HasSuffix(b, "/") {
+				return b, ':', norm
+			}
+		}
+	}
+	if kind == "pi" {
+		return s, 0, ""
+	}
+	for _, c := range []byte{'-', '_'} {
+		if idx := strings.LastIndexByte(s, c); idx > 0 && idx < len(s)-1 {
+			norm := normalizeModelThinkingLevel(s[idx+1:])
+			if norm == "" || norm == "default" {
+				continue
+			}
+			// Guard model names such as qwen-max / qwen3-max on non-claude harnesses.
+			if norm == "max" && kind != "claude" {
+				continue
+			}
+			if b := strings.TrimSpace(s[:idx]); b != "" && !strings.HasSuffix(b, "/") {
+				return b, c, norm
+			}
+		}
+	}
+	return s, 0, ""
+}
+
+func pickLowestThinkingOption(runner harness.Harness) (optKey, optVal string, isBool bool, found bool) {
+	if runner == nil {
+		return "", "", false, false
+	}
+	descs := harness.ModelOptionDescriptorsOf(runner)
+	if len(descs) == 0 {
+		return "", "", false, false
+	}
+	var boolKey string
+	for _, d := range descs {
+		if !harness.IsThinkingOptionID(d.ID) {
+			continue
+		}
+		if d.Kind == harness.ModelOptionKindSelect && len(d.Options) > 0 {
+			for _, ch := range harness.SortThinkingChoices(d.Options) {
+				v := strings.TrimSpace(ch.Value)
+				switch normalizeModelThinkingLevel(v) {
+				case "off", "minimal", "low":
+					return d.ID, v, false, true
+				}
+			}
+		} else if d.Kind == harness.ModelOptionKindBoolean && boolKey == "" {
+			boolKey = d.ID
+		}
+	}
+	if boolKey != "" {
+		return boolKey, "false", true, true
+	}
+	return "", "", false, false
+}
+
+func acpLiveModelsSlice(runner harness.Harness) []string {
+	acpRunner, ok := runner.(*harness.ACPHarness)
+	if !ok || acpRunner == nil {
+		return nil
+	}
+	models, ok, err := acpRunner.LiveModels(context.Background())
+	if err != nil || !ok {
+		return nil
+	}
+	return models
+}
+
+func hasCatalogModelFold(models []string, want string) bool {
+	for _, m := range models {
+		if strings.EqualFold(strings.TrimSpace(m), want) {
+			return true
+		}
+	}
+	return false
+}
+
+// downgradeComposerPredictionModel lowers high/medium thinking-tier qualifiers
+// on backgroundModel ONLY for ephemeral composer prediction turns, producing
+// harness-compatible model/options without mutating user configuration.
+func downgradeComposerPredictionModel(harnessKind, rawModel string, runner harness.Harness) (string, map[string]string) {
+	trimmed := strings.TrimSpace(rawModel)
+	if trimmed == "" {
+		return trimmed, nil
+	}
+	base, sep, normLevel := splitModelThinkingSuffixForDowngrade(harnessKind, trimmed)
+	if !isHighOrMediumThinkingLevel(normLevel) {
+		return trimmed, nil
+	}
+	kind := strings.ToLower(strings.TrimSpace(harnessKind))
+	switch kind {
+	case "pi":
+		return base + ":off", nil
+	case "claude", "codex":
+		return base, map[string]string{harness.ModelOptionIDEffort: "low"}
+	case "opencode":
+		if sep == '-' {
+			return base + "-low", map[string]string{harness.ModelOptionIDEffort: "low"}
+		}
+		return base, map[string]string{harness.ModelOptionIDEffort: "low"}
+	case "dsh":
+		optKey, optVal, _, ok := pickLowestThinkingOption(runner)
+		if !ok {
+			optKey, optVal = harness.ModelOptionIDEffort, "low"
+		}
+		return base, map[string]string{optKey: optVal}
+	case "agy":
+		optKey, optVal, isBool, ok := pickLowestThinkingOption(runner)
+		if ok && isBool {
+			return base, map[string]string{optKey: "false"}
+		}
+		if !ok {
+			optKey, optVal = harness.ModelOptionIDEffort, "low"
+		}
+		return base + "-" + optVal, map[string]string{optKey: optVal}
+	default:
+		// Generic ACP harnesses (codebuddy, qoder, grok, trae, copilot, kimi, qwen, minimax, custom ACP).
+		optKey, optVal, isBool, ok := pickLowestThinkingOption(runner)
+		if ok && isBool {
+			return base, map[string]string{optKey: "false"}
+		}
+		if !ok {
+			optKey, optVal = harness.ModelOptionIDEffort, "low"
+		}
+		live := acpLiveModelsSlice(runner)
+		if sep == '-' {
+			dashCand := base + "-" + optVal
+			if len(live) > 0 && hasCatalogModelFold(live, base) && !hasCatalogModelFold(live, dashCand) {
+				return base, map[string]string{optKey: optVal}
+			}
+			return dashCand, map[string]string{optKey: optVal}
+		}
+		if len(live) > 0 {
+			if colonCand := base + ":" + optVal; hasCatalogModelFold(live, colonCand) {
+				return colonCand, map[string]string{optKey: optVal}
+			}
+			if dashCand := base + "-" + optVal; hasCatalogModelFold(live, dashCand) {
+				return dashCand, map[string]string{optKey: optVal}
+			}
+		}
+		return base, map[string]string{optKey: optVal}
+	}
+}
+
+func downgradeComposerPredictionOpenAIModel(rawModel string) string {
+	trimmed := strings.TrimSpace(rawModel)
+	if trimmed == "" {
+		return trimmed
+	}
+	base, _, normLevel := splitModelThinkingSuffixForDowngrade("openai", trimmed)
+	if !isHighOrMediumThinkingLevel(normLevel) {
+		return trimmed
+	}
+	return base
 }
 func normalizeOpenAIChatEndpoint(baseURL string) string {
 	u := strings.TrimRight(strings.TrimSpace(baseURL), "/")

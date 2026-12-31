@@ -659,7 +659,7 @@ func (h *Hub) runLane(lane *botLane) {
 			default:
 			}
 		}
-		if !isSynthCompact {
+		if !isSynthCompact && !isInternalSystemWakeupSource(job.opts) {
 			h.ClearComposerPrediction(bot.ID)
 		}
 		h.ClearRemoteLiveBot(bot.ID)
@@ -703,9 +703,6 @@ func (h *Hub) runLane(lane *botLane) {
 		h.flushPendingReload(bot.Harness)
 		h.emitStatus(lane)
 		h.notifyDrainState()
-		if err == nil && !isSynthCompact && !lane.stopRequested.Load() {
-			h.TriggerComposerPredictionAsync(bot.ID)
-		}
 		if job.respCh != nil {
 			job.respCh <- turnResponse{res: res, err: err}
 		}
@@ -2373,6 +2370,9 @@ func (h *Hub) publishCommittedMessagesWithPushAlert(res state.TurnOutcomeResult,
 		}
 		h.broadcastInternalWithMode(Event{Type: "message", BotID: saved.BotID, Payload: saved}, mode)
 		if strings.EqualFold(strings.TrimSpace(saved.OriginHost), localHost) {
+			if isVisibleForPrediction(saved) {
+				h.clearStaleComposerPredictionOnMessage(saved.BotID, saved.SessionID, saved.ID)
+			}
 			notifyID = saved.ID
 			notifyCount++
 		}
