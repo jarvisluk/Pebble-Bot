@@ -3,13 +3,22 @@ import android.graphics.BitmapFactory; import android.net.Uri; import androidx.c
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.content.ReceiveContentListener; import androidx.compose.foundation.content.consume; import androidx.compose.foundation.content.contentReceiver; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.interaction.MutableInteractionSource; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.BoxScope; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.BasicTextField; import androidx.compose.foundation.text.input.InputTransformation; import androidx.compose.foundation.text.input.TextFieldLineLimits; import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.FilledIconButton; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.produceState; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.shadow; import androidx.compose.ui.focus.FocusRequester; import androidx.compose.ui.focus.focusRequester; import androidx.compose.ui.focus.onFocusChanged; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.geometry.Size; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.graphics.StrokeCap; import androidx.compose.ui.graphics.asImageBitmap; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.withContext; import androidx.compose.ui.graphics.drawscope.Stroke; import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.material3.IconButtonDefaults; import androidx.compose.material3.LocalTextStyle; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.produceState; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.shadow; import androidx.compose.ui.focus.FocusRequester; import androidx.compose.ui.focus.focusRequester; import androidx.compose.ui.focus.onFocusChanged; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.geometry.Size; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.graphics.StrokeCap; import androidx.compose.ui.graphics.asImageBitmap; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.withContext; import androidx.compose.ui.graphics.drawscope.Stroke; import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import android.Manifest; import android.content.Intent; import android.content.pm.PackageManager; import android.net.Uri as AndroidUri; import android.provider.Settings; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.collectAsState; import androidx.core.content.ContextCompat; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.input.pointer.positionChange; import ai.pebble.android.voice.CustomApiSpeechEngine; import ai.pebble.android.voice.LocalOnDeviceSpeechEngine; import ai.pebble.android.voice.SystemSpeechEngine; import ai.pebble.android.voice.VoiceDraftPolishAnchor; import ai.pebble.android.voice.VoiceHoldGestureStateMachine; import ai.pebble.android.voice.VoiceInputController; import ai.pebble.android.voice.VoiceInputUiState; import ai.pebble.android.voice.VoiceModelManager; import ai.pebble.android.voice.VoiceRecordingHud; import ai.pebble.android.voice.VoiceRecordingMode; import ai.pebble.android.voice.VoiceSettingsStore; import ai.pebble.android.voice.customVocabularyTerms; import ai.pebble.android.voice.mergeVoiceHotwords
 import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.layout.SubcomposeLayout; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.unit.Constraints; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.platform.LocalSoftwareKeyboardController; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.semantics.stateDescription; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ContextFillLevel; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.formatCompactModelLabelWithLogo; import ai.pebble.android.data.resolveEffectiveBotHarness; import ai.pebble.android.data.resolveEffectiveBotModel; import ai.pebble.android.data.splitCompactModelDisplay; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.theme.HarnessIcon; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.ui.input.key.Key; import androidx.compose.ui.input.key.KeyEventType; import androidx.compose.ui.input.key.isCtrlPressed; import androidx.compose.ui.input.key.isMetaPressed; import androidx.compose.ui.input.key.isShiftPressed; import androidx.compose.ui.input.key.key; import androidx.compose.ui.input.key.onPreviewKeyEvent; import androidx.compose.ui.input.key.type; import androidx.compose.ui.input.pointer.PointerEventPass; import androidx.compose.ui.input.pointer.pointerInput; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import ai.pebble.android.data.QueuedItem; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.bottomFadeScrim
 
 private val IMMEDIATE_SLASH_COMMANDS = setOf("status", "bots", "reset", "new", "compact", "clear", "cost", "context")
 private val IMMEDIATE_SLASH_DRAFT_COMMANDS = setOf("status", "reset", "clear", "bots", "mode", "project", "ripple")
+internal const val COMPOSER_INPUT_MIN_HEIGHT_DP = 48
+internal const val COMPOSER_INPUT_MAX_LINES = 6
+internal const val COMPOSER_GHOST_MAX_LINES = 4
+internal const val COMPOSER_INPUT_START_PAD_DP = 14
+internal const val COMPOSER_INPUT_END_PAD_DP = 14
+internal const val COMPOSER_INPUT_GHOST_END_PAD_DP = 4
+internal const val COMPOSER_INPUT_TOP_PAD_DP = 12
+internal const val COMPOSER_INPUT_BOTTOM_PAD_DP = 6
+internal const val COMPOSER_TEXT_LINE_HEIGHT_MULTIPLIER = 1.45f
 
 internal fun isImmediateSlashDraft(raw: CharSequence): Boolean {
     val trimmed = raw.toString().trimStart()
@@ -758,24 +767,31 @@ onRemoveAttachment(att.id) },
                 ) {
                     if (pendingForward != null && onCancelForward != null) { ComposerForwardPreviewBar(store = store, forward = pendingForward, accentColor = pal.collabInk, onCancel = onCancelForward) }
                     else if (replyTo != null && onCancelReply != null) { ComposerReplyPreviewBar(store = store, reply = replyTo, botName = botName, accentColor = pal.collabInk, onCancel = onCancelReply) }
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    val composerTextStyle = LocalTextStyle.current.merge(
+                        TextStyle(
+                            color = p.text,
+                            fontSize = PebbleFont.body,
+                            lineHeight = PebbleFont.body * COMPOSER_TEXT_LINE_HEIGHT_MULTIPLIER,
+                        ),
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                     Box(modifier = Modifier.weight(1f)) {
                     BasicTextField(
                         state = textFieldState,
-                        textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f),
+                        textStyle = composerTextStyle,
                         cursorBrush = SolidColor(pal.accent),
                         inputTransformation = longPasteTransformation,
-                        lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6),
+                        lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = COMPOSER_INPUT_MAX_LINES),
                         decorator = { innerTextField ->
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = COMPOSER_INPUT_MIN_HEIGHT_DP.dp)
                                     .padding(
-                                        start = 14.dp,
-                                        end = if (ghostPrediction.isNotEmpty()) 4.dp else 14.dp,
-                                        top = 12.dp,
-                                        bottom = 6.dp,
+                                        start = COMPOSER_INPUT_START_PAD_DP.dp,
+                                        end = if (ghostPrediction.isNotEmpty()) COMPOSER_INPUT_GHOST_END_PAD_DP.dp else COMPOSER_INPUT_END_PAD_DP.dp,
+                                        top = COMPOSER_INPUT_TOP_PAD_DP.dp,
+                                        bottom = COMPOSER_INPUT_BOTTOM_PAD_DP.dp,
                                     ),
                                 contentAlignment = Alignment.TopStart,
                             ) {
@@ -785,10 +801,8 @@ onRemoveAttachment(att.id) },
                                             if (pendingForward != null) store.t("msgForwardCommentPh")
                                             else placeholderOverride ?: store.t("msgBotPh", mapOf("name" to botName))
                                         },
-                                        color = p.mute,
-                                        fontSize = PebbleFont.body,
-                                        lineHeight = PebbleFont.body * 1.45f,
-                                        maxLines = if (ghostPrediction.isNotEmpty()) 2 else 1,
+                                        style = composerTextStyle.copy(color = p.mute),
+                                        maxLines = if (ghostPrediction.isNotEmpty()) COMPOSER_GHOST_MAX_LINES else 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
@@ -882,27 +896,32 @@ onRemoveAttachment(att.id) },
                     }
                     }
                     if (ghostPrediction.isNotEmpty()) {
-                        IconButton(
-                            onClick = acceptGhostPrediction,
-                            modifier = Modifier.testTag("chat_composer_ghost_accept"),
+                        Row(
+                            modifier = Modifier.padding(end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                painter = painterResource(PebbleIcons.ArrowForward),
-                                contentDescription = store.t("composerPredictionAccept"),
-                                tint = p.text2,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        IconButton(
-                            onClick = dismissGhostPrediction,
-                            modifier = Modifier.testTag("chat_composer_ghost_dismiss"),
-                        ) {
-                            Icon(
-                                painter = painterResource(PebbleIcons.Close),
-                                contentDescription = store.t("composerPredictionDismiss"),
-                                tint = p.mute,
-                                modifier = Modifier.size(16.dp),
-                            )
+                            IconButton(
+                                onClick = acceptGhostPrediction,
+                                modifier = Modifier.testTag("chat_composer_ghost_accept"),
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.ArrowForward),
+                                    contentDescription = store.t("composerPredictionAccept"),
+                                    tint = p.text2,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = dismissGhostPrediction,
+                                modifier = Modifier.testTag("chat_composer_ghost_dismiss"),
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.Close),
+                                    contentDescription = store.t("composerPredictionDismiss"),
+                                    tint = p.mute,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                     }
                     }
