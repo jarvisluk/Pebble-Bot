@@ -316,6 +316,89 @@ internal fun resolveOverlayExtraTopDp(
     return (gap.dp - CHAT_GAP_TIGHT).coerceAtLeast(0.dp)
 }
 
+internal fun resolveSegmentExtraTopDp(
+    prev: BackgroundActivitySegment?,
+    cur: BackgroundActivitySegment,
+    botTasks: List<BotTask> = emptyList(),
+    botRipples: List<Ripple> = emptyList(),
+): Dp {
+    if (prev == null) return 0.dp
+    if (cur is BackgroundActivitySegment.Single && cur.element is ChatStreamElement.Entry && prev is BackgroundActivitySegment.Single && prev.element is ChatStreamElement.Entry) {
+        val gap = resolveTimelineGapTier(
+            prev = prev.element.entry,
+            cur = cur.element.entry,
+            prevTier = resolveTimelineEntryTier(prev.element.entry, botTasks, botRipples),
+            curTier = resolveTimelineEntryTier(cur.element.entry, botTasks, botRipples),
+        )
+        return (gap.dp - CHAT_GAP_TIGHT).coerceAtLeast(0.dp)
+    }
+    if (cur is BackgroundActivitySegment.Single && cur.element is ChatStreamElement.Overlay) {
+        val prevEntry = (prev as? BackgroundActivitySegment.Single)?.element?.let { (it as? ChatStreamElement.Entry)?.entry }
+        val prevOverlay = (prev as? BackgroundActivitySegment.Single)?.element?.let { (it as? ChatStreamElement.Overlay)?.overlay }
+        if (prev is BackgroundActivitySegment.Bundle) {
+            return (ChatGapTier.NORMAL.dp - CHAT_GAP_TIGHT).coerceAtLeast(0.dp)
+        }
+        return resolveOverlayExtraTopDp(
+            prevEntry = prevEntry,
+            prevOverlay = prevOverlay,
+            curOverlay = cur.element.overlay,
+            botTasks = botTasks,
+            botRipples = botRipples,
+        )
+    }
+    val curFirstEntry = when (cur) {
+        is BackgroundActivitySegment.Single -> (cur.element as? ChatStreamElement.Entry)?.entry
+        is BackgroundActivitySegment.Bundle -> (cur.bundle.items.firstOrNull()?.element as? ChatStreamElement.Entry)?.entry
+    }
+    if (curFirstEntry?.showStamp == true) {
+        return (ChatGapTier.TURN.dp - CHAT_GAP_TIGHT).coerceAtLeast(0.dp)
+    }
+    val prevSide = when (prev) {
+        is BackgroundActivitySegment.Bundle -> SpacingSide.BOT
+        is BackgroundActivitySegment.Single -> when (val el = prev.element) {
+            is ChatStreamElement.Entry -> spacingSideOf(el.entry)
+            is ChatStreamElement.Overlay -> SpacingSide.BOT
+        }
+    }
+    val curSide = when (cur) {
+        is BackgroundActivitySegment.Bundle -> SpacingSide.BOT
+        is BackgroundActivitySegment.Single -> when (val el = cur.element) {
+            is ChatStreamElement.Entry -> spacingSideOf(el.entry)
+            is ChatStreamElement.Overlay -> SpacingSide.BOT
+        }
+    }
+    if (prevSide != SpacingSide.NEUTRAL && curSide != SpacingSide.NEUTRAL && prevSide != curSide) {
+        return (ChatGapTier.TURN.dp - CHAT_GAP_TIGHT).coerceAtLeast(0.dp)
+    }
+    val prevTier = when (prev) {
+        is BackgroundActivitySegment.Bundle -> ChatCardTier.L1_LIGHT_ROW
+        is BackgroundActivitySegment.Single -> when (val el = prev.element) {
+            is ChatStreamElement.Entry -> resolveTimelineEntryTier(el.entry, botTasks, botRipples)
+            is ChatStreamElement.Overlay -> when (val ov = el.overlay) {
+                is TimelineAnchoredOverlay.Task -> resolveSubBotTaskTier(ov.task.status, ov.task.isStalled, ov.task.isPendingSummary)
+                else -> ChatCardTier.L4_DECISION_CARD
+            }
+        }
+    }
+    val curTier = when (cur) {
+        is BackgroundActivitySegment.Bundle -> ChatCardTier.L1_LIGHT_ROW
+        is BackgroundActivitySegment.Single -> when (val el = cur.element) {
+            is ChatStreamElement.Entry -> resolveTimelineEntryTier(el.entry, botTasks, botRipples)
+            is ChatStreamElement.Overlay -> when (val ov = el.overlay) {
+                is TimelineAnchoredOverlay.Task -> resolveSubBotTaskTier(ov.task.status, ov.task.isStalled, ov.task.isPendingSummary)
+                else -> ChatCardTier.L4_DECISION_CARD
+            }
+        }
+    }
+    val gap = when {
+        prevTier == ChatCardTier.L2_PRIMARY_BUBBLE && cur is BackgroundActivitySegment.Bundle -> ChatGapTier.NORMAL
+        prevTier == ChatCardTier.L1_LIGHT_ROW && curTier == ChatCardTier.L1_LIGHT_ROW -> ChatGapTier.TIGHT
+        prevTier == ChatCardTier.L3_ACTIVE_CARD && curTier == ChatCardTier.L3_ACTIVE_CARD -> ChatGapTier.TIGHT
+        else -> ChatGapTier.NORMAL
+    }
+    return (gap.dp - CHAT_GAP_TIGHT).coerceAtLeast(0.dp)
+}
+
 @Composable
 internal fun BreathingStatusDot(
     color: Color,

@@ -8,6 +8,7 @@ export type ChatStreamKind =
   | 'user'
   | 'assistant'
   | 'collab'
+  | 'bg_activity'
   | 'agent_reply'
   | 'subtask_done'
   | 'subtask_live'
@@ -191,6 +192,16 @@ export function classifyOverlayMeta(kind: 'task' | 'approval' | 'question' | 'se
     side: 'bot',
     tier: 'L4',
     kind: 'blocking',
+  };
+}
+
+export function classifyBgActivityMeta(turn?: number, sessionId?: string): ChatStreamItemMeta {
+  return {
+    side: 'bot',
+    tier: 'L1',
+    kind: 'bg_activity',
+    turn,
+    sessionId,
   };
 }
 

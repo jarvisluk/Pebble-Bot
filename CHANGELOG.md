@@ -7,6 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.248] - 2026-12-31
+
+### Features
+- **android**: surface pinned artifacts in bot info when non-empty (`ca77cc423`)
+- **android**: unify contextCache single gate, wire thinking flag, and align footer typography (`7eee6c001`)
+- **apple**: unify contextCache single gate and wire thinking chat flag (`cf83f1b17`)
+- **web**: unify contextCache gating and wire thinking detail flag (`e48486b85`)
+- **web**: surface pinned artifacts in bot info overview when non-empty (`a74ea6628`)
+- **apple**: anchor iOS chat header title leading and expose pinned artifacts in BotInfo (`4ff5e302d`)
+- **p1**: ghost card & desktop lock cleanup, Stage terminal/preview truth state, quota/MCP offline grading, mobile fast failover & desktop auto-reconnect (`e4419ab9d`)
+- primary host offline alert, APNs Vault HA, Vault conflict UI, and curtain crash recovery (`f03e6719f`)
+- **voice**: ASR offline failover, preserved-audio retry & engine switch across all clients (`0de1a6d8b`)
+- **vault**: upgrade import with Apple zero-CSV CXP, Chrome/Edge local read, and Scheme 1 dialog (`ed90b1387`)
+- **settings**: reorganize settings IA & Developer & Diagnostics zone (Plan A) (`f14adfaa6`)
+- **i18n**: add structured localization for errors, task statuses, and reset notices (`9708d59b8`)
+- **safety**: startup sync gate, 4-step failover, streaming freeze, stale >24h confirm, routine/watch convergence, anti-backfill, worktree GC & git crash lock guard (`084f1b154`)
+- **sync**: cross-host compaction replay, live search reindex, artifact/dedup 404 safety, and offline concurrent merge (`7cf03be1e`)
+- **chat**: slim collapsed takeover banner and deduplicate bottom dock across Web, Android, and Apple (`bc7ec46ef`)
+
+### Bug Fixes
+- **hub**: register coalesced task wake batch before SQLite persist to prevent startup recovery double-delivery (`67859cb67`)
+- **ci**: fix primary_host_monitor lanesMu data race and vector cache backfill test race (`d51b1b2fc`)
+- **scripts**: avoid macOS NoDisplaySleepAssertion in headless web audits (`d36249778`)
+- **live**: prevent stale remote bot_status/deltas from resurrecting settled remoteLiveBots (`762aae9bf`)
+- **channel**: restore /api/vault/import/browsers routes dropped during prior merge (`15c96441d`)
+- **channel**: restore vault browser import routes dropped in merge (`b7a639f61`)
+- **merge**: restore vault browser import routes in internal/channel/http.go (`31a7105eb`)
+- **android**: strip collab images before links for exact regex parity (`c3cc95164`)
+- **sync**: serialize portable meta cache updates and avoid stale async SQLite overwrite (`2e7c8ad42`)
+- **chat**: fix user message multi-select and unify selection UI/hit area across Web, Apple, and Android (`3085d8142`)
+- **android**: advance SSE cursor on resume/resync, prevent liveTurn resurrection, and merge chunks by UTF-16 offset (`ba0e70eea`)
+- **live**: add UTF-16 chunk offsets, align bootstrap cursor, clear synced remoteLiveBots (`c29ca5bd3`)
+- **web**: harden reconnect cursor floor, durable liveTurn reconciliation, anti-resurrection gates, and UTF-16 offset chunk merging (`820130b29`)
+- **apple**: harden reconnect cursor, durable reply reconciliation, anti-revive gate, and UTF-16 offset chunk merge (`4e66e69f8`)
+
+### Performance
+- **android**: replace collab summary regex chain with single-pass scanner (`fe17b9928`)
+- **apple**: byte-level streaming split scan, outbox fallback fast-exit, and cache hydration preallocation (pb-apple-01a) (`73c1cf40b`)
+- **web**: skip single-line span balancing and escapeHtml for safe syntax tokens (20270101a) (`751ab09b0`)
+- **network**: pool peer proxy & syncer JSON buffers and coalesce live-sync backoff locks (20270101a) (`8ee9763b5`)
+- **storage**: lazy-prepare hot state queries, reuse tx stmts in read-state import, and avoid Event double-copy in GetEventsBatch (`a1b674baf`)
+- **core**: reduce Scheduler.Sync allocs/lock contention and skip early-exit seed estimation (20270101a) (`086642878`)
+
+### Maintenance
+- bump version to 0.3.248 (build 641) (`06b8bcc8a`)
+- bump version to 0.3.247 (build 640) (`c53100166`)
+- bump version to 0.3.246 (build 639) (`65835e4be`)
+- bump version to 0.3.245 (build 638) (`3844d846d`)
+- **scheduler**: avoid local-timezone timer race in Dream scheduler tests (`6539774a0`)
+- bump version to 0.3.244 (build 637) (`4a88d4958`)
+- bump version to 0.3.243 (build 636) (`4045a6bcc`)
+- **go**: fix startup wakeup/worktree-gc data races in hub and scheduler tests (`0b69adf09`)
+- bump version to 0.3.242 (build 635) (`e7445cc8b`)
+- bump version to 0.3.242 (build 635) (`554fa9c6f`)
+- **deps**: bump pebble-kit to b108bc442feb (0.14.1) (`1b8b1ff54`)
+- **mcp**: eliminate 1.5s dead-port retry waits in discover_tools tests (`a3e3cb8dd`)
+- bump version to 0.3.241 (build 634) (`470be66ba`)
+
 ## [v0.3.240] - 2026-12-31
 
 ### Features
