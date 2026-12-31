@@ -1047,6 +1047,18 @@ struct VoiceInputTestsRunner {
         nbSettings.polishEnabled = true
         nbSettings.autoSendAfterDictate = false
         var nbPolishGate: CheckedContinuation<String, Error>?
+        var nbPolishStartedCont: CheckedContinuation<Void, Never>?
+        let nbPolishStarted = Task {
+            await withCheckedContinuation { cont in
+                nbPolishStartedCont = cont
+            }
+        }
+        var nbPolishDoneCont: CheckedContinuation<Void, Never>?
+        let nbPolishDone = Task {
+            await withCheckedContinuation { cont in
+                nbPolishDoneCont = cont
+            }
+        }
         var nbRawCommitted: String?
         var nbPolishedPair: (String, String)?
         let nbCtrl = VoiceInputController(
@@ -1057,6 +1069,8 @@ struct VoiceInputTestsRunner {
             polishHandler: { _, _, _ in
                 try await withCheckedThrowingContinuation { cont in
                     nbPolishGate = cont
+                    nbPolishStartedCont?.resume()
+                    nbPolishStartedCont = nil
                 }
             }
         )
@@ -1067,15 +1081,21 @@ struct VoiceInputTestsRunner {
 
         await nbCtrl.stopAndCommitStreaming(
             onRawReady: { raw in nbRawCommitted = raw },
-            onPolished: { raw, polished in nbPolishedPair = (raw, polished) }
+            onPolished: { raw, polished in
+                nbPolishedPair = (raw, polished)
+                nbPolishDoneCont?.resume()
+                nbPolishDoneCont = nil
+            }
         )
         check(nbRawCommitted == "um check the logs", "non-blocking polish inserts raw transcript immediately at 0ms")
         check(nbCtrl.state == .idle && !nbCtrl.isBusy, "controller returns to .idle immediately while background polish runs")
         check(nbCtrl.isPolishingInBackground, "isPolishingInBackground is true while polish is in flight")
 
+        await nbPolishStarted.value
         nbPolishGate?.resume(returning: "Check the logs.")
         nbPolishGate = nil
-        try? await Task.sleep(for: .milliseconds(30))
+        await nbPolishDone.value
+        await Task.yield()
         check(nbPolishedPair?.0 == "um check the logs" && nbPolishedPair?.1 == "Check the logs.", "background polish invokes onPolished when complete")
         check(!nbCtrl.isPolishingInBackground, "isPolishingInBackground clears after polish completes")
 

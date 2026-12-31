@@ -310,17 +310,17 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
             let targetLocale = (await SpeechTranscriber.supportedLocale(equivalentTo: locale)) ?? locale
             let transcriber = SpeechTranscriber(locale: targetLocale, preset: .progressiveTranscription)
             let status = await AssetInventory.status(forModules: [transcriber])
-            Self.cacheLock.lock()
-            Self.cachedModernLocale[cacheKey] = targetLocale
-            switch status {
-            case .installed:
-                Self.cachedModernAssetState[cacheKey] = .installed
-            case .unsupported:
-                Self.cachedModernAssetState[cacheKey] = .unsupported
-            default:
-                break
+            Self.cacheLock.withLock {
+                Self.cachedModernLocale[cacheKey] = targetLocale
+                switch status {
+                case .installed:
+                    Self.cachedModernAssetState[cacheKey] = .installed
+                case .unsupported:
+                    Self.cachedModernAssetState[cacheKey] = .unsupported
+                default:
+                    break
+                }
             }
-            Self.cacheLock.unlock()
         }
     }
 
@@ -502,12 +502,9 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
             throw VoiceRecognitionError.recognizerUnavailable
         }
         let cacheKey = locale.identifier
-        let cachedLocale: Locale?
-        let cachedState: ModernAssetCacheState?
-        Self.cacheLock.lock()
-        cachedLocale = Self.cachedModernLocale[cacheKey]
-        cachedState = Self.cachedModernAssetState[cacheKey]
-        Self.cacheLock.unlock()
+        let (cachedLocale, cachedState): (Locale?, ModernAssetCacheState?) = Self.cacheLock.withLock {
+            (Self.cachedModernLocale[cacheKey], Self.cachedModernAssetState[cacheKey])
+        }
 
         if let cachedState, cachedState != .installed {
             throw VoiceRecognitionError.recognizerUnavailable
@@ -518,9 +515,9 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
             targetLocale = cachedLocale
         } else {
             targetLocale = (await SpeechTranscriber.supportedLocale(equivalentTo: locale)) ?? locale
-            Self.cacheLock.lock()
-            Self.cachedModernLocale[cacheKey] = targetLocale
-            Self.cacheLock.unlock()
+            Self.cacheLock.withLock {
+                Self.cachedModernLocale[cacheKey] = targetLocale
+            }
         }
 
         let transcriber = SpeechTranscriber(
@@ -531,41 +528,42 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
         if cachedState != .installed {
             let status = await AssetInventory.status(forModules: [transcriber])
             if status == .unsupported {
-                Self.cacheLock.lock()
-                Self.cachedModernAssetState[cacheKey] = .unsupported
-                Self.cacheLock.unlock()
+                Self.cacheLock.withLock {
+                    Self.cachedModernAssetState[cacheKey] = .unsupported
+                }
                 throw VoiceRecognitionError.recognizerUnavailable
             }
             if status != .installed {
-                Self.cacheLock.lock()
-                let shouldStartDownload = Self.cachedModernAssetState[cacheKey] != .downloading
-                Self.cachedModernAssetState[cacheKey] = .downloading
-                Self.cacheLock.unlock()
+                let shouldStartDownload: Bool = Self.cacheLock.withLock {
+                    let start = Self.cachedModernAssetState[cacheKey] != .downloading
+                    Self.cachedModernAssetState[cacheKey] = .downloading
+                    return start
+                }
 
                 if shouldStartDownload {
                     Task.detached(priority: .background) {
                         if let installRequest = try? await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
                             try? await installRequest.downloadAndInstall()
                             let refreshed = await AssetInventory.status(forModules: [transcriber])
-                            Self.cacheLock.lock()
-                            if refreshed == .installed {
-                                Self.cachedModernAssetState[cacheKey] = .installed
-                            } else {
+                            Self.cacheLock.withLock {
+                                if refreshed == .installed {
+                                    Self.cachedModernAssetState[cacheKey] = .installed
+                                } else {
+                                    Self.cachedModernAssetState.removeValue(forKey: cacheKey)
+                                }
+                            }
+                        } else {
+                            Self.cacheLock.withLock {
                                 Self.cachedModernAssetState.removeValue(forKey: cacheKey)
                             }
-                            Self.cacheLock.unlock()
-                        } else {
-                            Self.cacheLock.lock()
-                            Self.cachedModernAssetState.removeValue(forKey: cacheKey)
-                            Self.cacheLock.unlock()
                         }
                     }
                 }
                 throw VoiceRecognitionError.recognizerUnavailable
             }
-            Self.cacheLock.lock()
-            Self.cachedModernAssetState[cacheKey] = .installed
-            Self.cacheLock.unlock()
+            Self.cacheLock.withLock {
+                Self.cachedModernAssetState[cacheKey] = .installed
+            }
         }
 
         let targetFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) ?? inputFormat
