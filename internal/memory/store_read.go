@@ -79,7 +79,16 @@ func (s *Store) ReadIndexFor(ctx context.Context, scope, botID, projectID string
 	trimBot, trimProj := strings.TrimSpace(botID), strings.TrimSpace(projectID)
 	cacheKey := indexCacheKey{scope: normScope, botID: trimBot, projectID: trimProj}
 	diskSnap := s.diskCache.Load()
-	diskClean := diskSnap != nil && diskSnap.isClean()
+	hasWatcher := diskSnap != nil && diskSnap.watcher != nil
+	diskCleanChecked := false
+	diskClean := false
+	checkDiskClean := func() bool {
+		if !diskCleanChecked {
+			diskClean = diskSnap != nil && diskSnap.isClean()
+			diskCleanChecked = true
+		}
+		return diskClean
+	}
 
 	s.vecCacheMu.RLock()
 	gen := s.vecCacheGen
@@ -87,7 +96,7 @@ func (s *Store) ReadIndexFor(ctx context.Context, scope, botID, projectID string
 	s.vecCacheMu.RUnlock()
 
 	if hasEntry && entry.vecGen == gen {
-		if diskClean && entry.diskSnap == diskSnap {
+		if hasWatcher && entry.diskSnap == diskSnap && checkDiskClean() {
 			doc := entry.doc
 			return &doc, nil
 		}
@@ -96,6 +105,9 @@ func (s *Store) ReadIndexFor(ctx context.Context, scope, botID, projectID string
 				doc := entry.doc
 				return &doc, nil
 			}
+		} else if !hasWatcher && entry.diskSnap == diskSnap && checkDiskClean() {
+			doc := entry.doc
+			return &doc, nil
 		}
 	}
 
@@ -127,14 +139,14 @@ func (s *Store) ReadIndexFor(ctx context.Context, scope, botID, projectID string
 		content := strings.ReplaceAll(string(raw), "\r\n", "\n")
 		doc = IndexDoc{Path: safeRel, Content: content, Lines: countNonEmptyOrLines(content), MaxLines: maxLines}
 	}
+	var snapRef *diskSyncSnapshot
+	if diskSnap != nil && (hasWatcher || !exists) && checkDiskClean() && s.diskCache.Load() == diskSnap {
+		snapRef = diskSnap
+	}
 	s.vecCacheMu.Lock()
 	if s.vecCacheGen == gen {
 		if s.indexCache == nil || len(s.indexCache) >= indexCacheMaxItems {
 			s.indexCache = make(map[indexCacheKey]indexCacheEntry, 8)
-		}
-		var snapRef *diskSyncSnapshot
-		if diskClean && s.diskCache.Load() == diskSnap {
-			snapRef = diskSnap
 		}
 		s.indexCache[cacheKey] = indexCacheEntry{
 			vecGen:    gen,
