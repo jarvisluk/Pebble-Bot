@@ -18,17 +18,19 @@ import { api } from '../../lib/api';
 import { isHarnessAvailableInMesh } from '../../lib/harnesses';
 import { ensureI18nNamespaces, translate } from '../../lib/i18n';
 import { shallowPropsEqual } from '../../lib/reactMemo';
-import { resolveClientUIMode } from '../../lib/uiMode';
+import { LOCAL_CHAT_DETAIL_EVENT, resolveClientUIMode } from '../../lib/uiMode';
 import type { ViewDir, ViewState } from '../../lib/useViewTransition';
 import type { TravelTimezoneConfirmOptions } from '../TravelTimezoneBanner';
 import type { BotsSubTab } from './BotsTab';
 import type { CacheProbeEvent } from './CacheWindowsCard';
+import type { DiagnosticsSubTab } from './DeveloperDiagTab';
 import type { DevicesRequestedSubTab } from './DeviceManagementTab';
 import type { MemorySubTab } from './MemoryTab';
 import type { ModelsSubTab } from './ModelsTab';
 
 const BotsTab = lazy(() => Promise.all([import('./BotsTab'), ensureI18nNamespaces(['bot', 'settings'])]).then(([m]) => ({ default: m.BotsTab })));
 const ChatNotifTab = lazy(() => Promise.all([import('./ChatNotifTab'), ensureI18nNamespaces(['settings', 'cluster'])]).then(([m]) => ({ default: m.ChatNotifTab })));
+const DeveloperDiagTab = lazy(() => Promise.all([import('./DeveloperDiagTab'), ensureI18nNamespaces(['settings', 'context', 'cluster'])]).then(([m]) => ({ default: m.DeveloperDiagTab })));
 const DeviceManagementTab = lazy(() => Promise.all([import('./DeviceManagementTab'), ensureI18nNamespaces(['cluster', 'desktop', 'settings', 'stage', 'memory', 'vault', 'unbox', 'routines'])]).then(([m]) => ({ default: m.DeviceManagementTab })));
 const LocalPrefsTab = lazy(() => Promise.all([import('./LocalPrefsTab'), ensureI18nNamespaces(['settings', 'desktop', 'unbox'])]).then(([m]) => ({ default: m.LocalPrefsTab })));
 const MemoryTab = lazy(() => Promise.all([import('./MemoryTab'), ensureI18nNamespaces(['memory', 'context', 'settings', 'bot'])]).then(([m]) => ({ default: m.MemoryTab })));
@@ -106,6 +108,7 @@ const TAB_TITLE_KEY: Record<SettingsTab, string> = {
   routines: 'tabRoutines',
   vault: 'tabVault',
   devices: 'tabDeviceMgmt',
+  diagnostics: 'tabDeveloperDiag',
 };
 
 const SettingsViewInner: React.FC<SettingsViewProps> = ({
@@ -172,8 +175,16 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
   const [modelsSubTab, setModelsSubTab] = useState<ModelsSubTab>('routing');
   const [memorySubTab, setMemorySubTab] = useState<MemorySubTab>('items');
   const [botsSubTab, setBotsSubTab] = useState<BotsSubTab>('active');
+  const [diagnosticsSubTab, setDiagnosticsSubTab] = useState<DiagnosticsSubTab>('logs');
+  const [localChatDetailRev, setLocalChatDetailRev] = useState(0);
   const [devicesReqSub, setDevicesReqSub] = useState<{ seq: number; sub: DevicesRequestedSubTab; hostId?: string } | null>(null);
   const devReqSeqRef = useRef(0);
+
+  useEffect(() => {
+    const onLocalChanged = () => setLocalChatDetailRev((v) => v + 1);
+    window.addEventListener(LOCAL_CHAT_DETAIL_EVENT, onLocalChanged);
+    return () => window.removeEventListener(LOCAL_CHAT_DETAIL_EVENT, onLocalChanged);
+  }, []);
 
   const triggerDevicesSub = useCallback((sub: DevicesRequestedSubTab, hostId?: string) => {
     devReqSeqRef.current += 1;
@@ -188,7 +199,7 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
         if (s === 'routing' || s === 'mcp' || s === 'usage') setModelsSubTab(s);
         break;
       case 'memory':
-        if (s === 'items' || s === 'profile' || s === 'policy' || s === 'context' || s === 'diagnostics') {
+        if (s === 'items' || s === 'profile' || s === 'policy' || s === 'context') {
           setMemorySubTab(s);
         }
         break;
@@ -198,6 +209,11 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
       case 'devices':
         if (s === 'overview' || s === 'node' || s === 'desktop' || s === 'network' || s === 'maintenance') {
           triggerDevicesSub(s);
+        }
+        break;
+      case 'diagnostics':
+        if (s === 'logs' || s === 'cache' || s === 'eval') {
+          setDiagnosticsSubTab(s);
         }
         break;
     }
@@ -327,6 +343,7 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
     [onSettingsUpdated, onToast],
   );
 
+  void localChatDetailRev;
   const resolvedUiMode = resolveClientUIMode(settings, serverInfo?.hostId);
 
   const handleOpenModelsRouting = useCallback(() => {
@@ -404,9 +421,11 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
                 lang={lang}
                 langPref={langPref}
                 themePref={themePref}
-                showDeveloperSettings={resolvedUiMode.showDeveloperSettings}
                 settings={settings}
                 serverInfo={serverInfo}
+                resolvedUiMode={resolvedUiMode}
+                nodes={nodes}
+                onSaveUIMode={handleSaveUIMode}
                 onThemeChange={onThemeChange}
                 onLangChange={onLangChange}
                 onReopenUnbox={onReopenUnbox}
@@ -436,10 +455,6 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
                 tzSaving={tzSwitching}
                 composerPredictionsEnabled={settings?.composerPredictionsEnabled !== false}
                 backgroundModel={settings?.backgroundModel}
-                uiMode={settings?.uiMode}
-                resolvedUiMode={resolvedUiMode}
-                nodes={nodes}
-                onSaveUIMode={handleSaveUIMode}
                 onPrimaryBotChange={handlePrimaryBotChange}
                 onRunningSendModeChange={handleRunningSendModeChange}
                 onDefaultTimezoneChange={async (tz) => {
@@ -449,7 +464,6 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
                 }}
                 onComposerPredictionsChange={handleComposerPredictionsChange}
                 onOpenModelsSettings={onSelectTab ? handleOpenModelsRouting : undefined}
-                onConfirm={onConfirm}
                 onToast={onToast}
               />
             )}
@@ -459,7 +473,6 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
                 active={activePane}
                 subTab={modelsSubTab}
                 onSubTabChange={setModelsSubTab}
-                showDeveloperSettings={resolvedUiMode.showDeveloperSettings}
                 strictHarnessIsolation={settings?.strictHarnessIsolation ?? true}
                 onStrictHarnessIsolationChange={handleStrictHarnessIsolationChange}
                 bots={bots}
@@ -493,7 +506,6 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
                 active={activePane}
                 subTab={memorySubTab}
                 onSubTabChange={setMemorySubTab}
-                showDeveloperSettings={resolvedUiMode.showDeveloperSettings}
                 settings={settings}
                 models={models}
                 modelNames={modelNames}
@@ -582,7 +594,6 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
               <DeviceManagementTab
                 active={activePane}
                 requestedSubTab={devicesReqSub}
-                showDeveloperSettings={resolvedUiMode.showDeveloperSettings}
                 settings={settings}
                 serverInfo={serverInfo}
                 updateStatus={updateStatus}
@@ -601,6 +612,26 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
                 onResetModels={onResetModels}
                 onOpenDesktopTarget={onOpenDesktopTarget}
                 onClusterJoined={onClusterJoined}
+              />
+            )}
+
+            {tab === 'diagnostics' && (
+              <DeveloperDiagTab
+                active={activePane}
+                subTab={diagnosticsSubTab}
+                onSubTabChange={setDiagnosticsSubTab}
+                settings={settings}
+                serverInfo={serverInfo}
+                nodes={nodes}
+                models={models}
+                modelNames={modelNames}
+                cacheProbeEvent={cacheProbeEvent}
+                lang={lang}
+                onToast={onToast}
+                onConfirm={onConfirm}
+                onReloadSettings={onReloadSettings}
+                onReloadBots={onReloadBots}
+                onLoadModels={onLoadModels}
               />
             )}
 

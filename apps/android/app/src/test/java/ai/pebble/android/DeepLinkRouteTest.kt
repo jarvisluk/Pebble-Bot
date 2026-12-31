@@ -1,5 +1,5 @@
 package ai.pebble.android
-import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.DesktopTarget; import ai.pebble.android.data.EPHEMERAL_SERVER_ID; import ai.pebble.android.data.Ripple; import ai.pebble.android.data.ServerProfile; import ai.pebble.android.data.StageKind; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.TakeoverRequest; import ai.pebble.android.data.buildEphemeralProfile; import ai.pebble.android.data.resolveActiveServer; import ai.pebble.android.ui.nav.DeepLinkAction; import ai.pebble.android.ui.nav.DeepLinkAppearance; import ai.pebble.android.ui.nav.DeepLinkBotPanel; import ai.pebble.android.ui.nav.DeepLinkRoute; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.nav.SheetRoute; import ai.pebble.android.ui.nav.resolveQuickDesktopDestination; import ai.pebble.android.ui.nav.routeIncomingDeepLink; import ai.pebble.android.ui.nav.shouldPersistDeepLinkAppearance; import ai.pebble.android.ui.settings.BotsSubTab; import ai.pebble.android.ui.settings.DevicesHostSubTab; import ai.pebble.android.ui.settings.MemorySubTab; import ai.pebble.android.ui.settings.ModelsSubTab; import ai.pebble.android.ui.settings.SettingsGroup; import ai.pebble.android.ui.settings.SettingsTab; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNotNull; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test
+import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.DesktopTarget; import ai.pebble.android.data.EPHEMERAL_SERVER_ID; import ai.pebble.android.data.LocalChatDetailPref; import ai.pebble.android.data.ResolvedUIMode; import ai.pebble.android.data.Ripple; import ai.pebble.android.data.ServerProfile; import ai.pebble.android.data.StageKind; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.TakeoverRequest; import ai.pebble.android.data.buildEphemeralProfile; import ai.pebble.android.data.resolveActiveServer; import ai.pebble.android.ui.nav.DeepLinkAction; import ai.pebble.android.ui.nav.DeepLinkAppearance; import ai.pebble.android.ui.nav.DeepLinkBotPanel; import ai.pebble.android.ui.nav.DeepLinkRoute; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.nav.SheetRoute; import ai.pebble.android.ui.nav.resolveQuickDesktopDestination; import ai.pebble.android.ui.nav.routeIncomingDeepLink; import ai.pebble.android.ui.nav.shouldPersistDeepLinkAppearance; import ai.pebble.android.ui.settings.BotsSubTab; import ai.pebble.android.ui.settings.DevicesHostSubTab; import ai.pebble.android.ui.settings.DiagnosticsSubTab; import ai.pebble.android.ui.settings.MemorySubTab; import ai.pebble.android.ui.settings.ModelsSubTab; import ai.pebble.android.ui.settings.SettingsGroup; import ai.pebble.android.ui.settings.SettingsTab; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNotNull; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test
 class DeepLinkRouteTest {
     @Test fun parsesConnectRoutesWithOptionalTokenAndEncoding() {
         val simple = DeepLinkRoute.parse("pebble://connect?link=http://127.0.0.1:18999"); assertEquals(DeepLinkRoute(action = DeepLinkAction.Connect(link = "http://127.0.0.1:18999", token = "")), simple); val encoded = DeepLinkRoute.parse("PEBBLE://Connect?link=http%3A%2F%2F127.0.0.1%3A18999%3Ffoo%3D1&token=sec%2Bret%3D&theme=DARK&lang=zh-cn"); assertEquals(DeepLinkRoute(action = DeepLinkAction.Connect(link = "http://127.0.0.1:18999?foo=1", token = "sec+ret="), theme = "dark", lang = "zh-CN"), encoded); val tailcatPairing = DeepLinkRoute.parse("bothub://connect?link=tailcat%3A%2F%2Fconnect%2Ftc123%3Fport%3D3789%23token%3Dabc%2B1&lang=EN"); assertEquals(DeepLinkRoute(action = DeepLinkAction.Connect(link = "tailcat://connect/tc123?port=3789#token=abc+1", token = ""), theme = null, lang = "en"), tailcatPairing); val literalPlusToken = DeepLinkRoute.parse("pebble://connect?link=http://10.0.2.2:3789&token=a+b/c="); assertEquals(DeepLinkRoute(action = DeepLinkAction.Connect(link = "http://10.0.2.2:3789", token = "a+b/c=")), literalPlusToken); val connectWithBot = DeepLinkRoute.parse("pebble://connect?link=tailcat%3A%2F%2Fconnect%2Ftc123%3Fport%3D3789%23token%3Dabc%252B1&bot=e2e-reg-01"); assertEquals(DeepLinkRoute(action = DeepLinkAction.Connect(link = "tailcat://connect/tc123?port=3789#token=abc%2B1", token = "", botId = "e2e-reg-01")), connectWithBot); val connectBlankBot = DeepLinkRoute.parse("pebble://connect?link=http://127.0.0.1:18999&bot=%20")
@@ -20,7 +20,7 @@ class DeepLinkRouteTest {
     @Test fun parsesSettingsAndCloseSettingsRoutes() {
         assertEquals(DeepLinkRoute(DeepLinkAction.Settings(tab = null)), DeepLinkRoute.parse("pebble://settings"))
         assertEquals(DeepLinkRoute(DeepLinkAction.Settings(tab = null), theme = "light"), DeepLinkRoute.parse("pebble://settings/?theme=light"))
-        // All 10 new top-level tabs
+        // All 11 Plan A top-level tabs
         val newTabMap = mapOf(
             "local" to SettingsTab.LOCAL,
             "LOCAL" to SettingsTab.LOCAL,
@@ -40,12 +40,18 @@ class DeepLinkRouteTest {
             "VAULT" to SettingsTab.VAULT,
             "devices" to SettingsTab.DEVICES,
             "DEVICES" to SettingsTab.DEVICES,
+            "diagnostics" to SettingsTab.DIAGNOSTICS,
+            "DIAGNOSTICS" to SettingsTab.DIAGNOSTICS,
+            "developer" to SettingsTab.DIAGNOSTICS,
+            "dev" to SettingsTab.DIAGNOSTICS,
         )
         assertEquals(4, SettingsGroup.entries.size)
-        assertEquals(10, SettingsTab.entries.size)
-        assertTrue(SettingsGroup.LOCAL.tabs.contains(SettingsTab.LOCAL))
-        assertTrue(SettingsGroup.LOCAL.tabs.contains(SettingsTab.VOICE))
+        assertEquals(11, SettingsTab.entries.size)
+        assertEquals(listOf(SettingsTab.LOCAL), SettingsGroup.LOCAL.tabs)
+        assertTrue(SettingsGroup.GLOBAL.tabs.contains(SettingsTab.VOICE))
+        assertTrue(SettingsGroup.DEVICES.tabs.contains(SettingsTab.DIAGNOSTICS))
         assertEquals("tabVoice", SettingsTab.VOICE.titleKey)
+        assertEquals("tabDeveloperDiag", SettingsTab.DIAGNOSTICS.titleKey)
         for ((slug, expected) in newTabMap) {
             assertEquals(DeepLinkRoute(DeepLinkAction.Settings(tab = expected)), DeepLinkRoute.parse("pebble://settings/$slug"))
         }
@@ -68,7 +74,16 @@ class DeepLinkRouteTest {
         assertEquals(MemorySubTab.CONTEXT, router.memorySubTab)
 
         router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/memory?sub=diagnostics")!!.action)
-        assertEquals(MemorySubTab.DIAGNOSTICS, router.memorySubTab)
+        assertEquals(SettingsTab.DIAGNOSTICS, router.settingsTab)
+        assertEquals(DiagnosticsSubTab.CACHE, router.diagnosticsSubTab)
+
+        router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/diagnostics?sub=eval")!!.action)
+        assertEquals(SettingsTab.DIAGNOSTICS, router.settingsTab)
+        assertEquals(DiagnosticsSubTab.EVAL, router.diagnosticsSubTab)
+
+        router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/developer?sub=logs")!!.action)
+        assertEquals(SettingsTab.DIAGNOSTICS, router.settingsTab)
+        assertEquals(DiagnosticsSubTab.LOGS, router.diagnosticsSubTab)
 
         router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/bots?sub=trash")!!.action)
         assertEquals(SettingsTab.BOTS, router.settingsTab)
@@ -106,8 +121,8 @@ class DeepLinkRouteTest {
         assertEquals(MemorySubTab.CONTEXT, router.memorySubTab)
 
         router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/context?sub=probe")!!.action)
-        assertEquals(SettingsTab.MEMORY, router.settingsTab)
-        assertEquals(MemorySubTab.DIAGNOSTICS, router.memorySubTab)
+        assertEquals(SettingsTab.DIAGNOSTICS, router.settingsTab)
+        assertEquals(DiagnosticsSubTab.CACHE, router.diagnosticsSubTab)
 
         router.applyDeepLink(DeepLinkRoute.parse("pebble://settings/memory?sub=content")!!.action)
         assertEquals(MemorySubTab.PROFILE, router.memorySubTab)
@@ -197,5 +212,43 @@ class DeepLinkRouteTest {
         assertNull(router.botInfoBotId)
         assertFalse(router.inSettings)
         assertEquals("coder", router.selectedBotId)
+    }
+
+    @Test fun planALocalChatDetailOverrideAndTimestampConvergence() {
+        assertTrue(ResolvedUIMode.isGlobalTimestampNewer("2027-01-01T01:00:00.000000001Z", "2027-01-01T01:00:00Z"))
+        assertFalse(ResolvedUIMode.isGlobalTimestampNewer("2027-01-01T01:00:00Z", "2027-01-01T01:00:00Z"))
+        assertFalse(ResolvedUIMode.isGlobalTimestampNewer("2027-01-01T00:59:59Z", "2027-01-01T01:00:00Z"))
+        assertTrue(ResolvedUIMode.isGlobalTimestampNewer("2027-01-01T01:00:00Z", ""))
+
+        val base = ResolvedUIMode(
+            mode = "focus",
+            chatDetail = "compact",
+            globalUpdatedAt = "2027-01-01T01:00:00Z",
+        )
+        val local = LocalChatDetailPref(
+            chatDetail = "detailed",
+            chatFlags = emptyMap(),
+            baseGlobalUpdatedAt = "2027-01-01T01:00:00Z",
+        )
+        val overridden = base.applyingLocalOverride(local)
+        assertTrue(overridden.isLocalOverride)
+        assertEquals("detailed", overridden.chatDetail)
+        assertTrue(overridden.chatFlag("devChips"))
+        assertFalse(overridden.chatCustom)
+
+        val customLocal = LocalChatDetailPref(
+            chatDetail = "compact",
+            chatFlags = mapOf("tools" to true, "thinking" to false, "subagents" to true, "usageMetrics" to false, "contextCache" to false, "devChips" to true),
+            baseGlobalUpdatedAt = "2027-01-01T01:00:00Z",
+        )
+        val customResolved = base.applyingLocalOverride(customLocal)
+        assertTrue(customResolved.isLocalOverride)
+        assertTrue(customResolved.chatCustom)
+        assertTrue(customResolved.chatFlag("devChips"))
+
+        val newerServer = base.copy(chatDetail = "minimal", globalUpdatedAt = "2027-01-01T01:00:00.000000001Z")
+        val converged = newerServer.applyingLocalOverride(local)
+        assertFalse(converged.isLocalOverride)
+        assertEquals("minimal", converged.chatDetail)
     }
 }

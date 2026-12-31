@@ -20,6 +20,10 @@ export function renderSettingsMain(ctx) {
           </div>
         </div>
         <div class="pb-set-row">
+          <div><div class="pb-set-k">${isZh ? '消息详情' : 'Message Detail'}</div><div class="pb-set-d">${isZh ? '按本机调整工具轨迹、思考过程与用量统计显示密度' : 'Per-device density for tool traces, thinking, and metrics'}</div></div>
+          <span class="pb-sem-ok">${isZh ? '简洁 · 仅本机' : 'Compact · This device'}</span>
+        </div>
+        <div class="pb-set-row">
           <div><div class="pb-set-k">${isZh ? '远程桌面偏好' : 'Remote Desktop Preferences'}</div><div class="pb-set-d">${isZh ? '画质、帧率、剪贴板自动同步与键位映射' : 'Quality, FPS, auto clipboard sync, and key mapping'}</div></div>
           <span class="pb-sem-ok">${isZh ? '仅本机生效' : 'This device'}</span>
         </div>
@@ -28,7 +32,7 @@ export function renderSettingsMain(ctx) {
     `;
   } else if (state.settingsTab === 'voice') {
     body = `
-      <div class="pb-set-group-lbl">${isZh ? '本机语音听写偏好' : 'Local Voice Dictation'}</div>
+      <div class="pb-set-group-lbl">${isZh ? '语音识别与词表（跨端同步）' : 'Voice Preferences (Synced)'}</div>
       <div class="pb-set-card">
         <div class="pb-set-row">
           <div><div class="pb-set-k">${isZh ? '识别语言' : 'Recognition Language'}</div><div class="pb-set-d">${isZh ? '自动识别中英文或手动锁定语言' : 'Auto-detect language or lock Chinese / English'}</div></div>
@@ -39,7 +43,7 @@ export function renderSettingsMain(ctx) {
           <span class="pb-sem-ok">${isZh ? '已启用' : 'Enabled'}</span>
         </div>
       </div>
-      <div class="pb-set-foot">${isZh ? '后端语音润色模型与自定义 ASR 在「模型与能力」中全局配置。' : 'Backend polish model and custom ASR are configured globally in Models & Capabilities.'}</div>
+      <div class="pb-set-foot">${isZh ? '语言、AI 润色与词表全网同步；听写交互偏好按本机保存，后端 ASR 模型在「模型与能力」中配置。' : 'Language, AI polish, and vocabulary sync across devices; dictation gestures stay local and ASR backends live in Models & Capabilities.'}</div>
     `;
   } else if (state.settingsTab === 'chat') {
     body = `
@@ -149,6 +153,25 @@ export function renderSettingsMain(ctx) {
           </div>`).join('')}
       </div>
     `;
+  } else if (state.settingsTab === 'diagnostics') {
+    body = `
+      <div class="pb-set-group-lbl">${isZh ? '诊断与快照 · 缓存与回执 · 引擎评估' : 'Logs & Snapshots · Cache & Receipts · Harness Eval'}</div>
+      <div class="pb-set-card">
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">${isZh ? '诊断日志与配置快照' : 'Diagnostics Logs & Config Snapshots'}</div><div class="pb-set-d">${isZh ? '按目标宿主机查看客户端/服务端日志与历史快照回滚' : 'Inspect per-host logs and restore versioned config snapshots'}</div></div>
+          <span class="pb-sem-ok">Protocol v2</span>
+        </div>
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">${isZh ? '缓存窗口探测与轮转回执' : 'Cache Window Probing & Receipts'}</div><div class="pb-set-d">${isZh ? '检测 Prompt Cache TTL 并审阅上下文自动轮转回执' : 'Probe prompt cache TTLs and inspect context rotation receipts'}</div></div>
+          <span class="pb-sem-ok">~94% hit</span>
+        </div>
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">${isZh ? '引擎质量评估' : 'Harness Evaluation'}</div><div class="pb-set-d">${isZh ? '对已安装本地编程引擎运行延迟与能力基线评估' : 'Run latency and capability benchmarks across local harnesses'}</div></div>
+          <span class="pb-sem-ok">${isZh ? '就绪' : 'Ready'}</span>
+        </div>
+      </div>
+      <div class="pb-set-foot">${isZh ? '工程排查与评测工具统一收口于此专区，不干扰日常设置项。' : 'Engineering diagnostics and benchmarks live in one dedicated zone without hiding regular settings.'}</div>
+    `;
   } else {
     body = `
       <div class="pb-set-group-lbl">${isZh ? '设备管理 · 全网节点与远程配置' : 'Device Management · Mesh Nodes'}</div>
@@ -165,10 +188,10 @@ export function renderSettingsMain(ctx) {
           )
           .join('')}
       </div>
-      <div class="pb-set-foot">${isZh ? '按目标宿主机集中管理引擎、远程桌面权限、隧道内网、更新、本地向量模型与配置快照。' : 'Manage per-host engines, desktop permissions, tunnels, updates, local vectors, and config snapshots.'}</div>
+      <div class="pb-set-foot">${isZh ? '按目标宿主机集中管理引擎、远程桌面权限、隧道内网、更新通道与本地向量/语音模型。' : 'Manage per-host engines, desktop permissions, tunnels, update channels, and local vector/ASR models.'}</div>
     `;
   }
-  const titles = { local: isZh ? '本机偏好' : 'Local Preferences', voice: isZh ? '语音输入' : 'Voice Input', chat: isZh ? '对话与通知' : 'Chat & Notifications', models: isZh ? '模型与能力' : 'Models & Capabilities', memory: isZh ? '记忆与上下文' : 'Memory & Context', bots: isZh ? '机器人' : 'Bots', projects: isZh ? '项目' : 'Projects', routines: isZh ? '定时任务' : 'Routines', vault: isZh ? '密钥库' : 'Vault', devices: isZh ? '设备管理' : 'Device Management' };
+  const titles = { local: isZh ? '本机偏好' : 'Local Preferences', voice: isZh ? '语音输入' : 'Voice Input', chat: isZh ? '对话与通知' : 'Chat & Notifications', models: isZh ? '模型与能力' : 'Models & Capabilities', memory: isZh ? '记忆与上下文' : 'Memory & Context', bots: isZh ? '机器人' : 'Bots', projects: isZh ? '项目' : 'Projects', routines: isZh ? '定时任务' : 'Routines', vault: isZh ? '密钥库' : 'Vault', devices: isZh ? '设备管理' : 'Device Management', diagnostics: isZh ? '开发者与诊断' : 'Developer & Diagnostics' };
   return `
     <div class="pb-set-main">
       <div class="pb-set-hd">

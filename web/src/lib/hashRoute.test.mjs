@@ -16,7 +16,13 @@ test('parseHashRoute parses settings root, canonical tabs, and legacy aliases', 
   assert.deepEqual(parseHashRoute('#/settings/memory?sub=items'), { kind: 'settings', tab: 'memory', sub: 'items' });
   assert.deepEqual(parseHashRoute('#/settings/memory?sub=policy'), { kind: 'settings', tab: 'memory', sub: 'policy' });
   assert.deepEqual(parseHashRoute('#/settings/memory?sub=context'), { kind: 'settings', tab: 'memory', sub: 'context' });
-  assert.deepEqual(parseHashRoute('#/settings/memory?sub=diagnostics'), { kind: 'settings', tab: 'memory', sub: 'diagnostics' });
+  assert.deepEqual(parseHashRoute('#/settings/memory?sub=diagnostics'), { kind: 'settings', tab: 'diagnostics', sub: 'cache' });
+  assert.deepEqual(parseHashRoute('#/settings/diagnostics'), { kind: 'settings', tab: 'diagnostics' });
+  assert.deepEqual(parseHashRoute('#/settings/diagnostics?sub=logs'), { kind: 'settings', tab: 'diagnostics', sub: 'logs' });
+  assert.deepEqual(parseHashRoute('#/settings/diagnostics?sub=cache'), { kind: 'settings', tab: 'diagnostics', sub: 'cache' });
+  assert.deepEqual(parseHashRoute('#/settings/diagnostics?sub=eval'), { kind: 'settings', tab: 'diagnostics', sub: 'eval' });
+  assert.deepEqual(parseHashRoute('#/settings/developer'), { kind: 'settings', tab: 'diagnostics' });
+  assert.deepEqual(parseHashRoute('#/settings/dev?sub=eval'), { kind: 'settings', tab: 'diagnostics', sub: 'eval' });
   assert.deepEqual(parseHashRoute('#/settings/devices?sub=maintenance'), { kind: 'settings', tab: 'devices', sub: 'maintenance' });
   assert.deepEqual(parseHashRoute('#/settings/models?sub=invalid_sub'), { kind: 'settings', tab: 'models' });
   assert.deepEqual(parseHashRoute('#/SETTINGS/Models?theme=DARK&lang=ZH-CN'), { kind: 'settings', tab: 'models', theme: 'dark', lang: 'zh-CN' });
@@ -27,8 +33,8 @@ test('parseHashRoute parses settings root, canonical tabs, and legacy aliases', 
   assert.deepEqual(parseHashRoute('#/settings/system'), { kind: 'settings', tab: 'devices', sub: 'maintenance' });
   assert.deepEqual(parseHashRoute('#/settings/quota'), { kind: 'settings', tab: 'models', sub: 'usage' });
   assert.deepEqual(parseHashRoute('#/settings/context'), { kind: 'settings', tab: 'memory', sub: 'context' });
-  assert.deepEqual(parseHashRoute('#/settings/context?sub=diagnostics'), { kind: 'settings', tab: 'memory', sub: 'diagnostics' });
-  assert.deepEqual(parseHashRoute('#/settings/context?sub=probe'), { kind: 'settings', tab: 'memory', sub: 'diagnostics' });
+  assert.deepEqual(parseHashRoute('#/settings/context?sub=diagnostics'), { kind: 'settings', tab: 'diagnostics', sub: 'cache' });
+  assert.deepEqual(parseHashRoute('#/settings/context?sub=probe'), { kind: 'settings', tab: 'diagnostics', sub: 'cache' });
   assert.deepEqual(parseHashRoute('#/settings/remote'), { kind: 'settings', tab: 'devices', sub: 'overview' });
   assert.deepEqual(parseHashRoute('#/settings/remote?sub=tunnels'), { kind: 'settings', tab: 'devices', sub: 'network' });
   assert.deepEqual(parseHashRoute('#/settings/desktop'), { kind: 'settings', tab: 'devices', sub: 'desktop' });

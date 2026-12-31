@@ -23,13 +23,9 @@ struct SettingsView: View {
     @State private var activeProjectSheet: ProjectSheetRoute? = nil
     @State private var vaultQuery = ""
 
-    private var showMemoryDiagnosticsSubTab: Bool {
-        hub.resolvedUIMode.showDeveloperSettings || router.memorySubTab == .diagnostics
-    }
-
     private var hasSubTabs: Bool {
         switch tab {
-        case .models, .memory, .bots:
+        case .models, .memory, .bots, .diagnostics:
             return true
         case .devices:
             return router.devicesSelectedHostId != "overview"
@@ -53,18 +49,12 @@ struct SettingsView: View {
         case .memory:
             HubSegmentedPicker(
                 selection: Binding(get: { router.memorySubTab }, set: { router.memorySubTab = $0 }),
-                options: {
-                    var opts: [(MemorySubTab, String)] = [
-                        (.items, memoryCandidateCount > 0 ? "\(hub.t("memorySubItems")) (\(memoryCandidateCount))" : hub.t("memorySubItems")),
-                        (.profile, hub.t("memorySubProfile")),
-                        (.policy, hub.t("memorySubPolicy")),
-                        (.context, hub.t("memorySubContext")),
-                    ]
-                    if showMemoryDiagnosticsSubTab {
-                        opts.append((.diagnostics, hub.t("memorySubDiagnostics")))
-                    }
-                    return opts
-                }()
+                options: [
+                    (.items, memoryCandidateCount > 0 ? "\(hub.t("memorySubItems")) (\(memoryCandidateCount))" : hub.t("memorySubItems")),
+                    (.profile, hub.t("memorySubProfile")),
+                    (.policy, hub.t("memorySubPolicy")),
+                    (.context, hub.t("memorySubContext")),
+                ]
             )
         case .bots:
             HubSegmentedPicker(
@@ -83,6 +73,15 @@ struct SettingsView: View {
                     ]
                 )
             }
+        case .diagnostics:
+            HubSegmentedPicker(
+                selection: Binding(get: { router.diagnosticsSubTab }, set: { router.diagnosticsSubTab = $0 }),
+                options: [
+                    (.logs, hub.t("diagSubLogs")),
+                    (.cache, hub.t("diagSubCache")),
+                    (.eval, hub.t("diagSubEval")),
+                ]
+            )
         default:
             EmptyView()
         }
@@ -111,6 +110,8 @@ struct SettingsView: View {
             SettingsVaultTab(error: $error, saved: $saved, confirm: $confirm, query: $vaultQuery)
         case .devices:
             SettingsNetworkTab(error: $error, saved: $saved, confirm: $confirm)
+        case .diagnostics:
+            SettingsDeveloperDiagTab(error: $error, saved: $saved, confirm: $confirm)
         }
     }
 

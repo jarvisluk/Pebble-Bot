@@ -194,6 +194,7 @@ data class DeepLinkRoute(val action: DeepLinkAction, val theme: String? = null, 
             "routines" -> SettingsTab.ROUTINES
             "vault" -> SettingsTab.VAULT
             "devices", "remote", "desktop", "system" -> SettingsTab.DEVICES
+            "diagnostics", "developer", "dev" -> SettingsTab.DIAGNOSTICS
             else -> null
         }
         internal fun resolveSettingsRoute(rawSlug: String?, rawSub: String?): Pair<SettingsTab, String?>? {
@@ -205,13 +206,14 @@ data class DeepLinkRoute(val action: DeepLinkAction, val theme: String? = null, 
                 "chat", "general" -> SettingsTab.CHAT to sub
                 "models" -> if (sub == "engines") SettingsTab.DEVICES to "node" else SettingsTab.MODELS to sub
                 "quota" -> SettingsTab.MODELS to "usage"
-                "memory" -> SettingsTab.MEMORY to sub
-                "context" -> SettingsTab.MEMORY to if (sub == "diagnostics" || sub == "probe") "diagnostics" else "context"
+                "memory" -> if (sub == "diagnostics" || sub == "probe") SettingsTab.DIAGNOSTICS to "cache" else SettingsTab.MEMORY to sub
+                "context" -> if (sub == "diagnostics" || sub == "probe") SettingsTab.DIAGNOSTICS to "cache" else SettingsTab.MEMORY to "context"
                 "bots" -> SettingsTab.BOTS to sub
                 "projects" -> SettingsTab.PROJECTS to sub
                 "routines" -> SettingsTab.ROUTINES to sub
                 "vault" -> if (sub == "bridge") SettingsTab.DEVICES to "maintenance" else SettingsTab.VAULT to sub
                 "devices" -> SettingsTab.DEVICES to sub
+                "diagnostics", "developer", "dev" -> SettingsTab.DIAGNOSTICS to sub
                 "system" -> SettingsTab.DEVICES to "maintenance"
                 "desktop" -> SettingsTab.DEVICES to "desktop"
                 "remote" -> SettingsTab.DEVICES to if (sub == "tunnels" || sub == "network") "network" else "overview"
