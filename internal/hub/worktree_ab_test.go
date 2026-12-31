@@ -227,3 +227,88 @@ func TestPlanBRemoteNodeWorktreeAndRippleEndToEnd(t *testing.T) {
 		t.Fatalf("expected remote_ripple.go preserved on remote targetBranch %q, got %q err=%v", r.TargetBranch, got, err)
 	}
 }
+
+func TestIsSameRemoteRippleRepo(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name              string
+		rRepoRoot         string
+		rWorkdir          string
+		rWorkspaceID      string
+		rProjectID        string
+		memberWorkdir     string
+		memberWorkspaceID string
+		memberProjectID   string
+		want              bool
+	}{
+		{
+			name:              "macos_private_var_symlink_parity",
+			rRepoRoot:         "/private/var/folders/ct/abc/T/repo",
+			rWorkspaceID:      "ws-table",
+			memberWorkdir:     "/var/folders/ct/abc/T/repo",
+			memberWorkspaceID: "ws-table",
+			want:              true,
+		},
+		{
+			name:              "macos_private_tmp_symlink_parity",
+			rRepoRoot:         "/private/tmp/pebble-repo",
+			rWorkdir:          "/tmp/pebble-repo",
+			memberWorkdir:     "/tmp/pebble-repo",
+			memberWorkspaceID: "ws-tmp",
+			want:              true,
+		},
+		{
+			name:          "custom_symlink_workdir_matches_ripple_workdir",
+			rRepoRoot:     "/mnt/ssd/real-repo",
+			rWorkdir:      "/home/dev/link-repo",
+			memberWorkdir: "/home/dev/link-repo",
+			want:          true,
+		},
+		{
+			name:              "workspace_subdir_inside_repo_root",
+			rRepoRoot:         "/mnt/ssd/monorepo",
+			rWorkspaceID:      "ws-sub",
+			memberWorkdir:     "/mnt/ssd/monorepo/packages/web",
+			memberWorkspaceID: "ws-sub",
+			want:              true,
+		},
+		{
+			name:              "different_remote_repos_same_workspace_parent",
+			rRepoRoot:         "/mnt/projects/alpha",
+			rWorkdir:          "/mnt/projects/alpha",
+			rWorkspaceID:      "ws-projects",
+			memberWorkdir:     "/mnt/projects/beta",
+			memberWorkspaceID: "ws-projects",
+			want:              false,
+		},
+		{
+			name:              "different_remote_workspaces",
+			rRepoRoot:         "/mnt/projects/alpha",
+			rWorkspaceID:      "ws-alpha",
+			memberWorkdir:     "/mnt/projects/beta",
+			memberWorkspaceID: "ws-beta",
+			want:              false,
+		},
+		{
+			name:              "pre_isolation_empty_workdir_same_workspace",
+			rRepoRoot:         "/mnt/projects/alpha",
+			rWorkspaceID:      "ws-alpha",
+			memberWorkdir:     "",
+			memberWorkspaceID: "ws-alpha",
+			want:              true,
+		},
+		{
+			name:              "pre_isolation_empty_workdir_different_workspace",
+			rRepoRoot:         "/mnt/projects/alpha",
+			rWorkspaceID:      "ws-alpha",
+			memberWorkdir:     "",
+			memberWorkspaceID: "ws-beta",
+			want:              false,
+		},
+	}
+	for _, tc := range cases {
+		if got := isSameRemoteRippleRepo(tc.rRepoRoot, tc.rWorkdir, tc.rWorkspaceID, tc.rProjectID, tc.memberWorkdir, tc.memberWorkspaceID, tc.memberProjectID); got != tc.want {
+			t.Errorf("%s: isSameRemoteRippleRepo() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
