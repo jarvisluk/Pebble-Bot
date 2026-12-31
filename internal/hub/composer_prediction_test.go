@@ -550,30 +550,340 @@ func TestComposerPredictionConfigPersistenceAndPortableSync(t *testing.T) {
 }
 
 func TestComposerPredictionPleasantryFilterAndPrompt(t *testing.T) {
-	if !strings.Contains(composerPredictionSystemPrompt, "Be proactive") {
-		t.Fatal("expected proactive guidance in composerPredictionSystemPrompt")
+	if !strings.Contains(composerPredictionSystemPrompt, "Silence first") || !strings.Contains(composerPredictionSystemPrompt, "needReply") {
+		t.Fatal("expected silence-first two-gate guidance in composerPredictionSystemPrompt")
+	}
+	if strings.Contains(composerPredictionSystemPrompt, "Be proactive") {
+		t.Fatal("did not expect legacy proactive wording in composerPredictionSystemPrompt")
 	}
 	cases := []struct {
-		name string
-		raw  string
-		want string
+		name      string
+		raw       string
+		lastAsst  string
+		activeBg  bool
+		want      string
 	}{
-		{name: "chinese ok filtered", raw: `{"prediction":"好的"}`, want: ""},                          // i18n:allow-cjk
-		{name: "chinese received with punct filtered", raw: `{"prediction":"收到。"}`, want: ""},       // i18n:allow-cjk
-		{name: "chinese thanks filtered", raw: `{"prediction":"谢谢！"}`, want: ""},                    // i18n:allow-cjk
+		{name: "chinese ok filtered", raw: `{"prediction":"好的"}`, want: ""},                                                     // i18n:allow-cjk
+		{name: "chinese received with punct filtered", raw: `{"prediction":"收到。"}`, want: ""},                                  // i18n:allow-cjk
+		{name: "chinese multi clause pleasantry filtered", raw: `{"needReply":true,"prediction":"好的，收到，辛苦了！"}`, want: ""}, // i18n:allow-cjk
+		{name: "chinese thanks filtered", raw: `{"prediction":"谢谢！"}`, want: ""},                                               // i18n:allow-cjk
+		{name: "chinese wait ack filtered", raw: `{"needReply":true,"prediction":"好，我等结果"}`, want: ""},                       // i18n:allow-cjk
 		{name: "english ok filtered", raw: `{"prediction":"OK!"}`, want: ""},
 		{name: "english thanks filtered", raw: `{"prediction":"Thanks."}`, want: ""},
-		{name: "english got it filtered", raw: `{"prediction":"Got it~"}`, want: ""},
+		{name: "english got it thanks filtered", raw: `{"needReply":true,"prediction":"Got it, thanks!"}`, want: ""},
 		{name: "english sounds good filtered", raw: `{"prediction":"Sounds good!"}`, want: ""},
-		{name: "substantive chinese after ok kept", raw: `{"prediction":"好的，按方案一直接改"}`, want: "好的，按方案一直接改"}, // i18n:allow-cjk
+		{name: "needReply false overrides non-empty prediction", raw: `{"needReply":false,"prediction":"按方案 A 拍板"}`, want: ""}, // i18n:allow-cjk
+		{name: "sentinel silence filtered", raw: `{"needReply":true,"prediction":"无需回复"}`, want: ""},                         // i18n:allow-cjk
+		{name: "progress nudge rejected while bg task active", raw: `{"needReply":true,"prediction":"后台排查进展怎么样了？"}`, activeBg: true, want: ""}, // i18n:allow-cjk
+		{name: "english progress nudge rejected while bg task active", raw: `{"needReply":true,"prediction":"Any update on the background task?"}`, activeBg: true, want: ""},
+		{name: "verbatim echo of assistant rejected", raw: `{"needReply":true,"prediction":"已完成登录修复并合并到 main"}`, lastAsst: "已完成登录修复并合并到 main。", want: ""}, // i18n:allow-cjk
+		{name: "option excerpt from longer A/B prompt kept", raw: `{"needReply":true,"prediction":"先发 staging 验证"}`, lastAsst: "有两个方案：方案 A 先发 staging 验证，方案 B 直接合并到 main 并发布，你选哪个？", want: "先发 staging 验证"}, // i18n:allow-cjk
+		{name: "substantive chinese decision kept", raw: `{"needReply":true,"prediction":"按方案 A 拍板"}`, want: "按方案 A 拍板"}, // i18n:allow-cjk
+		{name: "substantive chinese after ok kept", raw: `{"prediction":"好的，按方案一直接改"}`, want: "好的，按方案一直接改"},          // i18n:allow-cjk
 		{name: "substantive english after ok kept", raw: `{"prediction":"OK, deploy to staging and run checks"}`, want: "OK, deploy to staging and run checks"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := parseComposerPredictionResponse(tc.raw); got != tc.want {
-				t.Fatalf("parseComposerPredictionResponse(%q) = %q, want %q", tc.raw, got, tc.want)
+			if got := parseComposerPredictionResponseForContext(tc.raw, tc.lastAsst, tc.activeBg); got != tc.want {
+				t.Fatalf("parseComposerPredictionResponseForContext(%q, %q, %v) = %q, want %q", tc.raw, tc.lastAsst, tc.activeBg, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestComposerPredictionSilenceFirstGates(t *testing.T) {
+	var (
+		calls      atomic.Int32
+		promptMu   sync.Mutex
+		lastPrompt string
+		bgReplyMu  sync.Mutex
+		bgReply    = `{"needReply":true,"prediction":"按方案 A 拍板"}` // i18n:allow-cjk
+	)
+	bgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var reqBody struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		promptMu.Lock()
+		if len(reqBody.Messages) > 0 {
+			lastPrompt = reqBody.Messages[len(reqBody.Messages)-1].Content
+		}
+		promptMu.Unlock()
+		bgReplyMu.Lock()
+		replyText := bgReply
+		bgReplyMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "gpt-4o-mini",
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": replyText}},
+			},
+		})
+	}))
+	defer bgSrv.Close()
+
+	var replyMu sync.Mutex
+	curReply := "有两个方案：方案 A 最小改动，方案 B 全量重构，按哪个来？" // i18n:allow-cjk
+	runner := &composerPredFakeRunner{
+		kind: "fake-silence-first",
+		reply: func(_ string) string {
+			replyMu.Lock()
+			defer replyMu.Unlock()
+			return curReply
+		},
+	}
+	h, _ := newComposerPredTestHub(t, bgSrv.URL, runner)
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	// 1. Explicit A/B question -> generates single actionable suggestion.
+	if _, err := h.Send(context.Background(), "alpha", "给下方案", SendOptions{Source: "web"}); err != nil { // i18n:allow-cjk
+		t.Fatalf("Send failed: %v", err)
+	}
+	res, err := h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "triggered" {
+		t.Fatalf("TriggerComposerPrediction(question) = (%+v, %v), want triggered", res, err)
+	}
+	pred := waitComposerPredictionEvent(t, evCh, 3*time.Second, func(p ComposerPrediction) bool {
+		return p.BotID == "alpha" && p.Text == "按方案 A 拍板" // i18n:allow-cjk
+	})
+	if pred.Text != "按方案 A 拍板" { // i18n:allow-cjk
+		t.Fatalf("pred.Text = %q", pred.Text)
+	}
+	waitComposerPredIdle(t, h, "alpha", 3*time.Second)
+
+	// 2. Active background task running + transitional reply -> clears old prediction & skips with 0 LLM calls.
+	callsBefore := calls.Load()
+	bgTask := state.BotTask{
+		ID:       "tsk_bg_1",
+		BotID:    "alpha",
+		Kind:     state.TaskKindWorker,
+		Title:    "Investigate logs",
+		Prompt:   "Check error logs",
+		Status:   state.TaskStatusRunning,
+		Delivery: state.TaskDeliveryWake,
+	}
+	if _, err := h.store.CreateBotTask(bgTask); err != nil {
+		t.Fatalf("CreateBotTask: %v", err)
+	}
+	replyMu.Lock()
+	curReply = "已派后台排查日志，有结果第一时间同步你。" // i18n:allow-cjk
+	replyMu.Unlock()
+	if _, err := h.Send(context.Background(), "alpha", "帮我查下报错", SendOptions{Source: "web"}); err != nil { // i18n:allow-cjk
+		t.Fatalf("Send transitional failed: %v", err)
+	}
+	res, err = h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "skipped" || res.Reason != "active_background_tasks" {
+		t.Fatalf("active bg task + transitional trigger = (%+v, %v), want skipped/active_background_tasks", res, err)
+	}
+	if calls.Load() != callsBefore {
+		t.Fatalf("expected 0 LLM calls during active background task, got +%d", calls.Load()-callsBefore)
+	}
+	if got := h.ComposerPredictionForBot("alpha"); got != nil {
+		t.Fatalf("expected nil prediction while active bg task runs, got %+v", got)
+	}
+
+	// 3. Active background task running + explicit blocking decision question -> allowed, injects runtime context, filters progress nudge.
+	replyMu.Lock()
+	curReply = "后台正在排查日志，但需要先确认一下：定位后要直接合 main 还是先发 staging？" // i18n:allow-cjk
+	replyMu.Unlock()
+	if _, err := h.Send(context.Background(), "alpha", "有进展吗", SendOptions{Source: "web"}); err != nil { // i18n:allow-cjk
+		t.Fatalf("Send blocking question failed: %v", err)
+	}
+	bgReplyMu.Lock()
+	bgReply = `{"needReply":true,"prediction":"先发 staging 验证"}` // i18n:allow-cjk
+	bgReplyMu.Unlock()
+	res, err = h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "triggered" {
+		t.Fatalf("active bg task + explicit blocker trigger = (%+v, %v), want triggered", res, err)
+	}
+	_ = waitComposerPredictionEvent(t, evCh, 3*time.Second, func(p ComposerPrediction) bool {
+		return p.BotID == "alpha" && p.Text == "先发 staging 验证" // i18n:allow-cjk
+	})
+	waitComposerPredIdle(t, h, "alpha", 3*time.Second)
+	promptMu.Lock()
+	gotPrompt := lastPrompt
+	promptMu.Unlock()
+	if !strings.Contains(gotPrompt, "Runtime status:") || !strings.Contains(gotPrompt, "Active background work running") {
+		t.Fatalf("expected runtime status context injected into prompt, got: %s", gotPrompt)
+	}
+
+	// Mark task completed so subsequent gates are tested cleanly.
+	bgTask.Status = state.TaskStatusCompleted
+	if err := h.store.UpdateBotTask(bgTask); err != nil {
+		t.Fatalf("UpdateBotTask: %v", err)
+	}
+
+	// 4. Active Ripple clears existing prediction and skips non-question reply with 0 LLM calls.
+	if _, err := h.store.CreateRipple(state.Ripple{
+		ID:     "rpl_bg_1",
+		BotID:  "alpha",
+		Title:  "Refactor auth",
+		Goal:   "Refactor auth flow",
+		Status: state.RippleStatusActive,
+	}); err != nil {
+		t.Fatalf("CreateRipple: %v", err)
+	}
+	replyMu.Lock()
+	curReply = "已把任务拆给团队成员并行处理，完成后汇总给你。" // i18n:allow-cjk
+	replyMu.Unlock()
+	if _, err := h.Send(context.Background(), "alpha", "拆任务开工", SendOptions{Source: "web"}); err != nil { // i18n:allow-cjk
+		t.Fatalf("Send ripple ack failed: %v", err)
+	}
+	callsBefore = calls.Load()
+	res, err = h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "skipped" || res.Reason != "active_background_tasks" {
+		t.Fatalf("active ripple trigger = (%+v, %v), want skipped/active_background_tasks", res, err)
+	}
+	if calls.Load() != callsBefore {
+		t.Fatalf("expected 0 LLM calls during active ripple, got +%d", calls.Load()-callsBefore)
+	}
+	rpl, ok, _ := h.store.GetRipple("rpl_bg_1")
+	if ok {
+		rpl.Status = state.RippleStatusCompleted
+		_ = h.store.UpdateRipple(rpl)
+	}
+
+	// 5. Transitional dispatch ack even without local BotTask skips deterministically with 0 LLM calls.
+	replyMu.Lock()
+	curReply = "已转交后端同事排查，稍后同步你。" // i18n:allow-cjk
+	replyMu.Unlock()
+	if _, err := h.Send(context.Background(), "alpha", "转交处理", SendOptions{Source: "web"}); err != nil { // i18n:allow-cjk
+		t.Fatalf("Send handoff ack failed: %v", err)
+	}
+	callsBefore = calls.Load()
+	res, err = h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "skipped" || res.Reason != "transitional_reply" {
+		t.Fatalf("transitional reply trigger = (%+v, %v), want skipped/transitional_reply", res, err)
+	}
+	if calls.Load() != callsBefore {
+		t.Fatalf("expected 0 LLM calls on transitional dispatch ack, got +%d", calls.Load()-callsBefore)
+	}
+
+	// 6. Pending interactive ChatCard in current turn -> 0 LLM calls (both as last message and followed by assistant text).
+	if _, err := h.CreateChatCard("alpha", ChatCardCreateRequest{
+		Kind:  "confirm",
+		Title: "Confirm production deploy",
+	}); err != nil {
+		t.Fatalf("CreateChatCard: %v", err)
+	}
+	callsBefore = calls.Load()
+	res, err = h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "skipped" || res.Reason != "last_message_not_assistant" {
+		t.Fatalf("pending card as latest msg = (%+v, %v), want skipped/last_message_not_assistant", res, err)
+	}
+	sess, _ := h.store.Get("alpha")
+	h.appendMessage(state.ChatMessage{
+		BotID:     "alpha",
+		SessionID: sess.ID,
+		Role:      "assistant",
+		From:      "bot:alpha",
+		Text:      "Please confirm using the card above?",
+	})
+	res, err = h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "skipped" || res.Reason != "pending_interaction" {
+		t.Fatalf("pending card in current turn = (%+v, %v), want skipped/pending_interaction", res, err)
+	}
+	if calls.Load() != callsBefore {
+		t.Fatalf("expected 0 LLM calls with pending chat card, got +%d", calls.Load()-callsBefore)
+	}
+
+	// 7. Pending NextSteps card on latest assistant message -> 0 LLM calls.
+	h.appendMessage(state.ChatMessage{
+		BotID:     "alpha",
+		SessionID: sess.ID,
+		Role:      "user",
+		From:      "web",
+		Text:      "next turn",
+	})
+	h.appendMessage(state.ChatMessage{
+		BotID:     "alpha",
+		SessionID: sess.ID,
+		Role:      "assistant",
+		From:      "bot:alpha",
+		Text:      "Pick one of the options below?",
+		NextSteps: &state.NextStepCard{
+			Title:   "Next move",
+			Options: []state.NextStepOption{{ID: "a", Label: "Ship", Prompt: "Ship it"}},
+		},
+	})
+	callsBefore = calls.Load()
+	res, err = h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "skipped" || res.Reason != "pending_interaction" {
+		t.Fatalf("pending NextSteps trigger = (%+v, %v), want skipped/pending_interaction", res, err)
+	}
+	if calls.Load() != callsBefore {
+		t.Fatalf("expected 0 LLM calls with pending NextSteps card, got +%d", calls.Load()-callsBefore)
+	}
+
+	// 8. Pending approval clears existing prediction and blocks trigger with 0 LLM calls.
+	replyMu.Lock()
+	curReply = "Should we proceed with cleanup?"
+	replyMu.Unlock()
+	bgReplyMu.Lock()
+	bgReply = `{"needReply":true,"prediction":"Proceed with cleanup"}`
+	bgReplyMu.Unlock()
+	if _, err := h.Send(context.Background(), "alpha", "clean up?", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("Send failed: %v", err)
+	}
+	res, err = h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "triggered" {
+		t.Fatalf("TriggerComposerPrediction before approval = (%+v, %v), want triggered", res, err)
+	}
+	_ = waitComposerPredictionEvent(t, evCh, 3*time.Second, func(p ComposerPrediction) bool {
+		return p.BotID == "alpha" && p.Text == "Proceed with cleanup"
+	})
+	waitComposerPredIdle(t, h, "alpha", 3*time.Second)
+
+	apCtx, apCancel := context.WithCancel(context.Background())
+	apDone := make(chan struct{})
+	botCfg, _ := h.GetBot("alpha")
+	go func() {
+		defer close(apDone)
+		_, _ = h.RequestApproval(apCtx, botCfg, "ask", harness.PermissionRequest{
+			ToolName: "bash",
+			Title:    "Run rm",
+		})
+	}()
+	// Wait for approval to register and verify prediction was immediately cleared.
+	waitForHubCondition(t, 2*time.Second, func() bool {
+		return len(h.ListApprovals("alpha")) > 0
+	}, "pending approval registered")
+	if got := h.ComposerPredictionForBot("alpha"); got != nil {
+		t.Fatalf("expected approval creation to clear prediction immediately, got %+v", got)
+	}
+	callsBefore = calls.Load()
+	res, err = h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "skipped" || res.Reason != "pending_interaction" {
+		t.Fatalf("pending approval trigger = (%+v, %v), want skipped/pending_interaction", res, err)
+	}
+	if calls.Load() != callsBefore {
+		t.Fatalf("expected 0 LLM calls with pending approval, got +%d", calls.Load()-callsBefore)
+	}
+	apCancel()
+	<-apDone
+
+	// 9. Concluded wrap-up where model obeys Gate 1 (needReply=false) -> empty cached, composer stays clean.
+	replyMu.Lock()
+	curReply = "已合并到 main 并验证完成，所有检查通过。" // i18n:allow-cjk
+	replyMu.Unlock()
+	bgReplyMu.Lock()
+	bgReply = `{"needReply":false,"prediction":""}`
+	bgReplyMu.Unlock()
+	if _, err := h.Send(context.Background(), "alpha", "合完告诉我", SendOptions{Source: "web"}); err != nil { // i18n:allow-cjk
+		t.Fatalf("Send wrap-up failed: %v", err)
+	}
+	res, err = h.TriggerComposerPrediction("alpha", "")
+	if err != nil || res.Status != "triggered" {
+		t.Fatalf("wrap-up trigger = (%+v, %v), want triggered", res, err)
+	}
+	waitComposerPredIdle(t, h, "alpha", 3*time.Second)
+	if got := h.ComposerPredictionForBot("alpha"); got != nil {
+		t.Fatalf("expected nil prediction on concluded wrap-up, got %+v", got)
 	}
 }
 

@@ -21,6 +21,80 @@ internal fun isBackgroundModelConfigured(cfg: BackgroundModelConfig?): Boolean {
     return cfg.configured || !cfg.effectiveLabel.isNullOrBlank()
 }
 
+internal fun isPendingInteractiveChatCard(card: ChatCard?): Boolean {
+    if (card == null) return false
+    val status = card.status.trim()
+    if (status.isNotEmpty() && status != "pending") return false
+    return !card.actions.isNullOrEmpty() ||
+        !card.options.isNullOrEmpty() ||
+        !card.settings.isNullOrEmpty() ||
+        !card.items.isNullOrEmpty()
+}
+
+internal fun hasPendingNextSteps(msg: ChatMessage?): Boolean {
+    val ns = msg?.nextSteps ?: return false
+    return ns.options.isNotEmpty() && ns.selectedOptionId.trim().isEmpty()
+}
+
+internal fun hasPendingChatCardInCurrentTurn(
+    messages: List<ChatMessage>?,
+    sessionId: String?,
+): Boolean {
+    if (messages.isNullOrEmpty()) return false
+    val sid = sessionId?.trim().orEmpty()
+    for (i in messages.lastIndex downTo 0) {
+        val m = messages[i]
+        if (m.role == "internal" || m.role == "context_rotation") continue
+        val msgSid = m.sessionId?.trim().orEmpty()
+        if (sid.isNotEmpty() && msgSid.isNotEmpty() && msgSid != sid) continue
+        if (m.role == "user") break
+        if (m.role == "card" && isPendingInteractiveChatCard(m.card)) {
+            return true
+        }
+    }
+    return false
+}
+
+internal fun hasPendingComposerPredictionInteraction(
+    botId: String,
+    sessionId: String?,
+    messages: List<ChatMessage>?,
+    latestVisibleMessage: ChatMessage?,
+    approvals: List<PendingApproval>,
+    questions: List<PendingQuestion>,
+    secrets: List<PendingSecretRequest>,
+    takeovers: List<TakeoverRequest>,
+): Boolean {
+    val bid = botId.trim()
+    if (bid.isNotEmpty()) {
+        if (approvals.any { it.botId.trim() == bid }) return true
+        if (questions.any { it.botId.trim() == bid }) return true
+        if (secrets.any { it.botId.trim() == bid }) return true
+        if (takeovers.any { it.botId?.trim() == bid }) return true
+    }
+    if (latestVisibleMessage?.role == "card" && isPendingInteractiveChatCard(latestVisibleMessage.card)) {
+        return true
+    }
+    if (hasPendingNextSteps(latestVisibleMessage)) return true
+    return hasPendingChatCardInCurrentTurn(messages, sessionId)
+}
+
+internal fun clearComposerPredictionForBots(
+    bots: List<BotStatus>,
+    botIds: Collection<String>,
+): List<BotStatus> {
+    val targets = botIds.mapNotNull { it.trim().takeIf { id -> id.isNotEmpty() } }.toHashSet()
+    if (targets.isEmpty()) return bots
+    var copy: MutableList<BotStatus>? = null
+    for (i in bots.indices) {
+        val b = bots[i]
+        if (b.composerPrediction == null || b.id !in targets) continue
+        if (copy == null) copy = bots.toMutableList()
+        copy[i] = b.copy(composerPrediction = null)
+    }
+    return copy ?: bots
+}
+
 internal fun findLatestVisibleMessage(messages: List<ChatMessage>?): ChatMessage? {
     if (messages.isNullOrEmpty()) return null
     for (i in messages.lastIndex downTo 0) {
@@ -89,15 +163,17 @@ internal fun resolveComposerPredictionTriggerCandidate(
     queuedCount: Int,
     voiceActive: Boolean,
     latestVisibleMessage: ChatMessage?,
+    hasPendingInteraction: Boolean = false,
 ): ComposerPredictionTriggerKey? {
     if (!isConnected || !isChatVisible || !inForeground) return null
     if (settings == null || settings.composerPredictionsEnabled == false) return null
-    if (!draftEmpty || attachmentCount > 0 || pendingForward || voiceActive) return null
+    if (!draftEmpty || attachmentCount > 0 || pendingForward || voiceActive || hasPendingInteraction) return null
     if (bot == null || running || bot.isBusy || bot.compacting || queuedCount > 0 || (bot.queued ?: 0) > 0) return null
     val bid = bot.id.trim()
     if (bid.isEmpty()) return null
     val msg = latestVisibleMessage ?: return null
     if (msg.role != "assistant") return null
+    if (hasPendingNextSteps(msg)) return null
     val msgId = msg.id.trim()
     if (msgId.isEmpty() || msgId.startsWith("local_")) return null
     val msgText = msg.body.trim()
@@ -360,9 +436,10 @@ internal fun resolveActiveComposerPrediction(
     queuedCount: Int,
     voiceActive: Boolean,
     latestVisibleMessage: ChatMessage?,
+    hasPendingInteraction: Boolean = false,
 ): String {
     if (!enabled) return ""
-    if (draft.isNotEmpty() || attachmentCount > 0 || voiceActive) return ""
+    if (draft.isNotEmpty() || attachmentCount > 0 || voiceActive || hasPendingInteraction) return ""
     if (bot == null || running || bot.isBusy || bot.compacting || queuedCount > 0 || (bot.queued ?: 0) > 0) return ""
     val pred = bot.composerPrediction ?: return ""
     val text = pred.text.trim()
@@ -375,7 +452,7 @@ internal fun resolveActiveComposerPrediction(
     }
 
     if (latestVisibleMessage != null) {
-        if (latestVisibleMessage.role != "assistant") return ""
+        if (latestVisibleMessage.role != "assistant" || hasPendingNextSteps(latestVisibleMessage)) return ""
         val predMsgId = pred.messageId?.trim().orEmpty()
         if (predMsgId.isNotEmpty() && latestVisibleMessage.id.isNotEmpty() && latestVisibleMessage.id != predMsgId) {
             return ""

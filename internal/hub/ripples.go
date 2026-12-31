@@ -601,6 +601,7 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 		}
 	}
 	hydrated := h.hydrateRipple(created, true)
+	h.clearComposerPredictionIfActive(botID)
 	h.broadcast(Event{Type: "ripple_created", BotID: botID, Payload: hydrated})
 	if req.OpenStage == nil || *req.OpenStage {
 		_, _ = h.OpenBotStage(botID, StageOpenPayload{Kind: "ripple", RippleID: created.ID, Title: created.Title, Subtitle: state.CleanAutoTitle(created.Goal, 80)})
