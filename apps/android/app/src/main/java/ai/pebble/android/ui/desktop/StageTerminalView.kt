@@ -219,6 +219,7 @@ internal fun buildTerminalResizeJson(cols: Int, rows: Int): String =
 internal sealed interface TerminalWsMessage {
     data class Output(val data: String) : TerminalWsMessage
     data class Exit(val exitCode: Int) : TerminalWsMessage
+    data class Disconnected(val reason: String) : TerminalWsMessage
 }
 
 internal sealed interface TerminalJsBridgeMessage {
@@ -430,11 +431,13 @@ private fun keyEquals(s: String, start: Int, end: Int, literal: String): Boolean
 internal fun parseTerminalWsMessage(text: String): TerminalWsMessage? {
     var type: String? = null
     var data: String? = null
+    var reason: String? = null
     var exitCode: Int? = null
     val ok = scanFlatJsonObject(text) { ks, ke, vs, ve, isStr ->
         when {
             isStr && keyEquals(text, ks, ke, "type") -> type = decodeJsonStringRange(text, vs, ve - 1)
             isStr && keyEquals(text, ks, ke, "data") -> data = decodeJsonStringRange(text, vs, ve - 1)
+            isStr && keyEquals(text, ks, ke, "reason") -> reason = decodeJsonStringRange(text, vs, ve - 1)
             !isStr && keyEquals(text, ks, ke, "exitCode") -> exitCode = parseJsonIntOrNull(text, vs, ve)
         }
     }
@@ -444,6 +447,7 @@ internal fun parseTerminalWsMessage(text: String): TerminalWsMessage? {
             val d = data
             if (!d.isNullOrEmpty()) TerminalWsMessage.Output(d) else null
         }
+        "disconnected" -> TerminalWsMessage.Disconnected(reason?.takeIf { it.isNotBlank() } ?: "host_offline")
         "exit" -> TerminalWsMessage.Exit(exitCode ?: 0)
         else -> null
     }
@@ -513,6 +517,21 @@ internal fun StageTerminalView(
     var connected by remember(terminalId) { mutableStateOf(false) }
     var exitCode by remember(terminalId) {
         mutableStateOf(if (session?.status == "exited") (session.exitCode ?: 0) else null)
+    }
+    var disconnectReason by remember(terminalId) {
+        mutableStateOf(if (session?.status == "disconnected") (session.disconnectReason ?: "host_offline") else "")
+    }
+    LaunchedEffect(session?.status, session?.exitCode, session?.disconnectReason) {
+        when (session?.status) {
+            "disconnected" -> {
+                exitCode = null
+                disconnectReason = session.disconnectReason?.takeIf { it.isNotBlank() } ?: "host_offline"
+            }
+            "exited" -> {
+                disconnectReason = ""
+                exitCode = session.exitCode ?: 0
+            }
+        }
     }
     var handingBack by remember(terminalId) { mutableStateOf(false) }
     var reconnectSeq by remember(terminalId) { mutableStateOf(0) }
@@ -663,7 +682,15 @@ internal fun StageTerminalView(
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     when (val msg = parseTerminalWsMessage(text)) {
                         is TerminalWsMessage.Output -> enqueueTerminalOutput(msg.data)
-                        is TerminalWsMessage.Exit -> mainHandler.post { exitCode = msg.exitCode }
+                        is TerminalWsMessage.Disconnected -> mainHandler.post {
+                            exitCode = null
+                            disconnectReason = msg.reason
+                            connected = false
+                        }
+                        is TerminalWsMessage.Exit -> mainHandler.post {
+                            disconnectReason = ""
+                            exitCode = msg.exitCode
+                        }
                         null -> Unit
                     }
                 }
@@ -856,17 +883,47 @@ internal fun StageTerminalView(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                 }
-                exitCode?.let { code ->
+                val isDisconnected = disconnectReason.isNotEmpty() || session?.status == "disconnected"
+                val discLabel = if (disconnectReason == "host_offline" || session?.disconnectReason == "host_offline") {
+                    store.t("terminalHostOffline")
+                } else {
+                    store.t("terminalDisconnected")
+                }
+                if (isDisconnected) {
                     Text(
-                        text = store.t("terminalExited", mapOf("code" to code.toString())),
+                        text = discLabel,
+                        color = p.danger,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                    )
+                } else if (exitCode != null) {
+                    Text(
+                        text = store.t("terminalExited", mapOf("code" to exitCode.toString())),
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                    )
+                } else if (!connected) {
+                    Text(
+                        text = store.t("terminalDisconnected"),
                         color = p.mute,
                         fontSize = PebbleFont.caption,
                         maxLines = 1,
                     )
                 }
             }
-            if (!connected && exitCode == null) {
-                TextButton(onClick = { reconnectSeq += 1 }) {
+            val needsReconnect = (!connected || disconnectReason.isNotEmpty() || session?.status == "disconnected") && exitCode == null
+            if (needsReconnect) {
+                TextButton(
+                    onClick = {
+                        if ((disconnectReason.isNotEmpty() || session?.status == "disconnected") && onSelectTarget != null) {
+                            onSelectTarget(currentTargetId)
+                        } else {
+                            disconnectReason = ""
+                            reconnectSeq += 1
+                        }
+                    },
+                ) {
                     Text(
                         text = store.t("terminalReconnect"),
                         fontSize = PebbleFont.caption,

@@ -1355,6 +1355,36 @@ func (s *Store) ListRecentBotCards(botID string, limit int) ([]ChatMessage, erro
 	}
 	return out, nil
 }
+func (s *Store) ListRecentPendingCards(limit int) ([]ChatMessage, error) {
+	if s == nil || s.db == nil || limit <= 0 {
+		return []ChatMessage{}, nil
+	}
+	if limit > 300 {
+		limit = 300
+	}
+	rows, err := s.reader().Query(
+		`SELECT `+messageSelectCols+` FROM messages WHERE role = 'card' AND card_json LIKE '%"status":"pending"%' ORDER BY created_at DESC, id DESC LIMIT ?`,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ChatMessage, 0, min(limit, 32))
+	for rows.Next() {
+		m, scanErr := scanMessageRow(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		if m.Card != nil && m.Card.Status == ChatCardStatusPending {
+			out = append(out, m)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
 func (s *Store) RecentContextMessages(botID string, limit int) ([]ChatMessage, error) {
 	return s.RecentContextMessagesBefore(botID, limit, "")
 }

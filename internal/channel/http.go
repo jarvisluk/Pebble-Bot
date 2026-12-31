@@ -97,6 +97,7 @@ type HTTPServer struct {
 	fleetRt                                                                                                                                                                    *cluster.FleetRuntime
 	fleetObsMu                                                                                                                                                                 sync.Mutex
 	fleetPeerObs                                                                                                                                                               map[string]cluster.PeerObservation
+	peerLANWebURLs                                                                                                                                                             map[string]string
 	fleetOfferDedupMu                                                                                                                                                          sync.Mutex
 	fleetOfferLastAt                                                                                                                                                           map[string]time.Time
 	fleetWakeMu                                                                                                                                                                sync.Mutex
@@ -1855,6 +1856,7 @@ const sseMaxFlushBatch = 16
 var sseWriteTimeout = 10 * time.Second
 
 var sseReadyFrame, ssePingFrame = []byte("event: ready\ndata: {}\n\n"), []byte(": ping\n\n")
+var sseKeepaliveInterval = 6 * time.Second
 
 func writeSSEBytes(w http.ResponseWriter, guard *sseDeadlineGuard, data []byte) error {
 	if guard != nil && !guard.setWriteDeadline(time.Now().Add(sseWriteTimeout)) {
@@ -1994,7 +1996,7 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if err := flushSSE(rc, guard); err != nil {
 		return
 	}
-	keepalive := time.NewTicker(25 * time.Second)
+	keepalive := time.NewTicker(sseKeepaliveInterval)
 	defer keepalive.Stop()
 	var batchBuf []byte
 	for {

@@ -45,10 +45,16 @@ func (s *HTTPServer) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		status := http.StatusBadGateway
 		msg := err.Error()
-		if errors.Is(err, r.Context().Err()) && !req.Idempotent {
+		outcomeUnknown := strings.Contains(msg, "UNKNOWN_OUTCOME")
+		if errors.Is(err, r.Context().Err()) && !req.Idempotent && !req.ReadOnly && !outcomeUnknown {
 			msg = "UNKNOWN_OUTCOME: " + msg
+			outcomeUnknown = true
 		}
-		writeJSON(w, status, map[string]any{"output": "", "isError": true, "error": msg})
+		payload := map[string]any{"output": "", "isError": true, "error": msg}
+		if outcomeUnknown {
+			payload["outcomeUnknown"] = true
+		}
+		writeJSON(w, status, payload)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"output": out, "isError": isErr})

@@ -672,15 +672,44 @@ func (h *Hub) collectAllClusterQuotas(ctx context.Context) []harness.HarnessQuot
 	}()
 
 	// Remote online peers fetched concurrently with independent 10s timeouts.
+	// Collect from BOTH legacy WS nodes AND pure Mesh peers so pure Mesh
+	// topologies evaluate cluster-wide quota alerts seamlessly.
 	h.peerQuotaFetcherMu.RLock()
 	fetcher := h.peerQuotaFetcher
 	h.peerQuotaFetcherMu.RUnlock()
-	if fetcher != nil && h.nodes != nil {
-		for _, n := range h.nodes.List() {
-			if !n.Connected || strings.TrimSpace(n.ID) == "" || strings.EqualFold(strings.TrimSpace(n.ID), selfID) {
+	if fetcher != nil {
+		seenPeers := make(map[string]struct{})
+		var peerIDs []string
+		addPeer := func(rawID string) {
+			pid := strings.TrimSpace(rawID)
+			if pid == "" || strings.EqualFold(pid, selfID) || strings.EqualFold(pid, "local") {
+				return
+			}
+			key := strings.ToLower(pid)
+			if _, dup := seenPeers[key]; dup {
+				return
+			}
+			seenPeers[key] = struct{}{}
+			peerIDs = append(peerIDs, pid)
+		}
+		if h.nodes != nil {
+			for _, n := range h.nodes.List() {
+				if !n.Connected {
+					continue
+				}
+				addPeer(n.ID)
+			}
+		}
+		for _, cap := range h.PeerCapabilities(ctx) {
+			if !cap.Online || strings.EqualFold(strings.TrimSpace(cap.PriorityTier), "client_only") {
 				continue
 			}
-			peerID := strings.TrimSpace(n.ID)
+			addPeer(cap.PeerID)
+		}
+		for _, pid := range h.onlineRemoteNodeIDs() {
+			addPeer(pid)
+		}
+		for _, peerID := range peerIDs {
 			wg.Add(1)
 			go func(pid string) {
 				defer wg.Done()

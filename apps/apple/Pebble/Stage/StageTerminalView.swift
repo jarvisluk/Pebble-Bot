@@ -47,7 +47,14 @@ struct StageTerminalView: View {
         return currentTargetId.hasPrefix("host:") ? String(currentTargetId.dropFirst(5)) : currentTargetId
     }
     private var cwdText: String { (session?.cwd ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var isLive: Bool { controller.connected && controller.exitCode == nil }
+    private var isDisconnected: Bool {
+        session?.status == "disconnected" || !(controller.disconnectReason ?? "").isEmpty
+    }
+    private var disconnectedLabel: String {
+        let reason = controller.disconnectReason ?? session?.disconnectReason ?? ""
+        return reason == "host_offline" ? hub.t("terminalHostOffline") : hub.t("terminalDisconnected")
+    }
+    private var isLive: Bool { controller.connected && controller.exitCode == nil && !isDisconnected }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -86,8 +93,18 @@ struct StageTerminalView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
-                    if let code = controller.exitCode {
+                    if isDisconnected {
+                        Text(disconnectedLabel)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.danger)
+                            .lineLimit(1)
+                    } else if let code = controller.exitCode {
                         Text(hub.t("terminalExited", ["code": "\(code)"]))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                    } else if !controller.connected {
+                        Text(hub.t("terminalDisconnected"))
                             .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
                             .lineLimit(1)
@@ -96,8 +113,14 @@ struct StageTerminalView: View {
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
                 HStack(spacing: 6) {
-                    if !controller.connected && controller.exitCode == nil {
-                        Button(hub.t("terminalReconnect")) { controller.reconnect() }
+                    if (!controller.connected || isDisconnected) && controller.exitCode == nil {
+                        Button(hub.t("terminalReconnect")) {
+                            if isDisconnected, let onSelectTarget {
+                                onSelectTarget(currentTargetId)
+                            } else {
+                                controller.reconnect()
+                            }
+                        }
                             .buttonStyle(.bordered)
                             .controlSize(platformControlSize)
                     }

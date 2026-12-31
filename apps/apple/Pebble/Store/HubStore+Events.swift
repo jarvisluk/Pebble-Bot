@@ -574,16 +574,23 @@ extension HubStore {
                              await self.resyncSnapshot()
                          }
                      },
-                     onConsecutiveFailure: { [weak self] failures in
+                     onConsecutiveFailure: { [weak self] failures, idleTimedOut in
                          guard let self, self.connSeq == seq else { return }
                          guard ForegroundFailoverPolicy.shouldTriggerFailover(
                              consecutiveFailures: failures,
+                             idleTimedOut: idleTimedOut,
                              isAppActive: self.isAppActive,
                              hasActiveServer: self.activeServer != nil,
                              isManagedMode: self.managedMode,
                              lastFailoverAt: self.lastSilentFailoverAt
                          ) else { return }
                          self.lastSilentFailoverAt = Date()
+                         if let active = self.activeServer {
+                             ProfileRouteHintsStore.shared.invalidateWinner(profileId: active.id)
+                             if let deadHostId = self.serverInfo?.hostId?.trimmingCharacters(in: .whitespacesAndNewlines), !deadHostId.isEmpty {
+                                 ProfileRouteHintsStore.shared.demotePeer(profileId: active.id, peerId: deadHostId, cooldownSec: 20)
+                             }
+                         }
                          Task { @MainActor [weak self] in
                              guard let self, self.connSeq == seq else { return }
                              await self.reconnect(silent: true)
@@ -680,6 +687,30 @@ extension HubStore {
         let delayMs = max(1, Int(((trailingWindow - elapsed) * 1000).rounded(.up)))
         taskChunkFlushTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(delayMs)); guard let self, !Task.isCancelled else { return }; self.taskChunkFlushTask = nil; self.flushAllPendingTaskChunks()
+        }
+    }
+    private func scheduleClusterStatusRefresh(seq: Int) {
+        let cooldown: TimeInterval = 0.6
+        let now = Date().timeIntervalSinceReferenceDate
+        let elapsed = now - lastClusterStatusRefreshAt
+        if elapsed >= cooldown {
+            clusterStatusRefreshTask?.cancel()
+            clusterStatusRefreshTask = nil
+            lastClusterStatusRefreshAt = now
+            Task { [weak self] in
+                guard let self, self.connSeq == seq else { return }
+                _ = try? await self.fetchClusterStatus()
+            }
+            return
+        }
+        guard clusterStatusRefreshTask == nil else { return }
+        let delayMs = max(1, Int(((cooldown - elapsed) * 1000).rounded(.up)))
+        clusterStatusRefreshTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard let self, !Task.isCancelled, self.connSeq == seq else { return }
+            self.clusterStatusRefreshTask = nil
+            self.lastClusterStatusRefreshAt = Date().timeIntervalSinceReferenceDate
+            _ = try? await self.fetchClusterStatus()
         }
     }
     private func scheduleSyncMergedRefresh(seq: Int) {
@@ -937,14 +968,21 @@ extension HubStore {
             applyBotReadStateFromStatus(st)
         case let .botDeleted(bid): removeBotState(bid)
         case .botTrashUpdated: Task { [weak self] in _ = try? await self?.loadTrashedBots() }
-        case let .nodesChanged(list): if nodes != list { nodes = list }
+        case let .nodesChanged(list):
+            if nodes != list { nodes = list }
+            scheduleClusterStatusRefresh(seq: connSeq)
         case let .meshJoinRequest(req):
             lanJoinRequests.removeAll { $0.id == req.id }
             lanJoinRequests.append(req)
-        case let .meshJoinRequestResolved(id): lanJoinRequests.removeAll { $0.id == id }
+        case let .meshJoinRequestResolved(id):
+            lanJoinRequests.removeAll { $0.id == id }
+            scheduleClusterStatusRefresh(seq: connSeq)
         case let .meshInviteUsed(ev):
             lastMeshInviteUsed = ev; let name = ev.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
             showToast(t("meshInviteJoinedToast", ["name": name.isEmpty ? "Pebble" : name]))
+            scheduleClusterStatusRefresh(seq: connSeq)
+        case .meshDeviceRevoked:
+            scheduleClusterStatusRefresh(seq: connSeq)
         case let .projectChanged(projectId, action):
             guard isMainWindowOpen || !projects.isEmpty else { break }
             let seq = connSeq
@@ -966,6 +1004,15 @@ extension HubStore {
             }
         case let .desktopTarget(at): if activeDesktopTarget != at { activeDesktopTarget = at }
         case let .stageOpen(ev): pendingStageOpen = ev
+        case let .terminalUpdated(term):
+            if !term.id.isEmpty {
+                terminalsById[term.id] = term
+            }
+        case let .terminalClosed(term):
+            if !term.id.isEmpty {
+                terminalsById.removeValue(forKey: term.id)
+                pendingClosedTerminalId = term.id
+            }
         case let .takeover(list):
             let oldIDs = Set(takeovers.map(\.id))
             let newIDs = Set(list.map(\.id))
@@ -1120,10 +1167,7 @@ extension HubStore {
                 try? await self.refreshBots()
             }
         case .clusterStatusChanged:
-            let seq = connSeq
-            Task { [weak self] in
-                guard let self, self.connSeq == seq else { return }; _ = try? await self.fetchClusterStatus()
-            }
+            scheduleClusterStatusRefresh(seq: connSeq)
         case let .cacheProbeUpdated(job):
             upsertCacheProbe(job)
             if job.isTerminal {

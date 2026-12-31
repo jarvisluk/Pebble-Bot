@@ -50,6 +50,8 @@ enum StreamSyncTests {
         expect(!ChatSyncIndicatorPolicy.shouldShowMessageLoader(isSyncingMessages: false, hasMessages: false), "idle empty thread does not show loader")
         let t0 = Date(timeIntervalSince1970: 1_765_000_000)
         expect(!ForegroundFailoverPolicy.shouldTriggerFailover(consecutiveFailures: 1, isAppActive: true, hasActiveServer: true, isManagedMode: false, lastFailoverAt: nil, now: t0), "single SSE failure does not trigger failover")
+        expect(ForegroundFailoverPolicy.shouldTriggerFailover(consecutiveFailures: 1, idleTimedOut: true, isAppActive: true, hasActiveServer: true, isManagedMode: false, lastFailoverAt: nil, now: t0), "single SSE idle timeout triggers fast silent power-off failover")
+        expect(ForegroundFailoverPolicy.sseIdleTimeoutSeconds <= 12, "SSE idle timeout stays within fast failover budget")
         expect(ForegroundFailoverPolicy.shouldTriggerFailover(consecutiveFailures: 2, isAppActive: true, hasActiveServer: true, isManagedMode: false, lastFailoverAt: nil, now: t0), "2 consecutive foreground SSE failures trigger silent failover")
         expect(!ForegroundFailoverPolicy.shouldTriggerFailover(consecutiveFailures: 3, isAppActive: false, hasActiveServer: true, isManagedMode: false, lastFailoverAt: nil, now: t0), "backgrounded app does not trigger foreground failover")
         expect(!ForegroundFailoverPolicy.shouldTriggerFailover(consecutiveFailures: 3, isAppActive: true, hasActiveServer: true, isManagedMode: true, lastFailoverAt: nil, now: t0), "managed macOS mode does not trigger mobile failover")

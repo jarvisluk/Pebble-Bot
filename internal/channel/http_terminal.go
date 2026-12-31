@@ -35,6 +35,7 @@ type terminalWSServerMsg struct {
 	Type     string `json:"type"`
 	Data     string `json:"data,omitempty"`
 	ExitCode *int   `json:"exitCode,omitempty"`
+	Reason   string `json:"reason,omitempty"`
 }
 type TerminalTarget struct {
 	ID     string `json:"id"`
@@ -70,7 +71,8 @@ func (s *HTTPServer) handleTerminalTargets(w http.ResponseWriter, r *http.Reques
 		}
 		seen[strings.ToLower(peerTarget)], seen[strings.ToLower(peer.ID)] = true, true
 		peerName := cmp.Or(strings.TrimSpace(peer.Label), peer.ID)
-		targets = append(targets, TerminalTarget{ID: peerTarget, Name: peerName, Local: false, HostID: peer.ID, Online: true, Kind: "peer"})
+		peerOnline := s.hub == nil || s.hub.IsPeerHostOnline(peer.ID)
+		targets = append(targets, TerminalTarget{ID: peerTarget, Name: peerName, Local: false, HostID: peer.ID, Online: peerOnline, Kind: "peer"})
 	}
 	if s.nodes() != nil {
 		for _, n := range s.nodes().List() {
@@ -109,10 +111,11 @@ type peerWSTerminalBackend struct {
 	writeMu      sync.Mutex
 	ctx          context.Context
 	cancel       context.CancelFunc
-	waitCh       chan struct{}
-	exitCode     int
-	exitErr      error
-	closeOnce    sync.Once
+	waitCh        chan struct{}
+	gotRemoteExit bool
+	exitCode      int
+	exitErr       error
+	closeOnce     sync.Once
 }
 
 func newPeerWSTerminalBackend(s *HTTPServer, peer config.SyncPeerConfig, remoteTermID string, conn *websocket.Conn, release func()) *peerWSTerminalBackend {
@@ -148,9 +151,13 @@ func (b *peerWSTerminalBackend) readPump() {
 				return
 			}
 		case "exit":
+			b.gotRemoteExit = true
 			if msg.ExitCode != nil {
 				b.exitCode = *msg.ExitCode
 			}
+			return
+		case "disconnected":
+			b.exitErr = terminal.NewDisconnectError(cmp.Or(strings.TrimSpace(msg.Reason), "host_offline"), nil)
 			return
 		}
 	}
@@ -184,6 +191,13 @@ func (b *peerWSTerminalBackend) Resize(cols, rows uint16) error {
 }
 func (b *peerWSTerminalBackend) Wait() (int, error) {
 	<-b.waitCh
+	if !b.gotRemoteExit {
+		var discErr *terminal.DisconnectError
+		if errors.As(b.exitErr, &discErr) {
+			return 0, b.exitErr
+		}
+		return 0, terminal.NewDisconnectError("host_offline", b.exitErr)
+	}
 	return b.exitCode, b.exitErr
 }
 func (b *peerWSTerminalBackend) Close() error {
@@ -479,9 +493,17 @@ func (s *HTTPServer) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	writeTerminalEnd := func(info terminal.SessionInfo) error {
+		if info.Status == terminal.StatusDisconnected {
+			return writeMsg(terminalWSServerMsg{
+				Type:   "disconnected",
+				Reason: cmp.Or(strings.TrimSpace(info.DisconnectReason), "host_offline"),
+			})
+		}
+		return writeMsg(terminalWSServerMsg{Type: "exit", ExitCode: info.ExitCode})
+	}
 	if !sess.IsRunning() {
-		info := sess.Info()
-		_ = writeMsg(terminalWSServerMsg{Type: "exit", ExitCode: info.ExitCode})
+		_ = writeTerminalEnd(sess.Info())
 	}
 	writeDone := make(chan struct{})
 	go func() {
@@ -496,8 +518,7 @@ func (s *HTTPServer) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 			case chunk, open := <-outCh:
 				if !open {
 					if !exitSent {
-						info := sess.Info()
-						_ = writeMsg(terminalWSServerMsg{Type: "exit", ExitCode: info.ExitCode})
+						_ = writeTerminalEnd(sess.Info())
 					}
 					return
 				}
@@ -511,8 +532,7 @@ func (s *HTTPServer) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 			case <-doneCh:
 				if !exitSent {
 					exitSent = true
-					info := sess.Info()
-					_ = writeMsg(terminalWSServerMsg{Type: "exit", ExitCode: info.ExitCode})
+					_ = writeTerminalEnd(sess.Info())
 				}
 				doneCh = nil
 			case <-pingTicker.C:

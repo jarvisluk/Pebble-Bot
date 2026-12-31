@@ -2251,5 +2251,31 @@ private struct StageDesktopControlSyncModifier: ViewModifier {
                 controlClient.setSoftPaused(paused)
                 coordinator.setBackgroundPaused(paused)
             }
+            .task(id: "\(isActive)|\(streaming)|\(scenePhase == .active)|\(target)|\(coordinator.fsm.state.rawValue)|\(coordinator.fsm.lastErrorCode)") {
+                guard isActive, streaming, scenePhase == .active,
+                      coordinator.fsm.state == .error,
+                      coordinator.fsm.lastErrorCode == "target_offline" else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 3_500_000_000)
+                    guard !Task.isCancelled, isActive, streaming,
+                          coordinator.fsm.state == .error,
+                          coordinator.fsm.lastErrorCode == "target_offline" else { break }
+                    if (try? await hub.fetchDesktopState(target)) != nil {
+                        _ = try? await hub.refreshDesktopTargets(force: true)
+                        coordinator.manualRetry()
+                        break
+                    }
+                }
+            }
+            .onChange(of: hub.clusterStatus) { _, _ in
+                guard isActive, streaming, scenePhase == .active,
+                      coordinator.fsm.state == .error,
+                      coordinator.fsm.lastErrorCode == "target_offline" else { return }
+                Task { @MainActor in
+                    if (try? await hub.fetchDesktopState(target)) != nil {
+                        coordinator.manualRetry()
+                    }
+                }
+            }
     }
 }

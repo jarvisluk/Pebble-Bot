@@ -278,10 +278,10 @@ func TestFederationCallRoutingOfflineFallbackTimeoutAndLoopGuard(t *testing.T) {
 		t.Fatalf("expected CatalogCache hit (1 list call), got %d", got)
 	}
 
-	// Targeting offline node returns error + online fallback suggestion (no silent drift).
+	// Targeting offline node for read-only tool automatically fails over to online standby mac-mini.
 	offOut, isErr := srv.handleCallToolProxy(context.Background(), json.RawMessage(`{"name":"ext__linear__get_issue","nodeId":"predator"}`))
-	if !isErr || !strings.Contains(offOut, "offline") || !strings.Contains(offOut, "mac-mini") {
-		t.Fatalf("expected offline error with mac-mini fallback, got (%v): %s", isErr, offOut)
+	if isErr || offOut != "remote-ok:mac-mini:linear:get_issue" {
+		t.Fatalf("expected read-only offline failover to mac-mini, got (%v): %s", isErr, offOut)
 	}
 
 	// Non-idempotent timeout returns UNKNOWN_OUTCOME and does NOT auto-retry.

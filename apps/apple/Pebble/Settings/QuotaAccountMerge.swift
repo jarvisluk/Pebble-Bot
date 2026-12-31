@@ -9,7 +9,14 @@ struct QuotaAlertAliasTarget: Identifiable, Equatable, Hashable {
 struct QuotaMachineTarget: Identifiable, Equatable, Hashable {
     let peerId: String
     let name: String
+    let offline: Bool
     var id: String { peerId }
+
+    init(peerId: String, name: String, offline: Bool = false) {
+        self.peerId = peerId
+        self.name = name
+        self.offline = offline
+    }
 }
 
 enum QuotaAccountIdentityKind: Equatable, Hashable {
@@ -30,8 +37,16 @@ struct QuotaAccountIdentity: Equatable, Hashable {
 struct QuotaAccountSourceHost: Identifiable, Equatable, Hashable {
     let peerId: String
     let peerName: String
+    let offline: Bool
     let fetchedAt: String?
     var id: String { peerId }
+
+    init(peerId: String, peerName: String, offline: Bool = false, fetchedAt: String? = nil) {
+        self.peerId = peerId
+        self.peerName = peerName
+        self.offline = offline
+        self.fetchedAt = fetchedAt
+    }
 }
 
 struct QuotaAccountPartialIssue: Identifiable, Equatable, Hashable {
@@ -50,6 +65,8 @@ struct QuotaAccountCard: Identifiable, Equatable {
     let displayAccount: String?
     let unaliasedHostName: String?
     let sourceHosts: [QuotaAccountSourceHost]
+    let allOffline: Bool
+    let offlineHostNames: [String]
     let primaryPeerId: String
     let primaryPeerName: String
     let plan: String?
@@ -263,6 +280,9 @@ private struct QuotaHostObservation {
 }
 
 private func isHigherPriorityObservation(_ lhs: QuotaHostObservation, _ rhs: QuotaHostObservation) -> Bool {
+    if lhs.machine.offline != rhs.machine.offline {
+        return !lhs.machine.offline
+    }
     if lhs.isAllSynthetic != rhs.isAllSynthetic {
         return !lhs.isAllSynthetic
     }
@@ -417,7 +437,7 @@ func aggregateQuotaAccounts(
     var hasAnyResponse = false
 
     for m in machines {
-        if let rawErr = nodeErrors[m.peerId]?.trimmingCharacters(in: .whitespacesAndNewlines), !rawErr.isEmpty {
+        if !m.offline, let rawErr = nodeErrors[m.peerId]?.trimmingCharacters(in: .whitespacesAndNewlines), !rawErr.isEmpty {
             collapsedIssues.append(
                 QuotaCollapsedIssue(
                     id: "node:\(m.peerId.lowercased())",
@@ -480,7 +500,7 @@ func aggregateQuotaAccounts(
                         label: "\(m.name) · \(hLabel)"
                     )
                 }
-            } else if q.status == "needs_login" || q.status == "error" {
+            } else if !m.offline && (q.status == "needs_login" || q.status == "error") {
                 issuesByKey[identity.dedupKey, default: []].append(obs)
             }
         }
@@ -505,6 +525,7 @@ func aggregateQuotaAccounts(
                 hostsByPeer[pKey] = QuotaAccountSourceHost(
                     peerId: obs.machine.peerId,
                     peerName: obs.machine.name,
+                    offline: obs.machine.offline,
                     fetchedAt: obs.effectiveFetchedAt
                 )
             }
@@ -514,6 +535,8 @@ func aggregateQuotaAccounts(
             if cmp != .orderedSame { return cmp == .orderedAscending }
             return a.peerId.lowercased() < b.peerId.lowercased()
         }
+        let offlineHostNames = sortedHosts.filter(\.offline).map(\.peerName)
+        let allOffline = !sortedHosts.isEmpty && sortedHosts.allSatisfy(\.offline)
 
         var partialIssues: [QuotaAccountPartialIssue] = []
         if let matchedIssues = issuesByKey[dedupKey] {
@@ -550,6 +573,8 @@ func aggregateQuotaAccounts(
                 displayAccount: displayAccount,
                 unaliasedHostName: unaliasedHost,
                 sourceHosts: sortedHosts,
+                allOffline: allOffline,
+                offlineHostNames: offlineHostNames,
                 primaryPeerId: primary.machine.peerId,
                 primaryPeerName: primary.machine.name,
                 plan: resolvedPlan,
@@ -609,8 +634,9 @@ func aggregateQuotaAccounts(
         return a.key < b.key
     }
 
+    let onlineMachines = machines.filter { !$0.offline }
     let allLoadedEmpty = !machines.isEmpty
-        && machines.allSatisfy { byNode[$0.peerId] != nil }
+        && onlineMachines.allSatisfy { byNode[$0.peerId] != nil }
         && cards.isEmpty
         && collapsedIssues.isEmpty
 

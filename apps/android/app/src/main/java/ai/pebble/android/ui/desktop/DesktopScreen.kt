@@ -280,6 +280,30 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
         }
     }
     fun retryDesktopConnect() { legacyInputError = ""; legacyInputErrorCode = ""; legacyControlHolderName = ""; fallbackBitmap = null; activeCodecLabel = ""; readyReconnectAttemptId = 0L; streaming = true; val ladder = buildDesktopLadder(store, target); currentLadder = ladder; syncFsm(fsm.resetLadder(ladder, SystemClock.elapsedRealtime())); retrySeq += 1; if (useV2Control && !controlClient.connected) { controlClient.reconnectNow() } }
+    LaunchedEffect(activeKind, isStarted, streaming, target, fsmSnap.state, fsmSnap.errorCode) {
+        if (activeKind != StageKind.DESKTOP || !isStarted || !streaming) return@LaunchedEffect
+        if (fsmSnap.state != DesktopSessionState.Error || fsmSnap.errorCode != DesktopV2Protocol.ERR_TARGET_OFFLINE) return@LaunchedEffect
+        while (isActive && activeKind == StageKind.DESKTOP && isStarted && streaming &&
+            fsm.currentState == DesktopSessionState.Error &&
+            fsmSnap.errorCode == DesktopV2Protocol.ERR_TARGET_OFFLINE
+        ) {
+            delay(3_500L)
+            if (!isActive || !store.isConnected) continue
+            if (runCatching { store.fetchDesktopState(target) }.isSuccess) {
+                runCatching { store.refreshDesktopTargets() }
+                retryDesktopConnect()
+                break
+            }
+        }
+    }
+    LaunchedEffect(store.clusterStatus, store.nodes) {
+        if (activeKind != StageKind.DESKTOP || !isStarted || !streaming) return@LaunchedEffect
+        if (fsm.currentState != DesktopSessionState.Error || fsmSnap.errorCode != DesktopV2Protocol.ERR_TARGET_OFFLINE) return@LaunchedEffect
+        if (!store.isConnected) return@LaunchedEffect
+        if (runCatching { store.fetchDesktopState(target) }.isSuccess) {
+            retryDesktopConnect()
+        }
+    }
     LaunchedEffect(lifecycleResumeSeq, autoSyncClipboard, controlClient.connected, activeKind, viewOnly) {
         if (lifecycleResumeSeq > 0 && DesktopInputPolicy.allowsAutoClipboardPush(viewOnly, autoSyncClipboard) && controlClient.connected && activeKind == StageKind.DESKTOP) {
             val payload = withContext(Dispatchers.IO) { readLocalClipboardPayload(clipboardView.context) }

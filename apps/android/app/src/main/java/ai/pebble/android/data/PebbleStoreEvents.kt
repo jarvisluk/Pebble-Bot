@@ -88,11 +88,12 @@ internal fun PebbleStore.startStreamImpl(url: String, tok: String) {
             handleRuntimeUnauthorized(seq = seq, usedToken = tok, error = err)
         },
         onResyncNeeded = { if (seq != connSeq) return@start; requestResyncSnapshot(url, tok, seq) },
-        onConsecutiveFailure = { failures ->
+        onConsecutiveFailure = { failures, idleTimedOut ->
             if (seq != connSeq) return@start
             val nowMs = android.os.SystemClock.elapsedRealtime()
             if (!ForegroundFailoverPolicy.shouldTriggerFailover(
                     consecutiveFailures = failures,
+                    idleTimedOut = idleTimedOut,
                     inForeground = inForeground,
                     hasActiveServer = activeServer != null,
                     lastFailoverAtMs = lastSilentFailoverAtMs,
@@ -102,6 +103,14 @@ internal fun PebbleStore.startStreamImpl(url: String, tok: String) {
                 return@start
             }
             lastSilentFailoverAtMs = nowMs
+            activeServer?.let { active ->
+                val storeHints = ProfileRouteHintsStore.forPrefs(prefs)
+                storeHints.invalidateWinner(active.id)
+                val deadHostId = serverInfo?.hostId?.trim().orEmpty()
+                if (deadHostId.isNotEmpty()) {
+                    storeHints.demotePeer(active.id, deadHostId, cooldownMs = 20_000L)
+                }
+            }
             scope.launch {
                 if (seq != connSeq) return@launch
                 reconnect(silent = true)
@@ -644,7 +653,7 @@ internal fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, t
         "bot_created" -> { val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; if (botIndexOf(st.id) < 0) bots = bots + st }
         "bot_deleted" -> { val bid = p["id"]?.asDisplayString() ?: p["botId"]?.asDisplayString() ?: return; removeBotState(bid) }
         "bot_trash_updated" -> { scope.launch { if (seq == connSeq) { runCatching { loadTrashedBots() } } } }
-        "nodes_changed" -> { val arr = p["nodes"] as? JsonArray ?: return; val nextNodes = runCatching { HubJson.decodeFromJsonElement<List<NodeInfo>>(arr) }.getOrDefault(nodes); if (nodes != nextNodes) nodes = nextNodes }
+        "nodes_changed" -> { val arr = p["nodes"] as? JsonArray ?: return; val nextNodes = runCatching { HubJson.decodeFromJsonElement<List<NodeInfo>>(arr) }.getOrDefault(nodes); if (nodes != nextNodes) nodes = nextNodes; scheduleClusterStatusRefresh(seq) }
         "settings_changed" -> { scheduleSettingsRefresh(seq) }
         "cluster_status", "cluster_handback", "sync_conflict_resolved" -> { scheduleClusterStatusRefresh(seq) }
         "projects_changed", "project_updated" -> { val projectId = p["projectId"]?.asDisplayString().orEmpty(); val action = p["action"]?.asDisplayString().orEmpty(); scope.launch { if (seq != connSeq || !supports("projects")) return@launch; if (action == "deleted" && projectId.isNotBlank()) { projects = projects.filterNot { it.config.id == projectId }; projectStatuses.remove(projectId) }; runCatching { refreshProjects() }; if (projectId.isNotBlank() && action != "deleted" && projectStatuses.containsKey(projectId)) { runCatching { fetchProjectStatus(projectId) } } } }
@@ -652,6 +661,8 @@ internal fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, t
         "vault_updated" -> { vaultRefreshSeq += 1; if (vaultStatus != null || vaultItems.isNotEmpty()) { scope.launch { if (seq != connSeq || !supports("vault")) return@launch; runCatching { refreshVault(quiet = true) } } } }
         "desktop_target" -> { val at = runCatching { HubJson.decodeFromJsonElement<ActiveDesktopTarget>(p) }.getOrNull() ?: return; activeDesktopTarget = at }
         "stage_open" -> { val ev = runCatching { HubJson.decodeFromJsonElement<StageOpenEvent>(p) }.getOrNull() ?: return; pendingStageOpen = ev }
+        "terminal_updated" -> { val term = runCatching { HubJson.decodeFromJsonElement<TerminalSession>(p) }.getOrNull() ?: return; if (term.id.isNotBlank()) terminalsById[term.id] = term }
+        "terminal_closed" -> { val term = runCatching { HubJson.decodeFromJsonElement<TerminalSession>(p) }.getOrNull() ?: return; if (term.id.isNotBlank()) { terminalsById.remove(term.id); pendingClosedTerminalId = term.id } }
         "takeover" -> { val list = decodeTakeoverEventItems(p); syncTakeoverStateAndNotifications(list, notifyNew = true); if (list.isNotEmpty()) { val nextBots = clearComposerPredictionForBots(bots, list.mapNotNull { it.botId }); if (nextBots !== bots) bots = nextBots } }
         "questions" -> { val arr = p["items"] as? JsonArray ?: return; val list = runCatching { HubJson.decodeFromJsonElement<List<PendingQuestion>>(arr) }.getOrDefault(emptyList()); if (questions != list) questions = list; if (list.isNotEmpty()) { val nextBots = clearComposerPredictionForBots(bots, list.map { it.botId }); if (nextBots !== bots) bots = nextBots } }
         "secret_requests" -> { val arr = p["items"] as? JsonArray ?: return; val list = runCatching { HubJson.decodeFromJsonElement<List<PendingSecretRequest>>(arr) }.getOrDefault(emptyList()); if (secrets != list) secrets = list; if (list.isNotEmpty()) { val nextBots = clearComposerPredictionForBots(bots, list.map { it.botId }); if (nextBots !== bots) bots = nextBots } }

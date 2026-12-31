@@ -53,6 +53,13 @@ func (h *Hub) Terminals() *terminal.Manager {
 	})
 	return h.terminals
 }
+func (h *Hub) CleanupTerminalsForOfflineHost(hostID string) int {
+	if h == nil || h.terminals == nil || strings.TrimSpace(hostID) == "" {
+		return 0
+	}
+	disconnected, closed := h.terminals.CleanupOfflineHost(hostID)
+	return len(disconnected) + len(closed)
+}
 func (h *Hub) resolveTerminalCwd(botID, taskID, requested string) (string, error) {
 	bot, ok := h.GetBot(botID)
 	if !ok {
@@ -145,7 +152,7 @@ func (b *meshSSHBackend) Wait() (int, error) {
 	if errors.As(err, &exitErr) {
 		return exitErr.ExitStatus(), err
 	}
-	return 1, err
+	return 0, terminal.NewDisconnectError("host_offline", err)
 }
 func (b *meshSSHBackend) Close() error {
 	var err error

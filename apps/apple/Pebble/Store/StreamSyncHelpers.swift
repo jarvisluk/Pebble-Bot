@@ -185,9 +185,11 @@ enum ChatSyncIndicatorPolicy {
 }
 enum ForegroundFailoverPolicy {
     static let sseConsecutiveFailureThreshold = 2
-    static let failoverCooldownSeconds: TimeInterval = 8
+    static let sseIdleTimeoutSeconds: TimeInterval = 10
+    static let failoverCooldownSeconds: TimeInterval = 6
     static func shouldTriggerFailover(
         consecutiveFailures: Int,
+        idleTimedOut: Bool = false,
         isAppActive: Bool,
         hasActiveServer: Bool,
         isManagedMode: Bool,
@@ -195,7 +197,8 @@ enum ForegroundFailoverPolicy {
         now: Date = Date()
     ) -> Bool {
         guard isAppActive, hasActiveServer, !isManagedMode else { return false }
-        guard consecutiveFailures >= sseConsecutiveFailureThreshold else { return false }
+        let threshold = idleTimedOut ? 1 : sseConsecutiveFailureThreshold
+        guard consecutiveFailures >= threshold else { return false }
         if let lastFailoverAt, now.timeIntervalSince(lastFailoverAt) < failoverCooldownSeconds {
             return false
         }

@@ -518,7 +518,7 @@ object SharedHttp {
     val lanProbeClient: OkHttpClient by lazy { apiClient.newBuilder().connectTimeout(1200, TimeUnit.MILLISECONDS).readTimeout(2500, TimeUnit.MILLISECONDS).writeTimeout(2500, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build() }
     val longApiClient: OkHttpClient by lazy { apiClient.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build() }
     val framePollClient: OkHttpClient by lazy { apiClient.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).build() }
-    val sseClient: OkHttpClient by lazy { baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(15, TimeUnit.SECONDS).build() }
+    val sseClient: OkHttpClient by lazy { baseBuilder().connectTimeout(4, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).build() }
     val wsClient: OkHttpClient by lazy { baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(15, TimeUnit.SECONDS).build() }
 }
 private fun sanitizeFallbackToken(s: String): String {
@@ -1496,7 +1496,7 @@ class EventStream {
             storedCursor.seedFromBootstrap(eventCursor, eventSeq)
         }
     }
-    @OptIn(ExperimentalCoroutinesApi::class) fun start(scope: CoroutineScope, base: String, token: String, clientId: String = "", onStatus: (Boolean) -> Unit, onUnauthorized: (HubException?) -> Unit, onResyncNeeded: () -> Unit = {}, onConsecutiveFailure: (Int) -> Unit = {}, onEvent: (String, JsonObject) -> Unit) {
+    @OptIn(ExperimentalCoroutinesApi::class) fun start(scope: CoroutineScope, base: String, token: String, clientId: String = "", onStatus: (Boolean) -> Unit, onUnauthorized: (HubException?) -> Unit, onResyncNeeded: () -> Unit = {}, onConsecutiveFailure: (Int, Boolean) -> Unit = { _, _ -> }, onEvent: (String, JsonObject) -> Unit) {
         stop(); if (base.isBlank()) return; val myGen = synchronized(lock) { ++streamGen }; val cursor = cursorForBase(base)
         val newJob = scope.launch(Dispatchers.IO) {
             val eventQueue = Channel<Pair<String, JsonObject>>(capacity = 512)
@@ -1517,6 +1517,7 @@ class EventStream {
                 while (isActive && streamGen == myGen) {
                     var call: Call? = null
                     var sawReady = false
+                    var idleTimedOut = false
                     try {
                         val lastEventId = cursor.lastEventId; val eventPath = buildEventsStreamPath(lastEventId, clientId); val reqBuilder = ApiClient.attachClientHeaders(Request.Builder() .url("$base$eventPath") .header("Accept", "text/event-stream")); if (lastEventId.isNotEmpty()) { reqBuilder.header("Last-Event-ID", lastEventId) }; if (token.isNotEmpty()) { reqBuilder.header("Authorization", "Bearer $token") }; val created = SharedHttp.sseClient.newCall(reqBuilder.build())
                         val registered = synchronized(lock) { if (streamGen == myGen && isActive) { activeCall = created; true } else { false } }
@@ -1534,13 +1535,14 @@ class EventStream {
                                 onEvent = { ev, obj -> if (streamGen == myGen) { eventQueue.send(ev to obj) } },
                             )
                         }
-                    } catch (ce: CancellationException) { throw ce } catch (_: Throwable) {} finally { if (call != null) { synchronized(lock) { if (activeCall === call) { activeCall = null } } } }
+                    } catch (ce: CancellationException) { throw ce } catch (ste: java.net.SocketTimeoutException) { idleTimedOut = true } catch (_: Throwable) {} finally { if (call != null) { synchronized(lock) { if (activeCall === call) { activeCall = null } } } }
                     if (!isActive || streamGen != myGen) break
                     consecutiveFailures = if (sawReady) 1 else consecutiveFailures + 1
                     val failureCount = consecutiveFailures
+                    val timedOut = idleTimedOut
                     withContext(Dispatchers.Main) {
                         onStatus(false)
-                        onConsecutiveFailure(failureCount)
+                        onConsecutiveFailure(failureCount, timedOut)
                     }
                     delay(delayMs); delayMs = EventStreamReconnectPolicy.nextDelayMs(delayMs)
                 }

@@ -34,6 +34,7 @@ interface QuotaTabProps {
 interface QuotaMachineTarget {
   peerId: string;
   name: string;
+  offline: boolean;
 }
 
 const QUOTA_CACHE_STORAGE_KEY = 'pebble.quotaCache.v1';
@@ -349,31 +350,51 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, embedded = false, su
   const buildMachines = useCallback(
     (cs: ClusterStatus | null): QuotaMachineTarget[] => {
       const byId = new Map<string, QuotaMachineTarget>();
-      const appendTarget = (rawId: string | undefined, rawName: string | undefined) => {
+      const appendTarget = (rawId: string | undefined, rawName: string | undefined, offline: boolean) => {
         const id = (rawId || '').trim();
         if (!id) return;
         const key = id.toLowerCase();
-        if (byId.has(key)) return;
+        const existing = byId.get(key);
+        if (existing) {
+          if (existing.offline && !offline) {
+            byId.set(key, { ...existing, offline: false });
+          }
+          return;
+        }
         const name = (rawName || '').trim() || byNode[id]?.peerName || id;
-        byId.set(key, { peerId: id, name });
+        byId.set(key, { peerId: id, name, offline });
       };
+      // Pass 1: online machines first so dual-reported entries always mark online.
       for (const peer of cs?.peers || []) {
         if (!peer.online || peer.isClientDevice || peer.scheduleMode === 'client_only') continue;
-        appendTarget(peer.id, peer.name);
+        appendTarget(peer.id, peer.name, false);
       }
       for (const host of cs?.hosts || []) {
         if (!host.online || host.priorityTier === 'client_only') continue;
-        appendTarget(host.hostId, host.name);
+        appendTarget(host.hostId, host.name, false);
       }
       for (const n of nodes) {
         if (!n.connected || !n.id) continue;
-        appendTarget(n.id, n.name);
+        appendTarget(n.id, n.name, false);
       }
       if (selfHostId && !byId.has(selfHostId.toLowerCase())) {
         const selfHost = cs?.hosts?.find((h) => h.hostId.toLowerCase() === selfHostId.toLowerCase());
         const selfPeer = cs?.peers?.find((p) => p.id.toLowerCase() === selfHostId.toLowerCase());
         const selfNode = nodes.find((n) => n.id.toLowerCase() === selfHostId.toLowerCase());
-        appendTarget(selfHostId, selfHost?.name || selfPeer?.name || selfNode?.name || selfDeviceName || byNode[selfHostId]?.peerName || selfHostId);
+        appendTarget(selfHostId, selfHost?.name || selfPeer?.name || selfNode?.name || selfDeviceName || byNode[selfHostId]?.peerName || selfHostId, false);
+      }
+      // Pass 2: offline hosts/peers so accounts bound to offline hosts remain visible (greyed out).
+      for (const peer of cs?.peers || []) {
+        if (peer.online || peer.isClientDevice || peer.scheduleMode === 'client_only') continue;
+        appendTarget(peer.id, peer.name, true);
+      }
+      for (const host of cs?.hosts || []) {
+        if (host.online || host.priorityTier === 'client_only') continue;
+        appendTarget(host.hostId, host.name, true);
+      }
+      for (const n of nodes) {
+        if (n.connected || !n.id) continue;
+        appendTarget(n.id, n.name, true);
       }
       return Array.from(byId.values()).sort((a, b) => (a.name || a.peerId).localeCompare(b.name || b.peerId));
     },
@@ -392,9 +413,10 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, embedded = false, su
         // keep last known clusterStatus
       }
     }
-    const targets = buildMachines(effectiveCluster);
+    const allTargets = buildMachines(effectiveCluster);
+    const targets = allTargets.filter((m) => !m.offline);
     if (targets.length === 0) return;
-    const hasAnyCached = targets.some((m) => Boolean(readQuotaCache()[m.peerId]));
+    const hasAnyCached = allTargets.some((m) => Boolean(readQuotaCache()[m.peerId]));
     if (fresh) {
       setRefreshing(true);
     } else if (!hasAnyCached) {
@@ -438,7 +460,7 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, embedded = false, su
     }
   }, [buildMachines, clusterStatus, onToast]);
 
-  const machinesSig = useMemo(() => machines.map((m) => m.peerId).join(','), [machines]);
+  const machinesSig = useMemo(() => machines.map((m) => `${m.peerId}:${m.offline ? '0' : '1'}`).join(','), [machines]);
   const loadAllRef = useRef(loadAll);
   loadAllRef.current = loadAll;
 
@@ -463,8 +485,9 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, embedded = false, su
     const inputs: QuotaMachineInput[] = machines.map((m) => ({
       peerId: m.peerId,
       name: m.name,
+      offline: m.offline,
       resp: byNode[m.peerId],
-      error: nodeErrors[m.peerId],
+      error: m.offline ? undefined : nodeErrors[m.peerId],
     }));
     return buildQuotaAccountView(inputs, effectiveAccountAliases);
   }, [machines, byNode, nodeErrors, effectiveAccountAliases]);
@@ -603,9 +626,11 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, embedded = false, su
       {accountView.cards.map((card) => {
         const q = card.quota;
         const sharedNames = card.devices.map((d) => d.peerName).join(', ');
+        const isHostOffline = Boolean(card.allOffline);
+        const offlineHostLabel = (card.offlineHostNames || []).join(', ');
         return (
           <div key={card.key} className="set-group quota-account-group">
-            <div className="set-card quota-account-card">
+            <div className={`set-card quota-account-card${isHostOffline ? ' is-host-offline' : ''}`}>
               <div className="quota-card-hd">
                 <div className="quota-card-title">
                   <span className="quota-harness-name">{card.label}</span>
@@ -632,10 +657,17 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, embedded = false, su
                       {t('quotaSharedDevices', { count: card.devices.length })}
                     </span>
                   )}
-                  <span className="quota-status ok">
-                    <span className="quota-status-dot" aria-hidden="true" />
-                    {t('quotaStatusReady')}
-                  </span>
+                  {isHostOffline ? (
+                    <span className="quota-status muted" title={offlineHostLabel}>
+                      <span className="quota-status-dot" aria-hidden="true" />
+                      {t('quotaHostOffline', { host: offlineHostLabel })}
+                    </span>
+                  ) : (
+                    <span className="quota-status ok">
+                      <span className="quota-status-dot" aria-hidden="true" />
+                      {t('quotaStatusReady')}
+                    </span>
+                  )}
                 </div>
               </div>
 

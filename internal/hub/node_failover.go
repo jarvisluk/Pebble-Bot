@@ -26,14 +26,20 @@ const (
 // PeerOfflineFailoverResult summarizes actions taken when a peer host is
 // confirmed offline.
 type PeerOfflineFailoverResult struct {
-	HostID            string   `json:"hostId"`
-	ClearedBots       []string `json:"clearedBots,omitempty"`
-	ClearedTasks      []string `json:"clearedTasks,omitempty"`
-	PausedTaskIDs     []string `json:"pausedTaskIds,omitempty"`
-	PausedDepTaskIDs  []string `json:"pausedDepTaskIds,omitempty"`
-	WokenBotIDs       []string `json:"wokenBotIds,omitempty"`
-	FiredWakeupIDs    []string `json:"firedWakeupIds,omitempty"`
-	Deduplicated      bool     `json:"deduplicated,omitempty"`
+	HostID              string   `json:"hostId"`
+	ClearedBots         []string `json:"clearedBots,omitempty"`
+	ClearedTasks        []string `json:"clearedTasks,omitempty"`
+	ClearedApprovals    int      `json:"clearedApprovals,omitempty"`
+	ClearedQuestions    int      `json:"clearedQuestions,omitempty"`
+	ClearedSecrets      int      `json:"clearedSecrets,omitempty"`
+	ClearedDesktopLocks int      `json:"clearedDesktopLocks,omitempty"`
+	ClearedGhostCards   []string `json:"clearedGhostCards,omitempty"`
+	ClearedTerminals    int      `json:"clearedTerminals,omitempty"`
+	PausedTaskIDs       []string `json:"pausedTaskIds,omitempty"`
+	PausedDepTaskIDs    []string `json:"pausedDepTaskIds,omitempty"`
+	WokenBotIDs         []string `json:"wokenBotIds,omitempty"`
+	FiredWakeupIDs      []string `json:"firedWakeupIds,omitempty"`
+	Deduplicated        bool     `json:"deduplicated,omitempty"`
 }
 
 func (h *Hub) hasConfiguredClusterPeers() bool {
@@ -55,6 +61,11 @@ func (h *Hub) hasConfiguredClusterPeers() bool {
 		}
 	}
 	return false
+}
+
+// IsPeerHostOnline reports whether hostID is currently reachable over Mesh or WS nodes.
+func (h *Hub) IsPeerHostOnline(hostID string) bool {
+	return h.isPeerHostOnline(hostID)
 }
 
 // isPeerHostOnline reports whether hostID is currently reachable over Mesh or WS nodes.
@@ -253,7 +264,8 @@ func (h *Hub) pauseTaskForOfflineHostFencedWithFrozen(tk state.BotTask, hostID, 
 	h.CancelApprovalsByTask(fresh.ID)
 	h.CancelQuestionsByTask(fresh.ID)
 	h.CancelSecretsByTask(fresh.ID)
-	h.CancelVaultSaveProposalsByTask(fresh.ID)
+	// Preserve vault_save_proposal / vault_save_overwrite cards across host
+	// offline failover so users can still confirm saving on any surviving online host.
 	if h.desktop != nil {
 		h.desktop.CancelTakeoversByTask(fresh.ID)
 	}
@@ -364,6 +376,14 @@ func (h *Hub) HandlePeerHostOffline(hostID string) PeerOfflineFailoverResult {
 	// Also signal any active remote bridges / Mesh remote executors bound to hostID.
 	h.evictRemoteBridgesForOfflineHost(res.HostID)
 
+	// Clear any dangling approvals, questions, secrets, and hung desktop occupation
+	// locks associated with the offline host (both task-scoped and main-session).
+	res.ClearedApprovals = h.CancelApprovalsByHost(res.HostID)
+	res.ClearedQuestions = h.CancelQuestionsByHost(res.HostID)
+	res.ClearedSecrets = h.CancelSecretsByHost(res.HostID)
+	res.ClearedDesktopLocks = h.CleanupHungDesktopLocksForOfflineHost(res.HostID)
+	res.ClearedTerminals = h.CleanupTerminalsForOfflineHost(res.HostID)
+
 	var affected []state.BotTask
 	var pausedDeps []state.BotTask
 	seenAffected := make(map[string]bool)
@@ -397,9 +417,13 @@ func (h *Hub) HandlePeerHostOffline(hostID string) PeerOfflineFailoverResult {
 		res.WokenBotIDs = h.wakeMainBotsForOfflineHost(res.HostID, hostDisplayName, affected, pausedDeps)
 	}
 
+	// Dismiss dangling ghost interactive chat cards while strictly protecting
+	// cross-host vault_save_proposal / vault_save_overwrite cards.
+	res.ClearedGhostCards = h.DismissGhostChatCardsForOfflineHost(res.HostID, res.PausedTaskIDs)
+
 	res.FiredWakeupIDs = h.SweepDueWakeupsForOfflineHost(res.HostID)
-	log.Printf("[failover] peer host offline host=%s (%s) clearedBots=%d pausedTasks=%d pausedDeps=%d wokenBots=%d firedWakeups=%d",
-		res.HostID, hostDisplayName, len(res.ClearedBots), len(res.PausedTaskIDs), len(res.PausedDepTaskIDs), len(res.WokenBotIDs), len(res.FiredWakeupIDs))
+	log.Printf("[failover] peer host offline host=%s (%s) clearedBots=%d pausedTasks=%d pausedDeps=%d clearedCards=%d clearedDesktopLocks=%d wokenBots=%d firedWakeups=%d",
+		res.HostID, hostDisplayName, len(res.ClearedBots), len(res.PausedTaskIDs), len(res.PausedDepTaskIDs), len(res.ClearedGhostCards), res.ClearedDesktopLocks, len(res.WokenBotIDs), len(res.FiredWakeupIDs))
 	return res
 }
 

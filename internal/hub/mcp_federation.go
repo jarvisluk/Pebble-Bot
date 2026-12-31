@@ -584,6 +584,11 @@ func (h *Hub) onlineRemoteNodeIDs() []string {
 		}
 		h.projectsMu.Unlock()
 	}
+	for _, cap := range h.PeerCapabilities(context.Background()) {
+		if cap.Online && !strings.EqualFold(strings.TrimSpace(cap.PriorityTier), "client_only") {
+			add(cap.PeerID)
+		}
+	}
 	slices.Sort(out)
 	return out
 }
@@ -625,7 +630,9 @@ func (h *Hub) ListFederatedMCPCatalog(ctx context.Context) []mcp.RemoteMCPToolEn
 }
 
 // CallFederatedMCP routes an mcp.call request locally or over existing node/Mesh RPC.
-// Non-idempotent timeouts return UNKNOWN_OUTCOME without automatic retry.
+// Read-only MCP calls automatically fail over to an online standby host when the
+// target host is offline; write MCP calls NEVER blindly retry and explicitly
+// report UNKNOWN_OUTCOME to prevent duplicate side effects.
 func (h *Hub) CallFederatedMCP(ctx context.Context, req mcp.RemoteMCPCallRequest) (string, bool, error) {
 	if h == nil {
 		return "", true, errors.New("hub unavailable")
@@ -647,14 +654,70 @@ func (h *Hub) CallFederatedMCP(ctx context.Context, req mcp.RemoteMCPCallRequest
 	if callCtx == nil {
 		callCtx = context.Background()
 	}
+	isReadOnly := req.ReadOnly || mcp.InferMCPToolReadOnly(nil, req.ToolName)
+	tryStandbyReadOnly := func(failedNode string) (string, bool, bool) {
+		if !isReadOnly {
+			return "", false, false
+		}
+		catalog := h.ListFederatedMCPCatalog(callCtx)
+		for _, e := range catalog {
+			if !e.Online || strings.EqualFold(strings.TrimSpace(e.NodeID), failedNode) {
+				continue
+			}
+			sameServer := strings.EqualFold(strings.TrimSpace(e.ServerID), strings.TrimSpace(req.ServerID)) ||
+				strings.EqualFold(strings.TrimSpace(e.ServerName), strings.TrimSpace(req.ServerID))
+			if !sameServer || !strings.EqualFold(strings.TrimSpace(e.ToolName), strings.TrimSpace(req.ToolName)) {
+				continue
+			}
+			if isRemoteHighRiskServer(e.ServerID) || isRemoteHighRiskServer(e.ServerName) {
+				continue
+			}
+			fbReq := req
+			fbReq.NodeID = e.NodeID
+			fbReq.ServerID = e.ServerID
+			if strings.EqualFold(strings.TrimSpace(e.NodeID), selfID) || strings.EqualFold(strings.TrimSpace(e.NodeID), "local") {
+				raw, _ := json.Marshal(fbReq)
+				res := h.handleRPCMCPCall(callCtx, raw)
+				if !res.OK {
+					return res.Error, true, true
+				}
+				return res.Output, false, true
+			}
+			res, err := h.callRemoteNodeRPC(callCtx, e.NodeID, "", ActionMCPCall, fbReq, defaultMCPCallTimeout)
+			if err == nil && res != nil {
+				if !res.OK {
+					return res.Error, true, true
+				}
+				return res.Output, false, true
+			}
+		}
+		return "", false, false
+	}
+
+	if !h.isPeerHostOnline(target) {
+		if isReadOnly {
+			if out, isErr, ok := tryStandbyReadOnly(target); ok {
+				return out, isErr, nil
+			}
+			return "", true, fmt.Errorf("target node %q is offline for read-only MCP tool %q and no online standby is available", target, req.ToolName)
+		}
+		return "", true, fmt.Errorf("UNKNOWN_OUTCOME: write MCP tool %q on offline node %q was not retried to avoid duplicate side effects (outcome unknown)", req.ToolName, target)
+	}
+
 	res, err := h.callRemoteNodeRPC(callCtx, target, "", ActionMCPCall, req, defaultMCPCallTimeout)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) && !req.Idempotent {
-			return "", true, context.DeadlineExceeded
+		if isReadOnly {
+			if out, isErr, ok := tryStandbyReadOnly(target); ok {
+				return out, isErr, nil
+			}
+			return "", true, err
 		}
-		return "", true, err
+		return "", true, fmt.Errorf("UNKNOWN_OUTCOME: write MCP tool %q on node %q failed with unknown outcome (not retried): %w", req.ToolName, target, err)
 	}
 	if res == nil {
+		if !isReadOnly {
+			return "", true, fmt.Errorf("UNKNOWN_OUTCOME: empty response from node %q for write MCP tool %q (outcome unknown)", target, req.ToolName)
+		}
 		return "", true, errors.New("empty response from remote node")
 	}
 	if !res.OK {

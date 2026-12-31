@@ -743,6 +743,30 @@ CREATE TABLE IF NOT EXISTS bot_read_state (
   updated_at       TEXT NOT NULL DEFAULT '',
   origin_host      TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS vault_save_proposals (
+  proposal_id          TEXT PRIMARY KEY,
+  card_id              TEXT NOT NULL DEFAULT '',
+  bot_id               TEXT NOT NULL DEFAULT '',
+  task_id              TEXT NOT NULL DEFAULT '',
+  title                TEXT NOT NULL DEFAULT '',
+  kind                 TEXT NOT NULL DEFAULT '',
+  subkind              TEXT NOT NULL DEFAULT '',
+  is_overwrite         INTEGER NOT NULL DEFAULT 0,
+  existing_item_id     TEXT NOT NULL DEFAULT '',
+  existing_title       TEXT NOT NULL DEFAULT '',
+  conflict_fields_json TEXT NOT NULL DEFAULT '[]',
+  reason               TEXT NOT NULL DEFAULT '',
+  source               TEXT NOT NULL DEFAULT '',
+  key_id               TEXT NOT NULL DEFAULT '',
+  salt_hex             TEXT NOT NULL DEFAULT '',
+  nonce_hex            TEXT NOT NULL DEFAULT '',
+  ciphertext_b64       TEXT NOT NULL DEFAULT '',
+  status               TEXT NOT NULL DEFAULT 'pending',
+  origin_host          TEXT NOT NULL DEFAULT '',
+  created_at           TEXT NOT NULL DEFAULT '',
+  expires_at           TEXT NOT NULL DEFAULT '',
+  updated_at           TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS composer_predictions (
   bot_id      TEXT PRIMARY KEY,
   session_id  TEXT NOT NULL DEFAULT '',

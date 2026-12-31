@@ -55,6 +55,17 @@ struct DevicesMatrixCard: View {
             if !hub.isConnected { status = nil; conflicts = []; autoOrderOverride = nil; return }
             await refresh()
         }
+        .onChange(of: hub.clusterStatus) { _, next in
+            guard let next else { return }
+            status = next
+            conflicts = next.conflicts ?? conflicts
+            onPeersUpdated?(resolvedPeers(from: next))
+            consumePendingDeviceDetailIfNeeded()
+        }
+        .onChange(of: hub.nodes) { _, _ in
+            guard hub.isConnected else { return }
+            Task { await refresh() }
+        }
         .onChange(of: router.pendingDeviceDetailId) { _, _ in
             consumePendingDeviceDetailIfNeeded()
         }

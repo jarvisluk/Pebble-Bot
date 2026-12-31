@@ -264,6 +264,8 @@
 .quota-empty-acts { display: flex; justify-content: center; padding-bottom: 8px; }
 .quota-error { font-size: var(--fs-sm); color: var(--danger); }
 .quota-account-card { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 16px; }
+.quota-account-card.is-host-offline { opacity: 0.62; }
+.quota-account-card.is-host-offline .quota-bar-fill { background: var(--s3); }
 .quota-partial-issues { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--s2); }
 .quota-partial-issue-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: var(--fs-xs); }
 .quota-partial-issue-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; flex-wrap: wrap; }

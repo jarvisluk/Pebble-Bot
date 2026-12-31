@@ -1531,6 +1531,29 @@ func (h *Hub) CancelSecretsByTask(taskID string) int {
 	}
 	return len(cancelled)
 }
+func (h *Hub) CancelSecretsByHost(hostID string) int {
+	if hostID = strings.TrimSpace(hostID); hostID == "" {
+		return 0
+	}
+	h.secretsMu.Lock()
+	var cancelled []*pendingSecretEntry
+	for id, entry := range h.secrets {
+		if matchesOfflineHostTarget(entry.item.NodeID, hostID) || matchesOfflineHostTarget(entry.item.OriginHost, hostID) {
+			delete(h.secrets, id)
+			cancelled = append(cancelled, entry)
+		}
+	}
+	items := h.listSecretsLocked("")
+	h.secretsMu.Unlock()
+	for _, entry := range cancelled {
+		deliverSecretResult(entry, SecretRequestResult{Status: SecretStatusCancelled, SecretID: entry.item.ID})
+		h.appendSecretReceipt(entry.item, SecretStatusCancelled)
+	}
+	if len(cancelled) > 0 {
+		h.broadcastSecrets(items)
+	}
+	return len(cancelled)
+}
 func (h *Hub) cancelMainSessionSecretsByBot(botID string) int {
 	if botID = strings.TrimSpace(botID); botID == "" {
 		return 0

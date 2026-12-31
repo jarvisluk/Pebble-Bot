@@ -488,7 +488,9 @@ func TestVaultProposalTTLExpiryCleansUpAndBlocksLateApprove(t *testing.T) {
 		t.Fatalf("expected 0 vault items after expiry, got %d", len(items))
 	}
 
-	// Simulate hub restart leaving a pending card in SQLite with empty in-memory map.
+	// Simulate hub restart / cross-host confirmation: empty in-memory map STILL succeeds
+	// via the encrypted synced vault_save_proposals envelope, whereas an expired synced
+	// record (or one missing from both memory and store) returns ErrVaultProposalExpired.
 	prop2, err := h.ProposeVaultSave(t.Context(), "amber", VaultSaveProposalRequest{
 		Title: "Restarted Memory Key",
 		Kind:  vault.KindSystemKey,
@@ -501,10 +503,16 @@ func TestVaultProposalTTLExpiryCleansUpAndBlocksLateApprove(t *testing.T) {
 		delete(h.vaultSaveProposals, id)
 	}
 	h.vaultSaveMu.Unlock()
+	// Mark synced record expired to verify late approval is strictly blocked.
+	if rec, ok, gErr := store.GetSyncedVaultSaveProposal(prop2.ProposalID); gErr == nil && ok {
+		rec.Status = "expired"
+		rec.UpdatedAt = time.Now().UTC().Add(time.Second).Format(time.RFC3339Nano)
+		_, _ = store.UpsertSyncedVaultSaveProposal(rec)
+	}
 
 	_, err = h.RespondChatCard(t.Context(), prop2.CardID, ChatCardRespondRequest{ActionID: "approve"})
 	if !errors.Is(err, ErrVaultProposalExpired) {
-		t.Fatalf("expected ErrVaultProposalExpired on missing memory entry, got %v", err)
+		t.Fatalf("expected ErrVaultProposalExpired on expired proposal, got %v", err)
 	}
 	msg2, ok, err := store.GetMessageByUID(prop2.CardID)
 	tbMust(t, err)
