@@ -553,6 +553,22 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 			}
 			return lastTouch, lastTouchOK
 		}
+		var (
+			profLoaded bool
+			cachedProf cachewindow.Profile
+		)
+		loadCacheProfile := func() cachewindow.Profile {
+			if !profLoaded {
+				profLoaded = true
+				dbT0 := h.now()
+				if sp, found, err := h.store.GetCacheWindowProfile(target.Key()); err == nil && found {
+					cachedProf = stateProfileToCacheWindow(sp)
+					pt.rotProfTTL = cachedProf.EstimatedTTLSec
+				}
+				sessionDbDur += h.now().Sub(dbT0)
+			}
+			return cachedProf
+		}
 		if needsContextLimitFallback {
 			msT0 := h.now()
 			prebuiltMemSnapshot = h.buildMemorySnapshot(ctx, bot, 0)
@@ -564,13 +580,7 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 		} else if pt.sc.IsAutoRotateForHarness(bot.Harness) && rotateCacheTouchAt != "" {
 			if lt, ok := parseRotateTouch(); ok {
 				idleSec := int(pt.turnStart.Sub(lt).Seconds())
-				var prof cachewindow.Profile
-				dbT0 := h.now()
-				if sp, found, err := h.store.GetCacheWindowProfile(target.Key()); err == nil && found {
-					prof = stateProfileToCacheWindow(sp)
-					pt.rotProfTTL = prof.EstimatedTTLSec
-				}
-				sessionDbDur += h.now().Sub(dbT0)
+				prof := loadCacheProfile()
 				if curCtx >= pt.sc.EffectiveMinRotateTokens() {
 					msT0 := h.now()
 					prebuiltMemSnapshot = h.buildMemorySnapshot(ctx, bot, 0)
@@ -594,29 +604,73 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 			}
 		}
 		if !dec.ShouldRotate {
+			hasStagedOnCold := lane.compact.hasOnColdHandoffForSession(pt.sess.ID) || strings.TrimSpace(pt.sess.HandoffNote) != ""
 			coldIdleSec := 0
 			if rotateCacheTouchAt != "" {
 				if lt, ok := parseRotateTouch(); ok {
 					coldIdleSec = int(pt.turnStart.Sub(lt).Seconds())
 				}
-			}
-			coldPol := evaluateColdTurnOpportunisticCompaction(coldTurnPolicyInput{
-				IdleSec:               coldIdleSec,
-				ModelSwitchForceFresh: pt.modelSwitch.ForceFreshRuntime,
-				StaleRemoteOwner:      staleRemoteOwner,
-				PrevContextTokens:     curCtx,
-				AlreadyRotating:       dec.ShouldRotate,
-			})
-			if coldPol.ShouldCompactRotate && !pt.modelSwitch.ForceFreshRuntime && !staleRemoteOwner {
-				if !hasPrebuiltMemSnapshot {
-					msT0 := h.now()
-					prebuiltMemSnapshot = h.buildMemorySnapshot(ctx, bot, 0)
-					memSnapDur += h.now().Sub(msT0)
-					hasPrebuiltMemSnapshot = true
+			} else if lastAct := strings.TrimSpace(pt.sess.LastActiveAt); lastAct != "" {
+				if lt, ok := parseTimestamp(lastAct); ok {
+					coldIdleSec = int(pt.turnStart.Sub(lt).Seconds())
 				}
-				estSeedTokens, seedMsgs, seedChars, memChars = h.estimateSeedTokens(bot, pt.sc, prebuiltMemSnapshot, retryState.userMsgID, prompt, rtEnv.platPath, pt.pendingReceipts, pt.pendingTasks)
-				dec = cachewindow.RotationDecision{ShouldRotate: true, Reason: coldPol.Reason, IdleSec: coldIdleSec}
-				pt.rotDec, pt.rotDecRan = dec, true
+			}
+			if hasStagedOnCold && coldIdleSec > 0 && !pt.modelSwitch.ForceFreshRuntime && !staleRemoteOwner {
+				sessionTTL := pt.sess.LastCacheTTLSec
+				if sessionTTL <= 0 && pt.hasBinding {
+					sessionTTL = pt.binding.LastCacheTTLSec
+				}
+				resolvedTTL := cachewindow.ResolveTTL(cachewindow.ResolveTTLInput{
+					Target:             target,
+					Profile:            loadCacheProfile(),
+					SessionCacheTTLSec: sessionTTL,
+					ManualTTLSec:       pt.sc.EffectiveManualTTLForHarness(bot.Harness),
+					FallbackTTLSec:     pt.sc.EffectiveFallbackTTLSec(),
+				})
+				stagedDec := evaluateStagedOnColdRotation(stagedOnColdRotationInput{
+					HasStagedOnCold:     true,
+					IdleSec:             coldIdleSec,
+					LastTurnDurationSec: int(lane.lastTurnDurationSec.Load()),
+					ResolvedTTL:         resolvedTTL,
+					AlreadyRotating:     dec.ShouldRotate,
+				})
+				if stagedDec.ShouldRotate {
+					if !hasPrebuiltMemSnapshot {
+						msT0 := h.now()
+						prebuiltMemSnapshot = h.buildMemorySnapshot(ctx, bot, 0)
+						memSnapDur += h.now().Sub(msT0)
+						hasPrebuiltMemSnapshot = true
+					}
+					estSeedTokens, seedMsgs, seedChars, memChars = h.estimateSeedTokens(bot, pt.sc, prebuiltMemSnapshot, retryState.userMsgID, prompt, rtEnv.platPath, pt.pendingReceipts, pt.pendingTasks)
+					dec = cachewindow.RotationDecision{
+						ShouldRotate:    true,
+						Reason:          "cold_turn_compact",
+						IdleSec:         coldIdleSec,
+						EffectiveTTLSec: stagedDec.EffectiveTTLSec,
+						TTLSource:       stagedDec.TTLSource,
+					}
+					pt.rotDec, pt.rotDecRan = dec, true
+				}
+			}
+			if !dec.ShouldRotate {
+				coldPol := evaluateColdTurnOpportunisticCompaction(coldTurnPolicyInput{
+					IdleSec:               coldIdleSec,
+					ModelSwitchForceFresh: pt.modelSwitch.ForceFreshRuntime,
+					StaleRemoteOwner:      staleRemoteOwner,
+					PrevContextTokens:     curCtx,
+					AlreadyRotating:       dec.ShouldRotate,
+				})
+				if coldPol.ShouldCompactRotate && !pt.modelSwitch.ForceFreshRuntime && !staleRemoteOwner {
+					if !hasPrebuiltMemSnapshot {
+						msT0 := h.now()
+						prebuiltMemSnapshot = h.buildMemorySnapshot(ctx, bot, 0)
+						memSnapDur += h.now().Sub(msT0)
+						hasPrebuiltMemSnapshot = true
+					}
+					estSeedTokens, seedMsgs, seedChars, memChars = h.estimateSeedTokens(bot, pt.sc, prebuiltMemSnapshot, retryState.userMsgID, prompt, rtEnv.platPath, pt.pendingReceipts, pt.pendingTasks)
+					dec = cachewindow.RotationDecision{ShouldRotate: true, Reason: coldPol.Reason, IdleSec: coldIdleSec}
+					pt.rotDec, pt.rotDecRan = dec, true
+				}
 			}
 		}
 		if dec.ShouldRotate {
@@ -991,7 +1045,11 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 	}
 	if !pt.isSlashCmd && !pt.isFreshSession && h.store != nil && pt.sess.ID != "" && pt.sc.EffectiveCompactionMode() != config.CompactionModeNative {
 		gate := h.evaluateCompactionGateWithLane(lane, bot.Harness, pt.sess, pt.sc)
-		if badge := formatContextBudgetBadge(gate.ContextTokens, gate.ContextWindowTokens); badge != "" {
+		badgeBudget := gate.EffectiveBudgetTokens
+		if badgeBudget <= 0 {
+			badgeBudget = gate.ContextWindowTokens
+		}
+		if badge := formatContextBudgetBadge(gate.ContextTokens, badgeBudget); badge != "" {
 			pt.effectivePrompt = pt.effectivePrompt + "\n\n" + badge
 		}
 	}

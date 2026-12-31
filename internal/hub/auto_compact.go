@@ -113,6 +113,50 @@ func (s *laneCompactState) setOnColdHandoffForSession(sessionID, note string) {
 	s.mu.Unlock()
 }
 
+func (s *laneCompactState) hasOnColdHandoffForSession(sessionID string) bool {
+	sessionID = strings.TrimSpace(sessionID)
+	s.mu.Lock()
+	note := strings.TrimSpace(s.onColdHandoffNote)
+	stagedSID := s.onColdSessionID
+	s.mu.Unlock()
+	if note == "" {
+		return false
+	}
+	if stagedSID != "" && sessionID != "" && stagedSID != sessionID {
+		return false
+	}
+	return true
+}
+
+func (s *laneCompactState) peekOnColdHandoffForSession(sessionID string) string {
+	sessionID = strings.TrimSpace(sessionID)
+	s.mu.Lock()
+	note := s.onColdHandoffNote
+	stagedSID := s.onColdSessionID
+	s.mu.Unlock()
+	if stagedSID != "" && sessionID != "" && stagedSID != sessionID {
+		return ""
+	}
+	return note
+}
+
+func (s *laneCompactState) mergeOnColdHandoffForSession(sessionID, fallbackExisting, incoming, carryover string) string {
+	sessionID = strings.TrimSpace(sessionID)
+	s.mu.Lock()
+	existing := ""
+	if s.onColdHandoffNote != "" && (s.onColdSessionID == "" || sessionID == "" || s.onColdSessionID == sessionID) {
+		existing = s.onColdHandoffNote
+	}
+	if strings.TrimSpace(existing) == "" {
+		existing = fallbackExisting
+	}
+	merged := mergeStagedOnColdHandoff(existing, incoming, carryover)
+	s.onColdSessionID = sessionID
+	s.onColdHandoffNote = merged
+	s.mu.Unlock()
+	return merged
+}
+
 func (s *laneCompactState) takeOnColdHandoff() string {
 	return s.takeOnColdHandoffForSession("")
 }
@@ -187,6 +231,30 @@ func (s *laneCompactState) recordStageOnCold(handoffNote, sessionID, harnessKind
 	s.failures = 0
 	s.lowGain = lowGain
 	s.mu.Unlock()
+}
+
+func (s *laneCompactState) recordMergeStageOnCold(fallbackExisting, incoming, carryover, sessionID, harnessKind string, turnCount int, now time.Time, afterTokens int, lowGain bool) string {
+	trimmedSID := strings.TrimSpace(sessionID)
+	s.mu.Lock()
+	existing := ""
+	if s.onColdHandoffNote != "" && (s.onColdSessionID == "" || trimmedSID == "" || s.onColdSessionID == trimmedSID) {
+		existing = s.onColdHandoffNote
+	}
+	if strings.TrimSpace(existing) == "" {
+		existing = fallbackExisting
+	}
+	merged := mergeStagedOnColdHandoff(existing, incoming, carryover)
+	s.onColdSessionID = trimmedSID
+	s.onColdHandoffNote = merged
+	s.lastSessionID = sessionID
+	s.lastHarness = harnessKind
+	s.lastTurn = turnCount
+	s.lastAt = now
+	s.lastAfterTokens = afterTokens
+	s.failures = 0
+	s.lowGain = lowGain
+	s.mu.Unlock()
+	return merged
 }
 
 func (s *laneCompactState) updateCompactBackfill(sessionID, harnessKind string, postTok int, lowGain bool) int {

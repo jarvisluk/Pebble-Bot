@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/cachewindow"
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"fmt"
@@ -13,6 +14,7 @@ const (
 	coldTurnOpportunisticMinTokens   = 100_000
 	coldResetRotationRecordMinTokens = 24_000
 	contextBudgetBadgeMinFillPct     = 50
+	hotCompactThresholdPct           = 65
 	longContextCliffSafetyPct        = 90
 )
 
@@ -79,6 +81,103 @@ func effectiveAutoCompactThresholdTokens(windowTokens, thresholdPct int, model s
 	return thresh
 }
 
+// computeCompactionThresholds computes the unified effective working budget along with
+// soft (50%), hot (65%), and hard (75% or 90% of model pricing cliff) thresholds so
+// soft reminders, 3-tier default checkpoint timing, and hard auto-compaction share one scale.
+func computeCompactionThresholds(windowTokens, softPct, hardPct int, modelName string) (effectiveBudget, softTokens, hotTokens, hardTokens int) {
+	effectiveBudget = windowTokens
+	hardTokens = effectiveAutoCompactThresholdTokens(windowTokens, hardPct, modelName)
+	rawHard := 0
+	if windowTokens > 0 && hardPct > 0 {
+		rawHard = windowTokens * hardPct / 100
+	}
+	if hardTokens > 0 && rawHard > 0 && hardTokens < rawHard && hardPct > 0 {
+		effectiveBudget = hardTokens * 100 / hardPct
+	}
+	if effectiveBudget > 0 && softPct > 0 {
+		softTokens = effectiveBudget * softPct / 100
+	}
+	if hardTokens > 0 && softTokens >= hardTokens {
+		if hardPct > 0 && softPct > 0 && softPct < hardPct {
+			softTokens = hardTokens * softPct / hardPct
+		}
+		if softTokens >= hardTokens && hardTokens > 1 {
+			softTokens = hardTokens - 1
+		}
+	}
+	if effectiveBudget > 0 {
+		hotTokens = effectiveBudget * hotCompactThresholdPct / 100
+	}
+	if hardTokens > 0 && (hotTokens <= 0 || hotTokens > hardTokens) {
+		hotTokens = hardTokens
+	}
+	return effectiveBudget, softTokens, hotTokens, hardTokens
+}
+
+// resolveDefaultCheckpointTiming implements the 3-tier watermark default strategy:
+//   - Normal zone (< 65% of effective working budget): "on_cold" (preserve warm cache)
+//   - High zone (>= 65% and < hard threshold): "after_turn" (clean hot rotation before 75% hard compact)
+//   - Hard zone (>= hard threshold / 90% cliff): "after_turn"
+func resolveDefaultCheckpointTiming(gate CompactionGateResult) (timing, zone string, fillPct int) {
+	budget := gate.EffectiveBudgetTokens
+	if budget <= 0 {
+		budget = gate.ContextWindowTokens
+	}
+	if budget > 0 && gate.ContextTokens > 0 {
+		fillPct = gate.ContextTokens * 100 / budget
+	}
+	hotTokens := gate.HotCompactTokens
+	if hotTokens <= 0 && budget > 0 {
+		hotTokens = budget * hotCompactThresholdPct / 100
+		if gate.HardCompactTokens > 0 && hotTokens > gate.HardCompactTokens {
+			hotTokens = gate.HardCompactTokens
+		}
+	}
+	if gate.HardCompactTokens > 0 && gate.ContextTokens >= gate.HardCompactTokens {
+		return "after_turn", "hard", fillPct
+	}
+	if hotTokens > 0 && gate.ContextTokens >= hotTokens {
+		return "after_turn", "high", fillPct
+	}
+	return "on_cold", "normal", fillPct
+}
+
+type stagedOnColdRotationInput struct {
+	HasStagedOnCold     bool
+	IdleSec             int
+	LastTurnDurationSec int
+	ResolvedTTL         cachewindow.ResolvedTTL
+	AlreadyRotating     bool
+}
+
+type stagedOnColdRotationDecision struct {
+	ShouldRotate    bool
+	EffectiveTTLSec int
+	TTLSource       string
+	ElapsedSec      int
+}
+
+// evaluateStagedOnColdRotation checks whether a session with a staged on_cold milestone
+// checkpoint has idled past its model's real cache TTL and should rotate cleanly now,
+// unlocking low/mid-context on_cold checkpoints without requiring the 45m/100K fallback gate.
+func evaluateStagedOnColdRotation(in stagedOnColdRotationInput) stagedOnColdRotationDecision {
+	out := stagedOnColdRotationDecision{
+		EffectiveTTLSec: in.ResolvedTTL.TTLSec,
+		TTLSource:       in.ResolvedTTL.Source,
+		ElapsedSec:      in.IdleSec,
+	}
+	if !in.HasStagedOnCold || in.AlreadyRotating || in.IdleSec <= 0 || in.ResolvedTTL.TTLSec <= 0 {
+		return out
+	}
+	elapsed := in.IdleSec
+	if in.ResolvedTTL.TTLAnchor == cachewindow.TTLAnchorRequestStart && in.LastTurnDurationSec > 0 {
+		elapsed += in.LastTurnDurationSec
+	}
+	out.ElapsedSec = elapsed
+	out.ShouldRotate = elapsed >= in.ResolvedTTL.TTLSec
+	return out
+}
+
 // isRetiredWarmRotationReason reports whether a cachewindow rotation reason represents a retired mid-burst
 // warm rotation that should never break an active prompt cache.
 func isRetiredWarmRotationReason(reason string) bool {
@@ -136,7 +235,8 @@ func formatCompactTokenCount(tokens int) string {
 }
 
 // formatContextBudgetBadge builds the passive inline context budget badge appended to the user turn tail
-// whenever fillPct >= 50% (covering both soft and hard states without skipping >=75% jumps).
+// whenever fillPct >= 50% (aligned with the 3-tier watermark strategy: 50%-64% stages on_cold by default,
+// >=65% auto-upgrades to after_turn before the 75% hard compact).
 func formatContextBudgetBadge(contextTokens, windowTokens int) string {
 	if contextTokens <= 0 || windowTokens <= 0 {
 		return ""
@@ -145,8 +245,16 @@ func formatContextBudgetBadge(contextTokens, windowTokens int) string {
 	if fillPct < contextBudgetBadgeMinFillPct {
 		return ""
 	}
+	if fillPct >= hotCompactThresholdPct {
+		return fmt.Sprintf(
+			"[Context: %d%% (%s/%s) · High watermark (>=65%%). After finishing this milestone/subtask, call compact_context(topic, summary, keyFiles, openTasks) to rotate cleanly (auto-selects after_turn before 75%% hard compact; pass timing='on_cold' to keep warm cache).]",
+			fillPct,
+			formatCompactTokenCount(contextTokens),
+			formatCompactTokenCount(windowTokens),
+		)
+	}
 	return fmt.Sprintf(
-		"[Context: %d%% (%s/%s) · After finishing this milestone/subtask, call compact_context(topic, summary, keyFiles, openTasks) to fold completed work (defaults to after_turn so next turn starts slim; pass timing='on_cold' to keep warm cache).]",
+		"[Context: %d%% (%s/%s) · After finishing this milestone/subtask, call compact_context(topic, summary, keyFiles, openTasks) to stage an on_cold checkpoint (default <65%% keeps warm cache; auto-upgrades to after_turn at >=65%%).]",
 		fillPct,
 		formatCompactTokenCount(contextTokens),
 		formatCompactTokenCount(windowTokens),

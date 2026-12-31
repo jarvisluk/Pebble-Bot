@@ -590,13 +590,15 @@ func TestCompactContextP2_5_NoDuplicateHandoffAndNarrowedRecentWindow(t *testing
 		"expected custom RotateSession handoff note to remain injected, got:\n%s", calls[1].Prompt)
 }
 
-// P2-6: Platform compaction doctrine must steer low-context (<50%) away from hot-rotating warm cache.
+// P2-6: Platform compaction doctrine must align with the 3-tier watermark default
+// (<65% stages on_cold to keep warm cache, >=65% upgrades to after_turn before 75% hard compact).
 func TestCompactContextP2_6_DoctrineAvoidsLowContextHotRotation(t *testing.T) {
 	t.Parallel()
-	tbFailIf(t, !strings.Contains(pebbleCompactionSystemDoctrine, ">=50%") ||
-		!strings.Contains(pebbleCompactionSystemDoctrine, "<50%") ||
-		!strings.Contains(pebbleCompactionSystemDoctrine, `timing="on_cold"`),
-		"platform compaction doctrine must gate hot rotation on >=50%% and steer <50%% to timing='on_cold', got:\n%s", pebbleCompactionSystemDoctrine)
+	tbFailIf(t, !strings.Contains(pebbleCompactionSystemDoctrine, ">=65%") ||
+		!strings.Contains(pebbleCompactionSystemDoctrine, "<65%") ||
+		!strings.Contains(pebbleCompactionSystemDoctrine, `timing="on_cold"`) ||
+		!strings.Contains(pebbleCompactionSystemDoctrine, `timing="after_turn"`),
+		"platform compaction doctrine must document 3-tier watermark default (<65%% on_cold, >=65%% after_turn), got:\n%s", pebbleCompactionSystemDoctrine)
 }
 
 // P2-7: after_turn archive cleanup must match timing="now" cleanup (sessionGen bump,

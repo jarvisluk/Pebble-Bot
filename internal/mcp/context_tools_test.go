@@ -149,13 +149,13 @@ func TestMCPContextToolsEndToEnd(t *testing.T) {
 	}
 
 	// Verify exact HTTP requests recorded by mock server.
-	var sawCompactDefaultAfterTurn, sawCompactExplicitOnCold, sawLegacyDeferFalse, sawDefaultModeFile, sawInlineExpand, sawListSessions bool
+	var sawCompactAutoDefault, sawCompactExplicitOnCold, sawLegacyDeferFalse, sawDefaultModeFile, sawInlineExpand, sawListSessions bool
 	mu.Lock()
 	for _, req := range captured {
 		switch {
 		case req.method == http.MethodPost && req.path == "/api/bots/ops/checkpoint":
-			if req.body["timing"] == "after_turn" && req.body["topic"] == nil && req.body["summary"] == nil {
-				sawCompactDefaultAfterTurn = true
+			if req.body["timing"] == nil && req.body["defer"] == nil && req.body["topic"] == nil && req.body["summary"] == nil {
+				sawCompactAutoDefault = true
 			}
 			if req.body["topic"] == "Wave 1 complete" && req.body["timing"] == "on_cold" {
 				keyFiles, _ := req.body["keyFiles"].([]any)
@@ -184,8 +184,8 @@ func TestMCPContextToolsEndToEnd(t *testing.T) {
 	}
 	mu.Unlock()
 
-	if !sawCompactDefaultAfterTurn {
-		t.Fatalf("expected compact_context({}) to default timing='after_turn' with optional topic/summary")
+	if !sawCompactAutoDefault {
+		t.Fatalf("expected compact_context({}) to omit timing/defer so server applies 3-tier watermark default")
 	}
 	if !sawCompactExplicitOnCold {
 		t.Fatalf("expected compact_context to forward explicit timing='on_cold' and keyFiles/openTasks")
@@ -414,10 +414,10 @@ func TestCompactContextSchemaWarnsAgainstLowContextHotRotation(t *testing.T) {
 		timing, _ := props["timing"].(map[string]any)
 		timingDesc, _ = timing["description"].(string)
 	}
-	if !strings.Contains(desc, ">=50%") || !strings.Contains(desc, "<50%") || !strings.Contains(desc, "on_cold") {
-		t.Fatalf("compact_context description must steer >=50%% to after_turn and <50%% to on_cold, got %q", desc)
+	if !strings.Contains(desc, ">=65%") || !strings.Contains(desc, "<65%") || !strings.Contains(desc, "on_cold") || !strings.Contains(desc, "after_turn") {
+		t.Fatalf("compact_context description must document 3-tier default (<65%% on_cold, >=65%% after_turn), got %q", desc)
 	}
-	if !strings.Contains(timingDesc, ">=50%") || !strings.Contains(timingDesc, "<50%") {
-		t.Fatalf("compact_context timing description must specify >=50%% vs <50%% guidance, got %q", timingDesc)
+	if !strings.Contains(timingDesc, ">=65%") || !strings.Contains(timingDesc, "<65%") || !strings.Contains(timingDesc, "on_cold") || !strings.Contains(timingDesc, "after_turn") {
+		t.Fatalf("compact_context timing description must specify <65%% on_cold vs >=65%% after_turn guidance, got %q", timingDesc)
 	}
 }
