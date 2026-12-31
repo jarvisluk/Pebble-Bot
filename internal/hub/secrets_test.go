@@ -1698,3 +1698,229 @@ func TestCheckoutVaultAutoReceiptAndNoDoubleReceiptOnApproval(t *testing.T) {
 	}
 	tbFailIf(t, manualReceipts[0].Code != CardCodeVaultApproved || manualReceipts[0].ResultSummary != "AWS Root Console", "expected vault_approved receipt, got %+v", manualReceipts[0])
 }
+
+func TestSecretRequestMultiAccountSameDomainPreservesExistingVaultItems(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newSecretTestHub(t)
+	svc, err := h.EnsureVault()
+	tbMustf(t, err, "EnsureVault: %v")
+
+	trueVal := true
+	alphaPW := "alpha-pw-1"
+	alphaItem, err := svc.UpsertItem(vault.UpsertInput{
+		Kind:        vault.KindWebsiteLogin,
+		Title:       "Google Account A",
+		URL:         "https://accounts.google.com/",
+		Username:    "alpha@example.com",
+		Password:    &alphaPW,
+		AutoApprove: &trueVal,
+	})
+	tbMustf(t, err, "UpsertItem alpha: %v")
+
+	// 1. ForcePrompt=true with URL only (no VaultItemID) + different username MUST create a new item and leave alpha untouched.
+	done1, err1 := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		r, rErr := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+			Label:       "Google Login (beta@example.com)",
+			Preset:      SecretPresetWebsiteLogin,
+			URL:         "https://accounts.google.com/",
+			ForcePrompt: true,
+		})
+		done1 <- r
+		err1 <- rErr
+	}()
+	p1 := waitPendingSecretForTest(t, h, "ops", "Google Login (beta@example.com)")
+	tbFailIf(t, p1.Mode != SecretModeCollect, "expected collect mode, got %q", p1.Mode)
+	tbFailIf(t, len(p1.Fields) != 2 || p1.Fields[0].Value != "", "expected blank username field when ForcePrompt has no explicit VaultItemID, got %+v", p1.Fields)
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p1.ID, SecretRespondParams{
+		Action:      "submit",
+		Values:      map[string]string{"username": "beta@example.com", "password": "beta-pw-2"},
+		SaveToVault: &trueVal,
+	})), "RespondSecret beta: %v")
+	r1 := <-done1
+	tbMustf(t, <-err1, "RequestSecret beta err: %v")
+	tbFailIf(t, r1.VaultItemID == "" || r1.VaultItemID == alphaItem.ID, "expected new VaultItemID != %s, got %+v", alphaItem.ID, r1)
+
+	revAlpha, err := svc.RevealItem(alphaItem.ID)
+	tbMustf(t, err, "RevealItem alpha: %v")
+	tbFailIf(t, revAlpha.Item.Title != "Google Account A" || revAlpha.Item.Username != "alpha@example.com" || revAlpha.Secret.Password != "alpha-pw-1", "alpha item was unexpectedly modified: %+v", revAlpha)
+	revBeta, err := svc.RevealItem(r1.VaultItemID)
+	tbMustf(t, err, "RevealItem beta: %v")
+	tbFailIf(t, revBeta.Item.Username != "beta@example.com" || revBeta.Secret.Password != "beta-pw-2", "unexpected beta item: %+v", revBeta)
+
+	// 2. ForcePrompt=true without VaultItemID + same username (case/whitespace variant) + new password triggers VaultDuplicateDetectedError instead of silent overwrite.
+	done2, err2 := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		r, rErr := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+			Label:           "Google Account A Rotation",
+			Preset:          SecretPresetWebsiteLogin,
+			URL:             "https://accounts.google.com/",
+			ForcePrompt:     true,
+			ClientRequestID: "dup-alpha-case",
+		})
+		done2 <- r
+		err2 <- rErr
+	}()
+	p2 := waitPendingSecretForTest(t, h, "ops", "Google Account A Rotation")
+	_, dupErr := h.RespondSecret(context.Background(), p2.ID, SecretRespondParams{
+		Action:      "submit",
+		Values:      map[string]string{"username": "  ALPHA@EXAMPLE.COM  ", "password": "alpha-pw-rotated"},
+		SaveToVault: &trueVal,
+	})
+	var dupDetected *VaultDuplicateDetectedError
+	if !errors.As(dupErr, &dupDetected) || len(dupDetected.Candidates) == 0 || dupDetected.Candidates[0].Existing.ID != alphaItem.ID {
+		t.Fatalf("expected VaultDuplicateDetectedError for %s, got %v", alphaItem.ID, dupErr)
+	}
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p2.ID, SecretRespondParams{
+		Action:                "submit",
+		Values:                map[string]string{"username": "  ALPHA@EXAMPLE.COM  ", "password": "alpha-pw-rotated"},
+		SaveToVault:           &trueVal,
+		VaultConflictAction:   "overwrite",
+		VaultConflictTargetID: alphaItem.ID,
+	})), "RespondSecret overwrite alpha: %v")
+	r2 := <-done2
+	tbMustf(t, <-err2, "RequestSecret overwrite alpha err: %v")
+	tbFailIf(t, r2.VaultItemID != alphaItem.ID, "expected overwrite to update %s, got %+v", alphaItem.ID, r2)
+	revAlphaAfter, err := svc.RevealItem(alphaItem.ID)
+	tbMustf(t, err, "RevealItem alpha after overwrite: %v")
+	tbFailIf(t, revAlphaAfter.Secret.Password != "alpha-pw-rotated", "expected rotated password on alpha, got %q", revAlphaAfter.Secret.Password)
+
+	// 3. Explicit VaultItemID + ForcePrompt=true, but user edits username to a DIFFERENT account (gamma@example.com) -> creates new item instead of overwriting alpha.
+	done3, err3 := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		r, rErr := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+			Label:           "Google Explicit Target Switch",
+			VaultItemID:     alphaItem.ID,
+			Preset:          SecretPresetWebsiteLogin,
+			URL:             "https://accounts.google.com/",
+			ForcePrompt:     true,
+			ClientRequestID: "explicit-switch-gamma",
+		})
+		done3 <- r
+		err3 <- rErr
+	}()
+	p3 := waitPendingSecretForTest(t, h, "ops", "Google Explicit Target Switch")
+	tbFailIf(t, len(p3.Fields) != 2 || p3.Fields[0].Value != "alpha@example.com", "expected explicit VaultItemID ForcePrompt to prefill alpha username, got %+v", p3.Fields)
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p3.ID, SecretRespondParams{
+		Action:      "submit",
+		Values:      map[string]string{"username": "gamma@example.com", "password": "gamma-pw-3"},
+		SaveToVault: &trueVal,
+	})), "RespondSecret gamma: %v")
+	r3 := <-done3
+	tbMustf(t, <-err3, "RequestSecret gamma err: %v")
+	tbFailIf(t, r3.VaultItemID == "" || r3.VaultItemID == alphaItem.ID || r3.VaultItemID == r1.VaultItemID, "expected distinct new item for gamma, got %+v", r3)
+	revAlphaStill, err := svc.RevealItem(alphaItem.ID)
+	tbMustf(t, err, "RevealItem alpha still intact: %v")
+	tbFailIf(t, revAlphaStill.Item.Username != "alpha@example.com" || revAlphaStill.Secret.Password != "alpha-pw-rotated", "alpha item overwritten when user changed username: %+v", revAlphaStill)
+
+	// 4. saveSubmittedSecretToVault boundary cases:
+	//    4a. Empty username with different title on same domain MUST create a new item (not overwrite alpha).
+	//    4b. Same username on different subdomain MUST create a new item (not overwrite accounts.google.com).
+	subHub, _, _ := newSecretTestHub(t)
+	subSvc, err := subHub.EnsureVault()
+	tbMustf(t, err, "EnsureVault subHub: %v")
+	origPW := "orig-pw"
+	origItem, err := subSvc.UpsertItem(vault.UpsertInput{
+		Kind:        vault.KindWebsiteLogin,
+		Title:       "Google Primary",
+		URL:         "https://accounts.google.com/",
+		Username:    "alpha@example.com",
+		Password:    &origPW,
+		AutoApprove: &trueVal,
+	})
+	tbMustf(t, err, "UpsertItem orig: %v")
+
+	anonID, _, anonOutcome, anonErr := subHub.saveSubmittedSecretToVault(
+		PendingSecretRequest{Label: "Google Secondary", Preset: SecretPresetWebsiteLogin, URL: "https://accounts.google.com/", Host: "accounts.google.com"},
+		SecretRespondParams{Action: "submit", Value: "secondary-pw"},
+		"",
+	)
+	tbFailIf(t, anonOutcome != VaultOutcomeSaved || anonErr != "" || anonID == "" || anonID == origItem.ID, "expected empty-username different-title save to create new item, got id=%q orig=%q err=%q", anonID, origItem.ID, anonErr)
+
+	subDomainID, _, subOutcome, subErr := subHub.saveSubmittedSecretToVault(
+		PendingSecretRequest{
+			Label:  "Google Parent Domain",
+			Preset: SecretPresetWebsiteLogin,
+			URL:    "https://google.com/login",
+			Host:   "google.com",
+			Fields: []SecretFieldSpec{{Name: "username", Kind: "username"}, {Name: "password", Kind: "password", Secret: true}},
+		},
+		SecretRespondParams{Action: "submit", Values: map[string]string{"username": "alpha@example.com", "password": "parent-pw"}},
+		"",
+	)
+	tbFailIf(t, subOutcome != VaultOutcomeSaved || subErr != "" || subDomainID == "" || subDomainID == origItem.ID, "expected different host/subdomain save to create new item, got id=%q orig=%q err=%q", subDomainID, origItem.ID, subErr)
+
+	revOrig, err := subSvc.RevealItem(origItem.ID)
+	tbMustf(t, err, "RevealItem orig: %v")
+	tbFailIf(t, revOrig.Item.Title != "Google Primary" || revOrig.Item.Username != "alpha@example.com" || revOrig.Secret.Password != "orig-pw", "orig item unexpectedly modified: %+v", revOrig)
+}
+
+func TestCheckoutVaultURLForcePromptAndPrefilledUsernameMultiAccount(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newSecretTestHub(t)
+	svc, err := h.EnsureVault()
+	tbMustf(t, err, "EnsureVault: %v")
+	trueVal, falseVal := true, false
+
+	onePW := "one-pw-111"
+	oneItem, err := svc.UpsertItem(vault.UpsertInput{
+		Kind:        vault.KindWebsiteLogin,
+		Title:       "Portal One Account",
+		URL:         "https://portal.site.test/login",
+		Username:    "one@site.test",
+		Password:    &onePW,
+		AutoApprove: &trueVal,
+	})
+	tbMustf(t, err, "UpsertItem one: %v")
+
+	// 1. CheckoutVault with URL + ForcePrompt=true (no ItemID) MUST NOT bind to oneItem or prefill one@site.test.
+	doneCo, errCo := make(chan VaultCheckoutResult, 1), make(chan error, 1)
+	go func() {
+		r, cErr := h.CheckoutVault(context.Background(), "bot", VaultCheckoutParams{
+			URL:         "https://portal.site.test/login",
+			ForcePrompt: true,
+			BotID:       "ops",
+		})
+		doneCo <- r
+		errCo <- cErr
+	}()
+	pCo := waitPendingSecretForTest(t, h, "ops", "https://portal.site.test/login")
+	tbFailIf(t, pCo.Mode != SecretModeCollect, "expected collect mode, got %q", pCo.Mode)
+	tbFailIf(t, len(pCo.Fields) != 2 || pCo.Fields[0].Value != "", "expected blank username field for URL-only ForcePrompt checkout, got %+v", pCo.Fields)
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), pCo.ID, SecretRespondParams{
+		Action:      "submit",
+		Values:      map[string]string{"username": "two@site.test", "password": "two-pw-222"},
+		SaveToVault: &trueVal,
+	})), "RespondSecret two: %v")
+	rCo := <-doneCo
+	tbMustf(t, <-errCo, "CheckoutVault err: %v")
+	tbFailIf(t, rCo.VaultItemID == "" || rCo.VaultItemID == oneItem.ID, "expected new Vault item for two@site.test, got %+v", rCo)
+	revOne, err := svc.RevealItem(oneItem.ID)
+	tbMustf(t, err, "RevealItem one: %v")
+	tbFailIf(t, revOne.Item.Username != "one@site.test" || revOne.Secret.Password != "one-pw-111", "one@site.test unexpectedly modified: %+v", revOne)
+
+	// 2. RequestSecret with prefilled username for a brand-new account MUST NOT auto-reuse existing AutoApprove item on the same domain.
+	resThree, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+		Label:  "Portal Three Account",
+		Preset: SecretPresetWebsiteLogin,
+		URL:    "https://portal.site.test/login",
+		Async:  true,
+		Fields: []SecretFieldInput{
+			{Name: "username", Label: "Username", Kind: "username", Secret: &falseVal, Value: "three@site.test"},
+			{Name: "password", Label: "Password", Kind: "password", Secret: &trueVal},
+		},
+	})
+	tbMustf(t, err, "RequestSecret three: %v")
+	tbFailIf(t, resThree.Status != SecretStatusPending, "expected pending collect for unmatched prefilled username, got %+v", resThree)
+	pThree := waitPendingSecretForTest(t, h, "ops", "Portal Three Account")
+	tbFailIf(t, pThree.Mode != SecretModeCollect || pThree.Fields[0].Value != "three@site.test", "expected collect mode with three@site.test prefilled, got %+v", pThree)
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), pThree.ID, SecretRespondParams{
+		Action:      "submit",
+		Values:      map[string]string{"password": "three-pw-333"},
+		SaveToVault: &trueVal,
+	})), "RespondSecret three: %v")
+
+	allLogins, err := svc.ListItems(vault.KindWebsiteLogin, "", "")
+	tbMustf(t, err, "ListItems website_login: %v")
+	tbFailIf(t, len(allLogins) != 3, "expected 3 distinct website_login items, got %d: %+v", len(allLogins), allLogins)
+}

@@ -463,6 +463,60 @@ func sanitizeSingleLineField(s string, maxRunes int) string {
 	return cleaned
 }
 
+func vaultProposalTitleMatchCompatible(rec vault.StoredRecord, in vault.UpsertInput) bool {
+	if vault.NormalizeNodeID(rec.TargetNodeID) != vault.NormalizeNodeID(in.TargetNodeID) {
+		return false
+	}
+	switch in.Kind {
+	case vault.KindWebsiteLogin:
+		if vault.NormalizeUsername(rec.Username) != vault.NormalizeUsername(in.Username) {
+			return false
+		}
+		exHosts := vault.NormalizeHostSet(rec.URL, rec.Hosts)
+		inHosts := vault.NormalizeHostSet(in.URL, in.Hosts)
+		if len(exHosts) > 0 && len(inHosts) > 0 && !vaultStringSlicesOverlap(exHosts, inHosts) {
+			return false
+		}
+	case vault.KindSystemKey:
+		exSub := effectiveSystemKeySubkind(rec.Subkind, len(rec.EnvKeys) > 0)
+		inSub := effectiveSystemKeySubkind(in.Subkind, len(in.Env) > 0)
+		if exSub != inSub {
+			return false
+		}
+		if inSub == vault.SubkindOSPassword {
+			if vault.NormalizeUsername(rec.Username) != vault.NormalizeUsername(in.Username) {
+				return false
+			}
+		} else {
+			exKeys := make([]string, 0, len(rec.EnvKeys))
+			for _, k := range rec.EnvKeys {
+				if up := strings.ToUpper(strings.TrimSpace(k)); up != "" {
+					exKeys = append(exKeys, up)
+				}
+			}
+			inKeys := make([]string, 0, len(in.Env))
+			for k := range in.Env {
+				if up := strings.ToUpper(strings.TrimSpace(k)); up != "" {
+					inKeys = append(inKeys, up)
+				}
+			}
+			if len(exKeys) > 0 && len(inKeys) > 0 && !vaultStringSlicesOverlap(exKeys, inKeys) {
+				return false
+			}
+		}
+	case vault.KindSSHKey:
+		if vault.NormalizeUsername(rec.Username) != vault.NormalizeUsername(in.Username) {
+			return false
+		}
+		exHost := strings.ToLower(strings.TrimSpace(rec.SSHHost))
+		inHost := strings.ToLower(strings.TrimSpace(in.SSHHost))
+		if exHost != "" && inHost != "" && exHost != inHost {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *Hub) detectVaultProposalConflict(svc *vault.Service, in vault.UpsertInput, explicitTargetID string) (isOverwrite bool, existingID, existingTitle string, conflictFields []string, err error) {
 	if systemConfigSlotByTitle(in.Title) != "" || hasReservedSystemVaultTags(in.Tags) {
 		return false, "", "", nil, ErrVaultSystemManagedProtected
@@ -504,7 +558,7 @@ func (h *Hub) detectVaultProposalConflict(svc *vault.Service, in vault.UpsertInp
 		}
 	}
 
-	// Tier 2: exact case-insensitive title match within same kind/subkind.
+	// Tier 2: exact case-insensitive title match within same kind/subkind and compatible identity anchors.
 	allActive, lErr := h.store.ListVaultRecords(false)
 	if lErr != nil {
 		return false, "", "", nil, lErr
@@ -517,12 +571,16 @@ func (h *Hub) detectVaultProposalConflict(svc *vault.Service, in vault.UpsertInp
 		if in.Subkind != "" && rec.Subkind != "" && rec.Subkind != in.Subkind {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(rec.Title), normTitle) {
-			if h.isRecordSystemManagedProtected(rec) {
-				return false, "", "", nil, ErrVaultSystemManagedProtected
-			}
-			return true, rec.ID, rec.Title, nil, nil
+		if !strings.EqualFold(strings.TrimSpace(rec.Title), normTitle) {
+			continue
 		}
+		if !vaultProposalTitleMatchCompatible(rec, in) {
+			continue
+		}
+		if h.isRecordSystemManagedProtected(rec) {
+			return false, "", "", nil, ErrVaultSystemManagedProtected
+		}
+		return true, rec.ID, rec.Title, nil, nil
 	}
 	return false, "", "", nil, nil
 }

@@ -697,3 +697,144 @@ func TestVaultProposalIdempotency(t *testing.T) {
 		t.Fatalf("expected exactly 1 pending proposal, got %d", h.PendingVaultSaveProposalCount())
 	}
 }
+
+func TestVaultProposalMultiAccountAndIdentityIsolation(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newVaultProposalTestHub(t)
+
+	svc, err := h.EnsureVault()
+	tbMust(t, err)
+
+	alphaPW := "ALPHA_PW_111"
+	alphaItem, err := svc.UpsertItem(vault.UpsertInput{
+		Kind:     vault.KindWebsiteLogin,
+		Title:    "Google",
+		URL:      "https://accounts.google.com/",
+		Username: "alpha@gmail.com",
+		Password: &alphaPW,
+	})
+	tbMust(t, err)
+
+	// 1. Same generic title + same domain + DIFFERENT username MUST create new item (not overwrite alpha).
+	propBeta, err := h.ProposeVaultSave(t.Context(), "amber", VaultSaveProposalRequest{
+		Title:    "Google",
+		Kind:     vault.KindWebsiteLogin,
+		URL:      "https://accounts.google.com/",
+		Username: "beta@gmail.com",
+		Password: "BETA_PW_222",
+	})
+	tbMust(t, err)
+	if propBeta.IsOverwrite || propBeta.ExistingItemID != "" {
+		t.Fatalf("different username on same domain must NOT trigger overwrite, got %+v", propBeta)
+	}
+	resBeta, err := h.RespondChatCard(t.Context(), propBeta.CardID, ChatCardRespondRequest{ActionID: "approve"})
+	tbMust(t, err)
+	if resBeta.Message.Card.ResolvedActionID != "saved" {
+		t.Fatalf("expected saved (create new), got %+v", resBeta.Message.Card)
+	}
+
+	// 2. Same title + same domain + empty username vs existing non-empty username MUST NOT overwrite alpha.
+	propAnon, err := h.ProposeVaultSave(t.Context(), "amber", VaultSaveProposalRequest{
+		Title:           "Google",
+		Kind:            vault.KindWebsiteLogin,
+		URL:             "https://accounts.google.com/",
+		Password:        "ANON_PW_333",
+		ClientRequestID: "prop-google-anon",
+	})
+	tbMust(t, err)
+	if propAnon.IsOverwrite {
+		t.Fatalf("empty username must NOT overwrite non-empty username record, got %+v", propAnon)
+	}
+	_, err = h.RespondChatCard(t.Context(), propAnon.CardID, ChatCardRespondRequest{ActionID: "reject"})
+	tbMust(t, err)
+
+	// 3. Same domain + same username (case/whitespace variant) STILL detects overwrite accurately.
+	propAlphaCase, err := h.ProposeVaultSave(t.Context(), "amber", VaultSaveProposalRequest{
+		Title:           "Google Primary",
+		Kind:            vault.KindWebsiteLogin,
+		URL:             "https://accounts.google.com/",
+		Username:        "  ALPHA@GMAIL.COM  ",
+		Password:        "ALPHA_PW_NEW",
+		ClientRequestID: "prop-alpha-case",
+	})
+	tbMust(t, err)
+	if !propAlphaCase.IsOverwrite || propAlphaCase.ExistingItemID != alphaItem.ID {
+		t.Fatalf("expected same domain + normalized username to detect overwrite of %s, got %+v", alphaItem.ID, propAlphaCase)
+	}
+	_, err = h.RespondChatCard(t.Context(), propAlphaCase.CardID, ChatCardRespondRequest{ActionID: "reject"})
+	tbMust(t, err)
+
+	// Verify alpha is untouched and 2 Google accounts coexist.
+	logins, err := svc.ListItems(vault.KindWebsiteLogin, "", "")
+	tbMust(t, err)
+	if len(logins) != 2 {
+		t.Fatalf("expected 2 distinct website_login items, got %d: %+v", len(logins), logins)
+	}
+	revAlpha, err := svc.RevealItem(alphaItem.ID)
+	tbMust(t, err)
+	if revAlpha.Item.Username != "alpha@gmail.com" || revAlpha.Secret.Password != alphaPW {
+		t.Fatalf("alpha item unexpectedly changed: %+v", revAlpha)
+	}
+
+	// 4. Same generic title for api_env with disjoint env key MUST NOT overwrite.
+	_, err = svc.UpsertItem(vault.UpsertInput{
+		Kind:    vault.KindSystemKey,
+		Subkind: vault.SubkindAPIEnv,
+		Title:   "OpenAI",
+		Env:     map[string]string{"OPENAI_PRIMARY_KEY": "sk-primary-111"},
+	})
+	tbMust(t, err)
+	propEnv2, err := h.ProposeVaultSave(t.Context(), "amber", VaultSaveProposalRequest{
+		Title: "OpenAI",
+		Kind:  vault.KindSystemKey,
+		Env:   map[string]string{"OPENAI_SECONDARY_KEY": "sk-secondary-222"},
+	})
+	tbMust(t, err)
+	if propEnv2.IsOverwrite {
+		t.Fatalf("disjoint api_env key with same title must NOT trigger overwrite, got %+v", propEnv2)
+	}
+	_, err = h.RespondChatCard(t.Context(), propEnv2.CardID, ChatCardRespondRequest{ActionID: "approve"})
+	tbMust(t, err)
+	envItems, err := svc.ListItems(vault.KindSystemKey, "", "")
+	tbMust(t, err)
+	if len(envItems) != 2 {
+		t.Fatalf("expected 2 distinct api_env items, got %d", len(envItems))
+	}
+
+	// 5. Same title for os_password on different node or different user MUST NOT overwrite.
+	sudoPW := "sudo-node-a"
+	_, err = svc.UpsertItem(vault.UpsertInput{
+		Kind:         vault.KindSystemKey,
+		Subkind:      vault.SubkindOSPassword,
+		Title:        "Server Sudo",
+		TargetNodeID: "node-a",
+		Username:     "alice",
+		Password:     &sudoPW,
+	})
+	tbMust(t, err)
+	propSudoNodeB, err := h.ProposeVaultSave(t.Context(), "amber", VaultSaveProposalRequest{
+		Title:        "Server Sudo",
+		Kind:         vault.KindSystemKey,
+		Subkind:      vault.SubkindOSPassword,
+		TargetNodeID: "node-b",
+		Username:     "alice",
+		Password:     "sudo-node-b",
+	})
+	tbMust(t, err)
+	if propSudoNodeB.IsOverwrite {
+		t.Fatalf("different targetNodeId must NOT trigger overwrite, got %+v", propSudoNodeB)
+	}
+	propSudoBob, err := h.ProposeVaultSave(t.Context(), "amber", VaultSaveProposalRequest{
+		Title:           "Server Sudo",
+		Kind:            vault.KindSystemKey,
+		Subkind:         vault.SubkindOSPassword,
+		TargetNodeID:    "node-a",
+		Username:        "bob",
+		Password:        "sudo-bob",
+		ClientRequestID: "prop-sudo-bob",
+	})
+	tbMust(t, err)
+	if propSudoBob.IsOverwrite {
+		t.Fatalf("different os_password username must NOT trigger overwrite, got %+v", propSudoBob)
+	}
+}

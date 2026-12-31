@@ -307,6 +307,33 @@ func applyDefaultUsernamePrefill(fields []SecretFieldSpec, username string) ([]S
 	}
 	return fields, false
 }
+func requestedAccountUsernameFromFields(fields []SecretFieldSpec) string {
+	for _, f := range fields {
+		if !isAccountSecretFieldSpec(f) {
+			continue
+		}
+		if v := cmp.Or(strings.TrimSpace(f.Value), strings.TrimSpace(f.DefaultValue)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+func filterVaultCandidatesByRequestedAccount(cands []vault.StoredRecord, requestedUser string) []vault.StoredRecord {
+	wantUser := vault.NormalizeUsername(requestedUser)
+	if wantUser == "" || len(cands) == 0 {
+		return cands
+	}
+	filtered := make([]vault.StoredRecord, 0, len(cands))
+	for _, c := range cands {
+		if c.Kind == vault.KindWebsiteLogin {
+			if vault.NormalizeUsername(c.Username) != wantUser {
+				continue
+			}
+		}
+		filtered = append(filtered, c)
+	}
+	return filtered
+}
 func normalizeSecretFieldKind(raw string, isSecret bool) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "username", "email", "password", "otp", "token", "text":
@@ -738,6 +765,11 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 			zzSet(callerBot == ExternalAgentVirtualBotID, &callerBot, "")
 			if vaultQuery != "" {
 				cands, lErr = svc.LoadItemForExecution(vaultQuery, vaultKind, nodeID, callerBot)
+				if lErr == nil && explicitVaultID == "" && len(cands) > 0 {
+					if requestedUser := requestedAccountUsernameFromFields(fields); requestedUser != "" {
+						cands = filterVaultCandidatesByRequestedAccount(cands, requestedUser)
+					}
+				}
 			}
 		}
 		if lErr == nil && len(cands) > 0 {
@@ -773,31 +805,33 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 					}
 				}
 			}
-			for _, c := range cands {
-				if u := strings.TrimSpace(c.Username); u != "" {
-					vaultPrefillUser = u
-					break
-				}
-			}
-			if normURL == "" {
-				if rawCandURL := strings.TrimSpace(cands[0].URL); rawCandURL != "" {
-					if u, uHost, uErr := normalizeSecretURL(rawCandURL); uErr == nil {
-						normURL = u
-						host = cmp.Or(host, uHost)
-					} else {
-						normURL = rawCandURL
+			if !params.ForcePrompt || explicitVaultID != "" {
+				for _, c := range cands {
+					if u := strings.TrimSpace(c.Username); u != "" {
+						vaultPrefillUser = u
+						break
 					}
 				}
-			}
-			if host == "" {
-				host = vaultRecordHost(cands[0])
+				if normURL == "" {
+					if rawCandURL := strings.TrimSpace(cands[0].URL); rawCandURL != "" {
+						if u, uHost, uErr := normalizeSecretURL(rawCandURL); uErr == nil {
+							normURL = u
+							host = cmp.Or(host, uHost)
+						} else {
+							normURL = rawCandURL
+						}
+					}
+				}
+				if host == "" {
+					host = vaultRecordHost(cands[0])
+				}
 			}
 			if labelIsVaultID && len(cands) == 1 && strings.TrimSpace(cands[0].Title) != "" {
 				label = strings.TrimSpace(cands[0].Title)
 			}
 			if params.ForcePrompt {
 				mode = SecretModeCollect
-				if len(cands) == 1 {
+				if len(cands) == 1 && explicitVaultID != "" {
 					updateVaultItemID = cands[0].ID
 				}
 			} else {
@@ -1274,18 +1308,24 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 		}
 
 		var reusedExisting *vault.ItemSummary
-		if shouldSave && strings.TrimSpace(updateVaultID) == "" && conflictAction == "" {
+		effectiveUpdateVaultID := strings.TrimSpace(updateVaultID)
+		if shouldSave {
 			if upsertIn, canSave, _ := h.buildUpsertInputFromSubmittedSecret(item, saveParams, ""); canSave {
-				if svc, vErr := h.EnsureVault(); vErr == nil {
-					if checkRes, cErr := svc.CheckDuplicateBeforeWrite(upsertIn, false); cErr == nil && checkRes.HasDuplicate && len(checkRes.Candidates) > 0 {
-						if checkRes.MatchStatus == vault.MatchStatusIdentical {
-							exCopy := checkRes.Candidates[0].Existing
-							reusedExisting = &exCopy
-						} else {
-							return nil, &VaultDuplicateDetectedError{
-								MatchStatus:       checkRes.MatchStatus,
-								RecommendedAction: checkRes.RecommendedAction,
-								Candidates:        checkRes.Candidates,
+				if effectiveUpdateVaultID != "" {
+					effectiveUpdateVaultID = h.resolveCompatibleUpdateVaultItemID(effectiveUpdateVaultID, upsertIn)
+				}
+				if effectiveUpdateVaultID == "" && conflictAction == "" {
+					if svc, vErr := h.EnsureVault(); vErr == nil {
+						if checkRes, cErr := svc.CheckDuplicateBeforeWrite(upsertIn, false); cErr == nil && checkRes.HasDuplicate && len(checkRes.Candidates) > 0 {
+							if checkRes.MatchStatus == vault.MatchStatusIdentical {
+								exCopy := checkRes.Candidates[0].Existing
+								reusedExisting = &exCopy
+							} else {
+								return nil, &VaultDuplicateDetectedError{
+									MatchStatus:       checkRes.MatchStatus,
+									RecommendedAction: checkRes.RecommendedAction,
+									Candidates:        checkRes.Candidates,
+								}
 							}
 						}
 					}
@@ -1326,7 +1366,7 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 					}
 				})
 			} else {
-				vID, vTitle, vOutcome, vErr := h.saveSubmittedSecretToVaultWithAction(item, saveParams, updateVaultID, conflictAction, strings.TrimSpace(params.VaultConflictTargetID))
+				vID, vTitle, vOutcome, vErr := h.saveSubmittedSecretToVaultWithAction(item, saveParams, effectiveUpdateVaultID, conflictAction, strings.TrimSpace(params.VaultConflictTargetID))
 				res.Vault = &SecretVaultOutcome{Policy: policy, Toggle: &shouldSave, Outcome: vOutcome, ItemID: vID, Title: vTitle, Error: vErr}
 				if vID != "" {
 					res.VaultItemID = vID

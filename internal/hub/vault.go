@@ -289,6 +289,7 @@ func (h *Hub) CheckoutVault(ctx context.Context, actorKind string, params VaultC
 	if botID == "" {
 		botID = ExternalAgentVirtualBotID
 	}
+	explicitItemTarget := strings.TrimSpace(params.ItemID) != "" || isVaultItemID(strings.TrimSpace(params.Query))
 	label := targetQuery
 	if label == "" {
 		if params.Kind == vault.KindSystemKey {
@@ -297,7 +298,7 @@ func (h *Hub) CheckoutVault(ctx context.Context, actorKind string, params VaultC
 			label = "Vault Credential"
 		}
 	}
-	if len(cands) == 1 {
+	if len(cands) == 1 && (!params.ForcePrompt || explicitItemTarget) {
 		label = cands[0].Title
 	}
 	preset := SecretPresetTerminal
@@ -315,7 +316,7 @@ func (h *Hub) CheckoutVault(ctx context.Context, actorKind string, params VaultC
 	var vaultItemID string
 	var vaultMatchCands []vault.StoredRecord
 	reqURL := strings.TrimSpace(params.URL)
-	if len(cands) == 1 {
+	if len(cands) == 1 && (!params.ForcePrompt || explicitItemTarget) {
 		vaultItemID = cands[0].ID
 	}
 	if len(cands) >= 1 && !params.ForcePrompt {
@@ -326,17 +327,19 @@ func (h *Hub) CheckoutVault(ctx context.Context, actorKind string, params VaultC
 		}
 		vaultMatchCands = cands
 	} else if preset == SecretPresetWebsiteLogin {
-		if reqURL == "" && len(cands) > 0 && strings.TrimSpace(cands[0].URL) != "" {
+		if reqURL == "" && (!params.ForcePrompt || explicitItemTarget) && len(cands) > 0 && strings.TrimSpace(cands[0].URL) != "" {
 			if norm, _, uErr := normalizeSecretURL(cands[0].URL); uErr == nil {
 				reqURL = norm
 			}
 		}
 		tBool, fBool := true, false
 		prefillUser := ""
-		for _, c := range cands {
-			if u := strings.TrimSpace(c.Username); u != "" {
-				prefillUser = u
-				break
+		if !params.ForcePrompt || explicitItemTarget {
+			for _, c := range cands {
+				if u := strings.TrimSpace(c.Username); u != "" {
+					prefillUser = u
+					break
+				}
 			}
 		}
 		fields = []SecretFieldInput{{Name: "username", Label: "Username", Kind: "username", Secret: &fBool, Value: prefillUser, Required: &tBool}, {Name: "password", Label: "Password", Kind: "password", Secret: &tBool, Required: &tBool}}
@@ -867,6 +870,82 @@ func (h *Hub) buildUpsertInputFromSubmittedSecret(item PendingSecretRequest, par
 	return in, true, ""
 }
 
+func vaultStringSlicesOverlap(a, b []string) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	for _, x := range a {
+		for _, y := range b {
+			if x == y {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func effectiveSystemKeySubkind(subkind string, hasEnv bool) string {
+	s := strings.ToLower(strings.TrimSpace(subkind))
+	if s != "" {
+		return s
+	}
+	if hasEnv {
+		return vault.SubkindAPIEnv
+	}
+	return vault.SubkindOSPassword
+}
+
+// resolveCompatibleUpdateVaultItemID verifies that an explicit updateItemID still
+// refers to the same credential account/identity as the incoming submission.
+// Returning "" forces normal duplicate detection or new-item creation instead of
+// silently overwriting another account on the same domain.
+func (h *Hub) resolveCompatibleUpdateVaultItemID(updateItemID string, in vault.UpsertInput) string {
+	tid := strings.TrimSpace(updateItemID)
+	if tid == "" || h == nil || h.store == nil {
+		return ""
+	}
+	canonical := h.ResolveCanonicalVaultID(tid)
+	rec, found, err := h.store.GetVaultRecord(canonical, false)
+	if err != nil || !found {
+		return ""
+	}
+	if rec.Kind != in.Kind {
+		return ""
+	}
+	switch in.Kind {
+	case vault.KindWebsiteLogin:
+		exUser := vault.NormalizeUsername(rec.Username)
+		inUser := vault.NormalizeUsername(in.Username)
+		if exUser != "" && inUser != "" && exUser != inUser {
+			return ""
+		}
+		exHosts := vault.NormalizeHostSet(rec.URL, rec.Hosts)
+		inHosts := vault.NormalizeHostSet(in.URL, in.Hosts)
+		if len(exHosts) > 0 && len(inHosts) > 0 && !vaultStringSlicesOverlap(exHosts, inHosts) {
+			return ""
+		}
+	case vault.KindSystemKey:
+		exSub := effectiveSystemKeySubkind(rec.Subkind, len(rec.EnvKeys) > 0)
+		inSub := effectiveSystemKeySubkind(in.Subkind, len(in.Env) > 0)
+		if exSub != inSub {
+			return ""
+		}
+		exNode := vault.NormalizeNodeID(rec.TargetNodeID)
+		inNode := vault.NormalizeNodeID(in.TargetNodeID)
+		if exNode != "" && inNode != "" && exNode != inNode {
+			return ""
+		}
+		if inSub == vault.SubkindOSPassword {
+			exUser := vault.NormalizeUsername(rec.Username)
+			inUser := vault.NormalizeUsername(in.Username)
+			if exUser != "" && inUser != "" && exUser != inUser {
+				return ""
+			}
+		}
+	}
+	return rec.ID
+}
+
 func (h *Hub) saveSubmittedSecretToVault(item PendingSecretRequest, params SecretRespondParams, updateItemID string) (string, string, string, string) {
 	return h.saveSubmittedSecretToVaultWithAction(item, params, updateItemID, "", "")
 }
@@ -879,6 +958,9 @@ func (h *Hub) saveSubmittedSecretToVaultWithAction(item PendingSecretRequest, pa
 	in, ok, reason := h.buildUpsertInputFromSubmittedSecret(item, params, updateItemID)
 	if !ok {
 		return "", "", VaultOutcomeNotSaved, reason
+	}
+	if in.ID != "" {
+		in.ID = h.resolveCompatibleUpdateVaultItemID(in.ID, in)
 	}
 	if in.ID != "" {
 		saved, uErr := svc.UpsertItem(in)
@@ -897,15 +979,38 @@ func (h *Hub) saveSubmittedSecretToVaultWithAction(item PendingSecretRequest, pa
 		return saved.ID, saved.Title, VaultOutcomeSaved, ""
 	}
 	if conflictAction == "" && in.ID == "" && in.Kind == vault.KindWebsiteLogin && strings.TrimSpace(item.URL) != "" {
-		if existing, fErr := svc.LoadItemForExecution(item.URL, in.Kind, in.TargetNodeID, ""); fErr == nil {
-			for _, ex := range existing {
-				if strings.EqualFold(ex.Username, in.Username) {
-					in.ID = ex.ID
-					break
+		wantHost := vault.NormalizeLoginHost(item.URL)
+		if wantHost != "" {
+			if existing, fErr := svc.LoadItemForExecution(item.URL, in.Kind, in.TargetNodeID, ""); fErr == nil {
+				exactHostMatches := make([]vault.StoredRecord, 0, len(existing))
+				for _, ex := range existing {
+					for _, hst := range vault.NormalizeHostSet(ex.URL, ex.Hosts) {
+						if hst == wantHost {
+							exactHostMatches = append(exactHostMatches, ex)
+							break
+						}
+					}
 				}
-			}
-			if in.ID == "" && strings.TrimSpace(in.Username) == "" && len(existing) == 1 {
-				in.ID = existing[0].ID
+				inUser := vault.NormalizeUsername(in.Username)
+				inTitle := strings.TrimSpace(in.Title)
+				if inUser != "" {
+					for _, ex := range exactHostMatches {
+						if vault.NormalizeUsername(ex.Username) == inUser {
+							in.ID = ex.ID
+							break
+						}
+					}
+				} else {
+					for _, ex := range exactHostMatches {
+						if vault.NormalizeUsername(ex.Username) == "" && inTitle != "" && strings.EqualFold(strings.TrimSpace(ex.Title), inTitle) {
+							in.ID = ex.ID
+							break
+						}
+					}
+					if in.ID == "" && len(exactHostMatches) == 1 && inTitle != "" && strings.EqualFold(strings.TrimSpace(exactHostMatches[0].Title), inTitle) {
+						in.ID = exactHostMatches[0].ID
+					}
+				}
 			}
 		}
 	}
