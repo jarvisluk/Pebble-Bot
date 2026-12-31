@@ -791,8 +791,9 @@ internal fun CollabFoldRow(
         }
     }
 
-    val cardShape = RoundedCornerShape(12.dp)
+    val cardShape = CHAT_L3_SHAPE
     val expandedBg = p.card
+    val expandedBorder = chatL3Border(p)
     val dividerColor = p.s2.copy(alpha = if (p.dark) 0.65f else 0.8f)
 
     Column(
@@ -803,6 +804,7 @@ internal fun CollabFoldRow(
                     Modifier
                         .clip(cardShape)
                         .background(expandedBg)
+                        .border(CHAT_L3_BORDER_WIDTH, expandedBorder, cardShape)
                         .testTag("collab.fold.expandedContainer")
                 } else {
                     Modifier
@@ -814,34 +816,31 @@ internal fun CollabFoldRow(
         horizontalAlignment = Alignment.Start,
     ) {
         if (!expanded) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(cardShape)
-                    .clickable(role = Role.Button, onClickLabel = toggleHint) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleExpand()
-                    }
-                    .testTag("collab.fold.row"),
-                contentAlignment = Alignment.CenterStart,
+            L1LightRow(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleExpand()
+                },
+                onClickLabel = toggleHint,
+                testTag = "collab.fold.row",
             ) {
+                Icon(
+                    painter = painterResource(PebbleIcons.Hub),
+                    contentDescription = null,
+                    tint = p.lilacInk,
+                    modifier = Modifier.size(scaledIconDp(14.dp)),
+                )
+                Text(
+                    text = collapsedLeftLine,
+                    fontSize = PebbleFont.caption,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(cardShape)
-                        .background(p.s1)
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
-                        text = collapsedLeftLine,
-                        fontSize = PebbleFont.caption,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
                     if (countText.isNotEmpty()) {
                         Text(
                             text = countText,
@@ -859,12 +858,7 @@ internal fun CollabFoldRow(
                         softWrap = false,
                     )
                     if (status == CollabGroupStatus.RUNNING) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(p.busy),
-                        )
+                        BreathingStatusDot(color = p.busy, animate = true)
                     }
                     Text(
                         text = statusText,
@@ -1206,10 +1200,25 @@ private fun UnreadMessagesDivider(label: String) {
             }
         }
     }
+    val botTasks = store.tasks[botId].orEmpty()
+    val botRipples = store.ripples[botId].orEmpty()
+    val gapTiers = remember(timelineEntries, botTasks, botRipples) {
+        computeTimelineGapTiers(
+            entries = timelineEntries,
+            botTasks = botTasks,
+            botRipples = botRipples,
+        )
+    }
     val unreadDividerLabel = if (unreadDividerEntryId != null) store.t("chatUnreadDivider") else ""
     val loadingOlderLabel = if (isLoadingOlder) store.t("chatLoadingOlder") else ""
     val loadingNewerLabel = if (isLoadingNewer) store.t("chatLoadingNewer") else ""
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().then(if (onDismissKeyboard != null) Modifier.pointerInput(onDismissKeyboard) { detectTapGestures(onTap = { onDismissKeyboard() }) } else Modifier), contentPadding = PaddingValues(start = hPad, end = hPad, top = 12.dp, bottom = bottomContentPadding), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    val liveTurnExtraTopDp = remember(timelineEntries, liveInsertIdx) {
+        val prev = timelineEntries.getOrNull(liveInsertIdx - 1) ?: return@remember 0.dp
+        val prevSide = timelineEntrySide(prev)
+        val gap = if (prevSide == TimelineSide.USER) ChatGapTier.TURN else ChatGapTier.NORMAL
+        (gap.dp - CHAT_GAP_TIGHT).coerceAtLeast(0.dp)
+    }
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().then(if (onDismissKeyboard != null) Modifier.pointerInput(onDismissKeyboard) { detectTapGestures(onTap = { onDismissKeyboard() }) } else Modifier), contentPadding = PaddingValues(start = hPad, end = hPad, top = 12.dp, bottom = bottomContentPadding), verticalArrangement = Arrangement.spacedBy(CHAT_GAP_TIGHT), horizontalAlignment = Alignment.CenterHorizontally) {
         if (messagesIsEmpty) {
             item(key = "empty_state", contentType = "empty_state") {
                 if (isSyncingMessages) { if (showSyncIndicator) { Row(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = 80.dp, bottom = 20.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp, color = p.mute.copy(alpha = 0.78f)); Spacer(Modifier.size(6.dp)); Text(text = store.t("loading"), color = p.mute.copy(alpha = 0.78f), fontSize = PebbleFont.caption, textAlign = TextAlign.Center) } } else { Spacer(Modifier.height(1.dp)) } } else {
@@ -1230,10 +1239,15 @@ private fun UnreadMessagesDivider(label: String) {
             }
         }
         itemsIndexed(items = entriesBeforeLive, key = { _, e -> e.id }, contentType = { _, e -> timelineEntryContentType(e) }) { idx, entry ->
-            Column(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = if (entry.switchedSide) 6.dp else 0.dp) .searchFlash(entry.id), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                overlayPlan.byRowIndex[idx]?.forEach { overlay -> TimelineOverlayRow(overlay = overlay, store = store, botId = botId, pal = pal, inDesktopSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop) }
+            val extraTopDp = if (idx == 0) 0.dp else (gapTiers[idx].dp - CHAT_GAP_TIGHT).coerceAtLeast(0.dp)
+            Column(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = extraTopDp) .searchFlash(entry.id), verticalArrangement = Arrangement.spacedBy(CHAT_GAP_TIGHT)) {
+                val rowOverlays = overlayPlan.byRowIndex[idx].orEmpty()
+                rowOverlays.forEachIndexed { oIdx, overlay ->
+                    val ovExtraTop = if (oIdx == 0) 0.dp else resolveOverlayExtraTopDp(prevEntry = null, prevOverlay = rowOverlays[oIdx - 1], curOverlay = overlay, botTasks = botTasks, botRipples = botRipples)
+                    TimelineOverlayRow(overlay = overlay, store = store, botId = botId, pal = pal, inDesktopSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop, modifier = Modifier.padding(top = ovExtraTop))
+                }
                 if (unreadDividerEntryId != null && entry.id == unreadDividerEntryId) { UnreadMessagesDivider(label = unreadDividerLabel) }
-                if (entry.showStamp) { Text(text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) }, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = Modifier .fillMaxWidth() .padding(top = 6.dp, bottom = 2.dp)) }
+                if (entry.showStamp) { Text(text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) }, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = Modifier .fillMaxWidth() .padding(top = if (idx == 0) 4.dp else 0.dp, bottom = 4.dp)) }
                 when (entry) {
                     is TimelineEntry.Collab -> {
                         val isExpanded = expandedCollabIds[entry.id] == true
@@ -1256,14 +1270,19 @@ private fun UnreadMessagesDivider(label: String) {
                 }
             }
         }
-        if (hasInlineLive && liveInsertIdx < timelineEntries.size) { item(key = "busy_indicator", contentType = "live_turn") { Box(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(vertical = 4.dp), contentAlignment = Alignment.CenterStart) { LiveTurnSlot(store = store, botId = botId, bot = bot, index = index, waiting = waitingHuman, inSidebar = inDesktopSidebar, compact = compact) } } } else if (hasInlineFallbackBusy && liveInsertIdx < timelineEntries.size) { item(key = "busy_indicator", contentType = "busy_fallback") { Row(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { val tool = store.tools[botId].orEmpty(); BotAvatar(id = botId, size = 24.dp, index = index, avatar = bot?.avatar, color = bot?.color, showBusyDot = false, mood = pebbleMoodFor(tool, "", waitingHuman)); Text(text = if (tool.isNotEmpty()) { store.t("callingTool", mapOf("tool" to tool)) } else { store.t("processing") }, color = p.busyInk, fontSize = PebbleFont.body) } } }
+        if (hasInlineLive && liveInsertIdx < timelineEntries.size) { item(key = "busy_indicator", contentType = "live_turn") { Box(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = liveTurnExtraTopDp, bottom = 2.dp), contentAlignment = Alignment.CenterStart) { LiveTurnSlot(store = store, botId = botId, bot = bot, index = index, waiting = waitingHuman, inSidebar = inDesktopSidebar, compact = compact) } } } else if (hasInlineFallbackBusy && liveInsertIdx < timelineEntries.size) { item(key = "busy_indicator", contentType = "busy_fallback") { Row(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = liveTurnExtraTopDp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { val tool = store.tools[botId].orEmpty(); BotAvatar(id = botId, size = 24.dp, index = index, avatar = bot?.avatar, color = bot?.color, showBusyDot = false, mood = pebbleMoodFor(tool, "", waitingHuman)); Text(text = if (tool.isNotEmpty()) { store.t("callingTool", mapOf("tool" to tool)) } else { store.t("processing") }, color = p.busyInk, fontSize = PebbleFont.body) } } }
         if (entriesAfterLive.isNotEmpty()) {
             itemsIndexed(items = entriesAfterLive, key = { _, e -> e.id }, contentType = { _, e -> timelineEntryContentType(e) }) { idx, entry ->
                 val globalIdx = liveInsertIdx + idx
-                Column(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = if (entry.switchedSide) 6.dp else 0.dp) .searchFlash(entry.id), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    overlayPlan.byRowIndex[globalIdx]?.forEach { overlay -> TimelineOverlayRow(overlay = overlay, store = store, botId = botId, pal = pal, inDesktopSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop) }
+                val extraTopDp = if (globalIdx == 0) 0.dp else (gapTiers[globalIdx].dp - CHAT_GAP_TIGHT).coerceAtLeast(0.dp)
+                Column(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = extraTopDp) .searchFlash(entry.id), verticalArrangement = Arrangement.spacedBy(CHAT_GAP_TIGHT)) {
+                    val rowOverlays = overlayPlan.byRowIndex[globalIdx].orEmpty()
+                    rowOverlays.forEachIndexed { oIdx, overlay ->
+                        val ovExtraTop = if (oIdx == 0) 0.dp else resolveOverlayExtraTopDp(prevEntry = null, prevOverlay = rowOverlays[oIdx - 1], curOverlay = overlay, botTasks = botTasks, botRipples = botRipples)
+                        TimelineOverlayRow(overlay = overlay, store = store, botId = botId, pal = pal, inDesktopSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop, modifier = Modifier.padding(top = ovExtraTop))
+                    }
                     if (unreadDividerEntryId != null && entry.id == unreadDividerEntryId) { UnreadMessagesDivider(label = unreadDividerLabel) }
-                    if (entry.showStamp) { Text(text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) }, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = Modifier .fillMaxWidth() .padding(top = 6.dp, bottom = 2.dp)) }
+                    if (entry.showStamp) { Text(text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) }, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = Modifier .fillMaxWidth() .padding(top = 0.dp, bottom = 4.dp)) }
                     when (entry) {
                         is TimelineEntry.Collab -> {
                             val isExpanded = expandedCollabIds[entry.id] == true
@@ -1287,8 +1306,15 @@ private fun UnreadMessagesDivider(label: String) {
                 }
             }
         }
-        if (isCompacting) { item(key = "compacting_indicator", contentType = "compacting") { Row(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { BotAvatar(id = botId, size = 24.dp, index = index, avatar = bot?.avatar, color = bot?.color, busy = true); Text(text = store.t("ctxCompactingStatus"), color = p.busyInk, fontSize = PebbleFont.body) } } } else if (liveAnchor != null) { if (liveInsertIdx >= timelineEntries.size) { item(key = "busy_indicator", contentType = "live_turn") { Box(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(vertical = 4.dp), contentAlignment = Alignment.CenterStart) { LiveTurnSlot(store = store, botId = botId, bot = bot, index = index, waiting = waitingHuman, inSidebar = inDesktopSidebar, compact = compact) } } } } else if (bot?.isBusy == true && liveInsertIdx >= timelineEntries.size) { item(key = "busy_indicator", contentType = "busy_fallback") { Row(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { val tool = store.tools[botId].orEmpty(); BotAvatar(id = botId, size = 24.dp, index = index, avatar = bot.avatar, color = bot.color, showBusyDot = false, mood = pebbleMoodFor(tool, "", waitingHuman)); Text(text = if (tool.isNotEmpty()) { store.t("callingTool", mapOf("tool" to tool)) } else { store.t("processing") }, color = p.busyInk, fontSize = PebbleFont.body) } } }
-        overlayPlan.trailing.forEach { overlay -> item(key = overlay.key, contentType = overlay.contentType) { TimelineOverlayRow(overlay = overlay, store = store, botId = botId, pal = pal, inDesktopSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop) } }
+        if (isCompacting) { item(key = "compacting_indicator", contentType = "compacting") { Row(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = liveTurnExtraTopDp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { BotAvatar(id = botId, size = 24.dp, index = index, avatar = bot?.avatar, color = bot?.color, busy = true); Text(text = store.t("ctxCompactingStatus"), color = p.busyInk, fontSize = PebbleFont.body) } } } else if (liveAnchor != null) { if (liveInsertIdx >= timelineEntries.size) { item(key = "busy_indicator", contentType = "live_turn") { Box(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = liveTurnExtraTopDp, bottom = 2.dp), contentAlignment = Alignment.CenterStart) { LiveTurnSlot(store = store, botId = botId, bot = bot, index = index, waiting = waitingHuman, inSidebar = inDesktopSidebar, compact = compact) } } } } else if (bot?.isBusy == true && liveInsertIdx >= timelineEntries.size) { item(key = "busy_indicator", contentType = "busy_fallback") { Row(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = liveTurnExtraTopDp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { val tool = store.tools[botId].orEmpty(); BotAvatar(id = botId, size = 24.dp, index = index, avatar = bot.avatar, color = bot.color, showBusyDot = false, mood = pebbleMoodFor(tool, "", waitingHuman)); Text(text = if (tool.isNotEmpty()) { store.t("callingTool", mapOf("tool" to tool)) } else { store.t("processing") }, color = p.busyInk, fontSize = PebbleFont.body) } } }
+        overlayPlan.trailing.forEachIndexed { tIdx, overlay ->
+            val prevEntry = if (tIdx == 0) timelineEntries.lastOrNull() else null
+            val prevOverlay = if (tIdx > 0) overlayPlan.trailing[tIdx - 1] else null
+            val extraTop = resolveOverlayExtraTopDp(prevEntry = prevEntry, prevOverlay = prevOverlay, curOverlay = overlay, botTasks = botTasks, botRipples = botRipples)
+            item(key = overlay.key, contentType = overlay.contentType) {
+                TimelineOverlayRow(overlay = overlay, store = store, botId = botId, pal = pal, inDesktopSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop, modifier = Modifier.padding(top = extraTop))
+            }
+        }
         if (revealedQueue.hasVisible || botWakeups.isNotEmpty()) { item(key = "queued_bubbles", contentType = "queued") { Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { QueuedTray(store = store, items = userQueuedItems, queuedCount = userQueuedCount, queueHeld = queueHeld, running = bot?.isBusy == true || bot?.compacting == true, supportsSteer = bot?.supportsSteer == true, pal = pal, inSidebar = inDesktopSidebar, compact = compact, wakeups = botWakeups, onFireWakeupNow = { id -> store.fireWakeupNow(id, "bot", botId) }, onCancelWakeup = { id -> store.cancelWakeup(id, "bot", botId) }, onResume = { store.resumeBotQueue(botId) }, onSteerItem = { itemId -> store.steerBotQueueItem(botId, itemId) }, onEditItem = { itemId, text -> store.updateBotQueueItem(botId, itemId, text) }, onDeleteItem = { itemId -> store.deleteBotQueueItem(botId, itemId) }, onError = onQueueError, revealedOverride = revealedQueue) } } }
         if (isLoadingNewer) {
             item(key = "loading_newer", contentType = "loading_newer") {
@@ -1316,12 +1342,14 @@ private fun TimelineOverlayRow(
     inDesktopSidebar: Boolean,
     onOpenStageRef: (ai.pebble.android.data.StageRef) -> Unit,
     onOpenDesktop: ((String, String?) -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
+    val rowModifier = modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()
     when (overlay) {
-        is TimelineAnchoredOverlay.Task -> Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth(), contentAlignment = Alignment.CenterStart) { SubBotTimelineCard(store = store, botId = botId, task = overlay.task, inSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop) }
-        is TimelineAnchoredOverlay.Approval -> Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { ApprovalCardView(store = store, approval = overlay.approval, pal = pal) }
-        is TimelineAnchoredOverlay.Question -> Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { QuestionCardView(store = store, question = overlay.question, pal = pal) }
-        is TimelineAnchoredOverlay.Secret -> Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { SecretRequestCardView(store = store, request = overlay.secret, showTaskOrigin = true, inSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef) }
+        is TimelineAnchoredOverlay.Task -> Box(modifier = rowModifier, contentAlignment = Alignment.CenterStart) { SubBotTimelineCard(store = store, botId = botId, task = overlay.task, inSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef, onOpenDesktop = onOpenDesktop) }
+        is TimelineAnchoredOverlay.Approval -> Box(modifier = rowModifier, contentAlignment = Alignment.CenterStart) { ApprovalCardView(store = store, approval = overlay.approval, pal = pal) }
+        is TimelineAnchoredOverlay.Question -> Box(modifier = rowModifier, contentAlignment = Alignment.CenterStart) { QuestionCardView(store = store, question = overlay.question, pal = pal) }
+        is TimelineAnchoredOverlay.Secret -> Box(modifier = rowModifier, contentAlignment = Alignment.CenterStart) { SecretRequestCardView(store = store, request = overlay.secret, showTaskOrigin = true, inSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef) }
     }
 }
 internal sealed class TimelineAnchoredOverlay(val key: String, val contentType: String, val createdAt: String?) {

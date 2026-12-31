@@ -4,7 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable; import androidx.compose.foundation.gestures.detectTapGestures; import androidx.compose.foundation.gestures.detectTransformGestures; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.IntrinsicSize; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.defaultMinSize; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.layout.wrapContentHeight; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.InlineTextContent; import androidx.compose.foundation.text.appendInlineContent; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton; import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.saveable.rememberSaveable; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.clipToBounds; import androidx.compose.ui.draw.drawBehind; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.graphics.Brush; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.asImageBitmap; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.input.pointer.pointerInput; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.role; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.semantics.stateDescription; import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.layout.Layout; import androidx.compose.ui.layout.layout; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.testTag; import androidx.compose.ui.text.LinkAnnotation; import androidx.compose.ui.text.Placeholder; import androidx.compose.ui.text.PlaceholderVerticalAlign; import androidx.compose.ui.text.SpanStyle; import androidx.compose.ui.text.TextLinkStyles; import androidx.compose.ui.text.buildAnnotatedString; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextDecoration; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.text.withLink; import androidx.compose.ui.unit.Constraints; import androidx.compose.ui.unit.Dp; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import androidx.compose.ui.window.Dialog; import androidx.compose.ui.window.DialogProperties; import androidx.core.content.FileProvider; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.countToolCalls; import ai.pebble.android.data.formatClockTime; import ai.pebble.android.data.formatCompactTokens; import ai.pebble.android.data.formatDurationMs; import ai.pebble.android.data.formatTokenSpeed; import ai.pebble.android.data.formatPercent; import ai.pebble.android.data.formatToolSummary; import ai.pebble.android.data.normalizeToolLabel; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens
+import androidx.compose.ui.platform.testTag; import androidx.compose.ui.text.LinkAnnotation; import androidx.compose.ui.text.Placeholder; import androidx.compose.ui.text.PlaceholderVerticalAlign; import androidx.compose.ui.text.SpanStyle; import androidx.compose.ui.text.TextLinkStyles; import androidx.compose.ui.text.buildAnnotatedString; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextDecoration; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.text.withLink; import androidx.compose.ui.text.withStyle; import androidx.compose.ui.unit.Constraints; import androidx.compose.ui.unit.Dp; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import androidx.compose.ui.window.Dialog; import androidx.compose.ui.window.DialogProperties; import androidx.core.content.FileProvider; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.countToolCalls; import ai.pebble.android.data.formatClockTime; import ai.pebble.android.data.formatCompactTokens; import ai.pebble.android.data.formatDurationMs; import ai.pebble.android.data.formatTokenSpeed; import ai.pebble.android.data.formatPercent; import ai.pebble.android.data.formatToolSummary; import ai.pebble.android.data.normalizeToolLabel; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens
 import android.graphics.BitmapFactory; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import java.io.File; import java.util.Locale; import androidx.compose.ui.res.painterResource; import ai.pebble.android.data.StageRef; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.scaledIconDp; internal val ChatThreadMaxWidth = 760.dp; internal val ChatBubbleMaxWidth = 540.dp; internal fun chatHorizontalPadding(compact: Boolean, inDesktopSidebar: Boolean) = if (inDesktopSidebar || compact) 12.dp else 24.dp
 internal fun chatBubbleMaxWidthFraction(inSidebar: Boolean, compact: Boolean = false, isUser: Boolean = false): Float = when {
     inSidebar -> 0.86f
@@ -1116,52 +1116,95 @@ internal fun formatAgentReplyPillMeta(t: (String, Map<String, Any>) -> String, m
 @OptIn(ExperimentalLayoutApi::class)
 @Composable private fun AgentReplyBubble(store: PebbleStore, msg: ChatMessage, botId: String, inSidebar: Boolean, compact: Boolean = false, onPreviewMedia: (MessageMedia) -> Unit, onOpenMediaInStage: ((MessageMedia) -> Unit)? = null, modifier: Modifier = Modifier) {
     val p = LocalPalette.current; val expanded = store.expandedReplyKeys[msg.id] == true; val msgTools = remember(msg.tools) { msg.tools.orEmpty().map { normalizeToolLabel(it) }.filter { it.isNotEmpty() } }; val semanticSummary = remember(msgTools, store.langRevision) { formatToolSummary(msgTools, store::t) }; val pillMeta = remember(msg.tools, msg.durationMs, semanticSummary, store.langRevision) { formatAgentReplyPillMeta(store::t, msg, omitToolCount = semanticSummary.isNotEmpty()) }
-    ChatBubbleRow(alignEnd = false, maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false), maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar), lockWrappedWidth = false, modifier = modifier) {
-        Column(horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            val haptic = LocalHapticFeedback.current
-            Row(
-                modifier = Modifier.heightIn(min = 48.dp)
-                    .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); store.expandedReplyKeys[msg.id] = !expanded }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) { Icon(painter = painterResource(if (expanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight), contentDescription = store.t(if (expanded) "agentReplyCollapse" else "agentReplyExpand"), tint = p.mute, modifier = Modifier.size(scaledIconDp(14.dp))); Text(text = semanticSummary.ifEmpty { store.t("agentReplyLabel") }, color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)); if (pillMeta.isNotEmpty()) { Text(text = "\u00b7 $pillMeta", color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, softWrap = false) } }
-            AnimatedVisibility(visible = expanded) {
-                val showUsageMetrics = store.resolvedUIMode.chatFlag("usageMetrics")
-                val showCtxStats = store.resolvedUIMode.chatFlag("contextCache") && store.showContextStatsInChatFor(botId)
-                val footerMeta = remember(msg.createdAt, msg.outputTokens, msg.durationMs, msg.generationDurationMs, msg.contextTokens, msg.cacheHitRate, msg.coldReason, msg.costUsd, showUsageMetrics, showCtxStats, store.langRevision) {
-                    val clock = formatClockTime(msg.createdAt); val tps = if (showUsageMetrics) formatTokenSpeed(msg.outputTokens, msg.durationMs, msg.generationDurationMs) else ""
-                    buildList { if (clock.isNotEmpty()) add(clock); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = if (showUsageMetrics) (msg.costUsd ?: 0.0) else 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) }
+    val haptic = LocalHapticFeedback.current
+    val toggleLabel = store.t(if (expanded) "agentReplyCollapse" else "agentReplyExpand")
+    val headerTitle = semanticSummary.ifEmpty { store.t("agentReplyLabel") }
+    val headerLine = remember(headerTitle, pillMeta, p.text2, p.mute) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = p.text2, fontWeight = FontWeight.Medium)) {
+                append(headerTitle)
+            }
+            if (pillMeta.isNotEmpty()) {
+                withStyle(SpanStyle(color = p.mute)) {
+                    append(" \u00b7 ")
+                    append(pillMeta)
                 }
-                Row(modifier = Modifier .fillMaxWidth() .height(IntrinsicSize.Min) .padding(start = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(modifier = Modifier .width(2.dp) .fillMaxHeight() .background(p.s2))
-                    Column(modifier = Modifier .weight(1f) .padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (msgTools.isNotEmpty()) {
-                            var inspectingTool by remember { mutableStateOf<String?>(null) }
-                            androidx.compose.foundation.layout.FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                msgTools.forEach { toolName ->
-                                    ToolChipPill(
-                                        chip = toolName,
-                                        maxWidthDp = if (compact) 220 else 260,
-                                        onClick = { inspectingTool = toolName },
-                                    )
-                                }
-                            }
-                            inspectingTool?.let { fullTool ->
-                                ToolChipInspectDialog(
-                                    store = store,
-                                    fullChip = fullTool,
-                                    onDismiss = { inspectingTool = null },
+            }
+        }
+    }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(CHAT_GAP_TIGHT),
+    ) {
+        L1LightRow(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                store.expandedReplyKeys[msg.id] = !expanded
+            },
+            onClickLabel = toggleLabel,
+            testTag = "chat.agentReply.l1",
+        ) {
+            Icon(
+                painter = painterResource(PebbleIcons.Code),
+                contentDescription = null,
+                tint = p.mute,
+                modifier = Modifier.size(scaledIconDp(14.dp)),
+            )
+            Text(
+                text = headerLine,
+                fontSize = PebbleFont.caption,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                painter = painterResource(if (expanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore),
+                contentDescription = toggleLabel,
+                tint = p.mute,
+                modifier = Modifier.size(scaledIconDp(14.dp)),
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            val showUsageMetrics = store.resolvedUIMode.chatFlag("usageMetrics")
+            val showCtxStats = store.resolvedUIMode.chatFlag("contextCache") && store.showContextStatsInChatFor(botId)
+            val footerMeta = remember(msg.createdAt, msg.outputTokens, msg.durationMs, msg.generationDurationMs, msg.contextTokens, msg.cacheHitRate, msg.coldReason, msg.costUsd, showUsageMetrics, showCtxStats, store.langRevision) {
+                val clock = formatClockTime(msg.createdAt); val tps = if (showUsageMetrics) formatTokenSpeed(msg.outputTokens, msg.durationMs, msg.generationDurationMs) else ""
+                buildList { if (clock.isNotEmpty()) add(clock); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = if (showUsageMetrics) (msg.costUsd ?: 0.0) else 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) }
+            }
+            val panelShape = RoundedCornerShape(12.dp)
+            Surface(
+                color = chatL3Surface(p),
+                shape = panelShape,
+                border = androidx.compose.foundation.BorderStroke(CHAT_L3_BORDER_WIDTH, chatL3Border(p)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (msgTools.isNotEmpty()) {
+                        var inspectingTool by remember { mutableStateOf<String?>(null) }
+                        androidx.compose.foundation.layout.FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            msgTools.forEach { toolName ->
+                                ToolChipPill(
+                                    chip = toolName,
+                                    maxWidthDp = if (compact) 220 else 260,
+                                    onClick = { inspectingTool = toolName },
                                 )
                             }
                         }
-                        if (msg.body.isNotEmpty()) { androidx.compose.runtime.CompositionLocalProvider(LocalMarkdownMessageContext provides MarkdownMessageContext(role = msg.role, originHost = msg.originHost)) { MarkdownText(text = msg.body) } }
-                        MediaGrid(store = store, media = msg.media.orEmpty(), botId = msg.botId.orEmpty().ifEmpty { botId }, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = onOpenMediaInStage)
-                        if (footerMeta.isNotEmpty()) { Text(text = footerMeta.joinToString(" \u00b7 "), color = p.mute, fontSize = PebbleFont.caption) }
+                        inspectingTool?.let { fullTool ->
+                            ToolChipInspectDialog(
+                                store = store,
+                                fullChip = fullTool,
+                                onDismiss = { inspectingTool = null },
+                            )
+                        }
                     }
+                    if (msg.body.isNotEmpty()) { androidx.compose.runtime.CompositionLocalProvider(LocalMarkdownMessageContext provides MarkdownMessageContext(role = msg.role, originHost = msg.originHost)) { MarkdownText(text = msg.body) } }
+                    MediaGrid(store = store, media = msg.media.orEmpty(), botId = msg.botId.orEmpty().ifEmpty { botId }, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = onOpenMediaInStage)
+                    if (footerMeta.isNotEmpty()) { Text(text = footerMeta.joinToString(" \u00b7 "), color = p.mute, fontSize = PebbleFont.caption) }
                 }
             }
         }

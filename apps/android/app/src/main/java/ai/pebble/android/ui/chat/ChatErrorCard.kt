@@ -624,17 +624,42 @@ internal fun localizeRoutineReceiptText(text: String, t: (String, Map<String, An
 @Composable fun ChatErrorCard(store: PebbleStore, text: String, modifier: Modifier = Modifier, inSidebar: Boolean = false, taskId: String? = null, onOpenTask: (() -> Unit)? = null) { val p = LocalPalette.current; val context = LocalContext.current; val parsed = remember(text) { parseChatError(text) }; var showDetail by remember(text) { mutableStateOf(false) }; var copied by remember(text) { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
     LaunchedEffect(showDetail) { if (!showDetail) copied = false }; val meta = remember(parsed.source, parsed.code) { listOfNotNull(parsed.source, parsed.code).joinToString(" · ") }; val translate: (String, Map<String, Any>) -> String = { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }; val titleText = formatChatErrorTitle(parsed, translate); val pillText = formatChatErrorPill(parsed, translate)
-    Box(modifier = modifier .fillMaxWidth() .padding(vertical = if (inSidebar) 4.dp else 6.dp), contentAlignment = Alignment.Center) { Unit;
-        Surface(
-            color = p.card,
-            shape = CircleShape,
-            modifier = Modifier.widthIn(max = 440.dp).clip(CircleShape)
-                .clickable { showDetail = true },
-        ) { Unit;
-            Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Unit;
-                Icon(painter = painterResource(PebbleIcons.Warning), contentDescription = store.t("chatErrorShowDetails"), tint = p.pinkInk, modifier = Modifier.size(13.dp)); Text(text = pillText, color = p.text2, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)); val code = parsed.code; if (!code.isNullOrEmpty()) { Text(text = code, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1) }; Icon(painter = painterResource(PebbleIcons.ChevronRight), contentDescription = null, tint = p.mute, modifier = Modifier.size(14.dp))
-            }
+    L1LightRow(
+        onClick = { showDetail = true },
+        onClickLabel = store.t("chatErrorShowDetails"),
+        testTag = "chat.error.l1",
+        modifier = modifier,
+    ) {
+        Icon(
+            painter = painterResource(PebbleIcons.Warning),
+            contentDescription = store.t("chatErrorShowDetails"),
+            tint = p.pinkInk,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = pillText,
+            color = p.text2,
+            fontSize = PebbleFont.caption,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        val code = parsed.code
+        if (!code.isNullOrEmpty()) {
+            Text(
+                text = code,
+                color = p.mute,
+                fontSize = PebbleFont.caption,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
+        Icon(
+            painter = painterResource(PebbleIcons.ChevronRight),
+            contentDescription = null,
+            tint = p.mute,
+            modifier = Modifier.size(14.dp),
+        )
     }
     if (showDetail) {
         AlertDialog(

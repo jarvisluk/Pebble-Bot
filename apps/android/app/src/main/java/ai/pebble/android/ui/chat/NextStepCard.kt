@@ -1,28 +1,26 @@
 package ai.pebble.android.ui.chat
 
-import androidx.compose.foundation.BorderStroke
+import ai.pebble.android.data.NextStepCard
+import ai.pebble.android.data.NextStepOption
+import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.ui.theme.BotAccent
+import ai.pebble.android.ui.theme.LocalPalette
+import ai.pebble.android.ui.theme.PebbleFont
+import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,23 +31,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import ai.pebble.android.data.NextStepCard
-import ai.pebble.android.data.NextStepOption
-import ai.pebble.android.data.PebbleStore
-import ai.pebble.android.ui.theme.BotAccent
-import ai.pebble.android.ui.theme.LocalPalette
-import ai.pebble.android.ui.theme.PebbleFont
-import ai.pebble.android.ui.theme.PebbleIcons
 import kotlinx.coroutines.launch
 
-private val DecisionCardShape = RoundedCornerShape(16.dp)
-private val DecisionCardPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+private val NextStepItemShape = RoundedCornerShape(10.dp)
 
 @Composable
 fun NextStepCardView(
@@ -65,20 +58,19 @@ fun NextStepCardView(
 ) {
     val p = LocalPalette.current
 
-    if (card.selectedOptionId.isNotBlank()) {
+    if (resolveNextStepCardTier(card) == ChatCardTier.L1_LIGHT_ROW) {
         val resolvedLabel = card.selectedLabel.ifBlank {
             card.options.firstOrNull { it.id == card.selectedOptionId }?.label ?: card.selectedOptionId
         }
-        Row(
-            modifier = modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        L1LightRow(
+            testTag = "chat.nextSteps.l1",
+            modifier = modifier,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(p.sageInk),
+            Icon(
+                painter = painterResource(PebbleIcons.Check),
+                contentDescription = null,
+                tint = p.sageInk,
+                modifier = Modifier.size(scaledIconDp(14.dp)),
             )
             Text(
                 text = store.t("nextStepSelected", mapOf("label" to resolvedLabel)),
@@ -87,6 +79,7 @@ fun NextStepCardView(
                 fontWeight = FontWeight.Medium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
         }
         return
@@ -117,11 +110,15 @@ fun NextStepCardView(
         }
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val useTwoColumns = maxWidth >= 420.dp && !inSidebar && card.options.size >= 2
+    Box(modifier = modifier) {
+        L3ActiveCardShell(
+            modifier = Modifier.testTag("chat.nextSteps.l3"),
+        ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (card.title.isNotBlank()) {
                 Text(
@@ -129,62 +126,30 @@ fun NextStepCardView(
                     color = p.mute,
                     fontSize = PebbleFont.caption,
                     fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 4.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
                 )
             }
-            if (useTwoColumns) {
-                val indexedOptions = card.options.mapIndexed { idx, opt -> idx to opt }
-                indexedOptions.chunked(2).forEach { pair ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Max),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        pair.forEach { (idx, opt) ->
-                            val isPrimary = opt.style == "primary" || (!hasExplicitPrimary && idx == 0)
-                            NextStepDecisionButton(
-                                store = store,
-                                option = opt,
-                                isPrimary = isPrimary,
-                                pal = pal,
-                                isSubmitting = submittingId == opt.id,
-                                enabled = submittingId == null,
-                                onClick = { onSelect(opt) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .defaultMinSize(minHeight = 48.dp),
-                            )
-                        }
-                        if (pair.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-            } else {
-                card.options.forEachIndexed { idx, opt ->
-                    val isPrimary = opt.style == "primary" || (!hasExplicitPrimary && idx == 0)
-                    NextStepDecisionButton(
-                        store = store,
-                        option = opt,
-                        isPrimary = isPrimary,
-                        pal = pal,
-                        isSubmitting = submittingId == opt.id,
-                        enabled = submittingId == null,
-                        onClick = { onSelect(opt) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp),
-                    )
-                }
+            card.options.forEachIndexed { idx, opt ->
+                val isPrimary = opt.style == "primary" || (!hasExplicitPrimary && idx == 0)
+                NextStepSuggestionRow(
+                    store = store,
+                    option = opt,
+                    isPrimary = isPrimary,
+                    pal = pal,
+                    isSubmitting = submittingId == opt.id,
+                    enabled = submittingId == null,
+                    onClick = { onSelect(opt) },
+                )
             }
+        }
         }
     }
 }
 
 @Composable
-private fun NextStepDecisionButton(
+private fun NextStepSuggestionRow(
     store: PebbleStore,
     option: NextStepOption,
     isPrimary: Boolean,
@@ -192,49 +157,62 @@ private fun NextStepDecisionButton(
     isSubmitting: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
-    val content: @Composable () -> Unit = {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.Start,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+    val rowBg = if (isPrimary) {
+        pal.soft.copy(alpha = if (p.dark) 0.42f else 0.48f)
+    } else {
+        Color.Transparent
+    }
+    val badgeBg = if (isPrimary) {
+        pal.collabInk.copy(alpha = if (p.dark) 0.18f else 0.14f)
+    } else {
+        p.s1
+    }
+    val badgeFg = if (isPrimary) pal.collabInk else p.text2
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(NextStepItemShape)
+            .background(rowBg)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(scaledIconDp(24.dp, maxScale = 1.3f))
+                .clip(RoundedCornerShape(7.dp))
+                .background(badgeBg),
+            contentAlignment = Alignment.Center,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = store.t(if (isPrimary) "nextStepRecommended" else "nextStepAlternative"),
-                    color = if (isPrimary) pal.collabInk else p.mute,
-                    fontSize = PebbleFont.caption,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+            if (isSubmitting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(13.dp),
+                    strokeWidth = 1.6.dp,
+                    color = badgeFg,
                 )
-                if (isSubmitting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 1.8.dp,
-                        color = if (isPrimary) pal.collabInk else p.text2,
-                    )
-                } else {
-                    Icon(
-                        painter = painterResource(PebbleIcons.ArrowForward),
-                        contentDescription = null,
-                        tint = if (isPrimary) pal.collabInk else p.text2,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
+            } else {
+                Icon(
+                    painter = painterResource(if (isPrimary) PebbleIcons.Star else PebbleIcons.ArrowForward),
+                    contentDescription = null,
+                    tint = badgeFg,
+                    modifier = Modifier.size(scaledIconDp(13.dp)),
+                )
             }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
             Text(
                 text = if (isSubmitting) store.t("nextStepSending") else option.label,
                 color = p.text,
                 fontSize = PebbleFont.secondary,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = if (isPrimary) FontWeight.SemiBold else FontWeight.Medium,
                 lineHeight = PebbleFont.secondary * 1.35f,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -242,49 +220,19 @@ private fun NextStepDecisionButton(
             if (option.description.isNotBlank()) {
                 Text(
                     text = option.description,
-                    color = p.text2,
+                    color = p.mute,
                     fontSize = PebbleFont.caption,
-                    lineHeight = PebbleFont.caption * 1.4f,
+                    lineHeight = PebbleFont.caption * 1.35f,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-    }
-
-    if (isPrimary) {
-        FilledTonalButton(
-            onClick = onClick,
-            enabled = enabled,
-            shape = DecisionCardShape,
-            border = BorderStroke(1.dp, pal.collabInk.copy(alpha = if (p.dark) 0.34f else 0.26f)),
-            colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = pal.soft,
-                contentColor = pal.collabInk,
-                disabledContainerColor = pal.soft.copy(alpha = 0.55f),
-                disabledContentColor = pal.collabInk.copy(alpha = 0.55f),
-            ),
-            contentPadding = DecisionCardPadding,
-            modifier = modifier,
-        ) {
-            content()
-        }
-    } else {
-        OutlinedButton(
-            onClick = onClick,
-            enabled = enabled,
-            shape = DecisionCardShape,
-            border = BorderStroke(1.dp, p.s2),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = p.card,
-                contentColor = p.text,
-                disabledContainerColor = p.card.copy(alpha = 0.6f),
-                disabledContentColor = p.text2.copy(alpha = 0.6f),
-            ),
-            contentPadding = DecisionCardPadding,
-            modifier = modifier,
-        ) {
-            content()
-        }
+        Icon(
+            painter = painterResource(PebbleIcons.ChevronRight),
+            contentDescription = null,
+            tint = if (isPrimary) pal.collabInk else p.mute,
+            modifier = Modifier.size(scaledIconDp(14.dp)),
+        )
     }
 }
