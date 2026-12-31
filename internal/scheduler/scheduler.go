@@ -64,6 +64,7 @@ type Scheduler struct {
 	active                             map[string]bool
 	watchFailState                     map[string]watchFailBackoff
 	lastChatErrByJob                   map[string]string
+	lastFallbackNoticeByJob            map[string]string
 	triageState                        map[string]routineTriageState
 	wg                                 sync.WaitGroup
 	probeMu                            sync.Mutex
@@ -81,7 +82,7 @@ type Scheduler struct {
 }
 
 func New(h *hub.Hub) *Scheduler {
-	return &Scheduler{hub: h, jobs: make(map[string]*scheduledJob), active: make(map[string]bool), watchFailState: make(map[string]watchFailBackoff), lastChatErrByJob: make(map[string]string), triageState: make(map[string]routineTriageState), firstUnreachableAt: make(map[string]time.Time), nowFn: time.Now}
+	return &Scheduler{hub: h, jobs: make(map[string]*scheduledJob), active: make(map[string]bool), watchFailState: make(map[string]watchFailBackoff), lastChatErrByJob: make(map[string]string), lastFallbackNoticeByJob: make(map[string]string), triageState: make(map[string]routineTriageState), firstUnreachableAt: make(map[string]time.Time), nowFn: time.Now}
 }
 func (s *Scheduler) SetPrimaryProbe(fn func(context.Context) bool) {
 	s.probeMu.Lock()
@@ -219,6 +220,7 @@ func (s *Scheduler) Sync() {
 			delete(s.jobs, key)
 			delete(s.watchFailState, key)
 			delete(s.lastChatErrByJob, key)
+			delete(s.lastFallbackNoticeByJob, key)
 			log.Printf("[scheduler] unarmed %s", key)
 		}
 	}
@@ -618,12 +620,15 @@ func (s *Scheduler) tryStartRun(key string) bool {
 	return true
 }
 func (s *Scheduler) notifyRoutineFailure(botID, rid string, sched config.ScheduleConfig, run state.RoutineRun, trigger string) {
+	s.notifyRoutineFailureWithOptions(botID, rid, sched, run, trigger, false)
+}
+func (s *Scheduler) notifyRoutineFailureWithOptions(botID, rid string, sched config.ScheduleConfig, run state.RoutineRun, trigger string, skipTriage bool) {
 	if s.hub == nil {
 		return
 	}
 	sig := strings.TrimSpace(run.Error)
 	sig = cmp.Or(sig, "execution failed")
-	if s.maybeStartRoutineTriage(botID, rid, sched, run, trigger) {
+	if !skipTriage && s.maybeStartRoutineTriage(botID, rid, sched, run, trigger) {
 		return
 	}
 	key, shouldPost := jobKey(botID, rid), trigger == "manual"
@@ -912,53 +917,80 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		stopLease := s.hub.StartMeshRoutineSlotLeaseLoop(ctx, botID, rid, slotKey)
 		defer stopLease()
 	}
-	task, err := s.hub.SpawnTask(ctx, hub.TaskSpawnRequest{BotID: botID, Kind: state.TaskKindRoutine, Title: sched.Name, Prompt: prompt, Harness: sched.Harness, Model: sched.Model, PermissionMode: sched.PermissionMode, Delivery: taskDelivery, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, SlotKey: slotKey, EnvRefs: config.CloneEnvRefs(sched.EnvRefs), RuntimeSetupCommand: strings.TrimSpace(sched.SetupCommand), ManagedDelivery: true})
-	if err != nil {
-		if errors.Is(err, hub.ErrHubDraining) {
-			return nil, err
-		}
+	outcome := s.executeRoutineWithModelFallback(ctx, bot, sched, prompt, taskDelivery, trigger, slotKey)
+	selHarness := firstNonEmptyString(outcome.Selected.Harness, harnessUsed)
+	selModel := strings.TrimSpace(outcome.Selected.Model)
+	zzSet(selModel == "" && strings.TrimSpace(outcome.Selected.Harness) == "", &selModel, modelUsed)
+
+	if outcome.PreflightErr != nil {
 		finished, recSlotKey := s.currentTime(), slotKey
-		zzSet(isCancelledError(ctx, err) || effectiveSlotKind == "once", &recSlotKey, "")
-		run := state.RoutineRun{BotID: botID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "error", Delivery: delivery, Harness: harnessUsed, Model: modelUsed, Error: err.Error(), DurationMs: finished.Sub(started).Milliseconds(), StartedAt: started.UTC().Format(state.FixedWidthUTCFormat), FinishedAt: finished.UTC().Format(state.FixedWidthUTCFormat), SlotKey: recSlotKey}
+		zzSet(effectiveSlotKind == "once", &recSlotKey, "")
+		errText := formatRoutineFallbackFailureError(outcome, outcome.PreflightErr.Error())
+		run := state.RoutineRun{BotID: botID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "error", Delivery: delivery, Harness: selHarness, Model: selModel, Error: errText, DurationMs: max(finished.Sub(started).Milliseconds(), 0), StartedAt: started.UTC().Format(state.FixedWidthUTCFormat), FinishedAt: finished.UTC().Format(state.FixedWidthUTCFormat), SlotKey: recSlotKey}
 		saved, recErr := s.hub.RecordRoutineRun(run)
 		zzSet(recErr == nil, &run, saved)
 		if ctx == nil || ctx.Err() == nil {
-			if !errors.Is(err, hub.ErrHubDraining) {
+			if trigger == "schedule" && watchOut.probeHash != "" {
+				s.recordWatchFailure(botID, rid, watchOut.probeHash)
+			}
+			s.notifyRoutineFailureWithOptions(botID, rid, sched, run, trigger, true)
+		}
+		s.hub.BroadcastRoutineRun(run)
+		return &run, errors.New(errText)
+	}
+	if outcome.SpawnErr != nil {
+		if errors.Is(outcome.SpawnErr, hub.ErrHubDraining) {
+			return nil, outcome.SpawnErr
+		}
+		finished, recSlotKey := s.currentTime(), slotKey
+		zzSet(isCancelledError(ctx, outcome.SpawnErr) || effectiveSlotKind == "once", &recSlotKey, "")
+		errText := formatRoutineFallbackFailureError(outcome, outcome.SpawnErr.Error())
+		run := state.RoutineRun{BotID: botID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "error", Delivery: delivery, Harness: selHarness, Model: selModel, Error: errText, DurationMs: max(finished.Sub(started).Milliseconds(), 0), StartedAt: started.UTC().Format(state.FixedWidthUTCFormat), FinishedAt: finished.UTC().Format(state.FixedWidthUTCFormat), SlotKey: recSlotKey}
+		saved, recErr := s.hub.RecordRoutineRun(run)
+		zzSet(recErr == nil, &run, saved)
+		if ctx == nil || ctx.Err() == nil {
+			if !errors.Is(outcome.SpawnErr, hub.ErrHubDraining) {
 				if trigger == "schedule" && watchOut.probeHash != "" {
 					s.recordWatchFailure(botID, rid, watchOut.probeHash)
 				}
-				s.notifyRoutineFailure(botID, rid, sched, run, trigger)
+				s.notifyRoutineFailureWithOptions(botID, rid, sched, run, trigger, outcome.ModelExhausted)
 			}
 		}
 		s.hub.BroadcastRoutineRun(run)
-		return &run, err
+		if errText != outcome.SpawnErr.Error() {
+			return &run, errors.New(errText)
+		}
+		return &run, outcome.SpawnErr
 	}
-	runHarness, runModel := firstNonEmptyString(task.Harness, harnessUsed), strings.TrimSpace(task.Model)
-	zzSet(runModel == "" && strings.TrimSpace(task.Harness) == "", &runModel, modelUsed)
-	finishedTask, waitErr := s.hub.WaitTask(ctx, task.ID)
-	if waitErr != nil {
+	task := outcome.Task
+	runHarness, runModel := firstNonEmptyString(task.Harness, selHarness), strings.TrimSpace(task.Model)
+	zzSet(runModel == "" && strings.TrimSpace(task.Harness) == "", &runModel, selModel)
+	if outcome.WaitErr != nil {
 		_, _ = s.hub.CancelTask(task.ID)
 		_ = s.hub.ConsumeTaskOutboundSent(task.ID)
 		finished, recSlotKey := s.currentTime(), slotKey
-		zzSet(isCancelledError(ctx, waitErr) || effectiveSlotKind == "once", &recSlotKey, "")
-		errMsg := waitErr.Error()
-		if isCancelledError(ctx, waitErr) && (s.hub.IsDraining() || s.hub.IsClosed()) {
+		zzSet(isCancelledError(ctx, outcome.WaitErr) || effectiveSlotKind == "once", &recSlotKey, "")
+		errMsg := outcome.WaitErr.Error()
+		if isCancelledError(ctx, outcome.WaitErr) && (s.hub.IsDraining() || s.hub.IsClosed()) {
 			errMsg = "interrupted by hub shutdown"
+		} else {
+			errMsg = formatRoutineFallbackFailureError(outcome, errMsg)
 		}
-		run := state.RoutineRun{ID: task.ID, BotID: botID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "error", Delivery: delivery, Harness: runHarness, Model: runModel, Error: errMsg, DurationMs: finished.Sub(started).Milliseconds(), StartedAt: started.UTC().Format(state.FixedWidthUTCFormat), FinishedAt: finished.UTC().Format(state.FixedWidthUTCFormat), SlotKey: recSlotKey}
+		run := state.RoutineRun{ID: task.ID, BotID: botID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "error", Delivery: delivery, Harness: runHarness, Model: runModel, Error: errMsg, DurationMs: max(finished.Sub(started).Milliseconds(), 0), StartedAt: started.UTC().Format(state.FixedWidthUTCFormat), FinishedAt: finished.UTC().Format(state.FixedWidthUTCFormat), SlotKey: recSlotKey}
 		saved, recErr := s.hub.RecordRoutineRun(run)
 		zzSet(recErr == nil, &run, saved)
 		if ctx == nil || ctx.Err() == nil {
-			if !errors.Is(waitErr, hub.ErrHubDraining) {
+			if !errors.Is(outcome.WaitErr, hub.ErrHubDraining) {
 				if trigger == "schedule" && watchOut.probeHash != "" {
 					s.recordWatchFailure(botID, rid, watchOut.probeHash)
 				}
-				s.notifyRoutineFailure(botID, rid, sched, run, trigger)
+				s.notifyRoutineFailureWithOptions(botID, rid, sched, run, trigger, outcome.ModelExhausted)
 			}
 		}
 		s.hub.BroadcastRoutineRun(run)
-		return &run, waitErr
+		return &run, outcome.WaitErr
 	}
+	finishedTask := outcome.FinishedTask
 	finHarness, finModel := firstNonEmptyString(finishedTask.Harness, runHarness), strings.TrimSpace(finishedTask.Model)
 	zzSet(finModel == "" && strings.TrimSpace(finishedTask.Harness) == "", &finModel, runModel)
 	finished, runStartedAt := s.currentTime(), started.UTC().Format(state.FixedWidthUTCFormat)
@@ -969,8 +1001,9 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	durMs = max(durMs, 0)
 	run := state.RoutineRun{ID: finishedTask.ID, BotID: botID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Delivery: delivery, Harness: finHarness, Model: finModel, DurationMs: durMs, CostUSD: finishedTask.CostUSD, InputTokens: finishedTask.InputTokens, OutputTokens: finishedTask.OutputTokens, StartedAt: runStartedAt, FinishedAt: runFinishedAt, SlotKey: slotKey}
 	if finishedTask.Status != state.TaskStatusCompleted {
-		errText := finishedTask.Error
-		zzSet(errText == "", &errText, "routine "+finishedTask.Status)
+		rawErrText := finishedTask.Error
+		zzSet(rawErrText == "", &rawErrText, "routine "+finishedTask.Status)
+		errText := formatRoutineFallbackFailureError(outcome, rawErrText)
 		run.Status, run.Error, run.Output = "error", errText, strings.TrimSpace(finishedTask.Output)
 		if finishedTask.Status == state.TaskStatusCancelled || (ctx != nil && ctx.Err() != nil) || effectiveSlotKind == "once" {
 			run.SlotKey = ""
@@ -981,12 +1014,28 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			if trigger == "schedule" && watchOut.probeHash != "" {
 				s.recordWatchFailure(botID, rid, watchOut.probeHash)
 			}
-			s.notifyRoutineFailure(botID, rid, sched, run, trigger)
+			s.notifyRoutineFailureWithOptions(botID, rid, sched, run, trigger, outcome.ModelExhausted)
 		}
 		s.hub.BroadcastRoutineRun(run)
 		return &run, errors.New(errText)
 	}
-	outboundSent := s.hub.ConsumeTaskOutboundSent(task.ID)
+	fallbackNotice := ""
+	if outcome.FellBack {
+		fallbackNotice = formatRoutineModelFallbackNotice(outcome.Primary, outcome.Selected, finHarness, finModel)
+		origRef := formatRoutineModelRef(outcome.Primary.Harness, outcome.Primary.Model, finHarness)
+		usedRef := formatRoutineModelRef(finHarness, finModel, outcome.Primary.Harness)
+		s.hub.LogDiag("warn", "routine", fmt.Sprintf("Routine %q fell back from unavailable model %q to %q", cmp.Or(strings.TrimSpace(sched.Name), rid), origRef, usedRef), map[string]string{
+			"botId":           botID,
+			"routineId":       rid,
+			"runId":           finishedTask.ID,
+			"configuredModel": origRef,
+			"fallbackModel":   usedRef,
+			"fallbackTier":    string(outcome.Selected.Tier),
+		})
+	} else {
+		s.clearRoutineFallbackNoticeState(botID, rid)
+	}
+	outboundSent := outcome.OutboundSent
 	leakedTagFragment := outboundSent == 0 && len(finishedTask.Tools) == 0 && hub.IsLeakedControlTagFragment(finishedTask.Output)
 	if isSilentOutput(finishedTask.Output) || leakedTagFragment {
 		if leakedTagFragment {
@@ -1020,8 +1069,14 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		} else {
 			run.Status = "silent"
 		}
+		if fallbackNotice != "" {
+			run.Output = fallbackNotice
+		}
 		saved, recErr := s.hub.RecordRoutineRun(run)
 		zzSet(recErr == nil, &run, saved)
+		if fallbackNotice != "" && delivery != config.RoutineDeliveryNone {
+			s.notifyRoutineModelFallback(botID, rid, sched, run, fallbackNotice, trigger)
+		}
 		s.commitWatchState(watchOut.pendingState)
 		s.clearRoutineFailureState(botID, rid)
 		if trigger == "schedule" && effectiveSlotKind == "once" {
@@ -1041,6 +1096,9 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		return &run, nil
 	}
 	run.Status, run.Output = "ok", strings.TrimSpace(finishedTask.Output)
+	if fallbackNotice != "" {
+		run.Output = run.Output + "\n\n" + fallbackNotice
+	}
 	var taskStage *state.StageRef
 	if finishedTask != nil {
 		taskStage = hub.TaskStageRef(*finishedTask)
@@ -1059,6 +1117,8 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	zzSet(recErr == nil, &run, saved)
 	if outboundSent == 0 && effectiveDelivery == config.RoutineDeliveryReceipt {
 		s.hub.AppendRoutineReceiptWithStage(botID, sched.Name, run.Output, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens, taskStage)
+	} else if outboundSent > 0 && fallbackNotice != "" && delivery != config.RoutineDeliveryNone {
+		s.notifyRoutineModelFallback(botID, rid, sched, run, fallbackNotice, trigger)
 	}
 	s.commitWatchState(watchOut.pendingState)
 	if trigger == "schedule" && effectiveSlotKind == "once" {
