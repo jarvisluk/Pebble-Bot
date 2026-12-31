@@ -13,10 +13,10 @@
 
 Schemas are served via `tools/list`. By default (`PEBBLE_MCP_TOOLSET=slim`), 9 direct tools are exposed (`discover_tools`, `call_tool`, `send_message`, `task_spawn`, `recall_memory`, `save_memory`, `recall_session`, `compact_context`, `expand_compact`), while all deferred Pebble and federated host MCP tools remain callable via `discover_tools` + `call_tool`. Set `PEBBLE_MCP_TOOLSET=core` to expose the Core set directly, or `PEBBLE_MCP_TOOLSET=full` for the full toolset:
 
-- Messaging & Coordination: `send_message`, `list_bots` (compact live bot roster; CLI `pebble bot list --roster`), `message_bot` (supports `audience="peer"|"user"`, `notifyUser`, `mode="queue"|"steer"`, and `replyDelivery="wake"|"record"` with default `"wake"` for async/steer callbacks; CLI `pebble bot message --audience --notify-user --mode --reply-delivery`), `task_spawn` (+ `ripple_post`/`ripple_read` in Ripples)
+- Messaging & Coordination: `send_message`, `list_bots` (compact live bot roster; CLI `pebble bot list --roster`), `list_devices` (online devices, permissions, harnesses, and authorized workspaces), `message_bot` (supports `audience="peer"|"user"`, `notifyUser`, `mode="queue"|"steer"`, and `replyDelivery="wake"|"record"` with default `"wake"` for async/steer callbacks; CLI `pebble bot message --audience --notify-user --mode --reply-delivery`), `task_spawn` (dev/worktree/project sub-tasks default to and enforce `delivery="wake"`; pass `allowNonWake=true` / `--allow-non-wake` only when intentionally skipping wake; + `ripple_post`/`ripple_read` in Ripples)
 - Memory & Session Recall: `recall_memory`, `read_memory`, `save_memory`, `search_history`, `recall_session`, `compact_context`, `expand_compact`, `list_sessions`
 - Attachments: `list_attachments`, `materialize_attachment`
-- Interactive UI & Control: `open_stage`, `send_card`, `desktop_task`, `request_takeover`
+- Interactive UI & Control: `open_stage`, `send_card`, `desktop_task`, `request_takeover`, `revoke_takeover` (coordinator-only; clears `waiting_takeover` and steers the existing task)
 - Secrets & Vault: `request_secret`, `list_vault_items`, `propose_vault_save`
 - Scheduling & Discovery: `wakeup_schedule`, `wakeup_list`, `wakeup_cancel`, `doc_search`, `discover_tools`, `call_tool`
 - Federated Host MCP: `discover_tools` and `call_tool` aggregate local and online cross-node host MCP servers (default-allow with provenance, approval unpacking, and upstream deduplication across harnesses and nodes) alongside deferred Pebble tools.
