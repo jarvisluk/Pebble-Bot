@@ -537,6 +537,9 @@ func (h *Hub) appendMessageWithPushAlert(msg state.ChatMessage, forcePushAlert b
 		h.broadcastInternalWithMode(Event{Type: "message", BotID: saved.BotID, Payload: saved}, mode)
 		isLocalOrigin := strings.EqualFold(strings.TrimSpace(saved.OriginHost), strings.TrimSpace(h.HostID()))
 		if isLocalOrigin {
+			if isVisibleForPrediction(saved) {
+				h.clearStaleComposerPredictionOnMessage(saved.BotID, saved.SessionID, saved.ID)
+			}
 			h.notifyLocalSyncChange("messages", saved.ID)
 			if isHumanAuthoredUserMessage(saved) {
 				_, _ = h.MarkBotRead(saved.BotID, saved.ID, saved.CreatedAt, false)
