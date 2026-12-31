@@ -99,4 +99,14 @@
     <string name="mesh_device_revoked_toast">%1$s 권한을 해제했습니다</string>
     <string name="lan_approve_dismiss_expired">닫기</string>
     <string name="lan_approve_on_device_hint">승인하려면 이 기기에서 생체 인증 또는 화면 잠금 확인이 필요합니다.</string>
+    <string name="quota_source_host">%1$s에서</string>
+    <string name="quota_shared_hosts">기기 %1$d대</string>
+    <string name="quota_issues_relogin_one">기기 1대 다시 로그인 필요</string>
+    <string name="quota_issues_relogin_many">기기 %1$d대 다시 로그인 필요</string>
+    <string name="quota_issues_summary_one">기기 이상 1건</string>
+    <string name="quota_issues_summary_many">기기 이상 %1$d건</string>
+    <string name="quota_issues_expand">펼쳐서 보기</string>
+    <string name="quota_issues_collapse">접기</string>
+    <string name="quota_partial_issue_relogin">%1$s 다시 로그인 필요</string>
+    <string name="quota_partial_issue_error">%1$s 조회 오류</string>
 </resources>

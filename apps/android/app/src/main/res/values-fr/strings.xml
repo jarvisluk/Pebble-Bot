@@ -99,4 +99,14 @@
     <string name="mesh_device_revoked_toast">%1$s révoqué</string>
     <string name="lan_approve_dismiss_expired">Fermer</string>
     <string name="lan_approve_on_device_hint">L\'approbation nécessite une vérification biométrique ou par code sur cet appareil.</string>
+    <string name="quota_source_host">Depuis %1$s</string>
+    <string name="quota_shared_hosts">%1$d appareils</string>
+    <string name="quota_issues_relogin_one">1 appareil nécessite une reconnexion</string>
+    <string name="quota_issues_relogin_many">%1$d appareils nécessitent une reconnexion</string>
+    <string name="quota_issues_summary_one">1 anomalie d\'appareil</string>
+    <string name="quota_issues_summary_many">%1$d anomalies d\'appareils</string>
+    <string name="quota_issues_expand">Afficher</string>
+    <string name="quota_issues_collapse">Masquer</string>
+    <string name="quota_partial_issue_relogin">%1$s nécessite une reconnexion</string>
+    <string name="quota_partial_issue_error">%1$s : erreur de récupération</string>
 </resources>

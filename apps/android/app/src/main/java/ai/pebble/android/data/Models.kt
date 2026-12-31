@@ -1386,6 +1386,7 @@ fun parseLoopbackHttpLink(rawHref: String): ParsedLoopbackLink? {
     val resetAt: String? = null,
     val disabled: Boolean = false,
     val note: String? = null,
+    val syntheticReset: Boolean = false,
     val history: List<QuotaHistoryPoint>? = null,
 )
 @Immutable @Serializable data class QuotaGroup(
@@ -1426,4 +1427,5 @@ fun parseLoopbackHttpLink(rawHref: String): ParsedLoopbackLink? {
     val peerName: String? = null,
     val fetchedAt: String = "",
     val quotas: List<HarnessQuota> = emptyList(),
+    val accountAliases: Map<String, String>? = null,
 )

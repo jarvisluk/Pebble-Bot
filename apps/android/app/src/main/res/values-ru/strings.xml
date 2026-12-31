@@ -99,4 +99,14 @@
     <string name="mesh_device_revoked_toast">Доступ для %1$s отозван</string>
     <string name="lan_approve_dismiss_expired">Закрыть</string>
     <string name="lan_approve_on_device_hint">Для одобрения требуется биометрия или пароль экрана на этом устройстве.</string>
+    <string name="quota_source_host">С %1$s</string>
+    <string name="quota_shared_hosts">Устройств: %1$d</string>
+    <string name="quota_issues_relogin_one">На 1 устройстве нужен повторный вход</string>
+    <string name="quota_issues_relogin_many">Повторный вход нужен на устройствах: %1$d</string>
+    <string name="quota_issues_summary_one">1 ошибка устройства</string>
+    <string name="quota_issues_summary_many">Ошибок устройств: %1$d</string>
+    <string name="quota_issues_expand">Развернуть</string>
+    <string name="quota_issues_collapse">Скрыть</string>
+    <string name="quota_partial_issue_relogin">%1$s: требуется вход</string>
+    <string name="quota_partial_issue_error">%1$s: ошибка запроса</string>
 </resources>

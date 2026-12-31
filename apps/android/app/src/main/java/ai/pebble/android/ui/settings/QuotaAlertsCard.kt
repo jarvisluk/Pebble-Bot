@@ -97,6 +97,7 @@ fun QuotaAlertsCard(
     store: PebbleStore,
     aliasTargets: List<QuotaAlertAliasTarget>,
     onOpenNotifications: (() -> Unit)? = null,
+    onAliasesChanged: ((Map<String, String>) -> Unit)? = null,
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -109,7 +110,10 @@ fun QuotaAlertsCard(
     LaunchedEffect(store.isConnected) {
         if (!store.isConnected) return@LaunchedEffect
         runCatching { store.loadQuotaAlertsConfig() }
-            .onSuccess { cfg = it }
+            .onSuccess {
+                cfg = it
+                onAliasesChanged?.invoke(it.accountAliases)
+            }
         loaded = true
     }
 
@@ -124,6 +128,7 @@ fun QuotaAlertsCard(
             runCatching { store.saveQuotaAlertsConfig(next) }
                 .onSuccess {
                     cfg = it
+                    onAliasesChanged?.invoke(it.accountAliases)
                     statusMessage = store.t("quotaAlertSaved")
                 }
                 .onFailure {
