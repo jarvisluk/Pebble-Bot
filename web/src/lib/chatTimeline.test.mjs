@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'; import test from 'node:test'; import assert from 'node:assert/strict'; import { computeUserMessageStatuses, computeUserMessageStatusesFromEntries, computeVisibleUserStatusFlags, effectiveUserQueuedCount, filterUnpersistedQueuedItems, filterUserQueuedItems, findLiveTurnInsertIndex, findSubBotLiveInsertIndex, findTimelineOverlayInsertIndex, groupTimelineOverlays, isQueuedItemInHandoff, isUserQueuedItem, orderMessagesForDisplay, resolveUserMessageStatusGroupKey, shouldDisplayAgentReply, shouldDisplayAgentReplyEntry } from './chatTimeline.ts'; test('orderMessagesForDisplay places same-turn agent_reply above assistant bubbles without crossing stage boundaries', () => { const msgs = [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'r2', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 2, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['u1', 'a1', 'st1', 'r1', 'u2', 'r2', 'a2']); const afterStage = [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(afterStage).map((m) => m.id), ['u1', 'st1', 'r1', 'a1']); });
+import { readFileSync } from 'node:fs'; import test from 'node:test'; import assert from 'node:assert/strict'; import { buildCollabTimeline, computeUserMessageStatuses, computeUserMessageStatusesFromEntries, computeVisibleUserStatusFlags, effectiveUserQueuedCount, filterUnpersistedQueuedItems, filterUserQueuedItems, findLiveTurnInsertIndex, findSubBotLiveInsertIndex, findTimelineOverlayInsertIndex, groupTimelineOverlays, isQueuedItemInHandoff, isUserQueuedItem, orderMessagesForDisplay, resolveCollabGroupStatus, resolveCollabParticipants, resolveUserMessageStatusGroupKey, shouldDisplayAgentReply, shouldDisplayAgentReplyEntry, stripBotPrefix, stripCollabWrapper, summarizeCollabGroup } from './chatTimeline.ts'; test('orderMessagesForDisplay places same-turn agent_reply above assistant bubbles without crossing stage boundaries', () => { const msgs = [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'r2', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 2, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['u1', 'a1', 'st1', 'r1', 'u2', 'r2', 'a2']); const afterStage = [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(afterStage).map((m) => m.id), ['u1', 'st1', 'r1', 'a1']); });
 test('orderMessagesForDisplay does not cross different turns or sessions', () => { const msgs = [{ id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r2', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'a3', botId: 'b1', role: 'assistant', sessionId: 's2', turn: 2, text: '', createdAt: '' }, { id: 'r3', botId: 'b1', role: 'agent_reply', sessionId: 's2', turn: 2, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['a1', 'r2', 'r3', 'a3']); }); test('findLiveTurnInsertIndex places active live turn before same-turn outbound bubbles', () => { const entries = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: '', createdAt: '' } }, { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: '', createdAt: '' } }, { kind: 'msg', msg: { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 3, text: '', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(entries, 's1', 3), 1); assert.equal(findLiveTurnInsertIndex(entries, 's1', 4), 3); });
 test('findLiveTurnInsertIndex anchors active live turn above trailing queued user messages', () => {
   const singleQueued = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } }, { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(singleQueued, 's1', 3, 1), 1); assert.equal(findLiveTurnInsertIndex(singleQueued, 's1', 3, 0), 2); const outboundThenTwoQueued = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } }, { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'interim', createdAt: '' } }, { kind: 'msg', msg: { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 3, text: '', createdAt: '' } }, { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued 1', createdAt: '' } }, { kind: 'msg', msg: { id: 'u3', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued 2', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(outboundThenTwoQueued, 's1', 3, 2), 1); const interleavedOutbound = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } }, { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'msg 1', createdAt: '' } }, { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '' } }, { kind: 'msg', msg: { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'msg 2', createdAt: '' } }];
@@ -435,4 +435,233 @@ test('computeVisibleUserStatusFlags collapses consecutive same-status user bubbl
   const taskProcMatch = taskRowSrc.match(/msg-steer-status is-inline is-processing">[\s\S]*?<\/span>\s*<\/span>/);
   assert.ok(mainProcMatch && !mainProcMatch[0].includes('dot') && mainProcMatch[0].includes("t('msgStatusProcessing')"));
   assert.ok(taskProcMatch && !taskProcMatch[0].includes('dot') && taskProcMatch[0].includes("t('msgStatusProcessing')"));
+});
+
+test('buildCollabTimeline merges adjacent same-peer bot messages across skipped internal/hidden rows and splits on visible boundaries & cards', () => {
+  const base = (overrides) => ({
+    id: 'm',
+    botId: 'alpha',
+    role: 'bot_out',
+    text: 'hello',
+    createdAt: '2026-12-31T10:00:00.000Z',
+    ...overrides,
+  });
+
+  // 1. Consecutive same-peer bot_out/bot_in merge even when separated by internal, hidden agent_reply, or hidden cross-bot stage
+  const merged = buildCollabTimeline(
+    [
+      base({ id: 'c1', role: 'bot_out', to: 'bot:beta', text: 'ask beta' }),
+      base({ id: 'int1', role: 'internal', text: 'hidden internal' }),
+      base({ id: 'ar_hidden', role: 'agent_reply', sessionId: 's1', turn: 1, tools: ['send_bot'], text: 'trace' }),
+      base({ id: 'st_hidden', role: 'stage', stage: { id: 'task:t_xbot', kind: 'task', taskId: 't_xbot', title: 'hidden' } }),
+      base({ id: 'c2', role: 'bot_in', from: 'bot:beta', text: 'beta reply' }),
+      base({ id: 'a1', role: 'assistant', sessionId: 's1', turn: 1, text: 'summary for user' }),
+    ],
+    { hiddenStageTaskIds: new Set(['t_xbot']) },
+  );
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].kind, 'collab');
+  assert.equal(merged[0].id, 'collab-c1');
+  assert.equal(merged[0].peerId, 'beta');
+  assert.deepEqual(merged[0].items.map((m) => m.id), ['c1', 'c2']);
+  assert.equal(merged[1].kind, 'msg');
+  assert.equal(merged[1].msg.id, 'a1');
+
+  // 2. Different peerIds split into separate collab groups
+  const multiPeer = buildCollabTimeline([
+    base({ id: 'p1', role: 'bot_out', to: 'bot:beta' }),
+    base({ id: 'p2', role: 'bot_out', to: 'bot:gamma' }),
+    base({ id: 'p3', role: 'bot_in', from: 'gamma' }),
+    base({ id: 'p4', role: 'bot_in', from: 'bot:beta' }),
+  ]);
+  assert.equal(multiPeer.length, 3);
+  assert.equal(multiPeer[0].peerId, 'beta');
+  assert.deepEqual(multiPeer[0].items.map((m) => m.id), ['p1']);
+  assert.equal(multiPeer[1].peerId, 'gamma');
+  assert.deepEqual(multiPeer[1].items.map((m) => m.id), ['p2', 'p3']);
+  assert.equal(multiPeer[2].peerId, 'beta');
+  assert.deepEqual(multiPeer[2].items.map((m) => m.id), ['p4']);
+
+  // 3. Every visible boundary (user, assistant, card, bot_in with card, visible stage, system, context_rotation, visible agent_reply) splits collab groups; interactive cards are never folded
+  const boundaries = [
+    base({ id: 'b_user', role: 'user', text: 'u' }),
+    base({ id: 'b_asst', role: 'assistant', text: 'a' }),
+    base({ id: 'b_card', role: 'card', card: { id: 'card1', title: 'Confirm', status: 'pending' }, text: '' }),
+    base({ id: 'b_bot_card', role: 'bot_in', from: 'bot:beta', card: { id: 'card2', title: 'Approve', status: 'pending' }, text: '' }),
+    base({ id: 'b_stage', role: 'stage', stage: { id: 'task:t_vis', kind: 'task', taskId: 't_vis', title: 'sub-bot' } }),
+    base({ id: 'b_sys', role: 'system', text: 'sys notice' }),
+    base({ id: 'b_rot', role: 'context_rotation', text: 'rotated' }),
+    base({ id: 'b_ar_vis', role: 'agent_reply', tools: ['shell'], text: 'visible trace' }),
+  ];
+  for (const sep of boundaries) {
+    const res = buildCollabTimeline([
+      base({ id: 'pre', role: 'bot_out', to: 'bot:beta' }),
+      sep,
+      base({ id: 'post', role: 'bot_in', from: 'bot:beta' }),
+    ]);
+    assert.equal(res.length, 3, `expected boundary ${sep.id} (${sep.role}) to split collab group`);
+    assert.equal(res[0].kind, 'collab');
+    assert.equal(res[1].kind, 'msg');
+    assert.equal(res[1].msg.id, sep.id);
+    assert.equal(res[2].kind, 'collab');
+  }
+});
+
+test('resolveCollabGroupStatus matches taskId first (last-item priority) and falls back cleanly for historical groups', () => {
+  const mkTask = (overrides) => ({
+    id: 't1',
+    botId: 'beta',
+    kind: 'worker',
+    prompt: 'work',
+    status: 'running',
+    deviceId: 'local',
+    delivery: 'wake',
+    createdAt: '2026-12-31T10:00:00.000Z',
+    ...overrides,
+  });
+  const mkEntry = (items, peerId = 'beta') => ({
+    kind: 'collab',
+    id: `collab-${items[0]?.id || 'x'}`,
+    peerId,
+    items,
+    createdAt: items[0]?.createdAt || '2026-12-31T10:00:00.000Z',
+  });
+
+  // Step 1: all active statuses resolve to 'running'
+  for (const activeStatus of [
+    'queued',
+    'running',
+    'waiting',
+    'paused_quota',
+    'waiting_approval',
+    'waiting_question',
+    'waiting_secret',
+    'waiting_takeover',
+    'waiting_confirm',
+  ]) {
+    const entry = mkEntry([
+      { id: 'm1', botId: 'alpha', role: 'bot_out', to: 'bot:beta', taskId: 't_act', text: 'go', createdAt: '2026-12-31T10:00:00.000Z' },
+    ]);
+    const st = resolveCollabGroupStatus('alpha', entry, false, { beta: [mkTask({ id: 't_act', status: activeStatus })] }, {});
+    assert.equal(st, 'running', `expected task status ${activeStatus} -> running`);
+  }
+
+  // Step 1: any active task among multiple taskIds wins over terminal tasks
+  const multiActive = mkEntry([
+    { id: 'm1', botId: 'alpha', role: 'bot_out', to: 'bot:beta', taskId: 't_active', text: '1', createdAt: '2026-12-31T10:00:00.000Z' },
+    { id: 'm2', botId: 'alpha', role: 'bot_in', from: 'bot:beta', taskId: 't_failed', text: '2', createdAt: '2026-12-31T10:00:05.000Z' },
+  ]);
+  assert.equal(
+    resolveCollabGroupStatus('alpha', multiActive, false, {
+      alpha: [mkTask({ id: 't_active', botId: 'alpha', status: 'waiting_approval' })],
+      beta: [mkTask({ id: 't_failed', botId: 'beta', status: 'failed' })],
+    }),
+    'running',
+  );
+
+  // Step 1: when all matched tasks are terminal, last item's taskId wins
+  const lastFailed = mkEntry([
+    { id: 'm1', botId: 'alpha', role: 'bot_out', to: 'bot:beta', taskId: 't_ok', text: '1', createdAt: '2026-12-31T10:00:00.000Z' },
+    { id: 'm2', botId: 'alpha', role: 'bot_out', to: 'bot:beta', taskId: 't_fail', text: '2', createdAt: '2026-12-31T10:00:05.000Z' },
+  ]);
+  assert.equal(
+    resolveCollabGroupStatus('alpha', lastFailed, true, {
+      beta: [mkTask({ id: 't_ok', status: 'completed' }), mkTask({ id: 't_fail', status: 'cancelled' })],
+    }),
+    'failed',
+  );
+  const lastCompleted = mkEntry([
+    { id: 'm1', botId: 'alpha', role: 'bot_out', to: 'bot:beta', taskId: 't_fail', text: '1', createdAt: '2026-12-31T10:00:00.000Z' },
+    { id: 'm2', botId: 'alpha', role: 'bot_in', from: 'bot:beta', taskId: 't_ok', text: '2', createdAt: '2026-12-31T10:00:05.000Z' },
+  ]);
+  assert.equal(
+    resolveCollabGroupStatus('alpha', lastCompleted, true, {
+      beta: [mkTask({ id: 't_fail', status: 'failed' }), mkTask({ id: 't_ok', status: 'completed' })],
+    }),
+    'completed',
+  );
+
+  // Step 2: no taskId + isLastGroupForPeer=true + mutual replyToBotId active task within [firstItemMs - 5000, +inf)
+  const fallbackEntry = mkEntry([
+    { id: 'f1', botId: 'alpha', role: 'bot_out', to: 'bot:beta', text: 'check logs', createdAt: '2026-12-31T10:00:10.000Z' },
+  ]);
+  const recentReplyTask = mkTask({
+    id: 't_peer',
+    botId: 'beta',
+    replyToBotId: 'alpha',
+    status: 'running',
+    createdAt: '2026-12-31T10:00:06.000Z', // 4s before firstItemMs (within 5000ms window)
+  });
+  assert.equal(resolveCollabGroupStatus('alpha', fallbackEntry, true, { beta: [recentReplyTask] }), 'running');
+  // Non-last group for same peer must NOT inherit running state
+  assert.equal(resolveCollabGroupStatus('alpha', fallbackEntry, false, { beta: [recentReplyTask] }), 'completed');
+  // Task created > 5000ms before firstItemMs must NOT match
+  const staleTask = mkTask({ ...recentReplyTask, createdAt: '2026-12-31T10:00:04.000Z' });
+  assert.equal(resolveCollabGroupStatus('alpha', fallbackEntry, true, { beta: [staleTask] }), 'completed');
+  // Reverse direction: activeBot has active task replying to peerId
+  const reverseReplyTask = mkTask({
+    id: 't_self',
+    botId: 'alpha',
+    replyToBotId: 'bot:beta',
+    status: 'queued',
+    createdAt: '2026-12-31T10:00:11.000Z',
+  });
+  assert.equal(resolveCollabGroupStatus('alpha', fallbackEntry, true, { alpha: [reverseReplyTask] }), 'running');
+
+  // Step 2: queuedItems fallback on peer bot when last item is bot_out and isLastGroupForPeer=true
+  const botsById = {
+    beta: { id: 'beta', queuedItems: [{ id: 1, text: 'hi', mode: 'queue', priority: 0, fromBotId: 'alpha' }] },
+  };
+  assert.equal(resolveCollabGroupStatus('alpha', fallbackEntry, true, {}, botsById), 'running');
+  assert.equal(resolveCollabGroupStatus('alpha', fallbackEntry, false, {}, botsById), 'completed');
+  const lastInEntry = mkEntry([
+    { id: 'f1', botId: 'alpha', role: 'bot_out', to: 'bot:beta', text: 'ask', createdAt: '2026-12-31T10:00:10.000Z' },
+    { id: 'f2', botId: 'alpha', role: 'bot_in', from: 'bot:beta', text: 'replied', createdAt: '2026-12-31T10:00:12.000Z' },
+  ]);
+  assert.equal(resolveCollabGroupStatus('alpha', lastInEntry, true, {}, botsById), 'completed');
+
+  // Step 2: failure prefix detection (with or without wrapper header)
+  for (const errText of [
+    'Error: connection refused',
+    '[Async reply from bot:beta]\nTask failed: exit code 1',
+    '[Message from bot:beta]\nTask cancelled by operator',
+  ]) {
+    const errEntry = mkEntry([
+      { id: 'e1', botId: 'alpha', role: 'bot_in', from: 'bot:beta', text: errText, createdAt: '2026-12-31T10:00:12.000Z' },
+    ]);
+    assert.equal(resolveCollabGroupStatus('alpha', errEntry, false, {}, {}), 'failed', `expected failed for ${errText}`);
+  }
+});
+
+test('summarizeCollabGroup strips wrapper headers & markdown, collapses to single line, and resolves participants', () => {
+  assert.equal(stripBotPrefix('bot:prism'), 'prism');
+  assert.equal(stripBotPrefix('  prism  '), 'prism');
+  assert.equal(stripCollabWrapper('[Message from bot:alpha]\nHello'), 'Hello');
+  assert.equal(stripCollabWrapper('[Async reply from bot:beta] Done'), 'Done');
+  assert.equal(stripCollabWrapper('[User-facing handoff from bot:gamma]\nReady'), 'Ready');
+
+  assert.equal(
+    summarizeCollabGroup([
+      { text: '[Message from bot:alpha]\n## Check **build_web**\n> See [CI log](https://ci.example/1) and `npm test`\n- step 1' },
+    ]),
+    'Check build_web See CI log and npm test step 1',
+  );
+  assert.equal(
+    summarizeCollabGroup([
+      { text: '[Async reply from bot:beta]\n   ' },
+      { text: '[User-facing handoff from bot:beta]\n```sh\ngo test ./...\n```' },
+    ]),
+    'go test ./...',
+  );
+  assert.equal(summarizeCollabGroup([{ text: '[Message from bot:alpha]' }], 'Bot collaboration'), 'Bot collaboration');
+  assert.equal(summarizeCollabGroup([], 'fallback'), 'fallback');
+
+  assert.deepEqual(
+    resolveCollabParticipants('alpha', 'Alpha', 'beta', 'Beta', [{ role: 'bot_out' }]),
+    { firstSenderName: 'Alpha', firstTargetName: 'Beta' },
+  );
+  assert.deepEqual(
+    resolveCollabParticipants('alpha', 'Alpha', 'beta', 'Beta', [{ role: 'bot_in' }, { role: 'bot_out' }]),
+    { firstSenderName: 'Beta', firstTargetName: 'Alpha' },
+  );
 });

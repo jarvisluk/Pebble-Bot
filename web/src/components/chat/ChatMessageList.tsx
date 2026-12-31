@@ -33,7 +33,9 @@ import {
   findLiveTurnInsertIndex,
   groupTimelineOverlays,
   liveTurnHasOutput,
+  resolveCollabGroupStatus,
   resolveUserMessageStatusGroupKey,
+  type TimelineEntry,
   type TimelineOverlayItem,
 } from '../../lib/chatTimeline';
 import {
@@ -76,6 +78,7 @@ const SubBotCard = lazy(() =>
 import { useSearchHighlight } from './useSearchHighlight';
 
 const EMPTY_TASKS: BotTask[] = [];
+const EMPTY_TASKS_MAP: Record<string, BotTask[]> = {};
 const EMPTY_RIPPLES: Ripple[] = [];
 const EMPTY_TASK_TOOL_MAP: Record<string, string> = {};
 const EMPTY_QUEUED_ITEMS: QueuedItem[] = [];
@@ -85,9 +88,7 @@ const EMPTY_OVERLAY_PLAN = {
   trailing: [] as never[],
 };
 
-export type TimelineEntry =
-  | { kind: 'msg'; msg: ChatMessage }
-  | { kind: 'collab'; id: string; peerId: string; items: ChatMessage[]; createdAt: string };
+export type { TimelineEntry };
 
 interface ChatMessageListProps {
   scrollRef: React.RefObject<HTMLDivElement | null>;
@@ -96,6 +97,7 @@ interface ChatMessageListProps {
   onLayoutSettled?: () => void;
   inDesktopSidebar: boolean;
   bots: BotStatus[];
+  botsById?: Record<string, BotStatus>;
   activeBot?: BotStatus;
   messages: ChatMessage[];
   messagesLoading?: boolean;
@@ -104,6 +106,7 @@ interface ChatMessageListProps {
   unreadDividerMsgId?: string | null;
   serverSupportsLiveTurnAnchor?: boolean;
   tasks?: BotTask[];
+  tasksMap?: Record<string, BotTask[]>;
   ripples?: Ripple[];
   taskToolMap?: Record<string, string>;
   takeovers?: TakeoverRequest[];
@@ -236,6 +239,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onLayoutSettled,
   inDesktopSidebar,
   bots,
+  botsById,
   activeBot,
   messages,
   messagesLoading = false,
@@ -244,6 +248,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   unreadDividerMsgId = null,
   serverSupportsLiveTurnAnchor = false,
   tasks = EMPTY_TASKS,
+  tasksMap = EMPTY_TASKS_MAP,
   ripples = EMPTY_RIPPLES,
   taskToolMap = EMPTY_TASK_TOOL_MAP,
   takeovers,
@@ -302,6 +307,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   const minVirtualizeCount = inDesktopSidebar ? SIDEBAR_MIN_VIRTUALIZE_COUNT : MAIN_MIN_VIRTUALIZE_COUNT;
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
   const [expandedReplies, setExpandedReplies] = useState<Record<string, boolean>>({});
+  const [expandedCollabs, setExpandedCollabs] = useState<Record<string, boolean>>({});
   const [expandedLongBubbles, setExpandedLongBubbles] = useState<Record<string, boolean>>({});
   const [ctxMenu, setCtxMenu] = useState<MessageContextMenuState | null>(null);
   const [pinnedIndex, setPinnedIndex] = useState<number | null>(null);
@@ -362,6 +368,11 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     setExpandedReplies((prev) => ({ ...prev, [id]: !prev[id] }));
     setMeasureRev((v) => v + 1);
   }, []);
+  const handleToggleCollab = useCallback((id: string) => {
+    heightCacheRef.current.delete(id);
+    setExpandedCollabs((prev) => ({ ...prev, [id]: !prev[id] }));
+    setMeasureRev((v) => v + 1);
+  }, []);
   const handleToggleLongBubble = useCallback((id: string) => {
     heightCacheRef.current.delete(id);
     setExpandedLongBubbles((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -371,6 +382,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   useEffect(() => {
     heightCacheRef.current.clear();
     overlayHeightCacheRef.current.clear();
+    setExpandedCollabs({});
     setPinnedIndex(null);
     const sc = scrollRef.current;
     const nextState = {
@@ -418,7 +430,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
             : entry.msg.role === 'assistant' ||
                 entry.msg.role === 'agent_reply' ||
                 entry.msg.role === 'stage' ||
-                entry.msg.role === 'card'
+                entry.msg.role === 'card' ||
+                Boolean(entry.msg.card)
               ? 'bot'
               : 'sys';
       out.push({ entry, key, vrole, origIdx: i });
@@ -575,7 +588,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       if (measured !== undefined && measured > 0) {
         baseH = measured;
       } else if (item.entry.kind === 'collab') {
-        baseH = estimateVirtualItemHeightRaw(true, undefined, 0, 0, false, showStampFlags[i]);
+        baseH = expandedCollabs[item.key]
+          ? 44 + item.entry.items.length * 88 + (showStampFlags[i] ? 34 : 0)
+          : estimateVirtualItemHeightRaw(true, undefined, 0, 0, false, showStampFlags[i]);
       } else {
         const m = item.entry.msg;
         const promotedOverlayH =
@@ -615,7 +630,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       out[i] = totalH;
     }
     return { itemHeights: out, rowBaseHeights: baseOut };
-  }, [renderEntries, showStampFlags, expandedReplies, expandedLongBubbles, rawOverlayPlan, liveMeasureKey, mappedLiveInsertIdx, unreadDividerRenderIdx, measureRev]);
+  }, [renderEntries, showStampFlags, expandedReplies, expandedCollabs, expandedLongBubbles, rawOverlayPlan, liveMeasureKey, mappedLiveInsertIdx, unreadDividerRenderIdx, measureRev]);
 
   const itemHeightsRef = useRef(itemHeights);
   const rowBaseHeightsRef = useRef(rowBaseHeights);
@@ -853,6 +868,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   useSearchHighlight(threadRef, searchQuery, [
     messages,
     expandedReplies,
+    expandedCollabs,
     virtualWindow.startIndex,
     virtualWindow.endIndex,
     searchQuery ? (liveTurn?.text ?? searchLiveTurn?.text ?? '') : '',
@@ -864,6 +880,14 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     const target = messages.find((m) => m.id === id);
     if (flash && target?.role === 'agent_reply') {
       setExpandedReplies((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+    } else if (flash && (target?.role === 'bot_out' || target?.role === 'bot_in')) {
+      const collabEntry = renderEntries.find(
+        ({ entry }) => entry.kind === 'collab' && entry.items.some((item) => item.id === id)
+      );
+      if (collabEntry) {
+        heightCacheRef.current.delete(collabEntry.key);
+        setExpandedCollabs((prev) => (prev[collabEntry.key] ? prev : { ...prev, [collabEntry.key]: true }));
+      }
     }
     const targetRenderIdx = renderEntries.findIndex(({ entry }) =>
       entry.kind === 'msg' ? entry.msg.id === id : entry.items.some((item) => item.id === id)
@@ -1253,6 +1277,16 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     for (const b of bots) map.set(b.id, b);
     return map;
   }, [bots]);
+  const lastCollabIdxByPeer = useMemo(() => {
+    const map = new Map<string, number>();
+    for (let i = 0; i < renderEntries.length; i += 1) {
+      const entry = renderEntries[i].entry;
+      if (entry.kind === 'collab') {
+        map.set(entry.peerId, i);
+      }
+    }
+    return map;
+  }, [renderEntries]);
 
   const visibleRenderEntries = useMemo(
     () => renderEntries.slice(virtualWindow.startIndex, virtualWindow.endIndex),
@@ -1453,11 +1487,18 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               const showStamp = showStampFlags[globalIdx];
 
               if (entry.kind === 'collab') {
-                const peerBot = botById.get(entry.peerId);
+                const peerBot = botsById ? botsById[entry.peerId] : botById.get(entry.peerId);
                 const peerName = peerBot?.name || entry.peerId || 'Bot';
-                const peerColor = entry.peerId ? botColor(entry.peerId, bots) : undefined;
                 const freshClass = entry.items.some((it) => !seenIds.has(it.id)) ? ' fresh' : '';
                 const midsAttr = entry.items.map((it) => it.id).join(' ');
+                const isLastGroupForPeer = lastCollabIdxByPeer.get(entry.peerId) === globalIdx;
+                const collabStatus = resolveCollabGroupStatus(
+                  activeBot.id,
+                  entry,
+                  isLastGroupForPeer,
+                  tasksMap,
+                  botsById ?? botById,
+                );
                 return (
                   <React.Fragment key={item.key}>
                     {unreadDividerBefore}
@@ -1469,17 +1510,25 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       ref={getItemRefCallback(item.key, globalIdx)}
                     >
                       <CollabRow
+                        id={entry.id}
+                        activeBotId={activeBot.id}
+                        activeBotName={activeBot.name || activeBot.id}
                         peerId={entry.peerId}
                         peerName={peerName}
-                        peerColor={peerColor}
-                        peerAvatar={peerBot?.avatar}
+                        bots={bots}
+                        items={entry.items}
                         midsAttr={midsAttr}
-                        itemCount={entry.items.length}
+                        status={collabStatus}
+                        expanded={Boolean(expandedCollabs[entry.id])}
                         createdAt={entry.createdAt}
                         showStamp={showStamp}
                         freshClass={freshClass}
+                        canUseTerminal={canUseTerminal}
                         lang={lang}
-                        onOpenCollab={onOpenCollab}
+                        onToggle={handleToggleCollab}
+                        onPreviewImage={onPreviewImage}
+                        onPreviewTextAttachment={onPreviewTextAttachment}
+                        onOpenStageRef={onOpenStageRef}
                       />
                     </div>
                   </React.Fragment>
@@ -1488,7 +1537,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
 
               const m = entry.msg;
               const isStageRow = m.role === 'stage' && Boolean(m.stage);
-              const isCardRow = m.role === 'card' && Boolean(m.card);
+              const isCardRow = Boolean(m.card && (m.role === 'card' || m.role === 'bot_out' || m.role === 'bot_in'));
               const isSubStageRow =
                 isStageRow &&
                 ((m.stage!.kind === 'task' && Boolean(m.stage!.taskId)) ||
