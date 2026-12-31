@@ -86,7 +86,7 @@ type botLane struct {
 	hasPendingInitial, hasPendingSteers                                                                                              atomic.Bool
 	pendingInitialIDs, pendingSteerIDs                                                                                               []string
 	busy, directUserTurn, compacting, autoCompactQueued                                                                              atomic.Bool
-	queued, queuedUser                                                                                                               atomic.Int64
+	queued, queuedUser, consecutiveErrors                                                                                            atomic.Int64
 	statusEmitMu                                                                                                                     sync.Mutex
 	stopCh, stopped                                                                                                                  chan struct{}
 	stopOnce                                                                                                                         sync.Once

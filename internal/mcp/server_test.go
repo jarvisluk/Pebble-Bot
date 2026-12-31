@@ -1501,15 +1501,19 @@ func TestMCPTaskKeepWaitingCoordinatorOnlyAndForwarding(t *testing.T) {
 	slimReqs := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"discover_tools","arguments":{"query":"keep waiting"}}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"task_keep_waiting","arguments":{"taskId":"tsk_42","extendMinutes":25,"reason":"xcodebuild compiling"}}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"task_keep_waiting","arguments":{"taskId":"tsk_42","extendMinutes":25}}}}`,
 		"",
 	}, "\n")
 	tbMustf(t, slimSrv.ServeStdio(context.Background(), strings.NewReader(slimReqs), &slimOut), "ServeStdio(slim): %v")
 	slimByID, _ := responsesByID(t, slimOut.String())
-	if !strings.Contains(slimByID["1"], `task_keep_waiting`) {
-		t.Fatalf("discover_tools('keep waiting') must find task_keep_waiting: %s", slimByID["1"])
+	if !strings.Contains(slimByID["1"], `task_keep_waiting`) || !strings.Contains(slimByID["1"], `\"required\":[\"taskId\",\"reason\"]`) {
+		t.Fatalf("discover_tools('keep waiting') must find task_keep_waiting with required reason: %s", slimByID["1"])
 	}
 	if strings.Contains(slimByID["2"], `"isError":true`) || !strings.Contains(slimByID["2"], `tsk_42`) {
 		t.Fatalf("call_tool(task_keep_waiting) failed: %s", slimByID["2"])
+	}
+	if !strings.Contains(slimByID["3"], `"isError":true`) || !strings.Contains(slimByID["3"], `reason is required`) {
+		t.Fatalf("call_tool(task_keep_waiting without reason) must fail: %s", slimByID["3"])
 	}
 	mu.Lock()
 	if gotPath != "/api/tasks/tsk_42/keep-waiting" || gotBody["extendMinutes"] != float64(25) || gotBody["reason"] != "xcodebuild compiling" {

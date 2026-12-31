@@ -2201,6 +2201,8 @@ func writeHubErr(w http.ResponseWriter, err error) {
 	}
 	status, code := http.StatusBadRequest, project.ErrorCode(err)
 	switch {
+	case errors.Is(err, hub.ErrKeepWaitingReasonRequired):
+		status, code = http.StatusBadRequest, "keep_waiting_reason_required"
 	case errors.Is(err, hub.ErrProjectNotFound):
 		status, code = http.StatusNotFound, cmp.Or(code, "project_not_found")
 	case errors.Is(err, hub.ErrProjectExists):
