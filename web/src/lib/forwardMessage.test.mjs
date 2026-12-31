@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   buildForwardPreviewSnippet,
   buildMergedPendingForward,
@@ -240,4 +241,106 @@ test('toggleMultiSelectRange supports toggle, Shift+Click range select, and maxC
   const r3 = toggleMultiSelectRange(ids, new Set(['m1', 'm2']), 'm5', 'm2', true, 3);
   assert.equal(r3.next.size, 3);
   assert.equal(r3.hitLimit, true);
+});
+
+test('multi-select handles user messages with clientMsgId, bot replies, full toggle/deselect lifecycle, and rejects local placeholders', () => {
+  const userWithCid = {
+    id: 'msg_user_1',
+    clientMsgId: 'cmsg_user_1',
+    role: 'user',
+    text: 'Can you check the release notes?',
+    createdAt: '2026-12-31T08:00:00Z',
+  };
+  const botReply = {
+    id: 'msg_bot_1',
+    role: 'assistant',
+    text: 'Sure, here is the summary.',
+    createdAt: '2026-12-31T08:00:05Z',
+  };
+  const userMediaOnly = {
+    id: 'msg_user_2',
+    clientMsgId: 'cmsg_user_2',
+    role: 'user',
+    text: '',
+    media: [{ id: 'med_u2', kind: 'image', url: '/api/media/med_u2', name: 'shot.png' }],
+    createdAt: '2026-12-31T08:00:10Z',
+  };
+  const localPlaceholder = {
+    id: 'local_cmsg_pending',
+    clientMsgId: 'cmsg_pending',
+    role: 'user',
+    text: 'Still in flight',
+    sendStatus: 'accepted_durable_pending',
+    createdAt: '2026-12-31T08:00:15Z',
+  };
+  const failedUser = {
+    id: 'local_cmsg_fail',
+    role: 'user',
+    text: 'Failed message',
+    sendStatus: 'failed',
+    createdAt: '2026-12-31T08:00:20Z',
+  };
+
+  assert.equal(isForwardableChatMessage(userWithCid), true);
+  assert.equal(isForwardableChatMessage(botReply), true);
+  assert.equal(isForwardableChatMessage(userMediaOnly), true);
+  assert.equal(isForwardableChatMessage(localPlaceholder), false);
+  assert.equal(isForwardableChatMessage(failedUser), false);
+
+  const ordered = [userWithCid, botReply, userMediaOnly, localPlaceholder, failedUser];
+  const selectableIds = ordered.filter((m) => isForwardableChatMessage(m)).map((m) => m.id);
+  assert.deepEqual(selectableIds, ['msg_user_1', 'msg_bot_1', 'msg_user_2']);
+
+  // Enter multi-select from user's own message, add bot reply, then toggle user message off and back on.
+  let selected = new Set([userWithCid.id]);
+  let anchor = userWithCid.id;
+
+  const afterBot = toggleMultiSelectRange(selectableIds, selected, botReply.id, anchor, false);
+  selected = afterBot.next;
+  anchor = afterBot.anchorId;
+  assert.equal(selected.has(userWithCid.id), true);
+  assert.equal(selected.has(botReply.id), true);
+
+  const afterUserDeselect = toggleMultiSelectRange(selectableIds, selected, userWithCid.id, anchor, false);
+  selected = afterUserDeselect.next;
+  anchor = afterUserDeselect.anchorId;
+  assert.equal(selected.has(userWithCid.id), false);
+  assert.equal(selected.has(botReply.id), true);
+
+  const afterRange = toggleMultiSelectRange(selectableIds, selected, userMediaOnly.id, userWithCid.id, true);
+  selected = afterRange.next;
+  assert.deepEqual([...selected].sort(), ['msg_bot_1', 'msg_user_1', 'msg_user_2']);
+
+  const chronological = ordered.filter((m) => selected.has(m.id) && isForwardableChatMessage(m));
+  assert.deepEqual(chronological.map((m) => m.id), ['msg_user_1', 'msg_bot_1', 'msg_user_2']);
+  assert.equal(
+    formatSelectedMessagesForCopy(chronological, 'Alpha', 'You', '[Attachment]'),
+    'You: Can you check the release notes?\n\nAlpha: Sure, here is the summary.\n\nYou: [shot.png]',
+  );
+});
+
+test('Web multi-select UI wiring matches m.id (not clientMsgId), provides full-row hit target and unified layout/highlight', () => {
+  const rowSrc = readFileSync(new URL('../components/chat/MessageRow.tsx', import.meta.url), 'utf8');
+  const listSrc = readFileSync(new URL('../components/chat/ChatMessageList.tsx', import.meta.url), 'utf8');
+  const chatCss = readFileSync(new URL('../styles/features/chat.css', import.meta.url), 'utf8');
+
+  assert.ok(rowSrc.includes('{wrapSelectable(userRow)}'), 'User message row must be wrapped by wrapSelectable');
+  assert.ok(rowSrc.includes('{wrapSelectable(botRow)}'), 'Assistant message row must be wrapped by wrapSelectable');
+  assert.ok(rowSrc.includes('data-testid={`chat.select.row.${m.id}`}'), 'Full-row shell must expose chat.select.row.<id>');
+  assert.ok(rowSrc.includes('data-selected={isSelected ? \'true\' : \'false\'}'), 'Full-row shell must reflect selected state');
+  assert.ok(rowSrc.includes('role="checkbox"'), 'Checkbox indicator button must expose role=checkbox');
+  assert.ok(
+    listSrc.includes('isSelected={Boolean(multiSelectMode && selectedMessageIds?.has(m.id))}'),
+    'ChatMessageList must match selection against m.id rather than item.key/clientMsgId',
+  );
+  assert.ok(
+    chatCss.includes('.msg-select-shell { display: flex; align-items: flex-start; gap: 10px; width: auto;'),
+    'msg-select-shell must use width: auto with negative margin bleed so user bubbles stay right-aligned',
+  );
+  assert.ok(chatCss.includes('.msg-select-shell.is-selected { background: var(--sel); }'), 'Selected row must highlight with --sel');
+  assert.ok(
+    chatCss.includes('.msg-select-content { flex: 1 1 auto; min-width: 0; pointer-events: none; user-select: none;'),
+    'Inner content must pass pointer events through to the full-row hit target without triggering text selection',
+  );
+  assert.ok(chatCss.includes('.msg-select-shell { min-height: 44px;'), 'Touch devices must enforce >= 44px full-row hit height');
 });
