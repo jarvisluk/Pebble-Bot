@@ -359,6 +359,82 @@ extension MarkdownText {
         }
         return false
     }
+    @inline(__always)
+    private static func mdTrimHWSOffsets(_ buf: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> (Int, Int)? {
+        var s = start
+        var e = end
+        while s < e {
+            let b = buf[s]
+            if b == 0x20 || b == 0x09 { s &+= 1 }
+            else if b >= 0x80 { return nil }
+            else { break }
+        }
+        while e > s {
+            let b = buf[e &- 1]
+            if b == 0x20 || b == 0x09 { e &-= 1 }
+            else if b >= 0x80 { return nil }
+            else { break }
+        }
+        return (s, e)
+    }
+    @inline(__always)
+    private static func mdMatchFenceStartBytes(_ buf: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> (byte: UInt8, len: Int)? {
+        guard start < end else { return nil }
+        let b0 = buf[start]
+        guard b0 == 0x60 || b0 == 0x7E else { return nil }
+        var p = start
+        while p < end && buf[p] == b0 { p &+= 1 }
+        let len = p - start
+        return len >= 3 ? (b0, len) : nil
+    }
+    @inline(__always)
+    private static func mdIsFenceCloseBytes(_ buf: UnsafeBufferPointer<UInt8>, start: Int, end: Int, byte: UInt8, minLen: Int) -> Bool {
+        let len = end - start
+        guard len >= minLen else { return false }
+        var p = start
+        while p < end {
+            if buf[p] != byte { return false }
+            p &+= 1
+        }
+        return true
+    }
+    @inline(__always)
+    private static func mdFindTagCIBytes(_ buf: UnsafeBufferPointer<UInt8>, start: Int, end: Int, tag: [UInt8]) -> Bool {
+        let m = tag.count
+        guard m > 0 && end - start >= m else { return false }
+        let first = tag[0]
+        var i = start
+        let limit = end - m
+        while i <= limit {
+            if mdAsciiLower(buf[i]) == first {
+                var k = 1
+                while k < m && mdAsciiLower(buf[i &+ k]) == tag[k] { k &+= 1 }
+                if k == m { return true }
+            }
+            i &+= 1
+        }
+        return false
+    }
+    @inline(__always)
+    private static func mdMatchDetailsOpenBytes(_ buf: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> Bool {
+        let prefixLen = detailsOpenPrefixBytes.count
+        guard end - start >= prefixLen + 1 else { return false }
+        var p = start
+        for target in detailsOpenPrefixBytes {
+            if mdAsciiLower(buf[p]) != target { return false }
+            p &+= 1
+        }
+        var wsCount = 0
+        while p < end && mdIsASCIIWS(buf[p]) { wsCount &+= 1; p &+= 1 }
+        if wsCount > 0 && p < end && buf[p] != 0x3E /* > */ {
+            for target in openAttrBytes {
+                if p >= end || mdAsciiLower(buf[p]) != target { return false }
+                p &+= 1
+            }
+            while p < end && mdIsASCIIWS(buf[p]) { p &+= 1 }
+        }
+        return p < end && buf[p] == 0x3E /* > */
+    }
     internal static func findSafeStreamingSplitIndex(in normalized: String, from start: String.Index) -> String.Index {
         let utf8 = normalized.utf8
         let startOffset = utf8.distance(from: utf8.startIndex, to: start)
@@ -367,7 +443,7 @@ extension MarkdownText {
             let total = buf.count
             var pos = startOffset
             var safeSplit = startOffset
-            var fenceChar: Character = "\0"
+            var fenceByte: UInt8 = 0
             var fenceLen = 0
             var inMath = false
             var inDetails = false
@@ -405,11 +481,45 @@ extension MarkdownText {
                     pos = nextPos
                     continue
                 }
+                if let (ts, te) = mdTrimHWSOffsets(buf, start: ls, end: nl) {
+                    if ts == te {
+                        if fenceLen == 0 && !inMath && !inDetails { safeSplit = nextPos }
+                    } else if fenceLen > 0 {
+                        if mdIsFenceCloseBytes(buf, start: ts, end: te, byte: fenceByte, minLen: fenceLen) {
+                            fenceLen = 0
+                            fenceByte = 0
+                        }
+                    } else if inMath {
+                        if te - ts >= 2 && buf[te &- 2] == 0x24 && buf[te &- 1] == 0x24 { inMath = false }
+                    } else if inDetails {
+                        if mdFindTagCIBytes(buf, start: ts, end: te, tag: detailsCloseTagBytes) { inDetails = false }
+                    } else {
+                        let tb0 = buf[ts]
+                        if (tb0 == 0x60 || tb0 == 0x7E), let fence = mdMatchFenceStartBytes(buf, start: ts, end: te) {
+                            fenceByte = fence.byte
+                            fenceLen = fence.len
+                        } else if tb0 == 0x24 && te - ts >= 2 && buf[ts &+ 1] == 0x24 {
+                            let isSingleLine = te - ts > 4 && buf[te &- 2] == 0x24 && buf[te &- 1] == 0x24
+                            if !isSingleLine { inMath = true }
+                        } else if tb0 == 0x3C {
+                            if mdMatchDetailsOpenBytes(buf, start: ts, end: te)
+                                && !mdFindTagCIBytes(buf, start: ts, end: te, tag: detailsCloseTagBytes) {
+                                inDetails = true
+                            }
+                        }
+                    }
+                    pos = nextPos
+                    continue
+                }
                 let lineStartIdx = utf8.index(utf8.startIndex, offsetBy: pos)
                 let lineEndIdx = utf8.index(utf8.startIndex, offsetBy: nl)
                 let trimmed = trimHorizontalSpaces(normalized[lineStartIdx..<lineEndIdx])
                 if fenceLen > 0 {
-                    if isFenceClose(trimmed, char: fenceChar, minLen: fenceLen) { fenceLen = 0 }
+                    let fenceChar: Character = fenceByte == 0x60 ? "`" : "~"
+                    if isFenceClose(trimmed, char: fenceChar, minLen: fenceLen) {
+                        fenceLen = 0
+                        fenceByte = 0
+                    }
                 } else if inMath {
                     if trimmed.hasSuffix("$$") { inMath = false }
                 } else if inDetails {
@@ -419,7 +529,8 @@ extension MarkdownText {
                 } else {
                     let first = trimmed.first
                     if first == "`" || first == "~", let fence = matchFenceStart(trimmed) {
-                        fenceChar = fence.char; fenceLen = fence.len
+                        fenceByte = fence.char == "`" ? 0x60 : 0x7E
+                        fenceLen = fence.len
                     } else if trimmed.hasPrefix("$$") {
                         if !(trimmed.count > 4 && trimmed.hasSuffix("$$")) { inMath = true }
                     } else if first == "<" {
@@ -475,6 +586,7 @@ extension MarkdownText {
         if nextSplit > baseIdx {
             let delta = String(normalized[baseIdx..<nextSplit])
             let newStable = parseNormalized(delta, useCache: false)
+            stableBlocks.reserveCapacity(stableBlocks.count + newStable.count)
             stableBlocks.append(contentsOf: newStable)
             appendBlocksIncrementally(to: &stableSegments, blocks: newStable)
             streamParseCache.store(
@@ -503,6 +615,7 @@ extension MarkdownText {
             return (tailBlocks, tailSegments)
         }
         var combinedBlocks = stableBlocks
+        combinedBlocks.reserveCapacity(stableBlocks.count + tailBlocks.count)
         combinedBlocks.append(contentsOf: tailBlocks)
         var combinedSegments = stableSegments
         appendBlocksIncrementally(to: &combinedSegments, blocks: tailBlocks)
@@ -511,6 +624,7 @@ extension MarkdownText {
     }
     private static func parseNormalized(_ normalized: String, useCache: Bool) -> [Block] {
         var out: [Block] = []
+        out.reserveCapacity(max(4, normalized.utf8.count / 128))
         let lines = fastSplitLines(normalized)
         var i = 0
         var noDetailsClose = false
