@@ -2461,4 +2461,156 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         XCTAssertLessThanOrEqual(eightLineH, hubComposerMaxInputHeight + 0.5, "very long ghost must clamp cleanly within maxHeight (\(eightLineH))")
         XCTAssertLessThanOrEqual(abs(eightLineH - fourLineH), 2.0, "8-line ghost must clamp at 4 lines matching 4-line height (\(fourLineH) vs \(eightLineH))")
     }
+
+    func testMultiSelectUserAndAssistantRowFullWidthHitAndClientMsgIdMatching() {
+        let userMsg = ChatMessage(
+            id: "msg_user_srv_1",
+            botId: "alpha",
+            sessionId: "ses_ms",
+            turn: 1,
+            role: "user",
+            from: "web",
+            to: nil,
+            text: "My own message in multi-select",
+            media: nil,
+            stage: nil,
+            createdAt: "2026-12-31T08:00:00Z",
+            clientMsgId: "cmsg_client_uuid_1"
+        )
+        let botMsg = ChatMessage(
+            id: "msg_bot_srv_1",
+            botId: "alpha",
+            sessionId: "ses_ms",
+            turn: 1,
+            role: "assistant",
+            from: "bot",
+            to: nil,
+            text: "Assistant reply in multi-select",
+            media: nil,
+            stage: nil,
+            createdAt: "2026-12-31T08:00:05Z"
+        )
+
+        // Regression guard for C-10: CachedTimelineEntry.id uses clientMsgId for user messages
+        // to preserve SwiftUI list identity, while multi-select stores durable m.id.
+        let userEntry = CachedTimelineEntry.message(userMsg)
+        let botEntry = CachedTimelineEntry.message(botMsg)
+        XCTAssertEqual(userEntry.id, "cmsg_client_uuid_1")
+        XCTAssertEqual(userEntry.multiSelectMessageId, "msg_user_srv_1")
+        XCTAssertTrue(userEntry.isMultiSelected(in: ["msg_user_srv_1"], multiSelectMode: true))
+        XCTAssertFalse(userEntry.isMultiSelected(in: ["cmsg_client_uuid_1"], multiSelectMode: true))
+        XCTAssertFalse(userEntry.isMultiSelected(in: ["msg_user_srv_1"], multiSelectMode: false))
+        XCTAssertTrue(botEntry.isMultiSelected(in: ["msg_bot_srv_1"], multiSelectMode: true))
+
+        final class SelectionTracker {
+            var selectedIds: Set<String> = []
+            var toggledHistory: [String] = []
+        }
+        let tracker = SelectionTracker()
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let router = Router(persistSelectedBot: false)
+
+        struct MultiSelectHarness: View {
+            @State var selectedIds: Set<String> = []
+            let tracker: SelectionTracker
+            let userMsg: ChatMessage
+            let botMsg: ChatMessage
+
+            private func toggle(_ msg: ChatMessage) {
+                if selectedIds.contains(msg.id) {
+                    selectedIds.remove(msg.id)
+                } else {
+                    selectedIds.insert(msg.id)
+                }
+                tracker.selectedIds = selectedIds
+                tracker.toggledHistory.append(msg.id)
+            }
+
+            var body: some View {
+                VStack(alignment: .leading, spacing: 12) {
+                    MessageBubble(
+                        msg: userMsg,
+                        soft: Palette.dark.s1,
+                        botId: "alpha",
+                        botName: "Alpha",
+                        accentColor: Palette.dark.accent,
+                        checkAccentColor: Palette.dark.accent,
+                        checkOnAccentColor: Palette.dark.onAccent,
+                        multiSelectMode: true,
+                        isSelected: selectedIds.contains(userMsg.id),
+                        onToggleSelect: { toggle($0) }
+                    )
+                    MessageBubble(
+                        msg: botMsg,
+                        soft: Palette.dark.s1,
+                        botId: "alpha",
+                        botName: "Alpha",
+                        accentColor: Palette.dark.accent,
+                        checkAccentColor: Palette.dark.accent,
+                        checkOnAccentColor: Palette.dark.onAccent,
+                        multiSelectMode: true,
+                        isSelected: selectedIds.contains(botMsg.id),
+                        onToggleSelect: { toggle($0) }
+                    )
+                    Spacer(minLength: 0)
+                }
+                .padding(16)
+                .frame(width: 560, height: 420, alignment: .topLeading)
+            }
+        }
+
+        let (window, host) = makeHostedWindow(width: 560, height: 420) {
+            MultiSelectHarness(tracker: tracker, userMsg: userMsg, botMsg: botMsg)
+                .environment(hub)
+                .environment(router)
+                .environment(\.palette, Palette.dark)
+                .environment(\.hubCompact, false)
+        }
+        defer { window.orderOut(nil) }
+
+        // All NSTextView subviews inside multi-select rows must disable hit-testing so clicks pass to the full-row overlay.
+        let textViews = findSubviews(ofType: HubSelectableNSTextView.self, in: host)
+        XCTAssertGreaterThanOrEqual(textViews.count, 2, "Expected both user and assistant text views in harness")
+        for tv in textViews {
+            XCTAssertTrue(tv.ignoresHitTesting, "HubSelectableNSTextView must ignore hit-testing in multi-select mode")
+            let tvPt = tv.convert(NSPoint(x: tv.bounds.midX, y: tv.bounds.midY), to: tv.superview)
+            XCTAssertNil(tv.hitTest(tvPt), "HubSelectableNSTextView.hitTest must return nil in multi-select mode")
+        }
+
+        // Full-row click overlays must span nearly the entire content width for both user (top) and bot (bottom) rows.
+        let overlays = findSubviews(ofType: HubMacPlainClickNSView.self, in: host)
+            .sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
+        XCTAssertEqual(overlays.count, 2, "Expected one full-row click overlay per selectable message row")
+        let userOverlay = overlays[0]
+        let botOverlay = overlays[1]
+        XCTAssertGreaterThan(userOverlay.bounds.width, 480, "User multi-select row hit target must span full width")
+        XCTAssertGreaterThan(botOverlay.bounds.width, 480, "Bot multi-select row hit target must span full width")
+        XCTAssertTrue(userOverlay.allowShiftClick, "Multi-select row overlay must allow Shift+Click range selection")
+
+        // 1. Click blank left whitespace of the right-aligned user row -> selects user message.
+        let userRowRect = userOverlay.convert(userOverlay.bounds, to: nil)
+        let userBlankLeftPt = NSPoint(x: userRowRect.minX + 90, y: userRowRect.midY)
+        dispatchLeftClick(in: window, atWindowPoint: userBlankLeftPt)
+        XCTAssertTrue(tracker.selectedIds.contains(userMsg.id), "Clicking blank whitespace on user row must select user message")
+
+        // 2. Click directly over the user bubble's text area (right side) -> deselects user message.
+        let userBubbleRightPt = NSPoint(x: userRowRect.maxX - 60, y: userRowRect.midY)
+        dispatchLeftClick(in: window, atWindowPoint: userBubbleRightPt)
+        XCTAssertFalse(tracker.selectedIds.contains(userMsg.id), "Clicking directly on user bubble text must deselect user message")
+
+        // 3. Shift+Click on user row -> re-selects user message cleanly.
+        dispatchLeftClick(in: window, atWindowPoint: userBlankLeftPt, modifiers: [.shift])
+        XCTAssertTrue(tracker.selectedIds.contains(userMsg.id), "Shift+Click on user row must still trigger selection")
+
+        // 4. Click blank right whitespace of the left-aligned bot row -> selects bot message.
+        let botRowRect = botOverlay.convert(botOverlay.bounds, to: nil)
+        let botBlankRightPt = NSPoint(x: botRowRect.maxX - 80, y: botRowRect.midY)
+        dispatchLeftClick(in: window, atWindowPoint: botBlankRightPt)
+        XCTAssertEqual(tracker.selectedIds, Set([userMsg.id, botMsg.id]), "Both user and bot messages must be selected")
+
+        // 5. Click directly over the bot bubble's text area (left side) -> deselects bot message.
+        let botBubbleLeftPt = NSPoint(x: botRowRect.minX + 90, y: botRowRect.midY)
+        dispatchLeftClick(in: window, atWindowPoint: botBubbleLeftPt)
+        XCTAssertEqual(tracker.selectedIds, Set([userMsg.id]), "Clicking bot bubble text must deselect bot message while preserving user selection")
+    }
 }

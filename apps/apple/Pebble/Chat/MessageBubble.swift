@@ -210,6 +210,8 @@ struct MessageBubble: View {
     var botId: String = ""
     var botName: String = ""
     var accentColor: Color? = nil
+    var checkAccentColor: Color? = nil
+    var checkOnAccentColor: Color? = nil
     var parentColorHex: String? = nil
     var inSidebar: Bool = false
     var hasLaterTurn: Bool = false
@@ -258,6 +260,8 @@ struct MessageBubble: View {
     }
 
     private var resolvedAccentColor: Color { accentColor ?? p.accent }
+    private var resolvedCheckAccentColor: Color { checkAccentColor ?? resolvedAccentColor }
+    private var resolvedCheckOnAccentColor: Color { checkOnAccentColor ?? p.onAccent }
 
     static func buildActionCallbacks(
         msg: ChatMessage,
@@ -378,6 +382,8 @@ struct MessageBubble: View {
                 botId: botId,
                 resolvedBotName: resolvedBotName,
                 resolvedAccentColor: resolvedAccentColor,
+                resolvedCheckAccentColor: resolvedCheckAccentColor,
+                resolvedCheckOnAccentColor: resolvedCheckOnAccentColor,
                 inSidebar: inSidebar,
                 inferredRead: inferredRead,
                 deliveryStatus: deliveryStatus,
@@ -402,6 +408,8 @@ struct MessageBubble: View {
                 botId: botId,
                 resolvedBotName: resolvedBotName,
                 resolvedAccentColor: resolvedAccentColor,
+                resolvedCheckAccentColor: resolvedCheckAccentColor,
+                resolvedCheckOnAccentColor: resolvedCheckOnAccentColor,
                 inSidebar: inSidebar,
                 hasLaterTurn: hasLaterTurn,
                 isBotBusy: isBotBusy,
@@ -512,38 +520,66 @@ private struct MessageBubbleActionConfig {
     }
 }
 
+private struct MultiSelectCheckCircle: View {
+    @Environment(\.palette) private var p
+    let isSelected: Bool
+    let accentColor: Color
+    let onAccentColor: Color
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(isSelected ? accentColor : p.page)
+            Circle()
+                .strokeBorder(isSelected ? accentColor : p.s3, lineWidth: 1.5)
+            if isSelected {
+                Image(systemName: "checkmark")
+                    .font(AppFont.font(.caption, weight: .bold))
+                    .foregroundStyle(onAccentColor)
+            }
+        }
+        .frame(width: 22, height: 22)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct MessageBubbleSelectableModifier: ViewModifier {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     let msg: ChatMessage
     let multiSelectMode: Bool
     let isSelected: Bool
-    let accentColor: Color
+    let checkAccentColor: Color
+    let checkOnAccentColor: Color
     let onToggleSelect: ((ChatMessage) -> Void)?
 
     @ViewBuilder func body(content: Content) -> some View {
         if multiSelectMode && msg.isForwardable {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(AppFont.font(.title))
-                    .foregroundStyle(isSelected ? accentColor : p.s3)
-                    .padding(.top, 8)
-                    .accessibilityHidden(true)
+                MultiSelectCheckCircle(
+                    isSelected: isSelected,
+                    accentColor: checkAccentColor,
+                    onAccentColor: checkOnAccentColor
+                )
+                .padding(.top, 9)
                 content
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .allowsHitTesting(false)
+                    .environment(\.chatMultiSelectActive, true)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .topLeading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(isSelected ? p.sel : Color.clear)
             )
-            .contentShape(Rectangle())
-            .onTapGesture {
+            .hubMultiSelectRowTap {
                 onToggleSelect?(msg)
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(hub.t("msgMultiSelectToggle"))
+            .accessibilityValue(isSelected ? "selected" : "unselected")
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
             .accessibilityIdentifier("chat.select.row.\(msg.id)")
         } else {
@@ -644,6 +680,8 @@ private struct UserMessageBubbleView: View {
     let botId: String
     let resolvedBotName: String
     let resolvedAccentColor: Color
+    let resolvedCheckAccentColor: Color
+    let resolvedCheckOnAccentColor: Color
     let inSidebar: Bool
     let inferredRead: Bool
     let deliveryStatus: UserMessageDeliveryStatus?
@@ -721,7 +759,8 @@ private struct UserMessageBubbleView: View {
             msg: msg,
             multiSelectMode: multiSelectMode,
             isSelected: isSelected,
-            accentColor: resolvedAccentColor,
+            checkAccentColor: resolvedCheckAccentColor,
+            checkOnAccentColor: resolvedCheckOnAccentColor,
             onToggleSelect: onToggleSelect
         ))
     }
@@ -1351,6 +1390,8 @@ private struct AssistantMessageBubbleView: View {
     let botId: String
     let resolvedBotName: String
     let resolvedAccentColor: Color
+    let resolvedCheckAccentColor: Color
+    let resolvedCheckOnAccentColor: Color
     let inSidebar: Bool
     let hasLaterTurn: Bool
     let isBotBusy: Bool
@@ -1447,7 +1488,8 @@ private struct AssistantMessageBubbleView: View {
             msg: msg,
             multiSelectMode: multiSelectMode,
             isSelected: isSelected,
-            accentColor: resolvedAccentColor,
+            checkAccentColor: resolvedCheckAccentColor,
+            checkOnAccentColor: resolvedCheckOnAccentColor,
             onToggleSelect: onToggleSelect
         ))
     }

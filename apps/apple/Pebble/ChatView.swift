@@ -3119,6 +3119,8 @@ private struct ChatTimelineRowsSectionView: View {
             soft: pal.bubbleBg,
             bubbleText: pal.bubbleText,
             accentColor: pal.ink,
+            checkAccentColor: pal.accent,
+            checkOnAccentColor: pal.text,
             botId: botId,
             botName: botName,
             botColor: botColor,
@@ -3137,7 +3139,7 @@ private struct ChatTimelineRowsSectionView: View {
             showCtxStats: showCtxStats,
             canForward: hub.bots.count > 1,
             multiSelectMode: multiSelectMode,
-            isSelected: multiSelectMode && selectedMessageIds.contains(row.entry.id),
+            isSelected: row.entry.isMultiSelected(in: selectedMessageIds, multiSelectMode: multiSelectMode),
             actions: rowActions
         )
         .equatable()
@@ -3493,6 +3495,8 @@ internal struct EquatableTimelineRow: View, Equatable {
     let soft: Color
     let bubbleText: Color
     let accentColor: Color
+    var checkAccentColor: Color? = nil
+    var checkOnAccentColor: Color? = nil
     let botId: String
     let botName: String
     let botColor: String?
@@ -3522,6 +3526,8 @@ internal struct EquatableTimelineRow: View, Equatable {
             && lhs.soft == rhs.soft
             && lhs.bubbleText == rhs.bubbleText
             && lhs.accentColor == rhs.accentColor
+            && lhs.checkAccentColor == rhs.checkAccentColor
+            && lhs.checkOnAccentColor == rhs.checkOnAccentColor
             && lhs.botId == rhs.botId
             && lhs.botName == rhs.botName
             && lhs.botColor == rhs.botColor
@@ -3577,6 +3583,8 @@ internal struct EquatableTimelineRow: View, Equatable {
                         botId: botId,
                         botName: botName,
                         accentColor: accentColor,
+                        checkAccentColor: checkAccentColor,
+                        checkOnAccentColor: checkOnAccentColor,
                         parentColorHex: parentColorHex,
                         inSidebar: inSidebar,
                         hasLaterTurn: hasLaterTurn,

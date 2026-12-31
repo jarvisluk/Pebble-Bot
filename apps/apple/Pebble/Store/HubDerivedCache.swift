@@ -18,6 +18,17 @@ enum CachedTimelineEntry: Identifiable, Equatable {
     var createdAt: String? { switch self { case let .message(m): return m.createdAt; case let .collab(_, _, _, ts): return ts } }
     var endCreatedAt: String? { switch self { case let .message(m): return m.createdAt; case let .collab(_, _, items, ts): return items.last?.createdAt ?? ts } }
     var side: CachedTimelineMessageSide { switch self { case .collab: return .bot; case let .message(m): switch m.role { case "user", "bot_out": return .user; case "assistant", "agent_reply", "bot_in", "stage", "card": return .bot; default: return m.from == "command" ? .bot : .neutral } } }
+    /// Returns the durable message ID used by multi-select (`m.id`), never the stable SwiftUI list identity (`clientMsgId`).
+    var multiSelectMessageId: String? {
+        switch self {
+        case let .message(m): return m.id
+        case .collab: return nil
+        }
+    }
+    func isMultiSelected(in selectedMessageIds: Set<String>, multiSelectMode: Bool) -> Bool {
+        guard multiSelectMode, case let .message(m) = self, m.isForwardable else { return false }
+        return selectedMessageIds.contains(m.id)
+    }
 }
 struct CachedTimelineRow: Identifiable, Equatable {
     let entry: CachedTimelineEntry
