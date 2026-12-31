@@ -102,22 +102,31 @@
 .agent-reply-tools + .agent-reply-foot { margin-top: 6px; padding-top: 0; border-top: 0; }
 .agent-reply-foot .foot-ctx { font-variant-numeric: tabular-nums; color: var(--mute); }
 .desk-chat-pane .bubble, .desk-chat-pane .agent-reply-card, .desk-chat-pane .collab-card, .desk-chat-pane .live-plan-current { max-width: 86%; }
-.collab-card { max-width: min(85%, 600px); min-width: 0; }
+.collab-card { max-width: min(85%, 600px); min-width: 0; border-radius: 10px; transition: background var(--dur-fast), border-radius var(--dur-fast); }
+.collab-row.is-expanded .collab-card { width: 100%; --collab-surface: var(--card); background: var(--collab-surface); border-radius: 16px; overflow: hidden; }
+.desk-chat-pane .collab-row.is-expanded .collab-card { --collab-surface: color-mix(in srgb, var(--s1) 68%, var(--card)); }
 .collab-bar { cursor: pointer; display: flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; min-width: 0; padding: 5px 10px; border: 0; border-radius: 10px; background: var(--s1); color: var(--text-2); font: inherit; font-size: var(--fs-xs); line-height: 1.4; font-variant-numeric: tabular-nums; text-align: left; user-select: none; transition: background var(--dur-fast), color var(--dur-fast); }
-@media (hover: hover) { .collab-bar:hover { background: var(--s2); color: var(--text); } .collab-bar:hover .collab-bar-chev { color: var(--text-2); } }
+.collab-row.is-expanded .collab-bar { width: 100%; justify-content: space-between; gap: 10px; padding: 10px 14px; border-radius: 0; background: transparent; }
+@media (hover: hover) { .collab-bar:hover { background: var(--s2); color: var(--text); } .collab-bar:hover .collab-bar-chev { color: var(--text-2); } .collab-row.is-expanded .collab-bar:hover { background: color-mix(in srgb, var(--s1) 52%, transparent); } }
+.collab-bar-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
+.collab-bar-ico { width: 13px; height: 13px; flex: none; color: var(--mute); }
 .collab-bar-peers { flex: 0 0 auto; max-width: 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--text-2); }
+.collab-row.is-expanded .collab-bar-peers { flex: 0 1 auto; max-width: none; font-weight: 600; color: var(--text); }
 .collab-bar-sep { flex: none; color: var(--mute); }
 .collab-bar-summary { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
 .collab-bar-count { flex: none; color: var(--mute); white-space: nowrap; }
+.collab-bar-tail { display: inline-flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
 .collab-bar-status { flex: none; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-weight: 500; }
 .collab-bar-status.is-running { color: var(--busy-ink); }
 .collab-bar-status.is-completed { color: var(--mute); }
+.collab-row.is-expanded .collab-bar-status.is-completed { color: var(--sage-ink); }
 .collab-bar-status.is-failed { color: var(--danger); }
-.collab-bar-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; animation: collabPulse 1.6s ease-in-out infinite; }
+.collab-bar-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.collab-bar-status.is-running .collab-bar-dot { animation: collabPulse 1.6s ease-in-out infinite; }
 @keyframes collabPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.82); } }
 .collab-bar-chev { width: 12px; height: 12px; flex: none; color: var(--mute); transition: transform var(--dur-fast); }
-.collab-row.is-expanded .collab-bar-chev { transform: rotate(90deg); }
-@media (max-width: 820px), (pointer: coarse) { .collab-bar { min-height: 44px; padding: 8px 12px; } }
+.collab-row.is-expanded .collab-bar-chev { transform: rotate(-90deg); }
+@media (max-width: 820px), (pointer: coarse) { .collab-bar { min-height: 44px; padding: 8px 12px; } .collab-row.is-expanded .collab-bar { min-height: 44px; padding: 10px 14px; } }
 .stage-dot, .desk-dot { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--busy); box-shadow: 0 0 0 2px var(--page); }
 .desk-dot[hidden] { display: none; }
 .side-ft .desk-dot { top: -2px; right: -3px; box-shadow: 0 0 0 2px var(--card); }

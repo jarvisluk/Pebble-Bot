@@ -6,7 +6,7 @@ import { stripCollabWrapper } from '../../lib/chatTimeline';
 import { translate } from '../../lib/i18n';
 import { renderMarkdownHtml } from '../../lib/markdown';
 import { getSyntaxHighlighterVersion, subscribeSyntaxHighlighter } from '../../lib/syntaxHighlightLoader';
-import { botColor, botThemeVars, formatClockTime, formatDurationMs } from '../../lib/theme';
+import { formatClockTime, formatDurationMs } from '../../lib/theme';
 import { BotAvatar } from '../BotAvatar';
 import { MessageAttachments } from './MessageAttachments';
 
@@ -79,7 +79,6 @@ const CollabInlineBodyInner: React.FC<CollabInlineBodyProps> = ({
       const senderId = out ? activeBotId : peerId;
       const senderName = out ? activeBotName : peerName;
       const targetName = out ? peerName : activeBotName;
-      const senderColor = senderId ? botColor(senderId, bots) : undefined;
       const stripped = m.text ? stripCollabWrapper(m.text) : '';
       const displayText = stripped || (m.text ? m.text.trim() : '');
       const collapsible = isLongCollabBody(displayText);
@@ -93,18 +92,16 @@ const CollabInlineBodyInner: React.FC<CollabInlineBodyProps> = ({
       const renderedHtml = displayText ? renderMarkdownHtml(displayText, copyLabel, mdLabels) : '';
       return {
         m,
-        out,
         senderId,
         senderName,
         targetName,
-        senderColor,
         displayText,
         collapsible,
         meta,
         renderedHtml,
       };
     });
-  }, [items, activeBotId, activeBotName, peerId, peerName, bots, canUseTerminal, lang, hlVer]);
+  }, [items, activeBotId, activeBotName, peerId, peerName, canUseTerminal, lang, hlVer]);
 
   const handleCopy = (id: string, text: string) => {
     if (!text) return;
@@ -136,23 +133,22 @@ const CollabInlineBodyInner: React.FC<CollabInlineBodyProps> = ({
 
   return (
     <div className="collab-inline-body">
-      {preparedItems.map(({ m, out, senderId, senderName, targetName, senderColor, displayText, collapsible, meta, renderedHtml }) => {
+      {preparedItems.map(({ m, senderId, senderName, targetName, displayText, collapsible, meta, renderedHtml }) => {
         const expanded = Boolean(expandedIds[m.id]);
         const clamped = collapsible && !expanded;
         return (
           <article
             key={m.id}
-            className={`collab-entry${out ? ' is-out' : ' is-in'}`}
+            className="collab-inline-entry"
             data-mid={m.id}
             data-msg-role={m.role}
-            data-bot-scope={senderColor ? '' : undefined}
-            style={senderColor ? botThemeVars(senderColor) : undefined}
           >
             <header className="collab-entry-hd">
               <div className="collab-entry-who">
                 <BotAvatar id={senderId} bots={bots} />
                 <span className="collab-entry-sender">{senderName}</span>
-                <span className="collab-entry-target">→ {targetName}</span>
+                <span className="collab-entry-arrow" aria-hidden="true">→</span>
+                <span className="collab-entry-target">{targetName}</span>
               </div>
               <div className="collab-entry-meta">
                 {meta ? <span className="collab-entry-time">{meta}</span> : null}
@@ -178,41 +174,36 @@ const CollabInlineBodyInner: React.FC<CollabInlineBodyProps> = ({
                 ) : null}
               </div>
             </header>
-            <div className="collab-entry-row">
-              <span className="collab-entry-rail" aria-hidden="true" />
-              <div className="collab-entry-card">
-                {displayText ? (
-                  <div
-                    className={`collab-entry-body md${clamped ? ' is-clamped' : ''}`}
-                    onClick={collapsible ? (e) => handleToggleBody(m.id, e) : undefined}
-                    dangerouslySetInnerHTML={{ __html: renderedHtml }}
-                  />
-                ) : null}
-                <MessageAttachments
-                  media={m.media}
-                  lang={lang}
-                  onPreviewImage={onPreviewImage}
-                  onPreviewTextAttachment={onPreviewTextAttachment}
-                  onOpenFileInStage={
-                    onOpenStageRef
-                      ? (f) => onOpenStageRef({ id: `media:${f.id}`, kind: 'file', title: f.name || f.id, path: f.name || f.id, url: f.url })
-                      : undefined
-                  }
-                />
-                {collapsible ? (
-                  <button
-                    type="button"
-                    className="collab-toggle-btn"
-                    onClick={() => setExpandedIds((prev) => ({ ...prev, [m.id]: !prev[m.id] }))}
-                  >
-                    <span>{t(expanded ? 'collabShowLess' : 'collabShowMore')}</span>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      {expanded ? <path d="M18 15l-6-6-6 6" /> : <path d="M6 9l6 6 6-6" />}
-                    </svg>
-                  </button>
-                ) : null}
-              </div>
-            </div>
+            {displayText ? (
+              <div
+                className={`collab-entry-body md${clamped ? ' is-clamped' : ''}`}
+                onClick={collapsible ? (e) => handleToggleBody(m.id, e) : undefined}
+                dangerouslySetInnerHTML={{ __html: renderedHtml }}
+              />
+            ) : null}
+            <MessageAttachments
+              media={m.media}
+              lang={lang}
+              onPreviewImage={onPreviewImage}
+              onPreviewTextAttachment={onPreviewTextAttachment}
+              onOpenFileInStage={
+                onOpenStageRef
+                  ? (f) => onOpenStageRef({ id: `media:${f.id}`, kind: 'file', title: f.name || f.id, path: f.name || f.id, url: f.url })
+                  : undefined
+              }
+            />
+            {collapsible ? (
+              <button
+                type="button"
+                className="collab-toggle-btn"
+                onClick={() => setExpandedIds((prev) => ({ ...prev, [m.id]: !prev[m.id] }))}
+              >
+                <span>{t(expanded ? 'collabShowLess' : 'collabShowMore')}</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  {expanded ? <path d="M18 15l-6-6-6 6" /> : <path d="M6 9l6 6 6-6" />}
+                </svg>
+              </button>
+            ) : null}
           </article>
         );
       })}

@@ -4,6 +4,7 @@
 .collab-entry-who { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .collab-entry-who .av { width: 16px; height: 16px; flex: none; }
 .collab-entry-sender { font-size: var(--fs-sm); font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.collab-entry-arrow { flex: none; font-size: var(--fs-xs); color: var(--mute); }
 .collab-entry-target { font-size: var(--fs-xs); color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .collab-entry-meta { display: flex; align-items: center; gap: 6px; flex: none; }
 .collab-entry-time { font-size: var(--fs-xs); color: var(--mute); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -15,7 +16,12 @@
 .collab-entry-body { position: relative; isolation: isolate; z-index: 0; min-width: 0; font-size: var(--fs-base); line-height: 1.55; overflow-wrap: anywhere; }
 .collab-entry-body.is-clamped { max-height: 148px; overflow: hidden; cursor: pointer; }
 .collab-entry-body.is-clamped::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 44px; pointer-events: none; background: linear-gradient(to bottom, transparent, var(--collab-fade)); }
-.collab-inline-body { margin-top: 6px; margin-left: 6px; padding: 4px 0 4px 12px; border-left: 2px solid var(--s2); display: flex; flex-direction: column; gap: 10px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.collab-inline-body .collab-entry { gap: 4px; }
-.collab-inline-body .collab-entry.is-out .collab-entry-card { background: color-mix(in srgb, var(--s1) 72%, var(--page)); --collab-fade: color-mix(in srgb, var(--s1) 72%, var(--page)); }
-.collab-inline-body .collab-entry.is-in .collab-entry-card { --collab-fade: var(--page); }
+.collab-inline-body { border-top: 1px solid color-mix(in srgb, var(--s2) 55%, transparent); display: flex; flex-direction: column; min-width: 0; max-width: 100%; overflow-wrap: anywhere; --collab-fade: var(--collab-surface, var(--card)); }
+.collab-inline-entry { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; min-width: 0; }
+.collab-inline-entry + .collab-inline-entry { border-top: 1px solid color-mix(in srgb, var(--s2) 55%, transparent); }
+.collab-inline-entry .collab-entry-who { flex: 1 1 auto; gap: 5px; }
+.collab-inline-entry .collab-entry-target { font-size: var(--fs-sm); font-weight: 500; color: var(--text-2); }
+.collab-inline-entry .collab-copy-btn:hover { background: var(--s2); }
+.collab-inline-entry .collab-toggle-btn { color: var(--mute); font-weight: 500; }
+.collab-inline-entry .collab-toggle-btn:hover { color: var(--text); }
+.desk-chat-pane .collab-inline-entry .code { background: var(--card); }

@@ -70,12 +70,15 @@ const CollabRowInner: React.FC<CollabRowProps> = ({
     [items, lang],
   );
   const countLabel = items.length >= 2 ? t('collabCountParens', { count: items.length }) : '';
+  const expandedCountLabel = t('collabCount', { count: items.length });
   const statusLabel = t(
     status === 'running' ? 'collabStatusRunning' : status === 'failed' ? 'collabStatusFailed' : 'collabStatusCompleted',
   );
   const toggleHint = t(expanded ? 'collabCollapseHint' : 'collabExpandHint');
   const peersLabel = `${participants.firstSenderName} ↔ ${participants.firstTargetName}`;
-  const ariaLabel = `${peersLabel} · ${summary}${countLabel ? ` ${countLabel}` : ''} · ${statusLabel} · ${toggleHint}`;
+  const ariaLabel = expanded
+    ? `${peersLabel} · ${expandedCountLabel} · ${statusLabel} · ${toggleHint}`
+    : `${peersLabel} · ${summary}${countLabel ? ` ${countLabel}` : ''} · ${statusLabel} · ${toggleHint}`;
   return (
     <>
       {stampLabel ? <div className="stamp">{stampLabel}</div> : null}
@@ -93,18 +96,45 @@ const CollabRowInner: React.FC<CollabRowProps> = ({
             title={toggleHint}
             onClick={() => onToggle(id)}
           >
-            <span className="collab-bar-peers">{peersLabel}</span>
-            <span className="collab-bar-sep" aria-hidden="true">·</span>
-            <span className="collab-bar-summary">{summary}</span>
-            {countLabel ? <span className="collab-bar-count">{countLabel}</span> : null}
-            <span className="collab-bar-sep" aria-hidden="true">·</span>
-            <span className={`collab-bar-status is-${status}`}>
-              {status === 'running' ? <span className="collab-bar-dot" aria-hidden="true" /> : null}
-              <span>{statusLabel}</span>
-            </span>
-            <svg className="collab-bar-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="m9 18 6-6-6-6" />
-            </svg>
+            {expanded ? (
+              <>
+                <span className="collab-bar-main">
+                  <svg className="collab-bar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m16 3 4 4-4 4" />
+                    <path d="M20 7H4" />
+                    <path d="m8 21-4-4 4-4" />
+                    <path d="M4 17h16" />
+                  </svg>
+                  <span className="collab-bar-peers">{peersLabel}</span>
+                  <span className="collab-bar-sep" aria-hidden="true">·</span>
+                  <span className="collab-bar-count">{expandedCountLabel}</span>
+                </span>
+                <span className="collab-bar-tail">
+                  <span className={`collab-bar-status is-${status}`}>
+                    <span className="collab-bar-dot" aria-hidden="true" />
+                    <span>{statusLabel}</span>
+                  </span>
+                  <svg className="collab-bar-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m9 18 6-6-6-6" />
+                  </svg>
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="collab-bar-peers">{peersLabel}</span>
+                <span className="collab-bar-sep" aria-hidden="true">·</span>
+                <span className="collab-bar-summary">{summary}</span>
+                {countLabel ? <span className="collab-bar-count">{countLabel}</span> : null}
+                <span className="collab-bar-sep" aria-hidden="true">·</span>
+                <span className={`collab-bar-status is-${status}`}>
+                  {status === 'running' ? <span className="collab-bar-dot" aria-hidden="true" /> : null}
+                  <span>{statusLabel}</span>
+                </span>
+                <svg className="collab-bar-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m9 18 6-6-6-6" />
+                </svg>
+              </>
+            )}
           </button>
           {expanded ? (
             <Suspense fallback={null}>
