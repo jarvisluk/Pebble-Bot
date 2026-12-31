@@ -386,7 +386,7 @@ func (s *Store) ClaimWakeupForDelivery(id string, leaseDuration time.Duration, t
 	`, WakeupStatusDelivering, leaseUntilStr, triggerReason, triggerReason, nowStr, id, WakeupStatusPending, nowStr).Scan(
 		&w.ID, &w.TargetKind, &w.TargetID, &waitJSON, &w.WaitMode,
 		&w.FireAt, &w.TimeoutAt, &w.Prompt, &passSummary, &w.Status, &w.TriggerReason,
-		&w.Hop, &w.CreatedByBotID, &w.CreatedByTaskID, &w.NextRetryAt, &w.CreatedAt, &w.UpdatedAt,
+		&w.Hop, &w.CreatedByBotID, &w.CreatedByTaskID, &w.NextRetryAt, &w.CreatedAt, &w.UpdatedAt, &w.OriginHost,
 		&attemptCount,
 	)
 	if err != nil {

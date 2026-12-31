@@ -328,10 +328,43 @@ type inFlightRecoveryAction struct {
 	attachMode bool
 }
 type startupRecoveryPlan struct {
-	actions      []inFlightRecoveryAction
-	queuedTasks  []state.BotTask
-	settledTasks []state.BotTask
-	settledBots  []state.InFlightRun
+	actions             []inFlightRecoveryAction
+	queuedTasks         []state.BotTask
+	settledTasks        []state.BotTask
+	settledBots         []state.InFlightRun
+	pausedOnRejoinTasks []state.BotTask
+}
+
+func (h *Hub) pauseTaskOnClusterRestart(task state.BotTask, tools []string, partialText string) (state.BotTask, bool) {
+	if h == nil || h.store == nil || state.IsTaskTerminalStatus(task.Status) || task.Status == state.TaskStatusPausedOffline {
+		return task, false
+	}
+	summary := buildTaskRecoverySummary(task, tools, partialText)
+	if summary == "" {
+		summary = state.CleanAutoTitle(task.Prompt, 160)
+	}
+	note := "Node restarted in cluster; paused for cluster sync reconciliation and main bot decision (not auto-restarted)"
+	if summary != "" {
+		summary = note + " · " + summary
+	} else {
+		summary = note
+	}
+	task.Status = state.TaskStatusPausedOffline
+	task.Error = note
+	task.StalledAt = ""
+	task.CurrentAction = "host_offline"
+	task.RecoveryState = state.TaskRecoveryDeviceOffline
+	task.RecoverySummary = summary
+	task.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
+	if err := h.store.UpdateBotTask(task); err != nil {
+		return task, false
+	}
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
+		"status":        state.TaskStatusPausedOffline,
+		"recoveryState": state.TaskRecoveryDeviceOffline,
+		"reason":        "cluster_restart_reconcile",
+	})
+	return task, true
 }
 
 func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
@@ -343,8 +376,10 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 		botConfigured[b.ID] = true
 	}
 	protectedTaskIDs, attachProtectedTaskIDs, now := make(map[string]bool), make(map[string]bool), h.now().UTC()
+	clusterMode := h.hasConfiguredClusterPeers()
 	var actions []inFlightRecoveryAction
 	var settledBots []state.InFlightRun
+	var pausedOnRejoinTasks []state.BotTask
 	rows, err := h.store.ListRunningInFlightRuns()
 	if err == nil && len(rows) > 0 {
 		runnerRuns := make(map[string]runnerd.RunSummary)
@@ -392,8 +427,20 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 				continue
 			}
 			if row.OwnerKind == state.InFlightOwnerTask {
-				if tk, ok, _ := h.store.GetBotTask(row.OwnerID); !ok || tk.Status == state.TaskStatusCancelled || tk.Status == state.TaskStatusCompleted || tk.Status == state.TaskStatusFailed {
+				tk, ok, _ := h.store.GetBotTask(row.OwnerID)
+				if !ok || tk.Status == state.TaskStatusCancelled || tk.Status == state.TaskStatusCompleted || tk.Status == state.TaskStatusFailed {
 					_ = h.store.DeleteInFlightRun(row.RunID)
+					continue
+				}
+				if clusterMode {
+					// Product Rule: when a cluster node restarts/rejoins, never blindly
+					// batch-restart pre-crash tasks before reconciling with the surviving
+					// cluster. Mark them paused_offline and hand off to the main Bot.
+					_ = h.store.DeleteInFlightRun(row.RunID)
+					protectedTaskIDs[row.OwnerID] = true
+					if paused, ok := h.pauseTaskOnClusterRestart(tk, row.Tools, row.PartialText); ok {
+						pausedOnRejoinTasks = append(pausedOnRejoinTasks, paused)
+					}
 					continue
 				}
 				protectedTaskIDs[row.OwnerID] = true
@@ -418,13 +465,19 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 					continue
 				}
 				protectedTaskIDs[tk.ID] = true
+				if clusterMode {
+					if paused, ok := h.pauseTaskOnClusterRestart(tk, nil, ""); ok {
+						pausedOnRejoinTasks = append(pausedOnRejoinTasks, paused)
+					}
+					continue
+				}
 				queuedTasks = append(queuedTasks, tk)
 			}
 		}
 	}
 	settledTasks, _ := h.store.SettleInterruptedTasksReturningExcept(protectedTaskIDs, "interrupted by hub restart")
 	_, _ = h.store.RecoverInFlightDeliveriesExcept(attachProtectedTaskIDs)
-	return startupRecoveryPlan{actions: actions, queuedTasks: queuedTasks, settledTasks: settledTasks, settledBots: settledBots}
+	return startupRecoveryPlan{actions: actions, queuedTasks: queuedTasks, settledTasks: settledTasks, settledBots: settledBots, pausedOnRejoinTasks: pausedOnRejoinTasks}
 }
 func (h *Hub) dispatchInFlightRecoveryActions(plan startupRecoveryPlan) {
 	for _, act := range plan.actions {
@@ -437,6 +490,9 @@ func (h *Hub) dispatchInFlightRecoveryActions(plan startupRecoveryPlan) {
 	}
 	for _, tk := range plan.queuedTasks {
 		h.resumeQueuedTaskOnStartup(tk)
+	}
+	if len(plan.pausedOnRejoinTasks) > 0 && !h.isClosed() {
+		h.notifyMainBotsOfRestartPausedTasks(plan.pausedOnRejoinTasks)
 	}
 	if !h.isClosed() {
 		for _, row := range plan.settledBots {

@@ -11,6 +11,7 @@ private let collabActiveTaskStatuses: Set<String> = [
     "running",
     "waiting",
     "paused_quota",
+    "paused_offline",
     "waiting_approval",
     "waiting_question",
     "waiting_secret",

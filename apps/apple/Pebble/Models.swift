@@ -465,7 +465,7 @@ enum ActionCardTerminalLogic {
             return ActionCardTerminalState(key: "cardTaskStallStatusResumed", tone: .positive)
         case "completed", "complete":
             return ActionCardTerminalState(key: "cardTaskStallStatusCompleted", tone: .positive)
-        case "failed", "fail", "error", "paused_quota":
+        case "failed", "fail", "error", "paused_quota", "paused_offline":
             return ActionCardTerminalState(key: "cardTaskStallStatusFailed", tone: .danger)
         case "auto_aborted", "auto-aborted", "auto_stopped", "auto-stopped":
             return ActionCardTerminalState(key: "cardTaskStallStatusAutoAborted", tone: .danger)
@@ -2402,7 +2402,7 @@ struct BotTask: Codable, Identifiable, Hashable {
     var isCrossBotCollab: Bool { !(replyToBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var isStalled: Bool { status == "running" && !(stalledAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var isPendingSummary: Bool { status == "completed" && pendingSummary == true }
-    var isTerminal: Bool { status == "completed" || status == "failed" || status == "cancelled" }; var isWaiting: Bool { status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "waiting_confirm" || status == "paused_quota" }; var isStandingBy: Bool { status == "waiting" }; var isActive: Bool { !isTerminal }
+    var isTerminal: Bool { status == "completed" || status == "failed" || status == "cancelled" }; var isWaiting: Bool { status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "waiting_confirm" || status == "paused_quota" || status == "paused_offline" }; var isStandingBy: Bool { status == "waiting" }; var isActive: Bool { !isTerminal }
     var canAcceptMessages: Bool { let k = kind.trimmingCharacters(in: .whitespacesAndNewlines); if k == "desktop" { return isActive }; if k.isEmpty || k == "worker" { return status != "cancelled" }; return false }
     var effectiveWorktreeBranch: String? { if let wb = worktreeBranch?.trimmingCharacters(in: .whitespacesAndNewlines), !wb.isEmpty { return wb }; if let b = branch?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty { return b }; return nil }
 }

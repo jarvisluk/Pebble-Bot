@@ -92,8 +92,13 @@ test('effectiveTaskStatusKey, tone, stalled dock priority, pending summary, and 
   assert.equal(formatTaskProgressAgo('2026-12-28T10:08:00Z', Date.parse('2026-12-28T10:10:00Z'), tZh), '2m前有进展');
   assert.equal(formatTaskProgressAgo('2026-12-28T10:08:00Z', Date.parse('2026-12-28T10:10:00Z'), tEn), 'Progress 2m ago');
   assert.equal(formatTaskCurrentAction('waiting_deps', tEn), 'Waiting on prerequisites');
+  assert.equal(formatTaskCurrentAction('waiting_dep_offline', tEn), 'Paused · upstream host offline');
+  assert.equal(formatTaskCurrentAction('host_offline', tZh), '原节点离线中断');
   assert.equal(formatTaskCurrentAction('resuming', tZh), '正在恢复执行…');
   assert.equal(formatTaskCurrentAction('working', tEn), '');
+  assert.equal(isSubBotBlocked('paused_offline'), true);
+  assert.equal(effectiveTaskStatusKey({ ...base, id: 'off1', status: 'paused_offline' }), 'taskStatus_paused_offline');
+  assert.equal(effectiveTaskStatusTone({ ...base, id: 'off1', status: 'paused_offline' }), 'warn');
 });
 test('normalizeTakeoverTarget rewrites local targets with originHostId and isExtremeTakeoverReason only clamps >4-line essays', () => {
   assert.equal(normalizeTakeoverTarget('local', 'node-a'), 'host:node-a');

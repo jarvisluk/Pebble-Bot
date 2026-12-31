@@ -317,6 +317,11 @@ const SubBotCardInner: React.FC<SubBotCardProps> = ({
     if (metaParts.length === 0) metaParts.push(t('processing'));
   } else if (status === 'waiting_confirm') {
     metaParts.push(task?.recoverySummary || t('taskRecoveryConfirmBanner'));
+  } else if (status === 'paused_offline') {
+    metaParts.push(task?.recoverySummary || t('taskRecoveryOfflineBanner'));
+  } else if (status === 'waiting' && curAction) {
+    metaParts.push(curAction);
+    if (task?.harness) metaParts.push(task.harness);
   } else if (status === 'failed' && task?.error) {
     metaParts.push(task.recoveryState === 'device_offline' && task.recoverySummary ? task.recoverySummary : task.error.trim());
   } else {

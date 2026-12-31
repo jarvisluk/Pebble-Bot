@@ -2431,7 +2431,7 @@ func (h *Hub) resumeInterruptedTaskWithOptions(ctx context.Context, taskID strin
 		h.tasksMu.Unlock()
 		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
-	if task.Status != state.TaskStatusWaitingConfirm {
+	if task.Status != state.TaskStatusWaitingConfirm && task.Status != state.TaskStatusPausedOffline {
 		h.tasksMu.Unlock()
 		return nil, fmt.Errorf("task %q is not awaiting recovery confirmation (status=%s)", taskID, task.Status)
 	}
@@ -2872,32 +2872,29 @@ func (h *Hub) settleTaskDeviceOfflineAfterRestart(task state.BotTask, tools []st
 			cardID = saved.Card.ID
 		}
 	}
-	task.Status = state.TaskStatusFailed
+	task.Status = state.TaskStatusPausedOffline
 	task.Error = errMsg
-	if task.FinishedAt == "" {
-		task.FinishedAt = h.now().UTC().Format(time.RFC3339Nano)
-	}
 	task.StalledAt = ""
+	task.CurrentAction = "host_offline"
 	task.StallAlertCardID = cardID
 	task.RecoveryState = state.TaskRecoveryDeviceOffline
 	task.RecoverySummary = summary
+	task.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
 	if err := h.store.UpdateBotTask(task); err != nil {
 		log.Printf("[tasks] settleTaskDeviceOfflineAfterRestart update failed task=%s: %v", task.ID, err)
 		return
 	}
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{
-		"error":         errMsg,
-		"recoveryState": state.TaskRecoveryDeviceOffline,
-	})
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
-		"status":        state.TaskStatusFailed,
+		"status":        state.TaskStatusPausedOffline,
 		"recoveryState": state.TaskRecoveryDeviceOffline,
 		"error":         errMsg,
 	})
 	h.hydrateTaskLiveState(&task)
-	h.broadcast(Event{Type: "task_completed", BotID: task.BotID, Payload: task})
+	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
 	if task.RippleID != "" {
 		h.broadcastRippleUpdated(task.RippleID)
 	}
 	h.notifyTaskWaiters(task.ID)
+	deps := h.pauseDownstreamTasksForOfflineUpstream(task, h.resolveDeviceDisplayName(task.DeviceID))
+	h.wakeMainBotsForOfflineHost(firstNonEmptyTrimmed(task.DeviceID, "remote"), h.resolveDeviceDisplayName(task.DeviceID), []state.BotTask{task}, deps)
 }

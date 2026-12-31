@@ -66,7 +66,7 @@ struct StageTaskView: View {
         guard let t = task else { return false }; let hasPath = !(t.worktreePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let hasCp = !(t.checkpointRef ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; return hasPath || hasCp
     }
     private var canLand: Bool {
-        guard let t = task else { return false }; let ready = t.status == "waiting" || t.status == "completed" || t.status == "paused_quota"; let hasWt = t.isolation == "worktree" && !(t.worktreePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; return ready && hasWt
+        guard let t = task else { return false }; let ready = t.status == "waiting" || t.status == "completed" || t.status == "paused_quota" || t.status == "paused_offline"; let hasWt = t.isolation == "worktree" && !(t.worktreePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; return ready && hasWt
     }
     private var canRollback: Bool {
         guard let t = task, !t.isActive else { return false }; let hasCp = !(diff?.checkpointRef ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(t.checkpointRef ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let hasWt = t.isolation == "worktree" && !(t.worktreePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; return hasCp || hasWt
@@ -772,17 +772,25 @@ private struct StageTaskStatusBannersView: View {
                 }
             }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.busy.opacity(p.dark ? 0.14 : 0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.busy.opacity(0.45), lineWidth: 0.75))
         }
-        if t.recoveryState == "device_offline", t.status == "failed" {
+        if t.status == "paused_offline" || (t.recoveryState == "device_offline" && t.status == "failed") {
             VStack(alignment: .leading, spacing: 8) {
                 Text(hub.t("cardTaskRecoveryOfflineTitle")).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.busyInk)
                 Text(hub.t("taskRecoveryOfflineBanner")).font(AppFont.font(.secondary)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
                 if let sum = t.recoverySummary, !sum.isEmpty {
                     Text("\(hub.t("taskRecoverySummaryLabel")): \(sum)").font(AppFont.font(.caption)).foregroundStyle(p.text2).padding(.horizontal, 10).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading).background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                Button(hub.t("taskActionRedispatch")) {
-                    guard !recoveryBusy else { return }; recoveryBusy = true; err = ""
-                    Task { defer { recoveryBusy = false }; do { let spawned = try await hub.redispatchTask(t.id); router.openTask(botId: botId, task: spawned) } catch { err = errText(error, hub.t("opFailed")) } }
-                }.buttonStyle(.borderedProminent).tint(subPal.accent).hubProminentForeground(disabled: recoveryBusy, activeForeground: subPal.text).controlSize(platformControlSize).disabled(recoveryBusy)
+                HStack(spacing: 8) {
+                    if t.status == "paused_offline" {
+                        Button(hub.t("taskActionResume")) {
+                            guard !recoveryBusy else { return }; recoveryBusy = true; err = ""
+                            Task { defer { recoveryBusy = false }; do { fallbackTask = try await hub.resumeInterruptedTask(t.id) } catch { err = errText(error, hub.t("opFailed")) } }
+                        }.buttonStyle(.bordered).controlSize(platformControlSize).disabled(recoveryBusy)
+                    }
+                    Button(hub.t("taskActionRedispatch")) {
+                        guard !recoveryBusy else { return }; recoveryBusy = true; err = ""
+                        Task { defer { recoveryBusy = false }; do { let spawned = try await hub.redispatchTask(t.id); router.openTask(botId: botId, task: spawned) } catch { err = errText(error, hub.t("opFailed")) } }
+                    }.buttonStyle(.borderedProminent).tint(subPal.accent).hubProminentForeground(disabled: recoveryBusy, activeForeground: subPal.text).controlSize(platformControlSize).disabled(recoveryBusy)
+                }
             }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.busy.opacity(p.dark ? 0.14 : 0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.busy.opacity(0.45), lineWidth: 0.75))
         }
         if t.status == "paused_quota" {
@@ -794,7 +802,7 @@ private struct StageTaskStatusBannersView: View {
                     .hubProminentForeground(activeForeground: subPal.text)
                     .controlSize(platformControlSize)
             }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.pink, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        } else if t.recoveryState != "device_offline", let e = t.error, !e.isEmpty,
+        } else if t.status != "paused_offline", t.recoveryState != "device_offline", let e = t.error, !e.isEmpty,
                   !items.contains(where: { if case let .error(_, txt, _) = $0 { return txt == e } else { return false } }) {
             StatusText(text: e)
         }

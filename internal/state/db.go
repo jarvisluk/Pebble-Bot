@@ -353,7 +353,9 @@ CREATE TABLE IF NOT EXISTS bot_tasks (
   recovery_state     TEXT NOT NULL DEFAULT '',
   recovery_summary   TEXT NOT NULL DEFAULT '',
   permission_clamp_json TEXT NOT NULL DEFAULT '',
-  timeout_sec        INTEGER NOT NULL DEFAULT 0
+  timeout_sec        INTEGER NOT NULL DEFAULT 0,
+  origin_host        TEXT NOT NULL DEFAULT '',
+  updated_at         TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS bot_task_events (
   seq          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -385,7 +387,8 @@ CREATE TABLE IF NOT EXISTS ripples (
   stall_timeout_sec    INTEGER NOT NULL DEFAULT 60,
   created_at           TEXT NOT NULL,
   updated_at           TEXT NOT NULL,
-  finished_at          TEXT NOT NULL DEFAULT ''
+  finished_at          TEXT NOT NULL DEFAULT '',
+  origin_host          TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS ripple_posts (
   seq              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -399,7 +402,9 @@ CREATE TABLE IF NOT EXISTS ripple_posts (
   body             TEXT NOT NULL DEFAULT '',
   attachments_json TEXT NOT NULL DEFAULT '{}',
   hop              INTEGER NOT NULL DEFAULT 0,
-  created_at       TEXT NOT NULL
+  created_at       TEXT NOT NULL,
+  origin_host      TEXT NOT NULL DEFAULT '',
+  post_uid         TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS bot_stage_latest (
   bot_id     TEXT PRIMARY KEY,
@@ -640,7 +645,8 @@ CREATE TABLE IF NOT EXISTS deferred_wakeups (
   last_error         TEXT NOT NULL DEFAULT '',
   next_retry_at      TEXT NOT NULL DEFAULT '',
   created_at         TEXT NOT NULL,
-  updated_at         TEXT NOT NULL
+  updated_at         TEXT NOT NULL,
+  origin_host        TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS pending_task_wakes (
   bot_id      TEXT NOT NULL,
@@ -817,6 +823,7 @@ CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree_refs ON bot_tasks(created_at D
 CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_worktree_refs ON bot_tasks(bot_id, created_at DESC) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != '';
 CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree_refs_asc ON bot_tasks(created_at ASC) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != '';
 CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_worktree_refs_asc ON bot_tasks(bot_id, created_at ASC) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != '';
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_origin_status ON bot_tasks(origin_host, status);
 
 -- bot_task_events
 CREATE INDEX IF NOT EXISTS idx_bot_task_events_task_seq ON bot_task_events(task_id, seq);
@@ -836,6 +843,7 @@ CREATE INDEX IF NOT EXISTS idx_ripples_status_created_asc ON ripples(status, cre
 CREATE INDEX IF NOT EXISTS idx_ripples_bot_status_created_asc ON ripples(bot_id, status, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_ripples_worktree ON ripples(created_at DESC) WHERE target_branch != '' OR target_worktree_path != '';
 CREATE INDEX IF NOT EXISTS idx_ripple_posts_ripple_seq ON ripple_posts(ripple_id, seq);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ripple_posts_uid ON ripple_posts(post_uid) WHERE post_uid != '';
 
 -- sync_conflicts
 CREATE INDEX IF NOT EXISTS idx_sync_conflicts_status ON sync_conflicts(status, created_at DESC);
@@ -1954,15 +1962,16 @@ var schemaMigrations = []struct {
 }{
 	{table: "messages", cols: []schemaColSpec{{"media_json", "TEXT NOT NULL DEFAULT '[]'"}, {"stage_json", "TEXT NOT NULL DEFAULT ''"}, {"card_json", "TEXT NOT NULL DEFAULT ''"}, {"next_steps_json", "TEXT NOT NULL DEFAULT ''"}, {"generation_duration_ms", "INTEGER NOT NULL DEFAULT 0"}, {"client_msg_id", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"steered", "INTEGER NOT NULL DEFAULT 0"}, {"bot_read_at", "TEXT NOT NULL DEFAULT ''"}, {"cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"first_step_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_hit_rate", "REAL NOT NULL DEFAULT -1"}, {"rotation_json", "TEXT NOT NULL DEFAULT ''"}, {"reply_to_json", "TEXT NOT NULL DEFAULT ''"}, {"forwarded_from_json", "TEXT NOT NULL DEFAULT ''"}, {"model_fallback_json", "TEXT NOT NULL DEFAULT ''"}, {"task_id", "TEXT NOT NULL DEFAULT ''"}}},
 	{table: "routine_runs", cols: []schemaColSpec{{"slot_key", "TEXT NOT NULL DEFAULT ''"}, {"harness", "TEXT NOT NULL DEFAULT ''"}, {"model_fallback_json", "TEXT NOT NULL DEFAULT ''"}}},
-	{table: "bot_tasks", cols: []schemaColSpec{{"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"isolation", "TEXT NOT NULL DEFAULT ''"}, {"worktree_branch", "TEXT NOT NULL DEFAULT ''"}, {"worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"checkpoint_ref", "TEXT NOT NULL DEFAULT ''"}, {"base_ref", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"land_to_main", "INTEGER NOT NULL DEFAULT 0"}, {"ripple_id", "TEXT NOT NULL DEFAULT ''"}, {"alias", "TEXT NOT NULL DEFAULT ''"}, {"role", "TEXT NOT NULL DEFAULT ''"}, {"group_name", "TEXT NOT NULL DEFAULT ''"}, {"last_read_seq", "INTEGER NOT NULL DEFAULT 0"}, {"forked_from", "TEXT NOT NULL DEFAULT ''"}, {"dispatch_seq", "INTEGER NOT NULL DEFAULT 0"}, {"reply_to_bot_id", "TEXT NOT NULL DEFAULT ''"}, {"reply_delivery", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_progress_at", "TEXT NOT NULL DEFAULT ''"}, {"current_action", "TEXT NOT NULL DEFAULT ''"}, {"stalled_at", "TEXT NOT NULL DEFAULT ''"}, {"stall_alert_card_id", "TEXT NOT NULL DEFAULT ''"}, {"recovery_state", "TEXT NOT NULL DEFAULT ''"}, {"recovery_summary", "TEXT NOT NULL DEFAULT ''"}, {"permission_clamp_json", "TEXT NOT NULL DEFAULT ''"}, {"timeout_sec", "INTEGER NOT NULL DEFAULT 0"}}},
-	{table: "ripples", cols: []schemaColSpec{{"workdir", "TEXT NOT NULL DEFAULT ''"}, {"device_id", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"repo_root", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"target_worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"land_to_main", "INTEGER NOT NULL DEFAULT 0"}, {"setup_cmd", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "bot_tasks", cols: []schemaColSpec{{"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"isolation", "TEXT NOT NULL DEFAULT ''"}, {"worktree_branch", "TEXT NOT NULL DEFAULT ''"}, {"worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"checkpoint_ref", "TEXT NOT NULL DEFAULT ''"}, {"base_ref", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"land_to_main", "INTEGER NOT NULL DEFAULT 0"}, {"ripple_id", "TEXT NOT NULL DEFAULT ''"}, {"alias", "TEXT NOT NULL DEFAULT ''"}, {"role", "TEXT NOT NULL DEFAULT ''"}, {"group_name", "TEXT NOT NULL DEFAULT ''"}, {"last_read_seq", "INTEGER NOT NULL DEFAULT 0"}, {"forked_from", "TEXT NOT NULL DEFAULT ''"}, {"dispatch_seq", "INTEGER NOT NULL DEFAULT 0"}, {"reply_to_bot_id", "TEXT NOT NULL DEFAULT ''"}, {"reply_delivery", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_progress_at", "TEXT NOT NULL DEFAULT ''"}, {"current_action", "TEXT NOT NULL DEFAULT ''"}, {"stalled_at", "TEXT NOT NULL DEFAULT ''"}, {"stall_alert_card_id", "TEXT NOT NULL DEFAULT ''"}, {"recovery_state", "TEXT NOT NULL DEFAULT ''"}, {"recovery_summary", "TEXT NOT NULL DEFAULT ''"}, {"permission_clamp_json", "TEXT NOT NULL DEFAULT ''"}, {"timeout_sec", "INTEGER NOT NULL DEFAULT 0"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"updated_at", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "ripples", cols: []schemaColSpec{{"workdir", "TEXT NOT NULL DEFAULT ''"}, {"device_id", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"repo_root", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"target_worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"land_to_main", "INTEGER NOT NULL DEFAULT 0"}, {"setup_cmd", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "ripple_posts", cols: []schemaColSpec{{"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"post_uid", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE UNIQUE INDEX IF NOT EXISTS idx_ripple_posts_uid ON ripple_posts(post_uid) WHERE post_uid != ''`}},
 	{table: "sessions", cols: []schemaColSpec{{"last_cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_touch_at", "TEXT NOT NULL DEFAULT ''"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"provider", "TEXT NOT NULL DEFAULT ''"}, {"owner_host", "TEXT NOT NULL DEFAULT ''"}, {"parent_session_id", "TEXT NOT NULL DEFAULT ''"}, {"branch_from_msg_uid", "TEXT NOT NULL DEFAULT ''"}}},
 	{table: "cache_window_observations", cols: []schemaColSpec{{"bot_id", "TEXT NOT NULL DEFAULT ''"}, {"session_id", "TEXT NOT NULL DEFAULT ''"}, {"rotate_decision", "TEXT NOT NULL DEFAULT ''"}, {"source_key", "TEXT NOT NULL DEFAULT ''"}}},
 	{table: "context_rotations", cols: []schemaColSpec{{"ttl_source", "TEXT NOT NULL DEFAULT ''"}, {"warm_hit", "INTEGER NOT NULL DEFAULT -1"}, {"recalled_after", "INTEGER NOT NULL DEFAULT 0"}}},
 	{table: "harness_bindings", cols: []schemaColSpec{{"last_provider", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"host_id", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_projects_digest", "TEXT NOT NULL DEFAULT ''"}, {"focused_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_agents_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_mem_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_platform_digest", "TEXT NOT NULL DEFAULT ''"}, {"last_cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_turn", "INTEGER NOT NULL DEFAULT 0"}, {"last_compact_at", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_after_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"compact_failures", "INTEGER NOT NULL DEFAULT 0"}, {"compact_low_gain", "INTEGER NOT NULL DEFAULT 0"}}},
 	{table: "memory_docs", cols: []schemaColSpec{{"project_id", "TEXT NOT NULL DEFAULT ''"}, {"explicit", "INTEGER NOT NULL DEFAULT 0"}, {"evidence_count", "INTEGER NOT NULL DEFAULT 0"}, {"last_confirmed_at", "TEXT NOT NULL DEFAULT ''"}, {"meta_v", "INTEGER NOT NULL DEFAULT 0"}}},
 	{table: "agent_deliveries", cols: []schemaColSpec{{"priority", "INTEGER NOT NULL DEFAULT 20"}, {"mode", "TEXT NOT NULL DEFAULT 'queue'"}}},
-	{table: "deferred_wakeups", cols: []schemaColSpec{{"attempt_count", "INTEGER NOT NULL DEFAULT 0"}, {"lease_until", "TEXT NOT NULL DEFAULT ''"}, {"last_error", "TEXT NOT NULL DEFAULT ''"}, {"next_retry_at", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "deferred_wakeups", cols: []schemaColSpec{{"attempt_count", "INTEGER NOT NULL DEFAULT 0"}, {"lease_until", "TEXT NOT NULL DEFAULT ''"}, {"last_error", "TEXT NOT NULL DEFAULT ''"}, {"next_retry_at", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}}},
 	{table: "quota_alert_state", cols: []schemaColSpec{{"burn_fast_sent_at", "TEXT NOT NULL DEFAULT ''"}, {"reset_sent_at", "TEXT NOT NULL DEFAULT ''"}, {"last_observed_at", "TEXT NOT NULL DEFAULT ''"}}},
 	{table: "turn_telemetry", cols: []schemaColSpec{
 		{"harness", "TEXT NOT NULL DEFAULT ''"},
