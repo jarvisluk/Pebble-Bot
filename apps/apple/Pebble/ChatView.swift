@@ -153,6 +153,7 @@ struct ChatView: View {
     @State private var takeoverExpanded = false
     @State private var expandedTakeoverId: String? = nil
     @State private var expandedCollabIds: Set<String> = []
+    @State private var expandedBgActivityIds: Set<String> = []
     @State private var showSyncIndicator = false
     @State private var showDelayedConnecting = false
     @State private var rowActions = ChatRowActions()
@@ -207,6 +208,7 @@ struct ChatView: View {
             takeoverExpanded: $takeoverExpanded,
             expandedTakeoverId: $expandedTakeoverId,
             expandedCollabIds: expandedCollabIds,
+            expandedBgActivityIds: expandedBgActivityIds,
             flashEntryId: flashEntryId,
             flashVisible: flashVisible,
             awayFromBottom: awayFromBottom,
@@ -377,6 +379,15 @@ struct ChatView: View {
                 }
             }
         }
+        rowActions.onToggleBgActivityExpand = { anchorId in
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                if expandedBgActivityIds.contains(anchorId) {
+                    expandedBgActivityIds.remove(anchorId)
+                } else {
+                    expandedBgActivityIds.insert(anchorId)
+                }
+            }
+        }
         rowActions.onRetryFailed = { target in
             hub.retryFailedBotMessage(botId: botId, msg: target)
         }
@@ -541,6 +552,7 @@ struct ChatView: View {
         if takeoverExpanded { takeoverExpanded = false }
         if expandedTakeoverId != nil { expandedTakeoverId = nil }
         if !expandedCollabIds.isEmpty { expandedCollabIds.removeAll() }
+        if !expandedBgActivityIds.isEmpty { expandedBgActivityIds.removeAll() }
         if searchJump != nil { searchJump = nil }
         if flashVisible { flashVisible = false }
         cancelJumpToLatest()
@@ -1191,6 +1203,24 @@ struct ChatView: View {
 
     private func timelineEntryId(forMessage messageId: String) -> String { timelineSnapshot.entryIdByMessageId[messageId] ?? messageId }
 
+    private func bgActivityBundleId(containingEntryId entryId: String) -> String? {
+        let uiMode = hub.resolvedUIMode
+        let unreadEntryId = unreadDividerMsgId.map { timelineSnapshot.entryIdByMessageId[$0] ?? $0 }
+        let built = BackgroundActivityGrouper.buildStreamSegments(
+            rows: timelineSnapshot.rows,
+            overlayByRowId: [:],
+            trailingOverlays: [],
+            botId: botId,
+            showTools: uiMode.chatFlag("tools"),
+            showSubagents: uiMode.chatFlag("subagents"),
+            unreadDividerEntryId: unreadEntryId,
+            collabStatus: { _, _, _ in .completed },
+            taskLookup: { tid, targetBotId in hub.task(for: tid, botId: targetBotId) },
+            rippleLookup: { rid, targetBotId in hub.ripple(for: rid, botId: targetBotId) }
+        )
+        return BackgroundActivityGrouper.bundleId(containingItemId: entryId, in: built.segments)
+    }
+
     private func jumpToMessageById(_ targetId: String) {
         let entries = timelineEntries
         if let idx = entries.firstIndex(where: { entry in
@@ -1206,6 +1236,11 @@ struct ChatView: View {
                 needsDelay = true
             } else if case .collab = targetEntry, !expandedCollabIds.contains(targetEntry.id) {
                 expandedCollabIds.insert(targetEntry.id)
+                needsDelay = true
+            }
+            if let bundleId = bgActivityBundleId(containingEntryId: targetEntry.id),
+               !expandedBgActivityIds.contains(bundleId) {
+                expandedBgActivityIds.insert(bundleId)
                 needsDelay = true
             }
             let neededLimit = ChatTimelineWindow.limitCovering(index: idx, totalCount: entries.count, currentLimit: visibleRowLimit)
@@ -1251,6 +1286,9 @@ struct ChatView: View {
             let entryId = timelineEntryId(forMessage: targetId)
             if entryId.hasPrefix("collab_") {
                 expandedCollabIds.insert(entryId)
+            }
+            if let bundleId = bgActivityBundleId(containingEntryId: entryId) {
+                expandedBgActivityIds.insert(bundleId)
             }
             try? await Task.sleep(for: .milliseconds(70))
             guard !Task.isCancelled, botId == targetBot else { return }
@@ -1733,6 +1771,7 @@ private struct ChatMainColumnView: View {
     @Binding var takeoverExpanded: Bool
     @Binding var expandedTakeoverId: String?
     let expandedCollabIds: Set<String>
+    let expandedBgActivityIds: Set<String>
     let flashEntryId: String?
     let flashVisible: Bool
     let awayFromBottom: Bool
@@ -1799,6 +1838,7 @@ private struct ChatMainColumnView: View {
                 multiSelectMode: multiSelectMode,
                 selectedMessageIds: selectedMessageIds,
                 expandedCollabIds: expandedCollabIds,
+                expandedBgActivityIds: expandedBgActivityIds,
                 flashEntryId: flashEntryId,
                 flashVisible: flashVisible,
                 awayFromBottom: awayFromBottom,
@@ -2385,6 +2425,7 @@ private struct ChatThreadContainerView: View {
     let multiSelectMode: Bool
     let selectedMessageIds: Set<String>
     let expandedCollabIds: Set<String>
+    let expandedBgActivityIds: Set<String>
     let flashEntryId: String?
     let flashVisible: Bool
     let awayFromBottom: Bool
@@ -2452,6 +2493,7 @@ private struct ChatThreadContainerView: View {
                 multiSelectMode: multiSelectMode,
                 selectedMessageIds: selectedMessageIds,
                 expandedCollabIds: expandedCollabIds,
+                expandedBgActivityIds: expandedBgActivityIds,
                 flashEntryId: flashEntryId,
                 flashVisible: flashVisible,
                 awayFromBottom: awayFromBottom,
@@ -2475,13 +2517,12 @@ private struct ChatThreadContainerView: View {
 private struct ChatThreadRenderPlan {
     let totalRowCount: Int
     let hasHiddenEarlier: Bool
-    let beforeRows: ArraySlice<CachedTimelineRow>
-    let afterRows: ArraySlice<CachedTimelineRow>
+    let beforeSegments: [BackgroundActivitySegment<ChatTimelineStreamElement>]
+    let afterSegments: [BackgroundActivitySegment<ChatTimelineStreamElement>]
+    let collabStatusByEntryId: [String: CollabGroupStatus]
+    let unreadDividerElementId: String?
     let latestTurnMsgId: String?
-    let lastCollabEntryIdByPeer: [String: String]
     let userMsgStatuses: [String: UserMessageDeliveryStatus]
-    let overlayByRowId: [String: [TimelineAnchoredOverlay]]
-    let trailingOverlays: [TimelineAnchoredOverlay]
     let hiddenUserStatusRowIds: Set<String>
     let filteredQueuedItems: [QueuedItem]
     let filteredQueuedCount: Int
@@ -2505,6 +2546,7 @@ private struct ChatThreadScrollView: View {
     let multiSelectMode: Bool
     let selectedMessageIds: Set<String>
     let expandedCollabIds: Set<String>
+    let expandedBgActivityIds: Set<String>
     let flashEntryId: String?
     let flashVisible: Bool
     let awayFromBottom: Bool
@@ -2547,7 +2589,11 @@ private struct ChatThreadScrollView: View {
         )
     }
 
-    private func makeRenderPlan(uiMode: ResolvedUIMode) -> ChatThreadRenderPlan {
+    private func makeRenderPlan(
+        uiMode: ResolvedUIMode,
+        isDetachedHistoryWindow: Bool,
+        unreadDividerEntryId: String?
+    ) -> ChatThreadRenderPlan {
         let entries = snapshot.entries
         let allRows = snapshot.rows
         let liveIdx = liveTurnInsertIndex(in: entries)
@@ -2647,6 +2693,80 @@ private struct ChatThreadScrollView: View {
                 hiddenUserStatusRowIds.insert(allRows[idx].id)
             }
         }
+        var collabStatusByEntryId: [String: CollabGroupStatus] = [:]
+        let activeBotTasks = hub.tasks[botId] ?? []
+        for row in allRows[startIdx..<allRows.count] {
+            if case let .collab(entryId, peerId, items, _) = row.entry {
+                collabStatusByEntryId[entryId] = resolveCollabGroupStatus(
+                    activeBotId: botId,
+                    peerId: peerId,
+                    items: items,
+                    isLastGroupForPeer: snapshot.lastCollabEntryIdByPeer[peerId] == entryId,
+                    activeBotTasks: activeBotTasks,
+                    peerBotTasks: hub.tasks[peerId] ?? [],
+                    peerQueuedItems: hub.bot(for: peerId)?.queuedItems ?? []
+                )
+            }
+        }
+        let resolvedCollabStatusByEntryId = collabStatusByEntryId
+        let liveTurnSectionVisible = liveSectionActive && !isDetachedHistoryWindow
+        let collabResolver: (String, String, [ChatMessage]) -> CollabGroupStatus = { entryId, _, _ in
+            resolvedCollabStatusByEntryId[entryId] ?? .completed
+        }
+        let taskLookup: (String, String) -> BotTask? = { tid, targetBotId in
+            hub.task(for: tid, botId: targetBotId)
+        }
+        let rippleLookup: (String, String) -> Ripple? = { rid, targetBotId in
+            hub.ripple(for: rid, botId: targetBotId)
+        }
+        let beforeSegments: [BackgroundActivitySegment<ChatTimelineStreamElement>]
+        let afterSegments: [BackgroundActivitySegment<ChatTimelineStreamElement>]
+        let unreadDividerElementId: String?
+        if liveTurnSectionVisible {
+            let beforeBuilt = BackgroundActivityGrouper.buildStreamSegments(
+                rows: beforeRows,
+                overlayByRowId: overlayByRowId,
+                trailingOverlays: [],
+                botId: botId,
+                showTools: showToolsFlag,
+                showSubagents: showSubagentsFlag,
+                unreadDividerEntryId: unreadDividerEntryId,
+                collabStatus: collabResolver,
+                taskLookup: taskLookup,
+                rippleLookup: rippleLookup
+            )
+            let afterBuilt = BackgroundActivityGrouper.buildStreamSegments(
+                rows: afterRows,
+                overlayByRowId: overlayByRowId,
+                trailingOverlays: overlayPlan.trailing,
+                botId: botId,
+                showTools: showToolsFlag,
+                showSubagents: showSubagentsFlag,
+                unreadDividerEntryId: unreadDividerEntryId,
+                collabStatus: collabResolver,
+                taskLookup: taskLookup,
+                rippleLookup: rippleLookup
+            )
+            beforeSegments = beforeBuilt.segments
+            afterSegments = afterBuilt.segments
+            unreadDividerElementId = beforeBuilt.unreadDividerElementId ?? afterBuilt.unreadDividerElementId
+        } else {
+            let combinedBuilt = BackgroundActivityGrouper.buildStreamSegments(
+                rows: allRows[startIdx..<allRows.count],
+                overlayByRowId: overlayByRowId,
+                trailingOverlays: isDetachedHistoryWindow ? [] : overlayPlan.trailing,
+                botId: botId,
+                showTools: showToolsFlag,
+                showSubagents: showSubagentsFlag,
+                unreadDividerEntryId: unreadDividerEntryId,
+                collabStatus: collabResolver,
+                taskLookup: taskLookup,
+                rippleLookup: rippleLookup
+            )
+            beforeSegments = combinedBuilt.segments
+            afterSegments = []
+            unreadDividerElementId = combinedBuilt.unreadDividerElementId
+        }
         let runCodeAction: RunCodeBlockHandler? = hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "chat:\(botId)", targets: hub.terminalTargets) { code, target in
             Task {
                 do {
@@ -2659,13 +2779,12 @@ private struct ChatThreadScrollView: View {
         return ChatThreadRenderPlan(
             totalRowCount: entries.count,
             hasHiddenEarlier: startIdx > 0,
-            beforeRows: beforeRows,
-            afterRows: afterRows,
+            beforeSegments: beforeSegments,
+            afterSegments: afterSegments,
+            collabStatusByEntryId: collabStatusByEntryId,
+            unreadDividerElementId: unreadDividerElementId,
             latestTurnMsgId: snapshot.latestTurnMsgId,
-            lastCollabEntryIdByPeer: snapshot.lastCollabEntryIdByPeer,
             userMsgStatuses: userMsgStatuses,
-            overlayByRowId: overlayByRowId,
-            trailingOverlays: overlayPlan.trailing,
             hiddenUserStatusRowIds: hiddenUserStatusRowIds,
             filteredQueuedItems: filteredQueuedItems,
             filteredQueuedCount: filteredQueuedCount,
@@ -2675,10 +2794,14 @@ private struct ChatThreadScrollView: View {
 
     var body: some View {
         let uiMode = hub.resolvedUIMode
-        let plan = makeRenderPlan(uiMode: uiMode)
         let messageWindow = hub.messageWindow(for: botId)
         let isDetachedHistoryWindow = messageWindow.isDetachedHistoryWindow
         let unreadDividerEntryId: String? = unreadDividerMsgId.map { snapshot.entryIdByMessageId[$0] ?? $0 }
+        let plan = makeRenderPlan(
+            uiMode: uiMode,
+            isDetachedHistoryWindow: isDetachedHistoryWindow,
+            unreadDividerEntryId: unreadDividerEntryId
+        )
 
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
@@ -2694,8 +2817,8 @@ private struct ChatThreadScrollView: View {
                     messageWindow: messageWindow,
                     plan: plan,
                     uiMode: uiMode,
-                    unreadDividerEntryId: unreadDividerEntryId,
                     expandedCollabIds: expandedCollabIds,
+                    expandedBgActivityIds: expandedBgActivityIds,
                     flashEntryId: flashEntryId,
                     flashVisible: flashVisible,
                     multiSelectMode: multiSelectMode,
@@ -2783,8 +2906,8 @@ private struct ChatThreadContentListView: View {
     let messageWindow: ChatMessageWindowState
     let plan: ChatThreadRenderPlan
     let uiMode: ResolvedUIMode
-    let unreadDividerEntryId: String?
     let expandedCollabIds: Set<String>
+    let expandedBgActivityIds: Set<String>
     let flashEntryId: String?
     let flashVisible: Bool
     let multiSelectMode: Bool
@@ -2805,17 +2928,20 @@ private struct ChatThreadContentListView: View {
         let showCtxStats = uiMode.chatFlag("contextCache")
         let isDetachedHistoryWindow = messageWindow.isDetachedHistoryWindow
         let showTopLoader = plan.hasHiddenEarlier || messageWindow.isLoadingBefore
-        let firstRowId = plan.beforeRows.first?.id ?? plan.afterRows.first?.id
+        let firstRowId = plan.beforeSegments.first?.id ?? plan.afterSegments.first?.id
 
         let liveTurnSectionVisible = hasLiveTurnSection && !isDetachedHistoryWindow
-        let liveTurnTopSpacing: CGFloat = plan.beforeRows.isEmpty
-            ? 0
-            : ChatTimelineSpacingLogic.spacingBeforeLiveTurn(previous: plan.beforeRows.last?.entry).points
+        let liveTurnTopSpacing: CGFloat = plan.beforeSegments.last.map {
+            ChatTimelineSpacingLogic.spacingTier(
+                from: BackgroundActivityGrouper.trailingBlockClass(of: $0),
+                to: .botBubble
+            ).points
+        } ?? 0
         let afterRowsInitialPrevBlock: ChatTimelineBlockClass? = liveTurnSectionVisible
             ? .botBubble
-            : plan.beforeRows.last.map { ChatTimelineSpacingLogic.classify($0.entry) }
-        let trailingPrevBlock: ChatTimelineBlockClass? = plan.afterRows.last.map { ChatTimelineSpacingLogic.classify($0.entry) }
-            ?? (liveTurnSectionVisible ? .botBubble : plan.beforeRows.last.map { ChatTimelineSpacingLogic.classify($0.entry) })
+            : plan.beforeSegments.last.map { BackgroundActivityGrouper.trailingBlockClass(of: $0) }
+        let trailingPrevBlock: ChatTimelineBlockClass? = plan.afterSegments.last.map { BackgroundActivityGrouper.trailingBlockClass(of: $0) }
+            ?? (liveTurnSectionVisible ? .botBubble : plan.beforeSegments.last.map { BackgroundActivityGrouper.trailingBlockClass(of: $0) })
 
         VStack(alignment: .leading, spacing: 0) {
             Color.clear.frame(height: inDesktopSidebar ? 8 : 1).id("top")
@@ -2832,7 +2958,7 @@ private struct ChatThreadContentListView: View {
                 )
             }
             ChatTimelineRowsSectionView(
-                rows: plan.beforeRows,
+                segments: plan.beforeSegments,
                 initialPreviousBlock: nil,
                 botId: botId,
                 botName: name,
@@ -2842,12 +2968,12 @@ private struct ChatThreadContentListView: View {
                 inDesktopSidebar: inDesktopSidebar,
                 hasLiveTurnSection: hasLiveTurnSection,
                 latestTurnMsgId: plan.latestTurnMsgId,
-                lastCollabEntryIdByPeer: plan.lastCollabEntryIdByPeer,
+                collabStatusByEntryId: plan.collabStatusByEntryId,
                 userMsgStatuses: plan.userMsgStatuses,
-                overlayByRowId: plan.overlayByRowId,
                 hiddenUserStatusRowIds: plan.hiddenUserStatusRowIds,
-                unreadDividerEntryId: unreadDividerEntryId,
+                unreadDividerElementId: plan.unreadDividerElementId,
                 expandedCollabIds: expandedCollabIds,
+                expandedBgActivityIds: expandedBgActivityIds,
                 flashEntryId: flashEntryId,
                 flashVisible: flashVisible,
                 lang: lang,
@@ -2869,41 +2995,41 @@ private struct ChatThreadContentListView: View {
                 .padding(.top, liveTurnTopSpacing)
                 .id("live-turn-section")
             }
-            ChatTimelineRowsSectionView(
-                rows: plan.afterRows,
-                initialPreviousBlock: afterRowsInitialPrevBlock,
-                botId: botId,
-                botName: name,
-                botIndex: botIndex,
-                botColor: bot?.color,
-                pal: pal,
-                inDesktopSidebar: inDesktopSidebar,
-                hasLiveTurnSection: hasLiveTurnSection,
-                latestTurnMsgId: plan.latestTurnMsgId,
-                lastCollabEntryIdByPeer: plan.lastCollabEntryIdByPeer,
-                userMsgStatuses: plan.userMsgStatuses,
-                overlayByRowId: plan.overlayByRowId,
-                hiddenUserStatusRowIds: plan.hiddenUserStatusRowIds,
-                unreadDividerEntryId: unreadDividerEntryId,
-                expandedCollabIds: expandedCollabIds,
-                flashEntryId: flashEntryId,
-                flashVisible: flashVisible,
-                lang: lang,
-                uiMode: uiMode,
-                showCtxStats: showCtxStats,
-                multiSelectMode: multiSelectMode,
-                selectedMessageIds: selectedMessageIds,
-                rowActions: rowActions
-            )
+            if !plan.afterSegments.isEmpty {
+                ChatTimelineRowsSectionView(
+                    segments: plan.afterSegments,
+                    initialPreviousBlock: afterRowsInitialPrevBlock,
+                    botId: botId,
+                    botName: name,
+                    botIndex: botIndex,
+                    botColor: bot?.color,
+                    pal: pal,
+                    inDesktopSidebar: inDesktopSidebar,
+                    hasLiveTurnSection: hasLiveTurnSection,
+                    latestTurnMsgId: plan.latestTurnMsgId,
+                    collabStatusByEntryId: plan.collabStatusByEntryId,
+                    userMsgStatuses: plan.userMsgStatuses,
+                    hiddenUserStatusRowIds: plan.hiddenUserStatusRowIds,
+                    unreadDividerElementId: plan.unreadDividerElementId,
+                    expandedCollabIds: expandedCollabIds,
+                    expandedBgActivityIds: expandedBgActivityIds,
+                    flashEntryId: flashEntryId,
+                    flashVisible: flashVisible,
+                    lang: lang,
+                    uiMode: uiMode,
+                    showCtxStats: showCtxStats,
+                    multiSelectMode: multiSelectMode,
+                    selectedMessageIds: selectedMessageIds,
+                    rowActions: rowActions
+                )
+            }
             ChatThreadTrailingSectionView(
                 botId: botId,
-                botIndex: botIndex,
                 bot: bot,
                 pal: pal,
                 inDesktopSidebar: inDesktopSidebar,
                 previousBlock: trailingPrevBlock,
                 messageWindow: messageWindow,
-                trailingOverlays: plan.trailingOverlays,
                 filteredQueuedItems: plan.filteredQueuedItems,
                 filteredQueuedCount: plan.filteredQueuedCount,
                 sendErr: $sendErr
@@ -3059,7 +3185,7 @@ private struct ChatLiveTurnSectionView: View {
 private struct ChatTimelineRowsSectionView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
-    let rows: ArraySlice<CachedTimelineRow>
+    let segments: [BackgroundActivitySegment<ChatTimelineStreamElement>]
     let initialPreviousBlock: ChatTimelineBlockClass?
     let botId: String
     let botName: String
@@ -3069,12 +3195,12 @@ private struct ChatTimelineRowsSectionView: View {
     let inDesktopSidebar: Bool
     let hasLiveTurnSection: Bool
     let latestTurnMsgId: String?
-    let lastCollabEntryIdByPeer: [String: String]
+    let collabStatusByEntryId: [String: CollabGroupStatus]
     let userMsgStatuses: [String: UserMessageDeliveryStatus]
-    let overlayByRowId: [String: [TimelineAnchoredOverlay]]
     let hiddenUserStatusRowIds: Set<String>
-    let unreadDividerEntryId: String?
+    let unreadDividerElementId: String?
     let expandedCollabIds: Set<String>
+    let expandedBgActivityIds: Set<String>
     let flashEntryId: String?
     let flashVisible: Bool
     let lang: String
@@ -3085,61 +3211,90 @@ private struct ChatTimelineRowsSectionView: View {
     let rowActions: ChatRowActions
 
     var body: some View {
-        let indexedRows = Array(rows.enumerated())
-        ForEach(indexedRows, id: \.element.id) { pos, row in
-            let prevBlock: ChatTimelineBlockClass? = pos > 0
-                ? ChatTimelineSpacingLogic.classify(indexedRows[pos - 1].element.entry)
-                : initialPreviousBlock
-            let anchored = overlayByRowId[row.id] ?? []
-            if let divId = unreadDividerEntryId, row.id == divId {
+        let parentHex = botColorHex(botId, botIndex, custom: botColor)
+        ForEach(Array(segments.enumerated()), id: \.element.id) { pos, segment in
+            let prevSeg: BackgroundActivitySegment<ChatTimelineStreamElement>? = pos > 0 ? segments[pos - 1] : nil
+            let prevBlock: ChatTimelineBlockClass? = prevSeg.map { BackgroundActivityGrouper.trailingBlockClass(of: $0) } ?? initialPreviousBlock
+            let prevTurnKey: String? = prevSeg.flatMap { BackgroundActivityGrouper.trailingTurnKey(of: $0) }
+            let curBlock = BackgroundActivityGrouper.leadingBlockClass(of: segment)
+            let curTurnKey = BackgroundActivityGrouper.leadingTurnKey(of: segment)
+            let showUnread = unreadDividerElementId != nil && BackgroundActivityGrouper.firstElementId(of: segment) == unreadDividerElementId
+            let suppressLeadingGap = (pos == 0 && initialPreviousBlock == nil)
+            let spacingBefore: ChatSpacingTier = prevBlock.map {
+                ChatTimelineSpacingLogic.spacingTier(
+                    from: $0,
+                    to: curBlock,
+                    prevTurnKey: prevTurnKey,
+                    curTurnKey: curTurnKey
+                )
+            } ?? .tight
+            if showUnread {
                 ChatUnreadDividerRow()
                     .padding(.top, prevBlock == nil ? 0 : ChatSpacingTier.normal.points)
                     .id("unread-divider")
             }
-            if !anchored.isEmpty {
-                ForEach(Array(anchored.enumerated()), id: \.element.id) { oIdx, overlay in
-                    let overlayPrev: ChatTimelineBlockClass? = oIdx == 0
-                        ? prevBlock
-                        : ChatTimelineSpacingLogic.classify(overlay: anchored[oIdx - 1])
-                    let overlayTopPad: CGFloat = overlayPrev == nil
-                        ? 0
-                        : ChatTimelineSpacingLogic.spacingBeforeOverlay(overlay, previousBlock: overlayPrev).points
-                    ChatAnchoredOverlayView(
-                        overlay: overlay,
-                        botId: botId,
-                        botIndex: botIndex,
-                        botColor: botColor,
-                        inDesktopSidebar: inDesktopSidebar,
-                        pal: pal
-                    )
-                    .padding(.top, overlayTopPad)
-                }
-            }
-            let rowSpacingOverride: ChatSpacingTier? = {
-                if let lastOverlay = anchored.last {
-                    return ChatTimelineSpacingLogic.spacingTier(
-                        from: ChatTimelineSpacingLogic.classify(overlay: lastOverlay),
-                        to: ChatTimelineSpacingLogic.classify(row.entry)
-                    )
-                }
-                if pos == 0, let initPrev = initialPreviousBlock {
-                    return ChatTimelineSpacingLogic.spacingTier(
-                        from: initPrev,
-                        to: ChatTimelineSpacingLogic.classify(row.entry)
-                    )
-                }
-                return nil
-            }()
-            let suppressLeadingGap = (pos == 0 && initialPreviousBlock == nil && anchored.isEmpty)
-            timelineRowView(row, spacingOverride: rowSpacingOverride, suppressLeadingGap: suppressLeadingGap)
-                .id(row.id)
+            segmentView(
+                segment,
+                spacingBefore: spacingBefore,
+                suppressLeadingGap: suppressLeadingGap,
+                hasPrevious: prevBlock != nil,
+                parentColorHex: parentHex
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func segmentView(
+        _ segment: BackgroundActivitySegment<ChatTimelineStreamElement>,
+        spacingBefore: ChatSpacingTier,
+        suppressLeadingGap: Bool,
+        hasPrevious: Bool,
+        parentColorHex: String
+    ) -> some View {
+        switch segment {
+        case let .single(.row(row)):
+            timelineRowView(
+                row,
+                spacingOverride: hasPrevious ? spacingBefore : nil,
+                suppressLeadingGap: suppressLeadingGap,
+                parentColorHex: parentColorHex
+            )
+            .id(row.id)
+        case let .single(.overlay(overlay)):
+            ChatAnchoredOverlayView(
+                overlay: overlay,
+                botId: botId,
+                botIndex: botIndex,
+                botColor: botColor,
+                inDesktopSidebar: inDesktopSidebar,
+                pal: pal
+            )
+            .padding(.top, hasPrevious ? spacingBefore.points : 0)
+            .id(overlay.id)
+        case let .bundle(bundle):
+            BackgroundActivityBundleRow(
+                bundle: bundle,
+                spacingBefore: spacingBefore,
+                suppressLeadingGap: suppressLeadingGap,
+                botId: botId,
+                parentColorHex: parentColorHex,
+                inSidebar: inDesktopSidebar,
+                expanded: expandedBgActivityIds.contains(bundle.id),
+                collabStatusByEntryId: collabStatusByEntryId,
+                expandedCollabIds: expandedCollabIds,
+                flashEntryId: flashEntryId,
+                flashVisible: flashVisible,
+                actions: rowActions
+            )
+            .id(bundle.id)
         }
     }
 
     private func timelineRowView(
         _ row: CachedTimelineRow,
         spacingOverride: ChatSpacingTier?,
-        suppressLeadingGap: Bool
+        suppressLeadingGap: Bool,
+        parentColorHex: String
     ) -> EquatableView<EquatableTimelineRow> {
         let isFlashing = flashEntryId == row.entry.id
         let isMsgNextSteps: Bool
@@ -3152,19 +3307,11 @@ private struct ChatTimelineRowsSectionView: View {
             deliveryStatus = (m.role == "user" && m.sendStatus == nil) ? (userMsgStatuses[m.id] ?? .delivered) : nil
             isExpanded = hub.expandedBubbleIds.contains(row.entry.id)
             collabStatus = nil
-        case let .collab(entryId, peerId, items, _):
+        case let .collab(entryId, _, _, _):
             isMsgNextSteps = false
             deliveryStatus = nil
             isExpanded = expandedCollabIds.contains(entryId)
-            collabStatus = resolveCollabGroupStatus(
-                activeBotId: botId,
-                peerId: peerId,
-                items: items,
-                isLastGroupForPeer: lastCollabEntryIdByPeer[peerId] == entryId,
-                activeBotTasks: hub.tasks[botId] ?? [],
-                peerBotTasks: hub.tasks[peerId] ?? [],
-                peerQueuedItems: hub.bot(for: peerId)?.queuedItems ?? []
-            )
+            collabStatus = collabStatusByEntryId[entryId] ?? .completed
         }
         return EquatableTimelineRow(
             row: row,
@@ -3179,7 +3326,7 @@ private struct ChatTimelineRowsSectionView: View {
             botId: botId,
             botName: botName,
             botColor: botColor,
-            parentColorHex: botColorHex(botId, botIndex, custom: botColor),
+            parentColorHex: parentColorHex,
             inSidebar: inDesktopSidebar,
             hasLaterTurn: isMsgNextSteps && row.entry.id != latestTurnMsgId,
             isBotBusy: isMsgNextSteps && hasLiveTurnSection,
@@ -3205,36 +3352,17 @@ private struct ChatThreadTrailingSectionView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     let botId: String
-    let botIndex: Int
     let bot: BotStatus?
     let pal: BotPalette
     let inDesktopSidebar: Bool
     let previousBlock: ChatTimelineBlockClass?
     let messageWindow: ChatMessageWindowState
-    let trailingOverlays: [TimelineAnchoredOverlay]
     let filteredQueuedItems: [QueuedItem]
     let filteredQueuedCount: Int
     @Binding var sendErr: String
 
     var body: some View {
         if !messageWindow.isDetachedHistoryWindow {
-            ForEach(Array(trailingOverlays.enumerated()), id: \.element.id) { idx, overlay in
-                let prev: ChatTimelineBlockClass? = idx == 0
-                    ? previousBlock
-                    : ChatTimelineSpacingLogic.classify(overlay: trailingOverlays[idx - 1])
-                let topPad: CGFloat = prev == nil
-                    ? 0
-                    : ChatTimelineSpacingLogic.spacingBeforeOverlay(overlay, previousBlock: prev).points
-                ChatAnchoredOverlayView(
-                    overlay: overlay,
-                    botId: botId,
-                    botIndex: botIndex,
-                    botColor: bot?.color,
-                    inDesktopSidebar: inDesktopSidebar,
-                    pal: pal
-                )
-                .padding(.top, topPad)
-            }
             QueuedTrayView(
                 items: filteredQueuedItems,
                 queuedCount: filteredQueuedCount,
@@ -3256,7 +3384,7 @@ private struct ChatThreadTrailingSectionView: View {
                 onCancelWakeup: { id in try await hub.cancelWakeup(id: id, targetKind: "bot", targetId: botId) },
                 errText: $sendErr
             )
-            .padding(.top, (previousBlock != nil || !trailingOverlays.isEmpty) ? ChatSpacingTier.normal.points : 0)
+            .padding(.top, previousBlock != nil ? ChatSpacingTier.normal.points : 0)
         } else if messageWindow.isLoadingAfter {
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
@@ -3477,6 +3605,7 @@ internal final class ChatRowActions {
     var onJumpToMessage: ((String) -> Void)?
     var onToggleExpand: ((String) -> Void)?
     var onToggleCollabExpand: ((String) -> Void)?
+    var onToggleBgActivityExpand: ((String) -> Void)?
     var onRetryFailed: ((ChatMessage) -> Void)?
     var onDeleteFailed: ((ChatMessage) -> Void)?
     var onSteerQueued: ((ChatMessage) -> Void)?
