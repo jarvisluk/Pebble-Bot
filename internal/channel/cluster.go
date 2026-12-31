@@ -1918,13 +1918,30 @@ func (s *HTTPServer) handleClusterHostsRemove(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "hostId is required"})
 		return
 	}
-	targetID := strings.TrimSpace(body.HostID)
+	s.removeClusterHost(w, r, strings.TrimSpace(body.HostID))
+}
+func (s *HTTPServer) handleClusterHostDelete(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil || s.hub.Config() == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	targetID := strings.TrimSpace(r.PathValue("id"))
+	if targetID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "hostId is required"})
+		return
+	}
+	s.removeClusterHost(w, r, targetID)
+}
+func (s *HTTPServer) removeClusterHost(w http.ResponseWriter, r *http.Request, targetID string) {
 	if targetID == s.selfHostID() {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "cannot remove the current local host"})
 		return
 	}
-	authCtx := pairing.WithOwnerPINFromRequest(r.Context(), r)
-	if err := s.verifyHostOwnerAuth(authCtx, fmt.Sprintf("Remove cluster host %s", targetID)); err != nil {
+	if err := s.verifyOwnerAuth(r, pairing.OwnerAuthRequest{
+		Action:     ownerAuthActionClusterHostRemove,
+		DeviceName: targetID,
+		Reason:     fmt.Sprintf("Remove cluster host %s", targetID),
+	}); err != nil {
 		writeOwnerAuthError(w, err)
 		return
 	}

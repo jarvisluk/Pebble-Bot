@@ -20,7 +20,7 @@ import (
 func doAdminJSON(t *testing.T, handler http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
-	req.Host = "127.0.0.1:3789"
+	req.Host, req.RemoteAddr = "127.0.0.1:3789", "127.0.0.1:50000"
 	req.Header.Set("Origin", "http://127.0.0.1:3789")
 	tbIf(token != "", func() { req.Header.Set("Authorization", "Bearer "+token) })
 	tbIf(body != "", func() { req.Header.Set("Content-Type", "application/json") })

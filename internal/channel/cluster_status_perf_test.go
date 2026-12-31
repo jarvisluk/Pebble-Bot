@@ -182,7 +182,7 @@ func TestClusterStatusMutationFreshnessAndClientIsolation(t *testing.T) {
 	}
 
 	// 8. Remove host -> immediate reflection.
-	recRemove := doReq(http.MethodPost, "/api/cluster/hosts/remove", `{"hostId":"peer-b"}`, nil, "")
+	recRemove := doReq(http.MethodPost, "/api/cluster/hosts/remove", `{"hostId":"peer-b"}`, nil, "127.0.0.1:50000")
 	if recRemove.Code != http.StatusOK {
 		t.Fatalf("remove = %d: %s", recRemove.Code, recRemove.Body.String())
 	}

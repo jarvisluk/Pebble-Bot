@@ -293,7 +293,7 @@ func BenchmarkMeshJoinAndApprove_Throughput(b *testing.B) {
 		}
 
 		appReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join-requests/"+pend.RequestID+"/approve", nil)
-		appReq.Host, appReq.RemoteAddr = "127.0.0.1:3789", remoteAddr
+		appReq.Host, appReq.RemoteAddr = "127.0.0.1:3789", "127.0.0.1:50000"
 		appReq.Header.Set("Authorization", "Bearer bench-admin-tok")
 		appRec := httptest.NewRecorder()
 		handler.ServeHTTP(appRec, appReq)
@@ -422,7 +422,7 @@ func TestPairingAndAuthHighConcurrencyStress(t *testing.T) {
 		}
 
 		appReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join-requests/"+pend.RequestID+"/approve", nil)
-		appReq.Host, appReq.RemoteAddr = "127.0.0.1:3789", remoteAddr
+		appReq.Host, appReq.RemoteAddr = "127.0.0.1:3789", "127.0.0.1:50000"
 		appReq.Header.Set("Authorization", "Bearer stress-admin-tok")
 		appRec := httptest.NewRecorder()
 		handler.ServeHTTP(appRec, appReq)

@@ -918,8 +918,12 @@ func (s *HTTPServer) handleMeshDeviceDelete(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	devLabel := cmp.Or(strings.TrimSpace(target.DeviceName), strings.TrimSpace(target.Name), id)
-	authCtx := pairing.WithOwnerPINFromRequest(r.Context(), r)
-	if err := s.verifyHostOwnerAuth(authCtx, fmt.Sprintf("Revoke paired device %s", devLabel)); err != nil {
+	if err := s.verifyOwnerAuth(r, pairing.OwnerAuthRequest{
+		Action:     ownerAuthActionMeshDeviceRevoke,
+		DeviceName: devLabel,
+		Platform:   strings.TrimSpace(target.Platform),
+		Reason:     fmt.Sprintf("Revoke paired device %s", devLabel),
+	}); err != nil {
 		writeOwnerAuthError(w, err)
 		return
 	}
@@ -1377,8 +1381,13 @@ func (s *HTTPServer) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http
 	if recDirection == "pull" && thisNodeCtx.IsNonEmptyMesh() {
 		authReason = fmt.Sprintf("Approve switching from current Mesh (%d paired peers) to %s (SAS %s)", thisNodeCtx.EffectivePeerCount(), cmp.Or(strings.TrimSpace(recTargetMeshName), "Pebble"), recSAS)
 	}
-	authCtx := pairing.WithOwnerPINFromRequest(r.Context(), r)
-	if err := s.verifyHostOwnerAuth(authCtx, authReason); err != nil {
+	if err := s.verifyOwnerAuth(r, pairing.OwnerAuthRequest{
+		Action:     ownerAuthActionMeshJoinApprove,
+		DeviceName: recName,
+		Platform:   recOS,
+		SASCode:    recSAS,
+		Reason:     authReason,
+	}); err != nil {
 		writeOwnerAuthError(w, err)
 		return
 	}
