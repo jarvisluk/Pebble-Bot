@@ -709,6 +709,18 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 			}
 			return push.BotProfile{ID: lane.bot.ID, Name: lane.bot.Name, Avatar: lane.bot.Avatar, Color: lane.bot.Color, Index: idx}, true
 		})
+		h.push.SetTaskLookup(func(taskID string) (push.TaskProfile, bool) {
+			tid := strings.TrimSpace(taskID)
+			if tid == "" {
+				return push.TaskProfile{}, false
+			}
+			alias, title, _ := h.lookupTaskAttribution(tid)
+			if alias == "" && title == "" {
+				return push.TaskProfile{}, false
+			}
+			return push.TaskProfile{ID: tid, Alias: alias, Title: title}, true
+		})
+		h.push.SetSelfHostID(h.HostID())
 		h.push.SetDispatchGuard(h.shouldDispatchPush)
 		h.push.SetAlertDedup(h.claimMeshPushAlert)
 		h.push.SetAlertDedupRelease(h.releaseMeshPushAlert)

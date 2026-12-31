@@ -20,8 +20,83 @@ object NotificationHelper {
     fun showBotMessageAlert(context: Context, id: String, botId: String, title: String, body: String, botName: String? = null, botAvatar: String? = null, botColor: String? = null, botIndex: Int = -1, subtitle: String? = null) {
         if (!hasNotificationPermission(context)) return; ensureChannels(context); val openIntent = deepLinkPendingIntent(context, "pebble://bot/${Uri.encode(botId)}", "msg:$id".hashCode()); val senderName = botName?.trim().orEmpty().ifEmpty { title.ifBlank { botId } }; val messageText = body.ifBlank { L.t("newMessage") }; val avatarBitmap = BotNotificationAvatar.render(botId, avatar = botAvatar, color = botColor, index = botIndex) ?: renderBotAvatarBitmap(botId, botIndex, botAvatar, botColor); val builder = NotificationCompat.Builder(context, CHANNEL_ALERTS).setSmallIcon(R.drawable.ic_stat_pebble).setLargeIcon(avatarBitmap).setColor(botAccentColorInt(botId, botIndex, botColor)).setContentTitle(title.ifBlank { senderName }).setContentText(messageText).setCategory(NotificationCompat.CATEGORY_MESSAGE).setNumber(1).setAutoCancel(true).setContentIntent(openIntent).setPriority(NotificationCompat.PRIORITY_HIGH).apply { applyBotMessagingStyle(builder = this, botId = botId, senderName = senderName, body = messageText, avatarBitmap = avatarBitmap, conversationTitle = subtitle?.trim().takeIf { !it.isNullOrEmpty() }) }; NotificationManagerCompat.from(context).notify(botMessageNotificationId(id), builder.build())
     }
-    fun showTakeoverAlert(context: Context, id: String, reason: String, target: String, botId: String? = null, botAvatar: String? = null, botColor: String? = null, botIndex: Int = -1) {
-        if (!hasNotificationPermission(context)) return; ensureChannels(context); val resolvedTarget = target.ifBlank { "local" }; val deepLink = ai.pebble.android.ui.nav.buildTakeoverDeepLink(resolvedTarget, botId); val openIntent = deepLinkPendingIntent(context, deepLink, "tk:$id".hashCode()); val avatarBitmap = botId?.takeIf { it.isNotBlank() }?.let { BotNotificationAvatar.render(it, avatar = botAvatar, color = botColor, index = botIndex) }; val builder = NotificationCompat.Builder(context, CHANNEL_ALERTS).setSmallIcon(R.drawable.ic_stat_pebble).setLargeIcon(renderPebbleBrandBitmap()).setColor(BUSY_COLOR_INT).setContentTitle(L.t("notifTakeoverTitle", mapOf("target" to resolvedTarget))).setContentText(reason.ifBlank { L.t("notifTakeoverBody") }).setNumber(1).setAutoCancel(true).setOngoing(true).setContentIntent(openIntent).setPriority(NotificationCompat.PRIORITY_HIGH).apply { if (avatarBitmap != null) setLargeIcon(avatarBitmap) }; NotificationManagerCompat.from(context).notify(takeoverNotificationId(id), builder.build())
+    internal data class TakeoverNotificationSpec(
+        val botId: String,
+        val title: String,
+        val subText: String?,
+        val body: String,
+        val accentColorHex: String,
+        val deepLink: String,
+        val subBotSeed: String?,
+        val subBotColorHex: String?,
+    )
+    internal fun buildTakeoverNotificationSpec(
+        reason: String,
+        target: String,
+        targetName: String? = null,
+        botId: String? = null,
+        botName: String? = null,
+        botColor: String? = null,
+        botIndex: Int = -1,
+        taskId: String? = null,
+        taskLabel: String? = null,
+    ): TakeoverNotificationSpec {
+        val resolvedTarget = target.trim().ifEmpty { "local" }
+        val displayTarget = targetName?.trim()?.takeIf { it.isNotEmpty() && !it.equals("local", ignoreCase = true) } ?: resolvedTarget
+        val cleanBotId = botId?.trim().orEmpty()
+        val cleanBotName = botName?.trim().orEmpty().ifEmpty { cleanBotId }
+        val cleanTaskId = taskId?.trim().orEmpty()
+        val cleanTaskLabel = taskLabel?.trim().orEmpty().ifEmpty { cleanTaskId }
+        val takeoverLabel = L.t("notifTakeoverTitle", mapOf("target" to displayTarget))
+        val title: String
+        val subText: String?
+        if (cleanBotName.isNotEmpty()) {
+            title = if (cleanTaskLabel.isNotEmpty()) "$cleanBotName · $cleanTaskLabel" else cleanBotName
+            subText = takeoverLabel
+        } else {
+            title = takeoverLabel
+            subText = null
+        }
+        val body = reason.trim().ifEmpty { L.t("notifTakeoverBody") }
+        val accentColorHex = if (cleanBotId.isNotEmpty()) botColorHex(cleanBotId, botIndex, botColor) else "#f59e0b"
+        val subBotSeed = cleanTaskId.ifEmpty { cleanTaskLabel }.takeIf { it.isNotEmpty() }
+        val subBotColorHex = subBotSeed?.let { BotNotificationAvatar.subBotColorHex(it, accentColorHex) }
+        val deepLink = ai.pebble.android.ui.nav.buildTakeoverDeepLink(resolvedTarget, cleanBotId.ifEmpty { null })
+        return TakeoverNotificationSpec(
+            botId = cleanBotId,
+            title = title,
+            subText = subText,
+            body = body,
+            accentColorHex = accentColorHex,
+            deepLink = deepLink,
+            subBotSeed = subBotSeed,
+            subBotColorHex = subBotColorHex,
+        )
+    }
+    fun showTakeoverAlert(context: Context, id: String, reason: String, target: String, botId: String? = null, botName: String? = null, targetName: String? = null, taskId: String? = null, taskLabel: String? = null, botAvatar: String? = null, botColor: String? = null, botIndex: Int = -1) {
+        if (!hasNotificationPermission(context)) return; ensureChannels(context)
+        val spec = buildTakeoverNotificationSpec(reason = reason, target = target, targetName = targetName, botId = botId, botName = botName, botColor = botColor, botIndex = botIndex, taskId = taskId, taskLabel = taskLabel)
+        val openIntent = deepLinkPendingIntent(context, spec.deepLink, "tk:$id".hashCode())
+        val avatarBitmap = if (spec.botId.isNotEmpty()) {
+            BotNotificationAvatar.render(spec.botId, avatar = botAvatar, color = botColor, index = botIndex, subBotSeed = spec.subBotSeed, subBotColor = spec.subBotColorHex)
+                ?: renderBotAvatarBitmap(spec.botId, botIndex, botAvatar, botColor)
+        } else {
+            renderPebbleBrandBitmap()
+        }
+        val accentInt = runCatching { AndroidColor.parseColor(spec.accentColorHex) }.getOrDefault(BUSY_COLOR_INT)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ALERTS)
+            .setSmallIcon(R.drawable.ic_stat_pebble)
+            .setLargeIcon(avatarBitmap)
+            .setColor(accentInt)
+            .setContentTitle(spec.title)
+            .setContentText(spec.body)
+            .setNumber(1)
+            .setAutoCancel(true)
+            .setOngoing(true)
+            .setContentIntent(openIntent)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .apply { if (!spec.subText.isNullOrBlank()) setSubText(spec.subText) }
+        NotificationManagerCompat.from(context).notify(takeoverNotificationId(id), builder.build())
     }
     fun cancelTakeoverAlert(context: Context, id: String) { NotificationManagerCompat.from(context).cancel(takeoverNotificationId(id)) }
     fun showApprovalAlert(context: Context, id: String, botId: String, botName: String, summary: String, botAvatar: String? = null, botColor: String? = null, botIndex: Int = -1) {

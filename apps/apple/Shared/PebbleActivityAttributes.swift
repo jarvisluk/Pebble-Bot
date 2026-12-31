@@ -77,6 +77,7 @@ struct PebbleActivityAttributes: Codable {
         var botName: String?
         var botAvatar: String?
         var botColor: String?
+        var targetName: String?
         var bots: [BotItem]?
         var totalActiveBots: Int?
         var subBots: [SubBotItem]?
@@ -97,6 +98,7 @@ struct PebbleActivityAttributes: Codable {
             botName: String? = nil,
             botAvatar: String? = nil,
             botColor: String? = nil,
+            targetName: String? = nil,
             bots: [BotItem]? = nil,
             totalActiveBots: Int? = nil,
             subBots: [SubBotItem]? = nil,
@@ -116,6 +118,7 @@ struct PebbleActivityAttributes: Codable {
             self.botName = botName
             self.botAvatar = botAvatar
             self.botColor = botColor
+            self.targetName = targetName
             self.bots = bots
             self.totalActiveBots = totalActiveBots
             self.subBots = subBots
@@ -134,14 +137,16 @@ struct PebbleActivityAttributes: Codable {
     var botAvatar: String?
     var botColor: String?
     var target: String?
+    var targetName: String?
 
-    init(kind: String, botId: String? = nil, botName: String? = nil, botAvatar: String? = nil, botColor: String? = nil, target: String? = nil) {
+    init(kind: String, botId: String? = nil, botName: String? = nil, botAvatar: String? = nil, botColor: String? = nil, target: String? = nil, targetName: String? = nil) {
         self.kind = kind
         self.botId = botId
         self.botName = botName
         self.botAvatar = botAvatar
         self.botColor = botColor
         self.target = target
+        self.targetName = targetName
     }
 }
 

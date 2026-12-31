@@ -69,7 +69,7 @@ extension HubStore {
         }
         let token = UUID()
         let task = Task<[DesktopTarget], Error> { @MainActor in
-            let d: TargetsResp = try await self.callAPI("/api/desktop/targets"); let list = d.targets ?? []; self.derivedCache.desktopTargetsFetchedAt = .now; self.desktopTargets = list; if let activeHost = d.clusterActiveHostId { self.clusterActiveHostId = activeHost }; if let same = d.clientSameHost { self.desktopClientSameHost = same }; if let at = d.activeTarget { self.activeDesktopTarget = at }; self.takeovers = d.takeovers ?? []; return list
+            let d: TargetsResp = try await self.callAPI("/api/desktop/targets"); let list = d.targets ?? []; self.derivedCache.desktopTargetsFetchedAt = .now; self.desktopTargets = list; if let activeHost = d.clusterActiveHostId { self.clusterActiveHostId = activeHost }; if let same = d.clientSameHost { self.desktopClientSameHost = same }; if let at = d.activeTarget { self.activeDesktopTarget = at }; let nextTakeovers = d.takeovers ?? []; self.takeovers = nextTakeovers; self.syncTakeoverActivitiesAndNotifications(nextTakeovers); return list
         }
         derivedCache.desktopTargetsTask = (token, task)
         defer {
@@ -81,7 +81,7 @@ extension HubStore {
         let res: ActiveTargetResp = try await callAPI("/api/desktop/target", method: "PUT", body: ["target": target]); if let at = res.activeTarget { activeDesktopTarget = at }
     }
     func fetchDesktopState(_ target: String) async throws -> DesktopState {
-        let d: DesktopState = try await callAPI("/api/desktop/state?target=\(enc(target))"); takeovers = d.takeovers ?? []; return d
+        let d: DesktopState = try await callAPI("/api/desktop/state?target=\(enc(target))"); let nextTakeovers = d.takeovers ?? []; takeovers = nextTakeovers; syncTakeoverActivitiesAndNotifications(nextTakeovers); return d
     }
     func fetchDesktopPermissions(_ target: String) async throws -> DesktopPermissionsResp {
         try await callAPI("/api/desktop/permissions?target=\(enc(target))")
@@ -268,22 +268,28 @@ extension HubStore {
     func resolveTakeover(_ id: String) async throws {
         let prev = takeovers
         takeovers = prev.filter { $0.id != id }
+        syncTakeoverActivitiesAndNotifications(takeovers)
         do {
             let r: TakeoversResp = try await callAPI("/api/desktop/takeover/resolve", method: "POST", body: ["id": id, "note": L.t("takeoverResolvedNote")])
             takeovers = r.items ?? []
+            syncTakeoverActivitiesAndNotifications(takeovers)
         } catch {
             takeovers = prev
+            syncTakeoverActivitiesAndNotifications(prev)
             throw error
         }
     }
     func cancelTakeover(_ id: String) async throws {
         let prev = takeovers
         takeovers = prev.filter { $0.id != id }
+        syncTakeoverActivitiesAndNotifications(takeovers)
         do {
             let r: TakeoversResp = try await callAPI("/api/desktop/takeover/resolve", method: "POST", body: ["id": id, "cancelled": true, "action": "dismiss"])
             takeovers = r.items ?? []
+            syncTakeoverActivitiesAndNotifications(takeovers)
         } catch {
             takeovers = prev
+            syncTakeoverActivitiesAndNotifications(prev)
             throw error
         }
     }

@@ -9,7 +9,10 @@ import ai.pebble.android.data.HubJson
 import ai.pebble.android.data.NodeInfo
 import ai.pebble.android.data.TakeoverRequest
 import ai.pebble.android.data.TaskPlacementView
+import ai.pebble.android.data.formatTakeoverSubBotLabel
+import ai.pebble.android.data.reconcileTakeoverNotificationDiff
 import ai.pebble.android.i18n.L
+import ai.pebble.android.notify.NotificationHelper
 import ai.pebble.android.ui.chat.isVaultSaveCardCode
 import ai.pebble.android.ui.chat.resolveCardEyebrow
 import ai.pebble.android.ui.chat.resolveTakeoverActionBotId
@@ -400,5 +403,114 @@ class TakeoverCardAndVaultReceiptTest {
         assertEquals("最近进展", L.t("cardFieldProgress"))
         L.lang = "zh-TW"
         assertEquals("最近進展", L.t("cardFieldProgress"))
+    }
+
+    @Test
+    fun takeoverNotificationSpecCarriesBotColorSubBotAndFriendlyTarget() {
+        L.lang = "zh-CN"
+        val subTask = BotTask(
+            id = "tsk_ph_1",
+            botId = "beacon",
+            kind = "desktop",
+            title = "PostHog Login",
+            alias = "posthog",
+            status = "waiting_takeover",
+        )
+        val subLabel = formatTakeoverSubBotLabel(subTask, "tsk_ph_1")
+        assertEquals("@posthog", subLabel)
+
+        val subSpec = NotificationHelper.buildTakeoverNotificationSpec(
+            reason = "需要人工完成 PostHog 验证",
+            target = "host:predator-a0c1",
+            targetName = "Predator",
+            botId = "beacon",
+            botName = "Beacon",
+            botColor = "#c4605e",
+            botIndex = 6,
+            taskId = "tsk_ph_1",
+            taskLabel = subLabel,
+        )
+        assertEquals("beacon", subSpec.botId)
+        assertEquals("Beacon · @posthog", subSpec.title)
+        assertEquals("需要接管远程桌面 (Predator)", subSpec.subText)
+        assertEquals("需要人工完成 PostHog 验证", subSpec.body)
+        assertEquals("#c4605e", subSpec.accentColorHex)
+        assertEquals("tsk_ph_1", subSpec.subBotSeed)
+        assertTrue(!subSpec.subBotColorHex.isNullOrBlank() && subSpec.subBotColorHex != "#c4605e")
+        assertTrue(subSpec.deepLink.contains("bot=beacon"))
+
+        val mainSpec = NotificationHelper.buildTakeoverNotificationSpec(
+            reason = "Scan QR",
+            target = "local",
+            targetName = "Mac mini",
+            botId = "beacon",
+            botName = "Beacon",
+            botColor = "#c4605e",
+            botIndex = 6,
+        )
+        assertEquals("Beacon", mainSpec.title)
+        assertEquals("需要接管远程桌面 (Mac mini)", mainSpec.subText)
+        assertNull(mainSpec.subBotSeed)
+
+        val anonSpec = NotificationHelper.buildTakeoverNotificationSpec(
+            reason = "",
+            target = "host:predator-a0c1",
+        )
+        assertEquals("需要接管远程桌面 (host:predator-a0c1)", anonSpec.title)
+        assertNull(anonSpec.subText)
+        assertEquals("#f59e0b", anonSpec.accentColorHex)
+    }
+
+    @Test
+    fun reconcileTakeoverNotificationDiffCancelsRevokedAndTracksActive() {
+        val activeIds = mutableSetOf<String>()
+        val shown = mutableListOf<String>()
+        val cancelled = mutableListOf<String>()
+
+        val tk1 = TakeoverRequest(id = "to_1", target = "host:predator-a0c1", botId = "beacon", taskId = "tsk_1", reason = "CAPTCHA")
+        reconcileTakeoverNotificationDiff(
+            activeIds = activeIds,
+            items = listOf(tk1),
+            notifyNew = true,
+            cancelAlert = { cancelled.add(it) },
+            showAlert = { shown.add(it.id) },
+        )
+        assertEquals(listOf("to_1"), shown)
+        assertTrue(cancelled.isEmpty())
+        assertEquals(setOf("to_1"), activeIds)
+
+        // Revoked -> empty takeover list must immediately cancel notification
+        reconcileTakeoverNotificationDiff(
+            activeIds = activeIds,
+            items = emptyList(),
+            notifyNew = true,
+            cancelAlert = { cancelled.add(it) },
+            showAlert = { shown.add(it.id) },
+        )
+        assertEquals(listOf("to_1"), cancelled)
+        assertTrue(activeIds.isEmpty())
+
+        // Re-added via HTTP bootstrap/refresh with notifyNew=false tracks ID without duplicate alert,
+        // and subsequent HTTP refresh with empty list still cancels cleanly.
+        val tk2 = TakeoverRequest(id = "to_2", target = "local", botId = "beacon", reason = "2FA")
+        reconcileTakeoverNotificationDiff(
+            activeIds = activeIds,
+            items = listOf(tk2),
+            notifyNew = false,
+            cancelAlert = { cancelled.add(it) },
+            showAlert = { shown.add(it.id) },
+        )
+        assertEquals(listOf("to_1"), shown)
+        assertEquals(setOf("to_2"), activeIds)
+
+        reconcileTakeoverNotificationDiff(
+            activeIds = activeIds,
+            items = emptyList(),
+            notifyNew = false,
+            cancelAlert = { cancelled.add(it) },
+            showAlert = { shown.add(it.id) },
+        )
+        assertEquals(listOf("to_1", "to_2"), cancelled)
+        assertTrue(activeIds.isEmpty())
     }
 }

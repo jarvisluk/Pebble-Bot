@@ -40,13 +40,13 @@ struct PebbleActivityAvatar: View {
     let botId: String?; let botAvatar: String?; let botColorHex: String; let phase: String; let size: CGFloat; let compact: Bool; let badgeRingColor: Color?; var isSubBot: Bool = false
     private var showBadge: Bool { badgeRingColor != nil && !compact && !isSubBot }
     var body: some View {
+        let cleanBotId = (botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         ZStack {
-            if kind == "desktop" {
+            if kind == "desktop" && cleanBotId.isEmpty {
                 BrandPebbleSilhouette().fill(PebbleBrand.color(PebbleBrand.brandHex).opacity(isLuminanceReduced ? 0.78 : 1.0))
                 BrandPebbleEyes(compact: compact).fill(PebbleBrand.color(PebbleBrand.eyeHex))
             } else {
-                let id = (botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let frame = pebbleFrame(pebbleParams(resolvePebbleSeed(id: id, avatar: botAvatar)), t: 0, busy: false)
+                let frame = pebbleFrame(pebbleParams(resolvePebbleSeed(id: cleanBotId, avatar: botAvatar)), t: 0, busy: false)
                 let accent = PebbleBrand.color(botColorHex)
                 if isSubBot {
                     let strokeWidth = max(1.2, size * 0.095)

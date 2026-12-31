@@ -924,7 +924,7 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
         }
         boot.settings?.let { applySettingsFromServer(it) }
         boot.nodes?.let { nodes = it }
-        boot.takeovers?.let { takeovers = it }
+        boot.takeovers?.let { syncTakeoverStateAndNotifications(it, notifyNew = false) }
         boot.desktopTargets?.let { tg ->
             desktopTargets = tg.targets.orEmpty()
             tg.activeTarget?.let { activeDesktopTarget = it }
@@ -1004,7 +1004,7 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
     val bgClient = api
     if (boot.settings == null) scope.launch { runCatching { bgClient.call<SettingsData>("/api/settings") }.getOrNull()?.let { s -> if (seq == connSeq) Snapshot.withMutableSnapshot { applySettingsFromServer(s) } } }
     if (boot.nodes == null) scope.launch { runCatching { bgClient.call<NodesResp>("/api/nodes") }.getOrNull()?.nodes?.let { if (seq == connSeq) nodes = it } }
-    if (boot.takeovers == null) scope.launch { runCatching { bgClient.call<TakeoversResp>("/api/desktop/takeovers") }.getOrNull()?.items?.let { if (seq == connSeq) takeovers = it } }
+    if (boot.takeovers == null) scope.launch { runCatching { bgClient.call<TakeoversResp>("/api/desktop/takeovers") }.getOrNull()?.items?.let { if (seq == connSeq) syncTakeoverStateAndNotifications(it, notifyNew = false) } }
     if (boot.desktopTargets == null) scope.launch { runCatching { bgClient.call<TargetsResp>("/api/desktop/targets") }.getOrNull()?.let { tg -> if (seq == connSeq) { desktopTargets = tg.targets.orEmpty(); tg.activeTarget?.let { activeDesktopTarget = it } } } }
     if (boot.questions == null) scope.launch { runCatching { bgClient.call<QuestionsResp>("/api/questions") }.getOrNull()?.items?.let { if (seq == connSeq) questions = it } }
     if (boot.secrets == null) scope.launch { runCatching { bgClient.call<SecretsResp>("/api/secrets") }.getOrNull()?.items?.let { if (seq == connSeq) secrets = it } }

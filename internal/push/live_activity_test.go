@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/state"
 	"context"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -563,4 +564,166 @@ func TestManagerLiveActivityBadDeviceTokenTriggersOnTokenClearedCallback(t *test
 	mu.Unlock()
 	tbFailIf(t, len(got) != 1 || got[0].deviceID != "iphone-la" || got[0].field != "activity" || got[0].activityKey != unifiedBotActivityKey || got[0].expectedToken != "dead-act-tok",
 		"expected exactly 1 OnTokenCleared callback for dead Live Activity token, got %+v", got)
+}
+
+func TestTakeoverLiveActivityBotAndSubBotMetadataAndImmediateEnd(t *testing.T) {
+	t.Parallel()
+	store := tbVal(state.NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
+	defer store.Close()
+	tbMust(t, store.UpsertPushDevice(state.PushDevice{
+		DeviceID:               "iphone-1",
+		Platform:               "ios",
+		Env:                    "production",
+		BundleID:               "local.pebble.mobile",
+		PushToken:              "push-tok-1",
+		LiveActivityStartToken: "start-tok-1",
+		Enabled:                true,
+	}))
+	sender := &mockSender{}
+	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay, mgr.idleEndDelay, mgr.syncedPushGraceDelay = 0, 0, -1
+	defer mgr.Close()
+
+	clock := time.Date(2026, 12, 31, 12, 26, 0, 0, time.UTC)
+	mgr.nowFunc = func() time.Time { return clock }
+	mgr.SetSelfHostID("predator-a0c1")
+	mgr.SetBotLookup(func(botID string) (BotProfile, bool) {
+		if botID == "beacon" {
+			return BotProfile{ID: "beacon", Name: "Beacon", Avatar: "pebble-2", Color: "#c4605e", Index: 6}, true
+		}
+		return BotProfile{}, false
+	})
+	mgr.SetTaskLookup(func(taskID string) (TaskProfile, bool) {
+		if taskID == "tsk_ph_1" {
+			return TaskProfile{ID: "tsk_ph_1", BotID: "beacon", Alias: "posthog", Title: "PostHog Login"}, true
+		}
+		return TaskProfile{}, false
+	})
+
+	// 1. Sub-bot takeover start
+	mgr.processEvent(rawEvent{Type: "takeover", Payload: map[string]any{
+		"items": []map[string]any{{
+			"id":           "to_ph_1",
+			"target":       "local",
+			"targetName":   "Predator",
+			"botId":        "beacon",
+			"botName":      "Beacon",
+			"taskId":       "tsk_ph_1",
+			"originHostId": "predator-a0c1",
+			"reason":       "PostHog login requires manual CAPTCHA verification",
+		}},
+	}})
+	reqs := sender.list()
+	if len(reqs) != 2 {
+		t.Fatalf("expected alert + liveactivity start, got %d: %+v", len(reqs), reqs)
+	}
+
+	alertPl, _ := reqs[0].Payload.(APNSPayload)
+	tbFailIf(t, reqs[0].PushType != PushTypeAlert || alertPl.Kind != "takeover", "expected takeover alert first, got %+v", reqs[0])
+	tbFailIf(t, alertPl.BotID != "beacon" || alertPl.BotName != "Beacon" || alertPl.BotAvatar != "pebble-2" || alertPl.BotColor != "#c4605e", "alert missing bot identity: %+v", alertPl)
+	tbFailIf(t, alertPl.TaskID != "tsk_ph_1" || alertPl.TaskLabel != "@posthog", "alert missing sub-bot identity: %+v", alertPl)
+	tbFailIf(t, alertPl.APS.Alert == nil || alertPl.APS.Alert.Title != "Beacon" || !strings.Contains(alertPl.APS.Alert.Subtitle, "@posthog") || !strings.Contains(alertPl.APS.Alert.Subtitle, "Predator"), "unexpected alert title/subtitle: %+v", alertPl.APS.Alert)
+
+	laPl, _ := reqs[1].Payload.(APNSPayload)
+	tbFailIf(t, reqs[1].PushType != PushTypeLiveActivity || laPl.APS.Event != "start", "expected liveactivity start, got %+v", reqs[1])
+	tbFailIf(t, laPl.APS.Attributes == nil || laPl.APS.Attributes.Kind != "desktop" || laPl.APS.Attributes.BotID != "beacon" || laPl.APS.Attributes.BotName != "Beacon" || laPl.APS.Attributes.BotAvatar != "pebble-2" || laPl.APS.Attributes.BotColor != "#c4605e" || laPl.APS.Attributes.TargetName != "Predator",
+		"LA attributes missing bot identity/targetName: %+v", laPl.APS.Attributes)
+	cs := laPl.APS.ContentState
+	tbFailNowIf(t, cs == nil, "expected non-nil ContentState")
+	tbFailIf(t, cs.Phase != "takeover" || cs.BotID != "beacon" || cs.BotName != "Beacon" || cs.BotAvatar != "pebble-2" || cs.BotColor != "#c4605e" || cs.TargetName != "Predator",
+		"LA content-state missing bot identity: %+v", cs)
+	if len(cs.SubBots) != 1 {
+		t.Fatalf("expected 1 sub-bot item on takeover LA, got %+v", cs.SubBots)
+	}
+	tbFailIf(t, cs.SubBots[0].TaskID != "tsk_ph_1" || cs.SubBots[0].Label != "@posthog" || cs.SubBots[0].Phase != "takeover" || cs.SubBots[0].Color == "" || cs.SubBots[0].Color == "#c4605e",
+		"unexpected sub-bot item: %+v", cs.SubBots[0])
+
+	// 2. Simulate iOS connected via peer Mac mini registering activity token under canonical host alias key
+	tbMust(t, store.SetPushActivityToken("iphone-1", "desktop:host:predator-a0c1", "act-tok-remote-alias"))
+
+	// 3. Revoke / clear takeover -> must immediately end via alias key with dismissal-date == clock.Unix() and clear token
+	clock = clock.Add(15 * time.Second)
+	beforeEnd := len(sender.list())
+	mgr.processEvent(rawEvent{Type: "takeover", Payload: map[string]any{"items": []map[string]any{}}})
+	endReqs := sender.list()[beforeEnd:]
+	if len(endReqs) != 1 {
+		t.Fatalf("expected 1 immediate end LA push via alias key, got %d: %+v", len(endReqs), endReqs)
+	}
+	tbFailIf(t, endReqs[0].Token != "act-tok-remote-alias", "expected end sent to alias token, got %q", endReqs[0].Token)
+	endPl, _ := endReqs[0].Payload.(APNSPayload)
+	tbFailIf(t, endPl.APS.Event != "end" || endPl.APS.DismissalDate != clock.Unix(), "expected immediate dismissal-date=%d, got %+v", clock.Unix(), endPl.APS)
+
+	dev, ok, err := store.GetPushDevice("iphone-1")
+	tbFailIf(t, err != nil || !ok, "GetPushDevice failed: ok=%v err=%v", ok, err)
+	tbGotEq(t, dev.ActivityTokens["desktop:host:predator-a0c1"], "", "expected desktop activity token cleared after immediate end, got %q")
+}
+
+func TestTakeoverLiveActivityDelayedTokenRegistrationTriggersImmediateEnd(t *testing.T) {
+	t.Parallel()
+	store := tbVal(state.NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
+	defer store.Close()
+	tbMust(t, store.UpsertPushDevice(state.PushDevice{
+		DeviceID:               "iphone-race",
+		Platform:               "ios",
+		Env:                    "production",
+		BundleID:               "local.pebble.mobile",
+		PushToken:              "push-tok-race",
+		LiveActivityStartToken: "start-tok-race",
+		Enabled:                true,
+	}))
+	sender := &mockSender{}
+	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay, mgr.idleEndDelay, mgr.syncedPushGraceDelay = 0, 0, -1
+	defer mgr.Close()
+
+	clock := time.Date(2026, 12, 31, 12, 30, 0, 0, time.UTC)
+	mgr.nowFunc = func() time.Time { return clock }
+	mgr.SetSelfHostID("predator-a0c1")
+
+	// Start takeover, then immediately revoke BEFORE iOS reports its desktop activity token.
+	mgr.processEvent(rawEvent{Type: "takeover", Payload: map[string]any{
+		"items": []map[string]any{{
+			"id":           "to_race_1",
+			"target":       "local",
+			"botId":        "beacon",
+			"originHostId": "predator-a0c1",
+			"reason":       "CAPTCHA",
+		}},
+	}})
+	clock = clock.Add(2 * time.Second)
+	mgr.processEvent(rawEvent{Type: "takeover", Payload: map[string]any{"items": []map[string]any{}}})
+	beforeLate := len(sender.list())
+
+	// Delayed iOS activity token registration arrives 3s later under host alias key.
+	clock = clock.Add(3 * time.Second)
+	tbMust(t, store.SetPushActivityToken("iphone-race", "desktop:host:predator-a0c1", "late-act-tok"))
+	mgr.OnActivityTokenRegistered("iphone-race", "desktop:host:predator-a0c1", "late-act-tok")
+
+	drainTimerQueue := func() {
+		t.Helper()
+		done := make(chan struct{})
+		mgr.enqueueTimerAction(func() { close(done) })
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			t.Fatal("timed out draining manager timer queue")
+		}
+	}
+	drainTimerQueue()
+	lateReqs := sender.list()[beforeLate:]
+	if len(lateReqs) != 1 {
+		t.Fatalf("expected catch-up immediate end push for delayed token, got %d", len(lateReqs))
+	}
+	endPl, _ := lateReqs[0].Payload.(APNSPayload)
+	tbFailIf(t, lateReqs[0].Token != "late-act-tok" || endPl.APS.Event != "end" || endPl.APS.DismissalDate != clock.Unix(),
+		"expected immediate end on late-act-tok with dismissal-date=%d, got req=%+v aps=%+v", clock.Unix(), lateReqs[0], endPl.APS)
+
+	// Unrelated desktop activity key (never ended locally) must NOT trigger spurious end.
+	beforeUnrelated := len(sender.list())
+	tbMust(t, store.SetPushActivityToken("iphone-race", "desktop:host:other-peer", "other-peer-tok"))
+	mgr.OnActivityTokenRegistered("iphone-race", "desktop:host:other-peer", "other-peer-tok")
+	drainTimerQueue()
+	tbGotEq(t, len(sender.list())-beforeUnrelated, 0, "unrelated peer desktop token must not be ended, got %d pushes")
 }

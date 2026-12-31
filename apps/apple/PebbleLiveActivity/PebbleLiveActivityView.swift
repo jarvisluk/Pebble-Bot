@@ -144,18 +144,28 @@ struct PebbleLiveActivityModel {
         if let first = activeBots.first, let color = first.botColor, !color.isEmpty { return color }
         return attributes.botColor
     }
+    var hasBotIdentity: Bool {
+        !(primaryBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     var botHex: String {
-        if isDesktop { return PebbleBrand.brandHex }
+        if isDesktop && !hasBotIdentity { return PebbleBrand.brandHex }
         return PebbleBrand.resolvedBotHex(botId: primaryBotId, customColor: primaryBotColor)
     }
     var botAccent: Color { PebbleBrand.color(botHex) }
 
     var visibleSubBots: [PebbleActivityAttributes.SubBotItem] {
-        guard !isDesktop, !isMultiBot, phase != "completed" else { return [] }
+        guard !isMultiBot, phase != "completed" else { return [] }
         return Array((state.subBots ?? []).prefix(3))
     }
+    var hasTakeoverSubBot: Bool { isDesktop && !visibleSubBots.isEmpty }
+    var desktopTargetDisplayName: String? {
+        let raw = (state.targetName ?? attributes.targetName ?? attributes.target ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty || raw.lowercased() == "local" { return nil }
+        return raw
+    }
     var activeSubBotCount: Int {
-        guard !isDesktop, phase != "completed" else { return 0 }
+        guard phase != "completed" else { return 0 }
         return max(state.activeTaskCount ?? 0, visibleSubBots.count + (state.overflowSubBotCount ?? 0))
     }
     var overflowSubBotCount: Int {
@@ -164,9 +174,9 @@ struct PebbleLiveActivityModel {
         return max(0, activeSubBotCount - visibleSubBots.count)
     }
     var blockedSubBotCount: Int {
-        guard !isDesktop, phase != "completed" else { return 0 }
+        guard phase != "completed" else { return 0 }
         if let explicit = state.blockedSubBotCount, explicit > 0 { return explicit }
-        return visibleSubBots.reduce(0) { $0 + ($1.phase == "approval" ? 1 : 0) }
+        return visibleSubBots.reduce(0) { $0 + ($1.phase == "approval" || $1.phase == "takeover" ? 1 : 0) }
     }
     var queuedCount: Int {
         guard !isDesktop, !isMultiBot, phase != "completed" else { return 0 }
@@ -211,6 +221,12 @@ struct PebbleLiveActivityModel {
     /// Compact micro-metrics displayed directly under or beside the header title (never long prose).
     var headerMetrics: [(text: String, highlighted: Bool)] {
         var items: [(String, Bool)] = []
+        if isDesktop {
+            if hasTakeoverSubBot, let targetLabel = desktopTargetDisplayName {
+                items.append((targetLabel, false))
+            }
+            return items
+        }
         if !isDesktop {
             if blockedSubBotCount > 0 {
                 items.append((LiveActivityL10n.format("la.subbot.approvalCount", blockedSubBotCount), true))
@@ -246,9 +262,21 @@ struct PebbleLiveActivityModel {
 
     var title: String {
         if isDesktop {
-            let resolved = (attributes.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if let name = primaryBotName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                if let sub = visibleSubBots.first {
+                    let subLabel = sub.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !subLabel.isEmpty { return "\(name) · \(subLabel)" }
+                }
+                if let targetLabel = desktopTargetDisplayName {
+                    return "\(name) · \(targetLabel)"
+                }
+                return name
+            }
             let base = LiveActivityL10n.t("la.desktop.title")
-            return resolved.isEmpty || resolved == "local" ? base : "\(base) · \(resolved)"
+            if let targetLabel = desktopTargetDisplayName {
+                return "\(base) · \(targetLabel)"
+            }
+            return base
         }
         if isMultiBot { return LiveActivityL10n.format("la.multi.working", activeBotCount) }
         return primaryBotName ?? primaryBotId ?? "Pebble"
@@ -441,6 +469,32 @@ struct PebbleCompactLeadingView: View {
                     .font(.caption2.monospacedDigit().weight(.semibold))
                     .foregroundStyle(model.phase == "approval" ? tokens.busy : tokens.text2)
             }
+        } else if model.hasTakeoverSubBot {
+            HStack(spacing: -6) {
+                PebbleActivityAvatar(
+                    kind: model.attributes.kind,
+                    botId: model.primaryBotId,
+                    botAvatar: model.primaryBotAvatar,
+                    botColorHex: model.botHex,
+                    phase: model.phase,
+                    size: 20,
+                    compact: true,
+                    badgeRingColor: nil
+                )
+                .zIndex(2)
+                PebbleActivityAvatar(
+                    kind: "bot",
+                    botId: model.leadSubBotSeed,
+                    botAvatar: model.leadSubBotAvatar,
+                    botColorHex: model.leadSubBotHex,
+                    phase: "takeover",
+                    size: 14,
+                    compact: true,
+                    badgeRingColor: nil,
+                    isSubBot: true
+                )
+                .zIndex(1)
+            }
         } else if !model.isDesktop && model.activeSubBotCount > 0 {
             HStack(spacing: 4) {
                 HStack(spacing: -6) {
@@ -495,7 +549,7 @@ struct PebbleExpandedLeadingAvatar: View {
     var body: some View {
         if model.isMultiBot {
             PebbleActivityAvatarCluster(entries: model.clusterEntries, size: 25, overlap: 8, maxVisible: 3)
-        } else if !model.isDesktop && model.activeSubBotCount > 0 && (model.phase == "running" || model.phase == "approval") {
+        } else if (model.hasTakeoverSubBot || (!model.isDesktop && model.activeSubBotCount > 0)) && (model.phase == "running" || model.phase == "approval" || model.phase == "takeover") {
             ZStack(alignment: .bottomTrailing) {
                 PebbleActivityAvatar(
                     kind: model.attributes.kind,
@@ -511,8 +565,8 @@ struct PebbleExpandedLeadingAvatar: View {
                     kind: "bot",
                     botId: model.leadSubBotSeed,
                     botAvatar: model.leadSubBotAvatar,
-                    botColorHex: model.blockedSubBotCount > 0 ? "#f59e0b" : model.leadSubBotHex,
-                    phase: model.blockedSubBotCount > 0 ? "approval" : "running",
+                    botColorHex: model.hasTakeoverSubBot ? model.leadSubBotHex : (model.blockedSubBotCount > 0 ? "#f59e0b" : model.leadSubBotHex),
+                    phase: model.hasTakeoverSubBot ? "takeover" : (model.blockedSubBotCount > 0 ? "approval" : "running"),
                     size: 14,
                     compact: true,
                     badgeRingColor: nil,
@@ -579,6 +633,14 @@ struct PebbleMinimalView: View {
                     PebbleActivityAvatar(kind: "bot", botId: second.botId, botAvatar: second.botAvatar, botColorHex: second.botColorHex, phase: "running", size: 14, compact: true, badgeRingColor: nil)
                         .offset(x: 3, y: 2)
                     PebbleActivityAvatar(kind: "bot", botId: first.botId, botAvatar: first.botAvatar, botColorHex: first.botColorHex, phase: "running", size: 14, compact: true, badgeRingColor: nil)
+                        .offset(x: -3, y: -2)
+                }
+                .frame(width: 20, height: 20)
+            } else if model.hasTakeoverSubBot {
+                ZStack {
+                    PebbleActivityAvatar(kind: "bot", botId: model.leadSubBotSeed, botAvatar: model.leadSubBotAvatar, botColorHex: model.leadSubBotHex, phase: "takeover", size: 13, compact: true, badgeRingColor: nil, isSubBot: true)
+                        .offset(x: 3, y: 2)
+                    PebbleActivityAvatar(kind: model.attributes.kind, botId: model.primaryBotId, botAvatar: model.primaryBotAvatar, botColorHex: model.botHex, phase: model.phase, size: 14, compact: true, badgeRingColor: nil)
                         .offset(x: -3, y: -2)
                 }
                 .frame(width: 20, height: 20)
@@ -842,7 +904,7 @@ struct PebbleDynamicIslandBottomView: View {
                     }
                 }
                 PebbleMultiBotList(model: model, tokens: tokens, compact: true)
-            } else if !model.visibleSubBots.isEmpty {
+            } else if !model.isDesktop && !model.visibleSubBots.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(model.title)
                         .font(.subheadline.weight(.semibold))
@@ -928,7 +990,7 @@ struct PebbleLockScreenView: View {
                 }
 
                 PebbleMultiBotList(model: model, tokens: tokens)
-            } else if !model.visibleSubBots.isEmpty {
+            } else if !model.isDesktop && !model.visibleSubBots.isEmpty {
                 // Topology 2: Single Bot + Sub-Bots (Single Solid Parent + Tinted-Outline Sub-Bot Rows)
                 HStack(alignment: .center, spacing: 8) {
                     PebbleActivityAvatar(
@@ -965,16 +1027,44 @@ struct PebbleLockScreenView: View {
                 // Topology 1: Single Bot (Quiet Eyebrow + Hero Focal Action, Zero Boxes/Stage Bar)
                 let hero = model.singleBotHeadline
                 HStack(alignment: .center, spacing: 7) {
-                    PebbleActivityAvatar(
-                        kind: model.attributes.kind,
-                        botId: model.primaryBotId,
-                        botAvatar: model.primaryBotAvatar,
-                        botColorHex: model.botHex,
-                        phase: model.phase,
-                        size: 22,
-                        compact: true,
-                        badgeRingColor: nil
-                    )
+                    if model.hasTakeoverSubBot {
+                        ZStack(alignment: .bottomTrailing) {
+                            PebbleActivityAvatar(
+                                kind: model.attributes.kind,
+                                botId: model.primaryBotId,
+                                botAvatar: model.primaryBotAvatar,
+                                botColorHex: model.botHex,
+                                phase: model.phase,
+                                size: 22,
+                                compact: true,
+                                badgeRingColor: nil
+                            )
+                            PebbleActivityAvatar(
+                                kind: "bot",
+                                botId: model.leadSubBotSeed,
+                                botAvatar: model.leadSubBotAvatar,
+                                botColorHex: model.leadSubBotHex,
+                                phase: "takeover",
+                                size: 12,
+                                compact: true,
+                                badgeRingColor: nil,
+                                isSubBot: true
+                            )
+                            .offset(x: 3, y: 2)
+                        }
+                        .padding(.trailing, 2)
+                    } else {
+                        PebbleActivityAvatar(
+                            kind: model.attributes.kind,
+                            botId: model.primaryBotId,
+                            botAvatar: model.primaryBotAvatar,
+                            botColorHex: model.botHex,
+                            phase: model.phase,
+                            size: 22,
+                            compact: true,
+                            badgeRingColor: nil
+                        )
+                    }
                     Text(model.title)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(tokens.mute)

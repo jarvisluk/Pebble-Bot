@@ -109,11 +109,49 @@ func formatSubBotStatusText(sb rawSubBot) string {
 	}
 }
 
+func (m *Manager) findActiveTakeoverByKeyLocked(activityKey string) *activeTakeoverEntry {
+	for _, entry := range m.activeTakeover {
+		if entry == nil {
+			continue
+		}
+		for _, k := range entry.AliasKeys {
+			if k == activityKey {
+				return entry
+			}
+		}
+	}
+	return nil
+}
+
 func (m *Manager) OnActivityTokenRegistered(deviceID, activityKey, token string) {
-	if m == nil || strings.TrimSpace(activityKey) != unifiedBotActivityKey {
+	if m == nil {
 		return
 	}
-	devID, tok := strings.TrimSpace(deviceID), strings.TrimSpace(token)
+	key, devID, tok := strings.TrimSpace(activityKey), strings.TrimSpace(deviceID), strings.TrimSpace(token)
+	if strings.HasPrefix(key, "desktop:") {
+		if devID == "" || tok == "" || m.sender == nil || m.store == nil {
+			return
+		}
+		now := m.now()
+		var catchUpActive, catchUpEnd bool
+		m.mu.Lock()
+		if m.findActiveTakeoverByKeyLocked(key) != nil {
+			delete(m.recentlyEndedTakeovers, key)
+			catchUpActive = true
+		} else if endedAt, ok := m.recentlyEndedTakeovers[key]; ok && now.Sub(endedAt) <= recentlyEndedTakeoverTTL {
+			catchUpEnd = true
+		}
+		m.mu.Unlock()
+		if catchUpActive {
+			m.enqueueTimerAction(func() { m.deliverDesktopTakeoverActivityToDevice(devID, key) })
+		} else if catchUpEnd {
+			m.enqueueTimerAction(func() { m.deliverDesktopTakeoverEndToDevice(devID, key, tok) })
+		}
+		return
+	}
+	if key != unifiedBotActivityKey {
+		return
+	}
 	var needsCatchUp bool
 	m.mu.Lock()
 	if tok != "" {

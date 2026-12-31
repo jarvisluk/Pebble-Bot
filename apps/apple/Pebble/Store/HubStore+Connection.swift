@@ -812,7 +812,7 @@ extension HubStore {
         if let n = boot.nodes { nodes = n } else { Task { guard seq == self.connSeq else { return }; if let n: NodesResp = try? await self.callAPI("/api/nodes"), seq == self.connSeq { self.nodes = n.nodes ?? [] } } }
         if let t = boot.tailcat { tailcat = t } else { Task { guard seq == self.connSeq else { return }; if let t: TailcatStatus = try? await self.callAPI("/api/tailcat"), seq == self.connSeq { self.tailcat = t } } }
         if let ts = boot.tailscale { hostTailscale = ts } else { Task { guard seq == self.connSeq else { return }; if let ts: HostTailscaleStatus = try? await self.callAPI("/api/tailscale"), seq == self.connSeq { self.hostTailscale = ts } } }
-        if let items = boot.takeovers { takeovers = items; LiveActivityManager.shared.handleTakeovers(items) } else { Task { guard seq == self.connSeq else { return }; if let t: TakeoversResp = try? await self.callAPI("/api/desktop/takeovers"), seq == self.connSeq { let items = t.items ?? []; self.takeovers = items; LiveActivityManager.shared.handleTakeovers(items) } } }
+        if let items = boot.takeovers { takeovers = items; syncTakeoverActivitiesAndNotifications(items) } else { Task { guard seq == self.connSeq else { return }; if let t: TakeoversResp = try? await self.callAPI("/api/desktop/takeovers"), seq == self.connSeq { let items = t.items ?? []; self.takeovers = items; self.syncTakeoverActivitiesAndNotifications(items) } } }
         if let d = boot.desktopTargets {
             desktopTargets = d.targets ?? []
             if let activeHost = d.clusterActiveHostId { clusterActiveHostId = activeHost }
@@ -1056,7 +1056,7 @@ extension HubStore {
         Task { guard seq == self.connSeq else { return }; if let n: NodesResp = try? await self.callAPI("/api/nodes"), seq == self.connSeq { self.nodes = n.nodes ?? [] } }
         Task { guard seq == self.connSeq else { return }; if let t: TailcatStatus = try? await self.callAPI("/api/tailcat"), seq == self.connSeq { self.tailcat = t } }
         Task { guard seq == self.connSeq else { return }; if let ts: HostTailscaleStatus = try? await self.callAPI("/api/tailscale"), seq == self.connSeq { self.hostTailscale = ts } }
-        Task { guard seq == self.connSeq else { return }; if let t: TakeoversResp = try? await self.callAPI("/api/desktop/takeovers"), seq == self.connSeq { let items = t.items ?? []; self.takeovers = items; LiveActivityManager.shared.handleTakeovers(items) } }
+        Task { guard seq == self.connSeq else { return }; if let t: TakeoversResp = try? await self.callAPI("/api/desktop/takeovers"), seq == self.connSeq { let items = t.items ?? []; self.takeovers = items; self.syncTakeoverActivitiesAndNotifications(items) } }
         Task { guard seq == self.connSeq else { return }; if let d: TargetsResp = try? await self.callAPI("/api/desktop/targets"), seq == self.connSeq { self.desktopTargets = d.targets ?? []; if let activeHost = d.clusterActiveHostId { self.clusterActiveHostId = activeHost }; if let same = d.clientSameHost { self.desktopClientSameHost = same }; if let at = d.activeTarget { self.activeDesktopTarget = at } } }
         Task { guard seq == self.connSeq else { return }; if let q: QuestionsResp = try? await self.callAPI("/api/questions"), seq == self.connSeq { self.questions = q.items ?? [] } }
         Task { guard seq == self.connSeq else { return }; if let s: SecretsResp = try? await self.callAPI("/api/secrets"), seq == self.connSeq { self.secrets = s.items ?? [] } }

@@ -237,6 +237,10 @@ func appendLiveActivityContentStateJSON(dst []byte, cs *LiveActivityContentState
 		dst = append(dst, `,"botColor":`...)
 		dst = appendPushJSONString(dst, cs.BotColor)
 	}
+	if cs.TargetName != "" {
+		dst = append(dst, `,"targetName":`...)
+		dst = appendPushJSONString(dst, cs.TargetName)
+	}
 	if len(cs.Bots) > 0 {
 		dst = append(dst, `,"bots":[`...)
 		for i, item := range cs.Bots {
@@ -370,6 +374,10 @@ func appendAPNSPayloadJSON(dst []byte, p APNSPayload) ([]byte, bool) {
 			dst = append(dst, `,"target":`...)
 			dst = appendPushJSONString(dst, aps.Attributes.Target)
 		}
+		if aps.Attributes.TargetName != "" {
+			dst = append(dst, `,"targetName":`...)
+			dst = appendPushJSONString(dst, aps.Attributes.TargetName)
+		}
 		dst = append(dst, '}')
 	}
 	if aps.ContentState != nil {
@@ -411,6 +419,14 @@ func appendAPNSPayloadJSON(dst []byte, p APNSPayload) ([]byte, bool) {
 	if p.BotColor != "" {
 		dst = append(dst, `,"botColor":`...)
 		dst = appendPushJSONString(dst, p.BotColor)
+	}
+	if p.TaskID != "" {
+		dst = append(dst, `,"taskId":`...)
+		dst = appendPushJSONString(dst, p.TaskID)
+	}
+	if p.TaskLabel != "" {
+		dst = append(dst, `,"taskLabel":`...)
+		dst = appendPushJSONString(dst, p.TaskLabel)
 	}
 	if p.Target != "" {
 		dst = append(dst, `,"target":`...)

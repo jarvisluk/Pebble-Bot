@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/push"
 	"bot-hub/internal/state"
 	"context"
 	"errors"
@@ -1365,4 +1366,191 @@ func TestDesktopTaskRevokePreservesRuntimeSession(t *testing.T) {
 	for _, want := range []string{"[Manual Takeover Revoked", "Switch to email password login", "previous session context", "do NOT re-fetch credentials"} {
 		tbFailIf(t, !strings.Contains(seenOpts[1].Prompt, want), "Turn 2 redirect prompt missing %q:\n%s", want, seenOpts[1].Prompt)
 	}
+}
+
+type takeoverPushCaptureSender struct {
+	mu   sync.Mutex
+	reqs []push.SendRequest
+}
+
+func (s *takeoverPushCaptureSender) Mode() string { return "direct" }
+func (s *takeoverPushCaptureSender) Send(_ context.Context, req push.SendRequest) error {
+	s.mu.Lock()
+	s.reqs = append(s.reqs, req)
+	s.mu.Unlock()
+	return nil
+}
+func (s *takeoverPushCaptureSender) snapshot() []push.SendRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]push.SendRequest, len(s.reqs))
+	copy(out, s.reqs)
+	return out
+}
+
+func TestHubTakeoverRevokeAndCancelDispatchPushLiveActivityImmediateEnd(t *testing.T) {
+	t.Parallel()
+	var h *Hub
+	turn1Entered, releaseTurn1 := make(chan struct{}), make(chan struct{})
+	var turnCount atomic.Int32
+	th := &taskTestHarness{
+		kind: "deskpushrev",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			n := turnCount.Add(1)
+			if n == 1 {
+				tid := opts.ExtraEnv["PEBBLE_TASK_ID"]
+				if _, ok := h.BeginTaskTakeover(tid, "local", opts.Bot.ID, opts.Bot.Name, "PostHog CAPTCHA required", "Chrome", "local"); !ok {
+					return nil, errors.New("BeginTaskTakeover failed")
+				}
+				close(turn1Entered)
+				<-releaseTurn1
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "waiting takeover"}, nil
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "resumed after revoke"}, nil
+		},
+	}
+	h, _ = newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+		cfg.DesktopHarness, cfg.DesktopModel = "deskpushrev", "cheap-desktop"
+		if len(cfg.Bots) > 0 {
+			cfg.Bots[0].Name = "Beacon"
+			cfg.Bots[0].Avatar = "pebble-2"
+			cfg.Bots[0].Color = "#c4605e"
+		}
+	})
+	sender := &takeoverPushCaptureSender{}
+	mgr := push.NewManagerWithSender(h.Store(), sender)
+	t.Cleanup(mgr.Close)
+	mgr.SetBotLookup(func(botID string) (push.BotProfile, bool) {
+		if botID == "ops" {
+			return push.BotProfile{ID: "ops", Name: "Beacon", Avatar: "pebble-2", Color: "#c4605e", Index: 0}, true
+		}
+		return push.BotProfile{}, false
+	})
+	mgr.SetTaskLookup(func(taskID string) (push.TaskProfile, bool) {
+		alias, title, _ := h.lookupTaskAttribution(taskID)
+		if alias == "" && title == "" {
+			return push.TaskProfile{}, false
+		}
+		return push.TaskProfile{ID: taskID, Alias: alias, Title: title}, true
+	})
+	mgr.SetSelfHostID(h.HostID())
+	h.push = mgr
+
+	tbMustf(t, h.Store().UpsertPushDevice(state.PushDevice{
+		DeviceID:               "iphone-1",
+		Platform:               "ios",
+		Env:                    "production",
+		BundleID:               "local.pebble.mobile",
+		PushToken:              "push-tok-hub",
+		LiveActivityStartToken: "start-tok-hub",
+		Enabled:                true,
+	}), "UpsertPushDevice: %v")
+
+	res, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID:    "ops",
+		Target:   "local",
+		Mode:     DesktopTaskModeBrowser,
+		Goal:     "Open PostHog dashboard",
+		Async:    true,
+		Delivery: state.TaskDeliverySilent,
+	})
+	tbMustf(t, err, "RunDesktopTaskResult: %v")
+	<-turn1Entered
+	close(releaseTurn1)
+
+	// Wait for broadcastTakeovers -> push.Manager to emit both alert + Live Activity start
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		var sawAlert, sawStart bool
+		for _, r := range sender.snapshot() {
+			pl, ok := r.Payload.(push.APNSPayload)
+			if !ok {
+				continue
+			}
+			if r.PushType == push.PushTypeAlert && pl.Kind == "takeover" {
+				sawAlert = true
+			}
+			if r.PushType == push.PushTypeLiveActivity && pl.APS.Event == "start" && pl.APS.Attributes != nil && pl.APS.Attributes.Kind == "desktop" {
+				sawStart = true
+			}
+		}
+		return sawAlert && sawStart
+	}, "takeover push alert and live activity start")
+
+	var startPl push.APNSPayload
+	for _, r := range sender.snapshot() {
+		if pl, ok := r.Payload.(push.APNSPayload); ok && r.PushType == push.PushTypeLiveActivity && pl.APS.Event == "start" && pl.APS.Attributes != nil && pl.APS.Attributes.Kind == "desktop" {
+			startPl = pl
+		}
+	}
+	tbFailNowIf(t, startPl.APS.Attributes == nil || startPl.APS.ContentState == nil, "missing start LA payload")
+	tbFailIf(t, startPl.APS.Attributes.BotName != "Beacon" || startPl.APS.Attributes.BotAvatar != "pebble-2" || startPl.APS.Attributes.BotColor != "#c4605e",
+		"expected Beacon avatar/color in LA attributes, got %+v", startPl.APS.Attributes)
+	tbFailIf(t, len(startPl.APS.ContentState.SubBots) != 1 || startPl.APS.ContentState.SubBots[0].TaskID != res.TaskID,
+		"expected sub-bot entry for task %s in LA content-state, got %+v", res.TaskID, startPl.APS.ContentState.SubBots)
+
+	// Register iOS desktop activity token under host alias key (matching cross-node mesh scenario)
+	aliasKey := "desktop:host:" + h.HostID()
+	tbMustf(t, h.SetPushActivityToken("iphone-1", aliasKey, "act-tok-revoke"), "SetPushActivityToken: %v")
+	beforeRevoke := len(sender.snapshot())
+
+	// Revoke takeover -> must immediately dispatch APNs LA end with immediate dismissal-date
+	revBeforeUnix := time.Now().Unix()
+	_, revErr := h.RevokeTakeoverAndRedirect(context.Background(), "ops", "", res.TaskID, "Skip CAPTCHA and use API key")
+	tbMustf(t, revErr, "RevokeTakeoverAndRedirect: %v")
+
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		for _, r := range sender.snapshot()[beforeRevoke:] {
+			if pl, ok := r.Payload.(push.APNSPayload); ok && r.PushType == push.PushTypeLiveActivity && pl.APS.Event == "end" && r.Token == "act-tok-revoke" {
+				return true
+			}
+		}
+		return false
+	}, "immediate LA end push after revoke_takeover")
+
+	var endPl push.APNSPayload
+	for _, r := range sender.snapshot()[beforeRevoke:] {
+		if pl, ok := r.Payload.(push.APNSPayload); ok && r.PushType == push.PushTypeLiveActivity && pl.APS.Event == "end" && r.Token == "act-tok-revoke" {
+			endPl = pl
+		}
+	}
+	tbFailIf(t, endPl.APS.DismissalDate < revBeforeUnix || endPl.APS.DismissalDate > time.Now().Unix()+5,
+		"expected immediate dismissal-date near %d, got %d", revBeforeUnix, endPl.APS.DismissalDate)
+
+	// Also verify CancelTakeoversByTask dispatches immediate LA end
+	h.Desktop().StartTakeoverWithMeta(desktop.TakeoverRequest{
+		Target:       "local",
+		BotID:        "ops",
+		BotName:      "Beacon",
+		TaskID:       "tsk_cancel_la",
+		OriginHostID: h.HostID(),
+		Reason:       "Verify 2FA",
+	})
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		for _, r := range sender.snapshot()[beforeRevoke:] {
+			if pl, ok := r.Payload.(push.APNSPayload); ok && r.PushType == push.PushTypeLiveActivity && pl.APS.Event == "start" && pl.APS.ContentState != nil && pl.APS.ContentState.TakeoverReason == "Verify 2FA" {
+				return true
+			}
+		}
+		return false
+	}, "takeover #2 LA start")
+	tbMustf(t, h.SetPushActivityToken("iphone-1", "desktop:local", "act-tok-cancel"), "SetPushActivityToken cancel: %v")
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		for _, r := range sender.snapshot()[beforeRevoke:] {
+			if pl, ok := r.Payload.(push.APNSPayload); ok && r.PushType == push.PushTypeLiveActivity && r.Token == "act-tok-cancel" && pl.APS.Event == "update" {
+				return true
+			}
+		}
+		return false
+	}, "takeover LA catch-up update on act-tok-cancel")
+	beforeCancel := len(sender.snapshot())
+	cancelUnix := time.Now().Unix()
+	h.Desktop().CancelTakeoversByTask("tsk_cancel_la")
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		for _, r := range sender.snapshot()[beforeCancel:] {
+			if pl, ok := r.Payload.(push.APNSPayload); ok && r.PushType == push.PushTypeLiveActivity && r.Token == "act-tok-cancel" && pl.APS.Event == "end" && pl.APS.DismissalDate >= cancelUnix && pl.APS.DismissalDate <= time.Now().Unix()+5 {
+				return true
+			}
+		}
+		return false
+	}, "immediate LA end push after CancelTakeoversByTask")
 }

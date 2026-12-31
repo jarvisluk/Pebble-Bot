@@ -97,6 +97,7 @@ type LiveActivityContentState struct {
 	BotName             string                   `json:"botName,omitempty"`
 	BotAvatar           string                   `json:"botAvatar,omitempty"`
 	BotColor            string                   `json:"botColor,omitempty"`
+	TargetName          string                   `json:"targetName,omitempty"`
 	Bots                []LiveActivityBotItem    `json:"bots,omitempty"`
 	TotalActiveBots     int                      `json:"totalActiveBots,omitempty"`
 	SubBots             []LiveActivitySubBotItem `json:"subBots,omitempty"`
@@ -104,18 +105,23 @@ type LiveActivityContentState struct {
 	BlockedSubBotCount  int                      `json:"blockedSubBotCount,omitempty"`
 }
 type LiveActivityAttributes struct {
-	Kind      string `json:"kind"`
-	BotID     string `json:"botId,omitempty"`
-	BotName   string `json:"botName,omitempty"`
-	BotAvatar string `json:"botAvatar,omitempty"`
-	BotColor  string `json:"botColor,omitempty"`
-	Target    string `json:"target,omitempty"`
+	Kind       string `json:"kind"`
+	BotID      string `json:"botId,omitempty"`
+	BotName    string `json:"botName,omitempty"`
+	BotAvatar  string `json:"botAvatar,omitempty"`
+	BotColor   string `json:"botColor,omitempty"`
+	Target     string `json:"target,omitempty"`
+	TargetName string `json:"targetName,omitempty"`
 }
 type BotProfile struct {
 	ID, Name, Avatar, Color string
 	Index                   int
 }
 type BotLookupFunc func(botID string) (BotProfile, bool)
+type TaskProfile struct {
+	ID, BotID, Alias, Title string
+}
+type TaskLookupFunc func(taskID string) (TaskProfile, bool)
 type APSAlert struct {
 	Title    string `json:"title,omitempty"`
 	Subtitle string `json:"subtitle,omitempty"`
@@ -142,6 +148,8 @@ type APNSPayload struct {
 	BotName   string  `json:"botName,omitempty"`
 	BotAvatar string  `json:"botAvatar,omitempty"`
 	BotColor  string  `json:"botColor,omitempty"`
+	TaskID    string  `json:"taskId,omitempty"`
+	TaskLabel string  `json:"taskLabel,omitempty"`
 	Target    string  `json:"target,omitempty"`
 	Kind      string  `json:"kind,omitempty"`
 }

@@ -120,6 +120,32 @@ final class PushManager {
             if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
         }
     }
+    func clearDeliveredTakeoverNotifications(keepingActiveIds activeIds: Set<String>, keepingActiveTargets activeTargets: Set<String>) {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let delivered = await center.deliveredNotifications()
+            let idsToRemove = delivered.compactMap { notif -> String? in
+                let ident = notif.request.identifier
+                let info = notif.request.content.userInfo
+                let kind = (info["kind"] as? String) ?? ""
+                let isTakeover = kind == "takeover" || ident.hasPrefix("takeover-")
+                guard isTakeover else { return nil }
+                if activeIds.isEmpty && activeTargets.isEmpty { return ident }
+                if ident.hasPrefix("takeover-") {
+                    let suffix = String(ident.dropFirst("takeover-".count))
+                    if activeIds.contains(suffix) || activeTargets.contains(suffix) { return nil }
+                }
+                if let target = info["target"] as? String {
+                    let norm = target.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let key = norm.isEmpty ? "local" : norm
+                    if activeTargets.contains(key) { return nil }
+                }
+                return ident
+            }
+            if !idsToRemove.isEmpty { center.removeDeliveredNotifications(withIdentifiers: idsToRemove) }
+        }
+    }
     func postLocalNotification(id: String, botId: String?, title: String, body: String, deepLink: String, subtitle: String? = nil, botName: String? = nil, botAvatar: String? = nil, botColor: String? = nil, botIndex: Int = -1, kind: String? = nil, badgeCount: Int? = nil) {
         guard isAuthorized, !(serverStatus.configured && !pushToken.isEmpty) else { return }; if kind != "takeover", UIApplication.shared.applicationState == .active, let botId, !botId.isEmpty, activeChatBotId?() == botId { return }; let content = UNMutableNotificationContent(); content.title = title; if let subtitle, !subtitle.isEmpty { content.subtitle = subtitle }; content.body = body; content.sound = .default; if let badgeCount, badgeCount > 0 { content.badge = NSNumber(value: badgeCount) }; var userInfo: [String: Any] = ["deepLink": deepLink]; if let botId, !botId.isEmpty { userInfo["botId"] = botId }; if let kind, !kind.isEmpty { userInfo["kind"] = kind }; content.userInfo = userInfo; Task { let finalContent = await PebbleBotNotificationEnhancer.enhance(content: content, botId: botId, botName: botName, botAvatar: botAvatar, botColor: botColor, botIndex: botIndex); let req = UNNotificationRequest(identifier: id, content: finalContent, trigger: nil); try? await UNUserNotificationCenter.current().add(req) }
     }
@@ -207,6 +233,32 @@ final class PushManager {
                 let info = notif.request.content.userInfo; let kind = (info["kind"] as? String) ?? ""; guard kind != "takeover" else { return nil }; guard (info["botId"] as? String) == clean else { return nil }; return notif.request.identifier
             }
             if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+        }
+    }
+    func clearDeliveredTakeoverNotifications(keepingActiveIds activeIds: Set<String>, keepingActiveTargets activeTargets: Set<String>) {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let delivered = await center.deliveredNotifications()
+            let idsToRemove = delivered.compactMap { notif -> String? in
+                let ident = notif.request.identifier
+                let info = notif.request.content.userInfo
+                let kind = (info["kind"] as? String) ?? ""
+                let isTakeover = kind == "takeover" || ident.hasPrefix("takeover-")
+                guard isTakeover else { return nil }
+                if activeIds.isEmpty && activeTargets.isEmpty { return ident }
+                if ident.hasPrefix("takeover-") {
+                    let suffix = String(ident.dropFirst("takeover-".count))
+                    if activeIds.contains(suffix) || activeTargets.contains(suffix) { return nil }
+                }
+                if let target = info["target"] as? String {
+                    let norm = target.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let key = norm.isEmpty ? "local" : norm
+                    if activeTargets.contains(key) { return nil }
+                }
+                return ident
+            }
+            if !idsToRemove.isEmpty { center.removeDeliveredNotifications(withIdentifiers: idsToRemove) }
         }
     }
     func postLocalNotification(id: String, botId: String?, title: String, body: String, deepLink: String, subtitle: String? = nil, botName: String? = nil, botAvatar: String? = nil, botColor: String? = nil, botIndex: Int = -1, kind: String? = nil, badgeCount: Int? = nil) {
