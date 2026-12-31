@@ -128,3 +128,307 @@ struct HubRecentPhotoSelectionState: Equatable, Sendable {
         selectedIds.removeAll()
     }
 }
+
+struct HubImageClipboardPayload: Equatable, Sendable {
+    let data: Data
+    let mimeType: String
+    let filename: String
+    let utTypeIdentifier: String
+    let needsTiffFallbackOnMac: Bool
+
+    static func build(data: Data?, mimeType: String?, filename: String?) -> HubImageClipboardPayload? {
+        guard let data, !data.isEmpty else { return nil }
+        let rawName = (filename ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let sniffed = hubSniffWebImageFormat(data),
+           let ut = UTType(mimeType: sniffed.mime) ?? UTType(filenameExtension: sniffed.ext),
+           ut.conforms(to: .image) {
+            let finalName = normalizedImageFilename(rawName, preferredExt: sniffed.ext)
+            return HubImageClipboardPayload(
+                data: data,
+                mimeType: sniffed.mime,
+                filename: finalName,
+                utTypeIdentifier: ut.identifier,
+                needsTiffFallbackOnMac: ut != .tiff
+            )
+        }
+
+        let baseMime = (mimeType ?? "")
+            .split(separator: ";", maxSplits: 1)
+            .first
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
+        if !baseMime.isEmpty, let ut = UTType(mimeType: baseMime), ut.conforms(to: .image) {
+            let ext = ut.preferredFilenameExtension ?? ((rawName as NSString).pathExtension.lowercased().isEmpty ? "png" : (rawName as NSString).pathExtension.lowercased())
+            let finalName = normalizedImageFilename(rawName, preferredExt: ext)
+            return HubImageClipboardPayload(
+                data: data,
+                mimeType: ut.preferredMIMEType ?? baseMime,
+                filename: finalName,
+                utTypeIdentifier: ut.identifier,
+                needsTiffFallbackOnMac: ut != .tiff
+            )
+        }
+
+        let rawExt = (rawName as NSString).pathExtension.lowercased()
+        if !rawExt.isEmpty, let ut = UTType(filenameExtension: rawExt), ut.conforms(to: .image) {
+            let finalName = normalizedImageFilename(rawName, preferredExt: rawExt)
+            return HubImageClipboardPayload(
+                data: data,
+                mimeType: ut.preferredMIMEType ?? "image/\(rawExt)",
+                filename: finalName,
+                utTypeIdentifier: ut.identifier,
+                needsTiffFallbackOnMac: ut != .tiff
+            )
+        }
+
+        if let src = CGImageSourceCreateWithData(data as CFData, nil),
+           let cgType = CGImageSourceGetType(src) as String?,
+           let ut = UTType(cgType),
+           ut.conforms(to: .image) {
+            let ext = ut.preferredFilenameExtension ?? "png"
+            let finalName = normalizedImageFilename(rawName, preferredExt: ext)
+            return HubImageClipboardPayload(
+                data: data,
+                mimeType: ut.preferredMIMEType ?? "image/\(ext)",
+                filename: finalName,
+                utTypeIdentifier: ut.identifier,
+                needsTiffFallbackOnMac: ut != .tiff
+            )
+        }
+
+        return nil
+    }
+
+    private static func normalizedImageFilename(_ rawName: String, preferredExt: String) -> String {
+        let safeExt = preferredExt.isEmpty ? "png" : preferredExt.lowercased()
+        let cleaned = rawName.replacingOccurrences(of: "/", with: "_")
+        if cleaned.isEmpty {
+            return "image.\(safeExt)"
+        }
+        let curExt = (cleaned as NSString).pathExtension.lowercased()
+        if (safeExt == "jpg" && (curExt == "jpg" || curExt == "jpeg")) || curExt == safeExt {
+            return cleaned
+        }
+        return hubReplaceFilenameExtension(cleaned, newExt: safeExt)
+    }
+}
+
+struct HubComposerImageDragPayload: Codable, Equatable, Sendable {
+    static let utTypeIdentifier = "ai.pebble.composer-image-attachment"
+    static var utType: UTType {
+        UTType(utTypeIdentifier)
+            ?? UTType(tag: "pebble-composer-image", tagClass: .filenameExtension, conformingTo: .data)
+            ?? .data
+    }
+
+    let sourceBotId: String
+    let sourceDraftKey: String
+    let attachmentId: String
+    let filename: String
+    let mimeType: String
+
+    func encodedData() -> Data? {
+        try? JSONEncoder().encode(self)
+    }
+
+    static func decode(_ data: Data) -> HubComposerImageDragPayload? {
+        try? JSONDecoder().decode(HubComposerImageDragPayload.self, from: data)
+    }
+
+    func canDropOnBot(targetBotId: String) -> Bool {
+        let target = targetBotId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty, !attachmentId.isEmpty else { return false }
+        let targetDraftKey = "bot:\(target)"
+        let normalizedSourceDraftKey = sourceDraftKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !normalizedSourceDraftKey.isEmpty {
+            return normalizedSourceDraftKey != targetDraftKey
+        }
+        let normalizedSourceBotId = sourceBotId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return normalizedSourceBotId != target
+    }
+}
+
+enum HubComposerImageShortcutAction: Equatable, Sendable {
+    case copy(String)
+    case cut(String)
+    case clearSelection
+}
+
+enum HubComposerAttachmentShortcutPolicy {
+    static func resolveImageShortcut(
+        key: String,
+        hasCommand: Bool,
+        hasOtherModifiers: Bool,
+        selectedAttachmentId: String?,
+        validImageAttachmentIds: [String],
+        textInputFocused: Bool,
+        hasTextSelection: Bool,
+        hasModalOverlay: Bool
+    ) -> HubComposerImageShortcutAction? {
+        guard !hasModalOverlay, !textInputFocused, !hasTextSelection else { return nil }
+        guard let selectedId = selectedAttachmentId,
+              !selectedId.isEmpty,
+              validImageAttachmentIds.contains(selectedId) else {
+            return nil
+        }
+        let lower = key.lowercased()
+        if lower == "escape" && !hasCommand && !hasOtherModifiers {
+            return .clearSelection
+        }
+        guard hasCommand && !hasOtherModifiers else { return nil }
+        switch lower {
+        case "c":
+            return .copy(selectedId)
+        case "x":
+            return .cut(selectedId)
+        default:
+            return nil
+        }
+    }
+}
+
+enum HubComposerAttachmentTransferPlanner {
+    struct StagedDraftItem: Equatable, Sendable {
+        let id: String
+        let name: String
+        let isImage: Bool
+        let mimeType: String
+        let hasOriginalData: Bool
+        let hasRemoteMedia: Bool
+
+        var hasTransferableImageContent: Bool {
+            isImage && (hasOriginalData || hasRemoteMedia)
+        }
+    }
+
+    struct CutPlan: Equatable, Sendable {
+        let attachmentId: String
+        let imageIndex: Int
+        let updatedDraftText: String
+        let remainingIds: [String]
+    }
+
+    struct CrossBotMovePlan: Equatable, Sendable {
+        let sourceBotId: String
+        let sourceDraftKey: String
+        let targetBotId: String
+        let targetDraftKey: String
+        let attachmentId: String
+        let sourceImageIndex: Int
+        let targetImageIndex: Int
+        let updatedSourceDraft: String
+        let updatedTargetDraft: String
+    }
+
+    static func imageIndex(of attachmentId: String, in items: [StagedDraftItem]) -> Int? {
+        var imgIdx = 0
+        for item in items where item.isImage {
+            imgIdx += 1
+            if item.id == attachmentId {
+                return imgIdx
+            }
+        }
+        return nil
+    }
+
+    static func planCut(
+        attachmentId: String,
+        items: [StagedDraftItem],
+        draftText: String,
+        clipboardWriteSucceeded: Bool
+    ) -> CutPlan? {
+        guard clipboardWriteSucceeded else { return nil }
+        guard let item = items.first(where: { $0.id == attachmentId }), item.isImage else { return nil }
+        guard let imgIdx = imageIndex(of: attachmentId, in: items) else { return nil }
+        let updatedDraft = removeImageToken(from: draftText, removedIndex: imgIdx)
+        let remainingIds = items.filter { $0.id != attachmentId }.map(\.id)
+        return CutPlan(
+            attachmentId: attachmentId,
+            imageIndex: imgIdx,
+            updatedDraftText: updatedDraft,
+            remainingIds: remainingIds
+        )
+    }
+
+    static func planCrossBotMove(
+        sourceBotId: String,
+        sourceDraftKey: String,
+        targetBotId: String,
+        attachmentId: String,
+        sourceItems: [StagedDraftItem],
+        targetItems: [StagedDraftItem],
+        sourceDraftText: String,
+        targetDraftText: String
+    ) -> CrossBotMovePlan? {
+        guard let sourceItem = sourceItems.first(where: { $0.id == attachmentId }),
+              sourceItem.hasTransferableImageContent else {
+            return nil
+        }
+        let drag = HubComposerImageDragPayload(
+            sourceBotId: sourceBotId,
+            sourceDraftKey: sourceDraftKey,
+            attachmentId: attachmentId,
+            filename: sourceItem.name,
+            mimeType: sourceItem.mimeType
+        )
+        guard drag.canDropOnBot(targetBotId: targetBotId) else { return nil }
+        guard let sourceImgIdx = imageIndex(of: attachmentId, in: sourceItems) else { return nil }
+        let targetImgIdx = targetItems.filter(\.isImage).count + 1
+        let trimmedTarget = targetBotId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetDraftKey = "bot:\(trimmedTarget)"
+        let updatedSourceDraft = removeImageToken(from: sourceDraftText, removedIndex: sourceImgIdx)
+        let updatedTargetDraft = insertImageToken(into: targetDraftText, index: targetImgIdx)
+        return CrossBotMovePlan(
+            sourceBotId: sourceBotId,
+            sourceDraftKey: sourceDraftKey,
+            targetBotId: trimmedTarget,
+            targetDraftKey: targetDraftKey,
+            attachmentId: attachmentId,
+            sourceImageIndex: sourceImgIdx,
+            targetImageIndex: targetImgIdx,
+            updatedSourceDraft: updatedSourceDraft,
+            updatedTargetDraft: updatedTargetDraft
+        )
+    }
+
+    static func insertImageToken(into draft: String, index: Int) -> String {
+        guard index > 0 else { return draft }
+        let needLead = !draft.isEmpty && !(draft.last?.isWhitespace ?? false)
+        return draft + (needLead ? " " : "") + "[Image #\(index)] "
+    }
+
+    static func removeImageToken(from draft: String, removedIndex: Int) -> String {
+        guard !draft.isEmpty, removedIndex > 0 else { return draft }
+        let ns = draft as NSString
+        guard let regex = try? NSRegularExpression(pattern: #"\[Image #(\d+)\]"#) else { return draft }
+        let matches = regex.matches(in: draft, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return draft }
+        var out = ""
+        out.reserveCapacity(draft.count)
+        var cursor = 0
+        for match in matches {
+            let fullRange = match.range(at: 0)
+            if fullRange.location > cursor {
+                out.append(ns.substring(with: NSRange(location: cursor, length: fullRange.location - cursor)))
+            }
+            let numStr = ns.substring(with: match.range(at: 1))
+            if let num = Int(numStr) {
+                if num == removedIndex {
+                    // Remove matching image token.
+                } else if num > removedIndex {
+                    out.append("[Image #\(num - 1)]")
+                } else {
+                    out.append(ns.substring(with: fullRange))
+                }
+            } else {
+                out.append(ns.substring(with: fullRange))
+            }
+            cursor = fullRange.location + fullRange.length
+        }
+        if cursor < ns.length {
+            out.append(ns.substring(from: cursor))
+        }
+        let collapsed = out.replacingOccurrences(of: #" {2,}"#, with: " ", options: .regularExpression)
+        return collapsed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : collapsed
+    }
+}

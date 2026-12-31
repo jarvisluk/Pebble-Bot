@@ -58,6 +58,206 @@ enum AttachmentPickerTests {
         expectEqual(sel.selectedIds, ["p1", "p3", "p4", "p5", "p6"], "order updates cleanly after deselect+select")
         sel.clear()
         expectEqual(sel.isEmpty, true, "clear empties selection")
+
+        // Clipboard payload builder tests
+        let fakePNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00])
+        let pngClip = HubImageClipboardPayload.build(data: fakePNG, mimeType: "application/octet-stream", filename: "shot.bin")
+        expectEqual(pngClip?.mimeType, "image/png", "clipboard payload sniffs PNG magic bytes")
+        expectEqual(pngClip?.utTypeIdentifier, UTType.png.identifier, "clipboard payload sets PNG UTType")
+        expectEqual(pngClip?.filename, "shot.png", "clipboard payload fixes mismatched extension")
+        expectEqual(pngClip?.needsTiffFallbackOnMac, true, "PNG payload enables TIFF fallback on macOS")
+
+        let jpgClip = HubImageClipboardPayload.build(data: fakeJPEG, mimeType: "image/jpeg; charset=binary", filename: "photo.jpeg")
+        expectEqual(jpgClip?.mimeType, "image/jpeg", "clipboard payload sniffs JPEG magic bytes")
+        expectEqual(jpgClip?.utTypeIdentifier, UTType.jpeg.identifier, "clipboard payload sets JPEG UTType")
+        expectEqual(jpgClip?.filename, "photo.jpeg", "clipboard payload keeps .jpeg extension")
+
+        let fakeGIF = Data([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00])
+        let gifClip = HubImageClipboardPayload.build(data: fakeGIF, mimeType: nil, filename: nil)
+        expectEqual(gifClip?.mimeType, "image/gif", "clipboard payload sniffs GIF magic bytes")
+        expectEqual(gifClip?.utTypeIdentifier, UTType.gif.identifier, "clipboard payload sets GIF UTType")
+        expectEqual(gifClip?.filename, "image.gif", "clipboard payload synthesizes fallback filename")
+
+        let tiffClip = HubImageClipboardPayload.build(data: alphaTIFF, mimeType: nil, filename: "scan.tiff")
+        expectEqual(tiffClip?.utTypeIdentifier, UTType.tiff.identifier, "clipboard payload resolves TIFF via CGImageSource")
+        expectEqual(tiffClip?.needsTiffFallbackOnMac, false, "TIFF payload skips redundant TIFF fallback on macOS")
+
+        expectEqual(HubImageClipboardPayload.build(data: Data(), mimeType: "image/png", filename: "empty.png"), nil, "empty image data produces nil clipboard payload")
+        expectEqual(HubImageClipboardPayload.build(data: Data("hello".utf8), mimeType: "text/plain", filename: "note.txt"), nil, "non-image data produces nil clipboard payload")
+
+        // Cross-bot drag payload tests
+        let dragPayload = HubComposerImageDragPayload(
+            sourceBotId: "bot-a",
+            sourceDraftKey: "bot:bot-a",
+            attachmentId: "att-1",
+            filename: "diagram.png",
+            mimeType: "image/png"
+        )
+        let encodedDrag = dragPayload.encodedData()
+        expectTrue(encodedDrag != nil, "drag payload encodes to JSON data")
+        expectEqual(encodedDrag.flatMap { HubComposerImageDragPayload.decode($0) }, dragPayload, "drag payload JSON roundtrip matches")
+        expectEqual(dragPayload.canDropOnBot(targetBotId: "bot-a"), false, "dropping onto self bot is ignored")
+        expectEqual(dragPayload.canDropOnBot(targetBotId: "bot-b"), true, "dropping onto another bot is allowed")
+        expectEqual(dragPayload.canDropOnBot(targetBotId: "   "), false, "dropping onto empty bot id is rejected")
+        let taskDragPayload = HubComposerImageDragPayload(
+            sourceBotId: "bot-a",
+            sourceDraftKey: "task:tsk-1",
+            attachmentId: "att-2",
+            filename: "screen.jpg",
+            mimeType: "image/jpeg"
+        )
+        expectEqual(taskDragPayload.canDropOnBot(targetBotId: "bot-a"), true, "task composer draft can drop onto parent bot row")
+
+        // macOS selected-image Cmd+C / Cmd+X shortcut guard tests
+        expectEqual(
+            HubComposerAttachmentShortcutPolicy.resolveImageShortcut(
+                key: "c", hasCommand: true, hasOtherModifiers: false,
+                selectedAttachmentId: "img-1", validImageAttachmentIds: ["img-1", "img-2"],
+                textInputFocused: false, hasTextSelection: false, hasModalOverlay: false
+            ),
+            .copy("img-1"),
+            "Cmd+C copies selected image when text input is not focused"
+        )
+        expectEqual(
+            HubComposerAttachmentShortcutPolicy.resolveImageShortcut(
+                key: "X", hasCommand: true, hasOtherModifiers: false,
+                selectedAttachmentId: "img-2", validImageAttachmentIds: ["img-1", "img-2"],
+                textInputFocused: false, hasTextSelection: false, hasModalOverlay: false
+            ),
+            .cut("img-2"),
+            "Cmd+X cuts selected image when text input is not focused"
+        )
+        expectEqual(
+            HubComposerAttachmentShortcutPolicy.resolveImageShortcut(
+                key: "escape", hasCommand: false, hasOtherModifiers: false,
+                selectedAttachmentId: "img-1", validImageAttachmentIds: ["img-1"],
+                textInputFocused: false, hasTextSelection: false, hasModalOverlay: false
+            ),
+            .clearSelection,
+            "Escape clears selected image thumbnail"
+        )
+        expectEqual(
+            HubComposerAttachmentShortcutPolicy.resolveImageShortcut(
+                key: "c", hasCommand: true, hasOtherModifiers: false,
+                selectedAttachmentId: "img-1", validImageAttachmentIds: ["img-1"],
+                textInputFocused: true, hasTextSelection: false, hasModalOverlay: false
+            ),
+            nil,
+            "Cmd+C never hijacks focused text input"
+        )
+        expectEqual(
+            HubComposerAttachmentShortcutPolicy.resolveImageShortcut(
+                key: "x", hasCommand: true, hasOtherModifiers: false,
+                selectedAttachmentId: "img-1", validImageAttachmentIds: ["img-1"],
+                textInputFocused: false, hasTextSelection: true, hasModalOverlay: false
+            ),
+            nil,
+            "Cmd+X never hijacks active text selection"
+        )
+        expectEqual(
+            HubComposerAttachmentShortcutPolicy.resolveImageShortcut(
+                key: "c", hasCommand: true, hasOtherModifiers: false,
+                selectedAttachmentId: "img-1", validImageAttachmentIds: ["img-1"],
+                textInputFocused: false, hasTextSelection: false, hasModalOverlay: true
+            ),
+            nil,
+            "Cmd+C is ignored while a modal sheet or gallery overlay is open"
+        )
+        expectEqual(
+            HubComposerAttachmentShortcutPolicy.resolveImageShortcut(
+                key: "c", hasCommand: true, hasOtherModifiers: false,
+                selectedAttachmentId: "stale-id", validImageAttachmentIds: ["img-1"],
+                textInputFocused: false, hasTextSelection: false, hasModalOverlay: false
+            ),
+            nil,
+            "stale selectedAttachmentId does not trigger shortcut"
+        )
+        expectEqual(
+            HubComposerAttachmentShortcutPolicy.resolveImageShortcut(
+                key: "c", hasCommand: true, hasOtherModifiers: true,
+                selectedAttachmentId: "img-1", validImageAttachmentIds: ["img-1"],
+                textInputFocused: false, hasTextSelection: false, hasModalOverlay: false
+            ),
+            nil,
+            "Cmd+Shift+C does not trigger image copy"
+        )
+
+        // Attachment cut & cross-bot move planner tests
+        let stagedItems: [HubComposerAttachmentTransferPlanner.StagedDraftItem] = [
+            .init(id: "doc-1", name: "spec.md", isImage: false, mimeType: "text/markdown", hasOriginalData: true, hasRemoteMedia: false),
+            .init(id: "img-1", name: "a.png", isImage: true, mimeType: "image/png", hasOriginalData: true, hasRemoteMedia: false),
+            .init(id: "img-2", name: "b.jpg", isImage: true, mimeType: "image/jpeg", hasOriginalData: true, hasRemoteMedia: true),
+            .init(id: "img-3", name: "loading.jpg", isImage: true, mimeType: "image/jpeg", hasOriginalData: false, hasRemoteMedia: false),
+        ]
+        let cutFailed = HubComposerAttachmentTransferPlanner.planCut(
+            attachmentId: "img-1",
+            items: stagedItems,
+            draftText: "compare [Image #1] and [Image #2]",
+            clipboardWriteSucceeded: false
+        )
+        expectEqual(cutFailed, nil, "cut plan returns nil and preserves attachment when clipboard write fails")
+
+        let cutOk = HubComposerAttachmentTransferPlanner.planCut(
+            attachmentId: "img-1",
+            items: stagedItems,
+            draftText: "compare [Image #1] and [Image #2]",
+            clipboardWriteSucceeded: true
+        )
+        expectEqual(cutOk?.imageIndex, 1, "cut plan computes 1-based image index ignoring non-image files")
+        expectEqual(cutOk?.updatedDraftText, "compare and [Image #1]", "cut plan removes token and renumbers following images")
+        expectEqual(cutOk?.remainingIds, ["doc-1", "img-2", "img-3"], "cut plan removes only cut attachment")
+
+        let cutNonImage = HubComposerAttachmentTransferPlanner.planCut(
+            attachmentId: "doc-1",
+            items: stagedItems,
+            draftText: "hello",
+            clipboardWriteSucceeded: true
+        )
+        expectEqual(cutNonImage, nil, "cut plan ignores non-image file attachments")
+
+        let targetItems: [HubComposerAttachmentTransferPlanner.StagedDraftItem] = [
+            .init(id: "t-img-1", name: "existing.png", isImage: true, mimeType: "image/png", hasOriginalData: true, hasRemoteMedia: true),
+        ]
+        let selfMove = HubComposerAttachmentTransferPlanner.planCrossBotMove(
+            sourceBotId: "bot-a",
+            sourceDraftKey: "bot:bot-a",
+            targetBotId: "bot-a",
+            attachmentId: "img-1",
+            sourceItems: stagedItems,
+            targetItems: targetItems,
+            sourceDraftText: "[Image #1] [Image #2]",
+            targetDraftText: "check [Image #1]"
+        )
+        expectEqual(selfMove, nil, "cross-bot move ignores dropping onto self bot")
+
+        let unloadedMove = HubComposerAttachmentTransferPlanner.planCrossBotMove(
+            sourceBotId: "bot-a",
+            sourceDraftKey: "bot:bot-a",
+            targetBotId: "bot-b",
+            attachmentId: "img-3",
+            sourceItems: stagedItems,
+            targetItems: targetItems,
+            sourceDraftText: "[Image #1] [Image #2] [Image #3]",
+            targetDraftText: "check [Image #1]"
+        )
+        expectEqual(unloadedMove, nil, "cross-bot move rejects unloaded placeholder without data or remote media")
+
+        let validMove = HubComposerAttachmentTransferPlanner.planCrossBotMove(
+            sourceBotId: "bot-a",
+            sourceDraftKey: "bot:bot-a",
+            targetBotId: "bot-b",
+            attachmentId: "img-1",
+            sourceItems: stagedItems,
+            targetItems: targetItems,
+            sourceDraftText: "look [Image #1] vs [Image #2]",
+            targetDraftText: "check [Image #1]"
+        )
+        expectEqual(validMove?.targetDraftKey, "bot:bot-b", "cross-bot move targets bot-b draft key")
+        expectEqual(validMove?.sourceImageIndex, 1, "cross-bot move computes source image index")
+        expectEqual(validMove?.targetImageIndex, 2, "cross-bot move appends after target bot existing images")
+        expectEqual(validMove?.updatedSourceDraft, "look vs [Image #1]", "cross-bot move removes token and renumbers source draft")
+        expectEqual(validMove?.updatedTargetDraft, "check [Image #1] [Image #2] ", "cross-bot move appends image token to target draft")
+
         if failed > 0 { fputs("AttachmentPickerTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }; print("AttachmentPickerTests: all \(passed) assertions passed")
     }
 }

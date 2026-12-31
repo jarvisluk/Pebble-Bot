@@ -921,3 +921,152 @@ private final class HubIOSPasteboardAttachmentCache {
     return nil
 }
 #endif
+
+@MainActor
+final class HubComposerAttachmentDragCoordinator {
+    static let shared = HubComposerAttachmentDragCoordinator()
+    private(set) var activeDrag: HubComposerImageDragPayload?
+    private(set) var dragStartedAt: Date?
+
+    var currentDragIfFresh: HubComposerImageDragPayload? {
+        guard let drag = activeDrag, let started = dragStartedAt else { return nil }
+        if Date().timeIntervalSince(started) > 120 {
+            clearDrag()
+            return nil
+        }
+        return drag
+    }
+
+    func beginDrag(_ payload: HubComposerImageDragPayload) {
+        activeDrag = payload
+        dragStartedAt = Date()
+    }
+
+    func clearDrag() {
+        activeDrag = nil
+        dragStartedAt = nil
+    }
+}
+
+private func hubSanitizeDragComponent(_ raw: String, fallback: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return fallback }
+    let replaced = trimmed.replacingOccurrences(of: "/", with: "_")
+        .replacingOccurrences(of: ":", with: "_")
+        .replacingOccurrences(of: "\0", with: "")
+    if replaced.isEmpty || replaced == "." || replaced == ".." {
+        return fallback
+    }
+    return replaced
+}
+
+private func hubWriteComposerDragTempImage(data: Data, attachmentId: String, filename: String) -> URL? {
+    let rootDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("pebble-composer-drag", isDirectory: true)
+    let safeId = hubSanitizeDragComponent(attachmentId, fallback: UUID().uuidString)
+    let safeName = hubSanitizeDragComponent(filename, fallback: "image.png")
+    let itemDir = rootDir.appendingPathComponent(safeId, isDirectory: true)
+    let fileURL = itemDir.appendingPathComponent(safeName, isDirectory: false)
+    guard fileURL.standardizedFileURL.path.hasPrefix(itemDir.standardizedFileURL.path + "/") else {
+        return nil
+    }
+    do {
+        try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
+        let existingSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+        if existingSize != data.count {
+            try data.write(to: fileURL, options: .atomic)
+        }
+    } catch {
+        return nil
+    }
+    Task.detached(priority: .utility) {
+        let fm = FileManager.default
+        guard let children = try? fm.contentsOfDirectory(
+            at: rootDir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-3600)
+        for child in children where child.lastPathComponent != safeId {
+            if let mod = (try? child.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+               mod < cutoff {
+                try? fm.removeItem(at: child)
+            }
+        }
+    }
+    return fileURL
+}
+
+@MainActor
+func hubMakeComposerImageDragProvider(
+    payload: HubComposerImageDragPayload,
+    imageData: Data?,
+    previewImage: PlatformImage?
+) -> NSItemProvider {
+    HubComposerAttachmentDragCoordinator.shared.beginDrag(payload)
+    let provider = NSItemProvider()
+    if let encoded = payload.encodedData() {
+        provider.registerDataRepresentation(
+            forTypeIdentifier: HubComposerImageDragPayload.utType.identifier,
+            visibility: .ownProcess
+        ) { completion in
+            completion(encoded, nil)
+            return nil
+        }
+    }
+    let resolvedBytes: Data? = {
+        if let imageData, !imageData.isEmpty { return imageData }
+        if let previewImage, let png = hubPNGData(from: previewImage), !png.isEmpty { return png }
+        return nil
+    }()
+    if let clip = HubImageClipboardPayload.build(
+        data: resolvedBytes,
+        mimeType: payload.mimeType,
+        filename: payload.filename
+    ) {
+        let stem = (clip.filename as NSString).deletingPathExtension
+        if !stem.isEmpty {
+            provider.suggestedName = stem
+        }
+        if let tempURL = hubWriteComposerDragTempImage(
+            data: clip.data,
+            attachmentId: payload.attachmentId,
+            filename: clip.filename
+        ) {
+            provider.registerFileRepresentation(
+                forTypeIdentifier: clip.utTypeIdentifier,
+                fileOptions: [],
+                visibility: .all
+            ) { completion in
+                completion(tempURL, false, nil)
+                return nil
+            }
+            provider.registerObject(tempURL as NSURL, visibility: .all)
+        } else {
+            let rawData = clip.data
+            provider.registerDataRepresentation(
+                forTypeIdentifier: clip.utTypeIdentifier,
+                visibility: .all
+            ) { completion in
+                completion(rawData, nil)
+                return nil
+            }
+        }
+        if clip.utTypeIdentifier != UTType.png.identifier && clip.utTypeIdentifier != UTType.jpeg.identifier {
+            let rawData = clip.data
+            provider.registerDataRepresentation(
+                forTypeIdentifier: UTType.png.identifier,
+                visibility: .all
+            ) { completion in
+                if let cg = hubCreateOrientedCGImage(from: rawData),
+                   let png = hubPNGData(from: cg) {
+                    completion(png, nil)
+                } else {
+                    completion(nil, NSError(domain: NSCocoaErrorDomain, code: NSFileReadCorruptFileError))
+                }
+                return nil
+            }
+        }
+    }
+    return provider
+}

@@ -146,7 +146,7 @@ struct BotListView: View {
     }
     @ViewBuilder private func compactBotRow(_ item: ResolvedBotItem, pinned: Bool, draggablePayload: BotDragPayload?, dropTarget: BotDropTargetKind?) -> some View {
         let bot = item.bot; let isUnread = (hub.unread[bot.id] ?? 0) > 0
-        draggableRow(botRowItem(idx: item.rawIndex, bot: bot, pinned: pinned, active: false), payload: draggablePayload, dropTarget: dropTarget).listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
+        draggableRow(botRowItem(idx: item.rawIndex, bot: bot, pinned: pinned, active: false), botId: bot.id, payload: draggablePayload, dropTarget: dropTarget).listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             Button { togglePin(bot.id) } label: { Label(hub.t(pinned ? "unpinBot" : "pinBot"), systemImage: pinned ? "pin.slash" : "pin") }.tint(p.swipePinTint)
         }
@@ -176,16 +176,9 @@ struct BotListView: View {
             return NSItemProvider(object: payload.encoded as NSString)
         }.onDrop(of: [UTType.text], delegate: BotListDropDelegate(target: .groupHeader(group.id), coordinator: dragCoordinator, allBotIds: { allBotIds }, onMutate: mutateLayout))
     }
-    @ViewBuilder private func draggableRow<Content: View>(_ content: Content, payload: BotDragPayload?, dropTarget: BotDropTargetKind?) -> some View {
-        let isDragging = payload != nil && dragCoordinator.draggingItem == payload
-        if let payload, let dropTarget {
-            content
-                .opacity(isDragging ? 0.38 : 1).scaleEffect(isDragging ? 0.985 : 1).animation(.spring(response: 0.24, dampingFraction: 0.86), value: isDragging)
-                .onDrag {
-                    dragCoordinator.beginDrag(payload)
-                    return NSItemProvider(object: payload.encoded as NSString)
-                }.onDrop(of: [UTType.text], delegate: BotListDropDelegate(target: dropTarget, coordinator: dragCoordinator, allBotIds: { allBotIds }, onMutate: mutateLayout))
-        } else { content }
+    @ViewBuilder private func draggableRow<Content: View>(_ content: Content, botId: String, payload: BotDragPayload?, dropTarget: BotDropTargetKind?) -> some View {
+        let store = hub
+        content.modifier(BotRowDragDropModifier(botId: botId, payload: payload, dropTarget: dropTarget, coordinator: dragCoordinator, allBotIds: { allBotIds }, onMutate: mutateLayout, onDropComposerImage: { @MainActor dragPayload, targetId in store.moveComposerImageAttachment(payload: dragPayload, toTargetBotId: targetId) }))
     }
     @ViewBuilder private var sortMenuButton: some View {
         let sortSelection = Binding<String>(
@@ -263,7 +256,7 @@ struct BotListView: View {
                 }
                 ForEach(res.searchResults) { item in
                     let pinned = pinnedSet.contains(item.id); let active = !compact && router.selected == item.id
-                    botRowItem(idx: item.rawIndex, bot: item.bot, pinned: pinned, active: active)
+                    draggableRow(botRowItem(idx: item.rawIndex, bot: item.bot, pinned: pinned, active: active), botId: item.bot.id, payload: nil, dropTarget: nil)
                 }
             }
             if showGlobalMessagesSection {
@@ -273,27 +266,27 @@ struct BotListView: View {
             let canReorderPinned = res.pinned.count > 1
             ForEach(res.pinned) { item in
                 let active = !compact && router.selected == item.id
-                draggableRow(botRowItem(idx: item.rawIndex, bot: item.bot, pinned: true, active: active), payload: canReorderPinned ? .pinned(item.id) : nil, dropTarget: canReorderPinned ? .pinned(item.id) : nil)
+                draggableRow(botRowItem(idx: item.rawIndex, bot: item.bot, pinned: true, active: active), botId: item.bot.id, payload: canReorderPinned ? .pinned(item.id) : nil, dropTarget: canReorderPinned ? .pinned(item.id) : nil)
             }
             if res.showPinnedDivider { BotListPinnedDivider() }
             if sortMode == .recent {
                 ForEach(res.recentUnpinned) { item in
                     let active = !compact && router.selected == item.id
-                    botRowItem(idx: item.rawIndex, bot: item.bot, pinned: false, active: active)
+                    draggableRow(botRowItem(idx: item.rawIndex, bot: item.bot, pinned: false, active: active), botId: item.bot.id, payload: nil, dropTarget: nil)
                 }
             } else {
                 ForEach(res.manualItems) { entry in
                     switch entry {
                     case .bot(let item):
                         let active = !compact && router.selected == item.id
-                        draggableRow(botRowItem(idx: item.rawIndex, bot: item.bot, pinned: false, active: active), payload: .bot(item.id), dropTarget: .bot(item.id))
+                        draggableRow(botRowItem(idx: item.rawIndex, bot: item.bot, pinned: false, active: active), botId: item.bot.id, payload: .bot(item.id), dropTarget: .bot(item.id))
                     case .group(let group, let members):
                         groupHeaderView(group, members: members).padding(.top, 4)
                         if !group.collapsed {
                             if members.isEmpty { BotGroupEmptyDropRow(hint: hub.t("botGroupEmptyHint"), isDropTarget: dragCoordinator.dropTargetGroupId == group.id).onDrop(of: [UTType.text], delegate: BotListDropDelegate(target: .emptyGroup(group.id), coordinator: dragCoordinator, allBotIds: { allBotIds }, onMutate: mutateLayout)) } else {
                                 ForEach(members) { member in
                                     let active = !compact && router.selected == member.id
-                                    draggableRow(botRowItem(idx: member.rawIndex, bot: member.bot, pinned: false, active: active), payload: .bot(member.id), dropTarget: .bot(member.id))
+                                    draggableRow(botRowItem(idx: member.rawIndex, bot: member.bot, pinned: false, active: active), botId: member.bot.id, payload: .bot(member.id), dropTarget: .bot(member.id))
                                 }
                             }
                         }
