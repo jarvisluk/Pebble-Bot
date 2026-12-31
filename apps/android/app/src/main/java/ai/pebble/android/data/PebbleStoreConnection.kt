@@ -317,6 +317,11 @@ private fun PebbleStore.buildRaceCandidates(profile: ServerProfile, fallbackCand
         addCandidate(link, profile.token, isExplicitToken = false)
     }
     routeHintsRecord(profile)?.directMeshLink?.let { addCandidate(it, profile.token, isExplicitToken = false) }
+    if (tsBound || mobileTailscale?.state == "running") {
+        routeHintsRecord(profile)?.tailscaleLink?.takeIf { it.isNotBlank() }?.let {
+            addCandidate(it, profile.token, isExplicitToken = false)
+        }
+    }
     addCandidate(profile.address, profile.token, isExplicitToken = profile.token.isNotEmpty())
     for ((addr, tok) in fallbackCandidates) {
         val trimmed = tok.trim()
@@ -336,6 +341,27 @@ private fun PebbleStore.saveDirectMeshHintForProfile(directLink: String?, profil
     val clean = directLink.orEmpty().trim()
     if (!startsWithMeshScheme(clean)) return
     routeHintsStore().saveMeshHints(profileId = profile.id, links = null, directMeshLink = clean)
+}
+internal fun PebbleStore.saveHostTailscaleHint(status: HostTailscaleStatus?, profile: ServerProfile?) {
+    if (isEphemeralSession || profile == null || profile.id.isBlank() || status == null) return
+    val link = status.link?.trim().orEmpty()
+    if (status.state == "running" && link.startsWith("tailscale://", ignoreCase = true)) {
+        routeHintsStore().saveTailscaleLink(profile.id, link)
+    } else if (status.state == "not_installed" || status.state == "disabled" || status.state == "stopped") {
+        routeHintsStore().saveTailscaleLink(profile.id, null)
+    }
+}
+internal fun isTailscaleHTTPEndpoint(rawUrl: String): Boolean {
+    val u = rawUrl.toHttpUrlOrNull() ?: return false
+    val host = u.host.lowercase()
+    if (host.endsWith(".ts.net")) return true
+    val parts = host.split('.')
+    if (parts.size == 4) {
+        val b0 = parts[0].toIntOrNull()
+        val b1 = parts[1].toIntOrNull()
+        if (b0 == 100 && b1 != null && b1 in 64..127) return true
+    }
+    return false
 }
 internal fun is172PrivateIpv4Host(host: String): Boolean {
     if (!host.startsWith("172.")) return false
@@ -933,7 +959,7 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
         boot.secrets?.let { secrets = it }
         boot.approvals?.let { approvals = it }
         boot.tailcat?.let { tailcat = it }
-        boot.tailscale?.let { hostTailscale = it }
+        boot.tailscale?.let { hostTailscale = it; saveHostTailscaleHint(it, activeServer) }
         boot.update?.let { updateStatus = it }
         boot.lanJoinRequests?.let { lanJoinRequests = it }
         if (activeBot != null && messageWindows[activeBot]?.hasMoreAfter != true) {
@@ -1010,7 +1036,7 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
     if (boot.secrets == null) scope.launch { runCatching { bgClient.call<SecretsResp>("/api/secrets") }.getOrNull()?.items?.let { if (seq == connSeq) secrets = it } }
     if (boot.approvals == null) scope.launch { runCatching { bgClient.call<ApprovalsResp>("/api/approvals") }.getOrNull()?.items?.let { if (seq == connSeq) approvals = it } }
     if (boot.tailcat == null) scope.launch { runCatching { bgClient.call<TailcatStatus>("/api/tailcat") }.getOrNull()?.let { if (seq == connSeq) tailcat = it } }
-    if (boot.tailscale == null) scope.launch { runCatching { bgClient.call<HostTailscaleStatus>("/api/tailscale") }.getOrNull()?.let { if (seq == connSeq) hostTailscale = it } }
+    if (boot.tailscale == null) scope.launch { runCatching { bgClient.call<HostTailscaleStatus>("/api/tailscale") }.getOrNull()?.let { if (seq == connSeq) { hostTailscale = it; saveHostTailscaleHint(it, activeServer) } } }
     if (boot.update == null) scope.launch { runCatching { bgClient.call<UpdateStatus>("/api/update") }.getOrNull()?.let { if (seq == connSeq) updateStatus = it } }
     if (boot.lanJoinRequests == null) scope.launch { if (seq == connSeq) refreshLANJoinRequests() }
     syncBackgroundService()
@@ -1068,7 +1094,7 @@ private suspend fun PebbleStore.connectEndpoint(profile: ServerProfile, rawAddre
     } catch (err: Throwable) { throw err }
 }
 private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, url: String, tok: String, isStandby: Boolean, data: BotsResp, boot: BootstrapResp?, messageFetchSnapshot: BootstrapMessageFetchSnapshot? = null, nextScope: String?, seq: Int, connectStartedAtMs: Long? = null) {
-        isTailcat = norm.isTailcat || norm.isMesh; isTailscale = norm.isTailscale; baseURL = url; authToken = tok; val client = ApiClient(url, tok); serverInfo = data.server; unsupportedCaps = emptySet(); val list = data.bots.orEmpty(); val prevScope = activeCacheScope; val sameScope = nextScope != null && nextScope == prevScope; val switchingScope = prevScope != null && prevScope != nextScope; val validIds = list.mapTo(HashSet(list.size)) { it.id }
+        isTailcat = norm.isTailcat || norm.isMesh; isTailscale = norm.isTailscale || isTailscaleHTTPEndpoint(url); baseURL = url; authToken = tok; val client = ApiClient(url, tok); serverInfo = data.server; unsupportedCaps = emptySet(); val list = data.bots.orEmpty(); val prevScope = activeCacheScope; val sameScope = nextScope != null && nextScope == prevScope; val switchingScope = prevScope != null && prevScope != nextScope; val validIds = list.mapTo(HashSet(list.size)) { it.id }
         Snapshot.withMutableSnapshot {
             bots = list
             if (switchingScope) { pendingPinnedSync = null; pinnedSyncJob?.cancel(); pinnedSyncJob = null; settings = null; applyLocalBotListLayout(botListLayout.copy(pinnedIds = emptyList()), persist = false) } else { settings?.let { reconcilePinnedBotsFromSettings(it) } }
@@ -1109,7 +1135,7 @@ private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, 
                     if (seq == connSeq) { Snapshot.withMutableSnapshot { if (s != null) { applySettingsFromServer(s) }; if (n != null) nodes = n; if (to != null) takeovers = to; if (tg != null) { desktopTargets = tg.targets.orEmpty(); tg.activeTarget?.let { activeDesktopTarget = it } }; if (q != null) questions = q; if (sec != null) secrets = sec; if (apr != null) approvals = apr } }
                 }
             }
-            scope.launch { coroutineScope { val tailcatDef = async { runCatching { client.call<TailcatStatus>("/api/tailcat") }.getOrNull() }; val hostTsDef = async { runCatching { client.call<HostTailscaleStatus>("/api/tailscale") }.getOrNull() }; val updateDef = async { runCatching { client.call<UpdateStatus>("/api/update") }.getOrNull() }; val tc = tailcatDef.await(); val hts = hostTsDef.await(); val upd = updateDef.await(); if (seq == connSeq) { Snapshot.withMutableSnapshot { if (tc != null) tailcat = tc; if (hts != null) hostTailscale = hts; if (upd != null) updateStatus = upd } } } }
+            scope.launch { coroutineScope { val tailcatDef = async { runCatching { client.call<TailcatStatus>("/api/tailcat") }.getOrNull() }; val hostTsDef = async { runCatching { client.call<HostTailscaleStatus>("/api/tailscale") }.getOrNull() }; val updateDef = async { runCatching { client.call<UpdateStatus>("/api/update") }.getOrNull() }; val tc = tailcatDef.await(); val hts = hostTsDef.await(); val upd = updateDef.await(); if (seq == connSeq) { Snapshot.withMutableSnapshot { if (tc != null) tailcat = tc; if (hts != null) { hostTailscale = hts; saveHostTailscaleHint(hts, activeServer) }; if (upd != null) updateStatus = upd } } } }
             scope.launch { if (seq == connSeq) refreshLANJoinRequests() }
         }
         applyBotPreviews(list)

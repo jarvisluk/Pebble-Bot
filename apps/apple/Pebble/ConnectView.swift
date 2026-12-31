@@ -2,6 +2,9 @@ import SwiftUI; private let desktopDownloadURL = URL(string: "https://github.com
 struct ConnectView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var startScan: Bool; var isGate = false; @State private var scanning = false; @State private var label = ""; @State private var address = ""; @State private var token = ""; @State private var err = ""; @State private var infoHint = ""; @State private var submitting = false; @State private var showFormWhileConnecting = false
     @State private var confirm: ConfirmItem?
+    @State private var showTailscaleShortcutSheet = false
+    @State private var showSlowConnectShortcut = false
+    @Environment(\.hubCompact) private var compact
     @State private var pairingFromScan = false; @State private var pairingTask: Task<Void, Never>? = nil; @State private var invitePending: LANJoinPending? = nil; @State private var pendingChoice: (raw: String, parsed: MeshInviteParsed, localSize: Int)? = nil
     @State private var manualOpen = false; @State private var manualAdvOpen = false; @State private var lanBrowser = LANDiscoveryBrowser(cacheDefaultsKey: RegressionLaunchConfig.fromProcessEnvironment() == nil ? LANDiscoveryBrowser.defaultCacheDefaultsKey : nil); @State private var lanShowAll = false; @State private var lanPending: (pending: LANJoinPending, nonce: String, tunnelUrl: String, matchedLink: String, groupLinks: [String])? = nil; @State private var lanPollTask: Task<Void, Never>? = nil; private let perms = PermissionsManager.shared; private var suppressLANDiscovery: Bool { hub.ephemeralPrefs || RegressionLaunchConfig.fromProcessEnvironment() != nil }; private var isFreshOnboarding: Bool { isGate && hub.servers.isEmpty && hub.activeServer == nil }; private var showFreshHero: Bool { isFreshOnboarding && !manualOpen }; private var isConnectingGate: Bool { isGate && hub.activeServer != nil && hub.connState == .connecting && hub.bots.isEmpty && !showFormWhileConnecting && !submitting }
     var body: some View {
@@ -20,6 +23,17 @@ struct ConnectView: View {
                 }
             }
         }.animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: showFreshHero).animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isConnectingGate).confirmAlert($confirm)
+        .sheet(isPresented: $showTailscaleShortcutSheet) {
+            HubSheetScaffold(title: hub.t("localNetworkSection"), onClose: { showTailscaleShortcutSheet = false }) {
+                Form {
+                    SettingsMobileTailscaleSection(confirm: $confirm)
+                }
+                .hubForm()
+                .background(p.page)
+            }
+            .hubSheetFrame(width: 480, height: 340)
+            .confirmAlert($confirm)
+        }
         .confirmationDialog(
             hub.t("meshPairChooseTitle"),
             isPresented: Binding(get: { pendingChoice != nil }, set: { if !$0 { pendingChoice = nil } }),
@@ -93,16 +107,40 @@ struct ConnectView: View {
             if st == .error || st == .unauthorized { submitting = false; pairingFromScan = false; pairingTask = nil; invitePending = nil; err = hub.connError.isEmpty ? hub.t("connFailed") : hub.connError }
         }
     }
+    private var showMobileTailscaleReconnectShortcut: Bool {
+        platformSupportsEmbeddedTailscale && !hub.managedMode && !isFreshOnboarding && hub.activeServer != nil && !hub.tsBound && hub.mobileTailscale?.state != "running"
+    }
+    private func openTailscaleShortcut() {
+        if isGate {
+            showTailscaleShortcutSheet = true
+        } else {
+            router.sheet = nil
+            router.openSettingsTab(.local, compact: compact)
+        }
+    }
     private var connectingGateContent: some View {
         GeometryReader { geo in
             ScrollView {
                 VStack(spacing: 0) {
                     Spacer(minLength: 24); VStack(spacing: 24) { VStack(spacing: 14) { BotAvatar(id: "assistant", size: 104, color: pebbleColor, busy: true, showBusyDot: false, interactive: true); Text("Pebble").font(AppFont.font(.hero, weight: .bold)).foregroundStyle(p.text); Text(hub.t("onboardHeroSub")).font(AppFont.font(.body)).foregroundStyle(p.text2).multilineTextAlignment(.center) }; VStack(spacing: 10) { ProgressView(); Text(hub.t("connectingHost")).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center) }.padding(.vertical, 12) }; Spacer(minLength: 24)
-                    Button(hub.t("switchHost")) { showFormWhileConnecting = true }.buttonStyle(.bordered)
-                        .controlSize(platformControlSize)
-                        .padding(.bottom, 24)
+                    HStack(spacing: 10) {
+                        Button(hub.t("switchHost")) { showFormWhileConnecting = true }.buttonStyle(.bordered)
+                            .controlSize(platformControlSize)
+                        if showSlowConnectShortcut && showMobileTailscaleReconnectShortcut {
+                            Button(hub.t("tsSlowShortcutBtn")) { openTailscaleShortcut() }.buttonStyle(.bordered)
+                                .controlSize(platformControlSize)
+                        }
+                    }
+                    .padding(.bottom, 24)
                 }.padding(.horizontal, 24).frame(maxWidth: 408).frame(maxWidth: .infinity, minHeight: geo.size.height)
             }
+        }
+        .task(id: isConnectingGate) {
+            showSlowConnectShortcut = false
+            guard isConnectingGate else { return }
+            try? await Task.sleep(for: .milliseconds(2500))
+            guard !Task.isCancelled, isConnectingGate else { return }
+            showSlowConnectShortcut = true
         }
     }
     private var freshHeroHeader: some View {
@@ -213,7 +251,15 @@ struct ConnectView: View {
     private var formContent: some View {
         let norm = normalizeAddress(address)
         return Form {
-            if isGate && hub.activeServer != nil && (hub.connState == .unauthorized || hub.connState == .error) { Section(hub.connState == .unauthorized ? hub.t("tokenRequired") : hub.t("cantConnectHost")) { Text(hub.connState == .error && !hub.connError.isEmpty ? hub.connError : hub.t("onboardDesc")).foregroundStyle(p.text2); Button(hub.t("retry")) { err = ""; showFormWhileConnecting = false; Task { await hub.reconnect() } } } }
+            if isGate && hub.activeServer != nil && (hub.connState == .unauthorized || hub.connState == .error) {
+                Section(hub.connState == .unauthorized ? hub.t("tokenRequired") : hub.t("cantConnectHost")) {
+                    Text(hub.connState == .error && !hub.connError.isEmpty ? hub.connError : hub.t("onboardDesc")).foregroundStyle(p.text2)
+                    Button(hub.t("retry")) { err = ""; showFormWhileConnecting = false; Task { await hub.reconnect() } }
+                    if hub.connState == .error && showMobileTailscaleReconnectShortcut {
+                        Button(hub.t("tsSlowShortcutBtn")) { openTailscaleShortcut() }
+                    }
+                }
+            }
             if let pending = invitePending { Section(hub.t("lanJoinWaitTitle")) { lanPendingCard(pending, onCancel: cancelPairing).listRowInsets(EdgeInsets()).listRowBackground(Color.clear) } } else if submitting { Section { pairingStatusCard.listRowInsets(EdgeInsets()).listRowBackground(Color.clear) } }
             if let pending = lanPending { Section(hub.t("lanJoinWaitTitle")) { lanPendingCard(pending.pending, onCancel: cancelLANJoin).listRowInsets(EdgeInsets()).listRowBackground(Color.clear) } } else if !suppressLANDiscovery && !lanBrowser.groups.isEmpty {
                 Section(hub.t("lanDiscoverTitle")) {
@@ -233,7 +279,7 @@ struct ConnectView: View {
             if !hub.servers.isEmpty {
                 Section(hub.t("savedHosts")) {
                     ForEach(hub.servers) { s in
-                        HStack(spacing: 8) { Button { err = ""; submitting = true; Task { await hub.selectServer(s.id) } } label: { HStack { VStack(alignment: .leading, spacing: 2) { Text(s.label).foregroundStyle(.primary); Text(s.address).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }; Spacer(); if s.id == hub.activeServerId { Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityLabel(hub.t("current")) } } }; Button(role: .destructive) { askRemove(s) } label: { Image(systemName: "trash").foregroundStyle(p.danger).hubTouchTarget() }.buttonStyle(.borderless).accessibilityLabel(hub.t("removeBtn")).help(hub.t("removeBtn")) }
+                        HStack(spacing: 8) { Button { err = ""; submitting = true; Task { await hub.selectServer(s.id) } } label: { HStack { VStack(alignment: .leading, spacing: 2) { HStack(spacing: 6) { Text(s.label).foregroundStyle(.primary); if s.id == hub.activeServerId && hub.connState == .connected && hub.isTailscale { Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute); Text(hub.t("tailscaleVia")).font(AppFont.font(.caption)).foregroundStyle(p.sageInk) } }; Text(s.address).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }; Spacer(); if s.id == hub.activeServerId { Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityLabel(hub.t("current")) } } }; Button(role: .destructive) { askRemove(s) } label: { Image(systemName: "trash").foregroundStyle(p.danger).hubTouchTarget() }.buttonStyle(.borderless).accessibilityLabel(hub.t("removeBtn")).help(hub.t("removeBtn")) }
                         .contextMenu { Button(hub.t("removeBtn"), systemImage: "trash", role: .destructive) { askRemove(s) } }
                     }
                 }

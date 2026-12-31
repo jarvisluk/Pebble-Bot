@@ -509,6 +509,13 @@ struct BotListView: View {
             }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()
             .controlSize(platformControlSize)
         }
+        if platformSupportsEmbeddedTailscale && !hub.managedMode && !hub.tsBound && hub.mobileTailscale?.state != "running" {
+            Button(hub.t("tsSlowShortcutBtn")) {
+                router.openSettingsTab(.local, compact: compact)
+            }.buttonStyle(.bordered)
+            .controlSize(platformControlSize)
+            .accessibilityIdentifier("botlist.ts_shortcut")
+        }
         Button(hub.managedMode ? hub.t("macSwitchMode") : hub.t("switchHost")) {
             if hub.managedMode { Task { await hub.onManagedSwitchMode?() } } else {
                 router.sheet = .connect(scan: false)

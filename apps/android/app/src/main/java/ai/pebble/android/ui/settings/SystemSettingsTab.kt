@@ -60,6 +60,8 @@ import ai.pebble.android.data.VaultBiometricAuthHelper
 import ai.pebble.android.data.VaultBiometricToggleGuard
 import ai.pebble.android.notify.NotificationHelper
 import ai.pebble.android.ui.theme.CardDivider
+import ai.pebble.android.ui.theme.ConfirmAlertDialog
+import ai.pebble.android.ui.theme.ConfirmItem
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleDimens
@@ -88,6 +90,7 @@ fun SystemSettingsTab(
     val showDev = store.resolvedUIMode.showDeveloperSettings
     val biometricToggleGuard = remember { VaultBiometricToggleGuard() }
     var biometricAuthError by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf<ConfirmItem?>(null) }
     var notifGranted by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notifGranted = granted || NotificationHelper.hasNotificationPermission(context)
@@ -185,6 +188,14 @@ fun SystemSettingsTab(
             }
         }
     }
+
+    ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null })
+
+    // 1.5. Local Network (Mobile built-in Tailscale WAN acceleration)
+    MobileLocalNetworkTailscaleSection(
+        store = store,
+        onConfirm = { confirm = it },
+    )
 
     // 2. Local Android Notifications
     SectionHeader(store.t("pushSection"))
@@ -456,16 +467,6 @@ fun SystemSettingsTab(
             ConnState.IDLE -> store.t("disconnected")
         }
     }
-    val mobileTsText = when (val t = store.mobileTailscale) {
-        null -> store.t("tsNotBound")
-        else -> when (t.state) {
-            "running" -> t.tailnet ?: store.t("tailcatReady")
-            "starting" -> store.t("tsBinding")
-            "needs_login" -> store.t("tsNeedsLogin")
-            "disabled" -> store.t("tsNotBound")
-            else -> t.error?.takeIf { it.isNotEmpty() } ?: store.t("tailcatErr")
-        }
-    }
 
     SectionHeader(store.t("localClientAppSection"))
     SectionCard {
@@ -507,11 +508,11 @@ fun SystemSettingsTab(
                     Text("·", color = p.mute, fontSize = PebbleFont.caption)
                     Text(
                         text = when {
-                            store.isTailscale -> store.t("tailscaleE2E")
+                            store.isTailscale -> store.t("tailscaleVia")
                             store.isTailcat -> store.t("tailcatE2E")
                             else -> store.t("httpLan")
                         },
-                        color = p.text2,
+                        color = if (store.isTailscale) p.sageInk else p.text2,
                         fontSize = PebbleFont.caption,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -530,15 +531,6 @@ fun SystemSettingsTab(
                 ) {
                     Text(store.t("manageConn"), color = p.accent, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium)
                 }
-            }
-            CardDivider()
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(store.t("tsMobileStatus"), color = p.text2, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                Text(
-                    text = mobileTsText,
-                    color = if (store.mobileTailscale?.state == "running") p.sageInk else p.text2,
-                    fontSize = PebbleFont.body,
-                )
             }
             if (active != null) {
                 CardDivider()
@@ -1064,4 +1056,139 @@ internal fun formatCheckedAt(iso: String?): String {
     if (iso.isNullOrBlank()) return ""
     val inst = ai.pebble.android.data.parseIsoInstant(iso) ?: return iso
     return runCatching { checkedAtFormatter().format(inst.atZone(ZoneId.systemDefault())) }.getOrDefault(iso)
+}
+
+@Composable
+internal fun MobileLocalNetworkTailscaleSection(
+    store: PebbleStore,
+    onConfirm: (ConfirmItem) -> Unit,
+) {
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val ts = store.mobileTailscale
+    val state = ts?.state ?: if (store.tsBinding) "starting" else "disabled"
+    val isRunning = state == "running"
+    val isSigningIn = store.tsBinding || state == "starting" || state == "needs_login"
+    val accountDisplay = ts?.account?.trim().orEmpty().ifEmpty { ts?.tailnet?.trim().orEmpty() }
+
+    LaunchedEffect(Unit) {
+        runCatching { store.refreshMobileTailscale(includePeers = false) }
+    }
+
+    SectionHeader(store.t("localNetworkSection"))
+    SectionCard {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            when {
+                isRunning -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Tailscale", color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StatusIndicator(text = store.t("tsMobileLoggedIn"), color = p.sageInk)
+                            if (store.isTailscale) {
+                                Text("·", color = p.mute, fontSize = PebbleFont.caption)
+                                Text(store.t("tailscaleVia"), color = p.sageInk, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    if (accountDisplay.isNotEmpty()) {
+                        CardDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(store.t("tsAccountLabel"), color = p.text2, fontSize = PebbleFont.body)
+                            Text(
+                                text = accountDisplay,
+                                color = p.text2,
+                                fontSize = PebbleFont.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.MiddleEllipsis,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    CardDivider()
+                    OutlinedButton(
+                        onClick = {
+                            onConfirm(
+                                ConfirmItem(
+                                    title = store.t("tsLogoutTitle"),
+                                    message = store.t("tsLogoutDesc"),
+                                ) {
+                                    scope.launch { store.logoutTailscale() }
+                                },
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(store.t("tsLogout"), color = p.danger, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                    }
+                }
+                isSigningIn -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Tailscale", color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.accent)
+                        Text(
+                            text = if (state == "needs_login") store.t("tsNeedsLogin") else store.t("tsBinding"),
+                            color = p.busyInk,
+                            fontSize = PebbleFont.secondary,
+                        )
+                    }
+                    val authUrl = ts?.authUrl.orEmpty()
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (authUrl.isNotEmpty()) {
+                            Button(
+                                onClick = { ai.pebble.android.data.openExternalHttpUrl(context, authUrl) },
+                                colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                            ) {
+                                Text(store.t("tsOpenLogin"), fontSize = PebbleFont.secondary)
+                            }
+                        }
+                        OutlinedButton(onClick = { scope.launch { store.logoutTailscale() } }) {
+                            Text(store.t("cancel"), color = p.danger, fontSize = PebbleFont.secondary)
+                        }
+                    }
+                }
+                else -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Tailscale", color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                        if (state == "error" && !ts?.error.isNullOrBlank()) {
+                            Text(
+                                text = ts?.error.orEmpty(),
+                                color = p.danger,
+                                fontSize = PebbleFont.caption,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            Text(store.t("tsNotLoggedIn"), color = p.text2, fontSize = PebbleFont.secondary)
+                        }
+                    }
+                    Button(
+                        onClick = { scope.launch { store.bindTailscale() } },
+                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(store.t("tsSignInBtn"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+    SectionFooter(store.t("tsMobileLocalNetFooter"))
 }

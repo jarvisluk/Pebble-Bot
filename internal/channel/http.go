@@ -368,6 +368,7 @@ func (s *HTTPServer) sseResetChan() <-chan struct{} {
 }
 func (s *HTTPServer) notifyTokenChanged(token string) {
 	s.closeAllSSE(false)
+	s.syncSystemTailscaleListenerAsync()
 	if fn := OnAPITokenChanged; fn != nil {
 		fn(token)
 	}
@@ -993,7 +994,11 @@ func (s *HTTPServer) Serve(ln net.Listener) error {
 	}
 	defer ln.Close()
 	s.startTailcat(s.srv.Handler)
-	s.startTailscale(s.srv.Handler)
+	listenPort := s.cfg.Port
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && tcpAddr.Port > 0 {
+		listenPort = tcpAddr.Port
+	}
+	s.startTailscaleWithPort(s.srv.Handler, listenPort, true)
 	if s.hub != nil {
 		if err := s.hub.StartMesh(); err != nil {
 			log.Printf("[mesh] failed to start peer mesh: %v", err)

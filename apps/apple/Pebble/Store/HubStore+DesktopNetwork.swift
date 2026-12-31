@@ -58,7 +58,7 @@ extension HubStore {
     func fetchHostTailscale(peerId: String? = nil) async throws -> HostTailscaleStatus {
         let q = peerQuerySuffix(peerId)
         let res: HostTailscaleStatus = try await callAPI("/api/tailscale\(q)")
-        if q.isEmpty { hostTailscale = res }
+        if q.isEmpty { hostTailscale = res; saveHostTailscaleHint(res, for: activeServer) }
         return res
     }
     func refreshHostTailscale(peerId: String? = nil) async throws {
@@ -67,25 +67,41 @@ extension HubStore {
     func setHostTailscale(_ body: [String: Any], peerId: String? = nil) async throws -> HostTailscaleStatus {
         let q = peerQuerySuffix(peerId)
         let res: HostTailscaleStatus = try await callAPI("/api/tailscale\(q)", method: "POST", body: body)
-        if q.isEmpty { hostTailscale = res; applyRotatedAPIToken(res.apiToken) }
+        if q.isEmpty { hostTailscale = res; saveHostTailscaleHint(res, for: activeServer); applyRotatedAPIToken(res.apiToken) }
         return res
     }
     func fetchHostTailscaleQR(peerId: String? = nil) async throws -> Data {
         try await rawAPI("/api/tailscale/qr.png\(peerQuerySuffix(peerId))")
     }
-    func refreshMobileTailscale(includePeers: Bool = true) async {
+    func refreshMobileTailscale(includePeers: Bool = false) async {
+        guard platformSupportsEmbeddedTailscale else { return }
         let st = await Tunnel.tailscaleStatus(includePeers: includePeers); mobileTailscale = st; if st.state == "running" { tsBound = true }
     }
     func bindTailscale(authKey: String = "", controlUrl: String = "") async {
+        guard platformSupportsEmbeddedTailscale else { return }
         tsBinding = true; defer { tsBinding = false }; let ctrl = controlUrl.trimmingCharacters(in: .whitespacesAndNewlines); let key = authKey.trimmingCharacters(in: .whitespacesAndNewlines); var st = await Tunnel.tailscaleStart(controlUrl: ctrl, authKey: key); mobileTailscale = st; var openedAuth = ""; if st.state == "needs_login", let auth = st.authUrl, !auth.isEmpty, let u = validatedExternalWebURL(auth) { openedAuth = auth; openExternalURL(u) }; let deadline = Date().addingTimeInterval(180)
         while (st.state == "starting" || st.state == "needs_login") && Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(1500)); st = await Tunnel.tailscaleStatus(includePeers: true); mobileTailscale = st; if st.state == "needs_login", let auth = st.authUrl, !auth.isEmpty, auth != openedAuth, let u = validatedExternalWebURL(auth) { openedAuth = auth; openExternalURL(u) }
+            try? await Task.sleep(for: .milliseconds(1500)); st = await Tunnel.tailscaleStatus(includePeers: false); mobileTailscale = st; if st.state == "needs_login", let auth = st.authUrl, !auth.isEmpty, auth != openedAuth, let u = validatedExternalWebURL(auth) { openedAuth = auth; openExternalURL(u) }
         }
         if st.state == "running" {
-            tsBound = true; tsControlUrl = ctrl; if (st.peers ?? []).isEmpty { await refreshMobileTailscale(includePeers: true) }
+            tsBound = true; tsControlUrl = ctrl
+            if connState == .error || (connState == .idle && activeServer != nil) {
+                Task { await self.reconnect() }
+            } else if connState == .connected && hostTailscale == nil {
+                Task { try? await self.refreshHostTailscale() }
+            }
         }
     }
-    func logoutTailscale() async { _ = await Tunnel.tailscaleLogout(); tsBound = false; tsControlUrl = ""; mobileTailscale = nil }
+    func logoutTailscale() async {
+        let wasUsingTailscale = isTailscale
+        _ = await Tunnel.tailscaleLogout()
+        tsBound = false
+        tsControlUrl = ""
+        mobileTailscale = nil
+        if wasUsingTailscale && activeServer != nil {
+            Task { await self.reconnect() }
+        }
+    }
     @discardableResult func refreshDesktopTargets(force: Bool = false) async throws -> [DesktopTarget] {
         if !force {
             if !desktopTargets.isEmpty && shouldCoalesceDesktopTargets() { return desktopTargets }; if let inflight = derivedCache.desktopTargetsTask { return try await inflight.1.value }

@@ -2,8 +2,8 @@ package ai.pebble.android.ui.connect
 import android.Manifest; import android.content.Intent; import android.content.pm.PackageManager; import android.os.Build; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.BoxWithConstraints; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.WindowInsets; import androidx.compose.foundation.layout.consumeWindowInsets; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.statusBars; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.layout.windowInsetsPadding; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.AlertDialog; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.RectangleShape; import androidx.compose.ui.input.nestedscroll.nestedScroll; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import androidx.core.content.ContextCompat; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.LANDiscoveredPeer; import ai.pebble.android.data.LANJoinPending; import ai.pebble.android.data.LANMeshGroup; import ai.pebble.android.data.LanDiscoveryBrowser
+import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.ModalBottomSheet; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.RectangleShape; import androidx.compose.ui.input.nestedscroll.nestedScroll; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import androidx.core.content.ContextCompat; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.LANDiscoveredPeer; import ai.pebble.android.data.LANJoinPending; import ai.pebble.android.data.LANMeshGroup; import ai.pebble.android.data.LanDiscoveryBrowser
 import ai.pebble.android.data.MobileLANJoinSession; import ai.pebble.android.data.PairingDirection; import ai.pebble.android.data.PairingPhase; import ai.pebble.android.data.ParsedMeshInvite; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.ServerProfile; import ai.pebble.android.data.currentMeshPairingContext; import ai.pebble.android.data.currentMeshPairingNodeContext; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatSasCode; import ai.pebble.android.data.joinMeshViaInvite; import ai.pebble.android.data.normalizeAddress; import ai.pebble.android.data.openExternalHttpUrl; import ai.pebble.android.data.pairingPhaseSubtitleKey; import ai.pebble.android.data.parseMeshInviteUri; import ai.pebble.android.data.pollMobileLANJoin; import ai.pebble.android.data.pullHostIntoCurrentMesh; import ai.pebble.android.data.requestMobileLANJoin; import ai.pebble.android.data.resolvePairingDirection; import ai.pebble.android.notify.NotificationHelper; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmAlertDialog; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PEBBLE_COLOR_HEX; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionFooter; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.pebbleFieldColors; import ai.pebble.android.ui.theme.pebbleTopAppBarColors; import ai.pebble.android.ui.theme.readClipboardText; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.Job; import kotlinx.coroutines.delay; import kotlinx.coroutines.isActive; import kotlinx.coroutines.launch
 private const val DESKTOP_DOWNLOAD_URL = "https://github.com/jarvisluk/Pebble-Bot/releases/latest"
 internal data class PairingScreenState(
@@ -33,11 +33,26 @@ internal fun transitionOnCancelPairing(current: PairingScreenState): PairingScre
     current.copy(submitting = false, phase = PairingPhase.IDLE, error = "")
 private data class PendingPairingChoice(val raw: String, val parsed: ParsedMeshInvite, val localSize: Int)
 @OptIn(ExperimentalMaterial3Api::class) @Composable
-fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = false, inSheet: Boolean = false, onClose: (() -> Unit)? = null) {
-    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var scanning by remember { mutableStateOf(startScan) }; var label by remember { mutableStateOf("") }; var address by remember { mutableStateOf("") }; var token by remember { mutableStateOf("") }; var err by remember { mutableStateOf("") }; var infoHint by remember { mutableStateOf("") }; var submitting by remember { mutableStateOf(false) }; var pairingPhase by remember { mutableStateOf(PairingPhase.IDLE) }; var connectJob by remember { mutableStateOf<Job?>(null) }; var invitePending by remember { mutableStateOf<LANJoinPending?>(null) }; var pendingChoice by remember { mutableStateOf<PendingPairingChoice?>(null) }; var showFormWhileConnecting by remember { mutableStateOf(false) }; var confirm by remember { mutableStateOf<ConfirmItem?>(null) }; var manualOpen by remember { mutableStateOf(false) }; var manualAdvOpen by remember { mutableStateOf(false) }; val lanBrowser = remember(context) { LanDiscoveryBrowser(context) }; var lanSession by remember { mutableStateOf<MobileLANJoinSession?>(null) }; var lanPollJob by remember { mutableStateOf<Job?>(null) }; val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) { scanning = true } }
+fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = false, inSheet: Boolean = false, onClose: (() -> Unit)? = null, onOpenLocalNetwork: (() -> Unit)? = null) {
+    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var scanning by remember { mutableStateOf(startScan) }; var label by remember { mutableStateOf("") }; var address by remember { mutableStateOf("") }; var token by remember { mutableStateOf("") }; var err by remember { mutableStateOf("") }; var infoHint by remember { mutableStateOf("") }; var submitting by remember { mutableStateOf(false) }; var pairingPhase by remember { mutableStateOf(PairingPhase.IDLE) }; var connectJob by remember { mutableStateOf<Job?>(null) }; var invitePending by remember { mutableStateOf<LANJoinPending?>(null) }; var pendingChoice by remember { mutableStateOf<PendingPairingChoice?>(null) }; var showFormWhileConnecting by remember { mutableStateOf(false) }; var showTailscaleShortcutSheet by remember { mutableStateOf(false) }; var showSlowConnectShortcut by remember { mutableStateOf(false) }; var confirm by remember { mutableStateOf<ConfirmItem?>(null) }; var manualOpen by remember { mutableStateOf(false) }; var manualAdvOpen by remember { mutableStateOf(false) }; val lanBrowser = remember(context) { LanDiscoveryBrowser(context) }; var lanSession by remember { mutableStateOf<MobileLANJoinSession?>(null) }; var lanPollJob by remember { mutableStateOf<Job?>(null) }; val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) { scanning = true } }
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { store.markUnboxPermsDone() }; val isFreshOnboarding = isGate && store.servers.isEmpty() && store.activeServer == null; val showFreshHero = isFreshOnboarding && !manualOpen; val isConnectingGate = isGate && store.activeServer != null &&
         store.connState == ConnState.CONNECTING && store.bots.isEmpty() &&
         !showFormWhileConnecting && !submitting
+    val showMobileTailscaleReconnectShortcut = !isFreshOnboarding && store.activeServer != null && !store.tsBound && store.mobileTailscale?.state != "running"
+    fun openTailscaleShortcut() {
+        if (!isGate && onOpenLocalNetwork != null) {
+            onClose?.invoke()
+            onOpenLocalNetwork()
+        } else {
+            showTailscaleShortcutSheet = true
+        }
+    }
+    LaunchedEffect(isConnectingGate) {
+        showSlowConnectShortcut = false
+        if (!isConnectingGate) return@LaunchedEffect
+        delay(2500L)
+        if (isConnectingGate) showSlowConnectShortcut = true
+    }
     fun cancelLANJoin() { lanPollJob?.cancel(); lanPollJob = null; lanSession = null }
     fun cancelPairing() {
         connectJob?.cancel(); connectJob = null; invitePending = null
@@ -166,6 +181,28 @@ fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = fals
             },
         )
     }
+    if (showTailscaleShortcutSheet) {
+        val tsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showTailscaleShortcutSheet = false },
+            sheetState = tsSheetState,
+            containerColor = p.page,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ai.pebble.android.ui.settings.MobileLocalNetworkTailscaleSection(
+                    store = store,
+                    onConfirm = { confirm = it },
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
     if (isConnectingGate) {
         BoxWithConstraints(modifier = Modifier .fillMaxSize() .background(p.page) .windowInsetsPadding(WindowInsets.statusBars) .navigationBarsPadding()) { Unit;
             val minH = maxHeight
@@ -174,7 +211,16 @@ fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = fals
                     Spacer(Modifier.height(24.dp)); Spacer(Modifier.weight(1f))
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(24.dp)) { Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) { BotAvatar(id = "assistant", size = 104.dp, color = PEBBLE_COLOR_HEX, busy = true, showBusyDot = false, interactive = true); Text(text = "Pebble", color = p.text, fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold); Text(text = store.t("onboardHeroSub"), color = p.text2, fontSize = PebbleFont.body, textAlign = TextAlign.Center) }; Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(vertical = 12.dp)) { Unit; CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp, color = p.accent); Text(text = store.t("connectingHost"), color = p.text2, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center) } }
                     Spacer(Modifier.weight(1f)); Spacer(Modifier.height(24.dp))
-                    OutlinedButton(onClick = { showFormWhileConnecting = true }, modifier = Modifier.padding(bottom = 24.dp)) { Text(store.t("switchHost"), color = p.text) }
+                    Row(
+                        modifier = Modifier.padding(bottom = 24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(onClick = { showFormWhileConnecting = true }) { Text(store.t("switchHost"), color = p.text) }
+                        if (showSlowConnectShortcut && showMobileTailscaleReconnectShortcut) {
+                            OutlinedButton(onClick = { openTailscaleShortcut() }) { Text(store.t("tsSlowShortcutBtn"), color = p.accent) }
+                        }
+                    }
                 }
             }
         }
@@ -275,7 +321,12 @@ fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = fals
                     SectionCard {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
                             Text(text = if (store.connState == ConnState.ERROR && store.connError.isNotEmpty()) { store.connError } else { store.t("onboardDesc") }, color = p.text2, fontSize = PebbleFont.body)
-                            OutlinedButton(onClick = { err = ""; showFormWhileConnecting = false; scope.launch { store.reconnect() } }) { Text(store.t("retry"), color = p.text) }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedButton(onClick = { err = ""; showFormWhileConnecting = false; scope.launch { store.reconnect() } }) { Text(store.t("retry"), color = p.text) }
+                                if (store.connState == ConnState.ERROR && showMobileTailscaleReconnectShortcut) {
+                                    OutlinedButton(onClick = { openTailscaleShortcut() }) { Text(store.t("tsSlowShortcutBtn"), color = p.accent) }
+                                }
+                            }
                         }
                     }
                 }
@@ -336,7 +387,8 @@ fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = fals
                     SectionHeader(store.t("savedHosts"))
                     SectionCard {
                         store.servers.forEachIndexed { idx, s -> if (idx > 0) CardDivider()
-                            SavedHostRow(server = s, isActive = s.id == store.activeServerId, deleteLabel = store.t("removeBtn"), onSelect = { err = ""; submitting = true; scope.launch { store.selectServer(s.id) } }, onDelete = { confirm = ConfirmItem(title = store.t("removeBtn"), message = s.label) { scope.launch { store.removeServer(s.id) } } })
+                            val viaTsLabel = if (s.id == store.activeServerId && store.connState == ConnState.CONNECTED && store.isTailscale) store.t("tailscaleVia") else null
+                            SavedHostRow(server = s, isActive = s.id == store.activeServerId, viaTailscaleLabel = viaTsLabel, deleteLabel = store.t("removeBtn"), onSelect = { err = ""; submitting = true; scope.launch { store.selectServer(s.id) } }, onDelete = { confirm = ConfirmItem(title = store.t("removeBtn"), message = s.label) { scope.launch { store.removeServer(s.id) } } })
                         }
                     }
                 }
@@ -386,7 +438,7 @@ fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = fals
         }
     }
 }
-@Composable private fun SavedHostRow(server: ServerProfile, isActive: Boolean, deleteLabel: String, onSelect: () -> Unit, onDelete: () -> Unit) {
+@Composable private fun SavedHostRow(server: ServerProfile, isActive: Boolean, viaTailscaleLabel: String? = null, deleteLabel: String, onSelect: () -> Unit, onDelete: () -> Unit) {
     val p = LocalPalette.current
     Row(
         modifier = Modifier.fillMaxWidth()
@@ -394,7 +446,16 @@ fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = fals
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) { Unit;
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(server.label, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.Medium); Text(text = server.address, color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(server.label, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.Medium)
+                if (!viaTailscaleLabel.isNullOrEmpty()) {
+                    Text("·", color = p.mute, fontSize = PebbleFont.caption)
+                    Text(viaTailscaleLabel, color = p.sageInk, fontSize = PebbleFont.caption)
+                }
+            }
+            Text(text = server.address, color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+        }
         if (isActive) { Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp)) }
         IconButton(onClick = onDelete) { Icon(painterResource(PebbleIcons.DeleteOutline), contentDescription = deleteLabel, tint = p.mute, modifier = Modifier.size(19.dp)) }
     }

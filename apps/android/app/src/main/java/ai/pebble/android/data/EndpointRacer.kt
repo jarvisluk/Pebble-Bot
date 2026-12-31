@@ -179,6 +179,7 @@ data class ProfileRouteHintRecord(
     val winner: ProfileRouteWinner? = null,
     val directMeshLink: String? = null,
     val meshEntryLinks: List<String> = emptyList(),
+    val tailscaleLink: String? = null,
     val demotedPeers: Map<String, Long> = emptyMap(),
     val updatedAtMs: Long = System.currentTimeMillis(),
 )
@@ -428,6 +429,25 @@ internal class ProfileRouteHintsStore(
                 return
             }
             records[pid] = cur.copy(meshEntryLinks = nextLinks, directMeshLink = nextDirect, updatedAtMs = nowMs)
+            persistLocked()
+        }
+    }
+
+    fun saveTailscaleLink(
+        profileId: String,
+        link: String?,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val pid = profileId.trim()
+        if (pid.isEmpty()) return
+        val cleaned = link?.trim()?.takeIf { it.isNotEmpty() && it.lowercase().startsWith("tailscale://") }
+        synchronized(lock) {
+            ensureLoadedLocked()
+            val cur = records[pid] ?: ProfileRouteHintRecord(profileId = pid, updatedAtMs = nowMs)
+            if (cur.tailscaleLink == cleaned && (nowMs - cur.updatedAtMs) < 30_000L) {
+                return
+            }
+            records[pid] = cur.copy(tailscaleLink = cleaned, updatedAtMs = nowMs)
             persistLocked()
         }
     }

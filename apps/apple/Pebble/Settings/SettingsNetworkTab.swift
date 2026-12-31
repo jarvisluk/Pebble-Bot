@@ -24,10 +24,6 @@ struct SettingsNetworkTab: View {
     @State private var tcTokenIn = ""
     @State private var tcTokenVal = ""
     @State private var tcTokenShow = false
-    @State private var tsAdvOpen = false
-    @State private var tsHostnameIn = ""
-    @State private var tsAuthKeyIn = ""
-    @State private var tsControlUrlIn = ""
     @State private var busy = ""
     @State private var copyFeedbackSeq = 0
     @State private var selectionFeedbackSeq = 0
@@ -139,12 +135,15 @@ struct SettingsNetworkTab: View {
 
     private var hostTailscaleStatusView: (text: String, color: Color) {
         guard let t = resolvedHostTailscale else { return (hub.t("tailcatUnknown"), .secondary) }
-        switch t.state {
-        case "running": return (t.tailnet ?? hub.t("tailcatReady"), p.sageInk)
-        case "starting": return (hub.t("tsBinding"), p.busyInk)
+        let st = t.state ?? "not_installed"
+        let installed = t.installed ?? (st == "running" || st == "stopped" || st == "starting" || st == "needs_login")
+        switch st {
+        case "running": return (hub.t("tsHostSystemReused"), p.sageInk)
+        case "starting": return (hub.t("tsStarting"), p.busyInk)
         case "needs_login": return (hub.t("tsNeedsLogin"), p.busyInk)
-        case "disabled": return (hub.t("tailcatDisabled"), .secondary)
-        default: return ((t.error ?? "").isEmpty ? hub.t("tailcatErr") : t.error!, p.danger)
+        case "error": return ((t.error ?? "").isEmpty ? hub.t("tailcatErr") : t.error!, p.danger)
+        default:
+            return installed ? (hub.t("tsHostSystemStopped"), .secondary) : (hub.t("tsHostNotInstalled"), .secondary)
         }
     }
 
@@ -160,13 +159,13 @@ struct SettingsNetworkTab: View {
     }
 
     private var tsFooterText: String {
-        let st = resolvedHostTailscale?.state ?? "disabled"
+        let st = resolvedHostTailscale?.state ?? "not_installed"
+        let installed = resolvedHostTailscale?.installed ?? (st == "running" || st == "stopped" || st == "starting" || st == "needs_login")
         switch st {
-        case "running": return hub.t("tsHelpReady", ["tailnet": resolvedHostTailscale?.tailnet ?? "Tailscale"])
-        case "needs_login": return hub.t("tsHelpLogin")
-        case "starting": return hub.t("tsHelpStarting")
+        case "running": return hub.t("tsHostSystemReusedDesc")
         case "error": return (resolvedHostTailscale?.error ?? "").isEmpty ? hub.t("tailcatErr") : resolvedHostTailscale!.error!
-        default: return hub.t("tsHelpOff")
+        default:
+            return installed ? hub.t("tsHostSystemStoppedDesc") : hub.t("tsHostNotInstalledDesc")
         }
     }
 
@@ -213,16 +212,14 @@ struct SettingsNetworkTab: View {
                 }
             }
         }
-        .task(id: "poll|\(effectiveSelectedTarget)|\(resolvedTailcat?.state ?? "")|\(resolvedHostTailscale?.state ?? "")") {
+        .task(id: "poll|\(effectiveSelectedTarget)|\(resolvedTailcat?.state ?? "")") {
             guard effectiveSelectedTarget != "overview", !isSelectedOffline else { return }
             let tcBusy = resolvedTailcat?.state == "connecting"
-            let tsBusy = resolvedHostTailscale?.state == "starting" || resolvedHostTailscale?.state == "needs_login"
-            guard tcBusy || tsBusy else { return }
+            guard tcBusy else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(1500))
                 if Task.isCancelled { break }
-                if tcBusy, let tc = try? await hub.fetchTailcat(peerId: peerIdParam) { activeTailcat = tc }
-                if tsBusy, let ts = try? await hub.fetchHostTailscale(peerId: peerIdParam) { activeHostTailscale = ts }
+                if let tc = try? await hub.fetchTailcat(peerId: peerIdParam) { activeTailcat = tc }
             }
         }
         .sheet(isPresented: $showDebugLogs) {
@@ -681,130 +678,53 @@ struct SettingsNetworkTab: View {
 
     private var hostTailscaleSection: some View {
         let ts = hostTailscaleStatusView
-        let state = resolvedHostTailscale?.state ?? "disabled"
-        let isOn = state == "running" || state == "starting" || state == "needs_login"
-        let isErr = !isOn && state != "disabled" && resolvedHostTailscale != nil
-        let authEnv = resolvedHostTailscale?.authKeyEnvRef ?? ""
+        let state = resolvedHostTailscale?.state ?? "not_installed"
+        let installed = resolvedHostTailscale?.installed ?? (state == "running" || state == "stopped" || state == "starting" || state == "needs_login")
+        let isRunning = state == "running"
+        let installURL = validatedExternalWebURL(resolvedHostTailscale?.installUrl ?? "https://tailscale.com/download")
+            ?? URL(string: "https://tailscale.com/download")!
+        let hostDesc = (resolvedHostTailscale?.dnsName?.isEmpty == false) ? resolvedHostTailscale?.dnsName : resolvedHostTailscale?.ip
+        let accountOrTailnet = (resolvedHostTailscale?.account?.isEmpty == false)
+            ? resolvedHostTailscale?.account
+            : resolvedHostTailscale?.tailnet
         return Section {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(hub.t("tsNetwork"))
-                    if !isErr { Text("·").foregroundStyle(.secondary); Text(ts.text).foregroundStyle(ts.color).lineLimit(1) }
-                    Spacer()
-                    if busy == "ts:toggle" { ProgressView().controlSize(platformInlineProgressControlSize) }
-                    Toggle("", isOn: Binding(
-                        get: { isOn },
-                        set: { next in
-                            selectionFeedbackSeq += 1
-                            if next {
-                                run("ts:toggle", "opFailed") {
-                                    var body: [String: Any] = ["enabled": true]
-                                    let hn = tsHostnameIn.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    let cu = tsControlUrlIn.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    let ak = tsAuthKeyIn.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    let tok = tcTokenIn.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    if !hn.isEmpty { body["hostname"] = hn }
-                                    if !cu.isEmpty { body["controlUrl"] = cu }
-                                    if !ak.isEmpty { body["authKey"] = ak }
-                                    if !tok.isEmpty { body["apiToken"] = tok }
-                                    let res = try await hub.setHostTailscale(body, peerId: peerIdParam)
-                                    activeHostTailscale = res
-                                    tsAuthKeyIn = ""
-                                    if let issued = res.apiToken, !issued.isEmpty { tcTokenVal = issued; tcTokenShow = true }
-                                    return nil
-                                }
-                            } else {
-                                run("ts:toggle", "opFailed") {
-                                    activeHostTailscale = try await hub.setHostTailscale(["enabled": false], peerId: peerIdParam)
-                                    return nil
-                                }
-                            }
-                        }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(p.sageInk)
-                    .controlSize(platformSwitchControlSize)
-                    .disabled(isSelectedOffline || busy == "ts:toggle")
-                    .accessibilityLabel(hub.t("tsHostStatus"))
-                }
-                if isErr { Text(ts.text).font(AppFont.font(.caption)).foregroundStyle(ts.color).fixedSize(horizontal: false, vertical: true) }
+            LabeledContent(hub.t("tsHostStatus")) {
+                StatusIndicator(text: ts.text, color: ts.color)
             }
-            if state == "needs_login", let auth = resolvedHostTailscale?.authUrl, !auth.isEmpty {
-                FlowLayout(spacing: 8) {
-                    if let url = validatedExternalWebURL(auth) {
-                        Button(hub.t("tsOpenLogin")) { openExternalURL(url) }
-                            .buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()
-                            .controlSize(platformControlSize)
+            if isRunning {
+                if let hostDesc, !hostDesc.isEmpty {
+                    let suffix = (resolvedHostTailscale?.dnsName?.isEmpty == false && !(resolvedHostTailscale?.ip ?? "").isEmpty) ? " (\(resolvedHostTailscale!.ip!))" : ""
+                    LabeledContent(hub.t("connAddr")) {
+                        Text(hostDesc + suffix)
+                            .font(AppFont.font(.caption, design: .monospaced))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
                     }
-                    Button(hub.t("tsCopyLoginUrl")) {
-                        copyToClipboard(auth)
-                        copyFeedbackSeq += 1
-                        saved = hub.t("tsLoginUrlCopied")
-                    }
-                    .buttonStyle(.bordered).controlSize(platformControlSize)
                 }
-            }
-            if state == "running" {
-                let hostDesc = resolvedHostTailscale?.dnsName?.isEmpty == false ? resolvedHostTailscale?.dnsName : resolvedHostTailscale?.ip
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        if let hostDesc, !hostDesc.isEmpty {
-                            let suffix = (resolvedHostTailscale?.dnsName?.isEmpty == false && !(resolvedHostTailscale?.ip ?? "").isEmpty) ? " (\(resolvedHostTailscale!.ip!))" : ""
-                            Text(hostDesc + suffix).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
-                        }
+                if let accountOrTailnet, !accountOrTailnet.isEmpty {
+                    LabeledContent(hub.t("tsAccountLabel")) {
+                        Text(accountOrTailnet)
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+            } else if !installed && state != "error" && resolvedHostTailscale != nil {
+                Link(destination: installURL) {
+                    HStack {
+                        Text(hub.t("tsHostInstallBtn")).foregroundStyle(p.accent)
                         Spacer()
-                        Button(hub.t("tsLogout"), role: .destructive) {
-                            confirm = ConfirmItem(title: hub.t("tsLogoutTitle"), message: hub.t("tsLogoutDesc")) {
-                                run("ts:logout", "opFailed") {
-                                    activeHostTailscale = try await hub.setHostTailscale(["logout": true], peerId: peerIdParam)
-                                    return nil
-                                }
-                            }
-                        }
-                        .buttonStyle(.bordered).controlSize(platformControlSize)
-                        .disabled(isSelectedOffline || busy == "ts:logout")
+                        Image(systemName: "arrow.up.right")
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(p.mute)
+                            .accessibilityHidden(true)
                     }
-                    VStack(alignment: .leading, spacing: 8) {
-                        if let hostDesc, !hostDesc.isEmpty {
-                            let suffix = (resolvedHostTailscale?.dnsName?.isEmpty == false && !(resolvedHostTailscale?.ip ?? "").isEmpty) ? " (\(resolvedHostTailscale!.ip!))" : ""
-                            Text(hostDesc + suffix).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
-                        }
-                        Button(hub.t("tsLogout"), role: .destructive) {
-                            confirm = ConfirmItem(title: hub.t("tsLogoutTitle"), message: hub.t("tsLogoutDesc")) {
-                                run("ts:logout", "opFailed") {
-                                    activeHostTailscale = try await hub.setHostTailscale(["logout": true], peerId: peerIdParam)
-                                    return nil
-                                }
-                            }
-                        }
-                        .buttonStyle(.bordered).controlSize(platformControlSize)
-                        .disabled(isSelectedOffline || busy == "ts:logout")
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                if let link = resolvedHostTailscale?.link, !link.isEmpty {
-                    pairingLinkBlock(
-                        baseLink: link,
-                        hasToken: (resolvedHostTailscale?.hasToken ?? resolvedTailcat?.hasToken) == true,
-                        envRef: resolvedHostTailscale?.tokenEnvRef ?? resolvedTailcat?.tokenEnvRef ?? "",
-                        busyKey: "ts:copyLink"
-                    )
-                }
-            }
-            DisclosureGroup(hub.t("tsAdvanced"), isExpanded: $tsAdvOpen) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HubFormField(label: hub.t("tsHostname")) {
-                        TextField(hub.t("tsHostname"), text: $tsHostnameIn, prompt: Text(hub.t("tsHostnamePh"))).monoInput().disabled(isSelectedOffline)
-                    }
-                    Rectangle().fill(p.s2).frame(height: 0.5)
-                    HubFormField(label: hub.t("tsAuthKeyLabel")) {
-                        SecureField(hub.t("tsAuthKeyLabel"), text: $tsAuthKeyIn, prompt: Text(hub.t("tsAuthKeyPh"))).monoInput().disabled(isSelectedOffline || !authEnv.isEmpty)
-                    }
-                    Rectangle().fill(p.s2).frame(height: 0.5)
-                    HubFormField(label: hub.t("tsControlUrlLabel")) {
-                        TextField(hub.t("tsControlUrlLabel"), text: $tsControlUrlIn, prompt: Text(hub.t("tsControlUrlPh"))).monoInput().urlKeyboard().disabled(isSelectedOffline)
-                    }
-                }.padding(.top, 8)
             }
         } header: {
             Text(hub.t("tsHostStatus"))
@@ -930,8 +850,6 @@ struct SettingsNetworkTab: View {
             if let rTc { activeTailcat = rTc }
             if let rTs {
                 activeHostTailscale = rTs
-                if let hn = rTs.hostname, !hn.isEmpty { tsHostnameIn = hn }
-                if let cu = rTs.controlUrl, !cu.isEmpty { tsControlUrlIn = cu }
             }
         }
     }

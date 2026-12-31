@@ -225,6 +225,7 @@ struct ProfileRouteHintRecord: Codable, Equatable, Sendable {
     var winner: ProfileRouteWinner?
     var directMeshLink: String?
     var meshEntryLinks: [String]
+    var tailscaleLink: String?
     var demotedPeers: [String: TimeInterval]
     var updatedAt: TimeInterval
 
@@ -233,6 +234,7 @@ struct ProfileRouteHintRecord: Codable, Equatable, Sendable {
         winner: ProfileRouteWinner? = nil,
         directMeshLink: String? = nil,
         meshEntryLinks: [String] = [],
+        tailscaleLink: String? = nil,
         demotedPeers: [String: TimeInterval] = [:],
         updatedAt: TimeInterval = Date().timeIntervalSince1970
     ) {
@@ -240,6 +242,7 @@ struct ProfileRouteHintRecord: Codable, Equatable, Sendable {
         self.winner = winner
         self.directMeshLink = directMeshLink
         self.meshEntryLinks = meshEntryLinks
+        self.tailscaleLink = tailscaleLink
         self.demotedPeers = demotedPeers
         self.updatedAt = updatedAt
     }
@@ -518,6 +521,31 @@ final class ProfileRouteHintsStore: @unchecked Sendable {
         }
         rec.meshEntryLinks = nextLinks
         rec.directMeshLink = nextDirect
+        rec.updatedAt = now
+        records[pid] = rec
+        persistLocked()
+    }
+
+    func saveTailscaleLink(
+        profileId: String,
+        link: String?,
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) {
+        let pid = profileId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pid.isEmpty else { return }
+        let cleaned: String? = {
+            let s = (link ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !s.isEmpty, s.lowercased().hasPrefix("tailscale://") else { return nil }
+            return s
+        }()
+        lock.lock()
+        defer { lock.unlock() }
+        ensureLoadedLocked()
+        var rec = records[pid] ?? ProfileRouteHintRecord(profileId: pid, updatedAt: now)
+        if rec.tailscaleLink == cleaned && (now - rec.updatedAt) < 30 {
+            return
+        }
+        rec.tailscaleLink = cleaned
         rec.updatedAt = now
         records[pid] = rec
         persistLocked()
