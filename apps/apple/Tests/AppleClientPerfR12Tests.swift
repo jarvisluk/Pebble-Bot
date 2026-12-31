@@ -182,8 +182,8 @@ private func baselineRippleBodyPasses(tasks: [BotTask], rippleId: String) -> (In
     func blocked() -> [BotTask] { members().filter { $0.status == "waiting_approval" || $0.status == "waiting_question" || $0.status == "waiting_secret" || $0.status == "waiting_takeover" || $0.status == "paused_quota" } }
     func landable() -> [BotTask] { members().filter { RippleMembersSnapshot.canLandMember($0) } }
     func completedWorkers() -> Int { workers().filter { $0.status == "completed" }.count }
-    func runningReviews() -> Int { reviews().filter { $0.status == "running" || $0.status == "queued" }.count }
-    func runningAny() -> Int { members().filter { $0.status == "running" || $0.status == "queued" }.count }
+    func runningReviews() -> Int { reviews().filter { $0.status == "running" }.count }
+    func runningAny() -> Int { members().filter { $0.status == "running" }.count }
     // Simulate the ~15 accesses inside StageRippleView.body (headerStatusInfo, headerSection, summaryMetaRow, body, attentionSection)
     let c1 = blocked().count
     let c2 = workers().count

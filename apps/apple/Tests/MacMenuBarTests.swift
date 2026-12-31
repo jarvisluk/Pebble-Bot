@@ -18,6 +18,13 @@ enum MacMenuBarTests {
         let collabOnlySnap = MacMenuBarPlanner.build(bots: [BotStatus(id: "collab-only", name: "CollabTarget", busy: false)], unread: [:], tools: [:], lastMessages: [:], tasks: ["collab-only": [crossBotTask]], pinnedIds: [], approvals: [], questions: [], secrets: [], takeovers: [], desktopTargets: [], resolveDesktopName: { $0.id }, isSelfControlDesktop: { _ in false }, isConnected: true, connIsError: false, hostMode: "local", hostLink: "", hostStatusState: "", hostDaemonError: "", failoverActive: false, canFailback: false, remoteFallbackName: "Remote")
         expectEqual(collabOnlySnap.hasBusyBots, false, "running cross-bot collab task does not mark menu bar bot busy")
         expectEqual(collabOnlySnap.bots.first?.isBusy, false, "menu bar bot item ignores cross-bot collab task")
+        var queuedDepsTask = BotTask(id: "tsk_qd", botId: "queued-only", kind: "worker", prompt: "waiting on deps", status: "queued")
+        queuedDepsTask.currentAction = "waiting_deps"
+        queuedDepsTask.waitingOnDeps = ["upstream"]
+        let queuedPlainTask = BotTask(id: "tsk_qp", botId: "queued-only", kind: "worker", prompt: "plain queued", status: "queued")
+        let queuedOnlySnap = MacMenuBarPlanner.build(bots: [BotStatus(id: "queued-only", name: "QueuedBot", busy: false)], unread: [:], tools: [:], lastMessages: [:], tasks: ["queued-only": [queuedPlainTask, queuedDepsTask]], pinnedIds: [], approvals: [], questions: [], secrets: [], takeovers: [], desktopTargets: [], resolveDesktopName: { $0.id }, isSelfControlDesktop: { _ in false }, isConnected: true, connIsError: false, hostMode: "local", hostLink: "", hostStatusState: "", hostDaemonError: "", failoverActive: false, canFailback: false, remoteFallbackName: "Remote")
+        expectEqual(queuedOnlySnap.hasBusyBots, false, "queued and waiting_deps sub-tasks do not mark menu bar bot busy")
+        expectEqual(queuedOnlySnap.bots.first?.isBusy, false, "menu bar bot item ignores queued-only sub-tasks")
         if failed > 0 { fputs("MacMenuBarTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }; print("MacMenuBarTests: \(passed) passed, 0 failed")
     }
 }
