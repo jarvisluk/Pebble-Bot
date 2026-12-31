@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { blockedTasksForDock, canSendToTask, effectiveTaskStatusKey, effectiveTaskStatusTone, findDesktopTargetMatch, findTaskTakeover, formatCloneAttributionLabel, formatTaskCurrentAction, formatTaskPlacement, formatTaskProgressAgo, formatWaitingOnDepsText, isCrossBotTask, isExtremeTakeoverReason, isMemberWaitingOnDeps, isRippleIdle, isSplitPlacementMode, isSubBotBlocked, isSubBotLive, isSubBotRunning, isTaskActive, isTaskPendingSummary, isTaskStalled, isTaskTerminal, isTaskWaiting, matchesTakeoverTarget, normalizeTakeoverTarget, resolveRemoteDeviceName, resolveSubtaskMessageOrigin, resolveTakeoverDeviceName, resolveTakeoverTarget, rippleMemberRepoBadge, subBotComposerPlaceholder, subBotHeaderSummary, taskDisplayTitle, taskElapsedMs, taskRoutingModeKey, taskStatusTone, tasksForStageLauncher, upsertTaskList } from './tasks.ts'; import { translate } from './i18n.ts';
+import assert from 'node:assert/strict'; import fs from 'node:fs'; import path from 'node:path'; import test from 'node:test'; import { blockedTasksForDock, canSendToTask, effectiveTaskStatusKey, effectiveTaskStatusTone, findDesktopTargetMatch, findTaskTakeover, formatCloneAttributionLabel, formatTaskCurrentAction, formatTaskPlacement, formatTaskProgressAgo, formatWaitingOnDepsText, isCrossBotTask, isExtremeTakeoverReason, isMemberWaitingOnDeps, isRippleIdle, isSplitPlacementMode, isSubBotBlocked, isSubBotLive, isSubBotRunning, isTaskActive, isTaskPendingSummary, isTaskStalled, isTaskTerminal, isTaskWaiting, matchesTakeoverTarget, normalizeTakeoverTarget, resolveRemoteDeviceName, resolveSubtaskMessageOrigin, resolveTakeoverDeviceName, resolveTakeoverTarget, rippleMemberRepoBadge, subBotComposerPlaceholder, subBotHeaderSummary, taskDisplayTitle, taskElapsedMs, taskRoutingModeKey, taskStatusTone, tasksForStageLauncher, upsertTaskList } from './tasks.ts'; import { translate } from './i18n.ts';
 test('blockedTasksForDock surfaces only human-blocked sub-bots in priority order and drops terminal/running tasks immediately', () => {
   const list = [
     { id: 'done', botId: 'b1', kind: 'worker', prompt: 'p0', status: 'completed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:00:00Z', finishedAt: '2026-11-26T10:05:00Z' }, { id: 'failed', botId: 'b1', kind: 'worker', prompt: 'p1', status: 'failed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:01:00Z', finishedAt: '2026-11-26T10:02:00Z' }, { id: 'running', botId: 'b1', kind: 'worker', prompt: 'p2', status: 'running', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:02:00Z' },
@@ -243,4 +243,19 @@ test('isMemberWaitingOnDeps, formatWaitingOnDepsText, and rippleMemberRepoBadge 
   assert.equal(rippleMemberRepoBadge({ workdir: '/srv/pebble-kit/' }, ripple), 'pebble-kit');
   // Same repo with custom targetBranch override
   assert.equal(rippleMemberRepoBadge({ workdir: '/srv/bot-hub', targetBranch: 'feat/custom' }, ripple), 'feat/custom');
+});
+
+test('UI consumers wire up unified running helpers without counting queued tasks as running', () => {
+  const srcRoot = path.resolve(import.meta.dirname, '..');
+  const sidebarSrc = fs.readFileSync(path.join(srcRoot, 'components/SidebarBotList.tsx'), 'utf8');
+  const headerSrc = fs.readFileSync(path.join(srcRoot, 'components/chat/ChatHeader.tsx'), 'utf8');
+  const subCardSrc = fs.readFileSync(path.join(srcRoot, 'components/chat/SubBotCard.tsx'), 'utf8');
+  const ripplePaneSrc = fs.readFileSync(path.join(srcRoot, 'components/stage/StageRipplePane.tsx'), 'utf8');
+  const newTabSrc = fs.readFileSync(path.join(srcRoot, 'components/stage/StageNewTabPane.tsx'), 'utf8');
+  assert.ok(sidebarSrc.includes('subBotHeaderSummary(botTasks)'), 'SidebarBotList must derive counts from subBotHeaderSummary');
+  assert.ok(headerSrc.includes('subBotSummary?.runningCount'), 'ChatHeader must read runningCount from subBotHeaderSummary');
+  assert.ok(subCardSrc.includes('if (isSubBotBlocked(mem.status, mem.stalledAt)) blockedMembers.push(mem);'), 'SubBotCard ripple card must classify blocked/stalled members first');
+  assert.ok(subCardSrc.includes('else if (isSubBotRunning(mem.status)) runningMembers.push(mem);'), 'SubBotCard ripple card must count running members via isSubBotRunning');
+  assert.ok(ripplePaneSrc.includes('!isSubBotBlocked(m.status, m.stalledAt) && isSubBotRunning(m.status)'), 'StageRipplePane must exclude blocked/queued from running counts');
+  assert.ok(newTabSrc.includes('orderedTasks.filter((tk) => isSubBotLive(tk.status, tk.stalledAt)).length'), 'StageNewTabPane must count activeSubBots via isSubBotLive, not isTaskActive');
 });

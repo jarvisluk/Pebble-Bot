@@ -1089,7 +1089,7 @@ private fun UnreadMessagesDivider(label: String) {
     }
     val trailingLiveTasks by remember(store, botId, stageTaskIds) {
         derivedStateOf {
-            store.tasks[botId].orEmpty().filter { tk -> tk.rippleId.isNullOrBlank() && !tk.isCrossBotCollab && (isSubBotLive(tk.status, tk.stalledAt) || tk.status == "queued") && tk.id !in stageTaskIds }
+            store.tasks[botId].orEmpty().filter { tk -> tk.rippleId.isNullOrBlank() && !tk.isCrossBotCollab && isSubBotLive(tk.status, tk.stalledAt) && tk.id !in stageTaskIds }
         }
     }
     val rawQueuedItems = bot?.queuedItems.orEmpty(); val durableMessagesForQueueFilter = store.msgs[botId].orEmpty(); val queuedItems = remember(rawQueuedItems, durableMessagesForQueueFilter) { ai.pebble.android.data.filterUnpersistedQueuedItems(rawQueuedItems, durableMessagesForQueueFilter) }; val rawQueuedCount = if (rawQueuedItems.isNotEmpty()) queuedItems.size else (bot?.queued ?: 0); val userQueuedItems = remember(queuedItems) { visibleUserQueuedItems(queuedItems) }; val userQueuedCount = remember(queuedItems, rawQueuedCount) { effectiveUserQueuedCount(queuedItems, rawQueuedCount) }; val queueHeld = bot?.queueHeld == true; val revealedQueue = rememberRevealedQueueState(items = queuedItems, queuedCount = rawQueuedCount, queueHeld = queueHeld); val botPendingWakeups = bot?.pendingWakeups; val botWakeups by remember(store, botId, botPendingWakeups) { derivedStateOf { store.pendingWakeupsFor("bot", botId, fallback = botPendingWakeups) } }; val hasQueued = userQueuedCount > 0 || queueHeld || botWakeups.isNotEmpty(); val messagesIsEmpty = isEmptyMessages && trailingLiveTasks.isEmpty() && botApprovals.isEmpty() && botQuestions.isEmpty() && botSecrets.isEmpty() && !hasQueued; val highlightColor = p.sel

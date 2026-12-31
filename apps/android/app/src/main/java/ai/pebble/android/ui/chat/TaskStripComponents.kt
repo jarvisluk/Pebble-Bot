@@ -100,7 +100,7 @@ private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: Strin
 @Composable internal fun SubBotTimelineCard(store: PebbleStore, botId: String, stageRef: StageRef? = null, task: BotTask? = null, inSidebar: Boolean = false, onOpenStageRef: ((StageRef) -> Unit)? = null, onOpenDesktop: ((String, String?) -> Unit)? = null) {
     val p = LocalPalette.current; val reduceMotion = LocalReduceMotion.current; val scope = rememberCoroutineScope(); val botTasks = store.tasks[botId].orEmpty(); val botRipples = store.ripples[botId].orEmpty(); val isRippleKind = stageRef?.resolvedKind == StageKind.RIPPLE
     if (isRippleKind) {
-        val rippleId = stageRef?.rippleId.orEmpty(); val liveRipple = botRipples.firstOrNull { it.id == rippleId }; val linked = if (rippleId.isNotEmpty()) botTasks.filter { it.rippleId == rippleId } else emptyList(); val members = linked.ifEmpty { liveRipple?.members.orEmpty() }; val title = liveRipple?.displayTitle?.takeIf { it.isNotBlank() } ?: stageRef?.title?.takeIf { it.isNotBlank() } ?: rippleId.ifEmpty { store.t("stageRippleTab") }; val status = liveRipple?.status ?: "active"; val active = liveRipple?.isActive ?: true; val idle = liveRipple?.let { isRippleIdle(it, botTasks) } ?: false; val runningMembers = members.filter { isSubBotRunning(it.status) }; val blockedMembers = members.filter { isSubBotBlocked(it.status) }; var closing by remember(rippleId) { mutableStateOf(false) }; val isWarn = active && blockedMembers.isNotEmpty()
+        val rippleId = stageRef?.rippleId.orEmpty(); val liveRipple = botRipples.firstOrNull { it.id == rippleId }; val linked = if (rippleId.isNotEmpty()) botTasks.filter { it.rippleId == rippleId } else emptyList(); val members = linked.ifEmpty { liveRipple?.members.orEmpty() }; val title = liveRipple?.displayTitle?.takeIf { it.isNotBlank() } ?: stageRef?.title?.takeIf { it.isNotBlank() } ?: rippleId.ifEmpty { store.t("stageRippleTab") }; val status = liveRipple?.status ?: "active"; val active = liveRipple?.isActive ?: true; val idle = liveRipple?.let { isRippleIdle(it, botTasks) } ?: false; val blockedMembers = members.filter { isSubBotBlocked(it.status, it.stalledAt) }; val runningMembers = members.filter { !isSubBotBlocked(it.status, it.stalledAt) && isSubBotRunning(it.status) }; var closing by remember(rippleId) { mutableStateOf(false) }; val isWarn = active && blockedMembers.isNotEmpty()
         val tier = resolveRippleTier(active = active)
         val firstBlocked = blockedMembers.firstOrNull()
         val firstBlockedTakeover = if (firstBlocked?.status == "waiting_takeover") findTakeoverForTask(store, firstBlocked, botId) else null
@@ -213,9 +213,10 @@ private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: Strin
                             if (avatarMembers.isNotEmpty()) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                     avatarMembers.forEach { m ->
-                                        val mRun = isSubBotRunning(m.status)
+                                        val mBlocked = isSubBotBlocked(m.status, m.stalledAt)
+                                        val mRun = !mBlocked && isSubBotRunning(m.status)
                                         val mMood = when {
-                                            isSubBotBlocked(m.status) -> "wait"
+                                            mBlocked -> "wait"
                                             mRun -> pebbleMoodFor(store.taskTools[m.id].orEmpty(), "", false)
                                             else -> ""
                                         }

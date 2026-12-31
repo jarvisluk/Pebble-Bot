@@ -92,7 +92,8 @@ internal fun summarizeRippleMembers(members: List<BotTask>): RippleMembersSummar
     for (i in 0 until members.size) {
         val m = members[i]
         val reviewer = isReviewerRole(m.role)
-        val running = !isMemberWaitingOnDeps(m) && isSubBotRunning(m.status)
+        val blockedMember = isSubBotBlocked(m.status, m.stalledAt)
+        val running = !isMemberWaitingOnDeps(m) && !blockedMember && isSubBotRunning(m.status)
         if (reviewer) {
             reviews.add(m)
             if (running) runningReviews++
@@ -101,7 +102,7 @@ internal fun summarizeRippleMembers(members: List<BotTask>): RippleMembersSummar
             if (m.status == "completed") completedWorkers++
         }
         if (running) runningAny++
-        if (isSubBotBlocked(m.status)) blocked.add(m)
+        if (blockedMember) blocked.add(m)
         if (canLandMember(m)) landable.add(m)
     }
     return RippleMembersSummary(
@@ -418,7 +419,7 @@ internal fun StageRippleView(store: PebbleStore, botId: String, rippleId: String
         Row(modifier = Modifier .fillMaxWidth() .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) { Text(text = title, color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)); Text(text = "${items.size}", color = p.mute, fontSize = PebbleFont.caption) }
         Column(modifier = Modifier .fillMaxWidth() .clip(sectionShape) .background(sectionBg)) { Unit;
             items.forEachIndexed { idx, member -> if (idx > 0) { HorizontalDivider(modifier = Modifier.padding(start = 52.dp, end = 14.dp), thickness = 0.5.dp, color = p.s2) }
-                val waitingDeps = isMemberWaitingOnDeps(member); val running = !waitingDeps && isSubBotRunning(member.status); val blocked = isSubBotBlocked(member.status)
+                val waitingDeps = isMemberWaitingOnDeps(member); val blocked = isSubBotBlocked(member.status, member.stalledAt); val running = !waitingDeps && !blocked && isSubBotRunning(member.status)
                 val statusColor = when {
                     waitingDeps -> p.mute
                     running -> p.sageInk; blocked -> p.busyInk

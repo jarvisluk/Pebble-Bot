@@ -227,5 +227,16 @@ class CrossBotCollabUiTest {
             ),
         )
         assertFalse(ai.pebble.android.ui.chat.isRippleIdle(queuedRipple, emptyList()))
+
+        val rippleMembers = listOf(
+            BotTask(id = "rw1", botId = "forge", kind = "worker", role = "worker", status = "running"),
+            BotTask(id = "rw2", botId = "forge", kind = "worker", role = "worker", status = "running", stalledAt = "2027-01-01T01:40:00Z"),
+            BotTask(id = "rw3", botId = "forge", kind = "worker", role = "worker", status = "queued", currentAction = "waiting_deps", dependsOn = listOf("rw1")),
+            BotTask(id = "rr1", botId = "forge", kind = "worker", role = "reviewer", status = "queued", currentAction = "waiting_deps", dependsOn = listOf("rw1")),
+        )
+        val rippleSummary = ai.pebble.android.ui.desktop.summarizeRippleMembers(rippleMembers)
+        assertEquals(1, rippleSummary.runningAnyCount)
+        assertEquals(0, rippleSummary.runningReviewsCount)
+        assertEquals(listOf("rw2"), rippleSummary.blockedMembers.map { it.id })
     }
 }

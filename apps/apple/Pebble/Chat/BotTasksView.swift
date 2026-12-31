@@ -326,7 +326,7 @@ struct SubBotTimelineCard: View {
         if isRippleKind { rippleBody } else { taskBody }
     }
     @ViewBuilder private var rippleBody: some View {
-        let rippleId = stageRef?.rippleId ?? ""; let liveRipple = hub.ripple(for: rippleId, botId: botId); let linkedMembers = rippleId.isEmpty ? [] : botTasks.filter { $0.rippleId == rippleId }; let members = linkedMembers.isEmpty ? (liveRipple?.members ?? []) : linkedMembers; let title = (liveRipple?.displayTitle.isEmpty == false ? liveRipple!.displayTitle : nil) ?? (stageRef?.title?.isEmpty == false ? stageRef!.title! : nil) ?? (rippleId.isEmpty ? hub.t("stageRippleTab") : rippleId); let status = liveRipple?.status ?? "active"; let active = liveRipple?.isActive ?? true; let (runningMembers, blockedMembers): ([BotTask], [BotTask]) = { var run: [BotTask] = []; var blk: [BotTask] = []; for m in members { if isSubBotRunning(m.status) { run.append(m) } else if isSubBotBlocked(m.status) { blk.append(m) } }; return (run, blk) }(); let hasQueuedMembers = members.contains(where: { $0.status == "queued" }); let idle: Bool = { guard let r = liveRipple, r.isActive else { return false }; if !runningMembers.isEmpty || !blockedMembers.isEmpty || hasQueuedMembers { return false }; if linkedMembers.isEmpty && ((r.activeCount ?? 0) > 0 || (r.waitingDepsCount ?? 0) > 0) { return false }; return true }()
+        let rippleId = stageRef?.rippleId ?? ""; let liveRipple = hub.ripple(for: rippleId, botId: botId); let linkedMembers = rippleId.isEmpty ? [] : botTasks.filter { $0.rippleId == rippleId }; let members = linkedMembers.isEmpty ? (liveRipple?.members ?? []) : linkedMembers; let title = (liveRipple?.displayTitle.isEmpty == false ? liveRipple!.displayTitle : nil) ?? (stageRef?.title?.isEmpty == false ? stageRef!.title! : nil) ?? (rippleId.isEmpty ? hub.t("stageRippleTab") : rippleId); let status = liveRipple?.status ?? "active"; let active = liveRipple?.isActive ?? true; let (runningMembers, blockedMembers): ([BotTask], [BotTask]) = { var run: [BotTask] = []; var blk: [BotTask] = []; for m in members { if isSubBotBlocked(m.status, stalledAt: m.stalledAt) { blk.append(m) } else if isSubBotRunning(m.status) { run.append(m) } }; return (run, blk) }(); let hasQueuedMembers = members.contains(where: { $0.status == "queued" }); let idle: Bool = { guard let r = liveRipple, r.isActive else { return false }; if !runningMembers.isEmpty || !blockedMembers.isEmpty || hasQueuedMembers { return false }; if linkedMembers.isEmpty && ((r.activeCount ?? 0) > 0 || (r.waitingDepsCount ?? 0) > 0) { return false }; return true }()
         let isL1 = ChatCardTierResolver.rippleTier(isActive: active) == .l1LightRow
         let statusCue: (text: String, fg: Color, isWarn: Bool, animateDot: Bool) = {
             if !active { let vis = rippleStatusVisual(status, palette: p); return (rippleStatusText(status, hub: hub), vis.fg, false, false) }
@@ -334,7 +334,7 @@ struct SubBotTimelineCard: View {
             if !runningMembers.isEmpty { return (hub.t("subBotRunningCount", ["n": "\(runningMembers.count)"]), p.sageInk, false, true) }
             if idle { return (hub.t("subBotIdleBadge"), p.mute, false, false) }
             let vis = rippleStatusVisual(status, palette: p)
-            return (rippleStatusText(status, hub: hub), vis.fg, false, status == "active")
+            return (rippleStatusText(status, hub: hub), vis.fg, false, status == "active" && !hasQueuedMembers)
         }()
         let firstTakeoverMember = blockedMembers.first(where: { $0.status == "waiting_takeover" })
         let firstTakeoverRequest = firstTakeoverMember.flatMap { m in matchingTakeoverForTask(m, taskId: m.id, botId: m.botId.isEmpty ? botId : m.botId, hub: hub) }
@@ -412,7 +412,7 @@ struct SubBotTimelineCard: View {
                             if !avatarMembers.isEmpty {
                                 HStack(spacing: -4) {
                                     ForEach(avatarMembers) { m in
-                                        BotAvatar(id: subBotAvatarSeed(m), size: 20, color: colorHex, busy: isSubBotRunning(m.status), subBot: true, mood: isSubBotBlocked(m.status) ? .wait : (isSubBotRunning(m.status) ? pebbleMoodFor(tool: hub.taskLiveChannel(m.id).activeTool, interimKind: nil, waiting: false) : nil))
+                                        BotAvatar(id: subBotAvatarSeed(m), size: 20, color: colorHex, busy: isSubBotRunning(m.status) && !m.isStalled, subBot: true, mood: isSubBotBlocked(m.status, stalledAt: m.stalledAt) ? .wait : (isSubBotRunning(m.status) ? pebbleMoodFor(tool: hub.taskLiveChannel(m.id).activeTool, interimKind: nil, waiting: false) : nil))
                                     }
                                 }
                             } else {

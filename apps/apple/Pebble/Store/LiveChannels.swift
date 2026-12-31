@@ -48,7 +48,7 @@ final class BotTaskSummaryChannel {
             lastBlockedSigs = nextBlockedSigs
             blockedDockTasks = nextBlocked
         }
-        let nextStandalone = tasks.filter { tk in (tk.rippleId ?? "").isEmpty && !tk.isCrossBotCollab && (isSubBotLive(tk.status, stalledAt: tk.stalledAt) || tk.status == "queued") }
+        let nextStandalone = tasks.filter { tk in (tk.rippleId ?? "").isEmpty && !tk.isCrossBotCollab && isSubBotLive(tk.status, stalledAt: tk.stalledAt) }
         let nextStandaloneSigs = nextStandalone.map(SubBotTaskCardState.init)
         if lastStandaloneSigs != nextStandaloneSigs {
             lastStandaloneSigs = nextStandaloneSigs

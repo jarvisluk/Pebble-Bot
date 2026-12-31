@@ -526,7 +526,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return set;
   }, [messages]);
   const trailingLiveTasks = useMemo(
-    () => tasks.filter((tk) => !tk.rippleId && !isCrossBotTask(tk) && (isSubBotLive(tk.status, tk.stalledAt) || tk.status === 'queued') && !stageTaskIds.has(tk.id)),
+    () => tasks.filter((tk) => !tk.rippleId && !isCrossBotTask(tk) && isSubBotLive(tk.status, tk.stalledAt) && !stageTaskIds.has(tk.id)),
     [tasks, stageTaskIds]
   );
   const userQueuedItems = useMemo(

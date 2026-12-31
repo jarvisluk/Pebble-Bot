@@ -56,7 +56,7 @@ final class CrossBotCollabXCTests: XCTestCase {
         channel.sync(from: mixed)
         XCTAssertEqual(channel.headerSummary, summary)
         XCTAssertEqual(channel.blockedDockTasks.map(\.id), ["reg_blk"])
-        XCTAssertEqual(channel.liveStandaloneTasks.map(\.id), ["reg_run", "reg_blk", "reg_rt"])
+        XCTAssertEqual(channel.liveStandaloneTasks.map(\.id), ["reg_run", "reg_blk"])
 
         let crossBotOnly = [collabRunning, collabBlocked]
         let emptySummary = subBotHeaderSummary(crossBotOnly)
@@ -100,7 +100,7 @@ final class CrossBotCollabXCTests: XCTestCase {
         channel.sync(from: tasks)
         XCTAssertEqual(channel.headerSummary.runningCount, 2)
         XCTAssertEqual(channel.headerSummary.totalLiveCount, 2)
-        XCTAssertEqual(channel.liveStandaloneTasks.count, 10)
+        XCTAssertEqual(channel.liveStandaloneTasks.map(\.id), ["run_1", "run_2"])
 
         let queuedRipple = Ripple(id: "rpl_dep", botId: "forge", title: "Dep Ripple", status: "active", activeCount: 0, waitingDepsCount: 8)
         var queuedMember = BotTask(id: "qm_1", botId: "forge", kind: "worker", prompt: "Wait", status: "queued")
