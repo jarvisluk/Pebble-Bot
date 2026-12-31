@@ -36,7 +36,7 @@ const ModelsTab = lazy(() => Promise.all([import('./ModelsTab'), ensureI18nNames
 const ProjectsTab = lazy(() => Promise.all([import('./ProjectsTab'), ensureI18nNamespaces(['projects'])]).then(([m]) => ({ default: m.ProjectsTab })));
 const RoutinesTab = lazy(() => Promise.all([import('./RoutinesTab'), ensureI18nNamespaces(['routines', 'tasks'])]).then(([m]) => ({ default: m.RoutinesTab })));
 const VaultTab = lazy(() => Promise.all([import('./VaultTab'), ensureI18nNamespaces(['vault', 'memory'])]).then(([m]) => ({ default: m.VaultTab })));
-const VoiceTab = lazy(() => Promise.all([import('./VoiceTab'), ensureI18nNamespaces(['settings'])]).then(([m]) => ({ default: m.VoiceTab })));
+const VoiceTab = lazy(() => Promise.all([import('./VoiceTab'), ensureI18nNamespaces(['settings', 'memory'])]).then(([m]) => ({ default: m.VoiceTab })));
 
 interface SettingsViewProps {
   hidden: boolean;
