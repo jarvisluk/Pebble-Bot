@@ -20,6 +20,46 @@ import (
 
 const defaultEmbeddingTimeout, localEmbeddingTimeout, embeddingBatchSize, queryCacheMaxEntries, queryCacheTTL, defaultEmbedMaxInputRunes = 15 * time.Second, 60 * time.Second, 32, 64, 5 * time.Minute, 4000
 
+const (
+	maxEmbeddingRespBytes    = 16 * 1024 * 1024
+	pooledEmbeddingBufMaxCap = 2 * 1024 * 1024
+)
+
+var embedBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 8192))
+	},
+}
+
+func getEmbedBuf() *bytes.Buffer {
+	buf := embedBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putEmbedBuf(buf *bytes.Buffer) {
+	if buf == nil || buf.Cap() > pooledEmbeddingBufMaxCap {
+		return
+	}
+	buf.Reset()
+	embedBufPool.Put(buf)
+}
+
+type embeddingRequestPayload struct {
+	Model      string   `json:"model"`
+	Input      []string `json:"input"`
+	Dimensions int      `json:"dimensions,omitempty"`
+}
+
+type embeddingResponseItem struct {
+	Index     int       `json:"index"`
+	Embedding []float32 `json:"embedding"`
+}
+
+type embeddingResponsePayload struct {
+	Data []embeddingResponseItem `json:"data"`
+}
+
 type EmbeddingCacheStatsSnapshot struct {
 	Hits      int64 `json:"hits"`
 	Misses    int64 `json:"misses"`
@@ -179,13 +219,19 @@ func (c *EmbeddingClient) Embed(ctx context.Context, inputs []string) ([][]float
 			defer release()
 		}
 	}
-	payload := map[string]any{"model": c.Model(), "input": reqInputs}
-	zzIf(c.cfg.Dimensions > 0, func() { payload["dimensions"] = c.cfg.Dimensions })
-	bodyBytes, err := json.Marshal(payload)
-	if err != nil {
+	payload := embeddingRequestPayload{Model: c.Model(), Input: reqInputs}
+	if c.cfg.Dimensions > 0 {
+		payload.Dimensions = c.cfg.Dimensions
+	}
+	reqBuf := getEmbedBuf()
+	defer putEmbedBuf(reqBuf)
+	enc := json.NewEncoder(reqBuf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(&payload); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	reqBytes := bytes.TrimSuffix(reqBuf.Bytes(), []byte{'\n'})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -198,26 +244,34 @@ func (c *EmbeddingClient) Embed(ctx context.Context, inputs []string) ([][]float
 		return nil, fmt.Errorf("embedding request failed: %w", err)
 	}
 	defer resp.Body.Close()
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
-	if err != nil {
+	respBuf := getEmbedBuf()
+	defer putEmbedBuf(respBuf)
+	if resp.ContentLength > 0 && resp.ContentLength <= maxEmbeddingRespBytes {
+		respBuf.Grow(int(resp.ContentLength))
+	}
+	if _, err := io.Copy(respBuf, io.LimitReader(resp.Body, maxEmbeddingRespBytes)); err != nil {
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("embedding endpoint returned HTTP %d", resp.StatusCode)
 	}
-	var parsed struct {
-		Data []struct {
-			Index     int       `json:"index"`
-			Embedding []float32 `json:"embedding"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+	var parsed embeddingResponsePayload
+	if err := json.Unmarshal(respBuf.Bytes(), &parsed); err != nil {
 		return nil, fmt.Errorf("decode embedding response: %w", err)
 	}
 	if len(parsed.Data) != len(inputs) {
 		return nil, fmt.Errorf("embedding count mismatch: got %d, want %d", len(parsed.Data), len(inputs))
 	}
-	sort.SliceStable(parsed.Data, func(i, j int) bool { return parsed.Data[i].Index < parsed.Data[j].Index })
+	sorted := true
+	for i := 1; i < len(parsed.Data); i++ {
+		if parsed.Data[i].Index < parsed.Data[i-1].Index {
+			sorted = false
+			break
+		}
+	}
+	if !sorted {
+		sort.SliceStable(parsed.Data, func(i, j int) bool { return parsed.Data[i].Index < parsed.Data[j].Index })
+	}
 	out := make([][]float32, len(parsed.Data))
 	for i, d := range parsed.Data {
 		out[i] = d.Embedding

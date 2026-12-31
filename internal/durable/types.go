@@ -101,6 +101,9 @@ type LeaseFencer interface {
 	CurrentLease(ctx context.Context, taskID string) (Lease, bool, error)
 	ForceAcquireLease(ctx context.Context, taskID, ownerPeer string, ttl time.Duration) (Lease, error)
 }
+type readOnlyStepsLoader interface {
+	loadStepsReadOnly(ctx context.Context, taskID string) ([]StepRecord, error)
+}
 type StepResult struct {
 	TaskID     string          `json:"taskId"`
 	StepSeq    uint64          `json:"stepSeq"`
@@ -220,7 +223,9 @@ func Replay(taskID string, steps []StepRecord) (*TaskSnapshot, error) {
 				snap.LastStepSeq = rec.StepSeq
 			}
 			if _, done := snap.CompletedSteps[rec.StepSeq]; !done {
-				snap.StartedSteps[rec.StepSeq] = *rec
+				recCopy := *rec
+				recCopy.Payload = cloneRawJSON(rec.Payload)
+				snap.StartedSteps[rec.StepSeq] = recCopy
 			}
 		case EventStepCompleted:
 			if rec.StepSeq > snap.LastStepSeq {
