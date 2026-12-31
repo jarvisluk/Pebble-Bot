@@ -1437,12 +1437,9 @@ private struct AssistantMessageBubbleView: View {
                 )
             }
             if let nextSteps = msg.nextSteps {
-                ChatBubbleRowLayout(
-                    alignment: .leading,
-                    maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false),
-                    maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
-                ) {
+                HStack {
                     NextStepCardView(card: nextSteps, botId: targetBotId, messageId: msg.id, inSidebar: inSidebar, hasLaterTurn: hasLaterTurn, isBotBusy: isBotBusy)
+                    Spacer(minLength: 0)
                 }
             }
         }
@@ -1892,50 +1889,97 @@ struct AgentReplyBubble: View {
     }
     var body: some View {
         let pill = pillLabelAndMeta(); let label = pill.label; let meta = pill.meta; let accessibilityTitle = meta.isEmpty ? label : "\(label), \(meta)"
-        ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
-            VStack(alignment: .leading, spacing: 6) {
-                Button {
-                    withAnimation(.easeOut(duration: 0.18)) { toggleExpanded() }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).rotationEffect(.degrees(expanded ? 90 : 0)).fixedSize().accessibilityHidden(true)
-                        Text(label).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail)
-                        if !meta.isEmpty { Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(); Text(meta).font(AppFont.font(.caption)).monospacedDigit().foregroundStyle(p.mute).fixedSize() }
-                    }.padding(.vertical, 4).hubCompactPillHitTarget()
-                }.buttonStyle(PressStyle()).hubMacScrollSafeClick({ withAnimation(.easeOut(duration: 0.18)) { toggleExpanded() } }).sensoryFeedback(.selection, trigger: expanded).accessibilityLabel(accessibilityTitle).accessibilityHint(hub.t(expanded ? "agentReplyCollapseHint" : "agentReplyExpandHint"))
-                if expanded {
-                    let footer = footerMeta
-                    let toolList: [IndexedToolChip] = {
-                        guard let rawTools = msg.tools, !rawTools.isEmpty else { return [] }
-                        var out: [IndexedToolChip] = []
-                        var seen: [String: Int] = [:]
-                        out.reserveCapacity(rawTools.count)
-                        for raw in rawTools {
-                            let normalized = normalizeToolLabel(raw)
-                            guard !normalized.isEmpty else { continue }
-                            let occ = seen[normalized, default: 0]
-                            seen[normalized] = occ + 1
-                            let chipId = occ == 0 ? normalized : "\(normalized)#\(occ)"
-                            out.append(IndexedToolChip(id: chipId, label: normalized))
-                        }
-                        return out
-                    }()
-                    VStack(alignment: .leading, spacing: 6) {
-                        if !toolList.isEmpty {
-                            FlowLayout(spacing: 6) {
-                                ForEach(toolList) { item in
-                                    LiveToolChipView(chip: item.label, maxWidth: compact ? 220 : 260)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        if !msg.body.isEmpty { MarkdownText(text: msg.body).environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost)) }
-                        MessageMediaGrid(media: msg.media, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: onOpenMediaInStage)
-                        if !footer.isEmpty { Text(footer.joined(separator: " · ")).font(AppFont.font(.caption)).monospacedDigit().foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true) }
-                    }.padding(.leading, 12).padding(.vertical, 4).overlay(alignment: .leading) { Rectangle().fill(p.s2).frame(width: 2) }.padding(.leading, 6).transition(.opacity)
+        let panelShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeOut(duration: 0.18)) { toggleExpanded() }
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(p.mute)
+                        .frame(width: 14)
+                        .accessibilityHidden(true)
+                    Text(label)
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(p.text2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
+                    if !meta.isEmpty {
+                        Text("· \(meta)")
+                            .font(AppFont.font(.caption))
+                            .monospacedDigit()
+                            .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(p.mute)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .fixedSize()
+                        .accessibilityHidden(true)
                 }
+                .padding(.vertical, 4)
+                .frame(maxWidth: inSidebar ? .infinity : ChatStreamMetrics.l1MaxWidth, alignment: .leading)
+                .hubCompactPillHitTarget()
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle())
+            .hubMacScrollSafeClick({ withAnimation(.easeOut(duration: 0.18)) { toggleExpanded() } })
+            .sensoryFeedback(.selection, trigger: expanded)
+            .accessibilityLabel(accessibilityTitle)
+            .accessibilityHint(hub.t(expanded ? "agentReplyCollapseHint" : "agentReplyExpandHint"))
+            if expanded {
+                let footer = footerMeta
+                let toolList: [IndexedToolChip] = {
+                    guard let rawTools = msg.tools, !rawTools.isEmpty else { return [] }
+                    var out: [IndexedToolChip] = []
+                    var seen: [String: Int] = [:]
+                    out.reserveCapacity(rawTools.count)
+                    for raw in rawTools {
+                        let normalized = normalizeToolLabel(raw)
+                        guard !normalized.isEmpty else { continue }
+                        let occ = seen[normalized, default: 0]
+                        seen[normalized] = occ + 1
+                        let chipId = occ == 0 ? normalized : "\(normalized)#\(occ)"
+                        out.append(IndexedToolChip(id: chipId, label: normalized))
+                    }
+                    return out
+                }()
+                VStack(alignment: .leading, spacing: 6) {
+                    if !toolList.isEmpty {
+                        FlowLayout(spacing: 6) {
+                            ForEach(toolList) { item in
+                                LiveToolChipView(chip: item.label, maxWidth: compact ? 220 : 260)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if !msg.body.isEmpty {
+                        MarkdownText(text: msg.body)
+                            .environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost))
+                    }
+                    MessageMediaGrid(media: msg.media, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: onOpenMediaInStage)
+                    if !footer.isEmpty {
+                        Text(footer.joined(separator: " · "))
+                            .font(AppFont.font(.caption))
+                            .monospacedDigit()
+                            .foregroundStyle(p.mute)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .frame(maxWidth: inSidebar ? .infinity : ChatStreamMetrics.l1MaxWidth, alignment: .leading)
+                .background(ChatStreamMetrics.l3Fill(p), in: panelShape)
+                .overlay(panelShape.stroke(ChatStreamMetrics.l3Border(p), lineWidth: 0.75))
+                .transition(.opacity)
             }
         }
+        .frame(maxWidth: inSidebar ? .infinity : ChatStreamMetrics.l1MaxWidth, alignment: .leading)
     }
 }
 struct InlineImageTokenMatch: Equatable {

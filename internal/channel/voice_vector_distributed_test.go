@@ -237,3 +237,261 @@ func TestMeshVectorLookupHeterogeneousLegacyPeerCooldown(t *testing.T) {
 	// Must only hit the legacy 404 peer ONCE; rounds 2..4 skip via cooldown!
 	tbFailIf(t, legacyHits.Load() != 1, "expected 1 hit on legacy 404 peer across 4 rounds, got %d", legacyHits.Load())
 }
+
+func TestDistributedVoiceASRTestEndpointNonOwnerMeshForward(t *testing.T) {
+	t.Parallel()
+	var (
+		muA       sync.Mutex
+		hitsA     int
+		gotModelA string
+		gotAuthA  string
+	)
+	ownerASR := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseMultipartForm(4 << 20)
+		if f, _, err := r.FormFile("file"); err == nil {
+			_, _ = io.Copy(io.Discard, f)
+			_ = f.Close()
+		}
+		muA.Lock()
+		hitsA++
+		gotModelA = r.FormValue("model")
+		gotAuthA = r.Header.Get("Authorization")
+		muA.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"owner ok"}`))
+	}))
+	defer ownerASR.Close()
+
+	var (
+		muAlt       sync.Mutex
+		hitsAlt     int
+		gotModelAlt string
+		gotAuthAlt  string
+	)
+	altASR := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseMultipartForm(4 << 20)
+		if f, _, err := r.FormFile("file"); err == nil {
+			_, _ = io.Copy(io.Discard, f)
+			_ = f.Close()
+		}
+		muAlt.Lock()
+		hitsAlt++
+		gotModelAlt = r.FormValue("model")
+		gotAuthAlt = r.Header.Get("Authorization")
+		muAlt.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"alt ok"}`))
+	}))
+	defer altASR.Close()
+
+	tsA, _, hubA := newNamedPeerTestHTTPServer(t, "host-a", nil)
+	tsB, _, hubB := newNamedPeerTestHTTPServer(t, "host-b", []config.SyncPeerConfig{
+		{ID: "host-a", Label: "Host A", URL: tsA.URL, Token: "admin-tok", Priority: 1},
+	})
+
+	doJSON := func(base, method, path string, body any) *http.Response {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			tbMust(t, json.NewEncoder(&buf).Encode(body))
+		}
+		req := tbVal(http.NewRequest(method, base+path, &buf))(t)
+		req.Header.Set("Authorization", "Bearer admin-tok")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		return tbVal(http.DefaultClient.Do(req))(t)
+	}
+
+	// Configure Host A with loopback custom ASR + API key, then sync portable bundle to Host B.
+	{
+		resp := doJSON(tsA.URL, http.MethodPatch, "/api/settings", map[string]any{
+			"voiceAsr": map[string]any{
+				"provider": "custom",
+				"baseUrl":  ownerASR.URL,
+				"model":    "whisper-local-custom",
+				"apiKey":   "sk-owner-saved",
+			},
+		})
+		resp.Body.Close()
+		tbFailIf(t, resp.StatusCode != http.StatusOK, "Host A PATCH /api/settings status=%d", resp.StatusCode)
+	}
+	bundle := hubA.ExportPortableBundle("host-a")
+	tbFailIf(t, bundle.VoiceASR == nil || bundle.VoiceASR.BaseURL != "" || bundle.VoiceASR.OwnerHostID != "host-a", "unexpected portable bundle: %+v", bundle.VoiceASR)
+	changed, _, _, _, err := hubB.ApplyPortableBundle(bundle)
+	tbMust(t, err)
+	tbFailIf(t, !changed, "expected Host B to apply portable bundle")
+
+	hubB.SetDeviceMeshCapability("host-a", execplane.PeerCapability{
+		PeerID:         "host-a",
+		Name:           "Host A",
+		Online:         true,
+		PriorityTier:   execplane.PriorityPrimary,
+		PriorityWeight: 150,
+		HasDiscreteGPU: true,
+		ComputeScore:   1500,
+		HasASR:         true,
+		ASRModels:      []string{"whisper-local-custom"},
+	})
+
+	// 1. Empty JSON body `{}` on non-owner Host B forwards to Host A.
+	{
+		resp := doJSON(tsB.URL, http.MethodPost, "/api/settings/voice-asr/test", map[string]any{})
+		defer resp.Body.Close()
+		tbFailIf(t, resp.StatusCode != http.StatusOK, "empty body test status=%d", resp.StatusCode)
+		var out hub.VoiceASRTestResult
+		tbMust(t, json.NewDecoder(resp.Body).Decode(&out))
+		tbFailIf(t, !out.OK || out.Model != "whisper-local-custom", "expected OK from Host A, got %+v", out)
+		muA.Lock()
+		tbFailIf(t, hitsA != 1 || gotModelA != "whisper-local-custom" || gotAuthA != "Bearer sk-owner-saved",
+			"unexpected owner hit #1: hits=%d model=%q auth=%q", hitsA, gotModelA, gotAuthA)
+		muA.Unlock()
+	}
+
+	// 2. Non-owner Host B submits full UI form payload with empty baseUrl="" -> forwards to Host A preserving Host A's loopback URL.
+	{
+		resp := doJSON(tsB.URL, http.MethodPost, "/api/settings/voice-asr/test", map[string]any{
+			"provider":      "custom",
+			"localModel":    "whisper-large-v3-turbo-q5",
+			"preferredHost": "",
+			"baseUrl":       "",
+			"model":         "whisper-local-custom",
+		})
+		defer resp.Body.Close()
+		tbFailIf(t, resp.StatusCode != http.StatusOK, "empty baseUrl patch status=%d", resp.StatusCode)
+		var out hub.VoiceASRTestResult
+		tbMust(t, json.NewDecoder(resp.Body).Decode(&out))
+		tbFailIf(t, !out.OK || out.Model != "whisper-local-custom", "expected OK on empty baseUrl patch, got %+v", out)
+		muA.Lock()
+		tbFailIf(t, hitsA != 2 || gotModelA != "whisper-local-custom" || gotAuthA != "Bearer sk-owner-saved",
+			"unexpected owner hit #2: hits=%d model=%q auth=%q", hitsA, gotModelA, gotAuthA)
+		muA.Unlock()
+	}
+
+	// 3. Non-owner Host B modifies model + apiKey while keeping baseUrl="" -> forwards overrides to Host A without wiping Host A's loopback URL or mutating saved config.
+	{
+		resp := doJSON(tsB.URL, http.MethodPost, "/api/settings/voice-asr/test", map[string]any{
+			"provider": "custom",
+			"baseUrl":  "",
+			"model":    "whisper-v3-draft",
+			"apiKey":   "sk-draft-override",
+		})
+		defer resp.Body.Close()
+		tbFailIf(t, resp.StatusCode != http.StatusOK, "draft override test status=%d", resp.StatusCode)
+		var out hub.VoiceASRTestResult
+		tbMust(t, json.NewDecoder(resp.Body).Decode(&out))
+		tbFailIf(t, !out.OK || out.Model != "whisper-v3-draft", "expected OK with draft model, got %+v", out)
+		muA.Lock()
+		tbFailIf(t, hitsA != 3 || gotModelA != "whisper-v3-draft" || gotAuthA != "Bearer sk-draft-override",
+			"unexpected owner hit #3: hits=%d model=%q auth=%q", hitsA, gotModelA, gotAuthA)
+		muA.Unlock()
+		tbFailIf(t, hubA.VoiceASRConfig().Model != "whisper-local-custom", "test must not mutate Host A saved model: %+v", hubA.VoiceASRConfig())
+	}
+
+	// 4. Non-owner Host B omits baseUrl completely and sets clearApiKey=true -> forwards to Host A with no Authorization header.
+	{
+		resp := doJSON(tsB.URL, http.MethodPost, "/api/settings/voice-asr/test", map[string]any{
+			"model":       "whisper-nokey",
+			"clearApiKey": true,
+		})
+		defer resp.Body.Close()
+		tbFailIf(t, resp.StatusCode != http.StatusOK, "omitted baseUrl clearApiKey test status=%d", resp.StatusCode)
+		var out hub.VoiceASRTestResult
+		tbMust(t, json.NewDecoder(resp.Body).Decode(&out))
+		tbFailIf(t, !out.OK || out.Model != "whisper-nokey", "expected OK on omitted baseUrl + clearApiKey, got %+v", out)
+		muA.Lock()
+		tbFailIf(t, hitsA != 4 || gotModelA != "whisper-nokey" || gotAuthA != "",
+			"unexpected owner hit #4: hits=%d model=%q auth=%q", hitsA, gotModelA, gotAuthA)
+		muA.Unlock()
+	}
+
+	// 5. Non-owner Host B supplies an explicit NEW baseUrl -> tests locally on Host B against altASR without forwarding to Host A.
+	{
+		resp := doJSON(tsB.URL, http.MethodPost, "/api/settings/voice-asr/test", map[string]any{
+			"provider": "custom",
+			"baseUrl":  altASR.URL,
+			"model":    "alt-direct-model",
+			"apiKey":   "sk-alt-direct",
+		})
+		defer resp.Body.Close()
+		tbFailIf(t, resp.StatusCode != http.StatusOK, "explicit baseUrl test status=%d", resp.StatusCode)
+		var out hub.VoiceASRTestResult
+		tbMust(t, json.NewDecoder(resp.Body).Decode(&out))
+		tbFailIf(t, !out.OK || out.Model != "alt-direct-model", "expected OK against altASR, got %+v", out)
+		muA.Lock()
+		aCount := hitsA
+		muA.Unlock()
+		tbFailIf(t, aCount != 4, "explicit baseUrl must NOT forward to Host A (hitsA=%d)", aCount)
+		muAlt.Lock()
+		tbFailIf(t, hitsAlt != 1 || gotModelAlt != "alt-direct-model" || gotAuthAlt != "Bearer sk-alt-direct",
+			"unexpected altASR hit: hits=%d model=%q auth=%q", hitsAlt, gotModelAlt, gotAuthAlt)
+		muAlt.Unlock()
+	}
+
+	// 6. Env ref in patch is rejected locally without forwarding to Host A.
+	{
+		resp := doJSON(tsB.URL, http.MethodPost, "/api/settings/voice-asr/test", map[string]any{
+			"provider": "custom",
+			"baseUrl":  "",
+			"apiKey":   "${SHOULD_NOT_FORWARD}",
+		})
+		defer resp.Body.Close()
+		tbFailIf(t, resp.StatusCode != http.StatusOK, "env ref test status=%d", resp.StatusCode)
+		var out hub.VoiceASRTestResult
+		tbMust(t, json.NewDecoder(resp.Body).Decode(&out))
+		tbFailIf(t, out.OK || !strings.Contains(out.Error, "${VAR}"), "expected env ref error, got %+v", out)
+		muA.Lock()
+		aCount := hitsA
+		muA.Unlock()
+		tbFailIf(t, aCount != 4, "invalid env ref patch must NOT forward to Host A (hitsA=%d)", aCount)
+	}
+
+	// 7. When owner Host A goes offline, non-owner Host B patch with empty baseUrl returns ErrVoiceASRHostOffline.
+	hubB.SetDeviceMeshCapability("host-a", execplane.PeerCapability{
+		PeerID: "host-a",
+		Name:   "Host A",
+		Online: false,
+	})
+	{
+		resp := doJSON(tsB.URL, http.MethodPost, "/api/settings/voice-asr/test", map[string]any{
+			"provider": "custom",
+			"baseUrl":  "",
+			"model":    "whisper-v3-draft",
+		})
+		defer resp.Body.Close()
+		tbFailIf(t, resp.StatusCode != http.StatusOK, "offline owner test status=%d", resp.StatusCode)
+		var out hub.VoiceASRTestResult
+		tbMust(t, json.NewDecoder(resp.Body).Decode(&out))
+		tbFailIf(t, out.OK || out.Error != hub.ErrVoiceASRHostOffline.Error(), "expected host offline error, got %+v", out)
+	}
+
+	// 8. Saving model edit on non-owner Host B with baseUrl="" preserves ownerHostId="host-a", while explicit clear removes it.
+	{
+		patchResp := doJSON(tsB.URL, http.MethodPatch, "/api/settings", map[string]any{
+			"voiceAsr": map[string]any{
+				"provider": "custom",
+				"baseUrl":  "",
+				"model":    "whisper-edited-from-b",
+			},
+		})
+		patchResp.Body.Close()
+		tbFailIf(t, patchResp.StatusCode != http.StatusOK, "non-owner PATCH status=%d", patchResp.StatusCode)
+		cfgB := hubB.VoiceASRConfig()
+		tbFailIf(t, cfgB.OwnerHostID != "host-a" || cfgB.Model != "whisper-edited-from-b" || !cfgB.Configured,
+			"expected non-owner save with empty baseUrl to preserve ownerHostId=host-a, got %+v", cfgB)
+
+		clearResp := doJSON(tsB.URL, http.MethodPatch, "/api/settings", map[string]any{
+			"voiceAsr": map[string]any{
+				"provider":    "custom",
+				"baseUrl":     "",
+				"model":       "",
+				"clearApiKey": true,
+			},
+		})
+		clearResp.Body.Close()
+		tbFailIf(t, clearResp.StatusCode != http.StatusOK, "non-owner clear PATCH status=%d", clearResp.StatusCode)
+		cfgBCleared := hubB.VoiceASRConfig()
+		tbFailIf(t, cfgBCleared.OwnerHostID != "" || cfgBCleared.Configured,
+			"expected explicit clear on non-owner to clear ownerHostId, got %+v", cfgBCleared)
+	}
+}

@@ -20,7 +20,29 @@ enum CachedTimelineEntry: Identifiable, Equatable {
     var side: CachedTimelineMessageSide { switch self { case .collab: return .bot; case let .message(m): switch m.role { case "user", "bot_out": return .user; case "assistant", "agent_reply", "bot_in", "stage", "card": return .bot; default: return m.from == "command" ? .bot : .neutral } } }
 }
 struct CachedTimelineRow: Identifiable, Equatable {
-    let entry: CachedTimelineEntry; let stampVisible: Bool; let stampText: String; let switchedSide: Bool; var id: String { entry.id }
+    let entry: CachedTimelineEntry
+    let stampVisible: Bool
+    let stampText: String
+    let switchedSide: Bool
+    let spacingBefore: ChatSpacingTier
+    let isFirstRow: Bool
+    var id: String { entry.id }
+
+    init(
+        entry: CachedTimelineEntry,
+        stampVisible: Bool,
+        stampText: String,
+        switchedSide: Bool,
+        spacingBefore: ChatSpacingTier = .tight,
+        isFirstRow: Bool = false
+    ) {
+        self.entry = entry
+        self.stampVisible = stampVisible
+        self.stampText = stampText
+        self.switchedSide = switchedSide
+        self.spacingBefore = spacingBefore
+        self.isFirstRow = isFirstRow
+    }
 }
 struct HubTimelineCacheKey: Equatable { let count: Int; let firstId: String; let lastId: String; let lastBodyCount: Int; let lastRole: String; let lastToolsCount: Int; let updateSeq: Int; let showContextStats: Bool; let lang: String; let minuteBucket: Int64 }
 struct HubTimelineSnapshot {
@@ -89,13 +111,14 @@ final class HubDerivedCacheStore {
         var out: [CachedTimelineRow] = []
         out.reserveCapacity(entries.count)
         var prevEndMs: Int64? = nil
-        var prevHasPrev = false
+        var prevEntry: CachedTimelineEntry? = nil
         var prevSide: CachedTimelineMessageSide = .neutral
         for entry in entries {
             let startTs = entry.createdAt
             let curStartMs = fastEpochMs(startTs)
+            let isFirstRow = (prevEntry == nil)
             let stampVisible: Bool
-            if !prevHasPrev {
+            if isFirstRow {
                 stampVisible = true
             } else if let curStartMs, let prevEndMs {
                 stampVisible = (curStartMs - prevEndMs) > 300_000
@@ -103,10 +126,11 @@ final class HubDerivedCacheStore {
                 stampVisible = false
             }
             let curSide = entry.side
-            let switchedSide = !stampVisible && prevHasPrev && prevSide != .neutral && curSide != .neutral && prevSide != curSide
+            let switchedSide = !stampVisible && !isFirstRow && prevSide != .neutral && curSide != .neutral && prevSide != curSide
+            let spacingBefore = isFirstRow ? .tight : ChatTimelineSpacingLogic.spacingBefore(entry: entry, previous: prevEntry)
             let stampText = stampVisible ? fastFormatStamp(startTs) : ""
-            out.append(CachedTimelineRow(entry: entry, stampVisible: stampVisible, stampText: stampText, switchedSide: switchedSide))
-            prevHasPrev = true
+            out.append(CachedTimelineRow(entry: entry, stampVisible: stampVisible, stampText: stampText, switchedSide: switchedSide, spacingBefore: spacingBefore, isFirstRow: isFirstRow))
+            prevEntry = entry
             if case .message = entry {
                 prevEndMs = curStartMs
             } else {
@@ -146,7 +170,7 @@ final class HubDerivedCacheStore {
             let newEntry = CachedTimelineEntry.message(lastMsg)
             previous.entries[lastIdx] = newEntry
             let oldRow = previous.rows[lastIdx]
-            previous.rows[lastIdx] = CachedTimelineRow(entry: newEntry, stampVisible: oldRow.stampVisible, stampText: oldRow.stampText, switchedSide: oldRow.switchedSide)
+            previous.rows[lastIdx] = CachedTimelineRow(entry: newEntry, stampVisible: oldRow.stampVisible, stampText: oldRow.stampText, switchedSide: oldRow.switchedSide, spacingBefore: oldRow.spacingBefore, isFirstRow: oldRow.isFirstRow)
             previous.key = newKey
             return true
         }
@@ -177,10 +201,12 @@ final class HubDerivedCacheStore {
                 stampVisible = false
             }
             let curSide = newEntry.side
+            let isFirstRow = !prevHasPrev
             let switchedSide = !stampVisible && prevHasPrev && prevSide != .neutral && curSide != .neutral && prevSide != curSide
+            let spacingBefore = isFirstRow ? .tight : ChatTimelineSpacingLogic.spacingBefore(entry: newEntry, previous: prevEntry)
             let stampText = stampVisible ? fastFormatStamp(startTs) : ""
             previous.entries.append(newEntry)
-            previous.rows.append(CachedTimelineRow(entry: newEntry, stampVisible: stampVisible, stampText: stampText, switchedSide: switchedSide))
+            previous.rows.append(CachedTimelineRow(entry: newEntry, stampVisible: stampVisible, stampText: stampText, switchedSide: switchedSide, spacingBefore: spacingBefore, isFirstRow: isFirstRow))
             if lastMsg.role == "stage", let ref = lastMsg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty {
                 previous.stageTaskIds.insert(tid)
             }

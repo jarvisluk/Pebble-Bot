@@ -51,6 +51,16 @@ import {
   findIndexAtOffset,
   updatePrefixOffsetsFrom,
 } from '../../lib/chatVirtualWindow';
+import {
+  LIVE_TURN_ITEM_META,
+  classifyOverlayMeta,
+  classifyTimelineEntryMeta,
+  extraGapPxForTier,
+  resolveChatGapTier,
+  type ChatGapTier,
+  type ChatStreamItemMeta,
+  type ChatVisualTier,
+} from '../../lib/chatSpacing';
 import { computePrependScrollTop, type BotPaginationState } from '../../lib/chatPagination';
 const ApprovalCard = lazy(() =>
   import('../ApprovalCard').then((m) => ({ default: m.ApprovalCard }))
@@ -608,6 +618,71 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       ? `live-fallback:${activeBot.id}`
       : '';
 
+  const taskById = useMemo(() => {
+    const map = new Map<string, BotTask>();
+    for (const tk of tasks) map.set(tk.id, tk);
+    return map;
+  }, [tasks]);
+  const rippleById = useMemo(() => {
+    const map = new Map<string, Ripple>();
+    for (const rp of ripples) map.set(rp.id, rp);
+    return map;
+  }, [ripples]);
+
+  const spacingPlan = useMemo(() => {
+    const len = renderEntries.length;
+    const rowGaps = new Array<ChatGapTier>(len);
+    const rowTiers = new Array<ChatVisualTier>(len);
+    const liveGapByIdx = new Map<number, ChatGapTier>();
+    const overlayMetaByKey = new Map<string, { gap: ChatGapTier; tier: ChatVisualTier }>();
+    const isDetached = Boolean(pagination?.hasMoreAfter);
+    const hasLive = Boolean(liveMeasureKey && !isDetached);
+    let prevMeta: ChatStreamItemMeta | null = null;
+    for (let i = 0; i < len; i += 1) {
+      let hasBreakBefore = i === unreadDividerRenderIdx;
+      const hasLiveHere = hasLive && (i === mappedLiveInsertIdx || (i === 0 && mappedLiveInsertIdx < 0));
+      if (hasLiveHere) {
+        liveGapByIdx.set(i, resolveChatGapTier(prevMeta, LIVE_TURN_ITEM_META, hasBreakBefore));
+        prevMeta = LIVE_TURN_ITEM_META;
+        hasBreakBefore = false;
+      }
+      const anchored = isDetached ? undefined : rawOverlayPlan.byRenderIndex.get(i);
+      if (anchored && anchored.length > 0) {
+        for (let k = 0; k < anchored.length; k += 1) {
+          const ov = anchored[k];
+          const ovMeta = classifyOverlayMeta(ov.payload.kind, ov.payload.kind === 'task' ? ov.payload.task : undefined);
+          overlayMetaByKey.set(ov.key, {
+            gap: resolveChatGapTier(prevMeta, ovMeta, hasBreakBefore),
+            tier: ovMeta.tier,
+          });
+          prevMeta = ovMeta;
+          hasBreakBefore = false;
+        }
+      }
+      const entryMeta = classifyTimelineEntryMeta(renderEntries[i].entry, taskById, rippleById);
+      rowTiers[i] = entryMeta.tier;
+      rowGaps[i] = resolveChatGapTier(prevMeta, entryMeta, hasBreakBefore || showStampFlags[i]);
+      prevMeta = entryMeta;
+    }
+    let trailingLiveGap: ChatGapTier = 'tight';
+    if (hasLive && mappedLiveInsertIdx >= len) {
+      trailingLiveGap = resolveChatGapTier(prevMeta, LIVE_TURN_ITEM_META, false);
+      prevMeta = LIVE_TURN_ITEM_META;
+    }
+    if (!isDetached && activeBot?.compacting) {
+      prevMeta = LIVE_TURN_ITEM_META;
+    }
+    const trailingOverlays = !isDetached
+      ? rawOverlayPlan.trailing.map((ov) => {
+          const ovMeta = classifyOverlayMeta(ov.payload.kind, ov.payload.kind === 'task' ? ov.payload.task : undefined);
+          const gap = resolveChatGapTier(prevMeta, ovMeta, false);
+          prevMeta = ovMeta;
+          return { gap, tier: ovMeta.tier };
+        })
+      : [];
+    return { rowGaps, rowTiers, liveGapByIdx, overlayMetaByKey, trailingLiveGap, trailingOverlays };
+  }, [renderEntries, taskById, rippleById, showStampFlags, unreadDividerRenderIdx, rawOverlayPlan, liveMeasureKey, mappedLiveInsertIdx, pagination?.hasMoreAfter, activeBot?.compacting]);
+
   const { itemHeights, rowBaseHeights } = useMemo(() => {
     void measureRev;
     const cache = heightCacheRef.current;
@@ -620,28 +695,33 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       const measured = cache.get(item.key);
       if (measured !== undefined && measured > 0) {
         baseH = measured;
-      } else if (item.entry.kind === 'collab') {
-        baseH = expandedCollabs[item.key]
-          ? 44 + item.entry.items.length * 88 + (showStampFlags[i] ? 34 : 0)
-          : estimateVirtualItemHeightRaw(true, undefined, 0, 0, false, showStampFlags[i]);
       } else {
-        const m = item.entry.msg;
-        const promotedOverlayH =
-          m.role === 'stage' && m.stage?.kind === 'task' && m.stage.taskId
-            ? ovCache.get(`live-task-${m.stage.taskId}`)
-            : undefined;
-        if (promotedOverlayH !== undefined && promotedOverlayH > 0) {
-          baseH = promotedOverlayH + (showStampFlags[i] ? 34 : 0);
+        const extraGap = extraGapPxForTier(spacingPlan.rowGaps[i] ?? 'tight');
+        if (item.entry.kind === 'collab') {
+          baseH =
+            (expandedCollabs[item.key]
+              ? 44 + item.entry.items.length * 88 + (showStampFlags[i] ? 34 : 0)
+              : estimateVirtualItemHeightRaw(true, undefined, 0, 0, false, showStampFlags[i])) + extraGap;
         } else {
-          baseH = estimateVirtualItemHeightRaw(
-            false,
-            m.role,
-            m.text?.length || 0,
-            m.media?.length || 0,
-            m.role === 'agent_reply' ? Boolean(expandedReplies[m.id]) : false,
-            showStampFlags[i],
-            m.role === 'assistant' || m.role === 'user' ? Boolean(expandedLongBubbles[item.key]) : false
-          );
+          const m = item.entry.msg;
+          const promotedOverlayH =
+            m.role === 'stage' && m.stage?.kind === 'task' && m.stage.taskId
+              ? ovCache.get(`live-task-${m.stage.taskId}`)
+              : undefined;
+          if (promotedOverlayH !== undefined && promotedOverlayH > 0) {
+            baseH = promotedOverlayH + (showStampFlags[i] ? 34 : 0) + extraGap;
+          } else {
+            baseH =
+              estimateVirtualItemHeightRaw(
+                false,
+                m.role,
+                m.text?.length || 0,
+                m.media?.length || 0,
+                m.role === 'agent_reply' ? Boolean(expandedReplies[m.id]) : false,
+                showStampFlags[i],
+                m.role === 'assistant' || m.role === 'user' ? Boolean(expandedLongBubbles[item.key]) : false
+              ) + extraGap;
+          }
         }
       }
       baseOut[i] = baseH;
@@ -649,12 +729,15 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       const anchored = rawOverlayPlan.byRenderIndex.get(i);
       if (anchored && anchored.length > 0) {
         for (let k = 0; k < anchored.length; k += 1) {
-          const ovH = ovCache.get(anchored[k].key) ?? 96;
+          const ovKey = anchored[k].key;
+          const ovMetaGap = spacingPlan.overlayMetaByKey.get(ovKey)?.gap ?? 'tight';
+          const ovH = ovCache.get(ovKey) ?? (96 + extraGapPxForTier(ovMetaGap));
           totalH += ovH + DEFAULT_VIRTUAL_GAP_PX;
         }
       }
       if (liveMeasureKey && (i === mappedLiveInsertIdx || (i === 0 && mappedLiveInsertIdx < 0))) {
-        const liveH = ovCache.get(liveMeasureKey) ?? 64;
+        const liveGap = spacingPlan.liveGapByIdx.get(i) ?? 'tight';
+        const liveH = ovCache.get(liveMeasureKey) ?? (64 + extraGapPxForTier(liveGap));
         totalH += liveH + DEFAULT_VIRTUAL_GAP_PX;
       }
       if (i === unreadDividerRenderIdx) {
@@ -663,7 +746,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       out[i] = totalH;
     }
     return { itemHeights: out, rowBaseHeights: baseOut };
-  }, [renderEntries, showStampFlags, expandedReplies, expandedCollabs, expandedLongBubbles, rawOverlayPlan, liveMeasureKey, mappedLiveInsertIdx, unreadDividerRenderIdx, measureRev]);
+  }, [renderEntries, showStampFlags, expandedReplies, expandedCollabs, expandedLongBubbles, rawOverlayPlan, liveMeasureKey, mappedLiveInsertIdx, unreadDividerRenderIdx, measureRev, spacingPlan]);
 
   const itemHeightsRef = useRef(itemHeights);
   const rowBaseHeightsRef = useRef(rowBaseHeights);
@@ -1095,16 +1178,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return undefined;
   }, [activeBot?.id, activeBot?.compacting, hasLiveTurn, liveKey, messages]);
 
-  const taskById = useMemo(() => {
-    const map = new Map<string, BotTask>();
-    for (const tk of tasks) map.set(tk.id, tk);
-    return map;
-  }, [tasks]);
-  const rippleById = useMemo(() => {
-    const map = new Map<string, Ripple>();
-    for (const rp of ripples) map.set(rp.id, rp);
-    return map;
-  }, [ripples]);
   const hasVisibleMessages = useMemo(
     () => trailingLiveTasks.length > 0 || messages.some((m) => m.role !== 'internal'),
     [messages, trailingLiveTasks.length]
@@ -1506,15 +1579,20 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               const anchoredOverlays = isDetachedHistory ? undefined : overlayPlan.byRenderIndex.get(globalIdx);
               const overlaysBefore =
                 anchoredOverlays && anchoredOverlays.length > 0
-                  ? anchoredOverlays.map((ov) => (
-                      <div
-                        key={ov.key}
-                        className="chat-virt-item"
-                        ref={getOverlayRefCallback(ov.key, globalIdx)}
-                      >
-                        {renderOverlayItem(ov)}
-                      </div>
-                    ))
+                  ? anchoredOverlays.map((ov) => {
+                      const ovMeta = spacingPlan.overlayMetaByKey.get(ov.key);
+                      return (
+                        <div
+                          key={ov.key}
+                          className="chat-virt-item"
+                          data-gap={ovMeta?.gap ?? 'normal'}
+                          data-tier={ovMeta?.tier}
+                          ref={getOverlayRefCallback(ov.key, globalIdx)}
+                        >
+                          {renderOverlayItem(ov)}
+                        </div>
+                      );
+                    })
                   : null;
               const liveBefore =
                 !isDetachedHistory &&
@@ -1524,6 +1602,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                   ? (
                       <div
                         className="chat-virt-item"
+                        data-gap={spacingPlan.liveGapByIdx.get(globalIdx) ?? 'normal'}
+                        data-tier="L3"
                         ref={liveMeasureKey ? getOverlayRefCallback(liveMeasureKey, globalIdx) : undefined}
                       >
                         {liveTurnEl}
@@ -1531,6 +1611,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                     )
                   : null;
               const showStamp = showStampFlags[globalIdx];
+              const rowGap = spacingPlan.rowGaps[globalIdx] ?? 'tight';
+              const rowTier = spacingPlan.rowTiers[globalIdx];
 
               if (entry.kind === 'collab') {
                 const peerBot = botsById ? botsById[entry.peerId] : botById.get(entry.peerId);
@@ -1553,6 +1635,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                     <div
                       className="chat-virt-item"
                       data-vrole={item.vrole}
+                      data-gap={rowGap}
+                      data-tier={rowTier}
                       ref={getItemRefCallback(item.key, globalIdx)}
                     >
                       <CollabRow
@@ -1613,6 +1697,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                   <div
                     className="chat-virt-item"
                     data-vrole={item.vrole}
+                    data-gap={rowGap}
+                    data-tier={rowTier}
                     ref={getItemRefCallback(item.key, globalIdx)}
                   >
                     <MessageRow
@@ -1683,14 +1769,31 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                 <span>{t('chatLoadingNewer')}</span>
               </div>
             )}
-            {showTrailingLive ? liveTurnEl : null}
+            {showTrailingLive ? (
+              <div className="chat-virt-item" data-gap={spacingPlan.trailingLiveGap} data-tier="L3">
+                {liveTurnEl}
+              </div>
+            ) : null}
             {!isDetachedHistory && activeBot.compacting && (
               <div className="live">
                 <BotAvatar id={activeBot.id} bots={bots} />
                 <span className="shimmer">{t('compactingContext')}</span>
               </div>
             )}
-            {!isDetachedHistory && overlayPlan.trailing.map(renderOverlayItem)}
+            {!isDetachedHistory &&
+              overlayPlan.trailing.map((ov, idx) => {
+                const ovMeta = spacingPlan.trailingOverlays[idx];
+                return (
+                  <div
+                    key={ov.key}
+                    className="chat-virt-item"
+                    data-gap={ovMeta?.gap ?? 'normal'}
+                    data-tier={ovMeta?.tier}
+                  >
+                    {renderOverlayItem(ov)}
+                  </div>
+                );
+              })}
             {!isDetachedHistory && (userQueuedItems.length > 0 || effectiveQueuedCount > 0 || queueHeld || wakeups.length > 0) && (
               <Suspense fallback={null}>
                 <QueuedTray

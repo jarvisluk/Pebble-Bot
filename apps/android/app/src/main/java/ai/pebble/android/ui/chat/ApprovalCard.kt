@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -280,47 +281,49 @@ fun ApprovalCardView(store: PebbleStore, approval: PendingApproval, pal: BotAcce
         }
     }
 
-    Surface(color = p.card, shape = PebbleDimens.cardShape, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TagPill(text = kindLabel, bg = kindBg, fg = kindFg)
-                if (showToolName) {
-                    Text(
-                        text = approval.toolName,
-                        color = p.text,
-                        fontFamily = MonoFont,
-                        fontSize = PebbleFont.cardTitle,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-                if (!isWorkspaceAuth || displayWsDeviceName.isEmpty()) {
-                    taskDeviceLabel(approval.deviceId, store.nodes)?.let { devLabel ->
-                        TagPill(text = devLabel, bg = p.lilac, fg = p.lilacInk)
-                    }
-                }
-                TagPill(
-                    text = store.t("approvalWaitingBadge"),
-                    bg = p.busy.copy(alpha = 0.16f),
-                    fg = p.busyInk,
-                )
-            }
+    val devLabel = if (!isWorkspaceAuth || displayWsDeviceName.isEmpty()) {
+        taskDeviceLabel(approval.deviceId, store.nodes)
+    } else {
+        null
+    }
+    val cloneOrigin = cloneAttributionBadgeText(
+        taskAlias = approval.taskAlias,
+        taskTitle = approval.taskTitle,
+        taskId = approval.taskId,
+        translate = store::t,
+    )
+    val isHighRiskKind = kind == "shell" || kind == "update"
+    val isWarnApproval = isWorkspaceAuth || isHighRiskKind
+    val eyebrowText = listOfNotNull(
+        store.t("approvalWaitingBadge"),
+        kindLabel.takeIf { it.isNotBlank() },
+        devLabel,
+        cloneOrigin,
+    ).joinToString(" \u00b7 ")
+    val eyebrowDotColor = if (isHighRiskKind) p.danger else p.busy
+    val eyebrowTextColor = if (isHighRiskKind) p.pinkInk else p.busyInk
 
-            cloneAttributionBadgeText(
-                taskAlias = approval.taskAlias,
-                taskTitle = approval.taskTitle,
-                taskId = approval.taskId,
-                translate = store::t,
-            )?.let { badge ->
-                CloneAttributionPill(text = badge)
+    L4DecisionCardShell(
+        warn = isWarnApproval,
+        modifier = Modifier.testTag("chat.approval.l4"),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            L4EyebrowRow(
+                dotColor = eyebrowDotColor,
+                text = eyebrowText,
+                textColor = eyebrowTextColor,
+            )
+
+            if (showToolName) {
+                Text(
+                    text = approval.toolName,
+                    color = p.text,
+                    fontFamily = MonoFont,
+                    fontSize = PebbleFont.cardTitle,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
 
             if (showTitle) {

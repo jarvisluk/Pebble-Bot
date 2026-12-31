@@ -281,3 +281,18 @@ func TestHubVoiceASRReusesKeepAliveConnection(t *testing.T) {
 		t.Fatalf("expected pooled keep-alive transport to reuse 1 TCP connection across 3 sequential chunks, got %d", connCount)
 	}
 }
+
+func TestMergeVoiceASRExpandedPlaintextAPIKeyClearsVaultRef(t *testing.T) {
+	t.Parallel()
+	cur := &config.VoiceASRConfig{
+		Provider:       config.VoiceASRProviderCustom,
+		BaseURL:        "http://127.0.0.1:8000",
+		Model:          "whisper-1",
+		APIKeyVaultRef: "vault:item_old",
+	}
+	newKey := "sk-draft-override"
+	merged := mergeVoiceASRExpanded(cur, VoiceASRConfigPatch{APIKey: &newKey})
+	if merged.APIKey != newKey || merged.APIKeyVaultRef != "" {
+		t.Fatalf("expected plaintext apiKey override to clear APIKeyVaultRef, got key=%q ref=%q", merged.APIKey, merged.APIKeyVaultRef)
+	}
+}

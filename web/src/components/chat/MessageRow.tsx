@@ -121,6 +121,12 @@ const CollabRowInner: React.FC<CollabRowProps> = ({
               </>
             ) : (
               <>
+                <svg className="collab-bar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m16 3 4 4-4 4" />
+                  <path d="M20 7H4" />
+                  <path d="m8 21-4-4 4-4" />
+                  <path d="M4 17h16" />
+                </svg>
                 <span className="collab-bar-peers">{peersLabel}</span>
                 <span className="collab-bar-sep" aria-hidden="true">·</span>
                 <span className="collab-bar-summary">{summary}</span>
@@ -750,7 +756,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
         {stampEl}
         <div className={`msg bot agent-reply-row${freshClass}`} data-mid={m.id} data-msg-role={m.role} data-origin-host={m.originHost || undefined}>
           <details className="agent-reply-card" open={isReplyOpen}>
-            <summary className="agent-reply-summary" onClick={(e) => { e.preventDefault(); onToggleReply(m.id); }}><svg className="agent-reply-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg><span className="agent-reply-label">{semanticSummary || t('agentReplyLabel')}</span>{summaryMeta && <span className="agent-reply-meta">{`· ${summaryMeta}`}</span>}</summary>
+            <summary className="agent-reply-summary" onClick={(e) => { e.preventDefault(); onToggleReply(m.id); }}><svg className="agent-reply-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m8 6-6 6 6 6" /><path d="m16 6 6 6-6 6" /></svg><span className="agent-reply-label">{semanticSummary || t('agentReplyLabel')}</span>{summaryMeta && <span className="agent-reply-meta">{`· ${summaryMeta}`}</span>}<svg className="agent-reply-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg></summary>
             {isReplyOpen && (<div className="agent-reply-body">{m.text ? (<div className="agent-reply-content" dangerouslySetInnerHTML={{ __html: renderedHtml }} />) : null}<MessageAttachments media={m.media} lang={lang} onPreviewImage={onPreviewImage} onPreviewTextAttachment={onPreviewTextAttachment} onOpenFileInStage={onOpenStageRef ? (f) => onOpenStageRef({ id: `media:${f.id}`, kind: 'file', title: f.name || f.id, path: f.name || f.id, url: f.url }) : undefined} pinnedPaths={pinnedPaths} onTogglePinAttachment={onTogglePinAttachment} />{tools.length > 0 && (<div className="agent-reply-tools">{tools.map((tool, idx) => { const full = normalizeToolLabel(tool); const isOpen = expandedToolIdx === idx; const label = isOpen ? full : formatToolChipLabel(full); return (<button key={`${full}-${idx}`} type="button" className={`agent-reply-tool${isOpen ? ' is-expanded' : ''}`} title={full} aria-expanded={isOpen} onClick={() => setExpandedToolIdx((cur) => (cur === idx ? null : idx))}>{label}</button>); })}</div>)} {(baseFoot || ctxFoot || costFoot) && (<div className="agent-reply-foot">{baseFoot} {ctxFoot && (<span className="foot-ctx">{baseFoot ? ' · ' : ''} {ctxFoot}</span>)} {costFoot && (<span>{baseFoot || ctxFoot ? ' · ' : ''} {costFoot}</span>)}</div>)}</div>)}
           </details>
         </div>

@@ -1,6 +1,6 @@
 package ai.pebble.android.ui.chat
 import android.content.Intent; import android.net.Uri; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.foundation.background; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.selection.selectable; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.KeyboardOptions; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.RadioButton; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.autofill.ContentType; import androidx.compose.ui.draw.clip; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.semantics.contentType; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.KeyboardType; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.input.VisualTransformation; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingSecretRequest
+import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.RadioButton; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.autofill.ContentType; import androidx.compose.ui.draw.clip; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.semantics.contentType; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.KeyboardType; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.input.VisualTransformation; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingSecretRequest
 import ai.pebble.android.data.SecretFieldSpec; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.VaultApprovalCandidate; import ai.pebble.android.data.VaultDuplicateDetectedPayload; import ai.pebble.android.data.errText; import ai.pebble.android.data.parseVaultDuplicateError; import ai.pebble.android.ui.settings.VaultPreWriteDuplicateCard; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; private val SecretCardShape = RoundedCornerShape(16.dp); private val SecretFieldShape = RoundedCornerShape(12.dp)
 internal fun resolveVaultApprovalCandidates(request: PendingSecretRequest): List<VaultApprovalCandidate> {
     val explicit = request.vaultCandidates.orEmpty()
@@ -52,20 +52,37 @@ fun SecretRequestCardView(store: PebbleStore, request: PendingSecretRequest, sho
     fun submitValues(vaultConflictAction: String? = null, vaultConflictTargetId: String? = null) { if (submitting || !canSubmit) return; haptic.performHapticFeedback(HapticFeedbackType.LongPress); localError = ""; submitting = true; val prevSingle = singleValue; val prevFields = fieldValues.toMap(); singleValue = ""; fieldValues.clear(); val saveOpt = if (showSaveToVaultToggle) saveToVault else null; scope.launch { runCatching { if (isMultiField) { store.respondSecret(id = request.id, action = "submit", values = prevFields, saveToVault = saveOpt, vaultConflictAction = vaultConflictAction, vaultConflictTargetId = vaultConflictTargetId) } else { store.respondSecret(id = request.id, action = "submit", value = prevSingle, saveToVault = saveOpt, vaultConflictAction = vaultConflictAction, vaultConflictTargetId = vaultConflictTargetId) } }.onSuccess { dupConflict = null }.onFailure { err -> singleValue = prevSingle; fieldValues.putAll(prevFields); val dup = parseVaultDuplicateError(err); if (dup != null) { dupConflict = dup; localError = "" } else { dupConflict = null; localError = errText(err, store.t("cardStatusFailed")) } }; submitting = false } }
     fun submitSimple(action: String) { if (submitting) return; haptic.performHapticFeedback(HapticFeedbackType.LongPress); localError = ""; dupConflict = null; submitting = true; scope.launch { runCatching { store.respondSecret(id = request.id, action = action) }.onFailure { err -> localError = errText(err, store.t("cardStatusFailed")) }; submitting = false } }
     fun submitVaultApprove(itemId: String) { if (submitting || itemId.isBlank()) return; haptic.performHapticFeedback(HapticFeedbackType.LongPress); localError = ""; dupConflict = null; submitting = true; scope.launch { runCatching { store.respondSecret(id = request.id, action = "provider", provider = "vault", itemId = itemId) }.onFailure { err -> localError = errText(err, store.t("cardStatusFailed")) }; submitting = false } }
-    Surface(color = cardBg, shape = SecretCardShape, modifier = modifier.then(if (inSidebar) Modifier.fillMaxWidth() else Modifier.widthIn(max = 400.dp).fillMaxWidth())) { Unit;
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
-            if (showTaskOrigin && !request.taskId.isNullOrBlank()) {
-                val tid = request.taskId; val liveTask = store.tasks[request.botId].orEmpty().firstOrNull { it.id == tid }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Unit; BotAvatar(id = liveTask?.let(::subBotAvatarSeed) ?: "${request.botId}:$tid", size = 18.dp, color = parentBotColorHex(request.botId, store.bots), busy = false, subBot = true); Text(text = taskOriginLabel, color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)); TextButton(onClick = { onOpenStageRef(StageRef(kind = "task", title = taskOriginLabel, taskId = tid)) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text(text = store.t("secretViewTask"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium); Icon(painter = painterResource(PebbleIcons.ArrowOutward), contentDescription = null, tint = p.mute, modifier = Modifier.padding(start = 2.dp).size(13.dp)) } }; HorizontalDivider(color = p.s2) }
+    val showTaskLink = showTaskOrigin && !request.taskId.isNullOrBlank()
+    val eyebrowOrigin = if (showTaskLink && taskOriginLabel.isNotBlank()) taskOriginLabel else null
+    val viewTaskTrailing: (@Composable () -> Unit)? = if (showTaskLink) {
+        {
+            val tid = request.taskId.orEmpty()
+            TextButton(
+                onClick = { onOpenStageRef(StageRef(kind = "task", title = taskOriginLabel, taskId = tid)) },
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+            ) {
+                Text(text = store.t("secretViewTask"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
+                Icon(painter = painterResource(PebbleIcons.ArrowOutward), contentDescription = null, tint = p.mute, modifier = Modifier.padding(start = 2.dp).size(13.dp))
             }
+        }
+    } else {
+        null
+    }
+    L4DecisionCardShell(
+        warn = !isVaultApproveMode,
+        modifier = modifier.testTag("chat.secret.l4"),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (isVaultApproveMode) {
                 val selectedCandidate = vaultCandidates.firstOrNull { it.itemId == selectedCandidateId } ?: vaultCandidates.first()
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Icon(painter = painterResource(PebbleIcons.VpnKey), contentDescription = null, tint = p.sageInk, modifier = Modifier.size(16.dp))
-                    Text(text = request.label, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, lineHeight = PebbleFont.body * 1.35f, modifier = Modifier.weight(1f))
-                    TagPill(text = store.t("vaultProviderBadge"), bg = p.sage, fg = p.sageInk)
-                    if (nodeLabel != null) { TagPill(text = nodeLabel, bg = p.lilac, fg = p.lilacInk) }
-                }
+                val approveEyebrow = listOfNotNull(store.t("vaultProviderBadge"), nodeLabel, eyebrowOrigin).joinToString(" \u00b7 ")
+                L4EyebrowRow(
+                    dotColor = p.sageInk,
+                    text = approveEyebrow,
+                    textColor = p.sageInk,
+                    trailing = viewTaskTrailing,
+                )
+                Text(text = request.label, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, lineHeight = PebbleFont.cardTitle * 1.35f)
                 request.reason?.takeIf { it.isNotBlank() }?.let { reason ->
                     Text(text = reason, color = p.text2, fontSize = PebbleFont.secondary, lineHeight = PebbleFont.secondary * 1.4f)
                 }
@@ -158,7 +175,14 @@ fun SecretRequestCardView(store: PebbleStore, request: PendingSecretRequest, sho
                 }
                 return@Column
             }
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) { Unit; Icon(painter = painterResource(PebbleIcons.VpnKey), contentDescription = null, tint = p.busyInk, modifier = Modifier.size(16.dp)); Text(text = request.label, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, lineHeight = PebbleFont.body * 1.35f, modifier = Modifier.weight(1f)); if (nodeLabel != null) { TagPill(text = nodeLabel, bg = p.lilac, fg = p.lilacInk) } }
+            val manualEyebrow = listOfNotNull(store.t("secretValueLabel"), nodeLabel, eyebrowOrigin).joinToString(" \u00b7 ")
+            L4EyebrowRow(
+                dotColor = p.busy,
+                text = manualEyebrow,
+                textColor = p.busyInk,
+                trailing = viewTaskTrailing,
+            )
+            Text(text = request.label, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, lineHeight = PebbleFont.cardTitle * 1.35f)
             if (canReturnToVaultApprove) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                     OutlinedButton(onClick = { manualMode = false; localError = "" }, enabled = !submitting, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {

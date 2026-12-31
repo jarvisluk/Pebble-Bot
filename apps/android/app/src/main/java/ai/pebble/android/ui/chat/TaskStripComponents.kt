@@ -1,10 +1,16 @@
 package ai.pebble.android.ui.chat
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Immutable
 import androidx.compose.foundation.background; import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.BoxWithConstraints; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.NodeInfo
-import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.Ripple; import ai.pebble.android.data.StageKind; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.TakeoverRequest; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatDurationMs; import ai.pebble.android.data.formatPermissionClampBadgeText; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.data.parseIsoInstant; import ai.pebble.android.data.resolveTaskPermissionClamp; import ai.pebble.android.ui.desktop.StageStateOps; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebblePalette; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusIndicator; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.pebbleMoodFor; import kotlinx.coroutines.launch
+import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.SpanStyle; import androidx.compose.ui.text.buildAnnotatedString; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.text.withStyle; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.NodeInfo
+import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.Ripple; import ai.pebble.android.data.StageKind; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.TakeoverRequest; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatDurationMs; import ai.pebble.android.data.formatPermissionClampBadgeText; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.data.parseIsoInstant; import ai.pebble.android.data.resolveTaskPermissionClamp; import ai.pebble.android.ui.desktop.StageStateOps; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.LocalReduceMotion; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebblePalette; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusIndicator; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.pebbleMoodFor; import ai.pebble.android.ui.theme.scaledIconDp; import kotlinx.coroutines.launch
 internal enum class TaskFilterKind { ALL, WORKER, ROUTINE, DESKTOP }
 internal fun taskDeviceLabel(deviceId: String?, nodes: List<NodeInfo>): String? { val clean = deviceId.orEmpty().trim(); if (clean.isEmpty() || clean == "local") return null; val match = nodes.firstOrNull { it.id == clean }; return match?.name?.takeIf { it.isNotEmpty() } ?: clean }
 internal fun taskStatusColors(status: String, p: PebblePalette, stalled: Boolean = false, pendingSummary: Boolean = false): Pair<Color, Color> {
@@ -92,9 +98,10 @@ private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: Strin
     }
 }
 @Composable internal fun SubBotTimelineCard(store: PebbleStore, botId: String, stageRef: StageRef? = null, task: BotTask? = null, inSidebar: Boolean = false, onOpenStageRef: ((StageRef) -> Unit)? = null, onOpenDesktop: ((String, String?) -> Unit)? = null) {
-    val p = LocalPalette.current; val scope = rememberCoroutineScope(); val botTasks = store.tasks[botId].orEmpty(); val botRipples = store.ripples[botId].orEmpty(); val isRippleKind = stageRef?.resolvedKind == StageKind.RIPPLE; val maxCardW = if (inSidebar) 460.dp else 460.dp
+    val p = LocalPalette.current; val reduceMotion = LocalReduceMotion.current; val scope = rememberCoroutineScope(); val botTasks = store.tasks[botId].orEmpty(); val botRipples = store.ripples[botId].orEmpty(); val isRippleKind = stageRef?.resolvedKind == StageKind.RIPPLE
     if (isRippleKind) {
-        val rippleId = stageRef?.rippleId.orEmpty(); val liveRipple = botRipples.firstOrNull { it.id == rippleId }; val linked = if (rippleId.isNotEmpty()) botTasks.filter { it.rippleId == rippleId } else emptyList(); val members = linked.ifEmpty { liveRipple?.members.orEmpty() }; val title = liveRipple?.displayTitle?.takeIf { it.isNotBlank() } ?: stageRef?.title?.takeIf { it.isNotBlank() } ?: rippleId.ifEmpty { store.t("stageRippleTab") }; val status = liveRipple?.status ?: "active"; val active = liveRipple?.isActive ?: true; val idle = liveRipple?.let { isRippleIdle(it, botTasks) } ?: false; val runningMembers = members.filter { isSubBotRunning(it.status) }; val blockedMembers = members.filter { isSubBotBlocked(it.status) }; var closing by remember(rippleId) { mutableStateOf(false) }; val isWarn = active && blockedMembers.isNotEmpty(); val isSettled = !active || (idle && !isWarn)
+        val rippleId = stageRef?.rippleId.orEmpty(); val liveRipple = botRipples.firstOrNull { it.id == rippleId }; val linked = if (rippleId.isNotEmpty()) botTasks.filter { it.rippleId == rippleId } else emptyList(); val members = linked.ifEmpty { liveRipple?.members.orEmpty() }; val title = liveRipple?.displayTitle?.takeIf { it.isNotBlank() } ?: stageRef?.title?.takeIf { it.isNotBlank() } ?: rippleId.ifEmpty { store.t("stageRippleTab") }; val status = liveRipple?.status ?: "active"; val active = liveRipple?.isActive ?: true; val idle = liveRipple?.let { isRippleIdle(it, botTasks) } ?: false; val runningMembers = members.filter { isSubBotRunning(it.status) }; val blockedMembers = members.filter { isSubBotBlocked(it.status) }; var closing by remember(rippleId) { mutableStateOf(false) }; val isWarn = active && blockedMembers.isNotEmpty()
+        val tier = resolveRippleTier(active = active)
         val firstBlocked = blockedMembers.firstOrNull()
         val firstBlockedTakeover = if (firstBlocked?.status == "waiting_takeover") findTakeoverForTask(store, firstBlocked, botId) else null
         val firstBlockedDevName = if (firstBlocked?.status == "waiting_takeover") {
@@ -107,54 +114,194 @@ private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: Strin
             )
         } else ""
         val hasDirectTakeoverBtn = firstBlocked?.status == "waiting_takeover" && onOpenDesktop != null
-        val (pillText, pillFg, pillBg) = when {
-            !active -> { val (fg, bg) = rippleStatusColors(status, p); Triple(rippleStatusText(status, store), fg, bg) }; blockedMembers.isNotEmpty() -> { Triple(store.t("subBotBlockedCount", mapOf("n" to blockedMembers.size)), p.busyInk, p.busy.copy(alpha = 0.16f)) }; runningMembers.isNotEmpty() -> { Triple(store.t("subBotRunningCount", mapOf("n" to runningMembers.size)), p.sageInk, p.sage) }
-            idle -> Triple(store.t("subBotIdleBadge"), p.text2, p.s1)
-            else -> { val (fg, bg) = rippleStatusColors(status, p); Triple(rippleStatusText(status, store), fg, bg) }
+        val (statusLabel, statusFg, dotColor) = when {
+            !active -> { val (fg, _) = rippleStatusColors(status, p); Triple(rippleStatusText(status, store), fg, fg) }
+            blockedMembers.isNotEmpty() -> Triple(store.t("subBotBlockedCount", mapOf("n" to blockedMembers.size)), p.busyInk, p.busy)
+            runningMembers.isNotEmpty() -> Triple(store.t("subBotRunningCount", mapOf("n" to runningMembers.size)), p.sageInk, p.sageInk)
+            idle -> Triple(store.t("subBotIdleBadge"), p.text2, p.mute)
+            else -> { val (fg, _) = rippleStatusColors(status, p); Triple(rippleStatusText(status, store), fg, fg) }
         }
         val detailLine = when {
-            blockedMembers.isNotEmpty() -> { val first = blockedMembers.first(); listOfNotNull(subBotLabel(first), taskStatusText(first.status, store), firstBlockedDevName.takeIf { it.isNotEmpty() }).joinToString(" · ") }; runningMembers.isNotEmpty() -> { runningMembers.take(2).joinToString(" · ") { m -> val tool = store.taskTools[m.id].orEmpty(); if (tool.isNotEmpty()) "${subBotLabel(m)} · $tool" else subBotLabel(m) } }; idle && members.isNotEmpty() -> store.t("subBotIdleMembersHint", mapOf("n" to members.size))
+            blockedMembers.isNotEmpty() -> { val first = blockedMembers.first(); listOfNotNull(subBotLabel(first), taskStatusText(first.status, store), firstBlockedDevName.takeIf { it.isNotEmpty() }).joinToString(" · ") }
+            runningMembers.isNotEmpty() -> { runningMembers.take(2).joinToString(" · ") { m -> val tool = store.taskTools[m.id].orEmpty(); if (tool.isNotEmpty()) "${subBotLabel(m)} · $tool" else subBotLabel(m) } }
+            idle && members.isNotEmpty() -> store.t("subBotIdleMembersHint", mapOf("n" to members.size))
             members.isNotEmpty() -> store.t("subBotCountBadge", mapOf("n" to members.size))
             else -> stageRef?.subtitle.orEmpty()
         }
         val avatarMembers = (if (runningMembers.isNotEmpty()) runningMembers else members).take(3)
-        val cardBg = when {
-            isWarn -> p.busy.copy(alpha = if (p.dark) 0.14f else 0.10f)
-            isSettled -> p.s1
-            else -> p.card
-        }
-        val borderColor = when {
-            isWarn -> p.busy.copy(alpha = 0.45f)
-            isSettled -> Color.Transparent
-            else -> p.s2
-        }
         val colorHex = parentBotColorHex(botId, store.bots); val openTarget = stageRef ?: StageRef(id = "ripple:$rippleId", kind = "ripple", rippleId = rippleId, title = title)
-        Surface(color = cardBg, shape = RoundedCornerShape(12.dp), modifier = Modifier .widthIn(max = maxCardW) .fillMaxWidth() .border(0.75.dp, borderColor, RoundedCornerShape(12.dp))) { Unit;
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Unit;
-                Row(
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
-                        .clickable { onOpenStageRef?.invoke(openTarget) }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) { Unit;
-                    if (avatarMembers.isNotEmpty()) { Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) { avatarMembers.forEach { m -> val mRun = isSubBotRunning(m.status); val mMood = when { isSubBotBlocked(m.status) -> "wait"; mRun -> pebbleMoodFor(store.taskTools[m.id].orEmpty(), "", false); else -> "" }; BotAvatar(id = subBotAvatarSeed(m), size = 20.dp, color = colorHex, busy = mRun, subBot = true, mood = mMood) } } } else { Box(modifier = Modifier .size(28.dp) .clip(CircleShape) .background(p.s1), contentAlignment = Alignment.Center) { Icon(painter = painterResource(PebbleIcons.Hub), contentDescription = null, tint = p.text2, modifier = Modifier.size(15.dp)) } }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Text(text = title, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)); TagPill(pillText, pillBg, pillFg) }; if (detailLine.isNotEmpty()) { Text(text = detailLine, color = p.text2, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
-                    if (!(idle && rippleId.isNotEmpty()) && !hasDirectTakeoverBtn) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) { Text(text = if (blockedMembers.isNotEmpty()) store.t("subBotHandleAction") else store.t("stageOpenAction"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1); Icon(painter = painterResource(PebbleIcons.ChevronRight), contentDescription = null, tint = p.text2, modifier = Modifier.size(14.dp)) } }
+        AnimatedContent(
+            targetState = tier,
+            transitionSpec = {
+                if (reduceMotion) {
+                    fadeIn(snap()) togetherWith fadeOut(snap())
+                } else {
+                    fadeIn(tween(180)) togetherWith fadeOut(tween(140))
                 }
-                if (hasDirectTakeoverBtn && firstBlocked != null) {
-                    Button(
-                        onClick = {
-                            val dest = StageStateOps.resolveTakeoverTarget(firstBlockedTakeover, firstBlocked)
-                            onOpenDesktop?.invoke(dest, firstBlocked.botId.ifEmpty { botId })
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = p.busy, contentColor = p.onBusy),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.padding(end = 8.dp).heightIn(min = 48.dp),
-                    ) {
-                        Text(text = store.t("subBotHandleAction"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            },
+            label = "ripple_tier_transition",
+        ) { targetTier ->
+            if (targetTier == ChatCardTier.L1_LIGHT_ROW) {
+                val isCompleted = status == "completed"
+                val l1Meta = listOfNotNull(
+                    detailLine.takeIf { it.isNotEmpty() },
+                    if (!isCompleted) statusLabel else null,
+                ).joinToString(" \u00b7 ")
+                val l1Line = remember(title, l1Meta, p.text2, p.mute) {
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(color = p.text2, fontWeight = FontWeight.Medium)) {
+                            append(title)
+                        }
+                        if (l1Meta.isNotEmpty()) {
+                            withStyle(SpanStyle(color = p.mute)) {
+                                append(" \u00b7 ")
+                                append(l1Meta)
+                            }
+                        }
                     }
-                } else if (idle && rippleId.isNotEmpty()) { OutlinedButton(onClick = { if (!closing) { closing = true; scope.launch { runCatching { store.updateRipple(rippleId, status = "completed", cleanupWorktrees = true) }; closing = false } } }, enabled = !closing, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.padding(end = 8.dp)) { Text(text = store.t("subBotEndAction"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1) } }
+                }
+                L1LightRow(
+                    onClick = { onOpenStageRef?.invoke(openTarget) },
+                    onClickLabel = store.t("stageOpenAction"),
+                    testTag = "chat.ripple.l1",
+                ) {
+                    Icon(
+                        painter = painterResource(if (isCompleted) PebbleIcons.Check else PebbleIcons.Close),
+                        contentDescription = null,
+                        tint = if (isCompleted) p.sageInk else p.mute,
+                        modifier = Modifier.size(scaledIconDp(14.dp)),
+                    )
+                    Text(
+                        text = l1Line,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = store.t("stageOpenAction"),
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Icon(
+                            painter = painterResource(PebbleIcons.ChevronRight),
+                            contentDescription = null,
+                            tint = p.mute,
+                            modifier = Modifier.size(scaledIconDp(14.dp)),
+                        )
+                    }
+                }
+            } else {
+                L3ActiveCardShell(
+                    warn = isWarn,
+                    modifier = Modifier.testTag("chat.ripple.l3"),
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(CHAT_L3_SHAPE)
+                                .clickable { onOpenStageRef?.invoke(openTarget) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (avatarMembers.isNotEmpty()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    avatarMembers.forEach { m ->
+                                        val mRun = isSubBotRunning(m.status)
+                                        val mMood = when {
+                                            isSubBotBlocked(m.status) -> "wait"
+                                            mRun -> pebbleMoodFor(store.taskTools[m.id].orEmpty(), "", false)
+                                            else -> ""
+                                        }
+                                        BotAvatar(id = subBotAvatarSeed(m), size = 20.dp, color = colorHex, busy = mRun, subBot = true, mood = mMood)
+                                    }
+                                }
+                            } else {
+                                Box(modifier = Modifier.size(28.dp).clip(CircleShape).background(p.s1), contentAlignment = Alignment.Center) {
+                                    Icon(painter = painterResource(PebbleIcons.Hub), contentDescription = null, tint = p.text2, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = title,
+                                    color = p.text,
+                                    fontSize = PebbleFont.secondary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    BreathingStatusDot(
+                                        color = dotColor,
+                                        animate = runningMembers.isNotEmpty() || isWarn,
+                                    )
+                                    Text(
+                                        text = statusLabel,
+                                        color = statusFg,
+                                        fontSize = PebbleFont.caption,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                    if (detailLine.isNotEmpty()) {
+                                        Text(
+                                            text = "\u00b7 $detailLine",
+                                            color = p.mute,
+                                            fontSize = PebbleFont.caption,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                    }
+                                }
+                            }
+                            if (!(idle && rippleId.isNotEmpty()) && !hasDirectTakeoverBtn) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = if (blockedMembers.isNotEmpty()) store.t("subBotHandleAction") else store.t("stageOpenAction"),
+                                        color = p.mute,
+                                        fontSize = PebbleFont.caption,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                    Icon(painter = painterResource(PebbleIcons.ChevronRight), contentDescription = null, tint = p.mute, modifier = Modifier.size(scaledIconDp(14.dp)))
+                                }
+                            }
+                        }
+                        if (hasDirectTakeoverBtn && firstBlocked != null) {
+                            Button(
+                                onClick = {
+                                    val dest = StageStateOps.resolveTakeoverTarget(firstBlockedTakeover, firstBlocked)
+                                    onOpenDesktop?.invoke(dest, firstBlocked.botId.ifEmpty { botId })
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = p.busy, contentColor = p.onBusy),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(end = 8.dp).heightIn(min = 48.dp),
+                            ) {
+                                Text(text = store.t("subBotHandleAction"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
+                        } else if (idle && rippleId.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = { if (!closing) { closing = true; scope.launch { runCatching { store.updateRipple(rippleId, status = "completed", cleanupWorktrees = true) }; closing = false } } },
+                                enabled = !closing,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(end = 8.dp).heightIn(min = 48.dp),
+                            ) {
+                                Text(text = store.t("subBotEndAction"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                        }
+                    }
+                }
             }
         }
         return
@@ -165,10 +312,21 @@ private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: Strin
     }
     val liveTask = resolvedLiveTask
     val clampInfo = liveTask?.let { resolveTaskPermissionClamp(it) }
-    val status = liveTask?.status ?: stageRef?.subtitle.orEmpty().ifEmpty { "completed" }; val stalled = liveTask?.isStalled == true; val pendingSummary = liveTask?.isPendingSummary == true; val running = isSubBotRunning(status); val blocked = isSubBotBlocked(status, liveTask?.stalledAt); val terminal = liveTask?.let { !it.isActive } ?: (status == "completed" || status == "failed" || status == "cancelled"); val (fg, bg) = taskStatusColors(status, p, stalled = stalled, pendingSummary = pendingSummary); val title = liveTask?.let(::subBotLabel) ?: stageRef?.title?.takeIf { it.isNotBlank() } ?: taskId.ifEmpty { store.t("stageTaskTab") }; val liveTool = if (running && taskId.isNotEmpty()) store.taskTools[taskId].orEmpty() else ""; val dur = formatDurationMs(liveTask?.durationMs)
+    val status = liveTask?.status ?: stageRef?.subtitle.orEmpty().ifEmpty { "completed" }; val stalled = liveTask?.isStalled == true; val pendingSummary = liveTask?.isPendingSummary == true; val running = isSubBotRunning(status); val blocked = isSubBotBlocked(status, liveTask?.stalledAt)
+    val tier = resolveSubBotTaskTier(status = status, stalled = stalled, pendingSummary = pendingSummary)
+    val (statusFg, _) = taskStatusColors(status, p, stalled = stalled, pendingSummary = pendingSummary)
+    val statusDotColor = when {
+        blocked || stalled || pendingSummary -> p.busy
+        status == "running" -> p.sageInk
+        status == "failed" -> p.danger
+        else -> p.mute
+    }
+    val statusLabel = taskStatusText(status, store, stalled = stalled, pendingSummary = pendingSummary)
+    val title = liveTask?.let(::subBotLabel) ?: stageRef?.title?.takeIf { it.isNotBlank() } ?: taskId.ifEmpty { store.t("stageTaskTab") }; val liveTool = if (running && taskId.isNotEmpty()) store.taskTools[taskId].orEmpty() else ""; val dur = formatDurationMs(liveTask?.durationMs)
     val curAction = formatTaskCurrentAction(liveTool.ifEmpty { liveTask?.currentAction }, store)
     val progressAgo = if (status == "running") formatTaskProgressAgo(liveTask?.lastProgressAt ?: liveTask?.startedAt ?: liveTask?.createdAt, store) else ""
     val resumedHint = if (liveTask?.recoveryState == "auto_resumed") store.t("taskResumedAfterRestart") else null
+    val clampLabel = clampInfo?.let { formatPermissionClampBadgeText(it, store::t) }
     val isWaitingTakeover = status == "waiting_takeover"
     val matchedTakeover = if (isWaitingTakeover) findTakeoverForTask(store, liveTask, botId) else null
     val takeoverDevName = if (isWaitingTakeover) {
@@ -186,23 +344,13 @@ private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: Strin
         }
     }
     val metaLine = when {
-        status == "queued" -> listOfNotNull(if (!liveTask?.dependsOn.isNullOrEmpty()) store.t("taskActionWaitingDeps") else null, liveTask?.harness?.takeIf { it.isNotBlank() }).joinToString(" · ")
-        status == "running" -> listOfNotNull(curAction.ifEmpty { null }, progressAgo.ifEmpty { null }, resumedHint).joinToString(" · ").ifEmpty { store.t("processing") }
+        status == "queued" -> listOfNotNull(if (!liveTask?.dependsOn.isNullOrEmpty()) store.t("taskActionWaitingDeps") else null, liveTask?.harness?.takeIf { it.isNotBlank() }, clampLabel).joinToString(" · ")
+        status == "running" -> listOfNotNull(curAction.ifEmpty { null }, liveTask?.harness?.takeIf { it.isNotBlank() }, progressAgo.ifEmpty { null }, resumedHint, clampLabel).joinToString(" · ")
         status == "waiting_takeover" -> listOfNotNull(matchedTakeover?.reason?.trim()?.takeIf { it.isNotEmpty() }, takeoverDevName.takeIf { it.isNotEmpty() }, liveTask?.harness?.takeIf { it.isNotBlank() }).joinToString(" · ")
         status == "waiting_confirm" -> liveTask?.recoverySummary?.takeIf { it.isNotBlank() } ?: store.t("taskRecoveryConfirmBanner")
         status == "failed" && liveTask?.recoveryState == "device_offline" && !liveTask.recoverySummary.isNullOrBlank() -> liveTask.recoverySummary
         status == "failed" && !liveTask?.error.isNullOrBlank() -> liveTask?.error.orEmpty().trim()
         else -> listOfNotNull(resumedHint, liveTask?.harness?.takeIf { it.isNotBlank() }, dur.ifEmpty { null }).joinToString(" · ")
-    }
-    val cardBg = when {
-        blocked || stalled -> p.busy.copy(alpha = if (p.dark) 0.14f else 0.10f)
-        terminal && !pendingSummary && status != "failed" -> p.s1
-        else -> p.card
-    }
-    val borderColor = when {
-        blocked || stalled -> p.busy.copy(alpha = 0.45f); status == "failed" -> p.pinkInk.copy(alpha = 0.42f)
-        terminal && !pendingSummary -> Color.Transparent
-        else -> p.s2
     }
     val actionLabel = when {
         blocked || stalled -> store.t("subBotHandleAction")
@@ -211,32 +359,174 @@ private fun findTakeoverForTask(store: PebbleStore, task: BotTask?, botId: Strin
     }
     val openRef = stageRef ?: StageRef(id = "task:$taskId", kind = "task", taskId = taskId, title = title, subtitle = status)
     val hasDirectTakeoverBtn = isWaitingTakeover && onOpenDesktop != null
-    Surface(color = cardBg, shape = RoundedCornerShape(12.dp), modifier = Modifier .widthIn(max = maxCardW) .fillMaxWidth() .border(0.75.dp, borderColor, RoundedCornerShape(12.dp))) { Unit;
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Unit;
-            Row(
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
-                    .clickable { onOpenStageRef?.invoke(openRef) }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) { Unit;
-                BotAvatar(id = liveTask?.let(::subBotAvatarSeed) ?: "$botId:$taskId", size = 22.dp, color = parentBotColorHex(botId, store.bots), busy = running && !stalled, subBot = true, mood = when { blocked || stalled -> "wait"; running -> pebbleMoodFor(liveTool, "", false); else -> "" })
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Text(text = title, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)); TagPill(taskStatusText(status, store, stalled = stalled, pendingSummary = pendingSummary), bg, fg); if (clampInfo != null) { TagPill(formatPermissionClampBadgeText(clampInfo, store::t), p.busy.copy(alpha = 0.16f), p.busyInk) } }; if (metaLine.isNotEmpty()) { Text(text = metaLine, color = p.text2, fontFamily = if (liveTool.isNotEmpty() && progressAgo.isEmpty()) MonoFont else null, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
-                if (!hasDirectTakeoverBtn) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) { Text(text = actionLabel, color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1); Icon(painter = painterResource(PebbleIcons.ChevronRight), contentDescription = null, tint = p.text2, modifier = Modifier.size(14.dp)) }
+    AnimatedContent(
+        targetState = tier,
+        transitionSpec = {
+            if (reduceMotion) {
+                fadeIn(snap()) togetherWith fadeOut(snap())
+            } else {
+                fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+            }
+        },
+        label = "task_tier_transition",
+    ) { targetTier ->
+        if (targetTier == ChatCardTier.L1_LIGHT_ROW) {
+            val isFailed = status == "failed"
+            val isCompleted = status == "completed"
+            val leadingIcon = when {
+                isCompleted -> PebbleIcons.Check
+                isFailed -> PebbleIcons.Warning
+                else -> PebbleIcons.Close
+            }
+            val leadingTint = when {
+                isCompleted -> p.sageInk
+                isFailed -> p.danger
+                else -> p.mute
+            }
+            val l1Meta = listOfNotNull(
+                if (!isCompleted) statusLabel else null,
+                metaLine.takeIf { it.isNotEmpty() },
+            ).joinToString(" \u00b7 ")
+            val l1Line = remember(title, l1Meta, p.text2, p.mute) {
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = p.text2, fontWeight = FontWeight.Medium)) {
+                        append(title)
+                    }
+                    if (l1Meta.isNotEmpty()) {
+                        withStyle(SpanStyle(color = p.mute)) {
+                            append(" \u00b7 ")
+                            append(l1Meta)
+                        }
+                    }
                 }
             }
-            if (hasDirectTakeoverBtn) {
-                Button(
-                    onClick = {
-                        val dest = StageStateOps.resolveTakeoverTarget(matchedTakeover, liveTask)
-                        onOpenDesktop?.invoke(dest, liveTask?.botId?.ifEmpty { botId } ?: botId)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = p.busy, contentColor = p.onBusy),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.padding(end = 8.dp).heightIn(min = 48.dp),
+            L1LightRow(
+                onClick = { onOpenStageRef?.invoke(openRef) },
+                onClickLabel = actionLabel,
+                testTag = "chat.task.l1",
+            ) {
+                Icon(
+                    painter = painterResource(leadingIcon),
+                    contentDescription = null,
+                    tint = leadingTint,
+                    modifier = Modifier.size(scaledIconDp(14.dp)),
+                )
+                Text(
+                    text = l1Line,
+                    fontSize = PebbleFont.caption,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(text = store.t("subBotHandleAction"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                    Text(
+                        text = actionLabel,
+                        color = if (isFailed) p.pinkInk else p.mute,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Icon(
+                        painter = painterResource(PebbleIcons.ChevronRight),
+                        contentDescription = null,
+                        tint = p.mute,
+                        modifier = Modifier.size(scaledIconDp(14.dp)),
+                    )
+                }
+            }
+        } else {
+            L3ActiveCardShell(
+                warn = blocked || stalled,
+                modifier = Modifier.testTag("chat.task.l3"),
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(CHAT_L3_SHAPE)
+                            .clickable { onOpenStageRef?.invoke(openRef) }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        BotAvatar(
+                            id = liveTask?.let(::subBotAvatarSeed) ?: "$botId:$taskId",
+                            size = 22.dp,
+                            color = parentBotColorHex(botId, store.bots),
+                            busy = running && !stalled,
+                            subBot = true,
+                            mood = when {
+                                blocked || stalled -> "wait"
+                                running -> pebbleMoodFor(liveTool, "", false)
+                                else -> ""
+                            },
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = title,
+                                color = p.text,
+                                fontSize = PebbleFont.secondary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                BreathingStatusDot(
+                                    color = statusDotColor,
+                                    animate = running || blocked || stalled || pendingSummary,
+                                )
+                                Text(
+                                    text = statusLabel,
+                                    color = statusFg,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                if (metaLine.isNotEmpty()) {
+                                    Text(
+                                        text = "\u00b7 $metaLine",
+                                        color = p.mute,
+                                        fontFamily = if (liveTool.isNotEmpty() && progressAgo.isEmpty()) MonoFont else null,
+                                        fontSize = PebbleFont.caption,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                }
+                            }
+                        }
+                        if (!hasDirectTakeoverBtn) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = actionLabel,
+                                    color = p.mute,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                Icon(painter = painterResource(PebbleIcons.ChevronRight), contentDescription = null, tint = p.mute, modifier = Modifier.size(scaledIconDp(14.dp)))
+                            }
+                        }
+                    }
+                    if (hasDirectTakeoverBtn) {
+                        Button(
+                            onClick = {
+                                val dest = StageStateOps.resolveTakeoverTarget(matchedTakeover, liveTask)
+                                onOpenDesktop?.invoke(dest, liveTask?.botId?.ifEmpty { botId } ?: botId)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = p.busy, contentColor = p.onBusy),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(end = 8.dp).heightIn(min = 48.dp),
+                        ) {
+                            Text(text = store.t("subBotHandleAction"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                        }
+                    }
                 }
             }
         }

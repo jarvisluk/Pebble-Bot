@@ -2752,7 +2752,17 @@ private struct ChatThreadContentListView: View {
         let showTopLoader = plan.hasHiddenEarlier || messageWindow.isLoadingBefore
         let firstRowId = plan.beforeRows.first?.id ?? plan.afterRows.first?.id
 
-        VStack(alignment: .leading, spacing: 6) {
+        let liveTurnSectionVisible = hasLiveTurnSection && !isDetachedHistoryWindow
+        let liveTurnTopSpacing: CGFloat = plan.beforeRows.isEmpty
+            ? 0
+            : ChatTimelineSpacingLogic.spacingBeforeLiveTurn(previous: plan.beforeRows.last?.entry).points
+        let afterRowsInitialPrevBlock: ChatTimelineBlockClass? = liveTurnSectionVisible
+            ? .botBubble
+            : plan.beforeRows.last.map { ChatTimelineSpacingLogic.classify($0.entry) }
+        let trailingPrevBlock: ChatTimelineBlockClass? = plan.afterRows.last.map { ChatTimelineSpacingLogic.classify($0.entry) }
+            ?? (liveTurnSectionVisible ? .botBubble : plan.beforeRows.last.map { ChatTimelineSpacingLogic.classify($0.entry) })
+
+        VStack(alignment: .leading, spacing: 0) {
             Color.clear.frame(height: inDesktopSidebar ? 8 : 1).id("top")
             if showTopLoader {
                 ChatThreadTopLoaderView(
@@ -2768,6 +2778,7 @@ private struct ChatThreadContentListView: View {
             }
             ChatTimelineRowsSectionView(
                 rows: plan.beforeRows,
+                initialPreviousBlock: nil,
                 botId: botId,
                 botName: name,
                 botIndex: botIndex,
@@ -2791,7 +2802,7 @@ private struct ChatThreadContentListView: View {
                 selectedMessageIds: selectedMessageIds,
                 rowActions: rowActions
             )
-            if hasLiveTurnSection && !isDetachedHistoryWindow {
+            if liveTurnSectionVisible {
                 ChatLiveTurnSectionView(
                     botId: botId,
                     botIndex: botIndex,
@@ -2800,10 +2811,12 @@ private struct ChatThreadContentListView: View {
                     isCompacting: bot?.isCompacting == true,
                     inDesktopSidebar: inDesktopSidebar
                 )
+                .padding(.top, liveTurnTopSpacing)
                 .id("live-turn-section")
             }
             ChatTimelineRowsSectionView(
                 rows: plan.afterRows,
+                initialPreviousBlock: afterRowsInitialPrevBlock,
                 botId: botId,
                 botName: name,
                 botIndex: botIndex,
@@ -2833,13 +2846,14 @@ private struct ChatThreadContentListView: View {
                 bot: bot,
                 pal: pal,
                 inDesktopSidebar: inDesktopSidebar,
+                previousBlock: trailingPrevBlock,
                 messageWindow: messageWindow,
                 trailingOverlays: plan.trailingOverlays,
                 filteredQueuedItems: plan.filteredQueuedItems,
                 filteredQueuedCount: plan.filteredQueuedCount,
                 sendErr: $sendErr
             )
-            if !sendErr.isEmpty { StatusText(text: sendErr) }
+            if !sendErr.isEmpty { StatusText(text: sendErr).padding(.top, ChatSpacingTier.normal.points) }
             Color.clear
                 .frame(height: 1)
                 .id("bottom")
@@ -2923,9 +2937,15 @@ private struct ChatAnchoredOverlayView: View {
                 Spacer(minLength: 0)
             }
         case let .approval(apr):
-            ApprovalCardView(approval: apr, pal: pal)
+            HStack {
+                ApprovalCardView(approval: apr, pal: pal, inSidebar: inDesktopSidebar)
+                Spacer(minLength: 0)
+            }
         case let .question(q):
-            QuestionCardView(question: q, pal: pal)
+            HStack {
+                QuestionCardView(question: q, pal: pal, inSidebar: inDesktopSidebar)
+                Spacer(minLength: 0)
+            }
         case let .secret(sec):
             HStack {
                 SecretRequestCardView(request: sec, showTaskOrigin: true, inSidebar: inDesktopSidebar)
@@ -2985,6 +3005,7 @@ private struct ChatTimelineRowsSectionView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     let rows: ArraySlice<CachedTimelineRow>
+    let initialPreviousBlock: ChatTimelineBlockClass?
     let botId: String
     let botName: String
     let botIndex: Int
@@ -3009,13 +3030,25 @@ private struct ChatTimelineRowsSectionView: View {
     let rowActions: ChatRowActions
 
     var body: some View {
-        ForEach(rows) { row in
+        let indexedRows = Array(rows.enumerated())
+        ForEach(indexedRows, id: \.element.id) { pos, row in
+            let prevBlock: ChatTimelineBlockClass? = pos > 0
+                ? ChatTimelineSpacingLogic.classify(indexedRows[pos - 1].element.entry)
+                : initialPreviousBlock
+            let anchored = overlayByRowId[row.id] ?? []
             if let divId = unreadDividerEntryId, row.id == divId {
                 ChatUnreadDividerRow()
+                    .padding(.top, prevBlock == nil ? 0 : ChatSpacingTier.normal.points)
                     .id("unread-divider")
             }
-            if let anchored = overlayByRowId[row.id], !anchored.isEmpty {
-                ForEach(anchored) { overlay in
+            if !anchored.isEmpty {
+                ForEach(Array(anchored.enumerated()), id: \.element.id) { oIdx, overlay in
+                    let overlayPrev: ChatTimelineBlockClass? = oIdx == 0
+                        ? prevBlock
+                        : ChatTimelineSpacingLogic.classify(overlay: anchored[oIdx - 1])
+                    let overlayTopPad: CGFloat = overlayPrev == nil
+                        ? 0
+                        : ChatTimelineSpacingLogic.spacingBeforeOverlay(overlay, previousBlock: overlayPrev).points
                     ChatAnchoredOverlayView(
                         overlay: overlay,
                         botId: botId,
@@ -3024,14 +3057,35 @@ private struct ChatTimelineRowsSectionView: View {
                         inDesktopSidebar: inDesktopSidebar,
                         pal: pal
                     )
+                    .padding(.top, overlayTopPad)
                 }
             }
-            timelineRowView(row)
+            let rowSpacingOverride: ChatSpacingTier? = {
+                if let lastOverlay = anchored.last {
+                    return ChatTimelineSpacingLogic.spacingTier(
+                        from: ChatTimelineSpacingLogic.classify(overlay: lastOverlay),
+                        to: ChatTimelineSpacingLogic.classify(row.entry)
+                    )
+                }
+                if pos == 0, let initPrev = initialPreviousBlock {
+                    return ChatTimelineSpacingLogic.spacingTier(
+                        from: initPrev,
+                        to: ChatTimelineSpacingLogic.classify(row.entry)
+                    )
+                }
+                return nil
+            }()
+            let suppressLeadingGap = (pos == 0 && initialPreviousBlock == nil && anchored.isEmpty)
+            timelineRowView(row, spacingOverride: rowSpacingOverride, suppressLeadingGap: suppressLeadingGap)
                 .id(row.id)
         }
     }
 
-    private func timelineRowView(_ row: CachedTimelineRow) -> EquatableView<EquatableTimelineRow> {
+    private func timelineRowView(
+        _ row: CachedTimelineRow,
+        spacingOverride: ChatSpacingTier?,
+        suppressLeadingGap: Bool
+    ) -> EquatableView<EquatableTimelineRow> {
         let isFlashing = flashEntryId == row.entry.id
         let isMsgNextSteps: Bool
         let deliveryStatus: UserMessageDeliveryStatus?
@@ -3059,6 +3113,8 @@ private struct ChatTimelineRowsSectionView: View {
         }
         return EquatableTimelineRow(
             row: row,
+            spacingOverride: spacingOverride,
+            suppressLeadingGap: suppressLeadingGap,
             isDark: p.dark,
             soft: pal.bubbleBg,
             bubbleText: pal.bubbleText,
@@ -3096,6 +3152,7 @@ private struct ChatThreadTrailingSectionView: View {
     let bot: BotStatus?
     let pal: BotPalette
     let inDesktopSidebar: Bool
+    let previousBlock: ChatTimelineBlockClass?
     let messageWindow: ChatMessageWindowState
     let trailingOverlays: [TimelineAnchoredOverlay]
     let filteredQueuedItems: [QueuedItem]
@@ -3104,7 +3161,13 @@ private struct ChatThreadTrailingSectionView: View {
 
     var body: some View {
         if !messageWindow.isDetachedHistoryWindow {
-            ForEach(trailingOverlays) { overlay in
+            ForEach(Array(trailingOverlays.enumerated()), id: \.element.id) { idx, overlay in
+                let prev: ChatTimelineBlockClass? = idx == 0
+                    ? previousBlock
+                    : ChatTimelineSpacingLogic.classify(overlay: trailingOverlays[idx - 1])
+                let topPad: CGFloat = prev == nil
+                    ? 0
+                    : ChatTimelineSpacingLogic.spacingBeforeOverlay(overlay, previousBlock: prev).points
                 ChatAnchoredOverlayView(
                     overlay: overlay,
                     botId: botId,
@@ -3113,6 +3176,7 @@ private struct ChatThreadTrailingSectionView: View {
                     inDesktopSidebar: inDesktopSidebar,
                     pal: pal
                 )
+                .padding(.top, topPad)
             }
             QueuedTrayView(
                 items: filteredQueuedItems,
@@ -3135,6 +3199,7 @@ private struct ChatThreadTrailingSectionView: View {
                 onCancelWakeup: { id in try await hub.cancelWakeup(id: id, targetKind: "bot", targetId: botId) },
                 errText: $sendErr
             )
+            .padding(.top, (previousBlock != nil || !trailingOverlays.isEmpty) ? ChatSpacingTier.normal.points : 0)
         } else if messageWindow.isLoadingAfter {
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
@@ -3422,6 +3487,8 @@ internal struct ChatComposerDockView: View, Equatable {
 internal struct EquatableTimelineRow: View, Equatable {
     @Environment(\.palette) private var p
     let row: CachedTimelineRow
+    var spacingOverride: ChatSpacingTier? = nil
+    var suppressLeadingGap: Bool = false
     let isDark: Bool
     let soft: Color
     let bubbleText: Color
@@ -3449,6 +3516,8 @@ internal struct EquatableTimelineRow: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.row == rhs.row
+            && lhs.spacingOverride == rhs.spacingOverride
+            && lhs.suppressLeadingGap == rhs.suppressLeadingGap
             && lhs.isDark == rhs.isDark
             && lhs.soft == rhs.soft
             && lhs.bubbleText == rhs.bubbleText
@@ -3476,14 +3545,16 @@ internal struct EquatableTimelineRow: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let effectiveSpacing = spacingOverride ?? row.spacingBefore
+        let rowTopPad: CGFloat = (row.stampVisible || row.isFirstRow || suppressLeadingGap) ? 0 : effectiveSpacing.points
+        VStack(alignment: .leading, spacing: 0) {
             if row.stampVisible {
                 Text(row.stampText)
                     .font(AppFont.font(.caption))
                     .foregroundStyle(p.mute)
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 6)
-                    .padding(.bottom, 2)
+                    .padding(.top, (row.isFirstRow || suppressLeadingGap) ? 0 : ChatSpacingTier.turn.points)
+                    .padding(.bottom, ChatSpacingTier.tight.points)
             }
             Group {
                 switch row.entry {
@@ -3531,7 +3602,7 @@ internal struct EquatableTimelineRow: View, Equatable {
                     )
                 }
             }
-            .padding(.top, row.switchedSide ? 6 : 0)
+            .padding(.top, rowTopPad)
             .background {
                 if isFlashing {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
