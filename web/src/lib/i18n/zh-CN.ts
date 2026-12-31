@@ -502,7 +502,7 @@ export const zhCN: Record<string, string> = {
   cmdStatusDesc: '会话与费用',
   codeTag: '[代码]',
   collabCollapseHint: '收起协作记录',
-  collabCount: '{count} 条消息',
+  collabCount: '{count} 条协作',
   collabCountParens: '（{count} 条）',
   collabEmpty: '暂无协作记录',
   collabExpandHint: '展开协作记录',

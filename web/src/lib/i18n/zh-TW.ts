@@ -502,7 +502,7 @@ export const zhTW: Record<string, string> = {
   cmdStatusDesc: '會話與費用',
   codeTag: '[程式碼]',
   collabCollapseHint: '收合協作紀錄',
-  collabCount: '{count} 則訊息',
+  collabCount: '{count} 則協作',
   collabCountParens: '（{count} 則）',
   collabEmpty: '尚無協作紀錄',
   collabExpandHint: '展開協作紀錄',
