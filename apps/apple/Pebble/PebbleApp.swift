@@ -1555,6 +1555,7 @@ final class Router {
         if ev.autoOpen == true && !alreadyInStageForBot { openStage(botId: targetBot, tab: tab, replaceNew: false) }
     }
     func closeStage() {
+        let wasPresentingDesktop = desktop != nil
         ClientDiagnosticsLogger.shared.log(
             "info",
             category: "nav",
@@ -1567,6 +1568,10 @@ final class Router {
             ]
         )
         setDesktopPresentation(nil)
+        if wasPresentingDesktop {
+            htmlPreview = nil
+            imageGallery = nil
+        }
     }
 }
 #if os(iOS)
@@ -1608,20 +1613,71 @@ private final class MacMemoryPressureMonitor {
 }
 #endif
 #if os(iOS)
-private struct RootHtmlPreviewCoverModifier: ViewModifier {
+private enum RootFullScreenCover: Identifiable {
+    case desktop(DesktopPresentation)
+    case imageGallery(ImageGalleryPresentation)
+    case htmlPreview(FullscreenMediaPreviewPresentation)
+
+    var id: String {
+        switch self {
+        case let .desktop(pres): return "desktop:\(pres.id.uuidString)"
+        case let .imageGallery(pres): return "gallery:\(pres.id.uuidString)"
+        case let .htmlPreview(pres): return "html:\(pres.id)"
+        }
+    }
+}
+
+private struct RootFullScreenCoverContent: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
-    var palette: Palette
-    var compact: Bool
-    var verticalCompact: Bool
-    var resolvedScheme: ColorScheme
+    let cover: RootFullScreenCover
+    let palette: Palette
+    let compact: Bool
+    let verticalCompact: Bool
+    let windowVisible: Bool
+    let appActive: Bool
+    let desktopKeepalive: Bool
+    let desktopBackgroundPaused: Bool
+    let resolvedScheme: ColorScheme
 
-    func body(content: Content) -> some View {
-        let binding = Binding<FullscreenMediaPreviewPresentation?>(
-            get: { router.desktop == nil ? router.htmlPreview : nil },
-            set: { if $0 == nil { router.htmlPreview = nil } }
-        )
-        content.fullScreenCover(item: binding) { pres in
+    var body: some View {
+        switch cover {
+        case let .desktop(pres):
+            DesktopView(
+                initialTarget: pres.target,
+                initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected),
+                standalone: pres.standalone,
+                initialGridMode: pres.gridMode,
+                onClose: { router.closeStage() }
+            )
+            .deepLinkConfirmationAlerts(active: true)
+            .environment(\.palette, palette)
+            .environment(\.hubCompact, compact)
+            .environment(\.hubVerticalCompact, verticalCompact)
+            .environment(\.hubWindowVisible, windowVisible)
+            .environment(\.hubAppActive, appActive)
+            .environment(\.hubDesktopKeepalive, desktopKeepalive)
+            .environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused)
+            .environment(\.pebbleStageAnimationsActive, windowVisible && appActive)
+            .environment(router)
+            .environment(hub)
+            .tint(palette.accent)
+            .buttonBorderShape(.capsule)
+            .font(AppFont.font(.body))
+            .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+            .environment(\.colorScheme, resolvedScheme)
+        case let .imageGallery(pres):
+            ImageGalleryViewer(presentation: pres, onClose: { router.imageGallery = nil })
+                .environment(\.palette, Palette.dark)
+                .environment(\.hubCompact, compact)
+                .environment(\.hubVerticalCompact, verticalCompact)
+                .environment(hub)
+                .tint(Color.white)
+                .buttonBorderShape(.capsule)
+                .font(AppFont.font(.body))
+                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+                .preferredColorScheme(.dark)
+        case let .htmlPreview(pres):
             HtmlArtifactPreviewOverlay(title: pres.title, mediaURL: pres.url, onClose: { router.htmlPreview = nil })
                 .environment(\.palette, palette)
                 .environment(\.hubCompact, compact)
@@ -1635,7 +1691,86 @@ private struct RootHtmlPreviewCoverModifier: ViewModifier {
         }
     }
 }
+
+private struct RootFullScreenCoverModifier: ViewModifier {
+    @Environment(Router.self) private var router
+    let palette: Palette
+    let compact: Bool
+    let verticalCompact: Bool
+    let windowVisible: Bool
+    let appActive: Bool
+    let desktopKeepalive: Bool
+    let desktopBackgroundPaused: Bool
+    let resolvedScheme: ColorScheme
+
+    func body(content: Content) -> some View {
+        let binding = Binding<RootFullScreenCover?>(
+            get: {
+                if let pres = router.desktop { return .desktop(pres) }
+                if let pres = router.imageGallery { return .imageGallery(pres) }
+                if let pres = router.htmlPreview { return .htmlPreview(pres) }
+                return nil
+            },
+            set: { next in
+                guard next == nil else { return }
+                if router.desktop != nil {
+                    router.closeStage()
+                } else if router.imageGallery != nil {
+                    router.imageGallery = nil
+                } else if router.htmlPreview != nil {
+                    router.htmlPreview = nil
+                }
+            }
+        )
+        content.fullScreenCover(item: binding) { cover in
+            RootFullScreenCoverContent(
+                cover: cover,
+                palette: palette,
+                compact: compact,
+                verticalCompact: verticalCompact,
+                windowVisible: windowVisible,
+                appActive: appActive,
+                desktopKeepalive: desktopKeepalive,
+                desktopBackgroundPaused: desktopBackgroundPaused,
+                resolvedScheme: resolvedScheme
+            )
+        }
+    }
+}
 #endif
+
+private struct RootSheetEnvironmentModifier: ViewModifier {
+    @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
+    let macStage: Bool
+    let palette: Palette
+    let compact: Bool
+    let windowVisible: Bool
+    let appActive: Bool
+    let desktopKeepalive: Bool
+    let desktopBackgroundPaused: Bool
+    let resolvedScheme: ColorScheme
+
+    func body(content: Content) -> some View {
+        content
+            .deepLinkConfirmationAlerts(active: DeepLinkRoute.shouldPresentConfirmationOnSheet(macStage: macStage, hasDesktop: router.desktop != nil))
+            .environment(\.palette, palette)
+            .environment(\.hubCompact, compact)
+            .environment(\.hubWindowVisible, windowVisible)
+            .environment(\.hubAppActive, appActive)
+            .environment(\.hubDesktopKeepalive, desktopKeepalive)
+            .environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused)
+            .environment(\.pebbleStageAnimationsActive, windowVisible && appActive)
+            .environment(router)
+            .environment(hub)
+            .tint(palette.accent)
+            .buttonBorderShape(.capsule)
+            .font(AppFont.font(.body))
+            .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+            .environment(\.colorScheme, resolvedScheme)
+    }
+}
+
 struct RootView: View {
     var regressionConfig: RegressionLaunchConfig? = nil
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router
@@ -1677,9 +1812,6 @@ struct RootView: View {
             } else if macStage, let pres = router.desktop {
                 DesktopView(initialTarget: pres.target, initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected), standalone: pres.standalone, initialGridMode: pres.gridMode, onClose: { router.closeStage() }).id(pres.id)
             } else {
-                let selectedBotId: String? = router.selected.flatMap { id in
-                    hub.botIndex(for: id) != nil ? id : nil
-                }
                 let inspectorPresented = Binding<Bool>(
                     get: {
                         guard !router.inSettings, router.botInfoBotId == nil, let id = router.selected else { return false }
@@ -1693,223 +1825,29 @@ struct RootView: View {
                     }
                 )
                 if compact {
-                    let compactPath = Binding<[CompactNavRoute]>(
-                        get: {
-                            if let infoId = router.botInfoBotId, hub.botIndex(for: infoId) != nil {
-                                var stack: [CompactNavRoute] = {
-                                    if case .settings = router.botInfoReturnTarget {
-                                        return [.settings, .botInfo(infoId)]
-                                    }
-                                    return [.bot(infoId), .botInfo(infoId)]
-                                }()
-                                if let sec = router.botInfoCompactSection {
-                                    stack.append(.botInfoSection(infoId, sec))
-                                }
-                                return stack
-                            }
-                            if router.inSettings {
-                                if let tab = router.settingsTab {
-                                    if let ret = router.settingsReturnToBotInfo {
-                                        if case .settings = router.botInfoReturnTarget {
-                                            return [.settings, .botInfo(ret.botId), .botInfoSection(ret.botId, ret.section), .settingsTab(tab)]
-                                        }
-                                        return [.bot(ret.botId), .botInfo(ret.botId), .botInfoSection(ret.botId, ret.section), .settingsTab(tab)]
-                                    }
-                                    return [.settings, .settingsTab(tab)]
-                                }
-                                return [.settings]
-                            }
-                            if let id = selectedBotId, router.preferredColumn == .detail {
-                                return [.bot(id)]
-                            }
-                            return []
-                        },
-                        set: { next in
-                            guard let top = next.last else {
-                                if router.inSettings {
-                                    router.leaveSettings(ignoreReturnToBot: true)
-                                } else {
-                                    router.botInfoBotId = nil
-                                    router.botInfoCompactSection = nil
-                                    router.detailOpen = false
-                                    router.preferredColumn = .sidebar
-                                    router.scheduleCompactPopCleanup()
-                                }
-                                return
-                            }
-                            switch top {
-                            case .settings:
-                                router.botInfoBotId = nil
-                                router.botInfoCompactSection = nil
-                                router.settingsReturnToBotInfo = nil
-                                if !router.inSettings { router.inSettings = true }
-                                router.settingsTab = nil
-                            case .settingsTab(let tab):
-                                router.botInfoBotId = nil
-                                router.botInfoCompactSection = nil
-                                if !router.inSettings { router.inSettings = true }
-                                router.settingsTab = tab
-                            case .bot(let id):
-                                if router.inSettings { router.leaveSettings(ignoreReturnToBot: true) }
-                                router.botInfoBotId = nil
-                                router.botInfoCompactSection = nil
-                                if router.selected != id { router.selected = id }
-                                if router.preferredColumn != .detail { router.preferredColumn = .detail }
-                            case .botInfo(let id):
-                                router.settingsReturnToBotInfo = nil
-                                router.settingsTab = nil
-                                router.botInfoCompactSection = nil
-                                if router.selected != id { router.selected = id }
-                                router.botInfoBotId = id
-                                if case .settings = router.botInfoReturnTarget {
-                                    router.inSettings = true
-                                } else {
-                                    router.inSettings = false
-                                }
-                                if router.preferredColumn != .detail { router.preferredColumn = .detail }
-                            case .botInfoSection(let id, let sec):
-                                if let ret = router.settingsReturnToBotInfo, ret.botId == id {
-                                    router.settingsReturnToBotInfo = nil
-                                }
-                                router.settingsTab = nil
-                                if router.selected != id { router.selected = id }
-                                router.botInfoBotId = id
-                                router.botInfoSection = sec
-                                router.botInfoCompactSection = sec
-                                if case .settings = router.botInfoReturnTarget {
-                                    router.inSettings = true
-                                } else {
-                                    router.inSettings = false
-                                }
-                                if router.preferredColumn != .detail { router.preferredColumn = .detail }
-                            }
-                        }
+                    RootCompactWorkspaceView(
+                        inspectorPresented: inspectorPresented,
+                        palette: palette,
+                        compact: compact,
+                        windowVisible: windowVisible,
+                        desktopKeepalive: desktopKeepalive,
+                        desktopBackgroundPaused: desktopBackgroundPaused,
+                        resolvedScheme: resolvedScheme
                     )
-                    NavigationStack(path: compactPath) {
-                        BotListView(compact: true)
-                            .navigationDestination(for: CompactNavRoute.self) { route in
-                                switch route {
-                                case .bot(let id): ChatView(botId: id)
-                                case .botInfo(let id): BotInfoSidebarView(botId: id, compact: true)
-                                case .botInfoSection(let id, let sec): BotInfoSheet(botId: id, compactSection: sec)
-                                case .settings: SettingsSidebarView(compact: true)
-                                case .settingsTab(let tab): SettingsView(tab: tab)
-                                }
-                            }
-                    }
-                    .hubSplitInspector(isPresented: inspectorPresented) {
-                        Group {
-                            if let id = selectedBotId { BotDetailView(botId: id, isPresented: inspectorPresented).id(id) } else { Color.clear }
-                        }.frame(minHeight: 0).inspectorColumnWidth(min: HubSplitColumnLayout.inspectorMinWidth, ideal: HubSplitColumnLayout.inspectorIdealWidth, max: HubSplitColumnLayout.inspectorMaxWidth)
-                        .environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(\.hubDesktopKeepalive, desktopKeepalive).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
-                    }.onChange(of: selectedBotId) { _, id in
-                        if id == nil && router.detailOpen { router.detailOpen = false }
-                    }
                 } else {
-                    let activeBotInfoId: String? = router.botInfoBotId.flatMap { id in
-                        hub.botIndex(for: id) != nil ? id : nil
-                    }
-                    let showingDetailOverlay = router.inSettings || activeBotInfoId != nil
-                    let workspaceVisible = windowVisible && !showingDetailOverlay && router.desktop == nil
-                    let sidebarMotion: Animation = reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.16)
-                    let canEscapeCloseSettings = showingDetailOverlay
-                        && router.sheet == nil
-                        && router.desktop == nil
-                        && router.pendingConnectConfirm == nil
-                        && router.pendingInterruptConfirm == nil
-                        && !router.requestLeaveSettings
-                        && router.pendingSettingsTab == nil
-                        && router.pendingSettingsBotId == nil
-                        && router.pendingBotInfoAction == nil
-                    NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $r.preferredColumn) {
-                        BotListView(compact: false)
-                            .opacity(router.inSettings ? 0 : 1)
-                            .allowsHitTesting(!router.inSettings)
-                            .accessibilityHidden(router.inSettings)
-                            .environment(\.hubWindowVisible, windowVisible && !router.inSettings && router.desktop == nil)
-                            .environment(\.hubDesktopStageOccluded, router.desktop != nil)
-                            .overlay {
-                                Group {
-                                    if router.inSettings {
-                                        SettingsSidebarView(compact: false)
-                                            .transition(.opacity)
-                                    }
-                                }
-                                .animation(sidebarMotion, value: router.inSettings)
-                            }
-                            .frame(minHeight: 0)
-                            .hubNativeElasticSplitColumn(HubSplitColumnLayout.mainSidebar, columnVisibility: $columnVisibility, motionState: mainSplitMotion, velocitySign: -1)
-                    } detail: {
-                        let detailBody = Group {
-                            if let id = selectedBotId { ChatView(botId: id) } else {
-                                if hub.bots.isEmpty && !hub.isConnected && hub.connState == .connecting && !showDelayedConnecting {
-                                    Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.page.ignoresSafeArea()).navigationTitle("").inlineNavTitle()
-                                } else {
-                                    let detailHint: String = {
-                                        if !hub.bots.isEmpty || hub.isConnected { return hub.t("selectBotHint") }
-                                        if hub.connState == .connecting {
-                                            return hub.managedMode && !hub.managedStatusText.isEmpty
-                                                ? hub.managedStatusText
-                                                : hub.t("connectingHost")
-                                        }
-                                        return hub.t("connectHost")
-                                    }()
-                                    HubEmptyState(detailHint, systemImage: "bubble.left.and.bubble.right").frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.page.ignoresSafeArea()).hubDismissKeyboardOnTap().navigationTitle("").inlineNavTitle()
-                                }
-                            }
-                        }.frame(minWidth: 0, minHeight: 0)
-                        Group {
-                            if let infoId = activeBotInfoId {
-                                NavigationStack {
-                                    BotInfoSheet(botId: infoId)
-                                        .id(infoId)
-                                }
-                                .id("botInfo-\(infoId)")
-                            } else if router.inSettings {
-                                NavigationStack {
-                                    SettingsView(tab: router.settingsTab ?? .general)
-                                }
-                                .id("settings")
-                            } else {
-                                NavigationStack {
-                                    detailBody
-                                        .environment(\.hubWindowVisible, workspaceVisible)
-                                        .environment(\.hubStageSidebarMotion, mainSplitMotion)
-                                }
-                                .id("chat")
-                            }
-                        }
-                        .frame(minWidth: 0, minHeight: 0)
-                    }
-                    .hubSplitInspector(isPresented: inspectorPresented) {
-                        Group {
-                            if let id = selectedBotId { BotDetailView(botId: id, isPresented: inspectorPresented).id(id) } else { Color.clear }
-                        }.frame(minHeight: 0).inspectorColumnWidth(min: HubSplitColumnLayout.inspectorMinWidth, ideal: HubSplitColumnLayout.inspectorIdealWidth, max: HubSplitColumnLayout.inspectorMaxWidth)
-                        .overlay(alignment: .leading) {
-                            Rectangle().fill(platformSeparatorColor).frame(width: 0.5).ignoresSafeArea()
-                        }.environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, workspaceVisible).environment(\.hubDesktopKeepalive, desktopKeepalive && !router.inSettings).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
-                    }.onChange(of: selectedBotId) { _, id in
-                        if id == nil && router.detailOpen { router.detailOpen = false }
-                    }.onChange(of: router.inSettings) { _, inSettings in
-                        if inSettings {
-                            if columnVisibility == .detailOnly {
-                                columnVisibilityBeforeSettings = columnVisibility
-                                columnVisibility = .all
-                            } else {
-                                columnVisibilityBeforeSettings = nil
-                            }
-                        } else if let prev = columnVisibilityBeforeSettings {
-                            columnVisibilityBeforeSettings = nil
-                            columnVisibility = prev
-                        }
-                    }.macRestoreWindowToolbar()
-                    .hubOnMacEscape(active: canEscapeCloseSettings) {
-                        if activeBotInfoId != nil {
-                            router.requestCloseBotInfo()
-                        } else {
-                            router.requestExitSettings()
-                        }
-                    }
+                    RootWideWorkspaceView(
+                        inspectorPresented: inspectorPresented,
+                        columnVisibility: $columnVisibility,
+                        columnVisibilityBeforeSettings: $columnVisibilityBeforeSettings,
+                        showDelayedConnecting: showDelayedConnecting,
+                        mainSplitMotion: mainSplitMotion,
+                        palette: palette,
+                        compact: compact,
+                        windowVisible: windowVisible,
+                        desktopKeepalive: desktopKeepalive,
+                        desktopBackgroundPaused: desktopBackgroundPaused,
+                        resolvedScheme: resolvedScheme
+                    )
                 }
             }
         }.task(id: "\(hub.connState == .connecting)-\(hub.bots.isEmpty)") {
@@ -1919,21 +1857,39 @@ struct RootView: View {
             guard !Task.isCancelled, hub.connState == .connecting else { return }
             showDelayedConnecting = true
         }.tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubVerticalCompact, verticalCompact).environment(\.hubDesktopStageOccluded, router.desktop != nil).environment(\.colorScheme, resolvedScheme)
-        .sheet(item: $r.sheet) { route in SheetHost(route: route).deepLinkConfirmationAlerts(active: DeepLinkRoute.shouldPresentConfirmationOnSheet(macStage: macStage, hasDesktop: router.desktop != nil)).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(\.hubAppActive, appActive).environment(\.hubDesktopKeepalive, desktopKeepalive).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(\.pebbleStageAnimationsActive, windowVisible && appActive).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme) }.onChange(of: router.selected) { _, id in
+        .sheet(item: $r.sheet) { route in
+            SheetHost(route: route)
+                .modifier(RootSheetEnvironmentModifier(
+                    macStage: macStage,
+                    palette: palette,
+                    compact: compact,
+                    windowVisible: windowVisible,
+                    appActive: appActive,
+                    desktopKeepalive: desktopKeepalive,
+                    desktopBackgroundPaused: desktopBackgroundPaused,
+                    resolvedScheme: resolvedScheme
+                ))
+        }.onChange(of: router.selected) { _, id in
             if id == nil { router.detailOpen = false }
         }.onChange(of: router.preferredColumn) { _, col in
             if compact && col == .sidebar { router.scheduleCompactPopCleanup() } else if col == .detail { router.cancelCompactPopCleanup() }
         }.lanJoinApprovalAlert()
         #if os(iOS)
         .deepLinkConfirmationAlerts(active: router.sheet == nil && router.desktop == nil)
-        .fullScreenCover(item: $r.desktop) { pres in
-            DesktopView(initialTarget: pres.target, initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected), standalone: pres.standalone, initialGridMode: pres.gridMode, onClose: { router.closeStage() }).deepLinkConfirmationAlerts(active: true).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubVerticalCompact, verticalCompact).environment(\.hubWindowVisible, windowVisible).environment(\.hubAppActive, appActive).environment(\.hubDesktopKeepalive, desktopKeepalive).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(\.pebbleStageAnimationsActive, windowVisible && appActive).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
-        }
-        .modifier(RootHtmlPreviewCoverModifier(palette: palette, compact: compact, verticalCompact: verticalCompact, resolvedScheme: resolvedScheme))
-        #endif
+        .modifier(RootFullScreenCoverModifier(
+            palette: palette,
+            compact: compact,
+            verticalCompact: verticalCompact,
+            windowVisible: windowVisible,
+            appActive: appActive,
+            desktopKeepalive: desktopKeepalive,
+            desktopBackgroundPaused: desktopBackgroundPaused,
+            resolvedScheme: resolvedScheme
+        ))
+        #else
         .hubImageGalleryHost(
             presentation: Binding(
-                get: { (platformIsMacOS || router.desktop == nil) ? router.imageGallery : nil },
+                get: { router.imageGallery },
                 set: { if $0 == nil { router.imageGallery = nil } }
             ),
             palette: palette,
@@ -1941,6 +1897,7 @@ struct RootView: View {
             verticalCompact: verticalCompact,
             hub: hub
         )
+        #endif
         .onChange(of: hub.pendingStageOpen) { _, ev in
             guard let ev else { return }
             router.handleStageOpen(ev)
@@ -2124,6 +2081,296 @@ private enum CompactNavRoute: Hashable {
     case botInfoSection(String, BotInfoSection)
     case settings
     case settingsTab(SettingsTab)
+}
+private struct RootCompactWorkspaceView: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
+    let inspectorPresented: Binding<Bool>
+    let palette: Palette
+    let compact: Bool
+    let windowVisible: Bool
+    let desktopKeepalive: Bool
+    let desktopBackgroundPaused: Bool
+    let resolvedScheme: ColorScheme
+
+    private var selectedBotId: String? {
+        router.selected.flatMap { id in hub.botIndex(for: id) != nil ? id : nil }
+    }
+
+    var body: some View {
+        let compactPath = Binding<[CompactNavRoute]>(
+            get: {
+                if let infoId = router.botInfoBotId, hub.botIndex(for: infoId) != nil {
+                    var stack: [CompactNavRoute] = {
+                        if case .settings = router.botInfoReturnTarget {
+                            return [.settings, .botInfo(infoId)]
+                        }
+                        return [.bot(infoId), .botInfo(infoId)]
+                    }()
+                    if let sec = router.botInfoCompactSection {
+                        stack.append(.botInfoSection(infoId, sec))
+                    }
+                    return stack
+                }
+                if router.inSettings {
+                    if let tab = router.settingsTab {
+                        if let ret = router.settingsReturnToBotInfo {
+                            if case .settings = router.botInfoReturnTarget {
+                                return [.settings, .botInfo(ret.botId), .botInfoSection(ret.botId, ret.section), .settingsTab(tab)]
+                            }
+                            return [.bot(ret.botId), .botInfo(ret.botId), .botInfoSection(ret.botId, ret.section), .settingsTab(tab)]
+                        }
+                        return [.settings, .settingsTab(tab)]
+                    }
+                    return [.settings]
+                }
+                if let id = selectedBotId, router.preferredColumn == .detail {
+                    return [.bot(id)]
+                }
+                return []
+            },
+            set: { next in
+                guard let top = next.last else {
+                    if router.inSettings {
+                        router.leaveSettings(ignoreReturnToBot: true)
+                    } else {
+                        router.botInfoBotId = nil
+                        router.botInfoCompactSection = nil
+                        router.detailOpen = false
+                        router.preferredColumn = .sidebar
+                        router.scheduleCompactPopCleanup()
+                    }
+                    return
+                }
+                switch top {
+                case .settings:
+                    router.botInfoBotId = nil
+                    router.botInfoCompactSection = nil
+                    router.settingsReturnToBotInfo = nil
+                    if !router.inSettings { router.inSettings = true }
+                    router.settingsTab = nil
+                case .settingsTab(let tab):
+                    router.botInfoBotId = nil
+                    router.botInfoCompactSection = nil
+                    if !router.inSettings { router.inSettings = true }
+                    router.settingsTab = tab
+                case .bot(let id):
+                    if router.inSettings { router.leaveSettings(ignoreReturnToBot: true) }
+                    router.botInfoBotId = nil
+                    router.botInfoCompactSection = nil
+                    if router.selected != id { router.selected = id }
+                    if router.preferredColumn != .detail { router.preferredColumn = .detail }
+                case .botInfo(let id):
+                    router.settingsReturnToBotInfo = nil
+                    router.settingsTab = nil
+                    router.botInfoCompactSection = nil
+                    if router.selected != id { router.selected = id }
+                    router.botInfoBotId = id
+                    if case .settings = router.botInfoReturnTarget {
+                        router.inSettings = true
+                    } else {
+                        router.inSettings = false
+                    }
+                    if router.preferredColumn != .detail { router.preferredColumn = .detail }
+                case .botInfoSection(let id, let sec):
+                    if let ret = router.settingsReturnToBotInfo, ret.botId == id {
+                        router.settingsReturnToBotInfo = nil
+                    }
+                    router.settingsTab = nil
+                    if router.selected != id { router.selected = id }
+                    router.botInfoBotId = id
+                    router.botInfoSection = sec
+                    router.botInfoCompactSection = sec
+                    if case .settings = router.botInfoReturnTarget {
+                        router.inSettings = true
+                    } else {
+                        router.inSettings = false
+                    }
+                    if router.preferredColumn != .detail { router.preferredColumn = .detail }
+                }
+            }
+        )
+        NavigationStack(path: compactPath) {
+            BotListView(compact: true)
+                .navigationDestination(for: CompactNavRoute.self) { route in
+                    switch route {
+                    case .bot(let id): ChatView(botId: id)
+                    case .botInfo(let id): BotInfoSidebarView(botId: id, compact: true)
+                    case .botInfoSection(let id, let sec): BotInfoSheet(botId: id, compactSection: sec)
+                    case .settings: SettingsSidebarView(compact: true)
+                    case .settingsTab(let tab): SettingsView(tab: tab)
+                    }
+                }
+        }
+        .hubSplitInspector(isPresented: inspectorPresented) {
+            Group {
+                if let id = selectedBotId { BotDetailView(botId: id, isPresented: inspectorPresented).id(id) } else { Color.clear }
+            }
+            .frame(minHeight: 0)
+            .inspectorColumnWidth(min: HubSplitColumnLayout.inspectorMinWidth, ideal: HubSplitColumnLayout.inspectorIdealWidth, max: HubSplitColumnLayout.inspectorMaxWidth)
+            .environment(\.palette, palette)
+            .environment(\.hubCompact, compact)
+            .environment(\.hubWindowVisible, windowVisible)
+            .environment(\.hubDesktopKeepalive, desktopKeepalive)
+            .environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused)
+            .environment(router)
+            .environment(hub)
+            .tint(palette.accent)
+            .buttonBorderShape(.capsule)
+            .font(AppFont.font(.body))
+            .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+            .environment(\.colorScheme, resolvedScheme)
+        }
+        .onChange(of: selectedBotId) { _, id in
+            if id == nil && router.detailOpen { router.detailOpen = false }
+        }
+    }
+}
+
+private struct RootWideWorkspaceView: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let inspectorPresented: Binding<Bool>
+    @Binding var columnVisibility: NavigationSplitViewVisibility
+    @Binding var columnVisibilityBeforeSettings: NavigationSplitViewVisibility?
+    let showDelayedConnecting: Bool
+    let mainSplitMotion: HubStageSidebarMotionState
+    let palette: Palette
+    let compact: Bool
+    let windowVisible: Bool
+    let desktopKeepalive: Bool
+    let desktopBackgroundPaused: Bool
+    let resolvedScheme: ColorScheme
+
+    private var selectedBotId: String? {
+        router.selected.flatMap { id in hub.botIndex(for: id) != nil ? id : nil }
+    }
+
+    var body: some View {
+        @Bindable var r = router
+        let activeBotInfoId: String? = router.botInfoBotId.flatMap { id in
+            hub.botIndex(for: id) != nil ? id : nil
+        }
+        let showingDetailOverlay = router.inSettings || activeBotInfoId != nil
+        let workspaceVisible = windowVisible && !showingDetailOverlay && router.desktop == nil
+        let sidebarMotion: Animation = reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.16)
+        let canEscapeCloseSettings = showingDetailOverlay
+            && router.sheet == nil
+            && router.desktop == nil
+            && router.pendingConnectConfirm == nil
+            && router.pendingInterruptConfirm == nil
+            && !router.requestLeaveSettings
+            && router.pendingSettingsTab == nil
+            && router.pendingSettingsBotId == nil
+            && router.pendingBotInfoAction == nil
+        NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $r.preferredColumn) {
+            BotListView(compact: false)
+                .opacity(router.inSettings ? 0 : 1)
+                .allowsHitTesting(!router.inSettings)
+                .accessibilityHidden(router.inSettings)
+                .environment(\.hubWindowVisible, windowVisible && !router.inSettings && router.desktop == nil)
+                .environment(\.hubDesktopStageOccluded, router.desktop != nil)
+                .overlay {
+                    Group {
+                        if router.inSettings {
+                            SettingsSidebarView(compact: false)
+                                .transition(.opacity)
+                        }
+                    }
+                    .animation(sidebarMotion, value: router.inSettings)
+                }
+                .frame(minHeight: 0)
+                .hubNativeElasticSplitColumn(HubSplitColumnLayout.mainSidebar, columnVisibility: $columnVisibility, motionState: mainSplitMotion, velocitySign: -1)
+        } detail: {
+            let detailBody = Group {
+                if let id = selectedBotId { ChatView(botId: id) } else {
+                    if hub.bots.isEmpty && !hub.isConnected && hub.connState == .connecting && !showDelayedConnecting {
+                        Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.page.ignoresSafeArea()).navigationTitle("").inlineNavTitle()
+                    } else {
+                        let detailHint: String = {
+                            if !hub.bots.isEmpty || hub.isConnected { return hub.t("selectBotHint") }
+                            if hub.connState == .connecting {
+                                return hub.managedMode && !hub.managedStatusText.isEmpty
+                                    ? hub.managedStatusText
+                                    : hub.t("connectingHost")
+                            }
+                            return hub.t("connectHost")
+                        }()
+                        HubEmptyState(detailHint, systemImage: "bubble.left.and.bubble.right").frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.page.ignoresSafeArea()).hubDismissKeyboardOnTap().navigationTitle("").inlineNavTitle()
+                    }
+                }
+            }.frame(minWidth: 0, minHeight: 0)
+            Group {
+                if let infoId = activeBotInfoId {
+                    NavigationStack {
+                        BotInfoSheet(botId: infoId)
+                            .id(infoId)
+                    }
+                    .id("botInfo-\(infoId)")
+                } else if router.inSettings {
+                    NavigationStack {
+                        SettingsView(tab: router.settingsTab ?? .general)
+                    }
+                    .id("settings")
+                } else {
+                    NavigationStack {
+                        detailBody
+                            .environment(\.hubWindowVisible, workspaceVisible)
+                            .environment(\.hubStageSidebarMotion, mainSplitMotion)
+                    }
+                    .id("chat")
+                }
+            }
+            .frame(minWidth: 0, minHeight: 0)
+        }
+        .hubSplitInspector(isPresented: inspectorPresented) {
+            Group {
+                if let id = selectedBotId { BotDetailView(botId: id, isPresented: inspectorPresented).id(id) } else { Color.clear }
+            }
+            .frame(minHeight: 0)
+            .inspectorColumnWidth(min: HubSplitColumnLayout.inspectorMinWidth, ideal: HubSplitColumnLayout.inspectorIdealWidth, max: HubSplitColumnLayout.inspectorMaxWidth)
+            .overlay(alignment: .leading) {
+                Rectangle().fill(platformSeparatorColor).frame(width: 0.5).ignoresSafeArea()
+            }
+            .environment(\.palette, palette)
+            .environment(\.hubCompact, compact)
+            .environment(\.hubWindowVisible, workspaceVisible)
+            .environment(\.hubDesktopKeepalive, desktopKeepalive && !router.inSettings)
+            .environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused)
+            .environment(router)
+            .environment(hub)
+            .tint(palette.accent)
+            .buttonBorderShape(.capsule)
+            .font(AppFont.font(.body))
+            .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+            .environment(\.colorScheme, resolvedScheme)
+        }
+        .onChange(of: selectedBotId) { _, id in
+            if id == nil && router.detailOpen { router.detailOpen = false }
+        }
+        .onChange(of: router.inSettings) { _, inSettings in
+            if inSettings {
+                if columnVisibility == .detailOnly {
+                    columnVisibilityBeforeSettings = columnVisibility
+                    columnVisibility = .all
+                } else {
+                    columnVisibilityBeforeSettings = nil
+                }
+            } else if let prev = columnVisibilityBeforeSettings {
+                columnVisibilityBeforeSettings = nil
+                columnVisibility = prev
+            }
+        }
+        .macRestoreWindowToolbar()
+        .hubOnMacEscape(active: canEscapeCloseSettings) {
+            if activeBotInfoId != nil {
+                router.requestCloseBotInfo()
+            } else {
+                router.requestExitSettings()
+            }
+        }
+    }
 }
 private struct HubToastOverlay: View {
     let message: String; var actionLabel: String = ""; var onAction: (() -> Void)? = nil; let palette: Palette
