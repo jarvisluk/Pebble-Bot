@@ -30,12 +30,17 @@ func (f *fakeSchedHarness) Close()                                   {}
 func (f *fakeSchedHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "ses_sched", Text: "ok"}, nil
 }
-func newTestFailoverHub(t *testing.T, role string, timeoutSec int) *hub.Hub {
+func newTestFailoverHub(t *testing.T, role string, timeoutSec int, mutators ...func(*config.HubConfig)) *hub.Hub {
 	t.Helper()
 	tmp := t.TempDir()
 	store, msgStore, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), tbVal(state.NewMessageStore(filepath.Join(tmp, "messages")))(t), harness.NewRegistry()
 	reg.Register(&fakeSchedHarness{})
 	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), MessagesDir: filepath.Join(tmp, "messages"), Sync: &config.SyncConfig{Role: role, FailoverTimeoutSec: timeoutSec}, Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "fake"}}}
+	for _, fn := range mutators {
+		if fn != nil {
+			fn(cfg)
+		}
+	}
 	h := hub.New(cfg, store, msgStore, reg)
 	t.Cleanup(func() { h.Close() })
 	return h
@@ -67,9 +72,10 @@ func TestStandbyFailoverPolicyAndSlotDedupe(t *testing.T) {
 }
 func TestThreeNodePriorityLadderFailover(t *testing.T) {
 	t.Parallel()
-	h := newTestFailoverHub(t, "standby", 60)
-	h.Config().Sync.Priority = 30
-	h.Config().Sync.Peers = []config.SyncPeerConfig{{ID: "mac-mini", URL: "http://p10", Priority: 10}, {ID: "macbook", URL: "http://p20", Priority: 20}}
+	h := newTestFailoverHub(t, "standby", 60, func(cfg *config.HubConfig) {
+		cfg.Sync.Priority = 30
+		cfg.Sync.Peers = []config.SyncPeerConfig{{ID: "mac-mini", URL: "http://p10", Priority: 10}, {ID: "macbook", URL: "http://p20", Priority: 20}}
+	})
 	s, now := New(h), time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
 	s.nowFn = func() time.Time { return now }
 	alive := map[string]bool{"http://p10": false, "http://p20": true}
@@ -144,9 +150,10 @@ func TestStandbyTransientBlipImmunityAndDailyFailoverViaHeartbeat(t *testing.T) 
 }
 func TestConcurrentPeerProbeNotStarvedByBlackholedHigherPeer(t *testing.T) {
 	t.Parallel()
-	h := newTestFailoverHub(t, "standby", 60)
-	h.Config().Sync.Priority = 30
-	h.Config().Sync.Peers = []config.SyncPeerConfig{{ID: "p10-blackhole", URL: "http://p10", Priority: 10}, {ID: "p20-healthy", URL: "http://p20", Priority: 20}}
+	h := newTestFailoverHub(t, "standby", 60, func(cfg *config.HubConfig) {
+		cfg.Sync.Priority = 30
+		cfg.Sync.Peers = []config.SyncPeerConfig{{ID: "p10-blackhole", URL: "http://p10", Priority: 10}, {ID: "p20-healthy", URL: "http://p20", Priority: 20}}
+	})
 	s := New(h)
 	s.SetPeerProbe(func(ctx context.Context, peerURL string) bool {
 		if peerURL == "http://p10" {
@@ -229,9 +236,10 @@ func TestTailscaleFailoverProbeWithDialerAndFallback(t *testing.T) {
 	directLink := "tailscale://" + srv.Listener.Addr().String() + "#token=secret-tok"
 	tbFailIf(t, !probeHealthz(context.Background(), directLink), "expected probeHealthz fallback to succeed for %q", directLink)
 	tbFailNowIf(t, probeHealthz(context.Background(), "tailscale://"), "expected invalid tailscale:// link to fail probe")
-	h := newTestFailoverHub(t, "standby", 60)
-	h.Config().Sync.Priority = 20
-	h.Config().Sync.Peers = []config.SyncPeerConfig{{ID: "mac-mini", URL: "tailscale://mac-mini.tail123.ts.net:3789#token=secret", Priority: 10}}
+	h := newTestFailoverHub(t, "standby", 60, func(cfg *config.HubConfig) {
+		cfg.Sync.Priority = 20
+		cfg.Sync.Peers = []config.SyncPeerConfig{{ID: "mac-mini", URL: "tailscale://mac-mini.tail123.ts.net:3789#token=secret", Priority: 10}}
+	})
 	s := New(h)
 	var dialedAddr atomic.Value
 	s.SetTailscaleDialer(func(ctx context.Context, addr string) (net.Conn, error) {

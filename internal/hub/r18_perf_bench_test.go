@@ -152,7 +152,9 @@ func BenchmarkR18SyncMeshPushDevicesSteadyState(b *testing.B) {
 
 	cfgB := &config.HubConfig{Node: &config.NodeConfig{ID: "host-b"}}
 	hubB := New(cfgB, storeB, nil, nil)
+	hubB.durableMu.Lock()
 	hubB.durableEventLog = evB
+	hubB.durableMu.Unlock()
 	defer hubB.Close()
 
 	ctx := context.Background()

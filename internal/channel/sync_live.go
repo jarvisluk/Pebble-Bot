@@ -719,19 +719,7 @@ func (s *HTTPServer) pushLiveSyncBatch(ctx context.Context, batch liveSyncBatch)
 		return
 	}
 
-	var incompatible map[string]bool
-	s.fleetObsMu.Lock()
-	if len(s.fleetPeerObs) > 0 {
-		for _, p := range peers {
-			if obs, ok := s.fleetPeerObs[p.ID]; ok && obs.Incompatible {
-				if incompatible == nil {
-					incompatible = make(map[string]bool, 1)
-				}
-				incompatible[p.ID] = true
-			}
-		}
-	}
-	s.fleetObsMu.Unlock()
+	incompatible := s.incompatiblePeerIDs(peers)
 
 	now := time.Now()
 	var eligibleBuf [8]config.SyncPeerConfig
@@ -747,10 +735,10 @@ func (s *HTTPServer) pushLiveSyncBatch(ctx context.Context, batch liveSyncBatch)
 			s.noteLiveSyncPeerOffline(p.ID)
 			continue
 		}
-		if !batch.Reconcile && s.isLiveSyncPeerBackedOff(p.ID, now) {
-			continue
-		}
 		eligible = append(eligible, p)
+	}
+	if !batch.Reconcile && len(eligible) > 0 {
+		eligible = s.filterUnbackedOffLiveSyncPeers(eligible, now)
 	}
 	if len(eligible) == 0 {
 		return
@@ -778,6 +766,27 @@ func (s *HTTPServer) pushLiveSyncBatch(ctx context.Context, batch liveSyncBatch)
 			body:  body,
 		})
 	}
+}
+
+func (s *HTTPServer) filterUnbackedOffLiveSyncPeers(peers []config.SyncPeerConfig, now time.Time) []config.SyncPeerConfig {
+	if len(peers) == 0 {
+		return peers
+	}
+	s.liveSyncMu.Lock()
+	if len(s.liveSyncPeerBackoff) == 0 {
+		s.liveSyncMu.Unlock()
+		return peers
+	}
+	out := peers[:0]
+	for _, p := range peers {
+		until := s.liveSyncPeerBackoff[p.ID]
+		if !until.IsZero() && now.Before(until) {
+			continue
+		}
+		out = append(out, p)
+	}
+	s.liveSyncMu.Unlock()
+	return out
 }
 
 func (s *HTTPServer) isLiveSyncPeerBackedOff(peerID string, now time.Time) bool {
@@ -814,18 +823,20 @@ func (s *HTTPServer) deliverLivePeerPayload(pctx context.Context, _ string, payl
 		s.noteLiveSyncPeerOffline(peer.ID)
 		return nil
 	}
-	s.liveSyncMu.Lock()
-	needsReconcile := s.liveSyncNeedsReconcile[peer.ID]
-	s.liveSyncMu.Unlock()
-	if needsReconcile && !payload.batch.Reconcile {
-		payload.batch.Reconcile = true
-		payload.batch.ActiveStates = s.hub.SnapshotActiveLocalLiveStates()
-		payload.batch.ActiveTasks = s.hub.SnapshotActiveLocalLiveTasks()
-		payload.batch.ActiveSecrets = s.hub.SnapshotActiveLocalSecrets()
-		payload.batch.ActiveQuestions = s.hub.SnapshotActiveLocalQuestions()
-		payload.batch.ActiveApprovals = s.hub.SnapshotActiveLocalApprovals()
-		payload.batch.ActiveTakeovers = s.hub.SnapshotActiveLocalTakeovers()
-		payload.body = nil
+	if !payload.batch.Reconcile {
+		s.liveSyncMu.Lock()
+		needsReconcile := s.liveSyncNeedsReconcile[peer.ID]
+		s.liveSyncMu.Unlock()
+		if needsReconcile {
+			payload.batch.Reconcile = true
+			payload.batch.ActiveStates = s.hub.SnapshotActiveLocalLiveStates()
+			payload.batch.ActiveTasks = s.hub.SnapshotActiveLocalLiveTasks()
+			payload.batch.ActiveSecrets = s.hub.SnapshotActiveLocalSecrets()
+			payload.batch.ActiveQuestions = s.hub.SnapshotActiveLocalQuestions()
+			payload.batch.ActiveApprovals = s.hub.SnapshotActiveLocalApprovals()
+			payload.batch.ActiveTakeovers = s.hub.SnapshotActiveLocalTakeovers()
+			payload.body = nil
+		}
 	}
 	body := payload.body
 	if len(body) == 0 {

@@ -69,6 +69,7 @@ func botTasksLedgerEquivalent(a, b BotTask) bool {
 		a.StallAlertCardID == b.StallAlertCardID &&
 		a.RecoveryState == b.RecoveryState &&
 		a.RecoverySummary == b.RecoverySummary &&
+		LocalizedNoticesEqual(a.StatusReason, b.StatusReason) &&
 		a.OriginHost == b.OriginHost
 }
 
@@ -196,6 +197,9 @@ func (s *Store) mergeExistingSyncedBotTask(cur, in BotTask) (bool, error) {
 	if cur.RecoverySummary != "" && merged.RecoverySummary == "" {
 		merged.RecoverySummary = cur.RecoverySummary
 	}
+	if cur.StatusReason.HasContent() && !merged.StatusReason.HasContent() {
+		merged.StatusReason = CloneLocalizedNotice(cur.StatusReason)
+	}
 	if len(merged.Tools) == 0 && len(cur.Tools) > 0 {
 		merged.Tools = append([]string(nil), cur.Tools...)
 	}
@@ -221,7 +225,7 @@ func (s *Store) mergeExistingSyncedBotTask(cur, in BotTask) (bool, error) {
 			input_tokens = ?, output_tokens = ?, last_context_tokens = ?, last_context_window_tokens = ?,
 			started_at = ?, finished_at = ?, injected_at = ?,
 			last_progress_at = ?, current_action = ?, stalled_at = ?, stall_alert_card_id = ?,
-			recovery_state = ?, recovery_summary = ?, permission_clamp_json = ?, timeout_sec = ?,
+			recovery_state = ?, recovery_summary = ?, permission_clamp_json = ?, status_reason_json = ?, timeout_sec = ?,
 			origin_host = ?, updated_at = ?
 		WHERE id = ?`,
 		merged.Title, merged.Prompt, merged.Status, merged.DeviceID, merged.Harness, merged.Model,
@@ -234,7 +238,7 @@ func (s *Store) mergeExistingSyncedBotTask(cur, in BotTask) (bool, error) {
 		merged.InputTokens, merged.OutputTokens, merged.LastContextTokens, merged.LastContextWindowTokens,
 		merged.StartedAt, merged.FinishedAt, merged.InjectedAt,
 		merged.LastProgressAt, merged.CurrentAction, merged.StalledAt, merged.StallAlertCardID,
-		merged.RecoveryState, merged.RecoverySummary, encodePermissionClampJSON(merged.PermissionClamp), merged.TimeoutSec,
+		merged.RecoveryState, merged.RecoverySummary, encodePermissionClampJSON(merged.PermissionClamp), encodeLocalizedNoticeJSON(merged.StatusReason), merged.TimeoutSec,
 		merged.OriginHost, merged.UpdatedAt, merged.ID,
 	)
 	if err != nil {

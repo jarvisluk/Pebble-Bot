@@ -208,15 +208,37 @@ func (s *Store) invalidateReadStateCache(botID string) {
 	s.readStateMu.Unlock()
 }
 
-func (s *Store) getBotReadStateLocked(botID string) (BotReadState, bool, error) {
-	var st BotReadState
-	var manualInt int
-	err := s.db.QueryRow(`
+const getBotReadStateSQL = `
 		SELECT bot_id, last_read_at, last_read_msg_id, manual_unread, manual_unread_at, updated_at, origin_host
 		FROM bot_read_state
 		WHERE bot_id = ?
 		LIMIT 1
-	`, botID).Scan(&st.BotID, &st.LastReadAt, &st.LastReadMsgID, &manualInt, &st.ManualUnreadAt, &st.UpdatedAt, &st.OriginHost)
+	`
+
+const upsertBotReadStateSQL = `
+		INSERT INTO bot_read_state(
+			bot_id, last_read_at, last_read_msg_id,
+			manual_unread, manual_unread_at, updated_at, origin_host
+		) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(bot_id) DO UPDATE SET
+			last_read_at     = excluded.last_read_at,
+			last_read_msg_id = excluded.last_read_msg_id,
+			manual_unread    = excluded.manual_unread,
+			manual_unread_at = excluded.manual_unread_at,
+			updated_at       = excluded.updated_at,
+			origin_host      = excluded.origin_host
+	`
+
+func (s *Store) getBotReadStateLocked(botID string) (BotReadState, bool, error) {
+	var st BotReadState
+	var manualInt int
+	var row *sql.Row
+	if ps := s.getLazyStmt(lazyStmtGetBotReadStateWrite); ps != nil {
+		row = ps.QueryRow(botID)
+	} else {
+		row = s.db.QueryRow(getBotReadStateSQL, botID)
+	}
+	err := row.Scan(&st.BotID, &st.LastReadAt, &st.LastReadMsgID, &manualInt, &st.ManualUnreadAt, &st.UpdatedAt, &st.OriginHost)
 	if errors.Is(err, sql.ErrNoRows) {
 		return BotReadState{}, false, nil
 	}
@@ -237,12 +259,13 @@ func (s *Store) GetBotReadState(botID string) (BotReadState, bool, error) {
 	}
 	var st BotReadState
 	var manualInt int
-	err := s.reader().QueryRow(`
-		SELECT bot_id, last_read_at, last_read_msg_id, manual_unread, manual_unread_at, updated_at, origin_host
-		FROM bot_read_state
-		WHERE bot_id = ?
-		LIMIT 1
-	`, botID).Scan(&st.BotID, &st.LastReadAt, &st.LastReadMsgID, &manualInt, &st.ManualUnreadAt, &st.UpdatedAt, &st.OriginHost)
+	var row *sql.Row
+	if ps := s.getLazyStmt(lazyStmtGetBotReadState); ps != nil {
+		row = ps.QueryRow(botID)
+	} else {
+		row = s.reader().QueryRow(getBotReadStateSQL, botID)
+	}
+	err := row.Scan(&st.BotID, &st.LastReadAt, &st.LastReadMsgID, &manualInt, &st.ManualUnreadAt, &st.UpdatedAt, &st.OriginHost)
 	if errors.Is(err, sql.ErrNoRows) {
 		return BotReadState{}, false, nil
 	}
@@ -432,6 +455,25 @@ func (s *Store) importBotReadStatesTx(tx *sql.Tx, states []BotReadState) ([]stri
 	if len(states) == 0 {
 		return nil, nil
 	}
+	var getStmt, upsertStmt *sql.Stmt
+	if len(states) > 1 {
+		if ps := s.getCachedLazyStmt(lazyStmtGetBotReadStateWrite); ps != nil {
+			getStmt = tx.Stmt(ps)
+		} else if p, err := tx.Prepare(getBotReadStateSQL); err == nil {
+			getStmt = p
+		}
+		if getStmt != nil {
+			defer getStmt.Close()
+		}
+		if ps := s.getCachedLazyStmt(lazyStmtUpsertBotReadState); ps != nil {
+			upsertStmt = tx.Stmt(ps)
+		} else if p, err := tx.Prepare(upsertBotReadStateSQL); err == nil {
+			upsertStmt = p
+		}
+		if upsertStmt != nil {
+			defer upsertStmt.Close()
+		}
+	}
 	seen := make(map[string]struct{}, len(states))
 	var changedBots []string
 	for _, in := range states {
@@ -439,15 +481,42 @@ func (s *Store) importBotReadStatesTx(tx *sql.Tx, states []BotReadState) ([]stri
 		if in.BotID == "" {
 			continue
 		}
-		cur, hasCur, err := getBotReadStateTx(tx, in.BotID)
-		if err != nil {
-			return nil, err
+		var (
+			cur    BotReadState
+			hasCur bool
+			err    error
+		)
+		if getStmt != nil {
+			var manualInt int
+			qErr := getStmt.QueryRow(in.BotID).Scan(&cur.BotID, &cur.LastReadAt, &cur.LastReadMsgID, &manualInt, &cur.ManualUnreadAt, &cur.UpdatedAt, &cur.OriginHost)
+			if errors.Is(qErr, sql.ErrNoRows) {
+				hasCur = false
+			} else if qErr != nil {
+				return nil, qErr
+			} else {
+				cur.ManualUnread = manualInt != 0
+				cur = normalizeBotReadState(cur)
+				hasCur = true
+			}
+		} else {
+			cur, hasCur, err = getBotReadStateTx(tx, in.BotID)
+			if err != nil {
+				return nil, err
+			}
 		}
 		merged, changed := mergeBotReadStateValues(cur, hasCur, in)
 		if !changed {
 			continue
 		}
-		if err := upsertBotReadStateTx(tx, merged); err != nil {
+		if upsertStmt != nil {
+			manualInt := 0
+			if merged.ManualUnread {
+				manualInt = 1
+			}
+			if _, err = upsertStmt.Exec(merged.BotID, merged.LastReadAt, merged.LastReadMsgID, manualInt, merged.ManualUnreadAt, merged.UpdatedAt, merged.OriginHost); err != nil {
+				return nil, err
+			}
+		} else if err := upsertBotReadStateTx(tx, merged); err != nil {
 			return nil, err
 		}
 		if _, dup := seen[in.BotID]; !dup {
@@ -463,19 +532,11 @@ func (s *Store) upsertBotReadStateLocked(st BotReadState) error {
 	if st.ManualUnread {
 		manualInt = 1
 	}
-	_, err := s.db.Exec(`
-		INSERT INTO bot_read_state(
-			bot_id, last_read_at, last_read_msg_id,
-			manual_unread, manual_unread_at, updated_at, origin_host
-		) VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(bot_id) DO UPDATE SET
-			last_read_at     = excluded.last_read_at,
-			last_read_msg_id = excluded.last_read_msg_id,
-			manual_unread    = excluded.manual_unread,
-			manual_unread_at = excluded.manual_unread_at,
-			updated_at       = excluded.updated_at,
-			origin_host      = excluded.origin_host
-	`, st.BotID, st.LastReadAt, st.LastReadMsgID, manualInt, st.ManualUnreadAt, st.UpdatedAt, st.OriginHost)
+	if ps := s.getLazyStmt(lazyStmtUpsertBotReadState); ps != nil {
+		_, err := ps.Exec(st.BotID, st.LastReadAt, st.LastReadMsgID, manualInt, st.ManualUnreadAt, st.UpdatedAt, st.OriginHost)
+		return err
+	}
+	_, err := s.db.Exec(upsertBotReadStateSQL, st.BotID, st.LastReadAt, st.LastReadMsgID, manualInt, st.ManualUnreadAt, st.UpdatedAt, st.OriginHost)
 	return err
 }
 
@@ -504,23 +565,35 @@ func (s *Store) MarkBotRead(botID, lastReadMsgID, lastReadAt, originHost string)
 
 	if lastReadMsgID != "" && lastReadAt == "" {
 		var msgTS string
-		if qErr := s.db.QueryRow(`
+		var row *sql.Row
+		if ps := s.getLazyStmt(lazyStmtGetVisibleMessageCreatedAt); ps != nil {
+			row = ps.QueryRow(botID, lastReadMsgID)
+		} else {
+			row = s.db.QueryRow(`
 			SELECT created_at FROM messages
 			WHERE bot_id = ? AND msg_uid = ? AND role != 'internal'
 			LIMIT 1
-		`, botID, lastReadMsgID).Scan(&msgTS); qErr == nil {
+		`, botID, lastReadMsgID)
+		}
+		if qErr := row.Scan(&msgTS); qErr == nil {
 			lastReadAt = NormalizeTimestampUTC(msgTS)
 		}
 	}
 	if lastReadMsgID == "" && lastReadAt == "" {
 		var latestUID, latestTS string
-		qErr := s.db.QueryRow(`
+		var row *sql.Row
+		if ps := s.getLazyStmt(lazyStmtLatestVisibleMessageUIDAndCreatedAt); ps != nil {
+			row = ps.QueryRow(botID)
+		} else {
+			row = s.db.QueryRow(`
 			SELECT msg_uid, created_at
 			FROM messages
 			WHERE bot_id = ? AND role != 'internal'
 			ORDER BY created_at DESC, id DESC
 			LIMIT 1
-		`, botID).Scan(&latestUID, &latestTS)
+		`, botID)
+		}
+		qErr := row.Scan(&latestUID, &latestTS)
 		if qErr == nil {
 			lastReadMsgID = strings.TrimSpace(latestUID)
 			lastReadAt = NormalizeTimestampUTC(latestTS)

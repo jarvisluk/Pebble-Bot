@@ -689,7 +689,7 @@ private suspend fun PebbleStore.executeBotOutboxSend(
         val cls = if (entry.forward != null) rawCls.copy(isInstantCommand = false) else rawCls
 
         if (cls.isInstantCommand) {
-            if ((trimmed in listOf("/bots", "/status", "/reset", "/mode", "/project") ||
+            if ((trimmed in listOf("/bots", "/status", "/reset", "/clear", "/mode", "/project") ||
                     trimmed.startsWith("/mode ") ||
                     trimmed.startsWith("/project ")) &&
                 !resp.text.isNullOrEmpty()
@@ -702,11 +702,12 @@ private suspend fun PebbleStore.executeBotOutboxSend(
                         role = "system",
                         from = "command",
                         text = resp.text,
+                        notice = resp.notice,
                         createdAt = Instant.now().toString(),
                     ),
                 )
             }
-            if (trimmed == "/reset" || trimmed.startsWith("/mode ") || trimmed.startsWith("/project ")) {
+            if (trimmed == "/reset" || trimmed == "/clear" || trimmed.startsWith("/mode ") || trimmed.startsWith("/project ")) {
                 runCatching { refreshBots() }
             }
             val removed = outboxBotEntries.filter { it.scope == scopeKey && it.botId == botId && it.clientMsgId == clientMsgId }

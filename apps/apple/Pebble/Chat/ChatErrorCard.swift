@@ -1,6 +1,6 @@
 import SwiftUI
 struct ParsedChatError: Equatable {
-    var source: String?; var code: String?; var summary: String; var raw: String; var hasDetails: Bool; var routineName: String? = nil; var routineKind: String? = nil
+    var source: String?; var code: String?; var summary: String; var raw: String; var hasDetails: Bool; var routineName: String? = nil; var routineKind: String? = nil; var taskKind: String? = nil; var interruptedShutdown: Bool = false
 }
 private final class ParsedChatErrorBox {
     let value: ParsedChatError
@@ -888,10 +888,17 @@ func parseChatErrorUncached(_ input: String) -> ParsedChatError {
     var strippedContext = false
     var routineName: String? = nil
     var routineKind: String? = nil
+    var taskKind: String? = nil
     if let rt = ChatErrorParser.stripRoutinePrefix(rest) {
         routineKind = rt.kind
         routineName = rt.name
         rest = rt.rest
+    } else if rest.lowercased().hasPrefix("task failed:") {
+        taskKind = "failed"
+        rest = String(rest.dropFirst("task failed:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+    } else if rest.lowercased().hasPrefix("task cancelled:") {
+        taskKind = "cancelled"
+        rest = String(rest.dropFirst("task cancelled:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
     if let en = ChatErrorParser.stripEnExecPrefix(rest) {
         strippedContext = en.hasContext
@@ -952,17 +959,46 @@ func parseChatErrorUncached(_ input: String) -> ParsedChatError {
     let shortened = ChatErrorParser.shortenSingleLine(candidate)
     if shortened.truncated { transformed = true }
     let summary = shortened.summary.isEmpty ? raw : shortened.summary
+    let interruptedShutdown = summary.lowercased() == "interrupted by hub shutdown"
     let hasDetails = transformed || raw.utf8.contains(0x0A) || strippedContext || hadTrailingSubcode
-    return ParsedChatError(source: source, code: code, summary: summary, raw: raw, hasDetails: hasDetails, routineName: routineName, routineKind: routineKind)
+    return ParsedChatError(source: source, code: code, summary: summary, raw: raw, hasDetails: hasDetails, routineName: routineName, routineKind: routineKind, taskKind: taskKind, interruptedShutdown: interruptedShutdown)
 }
-func formatChatErrorTitle(_ parsed: ParsedChatError, t: (String, [String: String]) -> String) -> String {
+func formatChatErrorTitle(_ parsed: ParsedChatError, notice: LocalizedNotice? = nil, t: (String, [String: String]) -> String) -> String {
+    if notice?.code == "routine_failed", let name = notice?.params?["name"], !name.isEmpty {
+        return t("chatErrorRoutineFailedTitle", ["name": name])
+    }
+    if notice?.code == "task_failed" || parsed.taskKind == "failed" {
+        return t("chatErrorTaskFailedTitle", [:])
+    }
+    if notice?.code == "task_cancelled" || parsed.taskKind == "cancelled" {
+        return t("chatErrorTaskCancelledTitle", [:])
+    }
     if let name = parsed.routineName, !name.isEmpty {
         if parsed.routineKind == "failed" { return t("chatErrorRoutineFailedTitle", ["name": name]) }
         if parsed.routineKind == "auto_healed" { return t("chatErrorRoutineAutoHealedTitle", ["name": name]) }
     }
     return t("chatErrorTitle", [:])
 }
-func formatChatErrorPill(_ parsed: ParsedChatError, t: (String, [String: String]) -> String) -> String {
+func formatChatErrorPill(_ parsed: ParsedChatError, notice: LocalizedNotice? = nil, t: (String, [String: String]) -> String) -> String {
+    if notice?.code == "execution_interrupted_shutdown" || parsed.interruptedShutdown {
+        return t("chatErrorInterruptedShutdown", [:])
+    }
+    if notice?.code == "routine_failed", let name = notice?.params?["name"], !name.isEmpty {
+        let sum = parsed.summary.isEmpty ? (notice?.params?["detail"] ?? "") : parsed.summary
+        return sum.isEmpty
+            ? t("chatErrorRoutineFailedTitle", ["name": name])
+            : t("chatErrorRoutineFailed", ["name": name, "summary": sum])
+    }
+    if notice?.code == "task_failed" || parsed.taskKind == "failed" {
+        let reason = formatTaskReasonCode(notice?.params?["reasonCode"], params: notice?.params, t: t)
+            ?? localizeTaskReasonText(parsed.summary, t: t)
+        return reason.isEmpty ? t("chatErrorTaskFailedTitle", [:]) : t("chatErrorTaskFailed", ["summary": reason])
+    }
+    if notice?.code == "task_cancelled" || parsed.taskKind == "cancelled" {
+        let reason = formatTaskReasonCode(notice?.params?["reasonCode"], params: notice?.params, t: t)
+            ?? localizeTaskReasonText(parsed.summary, t: t)
+        return reason.isEmpty ? t("chatErrorTaskCancelledTitle", [:]) : t("chatErrorTaskCancelled", ["summary": reason])
+    }
     if let name = parsed.routineName, !name.isEmpty {
         if parsed.routineKind == "failed" {
             return parsed.summary.isEmpty
@@ -975,7 +1011,8 @@ func formatChatErrorPill(_ parsed: ParsedChatError, t: (String, [String: String]
                 : t("chatErrorRoutineAutoHealed", ["name": name, "summary": parsed.summary])
         }
     }
-    return parsed.summary.isEmpty ? t("chatErrorTitle", [:]) : parsed.summary
+    let localized = localizeTaskReasonText(parsed.summary, t: t)
+    return localized.isEmpty ? t("chatErrorTitle", [:]) : localized
 }
 func localizeRoutineReceiptText(_ text: String, t: (String, [String: String]) -> String) -> String {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -997,7 +1034,7 @@ struct ChatErrorCard: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     @Environment(\.hubCompact) private var compact
-    var text: String; var inSidebar: Bool = false; var taskId: String? = nil; var onOpenTask: (() -> Void)? = nil
+    var text: String; var notice: LocalizedNotice? = nil; var inSidebar: Bool = false; var taskId: String? = nil; var onOpenTask: (() -> Void)? = nil
     @State private var showDetail = false
     @State private var copied = false
     @State private var copyFeedbackSeq = 0
@@ -1008,8 +1045,8 @@ struct ChatErrorCard: View {
         let info = parsed
         let meta = [info.source, info.code].compactMap { $0 }.joined(separator: " · ")
         let translate: (String, [String: String]) -> String = { key, vars in vars.isEmpty ? hub.t(key) : hub.t(key, vars) }
-        let titleText = formatChatErrorTitle(info, t: translate)
-        let pillText = formatChatErrorPill(info, t: translate)
+        let titleText = formatChatErrorTitle(info, notice: notice, t: translate)
+        let pillText = formatChatErrorPill(info, notice: notice, t: translate)
         let popoverHeight = resolvedPopoverHeight(info: info, meta: meta)
         Button { showDetail = true } label: {
             HStack(spacing: 6) {

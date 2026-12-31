@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/pairing"
@@ -27,7 +28,80 @@ const (
 	defaultPeerProxyTimeout   = 25 * time.Second
 	defaultPeerProxyBodyLimit = 8 << 20
 	maxPeerProxyRespBytes     = 32 << 20
+	peerProxyBodyBufMaxCap    = 256 << 10
 )
+
+var peerProxyBodyBufPool = sync.Pool{
+	New: func() any { return bytes.NewBuffer(make([]byte, 0, 4096)) },
+}
+
+func putPeerProxyBodyBuf(pb *bytes.Buffer) {
+	if pb != nil && pb.Cap() <= peerProxyBodyBufMaxCap {
+		pb.Reset()
+		peerProxyBodyBufPool.Put(pb)
+	}
+}
+
+func readBoundedPeerBodyPooled(r io.Reader, contentLength, maxBytes int64) ([]byte, *bytes.Buffer, bool, error) {
+	if contentLength > maxBytes {
+		return nil, nil, true, nil
+	}
+	pb := peerProxyBodyBufPool.Get().(*bytes.Buffer)
+	pb.Reset()
+	if contentLength > 0 && contentLength <= peerProxyBodyBufMaxCap {
+		pb.Grow(int(contentLength))
+	} else if contentLength > peerProxyBodyBufMaxCap {
+		// Too large for pool; allocate an exact-sized buffer once instead of doubling from 512B.
+		putPeerProxyBodyBuf(pb)
+		exact := bytes.NewBuffer(make([]byte, 0, int(contentLength)))
+		_, err := exact.ReadFrom(io.LimitReader(r, maxBytes+1))
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if int64(exact.Len()) > maxBytes {
+			return nil, nil, true, nil
+		}
+		return exact.Bytes(), nil, false, nil
+	}
+	_, err := pb.ReadFrom(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		putPeerProxyBodyBuf(pb)
+		return nil, nil, false, err
+	}
+	if int64(pb.Len()) > maxBytes {
+		putPeerProxyBodyBuf(pb)
+		return nil, nil, true, nil
+	}
+	return pb.Bytes(), pb, false, nil
+}
+
+func buildPeerProxyUpstreamURL(base, reqPath, rawQuery string, override url.Values) string {
+	trimmedBase := base
+	if strings.HasSuffix(trimmedBase, "/") {
+		trimmedBase = strings.TrimRight(trimmedBase, "/")
+	}
+	if len(override) == 0 && !strings.Contains(rawQuery, "peerId") {
+		if rawQuery == "" {
+			return trimmedBase + reqPath
+		}
+		return trimmedBase + reqPath + "?" + rawQuery
+	}
+	q, _ := url.ParseQuery(rawQuery)
+	if q == nil {
+		q = make(url.Values, len(override))
+	}
+	q.Del("peerId")
+	for k, vals := range override {
+		q.Del(k)
+		for _, v := range vals {
+			q.Add(k, v)
+		}
+	}
+	if enc := q.Encode(); enc != "" {
+		return trimmedBase + reqPath + "?" + enc
+	}
+	return trimmedBase + reqPath
+}
 
 // PeerProxyOptions configures how tryProxyPeerRequest forwards a host-scoped
 // management API request to a remote online peer host.
@@ -103,14 +177,19 @@ func (s *HTTPServer) tryProxyPeerRequest(w http.ResponseWriter, r *http.Request,
 		maxBody = defaultPeerProxyBodyLimit
 	}
 	var reqBody []byte
+	var reqPB *bytes.Buffer
 	if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		var tooLarge bool
 		var err error
-		reqBody, err = io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+		reqBody, reqPB, tooLarge, err = readBoundedPeerBodyPooled(r.Body, r.ContentLength, maxBody)
+		if reqPB != nil {
+			defer putPeerProxyBodyBuf(reqPB)
+		}
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "failed to read request body"})
 			return true
 		}
-		if int64(len(reqBody)) > maxBody {
+		if tooLarge {
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "request body too large"})
 			return true
 		}
@@ -143,18 +222,11 @@ func (s *HTTPServer) tryProxyPeerRequest(w http.ResponseWriter, r *http.Request,
 	}
 	defer cleanup()
 
-	q := r.URL.Query()
-	q.Del("peerId")
-	for k, vals := range opts.OverrideQuery {
-		q.Del(k)
-		for _, v := range vals {
-			q.Add(k, v)
-		}
+	var rawQuery string
+	if r.URL != nil {
+		rawQuery = r.URL.RawQuery
 	}
-	upstreamURL := strings.TrimRight(base, "/") + r.URL.Path
-	if enc := q.Encode(); enc != "" {
-		upstreamURL += "?" + enc
-	}
+	upstreamURL := buildPeerProxyUpstreamURL(base, r.URL.Path, rawQuery, opts.OverrideQuery)
 
 	var bodyReader io.Reader
 	if len(reqBody) > 0 {
@@ -195,7 +267,10 @@ func (s *HTTPServer) tryProxyPeerRequest(w http.ResponseWriter, r *http.Request,
 	}
 	defer resp.Body.Close()
 
-	respBody, rerr := io.ReadAll(io.LimitReader(resp.Body, maxPeerProxyRespBytes))
+	respBody, respPB, _, rerr := readBoundedPeerBodyPooled(resp.Body, resp.ContentLength, maxPeerProxyRespBytes)
+	if respPB != nil {
+		defer putPeerProxyBodyBuf(respPB)
+	}
 	if rerr != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": rerr.Error(), "code": "peer_read_failed"})
 		return true

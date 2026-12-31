@@ -1765,7 +1765,14 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 				if prevHarness != "" {
 					text = fmt.Sprintf("Switched harness from %s to %s (continuing session %s).", prevHarness, bot.Harness, switched.ID)
 				}
-				h.appendMessage(state.ChatMessage{BotID: botID, SessionID: switched.ID, Role: "system", From: "system", Text: text})
+				h.appendMessage(state.ChatMessage{
+					BotID:     botID,
+					SessionID: switched.ID,
+					Role:      "system",
+					From:      "system",
+					Text:      text,
+					Notice:    state.NewLocalizedNotice(state.NoticeHarnessSwitched, map[string]string{"from": prevHarness, "to": bot.Harness, "sessionId": switched.ID}),
+				})
 			}
 		}
 		st, _ = h.statusOne(botID)

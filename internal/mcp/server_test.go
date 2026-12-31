@@ -1276,7 +1276,10 @@ func TestMCPSlimToolsetDefaultAndDiscovery(t *testing.T) {
 	if got := resolveToolset(""); got != ToolsetSlim {
 		t.Fatalf("resolveToolset(\"\") = %q, want %q", got, ToolsetSlim)
 	}
-	srv := NewServer("http://127.0.0.1:1", "assistant")
+	hubStub := httptest.NewServer(http.NotFoundHandler())
+	defer hubStub.Close()
+	noHostMCP := filepath.Join(t.TempDir(), "no-host-mcp.json")
+	srv := NewServerWithOptions(ServerOptions{HubURL: hubStub.URL, SelfBotID: "assistant", HostMCPConfigPath: noHostMCP, DisableRemoteMCP: true})
 	var out bytes.Buffer
 	reqs := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
@@ -1297,7 +1300,7 @@ func TestMCPSlimToolsetDefaultAndDiscovery(t *testing.T) {
 	}
 	// Sub-bot in default slim mode must not see coordinator-only ripple tools.
 	t.Setenv("PEBBLE_TASK_ID", "tsk_slim_sub")
-	subSrv := NewServer("http://127.0.0.1:1", "assistant")
+	subSrv := NewServerWithOptions(ServerOptions{HubURL: hubStub.URL, SelfBotID: "assistant", HostMCPConfigPath: noHostMCP, DisableRemoteMCP: true})
 	var subOut bytes.Buffer
 	tbMustf(t, subSrv.ServeStdio(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`+"\n"), &subOut), "sub ServeStdio: %v")
 	subByID, _ := responsesByID(t, subOut.String())

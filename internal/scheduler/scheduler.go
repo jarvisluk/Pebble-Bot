@@ -57,6 +57,7 @@ func (j *scheduledJob) getNext() time.Time {
 
 type Scheduler struct {
 	hub                                *hub.Hub
+	syncMu                             sync.Mutex
 	mu                                 sync.Mutex
 	ctx                                context.Context
 	jobs                               map[string]*scheduledJob
@@ -174,6 +175,15 @@ func (s *Scheduler) Start(ctx context.Context) {
 	s.Sync()
 }
 func (s *Scheduler) Sync() {
+	s.syncMu.Lock()
+	syncUnlocked := false
+	unlockSync := func() {
+		if !syncUnlocked {
+			syncUnlocked = true
+			s.syncMu.Unlock()
+		}
+	}
+	defer unlockSync()
 	s.mu.Lock()
 	rootCtx := s.ctx
 	s.mu.Unlock()
@@ -181,27 +191,46 @@ func (s *Scheduler) Sync() {
 		return
 	}
 	type wantEntry struct {
-		bot         config.BotConfig
+		key         string
+		botID       string
 		spec        config.ScheduleConfig
 		effectiveTZ string
+		loc         *time.Location
+		hasDaily    bool
+		cronSched   cron.Schedule
+		hasRunAt    bool
+		runAtTarget time.Time
 	}
 	defaultTZ := s.defaultTimezone()
-	desired := make(map[string]wantEntry)
-	for _, bot := range s.hub.Bots() {
+	bots := s.hub.Bots()
+	estCap := 0
+	for i := range bots {
+		estCap += len(bots[i].Schedules)
+	}
+	desired := make(map[string]wantEntry, estCap)
+	for i := range bots {
+		bot := &bots[i]
 		for _, sched := range bot.Schedules {
 			if !sched.IsEnabled() {
 				continue
 			}
-			hasInterval, hasDaily, hasCron := sched.EveryMinutes > 0, parseDailyAt(sched.DailyAt), false
+			hasInterval := sched.EveryMinutes > 0
+			hasDaily := parseDailyAt(sched.DailyAt)
+			var cronSched cron.Schedule
+			hasCron := false
 			if strings.TrimSpace(sched.Cron) != "" {
-				if _, err := parseCronCached(sched.Cron); err == nil {
+				if cs, err := parseCronCached(sched.Cron); err == nil {
+					cronSched = cs
 					hasCron = true
 				}
 			}
+			var loc *time.Location
 			hasRunAt := false
+			var runAtTarget time.Time
 			if strings.TrimSpace(sched.RunAt) != "" {
-				loc := scheduleLocationWithDefault(sched.Timezone, defaultTZ)
-				if _, err := config.ParseRunAt(sched.RunAt, loc); err == nil {
+				loc = scheduleLocationWithDefault(sched.Timezone, defaultTZ)
+				if target, err := config.ParseRunAt(sched.RunAt, loc); err == nil {
+					runAtTarget = target
 					hasRunAt = true
 				}
 			}
@@ -213,11 +242,21 @@ func (s *Scheduler) Sync() {
 				effTZ = defaultTZ
 			}
 			key := jobKey(bot.ID, sched.EffectiveID())
-			desired[key] = wantEntry{bot: bot, spec: sched, effectiveTZ: effTZ}
+			desired[key] = wantEntry{
+				key:         key,
+				botID:       bot.ID,
+				spec:        sched,
+				effectiveTZ: effTZ,
+				loc:         loc,
+				hasDaily:    hasDaily,
+				cronSched:   cronSched,
+				hasRunAt:    hasRunAt,
+				runAtTarget: runAtTarget,
+			}
 		}
 	}
 	memCfg := s.hub.MemoryConfig()
-	var completedOnceToDisable []wantEntry
+	var toArm []wantEntry
 	s.mu.Lock()
 	if s.ctx == nil || s.ctx.Err() != nil {
 		s.mu.Unlock()
@@ -234,32 +273,73 @@ func (s *Scheduler) Sync() {
 			log.Printf("[scheduler] unarmed %s", key)
 		}
 	}
-	started := 0
 	for key, want := range desired {
-		if _, exists := s.jobs[key]; exists {
-			continue
+		if _, exists := s.jobs[key]; !exists {
+			toArm = append(toArm, want)
 		}
-		initInterval, initDaily, initCron, initOnce, initNext := s.computeNext(want.bot.ID, want.spec, s.currentTime())
-		if initNext.IsZero() {
-			if isPureOneShot(want.spec) {
-				completedOnceToDisable = append(completedOnceToDisable, want)
+	}
+	s.mu.Unlock()
+
+	type armedJob struct {
+		want         wantEntry
+		initInterval time.Time
+		initDaily    time.Time
+		initCron     time.Time
+		initOnce     time.Time
+		initNext     time.Time
+	}
+	var completedOnceToDisable []wantEntry
+	var readyToArm []armedJob
+	if len(toArm) > 0 {
+		now := s.currentTime()
+		readyToArm = make([]armedJob, 0, len(toArm))
+		for _, want := range toArm {
+			initInterval, initDaily, initCron, initOnce, initNext := s.computeNextWithParsed(want.botID, want.spec, now, want.loc, want.hasDaily, want.cronSched, want.hasRunAt, want.runAtTarget)
+			if initNext.IsZero() {
+				if isPureOneShot(want.spec) {
+					completedOnceToDisable = append(completedOnceToDisable, want)
+				}
+				continue
 			}
+			readyToArm = append(readyToArm, armedJob{
+				want:         want,
+				initInterval: initInterval,
+				initDaily:    initDaily,
+				initCron:     initCron,
+				initOnce:     initOnce,
+				initNext:     initNext,
+			})
+		}
+	}
+
+	s.mu.Lock()
+	if s.ctx == nil || s.ctx.Err() != nil {
+		s.mu.Unlock()
+		return
+	}
+	started := 0
+	for _, item := range readyToArm {
+		want := item.want
+		if _, exists := s.jobs[want.key]; exists {
 			continue
 		}
 		jctx, cancel := context.WithCancel(s.ctx)
-		job := &scheduledJob{key: key, botID: want.bot.ID, effectiveTZ: want.effectiveTZ, spec: want.spec, cancel: cancel, nextAt: initNext}
-		s.jobs[key] = job
+		job := &scheduledJob{key: want.key, botID: want.botID, effectiveTZ: want.effectiveTZ, spec: want.spec, cancel: cancel, nextAt: item.initNext}
+		s.jobs[want.key] = job
 		s.wg.Add(1)
-		go s.runJob(jctx, job, initInterval, initDaily, initCron, initOnce, initNext)
+		go s.runJobWithParsed(jctx, job, want.loc, want.hasDaily, want.cronSched, item.initInterval, item.initDaily, item.initCron, item.initOnce, item.initNext)
 		started++
-		log.Printf("[scheduler] armed %s (%s)", key, describeSchedule(want.spec))
+		log.Printf("[scheduler] armed %s (%s)", want.key, describeSchedule(want.spec))
 	}
 	s.syncDreamJobLocked(memCfg.Enabled && memCfg.Dream.Enabled, memCfg.Dream.DailyAt)
 	s.syncDreamNoticeJobLocked(memCfg.Enabled && memCfg.Dream.Enabled, hub.DefaultDreamMorningNoticeTime)
 	total, dreamArmed := len(s.jobs), s.dreamJob != nil
 	s.mu.Unlock()
+	// Release syncMu before disableOneShotRoutine, which calls Hub.UpdateRoutine
+	// -> notifySchedulesChanged -> Scheduler.Sync() re-entrantly.
+	unlockSync()
 	for _, item := range completedOnceToDisable {
-		s.disableOneShotRoutine(item.bot.ID, item.spec.EffectiveID(), item.spec)
+		s.disableOneShotRoutine(item.botID, item.spec.EffectiveID(), item.spec)
 	}
 	if total == 0 && started == 0 && !dreamArmed {
 		log.Printf("[scheduler] no active schedules configured")
@@ -484,23 +564,41 @@ func isPureOneShot(spec config.ScheduleConfig) bool {
 }
 func (s *Scheduler) computeNext(botID string, spec config.ScheduleConfig, now time.Time) (intervalNext, dailyNext, cronNext, onceNext, next time.Time) {
 	loc := scheduleLocationWithDefault(spec.Timezone, s.defaultTimezone())
+	hasDaily := parseDailyAt(spec.DailyAt)
+	var cronSched cron.Schedule
+	if strings.TrimSpace(spec.Cron) != "" {
+		if cs, err := parseCronCached(spec.Cron); err == nil {
+			cronSched = cs
+		}
+	}
+	hasRunAt := false
+	var runAtTarget time.Time
+	if strings.TrimSpace(spec.RunAt) != "" {
+		if target, err := config.ParseRunAt(spec.RunAt, loc); err == nil {
+			runAtTarget = target
+			hasRunAt = true
+		}
+	}
+	return s.computeNextWithParsed(botID, spec, now, loc, hasDaily, cronSched, hasRunAt, runAtTarget)
+}
+
+func (s *Scheduler) computeNextWithParsed(botID string, spec config.ScheduleConfig, now time.Time, loc *time.Location, hasDaily bool, cronSched cron.Schedule, hasRunAt bool, runAtTarget time.Time) (intervalNext, dailyNext, cronNext, onceNext, next time.Time) {
+	if loc == nil {
+		loc = scheduleLocationWithDefault(spec.Timezone, s.defaultTimezone())
+	}
 	if spec.EveryMinutes > 0 {
 		intervalNext = nextAlignedInterval(now, spec.EveryMinutes)
 	}
-	if parseDailyAt(spec.DailyAt) {
+	if hasDaily {
 		ranToday := s.hub.HasDailyRunOnDateInLocation(botID, spec.EffectiveID(), formatDateYYYYMMDD(now.In(loc)), loc)
 		dailyNext = nextDailyTimeInLocation(now, spec.DailyAt, ranToday, loc)
 	}
-	if strings.TrimSpace(spec.Cron) != "" {
-		if cs, err := parseCronCached(spec.Cron); err == nil {
-			cronNext = cs.Next(now.In(loc))
-		}
+	if cronSched != nil {
+		cronNext = cronSched.Next(now.In(loc))
 	}
-	if strings.TrimSpace(spec.RunAt) != "" {
-		if target, err := config.ParseRunAt(spec.RunAt, loc); err == nil {
-			onceSlotKey := buildRoutineSlotKey(botID, spec.EffectiveID(), spec, target, "once")
-			zzSet(!s.hub.HasCompletedRoutineSlotKey(onceSlotKey), &onceNext, target)
-		}
+	if hasRunAt {
+		onceSlotKey := buildRoutineSlotKey(botID, spec.EffectiveID(), spec, runAtTarget, "once")
+		zzSet(!s.hub.HasCompletedRoutineSlotKey(onceSlotKey), &onceNext, runAtTarget)
 	}
 	return intervalNext, dailyNext, cronNext, onceNext, earliestNonZero(intervalNext, dailyNext, cronNext, onceNext)
 }
@@ -624,17 +722,26 @@ func sleepUntilScheduled(ctx context.Context, target time.Time, nowFn func() tim
 	}
 }
 func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext, dailyNext, cronNext, onceNext, next time.Time) {
-	defer s.wg.Done()
-	loc, hasDaily, lastDailyDate := scheduleLocationWithDefault(job.spec.Timezone, s.defaultTimezone()), parseDailyAt(job.spec.DailyAt), ""
-	if hasDaily {
-		today := formatDateYYYYMMDD(s.currentTime().In(loc))
-		zzSet(s.hub.HasDailyRunOnDateInLocation(job.botID, job.spec.EffectiveID(), today, loc), &lastDailyDate, today)
-	}
+	loc := scheduleLocationWithDefault(job.spec.Timezone, s.defaultTimezone())
+	hasDaily := parseDailyAt(job.spec.DailyAt)
 	var cronSched cron.Schedule
 	if strings.TrimSpace(job.spec.Cron) != "" {
 		if cs, err := parseCronCached(job.spec.Cron); err == nil {
 			cronSched = cs
 		}
+	}
+	s.runJobWithParsed(ctx, job, loc, hasDaily, cronSched, intervalNext, dailyNext, cronNext, onceNext, next)
+}
+
+func (s *Scheduler) runJobWithParsed(ctx context.Context, job *scheduledJob, loc *time.Location, hasDaily bool, cronSched cron.Schedule, intervalNext, dailyNext, cronNext, onceNext, next time.Time) {
+	defer s.wg.Done()
+	if loc == nil {
+		loc = scheduleLocationWithDefault(job.spec.Timezone, s.defaultTimezone())
+	}
+	lastDailyDate := ""
+	if hasDaily {
+		today := formatDateYYYYMMDD(s.currentTime().In(loc))
+		zzSet(s.hub.HasDailyRunOnDateInLocation(job.botID, job.spec.EffectiveID(), today, loc), &lastDailyDate, today)
 	}
 	for {
 		if next.IsZero() {

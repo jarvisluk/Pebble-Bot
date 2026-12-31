@@ -381,6 +381,7 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                             }
                         }
                     }
+                    val tVars: (String, Map<String, Any>) -> String = { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }
                     if (task?.status == "waiting_confirm") {
                         item(key = "subbot_recovery_confirm") {
                             Column(
@@ -389,7 +390,7 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                             ) {
                                 Text(text = store.t("cardTaskRecoveryConfirmTitle"), color = p.busyInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
                                 Text(text = store.t("taskRecoveryConfirmBanner"), color = p.text, fontSize = PebbleFont.secondary)
-                                task.recoverySummary?.takeIf { it.isNotBlank() }?.let { sum ->
+                                ai.pebble.android.data.formatTaskStatusReason(task.statusReason, task.recoverySummary, tVars).takeIf { it.isNotBlank() }?.let { sum ->
                                     Text(text = "${store.t("taskRecoverySummaryLabel")}: $sum", color = p.text2, fontSize = PebbleFont.caption, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(p.s1).padding(horizontal = 10.dp, vertical = 6.dp))
                                 }
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -407,7 +408,7 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                             ) {
                                 Text(text = store.t("cardTaskRecoveryOfflineTitle"), color = p.busyInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
                                 Text(text = store.t("taskRecoveryOfflineBanner"), color = p.text, fontSize = PebbleFont.secondary)
-                                task.recoverySummary?.takeIf { it.isNotBlank() }?.let { sum ->
+                                ai.pebble.android.data.formatTaskStatusReason(task.statusReason, task.recoverySummary, tVars).takeIf { it.isNotBlank() }?.let { sum ->
                                     Text(text = "${store.t("taskRecoverySummaryLabel")}: $sum", color = p.text2, fontSize = PebbleFont.caption, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(p.s1).padding(horizontal = 10.dp, vertical = 6.dp))
                                 }
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -419,7 +420,7 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                             }
                         }
                     }
-                    if (task?.status == "paused_quota") { item(key = "subbot_paused_quota") { Column(modifier = Modifier .fillMaxWidth() .clip(RoundedCornerShape(14.dp)) .background(p.pink) .padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = task.error?.takeIf { it.isNotEmpty() } ?: store.t("subBotQuotaPausedHint"), color = p.pinkInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium); Button(onClick = { openSettingsTrigger += 1 }, colors = ButtonDefaults.buttonColors(containerColor = subPal.accent, contentColor = subPal.onAccent), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Text(store.t("subBotSwitchModelBtn"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } } } } else if (task?.status != "paused_offline" && task?.recoveryState != "device_offline") { val errStr = task?.error.orEmpty(); if (errStr.isNotEmpty() && streamItems.none { it is SubBotStreamItem.ErrorItem && it.text == errStr }) { item(key = "subbot_task_error") { StatusTextBanner(errStr) } } }
+                    if (task?.status == "paused_quota") { item(key = "subbot_paused_quota") { val quotaMsg = ai.pebble.android.data.formatTaskStatusReason(task.statusReason, task.error, tVars); Column(modifier = Modifier .fillMaxWidth() .clip(RoundedCornerShape(14.dp)) .background(p.pink) .padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = quotaMsg.ifEmpty { store.t("subBotQuotaPausedHint") }, color = p.pinkInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium); Button(onClick = { openSettingsTrigger += 1 }, colors = ButtonDefaults.buttonColors(containerColor = subPal.accent, contentColor = subPal.onAccent), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Text(store.t("subBotSwitchModelBtn"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } } } } else if (task?.status != "paused_offline" && task?.recoveryState != "device_offline") { val errStr = ai.pebble.android.data.formatTaskStatusReason(task?.statusReason, task?.error, tVars); if (errStr.isNotEmpty() && streamItems.none { it is SubBotStreamItem.ErrorItem && (it.text == errStr || it.text == task?.error) }) { item(key = "subbot_task_error") { StatusTextBanner(errStr) } } }
                     if (task != null) {
                         val taskWakeups = store.pendingWakeupsFor("task", task.id)
                         item(key = "subbot_queued_tray") {
@@ -585,7 +586,7 @@ private fun StageTaskHeader(store: PebbleStore, task: BotTask?, avatarSeed: Stri
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BotAvatar(id = avatarSeed, size = 28.dp, color = parentColorHex, busy = running && task?.isStalled != true, subBot = true)
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { Text(text = displayName, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (task != null) { val (fg, bg) = taskStatusColors(task.status, p, stalled = task.isStalled, pendingSummary = task.isPendingSummary); TagPill(text = taskStatusText(task.status, store, stalled = task.isStalled, pendingSummary = task.isPendingSummary), bg = bg, fg = fg); if (task.recoveryState == "auto_resumed") { TagPill(text = store.t("taskResumedAfterRestart"), bg = p.s1, fg = p.text2) } } }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { Text(text = displayName, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (task != null) { val (fg, bg) = taskStatusColors(task.status, p, stalled = task.isStalled, pendingSummary = task.isPendingSummary); TagPill(text = taskStatusText(task.status, store, stalled = task.isStalled, pendingSummary = task.isPendingSummary, waitingDeps = task.isWaitingOnDeps), bg = bg, fg = fg); if (task.recoveryState == "auto_resumed") { TagPill(text = store.t("taskResumedAfterRestart"), bg = p.s1, fg = p.text2) } } }
                 if (task != null) { val routing = formatTaskRouting(task.placement, task.deviceId, store.nodes, store::t); val dev = taskDeviceLabel(task.deviceId, store.nodes); val curAction = formatTaskCurrentAction(liveTool.ifEmpty { task.currentAction }, store); val progressAgo = if (task.status == "running") formatTaskProgressAgo(task.lastProgressAt ?: task.startedAt ?: task.createdAt, store) else ""; val subtitle = if (task.status == "running") { listOfNotNull(curAction.takeIf { it.isNotEmpty() }?.let { store.t("taskRunningTool", mapOf("tool" to it)) }, progressAgo.ifEmpty { null }, task.model?.takeIf { it.isNotEmpty() } ?: task.harness?.takeIf { it.isNotEmpty() }, routing?.summary?.takeIf { it != routing.badgeText } ?: if (routing == null) dev else null).joinToString(" · ") } else { listOfNotNull(task.role?.takeIf { it.isNotEmpty() } ?: taskKindText(task.kind, store), task.model?.takeIf { it.isNotEmpty() } ?: task.harness?.takeIf { it.isNotEmpty() }, routing?.summary?.takeIf { it != routing.badgeText } ?: if (routing == null) dev else null).joinToString(" · ") }; if (routing != null || subtitle.isNotEmpty()) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { if (routing != null) { CompactRoutingBadge(routing) }; if (subtitle.isNotEmpty()) { Text(text = subtitle, color = if (liveTool.isNotEmpty()) p.busyInk else p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) } } } }
             }
             if (task != null) {
@@ -911,8 +912,34 @@ private fun buildSubBotStream(store: PebbleStore, task: BotTask?, events: List<B
     for (ev in events) {
         if (ev.eventType == "chunk" || ev.eventType == "placement") continue
         if (ev.eventType == "message") { flushSteps(); val role = eventField(ev.payload, "role") ?: "assistant"; val txt = eventField(ev.payload, "text")?.trim().orEmpty(); val media = parseEventMedia(ev.payload); val cid = eventField(ev.payload, "clientMsgId"); if (!cid.isNullOrBlank()) remoteClientIds.add(cid); if (txt.isEmpty() && media.isEmpty()) continue; if (role == "user") { val isSteered = eventField(ev.payload, "intent") == "steer"; val botReadAt = eventField(ev.payload, "botReadAt")?.trim().orEmpty(); items.add(SubBotStreamItem.UserMsg(id = "msg_${ev.seq}", text = txt, media = media, createdAt = ev.createdAt, delegated = false, steered = isSteered, botReadAt = botReadAt, clientMsgId = cid)) } else { hasAssistantMsg = true; items.add(SubBotStreamItem.AssistantMsg("msg_${ev.seq}", txt, media, ev.createdAt)) }; continue }
-        if (ev.eventType == "error") { flushSteps(); val errMsg = eventField(ev.payload, "error") ?: store.t("opFailed"); items.add(SubBotStreamItem.ErrorItem("err_${ev.seq}", errMsg, ev.createdAt)); continue }
-        val (text, toolName) = when (ev.eventType) { "status" -> { val st = eventField(ev.payload, "status").orEmpty(); "${store.t("taskEvent_status")}: ${taskStatusText(st, store)}" to null }; "tool_use" -> { val tool = eventField(ev.payload, "tool") ?: "tool"; "${store.t("taskEvent_tool_use")}: $tool" to tool }; "approval" -> { val tool = eventField(ev.payload, "toolName") ?: eventField(ev.payload, "title") ?: store.t("approvalTitle"); "${store.t("taskEvent_approval")}: $tool" to null }; "question" -> { val title = eventField(ev.payload, "title") ?: store.t("questionTitle"); "${store.t("taskEvent_question")}: $title" to null }; "takeover" -> { val target = eventField(ev.payload, "target") ?: "local"; "${store.t("taskEvent_takeover")}: $target" to null }; "permission_clamped" -> { val parsed = parsePermissionClampPayload(ev.payload); (if (parsed != null) formatPermissionClampBannerText(parsed, store::t) else ev.eventType) to null } else -> ev.eventType to null }
+        if (ev.eventType == "error") { flushSteps(); val tVars: (String, Map<String, Any>) -> String = { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }; val errCode = eventField(ev.payload, "code").orEmpty(); val rawErr = eventField(ev.payload, "error").orEmpty(); val errMsg = (if (errCode.isNotEmpty()) ai.pebble.android.data.formatTaskReasonCode(errCode, null, tVars) else null) ?: ai.pebble.android.data.localizeTaskReasonText(rawErr, tVars).ifEmpty { store.t("opFailed") }; items.add(SubBotStreamItem.ErrorItem("err_${ev.seq}", errMsg, ev.createdAt)); continue }
+        val tVarsStep: (String, Map<String, Any>) -> String = { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }
+        val (text, toolName) = when (ev.eventType) {
+            "status" -> {
+                val st = eventField(ev.payload, "status").orEmpty()
+                val curAction = eventField(ev.payload, "currentAction").orEmpty()
+                val lbl = taskStatusText(st, store, waitingDeps = st == "queued" && curAction == "waiting_deps")
+                val base = "${store.t("taskEvent_status")}: $lbl"
+                val reasonCode = eventField(ev.payload, "reasonCode").orEmpty()
+                val reasonText = if (reasonCode.isNotEmpty()) ai.pebble.android.data.formatTaskReasonCode(reasonCode, ai.pebble.android.data.extractReasonParamsFromJson(ev.payload), tVarsStep) else eventField(ev.payload, "reason")?.let { ai.pebble.android.data.localizeTaskReasonText(it, tVarsStep) }
+                (if (!reasonText.isNullOrBlank()) "$base · $reasonText" else base) to null
+            }
+            "tool_use" -> { val tool = eventField(ev.payload, "tool") ?: "tool"; "${store.t("taskEvent_tool_use")}: $tool" to tool }
+            "approval" -> {
+                val tool = eventField(ev.payload, "toolName") ?: eventField(ev.payload, "tool") ?: eventField(ev.payload, "title") ?: store.t("approvalTitle")
+                val decision = ai.pebble.android.data.localizeTaskApprovalDecision(eventField(ev.payload, "decision"), tVarsStep)
+                (if (decision.isNotEmpty()) "${store.t("taskEvent_approval")} ($decision): $tool" else "${store.t("taskEvent_approval")}: $tool") to null
+            }
+            "question" -> { val title = eventField(ev.payload, "title") ?: store.t("questionTitle"); "${store.t("taskEvent_question")}: $title" to null }
+            "takeover" -> {
+                val stVal = eventField(ev.payload, "state")
+                val detail = if (!stVal.isNullOrEmpty()) ai.pebble.android.data.localizeTaskTakeoverState(stVal, tVarsStep) else (eventField(ev.payload, "target") ?: "local")
+                "${store.t("taskEvent_takeover")}: $detail" to null
+            }
+            "notice" -> ai.pebble.android.data.formatTaskEventNoticePayload(ev.payload, tVarsStep) to null
+            "permission_clamped" -> { val parsed = parsePermissionClampPayload(ev.payload); (if (parsed != null) formatPermissionClampBannerText(parsed, store::t) else ev.eventType) to null }
+            else -> ev.eventType to null
+        }
         pending.add(SubBotStepEntry(ev.seq, toolName, text, ev.createdAt))
     }
     if (!omitTrailingSteps) { flushSteps() }

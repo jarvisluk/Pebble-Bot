@@ -205,7 +205,7 @@ struct StageNewTabView: View {
                                         if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1) }
                                     }
                                     Spacer(minLength: 8)
-                                    Tag(text: taskStatusText(task.status, stalled: task.isStalled, pendingSummary: task.isPendingSummary, hub: hub), bg: vis.bg, fg: vis.fg)
+                                    Tag(text: taskStatusText(task.status, stalled: task.isStalled, pendingSummary: task.isPendingSummary, waitingDeps: task.isWaitingOnDeps, hub: hub), bg: vis.bg, fg: vis.fg)
                                 }.padding(.horizontal, 14).padding(.vertical, 12).background(inWideStage ? p.s1 : p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }.buttonStyle(PressStyle())
                         }

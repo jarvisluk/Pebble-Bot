@@ -145,6 +145,7 @@ CREATE TABLE IF NOT EXISTS messages (
   reply_to_json      TEXT NOT NULL DEFAULT '',
   forwarded_from_json TEXT NOT NULL DEFAULT '',
   model_fallback_json TEXT NOT NULL DEFAULT '',
+  notice_json        TEXT NOT NULL DEFAULT '',
   steered            INTEGER NOT NULL DEFAULT 0,
   bot_read_at        TEXT NOT NULL DEFAULT '',
   cold_reason        TEXT NOT NULL DEFAULT '',
@@ -169,6 +170,7 @@ CREATE TABLE IF NOT EXISTS routine_runs (
   harness       TEXT NOT NULL DEFAULT '',
   model         TEXT NOT NULL DEFAULT '',
   model_fallback_json TEXT NOT NULL DEFAULT '',
+  notice_json        TEXT NOT NULL DEFAULT '',
   output        TEXT NOT NULL DEFAULT '',
   error         TEXT NOT NULL DEFAULT '',
   duration_ms   INTEGER NOT NULL DEFAULT 0,
@@ -365,6 +367,7 @@ CREATE TABLE IF NOT EXISTS bot_tasks (
   recovery_state     TEXT NOT NULL DEFAULT '',
   recovery_summary   TEXT NOT NULL DEFAULT '',
   permission_clamp_json TEXT NOT NULL DEFAULT '',
+  status_reason_json TEXT NOT NULL DEFAULT '',
   timeout_sec        INTEGER NOT NULL DEFAULT 0,
   origin_host        TEXT NOT NULL DEFAULT '',
   updated_at         TEXT NOT NULL DEFAULT '',
@@ -1974,9 +1977,9 @@ var schemaMigrations = []struct {
 	cols    []schemaColSpec
 	indexes []string
 }{
-	{table: "messages", cols: []schemaColSpec{{"media_json", "TEXT NOT NULL DEFAULT '[]'"}, {"stage_json", "TEXT NOT NULL DEFAULT ''"}, {"card_json", "TEXT NOT NULL DEFAULT ''"}, {"next_steps_json", "TEXT NOT NULL DEFAULT ''"}, {"generation_duration_ms", "INTEGER NOT NULL DEFAULT 0"}, {"client_msg_id", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"steered", "INTEGER NOT NULL DEFAULT 0"}, {"bot_read_at", "TEXT NOT NULL DEFAULT ''"}, {"cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"first_step_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_hit_rate", "REAL NOT NULL DEFAULT -1"}, {"rotation_json", "TEXT NOT NULL DEFAULT ''"}, {"reply_to_json", "TEXT NOT NULL DEFAULT ''"}, {"forwarded_from_json", "TEXT NOT NULL DEFAULT ''"}, {"model_fallback_json", "TEXT NOT NULL DEFAULT ''"}, {"task_id", "TEXT NOT NULL DEFAULT ''"}, {"interrupted_reason", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "messages", cols: []schemaColSpec{{"media_json", "TEXT NOT NULL DEFAULT '[]'"}, {"stage_json", "TEXT NOT NULL DEFAULT ''"}, {"card_json", "TEXT NOT NULL DEFAULT ''"}, {"next_steps_json", "TEXT NOT NULL DEFAULT ''"}, {"generation_duration_ms", "INTEGER NOT NULL DEFAULT 0"}, {"client_msg_id", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"steered", "INTEGER NOT NULL DEFAULT 0"}, {"bot_read_at", "TEXT NOT NULL DEFAULT ''"}, {"cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"first_step_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_hit_rate", "REAL NOT NULL DEFAULT -1"}, {"rotation_json", "TEXT NOT NULL DEFAULT ''"}, {"reply_to_json", "TEXT NOT NULL DEFAULT ''"}, {"forwarded_from_json", "TEXT NOT NULL DEFAULT ''"}, {"model_fallback_json", "TEXT NOT NULL DEFAULT ''"}, {"notice_json", "TEXT NOT NULL DEFAULT ''"}, {"task_id", "TEXT NOT NULL DEFAULT ''"}, {"interrupted_reason", "TEXT NOT NULL DEFAULT ''"}}},
 	{table: "routine_runs", cols: []schemaColSpec{{"slot_key", "TEXT NOT NULL DEFAULT ''"}, {"harness", "TEXT NOT NULL DEFAULT ''"}, {"model_fallback_json", "TEXT NOT NULL DEFAULT ''"}}},
-	{table: "bot_tasks", cols: []schemaColSpec{{"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"isolation", "TEXT NOT NULL DEFAULT ''"}, {"worktree_branch", "TEXT NOT NULL DEFAULT ''"}, {"worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"checkpoint_ref", "TEXT NOT NULL DEFAULT ''"}, {"base_ref", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"land_to_main", "INTEGER NOT NULL DEFAULT 0"}, {"ripple_id", "TEXT NOT NULL DEFAULT ''"}, {"alias", "TEXT NOT NULL DEFAULT ''"}, {"role", "TEXT NOT NULL DEFAULT ''"}, {"group_name", "TEXT NOT NULL DEFAULT ''"}, {"last_read_seq", "INTEGER NOT NULL DEFAULT 0"}, {"forked_from", "TEXT NOT NULL DEFAULT ''"}, {"dispatch_seq", "INTEGER NOT NULL DEFAULT 0"}, {"reply_to_bot_id", "TEXT NOT NULL DEFAULT ''"}, {"reply_delivery", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_progress_at", "TEXT NOT NULL DEFAULT ''"}, {"current_action", "TEXT NOT NULL DEFAULT ''"}, {"stalled_at", "TEXT NOT NULL DEFAULT ''"}, {"stall_alert_card_id", "TEXT NOT NULL DEFAULT ''"}, {"recovery_state", "TEXT NOT NULL DEFAULT ''"}, {"recovery_summary", "TEXT NOT NULL DEFAULT ''"}, {"permission_clamp_json", "TEXT NOT NULL DEFAULT ''"}, {"timeout_sec", "INTEGER NOT NULL DEFAULT 0"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"updated_at", "TEXT NOT NULL DEFAULT ''"}, {"stall_meta_json", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "bot_tasks", cols: []schemaColSpec{{"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"isolation", "TEXT NOT NULL DEFAULT ''"}, {"worktree_branch", "TEXT NOT NULL DEFAULT ''"}, {"worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"checkpoint_ref", "TEXT NOT NULL DEFAULT ''"}, {"base_ref", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"land_to_main", "INTEGER NOT NULL DEFAULT 0"}, {"ripple_id", "TEXT NOT NULL DEFAULT ''"}, {"alias", "TEXT NOT NULL DEFAULT ''"}, {"role", "TEXT NOT NULL DEFAULT ''"}, {"group_name", "TEXT NOT NULL DEFAULT ''"}, {"last_read_seq", "INTEGER NOT NULL DEFAULT 0"}, {"forked_from", "TEXT NOT NULL DEFAULT ''"}, {"dispatch_seq", "INTEGER NOT NULL DEFAULT 0"}, {"reply_to_bot_id", "TEXT NOT NULL DEFAULT ''"}, {"reply_delivery", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_progress_at", "TEXT NOT NULL DEFAULT ''"}, {"current_action", "TEXT NOT NULL DEFAULT ''"}, {"stalled_at", "TEXT NOT NULL DEFAULT ''"}, {"stall_alert_card_id", "TEXT NOT NULL DEFAULT ''"}, {"recovery_state", "TEXT NOT NULL DEFAULT ''"}, {"recovery_summary", "TEXT NOT NULL DEFAULT ''"}, {"permission_clamp_json", "TEXT NOT NULL DEFAULT ''"}, {"status_reason_json", "TEXT NOT NULL DEFAULT ''"}, {"timeout_sec", "INTEGER NOT NULL DEFAULT 0"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"updated_at", "TEXT NOT NULL DEFAULT ''"}, {"stall_meta_json", "TEXT NOT NULL DEFAULT ''"}}},
 	{table: "ripples", cols: []schemaColSpec{{"workdir", "TEXT NOT NULL DEFAULT ''"}, {"device_id", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"repo_root", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"target_worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"land_to_main", "INTEGER NOT NULL DEFAULT 0"}, {"setup_cmd", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}}},
 	{table: "ripple_posts", cols: []schemaColSpec{{"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"post_uid", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE UNIQUE INDEX IF NOT EXISTS idx_ripple_posts_uid ON ripple_posts(post_uid) WHERE post_uid != ''`}},
 	{table: "sessions", cols: []schemaColSpec{{"last_cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_touch_at", "TEXT NOT NULL DEFAULT ''"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"provider", "TEXT NOT NULL DEFAULT ''"}, {"owner_host", "TEXT NOT NULL DEFAULT ''"}, {"parent_session_id", "TEXT NOT NULL DEFAULT ''"}, {"branch_from_msg_uid", "TEXT NOT NULL DEFAULT ''"}}},
@@ -2399,10 +2402,10 @@ func scanMessageRow(scanner rowScanner) (ChatMessage, error) {
 	var m ChatMessage
 	var mediaJSON, stageJSON, cardJSON, nextStepsJSON, toolsJSON string
 	var cacheHitRate float64
-	var rotationJSON, replyToJSON, forwardedFromJSON, modelFallbackJSON string
+	var rotationJSON, replyToJSON, forwardedFromJSON, modelFallbackJSON, noticeJSON string
 	var steeredInt int
 	var coldReason string
-	if err := scanner.Scan(&m.ID, &m.SessionID, &m.BotID, &m.Turn, &m.Role, &m.From, &m.To, &m.Text, &mediaJSON, &stageJSON, &cardJSON, &nextStepsJSON, &toolsJSON, &m.DurationMs, &m.GenerationDurationMs, &m.CostUSD, &m.InputTokens, &m.OutputTokens, &m.CacheReadTokens, &m.CacheWriteTokens, &m.ContextTokens, &m.FirstStepContextTokens, &cacheHitRate, &rotationJSON, &replyToJSON, &forwardedFromJSON, &modelFallbackJSON, &m.ClientMsgID, &m.OriginHost, &steeredInt, &m.BotReadAt, &coldReason, &m.TaskID, &m.InterruptedReason, &m.CreatedAt); err != nil {
+	if err := scanner.Scan(&m.ID, &m.SessionID, &m.BotID, &m.Turn, &m.Role, &m.From, &m.To, &m.Text, &mediaJSON, &stageJSON, &cardJSON, &nextStepsJSON, &toolsJSON, &m.DurationMs, &m.GenerationDurationMs, &m.CostUSD, &m.InputTokens, &m.OutputTokens, &m.CacheReadTokens, &m.CacheWriteTokens, &m.ContextTokens, &m.FirstStepContextTokens, &cacheHitRate, &rotationJSON, &replyToJSON, &forwardedFromJSON, &modelFallbackJSON, &noticeJSON, &m.ClientMsgID, &m.OriginHost, &steeredInt, &m.BotReadAt, &coldReason, &m.TaskID, &m.InterruptedReason, &m.CreatedAt); err != nil {
 		return ChatMessage{}, err
 	}
 	m.Steered = steeredInt != 0
@@ -2421,7 +2424,23 @@ func scanMessageRow(scanner rowScanner) (ChatMessage, error) {
 	m.ReplyTo = decodeReplyToJSON(replyToJSON)
 	m.ForwardedFrom = decodeForwardedFromJSON(forwardedFromJSON)
 	m.ModelFallback = decodeModelFallbackJSON(modelFallbackJSON)
+	m.Notice = decodeLocalizedNoticeJSON(noticeJSON)
 	return m, nil
+}
+func encodeLocalizedNoticeJSON(n *LocalizedNotice) string {
+	if n == nil || !n.HasContent() {
+		return ""
+	}
+	b, err := json.Marshal(n)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+func decodeLocalizedNoticeJSON(raw string) *LocalizedNotice {
+	return decodeJSONPtr(raw, func(n *LocalizedNotice) bool {
+		return n.HasContent()
+	})
 }
 func encodeModelFallbackJSON(f *ModelFallbackInfo) string {
 	if f == nil || !f.HasContent() {

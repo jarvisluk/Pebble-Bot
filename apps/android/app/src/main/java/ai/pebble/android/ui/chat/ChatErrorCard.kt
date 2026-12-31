@@ -5,7 +5,7 @@ import androidx.compose.foundation.background; import androidx.compose.foundatio
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.AlertDialog; import androidx.compose.material3.Icon; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.ui.desktop.PebbleMotion; import ai.pebble.android.ui.desktop.rememberPebbleReducedMotion; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.copyToClipboard; import kotlinx.coroutines.delay; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.contentOrNull
-@Immutable data class ParsedChatError(val source: String?, val code: String?, val summary: String, val raw: String, val hasDetails: Boolean, val routineName: String? = null, val routineKind: String? = null)
+@Immutable data class ParsedChatError(val source: String?, val code: String?, val summary: String, val raw: String, val hasDetails: Boolean, val routineName: String? = null, val routineKind: String? = null, val taskKind: String? = null, val interruptedShutdown: Boolean = false)
 private const val SUMMARY_MAX = 180
 private const val CHAT_ERROR_CACHE_MAX = 128
 private val chatErrorCache = object : LinkedHashMap<String, ParsedChatError>(CHAT_ERROR_CACHE_MAX, 0.75f, true) {
@@ -496,11 +496,18 @@ internal fun parseChatErrorUncached(input: String): ParsedChatError {
     var strippedContext = false
     var routineName: String? = null
     var routineKind: String? = null
+    var taskKind: String? = null
     val rtMatch = matchRoutinePrefix(rest)
     if (rtMatch != null) {
         routineKind = rtMatch.first
         routineName = rtMatch.second
         rest = rest.substring(rtMatch.third).trim()
+    } else if (rest.startsWith("task failed:", ignoreCase = true)) {
+        taskKind = "failed"
+        rest = rest.substring("task failed:".length).trim()
+    } else if (rest.startsWith("task cancelled:", ignoreCase = true)) {
+        taskKind = "cancelled"
+        rest = rest.substring("task cancelled:".length).trim()
     }
     val enExec = matchEnExecPrefix(rest)
     if (enExec != null) {
@@ -589,10 +596,17 @@ internal fun parseChatErrorUncached(input: String): ParsedChatError {
     val (shortened, truncated) = shortenSingleLine(candidate)
     if (truncated) { transformed = true }
     val summary = shortened.ifEmpty { raw }
+    val interruptedShutdown = summary.equals("interrupted by hub shutdown", ignoreCase = true)
     val hasDetails = transformed || raw.indexOf('\n') >= 0 || strippedContext || hadTrailingSubcode
-    return ParsedChatError(source = source, code = code, summary = summary, raw = raw, hasDetails = hasDetails, routineName = routineName, routineKind = routineKind)
+    return ParsedChatError(source = source, code = code, summary = summary, raw = raw, hasDetails = hasDetails, routineName = routineName, routineKind = routineKind, taskKind = taskKind, interruptedShutdown = interruptedShutdown)
 }
-internal fun formatChatErrorTitle(parsed: ParsedChatError, t: (String, Map<String, Any>) -> String): String {
+internal fun formatChatErrorTitle(parsed: ParsedChatError, t: (String, Map<String, Any>) -> String, notice: ai.pebble.android.data.LocalizedNotice? = null): String {
+    if (notice?.code == "routine_failed") {
+        val name = notice.params?.get("name").orEmpty()
+        if (name.isNotEmpty()) return t("chatErrorRoutineFailedTitle", mapOf("name" to name))
+    }
+    if (notice?.code == "task_failed" || parsed.taskKind == "failed") return t("chatErrorTaskFailedTitle", emptyMap())
+    if (notice?.code == "task_cancelled" || parsed.taskKind == "cancelled") return t("chatErrorTaskCancelledTitle", emptyMap())
     val name = parsed.routineName
     if (!name.isNullOrEmpty()) {
         if (parsed.routineKind == "failed") return t("chatErrorRoutineFailedTitle", mapOf("name" to name))
@@ -600,7 +614,27 @@ internal fun formatChatErrorTitle(parsed: ParsedChatError, t: (String, Map<Strin
     }
     return t("chatErrorTitle", emptyMap())
 }
-internal fun formatChatErrorPill(parsed: ParsedChatError, t: (String, Map<String, Any>) -> String): String {
+internal fun formatChatErrorPill(parsed: ParsedChatError, t: (String, Map<String, Any>) -> String, notice: ai.pebble.android.data.LocalizedNotice? = null): String {
+    if (notice?.code == "execution_interrupted_shutdown" || parsed.interruptedShutdown) {
+        return t("chatErrorInterruptedShutdown", emptyMap())
+    }
+    if (notice?.code == "routine_failed") {
+        val name = notice.params?.get("name").orEmpty()
+        if (name.isNotEmpty()) {
+            val sum = parsed.summary.ifEmpty { notice.params?.get("detail").orEmpty() }
+            return if (sum.isEmpty()) t("chatErrorRoutineFailedTitle", mapOf("name" to name)) else t("chatErrorRoutineFailed", mapOf("name" to name, "summary" to sum))
+        }
+    }
+    if (notice?.code == "task_failed" || parsed.taskKind == "failed") {
+        val reason = ai.pebble.android.data.formatTaskReasonCode(notice?.params?.get("reasonCode"), notice?.params, t)
+            ?: ai.pebble.android.data.localizeTaskReasonText(parsed.summary, t)
+        return if (reason.isEmpty()) t("chatErrorTaskFailedTitle", emptyMap()) else t("chatErrorTaskFailed", mapOf("summary" to reason))
+    }
+    if (notice?.code == "task_cancelled" || parsed.taskKind == "cancelled") {
+        val reason = ai.pebble.android.data.formatTaskReasonCode(notice?.params?.get("reasonCode"), notice?.params, t)
+            ?: ai.pebble.android.data.localizeTaskReasonText(parsed.summary, t)
+        return if (reason.isEmpty()) t("chatErrorTaskCancelledTitle", emptyMap()) else t("chatErrorTaskCancelled", mapOf("summary" to reason))
+    }
     val name = parsed.routineName
     if (!name.isNullOrEmpty()) {
         if (parsed.routineKind == "failed") {
@@ -610,7 +644,7 @@ internal fun formatChatErrorPill(parsed: ParsedChatError, t: (String, Map<String
             return if (parsed.summary.isEmpty()) t("chatErrorRoutineAutoHealedTitle", mapOf("name" to name)) else t("chatErrorRoutineAutoHealed", mapOf("name" to name, "summary" to parsed.summary))
         }
     }
-    return parsed.summary.ifEmpty { t("chatErrorTitle", emptyMap()) }
+    return ai.pebble.android.data.localizeTaskReasonText(parsed.summary, t).ifEmpty { t("chatErrorTitle", emptyMap()) }
 }
 internal fun localizeRoutineReceiptText(text: String, t: (String, Map<String, Any>) -> String): String {
     val trimmed = text.trim()
@@ -621,9 +655,9 @@ internal fun localizeRoutineReceiptText(text: String, t: (String, Map<String, An
     }
     return text
 }
-@Composable fun ChatErrorCard(store: PebbleStore, text: String, modifier: Modifier = Modifier, inSidebar: Boolean = false, taskId: String? = null, onOpenTask: (() -> Unit)? = null) { val p = LocalPalette.current; val context = LocalContext.current; val parsed = remember(text) { parseChatError(text) }; var showDetail by remember(text) { mutableStateOf(false) }; var copied by remember(text) { mutableStateOf(false) }
+@Composable fun ChatErrorCard(store: PebbleStore, text: String, modifier: Modifier = Modifier, notice: ai.pebble.android.data.LocalizedNotice? = null, inSidebar: Boolean = false, taskId: String? = null, onOpenTask: (() -> Unit)? = null) { val p = LocalPalette.current; val context = LocalContext.current; val parsed = remember(text) { parseChatError(text) }; var showDetail by remember(text) { mutableStateOf(false) }; var copied by remember(text) { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
-    LaunchedEffect(showDetail) { if (!showDetail) copied = false }; val meta = remember(parsed.source, parsed.code) { listOfNotNull(parsed.source, parsed.code).joinToString(" · ") }; val translate: (String, Map<String, Any>) -> String = { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }; val titleText = formatChatErrorTitle(parsed, translate); val pillText = formatChatErrorPill(parsed, translate)
+    LaunchedEffect(showDetail) { if (!showDetail) copied = false }; val meta = remember(parsed.source, parsed.code) { listOfNotNull(parsed.source, parsed.code).joinToString(" · ") }; val translate: (String, Map<String, Any>) -> String = { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }; val titleText = formatChatErrorTitle(parsed, translate, notice); val pillText = formatChatErrorPill(parsed, translate, notice)
     L1LightRow(
         onClick = { showDetail = true },
         onClickLabel = store.t("chatErrorShowDetails"),

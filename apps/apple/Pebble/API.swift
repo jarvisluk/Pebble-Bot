@@ -234,6 +234,10 @@ func errText(_ error: Error, _ fallback: String) -> String {
             return L.t("deskControlHeld")
         }
         if e.code == "message_too_large" { return L.t("messageTooLarge") }
+        if !e.code.isEmpty, let apiKey = apiErrorCodeToI18nKey(e.code) {
+            let localized = L.t(apiKey)
+            if localized != apiKey { return localized }
+        }
         if e.isWorkspaceBoundToProject { return L.t("peerAuthorizedFolderBoundHint") }
         if e.code == "upload_timeout" || e.code == HubError.codeTunnelTimeout { return L.t("netTimeout") }
         if e.code == HubError.codeTunnelRelayFailed { return localizedNetErr("netRelayFailed") }
