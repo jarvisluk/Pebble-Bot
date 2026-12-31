@@ -332,8 +332,21 @@ const SPECS: Record<string, LangSpec> = {
   },
 };
 
+let lastHighlightHasMultilineSpan = false;
+
 function wrap(kind: HighlightTokenKind, text: string): string {
+  if (!lastHighlightHasMultilineSpan && text.indexOf('\n') !== -1) {
+    lastHighlightHasMultilineSpan = true;
+  }
   return `<span class="tok-${kind}">${escapeHtml(text)}</span>`;
+}
+
+/**
+ * Fast path for tokens whose lexer guarantees single-line ASCII characters
+ * with no HTML-special chars (`&`, `<`, `>`, `"`, `'`, `\n`).
+ */
+function wrapRaw(kind: HighlightTokenKind, text: string): string {
+  return `<span class="tok-${kind}">${text}</span>`;
 }
 
 function isIdentStart(c: number): boolean {
@@ -455,7 +468,7 @@ function highlightJson(code: string): string {
       flushPlain(i);
       let j = i + 1;
       while (j < n && isJsonNumChar(code.charCodeAt(j))) j += 1;
-      out += wrap('num', code.slice(i, j));
+      out += wrapRaw('num', code.slice(i, j));
       i = j;
       continue;
     }
@@ -465,7 +478,7 @@ function highlightJson(code: string): string {
       const word = code.slice(i, j);
       if (word === 'true' || word === 'false' || word === 'null') {
         flushPlain(i);
-        out += wrap('kw', word);
+        out += wrapRaw('kw', word);
       } else if (plainStart === -1) {
         plainStart = i;
       }
@@ -604,7 +617,7 @@ function highlightMarkup(code: string): string {
         }
         const nameStart = j;
         while (j < n && isMarkupNameChar(code.charCodeAt(j))) j += 1;
-        if (j > nameStart) out += wrap('tag', code.slice(nameStart, j));
+        if (j > nameStart) out += wrapRaw('tag', code.slice(nameStart, j));
         let attrPlainStart = -1;
         const flushAttrPlain = (end: number) => {
           if (attrPlainStart !== -1) {
@@ -645,7 +658,7 @@ function highlightMarkup(code: string): string {
             flushAttrPlain(j);
             let k = j + 1;
             while (k < n && isMarkupNameChar(code.charCodeAt(k))) k += 1;
-            out += wrap('attr', code.slice(j, k));
+            out += wrapRaw('attr', code.slice(j, k));
             j = k;
             continue;
           }
@@ -811,7 +824,7 @@ function highlightWithSpec(code: string, spec: LangSpec, lang: string): string {
       flushPlain(i);
       let j = i + 1;
       while (j < n && isWordChar(code.charCodeAt(j))) j += 1;
-      out += wrap('kw', code.slice(i, j));
+      out += wrapRaw('kw', code.slice(i, j));
       i = j;
       continue;
     }
@@ -825,10 +838,10 @@ function highlightWithSpec(code: string, spec: LangSpec, lang: string): string {
       const word = code.slice(i, j);
       if (k < n && code.charCodeAt(k) === 58 && word.charCodeAt(0) !== 58) {
         flushPlain(i);
-        out += wrap('attr', word);
+        out += wrapRaw('attr', word);
       } else if (spec.keywords.has(word)) {
         flushPlain(i);
-        out += wrap('kw', word);
+        out += wrapRaw('kw', word);
       } else if (plainStart === -1) {
         plainStart = i;
       }
@@ -872,7 +885,7 @@ function highlightWithSpec(code: string, spec: LangSpec, lang: string): string {
       if (isCss) {
         while (j < n && isCssUnitChar(code.charCodeAt(j))) j += 1;
       }
-      out += wrap('num', code.slice(i, j));
+      out += wrapRaw('num', code.slice(i, j));
       i = j;
       continue;
     }
@@ -884,7 +897,7 @@ function highlightWithSpec(code: string, spec: LangSpec, lang: string): string {
       const word = code.slice(i, j);
       if (spec.keywords.has(word.slice(1).toLowerCase())) {
         flushPlain(i);
-        out += wrap('kw', word);
+        out += wrapRaw('kw', word);
       } else if (plainStart === -1) {
         plainStart = i;
       }
@@ -900,19 +913,19 @@ function highlightWithSpec(code: string, spec: LangSpec, lang: string): string {
       const cmp = isCaseInsensitiveKw ? word.toLowerCase() : word;
       if (isCaseInsensitiveKw ? spec.keywords.has(cmp) : spec.keywords.has(word)) {
         flushPlain(i);
-        out += wrap('kw', word);
+        out += wrapRaw('kw', word);
       } else if (spec.types.has(cmp) || (isCaseInsensitiveKw && spec.types.has(word))) {
         flushPlain(i);
-        out += wrap('type', word);
+        out += wrapRaw('type', word);
       } else {
         let k = j;
         while (k < n && (code.charCodeAt(k) === 32 || code.charCodeAt(k) === 9)) k += 1;
         if (k < n && code.charCodeAt(k) === 40 && !isShell) {
           flushPlain(i);
-          out += wrap('fn', word);
+          out += wrapRaw('fn', word);
         } else if (checkUpperType && word.length > 1 && isUpper(c) && hasLowerAscii(word)) {
           flushPlain(i);
-          out += wrap('type', word);
+          out += wrapRaw('type', word);
         } else if (plainStart === -1) {
           plainStart = i;
         }
@@ -929,6 +942,7 @@ function highlightWithSpec(code: string, spec: LangSpec, lang: string): string {
 }
 
 export function highlightCodeHtml(code: string, lang?: string): string {
+  lastHighlightHasMultilineSpan = false;
   const src = String(code ?? '');
   if (!src) return '';
   const norm = normalizeHighlightLang(lang);
@@ -955,15 +969,15 @@ export function highlightCodeHtml(code: string, lang?: string): string {
 export function highlightLinesHtml(code: string, lang?: string): string[] {
   const highlighted = highlightCodeHtml(code, lang);
   if (!highlighted) return [''];
-  if (highlighted.indexOf('<span') === -1) return highlighted.split('\n');
+  if (!lastHighlightHasMultilineSpan || highlighted.indexOf('<span') === -1) {
+    return highlighted.split('\n');
+  }
   const rawLines = highlighted.split('\n');
   const openStack: string[] = [];
-  const out = new Array<string>(rawLines.length);
   const closeTag = '</span>';
   for (let i = 0; i < rawLines.length; i += 1) {
     const line = rawLines[i];
     if (openStack.length === 0 && line.indexOf('<') === -1) {
-      out[i] = line;
       continue;
     }
     const prefix =
@@ -987,15 +1001,17 @@ export function highlightLinesHtml(code: string, lang?: string): string[] {
         pos = line.indexOf('<', pos + 1);
       }
     }
-    const suffix =
-      openStack.length === 0
-        ? ''
-        : openStack.length === 1
-          ? closeTag
-          : closeTag.repeat(openStack.length);
-    out[i] = prefix || suffix ? prefix + line + suffix : line;
+    if (prefix || openStack.length > 0) {
+      const suffix =
+        openStack.length === 0
+          ? ''
+          : openStack.length === 1
+            ? closeTag
+            : closeTag.repeat(openStack.length);
+      rawLines[i] = prefix + line + suffix;
+    }
   }
-  return out;
+  return rawLines;
 }
 
 /**
