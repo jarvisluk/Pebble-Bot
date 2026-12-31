@@ -101,6 +101,39 @@ enum RoutineContractTests {
             expectEqual(tzSettings.routineTimezones?.inheritCount, 1, "SettingsData.routineTimezones.inheritCount")
             expectEqual(tzSettings.routineTimezones?.pinned?.count, 3, "SettingsData.routineTimezones.pinned.count")
         }
+        do {
+            let builtIn = RoutineTemplate.builtIn
+            expectEqual(builtIn.map(\.id), ["daily_branch_cleanup", "cross_bot_reconcile", "fleet_health_sentinel", "morning_briefing"], "builtIn routine template IDs match cross-platform contract")
+            expectEqual(builtIn.map(\.cron), ["0 21 * * *", "30 12,20 * * *", "0 */2 * * *", "30 8 * * 1-5"], "builtIn routine template cron schedules match contract")
+            expectEqual(Set(builtIn.map(\.nameKey)).count, builtIn.count, "template nameKeys unique")
+            expectEqual(Set(builtIn.map(\.descKey)).count, builtIn.count, "template descKeys unique")
+            expectEqual(Set(builtIn.map(\.promptKey)).count, builtIn.count, "template promptKeys unique")
+            for tpl in builtIn {
+                var draft = RoutineFormDraft.from(nil)
+                draft.targetDevice = "predator-a0c1"
+                let sampleName = "Template \(tpl.id)"
+                let samplePrompt = "Run \(tpl.id) check"
+                draft.applyTemplate(tpl, name: sampleName, prompt: samplePrompt)
+                expectEqual(draft.mode, .cron, "applyTemplate(\(tpl.id)) sets .cron mode")
+                expectEqual(draft.cron, tpl.cron, "applyTemplate(\(tpl.id)) sets cron")
+                expectEqual(draft.name, sampleName, "applyTemplate(\(tpl.id)) sets name")
+                expectEqual(draft.prompt, samplePrompt, "applyTemplate(\(tpl.id)) sets prompt")
+                expectEqual(draft.matchesTemplate(tpl, name: sampleName, prompt: samplePrompt), true, "matchesTemplate true right after apply")
+                let payload = draft.buildPayload()
+                expectNil(payload.errorKey, "applyTemplate(\(tpl.id)) produces valid payload")
+                expectEqual(payload.body?["cron"] as? String, tpl.cron, "payload carries template cron")
+                expectEqual(payload.body?["everyMinutes"] as? Int, 0, "payload clears everyMinutes for cron template")
+                expectEqual(payload.body?["dailyAt"] as? String, "", "payload clears dailyAt for cron template")
+                expectEqual(payload.body?["runAt"] as? String, "", "payload clears runAt for cron template")
+                draft.prompt += " (customized)"
+                expectEqual(draft.matchesTemplate(tpl, name: sampleName, prompt: samplePrompt), false, "matchesTemplate false after user edits prompt")
+                draft.resetTemplateFields()
+                expectEqual(draft.name, "", "resetTemplateFields clears name")
+                expectEqual(draft.prompt, "", "resetTemplateFields clears prompt")
+                expectEqual(draft.mode, .interval, "resetTemplateFields restores default interval mode")
+                expectEqual(draft.targetDevice, "predator-a0c1", "resetTemplateFields preserves unrelated settings")
+            }
+        }
         if failed > 0 { fputs("RoutineContractTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }; print("RoutineContractTests: \(passed) passed, 0 failed")
     }
 }
