@@ -1,6 +1,9 @@
 package hub
 
 import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/push"
 	"bot-hub/internal/state"
 	"testing"
 	"time"
@@ -156,4 +159,203 @@ func TestEvaluateQuotaBucketAlert_Table(t *testing.T) {
 			t.Fatalf("expected quota_reset_soon when low, got %+v", evs)
 		}
 	})
+}
+
+func TestEvaluateClusterQuotasForAlerts_DeduplicatesAndPrefersFreshNonSynthetic(t *testing.T) {
+	t.Parallel()
+	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "leader-1", Name: "Leader"}
+	})
+	h.push = push.NewManager(h.Config(), h.Store())
+
+	cfg := state.DefaultQuotaAlertsConfig()
+	cfg.Enabled = true
+	cfg.WarnPercent = 20
+	cfg.CriticalPercent = 5
+	cfg.AccountAliases = map[string]string{
+		"mbp-1:claude":    "Team Claude",
+		"mac-mini:claude": "team claude",
+	}
+
+	now := time.Date(2026, 12, 31, 14, 0, 0, 0, time.UTC)
+	resetAt := "2026-12-31T18:00:00Z"
+	f := func(v float64) *float64 { return &v }
+
+	quotas := []harness.HarnessQuota{
+		// Same codex email on two hosts: stale 60% vs fresh 14% -> merged alert state must reflect 14% (warn).
+		{
+			HarnessID: "codex",
+			Label:     "Codex",
+			Installed: true,
+			Status:    "ok",
+			Account:   "user@example.com",
+			PeerID:    "mbp-1",
+			FetchedAt: "2026-12-31T13:40:00Z",
+			Groups: []harness.QuotaGroup{{
+				ID:   "codex",
+				Name: "Codex",
+				Buckets: []harness.QuotaBucket{{
+					ID:               "codex-5h",
+					Label:            "5-Hour",
+					Window:           "5h",
+					RemainingPercent: f(60),
+					ResetAt:          resetAt,
+				}},
+			}},
+		},
+		{
+			HarnessID: "codex",
+			Label:     "Codex",
+			Installed: true,
+			Status:    "ok",
+			Account:   "USER@EXAMPLE.COM",
+			PeerID:    "mac-mini",
+			FetchedAt: "2026-12-31T13:58:00Z",
+			Groups: []harness.QuotaGroup{{
+				ID:   "codex",
+				Name: "Codex",
+				Buckets: []harness.QuotaBucket{{
+					ID:               "codex-5h",
+					Label:            "5-Hour",
+					Window:           "5h",
+					RemainingPercent: f(14),
+					ResetAt:          resetAt,
+				}},
+			}},
+		},
+		// Aliased claude on two hosts: newer syntheticReset=true (100%) must NOT beat real non-synthetic 16% (warn).
+		{
+			HarnessID: "claude",
+			Label:     "Claude",
+			Installed: true,
+			Status:    "ok",
+			PeerID:    "mbp-1",
+			FetchedAt: "2026-12-31T13:59:00Z",
+			Groups: []harness.QuotaGroup{{
+				ID:   "claude",
+				Name: "Claude",
+				Buckets: []harness.QuotaBucket{{
+					ID:               "five_hour",
+					Label:            "5-Hour",
+					Window:           "5h",
+					RemainingPercent: f(100),
+					SyntheticReset:   true,
+				}},
+			}},
+		},
+		{
+			HarnessID: "claude",
+			Label:     "Claude",
+			Installed: true,
+			Status:    "ok",
+			PeerID:    "mac-mini",
+			FetchedAt: "2026-12-31T13:55:00Z",
+			Groups: []harness.QuotaGroup{{
+				ID:   "claude",
+				Name: "Claude",
+				Buckets: []harness.QuotaBucket{{
+					ID:               "five_hour",
+					Label:            "5-Hour",
+					Window:           "5h",
+					RemainingPercent: f(16),
+					ResetAt:          resetAt,
+					SyntheticReset:   false,
+				}},
+			}},
+		},
+		// Unaliased claude on predator stays separate.
+		{
+			HarnessID: "claude",
+			Label:     "Claude",
+			Installed: true,
+			Status:    "ok",
+			PeerID:    "predator",
+			FetchedAt: "2026-12-31T13:57:00Z",
+			Groups: []harness.QuotaGroup{{
+				ID:   "claude",
+				Name: "Claude",
+				Buckets: []harness.QuotaBucket{{
+					ID:               "five_hour",
+					Label:            "5-Hour",
+					Window:           "5h",
+					RemainingPercent: f(88),
+					ResetAt:          resetAt,
+				}},
+			}},
+		},
+		// Credit-only grok with team:<id> and dsh must still be excluded from percentage alert state.
+		{
+			HarnessID: "grok",
+			Label:     "Grok",
+			Installed: true,
+			Status:    "ok",
+			Account:   "team:tm_1",
+			PeerID:    "mbp-1",
+			FetchedAt: "2026-12-31T13:58:00Z",
+			Groups: []harness.QuotaGroup{{
+				ID:   "grok",
+				Name: "Grok",
+				Buckets: []harness.QuotaBucket{{
+					ID:               "bal",
+					Label:            "Balance",
+					RemainingPercent: f(1),
+				}},
+			}},
+		},
+		{
+			HarnessID: "dsh",
+			Label:     "DeepSeek",
+			Installed: true,
+			Status:    "ok",
+			PeerID:    "mbp-1",
+			FetchedAt: "2026-12-31T13:58:00Z",
+			Groups: []harness.QuotaGroup{{
+				ID:   "dsh",
+				Name: "DeepSeek",
+				Buckets: []harness.QuotaBucket{{
+					ID:               "bal",
+					Label:            "Balance",
+					RemainingPercent: f(1),
+				}},
+			}},
+		},
+	}
+
+	h.evaluateClusterQuotasForAlerts(cfg, quotas, now)
+
+	codexKey, _ := harness.NormalizeAccountKey("codex", "mac-mini", "user@example.com", cfg.AccountAliases)
+	codexSt, err := h.Store().GetQuotaAlertState(codexKey, "codex-5h")
+	if err != nil || codexSt == nil {
+		t.Fatalf("expected persisted codex alert state, got st=%+v err=%v", codexSt, err)
+	}
+	if codexSt.LastLevel != quotaLevelWarn || codexSt.LastRemainingPct != 14 {
+		t.Fatalf("expected codex state level=warn rem=14, got %+v", codexSt)
+	}
+
+	claudeMergedKey, _ := harness.NormalizeAccountKey("claude", "mbp-1", "", cfg.AccountAliases)
+	claudeMergedSt, err := h.Store().GetQuotaAlertState(claudeMergedKey, "five_hour")
+	if err != nil || claudeMergedSt == nil {
+		t.Fatalf("expected persisted merged claude alert state, got st=%+v err=%v", claudeMergedSt, err)
+	}
+	if claudeMergedSt.LastLevel != quotaLevelWarn || claudeMergedSt.LastRemainingPct != 16 || claudeMergedSt.LastSyntheticReset {
+		t.Fatalf("expected merged claude state level=warn rem=16 synthetic=false, got %+v", claudeMergedSt)
+	}
+
+	claudeSepKey, _ := harness.NormalizeAccountKey("claude", "predator", "", cfg.AccountAliases)
+	claudeSepSt, err := h.Store().GetQuotaAlertState(claudeSepKey, "five_hour")
+	if err != nil || claudeSepSt == nil {
+		t.Fatalf("expected separate unaliased claude state for predator, got st=%+v err=%v", claudeSepSt, err)
+	}
+	if claudeSepSt.LastLevel != quotaLevelOK || claudeSepSt.LastRemainingPct != 88 {
+		t.Fatalf("expected predator claude state level=ok rem=88, got %+v", claudeSepSt)
+	}
+
+	grokKey, _ := harness.NormalizeAccountKey("grok", "mbp-1", "team:tm_1", cfg.AccountAliases)
+	if grokSt, err := h.Store().GetQuotaAlertState(grokKey, "bal"); err != nil || grokSt != nil {
+		t.Fatalf("expected grok excluded from alert state, got st=%+v err=%v", grokSt, err)
+	}
+	dshKey, _ := harness.NormalizeAccountKey("dsh", "mbp-1", "", cfg.AccountAliases)
+	if dshSt, err := h.Store().GetQuotaAlertState(dshKey, "bal"); err != nil || dshSt != nil {
+		t.Fatalf("expected dsh excluded from alert state, got st=%+v err=%v", dshSt, err)
+	}
 }

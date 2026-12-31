@@ -75,6 +75,50 @@ func TestNormalizeAccountKey(t *testing.T) {
 	if nk != "acct:codex:host:mbp-1" {
 		t.Fatalf("non-email account should fall back to host key, got %q", nk)
 	}
+
+	// Agy email dedup across hosts is distinct from codex with the same email.
+	agy1, agyLbl := NormalizeAccountKey("agy", "peer-a", "Dev@Example.COM", nil)
+	agy2, _ := NormalizeAccountKey("agy", "peer-b", "dev@example.com", nil)
+	cdx1, _ := NormalizeAccountKey("codex", "peer-a", "dev@example.com", nil)
+	if agy1 != agy2 || agy1 == cdx1 || agyLbl != "dev@example.com" {
+		t.Fatalf("unexpected agy/codex email keys: agy1=%q agy2=%q cdx1=%q lbl=%q", agy1, agy2, cdx1, agyLbl)
+	}
+
+	// Grok team:<id> deduplicates case-insensitively across peers.
+	gk1, gl1 := NormalizeAccountKey("grok", "peer-a", "  TEAM:Team_Alpha-1 ", nil)
+	gk2, gl2 := NormalizeAccountKey("grok", "peer-b", "team:team_alpha-1", nil)
+	if gk1 != gk2 {
+		t.Fatalf("expected identical grok team keys across peers: %q vs %q", gk1, gk2)
+	}
+	if !strings.HasPrefix(gk1, "acct:grok:id:") || gl1 != "team:team_alpha-1" || gl2 != "team:team_alpha-1" {
+		t.Fatalf("unexpected grok team key/labels: key=%q l1=%q l2=%q", gk1, gl1, gl2)
+	}
+	// Invalid grok team tags must not hash into :id:.
+	for _, bad := range []string{"team:", "team:   ", "team:has space", "not-a-team"} {
+		badKey, badLbl := NormalizeAccountKey("grok", "peer-a", bad, nil)
+		if badKey != "acct:grok:host:peer-a" || badLbl != "" {
+			t.Fatalf("invalid grok account %q should fall back to host key, got key=%q lbl=%q", bad, badKey, badLbl)
+		}
+	}
+
+	// No-email engines (claude, dsh): without aliases remain separated per host;
+	// with identical alias deduplicate cleanly (including host: prefix & case differences).
+	for _, hid := range []string{"claude", "dsh"} {
+		u1, ul1 := NormalizeAccountKey(hid, "peer-a", "", nil)
+		u2, ul2 := NormalizeAccountKey(hid, "peer-b", "", nil)
+		if u1 == u2 || u1 != "acct:"+hid+":host:peer-a" || u2 != "acct:"+hid+":host:peer-b" || ul1 != "" || ul2 != "" {
+			t.Fatalf("%s unaliased hosts must remain separate: (%q,%q) vs (%q,%q)", hid, u1, ul1, u2, ul2)
+		}
+		al := map[string]string{
+			"peer-a:" + hid: "Shared Team",
+			"PEER-B:" + hid: "shared team",
+		}
+		m1, ml1 := NormalizeAccountKey(hid, "host:peer-a", "", al)
+		m2, ml2 := NormalizeAccountKey(hid, "peer-b", "", al)
+		if m1 != m2 || !strings.HasPrefix(m1, "acct:"+hid+":alias:") || ml1 != "Shared Team" || ml2 != "shared team" {
+			t.Fatalf("%s aliased hosts must merge: (%q,%q) vs (%q,%q)", hid, m1, ml1, m2, ml2)
+		}
+	}
 }
 
 func TestQuotaCollapseID(t *testing.T) {
