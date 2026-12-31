@@ -183,6 +183,26 @@ func (e *remoteLiveBotEntry) clearInterimBuffer() {
 	e.interimBuf = e.interimBuf[:0]
 }
 
+func (e *remoteLiveBotEntry) currentTextUTF16Len() int {
+	if e.textDirty {
+		return utf16LenBytes(e.textBuf)
+	}
+	if e.state.LiveTurn == nil {
+		return 0
+	}
+	return utf16Len(e.state.LiveTurn.Text)
+}
+
+func (e *remoteLiveBotEntry) currentInterimUTF16Len() int {
+	if e.interimDirty {
+		return utf16LenBytes(e.interimBuf)
+	}
+	if e.state.LiveTurn == nil {
+		return 0
+	}
+	return utf16Len(e.state.LiveTurn.InterimText)
+}
+
 func (e *remoteLiveTaskEntry) appendLiveText(chunk string) {
 	if chunk == "" {
 		return
@@ -680,6 +700,78 @@ func (h *Hub) ClearRemoteLiveBot(botID string) {
 	h.remoteLiveMu.Unlock()
 }
 
+func remoteLiveMatchesSyncedAssistant(st RemoteBotLiveState, msg state.ChatMessage) bool {
+	if msg.Role != "assistant" {
+		return false
+	}
+	entryOrigin := strings.TrimSpace(st.OriginHost)
+	msgOrigin := strings.TrimSpace(msg.OriginHost)
+	if entryOrigin != "" && msgOrigin != "" && !strings.EqualFold(entryOrigin, msgOrigin) {
+		return false
+	}
+	if lt := st.LiveTurn; lt != nil {
+		if lt.SessionID != "" && msg.SessionID != "" && lt.SessionID != msg.SessionID {
+			return false
+		}
+		if lt.Turn > 0 && msg.Turn > 0 {
+			if msg.Turn < lt.Turn {
+				return false
+			}
+			if msg.Turn > lt.Turn {
+				return true
+			}
+		}
+		if lt.StartedAt > 0 && strings.TrimSpace(msg.CreatedAt) != "" {
+			if ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(msg.CreatedAt)); err == nil {
+				if ts.UnixMilli()+1000 < lt.StartedAt {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if !st.Busy || st.Compacting || st.Queued > 0 || st.QueueHeld {
+		return false
+	}
+	if st.Session != nil && st.Session.ID != "" && msg.SessionID != "" && st.Session.ID != msg.SessionID {
+		return false
+	}
+	return true
+}
+
+// ClearRemoteLiveBotForSyncedMessage clears a matching remoteLiveBots entry when
+// a cross-node synced terminal assistant message lands locally, and broadcasts an
+// updated idle bot_status immediately instead of waiting for the 15s live TTL.
+func (h *Hub) ClearRemoteLiveBotForSyncedMessage(msg state.ChatMessage) bool {
+	if h == nil || msg.Role != "assistant" {
+		return false
+	}
+	botID := strings.TrimSpace(msg.BotID)
+	if botID == "" || h.remoteLiveBotCount.Load() == 0 {
+		return false
+	}
+	cleared := false
+	h.remoteLiveMu.Lock()
+	if entry := h.remoteLiveBots[botID]; entry != nil && remoteLiveMatchesSyncedAssistant(entry.state, msg) {
+		if !entry.state.Compacting && entry.state.Queued == 0 && !entry.state.QueueHeld {
+			delete(h.remoteLiveBots, botID)
+			h.remoteLiveBotCount.Store(int32(len(h.remoteLiveBots)))
+		} else {
+			entry.state.LiveTurn = nil
+			entry.resetLiveTextBuffers()
+			entry.state.Busy = false
+		}
+		cleared = true
+	}
+	h.remoteLiveMu.Unlock()
+	if cleared && !h.isLocalBotActive(botID) {
+		if st, err := h.statusOne(botID); err == nil {
+			h.BroadcastLocalSSE("bot_status", botID, st)
+		}
+	}
+	return cleared
+}
+
 func (h *Hub) lookupRemoteBotLive(botID string) (RemoteBotLiveState, bool) {
 	if h == nil || botID == "" || h.remoteLiveBotCount.Load() == 0 {
 		return RemoteBotLiveState{}, false
@@ -815,6 +907,8 @@ func remoteLiveStatesEquivalent(a, b RemoteBotLiveState) bool {
 		la.InterimOrder != lb.InterimOrder ||
 		la.InterimKind != lb.InterimKind ||
 		la.InterimText != lb.InterimText ||
+		!intPtrEqual(la.TextOffset, lb.TextOffset) ||
+		!intPtrEqual(la.InterimOffset, lb.InterimOffset) ||
 		la.ContextTokens != lb.ContextTokens ||
 		la.ContextWindowTokens != lb.ContextWindowTokens ||
 		len(la.Text) != len(lb.Text) ||
@@ -1566,7 +1660,7 @@ func (h *Hub) applyRemoteTurnChunk(origin, botID string, rawPayload json.RawMess
 	now := h.now()
 	h.remoteLiveMu.Lock()
 	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
-	entry.state.LiveTurn.applyTurnChunkDeltaWithHooks(p, entry.appendLiveText, entry.appendInterimText, entry.clearInterimBuffer)
+	entry.state.LiveTurn.applyTurnChunkDeltaWithHooks(p, entry.appendLiveText, entry.appendInterimText, entry.clearInterimBuffer, entry.currentTextUTF16Len, entry.currentInterimUTF16Len)
 	h.remoteLiveMu.Unlock()
 
 	if newlyBusy {

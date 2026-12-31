@@ -1020,5 +1020,7 @@ func (s *HTTPServer) applyRemoteLiveMessage(origin string, rawPayload json.RawMe
 	if impRes.Affected > 0 {
 		s.hub.InvalidateBotStatusCache(msg.BotID)
 		s.broadcastSyncedMessages(impRes.Inserted, impRes.Updated, impRes.TouchedBots, impRes.Affected)
+	} else if msg.Role == "assistant" {
+		s.hub.ClearRemoteLiveBotForSyncedMessage(msg)
 	}
 }
