@@ -197,6 +197,17 @@ CREATE TABLE IF NOT EXISTS routine_error_acks (
   origin_host    TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (bot_id, routine_id)
 );
+CREATE TABLE IF NOT EXISTS routine_failure_state (
+  bot_id               TEXT NOT NULL,
+  routine_id           TEXT NOT NULL,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  first_failed_at      TEXT NOT NULL DEFAULT '',
+  last_failed_at       TEXT NOT NULL DEFAULT '',
+  last_error_sig       TEXT NOT NULL DEFAULT '',
+  last_escalated_count INTEGER NOT NULL DEFAULT 0,
+  last_escalated_at    TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (bot_id, routine_id)
+);
 CREATE TABLE IF NOT EXISTS push_devices (
   device_id                 TEXT PRIMARY KEY,
   platform                  TEXT NOT NULL,

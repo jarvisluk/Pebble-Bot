@@ -77,6 +77,7 @@ type PendingSecretRequest struct {
 	TaskID             string                      `json:"taskId,omitempty"`
 	TaskAlias          string                      `json:"taskAlias,omitempty"`
 	TaskTitle          string                      `json:"taskTitle,omitempty"`
+	TaskRequestSeq     int                         `json:"taskRequestSeq,omitempty"`
 	RippleID           string                      `json:"rippleId,omitempty"`
 	ParentSecretID     string                      `json:"parentSecretId,omitempty"`
 	NodeID             string                      `json:"nodeId,omitempty"`
@@ -98,6 +99,7 @@ type PendingSecretRequest struct {
 	ProviderMatches    []secretstore.ProviderMatch `json:"providerMatches,omitempty"`
 	TTLSec             int                         `json:"ttlSec,omitempty"`
 	TimeoutSec         int                         `json:"timeoutSec,omitempty"`
+	WaitingSec         int64                       `json:"waitingSec,omitempty"`
 	ExpiresAt          string                      `json:"expiresAt,omitempty"`
 	CreatedAt          string                      `json:"createdAt"`
 	OriginHost         string                      `json:"originHost,omitempty"`
@@ -466,12 +468,21 @@ func (h *Hub) canOfferSecretTakeover(bot config.BotConfig, taskID, nodeID, prese
 	return strings.TrimSpace(bot.DesktopTarget) != ""
 }
 func (h *Hub) listSecretsLocked(botID string) []PendingSecretRequest {
+	now := h.now().UTC()
 	items := make([]PendingSecretRequest, 0, len(h.secrets))
 	for _, entry := range h.secrets {
 		if botID != "" && entry.item.BotID != botID {
 			continue
 		}
-		items = append(items, entry.item)
+		it := entry.item
+		createdAt := entry.createdAt
+		if createdAt.IsZero() {
+			createdAt = parseCreatedAtOrZero(it.CreatedAt)
+		}
+		if !createdAt.IsZero() {
+			it.WaitingSec = max(int64(0), int64(now.Sub(createdAt).Seconds()))
+		}
+		items = append(items, it)
 	}
 	if len(items) > 1 {
 		sort.Slice(items, func(i, j int) bool {
@@ -867,6 +878,9 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 	parentSecretID := strings.TrimSpace(params.ParentSecretID)
 	dedupeWarning := ""
 	nowTime := secretNowFunc().UTC()
+	if h.nowFunc.Load() != nil {
+		nowTime = h.now().UTC()
+	}
 	if clientReqID != "" {
 		h.secretsMu.Lock()
 		for _, existing := range h.secrets {
@@ -932,12 +946,13 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		h.secretsMu.Unlock()
 	}
 	taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
+	taskReqSeq := h.nextTaskInteractionSeq(taskID)
 	id, now, canTakeover := newSecretID(), nowTime, h.canOfferSecretTakeover(botCfg, taskID, nodeID, preset, params.AllowTakeover)
 	expiresAt := ""
 	if timeoutSec > 0 {
 		expiresAt = now.Add(time.Duration(timeoutSec) * time.Second).Format(time.RFC3339)
 	}
-	item := PendingSecretRequest{ID: id, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, ParentSecretID: parentSecretID, NodeID: nodeID, NodeName: nodeName, Label: label, Reason: strings.TrimSpace(params.Reason), Preset: preset, Mode: mode, Delivery: delivery, URL: normURL, Host: host, Placeholder: strings.TrimSpace(params.Placeholder), Multiline: params.Multiline && len(fields) == 0, Fields: fields, CanTakeover: canTakeover, VaultSave: vaultSave, DefaultSaveToVault: vaultSave == VaultSavePolicyDefaultOn, VaultCandidates: vaultCandidates, ProviderMatches: vaultMatches, TTLSec: int(ttl.Seconds()), TimeoutSec: timeoutSec, ExpiresAt: expiresAt, CreatedAt: now.Format(time.RFC3339Nano), OriginHost: strings.TrimSpace(h.HostID())}
+	item := PendingSecretRequest{ID: id, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, TaskRequestSeq: taskReqSeq, RippleID: rippleID, ParentSecretID: parentSecretID, NodeID: nodeID, NodeName: nodeName, Label: label, Reason: strings.TrimSpace(params.Reason), Preset: preset, Mode: mode, Delivery: delivery, URL: normURL, Host: host, Placeholder: strings.TrimSpace(params.Placeholder), Multiline: params.Multiline && len(fields) == 0, Fields: fields, CanTakeover: canTakeover, VaultSave: vaultSave, DefaultSaveToVault: vaultSave == VaultSavePolicyDefaultOn, VaultCandidates: vaultCandidates, ProviderMatches: vaultMatches, TTLSec: int(ttl.Seconds()), TimeoutSec: timeoutSec, ExpiresAt: expiresAt, CreatedAt: now.Format(time.RFC3339Nano), OriginHost: strings.TrimSpace(h.HostID())}
 	if taskID == "" {
 		h.MarkBotUserOutbound(botCfg.ID)
 	}
@@ -949,7 +964,7 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		items := h.listSecretsLocked("")
 		h.secretsMu.Unlock()
 		if taskID != "" {
-			evPayload := map[string]any{"secretId": id, "label": label, "preset": preset, "nodeId": nodeID, "status": "pending"}
+			evPayload := map[string]any{"secretId": id, "label": label, "preset": preset, "nodeId": nodeID, "status": "pending", "taskRequestSeq": taskReqSeq}
 			if parentSecretID != "" {
 				evPayload["parentSecretId"] = parentSecretID
 			}
