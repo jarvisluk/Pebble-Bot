@@ -360,16 +360,18 @@ func (h *Hub) hydrateLanePendingFromStore(lane *botLane) {
 	}
 	lane.queueMu.Unlock()
 }
-func (h *Hub) persistUserMessageForTurn(botID string, bot config.BotConfig, prompt string, media []state.MessageMedia, opts SendOptions, sessionOverride string, turnOverride int, minCreatedAt time.Time) (state.ChatMessage, string, bool) {
+func (h *Hub) persistUserMessageForTurn(botID string, bot config.BotConfig, prompt string, media []state.MessageMedia, opts SendOptions, sessionOverride string, turnOverride int, minCreatedAt time.Time) (state.ChatMessage, string, string, bool) {
 	role, from, to := "user", opts.Source, ""
 	if from = cmp.Or(from, "user"); opts.FromBotID != "" {
 		role, from, to = "bot_in", "bot:"+opts.FromBotID, "bot:"+botID
 	}
 	sessID, turnNum := sessionOverride, turnOverride
+	var prevLastActiveAt string
 	if sessID == "" && h.store != nil {
 		if sess, err := h.store.EnsureActiveSession(botID, bot.Harness, bot.Model); err == nil {
 			h.onActiveSessionEnsured(botID, sess, bot.Harness, bot.Model)
 			sessID, turnNum = sess.ID, sess.TurnCount+1
+			prevLastActiveAt = strings.TrimSpace(sess.LastActiveAt)
 		}
 	}
 	persistedText := prompt
@@ -396,7 +398,7 @@ func (h *Hub) persistUserMessageForTurn(botID string, bot config.BotConfig, prom
 	if len(opts.MediaIDs) > 0 {
 		h.commitInboundAttachments(opts.MediaIDs, sessID, userMsg.ID)
 	}
-	return userMsg, sessID, internalWakeup
+	return userMsg, sessID, prevLastActiveAt, internalWakeup
 }
 func (l *botLane) acquireClientMsgFlight(ctx context.Context, clientMsgID string) (func(), error) {
 	if l == nil || clientMsgID == "" {
@@ -612,7 +614,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 					_ = h.store.UpdateInFlightRunMeta(steerRunID, encodeBotInFlightMeta(steerMeta))
 				}
 				checkpointed := h.checkpointLiveTurnForSteer(lane, botID, sessID, turnNum, h.now())
-				userMsg, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, steeredOpts, sessID, turnNum, time.Time{})
+				userMsg, _, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, steeredOpts, sessID, turnNum, time.Time{})
 				if !internalWakeup && userMsg.ID != "" {
 					lane.addPendingSteerRead(userMsg.ID)
 				}
@@ -695,9 +697,10 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	}
 	priority := deliveryPriorityForBot(opts, deliveryMode)
 	var (
-		userMsgID    string
-		queuedSessID string
-		msgPersisted bool
+		userMsgID        string
+		queuedSessID     string
+		prevLastActiveAt string
+		msgPersisted     bool
 	)
 	if fastStart {
 		var minCreatedAt time.Time
@@ -709,13 +712,13 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 			}
 			opts.rotateBeforeTurn = false
 		}
-		userMsg, sessID, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, opts, "", 0, minCreatedAt)
-		if queuedSessID = sessID; !internalWakeup {
+		userMsg, sessID, prevAct, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, opts, "", 0, minCreatedAt)
+		if queuedSessID, prevLastActiveAt = sessID, prevAct; !internalWakeup {
 			userMsgID = userMsg.ID
 		}
 		msgPersisted = true
 	}
-	job := turnJob{ctx: ctx, prompt: prompt, attachments: atts, opts: opts, userMsgID: userMsgID, queuedSessionID: queuedSessID}
+	job := turnJob{ctx: ctx, prompt: prompt, attachments: atts, opts: opts, userMsgID: userMsgID, queuedSessionID: queuedSessID, prevSessionLastActiveAt: prevLastActiveAt}
 	if withResp {
 		job.respCh = make(chan turnResponse, 1)
 	}
@@ -945,7 +948,7 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 			_ = h.store.AckDeliveryByID(target.id)
 		}
 		_ = h.checkpointLiveTurnForSteer(lane, botID, sessID, turnNum, h.now())
-		userMsg, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, target.job.prompt, target.media, steeredOpts, sessID, turnNum, time.Time{})
+		userMsg, _, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, target.job.prompt, target.media, steeredOpts, sessID, turnNum, time.Time{})
 		if !internalWakeup && userMsg.ID != "" {
 			lane.addPendingSteerRead(userMsg.ID)
 		}
