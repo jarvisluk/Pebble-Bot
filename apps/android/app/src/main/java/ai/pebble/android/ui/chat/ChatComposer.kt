@@ -4,7 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.content.ReceiveContentListener; import androidx.compose.foundation.content.consume; import androidx.compose.foundation.content.contentReceiver; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.interaction.MutableInteractionSource; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.BoxScope; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.BasicTextField; import androidx.compose.foundation.text.input.InputTransformation; import androidx.compose.foundation.text.input.TextFieldLineLimits; import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.FilledIconButton; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.produceState; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.shadow; import androidx.compose.ui.focus.FocusRequester; import androidx.compose.ui.focus.focusRequester; import androidx.compose.ui.focus.onFocusChanged; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.geometry.Size; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.graphics.StrokeCap; import androidx.compose.ui.graphics.asImageBitmap; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.withContext; import androidx.compose.ui.graphics.drawscope.Stroke; import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import android.Manifest; import android.content.Intent; import android.content.pm.PackageManager; import android.net.Uri as AndroidUri; import android.provider.Settings; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.collectAsState; import androidx.core.content.ContextCompat; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.input.pointer.positionChange; import ai.pebble.android.voice.CustomApiSpeechEngine; import ai.pebble.android.voice.LocalOnDeviceSpeechEngine; import ai.pebble.android.voice.SystemSpeechEngine; import ai.pebble.android.voice.VoiceInputController; import ai.pebble.android.voice.VoiceInputUiState; import ai.pebble.android.voice.VoiceModelManager; import ai.pebble.android.voice.VoiceRecordingHud; import ai.pebble.android.voice.VoiceSettingsStore; import ai.pebble.android.voice.customVocabularyTerms; import ai.pebble.android.voice.mergeVoiceHotwords
+import android.Manifest; import android.content.Intent; import android.content.pm.PackageManager; import android.net.Uri as AndroidUri; import android.provider.Settings; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.collectAsState; import androidx.core.content.ContextCompat; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.input.pointer.positionChange; import ai.pebble.android.voice.CustomApiSpeechEngine; import ai.pebble.android.voice.LocalOnDeviceSpeechEngine; import ai.pebble.android.voice.SystemSpeechEngine; import ai.pebble.android.voice.VoiceDraftPolishAnchor; import ai.pebble.android.voice.VoiceHoldGestureStateMachine; import ai.pebble.android.voice.VoiceInputController; import ai.pebble.android.voice.VoiceInputUiState; import ai.pebble.android.voice.VoiceModelManager; import ai.pebble.android.voice.VoiceRecordingHud; import ai.pebble.android.voice.VoiceRecordingMode; import ai.pebble.android.voice.VoiceSettingsStore; import ai.pebble.android.voice.customVocabularyTerms; import ai.pebble.android.voice.mergeVoiceHotwords
 import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.layout.SubcomposeLayout; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.unit.Constraints; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.platform.LocalSoftwareKeyboardController; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.semantics.stateDescription; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ContextFillLevel; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.formatCompactModelLabelWithLogo; import ai.pebble.android.data.resolveEffectiveBotHarness; import ai.pebble.android.data.resolveEffectiveBotModel; import ai.pebble.android.data.splitCompactModelDisplay; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.theme.HarnessIcon; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.ui.input.key.Key; import androidx.compose.ui.input.key.KeyEventType; import androidx.compose.ui.input.key.isCtrlPressed; import androidx.compose.ui.input.key.isMetaPressed; import androidx.compose.ui.input.key.isShiftPressed; import androidx.compose.ui.input.key.key; import androidx.compose.ui.input.key.onPreviewKeyEvent; import androidx.compose.ui.input.key.type; import androidx.compose.ui.input.pointer.PointerEventPass; import androidx.compose.ui.input.pointer.pointerInput; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import ai.pebble.android.data.QueuedItem; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.bottomFadeScrim
 
@@ -74,6 +74,7 @@ internal fun BoxScope.ChatComposer(
     var isInputFocused by remember(botId) { mutableStateOf(false) }
     val density = LocalDensity.current
     val cancelDragThresholdPx = remember(density) { with(density) { 64.dp.toPx() } }
+    val tapSlopPx = remember(density) { with(density) { 24.dp.toPx() } }
     val voiceSettingsStore = remember(context) { VoiceSettingsStore.fromContext(context) }
     val voiceSettings by voiceSettingsStore.settings.collectAsState()
     val voiceModelManager = remember(context) { VoiceModelManager.fromContext(context) }
@@ -83,6 +84,7 @@ internal fun BoxScope.ChatComposer(
     val latestStore by rememberUpdatedState(store)
     val latestBotName by rememberUpdatedState(botName)
     val voicePermissionLauncherHolder = remember { arrayOf<(() -> Unit)?>(null) }
+    val voicePolishAnchorHolder = remember(botId) { arrayOf<VoiceDraftPolishAnchor?>(null) }
     val voiceController = voiceControllerOverride ?: remember(context, botId) {
         VoiceInputController(
             settingsProvider = { voiceSettingsStore.current },
@@ -109,10 +111,29 @@ internal fun BoxScope.ChatComposer(
             onRequestAudioPermission = { voicePermissionLauncherHolder[0]?.invoke() },
             onCommitText = { text, autoSend ->
                 val cur = latestTextFieldState.text.toString()
-                val next = if (cur.isBlank()) text else if (cur.endsWith(" ") || cur.endsWith("\n")) "$cur$text" else "$cur $text"
+                val prefix = when {
+                    cur.isBlank() -> ""
+                    cur.endsWith(" ") || cur.endsWith("\n") -> ""
+                    else -> " "
+                }
+                val insertStart = if (cur.isBlank()) 0 else cur.length + prefix.length
+                val next = if (cur.isBlank()) text else "$cur$prefix$text"
+                voicePolishAnchorHolder[0] = VoiceDraftPolishAnchor(insertionStartOffset = insertStart, rawText = text)
                 latestOnUpdateInput(next)
                 if (autoSend && next.isNotBlank()) {
+                    voicePolishAnchorHolder[0] = null
                     latestOnSubmit(null)
+                }
+            },
+            onPolishReplacement = { rawText, polishedText ->
+                val anchor = voicePolishAnchorHolder[0]
+                if (anchor != null && anchor.rawText == rawText) {
+                    val cur = latestTextFieldState.text.toString()
+                    val updated = VoiceDraftPolishAnchor.applyReplacement(cur, anchor, polishedText)
+                    if (updated != null) {
+                        voicePolishAnchorHolder[0] = null
+                        latestOnUpdateInput(updated)
+                    }
                 }
             },
             fallbackNoticeText = { latestStore.t("voiceFallbackNotice") },
@@ -135,7 +156,11 @@ internal fun BoxScope.ChatComposer(
                 )
             },
             coroutineScope = scope,
+            allowLegacyLocalEngine = false,
         )
+    }
+    LaunchedEffect(voiceController) {
+        voiceController.prewarmIfAuthorized()
     }
     val voicePermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         voiceController.onPermissionResult(granted = granted, permanentlyDenied = !granted)
@@ -149,6 +174,7 @@ internal fun BoxScope.ChatComposer(
         }
     }
     val voiceState by voiceController.state.collectAsState()
+    val isVoicePolishingInBackground by voiceController.isPolishingInBackground.collectAsState()
     val voiceHaptic = LocalHapticFeedback.current
     val openAppSettings = remember(context) {
         {
@@ -512,6 +538,7 @@ onRemoveAttachment(att.id) },
             VoiceRecordingHud(
                 store = store,
                 state = voiceState,
+                isPolishingInBackground = isVoicePolishingInBackground,
                 onCancel = { voiceController.cancel() },
                 onStopAndCommit = { voiceController.stopAndCommit() },
                 onDismissError = { voiceController.dismissError() },
@@ -602,7 +629,7 @@ onRemoveAttachment(att.id) },
                                         while (true) {
                                             val down = awaitPointerEvent(PointerEventPass.Initial)
                                             if (!down.changes.any { it.pressed }) continue
-                                            val longPressReleasedEarly = withTimeoutOrNull(300L) {
+                                            val longPressReleasedEarly = withTimeoutOrNull(180L) {
                                                 while (true) {
                                                     val ev = awaitPointerEvent(PointerEventPass.Initial)
                                                     if (ev.changes.all { !it.pressed }) break
@@ -613,9 +640,9 @@ onRemoveAttachment(att.id) },
                                                 // Short tap: focus input box and open IME normally
                                                 focusComposer()
                                             } else {
-                                                // Long press (>=300ms): start voice input without opening IME
+                                                // Long press (>=180ms): start voice input immediately in HOLD_TO_TALK mode
                                                 voiceHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                voiceController.start()
+                                                voiceController.start(mode = VoiceRecordingMode.HOLD_TO_TALK)
                                                 var totalDragY = 0f
                                                 var shouldCancel = false
                                                 while (true) {
@@ -793,60 +820,118 @@ onRemoveAttachment(att.id) },
                             else -> store.t("sendMsg")
                         }
                         val isVoiceListening = voiceState is VoiceInputUiState.Listening
-                        var micHoldActive by remember(botId) { mutableStateOf(false) }
+                        val micGestureMachine = remember(botId, cancelDragThresholdPx, tapSlopPx) {
+                            VoiceHoldGestureStateMachine(
+                                cancelThresholdPx = cancelDragThresholdPx,
+                                tapSlopPx = tapSlopPx,
+                            )
+                        }
                         IconButton(
                             onClick = {
-                                if (micHoldActive) {
-                                    micHoldActive = false
-                                    return@IconButton
-                                }
-                                if (isVoiceListening) {
+                                // Accessibility / keyboard fallback when pointerInput did not consume touch events.
+                                if (voiceController.isBusy) {
                                     voiceController.stopAndCommit()
                                 } else {
-                                    voiceController.start()
+                                    voiceController.start(mode = VoiceRecordingMode.LOCKED_TAP)
                                 }
                             },
                             modifier = Modifier
                                 .testTag("voice_composer_mic_button")
-                                .pointerInput(cancelDragThresholdPx) {
+                                .pointerInput(botId, cancelDragThresholdPx, tapSlopPx) {
                                     awaitPointerEventScope {
                                         while (true) {
                                             val down = awaitPointerEvent(PointerEventPass.Initial)
-                                            if (!down.changes.any { it.pressed }) continue
-                                            micHoldActive = false
-                                            val releasedEarly = withTimeoutOrNull(300L) {
-                                                while (true) {
-                                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
-                                                    if (ev.changes.all { !it.pressed }) break
-                                                }
-                                                true
-                                            }
-                                            if (releasedEarly == null) {
-                                                // Hold-to-talk mode
-                                                micHoldActive = true
-                                                voiceHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                voiceController.start()
-                                                var totalDragY = 0f
-                                                var shouldCancel = false
-                                                while (true) {
-                                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
-                                                    val anyPressed = ev.changes.any { it.pressed }
-                                                    val dragY = ev.changes.firstOrNull()?.positionChange()?.y ?: 0f
-                                                    ev.changes.forEach { it.consume() }
-                                                    totalDragY += dragY
-                                                    val nextCancel = totalDragY < -cancelDragThresholdPx
-                                                    if (nextCancel != shouldCancel) {
-                                                        shouldCancel = nextCancel
-                                                        voiceController.setWillCancel(shouldCancel)
+                                            val downChange = down.changes.firstOrNull { it.pressed } ?: continue
+                                            down.changes.forEach { it.consume() }
+                                            val downUptimeMs = downChange.uptimeMillis
+                                            var activePressId = 0L
+                                            var holdTimerJob: kotlinx.coroutines.Job? = null
+
+                                            fun dispatchAction(action: VoiceHoldGestureStateMachine.Action) {
+                                                when (action) {
+                                                    VoiceHoldGestureStateMachine.Action.None,
+                                                    VoiceHoldGestureStateMachine.Action.Cancelled -> Unit
+                                                    is VoiceHoldGestureStateMachine.Action.PressStarted -> {
+                                                        // Start recording IMMEDIATELY at t=0ms on touch-down!
+                                                        activePressId = action.pressId
+                                                        voiceHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        voiceController.start(mode = VoiceRecordingMode.HOLD_TO_TALK)
+                                                        holdTimerJob?.cancel()
+                                                        holdTimerJob = scope.launch {
+                                                            delay(VoiceHoldGestureStateMachine.DEFAULT_HOLD_DURATION_MS)
+                                                            val promoted = micGestureMachine.onHoldTimerFired(
+                                                                pressId = action.pressId,
+                                                                canPromoteToHold = voiceController.isBusy,
+                                                            )
+                                                            dispatchAction(promoted)
+                                                        }
                                                     }
-                                                    if (!anyPressed) break
+                                                    is VoiceHoldGestureStateMachine.Action.PromotedToHold -> {
+                                                        voiceHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        voiceController.setRecordingMode(VoiceRecordingMode.HOLD_TO_TALK)
+                                                        voiceController.setWillCancel(action.isCancelPending)
+                                                    }
+                                                    is VoiceHoldGestureStateMachine.Action.CancelPendingChanged -> {
+                                                        voiceController.setRecordingMode(VoiceRecordingMode.HOLD_TO_TALK)
+                                                        voiceController.setWillCancel(action.isCancelPending)
+                                                    }
+                                                    VoiceHoldGestureStateMachine.Action.TapLocked -> {
+                                                        voiceController.setRecordingMode(VoiceRecordingMode.LOCKED_TAP)
+                                                    }
+                                                    VoiceHoldGestureStateMachine.Action.TapStop -> {
+                                                        voiceController.stopAndCommit()
+                                                    }
+                                                    is VoiceHoldGestureStateMachine.Action.HoldEnded -> {
+                                                        if (action.shouldCancel) {
+                                                            voiceController.cancel()
+                                                        } else {
+                                                            voiceController.stopAndCommit()
+                                                        }
+                                                    }
                                                 }
-                                                micHoldActive = false
-                                                if (shouldCancel) {
-                                                    voiceController.cancel()
-                                                } else {
-                                                    voiceController.stopAndCommit()
+                                            }
+
+                                            dispatchAction(micGestureMachine.onPressDown(canStartHold = !voiceController.isBusy))
+
+                                            try {
+                                                while (true) {
+                                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                                    val primary = ev.changes.firstOrNull()
+                                                    val anyPressed = ev.changes.any { it.pressed }
+                                                    // Read positionChange() BEFORE consuming events; Compose returns
+                                                    // Offset.Zero for consumed PointerInputChanges.
+                                                    val delta = primary?.positionChange() ?: Offset.Zero
+                                                    ev.changes.forEach { it.consume() }
+                                                    if (primary != null) {
+                                                        val elapsedMs = primary.uptimeMillis - downUptimeMs
+                                                        if (activePressId != 0L &&
+                                                            !micGestureMachine.isHolding &&
+                                                            elapsedMs >= VoiceHoldGestureStateMachine.DEFAULT_HOLD_DURATION_MS
+                                                        ) {
+                                                            holdTimerJob?.cancel()
+                                                            holdTimerJob = null
+                                                            dispatchAction(
+                                                                micGestureMachine.onHoldTimerFired(
+                                                                    pressId = activePressId,
+                                                                    canPromoteToHold = voiceController.isBusy,
+                                                                ),
+                                                            )
+                                                        }
+                                                        if (delta.x != 0f || delta.y != 0f) {
+                                                            dispatchAction(micGestureMachine.onDragDelta(delta.x, delta.y))
+                                                        }
+                                                    }
+                                                    if (!anyPressed) {
+                                                        holdTimerJob?.cancel()
+                                                        holdTimerJob = null
+                                                        dispatchAction(micGestureMachine.onRelease())
+                                                        break
+                                                    }
                                                 }
+                                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                                holdTimerJob?.cancel()
+                                                dispatchAction(micGestureMachine.onInterrupted())
+                                                throw ce
                                             }
                                         }
                                     }
@@ -870,8 +955,16 @@ onRemoveAttachment(att.id) },
                                             runCatching { (onResumeQueue ?: { store.resumeBotQueue(botId) })() }
                                                 .onFailure { onError(it.message ?: store.t("sendFailed")) }
                                         }
-                                        runningWithContent -> onSubmit(effectiveRunningMode)
-                                        else -> onSubmit(null)
+                                        runningWithContent -> {
+                                            voicePolishAnchorHolder[0] = null
+                                            voiceController.cancelBackgroundPolish()
+                                            onSubmit(effectiveRunningMode)
+                                        }
+                                        else -> {
+                                            voicePolishAnchorHolder[0] = null
+                                            voiceController.cancelBackgroundPolish()
+                                            onSubmit(null)
+                                        }
                                     }
                                 },
                                 enabled = sendEnabled,

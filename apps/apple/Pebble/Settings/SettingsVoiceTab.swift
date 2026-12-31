@@ -39,12 +39,14 @@ struct SettingsVoiceTab: View {
         }
         polishSection
         dictionarySection
-        localModelsSection
         Color.clear
             .frame(height: 0)
             .listRowBackground(Color.clear)
             .hubChromelessFormRow()
             .onAppear {
+                if VoiceSettings.shared.engineMode == .local {
+                    VoiceSettings.shared.engineMode = .system
+                }
                 syncVoiceASR()
                 syncVoicePolishModel()
                 registerHandlers()
@@ -73,17 +75,16 @@ struct SettingsVoiceTab: View {
         return Section {
             HubOptionGrid(
                 selection: Binding(
-                    get: { vs.engineMode.rawValue },
+                    get: { vs.engineMode == .customApi ? VoiceEngineMode.customApi.rawValue : VoiceEngineMode.system.rawValue },
                     set: { vs.engineMode = VoiceEngineMode(rawValue: $0) ?? .system }
                 ),
                 options: [
                     (VoiceEngineMode.system.rawValue, hub.t("voiceEngineSystem")),
-                    (VoiceEngineMode.local.rawValue, hub.t("voiceEngineLocal")),
                     (VoiceEngineMode.customApi.rawValue, hub.t("voiceEngineCustomApi")),
                 ],
-                columns: compact ? 1 : 3
+                columns: compact ? 1 : 2
             )
-            Text(engineModeDescription(vs.engineMode))
+            Text(engineModeDescription(vs.engineMode == .local ? .system : vs.engineMode))
                 .font(AppFont.font(.caption))
                 .foregroundStyle(p.mute)
 
@@ -648,69 +649,6 @@ struct SettingsVoiceTab: View {
         }
     }
 
-    private var localModelsSection: some View {
-        let vs = VoiceSettings.shared
-        let modelManager = VoiceModelManager.shared
-        let caps = VoiceDeviceCapabilities.current()
-        return Section {
-            ForEach(VoiceModelCatalog.all) { spec in
-                let eligibility = VoiceModelCatalog.eligibility(for: spec, capabilities: caps)
-                let state = modelManager.state(for: spec.id)
-                let isSelected = (vs.selectedLocalModelId == spec.id)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .top, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(hub.t(spec.titleKey))
-                                    .font(AppFont.font(.body, weight: .medium))
-                                    .foregroundStyle(p.text)
-                                if eligibility.isRecommended {
-                                    Tag(text: hub.t("voiceModelRecommended"), bg: p.sage, fg: p.sageInk)
-                                }
-                                if isSelected && state.isInstalled {
-                                    Tag(text: hub.t("voiceModelActive"), bg: p.lilac, fg: p.lilacInk)
-                                } else if state.isInstalled {
-                                    Tag(text: hub.t("voiceModelInstalled"), bg: p.s1, fg: p.text2)
-                                }
-                            }
-                            Text(hub.t(spec.descriptionKey))
-                                .font(AppFont.font(.caption))
-                                .foregroundStyle(p.mute)
-                        }
-                        Spacer(minLength: 8)
-                        voiceModelActionControl(spec: spec, eligibility: eligibility, state: state, isSelected: isSelected, caps: caps)
-                    }
-                    switch eligibility {
-                    case .unsupportedOSOrHardware:
-                        Text(hub.t("voiceModelUnsupported"))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.mute)
-                    case .lowDisk(let gb):
-                        Text(hub.t("voiceModelLowDisk", ["gb": gb]))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.danger)
-                    case .supported:
-                        EmptyView()
-                    }
-                    if case .downloading(let progress) = state {
-                        ProgressView(value: progress, total: 1.0)
-                            .tint(p.accent)
-                        Text(hub.t("voiceModelDownloading", ["pct": Int((progress * 100).rounded())]))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.text2)
-                    } else if case .failed(let msg) = state {
-                        Text(msg)
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.danger)
-                    }
-                }
-                .padding(.vertical, 4)
-            }
-        } header: {
-            Text(hub.t("voiceLocalModelsTitle"))
-        }
-    }
-
     private var asrDirty: Bool {
         guard hub.settings != nil, asrTouched else { return false }
         let saved = hub.settings?.voiceAsr
@@ -974,50 +912,6 @@ struct SettingsVoiceTab: View {
                 vpTestMessage = hub.t("voicePolishTestFailed", ["err": errText(error, hub.t("saveFailed"))])
             }
             vpTesting = false
-        }
-    }
-
-    @ViewBuilder
-    private func voiceModelActionControl(
-        spec: VoiceModelSpec,
-        eligibility: VoiceModelEligibility,
-        state: VoiceModelInstallState,
-        isSelected: Bool,
-        caps: VoiceDeviceCapabilities
-    ) -> some View {
-        let modelManager = VoiceModelManager.shared
-        switch state {
-        case .downloading:
-            Button(hub.t("voiceModelCancel")) {
-                modelManager.cancelDownload(modelId: spec.id)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(platformControlSize)
-        case .installed:
-            HStack(spacing: 6) {
-                if !isSelected {
-                    Button(hub.t("voiceModelUse")) {
-                        VoiceSettings.shared.selectedLocalModelId = spec.id
-                        VoiceSettings.shared.engineMode = .local
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(p.accent)
-                    .hubProminentForeground(disabled: false)
-                    .controlSize(platformControlSize)
-                }
-                Button(hub.t("voiceModelDelete"), role: .destructive) {
-                    modelManager.deleteModel(modelId: spec.id)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(platformControlSize)
-            }
-        case .notInstalled, .failed:
-            Button(hub.t("voiceModelDownload")) {
-                modelManager.startDownload(modelId: spec.id, capabilities: caps)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(platformControlSize)
-            .disabled(!eligibility.isUsable)
         }
     }
 }

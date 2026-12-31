@@ -35,6 +35,7 @@ func platformIsModernAppleChip(physicalMemoryGB: Double) -> Bool {
     return physicalMemoryGB >= 7.2
     #endif
 }
+func platformPrewarmVoiceAudioSession() {}
 func platformActivateVoiceAudioSession() throws {}
 func platformDeactivateVoiceAudioSession() {}
 
@@ -757,52 +758,52 @@ struct VoiceInputTestsRunner {
         await startTask.value
         check(slowCtrl.state == .idle && slowEngine.cancelled, "canceling during slow engine.start() resets state to .idle and cancels engine")
 
-        // 19. Regression: VoiceHoldGestureStateMachine (short tap, 200ms hold start, slide-up cancel, pullback, interruption)
+        // 19. Regression: VoiceHoldGestureStateMachine (0ms touch-down immediate capture, quick tap lock, hold commit, slide-up cancel, pullback, interruption)
         var gm = VoiceHoldGestureStateMachine()
         check(!gm.isPressingOrHolding && !gm.isHolding, "gesture machine starts idle")
 
-        // Short tap (<200ms, minimal jitter)
+        // Short tap (<200ms, minimal jitter): starts capture immediately on touch-down, promotes to locked tap on quick release
         let tapDown = gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: true)
-        guard case .startHoldTimer(let tapPressId) = tapDown else {
-            check(false, "initial drag down requests hold timer")
+        guard case .pressStarted(let tapPressId) = tapDown else {
+            check(false, "initial drag down starts capture immediately at 0ms")
             fatalError("unreachable")
         }
         check(tapPressId == 1, "first press gets pressId 1")
         check(gm.handleDragChanged(translationX: 6, translationY: -8, canStartHold: true) == .none, "jitter during pressing stays pressing")
-        check(gm.handleDragEnded(translationX: 6, translationY: -8) == .tap, "releasing within tap slop before 200ms emits .tap")
-        check(!gm.isPressingOrHolding, "gesture machine resets to idle after tap")
+        check(gm.handleDragEnded(translationX: 6, translationY: -8) == .tapLocked, "releasing within tap slop before 200ms emits .tapLocked")
+        check(!gm.isPressingOrHolding, "gesture machine resets to idle after tapLocked")
         check(gm.handleHoldTimerFired(pressId: tapPressId, canStartHold: true) == .none, "stale timer from finished tap is ignored")
 
-        // Swipe-off before 200ms should cancel instead of triggering tap
-        let swipeDown = gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: true)
-        guard case .startHoldTimer(let swipePressId) = swipeDown else {
-            check(false, "swipe-off down requests hold timer")
+        // Fast slide-up before 200ms cancels immediately instead of locking
+        let fastCancelDown = gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: true)
+        guard case .pressStarted(let fastCancelId) = fastCancelDown else {
+            check(false, "fast slide-up down starts capture immediately")
             fatalError("unreachable")
         }
-        _ = gm.handleDragChanged(translationX: 0, translationY: -40, canStartHold: true)
-        check(gm.handleDragEnded(translationX: 0, translationY: -40) == .cancelled, "dragging past tap slop before 200ms does not trigger tap")
-        check(gm.handleHoldTimerFired(pressId: swipePressId, canStartHold: true) == .none, "stale timer after swipe-off is ignored")
+        check(gm.handleDragChanged(translationX: 0, translationY: -75, canStartHold: true) == .cancelPendingChanged(true), "sliding above -60pt before 200ms enters cancel pending immediately")
+        check(gm.handleDragEnded(translationX: 0, translationY: -75) == .holdEnded(shouldCancel: true), "releasing above -60pt before 200ms cancels cleanly")
+        check(gm.handleHoldTimerFired(pressId: fastCancelId, canStartHold: true) == .none, "stale timer after fast cancel is ignored")
 
-        // Hold >=200ms starts immediately and commits on release without drag
+        // Hold >=200ms promotes to hold-to-talk and commits on release without drag
         let holdDown = gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: true)
-        guard case .startHoldTimer(let holdPressId) = holdDown else {
-            check(false, "hold down requests hold timer")
+        guard case .pressStarted(let holdPressId) = holdDown else {
+            check(false, "hold down starts capture immediately at 0ms")
             fatalError("unreachable")
         }
         check(
-            gm.handleHoldTimerFired(pressId: holdPressId, canStartHold: true) == .holdStarted(isCancelPending: false),
-            "hold timer firing starts recording immediately while finger is still down"
+            gm.handleHoldTimerFired(pressId: holdPressId, canStartHold: true) == .promotedToHold(isCancelPending: false),
+            "hold timer firing promotes active capture into hold-to-talk mode"
         )
         check(gm.isHolding, "gesture machine is in holding phase")
         check(gm.handleDragEnded(translationX: 2, translationY: -5) == .holdEnded(shouldCancel: false), "releasing hold without slide-up commits")
 
         // Hold + slide-up past -60 -> pullback -> slide-up again -> release cancels
         let cancelDown = gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: true)
-        guard case .startHoldTimer(let cancelPressId) = cancelDown else {
-            check(false, "cancel-hold down requests hold timer")
+        guard case .pressStarted(let cancelPressId) = cancelDown else {
+            check(false, "cancel-hold down starts capture immediately")
             fatalError("unreachable")
         }
-        check(gm.handleHoldTimerFired(pressId: cancelPressId, canStartHold: true) == .holdStarted(isCancelPending: false), "hold starts for slide-up test")
+        check(gm.handleHoldTimerFired(pressId: cancelPressId, canStartHold: true) == .promotedToHold(isCancelPending: false), "hold promotes for slide-up test")
         check(gm.handleDragChanged(translationX: 0, translationY: -75, canStartHold: true) == .cancelPendingChanged(true), "sliding above -60pt enters cancel pending")
         check(gm.handleDragChanged(translationX: 0, translationY: -80, canStartHold: true) == .none, "staying above -60pt does not re-emit")
         check(gm.handleDragChanged(translationX: 0, translationY: -20, canStartHold: true) == .cancelPendingChanged(false), "pulling back below -60pt clears cancel pending")
@@ -810,7 +811,7 @@ struct VoiceInputTestsRunner {
         check(gm.handleDragEnded(translationX: 0, translationY: -90) == .holdEnded(shouldCancel: true), "releasing above -60pt cancels")
 
         // Hold + slide-up + pullback + release commits
-        if case .startHoldTimer(let pullbackId) = gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: true) {
+        if case .pressStarted(let pullbackId) = gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: true) {
             _ = gm.handleHoldTimerFired(pressId: pullbackId, canStartHold: true)
             _ = gm.handleDragChanged(translationX: 0, translationY: -85, canStartHold: true)
             _ = gm.handleDragChanged(translationX: 0, translationY: -15, canStartHold: true)
@@ -818,15 +819,15 @@ struct VoiceInputTestsRunner {
         }
 
         // System interruption while holding cancels cleanly
-        if case .startHoldTimer(let interruptId) = gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: true) {
+        if case .pressStarted(let interruptId) = gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: true) {
             _ = gm.handleHoldTimerFired(pressId: interruptId, canStartHold: true)
             check(gm.handleGestureInterrupted() == .holdEnded(shouldCancel: true), "system interruption while holding emits holdEnded(shouldCancel: true)")
             check(!gm.isPressingOrHolding, "interrupted gesture resets to idle")
         }
 
-        // Press when already busy does not start hold timer, short release emits tap to toggle stop
-        check(gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: false) == .none, "press while already busy does not start hold timer")
-        check(gm.handleDragEnded(translationX: 0, translationY: 0) == .tap, "release while already busy acts as tap to stop")
+        // Press when already busy does not start a new capture; short release emits .tapStop to stop
+        check(gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: false) == .none, "press while already busy does not start capture")
+        check(gm.handleDragEnded(translationX: 0, translationY: 0) == .tapStop, "release while already busy acts as tapStop")
 
         // 20. Regression: stopAndCommit() during slow engine.start() waits for init and commits cleanly
         final class ColdStartCommitMockEngine: VoiceRecognitionEngine, @unchecked Sendable {
@@ -945,6 +946,172 @@ struct VoiceInputTestsRunner {
         permCancelGate = nil
         try? await Task.sleep(for: .milliseconds(20))
         check(permCancelEngineCreated == 0 && permCancelCtrl.state == .idle, "late permission grant after cancel never starts audio engine")
+
+        // 23. Zero-swallow VoiceAudioPreRollBuffer FIFO drain & live passthrough
+        let preRoll = VoiceAudioPreRollBuffer<Int>(maxBufferedFrames: 3)
+        preRoll.append(1)
+        preRoll.append(2)
+        preRoll.append(3)
+        preRoll.append(4) // Evicts oldest (1), keeps [2, 3, 4]
+        var drainedFrames: [Int] = []
+        preRoll.attachSink { frame in
+            drainedFrames.append(frame)
+        }
+        preRoll.append(5)
+        preRoll.close()
+        preRoll.append(6)
+        check(drainedFrames == [2, 3, 4, 5], "VoiceAudioPreRollBuffer drains bounded FIFO frames on attach and passes live frames through until closed")
+
+        // 24. Event-driven VoiceFinalizeSignal wakes immediately without blind 150ms sleep
+        let fastSignal = VoiceFinalizeSignal()
+        let sigStart = CFAbsoluteTimeGetCurrent()
+        Task {
+            try? await Task.sleep(for: .milliseconds(25))
+            fastSignal.signal()
+        }
+        await fastSignal.wait(timeoutMs: 2500)
+        let sigElapsedMs = (CFAbsoluteTimeGetCurrent() - sigStart) * 1000.0
+        check(sigElapsedMs < 500.0, "VoiceFinalizeSignal resolves immediately upon signal without waiting full 2500ms timeout (got \(Int(sigElapsedMs))ms)")
+
+        // 25. VoiceVadChunker & CustomAPISpeechEngine progressive streaming on silence boundary
+        let vadChunker = VoiceVadChunker(
+            minSpeechSamples: 3200,
+            silenceFlushSamples: 1600,
+            minFinalSamples: 800,
+            speechRMSThreshold: 0.02
+        )
+        let speechFrame = [Float](repeating: 0.25, count: 1600)
+        let silenceFrame = [Float](repeating: 0.0, count: 1600)
+        check(vadChunker.append(speechFrame) == nil, "first speech frame buffers without splitting")
+        check(vadChunker.append(speechFrame) == nil, "speech without trailing silence keeps accumulating")
+        let emittedChunk = vadChunker.append(silenceFrame)
+        check(emittedChunk != nil && emittedChunk!.count == 4800, "silence after sufficient speech emits progressive chunk immediately")
+        check(vadChunker.append(speechFrame) == nil, "second utterance starts fresh buffer")
+        let tailChunk = vadChunker.flushRemaining(requireSpeech: true)
+        check(tailChunk != nil && tailChunk!.count == 1600, "flushRemaining returns second utterance tail")
+
+        final class StreamingCaptureSource: VoiceAudioCaptureSource, @unchecked Sendable {
+            func start(onSamples: @escaping @Sendable ([Float]) -> Void, onLevel: @escaping @Sendable (Double) -> Void) async throws {
+                onLevel(0.5)
+                onSamples([Float](repeating: 0.25, count: 1600))
+                onSamples([Float](repeating: 0.25, count: 1600))
+                onSamples([Float](repeating: 0.0, count: 1600))
+                onSamples([Float](repeating: 0.25, count: 1600))
+            }
+            func stop() async -> [Float] { [] }
+            func cancel() async {}
+        }
+
+        final class StreamCaptureState: @unchecked Sendable {
+            let lock = NSLock()
+            var callCount = 0
+            var partials: [String] = []
+        }
+        let streamState = StreamCaptureState()
+        let streamingCustomEngine = CustomAPISpeechEngine(
+            captureSource: StreamingCaptureSource(),
+            tailFlushMs: 0,
+            chunker: VoiceVadChunker(
+                minSpeechSamples: 3200,
+                silenceFlushSamples: 1600,
+                minFinalSamples: 800,
+                speechRMSThreshold: 0.02
+            ),
+            transcribeHandler: { _, _, _, _, _ in
+                let idx: Int = streamState.lock.withLock {
+                    streamState.callCount += 1
+                    return streamState.callCount
+                }
+                return idx == 1 ? "first segment" : "second segment"
+            }
+        )
+        try! await streamingCustomEngine.start(
+            language: .en,
+            hotwords: [],
+            onPartial: { text in
+                if !text.isEmpty {
+                    streamState.lock.withLock { streamState.partials.append(text) }
+                }
+            },
+            onLevel: { _ in }
+        )
+        try? await Task.sleep(for: .milliseconds(30))
+        let partialsBeforeStop = streamState.lock.withLock { streamState.partials }
+        check(partialsBeforeStop.contains("first segment"), "CustomAPISpeechEngine streams first VAD segment partial BEFORE stopAndFinalize()")
+        let combinedStreamText = try! await streamingCustomEngine.stopAndFinalize()
+        check(combinedStreamText == "first segment second segment", "CustomAPISpeechEngine joins streamed segments with tail cleanly (got '\(combinedStreamText)')")
+
+        // 26. Non-blocking AI polish & VoiceDraftPolishAnchor safe backfill
+        let nbSettings = VoiceSettings(defaults: defaults)
+        nbSettings.engineMode = .system
+        nbSettings.polishEnabled = true
+        nbSettings.autoSendAfterDictate = false
+        var nbPolishGate: CheckedContinuation<String, Error>?
+        var nbRawCommitted: String?
+        var nbPolishedPair: (String, String)?
+        let nbCtrl = VoiceInputController(
+            settings: nbSettings,
+            systemEngineFactory: { MockVoiceEngine(badge: "SysNB", finalText: "um check the logs") },
+            localEngineFactory: { _ in nil },
+            permissionStatusProvider: { .success(()) },
+            polishHandler: { _, _, _ in
+                try await withCheckedThrowingContinuation { cont in
+                    nbPolishGate = cont
+                }
+            }
+        )
+        await nbCtrl.start(mode: .holdToTalk)
+        check(nbCtrl.recordingMode == .holdToTalk, "controller tracks holdToTalk recordingMode")
+        nbCtrl.promoteToLockedMode()
+        check(nbCtrl.recordingMode == .lockedTap, "promoteToLockedMode switches to lockedTap")
+
+        await nbCtrl.stopAndCommitStreaming(
+            onRawReady: { raw in nbRawCommitted = raw },
+            onPolished: { raw, polished in nbPolishedPair = (raw, polished) }
+        )
+        check(nbRawCommitted == "um check the logs", "non-blocking polish inserts raw transcript immediately at 0ms")
+        check(nbCtrl.state == .idle && !nbCtrl.isBusy, "controller returns to .idle immediately while background polish runs")
+        check(nbCtrl.isPolishingInBackground, "isPolishingInBackground is true while polish is in flight")
+
+        nbPolishGate?.resume(returning: "Check the logs.")
+        nbPolishGate = nil
+        try? await Task.sleep(for: .milliseconds(30))
+        check(nbPolishedPair?.0 == "um check the logs" && nbPolishedPair?.1 == "Check the logs.", "background polish invokes onPolished when complete")
+        check(!nbCtrl.isPolishingInBackground, "isPolishingInBackground clears after polish completes")
+
+        let anchor = VoiceDraftPolishAnchor(insertionStartOffset: 6, rawText: "um check the logs")
+        let replaced = VoiceDraftPolishAnchor.applyReplacement(
+            draft: "Hello um check the logs",
+            anchor: anchor,
+            polishedText: "Check the logs."
+        )
+        check(replaced == "Hello Check the logs.", "VoiceDraftPolishAnchor safely replaces exact inserted span")
+        let skippedAfterUserEdit = VoiceDraftPolishAnchor.applyReplacement(
+            draft: "Hello um check the server logs",
+            anchor: anchor,
+            polishedText: "Check the logs."
+        )
+        check(skippedAfterUserEdit == nil, "VoiceDraftPolishAnchor discards late polish if user edited the span")
+        let skippedAfterSend = VoiceDraftPolishAnchor.applyReplacement(
+            draft: "",
+            anchor: anchor,
+            polishedText: "Check the logs."
+        )
+        check(skippedAfterSend == nil, "VoiceDraftPolishAnchor discards late polish if user already sent/cleared draft")
+
+        // 27. Production controller without injected localEngineFactory silently migrates .local -> .system
+        let prodSettings = VoiceSettings(defaults: defaults)
+        prodSettings.engineMode = .local
+        prodSettings.autoFallbackToSystem = false
+        let prodSys = MockVoiceEngine(badge: "ProdSys", finalText: "migrated cleanly")
+        let prodCtrl = VoiceInputController(
+            settings: prodSettings,
+            systemEngineFactory: { prodSys },
+            permissionStatusProvider: { .success(()) }
+        )
+        await prodCtrl.start()
+        check(prodCtrl.state == .listening && prodCtrl.activeEngineBadge == "ProdSys" && !prodCtrl.fallbackNoticeVisible, "production controller seamlessly routes legacy .local setting to system engine without error or warning")
+        _ = await prodCtrl.stopAndCommit()
 
         print("Results: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }

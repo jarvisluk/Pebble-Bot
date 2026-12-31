@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'; import type { BotPermissionModeValue, BotStatus, ChatMessage, HarnessInfo, MentionCandidate, MessageReplyTo, PendingAttachment, PendingForward, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { isImmediateSlashCommand } from '../../lib/chatAutocomplete'; import { resolveActiveComposerPrediction, shouldAcceptPredictionOnTab } from '../../lib/composerPrediction'; import { formatCompactModelLabelWithLogo, formatThinkingLevelLabel, resolveActiveThinkingOption, resolveEffectiveBotHarness, resolveEffectiveBotModel, resolveExplicitBotPermissionMode, resolveGlobalPermissionMode, splitCompactModelDisplay } from '../../lib/composerModel'; import { extractClipboardFiles } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS, computeCacheThermalState, computeContextFillState, formatDurationSec, formatTokenCount } from '../../lib/contextStats'; import { ensureI18nNamespaces, translate } from '../../lib/i18n'; import { formatCompactCharCount, getTextAttachmentBadgeLabel, isPreviewableTextAttachment } from '../../lib/pastedTextAttachment'; import type { WebVoiceState } from '../../hooks/useWebVoiceInput'; import { HarnessIcon } from '../HarnessIcon'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import type { ChatVoiceHandle } from './ChatVoiceBar'; import { ComposerForwardBar, ComposerReplyBar } from './MessageReplyUi'; import type { AcContext } from './useChatAutocomplete';
+import React, { Suspense, lazy, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'; import type { BotPermissionModeValue, BotStatus, ChatMessage, HarnessInfo, MentionCandidate, MessageReplyTo, PendingAttachment, PendingForward, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { isImmediateSlashCommand } from '../../lib/chatAutocomplete'; import { resolveActiveComposerPrediction, shouldAcceptPredictionOnTab } from '../../lib/composerPrediction'; import { formatCompactModelLabelWithLogo, formatThinkingLevelLabel, resolveActiveThinkingOption, resolveEffectiveBotHarness, resolveEffectiveBotModel, resolveExplicitBotPermissionMode, resolveGlobalPermissionMode, splitCompactModelDisplay } from '../../lib/composerModel'; import { extractClipboardFiles } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS, computeCacheThermalState, computeContextFillState, formatDurationSec, formatTokenCount } from '../../lib/contextStats'; import { ensureI18nNamespaces, translate } from '../../lib/i18n'; import { formatCompactCharCount, getTextAttachmentBadgeLabel, isPreviewableTextAttachment } from '../../lib/pastedTextAttachment'; import { VOICE_HOLD_DURATION_MS, applyVoicePolishReplacement, createVoiceHoldMachine, type VoiceDraftPolishAnchor, type VoiceHoldAction } from '../../lib/voiceAudio'; import type { WebVoiceRecordingMode, WebVoiceState } from '../../hooks/useWebVoiceInput'; import { HarnessIcon } from '../HarnessIcon'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import type { ChatVoiceHandle } from './ChatVoiceBar'; import { ComposerForwardBar, ComposerReplyBar } from './MessageReplyUi'; import type { AcContext } from './useChatAutocomplete';
 const ChatSettingsPopover = lazy(() => Promise.all([import('./ChatSettingsPopover'), ensureI18nNamespaces(['bot'])]).then(([m]) => ({ default: m.ChatSettingsPopover })));
 const loadChatVoiceBar = () => import('./ChatVoiceBar').then((m) => ({ default: m.ChatVoiceBar }));
 const ChatVoiceBar = lazy(loadChatVoiceBar);
@@ -30,8 +30,73 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
   draftRef.current = draft;
   const [voiceMounted, setVoiceMounted] = useState(false);
   const [voiceStartSeq, setVoiceStartSeq] = useState(0);
+  const [voiceInitialMode, setVoiceInitialMode] = useState<WebVoiceRecordingMode>('locked');
   const [voiceState, setVoiceState] = useState<WebVoiceState>('idle');
+  const voiceStateRef = useRef<WebVoiceState>('idle');
+  voiceStateRef.current = voiceState;
   const voiceActionsRef = useRef<ChatVoiceHandle | null>(null);
+  const voicePolishAnchorRef = useRef<VoiceDraftPolishAnchor | null>(null);
+  const voiceHoldMachineRef = useRef(createVoiceHoldMachine());
+  const voiceHoldTimerRef = useRef<number | null>(null);
+  const voicePointerStartRef = useRef<{ id: number; x: number; y: number } | null>(null);
+  const voicePointerHandledClickRef = useRef(false);
+  const dispatchWebVoiceAction = useCallback((action: VoiceHoldAction) => {
+    switch (action.type) {
+      case 'none':
+      case 'cancelled':
+        break;
+      case 'pressStarted': {
+        if (voiceActionsRef.current) {
+          void voiceActionsRef.current.start('hold');
+        } else {
+          setVoiceInitialMode('hold');
+          setVoiceMounted(true);
+          setVoiceStartSeq((s) => s + 1);
+        }
+        if (voiceHoldTimerRef.current !== null) window.clearTimeout(voiceHoldTimerRef.current);
+        voiceHoldTimerRef.current = window.setTimeout(() => {
+          voiceHoldTimerRef.current = null;
+          const next = voiceHoldMachineRef.current.onHoldTimerFired(
+            action.pressId,
+            voiceStateRef.current === 'recording' || voiceActionsRef.current === null,
+          );
+          dispatchWebVoiceAction(next);
+        }, VOICE_HOLD_DURATION_MS);
+        break;
+      }
+      case 'promotedToHold':
+        voiceActionsRef.current?.setRecordingMode('hold');
+        voiceActionsRef.current?.setCancelPending(action.isCancelPending);
+        break;
+      case 'cancelPendingChanged':
+        voiceActionsRef.current?.setRecordingMode('hold');
+        voiceActionsRef.current?.setCancelPending(action.isCancelPending);
+        break;
+      case 'tapLocked':
+        setVoiceInitialMode('locked');
+        voiceActionsRef.current?.setRecordingMode('locked');
+        break;
+      case 'tapStop':
+        voiceActionsRef.current?.stop();
+        break;
+      case 'holdEnded':
+        voiceActionsRef.current?.setCancelPending(false);
+        if (action.shouldCancel) {
+          voiceActionsRef.current?.cancel();
+        } else {
+          voiceActionsRef.current?.stop();
+        }
+        break;
+    }
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (voiceHoldTimerRef.current !== null) {
+        window.clearTimeout(voiceHoldTimerRef.current);
+        voiceHoldTimerRef.current = null;
+      }
+    };
+  }, []);
   const ghostPrediction = allowComposerPrediction && !pendingForward
     ? resolveActiveComposerPrediction({
         enabled: settings?.composerPredictionsEnabled !== false,
@@ -59,7 +124,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
   const handleVoiceTranscript = (text: string) => {
     const cur = draftRef.current;
     const needsSpace = cur.length > 0 && !/\s$/.test(cur);
-    const next = cur + (needsSpace ? ' ' : '') + text;
+    const prefix = needsSpace ? ' ' : '';
+    const insertStart = cur.length + prefix.length;
+    const next = cur + prefix + text;
+    voicePolishAnchorRef.current = { insertionStartOffset: insertStart, rawText: text };
     onSetDraft(next);
     onSetCursorPos(next.length);
     window.requestAnimationFrame(() => {
@@ -69,6 +137,16 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
         ta.setSelectionRange(next.length, next.length);
       }
     });
+  };
+  const handleVoicePolishReplacement = (rawText: string, polishedText: string) => {
+    const anchor = voicePolishAnchorRef.current;
+    if (!anchor || anchor.rawText !== rawText) return;
+    const updated = applyVoicePolishReplacement(draftRef.current, anchor, polishedText);
+    if (updated !== null) {
+      voicePolishAnchorRef.current = null;
+      onSetDraft(updated);
+      onSetCursorPos(updated.length);
+    }
   };
   useLayoutEffect(() => {
     const barEnd = barEndRef.current; const btn = modelBtnRef.current; if (!barEnd || !btn || !activeBot) return;
@@ -183,9 +261,11 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
               contextualHotwords={voiceHotwords}
               lang={lang}
               startSeq={voiceStartSeq}
+              initialMode={voiceInitialMode}
               actionsRef={voiceActionsRef}
               onStateChange={setVoiceState}
               onTranscript={handleVoiceTranscript}
+              onPolishReplacement={handleVoicePolishReplacement}
             />
           </Suspense>
         )}
@@ -331,13 +411,56 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
                 onFocus={() => {
                   if (!voiceMounted) void loadChatVoiceBar();
                 }}
+                onPointerDown={(e) => {
+                  if (e.button !== 0 && e.pointerType === 'mouse') return;
+                  voicePointerHandledClickRef.current = true;
+                  voicePointerStartRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // Ignore capture errors on synthetic events.
+                  }
+                  dispatchWebVoiceAction(voiceHoldMachineRef.current.onPressDown(voiceStateRef.current === 'idle'));
+                }}
+                onPointerMove={(e) => {
+                  const origin = voicePointerStartRef.current;
+                  if (!origin || origin.id !== e.pointerId) return;
+                  dispatchWebVoiceAction(
+                    voiceHoldMachineRef.current.onMove(e.clientX - origin.x, e.clientY - origin.y),
+                  );
+                }}
+                onPointerUp={(e) => {
+                  const origin = voicePointerStartRef.current;
+                  if (!origin || origin.id !== e.pointerId) return;
+                  voicePointerStartRef.current = null;
+                  if (voiceHoldTimerRef.current !== null) {
+                    window.clearTimeout(voiceHoldTimerRef.current);
+                    voiceHoldTimerRef.current = null;
+                  }
+                  dispatchWebVoiceAction(voiceHoldMachineRef.current.onRelease());
+                }}
+                onPointerCancel={(e) => {
+                  const origin = voicePointerStartRef.current;
+                  if (!origin || origin.id !== e.pointerId) return;
+                  voicePointerStartRef.current = null;
+                  if (voiceHoldTimerRef.current !== null) {
+                    window.clearTimeout(voiceHoldTimerRef.current);
+                    voiceHoldTimerRef.current = null;
+                  }
+                  dispatchWebVoiceAction(voiceHoldMachineRef.current.onInterrupted());
+                }}
                 onClick={() => {
+                  if (voicePointerHandledClickRef.current) {
+                    voicePointerHandledClickRef.current = false;
+                    return;
+                  }
                   if (voiceState === 'recording') {
                     voiceActionsRef.current?.stop();
                   } else if (voiceState === 'idle') {
                     if (voiceActionsRef.current) {
-                      void voiceActionsRef.current.start();
+                      void voiceActionsRef.current.start('locked');
                     } else {
+                      setVoiceInitialMode('locked');
                       setVoiceMounted(true);
                       setVoiceStartSeq((s) => s + 1);
                     }
@@ -356,7 +479,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
               {modeMenuOpen && canFlipMode && (<div className="send-mode-menu" role="menu"><button type="button" role="menuitem" className="send-mode-item" onClick={() => { setModeMenuOpen(false); void onSend('steer'); }}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" /></svg><span>{supportsSteer ? t('sendSteer') : t('sendSteerQueuedFront')}</span></button><button type="button" role="menuitem" className="send-mode-item" onClick={() => { setModeMenuOpen(false); void onSend('queue'); }}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 7h12M4 12h12M4 17h8" /><path d="M18 14v6M15 17h6" /></svg><span>{t('sendQueue')}</span></button></div>)}
               <button
                 id={inDesktopSidebar ? `${uid}-send` : 'sendBtn'} data-testid={inDesktopSidebar ? undefined : 'chat.composer.send'} type="button" className={`send${stopMode ? ' stop' : resumeMode ? ' resume' : runningWithContent && effectiveRunningMode === 'queue' ? ' queue' : ''}`} disabled={stopMode ? stopGuardActive : !(canSend || resumeMode)} aria-label={ stopMode ? t('stop') : resumeMode ? t('sendResume') : runningWithContent ? effectiveRunningMode === 'queue' ? t('sendQueue') : supportsSteer ? t('sendSteer') : t('sendSteerQueuedFront') : t('send') } title={ stopMode ? t('stop') : resumeMode ? t('sendResume') : canFlipMode ? `${effectiveRunningMode === 'queue' ? t('sendQueue') : supportsSteer ? t('sendSteer') : t('sendSteerQueuedFront')} · ${t('steerModifierHint', { mode: oppositeRunningMode === 'queue' ? t('runningSendModeQueue') : t('runningSendModeSteer') })}` : t('send') } onContextMenu={(e) => { if (!canFlipMode) return; e.preventDefault(); setModeMenuOpen((v) => !v); }}
-                onTouchStart={() => { if (!canFlipMode) return; longPressTimerRef.current = window.setTimeout(() => { setModeMenuOpen(true); }, 420); }} onTouchEnd={() => { if (longPressTimerRef.current !== null) { window.clearTimeout(longPressTimerRef.current); longPressTimerRef.current = null; } }} onTouchCancel={() => { if (longPressTimerRef.current !== null) { window.clearTimeout(longPressTimerRef.current); longPressTimerRef.current = null; } }} onClick={(e) => { setModeMenuOpen(false); if (stopMode) { if (stopGuardActive) return; void onSend(); return; } if (resumeMode && onResumeQueue) { void onResumeQueue(); return; } if (runningWithContent) { const mode: RunningSendMode = isSlashDraft ? 'queue' : e.metaKey || e.ctrlKey ? resolvedDefaultMode === 'steer' ? 'queue' : 'steer' : effectiveRunningMode; void onSend(mode); return; } void onSend(); }}
+                onTouchStart={() => { if (!canFlipMode) return; longPressTimerRef.current = window.setTimeout(() => { setModeMenuOpen(true); }, 420); }} onTouchEnd={() => { if (longPressTimerRef.current !== null) { window.clearTimeout(longPressTimerRef.current); longPressTimerRef.current = null; } }} onTouchCancel={() => { if (longPressTimerRef.current !== null) { window.clearTimeout(longPressTimerRef.current); longPressTimerRef.current = null; } }} onClick={(e) => { setModeMenuOpen(false); voicePolishAnchorRef.current = null; voiceActionsRef.current?.cancelBackgroundPolish(); if (stopMode) { if (stopGuardActive) return; void onSend(); return; } if (resumeMode && onResumeQueue) { void onResumeQueue(); return; } if (runningWithContent) { const mode: RunningSendMode = isSlashDraft ? 'queue' : e.metaKey || e.ctrlKey ? resolvedDefaultMode === 'steer' ? 'queue' : 'steer' : effectiveRunningMode; void onSend(mode); return; } void onSend(); }}
               >
                 {stopMode ? (<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2" /></svg>) : resumeMode ? (<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 6.5v11l9-5.5-9-5.5z" /></svg>) : runningWithContent && effectiveRunningMode === 'queue' ? (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7h12M4 12h12M4 17h8" /><path d="M18 14v6M15 17h6" /></svg>) : (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7" /></svg>)}
               </button>

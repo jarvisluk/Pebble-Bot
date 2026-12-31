@@ -230,3 +230,54 @@ func TestHubVoiceASRTranscribeNoKeyAndBearerKey(t *testing.T) {
 		t.Fatal("expected HasAPIKey=false after ClearAPIKey")
 	}
 }
+
+func TestHubVoiceASRReusesKeepAliveConnection(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu          sync.Mutex
+		remoteAddrs = make(map[string]struct{})
+	)
+	asrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		remoteAddrs[r.RemoteAddr] = struct{}{}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"chunk ok"}`))
+	}))
+	defer asrSrv.Close()
+
+	cfg := &config.HubConfig{
+		DefaultHarness: "opencode",
+		Bots:           []config.BotConfig{{ID: "assistant", Name: "Assistant", Workspace: t.TempDir(), Harness: "opencode"}},
+	}
+	h := New(cfg, nil, nil, harness.NewDefaultRegistry(cfg))
+	defer h.Close()
+
+	baseURL := asrSrv.URL
+	if err := h.SetVoiceASRConfig(VoiceASRConfigPatch{BaseURL: &baseURL}); err != nil {
+		t.Fatalf("SetVoiceASRConfig: %v", err)
+	}
+
+	wav := buildSilentWav16kHz(1600)
+	for i := 0; i < 3; i++ {
+		res, err := h.TranscribeVoice(context.Background(), VoiceTranscribeRequest{
+			Audio:    wav,
+			Filename: "chunk.wav",
+		})
+		if err != nil {
+			t.Fatalf("chunk %d failed: %v", i, err)
+		}
+		if res.Text != "chunk ok" {
+			t.Fatalf("chunk %d unexpected text %q", i, res.Text)
+		}
+	}
+
+	mu.Lock()
+	connCount := len(remoteAddrs)
+	mu.Unlock()
+	if connCount != 1 {
+		t.Fatalf("expected pooled keep-alive transport to reuse 1 TCP connection across 3 sequential chunks, got %d", connCount)
+	}
+}

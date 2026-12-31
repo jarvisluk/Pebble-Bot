@@ -11,6 +11,7 @@ struct VoiceRecordingBarView: View {
     let onDone: () -> Void
 
     var body: some View {
+        let isBackgroundPolishOnly = !controller.isBusy && controller.isPolishingInBackground
         VStack(alignment: .leading, spacing: 6) {
             if controller.fallbackNoticeVisible {
                 HStack(spacing: 6) {
@@ -37,76 +38,91 @@ struct VoiceRecordingBarView: View {
                 }
             }
 
-            HStack(spacing: 10) {
-                VoiceLevelBars(controller: controller, accent: accent)
-                    .frame(width: 24, height: 18)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(statusText)
-                            .font(AppFont.font(.secondary, weight: .semibold))
-                            .foregroundStyle(controller.isCancelPending ? p.danger : p.text)
-                        Text(controller.activeEngineBadge)
-                            .font(AppFont.font(.caption, weight: .semibold))
-                            .foregroundStyle(p.text2)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(p.s1, in: Capsule())
-                    }
-                    if !controller.partialText.isEmpty {
-                        Text(controller.partialText)
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.text2)
-                            .lineLimit(2)
-                    } else if controller.isRecording {
-                        Text(controller.isCancelPending ? hub.t("voiceReleaseToCancel") : hub.t("voiceSlideToCancel"))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(controller.isCancelPending ? p.danger : p.mute)
-                            .lineLimit(1)
-                    }
-                }
-
-                Spacer(minLength: 6)
-
-                if controller.isRecording {
-                    Button(action: onCancel) {
-                        Image(systemName: "xmark")
-                            .font(AppFont.font(.secondary, weight: .semibold))
-                            .foregroundStyle(p.text2)
-                            .frame(width: 28, height: 28)
-                            .background(p.s1, in: Circle())
-                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
-                            .contentShape(Circle())
-                            .accessibilityHidden(true)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(hub.t("cancel"))
-                    .accessibilityIdentifier("voice.recording.cancelZone")
-                    .help(hub.t("cancel"))
-
-                    Button(action: onDone) {
-                        Image(systemName: "checkmark")
-                            .font(AppFont.font(.secondary, weight: .bold))
-                            .foregroundStyle(accentText ?? contrastText(colorToHex(accent) ?? "#171717"))
-                            .frame(width: 28, height: 28)
-                            .background(accent, in: Circle())
-                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
-                            .contentShape(Circle())
-                            .accessibilityHidden(true)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(hub.t("done"))
-                    .accessibilityIdentifier("voice.recording.stopButton")
-                    .help(hub.t("done"))
-                } else if controller.state == .transcribing || controller.state == .polishing {
+            if isBackgroundPolishOnly {
+                HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(platformInlineProgressControlSize)
+                    Text(hub.t("voicePolishingInline"))
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(p.text2)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                }
+            } else if controller.isBusy {
+                HStack(spacing: 10) {
+                    VoiceLevelBars(controller: controller, accent: accent)
+                        .frame(width: 24, height: 18)
+                        .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(statusText)
+                                .font(AppFont.font(.secondary, weight: .semibold))
+                                .foregroundStyle(controller.isCancelPending ? p.danger : p.text)
+                            Text(controller.activeEngineBadge)
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(p.text2)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(p.s1, in: Capsule())
+                        }
+                        if !controller.partialText.isEmpty {
+                            Text(controller.partialText)
+                                .font(AppFont.font(.secondary))
+                                .foregroundStyle(p.text)
+                                .lineLimit(2)
+                        } else if controller.isRecording {
+                            Text(recordingHintText)
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(controller.isCancelPending ? p.danger : p.mute)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer(minLength: 6)
+
+                    // Show explicit × / ✓ modal actions ONLY in hands-free locked tap mode.
+                    // In hold-to-talk mode, hiding ×/✓ eliminates mental-model conflict:
+                    // releasing immediately commits, sliding up cancels.
+                    if controller.isRecording && controller.recordingMode == .lockedTap {
+                        Button(action: onCancel) {
+                            Image(systemName: "xmark")
+                                .font(AppFont.font(.secondary, weight: .semibold))
+                                .foregroundStyle(p.text2)
+                                .frame(width: 28, height: 28)
+                                .background(p.s1, in: Circle())
+                                .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                .contentShape(Circle())
+                                .accessibilityHidden(true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(hub.t("cancel"))
+                        .accessibilityIdentifier("voice.recording.cancelZone")
+                        .help(hub.t("cancel"))
+
+                        Button(action: onDone) {
+                            Image(systemName: "checkmark")
+                                .font(AppFont.font(.secondary, weight: .bold))
+                                .foregroundStyle(accentText ?? contrastText(colorToHex(accent) ?? "#171717"))
+                                .frame(width: 28, height: 28)
+                                .background(accent, in: Circle())
+                                .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                .contentShape(Circle())
+                                .accessibilityHidden(true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(hub.t("done"))
+                        .accessibilityIdentifier("voice.recording.stopButton")
+                        .help(hub.t("done"))
+                    } else if controller.state == .transcribing || controller.state == .polishing {
+                        ProgressView()
+                            .controlSize(platformInlineProgressControlSize)
+                    }
                 }
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.vertical, isBackgroundPolishOnly ? 6 : 9)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(controller.isCancelPending ? p.danger.opacity(0.08) : p.card)
@@ -117,6 +133,15 @@ struct VoiceRecordingBarView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("voice.recording.bar")
+    }
+
+    private var recordingHintText: String {
+        if controller.recordingMode == .lockedTap {
+            return hub.t("voiceTapDoneHint")
+        }
+        return controller.isCancelPending
+            ? hub.t("voiceReleaseToCancel")
+            : hub.t("voiceReleaseToFinishSlideCancel")
     }
 
     private var statusText: String {

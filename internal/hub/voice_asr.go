@@ -33,6 +33,21 @@ var (
 	ErrVoiceASRNotConfigured = errors.New("custom voice ASR API is not configured")
 	ErrVoiceASRAudioEmpty    = errors.New("audio file is empty")
 	ErrVoiceASRAudioTooLarge = errors.New("audio file exceeds 25 MB limit")
+
+	// Shared pooled transport for Custom ASR API requests so consecutive dictations
+	// and progressive VAD chunks reuse TCP/TLS connections instead of paying full
+	// handshake latency on every request.
+	voiceASRHTTPTransport = &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+	voiceASRHTTPClient = &http.Client{
+		Transport: voiceASRHTTPTransport,
+	}
 )
 
 type RedactedVoiceASRConfig struct {
@@ -522,7 +537,9 @@ func callOpenAITranscription(ctx context.Context, cfg *config.VoiceASRConfig, re
 		return nil, fmt.Errorf("finalize multipart form: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
+	reqCtx, reqCancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+	defer reqCancel()
+	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, &body)
 	if err != nil {
 		return nil, fmt.Errorf("build voice ASR request: %w", err)
 	}
@@ -531,8 +548,7 @@ func callOpenAITranscription(ctx context.Context, cfg *config.VoiceASRConfig, re
 		httpReq.Header.Set("Authorization", "Bearer "+key)
 	}
 
-	client := &http.Client{Timeout: time.Duration(timeoutSec) * time.Second}
-	resp, err := client.Do(httpReq)
+	resp, err := voiceASRHTTPClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("voice ASR request failed: %w", err)
 	}

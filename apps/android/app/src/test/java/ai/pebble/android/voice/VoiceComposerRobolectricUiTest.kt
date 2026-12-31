@@ -216,17 +216,40 @@ class VoiceComposerRobolectricUiTest {
 
         mountComposer(store, textFieldState, controller)
 
-        // Tap-to-toggle start and stop via HUD button.
+        // Tap-to-toggle starts immediately on touch-down and promotes to LOCKED_TAP with explicit Done button.
         composeRule.onNodeWithTag("voice_composer_mic_button").performClick()
         composeRule.waitForIdle()
         assertEquals(1, fakeEngine.startCalls)
         composeRule.onNodeWithTag("voice_recording_hud").assertIsDisplayed()
+        composeRule.onNodeWithTag("voice_recording_stop_button").assertIsDisplayed()
 
         composeRule.onNodeWithTag("voice_recording_stop_button").performClick()
         composeRule.waitForIdle()
         assertEquals(1, fakeEngine.stopCalls)
         controller.cancel()
         composeRule.waitForIdle()
+
+        // Hold-to-talk starts immediately at t=0ms on touch-down, hides conflicting ×/✓ buttons while holding,
+        // and commits cleanly on release without silently evaporating.
+        val startsBeforeHold = fakeEngine.startCalls
+        val stopsBeforeHold = fakeEngine.stopCalls
+        composeRule.onNodeWithTag("voice_composer_mic_button").performTouchInput {
+            down(center)
+            advanceEventTime(250L)
+        }
+        composeRule.waitForIdle()
+        assertEquals(startsBeforeHold + 1, fakeEngine.startCalls)
+        composeRule.onNodeWithTag("voice_recording_hud").assertIsDisplayed()
+        composeRule.onNodeWithTag("voice_recording_stop_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("voice_composer_mic_button").performTouchInput {
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals(stopsBeforeHold + 1, fakeEngine.stopCalls)
+        fakeEngine.listener?.onFinalText("short utterance works")
+        composeRule.waitForIdle()
+        assertEquals("short utterance works", textFieldState.text.toString())
+        textFieldState.edit { replace(0, length, "") }
 
         // Hold + slide up to cancel must cleanly cancel and insert nothing.
         val cancelBefore = fakeEngine.cancelCalls

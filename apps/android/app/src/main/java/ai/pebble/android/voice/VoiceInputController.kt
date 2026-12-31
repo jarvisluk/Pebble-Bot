@@ -22,6 +22,7 @@ sealed interface VoiceInputUiState {
         val willCancel: Boolean = false,
         val usedFallback: Boolean = false,
         val fallbackNotice: String? = null,
+        val recordingMode: VoiceRecordingMode = VoiceRecordingMode.HOLD_TO_TALK,
     ) : VoiceInputUiState
 
     data class Transcribing(
@@ -49,6 +50,7 @@ class VoiceInputController(
     private val hasAudioPermission: () -> Boolean,
     private val onRequestAudioPermission: () -> Unit,
     private val onCommitText: (text: String, autoSend: Boolean) -> Unit,
+    private val onPolishReplacement: ((rawText: String, polishedText: String) -> Unit)? = null,
     private val fallbackNoticeText: () -> String = { "Local model unavailable; switched to system speech recognition." },
     private val customApiFallbackNoticeText: () -> String = { "Custom ASR unavailable; switched to system speech recognition." },
     private val permissionRequiredText: () -> String = { "Microphone permission is required for voice input." },
@@ -59,17 +61,38 @@ class VoiceInputController(
     private val hotwordsProvider: () -> List<String> = { emptyList() },
     private val coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
     private val polishTimeoutMs: Long = DEFAULT_POLISH_TIMEOUT_MS,
+    private val allowLegacyLocalEngine: Boolean = true,
 ) {
     private val _state = MutableStateFlow<VoiceInputUiState>(VoiceInputUiState.Idle)
     val state: StateFlow<VoiceInputUiState> = _state.asStateFlow()
 
+    private val _isPolishingInBackground = MutableStateFlow(false)
+    val isPolishingInBackground: StateFlow<Boolean> = _isPolishingInBackground.asStateFlow()
+
     private var activeEngine: VoiceRecognitionEngine? = null
     private var polishJob: Job? = null
+    private var backgroundPolishJob: Job? = null
+    private var backgroundPolishGeneration: Long = 0L
     private var usedFallbackInSession: Boolean = false
     private var sessionFallbackNotice: String? = null
     private var activeSessionId: Long = 0L
+    private var pendingRecordingMode: VoiceRecordingMode = VoiceRecordingMode.LOCKED_TAP
+    private var hasPrewarmed: Boolean = false
 
-    fun start(skipPermissionRequest: Boolean = false) {
+    val isBusy: Boolean
+        get() = _state.value !is VoiceInputUiState.Idle && _state.value !is VoiceInputUiState.Error
+
+    fun prewarmIfAuthorized() {
+        if (hasPrewarmed || isBusy || !hasAudioPermission()) return
+        hasPrewarmed = true
+        systemEngine.prewarm()
+    }
+
+    fun start(
+        skipPermissionRequest: Boolean = false,
+        mode: VoiceRecordingMode = VoiceRecordingMode.LOCKED_TAP,
+    ) {
+        pendingRecordingMode = mode
         if (!hasAudioPermission()) {
             if (skipPermissionRequest) {
                 _state.value = VoiceInputUiState.Error(
@@ -84,12 +107,19 @@ class VoiceInputController(
         }
 
         val settings = settingsProvider()
-        when (settings.engineMode) {
+        val effectiveMode = if (settings.engineMode == VoiceEngineMode.LOCAL && !allowLegacyLocalEngine) {
+            VoiceEngineMode.SYSTEM
+        } else {
+            settings.engineMode
+        }
+
+        when (effectiveMode) {
             VoiceEngineMode.CUSTOM_API -> {
                 if (customApiEngine != null) {
                     startEngine(
                         engine = customApiEngine,
                         language = settings.language,
+                        recordingMode = mode,
                         allowFallbackToSystem = settings.autoFallbackToSystem,
                         isFallback = false,
                         fallbackTextProvider = customApiFallbackNoticeText,
@@ -98,6 +128,7 @@ class VoiceInputController(
                     startEngine(
                         engine = systemEngine,
                         language = settings.language,
+                        recordingMode = mode,
                         allowFallbackToSystem = false,
                         isFallback = true,
                         fallbackTextProvider = customApiFallbackNoticeText,
@@ -113,6 +144,7 @@ class VoiceInputController(
                 startEngine(
                     engine = localEngine,
                     language = settings.language,
+                    recordingMode = mode,
                     allowFallbackToSystem = settings.autoFallbackToSystem,
                     isFallback = false,
                     fallbackTextProvider = fallbackNoticeText,
@@ -122,6 +154,7 @@ class VoiceInputController(
                 startEngine(
                     engine = systemEngine,
                     language = settings.language,
+                    recordingMode = mode,
                     allowFallbackToSystem = false,
                     isFallback = false,
                     fallbackTextProvider = fallbackNoticeText,
@@ -132,12 +165,22 @@ class VoiceInputController(
 
     fun onPermissionResult(granted: Boolean, permanentlyDenied: Boolean = false) {
         if (granted) {
-            start(skipPermissionRequest = true)
+            start(skipPermissionRequest = true, mode = pendingRecordingMode)
         } else {
             _state.value = VoiceInputUiState.Error(
                 code = VoiceEngineErrorCode.PERMISSION_DENIED,
                 message = permissionRequiredText(),
                 needsPermissionSettings = permanentlyDenied,
+            )
+        }
+    }
+
+    fun setRecordingMode(mode: VoiceRecordingMode) {
+        val current = _state.value
+        if (current is VoiceInputUiState.Listening && current.recordingMode != mode) {
+            _state.value = current.copy(
+                recordingMode = mode,
+                willCancel = if (mode == VoiceRecordingMode.LOCKED_TAP) false else current.willCancel,
             )
         }
     }
@@ -165,10 +208,18 @@ class VoiceInputController(
         }
     }
 
+    fun cancelBackgroundPolish() {
+        backgroundPolishGeneration += 1L
+        backgroundPolishJob?.cancel()
+        backgroundPolishJob = null
+        _isPolishingInBackground.value = false
+    }
+
     fun cancel() {
         activeSessionId += 1L
         polishJob?.cancel()
         polishJob = null
+        cancelBackgroundPolish()
         val eng = activeEngine
         activeEngine = null
         eng?.cancel()
@@ -187,6 +238,7 @@ class VoiceInputController(
         activeSessionId += 1L
         polishJob?.cancel()
         polishJob = null
+        cancelBackgroundPolish()
         activeEngine = null
         systemEngine.release()
         localEngine.release()
@@ -197,6 +249,7 @@ class VoiceInputController(
     private fun startEngine(
         engine: VoiceRecognitionEngine,
         language: VoiceLanguage,
+        recordingMode: VoiceRecordingMode,
         allowFallbackToSystem: Boolean,
         isFallback: Boolean,
         fallbackTextProvider: () -> String = fallbackNoticeText,
@@ -214,6 +267,7 @@ class VoiceInputController(
             willCancel = false,
             usedFallback = usedFallbackInSession,
             fallbackNotice = sessionFallbackNotice,
+            recordingMode = recordingMode,
         )
 
         val hotwords = hotwordsProvider()
@@ -264,11 +318,50 @@ class VoiceInputController(
                     val currentSettings = settingsProvider()
                     val polisher = polishTranscript
                     if (currentSettings.polishEnabled && polisher != null) {
+                        val replacementHandler = onPolishReplacement
+                        if (!currentSettings.autoSendAfterDictate && replacementHandler != null) {
+                            // Non-blocking fast path: commit raw text to composer immediately at 0ms,
+                            // return to Idle so user can edit/send, and polish asynchronously in background.
+                            _state.value = VoiceInputUiState.Idle
+                            onCommitText(cleaned, false)
+                            backgroundPolishJob?.cancel()
+                            val polishGen = ++backgroundPolishGeneration
+                            _isPolishingInBackground.value = true
+                            backgroundPolishJob = coroutineScope.launch {
+                                try {
+                                    val polished = withTimeout(polishTimeoutMs) {
+                                        polisher(cleaned, currentSettings.language.storageKey, hotwordsProvider())
+                                    }.trim()
+                                    if (polishGen != backgroundPolishGeneration) return@launch
+                                    if (polished.isNotEmpty() && polished != cleaned) {
+                                        replacementHandler(cleaned, polished)
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    if (polishGen != backgroundPolishGeneration) return@launch
+                                    onPolishFallback?.invoke(polishFallbackNoticeText())
+                                } finally {
+                                    if (polishGen == backgroundPolishGeneration) {
+                                        backgroundPolishJob = null
+                                        _isPolishingInBackground.value = false
+                                    }
+                                }
+                            }
+                            return
+                        }
+
+                        // Blocking path (explicit autoSendAfterDictate or legacy callers without backfill).
                         _state.value = VoiceInputUiState.Polishing(rawText = cleaned)
                         polishJob?.cancel()
+                        val effectiveTimeoutMs = if (currentSettings.autoSendAfterDictate) {
+                            minOf(polishTimeoutMs, AUTO_SEND_POLISH_TIMEOUT_MS)
+                        } else {
+                            polishTimeoutMs
+                        }
                         polishJob = coroutineScope.launch {
                             val finalText = try {
-                                val polished = withTimeout(polishTimeoutMs) {
+                                val polished = withTimeout(effectiveTimeoutMs) {
                                     polisher(cleaned, currentSettings.language.storageKey, hotwordsProvider())
                                 }
                                 polished.trim().ifEmpty { cleaned }
@@ -300,6 +393,7 @@ class VoiceInputController(
                         startEngine(
                             engine = systemEngine,
                             language = language,
+                            recordingMode = recordingMode,
                             allowFallbackToSystem = false,
                             isFallback = true,
                             fallbackTextProvider = fallbackTextProvider,
@@ -319,5 +413,6 @@ class VoiceInputController(
 
     companion object {
         const val DEFAULT_POLISH_TIMEOUT_MS = 15_000L
+        const val AUTO_SEND_POLISH_TIMEOUT_MS = 5_000L
     }
 }
