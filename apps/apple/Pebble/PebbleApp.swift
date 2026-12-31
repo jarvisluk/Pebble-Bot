@@ -97,8 +97,8 @@ private struct MacStandaloneDesktopWindowView: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility3)
         .environment(\.palette, palette)
         .environment(\.hubCompact, false)
-        .environment(\.hubWindowVisible, true)
         .environment(\.colorScheme, resolvedScheme)
+        .hubTrackWindowVisibility()
         .hubApplyTheme(hub.themePref)
     }
 }

@@ -1299,7 +1299,7 @@ final class H264StreamController {
         if showingCachedPreview { showingCachedPreview = false }
         decoder.stopAndFlush(generation: generation, removeDisplayedImage: true)
     }
-    private var activeRequestedFPS: Int = 0
+    @ObservationIgnored private var activeRequestedFPS: Int = 0
     func setPreset(_ preset: String, fps: Int? = nil) {
         let clean = preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         activeRequestedPreset = clean.isEmpty ? "auto" : clean; legacyCellularLowApplied = false

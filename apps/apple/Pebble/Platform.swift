@@ -1037,8 +1037,9 @@ final class MacWindowVisibilityMonitor {
         }
     }
 }
-private final class MacWindowVisibilityAttachNSView: NSView {
+final class MacWindowVisibilityAttachNSView: NSView {
     let monitor: MacWindowVisibilityMonitor
+    private weak var lastAttachedWindow: NSWindow?
     init(monitor: MacWindowVisibilityMonitor) {
         self.monitor = monitor
         super.init(frame: .zero)
@@ -1047,15 +1048,29 @@ private final class MacWindowVisibilityAttachNSView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard let window else { return }
-        MainActor.assumeIsolated { monitor.attachWindow(window) }
+        attachCurrentWindowIfNeeded()
+    }
+    func attachCurrentWindowIfNeeded() {
+        guard let win = window else {
+            lastAttachedWindow = nil
+            return
+        }
+        guard lastAttachedWindow !== win else { return }
+        lastAttachedWindow = win
+        let monitor = self.monitor
+        DispatchQueue.main.async { [weak self, weak win] in
+            MainActor.assumeIsolated {
+                guard let self, let win, self.window === win else { return }
+                monitor.attachWindow(win)
+            }
+        }
     }
 }
 struct MacWindowVisibilityAttachView: NSViewRepresentable {
     let monitor: MacWindowVisibilityMonitor
-    func makeNSView(context: Context) -> NSView { MacWindowVisibilityAttachNSView(monitor: monitor) }
-    func updateNSView(_ nsView: NSView, context: Context) {
-        if let win = nsView.window { monitor.attachWindow(win) }
+    func makeNSView(context: Context) -> MacWindowVisibilityAttachNSView { MacWindowVisibilityAttachNSView(monitor: monitor) }
+    func updateNSView(_ nsView: MacWindowVisibilityAttachNSView, context: Context) {
+        nsView.attachCurrentWindowIfNeeded()
     }
 }
 private final class MacEscapeKeyMonitorView: NSView {
@@ -1598,16 +1613,24 @@ var platformSupportsDisplayFullscreen: Bool {
 @MainActor @Observable
 final class PlatformWindowFullscreenController {
     private(set) var isSystemFullscreen: Bool = false
-    fileprivate var onApply: ((Bool) -> Void)?; fileprivate var readWindowFullscreen: (() -> Bool)?
-    var currentWindowFullscreen: Bool { readWindowFullscreen?() ?? isSystemFullscreen }; func setSystemFullscreen(_ active: Bool) { onApply?(active) }
-    fileprivate func syncFromWindow(_ active: Bool) {
+    @ObservationIgnored fileprivate var onApply: ((Bool) -> Void)?
+    @ObservationIgnored fileprivate var readWindowFullscreen: (() -> Bool)?
+    var currentWindowFullscreen: Bool {
+        let tracked = isSystemFullscreen
+        return readWindowFullscreen?() ?? tracked
+    }
+    func setSystemFullscreen(_ active: Bool) { onApply?(active) }
+    func syncFromWindow(_ active: Bool) {
         if isSystemFullscreen != active { isSystemFullscreen = active }
     }
 }
 #if os(macOS)
-private final class MacWindowFullscreenObserverView: NSView {
+final class MacWindowFullscreenObserverView: NSView {
     weak var controller: PlatformWindowFullscreenController? {
-        didSet { bindController() }
+        didSet {
+            guard controller !== oldValue else { return }
+            bindController()
+        }
     }
     var onSystemChange: ((Bool) -> Void)?
     private weak var observedWindow: NSWindow?
@@ -1621,11 +1644,11 @@ private final class MacWindowFullscreenObserverView: NSView {
         super.viewDidMoveToWindow()
         bindWindow(window)
         bindController()
-        let current = isWindowFullScreen
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
-                self?.controller?.syncFromWindow(current)
-                self?.reconcileDesiredIfNeeded()
+                guard let self else { return }
+                self.controller?.syncFromWindow(self.isWindowFullScreen)
+                self.reconcileDesiredIfNeeded()
             }
         }
     }
@@ -1637,8 +1660,15 @@ private final class MacWindowFullscreenObserverView: NSView {
         return isWindowFullScreen
     }
     private func bindController() {
-        guard let controller else { return }; controller.onApply = { [weak self] want in self?.applyDesiredFullScreen(want) }; controller.readWindowFullscreen = { [weak self] in self?.effectiveWindowFullScreen ?? false }
-        controller.syncFromWindow(isWindowFullScreen)
+        guard let controller else { return }
+        controller.onApply = { [weak self] want in self?.applyDesiredFullScreen(want) }
+        controller.readWindowFullscreen = { [weak self] in self?.effectiveWindowFullScreen ?? false }
+        DispatchQueue.main.async { [weak self, weak controller] in
+            MainActor.assumeIsolated {
+                guard let self, let controller, self.controller === controller else { return }
+                controller.syncFromWindow(self.isWindowFullScreen)
+            }
+        }
     }
     private func removeObservers() {
         let nc = NotificationCenter.default
@@ -1721,8 +1751,24 @@ private final class MacWindowFullscreenObserverView: NSView {
         win.toggleFullScreen(nil)
     }
 }
-private struct MacWindowFullscreenBridge: NSViewRepresentable {
-    var controller: PlatformWindowFullscreenController; var onSystemChange: (Bool) -> Void; func makeNSView(context: Context) -> MacWindowFullscreenObserverView { let view = MacWindowFullscreenObserverView(); view.controller = controller; view.onSystemChange = onSystemChange; return view }; func updateNSView(_ nsView: MacWindowFullscreenObserverView, context: Context) { nsView.controller = controller; nsView.onSystemChange = onSystemChange }
+struct MacWindowFullscreenBridge: NSViewRepresentable {
+    var controller: PlatformWindowFullscreenController
+    var onSystemChange: (Bool) -> Void
+    func makeNSView(context: Context) -> MacWindowFullscreenObserverView {
+        let view = MacWindowFullscreenObserverView()
+        view.controller = controller
+        view.onSystemChange = onSystemChange
+        return view
+    }
+    func updateNSView(_ nsView: MacWindowFullscreenObserverView, context: Context) {
+        applyUpdate(to: nsView)
+    }
+    func applyUpdate(to nsView: MacWindowFullscreenObserverView) {
+        if nsView.controller !== controller {
+            nsView.controller = controller
+        }
+        nsView.onSystemChange = onSystemChange
+    }
 }
 #endif
 // MARK: - Remote Desktop Standalone Window Sizing & Persistence (1:1 Default + Manual Resize Memory)
