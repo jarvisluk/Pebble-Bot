@@ -214,7 +214,7 @@ export const zhTW: Record<string, string> = {
   cardFieldApp: '應用程式',
   cardFieldDevice: '裝置',
   cardFieldLastAction: '最近動作',
-  cardFieldProgress: '中斷前進度',
+  cardFieldProgress: '最近進展',
   cardFieldProject: '專案',
   cardFieldReason: '原因',
   cardFieldRule: '規則',

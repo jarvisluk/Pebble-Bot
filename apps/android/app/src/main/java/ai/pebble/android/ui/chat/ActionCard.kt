@@ -253,6 +253,21 @@ internal fun resolveTakeoverCardDeviceName(
     return ""
 }
 
+internal fun resolveCardEyebrow(card: ChatCard, badge: String?): String? {
+    val cleanBadge = badge?.trim()?.takeIf { it.isNotEmpty() }
+    val alias = card.taskAlias?.trim().orEmpty()
+    val taskField = card.fields.orEmpty().firstOrNull { it.label.trim().equals("Task", ignoreCase = true) }
+    val origin = when {
+        alias.isNotEmpty() -> {
+            val atAlias = "@$alias"
+            if (taskField == null || !taskField.value.trim().equals(atAlias, ignoreCase = true)) atAlias else null
+        }
+        taskField == null -> card.taskTitle?.trim()?.takeIf { it.isNotEmpty() }
+        else -> null
+    }
+    return listOfNotNull(origin, cleanBadge).joinToString(" · ").takeIf { it.isNotEmpty() }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ActionCardView(
@@ -359,7 +374,7 @@ fun ActionCardView(
     }
     val taskOrigin = card.taskAlias?.trim()?.takeIf { it.isNotEmpty() }?.let { "@$it" }
         ?: card.taskTitle?.trim()?.takeIf { it.isNotEmpty() }
-    val eyebrowText = listOfNotNull(taskOrigin, explicitBadge).joinToString(" · ").takeIf { it.isNotEmpty() }
+    val eyebrowText = resolveCardEyebrow(card, explicitBadge)
 
     if (card.kind == "secret_receipt" && card.code == "vault_auto_reused") {
         val itemName = card.resultSummary?.trim()?.takeIf { it.isNotEmpty() } ?: card.title.trim()
@@ -491,6 +506,8 @@ fun ActionCardView(
                         color = p.mute,
                         fontSize = PebbleFont.caption,
                         fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -564,6 +581,8 @@ fun ActionCardView(
                         color = if (isWarnCard) p.busyInk else p.mute,
                         fontSize = PebbleFont.caption,
                         fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -671,18 +690,21 @@ fun ActionCardView(
                             } else {
                                 field.value
                             }
+                            val isTaskField = trimmedLbl.equals("Task", ignoreCase = true)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = Alignment.Top,
                             ) {
-                                Text(text = fieldLbl, color = p.mute, fontSize = PebbleFont.caption)
+                                Text(text = fieldLbl, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1)
                                 Text(
                                     text = fieldVal,
                                     color = if (field.mono == true) p.text else p.text2,
                                     fontSize = PebbleFont.caption,
                                     fontFamily = if (field.mono == true) MonoFont else null,
                                     textAlign = TextAlign.End,
+                                    maxLines = if (isTaskField) 2 else Int.MAX_VALUE,
+                                    overflow = if (isTaskField) TextOverflow.Ellipsis else TextOverflow.Clip,
                                     modifier = Modifier.weight(1f),
                                 )
                             }

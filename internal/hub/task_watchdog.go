@@ -22,19 +22,23 @@ const (
 )
 
 const (
-	defaultTaskStallThreshold          = 10 * time.Minute
-	defaultTaskStallEscalateGrace      = 3 * time.Minute
-	defaultTaskHardStopThreshold       = 30 * time.Minute
-	defaultTaskToolStallThreshold      = 30 * time.Minute
-	defaultTaskStallWatchdogTick       = 30 * time.Second
-	defaultTaskProgressPersistInterval = 15 * time.Second
-	defaultRemoteRecoveryGrace         = 15 * time.Second
-	defaultFencedOrphanGrace           = 30 * time.Second
+	defaultTaskStallThreshold            = 10 * time.Minute
+	defaultTaskStallEscalateGrace        = 3 * time.Minute
+	defaultTaskHardStopThreshold         = 30 * time.Minute
+	defaultTaskToolStallThreshold        = 30 * time.Minute
+	defaultTaskSubagentStallThreshold    = 30 * time.Minute
+	defaultTaskSubagentHardStopThreshold = 60 * time.Minute
+	defaultTaskSubagentAsyncWindow       = 15 * time.Minute
+	defaultTaskStallWatchdogTick         = 30 * time.Second
+	defaultTaskProgressPersistInterval   = 15 * time.Second
+	defaultRemoteRecoveryGrace           = 15 * time.Second
+	defaultFencedOrphanGrace             = 30 * time.Second
 
-	taskPhaseThinking     = "thinking"
-	taskPhaseRunningTool  = "running_tool"
-	taskPhaseWaitingUser  = "waiting_user"
-	taskPhaseReconnecting = "reconnecting"
+	taskPhaseThinking        = "thinking"
+	taskPhaseRunningTool     = "running_tool"
+	taskPhaseWaitingSubagent = "waiting_subagent"
+	taskPhaseWaitingUser     = "waiting_user"
+	taskPhaseReconnecting    = "reconnecting"
 
 	CardCodeTaskStalled         = "task_stalled"
 	CardCodeTaskRecoveryConfirm = "task_recovery_confirm"
@@ -232,6 +236,17 @@ func (h *Hub) SetTaskToolStallThreshold(threshold time.Duration) {
 	h.tasksMu.Unlock()
 }
 
+// SetTaskSubagentStallThreshold overrides how long a task waiting on an opaque
+// internal harness subagent may remain silent before Stage 1 stall check.
+func (h *Hub) SetTaskSubagentStallThreshold(threshold time.Duration) {
+	if h == nil {
+		return
+	}
+	h.tasksMu.Lock()
+	h.taskSubagentStallThreshold = threshold
+	h.tasksMu.Unlock()
+}
+
 // SetRemoteRecoveryGrace overrides how long startup recovery waits for an offline remote device to reconnect.
 func (h *Hub) SetRemoteRecoveryGrace(grace time.Duration) {
 	if h == nil {
@@ -302,6 +317,41 @@ func (h *Hub) effectiveTaskToolStallThreshold() time.Duration {
 	return defaultTaskToolStallThreshold
 }
 
+func (h *Hub) effectiveTaskSubagentStallThreshold() time.Duration {
+	if h == nil {
+		return defaultTaskSubagentStallThreshold
+	}
+	h.tasksMu.Lock()
+	subD := h.taskSubagentStallThreshold
+	baseD := h.taskStallThreshold
+	h.tasksMu.Unlock()
+	if subD > 0 {
+		return subD
+	}
+	if baseD > 0 {
+		return baseD * 3
+	}
+	return defaultTaskSubagentStallThreshold
+}
+
+func (h *Hub) effectiveTaskSubagentHardStopThreshold() time.Duration {
+	hardD := h.effectiveTaskHardStopThreshold()
+	subStall := h.effectiveTaskSubagentStallThreshold()
+	candidate := hardD * 2
+	if minWithGrace := subStall + hardD; minWithGrace > candidate {
+		candidate = minWithGrace
+	}
+	if candidate < defaultTaskSubagentHardStopThreshold && h != nil {
+		h.tasksMu.Lock()
+		custom := h.taskSubagentStallThreshold > 0 || h.taskHardStopThreshold > 0 || h.taskStallThreshold > 0
+		h.tasksMu.Unlock()
+		if !custom {
+			return defaultTaskSubagentHardStopThreshold
+		}
+	}
+	return candidate
+}
+
 func (h *Hub) effectiveTaskStallTick() time.Duration {
 	if h == nil {
 		return defaultTaskStallWatchdogTick
@@ -343,6 +393,16 @@ func (r *activeTaskRun) resetStallStateLocked() (clearedStall bool, oldCardID st
 	return clearedStall, oldCardID
 }
 
+func (r *activeTaskRun) resetTurnDelegationState() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.subagentDelegatedAt = time.Time{}
+	r.subagentTool = ""
+	r.mu.Unlock()
+}
+
 func (r *activeTaskRun) recordProgress(now time.Time, action string, persistInterval time.Duration) (clearedStall bool, oldCardID string, shouldPersist bool, lastProgressStr, curAction, stalledAtStr, cardIDStr string) {
 	if r == nil {
 		return false, "", false, "", "", "", ""
@@ -353,6 +413,10 @@ func (r *activeTaskRun) recordProgress(now time.Time, action string, persistInte
 	r.lastProgressAt = now
 	if action != "" {
 		r.currentAction = action
+		if isAsyncInternalSubagentLauncher(action) {
+			r.subagentDelegatedAt = now
+			r.subagentTool = action
+		}
 	}
 	clearedStall, oldCardID = r.resetStallStateLocked()
 	if clearedStall || r.lastProgressPersist.IsZero() || now.Sub(r.lastProgressPersist) >= persistInterval {
@@ -405,6 +469,10 @@ func (r *activeTaskRun) recordToolState(now time.Time, openCount int, activeTool
 		if activeTool != "" {
 			r.activeTool = activeTool
 			r.currentAction = activeTool
+			if isAsyncInternalSubagentLauncher(activeTool) {
+				r.subagentDelegatedAt = now
+				r.subagentTool = activeTool
+			}
 		}
 		if !r.reconnecting && r.waitingUserSince.IsZero() {
 			r.phase = taskPhaseRunningTool
@@ -520,21 +588,23 @@ func (r *activeTaskRun) recordHeartbeat(now time.Time) {
 }
 
 type taskStallSnapshot struct {
-	lastProgressAt   time.Time
-	lastHeartbeatAt  time.Time
-	stalledAt        time.Time
-	snoozedUntil     time.Time
-	hardStopDeadline time.Time
-	waitingUserSince time.Time
-	stallCheckWakeAt time.Time
-	phase            string
-	openToolCount    int
-	reconnecting     bool
-	currentAction    string
-	activeTool       string
-	stallAlertCardID string
-	stallStage       taskStallStage
-	stallEpisodeSeq  uint64
+	lastProgressAt      time.Time
+	lastHeartbeatAt     time.Time
+	stalledAt           time.Time
+	snoozedUntil        time.Time
+	hardStopDeadline    time.Time
+	waitingUserSince    time.Time
+	stallCheckWakeAt    time.Time
+	subagentDelegatedAt time.Time
+	subagentTool        string
+	phase               string
+	openToolCount       int
+	reconnecting        bool
+	currentAction       string
+	activeTool          string
+	stallAlertCardID    string
+	stallStage          taskStallStage
+	stallEpisodeSeq     uint64
 }
 
 func (r *activeTaskRun) stallCheckSnapshot() taskStallSnapshot {
@@ -543,21 +613,23 @@ func (r *activeTaskRun) stallCheckSnapshot() taskStallSnapshot {
 	}
 	r.mu.Lock()
 	snap := taskStallSnapshot{
-		lastProgressAt:   r.lastProgressAt,
-		lastHeartbeatAt:  r.lastHeartbeatAt,
-		stalledAt:        r.stalledAt,
-		snoozedUntil:     r.stallSnoozedUntil,
-		hardStopDeadline: r.hardStopDeadline,
-		waitingUserSince: r.waitingUserSince,
-		stallCheckWakeAt: r.stallCheckWakeAt,
-		phase:            r.phase,
-		openToolCount:    r.openToolCount,
-		reconnecting:     r.reconnecting,
-		currentAction:    r.currentAction,
-		activeTool:       r.activeTool,
-		stallAlertCardID: r.stallAlertCardID,
-		stallStage:       r.stallStage,
-		stallEpisodeSeq:  r.stallEpisodeSeq,
+		lastProgressAt:      r.lastProgressAt,
+		lastHeartbeatAt:     r.lastHeartbeatAt,
+		stalledAt:           r.stalledAt,
+		snoozedUntil:        r.stallSnoozedUntil,
+		hardStopDeadline:    r.hardStopDeadline,
+		waitingUserSince:    r.waitingUserSince,
+		stallCheckWakeAt:    r.stallCheckWakeAt,
+		subagentDelegatedAt: r.subagentDelegatedAt,
+		subagentTool:        r.subagentTool,
+		phase:               r.phase,
+		openToolCount:       r.openToolCount,
+		reconnecting:        r.reconnecting,
+		currentAction:       r.currentAction,
+		activeTool:          r.activeTool,
+		stallAlertCardID:    r.stallAlertCardID,
+		stallStage:          r.stallStage,
+		stallEpisodeSeq:     r.stallEpisodeSeq,
 	}
 	r.mu.Unlock()
 	return snap
@@ -702,11 +774,129 @@ func (h *Hub) recordTaskHeartbeat(taskID string) {
 	run.recordHeartbeat(h.now().UTC())
 }
 
-func (h *Hub) effectiveStallThresholdForPhase(phase string, openToolCount int) time.Duration {
-	if phase == taskPhaseRunningTool && openToolCount > 0 {
-		return h.effectiveTaskToolStallThreshold()
+func stripLeadingEventSeqAndPrefix(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) > 1 && s[0] == '#' {
+		i := 1
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i > 1 && i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			s = strings.TrimSpace(s[i:])
+		}
 	}
-	return h.effectiveTaskStallThreshold()
+	low := strings.ToLower(s)
+	for _, pfx := range []string{"tool:", "status:", "notice:", "error:"} {
+		if strings.HasPrefix(low, pfx) {
+			s = strings.TrimSpace(s[len(pfx):])
+			break
+		}
+	}
+	return s
+}
+
+func extractNormalizedToolIdentifier(raw string) string {
+	s := stripLeadingEventSeqAndPrefix(raw)
+	if s == "" {
+		return ""
+	}
+	low := strings.ToLower(s)
+	for _, pfx := range []string{"run ", "call ", "invoke "} {
+		if strings.HasPrefix(low, pfx) {
+			if rest := strings.TrimSpace(low[len(pfx):]); rest != "" {
+				low = rest
+				break
+			}
+		}
+	}
+	end := len(low)
+	for i := 0; i < len(low); i++ {
+		switch low[i] {
+		case ' ', '\t', '\n', '\r', '(', ')', '[', ']', ',', '=':
+			end = i
+		}
+		if end != len(low) {
+			break
+		}
+	}
+	tok := strings.Trim(low[:end], ".:;\"'`")
+	if idx := strings.LastIndex(tok, "__"); idx >= 0 && idx+2 < len(tok) {
+		tok = tok[idx+2:]
+	}
+	if idx := strings.LastIndex(tok, ":"); idx >= 0 && idx+1 < len(tok) {
+		tok = tok[idx+1:]
+	}
+	if idx := strings.LastIndex(tok, "/"); idx >= 0 && idx+1 < len(tok) {
+		tok = tok[idx+1:]
+	}
+	return strings.TrimSpace(tok)
+}
+
+func isInternalSubagentTool(raw string) bool {
+	switch extractNormalizedToolIdentifier(raw) {
+	case "invoke_subagent",
+		"run_workflow",
+		"swarm",
+		"agent",
+		"task",
+		"taskoutput",
+		"task_output",
+		"subagent",
+		"run_subagent",
+		"spawn_subagent",
+		"invoke_agent",
+		"spawn_agent",
+		"wait_agent",
+		"dispatch_agent",
+		"delegate_task",
+		"collab_agent_tool_call",
+		"collabagenttoolcall":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAsyncInternalSubagentLauncher(raw string) bool {
+	switch extractNormalizedToolIdentifier(raw) {
+	case "invoke_subagent",
+		"run_workflow",
+		"swarm",
+		"agent",
+		"task",
+		"spawn_agent",
+		"spawn_subagent":
+		return true
+	default:
+		return false
+	}
+}
+
+func isWaitingOnInternalSubagent(snap taskStallSnapshot, curAction string, lastActivity time.Time) bool {
+	if snap.openToolCount > 0 && isInternalSubagentTool(snap.activeTool) {
+		return true
+	}
+	if isInternalSubagentTool(curAction) {
+		return true
+	}
+	if !snap.subagentDelegatedAt.IsZero() && !lastActivity.IsZero() &&
+		!lastActivity.Before(snap.subagentDelegatedAt) &&
+		lastActivity.Sub(snap.subagentDelegatedAt) <= defaultTaskSubagentAsyncWindow {
+		return true
+	}
+	return false
+}
+
+func isTaskWaitingUserStatus(status string) bool {
+	switch status {
+	case state.TaskStatusWaitingApproval,
+		state.TaskStatusWaitingQuestion,
+		state.TaskStatusWaitingSecret,
+		state.TaskStatusWaitingTakeover:
+		return true
+	default:
+		return false
+	}
 }
 
 func (h *Hub) startTaskStallWatchdog() {
@@ -761,6 +951,73 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 	if err != nil || len(activeTasks) == 0 {
 		return
 	}
+	childrenByParent := make(map[string][]state.BotTask)
+	for _, item := range activeTasks {
+		if pid := strings.TrimSpace(item.ParentTaskID); pid != "" && pid != item.ID {
+			childrenByParent[pid] = append(childrenByParent[pid], item)
+		}
+	}
+	descendantActivity := func(parentID string) (waitingUser bool, hasActive bool, latestProgress time.Time) {
+		queue := childrenByParent[parentID]
+		if len(queue) == 0 {
+			return false, false, time.Time{}
+		}
+		visited := map[string]bool{parentID: true}
+		for len(queue) > 0 {
+			child := queue[0]
+			queue = queue[1:]
+			if visited[child.ID] {
+				continue
+			}
+			visited[child.ID] = true
+			if grand := childrenByParent[child.ID]; len(grand) > 0 {
+				queue = append(queue, grand...)
+			}
+			childRun := h.lookupTaskRun(child.ID)
+			if isTaskWaitingUserStatus(child.Status) {
+				waitingUser = true
+				continue
+			}
+			var childLast time.Time
+			if childRun != nil {
+				if childRun.isCancelled() || childRun.isFinishing() {
+					continue
+				}
+				csnap := childRun.stallCheckSnapshot()
+				if !csnap.waitingUserSince.IsZero() || csnap.phase == taskPhaseWaitingUser {
+					waitingUser = true
+					continue
+				}
+				if csnap.reconnecting || csnap.phase == taskPhaseReconnecting {
+					hasActive = true
+					if now.After(latestProgress) {
+						latestProgress = now
+					}
+					continue
+				}
+				childLast = csnap.lastProgressAt
+			}
+			if child.Status != state.TaskStatusRunning && child.Status != state.TaskStatusQueued {
+				continue
+			}
+			if childLast.IsZero() {
+				if ts, ok := parseTimestamp(child.LastProgressAt); ok {
+					childLast = ts
+				} else if ts, ok := parseTimestamp(child.StartedAt); ok {
+					childLast = ts
+				} else if ts, ok := parseTimestamp(child.CreatedAt); ok {
+					childLast = ts
+				}
+			}
+			hasActive = true
+			if childLast.After(latestProgress) {
+				latestProgress = childLast
+			}
+		}
+		return waitingUser, hasActive, latestProgress
+	}
+	subagentStallThreshold := h.effectiveTaskSubagentStallThreshold()
+	subagentHardStopThreshold := h.effectiveTaskSubagentHardStopThreshold()
 	for _, tk := range activeTasks {
 		if h.isClosed() || h.IsDraining() {
 			return
@@ -773,6 +1030,7 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 			continue
 		}
 		var (
+			snap             taskStallSnapshot
 			lastActivity     time.Time
 			snoozedUntil     time.Time
 			hardStopDeadline time.Time
@@ -788,7 +1046,7 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 			if run.isCancelled() || run.isFinishing() {
 				continue
 			}
-			snap := run.stallCheckSnapshot()
+			snap = run.stallCheckSnapshot()
 			if !snap.waitingUserSince.IsZero() || snap.phase == taskPhaseWaitingUser {
 				// Waiting for user approval/question/secret/takeover pauses stall & stop-loss timers.
 				continue
@@ -845,29 +1103,61 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 		if curAction == "" {
 			curAction = strings.TrimSpace(tk.CurrentAction)
 		}
+
+		// Active Pebble child tasks (ParentTaskID): inherit user-wait pause and fresher child progress.
+		childWaitingUser, hasActiveChild, childLastActivity := descendantActivity(tk.ID)
+		if childWaitingUser {
+			continue
+		}
+		if hasActiveChild && !childLastActivity.IsZero() && childLastActivity.After(lastActivity) {
+			lastActivity = childLastActivity
+		}
+
+		// Internal harness subagents (e.g. agy invoke_subagent / run_workflow, claude Agent/Task,
+		// codex spawn_agent/collab, opencode task) may work silently for >10m without emitting
+		// parent-turn events. Extend Stage 1 & Stage 3 thresholds while preserving a finite
+		// deadlock/hang ceiling.
+		waitingSubagent := isWaitingOnInternalSubagent(snap, curAction, lastActivity)
+		effStallThreshold := stallThreshold
+		effHardStopThreshold := hardStopThreshold
+		if waitingSubagent {
+			effStallThreshold = subagentStallThreshold
+			effHardStopThreshold = subagentHardStopThreshold
+			phase = taskPhaseWaitingSubagent
+		} else if hasActiveChild {
+			phase = taskPhaseWaitingSubagent
+		}
+
 		silent := now.Sub(lastActivity)
-		hardStopAt := lastActivity.Add(hardStopThreshold)
+		if silent < 0 {
+			silent = 0
+		}
+		hardStopAt := lastActivity.Add(effHardStopThreshold)
 		if !hardStopDeadline.IsZero() && hardStopDeadline.After(hardStopAt) {
 			hardStopAt = hardStopDeadline
 		}
 
-		// Stage 3: Long-silence stop-loss ceiling (default 30m, extended by KeepWaiting).
+		// Stage 3: Long-silence stop-loss ceiling (default 30m, 60m when waiting on internal subagent, extended by KeepWaiting).
 		if !now.Before(hardStopAt) {
 			h.autoStopStalledTask(tk, run, now, silent, curAction)
 			continue
 		}
 
-		// Stage 1 & 1B: 10m Coordinator self-check -> fallback escalation to user card.
+		// Stage 1 & 1B: Coordinator self-check -> fallback escalation to user card.
 		if !snoozedUntil.IsZero() && now.Before(snoozedUntil) {
 			continue
 		}
 		if stage == taskStallStageNone && strings.TrimSpace(tk.StalledAt) == "" {
-			if silent >= stallThreshold {
+			if silent >= effStallThreshold {
 				h.beginTaskStallCoordinatorCheck(tk, run, now, silent, hardStopAt, phase, activeTool, curAction)
 			}
 			continue
 		}
 		if stage == taskStallStageCoordinatorCheck && cardID == "" && strings.TrimSpace(tk.StallAlertCardID) == "" {
+			if silent < effStallThreshold {
+				// Active child task resumed progress while waiting on Coordinator check.
+				continue
+			}
 			if !checkWakeAt.IsZero() && now.Sub(checkWakeAt) >= escalateGrace {
 				h.escalateTaskStallToUserCard(tk.ID, episodeSeq, now, "")
 			}
@@ -949,6 +1239,225 @@ func (h *Hub) buildTaskStallRecentEventsSummary(taskID string, run *activeTaskRu
 		}
 	}
 	return truncateRunesSummary(strings.Join(parts, " | "), 600)
+}
+
+func isPathLikeToken(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	cleaned := strings.Trim(tok, "\"'`(),;:")
+	if cleaned == "" {
+		return false
+	}
+	if strings.HasPrefix(cleaned, "/") || strings.HasPrefix(cleaned, "~/") || strings.HasPrefix(cleaned, "./") || strings.HasPrefix(cleaned, "../") {
+		return true
+	}
+	if len(cleaned) >= 3 && cleaned[1] == ':' && (cleaned[2] == '\\' || cleaned[2] == '/') {
+		return true
+	}
+	return strings.Contains(cleaned, "/") || strings.Contains(cleaned, "\\")
+}
+
+func baseCommandToken(tok string) string {
+	cleaned := strings.Trim(tok, "\"'`")
+	if idx := strings.LastIndexAny(cleaned, "/\\"); idx >= 0 && idx+1 < len(cleaned) {
+		cleaned = cleaned[idx+1:]
+	}
+	return cleaned
+}
+
+func sanitizeUserFacingAction(raw string) string {
+	s := strings.Join(strings.Fields(stripLeadingEventSeqAndPrefix(raw)), " ")
+	if s == "" {
+		return ""
+	}
+	// Humanize well-known internal harness / MCP tools cleanly.
+	switch extractNormalizedToolIdentifier(s) {
+	case "invoke_subagent", "run_subagent", "spawn_subagent", "invoke_agent", "spawn_agent", "wait_agent", "dispatch_agent", "subagent", "collab_agent_tool_call", "collabagenttoolcall":
+		return "Sub-agent"
+	case "run_workflow":
+		return "Workflow"
+	case "swarm":
+		return "Swarm"
+	case "update_steps":
+		return "Update steps"
+	case "read_file":
+		return "Read file"
+	case "edit_file":
+		return "Edit file"
+	case "write_file":
+		return "Write file"
+	case "run_command":
+		return "Run command"
+	case "search_web":
+		return "Web search"
+	case "task_spawn":
+		return "Spawn sub-task"
+	case "desktop_task":
+		return "Desktop task"
+	}
+	// Strip leading "Run " / "Call " when followed by a single internal identifier (e.g. "Run read_file").
+	low := strings.ToLower(s)
+	for _, pfx := range []string{"run ", "call "} {
+		if strings.HasPrefix(low, pfx) {
+			rest := strings.TrimSpace(s[len(pfx):])
+			if rest != "" {
+				s = rest
+				break
+			}
+		}
+	}
+	// Compact shell/CLI strings that contain paths or verbose flags (e.g. "git -C /home/acer/... status").
+	tokens := strings.Fields(s)
+	if len(tokens) > 1 || isPathLikeToken(tokens[0]) {
+		cmd := baseCommandToken(tokens[0])
+		if strings.EqualFold(cmd, "git") {
+			subcmd := ""
+			for i := 1; i < len(tokens); i++ {
+				t := tokens[i]
+				if t == "-C" || t == "--git-dir" || t == "--work-tree" || t == "-c" {
+					i++
+					continue
+				}
+				if strings.HasPrefix(t, "-") || isPathLikeToken(t) {
+					continue
+				}
+				subcmd = t
+				break
+			}
+			if subcmd != "" {
+				return truncateRunesSummary("git "+subcmd, 48)
+			}
+			return "git"
+		}
+		var kept []string
+		kept = append(kept, cmd)
+		for _, t := range tokens[1:] {
+			if len(kept) >= 2 {
+				break
+			}
+			if strings.HasPrefix(t, "-") || isPathLikeToken(t) || strings.Contains(t, "=") {
+				continue
+			}
+			kept = append(kept, strings.Trim(t, "\"'`"))
+		}
+		return truncateRunesSummary(strings.Join(kept, " "), 48)
+	}
+	return truncateRunesSummary(s, 48)
+}
+
+func sanitizeCoordinatorDiagnosisForCard(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	// If the diagnosis accidentally echoed raw "#12345 tool:... -> #12346 ..." logs,
+	// strip the raw event chain rather than leaking internal seq IDs/paths.
+	if strings.Contains(s, "tool:") && strings.Contains(s, "->") {
+		if idx := strings.Index(s, "Recent events:"); idx >= 0 {
+			s = strings.TrimSpace(strings.TrimRight(s[:idx], " ·|:-"))
+		}
+	}
+	// Redact long absolute filesystem paths that look like internal workspace paths.
+	tokens := strings.Fields(s)
+	changed := false
+	for i, tok := range tokens {
+		trimmed := strings.Trim(tok, "\"'`(),;:")
+		if (strings.HasPrefix(trimmed, "/home/") || strings.HasPrefix(trimmed, "/Users/") || strings.HasPrefix(trimmed, "/var/") || strings.HasPrefix(trimmed, "/tmp/") || strings.HasPrefix(trimmed, "/private/")) && strings.Count(trimmed, "/") >= 3 {
+			base := baseCommandToken(trimmed)
+			if base != "" {
+				tokens[i] = strings.Replace(tok, trimmed, base, 1)
+			} else {
+				tokens[i] = "..."
+			}
+			changed = true
+		}
+	}
+	if changed {
+		s = strings.Join(tokens, " ")
+	}
+	return truncateRunesSummary(strings.TrimSpace(s), 180)
+}
+
+func (h *Hub) buildTaskStallUserProgressSummary(taskID string, run *activeTaskRun, phase, activeTool, curAction string) string {
+	var parts []string
+	primaryAction := sanitizeUserFacingAction(firstNonEmptyTrimmed(activeTool, curAction))
+	switch phase {
+	case taskPhaseWaitingSubagent:
+		parts = append(parts, "Waiting for sub-agent")
+	case taskPhaseRunningTool:
+		if primaryAction == "Sub-agent" {
+			parts = append(parts, "Waiting for sub-agent")
+		} else if primaryAction != "" {
+			parts = append(parts, "Running "+primaryAction)
+		} else {
+			parts = append(parts, "Running tool")
+		}
+	case taskPhaseReconnecting:
+		parts = append(parts, "Reconnecting")
+	default:
+		if primaryAction == "Sub-agent" {
+			parts = append(parts, "Waiting for sub-agent")
+		} else {
+			parts = append(parts, "Working")
+		}
+	}
+
+	var recentActions []string
+	seenActions := make(map[string]struct{})
+	addAction := func(raw string) {
+		clean := sanitizeUserFacingAction(raw)
+		if clean == "" {
+			return
+		}
+		key := strings.ToLower(clean)
+		if _, dup := seenActions[key]; dup {
+			return
+		}
+		seenActions[key] = struct{}{}
+		recentActions = append(recentActions, clean)
+	}
+	if h != nil && h.store != nil {
+		if evs, err := h.store.ListBotTaskEventsFiltered(taskID, 0, 20, true); err == nil && len(evs) > 0 {
+			for i := len(evs) - 1; i >= 0 && len(recentActions) < 3; i-- {
+				ev := evs[i]
+				if ev.EventType != state.TaskEventToolUse {
+					continue
+				}
+				if m, ok := ev.Payload.(map[string]any); ok {
+					if tool, _ := m["tool"].(string); strings.TrimSpace(tool) != "" {
+						addAction(tool)
+					}
+				}
+			}
+			// Reverse to chronological order.
+			for i, j := 0, len(recentActions)-1; i < j; i, j = i+1, j-1 {
+				recentActions[i], recentActions[j] = recentActions[j], recentActions[i]
+			}
+		}
+	}
+	if len(recentActions) == 0 && run != nil {
+		_, liveTools := run.liveSnapshot()
+		for i := len(liveTools) - 1; i >= 0 && len(recentActions) < 3; i-- {
+			addAction(liveTools[i])
+		}
+		for i, j := 0, len(recentActions)-1; i < j; i, j = i+1, j-1 {
+			recentActions[i], recentActions[j] = recentActions[j], recentActions[i]
+		}
+	}
+	if len(recentActions) > 0 {
+		// Avoid repeating a single action that is already stated verbatim in the phase phrase.
+		if !(len(recentActions) == 1 && (strings.EqualFold(recentActions[0], primaryAction) || (recentActions[0] == "Sub-agent" && phase == taskPhaseWaitingSubagent))) {
+			parts = append(parts, "Recent: "+strings.Join(recentActions, ", "))
+		}
+	}
+	if run != nil {
+		liveText, _ := run.liveSnapshot()
+		if excerpt := firstLineSummary(liveText, 90); excerpt != "" {
+			parts = append(parts, excerpt)
+		}
+	}
+	return truncateRunesSummary(strings.Join(parts, " · "), 180)
 }
 
 func (h *Hub) buildTaskStallSelfCheckPrompt(tk state.BotTask, phase, activeTool, curAction, lastProgStr string, silent, remainingToHardStop time.Duration, recentSummary string) string {
@@ -1069,15 +1578,17 @@ func (h *Hub) escalateTaskStallToUserCard(taskID string, expectedEpisode uint64,
 	}
 	run := h.lookupTaskRun(taskID)
 	var (
+		snap         taskStallSnapshot
 		lastActivity time.Time
 		curAction    string
+		activeTool   string
 		phase        = taskPhaseThinking
 	)
 	if run != nil {
 		if run.isCancelled() || run.isFinishing() {
 			return
 		}
-		snap := run.stallCheckSnapshot()
+		snap = run.stallCheckSnapshot()
 		if !snap.waitingUserSince.IsZero() || snap.phase == taskPhaseWaitingUser || snap.reconnecting || snap.phase == taskPhaseReconnecting {
 			return
 		}
@@ -1085,6 +1596,7 @@ func (h *Hub) escalateTaskStallToUserCard(taskID string, expectedEpisode uint64,
 			return
 		}
 		lastActivity = snap.lastProgressAt
+		activeTool = snap.activeTool
 		curAction = firstNonEmptyTrimmed(snap.currentAction, snap.activeTool)
 		if snap.phase != "" {
 			phase = snap.phase
@@ -1106,23 +1618,21 @@ func (h *Hub) escalateTaskStallToUserCard(taskID string, expectedEpisode uint64,
 	if curAction == "" {
 		curAction = strings.TrimSpace(latest.CurrentAction)
 	}
-	diag := strings.TrimSpace(diagnosis)
+	if isWaitingOnInternalSubagent(snap, curAction, lastActivity) {
+		phase = taskPhaseWaitingSubagent
+	}
+	diag := sanitizeCoordinatorDiagnosisForCard(diagnosis)
 	if diag == "" {
-		var diagParts []string
-		diagParts = append(diagParts, "Phase: "+firstNonEmptyTrimmed(phase, taskPhaseThinking))
-		if recent := h.buildTaskStallRecentEventsSummary(latest.ID, run); recent != "" {
-			diagParts = append(diagParts, recent)
-		}
-		diag = truncateRunesSummary(strings.Join(diagParts, " · "), 240)
+		diag = h.buildTaskStallUserProgressSummary(latest.ID, run, phase, activeTool, curAction)
 	}
 	var cardID string
 	if h.hasBot(latest.BotID) {
 		fields := []state.ChatCardField{
-			{Label: "Task", Value: firstNonEmptyTrimmed(latest.Title, latest.ID)},
+			{Label: "Task", Value: truncateRunesSummary(firstNonEmptyTrimmed(latest.Title, latest.ID), 96)},
 			{Label: "Silent", Value: formatCompactSilentDuration(silent)},
 		}
-		if curAction != "" {
-			fields = append(fields, state.ChatCardField{Label: "Last action", Value: curAction, Mono: true})
+		if displayAction := sanitizeUserFacingAction(curAction); displayAction != "" {
+			fields = append(fields, state.ChatCardField{Label: "Last action", Value: displayAction})
 		}
 		if diag != "" {
 			fields = append(fields, state.ChatCardField{Label: "Summary", Value: diag})
@@ -1216,7 +1726,11 @@ func (h *Hub) autoStopStalledTask(tk state.BotTask, run *activeTaskRun, now time
 			}
 		}
 		if !lastAct.IsZero() {
-			effHardStop := lastAct.Add(hardStopThreshold)
+			effThreshold := hardStopThreshold
+			if isWaitingOnInternalSubagent(snap, firstNonEmptyTrimmed(curAction, snap.currentAction), lastAct) {
+				effThreshold = h.effectiveTaskSubagentHardStopThreshold()
+			}
+			effHardStop := lastAct.Add(effThreshold)
 			if !snap.hardStopDeadline.IsZero() && snap.hardStopDeadline.After(effHardStop) {
 				effHardStop = snap.hardStopDeadline
 			}
@@ -1639,7 +2153,7 @@ func buildTaskRecoverySummary(task state.BotTask, tools []string, partialText st
 	seen := make(map[string]struct{}, len(task.Tools)+len(tools))
 	appendUnique := func(list []string) {
 		for _, tl := range list {
-			tl = strings.TrimSpace(tl)
+			tl = sanitizeUserFacingAction(tl)
 			if tl == "" {
 				continue
 			}
@@ -1848,7 +2362,7 @@ func (h *Hub) pauseTaskForRecoveryConfirm(task state.BotTask, tools []string, pa
 	var cardID string
 	if _, botExists := h.GetBot(task.BotID); botExists {
 		fields := []state.ChatCardField{
-			{Label: "Task", Value: firstNonEmptyTrimmed(task.Title, task.ID)},
+			{Label: "Task", Value: truncateRunesSummary(firstNonEmptyTrimmed(task.Title, task.ID), 96)},
 			{Label: "Reason", Value: riskReason},
 		}
 		if summary != "" {
@@ -1908,7 +2422,7 @@ func (h *Hub) settleTaskDeviceOfflineAfterRestart(task state.BotTask, tools []st
 	var cardID string
 	if _, botExists := h.GetBot(task.BotID); botExists {
 		fields := []state.ChatCardField{
-			{Label: "Task", Value: firstNonEmptyTrimmed(task.Title, task.ID)},
+			{Label: "Task", Value: truncateRunesSummary(firstNonEmptyTrimmed(task.Title, task.ID), 96)},
 			{Label: "Device", Value: firstNonEmptyTrimmed(task.DeviceID, "remote")},
 		}
 		if summary != "" {

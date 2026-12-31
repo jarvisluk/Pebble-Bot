@@ -904,6 +904,19 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	var steerSentMsgID, steerSentText string
 	var accumulatedPriorCost float64
 	sawSidechain := false
+	var lastSidechainProgressAt time.Time
+	noteSidechainActivity := func(force bool) {
+		TouchTurnTimeout(ctx)
+		if timing.openCount() == 0 {
+			return
+		}
+		now := time.Now()
+		if !force && !lastSidechainProgressAt.IsZero() && now.Sub(lastSidechainProgressAt) < 2*time.Second {
+			return
+		}
+		lastSidechainProgressAt = now
+		timing.onToolUpdate("")
+	}
 	steerCh := opts.SteerCh
 	zzSet(opts.isTextOnly() || IsCompactCommand(opts.Prompt), &steerCh, nil)
 	for {
@@ -996,6 +1009,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					}
 				}
 				if strings.TrimSpace(fast.ParentToolUseID) != "" || fast.IsSidechain {
+					noteSidechainActivity(false)
 					continue
 				}
 				if fast.Event.Delta.Type == "text_delta" && fast.Event.Delta.Text != "" {
@@ -1175,6 +1189,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					continue
 				}
 				if strings.TrimSpace(evt.ParentToolUseID) != "" || evt.IsSidechain {
+					noteSidechainActivity(false)
 					continue
 				}
 				se := evt.Event
@@ -1285,6 +1300,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				}
 			case "user":
 				if strings.TrimSpace(evt.ParentToolUseID) != "" || evt.IsSidechain {
+					noteSidechainActivity(true)
 					continue
 				}
 				isUserEcho := false
@@ -1313,6 +1329,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				}
 				if strings.TrimSpace(evt.ParentToolUseID) != "" || evt.IsSidechain {
 					sawSidechain = true
+					noteSidechainActivity(true)
 					continue
 				}
 				steerTracker.onAgentActivity(evt.Message.ID, opts.OnSteerConsumed)

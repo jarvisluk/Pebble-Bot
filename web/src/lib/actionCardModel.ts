@@ -159,6 +159,25 @@ export function resolveSystemCardCopy(
   }
 }
 
+export function resolveCardEyebrow(
+  card: Pick<ChatCard, 'taskAlias' | 'taskTitle' | 'fields'>,
+  badge: string,
+): string {
+  const cleanBadge = badge.trim();
+  const alias = (card.taskAlias || '').trim();
+  const taskField = (card.fields || []).find((f) => f.label.trim().toLowerCase() === 'task');
+  let origin = '';
+  if (alias) {
+    const atAlias = `@${alias}`;
+    if (!taskField || taskField.value.trim().toLowerCase() !== atAlias.toLowerCase()) {
+      origin = atAlias;
+    }
+  } else if (!taskField) {
+    origin = (card.taskTitle || '').trim();
+  }
+  return [origin, cleanBadge].filter(Boolean).join(' · ');
+}
+
 export function resolveSystemFieldLabel(
   code: string | undefined,
   rawLabel: string,
