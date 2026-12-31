@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   COMPOSER_PREDICTION_TRIGGER_DEBOUNCE_MS,
   ComposerPredictionTriggerController,
@@ -916,4 +919,19 @@ test('silence-first pending interactive cards/prompts suppress display & trigger
   const cleared = clearComposerPredictionForBots([bot, beta], ['alpha']);
   assert.equal(cleared[0].composerPrediction, undefined);
   assert.equal(cleared[1].composerPrediction?.text, 'Keep beta');
+});
+
+test('web composer ghost prediction shares textarea padding/line-height tokens and expands up to 4 lines in-flow', () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const css = fs.readFileSync(path.join(here, '../styles/features/chat.css'), 'utf8');
+  const tsx = fs.readFileSync(path.join(here, '../components/chat/ChatComposer.tsx'), 'utf8');
+
+  assert.match(css, /\.composer-input-wrap\s*\{[^}]*display:\s*grid;/);
+  assert.match(css, /\.composer-input-wrap\s*>\s*textarea,\s*\.composer-input-wrap\s*>\s*\.composer-ghost\s*\{\s*grid-area:\s*1\s*\/\s*1;\s*\}/);
+  assert.match(css, /\.composer textarea\s*\{[^}]*padding:\s*var\(--composer-text-pad-top/);
+  assert.match(css, /\.composer-ghost-body\s*\{[^}]*padding:\s*var\(--composer-text-pad-top\)\s+0\s+var\(--composer-text-pad-bottom\)\s+var\(--composer-text-pad-left\);/);
+  assert.match(css, /\.composer-ghost-text\s*\{[^}]*-webkit-line-clamp:\s*4;/);
+  assert.doesNotMatch(css, /\.composer-ghost\s*\{[^}]*position:\s*absolute;/);
+  assert.doesNotMatch(css, /@media\s*\(max-width:\s*820px\),\s*\(pointer:\s*coarse\)\s*\{[^}]*\.composer-ghost\s*\{[^}]*align-items:\s*center;/);
+  assert.match(tsx, /className="composer-ghost-body"/);
 });

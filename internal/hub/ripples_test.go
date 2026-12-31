@@ -1220,6 +1220,7 @@ func TestRippleOneStepBatchStartDependsOnDAGAndFailurePropagation(t *testing.T) 
 	}
 	snap, err := h.GetRipple(r.ID)
 	tbMust(t, err)
+	tbFailIf(t, snap.ActiveCount != 2 || snap.WaitingDepsCount != 2, "expected activeCount=2 and waitingDepsCount=2 (excluding queued waiting_deps from activeCount), got active=%d waitingDeps=%d", snap.ActiveCount, snap.WaitingDepsCount)
 	byAlias := make(map[string]state.BotTask, len(snap.Members))
 	for _, m := range snap.Members {
 		byAlias[m.Alias] = m

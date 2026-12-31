@@ -174,10 +174,10 @@ enum LiveActivityV2Tests {
             taskApprovalSummaries: ["t3": "bash: systemctl restart"],
             parentBotColor: "#7aaa98"
         )
-        expectEqual(res.totalActive, 4, "4 active sub-bots")
+        expectEqual(res.totalActive, 3, "3 active sub-bots (queued t2 excluded)")
         expectEqual(res.blockedCount, 1, "1 blocked sub-bot")
-        expectEqual(res.displayed.count, 3, "capped to 3 displayed sub-bots")
-        expectEqual(res.displayed.map(\.taskId), ["t3", "t1", "t4"], "blocked first, then running before queued")
+        expectEqual(res.displayed.count, 3, "3 active sub-bots displayed")
+        expectEqual(res.displayed.map(\.taskId), ["t3", "t1", "t4"], "blocked first, then running; queued excluded")
         expectEqual(res.displayed[0].label, "@deploy", "preserves @ prefix without doubling")
         expectEqual(res.displayed[0].phase, "approval", "blocked sub-bot phase=approval")
         expectEqual(res.displayed[0].statusText, "bash: systemctl restart", "approval summary surfaced")
@@ -187,6 +187,26 @@ enum LiveActivityV2Tests {
         for sub in res.displayed {
             expectTrue(sub.color != "#7aaa98", "sub-bot color contrasts with parent bot color")
         }
+
+        // Regression: 2 running + 8 queued (waiting_deps) must count as 2 active sub-bots, never 10.
+        var mixed2And8: [BotTask] = [
+            BotTask(id: "r1", botId: "forge", kind: "worker", prompt: "Merge", status: "running"),
+            BotTask(id: "r2", botId: "forge", kind: "worker", prompt: "Ripple", status: "running"),
+        ]
+        var queuedOnly: [BotTask] = []
+        for idx in 1...8 {
+            var q = BotTask(id: "q\(idx)", botId: "forge", kind: "worker", prompt: "Dep \(idx)", status: "queued")
+            q.currentAction = "waiting_deps"
+            q.dependsOn = ["r1"]
+            q.waitingOnDeps = ["r1"]
+            mixed2And8.append(q)
+            queuedOnly.append(q)
+        }
+        expectEqual(LiveActivityCloneTracker.activeCloneCount(in: mixed2And8), 2, "2 running + 8 queued waiting_deps -> activeCloneCount=2")
+        let snap2And8 = LiveActivityCloneTracker.buildSubBotSnapshots(tasks: mixed2And8)
+        expectEqual(snap2And8.totalActive, 2, "2 running + 8 queued waiting_deps -> totalActive=2")
+        expectEqual(snap2And8.displayed.map(\.taskId), ["r1", "r2"], "only running tasks included in Live Activity snapshots")
+        expectEqual(LiveActivityCloneTracker.activeCloneCount(in: queuedOnly), 0, "queued waiting_deps only -> activeCloneCount=0")
     }
 
     private static func testCrossBotCollabExcludedFromLiveActivityClones() {

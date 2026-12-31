@@ -424,7 +424,7 @@ func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapa
 	activeLocal := 0
 	h.tasksMu.Lock()
 	for _, st := range h.tasks {
-		if st != nil && st.run != nil && !isRemoteAgentTask(st.run.kind, st.run.deviceID) {
+		if st != nil && st.run != nil && !st.run.isQueued() && !isRemoteAgentTask(st.run.kind, st.run.deviceID) {
 			activeLocal++
 		}
 	}

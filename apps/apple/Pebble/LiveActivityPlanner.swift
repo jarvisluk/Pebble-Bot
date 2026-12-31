@@ -20,7 +20,6 @@ enum LiveActivityCloneTracker {
     ]
     static let activeCloneStatuses: Set<String> = [
         "running",
-        "queued",
         "waiting_approval",
         "waiting_question",
         "waiting_secret",
@@ -103,7 +102,6 @@ enum LiveActivityCloneTracker {
         struct Candidate {
             var order: Int
             var isBlocked: Bool
-            var isQueued: Bool
             var snapshot: LiveActivitySubBotSnapshot
         }
 
@@ -143,9 +141,6 @@ enum LiveActivityCloneTracker {
                     if let lastTool = task.tools?.last(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.trimmingCharacters(in: .whitespacesAndNewlines), !lastTool.isEmpty {
                         return lastTool.count > 44 ? String(lastTool.prefix(43)) + "…" : lastTool
                     }
-                    if task.status == "queued" {
-                        return "Queued"
-                    }
                     return "Thinking…"
                 }
             }()
@@ -160,12 +155,11 @@ enum LiveActivityCloneTracker {
                 phase: blocked ? "approval" : "running",
                 statusText: statusText
             )
-            candidates.append(Candidate(order: idx, isBlocked: blocked, isQueued: task.status == "queued", snapshot: snap))
+            candidates.append(Candidate(order: idx, isBlocked: blocked, snapshot: snap))
         }
 
         candidates.sort { lhs, rhs in
             if lhs.isBlocked != rhs.isBlocked { return lhs.isBlocked }
-            if lhs.isQueued != rhs.isQueued { return !lhs.isQueued }
             return lhs.order < rhs.order
         }
 

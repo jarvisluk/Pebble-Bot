@@ -1,5 +1,5 @@
 package ai.pebble.android.data
-internal val ACTIVE_CLONE_TASK_STATUSES: Set<String> = setOf("running", "queued", "waiting_approval", "waiting_question", "waiting_secret", "waiting_takeover", "waiting_confirm"); internal fun isWorkingCloneStatus(status: String?): Boolean = status?.trim()?.lowercase() in ACTIVE_CLONE_TASK_STATUSES
+internal val ACTIVE_CLONE_TASK_STATUSES: Set<String> = setOf("running", "waiting_approval", "waiting_question", "waiting_secret", "waiting_takeover", "waiting_confirm"); internal fun isWorkingCloneStatus(status: String?): Boolean = status?.trim()?.lowercase() in ACTIVE_CLONE_TASK_STATUSES
 internal sealed interface BotActivityNotificationPlan {
     data class Update(val statusText: String, val stepCount: Int, val showInterruptAction: Boolean) : BotActivityNotificationPlan
     data class End(val summary: String) : BotActivityNotificationPlan
