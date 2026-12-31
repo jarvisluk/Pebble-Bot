@@ -13,6 +13,16 @@ final class StubHubServer: @unchecked Sendable {
         var richMarkdown: Bool = true
     }
 
+    struct CollabMessageSpec: Sendable {
+        var id: String
+        var role: String
+        var from: String
+        var to: String
+        var text: String
+        var durationMs: Int? = nil
+        var costUsd: Double? = nil
+    }
+
     struct Scenario: Sendable {
         var botId: String = "ui-test-bot"
         var botName: String = "Forge"
@@ -24,6 +34,7 @@ final class StubHubServer: @unchecked Sendable {
         var imageName: String = "perf-chart.png"
         var tailUserText: String = "Final user prompt right above the live turn card for keyboard dismissal geometry checks."
         var tailAssistantText: String? = nil
+        var tailCollabMessages: [CollabMessageSpec] = []
         var extraBots: [ExtraBot] = []
     }
 
@@ -761,6 +772,25 @@ final class StubHubServer: @unchecked Sendable {
                 "text": tailAssistantText,
                 "createdAt": ts,
             ])
+        }
+        if isExtra == nil, !scenario.tailCollabMessages.isEmpty {
+            for (cIdx, spec) in scenario.tailCollabMessages.enumerated() {
+                let ts = iso.string(from: Date(timeIntervalSince1970: baseEpoch + Double((count + 1 + cIdx) * 30)))
+                var item: [String: Any] = [
+                    "id": spec.id,
+                    "botId": targetBotId,
+                    "sessionId": "sess-\(targetBotId)-1",
+                    "turn": (count / 2) + 3 + cIdx,
+                    "role": spec.role,
+                    "from": spec.from,
+                    "to": spec.to,
+                    "text": spec.text,
+                    "createdAt": ts,
+                ]
+                if let dur = spec.durationMs { item["durationMs"] = dur }
+                if let cost = spec.costUsd { item["costUsd"] = cost }
+                out.append(item)
+            }
         }
         if let posted = postedMessagesByBot[targetBotId] {
             out.append(contentsOf: posted)

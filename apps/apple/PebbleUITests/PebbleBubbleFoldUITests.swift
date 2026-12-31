@@ -143,4 +143,104 @@ final class PebbleBubbleFoldUITests: XCTestCase {
             "Tapping explicit Collapse button must collapse once without double-toggling"
         )
     }
+
+    private func saveOptionalScreenshot(named filename: String) {
+        guard let dir = ProcessInfo.processInfo.environment["PEBBLE_UITEST_SCREENSHOT_DIR"], !dir.isEmpty else {
+            return
+        }
+        let url = URL(fileURLWithPath: dir).appendingPathComponent(filename)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: url)
+    }
+
+    func testCrossBotCollabUnifiedLightExpansionOnIOS() throws {
+        let longReply = """
+        Verified the iOS compact layout metrics and confirmed horizontal width recovery:
+        1. Removed the outer 2pt grey vertical rail and 18pt left indent.
+        2. Removed the inner 2.5pt colored vertical accent rail and nested card padding.
+        3. Replaced multi-layer nesting with a single light rounded surface and 1px hairline dividers between turns.
+        4. Confirmed long replies remain clamped with a smooth bottom fade matching the unified container surface.
+        5. Verified Dark and Light mode legibility across iPhone, iPad, and macOS.
+        6. Confirmed collapsed single-line pill keeps summary and status intact.
+        """
+        let scenario = StubHubServer.Scenario(
+            botId: "ui-test-bot",
+            botName: "Forge",
+            messageCount: 2,
+            includeLiveTurn: false,
+            tailUserText: "Ask Pixel to audit the mobile card width and summarize the fix.",
+            tailAssistantText: "Sure, I coordinated with Pixel to verify the updated single-layer layout across light and dark modes.",
+            tailCollabMessages: [
+                StubHubServer.CollabMessageSpec(
+                    id: "collab-out-1",
+                    role: "bot_out",
+                    from: "bot:ui-test-bot",
+                    to: "bot:pixel",
+                    text: "Please audit the cross-bot expanded layout on compact iPhone width and confirm zero nested card borders.",
+                    durationMs: 1200,
+                    costUsd: 0.0024
+                ),
+                StubHubServer.CollabMessageSpec(
+                    id: "collab-in-1",
+                    role: "bot_in",
+                    from: "bot:pixel",
+                    to: "bot:ui-test-bot",
+                    text: longReply,
+                    durationMs: 4320,
+                    costUsd: 0.0086
+                ),
+                StubHubServer.CollabMessageSpec(
+                    id: "collab-out-2",
+                    role: "bot_out",
+                    from: "bot:ui-test-bot",
+                    to: "bot:pixel",
+                    text: "Looks great, ready to ship across iOS, iPadOS, and macOS.",
+                    durationMs: 840
+                ),
+            ],
+            extraBots: [
+                StubHubServer.ExtraBot(botId: "pixel", botName: "Pixel", color: "#5b8bb5", messageCount: 2, richMarkdown: false)
+            ]
+        )
+        let server = StubHubServer(scenario: scenario)
+        try server.start()
+        self.stub = server
+
+        let lang = ProcessInfo.processInfo.environment["PEBBLE_UITEST_LANG"] ?? "zh-CN"
+        for theme in ["light", "dark"] {
+            let app = XCUIApplication()
+            if app.state != .notRunning {
+                app.terminate()
+            }
+            app.launchEnvironment["PEBBLE_REGRESSION_URL"] = server.baseURL
+            app.launchEnvironment["PEBBLE_REGRESSION_TOKEN"] = server.token
+            app.launchEnvironment["PEBBLE_REGRESSION_THEME"] = theme
+            app.launchEnvironment["PEBBLE_REGRESSION_LANG"] = lang
+            app.launchEnvironment["PEBBLE_REGRESSION_ROUTE"] = "pebble://bot/\(scenario.botId)"
+            app.launch()
+            self.launchedApp = app
+
+            let foldButton = app.buttons["chat.collab.fold.pixel"].firstMatch
+            XCTAssertTrue(foldButton.waitForExistence(timeout: 15), "Expected cross-bot collab fold pill in \(theme) mode")
+            Thread.sleep(forTimeInterval: 0.5)
+            saveOptionalScreenshot(named: "ios_collab_\(theme)_collapsed.png")
+
+            // Tap pill to expand into unified light container.
+            foldButton.tap()
+            let expandedBody = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Looks great, ready to ship")).firstMatch
+            XCTAssertTrue(expandedBody.waitForExistence(timeout: 5), "Expected expanded cross-bot collab entries in \(theme) mode")
+            // Verify expanded header shows count without repeating truncated summary.
+            let expandedLabel = foldButton.label
+            XCTAssertTrue(expandedLabel.contains("Forge ↔ Pixel"), "Expanded header must include participant pair (got \(expandedLabel))")
+            XCTAssertFalse(expandedLabel.contains("Please audit"), "Expanded header must not repeat truncated summary (got \(expandedLabel))")
+            Thread.sleep(forTimeInterval: 0.45)
+            saveOptionalScreenshot(named: "ios_collab_\(theme)_expanded.png")
+
+            // Tap header to collapse back.
+            foldButton.tap()
+            Thread.sleep(forTimeInterval: 0.35)
+            XCTAssertFalse(expandedBody.exists, "Tapping expanded header must collapse cross-bot collab container in \(theme) mode")
+            app.terminate()
+        }
+    }
 }
