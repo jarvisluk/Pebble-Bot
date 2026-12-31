@@ -153,6 +153,7 @@ type activeTaskRun struct {
 	currentAction                 string
 	stalledAt                     time.Time
 	stallAlertCardID              string
+	lastStallAlert                *state.TaskStallAlertView
 	lastProgressPersist           time.Time
 	stallSnoozedUntil             time.Time
 	stallStage                    taskStallStage
@@ -731,6 +732,9 @@ func applyTaskLiveSnapshot(t *state.BotTask, run *activeTaskRun) {
 	} else if t.Status == state.TaskStatusRunning {
 		t.StalledAt = ""
 	}
+	if lastAlert := run.lastStallAlertSnapshot(); lastAlert != nil {
+		t.StallAlert = lastAlert
+	}
 }
 func (h *Hub) hydrateTaskLiveState(t *state.BotTask) {
 	if t == nil {
@@ -743,6 +747,7 @@ func (h *Hub) hydrateTaskLiveState(t *state.BotTask) {
 			applyTaskLiveSnapshot(t, run)
 		}
 	}
+	h.hydrateTaskStallAlert(t, false)
 	h.hydrateTaskPendingSummary(t)
 	h.hydrateTaskContextWindow(t)
 }
@@ -772,6 +777,9 @@ func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
 		}
 	} else {
 		h.tasksMu.RUnlock()
+	}
+	for i := range tasks {
+		h.hydrateTaskStallAlert(&tasks[i], false)
 	}
 	h.hydrateTasksPendingSummary(tasks)
 	h.hydrateTasksContextWindow(tasks)
@@ -2562,6 +2570,7 @@ type taskCancelOptions struct {
 	cardSummary       string
 	autoStopped       bool
 	notifyCoordinator bool
+	skipCardResolve   bool
 }
 
 func (h *Hub) CancelTask(taskID string) (*state.BotTask, error) {
@@ -2631,6 +2640,9 @@ func (h *Hub) cancelTaskWithOptions(taskID string, opts taskCancelOptions) (*sta
 	}
 	now := h.now().UTC().Format(time.RFC3339Nano)
 	oldAlertCardID := strings.TrimSpace(task.StallAlertCardID)
+	if oldAlertCardID == "" && activeRun != nil {
+		_, _, _, oldAlertCardID = activeRun.progressSnapshot()
+	}
 	mergeRunProgressIntoTask(&task, activeRun)
 	task.Status = state.TaskStatusCancelled
 	if reason != "" {
@@ -2642,18 +2654,26 @@ func (h *Hub) cancelTaskWithOptions(taskID string, opts taskCancelOptions) (*sta
 	_ = h.store.UpdateBotTask(task)
 	_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, taskID)
 	h.tasksMu.Unlock()
+	var resolvedCardStatus, resolvedCardReason string
 	if oldAlertCardID != "" {
 		cardSummary := strings.TrimSpace(opts.cardSummary)
 		if cardSummary == "" {
-			cardSummary = "Task cancelled"
+			if reason != "" {
+				cardSummary = reason
+			} else {
+				cardSummary = "Task stopped"
+			}
 		}
 		cardStatus := state.ChatCardStatusConfirmed
-		cardActionID, cardActionLabel := "stop", "Stop"
+		cardActionID, cardActionLabel := state.CardResolveReasonStop, "Stopped"
 		if opts.autoStopped {
 			cardStatus = state.ChatCardStatusDismissed
-			cardActionID, cardActionLabel = "auto_stopped", "Auto-stopped"
+			cardActionID, cardActionLabel = state.CardResolveReasonAutoAborted, "Auto-aborted"
 		}
-		h.resolveTaskSystemCard(oldAlertCardID, cardStatus, cardActionID, cardActionLabel, cardSummary)
+		resolvedCardStatus, resolvedCardReason = cardStatus, cardActionID
+		if !opts.skipCardResolve {
+			h.resolveTaskSystemCard(oldAlertCardID, cardStatus, cardActionID, cardActionLabel, cardSummary)
+		}
 	}
 	if cancelFn != nil {
 		cancelFn()
@@ -2691,6 +2711,11 @@ func (h *Hub) cancelTaskWithOptions(taskID string, opts taskCancelOptions) (*sta
 	}
 	if prevStatus != "" && prevStatus != state.TaskStatusRunning {
 		statusPayload["previousStatus"] = prevStatus
+	}
+	if oldAlertCardID != "" {
+		statusPayload["stallCardId"] = oldAlertCardID
+		statusPayload["stallCardStatus"] = resolvedCardStatus
+		statusPayload["stallCardReason"] = resolvedCardReason
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, statusPayload)
 	h.HydrateTaskPlacement(&task)
@@ -2736,6 +2761,7 @@ func (h *Hub) GetTask(taskID string) (*state.BotTask, error) {
 		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
 	h.hydrateTaskLiveState(&t)
+	h.hydrateTaskStallAlert(&t, true)
 	return &t, nil
 }
 func (h *Hub) ListTasks(botID string, filter state.TaskListFilter) ([]state.BotTask, error) {
@@ -3013,9 +3039,15 @@ func (h *Hub) restoreTaskRunningState(taskID, botID, fromWaitingStatus string) {
 	_ = h.store.UpdateBotTask(t)
 	h.tasksMu.Unlock()
 	if oldStallCardID != "" {
-		h.resolveTaskSystemCard(oldStallCardID, state.ChatCardStatusDismissed, "resumed", "Resumed", "Task resumed after user response")
+		h.resolveTaskSystemCard(oldStallCardID, state.ChatCardStatusDismissed, state.CardResolveReasonResumed, "Resumed", "Task resumed after user response")
 	}
-	_, _ = h.store.AppendBotTaskEvent(taskID, botID, state.TaskEventStatus, map[string]any{"status": nextStatus})
+	evPayload := map[string]any{"status": nextStatus}
+	if oldStallCardID != "" {
+		evPayload["stallCardId"] = oldStallCardID
+		evPayload["stallCardStatus"] = state.ChatCardStatusDismissed
+		evPayload["stallCardReason"] = state.CardResolveReasonResumed
+	}
+	_, _ = h.store.AppendBotTaskEvent(taskID, botID, state.TaskEventStatus, evPayload)
 	h.broadcast(Event{Type: "task_updated", BotID: botID, Payload: t})
 }
 func (h *Hub) NotifyTaskTakeoverStarted(taskID, target string) {
@@ -3749,6 +3781,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		}
 		h.tasksMu.Unlock()
 		cancelledInMutate := false
+		var clearedStallCardID string
 		committed, alreadyCancelled, curLatest := fence.commitFenced("running", false, len(claimed) > 0, func(cur state.BotTask, hasCur bool) bool {
 			if (hasCur && cur.Status == state.TaskStatusCancelled) || run.isCancelled() {
 				cancelledInMutate = true
@@ -3757,6 +3790,12 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			now := h.now().UTC().Format(time.RFC3339Nano)
 			if hasCur {
 				mergeExternalTaskFields(&task, cur)
+				if cid := strings.TrimSpace(cur.StallAlertCardID); cid != "" {
+					clearedStallCardID = cid
+				}
+			}
+			if clearedStallCardID == "" {
+				clearedStallCardID = strings.TrimSpace(task.StallAlertCardID)
 			}
 			task.Status = state.TaskStatusRunning
 			zzSet(task.StartedAt == "", &task.StartedAt, now)
@@ -3766,6 +3805,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			task.StallAlertCardID = ""
 			task.CheckpointRef = ""
 			run.mu.Lock()
+			if clearedStallCardID == "" && run.stallAlertCardID != "" {
+				clearedStallCardID = strings.TrimSpace(run.stallAlertCardID)
+			}
 			run.lastProgressAt = h.now().UTC()
 			run.lastHeartbeatAt = run.lastProgressAt
 			run.phase = taskPhaseThinking
@@ -3786,6 +3828,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			run.mu.Unlock()
 			return true
 		})
+		if committed && clearedStallCardID != "" {
+			h.resolveTaskSystemCard(clearedStallCardID, state.ChatCardStatusDismissed, state.CardResolveReasonResumed, "Resumed", "Task resumed on follow-up")
+		}
 		if !committed {
 			if cancelledInMutate {
 				fence.exitCancelled(taskFenceCheckResult{
@@ -3964,13 +4009,14 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 				return false
 			}
 			if hasCur {
+				mergeExternalTaskFields(&task, cur)
 				zzSet(cur.LastReadSeq > task.LastReadSeq, &task.LastReadSeq, cur.LastReadSeq)
 				if cur.Harness != executedHarness && cur.Harness != "" {
 					task.Harness, task.RuntimeSessionID = cur.Harness, cur.RuntimeSessionID
 				} else if task.RuntimeSessionID == "" && cur.RuntimeSessionID != "" {
 					task.RuntimeSessionID = cur.RuntimeSessionID
 				}
-				task.Model, task.PermissionMode, task.BaseRef, task.ReplyToBotID, task.ReplyDelivery = cur.Model, cur.PermissionMode, cur.BaseRef, cur.ReplyToBotID, cur.ReplyDelivery
+				task.Model, task.PermissionMode, task.ReplyToBotID, task.ReplyDelivery = cur.Model, cur.PermissionMode, cur.ReplyToBotID, cur.ReplyDelivery
 			}
 			zzSet(deliveredRippleSeq > task.LastReadSeq, &task.LastReadSeq, deliveredRippleSeq)
 			if run.hasPendingTakeover() {
@@ -4099,11 +4145,20 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		return true
 	}
 	if task.RippleID != "" && h.shouldRippleMemberWait(task.RippleID) {
+		var waitingAlertCardID string
 		committed, alreadyCancelled, cur := fence.commitFenced("waiting", true, false, func(cur state.BotTask, hasCur bool) bool {
 			if !applyExternalOnTerminal(cur, hasCur) {
 				return false
 			}
+			if hasCur && cur.StallAlertCardID != "" {
+				waitingAlertCardID = cur.StallAlertCardID
+			} else if task.StallAlertCardID != "" {
+				waitingAlertCardID = task.StallAlertCardID
+			} else if _, _, _, runCard := run.progressSnapshot(); runCard != "" {
+				waitingAlertCardID = runCard
+			}
 			task.Status, task.Error = state.TaskStatusWaiting, ""
+			task.StalledAt, task.StallAlertCardID = "", ""
 			return true
 		})
 		if alreadyCancelled {
@@ -4112,6 +4167,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		}
 		if !committed {
 			return
+		}
+		if waitingAlertCardID != "" {
+			h.resolveTaskSystemCard(waitingAlertCardID, state.ChatCardStatusDismissed, state.CardResolveReasonCompleted, "Completed", "Task turn completed")
 		}
 		if h.isRemoteBrainTask(&task) {
 			h.markRemoteBridgeIdle(task.ID)
@@ -4133,6 +4191,8 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			completedAlertCardID = cur.StallAlertCardID
 		} else if task.StallAlertCardID != "" {
 			completedAlertCardID = task.StallAlertCardID
+		} else if _, _, _, runCard := run.progressSnapshot(); runCard != "" {
+			completedAlertCardID = runCard
 		}
 		task.Status, task.Error = state.TaskStatusCompleted, ""
 		task.StalledAt, task.StallAlertCardID, task.CurrentAction = "", "", ""
@@ -4148,7 +4208,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		return
 	}
 	if completedAlertCardID != "" {
-		h.resolveTaskSystemCard(completedAlertCardID, state.ChatCardStatusDismissed, "completed", "Completed", "Task completed")
+		h.resolveTaskSystemCard(completedAlertCardID, state.ChatCardStatusDismissed, state.CardResolveReasonCompleted, "Completed", "Task completed")
 	}
 	durableRun.finishCompleted(task.Output)
 	h.CancelSecretsByTask(task.ID)
@@ -4160,7 +4220,13 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			h.markRemoteBridgeIdle(task.ID)
 		}
 	}
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusCompleted})
+	completedPayload := map[string]any{"status": state.TaskStatusCompleted}
+	if completedAlertCardID != "" {
+		completedPayload["stallCardId"] = completedAlertCardID
+		completedPayload["stallCardStatus"] = state.ChatCardStatusDismissed
+		completedPayload["stallCardReason"] = state.CardResolveReasonCompleted
+	}
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, completedPayload)
 	h.hydrateTaskLiveState(&task)
 	h.broadcast(Event{Type: "task_completed", BotID: task.BotID, Payload: task})
 	if task.RippleID != "" {
@@ -4202,7 +4268,7 @@ func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req
 		return
 	}
 	if cancelledAlertCardID != "" {
-		h.resolveTaskSystemCard(cancelledAlertCardID, state.ChatCardStatusConfirmed, "stop", "Stop", "Task cancelled")
+		h.resolveTaskSystemCard(cancelledAlertCardID, state.ChatCardStatusConfirmed, state.CardResolveReasonStop, "Stopped", "Task stopped")
 	}
 	if h.store != nil {
 		_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, task.ID)
@@ -4233,6 +4299,7 @@ func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req
 	}
 }
 func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispatchSeq int64, preservedFollowUps int) func() {
+	var quotaAlertCardID string
 	h.tasksMu.Lock()
 	if cur, ok, _ := h.store.GetBotTaskFresh(task.ID); ok {
 		if cur.DispatchSeq != dispatchSeq {
@@ -4248,8 +4315,13 @@ func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispat
 			return nil
 		}
 		mergeExternalTaskFields(task, cur)
+		quotaAlertCardID = strings.TrimSpace(cur.StallAlertCardID)
+	}
+	if quotaAlertCardID == "" {
+		quotaAlertCardID = strings.TrimSpace(task.StallAlertCardID)
 	}
 	task.Status, task.Error = state.TaskStatusPausedQuota, errMsg
+	task.StalledAt, task.StallAlertCardID = "", ""
 	updated, uErr := h.store.UpdateBotTaskFenced(*task, dispatchSeq)
 	h.tasksMu.Unlock()
 	if uErr != nil || !updated {
@@ -4260,6 +4332,9 @@ func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispat
 		}
 		log.Printf("[tasks] fenced out persisting paused_quota task=%s dispatchSeq=%d err=%v", task.ID, dispatchSeq, uErr)
 		return nil
+	}
+	if quotaAlertCardID != "" {
+		h.resolveTaskSystemCard(quotaAlertCardID, state.ChatCardStatusDismissed, state.CardResolveReasonFailed, "Failed", "Task paused due to model quota/rate limit")
 	}
 	if preservedFollowUps > 0 {
 		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{"error": errMsg, "preservedFollowUps": preservedFollowUps})

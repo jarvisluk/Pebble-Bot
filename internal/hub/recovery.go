@@ -657,6 +657,7 @@ func (h *Hub) launchRecoveredTaskFromInFlight(row state.InFlightRun, attachMode 
 		zzIf(revokeRestored != nil, func() { revokeRestored() })
 		return
 	}
+	oldStallCardID := strings.TrimSpace(task.StallAlertCardID)
 	task.RecoveryState = state.TaskRecoveryAutoResumed
 	task.LastProgressAt = now.Format(state.FixedWidthUTCFormat)
 	task.CurrentAction = "resuming"
@@ -669,6 +670,9 @@ func (h *Hub) launchRecoveredTaskFromInFlight(row state.InFlightRun, attachMode 
 	run.currentAction = "resuming"
 	run.mu.Unlock()
 	h.tasksMu.Unlock()
+	if oldStallCardID != "" {
+		h.resolveTaskSystemCard(oldStallCardID, state.ChatCardStatusDismissed, state.CardResolveReasonResumed, "Resumed", "Task auto-resumed after restart")
+	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
 		"status":        task.Status,
 		"recoveryState": state.TaskRecoveryAutoResumed,

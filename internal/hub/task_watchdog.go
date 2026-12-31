@@ -26,6 +26,7 @@ const (
 	defaultTaskStallEscalateGrace        = 3 * time.Minute
 	defaultTaskHardStopThreshold         = 30 * time.Minute
 	defaultTaskToolStallThreshold        = 30 * time.Minute
+	defaultTaskToolHardStopThreshold     = 60 * time.Minute
 	defaultTaskSubagentStallThreshold    = 30 * time.Minute
 	defaultTaskSubagentHardStopThreshold = 60 * time.Minute
 	defaultTaskSubagentAsyncWindow       = 15 * time.Minute
@@ -33,6 +34,8 @@ const (
 	defaultTaskProgressPersistInterval   = 15 * time.Second
 	defaultRemoteRecoveryGrace           = 15 * time.Second
 	defaultFencedOrphanGrace             = 30 * time.Second
+	defaultStallContextRecentWindow      = 30 * time.Minute
+	maxKeepWaitingExtendMinutes          = 120
 
 	taskPhaseThinking        = "thinking"
 	taskPhaseRunningTool     = "running_tool"
@@ -225,14 +228,25 @@ func (h *Hub) SetTaskHardStopThreshold(threshold time.Duration) {
 	h.tasksMu.Unlock()
 }
 
-// SetTaskToolStallThreshold overrides how long an actively executing tool call
-// may run silently (retained for backwards compatibility in tests).
+// SetTaskToolStallThreshold overrides how long an actively executing blocking
+// long-running tool call may run silently before Stage 1 stall check.
 func (h *Hub) SetTaskToolStallThreshold(threshold time.Duration) {
 	if h == nil {
 		return
 	}
 	h.tasksMu.Lock()
 	h.taskToolStallThreshold = threshold
+	h.tasksMu.Unlock()
+}
+
+// SetTaskToolHardStopThreshold overrides the Stage 3 auto stop-loss ceiling for
+// an actively executing blocking long-running tool call (intended for tests).
+func (h *Hub) SetTaskToolHardStopThreshold(threshold time.Duration) {
+	if h == nil {
+		return
+	}
+	h.tasksMu.Lock()
+	h.taskToolHardStopThreshold = threshold
 	h.tasksMu.Unlock()
 }
 
@@ -315,6 +329,29 @@ func (h *Hub) effectiveTaskToolStallThreshold() time.Duration {
 		return baseD * 3
 	}
 	return defaultTaskToolStallThreshold
+}
+
+func (h *Hub) effectiveTaskToolHardStopThreshold() time.Duration {
+	if h == nil {
+		return defaultTaskToolHardStopThreshold
+	}
+	h.tasksMu.Lock()
+	toolHardD := h.taskToolHardStopThreshold
+	custom := h.taskToolStallThreshold > 0 || h.taskHardStopThreshold > 0 || h.taskStallThreshold > 0
+	h.tasksMu.Unlock()
+	if toolHardD > 0 {
+		return toolHardD
+	}
+	hardD := h.effectiveTaskHardStopThreshold()
+	toolStall := h.effectiveTaskToolStallThreshold()
+	candidate := hardD * 2
+	if minWithGrace := toolStall + hardD; minWithGrace > candidate {
+		candidate = minWithGrace
+	}
+	if candidate < defaultTaskToolHardStopThreshold && !custom {
+		return defaultTaskToolHardStopThreshold
+	}
+	return candidate
 }
 
 func (h *Hub) effectiveTaskSubagentStallThreshold() time.Duration {
@@ -697,6 +734,29 @@ func (r *activeTaskRun) snoozeStall(now, snoozeUntil, nextHardStop time.Time) st
 	return oldCardID
 }
 
+func (r *activeTaskRun) recordLastStallAlert(view *state.TaskStallAlertView) {
+	if r == nil || view == nil {
+		return
+	}
+	cp := *view
+	r.mu.Lock()
+	r.lastStallAlert = &cp
+	r.mu.Unlock()
+}
+
+func (r *activeTaskRun) lastStallAlertSnapshot() *state.TaskStallAlertView {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.lastStallAlert == nil {
+		return nil
+	}
+	cp := *r.lastStallAlert
+	return &cp
+}
+
 func (h *Hub) applyTaskProgressUpdate(taskID string, clearedStall bool, oldCardID string, shouldPersist bool, lastProgressStr, curAction, stalledAtStr, cardIDStr string) {
 	if !clearedStall && !shouldPersist {
 		return
@@ -706,15 +766,26 @@ func (h *Hub) applyTaskProgressUpdate(taskID string, clearedStall bool, oldCardI
 	}
 	_ = h.store.UpdateBotTaskProgress(taskID, lastProgressStr, curAction, stalledAtStr, cardIDStr)
 	if clearedStall {
+		resumeSummary := "Task resumed producing progress"
+		if displayAct := sanitizeUserFacingAction(curAction); displayAct != "" && !strings.EqualFold(displayAct, "working") {
+			resumeSummary = fmt.Sprintf("Task resumed progress (%s)", displayAct)
+		}
 		if oldCardID != "" {
-			h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusDismissed, "resumed", "Resumed", "Task resumed producing progress")
+			h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusDismissed, state.CardResolveReasonResumed, "Resumed", resumeSummary)
 		}
 		if tk, ok, err := h.store.GetBotTask(taskID); err == nil && ok {
-			_, _ = h.store.AppendBotTaskEvent(tk.ID, tk.BotID, state.TaskEventStatus, map[string]any{
+			evPayload := map[string]any{
 				"status":    tk.Status,
 				"stalled":   false,
 				"recovered": true,
-			})
+			}
+			if oldCardID != "" {
+				evPayload["stallCardId"] = oldCardID
+				evPayload["stallCardStatus"] = state.ChatCardStatusDismissed
+				evPayload["stallCardReason"] = state.CardResolveReasonResumed
+				evPayload["stallCardSummary"] = resumeSummary
+			}
+			_, _ = h.store.AppendBotTaskEvent(tk.ID, tk.BotID, state.TaskEventStatus, evPayload)
 			h.hydrateTaskLiveState(&tk)
 			h.broadcast(Event{Type: "task_updated", BotID: tk.BotID, Payload: tk})
 			if tk.RippleID != "" {
@@ -887,6 +958,102 @@ func isWaitingOnInternalSubagent(snap taskStallSnapshot, curAction string, lastA
 	return false
 }
 
+// isLongRunningBlockingTool classifies tool/command identifiers that legitimately
+// block for extended durations without streaming intermediate events (shell/command
+// execution across all harnesses, builds, test suites, CI watches, container builds,
+// and large downloads), while excluding fast local metadata/file-edit tools.
+func isLongRunningBlockingTool(raw string) bool {
+	tok := extractNormalizedToolIdentifier(raw)
+	if tok == "" {
+		return false
+	}
+	switch tok {
+	case "read_file", "edit_file", "write_file", "create_file", "delete_file",
+		"list_dir", "find_by_name", "grep_search", "search_web", "web_search",
+		"update_steps", "todo_write", "todowrite",
+		"task_status", "task_read", "task_send", "task_cancel", "task_keep_waiting",
+		"task_diff", "task_land", "task_rollback", "task_update", "task_spawn",
+		"list_bots", "list_devices", "recall_memory", "read_memory", "save_memory",
+		"forget_memory", "recall_session", "search_history", "send_message", "send_card",
+		"open_stage", "discover_tools", "call_tool", "compact_context", "expand_compact",
+		"list_vault_items", "use_vault_item", "propose_vault_save":
+		return false
+	}
+	switch tok {
+	case "bash", "shell", "sh", "zsh", "fish",
+		"shell_command", "exec_command", "execute_command", "local_shell_call",
+		"command_execution", "run_command", "run_shell", "run_shell_command",
+		"run_terminal_cmd", "run_in_terminal", "command_status", "terminal",
+		"exec", "powershell", "pwsh", "cmd", "node_exec", "desktop_task",
+		"go", "make", "gmake", "cmake", "ninja", "bazel", "buck", "buck2",
+		"xcodebuild", "swift", "swiftc", "clang", "clang++", "gcc", "g++",
+		"rustc", "cargo", "gradle", "gradlew", "mvn", "mvnw", "ant", "sbt",
+		"dotnet", "msbuild", "npm", "npx", "pnpm", "yarn", "bun", "deno",
+		"vite", "webpack", "esbuild", "tsc", "jest", "vitest", "playwright",
+		"cypress", "pytest", "unittest", "tox", "nox", "pip", "pip3", "uv",
+		"poetry", "conda", "flutter", "dart", "pod", "fastlane",
+		"docker", "docker-compose", "podman", "buildah", "helm", "kubectl",
+		"terraform", "ansible", "gh", "glab", "ci",
+		"curl", "wget", "rsync", "scp", "brew", "apt", "apt-get", "yum",
+		"dnf", "pacman", "apk", "tar", "zip", "unzip", "ffmpeg":
+		return true
+	}
+	for _, ext := range []string{".sh", ".bash", ".zsh", ".py", ".rb", ".ps1"} {
+		if strings.HasSuffix(tok, ext) && len(tok) > len(ext) {
+			return true
+		}
+	}
+	parts := strings.FieldsFunc(tok, func(r rune) bool {
+		return r == '_' || r == '-' || r == '.'
+	})
+	for _, part := range parts {
+		switch part {
+		case "build", "compile", "assemble", "archive", "bundle",
+			"test", "tests", "lint", "bench", "benchmark", "deploy",
+			"package", "install", "download", "migrate", "ci",
+			"regress", "e2e", "integration", "shell", "exec", "command", "cmd":
+			return true
+		}
+	}
+	return false
+}
+
+func isRunningLongBlockingTool(snap taskStallSnapshot, curAction string) bool {
+	if snap.openToolCount <= 0 {
+		return false
+	}
+	if isLongRunningBlockingTool(snap.activeTool) {
+		return true
+	}
+	if strings.TrimSpace(snap.activeTool) == "" && isLongRunningBlockingTool(curAction) {
+		return true
+	}
+	return false
+}
+
+func (h *Hub) effectiveThresholdsForTask(snap taskStallSnapshot, curAction string, lastActivity time.Time, hasActiveChild bool, basePhase string) (effStall, effHardStop time.Duration, phase string) {
+	effStall = h.effectiveTaskStallThreshold()
+	effHardStop = h.effectiveTaskHardStopThreshold()
+	phase = basePhase
+	if phase == "" {
+		if snap.openToolCount > 0 {
+			phase = taskPhaseRunningTool
+		} else {
+			phase = taskPhaseThinking
+		}
+	}
+	if isWaitingOnInternalSubagent(snap, curAction, lastActivity) {
+		return h.effectiveTaskSubagentStallThreshold(), h.effectiveTaskSubagentHardStopThreshold(), taskPhaseWaitingSubagent
+	}
+	if isRunningLongBlockingTool(snap, curAction) {
+		return h.effectiveTaskToolStallThreshold(), h.effectiveTaskToolHardStopThreshold(), taskPhaseRunningTool
+	}
+	if hasActiveChild {
+		phase = taskPhaseWaitingSubagent
+	}
+	return effStall, effHardStop, phase
+}
+
 func isTaskWaitingUserStatus(status string) bool {
 	switch status {
 	case state.TaskStatusWaitingApproval,
@@ -933,9 +1100,7 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 		return
 	}
 	now = now.UTC()
-	stallThreshold := h.effectiveTaskStallThreshold()
 	escalateGrace := h.effectiveTaskStallEscalateGrace()
-	hardStopThreshold := h.effectiveTaskHardStopThreshold()
 	activeTasks, err := h.store.ListBotTasks("", state.TaskListFilter{
 		Statuses: []string{
 			state.TaskStatusRunning,
@@ -1016,8 +1181,6 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 		}
 		return waitingUser, hasActive, latestProgress
 	}
-	subagentStallThreshold := h.effectiveTaskSubagentStallThreshold()
-	subagentHardStopThreshold := h.effectiveTaskSubagentHardStopThreshold()
 	for _, tk := range activeTasks {
 		if h.isClosed() || h.IsDraining() {
 			return
@@ -1026,7 +1189,7 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 		if run == nil && h.maybeSettleFencedOrphanTask(tk, now) {
 			continue
 		}
-		if tk.Status != state.TaskStatusRunning {
+		if tk.Status != state.TaskStatusRunning || len(tk.WaitingOnDeps) > 0 {
 			continue
 		}
 		var (
@@ -1103,6 +1266,10 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 		if curAction == "" {
 			curAction = strings.TrimSpace(tk.CurrentAction)
 		}
+		if strings.EqualFold(curAction, "waiting_deps") {
+			// Tasks queued on dependsOn must never be treated as stalled.
+			continue
+		}
 
 		// Active Pebble child tasks (ParentTaskID): inherit user-wait pause and fresher child progress.
 		childWaitingUser, hasActiveChild, childLastActivity := descendantActivity(tk.ID)
@@ -1113,20 +1280,11 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 			lastActivity = childLastActivity
 		}
 
-		// Internal harness subagents (e.g. agy invoke_subagent / run_workflow, claude Agent/Task,
-		// codex spawn_agent/collab, opencode task) may work silently for >10m without emitting
-		// parent-turn events. Extend Stage 1 & Stage 3 thresholds while preserving a finite
-		// deadlock/hang ceiling.
-		waitingSubagent := isWaitingOnInternalSubagent(snap, curAction, lastActivity)
-		effStallThreshold := stallThreshold
-		effHardStopThreshold := hardStopThreshold
-		if waitingSubagent {
-			effStallThreshold = subagentStallThreshold
-			effHardStopThreshold = subagentHardStopThreshold
-			phase = taskPhaseWaitingSubagent
-		} else if hasActiveChild {
-			phase = taskPhaseWaitingSubagent
-		}
+		// Apply phase-aware thresholds:
+		//   - Waiting on opaque internal harness subagent -> 30m stall / 60m stop-loss
+		//   - Actively running a blocking long command/tool (build/test/CI/shell) -> 30m stall / 60m stop-loss
+		//   - Thinking or fast non-blocking tool -> 10m stall / 30m stop-loss
+		effStallThreshold, effHardStopThreshold, phase := h.effectiveThresholdsForTask(snap, curAction, lastActivity, hasActiveChild, phase)
 
 		silent := now.Sub(lastActivity)
 		if silent < 0 {
@@ -1137,7 +1295,7 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 			hardStopAt = hardStopDeadline
 		}
 
-		// Stage 3: Long-silence stop-loss ceiling (default 30m, 60m when waiting on internal subagent, extended by KeepWaiting).
+		// Stage 3: Long-silence stop-loss ceiling (default 30m, 60m for long blocking tools/subagents, extended by KeepWaiting).
 		if !now.Before(hardStopAt) {
 			h.autoStopStalledTask(tk, run, now, silent, curAction)
 			continue
@@ -1149,7 +1307,7 @@ func (h *Hub) CheckStalledTasksAt(now time.Time) {
 		}
 		if stage == taskStallStageNone && strings.TrimSpace(tk.StalledAt) == "" {
 			if silent >= effStallThreshold {
-				h.beginTaskStallCoordinatorCheck(tk, run, now, silent, hardStopAt, phase, activeTool, curAction)
+				h.beginTaskStallCoordinatorCheck(tk, run, now, silent, effStallThreshold, hardStopAt, phase, activeTool, curAction)
 			}
 			continue
 		}
@@ -1460,7 +1618,7 @@ func (h *Hub) buildTaskStallUserProgressSummary(taskID string, run *activeTaskRu
 	return truncateRunesSummary(strings.Join(parts, " · "), 180)
 }
 
-func (h *Hub) buildTaskStallSelfCheckPrompt(tk state.BotTask, phase, activeTool, curAction, lastProgStr string, silent, remainingToHardStop time.Duration, recentSummary string) string {
+func (h *Hub) buildTaskStallSelfCheckPrompt(tk state.BotTask, phase, activeTool, curAction, lastProgStr string, silent, effStallThreshold, remainingToHardStop time.Duration, recentSummary string) string {
 	label := firstNonEmptyTrimmed(tk.Title, tk.ID)
 	device := h.resolveDeviceDisplayName(tk.DeviceID)
 	var b strings.Builder
@@ -1484,14 +1642,17 @@ func (h *Hub) buildTaskStallSelfCheckPrompt(tk state.BotTask, phase, activeTool,
 	if recentSummary != "" {
 		fmt.Fprintf(&b, "Summary: %s\n", recentSummary)
 	}
-	b.WriteString("\n[Coordinator action: this sub-task has produced no real progress for over 10m. Inspect it first (e.g. `task_status`, `task_read`, logs/workspace) before bothering the user:\n")
+	if effStallThreshold <= 0 {
+		effStallThreshold = h.effectiveTaskStallThreshold()
+	}
+	fmt.Fprintf(&b, "\n[Coordinator action: this sub-task has produced no real progress for over %s. Inspect it first (e.g. `task_status`, `task_read`, logs/workspace) before bothering the user:\n", formatCompactSilentDuration(effStallThreshold))
 	b.WriteString("- If it is clearly hung/deadlocked, cancel (`task_cancel`) or re-dispatch it and report concisely to the user.\n")
-	b.WriteString("- If it is genuinely still working and needs more time, extend it or monitor it.\n")
+	fmt.Fprintf(&b, "- If it is genuinely still working normally (e.g. compiling, running tests, waiting on CI) and needs more time, call `task_keep_waiting` (`pebble task keep-waiting --id %s`) with optional `extendMinutes` and `reason` — this resets/extends monitoring and suppresses the user confirmation card so the user is not disturbed.\n", tk.ID)
 	b.WriteString("- If user judgment is needed (or you cannot unblock it), reply with a brief 1-2 sentence diagnosis — Pebble will automatically present the interactive Keep Waiting / Stop / Re-dispatch card to the user with your diagnosis if the stall remains unresolved.]")
 	return b.String()
 }
 
-func (h *Hub) beginTaskStallCoordinatorCheck(tk state.BotTask, run *activeTaskRun, now time.Time, silent time.Duration, hardStopAt time.Time, phase, activeTool, curAction string) {
+func (h *Hub) beginTaskStallCoordinatorCheck(tk state.BotTask, run *activeTaskRun, now time.Time, silent, effStallThreshold time.Duration, hardStopAt time.Time, phase, activeTool, curAction string) {
 	if h == nil || h.store == nil {
 		return
 	}
@@ -1539,7 +1700,7 @@ func (h *Hub) beginTaskStallCoordinatorCheck(tk state.BotTask, run *activeTaskRu
 		return
 	}
 	recentSummary := h.buildTaskStallRecentEventsSummary(latest.ID, run)
-	prompt := h.buildTaskStallSelfCheckPrompt(latest, phase, activeTool, curAction, lastProgStr, silent, hardStopAt.Sub(now), recentSummary)
+	prompt := h.buildTaskStallSelfCheckPrompt(latest, phase, activeTool, curAction, lastProgStr, silent, effStallThreshold, hardStopAt.Sub(now), recentSummary)
 	taskID := latest.ID
 	botID := latest.BotID
 	stageRef := TaskStageRef(latest)
@@ -1573,7 +1734,7 @@ func (h *Hub) escalateTaskStallToUserCard(taskID string, expectedEpisode uint64,
 		return
 	}
 	latest, ok, err := h.store.GetBotTask(taskID)
-	if err != nil || !ok || latest.Status != state.TaskStatusRunning || strings.TrimSpace(latest.StallAlertCardID) != "" {
+	if err != nil || !ok || latest.Status != state.TaskStatusRunning || strings.TrimSpace(latest.StalledAt) == "" || strings.TrimSpace(latest.StallAlertCardID) != "" {
 		return
 	}
 	run := h.lookupTaskRun(taskID)
@@ -1618,17 +1779,17 @@ func (h *Hub) escalateTaskStallToUserCard(taskID string, expectedEpisode uint64,
 	if curAction == "" {
 		curAction = strings.TrimSpace(latest.CurrentAction)
 	}
-	if isWaitingOnInternalSubagent(snap, curAction, lastActivity) {
-		phase = taskPhaseWaitingSubagent
-	}
+	effStallThreshold, _, phase := h.effectiveThresholdsForTask(snap, curAction, lastActivity, false, phase)
 	diag := sanitizeCoordinatorDiagnosisForCard(diagnosis)
 	if diag == "" {
 		diag = h.buildTaskStallUserProgressSummary(latest.ID, run, phase, activeTool, curAction)
 	}
+	taskDisplayTitle := truncateRunesSummary(firstNonEmptyTrimmed(latest.Title, firstNonEmptyTrimmed(state.CleanAutoTitle(latest.Prompt, 96), latest.ID)), 96)
 	var cardID string
+	var savedMsg state.ChatMessage
 	if h.hasBot(latest.BotID) {
 		fields := []state.ChatCardField{
-			{Label: "Task", Value: truncateRunesSummary(firstNonEmptyTrimmed(latest.Title, latest.ID), 96)},
+			{Label: "Task", Value: taskDisplayTitle},
 			{Label: "Silent", Value: formatCompactSilentDuration(silent)},
 		}
 		if displayAction := sanitizeUserFacingAction(curAction); displayAction != "" {
@@ -1643,9 +1804,10 @@ func (h *Hub) escalateTaskStallToUserCard(taskID string, expectedEpisode uint64,
 			Code:          CardCodeTaskStalled,
 			Badge:         "May be stalled",
 			Title:         "Sub-bot has no new progress",
-			Description:   fmt.Sprintf("No new progress for over %s. Choose whether to keep waiting, stop, or re-dispatch.", formatCompactSilentDuration(h.effectiveTaskStallThreshold())),
+			Description:   fmt.Sprintf("No new progress for over %s. Choose whether to keep waiting, stop, or re-dispatch.", formatCompactSilentDuration(effStallThreshold)),
 			Fields:        fields,
 			TaskID:        latest.ID,
+			TaskTitle:     taskDisplayTitle,
 			WakeOnResolve: &wakeFalse,
 			Actions: []state.ChatCardAction{
 				{ID: "keep_waiting", Label: "Keep waiting", Style: "secondary", Kind: "task_keep_waiting", Payload: map[string]any{"taskId": latest.ID}},
@@ -1655,6 +1817,7 @@ func (h *Hub) escalateTaskStallToUserCard(taskID string, expectedEpisode uint64,
 		})
 		if cErr == nil && saved.Card != nil {
 			cardID = saved.Card.ID
+			savedMsg = saved
 		}
 	}
 	if cardID == "" {
@@ -1662,9 +1825,10 @@ func (h *Hub) escalateTaskStallToUserCard(taskID string, expectedEpisode uint64,
 	}
 	if run != nil {
 		if !run.markStallEscalatedCard(now, expectedEpisode, cardID) {
-			h.resolveTaskSystemCard(cardID, state.ChatCardStatusDismissed, "resumed", "Resumed", "Task state changed before card was attached")
+			h.resolveTaskSystemCard(cardID, state.ChatCardStatusDismissed, state.CardResolveReasonResumed, "Resumed", "Task state changed before card was attached")
 			return
 		}
+		run.recordLastStallAlert(buildTaskStallAlertView(savedMsg))
 	}
 	stalledAtStr := strings.TrimSpace(latest.StalledAt)
 	if stalledAtStr == "" {
@@ -1708,7 +1872,6 @@ func (h *Hub) autoStopStalledTask(tk state.BotTask, run *activeTaskRun, now time
 	if err != nil || !ok || latest.Status != state.TaskStatusRunning {
 		return
 	}
-	hardStopThreshold := h.effectiveTaskHardStopThreshold()
 	if run != nil {
 		if run.isCancelled() || run.isFinishing() {
 			return
@@ -1726,10 +1889,7 @@ func (h *Hub) autoStopStalledTask(tk state.BotTask, run *activeTaskRun, now time
 			}
 		}
 		if !lastAct.IsZero() {
-			effThreshold := hardStopThreshold
-			if isWaitingOnInternalSubagent(snap, firstNonEmptyTrimmed(curAction, snap.currentAction), lastAct) {
-				effThreshold = h.effectiveTaskSubagentHardStopThreshold()
-			}
+			_, effThreshold, _ := h.effectiveThresholdsForTask(snap, firstNonEmptyTrimmed(curAction, snap.currentAction), lastAct, false, snap.phase)
 			effHardStop := lastAct.Add(effThreshold)
 			if !snap.hardStopDeadline.IsZero() && snap.hardStopDeadline.After(effHardStop) {
 				effHardStop = snap.hardStopDeadline
@@ -1753,7 +1913,178 @@ func (h *Hub) autoStopStalledTask(tk state.BotTask, run *activeTaskRun, now time
 	})
 }
 
-func (h *Hub) resolveTaskSystemCard(cardID, nextStatus, actionID, resolvedLabel, summary string) {
+func (h *Hub) resolveCardTaskTitle(card state.ChatCard) string {
+	if title := strings.TrimSpace(card.TaskTitle); title != "" {
+		return title
+	}
+	if tid := strings.TrimSpace(card.TaskID); tid != "" && h != nil {
+		_, title, _ := h.lookupTaskAttribution(tid)
+		if title != "" {
+			return truncateRunesSummary(title, 96)
+		}
+	}
+	for _, f := range card.Fields {
+		if strings.EqualFold(strings.TrimSpace(f.Label), "task") && strings.TrimSpace(f.Value) != "" {
+			return strings.TrimSpace(f.Value)
+		}
+	}
+	return strings.TrimSpace(card.TaskID)
+}
+
+func buildTaskStallAlertView(msg state.ChatMessage) *state.TaskStallAlertView {
+	if msg.Card == nil {
+		return nil
+	}
+	card := msg.Card
+	reason := firstNonEmptyTrimmed(card.ResolvedReason, card.ResolvedActionID)
+	summary := strings.TrimSpace(card.ResultSummary)
+	if summary == "" && card.Status == state.ChatCardStatusPending {
+		for _, f := range card.Fields {
+			if strings.EqualFold(strings.TrimSpace(f.Label), "summary") && strings.TrimSpace(f.Value) != "" {
+				summary = strings.TrimSpace(f.Value)
+				break
+			}
+		}
+	}
+	taskTitle := strings.TrimSpace(card.TaskTitle)
+	if taskTitle == "" {
+		for _, f := range card.Fields {
+			if strings.EqualFold(strings.TrimSpace(f.Label), "task") && strings.TrimSpace(f.Value) != "" {
+				taskTitle = strings.TrimSpace(f.Value)
+				break
+			}
+		}
+	}
+	return &state.TaskStallAlertView{
+		CardID:     card.ID,
+		Status:     card.Status,
+		Reason:     reason,
+		Label:      strings.TrimSpace(card.ResolvedLabel),
+		Summary:    summary,
+		TaskTitle:  taskTitle,
+		CreatedAt:  msg.CreatedAt,
+		ResolvedAt: strings.TrimSpace(card.ResolvedAt),
+	}
+}
+
+func (h *Hub) hydrateTaskStallAlert(t *state.BotTask, lookupHistory bool) {
+	if h == nil || t == nil || h.store == nil {
+		return
+	}
+	if cid := strings.TrimSpace(t.StallAlertCardID); cid != "" {
+		if msg, found, err := h.store.GetMessageByUID(cid); err == nil && found && msg.Card != nil {
+			t.StallAlert = buildTaskStallAlertView(msg)
+			return
+		}
+	}
+	if t.StallAlert != nil {
+		return
+	}
+	if !lookupHistory || strings.TrimSpace(t.BotID) == "" || strings.TrimSpace(t.ID) == "" {
+		return
+	}
+	cards, err := h.store.ListRecentBotCards(t.BotID, 30)
+	if err != nil {
+		return
+	}
+	for _, msg := range cards {
+		if msg.Card == nil || msg.Card.Code != CardCodeTaskStalled {
+			continue
+		}
+		if strings.TrimSpace(msg.Card.TaskID) == t.ID {
+			t.StallAlert = buildTaskStallAlertView(msg)
+			return
+		}
+	}
+}
+
+// formatStallAlertsContextBlock summarizes active (pending) and recently resolved
+// suspected-stall alert cards for a bot so the main Bot never has a blind spot
+// when the user asks about a stall alert or follows up on a background task.
+func (h *Hub) formatStallAlertsContextBlock(botID, sessionID string) string {
+	if h == nil || h.store == nil {
+		return ""
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return ""
+	}
+	cards, err := h.store.ListRecentBotCards(botID, 20)
+	if err != nil || len(cards) == 0 {
+		return ""
+	}
+	now := h.now().UTC()
+	var pendingLines []string
+	var resolvedLines []string
+	const maxResolved = 5
+	for _, msg := range cards {
+		if msg.Card == nil || msg.Card.Code != CardCodeTaskStalled {
+			continue
+		}
+		card := msg.Card
+		taskTitle := h.resolveCardTaskTitle(*card)
+		taskRef := strings.TrimSpace(card.TaskID)
+		if taskTitle != "" && taskTitle != taskRef {
+			taskRef = fmt.Sprintf("%q (%s)", taskTitle, taskRef)
+		}
+		switch card.Status {
+		case state.ChatCardStatusPending:
+			parts := []string{
+				fmt.Sprintf("cardId=%s", card.ID),
+				fmt.Sprintf("task=%s", taskRef),
+				"status=pending",
+			}
+			for _, f := range card.Fields {
+				lbl := strings.TrimSpace(f.Label)
+				if strings.EqualFold(lbl, "silent") || strings.EqualFold(lbl, "last action") {
+					parts = append(parts, fmt.Sprintf("%s=%s", strings.ToLower(lbl), strings.TrimSpace(f.Value)))
+				}
+			}
+			pendingLines = append(pendingLines, "- "+strings.Join(parts, " | "))
+		case state.ChatCardStatusConfirmed, state.ChatCardStatusDismissed:
+			if len(resolvedLines) >= maxResolved {
+				continue
+			}
+			if sessionID != "" && msg.SessionID != "" && msg.SessionID != sessionID {
+				continue
+			}
+			resolvedTS, ok := parseTimestamp(card.ResolvedAt)
+			if !ok {
+				resolvedTS, ok = parseTimestamp(msg.CreatedAt)
+			}
+			if ok && now.Sub(resolvedTS) > defaultStallContextRecentWindow {
+				continue
+			}
+			reason := firstNonEmptyTrimmed(card.ResolvedReason, firstNonEmptyTrimmed(card.ResolvedActionID, card.Status))
+			parts := []string{
+				fmt.Sprintf("cardId=%s", card.ID),
+				fmt.Sprintf("task=%s", taskRef),
+				fmt.Sprintf("status=%s", card.Status),
+				fmt.Sprintf("reason=%s", reason),
+			}
+			if summary := strings.TrimSpace(card.ResultSummary); summary != "" {
+				parts = append(parts, "summary: "+truncateRunesSummary(summary, 120))
+			}
+			resolvedLines = append(resolvedLines, "- "+strings.Join(parts, " | "))
+		}
+	}
+	if len(pendingLines) == 0 && len(resolvedLines) == 0 {
+		return ""
+	}
+	var lines []string
+	lines = append(lines, "[Sub-task Stall Alert Cards — Live State]")
+	if len(pendingLines) > 0 {
+		lines = append(lines, "Active stall cards currently visible to the user (call `task_keep_waiting` if confirmed healthy, or `task_cancel` if hung):")
+		lines = append(lines, pendingLines...)
+	}
+	if len(resolvedLines) > 0 {
+		lines = append(lines, "Recently resolved stall cards in this session:")
+		lines = append(lines, resolvedLines...)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (h *Hub) resolveTaskSystemCard(cardID, nextStatus, reason, resolvedLabel, summary string) {
 	if h == nil || h.store == nil {
 		return
 	}
@@ -1769,20 +2100,44 @@ func (h *Hub) resolveTaskSystemCard(cardID, nextStatus, actionID, resolvedLabel,
 	if card.Status == state.ChatCardStatusConfirmed || card.Status == state.ChatCardStatusDismissed {
 		return
 	}
+	reason = strings.TrimSpace(reason)
+	if strings.TrimSpace(card.TaskTitle) == "" && strings.TrimSpace(card.TaskID) != "" {
+		card.TaskTitle = h.resolveCardTaskTitle(card)
+	}
 	card.Status = nextStatus
-	card.ResolvedActionID = actionID
+	card.ResolvedActionID = reason
+	card.ResolvedReason = reason
 	card.ResolvedLabel = resolvedLabel
 	card.ResultSummary = summary
 	card.ErrorText = ""
 	card.ResolvedAt = h.now().UTC().Format(time.RFC3339)
 	if updated, ok, uerr := h.store.UpdateMessageCardWithBase(msg, card); uerr == nil && ok {
 		h.publishUpdatedMessage(updated)
+		if card.Code == CardCodeTaskStalled && strings.TrimSpace(card.TaskID) != "" {
+			if run := h.lookupTaskRun(card.TaskID); run != nil {
+				run.recordLastStallAlert(buildTaskStallAlertView(updated))
+			}
+		}
 	}
 }
 
+// KeepWaitingOptions configures optional parameters when extending a task's stall monitoring window.
+type KeepWaitingOptions struct {
+	ExtendMinutes   int    `json:"extendMinutes,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+	Source          string `json:"source,omitempty"`
+	SkipCardResolve bool   `json:"-"`
+}
+
 // KeepWaitingTask clears a task's suspected-stalled flag, snoozes the next stall check,
-// and genuinely extends both the Stage 3 hard-stop deadline (30m) and any underlying turn timeout.
+// and genuinely extends both the Stage 3 hard-stop deadline and any underlying turn timeout.
 func (h *Hub) KeepWaitingTask(taskID string) (*state.BotTask, error) {
+	return h.KeepWaitingTaskWithOptions(taskID, KeepWaitingOptions{})
+}
+
+// KeepWaitingTaskWithOptions extends stall monitoring and hard-stop deadlines with optional
+// custom window length and diagnostic note (used by Coordinator self-check, CLI/API, and card actions).
+func (h *Hub) KeepWaitingTaskWithOptions(taskID string, opts KeepWaitingOptions) (*state.BotTask, error) {
 	if h == nil || h.store == nil {
 		return nil, errors.New("state store unavailable")
 	}
@@ -1798,16 +2153,38 @@ func (h *Hub) KeepWaitingTask(taskID string) (*state.BotTask, error) {
 		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
 	if state.IsTaskTerminalStatus(task.Status) {
+		h.hydrateTaskLiveState(&task)
+		h.hydrateTaskStallAlert(&task, true)
 		return &task, nil
 	}
 	now := h.now().UTC()
 	nowStr := now.Format(state.FixedWidthUTCFormat)
-	hardStopExt := h.effectiveTaskHardStopThreshold()
-	snoozeUntil := now.Add(h.effectiveTaskStallThreshold())
-	nextHardStop := now.Add(hardStopExt)
 	oldCardID := strings.TrimSpace(task.StallAlertCardID)
 	curAction := strings.TrimSpace(task.CurrentAction)
-	if run := h.lookupTaskRun(taskID); run != nil {
+	run := h.lookupTaskRun(taskID)
+	var snap taskStallSnapshot
+	if run != nil {
+		snap = run.stallCheckSnapshot()
+		if act := firstNonEmptyTrimmed(snap.currentAction, snap.activeTool); act != "" {
+			curAction = act
+		}
+	}
+	effStall, effHardStop, _ := h.effectiveThresholdsForTask(snap, curAction, now, false, snap.phase)
+	snoozeDur := effStall
+	hardStopExt := effHardStop
+	extendMinutes := opts.ExtendMinutes
+	if extendMinutes > 0 {
+		if extendMinutes > maxKeepWaitingExtendMinutes {
+			extendMinutes = maxKeepWaitingExtendMinutes
+		}
+		snoozeDur = time.Duration(extendMinutes) * time.Minute
+		if minHard := snoozeDur + effStall; minHard > hardStopExt {
+			hardStopExt = minHard
+		}
+	}
+	snoozeUntil := now.Add(snoozeDur)
+	nextHardStop := now.Add(hardStopExt)
+	if run != nil {
 		if runCard := run.snoozeStall(now, snoozeUntil, nextHardStop); runCard != "" && oldCardID == "" {
 			oldCardID = runCard
 		}
@@ -1823,18 +2200,41 @@ func (h *Hub) KeepWaitingTask(taskID string) (*state.BotTask, error) {
 	if err := h.store.UpdateBotTaskProgress(taskID, nowStr, curAction, "", ""); err != nil {
 		return nil, err
 	}
-	if oldCardID != "" {
-		h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusConfirmed, "keep_waiting", "Keep waiting", "Continuing to wait")
+	reasonNote := truncateRunesSummary(strings.TrimSpace(opts.Reason), 160)
+	cardSummary := "Continuing to wait"
+	if reasonNote != "" {
+		cardSummary = "Continuing to wait: " + reasonNote
+	} else if extendMinutes > 0 {
+		cardSummary = fmt.Sprintf("Continuing to wait (+%dm)", extendMinutes)
 	}
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
+	if oldCardID != "" && !opts.SkipCardResolve {
+		h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusConfirmed, state.CardResolveReasonKeepWaiting, "Keep waiting", cardSummary)
+	}
+	evPayload := map[string]any{
 		"status":       task.Status,
 		"stalled":      false,
-		"action":       "keep_waiting",
+		"action":       state.CardResolveReasonKeepWaiting,
 		"snoozedUntil": snoozeUntil.Format(state.FixedWidthUTCFormat),
 		"hardStopAt":   nextHardStop.Format(state.FixedWidthUTCFormat),
-	})
+	}
+	if extendMinutes > 0 {
+		evPayload["extendMinutes"] = extendMinutes
+	}
+	if reasonNote != "" {
+		evPayload["reason"] = reasonNote
+	}
+	if src := strings.TrimSpace(opts.Source); src != "" {
+		evPayload["source"] = src
+	}
+	if oldCardID != "" {
+		evPayload["stallCardId"] = oldCardID
+		evPayload["stallCardStatus"] = state.ChatCardStatusConfirmed
+		evPayload["stallCardReason"] = state.CardResolveReasonKeepWaiting
+	}
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, evPayload)
 	updated, _, _ := h.store.GetBotTask(taskID)
 	h.hydrateTaskLiveState(&updated)
+	h.hydrateTaskStallAlert(&updated, true)
 	h.broadcast(Event{Type: "task_updated", BotID: updated.BotID, Payload: updated})
 	if updated.RippleID != "" {
 		h.broadcastRippleUpdated(updated.RippleID)
@@ -1885,6 +2285,10 @@ func (h *Hub) notifyCoordinatorTaskRedispatched(orig, replacement state.BotTask,
 // RedispatchTask stops the existing stalled/interrupted task (if still active),
 // spawns a fresh replacement preserving timeout & routing policy, and notifies the Coordinator.
 func (h *Hub) RedispatchTask(ctx context.Context, taskID string) (*state.BotTask, error) {
+	return h.redispatchTaskWithOptions(ctx, taskID, false)
+}
+
+func (h *Hub) redispatchTaskWithOptions(ctx context.Context, taskID string, skipCardResolve bool) (*state.BotTask, error) {
 	if h == nil || h.store == nil {
 		return nil, errors.New("state store unavailable")
 	}
@@ -1917,6 +2321,9 @@ func (h *Hub) RedispatchTask(ctx context.Context, taskID string) (*state.BotTask
 		if !run.stalledAt.IsZero() {
 			wasStalled = true
 		}
+		if oldCardID == "" {
+			oldCardID = strings.TrimSpace(run.stallAlertCardID)
+		}
 		run.mu.Unlock()
 		if summary == "" {
 			liveText, liveTools := run.liveSnapshot()
@@ -1933,10 +2340,8 @@ func (h *Hub) RedispatchTask(ctx context.Context, taskID string) (*state.BotTask
 		_, _ = h.cancelTaskWithOptions(orig.ID, taskCancelOptions{
 			suppressDelivery: true,
 			reason:           "Re-dispatched by user",
+			skipCardResolve:  true,
 		})
-	}
-	if oldCardID != "" {
-		h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusConfirmed, "redispatch", "Re-dispatch", "Re-dispatched as a new task")
 	}
 	prompt := orig.Prompt
 	if summary != "" {
@@ -1969,13 +2374,25 @@ func (h *Hub) RedispatchTask(ctx context.Context, taskID string) (*state.BotTask
 	}
 	newTask, err := h.SpawnTask(ctx, req)
 	if err != nil {
+		if oldCardID != "" && !skipCardResolve {
+			h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusConfirmed, state.CardResolveReasonStop, "Stopped", "Task stopped (re-dispatch failed)")
+		}
 		return nil, err
 	}
-	_, _ = h.store.AppendBotTaskEvent(orig.ID, orig.BotID, state.TaskEventStatus, map[string]any{
+	if oldCardID != "" && !skipCardResolve {
+		h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusConfirmed, state.CardResolveReasonRedispatch, "Re-dispatched", "Re-dispatched ("+newTask.ID+")")
+	}
+	evPayload := map[string]any{
 		"status":            state.TaskStatusCancelled,
 		"action":            "redispatched",
 		"replacementTaskId": newTask.ID,
-	})
+	}
+	if oldCardID != "" {
+		evPayload["stallCardId"] = oldCardID
+		evPayload["stallCardStatus"] = state.ChatCardStatusConfirmed
+		evPayload["stallCardReason"] = state.CardResolveReasonRedispatch
+	}
+	_, _ = h.store.AppendBotTaskEvent(orig.ID, orig.BotID, state.TaskEventStatus, evPayload)
 	_, _ = h.store.AppendBotTaskEvent(newTask.ID, newTask.BotID, state.TaskEventStatus, map[string]any{
 		"status":           newTask.Status,
 		"redispatchedFrom": orig.ID,
@@ -1986,6 +2403,10 @@ func (h *Hub) RedispatchTask(ctx context.Context, taskID string) (*state.BotTask
 
 // ResumeInterruptedTask resumes a task that was safely paused in waiting_confirm after a restart.
 func (h *Hub) ResumeInterruptedTask(ctx context.Context, taskID string) (*state.BotTask, error) {
+	return h.resumeInterruptedTaskWithOptions(ctx, taskID, false)
+}
+
+func (h *Hub) resumeInterruptedTaskWithOptions(ctx context.Context, taskID string, skipCardResolve bool) (*state.BotTask, error) {
 	if h == nil || h.store == nil {
 		return nil, errors.New("state store unavailable")
 	}
@@ -2057,8 +2478,8 @@ func (h *Hub) ResumeInterruptedTask(ctx context.Context, taskID string) (*state.
 	run.currentAction = "resuming"
 	run.mu.Unlock()
 	h.tasksMu.Unlock()
-	if oldCardID != "" {
-		h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusConfirmed, "resume", "Resume", "Resumed after user confirmation")
+	if oldCardID != "" && !skipCardResolve {
+		h.resolveTaskSystemCard(oldCardID, state.ChatCardStatusConfirmed, state.CardResolveReasonResume, "Resumed", "Resumed after user confirmation")
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
 		"status":        state.TaskStatusQueued,
@@ -2361,8 +2782,9 @@ func (h *Hub) pauseTaskForRecoveryConfirm(task state.BotTask, tools []string, pa
 	}
 	var cardID string
 	if _, botExists := h.GetBot(task.BotID); botExists {
+		taskDisplayTitle := truncateRunesSummary(firstNonEmptyTrimmed(task.Title, firstNonEmptyTrimmed(state.CleanAutoTitle(task.Prompt, 96), task.ID)), 96)
 		fields := []state.ChatCardField{
-			{Label: "Task", Value: truncateRunesSummary(firstNonEmptyTrimmed(task.Title, task.ID), 96)},
+			{Label: "Task", Value: taskDisplayTitle},
 			{Label: "Reason", Value: riskReason},
 		}
 		if summary != "" {
@@ -2377,6 +2799,7 @@ func (h *Hub) pauseTaskForRecoveryConfirm(task state.BotTask, tools []string, pa
 			Description:   "This task was interrupted during a potentially irreversible action before restart. Review the saved progress before resuming.",
 			Fields:        fields,
 			TaskID:        task.ID,
+			TaskTitle:     taskDisplayTitle,
 			WakeOnResolve: &wakeFalse,
 			Actions: []state.ChatCardAction{
 				{ID: "stop", Label: "Stop", Style: "danger", Kind: "task_cancel", Payload: map[string]any{"taskId": task.ID}},
@@ -2421,8 +2844,9 @@ func (h *Hub) settleTaskDeviceOfflineAfterRestart(task state.BotTask, tools []st
 	errMsg := fmt.Sprintf("Target device %q is offline and could not auto-resume after restart", firstNonEmptyTrimmed(task.DeviceID, "remote"))
 	var cardID string
 	if _, botExists := h.GetBot(task.BotID); botExists {
+		taskDisplayTitle := truncateRunesSummary(firstNonEmptyTrimmed(task.Title, firstNonEmptyTrimmed(state.CleanAutoTitle(task.Prompt, 96), task.ID)), 96)
 		fields := []state.ChatCardField{
-			{Label: "Task", Value: truncateRunesSummary(firstNonEmptyTrimmed(task.Title, task.ID), 96)},
+			{Label: "Task", Value: taskDisplayTitle},
 			{Label: "Device", Value: firstNonEmptyTrimmed(task.DeviceID, "remote")},
 		}
 		if summary != "" {
@@ -2437,6 +2861,7 @@ func (h *Hub) settleTaskDeviceOfflineAfterRestart(task state.BotTask, tools []st
 			Description:   "The target device is offline. Review the progress saved before interruption or re-dispatch once available.",
 			Fields:        fields,
 			TaskID:        task.ID,
+			TaskTitle:     taskDisplayTitle,
 			WakeOnResolve: &wakeFalse,
 			Actions: []state.ChatCardAction{
 				{ID: "dismiss", Label: "Dismiss", Style: "secondary", Kind: "dismiss"},

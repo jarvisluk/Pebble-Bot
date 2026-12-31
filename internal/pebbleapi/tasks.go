@@ -43,6 +43,11 @@ type TaskReadRequest struct {
 type TaskApproveRequest struct {
 	ApprovalID, Decision, OptionID, Reason string
 }
+type TaskKeepWaitingRequest struct {
+	TaskID        string
+	ExtendMinutes int
+	Reason        string
+}
 
 func (c *Client) ListTasks(ctx context.Context, req TaskListRequest) ([]byte, error) {
 	if err := c.Check(CapTaskRead, "task_status"); err != nil {
@@ -188,14 +193,23 @@ func (c *Client) CancelTask(ctx context.Context, taskID string) ([]byte, error) 
 	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/cancel", nil)
 }
 func (c *Client) KeepWaitingTask(ctx context.Context, taskID string) ([]byte, error) {
+	return c.KeepWaitingTaskWithOptions(ctx, TaskKeepWaitingRequest{TaskID: taskID})
+}
+func (c *Client) KeepWaitingTaskWithOptions(ctx context.Context, req TaskKeepWaitingRequest) ([]byte, error) {
 	if err := c.Check(CapTaskMutate, "task_keep_waiting"); err != nil {
 		return nil, err
 	}
-	tid := strings.TrimSpace(taskID)
+	tid := strings.TrimSpace(req.TaskID)
 	if tid == "" {
 		return nil, errors.New("taskId is required")
 	}
-	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/keep-waiting", nil)
+	var payload map[string]any
+	if req.ExtendMinutes > 0 || strings.TrimSpace(req.Reason) != "" {
+		payload = map[string]any{}
+		zzIf(req.ExtendMinutes > 0, func() { payload["extendMinutes"] = req.ExtendMinutes })
+		zzIf(strings.TrimSpace(req.Reason) != "", func() { payload["reason"] = strings.TrimSpace(req.Reason) })
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/keep-waiting", payload)
 }
 func (c *Client) RedispatchTask(ctx context.Context, taskID string) ([]byte, error) {
 	if err := c.Check(CapTaskMutate, "task_redispatch"); err != nil {

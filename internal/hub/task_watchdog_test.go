@@ -828,9 +828,21 @@ func TestTaskWatchdogLongToolCallAvoidsFalseStallAndAlertsOnRealHang(t *testing.
 		t.Fatal("timed out waiting for tool start")
 	}
 
-	// 11 minutes silent during active tool call: Stage 1 wakes Coordinator FIRST with phase=running_tool
-	// and does NOT immediately pop a user-facing card while Coordinator inspects!
+	// 11m silent during active long blocking build command ("xcodebuild test"):
+	// MUST NOT false-alarm at 11m (uses 30m long-tool threshold).
 	clk.Advance(11 * time.Minute)
+	h.CheckStalledTasksAt(clk.Now())
+	cur, err := h.GetTask(tk.ID)
+	if err != nil {
+		t.Fatalf("GetTask at 11m: %v", err)
+	}
+	if cur.StalledAt != "" || cur.StallAlertCardID != "" {
+		t.Fatalf("expected NO false stall alert at 11m during active xcodebuild test, got stalledAt=%q card=%q", cur.StalledAt, cur.StallAlertCardID)
+	}
+
+	// 31 minutes silent during active tool call: Stage 1 wakes Coordinator FIRST with phase=running_tool
+	// and does NOT immediately pop a user-facing card while Coordinator inspects!
+	clk.Advance(20 * time.Minute) // total 31m
 	h.CheckStalledTasksAt(clk.Now())
 	select {
 	case wakePrompt := <-coordWakeCh:
@@ -838,9 +850,9 @@ func TestTaskWatchdogLongToolCallAvoidsFalseStallAndAlertsOnRealHang(t *testing.
 			t.Fatalf("expected coordinator wake to report running_tool phase and tool name, got: %s", wakePrompt)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("expected coordinator self-check wake at 11m silence")
+		t.Fatal("expected coordinator self-check wake at 31m silence")
 	}
-	cur, err := h.GetTask(tk.ID)
+	cur, err = h.GetTask(tk.ID)
 	if err != nil {
 		t.Fatalf("GetTask: %v", err)
 	}

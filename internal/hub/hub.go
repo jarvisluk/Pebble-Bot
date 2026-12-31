@@ -413,6 +413,7 @@ type Hub struct {
 	taskStallEscalateGrace                                       time.Duration
 	taskHardStopThreshold                                        time.Duration
 	taskToolStallThreshold                                       time.Duration
+	taskToolHardStopThreshold                                    time.Duration
 	taskSubagentStallThreshold                                   time.Duration
 	taskStallTick                                                time.Duration
 	fencedOrphanGrace                                            time.Duration

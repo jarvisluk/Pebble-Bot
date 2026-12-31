@@ -498,6 +498,7 @@ type ChatCardCreateRequest struct {
 	WakeOnResolve  *bool                   `json:"wakeOnResolve,omitempty"`
 	ContinuePrompt string                  `json:"continuePrompt,omitempty"`
 	TaskID         string                  `json:"taskId,omitempty"`
+	TaskTitle      string                  `json:"taskTitle,omitempty"`
 }
 type ChatCardRespondRequest struct {
 	ActionID       string         `json:"actionId"`
@@ -657,13 +658,65 @@ func normalizeCardActionStyle(raw, actionKind string, isFirstPrimary bool) (stri
 }
 func formatCardFallbackText(card state.ChatCard) string {
 	title, desc := strings.TrimSpace(card.Title), strings.TrimSpace(card.Description)
+	origin := strings.TrimSpace(card.TaskTitle)
+	if origin == "" && strings.TrimSpace(card.TaskAlias) != "" {
+		origin = "@" + strings.TrimSpace(card.TaskAlias)
+	}
+	prefix := ""
+	if origin != "" {
+		prefix = "[" + truncateRunesSummary(origin, 72) + "] "
+	}
 	if title == "" {
-		return firstLineSummary(desc, 240)
+		return firstLineSummary(prefix+desc, 240)
 	}
 	if desc == "" {
-		return firstLineSummary(title, 240)
+		return firstLineSummary(prefix+title, 240)
 	}
-	return firstLineSummary(title+" - "+desc, 240)
+	return firstLineSummary(prefix+title+" - "+desc, 240)
+}
+func formatCardSeedText(card state.ChatCard, fallback string) string {
+	var meta []string
+	if code := strings.TrimSpace(card.Code); code != "" {
+		meta = append(meta, "code="+code)
+	}
+	taskTitle := strings.TrimSpace(card.TaskTitle)
+	if taskTitle == "" && strings.TrimSpace(card.TaskAlias) != "" {
+		taskTitle = "@" + strings.TrimSpace(card.TaskAlias)
+	}
+	if taskTitle == "" {
+		for _, f := range card.Fields {
+			if strings.EqualFold(strings.TrimSpace(f.Label), "task") && strings.TrimSpace(f.Value) != "" {
+				taskTitle = strings.TrimSpace(f.Value)
+				break
+			}
+		}
+	}
+	if tid := strings.TrimSpace(card.TaskID); tid != "" {
+		if taskTitle != "" && taskTitle != tid {
+			meta = append(meta, fmt.Sprintf("task=%q (%s)", truncateRunesSummary(taskTitle, 72), tid))
+		} else {
+			meta = append(meta, "task="+tid)
+		}
+	} else if taskTitle != "" {
+		meta = append(meta, fmt.Sprintf("task=%q", truncateRunesSummary(taskTitle, 72)))
+	}
+	status := firstNonEmptyTrimmed(card.Status, state.ChatCardStatusPending)
+	meta = append(meta, "status="+status)
+	if reason := firstNonEmptyTrimmed(card.ResolvedReason, card.ResolvedActionID); reason != "" {
+		meta = append(meta, "reason="+reason)
+	}
+	body := firstNonEmptyTrimmed(card.Title, fallback)
+	if summary := strings.TrimSpace(card.ResultSummary); summary != "" {
+		body += " — " + summary
+	} else if status == state.ChatCardStatusPending {
+		if desc := strings.TrimSpace(card.Description); desc != "" {
+			body += " — " + firstLineSummary(desc, 120)
+		}
+	}
+	if len(meta) == 0 {
+		return body
+	}
+	return "[" + strings.Join(meta, " ") + "] " + body
 }
 func (h *Hub) validateCardPayloadSyntax(defaultBotID, actionKind string, payload map[string]any, requireFull bool) error {
 	switch actionKind {
@@ -1038,6 +1091,17 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 	if taskID != "" {
 		taskAlias, taskTitle, rippleID = h.lookupTaskAttribution(taskID)
 	}
+	if taskTitle == "" {
+		taskTitle = strings.TrimSpace(req.TaskTitle)
+	}
+	if taskTitle == "" && taskID != "" {
+		for _, f := range fields {
+			if strings.EqualFold(strings.TrimSpace(f.Label), "task") && strings.TrimSpace(f.Value) != "" {
+				taskTitle = strings.TrimSpace(f.Value)
+				break
+			}
+		}
+	}
 	cardID := newCardID()
 	card := state.ChatCard{ID: cardID, Kind: kind, Code: strings.TrimSpace(req.Code), Badge: badge, Title: title, Description: description, Fields: fields, Settings: settingsItems, Options: options, Items: items, SelectedOption: selectedOption, Actions: actions, Status: state.ChatCardStatusPending, WakeOnResolve: wakeOnResolve, ContinuePrompt: continuePrompt, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID}
 	lane.turnMu.Lock()
@@ -1079,7 +1143,7 @@ func (h *Hub) executeCardAction(ctx context.Context, botID, cardCode string, act
 		if tid == "" {
 			return state.ChatCardStatusFailed, "", fmt.Errorf("taskId is required")
 		}
-		if _, err := h.KeepWaitingTask(tid); err != nil {
+		if _, err := h.KeepWaitingTaskWithOptions(tid, KeepWaitingOptions{Source: "user", SkipCardResolve: true}); err != nil {
 			return state.ChatCardStatusFailed, "", err
 		}
 		return state.ChatCardStatusConfirmed, "Kept waiting", nil
@@ -1092,7 +1156,11 @@ func (h *Hub) executeCardAction(ctx context.Context, botID, cardCode string, act
 		if cardCode == CardCodeTaskStalled {
 			reason = "Cancelled by user (suspected stalled)"
 		}
-		if _, err := h.CancelTaskWithReason(tid, reason); err != nil {
+		if _, err := h.cancelTaskWithOptions(tid, taskCancelOptions{
+			reason:            reason,
+			notifyCoordinator: true,
+			skipCardResolve:   true,
+		}); err != nil {
 			return state.ChatCardStatusFailed, "", err
 		}
 		return state.ChatCardStatusConfirmed, "Stopped", nil
@@ -1101,7 +1169,7 @@ func (h *Hub) executeCardAction(ctx context.Context, botID, cardCode string, act
 		if tid == "" {
 			return state.ChatCardStatusFailed, "", fmt.Errorf("taskId is required")
 		}
-		newTask, err := h.RedispatchTask(ctx, tid)
+		newTask, err := h.redispatchTaskWithOptions(ctx, tid, true)
 		if err != nil {
 			return state.ChatCardStatusFailed, "", err
 		}
@@ -1111,7 +1179,7 @@ func (h *Hub) executeCardAction(ctx context.Context, botID, cardCode string, act
 		if tid == "" {
 			return state.ChatCardStatusFailed, "", fmt.Errorf("taskId is required")
 		}
-		if _, err := h.ResumeInterruptedTask(ctx, tid); err != nil {
+		if _, err := h.resumeInterruptedTaskWithOptions(ctx, tid, true); err != nil {
 			return state.ChatCardStatusFailed, "", err
 		}
 		return state.ChatCardStatusConfirmed, "Resumed", nil
@@ -1674,7 +1742,7 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 			}
 		}
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := h.now().UTC().Format(time.RFC3339)
 	resolvedActionID, resolvedLabel := matchedAction.ID, matchedAction.Label
 	if customResolvedActionID != "" {
 		resolvedActionID = customResolvedActionID
@@ -1688,9 +1756,20 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 			resolvedActionID, resolvedLabel = "resolved", "Continued"
 		case "takeover_cancel":
 			resolvedActionID, resolvedLabel = "cancelled", "Cancelled"
+		case "task_keep_waiting":
+			resolvedActionID, resolvedLabel = state.CardResolveReasonKeepWaiting, "Keep waiting"
+		case "task_cancel":
+			resolvedActionID, resolvedLabel = state.CardResolveReasonStop, "Stopped"
+		case "task_redispatch":
+			resolvedActionID, resolvedLabel = state.CardResolveReasonRedispatch, "Re-dispatched"
+		case "task_resume":
+			resolvedActionID, resolvedLabel = state.CardResolveReasonResume, "Resumed"
 		}
 	}
-	card.Status, card.SelectedOption, card.ResolvedActionID, card.ResolvedLabel, card.ResolvedAt = nextStatus, effectiveOptionID, resolvedActionID, resolvedLabel, now
+	if strings.TrimSpace(card.TaskTitle) == "" && strings.TrimSpace(card.TaskID) != "" {
+		card.TaskTitle = h.resolveCardTaskTitle(card)
+	}
+	card.Status, card.SelectedOption, card.ResolvedActionID, card.ResolvedLabel, card.ResolvedReason, card.ResolvedAt = nextStatus, effectiveOptionID, resolvedActionID, resolvedLabel, resolvedActionID, now
 	if execErr != nil {
 		if errors.Is(execErr, ErrVaultProposalExpired) {
 			card.ErrorText = ""
@@ -1718,6 +1797,11 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 		return nil, ErrCardNotFound
 	}
 	h.publishUpdatedMessage(updated)
+	if updated.Card != nil && updated.Card.Code == CardCodeTaskStalled && strings.TrimSpace(updated.Card.TaskID) != "" {
+		if run := h.lookupTaskRun(updated.Card.TaskID); run != nil {
+			run.recordLastStallAlert(buildTaskStallAlertView(updated))
+		}
+	}
 	wokeBot, wokeTask := false, false
 	cardTaskID := strings.TrimSpace(card.TaskID)
 	if card.WakeOnResolve && (card.Status == state.ChatCardStatusConfirmed || (wakeOnDismiss && card.Status == state.ChatCardStatusDismissed)) {
