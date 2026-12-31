@@ -205,6 +205,7 @@ func (h *Hub) settleTaskFailureFenced(task *state.BotTask, opts taskFailureSettl
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, statusPayload)
 
+	h.recordBotConsecutiveError(task.BotID)
 	h.hydrateTaskLiveState(task)
 	h.broadcast(Event{Type: "task_completed", BotID: task.BotID, Payload: *task})
 	if task.RippleID != "" {

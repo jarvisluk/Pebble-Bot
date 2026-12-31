@@ -1130,7 +1130,18 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 		}
 	}
 	cardID := newCardID()
-	card := state.ChatCard{ID: cardID, Kind: kind, Code: strings.TrimSpace(req.Code), Badge: badge, Title: title, Description: description, Fields: fields, Settings: settingsItems, Options: options, Items: items, SelectedOption: selectedOption, Actions: actions, Status: state.ChatCardStatusPending, WakeOnResolve: wakeOnResolve, ContinuePrompt: continuePrompt, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID}
+	cardCode := strings.TrimSpace(req.Code)
+	isBlockingWaitCard := (kind == "confirm" || kind == "choice" || kind == "list" || kind == "settings") &&
+		cardCode != CardCodeTakeoverProgress && cardCode != CardCodeTaskStalled && cardCode != CardCodeTaskRecoveryConfirm && cardCode != CardCodeTaskRecoveryOffline &&
+		(wakeOnResolve || taskID != "")
+	taskReqSeq := 0
+	if taskID != "" && isBlockingWaitCard {
+		taskReqSeq = h.nextTaskInteractionSeq(taskID)
+		if taskReqSeq > 0 && len(fields) < maxCardFields {
+			fields = append(fields, state.ChatCardField{Label: "Request", Value: fmt.Sprintf("#%d for this task", taskReqSeq)})
+		}
+	}
+	card := state.ChatCard{ID: cardID, Kind: kind, Code: cardCode, Badge: badge, Title: title, Description: description, Fields: fields, Settings: settingsItems, Options: options, Items: items, SelectedOption: selectedOption, Actions: actions, Status: state.ChatCardStatusPending, WakeOnResolve: wakeOnResolve, ContinuePrompt: continuePrompt, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, TaskRequestSeq: taskReqSeq, RippleID: rippleID}
 	lane.turnMu.Lock()
 	sessID, turn := lane.activeSessionID, lane.activeTurn
 	lane.turnMu.Unlock()
@@ -1141,6 +1152,19 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 		}
 	}
 	saved := h.appendBoundaryMessageAndCheckpoint(botID, state.ChatMessage{ID: cardID, BotID: botID, SessionID: sessID, Turn: turn, Role: "card", From: "bot:" + botID, Text: formatCardFallbackText(card), Card: &card, ClientMsgID: clientMsgID})
+	if isBlockingWaitCard {
+		h.registerPendingWaitCard(pendingWaitCardEntry{
+			cardID:         cardID,
+			botID:          botID,
+			taskID:         taskID,
+			taskAlias:      taskAlias,
+			taskTitle:      taskTitle,
+			title:          title,
+			kind:           kind,
+			taskRequestSeq: taskReqSeq,
+			createdAt:      h.now().UTC(),
+		})
+	}
 	if taskID == "" {
 		lane.recordUserOutbound()
 	} else {
@@ -1655,6 +1679,7 @@ func (h *Hub) respondChatCardItem(ctx context.Context, cardID, itemID, actionID 
 	if !ok {
 		return nil, ErrCardNotFound
 	}
+	h.unregisterPendingWaitCard(card.ID)
 	h.publishUpdatedMessage(updated)
 
 	mutatedBots, mutatedSettings, mutatedMemory := false, false, false
@@ -1864,6 +1889,7 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 	if !ok {
 		return nil, ErrCardNotFound
 	}
+	h.unregisterPendingWaitCard(card.ID)
 	h.publishUpdatedMessage(updated)
 	if updated.Card != nil && updated.Card.Code == CardCodeTaskStalled && strings.TrimSpace(updated.Card.TaskID) != "" {
 		if run := h.lookupTaskRun(updated.Card.TaskID); run != nil {

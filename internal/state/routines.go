@@ -688,6 +688,106 @@ func (s *Store) DeleteRoutineWatchState(botID, routineID string) error {
 	}
 	return err
 }
+
+type RoutineFailureState struct {
+	BotID               string `json:"botId"`
+	RoutineID           string `json:"routineId"`
+	ConsecutiveFailures int    `json:"consecutiveFailures"`
+	FirstFailedAt       string `json:"firstFailedAt,omitempty"`
+	LastFailedAt        string `json:"lastFailedAt,omitempty"`
+	LastErrorSig        string `json:"lastErrorSig,omitempty"`
+	LastEscalatedCount  int    `json:"lastEscalatedCount,omitempty"`
+	LastEscalatedAt     string `json:"lastEscalatedAt,omitempty"`
+}
+
+func (s *Store) GetRoutineFailureState(botID, routineID string) (RoutineFailureState, bool) {
+	if s == nil || s.reader() == nil {
+		return RoutineFailureState{}, false
+	}
+	bid, rid := strings.TrimSpace(botID), strings.TrimSpace(routineID)
+	if bid == "" || rid == "" {
+		return RoutineFailureState{}, false
+	}
+	var st RoutineFailureState
+	if err := s.reader().QueryRow(
+		`
+		SELECT bot_id, routine_id, consecutive_failures, first_failed_at, last_failed_at, last_error_sig, last_escalated_count, last_escalated_at
+		FROM routine_failure_state
+		WHERE bot_id = ? AND routine_id = ?
+	`,
+		bid, rid,
+	).Scan(
+		&st.BotID, &st.RoutineID, &st.ConsecutiveFailures, &st.FirstFailedAt, &st.LastFailedAt, &st.LastErrorSig, &st.LastEscalatedCount, &st.LastEscalatedAt,
+	); err != nil {
+		return RoutineFailureState{}, false
+	}
+	return st, true
+}
+
+func (s *Store) UpsertRoutineFailureState(st RoutineFailureState) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	bid, rid := strings.TrimSpace(st.BotID), strings.TrimSpace(st.RoutineID)
+	if bid == "" || rid == "" {
+		return fmt.Errorf("bot_id and routine_id are required")
+	}
+	_, err := s.db.Exec(
+		`
+		INSERT INTO routine_failure_state(
+			bot_id, routine_id, consecutive_failures, first_failed_at, last_failed_at,
+			last_error_sig, last_escalated_count, last_escalated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(bot_id, routine_id) DO UPDATE SET
+			consecutive_failures = excluded.consecutive_failures,
+			first_failed_at = excluded.first_failed_at,
+			last_failed_at = excluded.last_failed_at,
+			last_error_sig = excluded.last_error_sig,
+			last_escalated_count = excluded.last_escalated_count,
+			last_escalated_at = excluded.last_escalated_at
+	`,
+		bid, rid, st.ConsecutiveFailures, NormalizeTimestampUTC(st.FirstFailedAt), NormalizeTimestampUTC(st.LastFailedAt),
+		st.LastErrorSig, st.LastEscalatedCount, NormalizeTimestampUTC(st.LastEscalatedAt),
+	)
+	return err
+}
+
+func (s *Store) DeleteRoutineFailureState(botID, routineID string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	_, err := s.db.Exec(`
+		DELETE FROM routine_failure_state
+		WHERE bot_id = ? AND routine_id = ?
+	`, strings.TrimSpace(botID), strings.TrimSpace(routineID))
+	return err
+}
+
+func (s *Store) ListFailingRoutineStates() ([]RoutineFailureState, error) {
+	if s == nil || s.reader() == nil {
+		return nil, nil
+	}
+	rows, err := s.reader().Query(`
+		SELECT bot_id, routine_id, consecutive_failures, first_failed_at, last_failed_at, last_error_sig, last_escalated_count, last_escalated_at
+		FROM routine_failure_state
+		WHERE consecutive_failures > 0
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RoutineFailureState
+	for rows.Next() {
+		var st RoutineFailureState
+		if scanErr := rows.Scan(
+			&st.BotID, &st.RoutineID, &st.ConsecutiveFailures, &st.FirstFailedAt, &st.LastFailedAt, &st.LastErrorSig, &st.LastEscalatedCount, &st.LastEscalatedAt,
+		); scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
 func (s *Store) ListPendingReceipts(botID string, limit int) ([]RoutineRun, error) {
 	zzSet(limit <= 0, &limit, 5)
 	rows, err := s.reader().Query(

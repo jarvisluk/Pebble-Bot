@@ -30,7 +30,7 @@ func BenchmarkPerf20261228f_RecordProgressPersist(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		now := base.Add(time.Duration(i+1) * defaultTaskProgressPersistInterval)
-		_, _, _, _, _, _, _ = run.recordProgress(now, "bash", defaultTaskProgressPersistInterval)
+		_, _, _, _, _, _, _, _ = run.recordProgress(now, "bash", defaultTaskProgressPersistInterval)
 	}
 }
 

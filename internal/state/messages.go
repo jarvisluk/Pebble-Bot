@@ -141,6 +141,7 @@ type ChatCard struct {
 	TaskID           string            `json:"taskId,omitempty"`
 	TaskAlias        string            `json:"taskAlias,omitempty"`
 	TaskTitle        string            `json:"taskTitle,omitempty"`
+	TaskRequestSeq   int               `json:"taskRequestSeq,omitempty"`
 	RippleID         string            `json:"rippleId,omitempty"`
 }
 type NextStepOption struct {
