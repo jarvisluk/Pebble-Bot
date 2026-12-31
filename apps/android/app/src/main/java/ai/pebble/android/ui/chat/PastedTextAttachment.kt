@@ -76,6 +76,106 @@ fun shouldConvertPastedText(pasted: String, existingDraftLength: Int = 0): Boole
         safeExisting + pasted.length >= PASTE_TO_ATTACHMENT_THRESHOLD
 }
 
+private data class FenceOpen(val char: Char, val length: Int, val hasLang: Boolean)
+
+private fun parseFenceOpenFast(line: String): FenceOpen? {
+    val n = line.length
+    var i = 0
+    while (i < n && i < 3 && line[i].isWhitespace()) i += 1
+    if (i >= n) return null
+    val ch = line[i]
+    if (ch != '`' && ch != '~') return null
+    var j = i
+    while (j < n && line[j] == ch) j += 1
+    val len = j - i
+    if (len < 3) return null
+    var infoStart = j
+    var infoEnd = n
+    while (infoStart < infoEnd && line[infoStart].isWhitespace()) infoStart += 1
+    while (infoEnd > infoStart && line[infoEnd - 1].isWhitespace()) infoEnd -= 1
+    var hasLang = false
+    if (infoStart < infoEnd) {
+        hasLang = true
+        for (k in infoStart until infoEnd) {
+            if (line[k] == '`') {
+                hasLang = false
+                break
+            }
+        }
+    }
+    return FenceOpen(char = ch, length = len, hasLang = hasLang)
+}
+
+private fun matchesFenceCloseFast(line: String, fenceChar: Char, fenceLen: Int): Boolean {
+    val n = line.length
+    var i = 0
+    while (i < n && i < 3 && line[i].isWhitespace()) i += 1
+    if (i >= n || line[i] != fenceChar) return false
+    var j = i
+    while (j < n && line[j] == fenceChar) j += 1
+    if (j - i < fenceLen) return false
+    while (j < n) {
+        if (!line[j].isWhitespace()) return false
+        j += 1
+    }
+    return true
+}
+
+private fun isAtxHeadingFast(line: String): Boolean {
+    val n = line.length
+    var i = 0
+    while (i < n && i < 3 && line[i].isWhitespace()) i += 1
+    if (i >= n || line[i] != '#') return false
+    var j = i
+    while (j < n && j - i < 6 && line[j] == '#') j += 1
+    if (j >= n || !line[j].isWhitespace()) return false
+    while (j < n && line[j].isWhitespace()) j += 1
+    return j < n
+}
+
+private fun isBlockquoteFast(line: String): Boolean {
+    val n = line.length
+    var i = 0
+    while (i < n && line[i].isWhitespace()) i += 1
+    if (i >= n || line[i] != '>') return false
+    var j = i + 1
+    if (j >= n || !line[j].isWhitespace()) return false
+    while (j < n && line[j].isWhitespace()) j += 1
+    return j < n
+}
+
+private fun classifyListLineFast(line: String): Int {
+    // Returns 0 = none, 1 = list item, 2 = task list item
+    val n = line.length
+    var i = 0
+    while (i < n && line[i].isWhitespace()) i += 1
+    if (i >= n) return 0
+    val ch = line[i]
+    val isBullet = ch == '-' || ch == '*' || ch == '+'
+    var j = i
+    if (isBullet) {
+        j += 1
+    } else if (ch in '0'..'9') {
+        while (j < n && j - i < 3 && line[j] in '0'..'9') j += 1
+        if (j == i || j >= n || (line[j] != '.' && line[j] != ')')) return 0
+        j += 1
+    } else {
+        return 0
+    }
+    if (j >= n || !line[j].isWhitespace()) return 0
+    while (j < n && line[j].isWhitespace()) j += 1
+    if (j >= n) return 0
+    if (isBullet && j + 3 < n && line[j] == '[' &&
+        (line[j + 1] == ' ' || line[j + 1] == 'x' || line[j + 1] == 'X') &&
+        line[j + 2] == ']' && line[j + 3].isWhitespace()
+    ) {
+        var k = j + 3
+        while (k < n && line[k].isWhitespace()) k += 1
+        if (k < n) return 2
+    }
+    return 1
+}
+
 fun detectPastedTextFormat(text: String): PastedTextFormat {
     if (text.isBlank()) return PastedTextFormat.TXT
 
@@ -153,26 +253,20 @@ fun detectPastedTextFormat(text: String): PastedTextFormat {
         }
 
         if (inFence) {
-            val closeMatch = RE_FENCE_CLOSE.matchEntire(line)
-            if (closeMatch != null) {
-                val marker = closeMatch.groupValues[1]
-                if (marker[0] == fenceChar && marker.length >= fenceLen) {
-                    inFence = false
-                    closedFences += 1
-                }
+            if (matchesFenceCloseFast(line, fenceChar, fenceLen)) {
+                inFence = false
+                closedFences += 1
             }
             continue
         }
 
-        val openMatch = RE_FENCE_OPEN.matchEntire(line)
-        if (openMatch != null) {
-            val marker = openMatch.groupValues[1]
-            val info = openMatch.groupValues[2].trim()
+        val openFence = parseFenceOpenFast(line)
+        if (openFence != null) {
             inFence = true
-            fenceChar = marker[0]
-            fenceLen = marker.length
+            fenceChar = openFence.char
+            fenceLen = openFence.length
             openedFences += 1
-            if (info.isNotEmpty() && !info.contains('`')) {
+            if (openFence.hasLang) {
                 hasFenceWithLang = true
             }
             continue
@@ -180,11 +274,11 @@ fun detectPastedTextFormat(text: String): PastedTextFormat {
 
         if (trimmed.isEmpty()) continue
 
-        if (RE_ATX_HEADING.matches(line)) {
+        if (isAtxHeadingFast(line)) {
             atxHeadings += 1
         }
 
-        if (!hasTable && idx + 1 < lines.size && line.contains('|') && RE_TABLE_DELIM.matches(lines[idx + 1])) {
+        if (!hasTable && idx + 1 < lines.size && line.contains('|') && lines[idx + 1].contains("---") && RE_TABLE_DELIM.matches(lines[idx + 1])) {
             hasTable = true
         }
 
@@ -192,14 +286,15 @@ fun detectPastedTextFormat(text: String): PastedTextFormat {
             linkCount += RE_MD_LINK_OR_IMG.findAll(line).count()
         }
 
-        if (RE_TASK_LIST.containsMatchIn(line)) {
+        val listKind = classifyListLineFast(line)
+        if (listKind == 2) {
             taskListLines += 1
             listLines += 1
-        } else if (RE_LIST_ITEM.containsMatchIn(line)) {
+        } else if (listKind == 1) {
             listLines += 1
         }
 
-        if (RE_BLOCKQUOTE.containsMatchIn(line)) {
+        if (isBlockquoteFast(line)) {
             blockquoteLines += 1
         }
 
