@@ -91,7 +91,7 @@ final class HubStore {
     var questions: [PendingQuestion] = [] { didSet { attentionRevision &+= 1; if questions.count != oldValue.count { syncAppBadge() } } }
     var secrets: [PendingSecretRequest] = [] { didSet { attentionRevision &+= 1; if secrets.count != oldValue.count { syncAppBadge() } } }
     var approvals: [PendingApproval] = [] { didSet { attentionRevision &+= 1; if approvals.count != oldValue.count { syncAppBadge() } } }
-    var desktopTargets: [DesktopTarget] = [] { didSet { desktopTargetsRevision &+= 1 } }; var lanJoinRequests: [LANJoinRequestView] = []; var lastMeshInviteUsed: MeshInviteUsedEvent? = nil; var clusterActiveHostId: String = ""; var desktopClientSameHost: Bool? = nil; var activeDesktopTarget = ActiveDesktopTarget(target: "local", name: nil, temporary: false, expiresAt: nil); var usingStandby = false; var managedMode = false; var managedStatusText = ""
+    var desktopTargets: [DesktopTarget] = [] { didSet { desktopTargetsRevision &+= 1 } }; var lanJoinRequests: [LANJoinRequestView] = []; var lastMeshInviteUsed: MeshInviteUsedEvent? = nil; var pendingOwnerPINPrompt: OwnerPINPromptState? = nil; @ObservationIgnored var ownerPINContinuation: CheckedContinuation<String?, Never>? = nil; var clusterActiveHostId: String = ""; var desktopClientSameHost: Bool? = nil; var activeDesktopTarget = ActiveDesktopTarget(target: "local", name: nil, temporary: false, expiresAt: nil); var usingStandby = false; var managedMode = false; var managedStatusText = ""
     var serverInfo: ServerInfo?
     var unsupportedCaps: Set<String> = []; var dismissedCompatProto = 0; var dismissedCompatClientVer = ""
     var updateStatus: UpdateStatus?
@@ -545,11 +545,11 @@ final class HubStore {
             throw error
         }
     }
-    func callAPI<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T {
-        let idempotent = isIdempotentHTTPRequest(method: method, body: body)
+    func callAPI<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil, headers: [String: String]? = nil, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T {
+        let idempotent = isIdempotentHTTPRequest(method: method, headers: headers, body: body)
         let allowCrossHostRetry = method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() != "POST"
         do {
-            return try await performAPI(idempotent: idempotent, allowCrossHostRetry: allowCrossHostRetry) { try await $0.call(path, method: method, body: body, timeout: timeout, as: T.self) }
+            return try await performAPI(idempotent: idempotent, allowCrossHostRetry: allowCrossHostRetry) { try await $0.call(path, method: method, body: body, headers: headers, timeout: timeout, as: T.self) }
         } catch {
             if !isCancellationError(error) && !path.hasPrefix("/api/debug/logs") {
                 var fields: [String: String] = ["method": method, "path": String(path.prefix(160))]
@@ -562,10 +562,10 @@ final class HubStore {
             throw error
         }
     }
-    func rawAPI(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data {
-        let idempotent = isIdempotentHTTPRequest(method: method, body: body)
+    func rawAPI(_ path: String, method: String = "GET", body: [String: Any]? = nil, headers: [String: String]? = nil, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data {
+        let idempotent = isIdempotentHTTPRequest(method: method, headers: headers, body: body)
         let allowCrossHostRetry = method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() != "POST"
-        return try await performAPI(idempotent: idempotent, allowCrossHostRetry: allowCrossHostRetry) { try await $0.raw(path, method: method, body: body, timeout: timeout, requireSameOrigin: requireSameOrigin) }
+        return try await performAPI(idempotent: idempotent, allowCrossHostRetry: allowCrossHostRetry) { try await $0.raw(path, method: method, body: body, headers: headers, timeout: timeout, requireSameOrigin: requireSameOrigin) }
     }
     func persistServers() { guard !ephemeralPrefs else { return }; SecureStore.write("servers", try? SharedJSONCodec.encode(servers)); UserDefaults.standard.set(activeServerId, forKey: "bothub.active") }
 }

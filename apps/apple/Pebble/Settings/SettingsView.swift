@@ -218,6 +218,7 @@ struct SettingsView: View {
             Text(hub.t("unsavedDesc"))
         }
         .confirmAlert($confirm)
+        .ownerPINPromptAlert(scope: .settings)
         .background {
             Color.clear
                 .alert(

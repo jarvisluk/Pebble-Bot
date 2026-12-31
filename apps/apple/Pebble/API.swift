@@ -19,8 +19,30 @@ struct HubError: LocalizedError, Equatable {
     static let codePeerProxyForbidden = "peer_proxy_forbidden"
     static let codeUnsupportedRemoteGateUpdate = "unsupported_remote_gate_update"
     static let codeVaultDuplicateDetected = "vault_duplicate_detected"
+    static let codeOwnerAuthCancelled = "owner_auth_cancelled"
+    static let codeOwnerAuthTimeout = "owner_auth_timeout"
+    static let codeOwnerAuthFailed = "owner_auth_failed"
+    static let codeOwnerAuthUnavailable = "owner_auth_unavailable"
+    static let codeOwnerAuthLocked = "owner_auth_locked"
+    static let codeOwnerAuthPINRequired = "owner_auth_pin_required"
+    static let codeOwnerAuthInvalidPIN = "owner_auth_invalid_pin"
+    static let codeOwnerAuthDeviceVerificationRequired = "owner_auth_device_verification_required"
+    static let codeOwnerAuthUntrustedCaller = "owner_auth_untrusted_caller"
 
-    var message: String; var unauthorized = false; var status = 0; var code = ""; var detail: String? = nil; var peerId: String? = nil; var retryable: Bool? = nil; var conflicts: [String]? = nil; var files: [String]? = nil; var branch: String? = nil; var ownerClientId: String? = nil; var ownerClientName: String? = nil; var missingMediaIds: [String]? = nil; var vaultDuplicate: VaultDuplicateDetectedPayload? = nil
+    var message: String; var unauthorized = false; var status = 0; var code = ""; var detail: String? = nil; var peerId: String? = nil; var retryable: Bool? = nil; var retryAfterSec: Int? = nil; var conflicts: [String]? = nil; var files: [String]? = nil; var branch: String? = nil; var ownerClientId: String? = nil; var ownerClientName: String? = nil; var missingMediaIds: [String]? = nil; var vaultDuplicate: VaultDuplicateDetectedPayload? = nil
+    var isOwnerAuthError: Bool {
+        switch code {
+        case Self.codeOwnerAuthCancelled, Self.codeOwnerAuthTimeout, Self.codeOwnerAuthFailed,
+             Self.codeOwnerAuthUnavailable, Self.codeOwnerAuthLocked, Self.codeOwnerAuthPINRequired,
+             Self.codeOwnerAuthInvalidPIN, Self.codeOwnerAuthDeviceVerificationRequired,
+             Self.codeOwnerAuthUntrustedCaller:
+            return true
+        default:
+            return false
+        }
+    }
+    var requiresOwnerPIN: Bool { code == Self.codeOwnerAuthPINRequired || code == Self.codeOwnerAuthInvalidPIN }
+    var requiresOnDeviceOwnerAuth: Bool { code == Self.codeOwnerAuthDeviceVerificationRequired }
     var isUnsupportedCapability: Bool { status == 404 || status == 405 || status == 501 || code == "capability_unsupported" }; var isUnlandedWorktreeChanges: Bool { code == "worktree_unlanded_changes" }; var isLandConflict: Bool { code == "land_conflict" || (status == 409 && !(conflicts ?? []).isEmpty) }; var isAttachmentExpired: Bool { status == 410 || code == "attachment_expired" }; var isWorkspaceBoundToProject: Bool { code == Self.codeWorkspaceBoundToProject || (status == 409 && message.contains(Self.codeWorkspaceBoundToProject)) }; var errorDescription: String? { message }
     var isPeerTokenMismatch: Bool { code == Self.codePeerTokenMismatch || code == "peer_unauthorized" }
     var isWarmRouteAmbiguous: Bool { code == Self.codeWarmRouteAmbiguous }
@@ -74,6 +96,18 @@ struct HubError: LocalizedError, Equatable {
         }()
         let rawDetail = (obj?["detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedDetail = (rawDetail?.isEmpty == false) ? rawDetail : nil
+        let bodyRetryAfterSec: Int? = {
+            if let v = obj?["retryAfterSec"] as? Int, v > 0 { return v }
+            if let v = obj?["retryAfterSec"] as? Double, v > 0 { return Int(ceil(v)) }
+            if let v = obj?["retryAfterSec"] as? NSNumber, v.intValue > 0 { return v.intValue }
+            return nil
+        }()
+        let headerRetryAfterSec: Int? = {
+            let raw = (response?.value(forHTTPHeaderField: "Retry-After") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if let v = Int(raw), v > 0 { return v }
+            return nil
+        }()
+        let resolvedRetryAfterSec = bodyRetryAfterSec ?? headerRetryAfterSec
         let fallbackMsg = (status == 401 && defaultUnauthorizedMessage != nil) ? defaultUnauthorizedMessage! : "HTTP \(status)"
         var vaultDuplicate: VaultDuplicateDetectedPayload? = nil
         if status == 409 && effectiveCode == Self.codeVaultDuplicateDetected {
@@ -81,7 +115,7 @@ struct HubError: LocalizedError, Equatable {
                 vaultDuplicate = decoded
             }
         }
-        return HubError(message: (rawMessage?.isEmpty == false) ? rawMessage! : fallbackMsg, unauthorized: status == 401, status: status, code: effectiveCode, detail: resolvedDetail, peerId: resolvedPeerId, retryable: resolvedRetryable, conflicts: (conflicts?.isEmpty == false) ? conflicts : nil, files: (files?.isEmpty == false) ? files : nil, branch: branch, ownerClientId: ownerClientId, ownerClientName: ownerClientName, missingMediaIds: (missingMediaIds?.isEmpty == false) ? missingMediaIds : nil, vaultDuplicate: vaultDuplicate)
+        return HubError(message: (rawMessage?.isEmpty == false) ? rawMessage! : fallbackMsg, unauthorized: status == 401, status: status, code: effectiveCode, detail: resolvedDetail, peerId: resolvedPeerId, retryable: resolvedRetryable, retryAfterSec: resolvedRetryAfterSec, conflicts: (conflicts?.isEmpty == false) ? conflicts : nil, files: (files?.isEmpty == false) ? files : nil, branch: branch, ownerClientId: ownerClientId, ownerClientName: ownerClientName, missingMediaIds: (missingMediaIds?.isEmpty == false) ? missingMediaIds : nil, vaultDuplicate: vaultDuplicate)
     }
 }
 func isIdempotentHTTPRequest(method: String, headers: [String: String]? = nil, body: [String: Any]? = nil) -> Bool {
@@ -192,6 +226,7 @@ func friendlyRawNetworkErrorKey(_ raw: String) -> String? {
 }
 func errText(_ error: Error, _ fallback: String) -> String {
     if let e = error as? HubError {
+        if let ownerAuthMsg = OwnerAuthErrorMapper.localizedMessage(for: e) { return ownerAuthMsg }
         if e.code == "control_held" {
             if let owner = e.ownerClientName?.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty {
                 return L.t("deskControlHeldBy", ["name": owner])
@@ -728,8 +763,8 @@ struct APIClient {
         if trimmed.isEmpty || String(decoding: trimmed, as: UTF8.self) == "null" { return nil }
         return try SharedJSONCodec.decode(ContextReceipt.self, from: data)
     }
-    func rawEncodable<B: Encodable>(_ path: String, method: String = "POST", body: B, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data { let target = try resolveRequestTarget(path, requireSameOrigin: requireSameOrigin); var req = URLRequest(url: target.url); req.httpMethod = method; req.timeoutInterval = timeout; Self.attachClientHeaders(&req); req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try SharedJSONCodec.encode(body); if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; let (data, resp) = try await hubAPISession.data(for: req); let httpResp = resp as? HTTPURLResponse; let code = httpResp?.statusCode ?? 0; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data, response: httpResp, defaultUnauthorizedMessage: L.t("invalidTokenErr")) }; return data }
-    func callEncodable<B: Encodable, T: Decodable>(_ path: String, method: String = "POST", body: B, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T { let data = try await rawEncodable(path, method: method, body: body, timeout: timeout); return try SharedJSONCodec.decode(T.self, from: data.isEmpty ? Self.emptyJSONObjectData : data) }
+    func rawEncodable<B: Encodable>(_ path: String, method: String = "POST", body: B, headers: [String: String]? = nil, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data { let target = try resolveRequestTarget(path, requireSameOrigin: requireSameOrigin); var req = URLRequest(url: target.url); req.httpMethod = method; req.timeoutInterval = timeout; Self.attachClientHeaders(&req); if let headers { for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) } }; req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try SharedJSONCodec.encode(body); if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; let (data, resp) = try await hubAPISession.data(for: req); let httpResp = resp as? HTTPURLResponse; let code = httpResp?.statusCode ?? 0; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data, response: httpResp, defaultUnauthorizedMessage: L.t("invalidTokenErr")) }; return data }
+    func callEncodable<B: Encodable, T: Decodable>(_ path: String, method: String = "POST", body: B, headers: [String: String]? = nil, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T { let data = try await rawEncodable(path, method: method, body: body, headers: headers, timeout: timeout); return try SharedJSONCodec.decode(T.self, from: data.isEmpty ? Self.emptyJSONObjectData : data) }
     func listProjectsConditional(ifNoneMatch: String = "") async throws -> ProjectsFetchResult {
         var req = try buildRequest("/api/projects")
         req.cachePolicy = .reloadIgnoringLocalCacheData
@@ -759,6 +794,15 @@ struct APIClient {
     func executeClusterJoin(_ request: ClusterJoinRequest) async throws -> ClusterJoinResponse { try await callEncodable("/api/cluster/join", method: "POST", body: request, timeout: 120) }
     func fetchMeshStatus() async throws -> MeshStatus { try await call("/api/mesh/status") }
     func leaveMeshNetwork() async throws -> MeshLeaveResponse { try await call("/api/mesh/leave", method: "POST", body: [:]) }
+    func listMeshDevices() async throws -> [PairedMeshDevice] { let resp: PairedMeshDevicesResp = try await call("/api/mesh/devices"); return resp.devices ?? [] }
+    func revokeMeshDevice(id: String, headers: [String: String]? = nil, timeout: TimeInterval = OwnerAuthHeader.requestTimeout) async throws { _ = try await raw("/api/mesh/devices/\(enc(id))", method: "DELETE", headers: headers, timeout: timeout) }
+    func removeClusterHost(id: String, confirmLocalAuth: Bool = true, headers: [String: String]? = nil, timeout: TimeInterval = OwnerAuthHeader.requestTimeout) async throws {
+        do {
+            _ = try await raw("/api/cluster/hosts/\(enc(id))", method: "DELETE", headers: headers, timeout: timeout)
+        } catch let err as HubError where err.status == 404 || err.status == 405 {
+            _ = try await raw("/api/cluster/hosts/remove", method: "POST", body: ["hostId": id, "confirmLocalAuth": confirmLocalAuth], headers: headers, timeout: timeout)
+        }
+    }
     func patchNodePriority(id: String, priorityTier: String?, priorityWeight: Int? = nil, permissions: [String]? = nil, maxPermissionMode: String? = nil) async throws -> Data {
         var body: [String: Any] = [:]
         if let priorityTier { body["priorityTier"] = NodePriorityTiers.normalize(priorityTier) }
@@ -842,7 +886,7 @@ struct APIClient {
         return "\(path)\(sep)peerId=\(enc(trimmed))"
     }
     func fetchVaultStatus(peerId: String? = nil) async throws -> VaultStatus { try await call(appendPeerId("/api/vault/status", peerId: peerId)) }
-    func updateVaultConfig(_ patch: VaultConfigPatch, peerId: String? = nil) async throws -> VaultStatus { try await callEncodable(appendPeerId("/api/vault/config", peerId: peerId), method: "POST", body: patch) }
+    func updateVaultConfig(_ patch: VaultConfigPatch, peerId: String? = nil, headers: [String: String]? = nil, timeout: TimeInterval = OwnerAuthHeader.requestTimeout) async throws -> VaultStatus { try await callEncodable(appendPeerId("/api/vault/config", peerId: peerId), method: "POST", body: patch, headers: headers, timeout: timeout) }
     func installVaultExternalAgent(peerId: String? = nil) async throws -> VaultInstallAgentResult { try await call(appendPeerId("/api/vault/install-agent", peerId: peerId), method: "POST", body: [:]) }
     func listVaultItemsWithMeta(kind: String? = nil, query: String? = nil) async throws -> VaultItemsListResponse { var items: [URLQueryItem] = []; if let kind, !kind.isEmpty { items.append(URLQueryItem(name: "kind", value: kind)) }; if let query, !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }; var qs = ""; if !items.isEmpty { var comps = URLComponents(); comps.queryItems = items; qs = comps.percentEncodedQuery.map { "?\($0)" } ?? "" }; return try await call("/api/vault/items\(qs)") }
     func listVaultItems(kind: String? = nil, query: String? = nil) async throws -> [VaultItemSummary] { try await listVaultItemsWithMeta(kind: kind, query: query).items ?? [] }
@@ -853,7 +897,7 @@ struct APIClient {
     func revealVaultItem(id: String) async throws -> VaultRevealedItem { try await call("/api/vault/items/\(enc(id))/reveal", method: "POST", body: [:]) }
     func fetchVaultOTP(_ req: VaultOTPRequest) async throws -> VaultOTPResult { try await callEncodable("/api/vault/otp", method: "POST", body: req) }
     func importVaultItems(_ req: VaultImportRequest) async throws -> VaultImportResult { try await callEncodable("/api/vault/import", method: "POST", body: req, timeout: 60) }
-    func exportVaultItems(_ req: VaultExportRequest) async throws -> VaultExportResult { try await callEncodable("/api/vault/export", method: "POST", body: req, timeout: 60) }
+    func exportVaultItems(_ req: VaultExportRequest, headers: [String: String]? = nil, timeout: TimeInterval = OwnerAuthHeader.requestTimeout) async throws -> VaultExportResult { try await callEncodable("/api/vault/export", method: "POST", body: req, headers: headers, timeout: timeout) }
     func scanVaultDuplicates(_ req: VaultDedupScanRequest = VaultDedupScanRequest()) async throws -> VaultDedupScanResponse { try await callEncodable("/api/vault/dedup/scan", method: "POST", body: req, timeout: 60) }
     func previewVaultMerge(_ req: VaultDedupPreviewRequest) async throws -> VaultDedupPreviewResponse { try await callEncodable("/api/vault/dedup/preview", method: "POST", body: req, timeout: 60) }
     func mergeVaultItems(_ req: VaultDedupMergeRequest) async throws -> VaultDedupMergeResponse { try await callEncodable("/api/vault/dedup/merge", method: "POST", body: req, timeout: 60) }

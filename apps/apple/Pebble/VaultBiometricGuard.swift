@@ -68,6 +68,14 @@ enum VaultBiometricGuard {
     static var isAuthenticating: Bool { activeAuthCount > 0 }
 
     @MainActor
+    static func withExternalAuthPrompt<T>(_ body: () async -> T) async -> T {
+        installLifecycleObserversIfNeeded()
+        activeAuthCount += 1
+        defer { activeAuthCount = max(0, activeAuthCount - 1) }
+        return await body()
+    }
+
+    @MainActor
     static private(set) var lastAuthErrorMessage: String?
 
     #if canImport(UIKit)

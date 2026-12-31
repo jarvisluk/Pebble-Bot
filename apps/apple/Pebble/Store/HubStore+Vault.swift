@@ -29,7 +29,17 @@ extension HubStore {
             return error.localizedDescription
         }
     }
-    @discardableResult func updateVaultConfig(externalAgentEnabled: Bool? = nil, sshAgentSockEnabled: Bool? = nil, peerId: String? = nil) async throws -> VaultStatus { let seq = connSeq; let patch = VaultConfigPatch(externalAgentEnabled: externalAgentEnabled, sshAgentSockEnabled: sshAgentSockEnabled); let st = try await performAPI { try await $0.updateVaultConfig(patch, peerId: peerId) }; if seq == connSeq && (peerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { vaultStatus = st }; return st }
+    @discardableResult func updateVaultConfig(externalAgentEnabled: Bool? = nil, sshAgentSockEnabled: Bool? = nil, peerId: String? = nil, pinScope: OwnerPINPromptScope = .settings) async throws -> VaultStatus {
+        let seq = connSeq
+        let patch = VaultConfigPatch(externalAgentEnabled: externalAgentEnabled, sshAgentSockEnabled: sshAgentSockEnabled)
+        let st = try await performOwnerAuthorized(action: .vaultConfig, reason: t("ownerAuthReasonVaultConfig"), pinScope: pinScope, peerId: peerId) { headers in
+            try await self.performAPI(idempotent: false) { client in
+                try await client.updateVaultConfig(patch, peerId: peerId, headers: headers, timeout: OwnerAuthHeader.requestTimeout)
+            }
+        }
+        if seq == connSeq && (peerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { vaultStatus = st }
+        return st
+    }
     func installVaultExternalAgent(peerId: String? = nil) async throws -> VaultInstallAgentResult { try await performAPI { try await $0.installVaultExternalAgent(peerId: peerId) } }
     @discardableResult func createVaultItemWithDedup(_ input: VaultUpsertInput) async throws -> VaultItemUpsertResponse { let resp = try await performAPI { try await $0.createVaultItemWithDedup(input) }; await refreshVault(quiet: true); return resp }
     @discardableResult func createVaultItem(_ input: VaultUpsertInput) async throws -> VaultItemSummary { try await createVaultItemWithDedup(input).item }
@@ -38,7 +48,13 @@ extension HubStore {
     func revealVaultItem(id: String) async throws -> VaultRevealedItem { try await performAPI { try await $0.revealVaultItem(id: id) } }
     func fetchVaultOTP(itemId: String, advanceCounter: Bool = false) async throws -> VaultOTPResult { let req = VaultOTPRequest(itemId: itemId, advanceCounter: advanceCounter ? true : nil); return try await performAPI { try await $0.fetchVaultOTP(req) } }
     func importVaultItems(_ request: VaultImportRequest) async throws -> VaultImportResult { let res = try await performAPI { try await $0.importVaultItems(request) }; if request.dryRun != true { await refreshVault(quiet: true) }; return res }
-    func exportVaultItems(_ request: VaultExportRequest) async throws -> VaultExportResult { try await performAPI { try await $0.exportVaultItems(request) } }
+    func exportVaultItems(_ request: VaultExportRequest, pinScope: OwnerPINPromptScope = .vaultExport) async throws -> VaultExportResult {
+        try await performOwnerAuthorized(action: .vaultExport, reason: t("ownerAuthReasonVaultExport"), pinScope: pinScope) { headers in
+            try await self.performAPI(idempotent: false) { client in
+                try await client.exportVaultItems(request, headers: headers, timeout: OwnerAuthHeader.requestTimeout)
+            }
+        }
+    }
     func scanVaultDuplicates(_ request: VaultDedupScanRequest = VaultDedupScanRequest()) async throws -> VaultDedupScanResponse { try await performAPI { try await $0.scanVaultDuplicates(request) } }
     func previewVaultMerge(_ request: VaultDedupPreviewRequest) async throws -> VaultDedupPreviewResponse { try await performAPI { try await $0.previewVaultMerge(request) } }
     @discardableResult func mergeVaultItems(_ request: VaultDedupMergeRequest) async throws -> VaultDedupMergeResponse { let res = try await performAPI { try await $0.mergeVaultItems(request) }; await refreshVault(quiet: true); return res }

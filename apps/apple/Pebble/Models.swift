@@ -2416,6 +2416,24 @@ struct MeshPeerItem: Decodable, Identifiable, Hashable {
     var lastSyncAt: String? = nil
 }
 struct MeshDeviceScheduleResp: Decodable { var ok: Bool?; var deviceOrder: [String]; var onDemandDevices: [String]; var updatedAt: String? }
+struct PairedMeshDevice: Codable, Identifiable, Hashable {
+    var id: String
+    var peerId: String? = nil
+    var name: String? = nil
+    var deviceName: String? = nil
+    var platform: String? = nil
+    var scopes: [String]? = nil
+    var createdAt: String? = nil
+    var revoked: Bool? = nil
+    var connected: Bool? = nil
+    var displayName: String {
+        let dn = (deviceName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !dn.isEmpty { return dn }
+        let n = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return n.isEmpty ? id : n
+    }
+}
+struct PairedMeshDevicesResp: Decodable { var devices: [PairedMeshDevice]? }
 struct ClusterStatus: Decodable, Equatable {
     var selfHostId: String; var activeHostId: String; var roleState: String; var recommendedModelHostId: String? = nil; var version: String? = nil; var minPeerVersion: String? = nil; var minNodeVersion: String? = nil; var minClientVersion: String? = nil; var offline: Bool?; var hosts: [ClusterHostView]; var nodes: [ClusterNodeView]; var peers: [MeshPeerItem]? = nil; var deviceOrder: [String]? = nil; var onDemandDevices: [String]? = nil; var deviceOrderUpdatedAt: String? = nil
     var mobileClients: [ClusterMobileView]; var conflicts: [SyncConflictDetail]?; var lastMergeSummary: String?; var lastMergedAt: String?

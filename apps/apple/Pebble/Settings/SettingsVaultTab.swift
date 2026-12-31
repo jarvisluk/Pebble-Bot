@@ -839,6 +839,7 @@ struct SettingsVaultBridgeSection: View {
     @Binding var error: String
 
     @State private var status: VaultStatus? = nil
+    @State private var updatingConfig = false
     @State private var installingAgent = false
     @State private var agentInstallInfo: VaultInstallAgentResult? = nil
 
@@ -864,7 +865,7 @@ struct SettingsVaultBridgeSection: View {
                 }
                 .tint(p.sageInk)
                 .controlSize(platformSwitchControlSize)
-                .disabled(disabled)
+                .disabled(disabled || updatingConfig)
 
                 Toggle(isOn: Binding(
                     get: { effectiveStatus?.sshAgentSockEnabled ?? false },
@@ -881,7 +882,7 @@ struct SettingsVaultBridgeSection: View {
                 }
                 .tint(p.sageInk)
                 .controlSize(platformSwitchControlSize)
-                .disabled(disabled)
+                .disabled(disabled || updatingConfig)
 
                 Button { Task { await runInstallAgent() } } label: {
                     HStack(spacing: 8) {
@@ -930,11 +931,14 @@ struct SettingsVaultBridgeSection: View {
     }
 
     private func toggleConfig(external: Bool?, sshSock: Bool?) async {
+        guard !updatingConfig else { return }
+        updatingConfig = true
+        defer { updatingConfig = false }
         do {
-            status = try await hub.updateVaultConfig(externalAgentEnabled: external, sshAgentSockEnabled: sshSock, peerId: peerId)
+            status = try await hub.updateVaultConfig(externalAgentEnabled: external, sshAgentSockEnabled: sshSock, peerId: peerId, pinScope: .settings)
             error = ""
         } catch {
-            self.error = error.localizedDescription
+            self.error = hub.ownerAuthErrorText(error, fallback: hub.t("saveFailed"))
         }
     }
 
@@ -1419,6 +1423,19 @@ private struct VaultExportSheet: View {
                 }
             }.hubForm()
         }
+        .ownerPINPromptAlert(scope: .vaultExport)
     }
-    private func runExport() async { guard !actionDisabled else { return }; busy = true; formError = ""; defer { busy = false }; let req = VaultExportRequest(format: format, mode: format == "pebble_vault" ? mode : nil, passphrase: (format == "pebble_vault" && mode == "passphrase") ? passphrase : nil); do { let res = try await hub.exportVaultItems(req); onExported(res) } catch { formError = error.localizedDescription } }
+    private func runExport() async {
+        guard !actionDisabled else { return }
+        busy = true
+        formError = ""
+        defer { busy = false }
+        let req = VaultExportRequest(format: format, mode: format == "pebble_vault" ? mode : nil, passphrase: (format == "pebble_vault" && mode == "passphrase") ? passphrase : nil)
+        do {
+            let res = try await hub.exportVaultItems(req, pinScope: .vaultExport)
+            onExported(res)
+        } catch {
+            formError = hub.ownerAuthErrorText(error, fallback: hub.t("opFailed"))
+        }
+    }
 }

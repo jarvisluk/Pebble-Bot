@@ -4,6 +4,7 @@ struct DevicesMatrixCard: View {
     @State private var status: ClusterStatus?
     @State private var conflicts: [SyncConflictDetail] = []
     @State private var selectedPeer: MeshPeerItem?
+    @State private var peerRemoveError = ""
     @State private var showConflictsSheet = false; @State private var showJoinSheet = false; @State private var busy = false; @State private var feedbackSeq = 0
     @State private var autoOrderOverride: [MeshPeerItem]?
     @State private var draggedPeerId: String?
@@ -57,7 +58,11 @@ struct DevicesMatrixCard: View {
                 minPeerVersion: status?.minPeerVersion,
                 minNodeVersion: status?.minNodeVersion,
                 busy: busy,
-                onClose: { selectedPeer = nil },
+                actionError: peerRemoveError,
+                onClose: {
+                    peerRemoveError = ""
+                    selectedPeer = nil
+                },
                 onMoveAutoPeer: { id, delta in
                     feedbackSeq += 1
                     Task { await moveAutoPeer(id, delta: delta) }
@@ -279,7 +284,27 @@ struct DevicesMatrixCard: View {
         }
     }
     private func refresh() async { guard hub.isConnected else { return }; if let st = try? await hub.fetchClusterStatus() { status = st; autoOrderOverride = nil; conflicts = st.conflicts ?? []; onPeersUpdated?(resolvedPeers(from: st)); consumePendingDeviceDetailIfNeeded() }; if let list = try? await hub.fetchSyncConflicts() { conflicts = list } }; private func commitAutoOrderOverride() async { guard let st = status, let ordered = autoOrderOverride, !busy else { autoOrderOverride = nil; return }; let onDemandIds = resolvedPeers(from: st).filter { $0.scheduleMode == "on_demand" }.map(\.id); await submitAutoOrder(ordered.map(\.id), onDemandIds: onDemandIds) }; private func moveAutoPeer(_ peerId: String, delta: Int) async { guard let st = status, !busy else { return }; let peers = resolvedPeers(from: st); var ids = resolvedAutoPeers(from: peers).map(\.id); let onDemandIds = peers.filter { $0.scheduleMode == "on_demand" }.map(\.id); guard let idx = ids.firstIndex(of: peerId) else { return }; let next = idx + delta; guard next >= 0, next < ids.count else { return }; ids.swapAt(idx, next); await submitAutoOrder(ids, onDemandIds: onDemandIds) }
-    private func submitAutoOrder(_ ids: [String], onDemandIds: [String]) async { busy = true; defer { busy = false }; do { _ = try await hub.reorderMeshDevices(ids, onDemandDevices: onDemandIds); await refresh(); saved = hub.t("meshOrderSaved") } catch { autoOrderOverride = nil; self.error = errText(error, hub.t("saveFailed")) } }; private func changeScheduleMode(_ peerId: String, mode: String) async { guard !busy else { return }; busy = true; defer { busy = false }; do { _ = try await hub.setPeerScheduleMode(peerId, mode: mode); await refresh(); saved = hub.t("settingsSaved") } catch { self.error = errText(error, hub.t("saveFailed")) } }; private func authenticateAndRemovePeer(_ peer: MeshPeerItem) async { let ok = await platformAuthenticateLocal(reason: hub.t("devicesRemoveAuthReason")); guard ok else { return }; busy = true; defer { busy = false }; do { try await hub.removeClusterHost(peer.id, confirmLocalAuth: true); selectedPeer = nil; await refresh(); saved = hub.t("devicesRemoved") } catch { self.error = errText(error, hub.t("opFailed")) } }
+    private func submitAutoOrder(_ ids: [String], onDemandIds: [String]) async { busy = true; defer { busy = false }; do { _ = try await hub.reorderMeshDevices(ids, onDemandDevices: onDemandIds); await refresh(); saved = hub.t("meshOrderSaved") } catch { autoOrderOverride = nil; self.error = errText(error, hub.t("saveFailed")) } }; private func changeScheduleMode(_ peerId: String, mode: String) async { guard !busy else { return }; busy = true; defer { busy = false }; do { _ = try await hub.setPeerScheduleMode(peerId, mode: mode); await refresh(); saved = hub.t("settingsSaved") } catch { self.error = errText(error, hub.t("saveFailed")) } }; private func authenticateAndRemovePeer(_ peer: MeshPeerItem) async {
+        guard !busy else { return }
+        busy = true
+        peerRemoveError = ""
+        defer { busy = false }
+        do {
+            if peer.sourceKind == "device" || peer.scheduleMode == "client_only" {
+                try await hub.revokeMeshDevice(id: peer.id, deviceName: peer.name, pinScope: .peerDetail)
+            } else {
+                try await hub.removeClusterHost(peer.id, confirmLocalAuth: true, pinScope: .peerDetail)
+            }
+            peerRemoveError = ""
+            selectedPeer = nil
+            await refresh()
+            saved = hub.t("devicesRemoved")
+        } catch {
+            let msg = hub.ownerAuthErrorText(error, fallback: hub.t("opFailed"))
+            peerRemoveError = msg
+            self.error = msg
+        }
+    }
     private func syncNow() async { busy = true; defer { busy = false }; do { try await hub.syncClusterNow(); await refresh(); saved = hub.t("devicesSyncDone") } catch { self.error = errText(error, hub.t("opFailed")) } }; private func leaveNetwork() async { busy = true; defer { busy = false }; do { _ = try await hub.leaveMeshNetwork(); onMeshLeft?(); if hub.isConnected { await refresh() } else { status = nil; conflicts = []; autoOrderOverride = nil }; saved = hub.t("meshLeftToast") } catch { self.error = errText(error, hub.t("opFailed")) } }; private func pullUpdateFromPeer(_ peer: MeshPeerItem) async { busy = true; defer { busy = false }; await hub.applyUpdate(fromPeer: peer.id); if let st = hub.updateStatus, st.state == "error" { self.error = st.error ?? hub.t("updateErrApply"); return }; saved = hub.t("devicesPullUpdateStarted", ["version": peer.version ?? "", "host": peer.name]); await refresh() }; private func resolveConflict(_ id: String, action: String) async { busy = true; defer { busy = false }; do { try await hub.resolveSyncConflict(id: id, action: action); await refresh(); saved = hub.t("devicesConflictResolved") } catch { self.error = errText(error, hub.t("opFailed")) } }
 }
 private struct MeshPeerDropDelegate: DropDelegate {

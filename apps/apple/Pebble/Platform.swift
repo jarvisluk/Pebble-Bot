@@ -2536,13 +2536,88 @@ extension Notification.Name {
     static let hubMacWindowRevealing = Notification.Name.pebbleMacWindowRevealing
     #endif
 }
-@MainActor func platformAuthenticateLocal(reason: String) async -> Bool {
+@MainActor func platformEvaluateOwnerAuth(reason: String) async -> LocalOwnerAuthOutcome {
+    if Task.isCancelled { return .cancelled }
     let ctx = LAContext()
-    var err: NSError?
-    guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else { return false }
-    return await withCheckedContinuation { cont in
-        ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in cont.resume(returning: ok) }
+    var bioErr: NSError?
+    let hasBiometry = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &bioErr)
+    let method: String = {
+        #if os(iOS)
+        if hasBiometry {
+            switch ctx.biometryType {
+            case .faceID: return "ios_face_id"
+            case .touchID: return "ios_touch_id"
+            case .opticID: return "ios_optic_id"
+            default: return "ios_passcode"
+            }
+        }
+        return "ios_passcode"
+        #else
+        if hasBiometry {
+            switch ctx.biometryType {
+            case .touchID: return "macos_touch_id"
+            case .opticID: return "macos_local_auth"
+            default: return "macos_local_auth"
+            }
+        }
+        return "macos_passcode"
+        #endif
+    }()
+
+    var policyErr: NSError?
+    guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyErr) else {
+        let msg = policyErr?.localizedDescription ?? ""
+        if let nsErr = policyErr, nsErr.domain == LAErrorDomain, let code = LAError.Code(rawValue: nsErr.code) {
+            switch code {
+            case .biometryLockout:
+                return .locked(msg)
+            case .userCancel, .systemCancel, .appCancel:
+                return .cancelled
+            case .passcodeNotSet, .biometryNotAvailable, .biometryNotEnrolled:
+                return .unavailable(msg)
+            default:
+                return .unavailable(msg)
+            }
+        }
+        return .unavailable(msg)
     }
+
+    return await VaultBiometricGuard.withExternalAuthPrompt {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, err in
+                    if ok {
+                        cont.resume(returning: .verified(method: method, verifiedAt: Date()))
+                        return
+                    }
+                    let nsErr = err as NSError?
+                    let msg = nsErr?.localizedDescription ?? ""
+                    if let nsErr, nsErr.domain == LAErrorDomain, let code = LAError.Code(rawValue: nsErr.code) {
+                        switch code {
+                        case .userCancel, .systemCancel, .appCancel:
+                            cont.resume(returning: .cancelled)
+                        case .biometryLockout:
+                            cont.resume(returning: .locked(msg))
+                        case .passcodeNotSet, .biometryNotAvailable, .biometryNotEnrolled:
+                            cont.resume(returning: .unavailable(msg))
+                        default:
+                            cont.resume(returning: .failed(msg))
+                        }
+                        return
+                    }
+                    cont.resume(returning: .failed(msg))
+                }
+            }
+        } onCancel: {
+            ctx.invalidate()
+        }
+    }
+}
+@MainActor func platformAuthenticateLocal(reason: String) async -> Bool {
+    if case .verified = await platformEvaluateOwnerAuth(reason: reason) {
+        return true
+    }
+    return false
 }
 var platformSupportsAppRelaunch: Bool {
     #if os(macOS)

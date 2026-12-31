@@ -277,8 +277,12 @@ extension HubStore {
     @discardableResult func setPeerScheduleMode(_ peerId: String, mode: String) async throws -> MeshDeviceScheduleResp {
         let encoded = enc(peerId); return try await callAPI("/api/mesh/devices/\(encoded)/schedule", method: "POST", body: ["mode": mode])
     }
-    func removeClusterHost(_ hostId: String, confirmLocalAuth: Bool) async throws {
-        _ = try await rawAPI("/api/cluster/hosts/remove", method: "POST", body: ["hostId": hostId, "confirmLocalAuth": confirmLocalAuth])
+    func removeClusterHost(_ hostId: String, confirmLocalAuth: Bool = true, pinScope: OwnerPINPromptScope = .peerDetail) async throws {
+        try await performOwnerAuthorized(action: .clusterHostRemove, reason: t("devicesRemoveAuthReason"), pinScope: pinScope) { headers in
+            try await self.performAPI(idempotent: false) { client in
+                try await client.removeClusterHost(id: hostId, confirmLocalAuth: confirmLocalAuth, headers: headers, timeout: OwnerAuthHeader.requestTimeout)
+            }
+        }
     }
     @discardableResult func leaveMeshNetwork() async throws -> MeshLeaveResponse {
         let res: MeshLeaveResponse = try await performAPI { try await $0.leaveMeshNetwork() }
