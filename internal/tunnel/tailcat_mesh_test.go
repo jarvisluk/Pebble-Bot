@@ -21,6 +21,7 @@ import (
 	"sync"
 	"tailscale.com/derp"
 	"tailscale.com/envknob"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/net/netcheck"
 	"tailscale.com/net/stun/stuntest"
 	"tailscale.com/syncs"
@@ -277,7 +278,7 @@ func TestMeshOverTailcatUDPUnderlayE2E(t *testing.T) {
 	tbFailIf(t, err != nil, "HTTP GET via 5G Tailcat fallback: %v", err)
 	bodyA, _ := io.ReadAll(respA.Body)
 	_ = respA.Body.Close()
-	tbFailIf(t, respA.StatusCode != http.StatusOK || string(bodyA) != "tailcat-mesh-http-ok:"+string(ClassWANP2P), "5G fallback HTTP response = (%d, %q), want (200, tailcat-mesh-http-ok:%s)", respA.StatusCode, string(bodyA), ClassWANP2P)
+	tbFailIf(t, respA.StatusCode != http.StatusOK || string(bodyA) != "tailcat-mesh-http-ok:"+string(ClassTailcat), "5G fallback HTTP response = (%d, %q), want (200, tailcat-mesh-http-ok:%s)", respA.StatusCode, string(bodyA), ClassTailcat)
 	connected := srvNode.ConnectedPeers()
 	tbFailNowIf(t, len(connected) == 0, "expected connected peer on server after Tailcat mesh dial")
 	srvSec, ok := srvNode.PeerSecurityInfo(connected[0])
@@ -295,15 +296,19 @@ func TestMeshOverTailcatUDPUnderlayE2E(t *testing.T) {
 	tbFailIf(t, err != nil, "HTTP GET via pure tailcat link: %v", err)
 	bodyB, _ := io.ReadAll(respB.Body)
 	_ = respB.Body.Close()
-	tbFailIf(t, respB.StatusCode != http.StatusOK || string(bodyB) != "tailcat-mesh-http-ok:"+string(ClassWANP2P), "pure tailcat HTTP response = (%d, %q)", respB.StatusCode, string(bodyB))
+	tbFailIf(t, respB.StatusCode != http.StatusOK || string(bodyB) != "tailcat-mesh-http-ok:"+string(ClassTailcat), "pure tailcat HTTP response = (%d, %q)", respB.StatusCode, string(bodyB))
 	tbMustf(t, tbDrop1(cliNodeB.Ping(ctx, srvNode.PeerID())), "Ping over Tailcat UDP: %v")
 	cliSec, ok := cliNodeB.PeerSecurityInfo(srvNode.PeerID())
 	tbFailIf(t, !ok || !cliSec.PostQuantumKEX || cliSec.CurveID != tls.X25519MLKEM768 || !cliSec.HybridPQAuth || cliSec.PQAlgorithm != mesh.PQSignatureAlgorithm, "client PeerSecurityInfo over Tailcat unexpected: ok=%v info=%+v", ok, cliSec)
 	qconn, err := cliNodeB.DialPeer(ctx, srvNode.PeerID())
 	tbFailIf(t, err != nil, "DialPeer B: %v", err)
 	tbLazyF(t, qconn.RemoteAddr().Network() != "mesh-"+TailcatClientUnderlayName, "qconn.RemoteAddr().Network() = %q, want mesh-%s", func() []any { return []any{qconn.RemoteAddr().Network(), TailcatClientUnderlayName} })
-	if gotClass := ClassifyMeshRemoteAddr(qconn.RemoteAddr()); gotClass != ClassWANP2P {
-		t.Fatalf("ClassifyMeshRemoteAddr = %q, want %q", gotClass, ClassWANP2P)
+	if gotClass := ClassifyMeshRemoteAddr(qconn.RemoteAddr()); gotClass != ClassTailcat {
+		t.Fatalf("ClassifyMeshRemoteAddr = %q, want %q", gotClass, ClassTailcat)
+	}
+	if nodeClass := ClassifyMeshRemoteAddrOnNode(cliNodeB, qconn.RemoteAddr()); nodeClass == ClassWANP2P {
+		info, ok := cliNodeB.MagicConn().InspectUnderlayPath(qconn.RemoteAddr())
+		t.Fatalf("ClassifyMeshRemoteAddrOnNode over local DERP/Tailcat = %q (info=%+v ok=%v), must not misclassify as wan_p2p", nodeClass, info, ok)
 	}
 	wantFrame := bytes.Repeat([]byte("TAILCAT-PQC-QUIC-FRAME-"), 200)
 	tbMustf(t, cliNodeB.SendVideoNALU(ctx, srvNode.PeerID(), 2, 99, true, wantFrame), "SendVideoNALU over Tailcat UDP: %v")
@@ -430,4 +435,135 @@ func TestTailcatClientUnderlayDialFlowReusesWarmClientAndEvictsOnError(t *testin
 	tbFailIf(t, err != nil, "4th DialFlow failed: %v", err)
 	tbFailIf(t, seen[3] != nil, "4th dial should be cold after error eviction")
 	u.Release(a4)
+}
+
+type noopPacketListener struct {
+	closed chan struct{}
+}
+
+func (l *noopPacketListener) Accept() (net.Conn, error) {
+	<-l.closed
+	return nil, net.ErrClosed
+}
+func (l *noopPacketListener) Close() error {
+	select {
+	case <-l.closed:
+	default:
+		close(l.closed)
+	}
+	return nil
+}
+func (l *noopPacketListener) Addr() net.Addr { return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4433} }
+
+func TestTailcatUnderlayPathInspectionClassifiesDERPvsDirect(t *testing.T) {
+	node, err := mesh.NewNode(mesh.NodeConfig{ListenAddr: "127.0.0.1:0"})
+	tbMust(t, err)
+	defer func() { _ = node.Close() }()
+
+	// Server underlay path inspection (e.g. mesh-tailcat-in://in-3).
+	srvUnderlay := newTailcatServerUnderlay(nil, &noopPacketListener{closed: make(chan struct{})})
+	c1, c2 := net.Pipe()
+	defer func() { _ = c1.Close(); _ = c2.Close() }()
+	srvUnderlay.mu.Lock()
+	srvUnderlay.flows["in-3"] = &tailcatServerFlow{conn: c1}
+	srvUnderlay.publishFlowsLocked()
+	srvUnderlay.mu.Unlock()
+	node.MagicConn().SetUnderlay(srvUnderlay)
+	defer node.MagicConn().RemoveUnderlay(TailcatServerUnderlayName)
+
+	inAddr := mesh.MeshPeerAddr{
+		Peer:       mesh.PeerID{7, 8, 9},
+		Underlying: mesh.UnderlayAddr{Underlay: TailcatServerUnderlayName, Key: "in-3"},
+	}
+
+	// Uninspected (no status yet): fail-safe to ClassTailcat, never ClassWANP2P.
+	if got := ClassifyMeshRemoteAddrOnNode(node, inAddr); got != ClassTailcat {
+		t.Fatalf("uninspected tailcat-in class = %q, want %q", got, ClassTailcat)
+	}
+
+	// Relayed via Tailcat Tokyo DERP (CurAddr empty, Relay="tok") -> ClassRelay.
+	srvUnderlay.inspectStatusFn = func(net.Addr) (*ipnstate.PeerStatus, bool) {
+		return &ipnstate.PeerStatus{Relay: "tok"}, true
+	}
+	if got := ClassifyMeshRemoteAddrOnNode(node, inAddr); got != ClassRelay {
+		t.Fatalf("DERP-relayed tailcat-in class = %q, want %q", got, ClassRelay)
+	}
+	if info, ok := node.MagicConn().InspectUnderlayPath(inAddr); !ok || info.Kind != mesh.UnderlayPathRelay || info.RelayName != "derp-tok" {
+		t.Fatalf("InspectUnderlayPath(DERP) = (%+v, %v), want relay derp-tok", info, ok)
+	}
+
+	// Direct LAN via Tailcat Disco -> ClassLAN.
+	srvUnderlay.inspectStatusFn = func(net.Addr) (*ipnstate.PeerStatus, bool) {
+		return &ipnstate.PeerStatus{CurAddr: "192.168.31.6:41641", Relay: "tok"}, true
+	}
+	if got := ClassifyMeshRemoteAddrOnNode(node, inAddr); got != ClassLAN {
+		t.Fatalf("Disco LAN tailcat-in class = %q, want %q", got, ClassLAN)
+	}
+
+	// Direct public WAN via Tailcat Disco -> ClassWANP2P.
+	srvUnderlay.inspectStatusFn = func(net.Addr) (*ipnstate.PeerStatus, bool) {
+		return &ipnstate.PeerStatus{CurAddr: "203.0.113.9:41641", Relay: "tok"}, true
+	}
+	if got := ClassifyMeshRemoteAddrOnNode(node, inAddr); got != ClassWANP2P {
+		t.Fatalf("Disco WAN tailcat-in class = %q, want %q", got, ClassWANP2P)
+	}
+
+	// Clash/Mihomo fake-IP TUN address (198.18.0.0/15) must never be misclassified as ClassWANP2P or ClassLAN.
+	srvUnderlay.inspectStatusFn = func(net.Addr) (*ipnstate.PeerStatus, bool) {
+		return &ipnstate.PeerStatus{CurAddr: "198.18.0.1:41641", Relay: "tok"}, true
+	}
+	if got := ClassifyMeshRemoteAddrOnNode(node, inAddr); got != ClassTailcat {
+		t.Fatalf("Clash TUN tailcat-in class = %q, want %q", got, ClassTailcat)
+	}
+
+	// Client underlay path inspection (mesh-tailcat-out://out-1).
+	cliUnderlay := newTailcatClientUnderlay().(*tailcatClientUnderlay)
+	p1, p2 := net.Pipe()
+	defer func() { _ = p1.Close(); _ = p2.Close() }()
+	cliFlow := &tailcatClientFlow{conn: fakeTailcatPacketConn{Conn: p1}}
+	cliFlow.setPathInfo(mesh.UnderlayPathInfo{Kind: mesh.UnderlayPathRelay, RelayName: "derp-tok"})
+	cliUnderlay.mu.Lock()
+	cliUnderlay.flows["out-1"] = cliFlow
+	cliUnderlay.publishFlowsLocked()
+	cliUnderlay.mu.Unlock()
+	node.MagicConn().SetUnderlay(cliUnderlay)
+	defer node.MagicConn().RemoveUnderlay(TailcatClientUnderlayName)
+
+	outAddr := mesh.MeshPeerAddr{
+		Peer:       mesh.PeerID{7, 8, 9},
+		Underlying: mesh.UnderlayAddr{Underlay: TailcatClientUnderlayName, Key: "out-1"},
+	}
+	if got := ClassifyMeshRemoteAddrOnNode(node, outAddr); got != ClassRelay {
+		t.Fatalf("initial DERP tailcat-out class = %q, want %q", got, ClassRelay)
+	}
+
+	// DiscoPing confirms DERP Tokyo with 260ms RTT -> stays ClassRelay.
+	if info, ok := tailcatPathInfoFromDiscoPing(&ipnstate.PingResult{DERPRegionID: 8, DERPRegionCode: "tok", LatencySeconds: 0.26}); !ok {
+		t.Fatal("expected DERP DiscoPing info")
+	} else {
+		cliFlow.setPathInfo(info)
+	}
+	if got := ClassifyMeshRemoteAddrOnNode(node, outAddr); got != ClassRelay {
+		t.Fatalf("DERP DiscoPing tailcat-out class = %q, want %q", got, ClassRelay)
+	}
+
+	// DiscoPing confirms direct LAN endpoint -> ClassLAN.
+	if info, ok := tailcatPathInfoFromDiscoPing(&ipnstate.PingResult{Endpoint: "192.168.31.86:41641", LatencySeconds: 0.006}); !ok {
+		t.Fatal("expected direct LAN DiscoPing info")
+	} else {
+		cliFlow.setPathInfo(info)
+	}
+	if got := ClassifyMeshRemoteAddrOnNode(node, outAddr); got != ClassLAN {
+		t.Fatalf("LAN DiscoPing tailcat-out class = %q, want %q", got, ClassLAN)
+	}
+
+	// DiscoPing confirms direct public WAN endpoint -> ClassWANP2P.
+	if info, ok := tailcatPathInfoFromDiscoPing(&ipnstate.PingResult{Endpoint: "198.51.100.42:41641", LatencySeconds: 0.032}); !ok {
+		t.Fatal("expected direct WAN DiscoPing info")
+	} else {
+		cliFlow.setPathInfo(info)
+	}
+	if got := ClassifyMeshRemoteAddrOnNode(node, outAddr); got != ClassWANP2P {
+		t.Fatalf("WAN DiscoPing tailcat-out class = %q, want %q", got, ClassWANP2P)
+	}
 }

@@ -7,11 +7,11 @@ struct DesktopView: View {
     #if os(iOS)
     @Environment(\.verticalSizeClass) private var vsc
     #endif
-    var initialTarget: String; var initialBotId: String? = nil; var standalone: Bool = false; var initialGridMode: Bool = false; var onClose: (() -> Void)? = nil; @State private var target: String; @State private var chatBotId: String; @State private var standaloneGridMode: Bool; @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all; @State private var wideUserPreferredVisibility: NavigationSplitViewVisibility = .all; @State private var showChatSheet = false; @State private var streaming = true
+    var initialTarget: String; var initialBotId: String? = nil; var standalone: Bool = false; var initialGridMode: Bool = false; var inDedicatedWindow: Bool = false; var onClose: (() -> Void)? = nil; @State private var target: String; @State private var chatBotId: String; @State private var standaloneGridMode: Bool; @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all; @State private var wideUserPreferredVisibility: NavigationSplitViewVisibility = .all; @State private var showChatSheet = false; @State private var streaming = true
     @State private var streamMode: StageDesktopCanvas.StreamMode = .wsHEVC; @State private var sessionState: DesktopSessionState = .disconnected; @State private var captureShortcuts = true
     @State private var fallbackImage: PlatformImage?
     @State private var frameFps = 0; @State private var error = ""; @State private var showText = false; @State private var draft = ""; @State private var pointerMode = DesktopPointerMode.loadPersisted(); @State private var showHiddenFiles = false; @State private var filesRefreshSeq = 0; @State private var desktopReconnectSeq = 0; @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"; @State private var fsState = DesktopFullscreenState(); @State private var fileFullscreen = false; @State private var windowFsCtrl = PlatformWindowFullscreenController(); @State private var draftFocused = false; @State private var stageSafeSize: CGSize = .zero; @State private var stageSafeInsets: EdgeInsets = EdgeInsets(); @State private var detailPaneWidth: CGFloat = 0; @State private var switchingTerminalTabId: String? = nil; @State private var isClosing = false; @State private var stageSplitMotion = HubStageSidebarMotionState.liveForPlatform(); private var streamCtrl: H264StreamController { hub.desktopStream.controller }
-    init(initialTarget: String, initialBotId: String? = nil, standalone: Bool = false, initialGridMode: Bool = false, onClose: (() -> Void)? = nil) { self.initialTarget = initialTarget; self.initialBotId = initialBotId; self.standalone = standalone; self.initialGridMode = initialGridMode; self.onClose = onClose; _target = State(initialValue: initialTarget.isEmpty ? "local" : initialTarget); _chatBotId = State(initialValue: initialBotId ?? ""); _standaloneGridMode = State(initialValue: initialGridMode) }
+    init(initialTarget: String, initialBotId: String? = nil, standalone: Bool = false, initialGridMode: Bool = false, inDedicatedWindow: Bool = false, onClose: (() -> Void)? = nil) { self.initialTarget = initialTarget; self.initialBotId = initialBotId; self.standalone = standalone; self.initialGridMode = initialGridMode; self.inDedicatedWindow = inDedicatedWindow; self.onClose = onClose; _target = State(initialValue: initialTarget.isEmpty ? "local" : initialTarget); _chatBotId = State(initialValue: initialBotId ?? ""); _standaloneGridMode = State(initialValue: initialGridMode) }
     private var isPhoneLandscape: Bool {
         #if os(iOS)
         return vsc == .compact
@@ -67,13 +67,14 @@ struct DesktopView: View {
         }
         return (0, 0)
     }
-    private func openStandaloneDesktopWindow() {
+    private func openStandaloneDesktopWindow(target targetOverride: String? = nil) {
         #if os(macOS)
-        let hostKey = DesktopWindowSizing.normalizeHostKey(target)
+        let raw = (targetOverride ?? target).trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTarget = raw.isEmpty ? "local" : raw
         if let openStandalone = router.onOpenStandaloneDesktopWindow {
-            openStandalone(hostKey)
+            openStandalone(resolvedTarget)
         } else {
-            openWindow(id: "remote-desktop", value: hostKey)
+            openWindow(id: "remote-desktop", value: DesktopWindowSizing.normalizeHostKey(resolvedTarget))
         }
         #else
         applyFullscreen(.togglePage)
@@ -169,6 +170,7 @@ struct DesktopView: View {
     private var stageBodyView: DesktopStageBodyView {
         DesktopStageBodyView(
             standalone: standalone,
+            inDedicatedWindow: inDedicatedWindow,
             standaloneGridMode: $standaloneGridMode,
             isWide: isWide,
             resolvedBotId: resolvedBotId,
@@ -201,7 +203,7 @@ struct DesktopView: View {
             switchingTerminalTabId: $switchingTerminalTabId,
             onCloseView: { closeView() },
             onApplyFullscreen: { action, animated in applyFullscreen(action, animated: animated) },
-            onOpenStandaloneDesktopWindow: { openStandaloneDesktopWindow() },
+            onOpenStandaloneDesktopWindow: { targetOverride in openStandaloneDesktopWindow(target: targetOverride) },
             onSetFileFullscreen: { next in setFileFullscreen(next) },
             onOpenChatSidebar: { if canShowStageSideBySide { setChatSidebar(true) } else { showChatSheet = true } }
         )
@@ -238,6 +240,7 @@ struct DesktopView: View {
                     DesktopStandaloneShell(
                         isDesktopFullscreen: desktopFullscreen,
                         standaloneGridMode: standaloneGridMode,
+                        inDedicatedWindow: inDedicatedWindow,
                         isWide: isWide,
                         target: target,
                         remoteWindowVideoSize: remoteWindowVideoSize,
@@ -392,10 +395,11 @@ struct DesktopView: View {
             guard !standalone else { return }
             if let nextId, !nextId.isEmpty, nextId != chatBotId { chatBotId = nextId }
         }.onChange(of: router.desktop?.target) { _, nextTarget in
+            guard !inDedicatedWindow else { return }
             let cleaned = (nextTarget ?? "").trimmingCharacters(in: .whitespacesAndNewlines); guard !cleaned.isEmpty else { return }
             if standalone { if target != cleaned { target = cleaned }; if router.desktop?.gridMode == false && standaloneGridMode { standaloneGridMode = false } } else if activeTab.kind == .desktop, target != cleaned { target = cleaned }
         }.onChange(of: router.desktop?.openSeq) { _, _ in
-            guard let pres = router.desktop else { return }
+            guard !inDedicatedWindow, let pres = router.desktop else { return }
             let raw = pres.target.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolvedTarget = raw.isEmpty ? "local" : raw
             let runningTarget = hub.desktopStream.controlClient.isRunningForTarget
@@ -515,6 +519,7 @@ private struct DesktopStandaloneShell: View {
     @Environment(\.palette) private var p
     let isDesktopFullscreen: Bool
     let standaloneGridMode: Bool
+    let inDedicatedWindow: Bool
     let isWide: Bool
     let target: String
     let remoteWindowVideoSize: (width: Int, height: Int)
@@ -568,7 +573,12 @@ private struct DesktopStandaloneShell: View {
                 .hubDesktopChromeHidden(desktopFullscreen)
                 .toolbar { standaloneStageToolbar }
                 .hubBindWindowFullscreen(controller: windowFsCtrl) { isSystemFs in onApplyFullscreen(.systemFullscreenChanged(isSystemFs)) }
-                .hubDesktopWindowFit(hostKey: target, videoWidth: remoteWindowVideoSize.width, videoHeight: remoteWindowVideoSize.height)
+                .hubDesktopWindowFit(
+                    enabled: inDedicatedWindow && !standaloneGridMode,
+                    hostKey: target,
+                    videoWidth: remoteWindowVideoSize.width,
+                    videoHeight: remoteWindowVideoSize.height
+                )
                 .onKeyPress(.escape) {
                     guard !draftFocused else { return .ignored }
                     if fsMode == .display { onApplyFullscreen(.toggleDisplay) } else { onCloseView() }
@@ -923,6 +933,7 @@ private struct DesktopCompactShell: View {
 
 private struct DesktopStageBodyView: View {
     let standalone: Bool
+    let inDedicatedWindow: Bool
     @Binding var standaloneGridMode: Bool
     let isWide: Bool
     let resolvedBotId: String
@@ -955,13 +966,14 @@ private struct DesktopStageBodyView: View {
     @Binding var switchingTerminalTabId: String?
     let onCloseView: () -> Void
     let onApplyFullscreen: (DesktopFullscreenAction, Bool) -> Void
-    let onOpenStandaloneDesktopWindow: () -> Void
+    let onOpenStandaloneDesktopWindow: (String?) -> Void
     let onSetFileFullscreen: (Bool) -> Void
     let onOpenChatSidebar: () -> Void
 
     var body: some View {
         if standalone {
             DesktopStandaloneBodyView(
+                inDedicatedWindow: inDedicatedWindow,
                 standaloneGridMode: $standaloneGridMode,
                 isWide: isWide,
                 isDesktopFullscreen: isDesktopFullscreen,
@@ -985,7 +997,8 @@ private struct DesktopStageBodyView: View {
                 error: $error,
                 draftFocused: $draftFocused,
                 onCloseView: onCloseView,
-                onApplyFullscreen: onApplyFullscreen
+                onApplyFullscreen: onApplyFullscreen,
+                onOpenDedicatedTargetWindow: { dest in onOpenStandaloneDesktopWindow(dest) }
             )
         } else {
             DesktopTabbedBodyView(
@@ -1019,7 +1032,7 @@ private struct DesktopStageBodyView: View {
                 showHiddenFiles: $showHiddenFiles,
                 switchingTerminalTabId: $switchingTerminalTabId,
                 onApplyFullscreen: onApplyFullscreen,
-                onOpenStandaloneDesktopWindow: onOpenStandaloneDesktopWindow,
+                onOpenStandaloneDesktopWindow: { onOpenStandaloneDesktopWindow(nil) },
                 onSetFileFullscreen: onSetFileFullscreen,
                 onOpenChatSidebar: onOpenChatSidebar
             )
@@ -1028,6 +1041,7 @@ private struct DesktopStageBodyView: View {
 }
 
 private struct DesktopStandaloneBodyView: View {
+    let inDedicatedWindow: Bool
     @Binding var standaloneGridMode: Bool
     let isWide: Bool
     let isDesktopFullscreen: Bool
@@ -1052,6 +1066,7 @@ private struct DesktopStandaloneBodyView: View {
     @Binding var draftFocused: Bool
     let onCloseView: () -> Void
     let onApplyFullscreen: (DesktopFullscreenAction, Bool) -> Void
+    let onOpenDedicatedTargetWindow: (String) -> Void
 
     var body: some View {
         if standaloneGridMode {
@@ -1059,8 +1074,12 @@ private struct DesktopStandaloneBodyView: View {
                 isActive: true,
                 inWideStage: isWide,
                 onOpenScreen: { dest, _, _ in
-                    target = dest
-                    standaloneGridMode = false
+                    if !inDedicatedWindow && platformPrefersDedicatedDesktopWindow {
+                        onOpenDedicatedTargetWindow(dest)
+                    } else {
+                        target = dest
+                        standaloneGridMode = false
+                    }
                 }
             )
         } else {

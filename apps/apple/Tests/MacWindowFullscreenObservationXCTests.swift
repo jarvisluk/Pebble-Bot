@@ -7,6 +7,11 @@ import XCTest
 #if os(macOS)
 import AppKit
 
+@Observable
+private final class WindowFitToggleModel {
+    var enabled: Bool = true
+}
+
 @MainActor
 final class MacWindowFullscreenObservationXCTests: XCTestCase {
     private final class AtomicCounter: @unchecked Sendable {
@@ -146,6 +151,134 @@ final class MacWindowFullscreenObservationXCTests: XCTestCase {
         drainMainRunLoop(0.10)
 
         XCTAssertGreaterThan(counter.bodyCount, settledCount, "SwiftUI view must still re-evaluate when syncFromWindow updates fullscreen state")
+    }
+
+    func testRouterOpenStandaloneDesktopRoutesToDedicatedWindowWithoutMutatingMainDesktop() {
+        let router = Router()
+        router.inSettings = true
+        var openedTargets: [String] = []
+        router.onOpenStandaloneDesktopWindow = { target in
+            openedTargets.append(target)
+        }
+
+        router.openStandaloneDesktop(target: "  MacMini-01  ")
+
+        XCTAssertEqual(openedTargets, ["MacMini-01"])
+        XCTAssertNil(router.desktop, "macOS standalone single-screen desktop must not replace the main chat window in place")
+        XCTAssertTrue(router.inSettings, "opening a dedicated remote desktop window must not disturb main window settings state")
+    }
+
+    func testHubDesktopWindowFitDisabledNeverMutatesWindow() {
+        struct ProbeView: View {
+            var body: some View {
+                Color.clear
+                    .frame(minWidth: 760, maxWidth: .infinity, minHeight: 540, maxHeight: .infinity)
+                    .hubDesktopWindowFit(enabled: false, hostKey: "test-disabled-\(UUID().uuidString)", videoWidth: 1920, videoHeight: 1080)
+            }
+        }
+
+        let initialRect = NSRect(x: 120, y: 120, width: 1220, height: 780)
+        let window = NSWindow(
+            contentRect: initialRect,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.minSize = NSSize(width: 760, height: 540)
+        window.titleVisibility = .visible
+        window.titlebarAppearsTransparent = true
+        let toolbar = NSToolbar(identifier: "pebble.test.disabled.toolbar")
+        toolbar.isVisible = true
+        window.toolbar = toolbar
+        let hosting = NSHostingController(rootView: ProbeView())
+        hosting.sizingOptions = []
+        window.contentViewController = hosting
+        window.setFrame(initialRect, display: false)
+        window.contentView?.layoutSubtreeIfNeeded()
+        drainMainRunLoop(0.10)
+        window.contentMinSize = NSSize(width: 760, height: 540)
+        let initialFrame = window.frame
+        let initialContentMin = window.contentMinSize
+
+        window.contentView?.layoutSubtreeIfNeeded()
+        drainMainRunLoop(0.15)
+
+        XCTAssertEqual(window.contentAspectRatio, .zero)
+        XCTAssertEqual(window.frame, initialFrame)
+        XCTAssertTrue(
+            window.contentMinSize == initialContentMin || window.contentMinSize == .zero,
+            "contentMinSize must not remain locked to aspect-clamped minimum (got \(window.contentMinSize))"
+        )
+        XCTAssertEqual(window.titleVisibility, .visible)
+        XCTAssertTrue(window.titlebarAppearsTransparent)
+        XCTAssertTrue(window.styleMask.contains(.fullSizeContentView))
+        XCTAssertEqual(window.toolbar?.isVisible, true)
+    }
+
+    func testHubDesktopWindowFitToggleToGridRestoresWindowConstraints() {
+        struct ProbeView: View {
+            let model: WindowFitToggleModel
+            let hostKey: String
+            var body: some View {
+                Color.clear
+                    .frame(minWidth: 320, maxWidth: .infinity, minHeight: 240, maxHeight: .infinity)
+                    .hubDesktopWindowFit(enabled: model.enabled, hostKey: hostKey, videoWidth: 1920, videoHeight: 1080)
+            }
+        }
+
+        let hostKey = "test-grid-toggle-\(UUID().uuidString)"
+        let sizeStore = DesktopWindowSizeStore(keyPrefix: "pebble.desktop.windowSize")
+        defer { sizeStore.clearSize(forHost: hostKey) }
+
+        let model = WindowFitToggleModel()
+        model.enabled = false
+        let initialRect = NSRect(x: 120, y: 120, width: 1220, height: 780)
+        let window = NSWindow(
+            contentRect: initialRect,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.titleVisibility = .visible
+        window.titlebarAppearsTransparent = true
+        let toolbar = NSToolbar(identifier: "pebble.test.toggle.toolbar")
+        toolbar.isVisible = true
+        window.toolbar = toolbar
+
+        let hosting = NSHostingController(rootView: ProbeView(model: model, hostKey: hostKey))
+        hosting.sizingOptions = []
+        window.contentViewController = hosting
+        window.setFrame(initialRect, display: false)
+        window.contentView?.layoutSubtreeIfNeeded()
+        drainMainRunLoop(0.10)
+        window.contentMinSize = NSSize(width: 760, height: 540)
+        let initialContentMin = window.contentMinSize
+
+        // Enable window-fit (dedicated single-screen mode).
+        model.enabled = true
+        window.contentView?.layoutSubtreeIfNeeded()
+        drainMainRunLoop(0.15)
+
+        XCTAssertEqual(window.contentAspectRatio, NSSize(width: 1920, height: 1080))
+        XCTAssertFalse(window.styleMask.contains(.fullSizeContentView))
+        XCTAssertEqual(window.toolbar?.isVisible, false)
+
+        // Switching to Grid mode disables window-fit and dismantles MacDesktopWindowFitView.
+        model.enabled = false
+        window.contentView?.layoutSubtreeIfNeeded()
+        drainMainRunLoop(0.15)
+
+        XCTAssertEqual(window.contentAspectRatio, .zero)
+        XCTAssertEqual(window.resizeIncrements, NSSize(width: 1, height: 1))
+        XCTAssertEqual(window.contentResizeIncrements, NSSize(width: 1, height: 1))
+        XCTAssertTrue(
+            window.contentMinSize == initialContentMin || window.contentMinSize == .zero,
+            "contentMinSize must not remain locked to aspect-clamped minimum (got \(window.contentMinSize))"
+        )
+        XCTAssertEqual(window.titleVisibility, .visible)
+        XCTAssertTrue(window.titlebarAppearsTransparent)
+        XCTAssertTrue(window.styleMask.contains(.fullSizeContentView))
+        XCTAssertEqual(window.toolbar?.isVisible, true)
     }
 }
 #endif

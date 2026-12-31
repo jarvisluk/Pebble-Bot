@@ -31,16 +31,33 @@ const (
 	meshVideoStreamMaxBinary       = 16 << 20
 	meshVideoStreamHandshakeWindow             = 4000 * time.Millisecond
 	meshVideoStreamFirstAttemptHandshakeWindow = 1500 * time.Millisecond
+	meshVideoStreamRelayHandshakeWindow        = 3000 * time.Millisecond
+	meshVideoStreamFirstAttemptOpenWindow      = 1500 * time.Millisecond
+	meshVideoStreamRetryOpenWindow             = 3500 * time.Millisecond
 	meshVideoStreamMaxDeltas                   = mediaqueue.DefaultMaxQueuedDeltas
 	meshVideoStreamMaxFrameAge                 = mediaqueue.DefaultMaxFrameAge
 	meshVideoStreamPLICooldown                 = mediaqueue.DefaultPLICooldown
 )
+
+func meshVideoOpenStreamWindowForAttempt(attempt int) time.Duration {
+	if attempt == 0 {
+		return meshVideoStreamFirstAttemptOpenWindow
+	}
+	return meshVideoStreamRetryOpenWindow
+}
 
 func meshVideoHandshakeWindowForAttempt(attempt int) time.Duration {
 	if attempt == 0 {
 		return meshVideoStreamFirstAttemptHandshakeWindow
 	}
 	return meshVideoStreamHandshakeWindow
+}
+
+func meshVideoHandshakeWindowForAttemptAndRoute(attempt int, peerRoute string) time.Duration {
+	if attempt == 0 && strings.EqualFold(strings.TrimSpace(peerRoute), "relay") {
+		return meshVideoStreamRelayHandshakeWindow
+	}
+	return meshVideoHandshakeWindowForAttempt(attempt)
 }
 
 type meshStreamVideoQueue struct {
@@ -354,23 +371,20 @@ func capMeshStreamPresetForViewport(preset string, transport desktop.TransportCl
 func desktopTransportFromMeshStream(stream io.ReadWriteCloser, node *mesh.Node, peer mesh.PeerID) desktop.TransportClass {
 	var remoteAddr net.Addr
 	if nc, ok := stream.(net.Conn); ok && nc != nil {
-		remoteAddr = nc.RemoteAddr()
-	}
-	if mpa, ok := remoteAddr.(mesh.MeshPeerAddr); ok && mpa.Underlying == nil {
-		remoteAddr = nil
+		remoteAddr = mesh.UnwrapMeshPeerAddr(nc.RemoteAddr())
 	}
 	if remoteAddr == nil && node != nil && !peer.IsZero() {
-		remoteAddr = node.PeerRemoteAddr(peer)
+		remoteAddr = mesh.UnwrapMeshPeerAddr(node.PeerRemoteAddr(peer))
 	}
 	if remoteAddr == nil {
 		return desktop.TransportWAN
 	}
-	switch tunnel.ClassifyMeshRemoteAddr(remoteAddr) {
+	switch tunnel.ClassifyMeshPeer(node, peer, remoteAddr) {
 	case tunnel.ClassLoopback, tunnel.ClassLAN:
 		return desktop.TransportLAN
 	case tunnel.ClassTailscale:
 		return desktop.TransportTailscale
-	case tunnel.ClassRelay:
+	case tunnel.ClassRelay, tunnel.ClassTailcat:
 		return desktop.TransportTailcat
 	default:
 		return desktop.TransportWAN
@@ -969,7 +983,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 			PeerAddr: peerAddr,
 			Attempt:  attemptNum,
 		})
-		openCtx, openCancel := context.WithTimeout(parentCtx, 1500*time.Millisecond)
+		openCtx, openCancel := context.WithTimeout(parentCtx, meshVideoOpenStreamWindowForAttempt(attempt))
 		st, err := mn.OpenStream(openCtx, remotePeer, mesh.StreamDesktopVideo)
 		openCancel()
 		if err != nil {
@@ -988,6 +1002,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 			if attempt == 0 && parentCtx.Err() == nil {
 				mn.DisconnectPeer(remotePeer)
 				s.peerPool().evictMeshPeer(remotePeer)
+				s.clearPeerMeshUpgradeCooldown(remotePeer)
 				continue
 			}
 			return false
@@ -1033,13 +1048,14 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 			if attempt == 0 && parentCtx.Err() == nil {
 				mn.DisconnectPeer(remotePeer)
 				s.peerPool().evictMeshPeer(remotePeer)
+				s.clearPeerMeshUpgradeCooldown(remotePeer)
 				continue
 			}
 			return false
 		}
 		r := bufio.NewReaderSize(st, 256<<10)
 		dl, _ := st.(meshStreamDeadliner)
-		fk, fd, err := readMeshVideoFrameRaw(r, dl, meshVideoHandshakeWindowForAttempt(attempt))
+		fk, fd, err := readMeshVideoFrameRaw(r, dl, meshVideoHandshakeWindowForAttemptAndRoute(attempt, peerRoute))
 		if err != nil {
 			_ = st.Close()
 			s.logDesktopConnectEvent("warn", "desktop_quic_stream_handshake", trace.traceID, map[string]string{
@@ -1057,6 +1073,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 			if attempt == 0 && parentCtx.Err() == nil {
 				mn.DisconnectPeer(remotePeer)
 				s.peerPool().evictMeshPeer(remotePeer)
+				s.clearPeerMeshUpgradeCooldown(remotePeer)
 				continue
 			}
 			return false

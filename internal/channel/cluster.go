@@ -290,7 +290,7 @@ func lanAddrsOnly(addrs []string) []string {
 		if h, _, err := net.SplitHostPort(s); err == nil {
 			host = h
 		}
-		if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil && mesh.IsPrivateOrLoopbackIP(ip) {
+		if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil && mesh.IsLANIP(ip) {
 			out = append(out, s)
 		}
 	}
@@ -346,13 +346,14 @@ func (s *HTTPServer) onLANDiscoveredPeer(discovered mesh.LANDiscoveredPeer) {
 	prevAddrs := mn.PeerAddrs(pid)
 	addrChanged := len(prevAddrs) == 0 || !addrSetsEqualIgnoreOrder(lanAddrsOnly(prevAddrs), discovered.Addrs)
 	curRemote := mn.PeerRemoteAddr(pid)
-	curClass := tunnel.ClassifyMeshRemoteAddr(curRemote)
-	aliveDirectLAN := curRemote != nil && (curClass == tunnel.ClassLAN || curClass == tunnel.ClassLoopback)
+	curClass := tunnel.ClassifyMeshPeer(mn, pid, curRemote)
+	aliveDirectLAN := curRemote != nil && !tunnel.IsMeshUnderlayAddr(curRemote) && (curClass == tunnel.ClassLAN || curClass == tunnel.ClassLoopback)
 	aliveDirectLANStillValid := aliveDirectLAN && remoteAddrIPInList(curRemote, discovered.Addrs)
 	if aliveDirectLANStillValid {
 		mn.AddPeerHint(pid, discovered.Addrs...)
 	} else {
 		mn.AddPeer(pid, discovered.Addrs...)
+		s.clearPeerMeshUpgradeCooldown(pid)
 	}
 	s.fleetObsMu.Lock()
 	obs := s.fleetPeerObs[peerCfg.ID]

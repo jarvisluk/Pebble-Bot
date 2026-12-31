@@ -70,8 +70,10 @@ export const DesktopV2ErrorCode = {
   PeerControlDisabled: 'peer_control_disabled',
   SelfControlBlocked: 'self_control_blocked',
   AudioUnavailable: 'audio_unavailable',
+  FFmpegMissing: 'ffmpeg_missing',
   DisplayAsleep: 'display_asleep',
   ScreenLocked: 'screen_locked',
+  NoDisplay: 'no_display',
   ControlHeld: 'control_held',
   PermissionDenied: 'permission_denied',
   Unauthorized: 'unauthorized',
@@ -711,6 +713,8 @@ export const DESKTOP_ERROR_I18N_KEYS: Readonly<Record<string, string>> = {
   ffmpeg_missing: 'deskFFmpegMissing',
   display_asleep: 'deskDisplayAsleep',
   screen_locked: 'deskScreenLocked',
+  permission_denied: 'deskPermissionDenied',
+  no_display: 'deskNoDisplay',
 };
 
 export function desktopErrorCodeToI18nKey(code?: string | null): string | null {
@@ -720,14 +724,21 @@ export function desktopErrorCodeToI18nKey(code?: string | null): string | null {
   return DESKTOP_ERROR_I18N_KEYS[code.trim().toLowerCase()] ?? null;
 }
 
+export const MAX_DISPLAY_WAKE_RETRIES = 1;
+
 export const TERMINAL_V2_ERROR_CODES: ReadonlySet<string> = new Set([
+  'screen_recording_denied',
+  'screen_locked',
+  'locked',
+  'display_asleep',
+  'asleep',
+  'no_display',
   'target_offline',
   'too_many_viewers',
   'unsupported_slot',
   'peer_view_disabled',
   'self_control_blocked',
   'ffmpeg_missing',
-  'asleep',
   'permission_denied',
   'unauthorized',
   'forbidden',
@@ -740,6 +751,11 @@ export const TERMINAL_V2_ERROR_CODES: ReadonlySet<string> = new Set([
 export const FATAL_V2_ERROR_CODES: ReadonlySet<string> = new Set([
   'screen_recording_denied',
   'permission_denied',
+  'screen_locked',
+  'locked',
+  'display_asleep',
+  'asleep',
+  'no_display',
   'unsupported_slot',
   'unauthorized',
   'forbidden',
@@ -757,6 +773,15 @@ export const FATAL_V2_ERROR_CODES: ReadonlySet<string> = new Set([
 const FATAL_V2_MESSAGE_MARKERS: readonly string[] = [
   'screen_recording_denied',
   'permission_denied',
+  'screen_locked',
+  'host screen is locked',
+  'screen is locked',
+  'display_asleep',
+  'host display is asleep',
+  'display is asleep',
+  'virtual screen is asleep',
+  'no_display',
+  'no active display',
   'unsupported_slot',
   'fatal_error',
   'target_offline',
@@ -807,6 +832,76 @@ export function isPermissionDeniedDesktopV2Error(
     lowerMsg.includes('declined tccs') ||
     lowerMsg.includes('screen recording permission')
   );
+}
+
+export function isScreenLockedDesktopV2Error(
+  code?: string | null,
+  message?: string | null
+): boolean {
+  const cleanCode = (code || '').trim().toLowerCase();
+  if (cleanCode === 'screen_locked' || cleanCode === 'locked') {
+    return true;
+  }
+  const lowerMsg = (message || '').trim().toLowerCase();
+  return (
+    lowerMsg.includes('screen_locked') ||
+    lowerMsg.includes('host screen is locked') ||
+    lowerMsg.includes('screen is locked')
+  );
+}
+
+export function isDisplayAsleepDesktopV2Error(
+  code?: string | null,
+  message?: string | null
+): boolean {
+  const cleanCode = (code || '').trim().toLowerCase();
+  if (cleanCode === 'display_asleep' || cleanCode === 'asleep') {
+    return true;
+  }
+  const lowerMsg = (message || '').trim().toLowerCase();
+  return (
+    lowerMsg.includes('display_asleep') ||
+    lowerMsg.includes('host display is asleep') ||
+    lowerMsg.includes('display is asleep') ||
+    lowerMsg.includes('virtual screen is asleep')
+  );
+}
+
+export function isNoDisplayDesktopV2Error(
+  code?: string | null,
+  message?: string | null
+): boolean {
+  const cleanCode = (code || '').trim().toLowerCase();
+  if (cleanCode === 'no_display') {
+    return true;
+  }
+  const lowerMsg = (message || '').trim().toLowerCase();
+  return lowerMsg.includes('no_display') || lowerMsg.includes('no active display');
+}
+
+/**
+ * Returns true only when the error indicates a sleeping display (never locked)
+ * and the caller has not exhausted MAX_DISPLAY_WAKE_RETRIES (1 bounded wake attempt).
+ */
+export function shouldAttemptDisplayWakeRetry(
+  code?: string | null,
+  message?: string | null,
+  priorWakeAttempts = 0
+): boolean {
+  if (!Number.isFinite(priorWakeAttempts) || priorWakeAttempts < 0 || priorWakeAttempts >= MAX_DISPLAY_WAKE_RETRIES) {
+    return false;
+  }
+  if (isScreenLockedDesktopV2Error(code, message)) {
+    return false;
+  }
+  return isDisplayAsleepDesktopV2Error(code, message);
+}
+
+function normalizeCanonicalDesktopV2Code(rawCode?: string | null): string {
+  const clean = (rawCode || '').trim().toLowerCase();
+  if (clean === 'locked') return 'screen_locked';
+  if (clean === 'asleep') return 'display_asleep';
+  return clean;
 }
 
 export function isHttp401ErrorMessage(message?: string | null): boolean {
@@ -923,8 +1018,11 @@ export function desktopV2ErrorMessageKey(code?: string | null): string {
     case 'peer_view_disabled': return 'desktop_err_peer_view_disabled';
     case 'self_control_blocked': return 'desktop_err_self_control_blocked';
     case 'ffmpeg_missing': return 'desktop_err_ffmpeg_missing';
-    case 'display_asleep': return 'desktop_err_display_asleep';
-    case 'screen_locked': return 'desktop_err_screen_locked';
+    case 'display_asleep':
+    case 'asleep': return 'desktop_err_display_asleep';
+    case 'screen_locked':
+    case 'locked': return 'desktop_err_screen_locked';
+    case 'no_display': return 'desktop_err_no_display';
     case 'fatal_error': return 'desktop_err_fatal';
     case 'policy_violation': return 'desktop_err_policy_violation';
     default: return 'desktop_err_generic';
@@ -936,8 +1034,8 @@ export function desktopV2HumanReadableError(
   code?: string | null
 ): string {
   const trimmedMsg = (rawMessage || '').trim();
-  const cleanCode = (code || '').trim().toLowerCase();
-  if (trimmedMsg && trimmedMsg.toLowerCase() !== cleanCode) {
+  const cleanCode = normalizeCanonicalDesktopV2Code(code);
+  if (trimmedMsg && normalizeCanonicalDesktopV2Code(trimmedMsg) !== cleanCode) {
     return trimmedMsg;
   }
   switch (cleanCode) {
@@ -964,9 +1062,13 @@ export function desktopV2HumanReadableError(
     case 'ffmpeg_missing':
       return 'FFmpeg is required on this host to enable video streaming.';
     case 'display_asleep':
+    case 'asleep':
       return 'Host display is asleep.';
     case 'screen_locked':
+    case 'locked':
       return 'Host screen is locked.';
+    case 'no_display':
+      return 'No active display is available on the remote host.';
     case 'fatal_error':
       return 'Remote desktop stream failed with a fatal error.';
     case 'policy_violation':
@@ -992,7 +1094,10 @@ export function parseDesktopV2ServerTextError(
       !raw.includes('"target_state"') &&
       !raw.includes('"fatal_error"') &&
       !raw.includes('"permissionRequired"') &&
-      !raw.includes('"screen_recording_denied"'))
+      !raw.includes('"screen_recording_denied"') &&
+      !raw.includes('"screen_locked"') &&
+      !raw.includes('"display_asleep"') &&
+      !raw.includes('"no_display"'))
   ) {
     return null;
   }
@@ -1014,13 +1119,23 @@ export function parseDesktopV2ServerTextError(
   };
 
   if (msgType === 'error') {
-    const rawCode = pickStr('code', 'errorCode').toLowerCase();
+    const rawCode = normalizeCanonicalDesktopV2Code(pickStr('code', 'errorCode'));
     const rawMessage = pickStr('error', 'message', 'detail');
     const retryable = typeof obj.retryable === 'boolean' ? obj.retryable : undefined;
     const permDenied =
       obj.permissionRequired === true ||
       isPermissionDeniedDesktopV2Error(rawCode, rawMessage);
-    const effectiveCode = !rawCode && permDenied ? 'screen_recording_denied' : rawCode;
+    const effectiveCode =
+      rawCode ||
+      (permDenied
+        ? 'screen_recording_denied'
+        : isScreenLockedDesktopV2Error('', rawMessage)
+          ? 'screen_locked'
+          : isDisplayAsleepDesktopV2Error('', rawMessage)
+            ? 'display_asleep'
+            : isNoDisplayDesktopV2Error('', rawMessage)
+              ? 'no_display'
+              : '');
     const isFatal =
       permDenied ||
       retryable === false ||
@@ -1036,7 +1151,7 @@ export function parseDesktopV2ServerTextError(
   if (msgType === 'connect_stage') {
     const stage = pickStr('stage').toLowerCase();
     if (stage !== 'fatal_error') return null;
-    const rawCode = pickStr('errorCode', 'code').toLowerCase() || 'fatal_error';
+    const rawCode = normalizeCanonicalDesktopV2Code(pickStr('errorCode', 'code')) || 'fatal_error';
     const rawMessage = pickStr('error', 'message', 'detail');
     const permDenied =
       obj.permissionRequired === true ||
@@ -1053,20 +1168,46 @@ export function parseDesktopV2ServerTextError(
 
   if (msgType === 'target_state') {
     const stateStr = pickStr('state').toLowerCase();
-    const rawCode = pickStr('code', 'errorCode').toLowerCase();
+    const rawCode = normalizeCanonicalDesktopV2Code(pickStr('code', 'errorCode'));
     const rawMessage = pickStr('error', 'message', 'detail');
     const permDenied =
       obj.permissionRequired === true ||
       stateStr === 'permission_denied' ||
       isPermissionDeniedDesktopV2Error(rawCode, rawMessage);
     const isOffline = stateStr === 'offline';
-    if (!permDenied && !isOffline && !rawCode && !rawMessage) return null;
+    const isLocked =
+      stateStr === 'locked' ||
+      stateStr === 'screen_locked' ||
+      isScreenLockedDesktopV2Error(rawCode, rawMessage);
+    const isAsleep =
+      stateStr === 'asleep' ||
+      stateStr === 'display_asleep' ||
+      isDisplayAsleepDesktopV2Error(rawCode, rawMessage);
+    const isNoDisplay =
+      stateStr === 'no_display' || isNoDisplayDesktopV2Error(rawCode, rawMessage);
+    if (!permDenied && !isOffline && !isLocked && !isAsleep && !isNoDisplay && !rawCode && !rawMessage) {
+      return null;
+    }
     const effectiveCode =
-      rawCode || (permDenied ? 'screen_recording_denied' : isOffline ? 'target_offline' : '');
+      rawCode ||
+      (permDenied
+        ? 'screen_recording_denied'
+        : isLocked
+          ? 'screen_locked'
+          : isAsleep
+            ? 'display_asleep'
+            : isNoDisplay
+              ? 'no_display'
+              : isOffline
+                ? 'target_offline'
+                : '');
     const retryable = typeof obj.retryable === 'boolean' ? obj.retryable : undefined;
     const isFatal =
       permDenied ||
       isOffline ||
+      isLocked ||
+      isAsleep ||
+      isNoDisplay ||
       retryable === false ||
       isFatalDesktopV2CodeOrMessage(effectiveCode, rawMessage);
     return {
@@ -1090,9 +1231,10 @@ export function classifyDesktopV2SocketClose(
 ): DesktopV2ParsedVideoError | null {
   const trimmed = (reason || '').trim();
   const lower = trimmed.toLowerCase();
+  const normalizedReasonCode = normalizeCanonicalDesktopV2Code(lower);
   const existingTrimmed = (existingErrorMessage || '').trim();
   const isPolicyViolation = closeCode === WS_CLOSE_POLICY_VIOLATION;
-  const reasonFatal = isFatalDesktopV2CodeOrMessage(lower, trimmed);
+  const reasonFatal = isFatalDesktopV2CodeOrMessage(normalizedReasonCode, trimmed);
   const existingFatal =
     existingTrimmed.length > 0 && isFatalDesktopV2CodeOrMessage('', existingTrimmed);
   if (!isPolicyViolation && !reasonFatal && !existingFatal) return null;
@@ -1105,12 +1247,12 @@ export function classifyDesktopV2SocketClose(
       existingTrimmed.toLowerCase().includes('screen_recording_denied')
       ? 'screen_recording_denied'
       : 'permission_denied'
-    : lower || (isPolicyViolation ? 'policy_violation' : 'fatal_error');
+    : normalizedReasonCode || (isPolicyViolation ? 'policy_violation' : 'fatal_error');
 
   const message =
-    existingTrimmed && existingTrimmed.toLowerCase() !== effectiveCode
+    existingTrimmed && normalizeCanonicalDesktopV2Code(existingTrimmed) !== effectiveCode
       ? existingTrimmed
-      : trimmed && trimmed.toLowerCase() !== effectiveCode
+      : trimmed && normalizeCanonicalDesktopV2Code(trimmed) !== effectiveCode
         ? trimmed
         : isPolicyViolation && !trimmed && !permDenied
           ? `Connection rejected by remote host (${closeCode})`

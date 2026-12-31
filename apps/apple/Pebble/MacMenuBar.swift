@@ -101,8 +101,12 @@ private enum MacMenuBarAvatarCache {
         if item.kind == .takeover {
             let target = item.desktopTarget ?? "local"
             hub.prewarmDesktopSession(target: target)
-            bringMainWindowFront()
-            if item.botId.isEmpty { router.openStandaloneDesktop(target: target) } else { router.openDesktop(target, botId: item.botId) }
+            if item.botId.isEmpty {
+                router.openStandaloneDesktop(target: target)
+            } else {
+                bringMainWindowFront()
+                router.openDesktop(target, botId: item.botId)
+            }
             return
         }
         bringMainWindowFront()
@@ -173,9 +177,8 @@ private enum MacMenuBarAvatarCache {
                 let label = target.isSelfControl
                     ? "\(target.name) (\(hub.t("deskSelfControlTag")))"
                     : target.name
-                menu.addItem(makeActionItem(title: label, image: symbolImage(target.hasTakeover ? "exclamationmark.circle.fill" : "display")) { [weak self] in
+                menu.addItem(makeActionItem(title: label, image: symbolImage(target.hasTakeover ? "exclamationmark.circle.fill" : "display")) {
                     hub.prewarmDesktopSession(target: target.id)
-                    self?.bringMainWindowFront()
                     router.openStandaloneDesktop(target: target.id)
                 })
             }
@@ -191,7 +194,9 @@ private enum MacMenuBarAvatarCache {
                 } else if let t = singleTarget {
                     hub.prewarmDesktopSession(target: t)
                 }
-                self?.bringMainWindowFront()
+                if router.resolveQuickDesktopSingleTarget(hub: hub) == nil {
+                    self?.bringMainWindowFront()
+                }
                 router.openQuickDesktop(hub: hub)
             })
         }

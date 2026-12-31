@@ -5,14 +5,29 @@ import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/state"
+	"bot-hub/internal/tunnel"
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/mesh"
 )
+
+type stubRemoteConnStream struct {
+	nonNetConnStream
+	remote net.Addr
+}
+
+func (s *stubRemoteConnStream) LocalAddr() net.Addr                { return nil }
+func (s *stubRemoteConnStream) RemoteAddr() net.Addr               { return s.remote }
+func (s *stubRemoteConnStream) SetDeadline(time.Time) error        { return nil }
+func (s *stubRemoteConnStream) SetReadDeadline(time.Time) error    { return nil }
+func (s *stubRemoteConnStream) SetWriteDeadline(time.Time) error   { return nil }
 
 func TestClassifyMeshPeerRouteDistinguishesLANDirectWANDirectAndRelay(t *testing.T) {
 	t.Parallel()
@@ -30,6 +45,39 @@ func TestClassifyMeshPeerRouteDistinguishesLANDirectWANDirectAndRelay(t *testing
 	route, _ = classifyMeshPeerRoute(mesh.RelayAddr{RelayURL: "udp://relay.example:443"}, nil, mesh.ZeroPeerID)
 	if route != "relay" {
 		t.Fatalf("RelayAddr route = %q, want relay", route)
+	}
+
+	// Tailcat underlay (e.g. mesh-tailcat-in://in-3 over DERP Tokyo) must NEVER be classified as wan-direct.
+	tailcatIn := mesh.MeshPeerAddr{
+		Peer:       mesh.PeerID{1, 2, 3},
+		Underlying: mesh.UnderlayAddr{Underlay: tunnel.TailcatServerUnderlayName, Key: "in-3"},
+	}
+	route, _ = classifyMeshPeerRoute(tailcatIn, nil, mesh.ZeroPeerID)
+	if route != "relay" {
+		t.Fatalf("Tailcat underlay route = %q, want relay", route)
+	}
+
+	// Host-side desktop transport classification for mesh-tailcat-in://in-3 must be tailcat, never wan.
+	if got := desktopTransportFromMeshStream(&stubRemoteConnStream{remote: tailcatIn}, nil, mesh.ZeroPeerID); got != desktop.TransportTailcat {
+		t.Fatalf("desktopTransportFromMeshStream(tailcat-in) = %q, want %q", got, desktop.TransportTailcat)
+	}
+	// True same-LAN direct UDP must be classified as lan, never wan.
+	lanAddr := mesh.MeshPeerAddr{
+		Peer:       mesh.PeerID{1, 2, 3},
+		Underlying: &net.UDPAddr{IP: net.ParseIP("192.168.31.6"), Port: 4433},
+	}
+	if got := desktopTransportFromMeshStream(&stubRemoteConnStream{remote: lanAddr}, nil, mesh.ZeroPeerID); got != desktop.TransportLAN {
+		t.Fatalf("desktopTransportFromMeshStream(192.168.31.6) = %q, want %q", got, desktop.TransportLAN)
+	}
+	// HTTP/WS fallback over Tailcat mesh PeerMeta must classify as tailcat, never wan.
+	req := httptest.NewRequest(http.MethodGet, "http://mesh.local/api/peer/desktop/v2/video/ws", nil)
+	req = req.WithContext(tunnel.WithPeerMeta(req.Context(), tunnel.PeerMeta{
+		Scheme:         "mesh",
+		TransportClass: tunnel.ClassTailcat,
+		ViaUnderlay:    true,
+	}))
+	if got := classifyDirectSocketTransport(req); got != desktop.TransportTailcat {
+		t.Fatalf("classifyDirectSocketTransport(mesh tailcat) = %q, want %q", got, desktop.TransportTailcat)
 	}
 }
 
@@ -136,6 +184,8 @@ func TestShouldUpgradePeerToDirectLANAsync(t *testing.T) {
 		{name: "nil stays sync", addr: nil, want: false},
 		{name: "relay stays sync", addr: mesh.RelayAddr{RelayURL: "udp://relay.example:443"}, want: false},
 		{name: "underlay stays sync", addr: mesh.UnderlayAddr{Underlay: "tailscale"}, want: false},
+		{name: "tailcat server underlay stays sync", addr: mesh.UnderlayAddr{Underlay: tunnel.TailcatServerUnderlayName, Key: "in-3"}, want: false},
+		{name: "tailcat client underlay stays sync", addr: mesh.UnderlayAddr{Underlay: tunnel.TailcatClientUnderlayName, Key: "out-1"}, want: false},
 		{name: "lan skips upgrade", addr: &net.UDPAddr{IP: net.ParseIP("192.168.31.86"), Port: 62959}, want: false},
 		{name: "loopback skips upgrade", addr: &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 62959}, want: false},
 		{name: "wan-direct ipv4 runs async", addr: &net.UDPAddr{IP: net.ParseIP("198.51.100.42"), Port: 62959}, want: true},
@@ -156,5 +206,87 @@ func TestMeshVideoHandshakeWindowForAttempt(t *testing.T) {
 	}
 	if got := meshVideoHandshakeWindowForAttempt(1); got != 4000*time.Millisecond {
 		t.Fatalf("attempt 1 window = %v, want 4000ms", got)
+	}
+	if got := meshVideoHandshakeWindowForAttemptAndRoute(0, "relay"); got != 3000*time.Millisecond {
+		t.Fatalf("attempt 0 relay handshake window = %v, want 3000ms", got)
+	}
+	if got := meshVideoHandshakeWindowForAttemptAndRoute(0, "lan-direct"); got != 1500*time.Millisecond {
+		t.Fatalf("attempt 0 lan-direct handshake window = %v, want 1500ms", got)
+	}
+	if got := meshVideoOpenStreamWindowForAttempt(0); got != 1500*time.Millisecond {
+		t.Fatalf("attempt 0 open stream window = %v, want 1500ms", got)
+	}
+	if got := meshVideoOpenStreamWindowForAttempt(1); got != 3500*time.Millisecond {
+		t.Fatalf("attempt 1 open stream window = %v, want 3500ms", got)
+	}
+}
+
+func TestResolvePeerMeshIDMergesDiscoveredLANEndpointForMeshURL(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+
+	idB, err := mesh.GenerateIdentity()
+	tbMust(t, err)
+	nodeB, err := mesh.NewNode(mesh.NodeConfig{Identity: idB, ListenAddr: "127.0.0.1:0"})
+	tbMust(t, err)
+	defer func() { _ = nodeB.Close() }()
+
+	enabled := true
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Mesh:        &config.MeshConfig{Enabled: &enabled},
+		Sync: &config.SyncConfig{
+			Peers: []config.SyncPeerConfig{
+				{
+					ID:  "mac-mini",
+					URL: "mesh://" + idB.PeerID.String() + "@10.255.255.9:4433",
+				},
+			},
+		},
+	}
+	h := hub.New(cfg, store, nil, harness.NewRegistry())
+	defer h.Close()
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(t.Context())
+
+	// Record a freshly discovered LAN endpoint in peerMeshEndpoints while sync.peers URL still holds stale addr.
+	srv.peerMeshMu.Lock()
+	srv.peerMeshEndpoints = map[string]peerMeshEndpoint{
+		"mac-mini": {
+			PeerID: idB.PeerID,
+			Addrs:  []string{nodeB.LocalAddr().String()},
+		},
+	}
+	srv.peerMeshMu.Unlock()
+
+	_, gotMN, _, remotePeer, ok := srv.resolvePeerDesktopMeshTarget(ctx, "mac-mini")
+	if !ok || gotMN == nil || remotePeer != idB.PeerID {
+		t.Fatalf("resolvePeerDesktopMeshTarget failed: ok=%v peer=%v", ok, remotePeer)
+	}
+	route, peerAddr := classifyMeshPeerRoute(nil, gotMN, remotePeer)
+	if route != "lan-direct" {
+		t.Fatalf("expected merged discovered LAN endpoint to upgrade to lan-direct, got route=%q peerAddr=%q", route, peerAddr)
+	}
+}
+
+func TestCollectConcretePeerAddrsAndLANAddrsOnlyExcludeClashTUNAndCGNAT(t *testing.T) {
+	t.Parallel()
+
+	got := collectConcretePeerAddrs("", []string{"198.18.0.1:4433", "198.19.12.34:4433", "192.168.31.86:4433", "100.103.254.44:4433"}, "")
+	for _, a := range got {
+		if a == "198.18.0.1:4433" || a == "198.19.12.34:4433" {
+			t.Fatalf("collectConcretePeerAddrs leaked Clash TUN addr %q (all=%v)", a, got)
+		}
+	}
+
+	lanOnly := lanAddrsOnly([]string{"192.168.31.86:4433", "100.103.254.44:4433", "198.18.0.1:4433", "198.51.100.42:4433"})
+	if len(lanOnly) != 1 || lanOnly[0] != "192.168.31.86:4433" {
+		t.Fatalf("lanAddrsOnly = %v, want [192.168.31.86:4433]", lanOnly)
 	}
 }

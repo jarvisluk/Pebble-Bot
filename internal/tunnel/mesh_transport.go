@@ -43,16 +43,9 @@ func ApplyDefaultMeshQUICConfig(cfg *mesh.NodeConfig) {
 // represents a direct public WAN UDP endpoint (excluding loopback, LAN, CGNAT,
 // Relay, and Underlay addresses).
 func IsDirectWANMeshAddr(addr net.Addr) bool {
-	for addr != nil {
-		if mpa, ok := addr.(mesh.MeshPeerAddr); ok {
-			addr = mpa.Underlying
-			continue
-		}
-		if mpa, ok := addr.(*mesh.MeshPeerAddr); ok && mpa != nil {
-			addr = mpa.Underlying
-			continue
-		}
-		break
+	addr = mesh.UnwrapMeshPeerAddr(addr)
+	if mpa, ok := addr.(*mesh.MeshPeerAddr); ok && mpa != nil {
+		addr = mesh.UnwrapMeshPeerAddr(mpa.Underlying)
 	}
 	ua, ok := addr.(*net.UDPAddr)
 	if !ok || ua == nil || ua.IP == nil {

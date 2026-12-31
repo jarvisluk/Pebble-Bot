@@ -191,8 +191,64 @@ enum DesktopWindowSizingTests {
             }
             expectTrue(dismissedImmediately, "non-fullscreen remote desktop window dismisses immediately")
             DesktopWindowSizing.unregisterRemoteDesktopWindow(win)
+
+            // 13. Detaching window-fit cleanly restores aspect ratio, minSize, chrome, styleMask, and toolbar visibility.
+            let chatWin = NSWindow(
+                contentRect: NSRect(x: 120, y: 120, width: 1220, height: 780),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            chatWin.minSize = NSSize(width: 760, height: 540)
+            chatWin.titleVisibility = .visible
+            chatWin.titlebarAppearsTransparent = true
+            let toolbar = NSToolbar(identifier: "pebble.test.toolbar")
+            toolbar.isVisible = true
+            chatWin.toolbar = toolbar
+
+            let snapshot = DesktopWindowSizing.captureWindowFitState(from: chatWin)
+            DesktopWindowSizing.applyContentAspectRatio(videoWidth: 1920, videoHeight: 1080, unlocked: false, to: chatWin)
+            chatWin.contentMinSize = NSSize(width: 569, height: 320)
+            chatWin.titleVisibility = .hidden
+            chatWin.titlebarAppearsTransparent = false
+            chatWin.styleMask.remove(.fullSizeContentView)
+            chatWin.toolbar?.isVisible = false
+
+            expectEqual(chatWin.contentAspectRatio, NSSize(width: 1920, height: 1080), "window-fit locks contentAspectRatio before restore")
+            expectEqual(chatWin.styleMask.contains(.fullSizeContentView), false, "window-fit removes fullSizeContentView before restore")
+
+            DesktopWindowSizing.restoreWindowFitState(snapshot, on: chatWin, didHideToolbar: true)
+            expectEqual(chatWin.contentAspectRatio, .zero, "restoreWindowFitState clears contentAspectRatio")
+            expectEqual(chatWin.resizeIncrements, NSSize(width: 1, height: 1), "restoreWindowFitState restores resizeIncrements to (1,1)")
+            expectEqual(chatWin.contentResizeIncrements, NSSize(width: 1, height: 1), "restoreWindowFitState restores contentResizeIncrements to (1,1)")
+            expectEqual(chatWin.contentMinSize, snapshot.contentMinSize, "restoreWindowFitState restores window contentMinSize")
+            expectEqual(chatWin.minSize, snapshot.contentMinSize, "restoreWindowFitState restores fullSizeContentView minSize without toolbar drift")
+            expectEqual(chatWin.titleVisibility, .visible, "restoreWindowFitState restores titleVisibility")
+            expectEqual(chatWin.titlebarAppearsTransparent, true, "restoreWindowFitState restores titlebarAppearsTransparent")
+            expectEqual(chatWin.styleMask.contains(.fullSizeContentView), true, "restoreWindowFitState restores fullSizeContentView")
+            expectEqual(chatWin.toolbar?.isVisible, true, "restoreWindowFitState restores hidden toolbar visibility")
+
+            // Fallback restore without a captured snapshot still unlocks aspect ratio safely.
+            DesktopWindowSizing.applyContentAspectRatio(videoWidth: 1280, videoHeight: 720, unlocked: false, to: chatWin)
+            DesktopWindowSizing.restoreWindowFitState(nil, on: chatWin)
+            expectEqual(chatWin.contentAspectRatio, .zero, "fallback restoreWindowFitState(nil) clears contentAspectRatio")
+            expectEqual(chatWin.contentResizeIncrements, NSSize(width: 1, height: 1), "fallback restoreWindowFitState(nil) restores contentResizeIncrements")
         }
         #endif
+
+        // 14. Source contracts preventing main chat window from ever being replaced or locked by single-screen remote desktop.
+        let appSrc = (try? String(contentsOfFile: "apps/apple/Pebble/PebbleApp.swift", encoding: .utf8)) ?? ""
+        expectTrue(appSrc.contains("if let openDedicatedWindow = onOpenStandaloneDesktopWindow"), "Router.openStandaloneDesktop routes through dedicated macOS window")
+        expectTrue(appSrc.contains("inDedicatedWindow: true"), "MacStandaloneDesktopWindowView passes inDedicatedWindow: true")
+        expectTrue(appSrc.contains("inDedicatedWindow: false"), "RootView passes inDedicatedWindow: false for main window embedded/grid desktop")
+
+        let desktopSrc = (try? String(contentsOfFile: "apps/apple/Pebble/DesktopView.swift", encoding: .utf8)) ?? ""
+        expectTrue(desktopSrc.contains("enabled: inDedicatedWindow && !standaloneGridMode"), "DesktopStandaloneShell gates hubDesktopWindowFit to dedicated non-grid windows only")
+        expectTrue(desktopSrc.contains("guard !inDedicatedWindow else { return }"), "DesktopView isolates dedicated windows from main-window router.desktop mutations")
+        expectTrue(desktopSrc.contains("if !inDedicatedWindow && platformPrefersDedicatedDesktopWindow"), "Main-window Grid mode opens clicked screen in a dedicated window on macOS")
+
+        let platformSrc = (try? String(contentsOfFile: "apps/apple/Pebble/Platform.swift", encoding: .utf8)) ?? ""
+        expectTrue(platformSrc.contains("DesktopWindowSizing.restoreWindowFitState("), "MacDesktopWindowFitView.detachWindowIfNeeded restores window fit state and clears aspect ratio")
 
         if failed > 0 {
             fputs("DesktopWindowSizingTests: \(passed) passed, \(failed) failed\n", stderr)
