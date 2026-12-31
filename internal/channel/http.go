@@ -547,6 +547,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/vault/passkey/assert", s.handleVaultPasskeyAssert)
 	mux.HandleFunc("POST /api/vault/otp", s.handleVaultOTP)
 	mux.HandleFunc("POST /api/vault/import", s.handleVaultImport)
+	mux.HandleFunc("GET /api/vault/import/browsers", s.handleVaultImportBrowsers)
+	mux.HandleFunc("POST /api/vault/import/browser", s.handleVaultImportFromBrowser)
 	mux.HandleFunc("POST /api/vault/export", s.handleVaultExport)
 	mux.HandleFunc("GET /api/sync/vault", s.handleSyncVaultGet)
 	mux.HandleFunc("POST /api/sync/vault", s.handleSyncVaultPost)
