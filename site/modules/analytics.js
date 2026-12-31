@@ -280,13 +280,72 @@
   var osCategory = detectOsCategory();
   var activeLang = getPageLang();
   var posthogReady = false;
+  var posthogLoaded = false;
+  var posthogApiHost = (POSTHOG_PROXY_HOST || '').trim() || POSTHOG_API_HOST;
+  var pendingUrgentEvents = [];
+  var URGENT_EVENTS = {
+    download_click: true,
+    github_click: true,
+    ecosystem_click: true,
+    language_switch: true,
+  };
+
+  function generateId() {
+    try {
+      if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+        return window.crypto.randomUUID();
+      }
+    } catch {}
+    return 'pbl_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+  }
+
+  var fallbackDistinctId = generateId();
+
+  function flushPendingUrgentEvents() {
+    if (posthogLoaded || !pendingUrgentEvents.length) return;
+    var trimmedKey = typeof POSTHOG_KEY === 'string' ? POSTHOG_KEY.trim() : '';
+    if (!trimmedKey) return;
+    if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') return;
+
+    var batch = [];
+    for (var i = 0; i < pendingUrgentEvents.length; i += 1) {
+      var item = pendingUrgentEvents[i];
+      batch.push({
+        event: item.event,
+        distinct_id: fallbackDistinctId,
+        properties: Object.assign(
+          {
+            $current_url: window.location ? window.location.href : '',
+            $host: window.location ? window.location.hostname : '',
+            $pathname: getPagePath(),
+            $process_person_profile: false,
+            $lib: 'web-beacon-fallback',
+          },
+          item.properties,
+        ),
+        timestamp: item.timestamp,
+      });
+    }
+    pendingUrgentEvents.length = 0;
+
+    try {
+      var url = posthogApiHost.replace(/\/+$/, '') + '/batch/';
+      var body = JSON.stringify({
+        api_key: trimmedKey,
+        batch: batch,
+      });
+      navigator.sendBeacon(url, new Blob([body], { type: 'text/plain' }));
+    } catch {
+      // Ignore beacon transport errors
+    }
+  }
 
   function initPostHog() {
     if (!POSTHOG_KEY || typeof POSTHOG_KEY !== 'string') return;
     var trimmedKey = POSTHOG_KEY.trim();
     if (!trimmedKey) return;
 
-    var apiHost = (POSTHOG_PROXY_HOST || '').trim() || POSTHOG_API_HOST;
+    var apiHost = posthogApiHost;
     var scriptBase = (POSTHOG_PROXY_HOST || '').trim()
       ? apiHost.replace(/\/+$/, '')
       : apiHost.replace('://us.i.posthog.com', '://us-assets.i.posthog.com').replace('://eu.i.posthog.com', '://eu-assets.i.posthog.com').replace(/\/+$/, '');
@@ -364,6 +423,10 @@
         maskAllInputs: true,
         maskTextSelector: '[data-ph-no-capture],[data-private]',
       },
+      loaded: function () {
+        posthogLoaded = true;
+        pendingUrgentEvents.length = 0;
+      },
     });
 
     ph.register(
@@ -402,9 +465,28 @@
       ),
     );
 
+    var isUrgent = Boolean(URGENT_EVENTS[eventName]);
+    if (isUrgent && !payload.$insert_id) {
+      payload.$insert_id = generateId();
+    }
+
     if (posthogReady && window.posthog && typeof window.posthog.capture === 'function') {
       try {
-        window.posthog.capture(eventName, payload);
+        if (isUrgent) {
+          if (!posthogLoaded && pendingUrgentEvents.length < 20) {
+            pendingUrgentEvents.push({
+              event: eventName,
+              properties: payload,
+              timestamp: new Date().toISOString(),
+            });
+          }
+          window.posthog.capture(eventName, payload, {
+            send_instantly: true,
+            transport: 'sendBeacon',
+          });
+        } else {
+          window.posthog.capture(eventName, payload);
+        }
       } catch {
         // Ignore runtime capture errors
       }
@@ -560,6 +642,24 @@
         activeLang = nextLang;
       }
     });
+
+    // Middle-click on tracked links (click event does not fire for auxiliary button)
+    document.addEventListener(
+      'auxclick',
+      function (event) {
+        if (event.button !== 1) return;
+        var target = event.target;
+        if (!(target instanceof Element)) return;
+        var tracked = target.closest('a[data-track-event]');
+        if (tracked) {
+          handleDeclarativeClick(tracked);
+        }
+      },
+      { passive: true },
+    );
+
+    // Flush early outbound/conversion clicks if the page unloads before PostHog array.js finishes loading
+    window.addEventListener('pagehide', flushPendingUrgentEvents);
   }
 
   function start() {
