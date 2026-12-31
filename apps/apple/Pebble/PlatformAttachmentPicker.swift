@@ -153,6 +153,15 @@ private final class HubRecentPhotosModel {
     @ObservationIgnored private let imageManager = PHCachingImageManager()
     @ObservationIgnored private var requestedThumbIds: Set<String> = []
 
+    static func hasRecentPhotosWithoutPrompt() -> Bool {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        let mapped = mapStatus(status)
+        guard HubAttachmentSheetPolicy.shouldShowRecentPhotos(access: mapped) else { return false }
+        let opts = PHFetchOptions()
+        opts.fetchLimit = 1
+        return PHAsset.fetchAssets(with: .image, options: opts).count > 0
+    }
+
     func refreshWithoutPrompt() {
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         let mapped = Self.mapStatus(status)
@@ -174,21 +183,6 @@ private final class HubRecentPhotosModel {
             fetched.append(HubRecentPhotoItem(id: asset.localIdentifier, asset: asset))
         }
         items = fetched
-    }
-
-    func requestAccessOnDemand() {
-        if accessState == .denied {
-            if let url = URL(string: UIApplication.openSettingsURLString) {
-                UIApplication.shared.open(url)
-            }
-            return
-        }
-        Task { @MainActor [weak self] in
-            let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-            guard let self else { return }
-            self.accessState = Self.mapStatus(status)
-            self.refreshWithoutPrompt()
-        }
     }
 
     func loadThumbnailIfNeeded(for item: HubRecentPhotoItem, pixelSize: CGFloat) {
@@ -315,12 +309,12 @@ private struct HubIOSAttachmentSheet: View {
     var clipboardHasAttachments: Bool
     var photosCardLabel: String
     var cameraCardLabel: String
-    var chooseFileLabel: String
-    var chooseFileDesc: String
+    var fileShortLabel: String
+    var fileAccessibilityLabel: String
     var pasteClipboardLabel: String
-    var pasteClipboardDesc: String
-    var wakeupLabel: String?
-    var wakeupDesc: String?
+    var wakeupShortLabel: String?
+    var wakeupAccessibilityLabel: String?
+    var onLayoutMetricsChange: (_ hasRecentPhotos: Bool, _ hasPhotoSelection: Bool, _ showLimitHint: Bool) -> Void
     var onSelectAction: (HubIOSAttachmentPendingAction) -> Void
     var onAddRecentPhotos: ([String], HubRecentPhotosModel) -> Void
 
@@ -329,188 +323,224 @@ private struct HubIOSAttachmentSheet: View {
     @State private var limitWarning = false
 
     private let tileSize: CGFloat = 96
+    private let photoCornerRadius: CGFloat = 12
+    private let actionCornerRadius: CGFloat = 14
+
+    private var hasRecentPhotos: Bool {
+        HubAttachmentSheetPolicy.shouldShowRecentPhotoStrip(
+            access: photosModel.accessState,
+            photoCount: photosModel.items.count
+        )
+    }
+
+    private var tileFill: Color { p.dark ? p.s1 : p.float }
+    private var tileStroke: Color { p.s2.opacity(p.dark ? 0.65 : 0.9) }
 
     var body: some View {
-        let actions = HubAttachmentSheetPolicy.actionListOrder(
-            hasClipboardAttachment: clipboardHasAttachments,
-            hasWakeup: !(wakeupLabel ?? "").isEmpty
-        )
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 10) {
-                        quickActionTile(
-                            title: photosCardLabel,
-                            systemImage: "photo.on.rectangle",
-                            identifier: "chat.attach.photos"
-                        ) {
-                            onSelectAction(.pickPhotos)
-                            dismiss()
-                        }
-                        quickActionTile(
-                            title: cameraCardLabel,
-                            systemImage: "camera",
-                            identifier: "chat.attach.camera"
-                        ) {
-                            onSelectAction(.takePhoto)
-                            dismiss()
-                        }
-                        if HubAttachmentSheetPolicy.shouldShowRecentPhotos(access: photosModel.accessState) {
-                            ForEach(photosModel.items) { item in
-                                recentPhotoTile(item: item)
-                            }
-                        } else if HubAttachmentSheetPolicy.shouldShowAccessPromptCard(access: photosModel.accessState) {
-                            accessPromptTile()
-                        }
-                    }
-                    .padding(.horizontal, 16)
+                if hasRecentPhotos {
+                    recentPhotosStrip
                 }
-
-                if !selection.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Button {
-                            let ids = selection.selectedIds
-                            let model = photosModel
-                            dismiss()
-                            onAddRecentPhotos(ids, model)
-                        } label: {
-                            Text(L.t("attachAddSelected", ["n": "\(selection.count)"]))
-                                .font(AppFont.font(.body, weight: .semibold))
-                                .foregroundStyle(accentTextColor)
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.roundedRectangle(radius: 14))
-                        .tint(accentColor)
-                        .controlSize(platformControlSize)
-                        .accessibilityIdentifier("chat.attach.addSelected")
-
-                        if limitWarning || selection.isAtLimit {
-                            Text(L.t("attachPhotoLimitHint", ["max": "\(selection.maxSelection)"]))
-                                .font(AppFont.font(.caption))
-                                .foregroundStyle(p.mute)
-                                .frame(maxWidth: .infinity, alignment: .center)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                if hasRecentPhotos && !selection.isEmpty {
+                    selectionConfirmBar
                 }
-
-                VStack(spacing: 0) {
-                    ForEach(Array(actions.enumerated()), id: \.offset) { idx, action in
-                        if idx > 0 {
-                            Rectangle()
-                                .fill(p.s2)
-                                .frame(height: 0.5)
-                                .padding(.leading, 52)
-                        }
-                        switch action {
-                        case .pasteClipboard:
-                            actionListRow(
-                                icon: "doc.on.clipboard",
-                                title: pasteClipboardLabel,
-                                subtitle: pasteClipboardDesc,
-                                identifier: "chat.attach.paste"
-                            ) {
-                                onSelectAction(.pasteClipboard)
-                                dismiss()
-                            }
-                        case .chooseFile:
-                            actionListRow(
-                                icon: "doc",
-                                title: chooseFileLabel,
-                                subtitle: chooseFileDesc,
-                                identifier: "chat.attach.files"
-                            ) {
-                                onSelectAction(.pickFiles)
-                                dismiss()
-                            }
-                        case .scheduleWakeup:
-                            actionListRow(
-                                icon: "clock.badge.checkmark",
-                                title: wakeupLabel ?? "",
-                                subtitle: wakeupDesc ?? "",
-                                identifier: "chat.attach.wakeup"
-                            ) {
-                                onSelectAction(.scheduleWakeup)
-                                dismiss()
-                            }
-                        }
-                    }
+                if clipboardHasAttachments {
+                    clipboardPasteRow
                 }
-                .background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .padding(.horizontal, 16)
+                actionGridRow
             }
-            .padding(.top, 18)
+            .padding(.top, 24)
             .padding(.bottom, 16)
         }
-        .background(p.page.ignoresSafeArea())
+        .scrollBounceBehavior(.basedOnSize)
+        .background(p.card.ignoresSafeArea())
         .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.attach.sheet")
         .onAppear {
             photosModel.refreshWithoutPrompt()
+            reportLayoutMetrics()
         }
     }
 
+    private func reportLayoutMetrics() {
+        onLayoutMetricsChange(hasRecentPhotos, !selection.isEmpty, limitWarning || selection.isAtLimit)
+    }
+
     @ViewBuilder
-    private func quickActionTile(title: String, systemImage: String, identifier: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 8) {
-                Image(systemName: systemImage)
-                    .font(AppFont.font(.title, weight: .medium))
-                    .foregroundStyle(p.text)
+    private var recentPhotosStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 10) {
+                ForEach(photosModel.items) { item in
+                    recentPhotoTile(item: item)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .accessibilityIdentifier("chat.attach.recentPhotos")
+    }
+
+    @ViewBuilder
+    private var selectionConfirmBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                let ids = selection.selectedIds
+                let model = photosModel
+                dismiss()
+                onAddRecentPhotos(ids, model)
+            } label: {
+                Text(L.t("attachAddSelected", ["n": "\(selection.count)"]))
+                    .font(AppFont.font(.body, weight: .semibold))
+                    .foregroundStyle(accentTextColor)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.roundedRectangle(radius: 12))
+            .tint(accentColor)
+            .controlSize(platformControlSize)
+            .accessibilityIdentifier("chat.attach.addSelected")
+
+            if limitWarning || selection.isAtLimit {
+                Text(L.t("attachPhotoLimitHint", ["max": "\(selection.maxSelection)"]))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+        }
+        .padding(.horizontal, 16)
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    @ViewBuilder
+    private var clipboardPasteRow: some View {
+        Button {
+            onSelectAction(.pasteClipboard)
+            dismiss()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "doc.on.clipboard")
+                    .font(AppFont.font(.cardTitle, weight: .regular))
+                    .foregroundStyle(p.text2)
                     .accessibilityHidden(true)
-                Text(title)
+                Text(pasteClipboardLabel)
                     .font(AppFont.font(.secondary, weight: .medium))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
             }
-            .frame(width: tileSize, height: tileSize)
-            .background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: platformMinHitTarget)
+            .background(tileFill, in: RoundedRectangle(cornerRadius: actionCornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: actionCornerRadius, style: .continuous)
+                    .stroke(tileStroke, lineWidth: 0.5)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: actionCornerRadius, style: .continuous))
         }
         .buttonStyle(PressStyle())
-        .accessibilityLabel(title)
-        .accessibilityIdentifier(identifier)
+        .padding(.horizontal, 16)
+        .accessibilityLabel(pasteClipboardLabel)
+        .accessibilityIdentifier("chat.attach.paste")
     }
 
     @ViewBuilder
-    private func accessPromptTile() -> some View {
-        let isDenied = photosModel.accessState == .denied
-        let title = isDenied ? L.t("attachRecentPhotosSettings") : L.t("attachRecentPhotosHint")
-        Button {
-            photosModel.requestAccessOnDemand()
-        } label: {
-            VStack(spacing: 6) {
-                Image(systemName: isDenied ? "gearshape" : "photo.stack")
-                    .font(AppFont.font(.cardTitle, weight: .medium))
-                    .foregroundStyle(p.text2)
+    private var actionGridRow: some View {
+        let hasWakeup = !(wakeupShortLabel ?? "").isEmpty
+        let actions = HubAttachmentSheetPolicy.gridActions(hasWakeup: hasWakeup)
+        HStack(spacing: 10) {
+            ForEach(Array(actions.enumerated()), id: \.offset) { _, kind in
+                switch kind {
+                case .photos:
+                    gridActionTile(
+                        title: photosCardLabel,
+                        accessibilityLabel: photosCardLabel,
+                        systemImage: "photo",
+                        identifier: "chat.attach.photos"
+                    ) {
+                        onSelectAction(.pickPhotos)
+                        dismiss()
+                    }
+                case .camera:
+                    gridActionTile(
+                        title: cameraCardLabel,
+                        accessibilityLabel: cameraCardLabel,
+                        systemImage: "camera",
+                        identifier: "chat.attach.camera"
+                    ) {
+                        onSelectAction(.takePhoto)
+                        dismiss()
+                    }
+                case .files:
+                    gridActionTile(
+                        title: fileShortLabel,
+                        accessibilityLabel: fileAccessibilityLabel,
+                        systemImage: "folder",
+                        identifier: "chat.attach.files"
+                    ) {
+                        onSelectAction(.pickFiles)
+                        dismiss()
+                    }
+                case .scheduleWakeup:
+                    gridActionTile(
+                        title: wakeupShortLabel ?? "",
+                        accessibilityLabel: wakeupAccessibilityLabel ?? wakeupShortLabel ?? "",
+                        systemImage: "alarm",
+                        identifier: "chat.attach.wakeup"
+                    ) {
+                        onSelectAction(.scheduleWakeup)
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder
+    private func gridActionTile(
+        title: String,
+        accessibilityLabel: String,
+        systemImage: String,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 7) {
+                Image(systemName: systemImage)
+                    .font(AppFont.font(.title, weight: .regular))
+                    .foregroundStyle(p.text)
                     .accessibilityHidden(true)
                 Text(title)
                     .font(AppFont.font(.caption, weight: .medium))
                     .foregroundStyle(p.text2)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.85)
-                    .padding(.horizontal, 8)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             }
-            .frame(width: 112, height: tileSize)
-            .background(p.s1, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(p.s2, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.vertical, 14)
+            .padding(.horizontal, 4)
+            .frame(maxWidth: .infinity, minHeight: 76)
+            .background(tileFill, in: RoundedRectangle(cornerRadius: actionCornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: actionCornerRadius, style: .continuous)
+                    .stroke(tileStroke, lineWidth: 0.5)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: actionCornerRadius, style: .continuous))
         }
         .buttonStyle(PressStyle())
-        .accessibilityLabel(title)
-        .accessibilityIdentifier("chat.attach.recentPermission")
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityIdentifier(identifier)
     }
 
     @ViewBuilder
     private func recentPhotoTile(item: HubRecentPhotoItem) -> some View {
         let isSelected = selection.isSelected(item.id)
+        let shape = RoundedRectangle(cornerRadius: photoCornerRadius, style: .continuous)
         Button {
             withAnimation(.easeOut(duration: 0.14)) {
                 let toggled = selection.toggle(item.id)
                 limitWarning = !toggled && selection.isAtLimit
+                reportLayoutMetrics()
             }
         } label: {
             ZStack(alignment: .topTrailing) {
@@ -524,24 +554,23 @@ private struct HubIOSAttachmentSheet: View {
                     }
                 }
                 .frame(width: tileSize, height: tileSize)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .clipShape(shape)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(isSelected ? accentColor : p.s2.opacity(0.6), lineWidth: isSelected ? 2.5 : 0.5)
+                    shape.stroke(isSelected ? Color.blue : p.s2.opacity(0.6), lineWidth: isSelected ? 2 : 0.5)
                 )
 
                 ZStack {
                     if isSelected {
                         Circle()
-                            .fill(accentColor)
-                            .frame(width: 24, height: 24)
+                            .fill(Color.blue)
+                            .frame(width: 22, height: 22)
                         Image(systemName: "checkmark")
                             .font(AppFont.font(.caption, weight: .bold))
-                            .foregroundStyle(accentTextColor)
+                            .foregroundStyle(Color.white)
                     } else {
                         Circle()
                             .fill(Color.black.opacity(0.32))
-                            .frame(width: 24, height: 24)
+                            .frame(width: 22, height: 22)
                             .overlay(Circle().stroke(Color.white.opacity(0.9), lineWidth: 1.5))
                     }
                 }
@@ -549,7 +578,7 @@ private struct HubIOSAttachmentSheet: View {
                 .accessibilityHidden(true)
             }
             .frame(width: tileSize, height: tileSize)
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(shape)
         }
         .buttonStyle(PressStyle())
         .accessibilityLabel(L.t("attachRecentPhotoItem"))
@@ -559,38 +588,6 @@ private struct HubIOSAttachmentSheet: View {
             let px = tileSize * max(displayScale, 2.0)
             photosModel.loadThumbnailIfNeeded(for: item, pixelSize: px)
         }
-    }
-
-    @ViewBuilder
-    private func actionListRow(icon: String, title: String, subtitle: String, identifier: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(alignment: .center, spacing: 12) {
-                Image(systemName: icon)
-                    .font(AppFont.font(.cardTitle, weight: .medium))
-                    .foregroundStyle(p.text2)
-                    .frame(width: 24)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(AppFont.font(.body, weight: .medium))
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                    if !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.mute)
-                            .lineLimit(2)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .frame(minHeight: platformMinHitTarget)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(HubListRowButtonStyle(cornerRadius: 0))
-        .accessibilityIdentifier(identifier)
     }
 }
 #endif
@@ -607,10 +604,12 @@ struct HubAttachmentMenuButton: View {
     var helpLabel: String
     var photosCardLabel: String
     var cameraCardLabel: String
+    var fileShortLabel: String? = nil
     var chooseFileLabel: String
     var chooseFileDesc: String = ""
     var pasteClipboardLabel: String
     var pasteClipboardDesc: String = ""
+    var wakeupShortLabel: String? = nil
     var wakeupLabel: String? = nil
     var wakeupDesc: String? = nil
     var onPickPhotos: @MainActor (HubPickerAnchor) -> Void
@@ -625,7 +624,25 @@ struct HubAttachmentMenuButton: View {
     #if canImport(UIKit)
     @State private var showAttachSheet = false
     @State private var sheetClipboardHasAttachments = false
+    @State private var sheetHasRecentPhotos = false
+    @State private var sheetHasPhotoSelection = false
+    @State private var sheetShowLimitHint = false
+    @State private var sheetDetent: PresentationDetent = .height(HubAttachmentSheetPolicy.compactSheetHeight(
+        hasRecentPhotos: false,
+        hasClipboardAttachment: false,
+        hasPhotoSelection: false,
+        showLimitHint: false
+    ))
     @State private var pendingAction: HubIOSAttachmentPendingAction? = nil
+
+    private var targetCompactSheetHeight: CGFloat {
+        HubAttachmentSheetPolicy.compactSheetHeight(
+            hasRecentPhotos: sheetHasRecentPhotos,
+            hasClipboardAttachment: sheetClipboardHasAttachments,
+            hasPhotoSelection: sheetHasPhotoSelection,
+            showLimitHint: sheetShowLimitHint
+        )
+    }
     #elseif canImport(AppKit)
     @State private var macClipboardHasAttachments = false
     @State private var macPasteboardChangeCount = -1
@@ -636,7 +653,18 @@ struct HubAttachmentMenuButton: View {
         Button {
             hubDismissKeyboard()
             let pb = UIPasteboard.general
-            sheetClipboardHasAttachments = HubPasteboardMetadata.iosHasImageAttachment(hasImages: pb.hasImages, hasStrings: pb.hasStrings)
+            let hasClipboard = HubPasteboardMetadata.iosHasImageAttachment(hasImages: pb.hasImages, hasStrings: pb.hasStrings)
+            let hasRecent = HubRecentPhotosModel.hasRecentPhotosWithoutPrompt()
+            sheetClipboardHasAttachments = hasClipboard
+            sheetHasRecentPhotos = hasRecent
+            sheetHasPhotoSelection = false
+            sheetShowLimitHint = false
+            sheetDetent = .height(HubAttachmentSheetPolicy.compactSheetHeight(
+                hasRecentPhotos: hasRecent,
+                hasClipboardAttachment: hasClipboard,
+                hasPhotoSelection: false,
+                showLimitHint: false
+            ))
             pendingAction = nil
             showAttachSheet = true
         } label: {
@@ -668,12 +696,31 @@ struct HubAttachmentMenuButton: View {
                 clipboardHasAttachments: sheetClipboardHasAttachments,
                 photosCardLabel: photosCardLabel,
                 cameraCardLabel: cameraCardLabel,
-                chooseFileLabel: chooseFileLabel,
-                chooseFileDesc: chooseFileDesc,
+                fileShortLabel: fileShortLabel ?? chooseFileLabel,
+                fileAccessibilityLabel: chooseFileLabel,
                 pasteClipboardLabel: pasteClipboardLabel,
-                pasteClipboardDesc: pasteClipboardDesc,
-                wakeupLabel: onScheduleWakeup != nil ? wakeupLabel : nil,
-                wakeupDesc: wakeupDesc,
+                wakeupShortLabel: onScheduleWakeup != nil ? (wakeupShortLabel ?? wakeupLabel) : nil,
+                wakeupAccessibilityLabel: onScheduleWakeup != nil ? wakeupLabel : nil,
+                onLayoutMetricsChange: { hasRecent, hasSelection, showLimit in
+                    let changed = sheetHasRecentPhotos != hasRecent
+                        || sheetHasPhotoSelection != hasSelection
+                        || sheetShowLimitHint != showLimit
+                    guard changed else { return }
+                    sheetHasRecentPhotos = hasRecent
+                    sheetHasPhotoSelection = hasSelection
+                    sheetShowLimitHint = showLimit
+                    let nextHeight = HubAttachmentSheetPolicy.compactSheetHeight(
+                        hasRecentPhotos: hasRecent,
+                        hasClipboardAttachment: sheetClipboardHasAttachments,
+                        hasPhotoSelection: hasSelection,
+                        showLimitHint: showLimit
+                    )
+                    if sheetDetent != .large {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            sheetDetent = .height(nextHeight)
+                        }
+                    }
+                },
                 onSelectAction: { action in
                     pendingAction = action
                 },
@@ -692,10 +739,11 @@ struct HubAttachmentMenuButton: View {
             .environment(\.palette, p)
             .environment(\.colorScheme, p.dark ? .dark : .light)
             .environment(\.hubCompact, compact)
-            .hubSheetFrame(width: 460, height: 420)
-            .hubCompactFitDetents(compact, height: sheetClipboardHasAttachments ? 416 : 364)
+            .hubSheetFrame(width: 460, height: 320)
+            .hubCompactFitDetents(compact, height: targetCompactSheetHeight, selection: $sheetDetent)
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(24)
+            .presentationBackground(p.card)
         }
         #else
         Group {
