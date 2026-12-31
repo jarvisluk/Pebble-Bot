@@ -1864,7 +1864,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                         desktopTargets={desktopTargets}
                         nodes={nodes}
                         selfDeviceName={selfDeviceName}
-                        showContextStats={showContextStats}
                         resolvedUiMode={resolvedUiMode}
                         canUseTerminal={canUseTerminal}
                         lang={lang}

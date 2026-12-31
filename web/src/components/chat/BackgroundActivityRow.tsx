@@ -50,7 +50,6 @@ export interface BackgroundActivityRowProps {
   desktopTargets?: DesktopTarget[];
   nodes?: NodeInfo[];
   selfDeviceName?: string;
-  showContextStats: boolean;
   resolvedUiMode?: ResolvedUIMode;
   canUseTerminal: boolean;
   lang: ResolvedLang;
@@ -87,7 +86,6 @@ const BackgroundActivityRowInner: React.FC<BackgroundActivityRowProps> = ({
   desktopTargets,
   nodes,
   selfDeviceName,
-  showContextStats,
   resolvedUiMode,
   canUseTerminal,
   lang,
@@ -250,7 +248,6 @@ const BackgroundActivityRowInner: React.FC<BackgroundActivityRowProps> = ({
                     activeBotId={activeBotId}
                     activeBotName={activeBotName}
                     activeBotColor={activeBotColor}
-                    showContextStats={showContextStats}
                     resolvedUiMode={resolvedUiMode}
                     canUseTerminal={canUseTerminal}
                     lang={lang}
