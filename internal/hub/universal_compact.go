@@ -2331,6 +2331,7 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 	lane.clearInFlightSeedContext()
 	h.CancelApprovalsByBot(targetBotID)
 	h.clearSessionAllow(targetBotID)
+	h.ClearComposerPrediction(targetBotID)
 
 	prev, existed, err := h.store.ArchiveActive(targetBotID, "compacted", "", handoffNote)
 	if err != nil {

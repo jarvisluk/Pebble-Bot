@@ -59,6 +59,7 @@ final class HubStore {
         }
     }
     @ObservationIgnored var tools: [String: String] = [:]
+    @ObservationIgnored var composerPredEpochs: [String: Int64] = [:]
     var settings: SettingsData?
     var pinnedBotIds: [String] = UserDefaults.standard.stringArray(forKey: BotListLayoutState.pinnedDefaultsKey) ?? []; var meshStatus: MeshStatus? = nil; var clusterStatus: ClusterStatus? = nil; var localEmbedStatus: LocalEmbedStatus? = nil; var cacheWindowProfiles: [CacheWindowProfile] = []; var activeCacheProbes: [CacheProbeJob] = []
     var contextStats: ContextStatsSummary?

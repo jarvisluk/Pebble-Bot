@@ -22,6 +22,7 @@ extension HubStore {
 
 struct SettingsGeneralTab: View {
     @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
     @Environment(\.palette) private var p
     @State private var uiModeCustomExpanded = false
     @State private var showSyncAllConfirm = false
@@ -243,6 +244,23 @@ struct SettingsGeneralTab: View {
             )
             .tint(p.sageInk)
             .accessibilityIdentifier("settings.general.composerPredictions")
+            if predictionsOn && !ComposerPredictionLogic.isBackgroundModelConfigured(hub.settings?.backgroundModel) {
+                HStack(alignment: .center, spacing: 10) {
+                    Text(hub.t("composerPredictionBgModelMissing"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button(hub.t("bgModelOpenModelsSettings")) {
+                        router.modelsSubTab = .routing
+                        router.selectSettingsTab(.models)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .accessibilityIdentifier("settings.general.composerPredictionsOpenModels")
+                }
+                .accessibilityIdentifier("settings.general.composerPredictionsBgHint")
+            }
             if !hub.bots.isEmpty {
                 HubMenuPicker(
                     title: hub.t("primaryBotLabel"),

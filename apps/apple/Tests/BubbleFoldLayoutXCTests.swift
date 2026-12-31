@@ -1730,5 +1730,49 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         let userMsg = ChatMessage(id: "msg_3", botId: "alpha", sessionId: "ses_1", role: "user", text: "go ahead")
         XCTAssertTrue(ComposerPredictionLogic.clearStaleOnMessage(userMsg, in: &bots))
         XCTAssertNil(bots[0].composerPrediction)
+
+        // 4. Optimistic dismiss + epoch guard prevents stale bot_status / SSE resurrection
+        var epochs: [String: Int64] = [:]
+        XCTAssertTrue(ComposerPredictionLogic.applyEvent(pred, to: &bots, epochs: &epochs))
+        XCTAssertTrue(ComposerPredictionLogic.optimisticClear(botId: "alpha", in: &bots, epochs: &epochs))
+        XCTAssertNil(bots[0].composerPrediction)
+        var staleBot = bots[0]
+        staleBot.composerPrediction = pred
+        let reconciled = ComposerPredictionLogic.reconcileBotStatus(staleBot, epochs: &epochs)
+        XCTAssertNil(reconciled.composerPrediction)
+
+        // 5. Missing background model hint check
+        XCTAssertFalse(ComposerPredictionLogic.isBackgroundModelConfigured(nil))
+        let unconfiguredSettings = SettingsData(backgroundModel: BackgroundModelConfig(provider: "harness", configured: false, effectiveLabel: ""), composerPredictionsEnabled: true)
+        XCTAssertTrue(
+            ComposerPredictionLogic.shouldShowBackgroundModelHint(
+                allowComposerPrediction: true,
+                settings: unconfiguredSettings,
+                bot: bots[0],
+                draft: "",
+                attachmentCount: 0,
+                isBusy: false,
+                queuedCount: 0,
+                voiceBusy: false,
+                pendingForward: false,
+                latestVisibleMessage: asstMsg,
+                dismissed: false
+            )
+        )
+        XCTAssertFalse(
+            ComposerPredictionLogic.shouldShowBackgroundModelHint(
+                allowComposerPrediction: true,
+                settings: unconfiguredSettings,
+                bot: bots[0],
+                draft: "",
+                attachmentCount: 0,
+                isBusy: false,
+                queuedCount: 0,
+                voiceBusy: false,
+                pendingForward: false,
+                latestVisibleMessage: asstMsg,
+                dismissed: true
+            )
+        )
     }
 }

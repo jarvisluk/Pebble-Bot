@@ -1,9 +1,11 @@
 package hub
 
 import (
+	"bot-hub/internal/eventlog"
 	"bot-hub/internal/state"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -11,17 +13,27 @@ import (
 )
 
 const (
-	composerPredictionTimeoutSec     = 10
-	composerPredictionMaxMessages    = 12
-	composerPredictionMaxMsgRunes    = 500
-	composerPredictionMaxPromptRunes = 3200
-	composerPredictionMaxOutputRunes = 120
+	composerPredictionTimeoutSec      = 10
+	composerPredictionMaxMessages     = 12
+	composerPredictionMaxMsgRunes     = 500
+	composerPredictionLatestMsgRunes  = 1200
+	composerPredictionLatestHeadRunes = 450
+	composerPredictionLatestTailRunes = 700
+	composerPredictionMaxPromptRunes  = 3200
+	composerPredictionMaxOutputRunes  = 120
+	meshComposerPredStreamID          = "mesh:composer_predictions"
+	meshComposerPredUpdatedKind       = "composer_prediction.updated"
 )
 
 const composerPredictionSystemPrompt = `You predict the single most likely next message the user would type into the chat composer right now.
 Rules:
-1. Know when to stay silent: ONLY generate a prediction when the assistant's latest message clearly leaves an open decision or option for the user to choose, a pending next step or confirmation, a follow-up question, or a blocker awaiting user direction.
-2. If the conversation has naturally concluded, was a self-contained answer, or needs no obvious next input, you MUST output {"prediction":""}. Never invent filler, pleasantries (like "Thanks", "OK", "Got it"), or forced follow-ups.
+1. Be proactive: whenever the assistant's latest message leaves any natural, useful next action or follow-up, generate a concise prediction in the user's voice. Typical cases include:
+   - Diagnosis or root cause found -> ask the assistant to fix it, add tests, or verify;
+   - Proposal, comparison, or research -> tell the assistant to proceed with the recommended option or a concrete plan;
+   - Completed edit, build, or delivery -> ask to run checks, merge, deploy, release, or verify other platforms;
+   - Status report, error, or metrics -> ask to inspect details, triage anomalies, or take action;
+   - Open question, confirmation, or blocker -> give the most likely direct answer or instruction.
+2. Stay silent ONLY when the conversation is completely concluded and there is no meaningful next step beyond empty pleasantries; in that case output {"prediction":""}. Strictly NEVER output filler or pure pleasantries (such as "OK", "Thanks", "Got it", "Sounds good", or their equivalents in any language).
 3. Match the user's exact language (e.g., Simplified Chinese if the user writes in Chinese, English if in English) and concise, direct tone.
 4. Keep the prediction short, natural, single-line, at most 120 characters, with no surrounding quotes and no markdown.
 5. Output ONLY a single valid JSON object: {"prediction":"..."} or {"prediction":""}.`
@@ -36,15 +48,26 @@ type ComposerPrediction struct {
 }
 
 type composerPredState struct {
-	epoch   uint64
-	cancel  context.CancelFunc
-	current *ComposerPrediction
+	epoch          uint64
+	updatedAt      string
+	broadcastEpoch uint64
+	broadcastText  string
+	cancel         context.CancelFunc
+	current        *ComposerPrediction
+	loaded         bool
+	storeVer       uint64
 }
 
 type composerPredictionContext struct {
 	sessionID string
 	lastMsgID string
 	prompt    string
+}
+
+type meshComposerPredictionEvent struct {
+	OriginHost string                         `json:"originHost,omitempty"`
+	UpdatedAt  string                         `json:"updatedAt,omitempty"`
+	Record     state.ComposerPredictionRecord `json:"record"`
 }
 
 func (h *Hub) composerPredBaseContext() context.Context {
@@ -54,14 +77,79 @@ func (h *Hub) composerPredBaseContext() context.Context {
 	return context.Background()
 }
 
+func (h *Hub) nextComposerPredictionEpochLocked(st *composerPredState, floor uint64) uint64 {
+	nowMs := uint64(max(int64(1), h.now().UnixMilli()))
+	base := max(st.epoch, floor)
+	if base >= nowMs {
+		st.epoch = base + 1
+	} else {
+		st.epoch = nowMs
+	}
+	return st.epoch
+}
+
 func (h *Hub) ComposerPredictionForBot(botID string) *ComposerPrediction {
 	if h == nil || strings.TrimSpace(botID) == "" || !h.ComposerPredictionsEnabled() {
 		return nil
 	}
+	store := h.store
+	var curStoreVer uint64
+	if store != nil {
+		curStoreVer = store.ComposerPredictionVersion()
+	}
+
 	h.composerPredMu.Lock()
 	st := h.composerPreds[botID]
+	needLoad := store != nil && (st == nil || !st.loaded || st.storeVer != curStoreVer)
+	if !needLoad {
+		var cp *ComposerPrediction
+		if st != nil && st.current != nil && strings.TrimSpace(st.current.Text) != "" {
+			v := *st.current
+			cp = &v
+		}
+		h.composerPredMu.Unlock()
+		return cp
+	}
+	h.composerPredMu.Unlock()
+
+	rec, found, err := store.GetComposerPrediction(botID)
+
+	h.composerPredMu.Lock()
+	if h.composerPreds == nil {
+		h.composerPreds = make(map[string]*composerPredState)
+	}
+	st = h.composerPreds[botID]
+	if st == nil {
+		st = &composerPredState{}
+		h.composerPreds[botID] = st
+	}
+	if err == nil {
+		if found {
+			shouldAdopt := !st.loaded ||
+				rec.Epoch > st.epoch ||
+				(rec.Epoch == st.epoch && rec.UpdatedAt > st.updatedAt)
+			if shouldAdopt {
+				st.epoch = max(st.epoch, rec.Epoch)
+				st.updatedAt = rec.UpdatedAt
+				if strings.TrimSpace(rec.Text) == "" {
+					st.current = nil
+				} else {
+					st.current = &ComposerPrediction{
+						BotID:     rec.BotID,
+						SessionID: rec.SessionID,
+						MessageID: rec.MessageID,
+						Text:      rec.Text,
+						Epoch:     rec.Epoch,
+						CreatedAt: rec.CreatedAt,
+					}
+				}
+			}
+		}
+		st.loaded = true
+		st.storeVer = curStoreVer
+	}
 	var cp *ComposerPrediction
-	if st != nil && st.current != nil && strings.TrimSpace(st.current.Text) != "" {
+	if st.current != nil && strings.TrimSpace(st.current.Text) != "" {
 		v := *st.current
 		cp = &v
 	}
@@ -69,7 +157,10 @@ func (h *Hub) ComposerPredictionForBot(botID string) *ComposerPrediction {
 	return cp
 }
 
-func (h *Hub) getBotComposerPrediction(botID, activeSessionID, lastMsgID string) *ComposerPrediction {
+func (h *Hub) getBotComposerPrediction(botID, activeSessionID, lastMsgID, lastMsgRole string) *ComposerPrediction {
+	if lastMsgRole != "" && lastMsgRole != "assistant" {
+		return nil
+	}
 	cp := h.ComposerPredictionForBot(botID)
 	if cp == nil {
 		return nil
@@ -88,31 +179,113 @@ func (h *Hub) ClearComposerPrediction(botID string) {
 		return
 	}
 	h.composerPredMu.Lock()
+	st := h.composerPreds[botID]
+	hadCurrent := st != nil && st.current != nil
+	loaded := st != nil && st.loaded
+	h.composerPredMu.Unlock()
+
+	var storeHadText bool
+	var storeEpoch uint64
+	if !hadCurrent && !loaded && h.store != nil {
+		if rec, found, err := h.store.GetComposerPrediction(botID); err == nil && found {
+			storeEpoch = rec.Epoch
+			storeHadText = strings.TrimSpace(rec.Text) != ""
+		}
+	}
+
+	nowTS := h.now().UTC().Format(state.FixedWidthUTCFormat)
+	h.composerPredMu.Lock()
 	if h.composerPreds == nil {
 		h.composerPreds = make(map[string]*composerPredState)
 	}
-	st := h.composerPreds[botID]
+	st = h.composerPreds[botID]
 	if st == nil {
 		st = &composerPredState{}
 		h.composerPreds[botID] = st
 	}
-	st.epoch++
-	epoch := st.epoch
+	epoch := h.nextComposerPredictionEpochLocked(st, storeEpoch)
+	st.updatedAt = nowTS
+	st.loaded = true
 	cancel := st.cancel
 	st.cancel = nil
-	hadCurrent := st.current != nil
+	hadCurrent = hadCurrent || st.current != nil
 	st.current = nil
 	h.composerPredMu.Unlock()
+
 	if cancel != nil {
 		cancel()
 	}
-	if hadCurrent {
-		h.broadcast(Event{
-			Type:    "composer_prediction",
-			BotID:   botID,
-			Payload: ComposerPrediction{BotID: botID, Text: "", Epoch: epoch},
+	if hadCurrent || storeHadText {
+		rec := state.ComposerPredictionRecord{
+			BotID:      botID,
+			Text:       "",
+			Epoch:      epoch,
+			UpdatedAt:  nowTS,
+			OriginHost: h.HostID(),
+		}
+		h.persistAndSyncComposerPrediction(rec, ComposerPrediction{
+			BotID: botID,
+			Text:  "",
+			Epoch: epoch,
 		})
 	}
+}
+
+// DismissComposerPrediction explicitly clears a bot's composer prediction (e.g.
+// from user manual dismiss) and ALWAYS persists and syncs a monotonic clear
+// tombstone across SSE, Live Sync, Mesh EventLog, and HTTP SyncDelta so no
+// peer or device retains or resurrects the cleared prediction.
+func (h *Hub) DismissComposerPrediction(botID string) (uint64, error) {
+	if h == nil {
+		return 0, ErrBotNotFound
+	}
+	bid := strings.TrimSpace(botID)
+	if bid == "" {
+		return 0, ErrBotNotFound
+	}
+	if _, ok := h.GetBot(bid); !ok {
+		return 0, fmt.Errorf("bot %q not found: %w", bid, ErrBotNotFound)
+	}
+	var storeEpoch uint64
+	if h.store != nil {
+		if rec, found, err := h.store.GetComposerPrediction(bid); err == nil && found {
+			storeEpoch = rec.Epoch
+		}
+	}
+	nowTS := h.now().UTC().Format(state.FixedWidthUTCFormat)
+	h.composerPredMu.Lock()
+	if h.composerPreds == nil {
+		h.composerPreds = make(map[string]*composerPredState)
+	}
+	st := h.composerPreds[bid]
+	if st == nil {
+		st = &composerPredState{}
+		h.composerPreds[bid] = st
+	}
+	epoch := h.nextComposerPredictionEpochLocked(st, storeEpoch)
+	st.updatedAt = nowTS
+	st.loaded = true
+	cancel := st.cancel
+	st.cancel = nil
+	st.current = nil
+	h.composerPredMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	rec := state.ComposerPredictionRecord{
+		BotID:      bid,
+		Text:       "",
+		Epoch:      epoch,
+		UpdatedAt:  nowTS,
+		OriginHost: h.HostID(),
+	}
+	h.persistAndSyncComposerPrediction(rec, ComposerPrediction{
+		BotID: bid,
+		Text:  "",
+		Epoch: epoch,
+	})
+	return epoch, nil
 }
 
 func (h *Hub) ClearAllComposerPredictions() {
@@ -122,7 +295,9 @@ func (h *Hub) ClearAllComposerPredictions() {
 	type clearedItem struct {
 		botID string
 		epoch uint64
+		nowTS string
 	}
+	nowTS := h.now().UTC().Format(state.FixedWidthUTCFormat)
 	var cancels []context.CancelFunc
 	var cleared []clearedItem
 	h.composerPredMu.Lock()
@@ -130,14 +305,16 @@ func (h *Hub) ClearAllComposerPredictions() {
 		if st == nil {
 			continue
 		}
-		st.epoch++
+		epoch := h.nextComposerPredictionEpochLocked(st, 0)
+		st.updatedAt = nowTS
+		st.loaded = true
 		if st.cancel != nil {
 			cancels = append(cancels, st.cancel)
 			st.cancel = nil
 		}
 		if st.current != nil {
 			st.current = nil
-			cleared = append(cleared, clearedItem{botID: botID, epoch: st.epoch})
+			cleared = append(cleared, clearedItem{botID: botID, epoch: epoch, nowTS: nowTS})
 		}
 	}
 	h.composerPredMu.Unlock()
@@ -145,10 +322,47 @@ func (h *Hub) ClearAllComposerPredictions() {
 		fn()
 	}
 	for _, item := range cleared {
-		h.broadcast(Event{
-			Type:    "composer_prediction",
-			BotID:   item.botID,
-			Payload: ComposerPrediction{BotID: item.botID, Text: "", Epoch: item.epoch},
+		rec := state.ComposerPredictionRecord{
+			BotID:      item.botID,
+			Text:       "",
+			Epoch:      item.epoch,
+			UpdatedAt:  item.nowTS,
+			OriginHost: h.HostID(),
+		}
+		h.persistAndSyncComposerPrediction(rec, ComposerPrediction{
+			BotID: item.botID,
+			Text:  "",
+			Epoch: item.epoch,
+		})
+	}
+}
+
+func (h *Hub) clearLocalComposerPredictionForRemoteBusy(botID string) {
+	if h == nil || strings.TrimSpace(botID) == "" {
+		return
+	}
+	h.composerPredMu.Lock()
+	st := h.composerPreds[botID]
+	if st == nil || (st.current == nil && st.cancel == nil) {
+		h.composerPredMu.Unlock()
+		return
+	}
+	cancel := st.cancel
+	st.cancel = nil
+	hadCurrent := st.current != nil
+	st.current = nil
+	epoch := st.epoch
+	h.composerPredMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if hadCurrent {
+		h.InvalidateBotStatusCache(botID)
+		h.BroadcastLocalSSE("composer_prediction", botID, ComposerPrediction{
+			BotID: botID,
+			Text:  "",
+			Epoch: epoch,
 		})
 	}
 }
@@ -193,6 +407,287 @@ func (h *Hub) deleteComposerPredictionState(botID string) {
 	h.composerPredMu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if h.store != nil {
+		_ = h.store.DeleteComposerPrediction(botID)
+	}
+}
+
+func (h *Hub) persistAndSyncComposerPrediction(rec state.ComposerPredictionRecord, evPayload ComposerPrediction) {
+	if h == nil {
+		return
+	}
+	if h.store != nil {
+		if _, err := h.store.UpsertComposerPrediction(rec); err == nil {
+			ver := h.store.ComposerPredictionVersion()
+			h.composerPredMu.Lock()
+			if st := h.composerPreds[rec.BotID]; st != nil && st.epoch == rec.Epoch {
+				st.storeVer = ver
+				st.broadcastEpoch = rec.Epoch
+				st.broadcastText = strings.TrimSpace(rec.Text)
+			}
+			h.composerPredMu.Unlock()
+		}
+	}
+	h.InvalidateBotStatusCache(rec.BotID)
+	h.broadcast(Event{
+		Type:    "composer_prediction",
+		BotID:   rec.BotID,
+		Payload: evPayload,
+	})
+	h.publishMeshComposerPrediction(rec)
+	h.notifyLocalSyncChange("messages", "")
+}
+
+// ApplyRemoteComposerPrediction merges a composer prediction (or clear tombstone)
+// received from another node via Live Sync or Mesh EventLog. It writes LWW to
+// SQLite, updates Hub memory, and emits local SSE only (no cross-node echo).
+func (h *Hub) ApplyRemoteComposerPrediction(originHost string, rec state.ComposerPredictionRecord) bool {
+	if h == nil {
+		return false
+	}
+	botID := strings.TrimSpace(rec.BotID)
+	if botID == "" {
+		return false
+	}
+	origin := strings.TrimSpace(originHost)
+	if origin == "" {
+		origin = strings.TrimSpace(rec.OriginHost)
+	}
+	if origin != "" && strings.EqualFold(origin, strings.TrimSpace(h.HostID())) {
+		return false
+	}
+	if _, ok := h.GetBot(botID); !ok {
+		return false
+	}
+	rec.BotID = botID
+	rec.OriginHost = origin
+	rec.Text = strings.TrimSpace(rec.Text)
+	if rec.UpdatedAt == "" {
+		if rec.CreatedAt != "" {
+			rec.UpdatedAt = rec.CreatedAt
+		} else {
+			rec.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
+		}
+	}
+	if rec.Text != "" && rec.CreatedAt == "" {
+		rec.CreatedAt = rec.UpdatedAt
+	}
+	if h.store != nil {
+		applied, err := h.store.UpsertComposerPrediction(rec)
+		if err != nil || !applied {
+			return false
+		}
+	}
+	return h.applySyncedComposerPredictionMemory(rec)
+}
+
+// NotifySyncedComposerPredictions refreshes Hub memory and broadcasts local SSE
+// for composer predictions already persisted atomically by ImportSyncDelta.
+func (h *Hub) NotifySyncedComposerPredictions(recs []state.ComposerPredictionRecord) {
+	if h == nil || len(recs) == 0 {
+		return
+	}
+	for _, rec := range recs {
+		if strings.TrimSpace(rec.BotID) == "" {
+			continue
+		}
+		if _, ok := h.GetBot(rec.BotID); !ok {
+			continue
+		}
+		h.applySyncedComposerPredictionMemory(rec)
+	}
+}
+
+func (h *Hub) applySyncedComposerPredictionMemory(rec state.ComposerPredictionRecord) bool {
+	botID := strings.TrimSpace(rec.BotID)
+	if botID == "" {
+		return false
+	}
+	var storeVer uint64
+	if h.store != nil {
+		storeVer = h.store.ComposerPredictionVersion()
+	}
+	text := strings.TrimSpace(rec.Text)
+	enabled := h.ComposerPredictionsEnabled()
+
+	var cancel context.CancelFunc
+	h.composerPredMu.Lock()
+	if h.composerPreds == nil {
+		h.composerPreds = make(map[string]*composerPredState)
+	}
+	st := h.composerPreds[botID]
+	if st == nil {
+		st = &composerPredState{}
+		h.composerPreds[botID] = st
+	}
+	if rec.Epoch < st.epoch || (rec.Epoch == st.epoch && st.updatedAt != "" && rec.UpdatedAt != "" && rec.UpdatedAt < st.updatedAt) {
+		h.composerPredMu.Unlock()
+		return false
+	}
+	if rec.Epoch == st.broadcastEpoch && st.broadcastText == text {
+		if st.current == nil || (st.current.SessionID == rec.SessionID && st.current.MessageID == rec.MessageID) {
+			st.storeVer = storeVer
+			h.composerPredMu.Unlock()
+			return false
+		}
+	}
+	st.epoch = rec.Epoch
+	st.broadcastEpoch = rec.Epoch
+	st.broadcastText = text
+	if rec.UpdatedAt != "" {
+		st.updatedAt = rec.UpdatedAt
+	}
+	st.loaded = true
+	st.storeVer = storeVer
+	if st.cancel != nil {
+		cancel = st.cancel
+		st.cancel = nil
+	}
+	var payload ComposerPrediction
+	if text == "" || !enabled {
+		st.current = nil
+		payload = ComposerPrediction{
+			BotID: botID,
+			Text:  "",
+			Epoch: rec.Epoch,
+		}
+	} else {
+		cp := ComposerPrediction{
+			BotID:     botID,
+			SessionID: rec.SessionID,
+			MessageID: rec.MessageID,
+			Text:      text,
+			Epoch:     rec.Epoch,
+			CreatedAt: rec.CreatedAt,
+		}
+		st.current = &cp
+		payload = cp
+	}
+	h.composerPredMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	h.InvalidateBotStatusCache(botID)
+	if text == "" || enabled {
+		h.BroadcastLocalSSE("composer_prediction", botID, payload)
+	}
+	return true
+}
+
+func hasMeshComposerPredictionEvents(stats eventlog.ReconcileStats) bool {
+	if stats.Received <= 0 {
+		return false
+	}
+	if len(stats.ReceivedEvents) == 0 {
+		return true
+	}
+	for i := range stats.ReceivedEvents {
+		if stats.ReceivedEvents[i].StreamID == meshComposerPredStreamID {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) publishMeshComposerPrediction(rec state.ComposerPredictionRecord) {
+	if h == nil || strings.TrimSpace(rec.BotID) == "" {
+		return
+	}
+	evLog := h.EventLog()
+	if evLog == nil {
+		return
+	}
+	origin := strings.TrimSpace(rec.OriginHost)
+	if origin == "" {
+		origin = h.HostID()
+	}
+	raw, err := json.Marshal(meshComposerPredictionEvent{
+		OriginHost: origin,
+		UpdatedAt:  rec.UpdatedAt,
+		Record:     rec,
+	})
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := evLog.AppendLocal(ctx, meshComposerPredStreamID, meshComposerPredUpdatedKind, raw); err == nil {
+		h.notifyLocalSyncChange("eventlog", "")
+	}
+}
+
+// SyncMeshComposerPredictions replays replicated composer prediction events
+// from peers so remote nodes hydrate the same prediction or clear tombstone.
+func (h *Hub) SyncMeshComposerPredictions(ctx context.Context) {
+	h.SyncMeshComposerPredictionsFromStats(ctx, eventlog.ReconcileStats{})
+}
+
+// SyncMeshComposerPredictionsFromStats replays replicated composer prediction
+// events using reconcile stats to avoid skipping out-of-order HLC arrivals.
+func (h *Hub) SyncMeshComposerPredictionsFromStats(ctx context.Context, stats eventlog.ReconcileStats) {
+	if h == nil || h.store == nil {
+		return
+	}
+	evLog := h.EventLog()
+	if evLog == nil {
+		return
+	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
+	h.meshComposerPredSyncMu.Lock()
+	defer h.meshComposerPredSyncMu.Unlock()
+	if h.meshComposerPredSyncLog != nil && h.meshComposerPredSyncLog != evLog {
+		h.meshComposerPredSyncCursor = eventlog.HLC{}
+		h.meshComposerPredSyncInit = false
+	}
+	h.meshComposerPredSyncLog = evLog
+	warm := h.meshComposerPredSyncInit || !h.meshComposerPredSyncCursor.IsZero()
+	var events []eventlog.Event
+	if warm && len(stats.ReceivedEvents) > 0 && !stats.Partial {
+		events = extractStreamEventsSorted(stats.ReceivedEvents, meshComposerPredStreamID)
+	} else {
+		qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		queryCursor := meshStreamQueryCursor(h.meshComposerPredSyncCursor, warm, stats)
+		var err error
+		events, err = evLog.QueryStream(qCtx, meshComposerPredStreamID, queryCursor, 0)
+		if err != nil {
+			return
+		}
+		h.meshComposerPredSyncInit = true
+	}
+	if len(events) == 0 {
+		return
+	}
+	selfHost := strings.TrimSpace(h.HostID())
+	maxHLC := h.meshComposerPredSyncCursor
+	for _, ev := range events {
+		if ev.HLC.Compare(maxHLC) > 0 {
+			maxHLC = ev.HLC
+		}
+		if ev.Kind != meshComposerPredUpdatedKind {
+			continue
+		}
+		var msg meshComposerPredictionEvent
+		if json.Unmarshal(ev.Payload, &msg) != nil {
+			continue
+		}
+		origin := strings.TrimSpace(msg.OriginHost)
+		if origin == "" {
+			origin = strings.TrimSpace(msg.Record.OriginHost)
+		}
+		if origin != "" && strings.EqualFold(origin, selfHost) {
+			continue
+		}
+		rec := msg.Record
+		if rec.UpdatedAt == "" {
+			rec.UpdatedAt = msg.UpdatedAt
+		}
+		h.ApplyRemoteComposerPrediction(origin, rec)
+	}
+	if !maxHLC.IsZero() && maxHLC.Compare(h.meshComposerPredSyncCursor) > 0 {
+		h.meshComposerPredSyncCursor = maxHLC
 	}
 }
 
@@ -289,7 +784,16 @@ func (h *Hub) collectComposerPredictionContext(botID string) (composerPrediction
 			roleLabel = "Assistant"
 		}
 		body := collapseWhitespace(m.Text)
-		body = truncatePredictionRunes(body, composerPredictionMaxMsgRunes)
+		if i == len(dialog)-1 && m.Role == "assistant" {
+			body = truncatePredictionHeadTailRunes(
+				body,
+				composerPredictionLatestMsgRunes,
+				composerPredictionLatestHeadRunes,
+				composerPredictionLatestTailRunes,
+			)
+		} else {
+			body = truncatePredictionRunes(body, composerPredictionMaxMsgRunes)
+		}
 		line := roleLabel + ": " + body
 		lineRunes := utf8.RuneCountInString(line)
 		if len(lines) > 0 && totalRunes+lineRunes+1 > composerPredictionMaxPromptRunes {
@@ -357,6 +861,13 @@ func (h *Hub) TriggerComposerPredictionAsync(botID string) {
 		return
 	}
 
+	var storeEpoch uint64
+	if h.store != nil {
+		if rec, found, err := h.store.GetComposerPrediction(botID); err == nil && found {
+			storeEpoch = rec.Epoch
+		}
+	}
+
 	runCtx, cancel := context.WithTimeout(h.composerPredBaseContext(), time.Duration(composerPredictionTimeoutSec)*time.Second)
 
 	h.composerPredMu.Lock()
@@ -369,8 +880,7 @@ func (h *Hub) TriggerComposerPredictionAsync(botID string) {
 		h.composerPreds[botID] = st
 	}
 	prevCancel := st.cancel
-	st.epoch++
-	epoch := st.epoch
+	epoch := h.nextComposerPredictionEpochLocked(st, storeEpoch)
 	st.cancel = cancel
 	h.composerPredMu.Unlock()
 
@@ -407,13 +917,14 @@ func (h *Hub) TriggerComposerPredictionAsync(botID string) {
 		if !h.isComposerPredictionFresh(botID, epoch, pctx.sessionID, pctx.lastMsgID) {
 			return
 		}
+		nowTS := h.now().UTC().Format(state.FixedWidthUTCFormat)
 		pred := ComposerPrediction{
 			BotID:     botID,
 			SessionID: pctx.sessionID,
 			MessageID: pctx.lastMsgID,
 			Text:      predText,
 			Epoch:     epoch,
-			CreatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat),
+			CreatedAt: nowTS,
 		}
 		h.composerPredMu.Lock()
 		cur := h.composerPreds[botID]
@@ -423,13 +934,21 @@ func (h *Hub) TriggerComposerPredictionAsync(botID string) {
 		}
 		cp := pred
 		cur.current = &cp
+		cur.updatedAt = nowTS
+		cur.loaded = true
 		h.composerPredMu.Unlock()
 
-		h.broadcast(Event{
-			Type:    "composer_prediction",
-			BotID:   botID,
-			Payload: pred,
-		})
+		rec := state.ComposerPredictionRecord{
+			BotID:      botID,
+			SessionID:  pctx.sessionID,
+			MessageID:  pctx.lastMsgID,
+			Text:       predText,
+			Epoch:      epoch,
+			CreatedAt:  nowTS,
+			UpdatedAt:  nowTS,
+			OriginHost: h.HostID(),
+		}
+		h.persistAndSyncComposerPrediction(rec, pred)
 	})
 	if !started {
 		cancel()
@@ -490,7 +1009,27 @@ func sanitizeComposerPredictionText(raw string) string {
 	case "no_reply", "none", "null", "n/a", "nil":
 		return ""
 	}
+	if isEmptyPleasantryPrediction(s) {
+		return ""
+	}
 	return truncatePredictionRunes(s, composerPredictionMaxOutputRunes)
+}
+
+func isEmptyPleasantryPrediction(s string) bool {
+	trimmed := strings.TrimRightFunc(strings.TrimSpace(s), func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsPunct(r) || r == '~'
+	})
+	if trimmed == "" {
+		return true
+	}
+	switch strings.ToLower(trimmed) {
+	case "ok", "okay", "k", "thanks", "thank you", "thx", "ty", "got it", "sounds good", "noted", "understood", "sure", "cool", "great", "nice", "awesome", "roger", "ack":
+		return true
+	case "好的", "好", "好哒", "好滴", "行", "行吧", "可以", "收到", "谢谢", "感谢", "多谢", "明白了", "知道了", "了解", "嗯", "嗯嗯": // i18n:allow-cjk
+		return true
+	default:
+		return false
+	}
 }
 
 func stripMatchingOuterQuotes(s string) string {
@@ -578,4 +1117,20 @@ func truncatePredictionRunes(s string, maxRunes int) string {
 		count++
 	}
 	return s
+}
+
+func truncatePredictionHeadTailRunes(s string, maxRunes, headRunes, tailRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if headRunes <= 0 || tailRunes <= 0 || headRunes+tailRunes >= len(runes) {
+		return strings.TrimSpace(string(runes[:maxRunes]))
+	}
+	head := strings.TrimSpace(string(runes[:headRunes]))
+	tail := strings.TrimSpace(string(runes[len(runes)-tailRunes:]))
+	return head + " … " + tail
 }

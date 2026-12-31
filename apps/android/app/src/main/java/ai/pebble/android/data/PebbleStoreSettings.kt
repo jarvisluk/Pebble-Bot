@@ -97,6 +97,26 @@ internal suspend fun PebbleStore.setDefaultTimezoneImpl(
     }
 }
 
+@kotlinx.serialization.Serializable
+private data class ComposerPredictionClearResp(val ok: Boolean = false, val botId: String = "", val epoch: Long = 0L)
+
+internal fun PebbleStore.dismissComposerPredictionImpl(botId: String) {
+    val trimmed = botId.trim()
+    if (trimmed.isEmpty()) return
+    bots = optimisticClearComposerPrediction(bots, trimmed, composerPredEpochs)
+    scope.launch {
+        runCatching {
+            val resp = api.call<ComposerPredictionClearResp>(
+                "/api/bots/${encodeURIComponent(trimmed)}/composer-prediction/clear",
+                method = "POST",
+            )
+            if (resp.epoch > 0L) {
+                recordComposerPredictionEpoch(trimmed, resp.epoch, composerPredEpochs)
+            }
+        }
+    }
+}
+
 internal suspend fun PebbleStore.setDefaultRunningSendModeImpl(mode: String) { val norm = if (mode == "queue") "queue" else "steer"; settings = api.call("/api/settings", method = "PATCH", body = mapOf("defaultRunningSendMode" to norm)) }; internal suspend fun PebbleStore.setStrictHarnessIsolationImpl(enabled: Boolean) { settings = api.call("/api/settings", method = "PATCH", body = mapOf("strictHarnessIsolation" to enabled)) }; internal suspend fun PebbleStore.setComposerPredictionsEnabledImpl(enabled: Boolean) { settings = api.call("/api/settings", method = "PATCH", body = mapOf("composerPredictionsEnabled" to enabled)); if (!enabled && bots.any { it.composerPrediction != null }) { bots = bots.map { if (it.composerPrediction != null) it.copy(composerPrediction = null) else it } } }; internal suspend fun PebbleStore.setPrimaryBotImpl(botId: String) { val trimmed = botId.trim(); if (trimmed.isEmpty()) return; settings = api.call("/api/settings", method = "PATCH", body = mapOf("primaryBotId" to trimmed)); runCatching { refreshBots() } }; internal suspend fun PebbleStore.loadContextStatsImpl(botId: String? = null, days: Int = 30, limit: Int = 20): ContextStatsSummary { val params = mutableListOf("days=${days.coerceAtLeast(1)}", "limit=${limit.coerceAtLeast(1)}"); botId?.trim()?.takeIf { it.isNotEmpty() }?.let { params.add("botId=${encodeURIComponent(it)}") }; val resp = api.call<ContextStatsSummary>("/api/context-stats?${params.joinToString("&")}"); if (botId.isNullOrBlank()) { contextStats = resp }; return resp }
 internal suspend fun PebbleStore.loadContextStatusImpl(botId: String): ContextStatusResponse { return api.call("/api/bots/${encodeURIComponent(botId.trim())}/context-status") }
 internal suspend fun PebbleStore.loadCompactionBlocksImpl(botId: String, activeOnly: Boolean = true, limit: Int = 20): CompactionBlocksResponse { val params = listOf("activeOnly=$activeOnly", "limit=${limit.coerceAtLeast(1)}"); return api.call("/api/bots/${encodeURIComponent(botId.trim())}/compaction-blocks?${params.joinToString("&")}") }

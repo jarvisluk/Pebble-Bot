@@ -197,7 +197,7 @@ fun SettingsDetailScreen(store: PebbleStore, router: PebbleRouter, tab: Settings
                 if (error.isNotEmpty()) { Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) { StatusTextBanner(error, error = true) } }; if (saved.isNotEmpty()) { Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) { StatusTextBanner(saved, error = false) } }
                 key(tab) {
                     when (tab) {
-                        SettingsTab.GENERAL -> GeneralSettingsTab(store = store)
+                        SettingsTab.GENERAL -> GeneralSettingsTab(store = store, router = router)
                         SettingsTab.VOICE -> VoiceSettingsTab(store = store, router = router)
                         SettingsTab.SYSTEM -> SystemSettingsTab(store = store)
                         SettingsTab.MODELS -> ModelsSettingsTab(store = store, router = router, onOpenDesktop = { onOpenDesktop(it, null) }, onError = { error = it }, onSaved = { saved = it })

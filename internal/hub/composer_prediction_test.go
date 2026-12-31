@@ -2,9 +2,12 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/eventlog"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -487,5 +490,421 @@ func TestComposerPredictionConfigPersistenceAndPortableSync(t *testing.T) {
 	}
 	if !hB.ComposerPredictionsEnabled() {
 		t.Fatal("expected card setting to re-enable composerPredictionsEnabled")
+	}
+}
+
+func TestComposerPredictionPleasantryFilterAndPrompt(t *testing.T) {
+	if !strings.Contains(composerPredictionSystemPrompt, "Be proactive") {
+		t.Fatal("expected proactive guidance in composerPredictionSystemPrompt")
+	}
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "chinese ok filtered", raw: `{"prediction":"好的"}`, want: ""},                          // i18n:allow-cjk
+		{name: "chinese received with punct filtered", raw: `{"prediction":"收到。"}`, want: ""},       // i18n:allow-cjk
+		{name: "chinese thanks filtered", raw: `{"prediction":"谢谢！"}`, want: ""},                    // i18n:allow-cjk
+		{name: "english ok filtered", raw: `{"prediction":"OK!"}`, want: ""},
+		{name: "english thanks filtered", raw: `{"prediction":"Thanks."}`, want: ""},
+		{name: "english got it filtered", raw: `{"prediction":"Got it~"}`, want: ""},
+		{name: "english sounds good filtered", raw: `{"prediction":"Sounds good!"}`, want: ""},
+		{name: "substantive chinese after ok kept", raw: `{"prediction":"好的，按方案一直接改"}`, want: "好的，按方案一直接改"}, // i18n:allow-cjk
+		{name: "substantive english after ok kept", raw: `{"prediction":"OK, deploy to staging and run checks"}`, want: "OK, deploy to staging and run checks"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseComposerPredictionResponse(tc.raw); got != tc.want {
+				t.Fatalf("parseComposerPredictionResponse(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestComposerPredictionLatestMessageHeadTailRetention(t *testing.T) {
+	runner := &composerPredFakeRunner{kind: "fake-tail"}
+	h, _ := newComposerPredTestHub(t, "", runner)
+
+	longTailMarker := "CONCLUSION_NEXT_STEP_DEPLOY_NOW"
+	longHeadMarker := "HEAD_DIAGNOSIS_START"
+	longReply := longHeadMarker + " " + strings.Repeat("x", 1500) + " " + longTailMarker
+
+	runner.reply = func(_ string) string { return longReply }
+	if _, err := h.Send(context.Background(), "alpha", "Investigate this issue", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("Send failed: %v", err)
+	}
+	pctx, ok := h.collectComposerPredictionContext("alpha")
+	if !ok {
+		t.Fatal("expected collectComposerPredictionContext to succeed")
+	}
+	if !strings.Contains(pctx.prompt, longHeadMarker) {
+		t.Fatalf("expected head marker in prompt, got: %s", pctx.prompt)
+	}
+	if !strings.Contains(pctx.prompt, longTailMarker) {
+		t.Fatalf("expected tail marker in prompt, got: %s", pctx.prompt)
+	}
+}
+
+func TestComposerPredictionPersistsAcrossRestartAndClears(t *testing.T) {
+	bgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "gpt-4o-mini",
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": `{"prediction":"Run checks and merge"}`}},
+			},
+		})
+	}))
+	defer bgSrv.Close()
+
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "bots.json")
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		ConfigPath:     cfgPath,
+		SharedDir:      filepath.Join(tmp, "_shared"),
+		StateFile:      filepath.Join(tmp, "hub.db"),
+		DefaultHarness: "fake-restart",
+		BackgroundModel: &config.BackgroundModelConfig{
+			Provider: config.BackgroundModelProviderOpenAI,
+			BaseURL:  bgSrv.URL,
+			Model:    "gpt-4o-mini",
+			APIKey:   "test-key",
+		},
+		Bots: []config.BotConfig{
+			{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "fake-restart"},
+		},
+	}
+	rawCfg, _ := json.MarshalIndent(cfg, "", "  ")
+	if err := os.WriteFile(cfgPath, rawCfg, 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	openHub := func() *Hub {
+		reg := harness.NewRegistry()
+		reg.Register(&composerPredFakeRunner{kind: "fake-restart"})
+		st, err := state.NewStore(cfg.StateFile)
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		return New(cfg, st, nil, reg)
+	}
+
+	h1 := openHub()
+	subID, evCh := h1.Subscribe()
+	if _, err := h1.Send(context.Background(), "alpha", "Ready?", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("Send failed: %v", err)
+	}
+	pred := waitComposerPredictionEvent(t, evCh, 3*time.Second, func(p ComposerPrediction) bool {
+		return p.BotID == "alpha" && p.Text != ""
+	})
+	h1.Unsubscribe(subID)
+	h1.Close()
+
+	// Reopen Hub on the same SQLite DB: prediction must hydrate automatically.
+	h2 := openHub()
+	sts, err := h2.Status("alpha")
+	if err != nil || len(sts) != 1 || sts[0].ComposerPrediction == nil {
+		t.Fatalf("expected hydrated prediction after restart, got sts=%+v err=%v", sts, err)
+	}
+	if sts[0].ComposerPrediction.Text != pred.Text || sts[0].ComposerPrediction.Epoch != pred.Epoch {
+		t.Fatalf("restart hydrated prediction mismatch: %+v vs %+v", sts[0].ComposerPrediction, pred)
+	}
+
+	// ResetSession on reopened hub must persist a clear tombstone.
+	if _, _, err := h2.ResetSession("alpha"); err != nil {
+		t.Fatalf("ResetSession: %v", err)
+	}
+	h2.Close()
+
+	// Reopen again: prediction must stay cleared.
+	h3 := openHub()
+	defer h3.Close()
+	if got := h3.ComposerPredictionForBot("alpha"); got != nil {
+		t.Fatalf("expected nil prediction after clear + restart, got %+v", got)
+	}
+}
+
+func TestComposerPredictionRemoteApplyOutOfOrderAndRemoteBusy(t *testing.T) {
+	runner := &composerPredFakeRunner{kind: "fake-remote"}
+	h, _ := newComposerPredTestHub(t, "", runner)
+
+	if _, err := h.Send(context.Background(), "alpha", "Hello", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("Send failed: %v", err)
+	}
+	sess, _ := h.store.Get("alpha")
+	_, lastMsg, ok := h.latestVisibleSessionMessage("alpha")
+	if !ok {
+		t.Fatal("expected latest visible message")
+	}
+
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	// Self-origin must be ignored.
+	if h.ApplyRemoteComposerPrediction(h.HostID(), state.ComposerPredictionRecord{
+		BotID:     "alpha",
+		SessionID: sess.ID,
+		MessageID: lastMsg.ID,
+		Text:      "self echo",
+		Epoch:     uint64(time.Now().UnixMilli()) + 1000,
+	}) {
+		t.Fatal("expected self-origin remote prediction to be ignored")
+	}
+
+	// Valid remote prediction from node-a.
+	baseEpoch := uint64(time.Now().UnixMilli()) + 2000
+	if !h.ApplyRemoteComposerPrediction("node-a", state.ComposerPredictionRecord{
+		BotID:      "alpha",
+		SessionID:  sess.ID,
+		MessageID:  lastMsg.ID,
+		Text:       "Proceed with deploy",
+		Epoch:      baseEpoch,
+		CreatedAt:  time.Now().UTC().Format(state.FixedWidthUTCFormat),
+		UpdatedAt:  time.Now().UTC().Format(state.FixedWidthUTCFormat),
+		OriginHost: "node-a",
+	}) {
+		t.Fatal("expected remote prediction to be applied")
+	}
+	gotEv := waitComposerPredictionEvent(t, evCh, 2*time.Second, func(p ComposerPrediction) bool {
+		return p.BotID == "alpha" && p.Text == "Proceed with deploy"
+	})
+	if gotEv.Epoch != baseEpoch {
+		t.Fatalf("epoch = %d, want %d", gotEv.Epoch, baseEpoch)
+	}
+
+	// Remote bot becomes busy -> local prediction cleared and Status hides it.
+	h.ApplyRemoteLiveBotState(RemoteBotLiveState{
+		OriginHost: "node-a",
+		BotID:      "alpha",
+		Busy:       true,
+		UpdatedAt:  time.Now().UnixMilli(),
+	})
+	_ = waitComposerPredictionEvent(t, evCh, 2*time.Second, func(p ComposerPrediction) bool {
+		return p.BotID == "alpha" && p.Text == ""
+	})
+	sts, err := h.Status("alpha")
+	if err != nil || len(sts) != 1 || sts[0].ComposerPrediction != nil {
+		t.Fatalf("expected nil ComposerPrediction while remote busy, got %+v", sts)
+	}
+
+	// Clear remote live busy, apply tombstone, then try out-of-order older prediction.
+	h.ClearRemoteLiveBot("alpha")
+	tombEpoch := baseEpoch + 500
+	if !h.ApplyRemoteComposerPrediction("node-a", state.ComposerPredictionRecord{
+		BotID:      "alpha",
+		Text:       "",
+		Epoch:      tombEpoch,
+		UpdatedAt:  time.Now().UTC().Format(state.FixedWidthUTCFormat),
+		OriginHost: "node-a",
+	}) {
+		t.Fatal("expected remote tombstone to apply")
+	}
+	if h.ApplyRemoteComposerPrediction("node-a", state.ComposerPredictionRecord{
+		BotID:      "alpha",
+		SessionID:  sess.ID,
+		MessageID:  lastMsg.ID,
+		Text:       "stale resurrection",
+		Epoch:      baseEpoch + 100,
+		UpdatedAt:  time.Now().UTC().Format(state.FixedWidthUTCFormat),
+		OriginHost: "node-a",
+	}) {
+		t.Fatal("expected out-of-order stale prediction to be rejected after tombstone")
+	}
+	if got := h.ComposerPredictionForBot("alpha"); got != nil {
+		t.Fatalf("expected nil prediction after stale rejection, got %+v", got)
+	}
+}
+
+func TestComposerPredictionMeshEventLogSync(t *testing.T) {
+	runner := &composerPredFakeRunner{kind: "fake-mesh-cp"}
+	hB, _ := newComposerPredTestHub(t, "", runner)
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	evLog, err := eventlog.Open(filepath.Join(t.TempDir(), "eventlog.db"), priv)
+	if err != nil {
+		t.Fatalf("eventlog.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = evLog.Close() })
+	hB.durableMu.Lock()
+	hB.durableEventLog = evLog
+	hB.durableMu.Unlock()
+
+	subID, evCh := hB.Subscribe()
+	defer hB.Unsubscribe(subID)
+
+	epoch1 := uint64(time.Now().UnixMilli()) + 1000
+	now1 := time.Now().UTC().Format(state.FixedWidthUTCFormat)
+	raw1, err := json.Marshal(meshComposerPredictionEvent{
+		OriginHost: "node-a",
+		UpdatedAt:  now1,
+		Record: state.ComposerPredictionRecord{
+			BotID:      "alpha",
+			SessionID:  "ses_mesh_1",
+			MessageID:  "msg_mesh_1",
+			Text:       "Deploy via mesh",
+			Epoch:      epoch1,
+			CreatedAt:  now1,
+			UpdatedAt:  now1,
+			OriginHost: "node-a",
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal event 1: %v", err)
+	}
+	if _, err := evLog.AppendLocal(context.Background(), meshComposerPredStreamID, meshComposerPredUpdatedKind, raw1); err != nil {
+		t.Fatalf("AppendLocal 1: %v", err)
+	}
+
+	hB.SyncMeshComposerPredictions(context.Background())
+	got1 := waitComposerPredictionEvent(t, evCh, 2*time.Second, func(p ComposerPrediction) bool {
+		return p.BotID == "alpha" && p.Text == "Deploy via mesh"
+	})
+	if got1.Epoch != epoch1 {
+		t.Fatalf("synced mesh prediction epoch = %d, want %d", got1.Epoch, epoch1)
+	}
+
+	// Publish clear tombstone from node-a and verify SyncMeshComposerPredictions clears node-b.
+	epoch2 := epoch1 + 500
+	now2 := time.Now().UTC().Add(time.Second).Format(state.FixedWidthUTCFormat)
+	raw2, err := json.Marshal(meshComposerPredictionEvent{
+		OriginHost: "node-a",
+		UpdatedAt:  now2,
+		Record: state.ComposerPredictionRecord{
+			BotID:      "alpha",
+			Text:       "",
+			Epoch:      epoch2,
+			UpdatedAt:  now2,
+			OriginHost: "node-a",
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal event 2: %v", err)
+	}
+	if _, err := evLog.AppendLocal(context.Background(), meshComposerPredStreamID, meshComposerPredUpdatedKind, raw2); err != nil {
+		t.Fatalf("AppendLocal 2: %v", err)
+	}
+
+	hB.SyncMeshComposerPredictions(context.Background())
+	got2 := waitComposerPredictionEvent(t, evCh, 2*time.Second, func(p ComposerPrediction) bool {
+		return p.BotID == "alpha" && p.Text == ""
+	})
+	if got2.Epoch != epoch2 {
+		t.Fatalf("synced mesh clear epoch = %d, want %d", got2.Epoch, epoch2)
+	}
+	if pred := hB.ComposerPredictionForBot("alpha"); pred != nil {
+		t.Fatalf("expected nil prediction after mesh tombstone, got %+v", pred)
+	}
+}
+
+func TestDismissComposerPredictionAndMeshOutOfOrderHLC(t *testing.T) {
+	runner := &composerPredFakeRunner{kind: "fake-dismiss"}
+	h, _ := newComposerPredTestHub(t, "", runner)
+
+	if _, err := h.DismissComposerPrediction("nonexistent"); err == nil {
+		t.Fatal("expected error dismissing unknown bot")
+	}
+
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	// Explicit manual dismiss always persists a monotonic tombstone even if nothing was in memory.
+	epoch, err := h.DismissComposerPrediction("alpha")
+	if err != nil || epoch == 0 {
+		t.Fatalf("DismissComposerPrediction = (%d, %v), want non-zero epoch", epoch, err)
+	}
+	gotEv := waitComposerPredictionEvent(t, evCh, 2*time.Second, func(p ComposerPrediction) bool {
+		return p.BotID == "alpha" && p.Text == "" && p.Epoch == epoch
+	})
+	if gotEv.Epoch != epoch {
+		t.Fatalf("dismiss event epoch = %d, want %d", gotEv.Epoch, epoch)
+	}
+	rec, found, err := h.store.GetComposerPrediction("alpha")
+	if err != nil || !found || rec.Text != "" || rec.Epoch != epoch {
+		t.Fatalf("expected persisted tombstone after dismiss, got (%+v, %v, %v)", rec, found, err)
+	}
+
+	// Verify SyncMeshComposerPredictionsFromStats handles out-of-order HLC arrivals without poisoning cursor.
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	evLog, err := eventlog.Open(filepath.Join(t.TempDir(), "eventlog-ooo.db"), priv)
+	if err != nil {
+		t.Fatalf("eventlog.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = evLog.Close() })
+	h.durableMu.Lock()
+	h.durableEventLog = evLog
+	h.durableMu.Unlock()
+
+	// Warm initial cursor with an empty sync.
+	h.SyncMeshComposerPredictions(context.Background())
+
+	// Deliver a higher-HLC event first, then a lower-HLC event via ReceivedEvents.
+	tsHigh := time.Now().UTC().Add(2 * time.Second).Format(state.FixedWidthUTCFormat)
+	highEpoch := epoch + 100
+	rawHigh, _ := json.Marshal(meshComposerPredictionEvent{
+		OriginHost: "node-a",
+		UpdatedAt:  tsHigh,
+		Record: state.ComposerPredictionRecord{
+			BotID:      "alpha",
+			SessionID:  "ses_ooo",
+			MessageID:  "msg_ooo",
+			Text:       "Ship it",
+			Epoch:      highEpoch,
+			CreatedAt:  tsHigh,
+			UpdatedAt:  tsHigh,
+			OriginHost: "node-a",
+		},
+	})
+	evHigh := eventlog.Event{
+		StreamID: meshComposerPredStreamID,
+		Kind:     meshComposerPredUpdatedKind,
+		HLC:      eventlog.HLC{PhysicalMs: time.Now().UnixMilli() + 5000, Logical: 1},
+		Payload:  rawHigh,
+	}
+	h.SyncMeshComposerPredictionsFromStats(context.Background(), eventlog.ReconcileStats{
+		Received:       1,
+		ReceivedEvents: []eventlog.Event{evHigh},
+	})
+	gotHigh := waitComposerPredictionEvent(t, evCh, 2*time.Second, func(p ComposerPrediction) bool {
+		return p.BotID == "alpha" && p.Text == "Ship it"
+	})
+	if gotHigh.Epoch != highEpoch {
+		t.Fatalf("got epoch = %d, want %d", gotHigh.Epoch, highEpoch)
+	}
+
+	// Late lower-HLC event carrying a newer clear tombstone still applies via ReceivedEvents.
+	tsClear := time.Now().UTC().Add(3 * time.Second).Format(state.FixedWidthUTCFormat)
+	clearEpoch := highEpoch + 50
+	rawClear, _ := json.Marshal(meshComposerPredictionEvent{
+		OriginHost: "node-b",
+		UpdatedAt:  tsClear,
+		Record: state.ComposerPredictionRecord{
+			BotID:      "alpha",
+			Text:       "",
+			Epoch:      clearEpoch,
+			UpdatedAt:  tsClear,
+			OriginHost: "node-b",
+		},
+	})
+	evLate := eventlog.Event{
+		StreamID: meshComposerPredStreamID,
+		Kind:     meshComposerPredUpdatedKind,
+		HLC:      eventlog.HLC{PhysicalMs: time.Now().UnixMilli() + 1000, Logical: 1},
+		Payload:  rawClear,
+	}
+	h.SyncMeshComposerPredictionsFromStats(context.Background(), eventlog.ReconcileStats{
+		Received:       1,
+		ReceivedEvents: []eventlog.Event{evLate},
+	})
+	_ = waitComposerPredictionEvent(t, evCh, 2*time.Second, func(p ComposerPrediction) bool {
+		return p.BotID == "alpha" && p.Text == "" && p.Epoch == clearEpoch
+	})
+	if pred := h.ComposerPredictionForBot("alpha"); pred != nil {
+		t.Fatalf("expected nil prediction after late lower-HLC clear tombstone, got %+v", pred)
 	}
 }

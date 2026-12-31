@@ -436,7 +436,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
         }
         "composer_prediction" -> {
             val pred = runCatching { HubJson.decodeFromJsonElement<ComposerPrediction>(p) }.getOrNull() ?: return
-            val nextBots = applyComposerPredictionEvent(bots, pred)
+            val nextBots = applyComposerPredictionEvent(bots, pred, composerPredEpochs)
             if (nextBots !== bots) {
                 bots = nextBots
             }

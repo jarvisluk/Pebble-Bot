@@ -16,6 +16,7 @@ struct ChatComposerView: View {
     @State private var voiceController = VoiceInputController()
     @State private var voiceFeedbackSeq = 0
     @State private var voiceHoldActive = false
+    @AppStorage("pebble.composerPredBgHintDismissed") private var bgModelHintDismissed = false
     init(
         botId: String, name: String, isBusy: Bool, inDesktopSidebar: Bool, pal: BotPalette, commands: [SlashCommandItem], pendingDrop: (seq: Int, urls: [URL])?, sendErr: Binding<String>, replyTo: Binding<MessageReplyTo?> = .constant(nil), runtimeOverride: ChatRuntimeOverride? = nil, draftKeyOverride: String? = nil, placeholderOverride: String? = nil, openSettingsTrigger: Int = 0, supportsSteerOverride: Bool? = nil, queuedCountOverride: Int? = nil, queueHeldOverride: Bool? = nil, queuedItemsOverride: [QueuedItem]? = nil, wakeupTargetKind: String = "bot", wakeupTargetId: String? = nil, contextTokensOverride: Int? = nil, contextWindowTokensOverride: Int? = nil, onCustomCompact: (() async throws -> Void)? = nil, allowRotate: Bool = true, onCustomSend: ((String, [String], String?) async throws -> Void)? = nil, onCustomSendAttachments: ((String, [PendingAttachment], String?) -> Void)? = nil, onCustomStop: (() async throws -> Void)? = nil, onCustomResumeQueue: (() async throws -> Void)? = nil, onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil, onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil, onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil,
         onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil, onWillSend: (() -> Void)? = nil
@@ -324,6 +325,41 @@ struct ChatComposerView: View {
                 onCancel: { Task { await voiceController.cancel() } },
                 onDone: { Task { await commitVoiceDictation() } }
             )
+            if showBgModelHint {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(hub.t("composerPredictionComposerHint"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.text2)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button(hub.t("bgModelOpenModelsSettings")) {
+                        router.modelsSubTab = .routing
+                        router.openSettingsTab(.models, compact: compact)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .accessibilityIdentifier("chat.composer.bgModelHintOpen")
+                    Button {
+                        bgModelHintDismissed = true
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(p.mute)
+                            .hubTouchTarget()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(hub.t("composerPredictionHintDismiss"))
+                    .help(hub.t("composerPredictionHintDismiss"))
+                    .accessibilityIdentifier("chat.composer.bgModelHintDismiss")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.s2, lineWidth: 1))
+                .accessibilityIdentifier("chat.composer.bgModelHint")
+                .transition(.opacity)
+            }
             composerInputBar(hasContent: hasContent, hasUploading: hasBlockingLoad)
         }.onChange(of: replyTo) { _, next in
             if next != nil { focusRequestSeq += 1 }
@@ -334,6 +370,7 @@ struct ChatComposerView: View {
             if voiceController.isBusy { Task { await voiceController.cancel() }; return .handled }
             if pendingForward != nil { clearPendingForward(); return .handled }
             if replyTo != nil { replyTo = nil; return .handled }
+            if !activeGhostPrediction.isEmpty { dismissGhostPrediction(); return .handled }
             return .ignored
         }.frame(maxWidth: ChatThreadMetrics.maxContentWidth).padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)).padding(.top, inDesktopSidebar ? 8 : 6).padding(.bottom, inDesktopSidebar ? 10 : 8).frame(maxWidth: .infinity)
         .task(id: resolvedDraftKey) {
@@ -446,6 +483,23 @@ struct ChatComposerView: View {
             latestVisibleMessage: latest
         )
     }
+    private var showBgModelHint: Bool {
+        let allow = onCustomSend == nil && onCustomSendAttachments == nil && runtimeOverride == nil
+        let latest = allow ? ComposerPredictionLogic.findLatestVisibleMessage(hub.msgs[botId]) : nil
+        return ComposerPredictionLogic.shouldShowBackgroundModelHint(
+            allowComposerPrediction: allow,
+            settings: hub.settings,
+            bot: currentBot,
+            draft: input,
+            attachmentCount: pendingAttachments.count,
+            isBusy: isBusy,
+            queuedCount: effectiveQueuedCount,
+            voiceBusy: voiceController.isBusy,
+            pendingForward: pendingForward != nil,
+            latestVisibleMessage: latest,
+            dismissed: bgModelHintDismissed
+        )
+    }
     private func acceptGhostPrediction() {
         let ghost = activeGhostPrediction
         guard !ghost.isEmpty else { return }
@@ -453,6 +507,10 @@ struct ChatComposerView: View {
         input = ghost
         pendingCursorOffset = (ghost as NSString).length
         focusRequestSeq += 1
+    }
+    private func dismissGhostPrediction() {
+        guard !activeGhostPrediction.isEmpty else { return }
+        hub.dismissComposerPrediction(botId)
     }
     @ViewBuilder private func composerInputBar(hasContent: Bool, hasUploading: Bool) -> some View {
         let effectiveHarness = effectiveHarnessId
@@ -471,7 +529,9 @@ struct ChatComposerView: View {
                 pendingCursorOffset: $pendingCursorOffset,
                 ghostPrediction: ghost,
                 ghostAcceptLabel: hub.t("composerPredictionAccept"),
+                ghostDismissLabel: hub.t("composerPredictionDismiss"),
                 onAcceptGhostPrediction: ghost.isEmpty ? nil : { acceptGhostPrediction() },
+                onDismissGhostPrediction: ghost.isEmpty ? nil : { dismissGhostPrediction() },
                 canSubmit: { showStop || showResume || !hasUploading },
                 onSubmit: { altModifier in
                     if showStop {
