@@ -1170,10 +1170,13 @@ internal fun PebbleStore.mergeLiveTurnFromStatus(botId: String, live: LiveTurn?)
     val prevTurnId = liveTurns[botId]?.turnId.orEmpty()
     val merged = mergeLiveTurnStatus(liveTurns[botId], live)
     if (merged == null) {
-        liveTurns.remove(botId)
+        clearLiveTurn(botId)
     } else {
         liveTurns[botId] = merged
         val switchedTurn = prevTurnId.isNotEmpty() && merged.turnId.isNotEmpty() && prevTurnId != merged.turnId
+        if (switchedTurn) {
+            clearLiveProseExpandedKeysForTurn(expandedBubbleIds, liveTurnProseTurnKey(prevTurnId, botId))
+        }
         val lt = merged.lastTool?.takeIf { it.isNotEmpty() }
         if (lt != null) {
             if (tools[botId] != lt) tools[botId] = lt
@@ -1237,6 +1240,25 @@ internal fun reconcileLiveTurnsFromBots(
 }
 
 internal fun PebbleStore.syncLiveTurnsFromBots(list: List<BotStatus>) {
+    if (liveTurns.isNotEmpty()) {
+        val statusById = HashMap<String, BotStatus>(list.size * 2)
+        for (i in list.indices) statusById[list[i].id] = list[i]
+        for (botId in liveTurns.keys) {
+            val existing = liveTurns[botId] ?: continue
+            val st = statusById[botId]
+            val willClear = st == null || !st.isBusy || st.compacting || st.liveTurn == null
+            if (willClear) {
+                val durableAssistant = if (st != null && !st.isBusy) {
+                    findDurableAssistantForLiveTurn(msgs[botId].orEmpty(), existing)
+                } else {
+                    null
+                }
+                carryOverLiveProseExpandedState(expandedBubbleIds, botId, existing, durableAssistant, clearLiveKeys = true)
+            } else if (st.liveTurn.turnId.isNotEmpty() && existing.turnId.isNotEmpty() && st.liveTurn.turnId != existing.turnId) {
+                clearLiveProseExpandedKeysForTurn(expandedBubbleIds, liveTurnProseTurnKey(existing.turnId, botId))
+            }
+        }
+    }
     reconcileLiveTurnsFromBots(liveTurns, tools, list)
 }
 
@@ -1281,18 +1303,28 @@ internal fun PebbleStore.applyTurnSteeredEvent(botId: String, p: JsonObject) {
         liveTurns[botId] = next
     }
     if (prevTurnId.isNotEmpty() && next.turnId.isNotEmpty() && prevTurnId != next.turnId) {
+        clearLiveProseExpandedKeysForTurn(expandedBubbleIds, liveTurnProseTurnKey(prevTurnId, botId))
         tools.remove(botId)
     }
 }
 
 internal fun PebbleStore.applyToolUseEvent(botId: String, p: JsonObject) {
-    liveTurns[botId] = reduceToolUseEvent(liveTurns[botId], p)
+    val prevTurnId = liveTurns[botId]?.turnId.orEmpty()
+    val next = reduceToolUseEvent(liveTurns[botId], p)
+    liveTurns[botId] = next
+    if (prevTurnId.isNotEmpty() && next.turnId.isNotEmpty() && prevTurnId != next.turnId) {
+        clearLiveProseExpandedKeysForTurn(expandedBubbleIds, liveTurnProseTurnKey(prevTurnId, botId))
+    }
 }
 
 internal fun PebbleStore.applyTurnChunkEvent(botId: String, p: JsonObject) {
+    val prevTurnId = liveTurns[botId]?.turnId.orEmpty()
     val next = reduceTurnChunkEvent(liveTurns[botId], p) ?: return
     if (next != liveTurns[botId]) {
         liveTurns[botId] = next
+    }
+    if (prevTurnId.isNotEmpty() && next.turnId.isNotEmpty() && prevTurnId != next.turnId) {
+        clearLiveProseExpandedKeysForTurn(expandedBubbleIds, liveTurnProseTurnKey(prevTurnId, botId))
     }
 }
 
@@ -1414,6 +1446,10 @@ internal fun PebbleStore.applyTurnChunkBatch(botId: String, events: List<JsonObj
     if (next != prev) {
         liveTurns[botId] = next
     }
+    val prevTurnId = prev?.turnId.orEmpty()
+    if (prevTurnId.isNotEmpty() && next.turnId.isNotEmpty() && prevTurnId != next.turnId) {
+        clearLiveProseExpandedKeysForTurn(expandedBubbleIds, liveTurnProseTurnKey(prevTurnId, botId))
+    }
 }
 
 internal fun PebbleStore.applyTurnPlanEvent(botId: String, p: JsonObject) {
@@ -1423,6 +1459,93 @@ internal fun PebbleStore.applyTurnPlanEvent(botId: String, p: JsonObject) {
     }
 }
 
+internal const val LIVE_PROSE_EXPAND_PREFIX = "live_prose:"
+
+internal fun liveTurnProseTurnKey(turnId: String, botId: String): String =
+    turnId.ifEmpty { "live_$botId" }
+
+internal fun liveProseBubbleExpandKey(turnKey: String, segmentId: String): String =
+    "$LIVE_PROSE_EXPAND_PREFIX$turnKey|$segmentId"
+
+internal fun trailingLiveProseSegment(
+    liveTurn: LiveTurn,
+    targetAssistantBody: String? = null,
+): LiveTimelineItem.Segment? {
+    val staticTimeline = buildLiveTurnStaticTimeline(liveTurn)
+    val timeline = resolveLiveTurnTimeline(staticTimeline, liveTurn.interimText, liveTurn.text)
+    if (timeline.isEmpty()) return null
+    val last = timeline.last()
+    if (last is LiveTimelineItem.Segment && last.kind != "thought") {
+        return last
+    }
+    val trimmedTarget = targetAssistantBody?.trim().orEmpty()
+    if (trimmedTarget.isEmpty()) return null
+    for (i in timeline.lastIndex downTo 0) {
+        val item = timeline[i]
+        if (item is LiveTimelineItem.Segment && item.kind != "thought") {
+            return if (item.text.trim() == trimmedTarget) item else null
+        }
+    }
+    return null
+}
+
+internal fun clearLiveProseExpandedKeysForTurn(
+    expandedBubbleIds: MutableMap<String, Boolean>,
+    turnKey: String,
+) {
+    if (turnKey.isEmpty() || expandedBubbleIds.isEmpty()) return
+    val prefix = "$LIVE_PROSE_EXPAND_PREFIX$turnKey|"
+    var toRemove: ArrayList<String>? = null
+    for (k in expandedBubbleIds.keys) {
+        if (k.startsWith(prefix)) {
+            if (toRemove == null) toRemove = ArrayList(2)
+            toRemove.add(k)
+        }
+    }
+    if (toRemove != null) {
+        for (i in toRemove.indices) {
+            expandedBubbleIds.remove(toRemove[i])
+        }
+    }
+}
+
+internal fun carryOverLiveProseExpandedState(
+    expandedBubbleIds: MutableMap<String, Boolean>,
+    botId: String,
+    liveTurn: LiveTurn?,
+    targetAssistant: ChatMessage?,
+    clearLiveKeys: Boolean = true,
+): Boolean {
+    if (liveTurn == null) return false
+    val turnKey = liveTurnProseTurnKey(liveTurn.turnId, botId)
+    val fallbackKey = "live_$botId"
+    var carriedOver = false
+    val targetId = targetAssistant?.id?.takeIf { it.isNotEmpty() }
+    if (targetId != null) {
+        val trailingProse = trailingLiveProseSegment(liveTurn, targetAssistant.body)
+        if (trailingProse != null) {
+            val primaryKey = liveProseBubbleExpandKey(turnKey, trailingProse.id)
+            val isExpanded = expandedBubbleIds[primaryKey] == true ||
+                (turnKey != fallbackKey && expandedBubbleIds[liveProseBubbleExpandKey(fallbackKey, trailingProse.id)] == true)
+            if (isExpanded) {
+                expandedBubbleIds[targetId] = true
+                carriedOver = true
+            }
+        }
+    }
+    if (clearLiveKeys) {
+        clearLiveProseExpandedKeysForTurn(expandedBubbleIds, turnKey)
+        if (turnKey != fallbackKey) {
+            clearLiveProseExpandedKeysForTurn(expandedBubbleIds, fallbackKey)
+        }
+    }
+    return carriedOver
+}
+
 internal fun PebbleStore.clearLiveTurn(botId: String) {
-    liveTurns.remove(botId)
+    val prev = liveTurns.remove(botId)
+    if (prev != null) {
+        clearLiveProseExpandedKeysForTurn(expandedBubbleIds, liveTurnProseTurnKey(prev.turnId, botId))
+    }
+    clearLiveProseExpandedKeysForTurn(expandedBubbleIds, "live_$botId")
 }

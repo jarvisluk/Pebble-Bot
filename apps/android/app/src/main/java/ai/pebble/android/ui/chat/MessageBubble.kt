@@ -35,7 +35,7 @@ internal fun shouldCollapseMessage(role: String, text: String): Boolean =
     (role == "assistant" || role == "user") && shouldCollapseBubbleText(text)
 
 @Composable
-private fun CollapsibleBubbleBody(
+internal fun CollapsibleBubbleBody(
     expanded: Boolean,
     expandLabel: String,
     collapseLabel: String,

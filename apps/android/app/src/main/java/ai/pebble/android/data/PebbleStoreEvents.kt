@@ -361,6 +361,32 @@ internal fun filterPendingWakeups(items: List<DeferredWakeup>): List<DeferredWak
 }
 internal val LIVE_TURN_HANDOFF_PROBE_DELAYS_MS = longArrayOf(1200L, 2500L, 5000L, 10000L, 15000L)
 
+internal fun findDurableAssistantForLiveTurn(messages: List<ChatMessage>, liveTurn: LiveTurn?): ChatMessage? {
+    if (messages.isEmpty() || liveTurn == null) return null
+    val afterId = liveTurn.afterMessageId?.trim().orEmpty()
+    val ltTurn = liveTurn.turn ?: 0
+    val ltSid = liveTurn.sessionId?.trim().orEmpty()
+    for (i in messages.lastIndex downTo 0) {
+        val m = messages[i]
+        if (afterId.isNotEmpty() && m.id == afterId) return null
+        if (m.role == "context_rotation") return null
+        val mSid = m.sessionId?.trim().orEmpty()
+        val sameOrUnscopedSession = ltSid.isEmpty() || mSid.isEmpty() || mSid == ltSid
+        val mTurn = m.turn ?: 0
+        if (ltTurn > 0 && mTurn > 0 && mTurn < ltTurn && sameOrUnscopedSession) {
+            return null
+        }
+        if (m.role == "assistant" &&
+            m.id.isNotEmpty() &&
+            (ltTurn <= 0 || mTurn <= 0 || mTurn == ltTurn) &&
+            sameOrUnscopedSession
+        ) {
+            return m
+        }
+    }
+    return null
+}
+
 internal fun hasDurableReplyForLiveTurn(messages: List<ChatMessage>, liveTurn: LiveTurn?): Boolean {
     if (messages.isEmpty() || liveTurn == null) return false
     val afterId = liveTurn.afterMessageId?.trim().orEmpty()
@@ -413,7 +439,7 @@ internal suspend fun runLiveTurnHandoff(
     }
 }
 
-private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, tok: String, seq: Int) {
+internal fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, tok: String, seq: Int) {
     when (type) {
         "message" -> {
             val bid = p["botId"]?.asDisplayString() ?: return; val m = runCatching { HubJson.decodeFromJsonElement<ChatMessage>(p) }.getOrNull() ?: return
@@ -436,7 +462,15 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                     !isBeforeLiveAnchor(m.id, prevLive.afterMessageId) &&
                     (prevLive.turn == null || prevLive.turn <= 0 || m.turn == null || m.turn <= 0 || m.turn == prevLive.turn) &&
                     (prevLive.sessionId.isNullOrEmpty() || m.sessionId.isNullOrEmpty() || prevLive.sessionId == m.sessionId)
-                if (matchesLive) { liveTurnHandoffJobs.remove(bid)?.cancel(); val prevKey = prevLive.turnId.takeIf { it.isNotEmpty() } ?: "live_$bid"; if (expandedReplyKeys.remove(prevKey) == true && m.id.isNotEmpty()) { expandedReplyKeys[m.id] = true }; clearLiveTurn(bid); tools.remove(bid) }
+                if (matchesLive) {
+                    liveTurnHandoffJobs.remove(bid)?.cancel()
+                    val durableAssistant = findDurableAssistantForLiveTurn(msgs[bid].orEmpty(), prevLive)
+                    carryOverLiveProseExpandedState(expandedBubbleIds, bid, prevLive, durableAssistant, clearLiveKeys = true)
+                    val prevKey = prevLive.turnId.takeIf { it.isNotEmpty() } ?: "live_$bid"
+                    if (expandedReplyKeys.remove(prevKey) == true && m.id.isNotEmpty()) { expandedReplyKeys[m.id] = true }
+                    clearLiveTurn(bid)
+                    tools.remove(bid)
+                }
             } else if (m.role == "assistant") {
                 val isTurnFinal = (m.durationMs ?: 0.0) > 0.0 ||
                     (m.costUsd ?: 0.0) > 0.0 ||
@@ -454,8 +488,14 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                     val inHandoffGrace = liveTurnHandoffJobs[bid]?.isActive == true
                     if ((isTurnFinal && sameTurn) || (inHandoffGrace && turnCompatible)) {
                         liveTurnHandoffJobs.remove(bid)?.cancel()
+                        carryOverLiveProseExpandedState(expandedBubbleIds, bid, prevLive, m, clearLiveKeys = true)
                         clearLiveTurn(bid)
                         tools.remove(bid)
+                    } else if (turnCompatible && m.id.isNotEmpty()) {
+                        val trailing = trailingLiveProseSegment(prevLive, m.body)
+                        if (trailing != null && trailing.text.trim() == m.body.trim()) {
+                            carryOverLiveProseExpandedState(expandedBubbleIds, bid, prevLive, m, clearLiveKeys = true)
+                        }
                     }
                 }
             }
@@ -554,6 +594,8 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                                     clearLiveTurn = {
                                         val stillCur = liveTurns[bid]
                                         if (stillCur != null && stillCur.turnId == holdTurnId) {
+                                            val durableAssistant = findDurableAssistantForLiveTurn(msgs[bid].orEmpty(), stillCur)
+                                            carryOverLiveProseExpandedState(expandedBubbleIds, bid, stillCur, durableAssistant, clearLiveKeys = true)
                                             stillCur.turnId.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
                                             expandedReplyKeys.remove("live_$bid")
                                             clearLiveTurn(bid)
@@ -570,6 +612,10 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                     }
                 } else {
                     liveTurnHandoffJobs.remove(st.id)?.cancel()
+                    if (curLive != null) {
+                        val durableAssistant = findDurableAssistantForLiveTurn(msgs[st.id].orEmpty(), curLive)
+                        carryOverLiveProseExpandedState(expandedBubbleIds, st.id, curLive, durableAssistant, clearLiveKeys = true)
+                    }
                     curLive?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
                     expandedReplyKeys.remove("live_${st.id}")
                     clearLiveTurn(st.id)
@@ -621,11 +667,11 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             }
         }
         "task_created" -> { val task = runCatching { HubJson.decodeFromJsonElement<BotTask>(p) }.getOrNull() ?: return; taskStreamText[task.id] = task.liveText.orEmpty(); upsertBotTask(task); if (!task.isCrossBotCollab) { syncBotActivityNotification(task.botId, preferredCloneTaskId = task.id); syncBackgroundService() } }
-        "task_updated" -> { val task = runCatching { HubJson.decodeFromJsonElement<BotTask>(p) }.getOrNull() ?: return; val prevStatus = tasks[task.botId]?.firstOrNull { it.id == task.id }?.status; val wasRunning = prevStatus == "running"; if (!task.isActive || task.status != "running") { taskTools.remove(task.id); taskStreamText.remove(task.id) } else if (!wasRunning && task.status == "running") { taskStreamText[task.id] = task.liveText.orEmpty() }; upsertBotTask(task); reconcileTaskOutbox(task.id, taskEvents[task.id].orEmpty(), task.queuedItems); if (!task.isCrossBotCollab) { syncBotActivityNotification(task.botId, preferredCloneTaskId = task.id); syncBackgroundService() } }
+        "task_updated" -> { val task = runCatching { HubJson.decodeFromJsonElement<BotTask>(p) }.getOrNull() ?: return; val prevStatus = tasks[task.botId]?.firstOrNull { it.id == task.id }?.status; val wasRunning = prevStatus == "running"; if (!task.isActive || task.status != "running") { taskTools.remove(task.id); taskStreamText.remove(task.id); clearLiveProseExpandedKeysForTurn(expandedBubbleIds, "task_live_${task.id}") } else if (!wasRunning && task.status == "running") { taskStreamText[task.id] = task.liveText.orEmpty() }; upsertBotTask(task); reconcileTaskOutbox(task.id, taskEvents[task.id].orEmpty(), task.queuedItems); if (!task.isCrossBotCollab) { syncBotActivityNotification(task.botId, preferredCloneTaskId = task.id); syncBackgroundService() } }
         "task_event" -> { val ev = runCatching { HubJson.decodeFromJsonElement<BotTaskEvent>(p) }.getOrNull() ?: return; if (ev.taskId.isBlank()) return; val curEvents = taskEvents[ev.taskId]; val nextEvents = insertBySeqOrdered(curEvents, ev, replaceOnDuplicate = true) { it.seq }; if (nextEvents !== curEvents) taskEvents[ev.taskId] = nextEvents; if (ev.seq > (taskFetchedSeq[ev.taskId] ?: 0L)) { taskFetchedSeq[ev.taskId] = ev.seq }; if (ev.eventType == "message") { reconcileTaskOutbox(ev.taskId, listOf(ev)) } }
         "task_completed" -> {
             val task = runCatching { HubJson.decodeFromJsonElement<BotTask>(p) }.getOrNull() ?: return
-            upsertBotTask(task); cloneActivity.onTaskCompleted(task); taskTools.remove(task.id); taskStreamText.remove(task.id)
+            upsertBotTask(task); cloneActivity.onTaskCompleted(task); taskTools.remove(task.id); taskStreamText.remove(task.id); clearLiveProseExpandedKeysForTurn(expandedBubbleIds, "task_live_${task.id}")
             val taskLabel = task.alias?.trim()?.takeIf { it.isNotEmpty() }?.let { if (it.startsWith("@")) it else "@$it" } ?: task.title?.trim().orEmpty()
             val rawTaskBody = if (task.status == "failed") plainPreview(task.error.orEmpty().trim()) else plainPreview(task.output.orEmpty().trim())
             val finishedSummary = if (rawTaskBody.isNotEmpty()) (if (taskLabel.isNotEmpty()) "$taskLabel: $rawTaskBody" else rawTaskBody) else null

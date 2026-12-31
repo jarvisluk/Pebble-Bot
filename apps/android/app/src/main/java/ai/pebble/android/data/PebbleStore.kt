@@ -707,9 +707,10 @@ class PebbleStore(context: Context) {
         botNotifFlushJobs.remove(id)?.cancel(); pendingNotifCloneTaskIds.remove(id); botNotifThrottle.clear(id)
         botSteps.remove(id); activeBusyBots.remove(id); cloneActivity.removeBot(id)
         liveTurnHandoffJobs.remove(id)?.cancel()
-        liveTurns.remove(id)?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
+        liveTurns.remove(id)?.turnId?.takeIf { it.isNotEmpty() }?.let { tid -> expandedReplyKeys.remove(tid); clearLiveProseExpandedKeysForTurn(expandedBubbleIds, tid) }
         expandedReplyKeys.remove("live_$id")
-        tasks.remove(id)?.forEach { t -> taskEvents.remove(t.id); taskOutbox.remove(t.id); taskFetchedSeq.remove(t.id); taskTools.remove(t.id); taskToolSeq.remove(t.id); taskStreamText.remove(t.id); expandedReplyKeys.remove("task_live_${t.id}") }
+        clearLiveProseExpandedKeysForTurn(expandedBubbleIds, "live_$id")
+        tasks.remove(id)?.forEach { t -> taskEvents.remove(t.id); taskOutbox.remove(t.id); taskFetchedSeq.remove(t.id); taskTools.remove(t.id); taskToolSeq.remove(t.id); taskStreamText.remove(t.id); expandedReplyKeys.remove("task_live_${t.id}"); clearLiveProseExpandedKeysForTurn(expandedBubbleIds, "task_live_${t.id}") }
         ripples.remove(id)?.forEach { r -> ripplePosts.remove(r.id); failedRipplePosts.remove(r.id); rippleEventSeq.remove(r.id) }
         removeBotOutboxForBot(id)
     }

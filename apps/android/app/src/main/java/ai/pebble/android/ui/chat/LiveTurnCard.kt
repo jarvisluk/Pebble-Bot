@@ -10,6 +10,7 @@ import ai.pebble.android.data.buildLiveTurnStaticTimeline
 import ai.pebble.android.data.formatDurationMs
 import ai.pebble.android.data.formatToolChipLabel
 import ai.pebble.android.data.formatToolSummary
+import ai.pebble.android.data.liveProseBubbleExpandKey
 import ai.pebble.android.data.resolveLiveTurnTimeline
 import ai.pebble.android.data.visibleLiveTimelineItems
 import ai.pebble.android.ui.theme.BotAvatar
@@ -29,7 +30,6 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -655,6 +655,10 @@ private fun ProseTimelineBubble(
     isStreaming: Boolean,
     inSidebar: Boolean,
     compact: Boolean,
+    expandLabel: String,
+    collapseLabel: String,
+    isExpanded: Boolean,
+    onToggleExpanded: () -> Unit,
 ) {
     val p = LocalPalette.current
     val reducedMotion = LocalReduceMotion.current
@@ -742,7 +746,12 @@ private fun ProseTimelineBubble(
         }
     }
 
-    if (displayedText.isBlank()) return
+    val renderText = if (isStreaming && !reducedMotion) displayedText else text
+    if (renderText.isBlank()) return
+
+    val isCollapsible = remember(renderText) { shouldCollapseMessage("assistant", renderText) }
+    val collapsed = isCollapsible && !isExpanded
+    val splitter = remember { StableMarkdownSplitter() }
 
     val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp
     val vPad = if (inSidebar) 9.dp else 10.dp
@@ -750,8 +759,14 @@ private fun ProseTimelineBubble(
         color = p.card,
         shape = RoundedCornerShape(20.dp),
         modifier = Modifier
-            .animateContentSize(
-                animationSpec = if (reducedMotion) snap() else tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            .then(
+                if (collapsed || reducedMotion) {
+                    Modifier
+                } else {
+                    Modifier.animateContentSize(
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    )
+                },
             )
             .graphicsLayer {
                 if (reducedMotion) {
@@ -768,22 +783,35 @@ private fun ProseTimelineBubble(
             modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            val renderText = if (isStreaming && !reducedMotion) displayedText else text
-            if (isStreaming) {
-                val splitter = remember { StableMarkdownSplitter() }
-                val split = remember(renderText, splitter) {
-                    splitter.split(renderText)
-                }
-                if (split.prefix.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        MarkdownText(text = split.prefix, useCache = true, isStreaming = false)
-                        MarkdownText(text = split.tail, useCache = false, isStreaming = true)
+            val renderBody: @Composable () -> Unit = {
+                val selectable = !collapsed
+                if (isStreaming) {
+                    val split = remember(renderText, splitter) {
+                        splitter.split(renderText)
+                    }
+                    if (split.prefix.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            MarkdownText(text = split.prefix, useCache = true, selectable = selectable, isStreaming = false)
+                            MarkdownText(text = split.tail, useCache = false, selectable = selectable, isStreaming = true)
+                        }
+                    } else {
+                        MarkdownText(text = renderText, useCache = false, selectable = selectable, isStreaming = true)
                     }
                 } else {
-                    MarkdownText(text = renderText, useCache = false, isStreaming = true)
+                    MarkdownText(text = renderText, useCache = true, selectable = selectable)
+                }
+            }
+            if (isCollapsible) {
+                CollapsibleBubbleBody(
+                    expanded = isExpanded,
+                    expandLabel = expandLabel,
+                    collapseLabel = collapseLabel,
+                    onToggle = onToggleExpanded,
+                ) {
+                    renderBody()
                 }
             } else {
-                MarkdownText(text = renderText, useCache = true)
+                renderBody()
             }
             if (isStreaming && !reducedMotion) {
                 LiveProseTailDot(color = p.mute)
@@ -920,6 +948,8 @@ internal fun LiveTurnCard(
                 InterimPlanRow(store = store, plan = plan)
             }
 
+            val expandLabel = store.t("expand")
+            val collapseLabel = store.t("collapse")
             visibleTimeline.forEach { item ->
                 key(item.id) {
                     when (item) {
@@ -927,11 +957,28 @@ internal fun LiveTurnCard(
                             if (item.kind == "thought") {
                                 ThoughtTimelineBlock(store = store, text = item.text, expanded = expanded)
                             } else {
+                                val proseExpandKey = remember(resolvedExpandKey, item.id) {
+                                    liveProseBubbleExpandKey(resolvedExpandKey, item.id)
+                                }
+                                val isProseExpanded = store.expandedBubbleIds[proseExpandKey] == true
+                                val toggleProseExpanded: () -> Unit = remember(store.expandedBubbleIds, proseExpandKey) {
+                                    {
+                                        if (store.expandedBubbleIds[proseExpandKey] == true) {
+                                            store.expandedBubbleIds.remove(proseExpandKey)
+                                        } else {
+                                            store.expandedBubbleIds[proseExpandKey] = true
+                                        }
+                                    }
+                                }
                                 ProseTimelineBubble(
                                     text = item.text,
                                     isStreaming = item.isActive,
                                     inSidebar = inSidebar,
                                     compact = compact,
+                                    expandLabel = expandLabel,
+                                    collapseLabel = collapseLabel,
+                                    isExpanded = isProseExpanded,
+                                    onToggleExpanded = toggleProseExpanded,
                                 )
                             }
                         }
