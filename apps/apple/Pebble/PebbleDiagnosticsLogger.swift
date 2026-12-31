@@ -192,26 +192,64 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
         }
     }
 
-    private nonisolated static func extractTopFrames(from data: Data) -> String {
+    internal nonisolated static func extractTopFrames(from data: Data) -> String {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let stacks = root["callStacks"] as? [[String: Any]] else { return "" }
-        var names: [String] = []
-        func walk(_ frame: [String: Any]) {
-            if names.count >= 8 { return }
-            if let bin = frame["binaryName"] as? String {
-                let offset = (frame["offsetIntoBinaryTextSegment"] as? NSNumber)?.stringValue ?? ""
-                names.append(offset.isEmpty ? bin : "\(bin)+\(offset)")
+
+        let nonEmptyStacks = stacks.filter {
+            guard let roots = $0["callStackRootFrames"] as? [[String: Any]] else { return false }
+            return !roots.isEmpty
+        }
+        guard let selectedStack = nonEmptyStacks.first(where: { ($0["threadAttributed"] as? Bool) == true })
+            ?? nonEmptyStacks.first(where: { ($0["isMainThread"] as? Bool) == true })
+            ?? nonEmptyStacks.first(where: {
+                (($0["threadName"] as? String)?.lowercased().contains("main")) == true
+            })
+            ?? nonEmptyStacks.first,
+            let rootFrames = selectedStack["callStackRootFrames"] as? [[String: Any]],
+            var current = rootFrames.first else {
+            return ""
+        }
+
+        let maxOutputFrames = 20
+        let maxWalkDepth = 4096
+        var collapsed: [(label: String, count: Int)] = []
+        collapsed.reserveCapacity(maxOutputFrames)
+        var visited = 0
+
+        while visited < maxWalkDepth {
+            visited += 1
+            if let bin = current["binaryName"] as? String, !bin.isEmpty {
+                let offset = (current["offsetIntoBinaryTextSegment"] as? NSNumber)?.stringValue ?? ""
+                let label = offset.isEmpty ? bin : "\(bin)+\(offset)"
+                if let lastIdx = collapsed.indices.last, collapsed[lastIdx].label == label {
+                    collapsed[lastIdx].count += 1
+                } else if collapsed.count < maxOutputFrames {
+                    collapsed.append((label: label, count: 1))
+                } else {
+                    break
+                }
             }
-            if let sub = frame["subFrames"] as? [[String: Any]], let first = sub.first {
-                walk(first)
+            guard let sub = current["subFrames"] as? [[String: Any]], !sub.isEmpty else { break }
+            if sub.count == 1 {
+                current = sub[0]
+            } else {
+                var best = sub[0]
+                var bestSamples = (best["sampleCount"] as? NSNumber)?.intValue ?? 0
+                for candidate in sub.dropFirst() {
+                    let samples = (candidate["sampleCount"] as? NSNumber)?.intValue ?? 0
+                    if samples > bestSamples {
+                        best = candidate
+                        bestSamples = samples
+                    }
+                }
+                current = best
             }
         }
-        if let firstStack = stacks.first,
-           let rootFrames = firstStack["callStackRootFrames"] as? [[String: Any]],
-           let firstRoot = rootFrames.first {
-            walk(firstRoot)
-        }
-        return names.joined(separator: " -> ")
+
+        return collapsed
+            .map { $0.count > 1 ? "\($0.label) x\($0.count)" : $0.label }
+            .joined(separator: " -> ")
     }
 }
 #endif

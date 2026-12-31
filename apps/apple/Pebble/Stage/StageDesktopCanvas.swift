@@ -357,7 +357,7 @@ struct StageDesktopCanvas: View {
     @Binding var fallbackImage: PlatformImage?
     @Binding var frameFps: Int; @Binding var error: String; var streamCtrl: H264StreamController; @Binding var draftFocused: Bool; var fullscreenMode: DesktopFullscreenMode = .none; var fullscreenSafeInsets: EdgeInsets = EdgeInsets(); var onTogglePageFullscreen: (() -> Void)? = nil; var onToggleDisplayFullscreen: (() -> Void)? = nil; var standalone: Bool = false; var allTargets: [DesktopTarget] = []; var onOpenAllScreens: (() -> Void)? = nil; var onCloseStandalone: (() -> Void)? = nil; var reconnectSeq: Int = 0
     enum StreamMode: Equatable { case wsHEVC; case wsH264; case wsJPEG; case framePolling }
-    @State private var coordinator = DesktopStageCoordinator(); @State private var accessibilityBannerDismissed = false; @State private var serverFlaggedSelfControl = false; @State private var showViewOnlyAlert = false; @State private var resolvingTakeover = false; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var feedbackCount = 0; @State private var viewport = DesktopViewportState(); @State private var virtualCursor = DesktopVirtualCursorState(); @State private var stickyMods = DesktopStickyModifiers(); @State private var tapRipple: DesktopTapRipple? = nil; @State private var rippleClearTask: Task<Void, Never>? = nil; @State private var lastKeyboardClosedAt: Date = .distantPast; @State private var localHintText: String = ""; @State private var localHintTask: Task<Void, Never>? = nil; @State private var clipboardPullTask: Task<Void, Never>? = nil
+    @State private var coordinator = DesktopStageCoordinator(); @State private var accessibilityBannerDismissed = false; @State private var serverFlaggedSelfControl = false; @State private var showViewOnlyAlert = false; @State private var feedbackCount = 0; @State private var viewport = DesktopViewportState(); @State private var virtualCursor = DesktopVirtualCursorState(); @State private var stickyMods = DesktopStickyModifiers(); @State private var tapRipple: DesktopTapRipple? = nil; @State private var rippleClearTask: Task<Void, Never>? = nil; @State private var lastKeyboardClosedAt: Date = .distantPast; @State private var localHintText: String = ""; @State private var localHintTask: Task<Void, Never>? = nil; @State private var clipboardPullTask: Task<Void, Never>? = nil
     @State private var lastSyncedClipboardText: String = ""; @State private var lastSyncedClipboardImageHash: Int = 0; @State private var lastLocalPasteboardChangeCount: Int = -1; @State private var audioClient = DesktopAudioClient(); @State private var audioEnabled = false; @State private var relativeMouseMode = false; @State private var viewOnly = false; @State private var swapCmdCtrl = false; @State private var swapCmdCtrlUserOverridden = false; @State private var captureSystemShortcuts = false; @State private var showStatsHUD = false; @State private var isDrawerOpen = false; @State private var showInlineDiagnostics = false; @State private var exitConfirmArmed = false; @State private var exitArmResetTask: Task<Void, Never>? = nil; @AppStorage("pebble.desktop.edgeSide") private var edgeSideRaw = PebbleStageEdgeSide.trailing.rawValue; @State private var loupeState: DesktopPrecisionLoupeState? = nil; @State private var isFileDropTargeted = false; @State private var showFileTransferSheet = false; @State private var showFileImporter = false; @State private var remoteFiles: [DesktopRemoteFileItem] = []; @State private var filesLoading = false; @State private var fileTransferError = ""; @State private var fileUploading = false; @State private var downloadingFileName: String? = nil; @State private var capturingScreenshot = false; @StateObject private var softKeyboard = PebbleSoftKeyboardObserver(); @State private var directKeyboardFocused = false; @AppStorage("pebble.desktop.smartShortcutMap") private var smartShortcutMap = true; @AppStorage("pebble.desktop.autoSyncClipboard") private var autoSyncClipboard = true; @AppStorage("pebble.desktop.gestureMode") private var gestureModeRaw = DesktopGestureMode.platformDefault.rawValue; @AppStorage("pebble.desktop.keyRemapMode") private var keyRemapModeRaw = DesktopKeyRemapMode.auto.rawValue; @AppStorage("pebble.desktop.qualityPreset") private var qualityPresetRaw = DesktopQualityPreset.auto.rawValue; @AppStorage("pebble.desktop.targetFps") private var targetFps: Int = 0
     private var shouldShowSoftKeyboardAccessoryBar: Bool {
         PebbleSoftKeyboardGeometry.shouldShowAccessoryBar(
@@ -412,80 +412,16 @@ struct StageDesktopCanvas: View {
         let canvas = ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
                 if hasTopBanner {
-                VStack(spacing: 0) {
-                    if hub.activeDesktopTarget.temporary {
-                        let tempLabel = Text(hub.t("tempDesktopBanner", ["name": hub.activeDesktopTarget.name ?? hub.activeDesktopTarget.target])).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.stageText)
-                        let switchBtn = Button(hub.t("switchBackLocal")) {
-                            let defTarget = hub.defaultDesktopTargetId
-                            feedbackCount += 1; target = defTarget
-                            Task { try? await hub.setActiveDesktopTarget(defTarget) }
-                        }.buttonStyle(.bordered)
-                        .controlSize(platformControlSize)
-                        .tint(p.stageText)
-                        HubAdaptiveBannerRow(spacing: 10) {
-                            tempLabel.lineLimit(3)
-                        } actions: {
-                            switchBtn
-                        }.padding(.horizontal, 12).padding(.vertical, 8).background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).environment(\.colorScheme, .dark).padding(.horizontal, 12).padding(.top, 8)
-                    }
-                    if let to = activeTakeover {
-                        let botLabel = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        let matchedTask = to.taskId.flatMap { tid in (to.botId ?? resolvedBotId).flatMap { hub.task(for: tid, botId: $0) } }
-                        let deviceLabel = StageStateOps.resolveTakeoverDeviceName(takeover: to, task: matchedTask, desktopTargets: hub.desktopTargets, nodes: hub.nodes, selfDeviceName: hub.selfDeviceDisplayName)
-                        let titleParts = [hub.t("takeoverTitle"), deviceLabel.isEmpty ? nil : deviceLabel, botLabel.isEmpty ? nil : botLabel].compactMap { $0 }
-                        let title = titleParts.joined(separator: " · ")
-                        let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        let isLongReason = StageStateOps.isLongTakeoverReason(reason)
-                        let isExpanded = takeoverExpanded && expandedTakeoverId == to.id
-                        let resumeBtn = Button {
-                            guard !resolvingTakeover else { return }; resolvingTakeover = true; feedbackCount += 1
-                            Task { defer { resolvingTakeover = false }; try? await hub.resolveTakeover(to.id) }
-                        } label: {
-                            HubLoadingLabel(loading: resolvingTakeover) { Text(hub.t("doneResumeAI")) }
-                        }.buttonStyle(.borderedProminent)
-                        .controlSize(platformControlSize)
-                        .tint(p.stageText).hubProminentForeground(disabled: resolvingTakeover, activeForeground: p.stage).disabled(resolvingTakeover)
-                        let headerAndReason = VStack(alignment: .leading, spacing: 4) {
-                            HStack(alignment: .center, spacing: 6) {
-                                Image(systemName: "hand.raised.fill").font(AppFont.font(.secondary)).foregroundStyle(p.busy).accessibilityHidden(true)
-                                Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.stageText).lineLimit(1).minimumScaleFactor(0.85).layoutPriority(1)
-                                if isLongReason {
-                                    Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.stageMute).rotationEffect(.degrees(isExpanded ? 180 : 0)).accessibilityHidden(true)
-                                }
-                            }
-                            if !reason.isEmpty {
-                                Text(reason)
-                                    .font(AppFont.font(.secondary))
-                                    .foregroundStyle(p.stageText)
-                                    .lineLimit(isLongReason && !isExpanded ? 4 : nil)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .multilineTextAlignment(.leading)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        HubAdaptiveBannerRow(spacing: 10) {
-                            if isLongReason {
-                                Button {
-                                    withAnimation(.easeOut(duration: 0.18)) {
-                                        if expandedTakeoverId == to.id { takeoverExpanded.toggle() } else { expandedTakeoverId = to.id; takeoverExpanded = true }
-                                    }
-                                } label: {
-                                    headerAndReason.frame(minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .help(reason)
-                            } else {
-                                headerAndReason
-                                    .textSelection(.enabled)
-                                    .help(reason.isEmpty ? title : reason)
-                            }
-                        } actions: {
-                            resumeBtn
-                        }.padding(.horizontal, 12).padding(.vertical, 8).background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).environment(\.colorScheme, .dark).padding(.horizontal, 12).padding(.top, 8)
-                    }
-                    if showAccessibilityBanner { accessibilityBanner.padding(.horizontal, 12).padding(.top, 8) }
-                }.padding(.top, fullscreenSafeInsets.top).padding(.leading, fullscreenSafeInsets.leading).padding(.trailing, fullscreenSafeInsets.trailing)
-            }
+                    StageDesktopTopBannersView(
+                        resolvedBotId: resolvedBotId,
+                        activeTakeover: activeTakeover,
+                        showAccessibilityBanner: showAccessibilityBanner,
+                        fullscreenSafeInsets: fullscreenSafeInsets,
+                        target: $target,
+                        accessibilityBannerDismissed: $accessibilityBannerDismissed,
+                        feedbackCount: $feedbackCount
+                    )
+                }
                 stageView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -575,62 +511,35 @@ struct StageDesktopCanvas: View {
             copyToClipboard(remoteText)
             lastLocalPasteboardChangeCount = readClipboardChangeCount()
         }.onReceive(NotificationCenter.default.publisher(for: platformAppDidBecomeActiveNotification)) { _ in guard isActive, windowVisible, autoSyncClipboard else { return }; syncLocalClipboardToRemoteIfChanged(force: false) }.onChange(of: controlClient.lastAckEditableSeq) { _, _ in guard platformIsTouch, isActive, !inputReadOnly, controlClient.lastAckEditable, !showText, Date().timeIntervalSince(lastKeyboardClosedAt) >= 1.2 else { return }; showText = true; draftFocused = true }.onChange(of: showText) { _, next in if !next { stickyMods.reset(); lastKeyboardClosedAt = Date() } }.onChange(of: draft) { oldValue, newValue in guard stickyMods.hasAny, let hit = DesktopStickyModifiers.shortcutKeyFromTypedDelta(oldText: oldValue, newText: newValue) else { return }; draft = oldValue; sendKeyWithSticky(key: hit.key, code: hit.code) }
-        let canvasWithCoordinator = canvas
-            .onChange(of: coordinator.fsm.lastErrorCode) { _, nextCode in
-                if nextCode == "self_control_blocked" { serverFlaggedSelfControl = true }
-                syncBoundState()
-            }.onChange(of: coordinator.fsm.state) { _, next in
-                syncBoundState()
-                if next == .blockedPermission && streaming { streaming = false }
-            }.onChange(of: coordinator.fsm.currentTier) { _, _ in syncBoundState() }.onChange(of: coordinator.fallbackImage) { _, img in fallbackImage = img }.onChange(of: coordinator.fsm.lastErrorMessage) { _, _ in syncBoundState() }
-        let canvasWithControl = canvasWithCoordinator
-            .onChange(of: controlClient.selfControl) { _, sc in
-                if sc && controlClient.isRunningForTarget == target { serverFlaggedSelfControl = true }
-            }.onChange(of: controlClient.screenRecordingDenied) { _, denied in
-                if denied { coordinator.notifyPermissionDenied(message: hub.t("deskScreenRecordingDenied")) }
-            }.onChange(of: controlClient.targetStateSeq) { _, _ in
-                if !controlClient.targetState.isEmpty { coordinator.notifyControlTargetState(state: controlClient.targetState, code: controlClient.targetStateCode, error: controlClient.targetStateError) }
-            }.onChange(of: controlClient.accessibilityDenied) { _, denied in
-                if denied { accessibilityBannerDismissed = false }
-            }.onChange(of: controlClient.platform) { _, plat in
-                guard !swapCmdCtrlUserOverridden else { return }
-                swapCmdCtrl = DesktopShortcutMapper.shouldAutoSwapCmdCtrl(remotePlatform: plat)
-            }.onChange(of: controlClient.serverViewOnly) { _, next in
-                if viewOnly != next { viewOnly = next }
-            }.onChange(of: viewOnly) { _, next in
-                controlClient.viewOnly = next
-                if next {
-                    relativeMouseMode = false
-                    captureSystemShortcuts = false
-                    dismissSoftKeyboardState(dismissSystemKeyboard: true)
-                    controlClient.sendBlur()
-                }
-            }.onChange(of: qualityPresetRaw) { _, next in
-                guard isActive, desktopKeepalive else { return }
-                coordinator.setQualityPreset(next)
-            }.onChange(of: targetFps) { _, next in
-                guard isActive, desktopKeepalive else { return }
-                coordinator.setTargetFPS(next)
-            }.onChange(of: streaming) { _, shouldStream in
-                guard isActive, desktopKeepalive else { return }
-                if !shouldStream { if coordinator.fsm.state != .blockedPermission && coordinator.fsm.state != .paused { coordinator.pause() } } else { if coordinator.fsm.state == .paused { coordinator.resume() } else if coordinator.fsm.state == .blockedPermission || coordinator.fsm.state == .error || coordinator.fsm.state == .disconnected { coordinator.manualRetry() } }
-            }.onChange(of: scenePhase) { _, next in
-                if next != .active {
-                    dismissSoftKeyboardState(dismissSystemKeyboard: true)
-                    if isActive {
-                        relativeMouseMode = false
-                        captureSystemShortcuts = false
-                        loupeState = nil
-                        controlClient.sendBlur()
-                    }
-                } else if next == .active, isActive, autoSyncClipboard {
-                    syncLocalClipboardToRemoteIfChanged(force: false)
-                }
-            }.onChange(of: desktopBackgroundPaused) { _, paused in
-                guard isActive else { return }
-                controlClient.setSoftPaused(paused)
-                coordinator.setBackgroundPaused(paused)
-            }
+        let canvasWithControl = canvas
+            .modifier(StageDesktopCoordinatorSyncModifier(
+                coordinator: coordinator,
+                serverFlaggedSelfControl: $serverFlaggedSelfControl,
+                streaming: $streaming,
+                fallbackImage: $fallbackImage,
+                onSyncBoundState: { syncBoundState() }
+            ))
+            .modifier(StageDesktopControlSyncModifier(
+                controlClient: controlClient,
+                coordinator: coordinator,
+                target: target,
+                isActive: isActive,
+                desktopKeepalive: desktopKeepalive,
+                autoSyncClipboard: autoSyncClipboard,
+                swapCmdCtrlUserOverridden: swapCmdCtrlUserOverridden,
+                qualityPresetRaw: qualityPresetRaw,
+                targetFps: targetFps,
+                serverFlaggedSelfControl: $serverFlaggedSelfControl,
+                accessibilityBannerDismissed: $accessibilityBannerDismissed,
+                swapCmdCtrl: $swapCmdCtrl,
+                viewOnly: $viewOnly,
+                relativeMouseMode: $relativeMouseMode,
+                captureSystemShortcuts: $captureSystemShortcuts,
+                loupeState: $loupeState,
+                streaming: $streaming,
+                onDismissSoftKeyboard: { dismissSoftKeyboardState(dismissSystemKeyboard: $0) },
+                onSyncLocalClipboard: { syncLocalClipboardToRemoteIfChanged(force: $0) }
+            ))
         let v2Supported = hub.supports("desktop.v2"); let v2HevcSupported = hub.supports("desktop.v2_hevc"); let v2RemoteVideoSupported = hub.supports("desktop.v2_remote_video"); let hostId = hub.serverInfo?.hostId ?? ""; let ctrlTaskKey = "ctrl-\(target)-\(reconnectSeq)-\(isActive)-\(desktopKeepalive)-\(v2Supported)-\(hub.baseURL)-\(hub.authToken)"; let videoTaskKey = "video-\(target)-\(reconnectSeq)-\(isActive)-\(desktopKeepalive)-\(v2Supported)-\(v2HevcSupported)-\(v2RemoteVideoSupported)-\(hostId)-\(hub.baseURL)"; let stateTaskKey = "state-\(target)-\(streaming)-\(isActive)-\(desktopKeepalive)-\(v2Supported)"; let audioTaskKey = "audio-\(target)-\(isActive)-\(desktopKeepalive)-\(desktopBackgroundPaused)-\(audioEnabled)-\(hub.baseURL)-\(hub.authToken)"
         let canvasWithTasks = canvasWithControl
             .task(id: ctrlTaskKey) {
@@ -692,19 +601,6 @@ struct StageDesktopCanvas: View {
                 fileTransferSheetView
                     .hubSheetFrame(width: 520, height: 560)
             }
-    }
-    private var accessibilityBanner: some View {
-        let icon = Image(systemName: "hand.raised.slash").font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.stageText).accessibilityHidden(true); let copy = VStack(alignment: .leading, spacing: 2) { Text(hub.t("deskAccessibilityDenied")).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.stageText).lineLimit(2); if !platformSupportsAppRelaunch { Text(hub.t("deskRestartToApplyPerm")).font(AppFont.font(.caption)).foregroundStyle(p.stageMute).lineLimit(2) } }
-        let openSettingsBtn = Button(hub.t("deskPermOpenSettings")) { feedbackCount += 1; platformOpenDesktopPrivacySettings(permission: "accessibility", hub: hub, target: target) }.buttonStyle(.borderedProminent)
-        .controlSize(platformControlSize)
-        .tint(p.stageText).hubProminentForeground(activeForeground: p.stage).lineLimit(1).minimumScaleFactor(0.85)
-        let relaunchBtn = Button(hub.t("deskRestartToApplyPerm")) { feedbackCount += 1; platformRelaunchPebbleApp() }.buttonStyle(.bordered)
-        .controlSize(platformControlSize)
-        .tint(p.stageText).lineLimit(1).minimumScaleFactor(0.85)
-        let dismissBtn = Button { feedbackCount += 1; accessibilityBannerDismissed = true } label: { Image(systemName: "xmark").font(AppFont.font(.caption, weight: .semibold)) }.buttonStyle(.bordered)
-        .controlSize(platformControlSize)
-        .tint(p.stageMute).accessibilityLabel(hub.t("close")).help(hub.t("close"))
-        return ViewThatFits(in: .horizontal) { HStack(spacing: 10) { icon; copy; Spacer(minLength: 4); HStack(spacing: 8) { openSettingsBtn; if platformSupportsAppRelaunch { relaunchBtn }; dismissBtn }.fixedSize(horizontal: true, vertical: false) }; VStack(alignment: .leading, spacing: 8) { HStack(spacing: 10) { icon; copy; Spacer(minLength: 4); dismissBtn }; FlowLayout(spacing: 8) { openSettingsBtn; if platformSupportsAppRelaunch { relaunchBtn } } } }.padding(.horizontal, 12).padding(.vertical, 8).background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).environment(\.colorScheme, .dark)
     }
     private var stageView: some View {
         GeometryReader { geo in
@@ -2118,5 +2014,252 @@ struct StageDesktopCanvas: View {
             showLocalHint(hub.t("deskScreenshotSaved"))
             desktopPresentShareURL(savedURL)
         }
+    }
+}
+
+private struct StageDesktopTopBannersView: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+
+    let resolvedBotId: String?
+    let activeTakeover: TakeoverRequest?
+    let showAccessibilityBanner: Bool
+    let fullscreenSafeInsets: EdgeInsets
+    @Binding var target: String
+    @Binding var accessibilityBannerDismissed: Bool
+    @Binding var feedbackCount: Int
+
+    @State private var resolvingTakeover = false
+    @State private var takeoverExpanded = false
+    @State private var expandedTakeoverId: String? = nil
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if hub.activeDesktopTarget.temporary {
+                let tempLabel = Text(hub.t("tempDesktopBanner", ["name": hub.activeDesktopTarget.name ?? hub.activeDesktopTarget.target])).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.stageText)
+                let switchBtn = Button(hub.t("switchBackLocal")) {
+                    let defTarget = hub.defaultDesktopTargetId
+                    feedbackCount += 1; target = defTarget
+                    Task { try? await hub.setActiveDesktopTarget(defTarget) }
+                }.buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+                .tint(p.stageText)
+                HubAdaptiveBannerRow(spacing: 10) {
+                    tempLabel.lineLimit(3)
+                } actions: {
+                    switchBtn
+                }.padding(.horizontal, 12).padding(.vertical, 8).background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).environment(\.colorScheme, .dark).padding(.horizontal, 12).padding(.top, 8)
+            }
+            if let to = activeTakeover {
+                let botLabel = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let matchedTask = to.taskId.flatMap { tid in (to.botId ?? resolvedBotId).flatMap { hub.task(for: tid, botId: $0) } }
+                let deviceLabel = StageStateOps.resolveTakeoverDeviceName(takeover: to, task: matchedTask, desktopTargets: hub.desktopTargets, nodes: hub.nodes, selfDeviceName: hub.selfDeviceDisplayName)
+                let titleParts = [hub.t("takeoverTitle"), deviceLabel.isEmpty ? nil : deviceLabel, botLabel.isEmpty ? nil : botLabel].compactMap { $0 }
+                let title = titleParts.joined(separator: " · ")
+                let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let isLongReason = StageStateOps.isLongTakeoverReason(reason)
+                let isExpanded = takeoverExpanded && expandedTakeoverId == to.id
+                let resumeBtn = Button {
+                    guard !resolvingTakeover else { return }; resolvingTakeover = true; feedbackCount += 1
+                    Task { defer { resolvingTakeover = false }; try? await hub.resolveTakeover(to.id) }
+                } label: {
+                    HubLoadingLabel(loading: resolvingTakeover) { Text(hub.t("doneResumeAI")) }
+                }.buttonStyle(.borderedProminent)
+                .controlSize(platformControlSize)
+                .tint(p.stageText).hubProminentForeground(disabled: resolvingTakeover, activeForeground: p.stage).disabled(resolvingTakeover)
+                let headerAndReason = VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 6) {
+                        Image(systemName: "hand.raised.fill").font(AppFont.font(.secondary)).foregroundStyle(p.busy).accessibilityHidden(true)
+                        Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.stageText).lineLimit(1).minimumScaleFactor(0.85).layoutPriority(1)
+                        if isLongReason {
+                            Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.stageMute).rotationEffect(.degrees(isExpanded ? 180 : 0)).accessibilityHidden(true)
+                        }
+                    }
+                    if !reason.isEmpty {
+                        Text(reason)
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(p.stageText)
+                            .lineLimit(isLongReason && !isExpanded ? 4 : nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                HubAdaptiveBannerRow(spacing: 10) {
+                    if isLongReason {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                if expandedTakeoverId == to.id { takeoverExpanded.toggle() } else { expandedTakeoverId = to.id; takeoverExpanded = true }
+                            }
+                        } label: {
+                            headerAndReason.frame(minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(reason)
+                    } else {
+                        headerAndReason
+                            .textSelection(.enabled)
+                            .help(reason.isEmpty ? title : reason)
+                    }
+                } actions: {
+                    resumeBtn
+                }.padding(.horizontal, 12).padding(.vertical, 8).background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).environment(\.colorScheme, .dark).padding(.horizontal, 12).padding(.top, 8)
+            }
+            if showAccessibilityBanner {
+                accessibilityBanner.padding(.horizontal, 12).padding(.top, 8)
+            }
+        }
+        .padding(.top, fullscreenSafeInsets.top)
+        .padding(.leading, fullscreenSafeInsets.leading)
+        .padding(.trailing, fullscreenSafeInsets.trailing)
+    }
+
+    private var accessibilityBanner: some View {
+        let icon = Image(systemName: "hand.raised.slash").font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.stageText).accessibilityHidden(true)
+        let copy = VStack(alignment: .leading, spacing: 2) {
+            Text(hub.t("deskAccessibilityDenied")).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.stageText).lineLimit(2)
+            if !platformSupportsAppRelaunch { Text(hub.t("deskRestartToApplyPerm")).font(AppFont.font(.caption)).foregroundStyle(p.stageMute).lineLimit(2) }
+        }
+        let openSettingsBtn = Button(hub.t("deskPermOpenSettings")) { feedbackCount += 1; platformOpenDesktopPrivacySettings(permission: "accessibility", hub: hub, target: target) }.buttonStyle(.borderedProminent)
+            .controlSize(platformControlSize)
+            .tint(p.stageText).hubProminentForeground(activeForeground: p.stage).lineLimit(1).minimumScaleFactor(0.85)
+        let relaunchBtn = Button(hub.t("deskRestartToApplyPerm")) { feedbackCount += 1; platformRelaunchPebbleApp() }.buttonStyle(.bordered)
+            .controlSize(platformControlSize)
+            .tint(p.stageText).lineLimit(1).minimumScaleFactor(0.85)
+        let dismissBtn = Button { feedbackCount += 1; accessibilityBannerDismissed = true } label: { Image(systemName: "xmark").font(AppFont.font(.caption, weight: .semibold)) }.buttonStyle(.bordered)
+            .controlSize(platformControlSize)
+            .tint(p.stageMute).accessibilityLabel(hub.t("close")).help(hub.t("close"))
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                icon; copy; Spacer(minLength: 4)
+                HStack(spacing: 8) { openSettingsBtn; if platformSupportsAppRelaunch { relaunchBtn }; dismissBtn }.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) { icon; copy; Spacer(minLength: 4); dismissBtn }
+                FlowLayout(spacing: 8) { openSettingsBtn; if platformSupportsAppRelaunch { relaunchBtn } }
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+private struct StageDesktopCoordinatorSyncModifier: ViewModifier {
+    let coordinator: DesktopStageCoordinator
+    @Binding var serverFlaggedSelfControl: Bool
+    @Binding var streaming: Bool
+    @Binding var fallbackImage: PlatformImage?
+    let onSyncBoundState: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: coordinator.fsm.lastErrorCode) { _, nextCode in
+                if nextCode == "self_control_blocked" { serverFlaggedSelfControl = true }
+                onSyncBoundState()
+            }
+            .onChange(of: coordinator.fsm.state) { _, next in
+                onSyncBoundState()
+                if next == .blockedPermission && streaming { streaming = false }
+            }
+            .onChange(of: coordinator.fsm.currentTier) { _, _ in onSyncBoundState() }
+            .onChange(of: coordinator.fallbackImage) { _, img in fallbackImage = img }
+            .onChange(of: coordinator.fsm.lastErrorMessage) { _, _ in onSyncBoundState() }
+    }
+}
+
+private struct StageDesktopControlSyncModifier: ViewModifier {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused
+
+    let controlClient: DesktopControlClient
+    let coordinator: DesktopStageCoordinator
+    let target: String
+    let isActive: Bool
+    let desktopKeepalive: Bool
+    let autoSyncClipboard: Bool
+    let swapCmdCtrlUserOverridden: Bool
+    let qualityPresetRaw: String
+    let targetFps: Int
+    @Binding var serverFlaggedSelfControl: Bool
+    @Binding var accessibilityBannerDismissed: Bool
+    @Binding var swapCmdCtrl: Bool
+    @Binding var viewOnly: Bool
+    @Binding var relativeMouseMode: Bool
+    @Binding var captureSystemShortcuts: Bool
+    @Binding var loupeState: DesktopPrecisionLoupeState?
+    @Binding var streaming: Bool
+    let onDismissSoftKeyboard: (Bool) -> Void
+    let onSyncLocalClipboard: (Bool) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: controlClient.selfControl) { _, sc in
+                if sc && controlClient.isRunningForTarget == target { serverFlaggedSelfControl = true }
+            }
+            .onChange(of: controlClient.screenRecordingDenied) { _, denied in
+                if denied { coordinator.notifyPermissionDenied(message: hub.t("deskScreenRecordingDenied")) }
+            }
+            .onChange(of: controlClient.targetStateSeq) { _, _ in
+                if !controlClient.targetState.isEmpty { coordinator.notifyControlTargetState(state: controlClient.targetState, code: controlClient.targetStateCode, error: controlClient.targetStateError) }
+            }
+            .onChange(of: controlClient.accessibilityDenied) { _, denied in
+                if denied { accessibilityBannerDismissed = false }
+            }
+            .onChange(of: controlClient.platform) { _, plat in
+                guard !swapCmdCtrlUserOverridden else { return }
+                swapCmdCtrl = DesktopShortcutMapper.shouldAutoSwapCmdCtrl(remotePlatform: plat)
+            }
+            .onChange(of: controlClient.serverViewOnly) { _, next in
+                if viewOnly != next { viewOnly = next }
+            }
+            .onChange(of: viewOnly) { _, next in
+                controlClient.viewOnly = next
+                if next {
+                    relativeMouseMode = false
+                    captureSystemShortcuts = false
+                    onDismissSoftKeyboard(true)
+                    controlClient.sendBlur()
+                }
+            }
+            .onChange(of: qualityPresetRaw) { _, next in
+                guard isActive, desktopKeepalive else { return }
+                coordinator.setQualityPreset(next)
+            }
+            .onChange(of: targetFps) { _, next in
+                guard isActive, desktopKeepalive else { return }
+                coordinator.setTargetFPS(next)
+            }
+            .onChange(of: streaming) { _, shouldStream in
+                guard isActive, desktopKeepalive else { return }
+                if !shouldStream {
+                    if coordinator.fsm.state != .blockedPermission && coordinator.fsm.state != .paused { coordinator.pause() }
+                } else {
+                    if coordinator.fsm.state == .paused {
+                        coordinator.resume()
+                    } else if coordinator.fsm.state == .blockedPermission || coordinator.fsm.state == .error || coordinator.fsm.state == .disconnected {
+                        coordinator.manualRetry()
+                    }
+                }
+            }
+            .onChange(of: scenePhase) { _, next in
+                if next != .active {
+                    onDismissSoftKeyboard(true)
+                    if isActive {
+                        relativeMouseMode = false
+                        captureSystemShortcuts = false
+                        loupeState = nil
+                        controlClient.sendBlur()
+                    }
+                } else if next == .active, isActive, autoSyncClipboard {
+                    onSyncLocalClipboard(false)
+                }
+            }
+            .onChange(of: desktopBackgroundPaused) { _, paused in
+                guard isActive else { return }
+                controlClient.setSoftPaused(paused)
+                coordinator.setBackgroundPaused(paused)
+            }
     }
 }

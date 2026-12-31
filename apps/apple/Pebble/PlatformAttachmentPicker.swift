@@ -801,7 +801,9 @@ private final class HubIOSPasteboardAttachmentCache {
     static let shared = HubIOSPasteboardAttachmentCache()
     private var started = false
     private var cachedHasImages = false
-    private var refreshInFlight = false
+    private var lastChangeCount: Int?
+    private var refreshScheduled = false
+    private var pendingForceRefresh = false
     private var tokens: [NSObjectProtocol] = []
 
     func hasImagesNonBlocking() -> Bool {
@@ -809,25 +811,40 @@ private final class HubIOSPasteboardAttachmentCache {
             started = true
             let nc = NotificationCenter.default
             tokens.append(nc.addObserver(forName: UIPasteboard.changedNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.scheduleRefresh() }
+                MainActor.assumeIsolated { self?.scheduleRefresh(force: true) }
             })
             tokens.append(nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.scheduleRefresh() }
+                MainActor.assumeIsolated { self?.scheduleRefresh(force: false) }
             })
-            scheduleRefresh()
+            scheduleRefresh(force: true)
         }
         return cachedHasImages
     }
 
-    private func scheduleRefresh() {
-        guard !refreshInFlight else { return }
-        refreshInFlight = true
-        DispatchQueue.global(qos: .userInitiated).async {
-            let pb = UIPasteboard.general
-            let has = HubPasteboardMetadata.iosHasImageAttachment(hasImages: pb.hasImages, hasStrings: pb.hasStrings)
-            DispatchQueue.main.async {
-                self.cachedHasImages = has
-                self.refreshInFlight = false
+    private func scheduleRefresh(force: Bool = false) {
+        if force {
+            pendingForceRefresh = true
+        }
+        guard !refreshScheduled else { return }
+        refreshScheduled = true
+        // Defer to the next main-runloop turn so synchronous responder queries (e.g. canPerformAction)
+        // never block, while keeping all UIPasteboard.general reads strictly on @MainActor.
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let forceCheck = self.pendingForceRefresh
+                self.pendingForceRefresh = false
+                self.refreshScheduled = false
+                let pb = UIPasteboard.general
+                let changeCount = pb.changeCount
+                if !forceCheck, let last = self.lastChangeCount, last == changeCount {
+                    return
+                }
+                self.lastChangeCount = changeCount
+                self.cachedHasImages = HubPasteboardMetadata.iosHasImageAttachment(
+                    hasImages: pb.hasImages,
+                    hasStrings: pb.hasStrings
+                )
             }
         }
     }

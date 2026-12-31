@@ -9,9 +9,24 @@ struct StageRippleView: View {
     }
     @State private var fallbackRipple: Ripple?
     @State private var failedPosts: [FailedRipplePost] = []
-    @FocusState private var postFocused: Bool; private var rippleDraftKey: String { HubStore.rippleDraftKey(rippleId) }; private var postDraftText: String { hub.draftChannel(rippleDraftKey).rippleText }; @State private var posting = false; @State private var busyAction = false; @State private var err = ""; @State private var conflictFiles: [String] = []; @State private var conflictBranch: String? = nil; @State private var notice = ""; @State private var timelineOpen = false; @State private var showDetailsSheet = false; @State private var showCloseConfirm = false; @State private var closeCleanupWorktrees = true
-    @State private var landingMember: BotTask?
-    @State private var landRemoveWorktree = true; @State private var showAddMember = false; @State private var addAlias = ""; @State private var addRole = "worker"; @State private var addIsolation = "worktree"; @State private var addHarness = ""; @State private var addModel = ""; @State private var addForkFrom = ""; @State private var addBrief = ""; @State private var addingMember = false; @State private var addErr = ""; @State private var feedbackCount = 0; private var botIndex: Int { hub.botIndex(for: botId) ?? -1 }; private var bot: BotStatus? { hub.bot(for: botId) }; private var pal: BotPalette { p.bot(botId, max(0, botIndex), custom: bot?.color) }; private var ripple: Ripple? { hub.ripple(for: rippleId, botId: botId) ?? fallbackRipple }
+    @FocusState private var postFocused: Bool; private var rippleDraftKey: String { HubStore.rippleDraftKey(rippleId) }; private var postDraftText: String { hub.draftChannel(rippleDraftKey).rippleText }; @State private var posting = false; @State private var busyAction = false; @State private var err = ""; @State private var conflictFiles: [String] = []; @State private var conflictBranch: String? = nil; @State private var notice = ""; @State private var timelineOpen = false
+    private enum ActiveSheet: Identifiable {
+        case details
+        case closeConfirm
+        case landMember(BotTask)
+        case addMember
+        var id: String {
+            switch self {
+            case .details: return "details"
+            case .closeConfirm: return "closeConfirm"
+            case let .landMember(member): return "land:\(member.id)"
+            case .addMember: return "addMember"
+            }
+        }
+    }
+    @State private var activeSheet: ActiveSheet?
+    @State private var closeCleanupWorktrees = true
+    @State private var landRemoveWorktree = true; @State private var addAlias = ""; @State private var addRole = "worker"; @State private var addIsolation = "worktree"; @State private var addHarness = ""; @State private var addModel = ""; @State private var addForkFrom = ""; @State private var addBrief = ""; @State private var addingMember = false; @State private var addErr = ""; @State private var feedbackCount = 0; private var botIndex: Int { hub.botIndex(for: botId) ?? -1 }; private var bot: BotStatus? { hub.bot(for: botId) }; private var pal: BotPalette { p.bot(botId, max(0, botIndex), custom: bot?.color) }; private var ripple: Ripple? { hub.ripple(for: rippleId, botId: botId) ?? fallbackRipple }
     private var posts: [RipplePost] { hub.ripplePosts[rippleId] ?? [] }; private var live: Bool { ripple?.isActive ?? false }
     private func makeMembersSnapshot() -> RippleMembersSnapshot {
         RippleMembersSnapshot.build(tasks: hub.tasks[botId] ?? [], fallbackMembers: ripple?.members ?? [], rippleId: rippleId)
@@ -87,12 +102,21 @@ struct StageRippleView: View {
                 }
             }.padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: 792).frame(maxWidth: .infinity)
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(pageBg).sensoryFeedback(.selection, trigger: feedbackCount)
-        .sheet(isPresented: $showDetailsSheet) { detailsSheet }
-        .sheet(isPresented: $showCloseConfirm) { closeRippleSheet }
-        .sheet(item: $landingMember) { member in landMemberSheet(member) }
-        .sheet(isPresented: $showAddMember) {
-            addMemberSheet
-                .hubSheetFrame(width: 480, height: 520)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .details:
+                detailsSheet
+                    .hubSheetFrame(width: 440, height: 320)
+            case .closeConfirm:
+                closeRippleSheet
+                    .hubSheetFrame(width: 440, height: 280)
+            case let .landMember(member):
+                landMemberSheet(member)
+                    .hubSheetFrame(width: 440, height: 280)
+            case .addMember:
+                addMemberSheet
+                    .hubSheetFrame(width: 480, height: 520)
+            }
         }.task(id: "\(botId)|\(rippleId)") { await loadAll() }.onChange(of: hub.rippleEventSeq[rippleId] ?? 0) { _, _ in
             Task { await refreshIncremental() }
         }
@@ -105,11 +129,11 @@ struct StageRippleView: View {
                 Text(r?.displayTitle ?? rippleId).font(AppFont.font(.title, weight: .bold)).foregroundStyle(p.text).lineLimit(2); Spacer(minLength: 4)
                 HStack(spacing: 6) {
                     if live {
-                        Button(hub.t("rippleCloseBtn"), role: .destructive) { feedbackCount += 1; closeCleanupWorktrees = true; showCloseConfirm = true }.buttonStyle(.bordered).foregroundStyle(p.danger)
+                        Button(hub.t("rippleCloseBtn"), role: .destructive) { feedbackCount += 1; closeCleanupWorktrees = true; activeSheet = .closeConfirm }.buttonStyle(.bordered).foregroundStyle(p.danger)
                         .controlSize(platformControlSize)
                         .disabled(busyAction)
                     }
-                    Menu { Button { showDetailsSheet = true } label: { Label(hub.t("rippleDetailsTitle"), systemImage: "info.circle") }; if live, let cur = r { Button { feedbackCount += 1; Task { await togglePause() } } label: { Label(cur.status == "paused" ? hub.t("rippleResumeBtn") : hub.t("ripplePauseBtn"), systemImage: cur.status == "paused" ? "play.circle" : "pause.circle") }.disabled(busyAction); Button { addErr = ""; showAddMember = true } label: { Label(hub.t("rippleAddMemberBtn"), systemImage: "plus.circle") }.disabled(busyAction) } } label: { Image(systemName: "ellipsis.circle").font(AppFont.font(.cardTitle)).foregroundStyle(p.text2).hubTouchTarget() }
+                    Menu { Button { activeSheet = .details } label: { Label(hub.t("rippleDetailsTitle"), systemImage: "info.circle") }; if live, let cur = r { Button { feedbackCount += 1; Task { await togglePause() } } label: { Label(cur.status == "paused" ? hub.t("rippleResumeBtn") : hub.t("ripplePauseBtn"), systemImage: cur.status == "paused" ? "play.circle" : "pause.circle") }.disabled(busyAction); Button { addErr = ""; activeSheet = .addMember } label: { Label(hub.t("rippleAddMemberBtn"), systemImage: "plus.circle") }.disabled(busyAction) } } label: { Image(systemName: "ellipsis.circle").font(AppFont.font(.cardTitle)).foregroundStyle(p.text2).hubTouchTarget() }
                     .buttonStyle(.plain)
                     .accessibilityLabel(hub.t("rippleMoreActions")).help(hub.t("rippleMoreActions"))
                 }
@@ -166,7 +190,7 @@ struct StageRippleView: View {
             Button { feedbackCount += 1; router.openTask(botId: botId, task: member) } label: { HStack(spacing: 12) { BotAvatar(id: subBotAvatarSeed(member), size: 28, color: parentBotColorHex(member.botId.isEmpty ? botId : member.botId, hub: hub), busy: running, subBot: true); VStack(alignment: .leading, spacing: 2) { HStack(spacing: 6) { Text(memberDisplayName(member)).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1); if isRev { Text(member.role == "verifier" ? hub.t("rippleRoleVerifier") : hub.t("rippleRoleReviewer")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(pal.ink).lineLimit(1) }; if !repoBadge.isEmpty { Text(repoBadge).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.mute).lineLimit(1).truncationMode(.middle) } }; Text(memberSummaryLine(member)).font(AppFont.font(.secondary)).foregroundStyle(p.text2).lineLimit(1) }; Spacer(minLength: 4); HStack(spacing: 5) { if running || blocked { Circle().fill(blocked ? p.busy : p.sageInk).frame(width: 6, height: 6) }; Text(statusLabel).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(statusColor).lineLimit(1) } }.padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }
             .buttonStyle(.plain)
             if showLand {
-                Button(hub.t("taskLandBtn")) { feedbackCount += 1; landRemoveWorktree = true; landingMember = member }.buttonStyle(.bordered)
+                Button(hub.t("taskLandBtn")) { feedbackCount += 1; landRemoveWorktree = true; activeSheet = .landMember(member) }.buttonStyle(.bordered)
                 .controlSize(platformControlSize)
                 .disabled(busyAction).padding(.trailing, 12)
             }
@@ -181,13 +205,12 @@ struct StageRippleView: View {
     }
     private var detailsSheet: some View {
         let r = ripple; let projectDir = (r?.workdir ?? r?.repoRoot ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let targetBranch = (r?.targetBranch ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return HubSheetScaffold(title: hub.t("rippleDetailsTitle"), closeTitle: hub.t("done"), onClose: { showDetailsSheet = false }) { Form { Section { if !projectDir.isEmpty { LabeledContent(hub.t("rippleProjectDir")) { Text(projectDir).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2).textSelection(.enabled) } }; if !targetBranch.isEmpty { LabeledContent(hub.t("rippleTargetBranch")) { Text(targetBranch).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2).textSelection(.enabled) } }; if let cur = r { LabeledContent(hub.t("rippleTurnsLabel")) { Text("\(cur.totalTurns ?? 0)/\(cur.maxTurns ?? 0)").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2) }; if let cost = cur.totalCostUsd, cost > 0 { LabeledContent(hub.t("rippleCostLabel")) { Text(String(format: "$%.4f", cost)).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2) } } } } }.hubForm() }
-        .hubSheetFrame(width: 440, height: 320)
+        return HubSheetScaffold(title: hub.t("rippleDetailsTitle"), closeTitle: hub.t("done"), onClose: { activeSheet = nil }) { Form { Section { if !projectDir.isEmpty { LabeledContent(hub.t("rippleProjectDir")) { Text(projectDir).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2).textSelection(.enabled) } }; if !targetBranch.isEmpty { LabeledContent(hub.t("rippleTargetBranch")) { Text(targetBranch).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2).textSelection(.enabled) } }; if let cur = r { LabeledContent(hub.t("rippleTurnsLabel")) { Text("\(cur.totalTurns ?? 0)/\(cur.maxTurns ?? 0)").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2) }; if let cost = cur.totalCostUsd, cost > 0 { LabeledContent(hub.t("rippleCostLabel")) { Text(String(format: "$%.4f", cost)).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2) } } } } }.hubForm() }
     }
     private var addMemberSheet: some View {
         let members = makeMembersSnapshot().members
         let forkChoices: [(String, String)] = [("", hub.t("rippleMemberForkNone"))] + members.compactMap { m in let a = (m.alias ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return a.isEmpty ? nil : (a, "@\(a)") }
-        return HubSheetScaffold(title: hub.t("rippleAddMemberTitle"), onClose: { showAddMember = false }, actionTitle: hub.t("rippleMemberAddSubmit"), actionDisabled: addAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || addBrief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, loading: addingMember, onAction: { Task { await submitAddMember() } }) {
+        return HubSheetScaffold(title: hub.t("rippleAddMemberTitle"), onClose: { activeSheet = nil }, actionTitle: hub.t("rippleMemberAddSubmit"), actionDisabled: addAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || addBrief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, loading: addingMember, onAction: { Task { await submitAddMember() } }) {
             Form {
                 if !addErr.isEmpty { Section { StatusText(text: addErr) } }; Section { HubFormField(label: hub.t("rippleMemberAliasLabel")) { TextField(hub.t("rippleMemberAliasPh"), text: $addAlias).monoInput() }; HubMenuPicker(title: hub.t("rippleMemberRoleLabel"), selection: $addRole, options: [("worker", hub.t("rippleRoleWorker")), ("reviewer", hub.t("rippleRoleReviewer")), ("verifier", hub.t("rippleRoleVerifier"))]); HubMenuPicker(title: hub.t("rippleMemberIsolationLabel"), selection: $addIsolation, options: [("worktree", hub.t("rippleIsolationWorktree")), ("current", hub.t("rippleIsolationShared"))]); if forkChoices.count > 1 { HubMenuPicker(title: hub.t("rippleMemberForkLabel"), selection: $addForkFrom, options: forkChoices) } }
                 Section {
@@ -202,13 +225,11 @@ struct StageRippleView: View {
     }
     private var closeRippleSheet: some View {
         let titleText = ripple?.displayTitle ?? rippleId
-        return HubSheetScaffold(title: hub.t("rippleCloseConfirmTitle", ["title": titleText]), closeTitle: hub.t("cancel"), onClose: { if !busyAction { showCloseConfirm = false } }, actionTitle: hub.t("rippleCloseBtn"), actionRole: .destructive, actionDisabled: busyAction, loading: busyAction, onAction: { feedbackCount += 1; Task { await closeRipple(cleanupWorktrees: closeCleanupWorktrees); showCloseConfirm = false } }) { Form { Section { Text(hub.t("rippleCloseConfirmDesc")).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true); Toggle(hub.t("rippleCloseCleanupWorktrees"), isOn: $closeCleanupWorktrees).tint(p.sageInk) } }.hubForm() }
-        .hubSheetFrame(width: 440, height: 280)
+        return HubSheetScaffold(title: hub.t("rippleCloseConfirmTitle", ["title": titleText]), closeTitle: hub.t("cancel"), onClose: { if !busyAction { activeSheet = nil } }, actionTitle: hub.t("rippleCloseBtn"), actionRole: .destructive, actionDisabled: busyAction, loading: busyAction, onAction: { feedbackCount += 1; Task { await closeRipple(cleanupWorktrees: closeCleanupWorktrees); activeSheet = nil } }) { Form { Section { Text(hub.t("rippleCloseConfirmDesc")).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true); Toggle(hub.t("rippleCloseCleanupWorktrees"), isOn: $closeCleanupWorktrees).tint(p.sageInk) } }.hubForm() }
     }
     private func landMemberSheet(_ member: BotTask) -> some View {
         let rawAlias = member.alias ?? ""; let displayAlias = rawAlias.isEmpty ? member.displayTitle : "@\(rawAlias)"
-        return HubSheetScaffold(title: hub.t("taskLandConfirmTitle", ["title": displayAlias]), closeTitle: hub.t("cancel"), onClose: { if !busyAction { landingMember = nil } }, actionTitle: hub.t("taskLandBtn"), actionDisabled: busyAction || rawAlias.isEmpty, loading: busyAction, onAction: { Task { await performLandMember(alias: rawAlias, removeWorktree: landRemoveWorktree); landingMember = nil } }) { Form { Section { Text(hub.t("taskLandConfirmDesc")).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true); Toggle(hub.t("taskLandRemoveWorktree"), isOn: $landRemoveWorktree).tint(p.sageInk) } }.hubForm() }
-        .hubSheetFrame(width: 440, height: 280)
+        return HubSheetScaffold(title: hub.t("taskLandConfirmTitle", ["title": displayAlias]), closeTitle: hub.t("cancel"), onClose: { if !busyAction { activeSheet = nil } }, actionTitle: hub.t("taskLandBtn"), actionDisabled: busyAction || rawAlias.isEmpty, loading: busyAction, onAction: { Task { await performLandMember(alias: rawAlias, removeWorktree: landRemoveWorktree); activeSheet = nil } }) { Form { Section { Text(hub.t("taskLandConfirmDesc")).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true); Toggle(hub.t("taskLandRemoveWorktree"), isOn: $landRemoveWorktree).tint(p.sageInk) } }.hubForm() }
     }
     private func isReviewerRole(_ role: String?) -> Bool { RippleMembersSnapshot.isReviewerRole(role) }; private func canLandMember(_ m: BotTask) -> Bool { RippleMembersSnapshot.canLandMember(m) }; private func memberDisplayName(_ m: BotTask) -> String { let alias = (m.alias ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let title = (m.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !title.isEmpty && title != "@\(alias)" && title != alias { return title }; if !alias.isEmpty { return alias }; return m.displayTitle }
     private func memberSummaryLine(_ m: BotTask) -> String { if m.status == "failed", let e = m.error, !e.isEmpty { return firstReadableLine(e, maxLen: 110) }; if RippleMembersSnapshot.isWaitingOnDeps(m) { return RippleMembersSnapshot.waitingDepsSummary(m, baseLabel: hub.t("taskActionWaitingDeps")) }; let activeTool = hub.taskLiveChannel(m.id).activeTool.trimmingCharacters(in: .whitespacesAndNewlines); if isSubBotRunning(m.status) { if !activeTool.isEmpty { return hub.t("callingTool", ["tool": activeTool]) }; if let live = m.liveText, !live.isEmpty { return firstReadableLine(live, maxLen: 110) } }; if let out = m.output, !out.isEmpty { return firstReadableLine(out, maxLen: 110) }; let prompt = firstReadableLine(m.prompt, maxLen: 110); if !prompt.isEmpty && !prompt.hasPrefix("[Ripple Member Session]") { return prompt }; return hub.t("rippleNoSummary") }
@@ -259,7 +280,7 @@ struct StageRippleView: View {
     }
     private func discardFailedPost(_ id: UUID) {
         failedPosts.removeAll { $0.id == id }
-    }; private func submitAddMember() async { let alias = addAlias.trimmingCharacters(in: .whitespacesAndNewlines); let brief = addBrief.trimmingCharacters(in: .whitespacesAndNewlines); guard !alias.isEmpty, !brief.isEmpty, !addingMember else { return }; addingMember = true; defer { addingMember = false }; addErr = ""; var body: [String: Any] = ["alias": alias, "role": addRole, "isolation": addIsolation, "brief": brief]; let h = addHarness.trimmingCharacters(in: .whitespacesAndNewlines); let m = addModel.trimmingCharacters(in: .whitespacesAndNewlines); if !h.isEmpty { body["harness"] = h }; if !m.isEmpty { body["model"] = m }; if !addForkFrom.isEmpty { body["forkFrom"] = addForkFrom }; do { _ = try await hub.addRippleMembers(rippleId, body); addAlias = ""; addBrief = ""; addForkFrom = ""; showAddMember = false; await refreshIncremental() } catch { addErr = errText(error, hub.t("opFailed")) } }
+    }; private func submitAddMember() async { let alias = addAlias.trimmingCharacters(in: .whitespacesAndNewlines); let brief = addBrief.trimmingCharacters(in: .whitespacesAndNewlines); guard !alias.isEmpty, !brief.isEmpty, !addingMember else { return }; addingMember = true; defer { addingMember = false }; addErr = ""; var body: [String: Any] = ["alias": alias, "role": addRole, "isolation": addIsolation, "brief": brief]; let h = addHarness.trimmingCharacters(in: .whitespacesAndNewlines); let m = addModel.trimmingCharacters(in: .whitespacesAndNewlines); if !h.isEmpty { body["harness"] = h }; if !m.isEmpty { body["model"] = m }; if !addForkFrom.isEmpty { body["forkFrom"] = addForkFrom }; do { _ = try await hub.addRippleMembers(rippleId, body); addAlias = ""; addBrief = ""; addForkFrom = ""; activeSheet = nil; await refreshIncremental() } catch { addErr = errText(error, hub.t("opFailed")) } }
     private func performLandMember(alias: String, removeWorktree: Bool) async { guard !busyAction else { return }; busyAction = true; defer { busyAction = false }; err = ""; conflictFiles = []; conflictBranch = nil; notice = ""; do { let res = try await hub.landRippleMember(rippleId, alias: alias, removeWorktree: removeWorktree); if res.clean == true { notice = hub.t("taskLandClean") } else { let count = res.appliedFiles?.count ?? 0; let tb = (res.targetBranch ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !tb.isEmpty { notice = hub.t("taskLandDoneBranch", ["n": count, "branch": tb]) } else { notice = hub.t("taskLandDone", ["n": count]) } }; await refreshIncremental() } catch { if let he = error as? HubError, let conflicts = he.conflicts, !conflicts.isEmpty { conflictFiles = conflicts; conflictBranch = he.branch }; err = errText(error, hub.t("taskLandFailed")) } }
     private func performLandAll(_ landableMembers: [BotTask]) async { guard !busyAction, !landableMembers.isEmpty else { return }; busyAction = true; defer { busyAction = false }; err = ""; conflictFiles = []; conflictBranch = nil; notice = ""; var mergedCount = 0; for member in landableMembers { let alias = (member.alias ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if alias.isEmpty { continue }; do { _ = try await hub.landRippleMember(rippleId, alias: alias, removeWorktree: true); mergedCount += 1 } catch { if let he = error as? HubError, let conflicts = he.conflicts, !conflicts.isEmpty { conflictFiles = conflicts; conflictBranch = he.branch }; err = errText(error, hub.t("taskLandFailed")); break } }; if mergedCount > 0 { notice = hub.t("rippleMergeDoneAll", ["n": mergedCount]) }; await refreshIncremental() }
 }
