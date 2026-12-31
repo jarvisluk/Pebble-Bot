@@ -1186,14 +1186,18 @@ final class Router {
         setDesktopPresentation(nil)
         settingsReturnToBotInfo = nil
         clearSettingsDirty()
-        clearBotInfoDirty()
-        clearBotInfoDraft(for: id)
+        let isSameBot = botInfoBotId == id
+        if !isSameBot {
+            if let prevId = botInfoBotId { clearBotInfoDraft(for: prevId) }
+            clearBotInfoDirty()
+            clearBotInfoDraft(for: id)
+            botInfoSection = section
+            botInfoCompactSection = nil
+        }
         if selected != id { selected = id }
         detailOpen = false
         inSettings = false
         botInfoReturnTarget = .chat
-        botInfoSection = section
-        botInfoCompactSection = nil
         botInfoBotId = id
         if preferredColumn != .detail { preferredColumn = .detail }
     }
@@ -1208,13 +1212,17 @@ final class Router {
         let returnTab: SettingsTab? = settingsTab ?? (compact ? .bots : .local)
         settingsReturnToBotInfo = nil
         clearSettingsDirty()
-        clearBotInfoDirty()
-        clearBotInfoDraft(for: id)
+        let isSameBot = botInfoBotId == id
+        if !isSameBot {
+            if let prevId = botInfoBotId { clearBotInfoDraft(for: prevId) }
+            clearBotInfoDirty()
+            clearBotInfoDraft(for: id)
+            botInfoSection = section
+            botInfoCompactSection = nil
+        }
         if selected != id { selected = id }
         detailOpen = false
         botInfoReturnTarget = .settings(returnTab)
-        botInfoSection = section
-        botInfoCompactSection = nil
         botInfoBotId = id
         inSettings = true
         if preferredColumn != .detail { preferredColumn = .detail }
@@ -2312,7 +2320,11 @@ private struct RootWideWorkspaceView: View {
         let showingDetailOverlay = router.inSettings || activeBotInfoId != nil
         let workspaceVisible = windowVisible && !showingDetailOverlay && router.desktop == nil
         let sidebarMotion: Animation = reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.16)
-        let inspectorMode = AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: compact, containerWidth: workspaceWidth)
+        let inspectorMode = AdaptiveWidthLayoutPolicy.mainInspectorPresentation(
+            compact: compact,
+            containerWidth: workspaceWidth,
+            preferSheetBelowThreeColumn: platformIsTouch
+        )
         let useSheetInspector = inspectorMode == .sheet
         let columnInspectorBinding = Binding<Bool>(
             get: { !useSheetInspector && inspectorPresented.wrappedValue },
@@ -2335,7 +2347,17 @@ private struct RootWideWorkspaceView: View {
             && router.pendingSettingsTab == nil
             && router.pendingSettingsBotId == nil
             && router.pendingBotInfoAction == nil
-        NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $r.preferredColumn) {
+        ZStack {
+            Color.clear
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in
+                    guard nextWidth.isFinite, nextWidth > 0 else { return }
+                    if abs(nextWidth - workspaceWidth) >= 1 {
+                        workspaceWidth = nextWidth
+                    }
+                }
+                .ignoresSafeArea(.keyboard)
+                .allowsHitTesting(false)
+            NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $r.preferredColumn) {
             BotListView(compact: false)
                 .opacity(router.inSettings ? 0 : 1)
                 .allowsHitTesting(!router.inSettings)
@@ -2395,12 +2417,6 @@ private struct RootWideWorkspaceView: View {
             }
             .frame(minWidth: 0, minHeight: 0)
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in
-            guard nextWidth.isFinite, nextWidth > 0 else { return }
-            if abs(nextWidth - workspaceWidth) >= 1 {
-                workspaceWidth = nextWidth
-            }
-        }
         .hubSplitInspector(isPresented: columnInspectorBinding) {
             Group {
                 if let id = selectedBotId { BotDetailView(botId: id, isPresented: inspectorPresented).id(id) } else { Color.clear }
@@ -2442,6 +2458,7 @@ private struct RootWideWorkspaceView: View {
             .font(AppFont.font(.body))
             .dynamicTypeSize(...DynamicTypeSize.accessibility3)
             .environment(\.colorScheme, resolvedScheme)
+        }
         }
         .onChange(of: selectedBotId) { _, id in
             if id == nil && router.detailOpen { router.detailOpen = false }
@@ -2494,30 +2511,75 @@ private struct RootWideWorkspaceView: View {
             }
         }
         .onChange(of: workspaceWidth) { _, nextWidth in
-            guard activeBotInfoId != nil else { return }
-            if AdaptiveWidthLayoutPolicy.shouldAutoCollapseMainSidebarForBotInfo(compact: compact, containerWidth: nextWidth) {
-                if columnVisibility != .detailOnly {
-                    if columnVisibilityBeforeBotInfo == nil {
-                        columnVisibilityBeforeBotInfo = columnVisibility
+            if activeBotInfoId != nil {
+                if AdaptiveWidthLayoutPolicy.shouldAutoCollapseMainSidebarForBotInfo(compact: compact, containerWidth: nextWidth) {
+                    if columnVisibility != .detailOnly {
+                        if columnVisibilityBeforeBotInfo == nil {
+                            columnVisibilityBeforeBotInfo = columnVisibility
+                        }
+                        columnVisibility = .detailOnly
+                    }
+                } else if let prev = columnVisibilityBeforeBotInfo {
+                    columnVisibilityBeforeBotInfo = nil
+                    columnVisibility = prev
+                }
+            } else if router.inSettings {
+                switch AdaptiveWidthLayoutPolicy.settingsSidebarTransition(
+                    compact: compact,
+                    containerWidth: nextWidth,
+                    hasSpecificTab: router.settingsTab != nil,
+                    currentIsDetailOnly: columnVisibility == .detailOnly
+                ) {
+                case .collapseToDetailOnly:
+                    if columnVisibilityBeforeSettings == nil {
+                        columnVisibilityBeforeSettings = columnVisibility
                     }
                     columnVisibility = .detailOnly
+                case .expandToAll:
+                    if columnVisibilityBeforeSettings != nil {
+                        columnVisibilityBeforeSettings = nil
+                        columnVisibility = .all
+                    }
+                case .unchanged:
+                    break
                 }
-            } else if let prev = columnVisibilityBeforeBotInfo {
-                columnVisibilityBeforeBotInfo = nil
-                columnVisibility = prev
             }
         }
         .onChange(of: router.inSettings) { _, inSettings in
             if inSettings {
-                if columnVisibility == .detailOnly {
+                guard activeBotInfoId == nil else { return }
+                switch AdaptiveWidthLayoutPolicy.settingsSidebarTransition(
+                    compact: compact,
+                    containerWidth: workspaceWidth,
+                    hasSpecificTab: router.settingsTab != nil,
+                    currentIsDetailOnly: columnVisibility == .detailOnly
+                ) {
+                case .expandToAll:
                     columnVisibilityBeforeSettings = columnVisibility
                     columnVisibility = .all
-                } else {
+                case .collapseToDetailOnly:
+                    columnVisibilityBeforeSettings = columnVisibility
+                    columnVisibility = .detailOnly
+                case .unchanged:
                     columnVisibilityBeforeSettings = nil
                 }
             } else if let prev = columnVisibilityBeforeSettings {
                 columnVisibilityBeforeSettings = nil
                 columnVisibility = prev
+            }
+        }
+        .onChange(of: router.settingsTab) { _, nextTab in
+            guard router.inSettings, activeBotInfoId == nil, nextTab != nil else { return }
+            if AdaptiveWidthLayoutPolicy.settingsSidebarTransition(
+                compact: compact,
+                containerWidth: workspaceWidth,
+                hasSpecificTab: true,
+                currentIsDetailOnly: columnVisibility == .detailOnly
+            ) == .collapseToDetailOnly {
+                if columnVisibilityBeforeSettings == nil {
+                    columnVisibilityBeforeSettings = columnVisibility
+                }
+                columnVisibility = .detailOnly
             }
         }
         .macRestoreWindowToolbar()

@@ -146,7 +146,7 @@ struct DesktopView: View {
             columnVisibility = nextVis
         }
     }
-    private var showInlineToolbarTabs: Bool { platformStageWideUsesInlineToolbarTabs || isSidebarCollapsed }; private var hideWideDetailNavBar: Bool { !platformStageWideUsesInlineToolbarTabs && !isSidebarCollapsed }
+    private var showInlineToolbarTabs: Bool { platformStageWideUsesInlineToolbarTabs || (isSidebarCollapsed && canShowStageSideBySide) }; private var hideWideDetailNavBar: Bool { !platformStageWideUsesInlineToolbarTabs && !isSidebarCollapsed }
     private var toolbarTabMaxWidth: CGFloat {
         let baseWidth = detailPaneWidth > 0
             ? detailPaneWidth
@@ -354,14 +354,15 @@ struct DesktopView: View {
         }
         .onChange(of: columnVisibility) { _, nextVisibility in
             guard !standalone, isWide else { return }
-            if !canShowStageSideBySide {
-                if nextVisibility != .detailOnly {
-                    columnVisibility = .detailOnly
-                    if !isDesktopFullscreen && !isFileFullscreen {
-                        showChatSheet = true
-                    }
-                }
-            } else if !isDesktopFullscreen && !isFileFullscreen {
+            let decision = AdaptiveWidthLayoutPolicy.reconcileStageColumnVisibilityChange(
+                canShowSideBySide: canShowStageSideBySide,
+                isDetailOnly: nextVisibility == .detailOnly,
+                isFullscreen: isDesktopFullscreen || isFileFullscreen
+            )
+            if decision.forceDetailOnly {
+                columnVisibility = .detailOnly
+            }
+            if decision.shouldSaveWidePreference {
                 wideUserPreferredVisibility = nextVisibility
             }
         }
@@ -373,6 +374,9 @@ struct DesktopView: View {
         .task { _ = try? await hub.refreshDesktopTargets() }
         .onAppear {
             guard !standalone else { return }
+            if !canShowStageSideBySide && columnVisibility != .detailOnly {
+                columnVisibility = .detailOnly
+            }
             router.ensureStageTab(botId: resolvedBotId, newTabTitle: hub.t("stageNewTab"))
             if let t = activeTab.target, !t.isEmpty { target = t }
             router.clearUnreadLatestStage(botId: resolvedBotId)
@@ -788,16 +792,18 @@ private struct DesktopWideShell: View {
                     } second: {
                         StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in onSwitchBot(nextId) }
                     } third: {
-                        Button { onSetChatSidebar(isSidebarCollapsed) } label: { Label(sidebarToggleLabel, systemImage: sidebarToggleIcon).labelStyle(.iconOnly) }.help(sidebarToggleLabel).accessibilityLabel(sidebarToggleLabel)
+                        Button { onSetChatSidebar(isSidebarCollapsed) } label: { Label(sidebarToggleLabel, systemImage: sidebarToggleIcon).labelStyle(.iconOnly) }.help(sidebarToggleLabel).accessibilityLabel(sidebarToggleLabel).accessibilityIdentifier("stage.chatSidebarToggle")
                     }
                 } else {
                     HubSplitLeadingToolbar {
                         Button { onCloseStage() } label: { Label(hub.t("backToChat"), systemImage: "chevron.backward").labelStyle(.iconOnly) }.help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat"))
                     } second: {
-                        Button { onSetChatSidebar(isSidebarCollapsed) } label: { Label(sidebarToggleLabel, systemImage: sidebarToggleIcon).labelStyle(.iconOnly) }.help(sidebarToggleLabel).accessibilityLabel(sidebarToggleLabel)
+                        Button { onSetChatSidebar(isSidebarCollapsed) } label: { Label(sidebarToggleLabel, systemImage: sidebarToggleIcon).labelStyle(.iconOnly) }.help(sidebarToggleLabel).accessibilityLabel(sidebarToggleLabel).accessibilityIdentifier("stage.chatSidebarToggle")
                     }
                 }
-                HubLeadingToolbarSpacer()
+                if showInlineToolbarTabs {
+                    HubLeadingToolbarSpacer()
+                }
             }
             if showInlineToolbarTabs {
                 ToolbarItem(placement: .hubStageTabs) {

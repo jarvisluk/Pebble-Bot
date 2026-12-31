@@ -455,6 +455,10 @@ struct BotInfoSheet: View {
             }
         }
         .task(id: botId) { await open() }
+        .onChange(of: draft.hydrated) { _, isHydrated in
+            guard !isHydrated else { return }
+            Task { await open() }
+        }
     }
 
     @ViewBuilder

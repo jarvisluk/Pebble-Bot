@@ -22,20 +22,87 @@ final class IPhoneDuoAdaptationXCTests: XCTestCase {
                 "width \(width) must collapse outer sidebar when entering BotInfo"
             )
             XCTAssertEqual(
-                AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: width),
+                AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: width, preferSheetBelowThreeColumn: true),
                 .sheet,
                 "width \(width) must present Inspector as sheet to avoid crushing chat"
             )
+            XCTAssertEqual(
+                AdaptiveWidthLayoutPolicy.settingsSidebarTransition(compact: false, containerWidth: width, hasSpecificTab: true, currentIsDetailOnly: true),
+                .unchanged,
+                "width \(width) must keep .detailOnly when entering a specific settings tab"
+            )
+            XCTAssertEqual(
+                AdaptiveWidthLayoutPolicy.settingsSidebarTransition(compact: false, containerWidth: width, hasSpecificTab: true, currentIsDetailOnly: false),
+                .collapseToDetailOnly,
+                "width \(width) must collapse overlay sidebar when entering a specific settings tab"
+            )
         }
 
-        // iPhone Duo unfolded landscape (~860pt): Stage side-by-side restored, Inspector auto-collapses left sidebar.
+        // Narrow Stage (< 760pt) enforces detailOnly and never auto-presents chat sheet.
+        let narrowStageDecision = AdaptiveWidthLayoutPolicy.reconcileStageColumnVisibilityChange(
+            canShowSideBySide: false,
+            isDetailOnly: false,
+            isFullscreen: false
+        )
+        XCTAssertTrue(narrowStageDecision.forceDetailOnly)
+        XCTAssertFalse(narrowStageDecision.shouldAutoPresentChatSheet)
+        XCTAssertFalse(narrowStageDecision.shouldSaveWidePreference)
+
+        // iPhone Duo unfolded landscape (~860-951pt) & iPad Pro 11 portrait (834pt):
+        // Stage side-by-side restored; touch Inspector uses native sheet below 980pt to avoid 3-column clipping.
         XCTAssertTrue(AdaptiveWidthLayoutPolicy.canShowStageSideBySide(compact: false, verticalCompact: false, availableWidth: 860))
-        XCTAssertEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 860), .columnAutoCollapseSidebar)
+        XCTAssertEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 834, preferSheetBelowThreeColumn: true), .sheet)
+        XCTAssertEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 951, preferSheetBelowThreeColumn: true), .sheet)
+        XCTAssertEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 860, preferSheetBelowThreeColumn: false), .columnAutoCollapseSidebar)
+        XCTAssertEqual(
+            AdaptiveWidthLayoutPolicy.settingsSidebarTransition(compact: false, containerWidth: 951, hasSpecificTab: true, currentIsDetailOnly: true),
+            .expandToAll
+        )
 
         // iPad landscape / macOS (>= 980pt): full 3-column layout preserved unchanged.
         XCTAssertTrue(AdaptiveWidthLayoutPolicy.canShowStageSideBySide(compact: false, verticalCompact: false, availableWidth: 1194))
         XCTAssertTrue(AdaptiveWidthLayoutPolicy.shouldShowBotInfoInnerRail(compact: false, detailWidth: 894))
-        XCTAssertEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 1194), .columnKeepSidebar)
+        XCTAssertEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 1194, preferSheetBelowThreeColumn: true), .columnKeepSidebar)
+        XCTAssertEqual(AdaptiveWidthLayoutPolicy.mainInspectorPresentation(compact: false, containerWidth: 1220, preferSheetBelowThreeColumn: false), .columnKeepSidebar)
+    }
+
+    func testReenteringOpenBotInfoForSameBotPreservesDraftAndDirtyState() {
+        let router = Router(persistSelectedBot: false)
+        router.openBotInfo("bot-alpha", section: .model)
+
+        let draft = router.botInfoDraft(for: "bot-alpha")
+        draft.hydrated = true
+        draft.editName = "Assistant Custom"
+        draft.editDesc = "Preserved description"
+        router.botInfoDirty = true
+
+        // Re-entering openBotInfo for the same bot (e.g. deep link switching theme/lang) must NOT clear draft or section.
+        router.openBotInfo("bot-alpha")
+        XCTAssertEqual(router.botInfoBotId, "bot-alpha")
+        XCTAssertEqual(router.botInfoSection, .model)
+        XCTAssertTrue(router.botInfoDirty)
+        XCTAssertTrue(router.botInfoDraft(for: "bot-alpha").hydrated)
+        XCTAssertEqual(router.botInfoDraft(for: "bot-alpha").editName, "Assistant Custom")
+        XCTAssertEqual(router.botInfoDraft(for: "bot-alpha").editDesc, "Preserved description")
+
+        // Same for openBotInfoFromSettings on the same bot.
+        router.openBotInfoFromSettings("bot-alpha", compact: false)
+        XCTAssertEqual(router.botInfoBotId, "bot-alpha")
+        XCTAssertTrue(router.botInfoDirty)
+        XCTAssertTrue(router.botInfoDraft(for: "bot-alpha").hydrated)
+        XCTAssertEqual(router.botInfoDraft(for: "bot-alpha").editName, "Assistant Custom")
+
+        // Switching to a different bot clears both the previous bot's draft and the new bot's stale draft.
+        let staleBetaDraft = router.botInfoDraft(for: "bot-beta")
+        staleBetaDraft.hydrated = true
+        staleBetaDraft.editName = "Stale Beta"
+        router.openBotInfo("bot-beta", section: .overview)
+        XCTAssertEqual(router.botInfoBotId, "bot-beta")
+        XCTAssertEqual(router.botInfoSection, .overview)
+        XCTAssertFalse(router.botInfoDirty)
+        XCTAssertFalse(router.botInfoDraft(for: "bot-alpha").hydrated)
+        XCTAssertFalse(router.botInfoDraft(for: "bot-beta").hydrated)
+        XCTAssertEqual(router.botInfoDraft(for: "bot-beta").editName, "")
     }
 
     func testChatInteractionStateSurvivesViewRemountAcrossFoldUnfold() {

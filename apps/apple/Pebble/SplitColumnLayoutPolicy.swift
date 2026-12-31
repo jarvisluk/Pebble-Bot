@@ -121,6 +121,18 @@ enum MainInspectorPresentation: Equatable, Sendable {
     case columnKeepSidebar
 }
 
+struct StageColumnVisibilityReconciliation: Equatable, Sendable {
+    let forceDetailOnly: Bool
+    let shouldAutoPresentChatSheet: Bool
+    let shouldSaveWidePreference: Bool
+}
+
+enum SettingsSidebarTransition: Equatable, Sendable {
+    case expandToAll
+    case collapseToDetailOnly
+    case unchanged
+}
+
 /// Width-driven adaptive layout thresholds for medium viewports (e.g. unfolded portrait
 /// foldables ~626–669pt and iPad Split View windows) without hardcoding device idioms.
 enum AdaptiveWidthLayoutPolicy {
@@ -135,10 +147,15 @@ enum AdaptiveWidthLayoutPolicy {
     /// so the form gets full unfolded-portrait width (~626–669pt) instead of 360–405pt.
     static let botInfoKeepOuterSidebarMinWidth: CGFloat = 760
 
+    /// Minimum container width required for side-by-side Settings sidebar + detail without
+    /// the sidebar floating as an overlay on top of the detail pane.
+    static let settingsKeepSidebarMinWidth: CGFloat = 760
+
     /// Below 720pt (chat 400pt + inspector 320pt), present Inspector as a sheet overlay so chat is never crushed.
     static let mainInspectorSheetMaxWidth: CGFloat = 720
 
-    /// Below 980pt (sidebar 264pt + chat 400pt + inspector 320pt), auto-collapse left sidebar when Inspector opens.
+    /// Below 980pt (sidebar 264pt + chat 400pt + inspector 320pt), auto-collapse left sidebar on macOS
+    /// or present Inspector as a native sheet on touch viewports (iOS/iPadOS) to avoid 3-column overflow.
     static let mainThreeColumnMinWidth: CGFloat = 980
 
     /// Minimum width for two-column remote desktop grid tiles.
@@ -152,6 +169,25 @@ enum AdaptiveWidthLayoutPolicy {
         guard !compact, !verticalCompact else { return false }
         guard availableWidth.isFinite, availableWidth > 0 else { return true }
         return availableWidth >= stageSideBySideMinWidth
+    }
+
+    static func reconcileStageColumnVisibilityChange(
+        canShowSideBySide: Bool,
+        isDetailOnly: Bool,
+        isFullscreen: Bool
+    ) -> StageColumnVisibilityReconciliation {
+        if !canShowSideBySide {
+            return StageColumnVisibilityReconciliation(
+                forceDetailOnly: !isDetailOnly,
+                shouldAutoPresentChatSheet: false,
+                shouldSaveWidePreference: false
+            )
+        }
+        return StageColumnVisibilityReconciliation(
+            forceDetailOnly: false,
+            shouldAutoPresentChatSheet: false,
+            shouldSaveWidePreference: !isFullscreen
+        )
     }
 
     static func shouldShowBotInfoInnerRail(
@@ -172,12 +208,30 @@ enum AdaptiveWidthLayoutPolicy {
         return containerWidth < botInfoKeepOuterSidebarMinWidth
     }
 
+    static func settingsSidebarTransition(
+        compact: Bool,
+        containerWidth: CGFloat,
+        hasSpecificTab: Bool,
+        currentIsDetailOnly: Bool
+    ) -> SettingsSidebarTransition {
+        guard !compact else { return .unchanged }
+        let knownWidth = containerWidth.isFinite && containerWidth > 0
+        if knownWidth && containerWidth < settingsKeepSidebarMinWidth {
+            return hasSpecificTab && !currentIsDetailOnly ? .collapseToDetailOnly : .unchanged
+        }
+        return currentIsDetailOnly ? .expandToAll : .unchanged
+    }
+
     static func mainInspectorPresentation(
         compact: Bool,
-        containerWidth: CGFloat
+        containerWidth: CGFloat,
+        preferSheetBelowThreeColumn: Bool = true
     ) -> MainInspectorPresentation {
         if compact { return .sheet }
         guard containerWidth.isFinite, containerWidth > 0 else { return .columnKeepSidebar }
+        if preferSheetBelowThreeColumn {
+            return containerWidth < mainThreeColumnMinWidth ? .sheet : .columnKeepSidebar
+        }
         if containerWidth < mainInspectorSheetMaxWidth {
             return .sheet
         }
