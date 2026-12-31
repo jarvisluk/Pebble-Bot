@@ -953,9 +953,25 @@ func TestCrossNodeComposerPredictionLiveSyncAndHTTPDelta(t *testing.T) {
 	if _, err := srvB.syncService().PullFromPeer(context.Background(), tsA.Client(), tsA.URL, "sync-tok"); err != nil {
 		t.Fatalf("PullFromPeer: %v", err)
 	}
-	stsB, err := hubB.Status("alpha")
-	if err != nil || len(stsB) != 1 || stsB[0].ComposerPrediction == nil {
-		t.Fatalf("expected hydrated ComposerPrediction on node-b, got %+v err=%v", stsB, err)
+	// Live Sync delivers remote live_turn clear asynchronously from composer_prediction;
+	// wait briefly for node-b's remote busy state to settle before checking hydrated prediction.
+	var stsB []hub.BotStatus
+	var err error
+	hydrateTimer := time.NewTimer(3 * time.Second)
+	defer hydrateTimer.Stop()
+	hydrateTick := time.NewTicker(20 * time.Millisecond)
+	defer hydrateTick.Stop()
+	for {
+		stsB, err = hubB.Status("alpha")
+		if err == nil && len(stsB) == 1 && !stsB[0].Busy && stsB[0].ComposerPrediction != nil {
+			break
+		}
+		select {
+		case <-evChB:
+		case <-hydrateTick.C:
+		case <-hydrateTimer.C:
+			t.Fatalf("expected hydrated ComposerPrediction on node-b, got %+v err=%v", stsB, err)
+		}
 	}
 	if stsB[0].ComposerPrediction.Text != "Run verification and push" {
 		t.Fatalf("hydrated text = %q", stsB[0].ComposerPrediction.Text)
