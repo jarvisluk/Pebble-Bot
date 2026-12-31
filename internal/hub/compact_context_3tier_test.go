@@ -248,7 +248,7 @@ func TestCompactContextStagedOnColdRealModelTTLRotation(t *testing.T) {
 	t.Run("low_context_keeps_warm_below_ttl_and_rotates_just_past_model_ttl", func(t *testing.T) {
 		t.Parallel()
 		var clockMu sync.Mutex
-		curTime := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+		curTime := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 		nowFn := func() time.Time {
 			clockMu.Lock()
 			defer clockMu.Unlock()
@@ -393,7 +393,7 @@ func TestCompactContextStagedOnColdRealModelTTLRotation(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				var clockMu sync.Mutex
-				curTime := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+				curTime := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 				nowFn := func() time.Time {
 					clockMu.Lock()
 					defer clockMu.Unlock()
@@ -468,7 +468,7 @@ func TestCompactContextStagedOnColdRealModelTTLRotation(t *testing.T) {
 	t.Run("fallback_to_last_active_at_when_cache_touch_empty", func(t *testing.T) {
 		t.Parallel()
 		var clockMu sync.Mutex
-		curTime := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+		curTime := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 		nowFn := func() time.Time {
 			clockMu.Lock()
 			defer clockMu.Unlock()
@@ -540,7 +540,7 @@ func TestCompactContextStagedOnColdRealModelTTLRotation(t *testing.T) {
 	t.Run("no_staged_on_cold_does_not_misfire_at_low_context", func(t *testing.T) {
 		t.Parallel()
 		var clockMu sync.Mutex
-		curTime := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+		curTime := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 		nowFn := func() time.Time {
 			clockMu.Lock()
 			defer clockMu.Unlock()
@@ -594,7 +594,7 @@ func TestCompactContextConsecutiveOnColdMergeRestartAndConsume(t *testing.T) {
 	t.Run("merges_across_restart_and_consumes_without_duplicate_injection", func(t *testing.T) {
 		t.Parallel()
 		var clockMu sync.Mutex
-		curTime := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+		curTime := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 		nowFn := func() time.Time {
 			clockMu.Lock()
 			defer clockMu.Unlock()
