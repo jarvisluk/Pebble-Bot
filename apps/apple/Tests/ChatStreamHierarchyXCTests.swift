@@ -20,30 +20,30 @@ final class ChatStreamHierarchyXCTests: XCTestCase {
         let msgs: [ChatMessage] = [
             // 0: User L2
             ChatMessage(id: "m1", botId: "forge", sessionId: "s1", turn: 1, role: "user", text: "Check fold bug", createdAt: "2026-12-31T10:00:00Z"),
-            // 1: Tool history L1 (after user -> 22pt turn)
+            // 1: Tool history L1 (after user -> 22pt turn; distinct turn from m4 so shouldDisplayAgentReply keeps it visible)
             ChatMessage(id: "m2", botId: "forge", sessionId: "s1", turn: 1, role: "agent_reply", text: "Checked", createdAt: "2026-12-31T10:00:05Z", tools: ["rg", "git"]),
             // 2: Completed subtask L1 (after tool history -> 6pt tight)
-            ChatMessage(id: "m3", botId: "forge", sessionId: "s1", turn: 1, role: "stage", text: "", stage: StageRef(kind: "task", title: "Audit fold bug", taskId: "tsk_1"), createdAt: "2026-12-31T10:00:10Z"),
+            ChatMessage(id: "m3", botId: "forge", sessionId: "s1", turn: 2, role: "stage", text: "", stage: StageRef(kind: "task", title: "Audit fold bug", taskId: "tsk_1"), createdAt: "2026-12-31T10:00:10Z"),
             // 3: Bot bubble 1 L2 (after subtask -> 12pt normal)
-            ChatMessage(id: "m4", botId: "forge", sessionId: "s1", turn: 1, role: "assistant", text: "Dispatched task", createdAt: "2026-12-31T10:00:20Z"),
+            ChatMessage(id: "m4", botId: "forge", sessionId: "s1", turn: 2, role: "assistant", text: "Dispatched task", createdAt: "2026-12-31T10:00:20Z"),
             // 4: Cross-bot collab 1 L1 (after bot bubble -> 22pt turn)
-            ChatMessage(id: "m5", botId: "forge", sessionId: "s1", turn: 2, role: "bot_out", from: "bot:forge", to: "bot:prism", text: "Receipt 1", createdAt: "2026-12-31T10:00:30Z"),
+            ChatMessage(id: "m5", botId: "forge", sessionId: "s1", turn: 3, role: "bot_out", from: "bot:forge", to: "bot:prism", text: "Receipt 1", createdAt: "2026-12-31T10:00:30Z"),
             // 5: Bot bubble 2 L2 (after collab -> 12pt normal)
-            ChatMessage(id: "m6", botId: "forge", sessionId: "s1", turn: 2, role: "assistant", text: "Merged collab fix", createdAt: "2026-12-31T10:00:40Z"),
+            ChatMessage(id: "m6", botId: "forge", sessionId: "s1", turn: 3, role: "assistant", text: "Merged collab fix", createdAt: "2026-12-31T10:00:40Z"),
             // 6: Cross-bot collab 2 L1 (after bot bubble -> 22pt turn)
-            ChatMessage(id: "m7", botId: "forge", sessionId: "s1", turn: 3, role: "bot_in", from: "bot:prism", to: "bot:forge", text: "Receipt 2", createdAt: "2026-12-31T10:00:50Z"),
+            ChatMessage(id: "m7", botId: "forge", sessionId: "s1", turn: 4, role: "bot_in", from: "bot:prism", to: "bot:forge", text: "Receipt 2", createdAt: "2026-12-31T10:00:50Z"),
             // 7: Active Ripple L3 (after collab -> 6pt tight)
-            ChatMessage(id: "m8", botId: "forge", sessionId: "s1", turn: 3, role: "stage", text: "", stage: StageRef(kind: "ripple", title: "Fix 3 clients", rippleId: "rpl_1"), createdAt: "2026-12-31T10:00:55Z"),
+            ChatMessage(id: "m8", botId: "forge", sessionId: "s1", turn: 4, role: "stage", text: "", stage: StageRef(kind: "ripple", title: "Fix 3 clients", rippleId: "rpl_1"), createdAt: "2026-12-31T10:00:55Z"),
             // 8: Bot bubble 3 L2 (after ripple -> 12pt normal)
-            ChatMessage(id: "m9", botId: "forge", sessionId: "s1", turn: 3, role: "assistant", text: "Root cause found", createdAt: "2026-12-31T10:01:05Z"),
+            ChatMessage(id: "m9", botId: "forge", sessionId: "s1", turn: 4, role: "assistant", text: "Root cause found", createdAt: "2026-12-31T10:01:05Z"),
             // 9: Active Subtask L3 (after bot bubble -> 12pt normal)
-            ChatMessage(id: "m10", botId: "forge", sessionId: "s1", turn: 3, role: "stage", text: "", stage: StageRef(kind: "task", title: "Monitor CI", taskId: "tsk_2"), createdAt: "2026-12-31T10:01:10Z"),
+            ChatMessage(id: "m10", botId: "forge", sessionId: "s1", turn: 4, role: "stage", text: "", stage: StageRef(kind: "task", title: "Monitor CI", taskId: "tsk_2"), createdAt: "2026-12-31T10:01:10Z"),
             // 10: User 2 L2 (after bot subtask -> 22pt turn)
-            ChatMessage(id: "m11", botId: "forge", sessionId: "s1", turn: 4, role: "user", text: "Prepare TestFlight", createdAt: "2026-12-31T10:01:20Z"),
+            ChatMessage(id: "m11", botId: "forge", sessionId: "s1", turn: 5, role: "user", text: "Prepare TestFlight", createdAt: "2026-12-31T10:01:20Z"),
             // 11: Pending Decision Card L4 (after user -> 22pt turn)
-            ChatMessage(id: "m12", botId: "forge", sessionId: "s1", turn: 4, role: "card", text: "", card: pendingConfirm, createdAt: "2026-12-31T10:01:25Z"),
+            ChatMessage(id: "m12", botId: "forge", sessionId: "s1", turn: 5, role: "card", text: "", card: pendingConfirm, createdAt: "2026-12-31T10:01:25Z"),
             // 12: Stage jump L3 (after decision card -> 12pt normal)
-            ChatMessage(id: "m13", botId: "forge", sessionId: "s1", turn: 4, role: "stage", text: "", stage: StageRef(kind: "terminal", title: "Build logs", terminalId: "term_1"), createdAt: "2026-12-31T10:01:30Z"),
+            ChatMessage(id: "m13", botId: "forge", sessionId: "s1", turn: 5, role: "stage", text: "", stage: StageRef(kind: "terminal", title: "Build logs", terminalId: "term_1"), createdAt: "2026-12-31T10:01:30Z"),
         ]
 
         let built = buildTimelineEntries(from: msgs)
@@ -113,6 +113,7 @@ final class ChatStreamHierarchyXCTests: XCTestCase {
         let secretReceipt = ChatCard(id: "c5", kind: "secret_receipt", title: "API Key", status: "pending")
         let pendingTakeover = ChatCard(id: "c6", kind: "confirm", code: "takeover_progress", title: "Takeover", status: "pending")
         let resolvedTakeover = ChatCard(id: "c7", kind: "confirm", code: "takeover_progress", title: "Takeover", status: "resolved")
+        let resolvedTakeoverByAction = ChatCard(id: "c7b", kind: "confirm", code: "takeover_progress", title: "Takeover", status: "pending", resolvedActionId: "resolved")
         let pendingStall = ChatCard(id: "c8", kind: "confirm", code: "task_stalled", title: "Stalled", status: "pending")
         let dismissedStall = ChatCard(id: "c9", kind: "confirm", code: "task_stalled", title: "Stalled", status: "dismissed")
 
@@ -123,6 +124,7 @@ final class ChatStreamHierarchyXCTests: XCTestCase {
         XCTAssertEqual(ChatCardTierResolver.actionCardTier(secretReceipt), .l1LightRow)
         XCTAssertEqual(ChatCardTierResolver.actionCardTier(pendingTakeover), .l4DecisionCard)
         XCTAssertEqual(ChatCardTierResolver.actionCardTier(resolvedTakeover), .l1LightRow)
+        XCTAssertEqual(ChatCardTierResolver.actionCardTier(resolvedTakeoverByAction), .l1LightRow)
         XCTAssertEqual(ChatCardTierResolver.actionCardTier(pendingStall), .l4DecisionCard)
         XCTAssertEqual(ChatCardTierResolver.actionCardTier(dismissedStall), .l1LightRow)
     }

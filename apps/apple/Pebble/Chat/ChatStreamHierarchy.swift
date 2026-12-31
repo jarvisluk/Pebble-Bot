@@ -73,7 +73,9 @@ enum ChatCardTierResolver {
         if hasInteractiveItems(card) { return false }
         if card.status == "confirmed" || card.status == "dismissed" { return true }
         if card.code == "takeover_progress" {
-            switch card.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            let resolvedAction = (card.resolvedActionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let outcome = resolvedAction.isEmpty ? card.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() : resolvedAction
+            switch outcome {
             case "resolved", "revoked", "superseded", "cancelled", "canceled":
                 return true
             default:
@@ -198,6 +200,11 @@ enum ChatTimelineSpacingLogic {
                 return pKey == cKey ? .tight : .turn
             }
             return .normal
+        }
+        // After a finished bot reply bubble, a new turn's auxiliary/L1 event starts a new paragraph at 22pt.
+        if prev == .botBubble && cur == .botAuxiliary,
+           let pKey = prevTurnKey, let cKey = curTurnKey, pKey != cKey {
+            return .turn
         }
         // Consecutive auxiliary / collab / L1 / L3 rows stay tightly grouped at 6pt.
         if (prev == .botAuxiliary || prev == .botCollab) && (cur == .botAuxiliary || cur == .botCollab) {
