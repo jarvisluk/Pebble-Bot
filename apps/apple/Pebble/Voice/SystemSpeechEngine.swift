@@ -14,10 +14,12 @@ protocol VoiceRecognitionEngine: AnyObject, Sendable {
     ) async throws
     func stopAndFinalize() async throws -> String
     func cancel() async
+    func takeCapturedAudioPCM16kHz() -> [Float]?
 }
 
 extension VoiceRecognitionEngine {
     func prewarm(language: VoiceLanguageOption) async {}
+    func takeCapturedAudioPCM16kHz() -> [Float]? { nil }
 }
 
 enum VoiceRecognitionError: LocalizedError, Sendable {
@@ -262,6 +264,9 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
     private var legacyFinalSignal: VoiceFinalizeSignal?
     private let transcriptLock = NSLock()
     private var latestTranscript: String = ""
+    private let capturedAudioLock = NSLock()
+    private var capturedSamples16kHz: [Float] = []
+    private static let maxCapturedSamples16kHz = 16_000 * 300 // 5 minutes
     private var isActive = false
     private var activeRunGeneration: UInt64 = 0
 
@@ -291,6 +296,103 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
         let copy = latestTranscript
         transcriptLock.unlock()
         return copy
+    }
+
+    private func appendCapturedPCM16kHz(_ samples: UnsafeBufferPointer<Float>) {
+        guard !samples.isEmpty else { return }
+        capturedAudioLock.lock()
+        let remaining = Self.maxCapturedSamples16kHz - capturedSamples16kHz.count
+        if remaining > 0 {
+            let count = min(remaining, samples.count)
+            capturedSamples16kHz.append(contentsOf: samples.prefix(count))
+        }
+        capturedAudioLock.unlock()
+    }
+
+    private func clearCapturedPCM16kHz() {
+        capturedAudioLock.lock()
+        capturedSamples16kHz.removeAll(keepingCapacity: false)
+        capturedAudioLock.unlock()
+    }
+
+    func takeCapturedAudioPCM16kHz() -> [Float]? {
+        capturedAudioLock.lock()
+        let copy = capturedSamples16kHz
+        capturedSamples16kHz.removeAll(keepingCapacity: false)
+        capturedAudioLock.unlock()
+        return copy.isEmpty ? nil : copy
+    }
+
+    /// Transcribes a saved local WAV/audio file using Apple's on-device / system
+    /// `SFSpeechURLRecognitionRequest` so failed remote ASR recordings can seamlessly
+    /// fall back to or switch into Apple Speech without requiring the user to re-speak.
+    static func transcribeAudioFile(
+        url: URL,
+        language: VoiceLanguageOption,
+        hotwords: [String],
+        timeoutMs: Int = 20_000
+    ) async throws -> String {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw VoiceRecognitionError.audioEngineFailed("Saved audio file is missing.")
+        }
+        let locale = language.resolvedLocale
+        guard let recognizer = legacyRecognizer(for: locale), recognizer.isAvailable else {
+            throw VoiceRecognitionError.recognizerUnavailable
+        }
+
+        let request = SFSpeechURLRecognitionRequest(url: url)
+        request.shouldReportPartialResults = false
+        if recognizer.supportsOnDeviceRecognition {
+            request.requiresOnDeviceRecognition = true
+        }
+        if !hotwords.isEmpty {
+            request.contextualStrings = Array(hotwords.prefix(32))
+        }
+
+        final class FileRecognitionState: @unchecked Sendable {
+            private let lock = NSLock()
+            private var resolved = false
+            var task: SFSpeechRecognitionTask?
+            func finish(_ cont: CheckedContinuation<String, Error>, with result: Result<String, Error>) {
+                lock.lock()
+                if resolved {
+                    lock.unlock()
+                    return
+                }
+                resolved = true
+                let activeTask = task
+                task = nil
+                lock.unlock()
+                activeTask?.cancel()
+                cont.resume(with: result)
+            }
+        }
+
+        let state = FileRecognitionState()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String, Error>) in
+                let timeoutTask = Task {
+                    try? await Task.sleep(for: .milliseconds(max(500, timeoutMs)))
+                    state.finish(cont, with: .failure(VoiceRecognitionError.runtimeFailed("Speech recognition timed out.")))
+                }
+                state.task = recognizer.recognitionTask(with: request) { result, error in
+                    if let result, result.isFinal {
+                        timeoutTask.cancel()
+                        let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if text.isEmpty {
+                            state.finish(cont, with: .failure(VoiceRecognitionError.noSpeechDetected))
+                        } else {
+                            state.finish(cont, with: .success(text))
+                        }
+                    } else if let error {
+                        timeoutTask.cancel()
+                        state.finish(cont, with: .failure(VoiceRecognitionError.runtimeFailed(error.localizedDescription)))
+                    }
+                }
+            }
+        } onCancel: {
+            state.task?.cancel()
+        }
     }
 
     func prewarm(language: VoiceLanguageOption) async {
@@ -413,8 +515,9 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
     private func startAudioCaptureWithPreRoll(
         onLevel: @escaping @Sendable (Double) -> Void
     ) async throws -> (AVAudioEngine, AVAudioFormat, VoiceAudioPreRollBuffer<AVAudioPCMBuffer>) {
+        clearCapturedPCM16kHz()
         let preRoll = VoiceAudioPreRollBuffer<AVAudioPCMBuffer>(maxBufferedFrames: 256)
-        let (engine, inputFormat) = try await Self.runOnAudioQueue { () throws -> (AVAudioEngine, AVAudioFormat) in
+        let (engine, inputFormat) = try await Self.runOnAudioQueue { [weak self] () throws -> (AVAudioEngine, AVAudioFormat) in
             try platformActivateVoiceAudioSession()
             let engine = AVAudioEngine()
             let inputNode = engine.inputNode
@@ -422,8 +525,18 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
             guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
                 throw VoiceRecognitionError.audioEngineFailed("No microphone input available.")
             }
+            let backupFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: 16_000,
+                channels: 1,
+                interleaved: false
+            )
+            let backupConverter: AVAudioConverter? = {
+                guard let backupFormat, inputFormat != backupFormat else { return nil }
+                return AVAudioConverter(from: inputFormat, to: backupFormat)
+            }()
             inputNode.removeTap(onBus: 0)
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { buffer, _ in
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
                 onLevel(VoiceAudioMeter.rmsLevel(from: buffer))
                 if let copied = SystemSpeechEngine.convertOrCopyPCMBuffer(
                     buffer,
@@ -431,6 +544,16 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
                     targetFormat: inputFormat
                 ) {
                     preRoll.append(copied)
+                }
+                if let backupFormat,
+                   let backupPCM = SystemSpeechEngine.convertOrCopyPCMBuffer(
+                       buffer,
+                       converter: backupConverter,
+                       targetFormat: backupFormat
+                   ),
+                   let ptr = backupPCM.floatChannelData?[0],
+                   backupPCM.frameLength > 0 {
+                    self?.appendCapturedPCM16kHz(UnsafeBufferPointer(start: ptr, count: Int(backupPCM.frameLength)))
                 }
             }
             engine.prepare()
@@ -766,6 +889,7 @@ final class SystemSpeechEngine: VoiceRecognitionEngine, @unchecked Sendable {
         legacyTask = nil
         legacyRequest = nil
         updateTranscript("")
+        clearCapturedPCM16kHz()
 
         await Self.runOnAudioQueue {
             platformDeactivateVoiceAudioSession()

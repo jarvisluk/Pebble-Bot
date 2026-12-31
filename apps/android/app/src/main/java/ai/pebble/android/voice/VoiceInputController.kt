@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import java.io.File
+import java.util.UUID
 
 sealed interface VoiceInputUiState {
     data object Idle : VoiceInputUiState
@@ -39,6 +41,10 @@ sealed interface VoiceInputUiState {
         val code: String,
         val message: String,
         val needsPermissionSettings: Boolean = false,
+        val hasPendingAudio: Boolean = false,
+        val pendingDurationSec: Double = 0.0,
+        val failedEngine: VoiceEngineMode? = null,
+        val canSwitchEngine: Boolean = false,
     ) : VoiceInputUiState
 }
 
@@ -53,6 +59,7 @@ class VoiceInputController(
     private val onPolishReplacement: ((rawText: String, polishedText: String) -> Unit)? = null,
     private val fallbackNoticeText: () -> String = { "Local model unavailable; switched to system speech recognition." },
     private val customApiFallbackNoticeText: () -> String = { "Custom ASR unavailable; switched to system speech recognition." },
+    private val hostOfflineFallbackNoticeText: () -> String = { customApiFallbackNoticeText() },
     private val permissionRequiredText: () -> String = { "Microphone permission is required for voice input." },
     private val noSpeechText: () -> String = { "No speech detected" },
     private val polishTranscript: (suspend (text: String, language: String, hotwords: List<String>) -> String)? = null,
@@ -62,6 +69,15 @@ class VoiceInputController(
     private val coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
     private val polishTimeoutMs: Long = DEFAULT_POLISH_TIMEOUT_MS,
     private val allowLegacyLocalEngine: Boolean = true,
+    private val pendingStore: PendingVoiceRecordingStore? = null,
+    private val retryCustomApiTranscribe: (suspend (wavBytes: ByteArray, filename: String, mimeType: String, language: String, hotwords: List<String>) -> String)? = null,
+    private val systemFileTranscriber: (suspend (wavFile: File, language: VoiceLanguage, hotwords: List<String>) -> String?)? = null,
+    private val isCustomApiHostOffline: () -> Boolean = { false },
+    private val isCustomApiConfiguredForSwitch: () -> Boolean = { customApiEngine != null || retryCustomApiTranscribe != null },
+    private val errorMessageResolver: ((code: String, rawMessage: String) -> String)? = null,
+    private val switchedToSystemHintText: () -> String = { "Switched to system speech." },
+    private val onEngineModeChanged: ((VoiceEngineMode) -> Unit)? = null,
+    private val onFallbackNotice: ((String) -> Unit)? = null,
 ) {
     private val _state = MutableStateFlow<VoiceInputUiState>(VoiceInputUiState.Idle)
     val state: StateFlow<VoiceInputUiState> = _state.asStateFlow()
@@ -74,8 +90,12 @@ class VoiceInputController(
     private val _isPolishingInBackground = MutableStateFlow(false)
     val isPolishingInBackground: StateFlow<Boolean> = _isPolishingInBackground.asStateFlow()
 
+    private val _pendingRecording = MutableStateFlow<PendingVoiceRecording?>(null)
+    val pendingRecording: StateFlow<PendingVoiceRecording?> = _pendingRecording.asStateFlow()
+
     private var activeEngine: VoiceRecognitionEngine? = null
     private var polishJob: Job? = null
+    private var retryJob: Job? = null
     private var backgroundPolishJob: Job? = null
     private var backgroundPolishGeneration: Long = 0L
     private var usedFallbackInSession: Boolean = false
@@ -111,11 +131,19 @@ class VoiceInputController(
             return
         }
 
+        clearPendingRecordingFile()
+        retryJob?.cancel()
+        retryJob = null
+
         val settings = settingsProvider()
         val effectiveMode = if (settings.engineMode == VoiceEngineMode.LOCAL && !allowLegacyLocalEngine) {
             VoiceEngineMode.SYSTEM
         } else {
             settings.engineMode
+        }
+
+        val customFallbackTextProvider: () -> String = {
+            if (isCustomApiHostOffline()) hostOfflineFallbackNoticeText() else customApiFallbackNoticeText()
         }
 
         when (effectiveMode) {
@@ -127,7 +155,7 @@ class VoiceInputController(
                         recordingMode = mode,
                         allowFallbackToSystem = settings.autoFallbackToSystem,
                         isFallback = false,
-                        fallbackTextProvider = customApiFallbackNoticeText,
+                        fallbackTextProvider = customFallbackTextProvider,
                     )
                 } else if (settings.autoFallbackToSystem) {
                     startEngine(
@@ -136,12 +164,12 @@ class VoiceInputController(
                         recordingMode = mode,
                         allowFallbackToSystem = false,
                         isFallback = true,
-                        fallbackTextProvider = customApiFallbackNoticeText,
+                        fallbackTextProvider = customFallbackTextProvider,
                     )
                 } else {
                     _state.value = VoiceInputUiState.Error(
                         code = VoiceEngineErrorCode.UNAVAILABLE,
-                        message = customApiFallbackNoticeText(),
+                        message = customFallbackTextProvider(),
                     )
                 }
             }
@@ -225,6 +253,8 @@ class VoiceInputController(
         activeSessionId += 1L
         polishJob?.cancel()
         polishJob = null
+        retryJob?.cancel()
+        retryJob = null
         cancelBackgroundPolish()
         val eng = activeEngine
         activeEngine = null
@@ -235,23 +265,276 @@ class VoiceInputController(
         _state.value = VoiceInputUiState.Idle
     }
 
-    fun dismissError() {
+    fun discardPendingRecording() {
+        activeSessionId += 1L
+        retryJob?.cancel()
+        retryJob = null
+        clearPendingRecordingFile()
         if (_state.value is VoiceInputUiState.Error) {
             _state.value = VoiceInputUiState.Idle
         }
+    }
+
+    fun dismissError() {
+        discardPendingRecording()
+    }
+
+    fun retryPendingRecording() {
+        val rec = _pendingRecording.value ?: return
+        if (isBusy) return
+        transcribePending(rec, targetEngine = rec.engineMode, isAutoFallback = false)
+    }
+
+    fun switchEngineAndRetryPending() {
+        val rec = _pendingRecording.value
+        if (isBusy) return
+        if (rec == null) {
+            val curErr = _state.value as? VoiceInputUiState.Error ?: return
+            val target = if (curErr.failedEngine == VoiceEngineMode.CUSTOM_API) VoiceEngineMode.SYSTEM else VoiceEngineMode.CUSTOM_API
+            onEngineModeChanged?.invoke(target)
+            _state.value = VoiceInputUiState.Idle
+            return
+        }
+        val targetEngine = if (rec.engineMode == VoiceEngineMode.CUSTOM_API) {
+            VoiceEngineMode.SYSTEM
+        } else {
+            VoiceEngineMode.CUSTOM_API
+        }
+        onEngineModeChanged?.invoke(targetEngine)
+        val updated = rec.copy(engineMode = targetEngine)
+        _pendingRecording.value = updated
+        transcribePending(updated, targetEngine = targetEngine, isAutoFallback = false)
     }
 
     fun release() {
         activeSessionId += 1L
         polishJob?.cancel()
         polishJob = null
+        retryJob?.cancel()
+        retryJob = null
         cancelBackgroundPolish()
+        clearPendingRecordingFile()
         activeEngine = null
         systemEngine.release()
         localEngine.release()
         customApiEngine?.release()
         _audioLevel.value = 0f
         _state.value = VoiceInputUiState.Idle
+    }
+
+    private fun clearPendingRecordingFile() {
+        val existing = _pendingRecording.value
+        if (existing != null) {
+            pendingStore?.delete(existing)
+            _pendingRecording.value = null
+        }
+    }
+
+    private fun savePendingRecording(
+        wavBytes: ByteArray,
+        durationSec: Double,
+        engineMode: VoiceEngineMode,
+        language: VoiceLanguage,
+        hotwords: List<String>,
+    ): PendingVoiceRecording {
+        clearPendingRecordingFile()
+        val stored = pendingStore?.save(
+            wavBytes = wavBytes,
+            durationSec = durationSec,
+            engineMode = engineMode,
+            language = language,
+            hotwords = hotwords,
+        ) ?: PendingVoiceRecording(
+            id = UUID.randomUUID().toString(),
+            file = null,
+            inMemoryWavBytes = wavBytes,
+            durationSec = durationSec.coerceAtLeast(0.5),
+            engineMode = engineMode,
+            language = language,
+            hotwords = hotwords,
+        )
+        _pendingRecording.value = stored
+        return stored
+    }
+
+    private fun canSwitchEngineFor(failedMode: VoiceEngineMode): Boolean =
+        when (failedMode) {
+            VoiceEngineMode.CUSTOM_API -> systemEngine.isAvailable || systemFileTranscriber != null
+            VoiceEngineMode.SYSTEM, VoiceEngineMode.LOCAL -> isCustomApiConfiguredForSwitch()
+        }
+
+    private fun resolveDisplayErrorMessage(code: String, rawMessage: String): String {
+        if (code == VoiceEngineErrorCode.NO_SPEECH) return noSpeechText()
+        if (code == VoiceEngineErrorCode.PERMISSION_DENIED) return permissionRequiredText()
+        return errorMessageResolver?.invoke(code, rawMessage) ?: rawMessage
+    }
+
+    private fun transcribePending(
+        rec: PendingVoiceRecording,
+        targetEngine: VoiceEngineMode,
+        isAutoFallback: Boolean,
+        fallbackErrorCode: String = VoiceEngineErrorCode.HOST_OFFLINE,
+        fallbackErrorRawMsg: String = "",
+    ) {
+        val sessionId = ++activeSessionId
+        _audioLevel.value = 0f
+        _state.value = VoiceInputUiState.Transcribing(
+            engine = targetEngine,
+            partialText = "",
+            usedFallback = isAutoFallback,
+        )
+        retryJob?.cancel()
+        retryJob = coroutineScope.launch {
+            try {
+                val transcript: String? = when (targetEngine) {
+                    VoiceEngineMode.CUSTOM_API -> {
+                        val transcriber = retryCustomApiTranscribe
+                            ?: throw IllegalStateException("Custom ASR API is not configured.")
+                        val bytes = rec.readWavBytes()
+                            ?: throw IllegalStateException("Saved audio file is missing.")
+                        transcriber(bytes, "dictation.wav", "audio/wav", rec.language.storageKey, rec.hotwords).trim()
+                    }
+                    VoiceEngineMode.SYSTEM, VoiceEngineMode.LOCAL -> {
+                        val file = rec.file
+                        if (file != null && systemFileTranscriber != null) {
+                            systemFileTranscriber.invoke(file, rec.language, rec.hotwords)?.trim()
+                        } else if (systemFileTranscriber != null && rec.inMemoryWavBytes != null) {
+                            // Unit-test path without disk store: write temp file for transcriber and clean up.
+                            val tmp = File.createTempFile("pebble-voice-sys-", ".wav")
+                            try {
+                                tmp.writeBytes(rec.inMemoryWavBytes)
+                                systemFileTranscriber.invoke(tmp, rec.language, rec.hotwords)?.trim()
+                            } finally {
+                                tmp.delete()
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                }
+                if (sessionId != activeSessionId) return@launch
+                if (!transcript.isNullOrBlank()) {
+                    clearPendingRecordingFile()
+                    if (isAutoFallback) {
+                        onFallbackNotice?.invoke(hostOfflineFallbackNoticeText())
+                    }
+                    commitTranscript(sessionId, transcript)
+                } else if (targetEngine == VoiceEngineMode.SYSTEM && !isAutoFallback) {
+                    // Device Android SpeechRecognizer does not support file-backed input (e.g. API < 33):
+                    // keep the saved recording available while informing the user system speech is active.
+                    _state.value = VoiceInputUiState.Error(
+                        code = VoiceEngineErrorCode.UNAVAILABLE,
+                        message = switchedToSystemHintText(),
+                        hasPendingAudio = true,
+                        pendingDurationSec = rec.durationSec,
+                        failedEngine = VoiceEngineMode.SYSTEM,
+                        canSwitchEngine = canSwitchEngineFor(VoiceEngineMode.SYSTEM),
+                    )
+                } else {
+                    val code = if (isAutoFallback) fallbackErrorCode else VoiceEngineErrorCode.NO_SPEECH
+                    val raw = if (isAutoFallback) fallbackErrorRawMsg else noSpeechText()
+                    _state.value = VoiceInputUiState.Error(
+                        code = code,
+                        message = resolveDisplayErrorMessage(code, raw),
+                        hasPendingAudio = true,
+                        pendingDurationSec = rec.durationSec,
+                        failedEngine = rec.engineMode,
+                        canSwitchEngine = canSwitchEngineFor(rec.engineMode),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (sessionId != activeSessionId) return@launch
+                val code = if (isAutoFallback) fallbackErrorCode else classifyVoiceASRError(t)
+                val raw = if (isAutoFallback) fallbackErrorRawMsg else (t.message ?: "Transcription failed.")
+                _state.value = VoiceInputUiState.Error(
+                    code = code,
+                    message = resolveDisplayErrorMessage(code, raw),
+                    hasPendingAudio = true,
+                    pendingDurationSec = rec.durationSec,
+                    failedEngine = rec.engineMode,
+                    canSwitchEngine = canSwitchEngineFor(rec.engineMode),
+                )
+            } finally {
+                if (sessionId == activeSessionId) {
+                    retryJob = null
+                }
+            }
+        }
+    }
+
+    private fun commitTranscript(sessionId: Long, cleaned: String) {
+        val currentSettings = settingsProvider()
+        val polisher = polishTranscript
+        if (currentSettings.polishEnabled && polisher != null) {
+            val replacementHandler = onPolishReplacement
+            if (!currentSettings.autoSendAfterDictate && replacementHandler != null) {
+                // Non-blocking fast path: commit raw text to composer immediately at 0ms,
+                // return to Idle so user can edit/send, and polish asynchronously in background.
+                _state.value = VoiceInputUiState.Idle
+                onCommitText(cleaned, false)
+                backgroundPolishJob?.cancel()
+                val polishGen = ++backgroundPolishGeneration
+                _isPolishingInBackground.value = true
+                backgroundPolishJob = coroutineScope.launch {
+                    try {
+                        val polished = withTimeout(polishTimeoutMs) {
+                            polisher(cleaned, currentSettings.language.storageKey, hotwordsProvider())
+                        }.trim()
+                        if (polishGen != backgroundPolishGeneration) return@launch
+                        if (polished.isNotEmpty() && polished != cleaned) {
+                            replacementHandler(cleaned, polished)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        if (polishGen != backgroundPolishGeneration) return@launch
+                        onPolishFallback?.invoke(polishFallbackNoticeText())
+                    } finally {
+                        if (polishGen == backgroundPolishGeneration) {
+                            backgroundPolishJob = null
+                            _isPolishingInBackground.value = false
+                        }
+                    }
+                }
+                return
+            }
+
+            // Blocking path (explicit autoSendAfterDictate or legacy callers without backfill).
+            _state.value = VoiceInputUiState.Polishing(rawText = cleaned)
+            polishJob?.cancel()
+            val effectiveTimeoutMs = if (currentSettings.autoSendAfterDictate) {
+                minOf(polishTimeoutMs, AUTO_SEND_POLISH_TIMEOUT_MS)
+            } else {
+                polishTimeoutMs
+            }
+            polishJob = coroutineScope.launch {
+                val finalText = try {
+                    val polished = withTimeout(effectiveTimeoutMs) {
+                        polisher(cleaned, currentSettings.language.storageKey, hotwordsProvider())
+                    }
+                    polished.trim().ifEmpty { cleaned }
+                } catch (_: TimeoutCancellationException) {
+                    if (sessionId != activeSessionId) return@launch
+                    onPolishFallback?.invoke(polishFallbackNoticeText())
+                    cleaned
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    if (sessionId != activeSessionId) return@launch
+                    onPolishFallback?.invoke(polishFallbackNoticeText())
+                    cleaned
+                }
+                if (sessionId != activeSessionId) return@launch
+                polishJob = null
+                _state.value = VoiceInputUiState.Idle
+                onCommitText(finalText, settingsProvider().autoSendAfterDictate)
+            }
+        } else {
+            _state.value = VoiceInputUiState.Idle
+            onCommitText(cleaned, currentSettings.autoSendAfterDictate)
+        }
     }
 
     private fun startEngine(
@@ -324,79 +607,21 @@ class VoiceInputController(
                         )
                         return
                     }
-                    val currentSettings = settingsProvider()
-                    val polisher = polishTranscript
-                    if (currentSettings.polishEnabled && polisher != null) {
-                        val replacementHandler = onPolishReplacement
-                        if (!currentSettings.autoSendAfterDictate && replacementHandler != null) {
-                            // Non-blocking fast path: commit raw text to composer immediately at 0ms,
-                            // return to Idle so user can edit/send, and polish asynchronously in background.
-                            _state.value = VoiceInputUiState.Idle
-                            onCommitText(cleaned, false)
-                            backgroundPolishJob?.cancel()
-                            val polishGen = ++backgroundPolishGeneration
-                            _isPolishingInBackground.value = true
-                            backgroundPolishJob = coroutineScope.launch {
-                                try {
-                                    val polished = withTimeout(polishTimeoutMs) {
-                                        polisher(cleaned, currentSettings.language.storageKey, hotwordsProvider())
-                                    }.trim()
-                                    if (polishGen != backgroundPolishGeneration) return@launch
-                                    if (polished.isNotEmpty() && polished != cleaned) {
-                                        replacementHandler(cleaned, polished)
-                                    }
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: Throwable) {
-                                    if (polishGen != backgroundPolishGeneration) return@launch
-                                    onPolishFallback?.invoke(polishFallbackNoticeText())
-                                } finally {
-                                    if (polishGen == backgroundPolishGeneration) {
-                                        backgroundPolishJob = null
-                                        _isPolishingInBackground.value = false
-                                    }
-                                }
-                            }
-                            return
-                        }
-
-                        // Blocking path (explicit autoSendAfterDictate or legacy callers without backfill).
-                        _state.value = VoiceInputUiState.Polishing(rawText = cleaned)
-                        polishJob?.cancel()
-                        val effectiveTimeoutMs = if (currentSettings.autoSendAfterDictate) {
-                            minOf(polishTimeoutMs, AUTO_SEND_POLISH_TIMEOUT_MS)
-                        } else {
-                            polishTimeoutMs
-                        }
-                        polishJob = coroutineScope.launch {
-                            val finalText = try {
-                                val polished = withTimeout(effectiveTimeoutMs) {
-                                    polisher(cleaned, currentSettings.language.storageKey, hotwordsProvider())
-                                }
-                                polished.trim().ifEmpty { cleaned }
-                            } catch (_: TimeoutCancellationException) {
-                                if (sessionId != activeSessionId) return@launch
-                                onPolishFallback?.invoke(polishFallbackNoticeText())
-                                cleaned
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Throwable) {
-                                if (sessionId != activeSessionId) return@launch
-                                onPolishFallback?.invoke(polishFallbackNoticeText())
-                                cleaned
-                            }
-                            if (sessionId != activeSessionId) return@launch
-                            polishJob = null
-                            _state.value = VoiceInputUiState.Idle
-                            onCommitText(finalText, settingsProvider().autoSendAfterDictate)
-                        }
-                    } else {
-                        _state.value = VoiceInputUiState.Idle
-                        onCommitText(cleaned, currentSettings.autoSendAfterDictate)
-                    }
+                    clearPendingRecordingFile()
+                    commitTranscript(sessionId, cleaned)
                 }
 
                 override fun onError(code: String, message: String, recoverable: Boolean) {
+                    onErrorWithAudio(code, message, recoverable, capturedWavBytes = null, durationSec = 0.0)
+                }
+
+                override fun onErrorWithAudio(
+                    code: String,
+                    message: String,
+                    recoverable: Boolean,
+                    capturedWavBytes: ByteArray?,
+                    durationSec: Double,
+                ) {
                     if (sessionId != activeSessionId) return
                     if (allowFallbackToSystem && !isFallback && (engine.kind == VoiceEngineMode.LOCAL || engine.kind == VoiceEngineMode.CUSTOM_API) && recoverable) {
                         startEngine(
@@ -411,10 +636,49 @@ class VoiceInputController(
                     }
                     activeEngine = null
                     _audioLevel.value = 0f
+
+                    if (capturedWavBytes != null && capturedWavBytes.size > 44) {
+                        val saved = savePendingRecording(
+                            wavBytes = capturedWavBytes,
+                            durationSec = durationSec,
+                            engineMode = engine.kind,
+                            language = language,
+                            hotwords = hotwords,
+                        )
+                        // Automatic offline/timeout fallback on preserved WAV via Android 13+ system speech.
+                        if (allowFallbackToSystem &&
+                            !isFallback &&
+                            engine.kind == VoiceEngineMode.CUSTOM_API &&
+                            isOfflineOrTimeoutVoiceErrorCode(code) &&
+                            systemFileTranscriber != null
+                        ) {
+                            transcribePending(
+                                rec = saved,
+                                targetEngine = VoiceEngineMode.SYSTEM,
+                                isAutoFallback = true,
+                                fallbackErrorCode = code,
+                                fallbackErrorRawMsg = message,
+                            )
+                            return
+                        }
+                        _state.value = VoiceInputUiState.Error(
+                            code = code,
+                            message = resolveDisplayErrorMessage(code, message),
+                            needsPermissionSettings = code == VoiceEngineErrorCode.PERMISSION_DENIED,
+                            hasPendingAudio = true,
+                            pendingDurationSec = saved.durationSec,
+                            failedEngine = engine.kind,
+                            canSwitchEngine = canSwitchEngineFor(engine.kind),
+                        )
+                        return
+                    }
+
                     _state.value = VoiceInputUiState.Error(
                         code = code,
-                        message = if (code == VoiceEngineErrorCode.NO_SPEECH) noSpeechText() else message,
+                        message = resolveDisplayErrorMessage(code, message),
                         needsPermissionSettings = code == VoiceEngineErrorCode.PERMISSION_DENIED,
+                        failedEngine = engine.kind,
+                        canSwitchEngine = false,
                     )
                 }
             },

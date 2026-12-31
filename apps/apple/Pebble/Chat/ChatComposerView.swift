@@ -205,6 +205,9 @@ struct ChatComposerView: View {
                 accentText: pal.text,
                 errorDisplayMessage: { voiceErrorDisplayMessage($0) },
                 onOpenSettings: { openVoiceSystemSettings() },
+                onRetryPending: { Task { await retryPendingVoiceDictation() } },
+                onSwitchEnginePending: { Task { await switchEngineAndRetryVoiceDictation() } },
+                onDiscardPending: { voiceController.discardPendingRecording() },
                 onCancel: { Task { await voiceController.cancel() } },
                 onDone: { Task { await commitVoiceDictation() } }
             )
@@ -1119,18 +1122,40 @@ struct ChatComposerView: View {
             if let avail = asr.available { return avail }
             return asr.configured == true
         }
-        voiceController.customApiTranscribeHandler = { [hub] data, filename, mimeType, language, hotwords in
-            let res = try await hub.transcribeVoiceAudio(
-                data: data,
-                filename: filename,
-                mimeType: mimeType,
-                language: language,
-                hotwords: hotwords
-            )
-            return res.text
+        voiceController.isCustomApiHostOffline = {
+            hub.settings?.voiceAsr?.hostOffline == true
+        }
+        voiceController.isCustomApiConfiguredForSwitch = {
+            hub.settings?.voiceAsr?.configured == true
+        }
+        voiceController.customApiTranscribeHandler = { [hub, voiceController] data, filename, mimeType, language, hotwords in
+            do {
+                let res = try await hub.transcribeVoiceAudio(
+                    data: data,
+                    filename: filename,
+                    mimeType: mimeType,
+                    language: language,
+                    hotwords: hotwords
+                )
+                if res.fallbackUsed == true, let peerName = res.routePeerName, !peerName.isEmpty {
+                    await MainActor.run {
+                        voiceController.backupHostNoticePeer = peerName
+                    }
+                }
+                return res.text
+            } catch let hubErr as HubError {
+                throw VoiceASRTransportError(
+                    code: hubErr.code,
+                    status: hubErr.status,
+                    message: hubErr.message
+                )
+            }
         }
     }
-    @MainActor private func commitVoiceDictation() async {
+    @MainActor private func makeVoiceCommitCallbacks() -> (
+        onRawReady: @MainActor (String) -> Void,
+        onPolished: @MainActor (String, String) -> Void
+    ) {
         voiceController.polishHandler = { text, language, hotwords in
             let effectiveHotwords = VoiceSettings.mergeHotwords(
                 custom: VoiceSettings.shared.customVocabularyTerms,
@@ -1141,40 +1166,63 @@ struct ChatComposerView: View {
         let draftKey = resolvedDraftKey
         let store = hub
         let session = composerSession
-        await voiceController.stopAndCommitStreaming(
-            onRawReady: { rawText in
-                let baseInput = input.isEmpty ? store.chatDraft(for: draftKey) : input
-                let needsSpace = !baseInput.isEmpty && !(baseInput.last?.isWhitespace ?? false)
-                let prefix = needsSpace ? " " : ""
-                let insertOffset = ((baseInput + prefix) as NSString).length
-                let updated = baseInput + prefix + rawText
+        let onRawReady: @MainActor (String) -> Void = { rawText in
+            let baseInput = input.isEmpty ? store.chatDraft(for: draftKey) : input
+            let needsSpace = !baseInput.isEmpty && !(baseInput.last?.isWhitespace ?? false)
+            let prefix = needsSpace ? " " : ""
+            let insertOffset = ((baseInput + prefix) as NSString).length
+            let updated = baseInput + prefix + rawText
+            input = updated
+            if !draftKey.isEmpty { store.setChatDraft(updated, for: draftKey, external: true) }
+            session.voicePolishAnchor = VoiceDraftPolishAnchor(insertionStartOffset: insertOffset, rawText: rawText)
+            if VoiceSettings.shared.autoSendAfterDictate && !session.pendingAttachments.contains(where: \.uploading) {
+                submit()
+            } else if !platformIsTouch {
+                focusRequestSeq += 1
+            }
+        }
+        let onPolished: @MainActor (String, String) -> Void = { rawText, polishedText in
+            guard let anchor = session.voicePolishAnchor, anchor.rawText == rawText else { return }
+            let currentDraft = !draftKey.isEmpty ? store.chatDraft(for: draftKey) : input
+            let targetDraft = currentDraft.isEmpty ? input : currentDraft
+            if let updated = VoiceDraftPolishAnchor.applyReplacement(
+                draft: targetDraft,
+                anchor: anchor,
+                polishedText: polishedText
+            ) {
                 input = updated
                 if !draftKey.isEmpty { store.setChatDraft(updated, for: draftKey, external: true) }
-                session.voicePolishAnchor = VoiceDraftPolishAnchor(insertionStartOffset: insertOffset, rawText: rawText)
-                if VoiceSettings.shared.autoSendAfterDictate && !session.pendingAttachments.contains(where: \.uploading) {
-                    submit()
-                } else if !platformIsTouch {
-                    focusRequestSeq += 1
-                }
-            },
-            onPolished: { rawText, polishedText in
-                guard let anchor = session.voicePolishAnchor, anchor.rawText == rawText else { return }
-                let currentDraft = !draftKey.isEmpty ? store.chatDraft(for: draftKey) : input
-                let targetDraft = currentDraft.isEmpty ? input : currentDraft
-                if let updated = VoiceDraftPolishAnchor.applyReplacement(
-                    draft: targetDraft,
-                    anchor: anchor,
-                    polishedText: polishedText
-                ) {
-                    input = updated
-                    if !draftKey.isEmpty { store.setChatDraft(updated, for: draftKey, external: true) }
-                    session.voicePolishAnchor = nil
-                }
+                session.voicePolishAnchor = nil
             }
+        }
+        return (onRawReady, onPolished)
+    }
+    @MainActor private func commitVoiceDictation() async {
+        configureVoiceHandlers()
+        let callbacks = makeVoiceCommitCallbacks()
+        await voiceController.stopAndCommitStreaming(
+            onRawReady: callbacks.onRawReady,
+            onPolished: callbacks.onPolished
         )
         if voiceController.polishFallbackNoticeVisible {
             hub.showToast(hub.t("voicePolishFallbackNotice"))
         }
+    }
+    @MainActor private func retryPendingVoiceDictation() async {
+        configureVoiceHandlers()
+        let callbacks = makeVoiceCommitCallbacks()
+        await voiceController.retryPendingRecording(
+            onRawReady: callbacks.onRawReady,
+            onPolished: callbacks.onPolished
+        )
+    }
+    @MainActor private func switchEngineAndRetryVoiceDictation() async {
+        configureVoiceHandlers()
+        let callbacks = makeVoiceCommitCallbacks()
+        await voiceController.switchEngineAndRetryPending(
+            onRawReady: callbacks.onRawReady,
+            onPolished: callbacks.onPolished
+        )
     }
     private func voiceErrorDisplayMessage(_ raw: String) -> String {
         if voiceController.lastPermissionErrorIsMic {
@@ -1183,7 +1231,10 @@ struct ChatComposerView: View {
         if voiceController.lastPermissionErrorIsSpeech {
             return hub.t("voiceSpeechPermissionRequired")
         }
-        return raw
+        if let kind = voiceController.lastErrorKind {
+            return hub.t(kind.i18nKey)
+        }
+        return hub.t("voiceErrGeneric")
     }
     private func openVoiceSystemSettings() {
         platformOpenVoicePrivacySettings()
@@ -2374,43 +2425,89 @@ private struct ComposerVoiceOverlaySlot: View {
     let accentText: Color
     let errorDisplayMessage: (String) -> String
     let onOpenSettings: () -> Void
+    let onRetryPending: () -> Void
+    let onSwitchEnginePending: () -> Void
+    let onDiscardPending: () -> Void
     let onCancel: () -> Void
     let onDone: () -> Void
 
     var body: some View {
         if case .error(let errMsg) = voiceController.state {
-            HStack(spacing: 8) {
-                Image(systemName: "mic.slash.fill")
-                    .font(AppFont.font(.secondary))
-                    .foregroundStyle(p.danger)
-                    .accessibilityHidden(true)
-                Text(errorDisplayMessage(errMsg))
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(p.text2)
-                    .lineLimit(2)
-                Spacer(minLength: 4)
-                if voiceController.lastPermissionErrorIsMic || voiceController.lastPermissionErrorIsSpeech {
-                    Button(hub.t("voiceOpenSettings"), action: onOpenSettings)
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .buttonStyle(.borderless)
-                }
-                Button {
-                    voiceController.dismissError()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(p.mute)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "mic.slash.fill")
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.danger)
                         .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(errorDisplayMessage(errMsg))
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(p.text)
+                            .lineLimit(2)
+                        if let pending = voiceController.pendingRecording {
+                            Text(hub.t("voiceRecordingSavedRetryHint", ["duration": VoiceASRErrorClassifier.formatDuration(pending.durationSec)]))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.text2)
+                                .lineLimit(2)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if voiceController.lastPermissionErrorIsMic || voiceController.lastPermissionErrorIsSpeech {
+                        Button(hub.t("voiceOpenSettings"), action: onOpenSettings)
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel(hub.t("voiceOpenSettings"))
+                            .help(hub.t("voiceOpenSettings"))
+                    }
+                    if voiceController.pendingRecording == nil {
+                        Button {
+                            voiceController.dismissError()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(p.mute)
+                                .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                .contentShape(Rectangle())
+                                .accessibilityHidden(true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(hub.t("cancel"))
+                        .help(hub.t("cancel"))
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(hub.t("cancel"))
-                .help(hub.t("cancel"))
+                if voiceController.pendingRecording != nil {
+                    HStack(spacing: 8) {
+                        Button(hub.t("voiceRetry"), action: onRetryPending)
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .buttonStyle(.borderedProminent)
+                            .tint(accent)
+                            .hubProminentForeground()
+                            .controlSize(platformControlSize)
+                            .accessibilityIdentifier("voice.error.retryButton")
+                        if voiceController.canSwitchEngineForPending {
+                            let switchKey = voiceController.targetSwitchEngineForPending == .system
+                                ? "voiceSwitchToSystem"
+                                : "voiceSwitchToHosted"
+                            Button(hub.t(switchKey), action: onSwitchEnginePending)
+                                .font(AppFont.font(.caption, weight: .medium))
+                                .buttonStyle(.bordered)
+                                .controlSize(platformControlSize)
+                                .accessibilityIdentifier("voice.error.switchEngineButton")
+                        }
+                        Spacer(minLength: 4)
+                        Button(hub.t("voiceDiscardRecording"), role: .destructive, action: onDiscardPending)
+                            .font(AppFont.font(.caption, weight: .medium))
+                            .buttonStyle(.bordered)
+                            .controlSize(platformControlSize)
+                            .accessibilityIdentifier("voice.error.discardButton")
+                    }
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.danger.opacity(0.45), lineWidth: 1))
             .transition(.opacity)
-        } else if voiceController.isBusy || voiceController.isPolishingInBackground || voiceController.fallbackNoticeVisible || voiceController.polishFallbackNoticeVisible {
+        } else if voiceController.isBusy || voiceController.isPolishingInBackground || voiceController.fallbackNoticeVisible || voiceController.polishFallbackNoticeVisible || (voiceController.backupHostNoticePeer?.isEmpty == false) {
             VoiceRecordingBarView(
                 controller: voiceController,
                 accent: accent,
