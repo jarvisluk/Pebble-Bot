@@ -110,22 +110,48 @@ func cloneStepResult(r StepResult) StepResult {
 	return r
 }
 
-func (s *SQLiteStepStore) invalidateTaskCacheLocked(taskID string, eventKind EventKind, stepSeq uint64) {
+func (s *SQLiteStepStore) applyAppendedStepCacheLocked(record StepRecord, logSeq int64, logSeqOK bool, createdAt time.Time) {
 	if s.stepsCache != nil {
-		delete(s.stepsCache, taskID)
+		if cached, hit := s.stepsCache[record.TaskID]; hit {
+			if logSeqOK {
+				rec := record
+				rec.LogSeq = uint64(logSeq)
+				rec.CreatedAt = createdAt
+				if len(record.Payload) > 0 {
+					cp := make(json.RawMessage, len(record.Payload))
+					copy(cp, record.Payload)
+					rec.Payload = cp
+				}
+				s.stepsCache[record.TaskID] = append(cached, rec)
+			} else {
+				delete(s.stepsCache, record.TaskID)
+			}
+		}
 	}
-	if eventKind == EventStepCompleted && s.completedCache != nil {
-		if bySeq := s.completedCache[taskID]; bySeq != nil {
-			delete(bySeq, stepSeq)
+	if record.EventKind == EventStepCompleted && s.completedCache != nil {
+		if bySeq := s.completedCache[record.TaskID]; bySeq != nil {
+			status := record.Status
+			zzIf(status == "", func() { status = zzPick(record.Error != "", StepStatusFailed, StepStatusDone) })
+			res := StepResult{
+				TaskID:     record.TaskID,
+				StepSeq:    record.StepSeq,
+				Kind:       record.StepKind,
+				Status:     status,
+				Output:     record.Payload,
+				Error:      record.Error,
+				Replayed:   true,
+				LeaseEpoch: record.LeaseEpoch,
+			}
+			bySeq[record.StepSeq] = cachedCompletedStep{res: cloneStepResult(res), ok: true}
 		}
 	}
 	if s.taskIDsValid {
-		if _, known := s.knownTaskIDs[taskID]; !known {
+		if _, known := s.knownTaskIDs[record.TaskID]; !known {
 			if s.knownTaskIDs == nil {
 				s.knownTaskIDs = make(map[string]struct{}, 1)
 			}
-			s.knownTaskIDs[taskID] = struct{}{}
-			s.taskIDsCache = append(s.taskIDsCache, taskID)
+			s.knownTaskIDs[record.TaskID] = struct{}{}
+			s.taskIDsCache = append(s.taskIDsCache, record.TaskID)
 		}
 	}
 }
@@ -260,6 +286,23 @@ func isSQLiteBusyErr(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "sqlite_busy") || strings.Contains(msg, "database is locked") || strings.Contains(msg, "database table is locked")
 }
+func (s *SQLiteStepStore) beginImmediateLocked(ctx context.Context) error {
+	var beginErr error
+	for attempt := 0; attempt < 25; attempt++ {
+		if _, beginErr = s.conn.ExecContext(ctx, "BEGIN IMMEDIATE"); beginErr == nil {
+			return nil
+		}
+		if !isSQLiteBusyErr(beginErr) || ctx.Err() != nil {
+			return beginErr
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * 5 * time.Millisecond):
+		}
+	}
+	return beginErr
+}
 func (s *SQLiteStepStore) withImmediateTx(ctx context.Context, fn func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -272,22 +315,8 @@ func (s *SQLiteStepStore) withImmediateTx(ctx context.Context, fn func() error) 
 			_, _ = s.conn.ExecContext(context.Background(), "ROLLBACK")
 		}
 	}()
-	var beginErr error
-	for attempt := 0; attempt < 25; attempt++ {
-		if _, beginErr = s.conn.ExecContext(ctx, "BEGIN IMMEDIATE"); beginErr == nil {
-			break
-		}
-		if !isSQLiteBusyErr(beginErr) || ctx.Err() != nil {
-			return beginErr
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(time.Duration(attempt+1) * 5 * time.Millisecond):
-		}
-	}
-	if beginErr != nil {
-		return beginErr
+	if err := s.beginImmediateLocked(ctx); err != nil {
+		return err
 	}
 	if err := fn(); err != nil {
 		return err
@@ -437,41 +466,59 @@ func (s *SQLiteStepStore) AppendStep(ctx context.Context, record StepRecord) err
 	if record.EventKind == "" {
 		return fmt.Errorf("event kind is required")
 	}
-	return s.withImmediateTx(ctx, func() error {
-		now := s.now()
-		cur, exists, err := s.queryLeaseLocked(ctx, record.TaskID)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			if record.LeaseEpoch != 0 {
-				return fmt.Errorf("%w: task %q has no lease for epoch %d", ErrStaleLease, record.TaskID, record.LeaseEpoch)
-			}
-		} else {
-			if record.LeaseEpoch != cur.Epoch {
-				return fmt.Errorf("%w: task %q write epoch %d != current epoch %d", ErrStaleLease, record.TaskID, record.LeaseEpoch, cur.Epoch)
-			}
-			if !cur.Active {
-				return fmt.Errorf("%w: task %q lease epoch %d is no longer active", ErrStaleLease, record.TaskID, record.LeaseEpoch)
-			}
-			if !now.Before(cur.ExpiresAt) {
-				return fmt.Errorf("%w: task %q lease epoch %d has expired", ErrStaleLease, record.TaskID, record.LeaseEpoch)
-			}
-			if record.OwnerPeer != "" && cur.OwnerPeer != "" && record.OwnerPeer != cur.OwnerPeer {
-				return fmt.Errorf("%w: task %q write owner %q != lease owner %q", ErrStaleLease, record.TaskID, record.OwnerPeer, cur.OwnerPeer)
-			}
-		}
-		createdAt := record.CreatedAt
-		zzIf(createdAt.IsZero(), func() { createdAt = now })
-		_, err = s.stmtInsertStep.ExecContext(
-			ctx,
-			record.TaskID, int64(record.StepSeq), string(record.EventKind), record.StepKind, string(record.State), string(record.Status), int64(record.LeaseEpoch), record.OwnerPeer, record.IdempotencyKey, string(record.Payload), record.Error, formatTimeUTC(createdAt),
-		)
-		if err == nil {
-			s.invalidateTaskCacheLocked(record.TaskID, record.EventKind, record.StepSeq)
-		}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
 		return err
-	})
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = s.conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+	}()
+	if err := s.beginImmediateLocked(ctx); err != nil {
+		return err
+	}
+	now := s.now()
+	cur, exists, err := s.queryLeaseLocked(ctx, record.TaskID)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if record.LeaseEpoch != 0 {
+			return fmt.Errorf("%w: task %q has no lease for epoch %d", ErrStaleLease, record.TaskID, record.LeaseEpoch)
+		}
+	} else {
+		if record.LeaseEpoch != cur.Epoch {
+			return fmt.Errorf("%w: task %q write epoch %d != current epoch %d", ErrStaleLease, record.TaskID, record.LeaseEpoch, cur.Epoch)
+		}
+		if !cur.Active {
+			return fmt.Errorf("%w: task %q lease epoch %d is no longer active", ErrStaleLease, record.TaskID, record.LeaseEpoch)
+		}
+		if !now.Before(cur.ExpiresAt) {
+			return fmt.Errorf("%w: task %q lease epoch %d has expired", ErrStaleLease, record.TaskID, record.LeaseEpoch)
+		}
+		if record.OwnerPeer != "" && cur.OwnerPeer != "" && record.OwnerPeer != cur.OwnerPeer {
+			return fmt.Errorf("%w: task %q write owner %q != lease owner %q", ErrStaleLease, record.TaskID, record.OwnerPeer, cur.OwnerPeer)
+		}
+	}
+	createdAt := record.CreatedAt
+	zzIf(createdAt.IsZero(), func() { createdAt = now })
+	res, err := s.stmtInsertStep.ExecContext(
+		ctx,
+		record.TaskID, int64(record.StepSeq), string(record.EventKind), record.StepKind, string(record.State), string(record.Status), int64(record.LeaseEpoch), record.OwnerPeer, record.IdempotencyKey, string(record.Payload), record.Error, formatTimeUTC(createdAt),
+	)
+	if err != nil {
+		return err
+	}
+	logSeq, idErr := res.LastInsertId()
+	if _, err := s.conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return err
+	}
+	committed = true
+	s.applyAppendedStepCacheLocked(record, logSeq, idErr == nil && logSeq > 0, createdAt)
+	return nil
 }
 func (s *SQLiteStepStore) LoadCompletedStep(ctx context.Context, taskID string, stepSeq uint64) (StepResult, bool, error) {
 	if taskID = strings.TrimSpace(taskID); taskID == "" {

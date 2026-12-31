@@ -51,7 +51,7 @@ func TestStorageOpt20261228c_ScopedCacheInvalidation(t *testing.T) {
 		t.Fatalf("expected completedCache preserved on EventStepStarted, step1=%v step2=%v", step1StillCached, step2StillCached)
 	}
 
-	// Completing step 2 must invalidate only step 2, keeping step 1 cached.
+	// Completing step 2 must update only step 2 in completedCache, keeping step 1 cached.
 	if err := store.AppendStep(ctx, StepRecord{
 		TaskID: "task-a", StepSeq: 2, EventKind: EventStepCompleted,
 		StepKind: "tool", Status: StepStatusDone, LeaseEpoch: l1.Epoch, OwnerPeer: l1.OwnerPeer,
@@ -61,13 +61,13 @@ func TestStorageOpt20261228c_ScopedCacheInvalidation(t *testing.T) {
 	}
 	store.mu.Lock()
 	_, step1StillCached = store.completedCache["task-a"][1]
-	_, step2StillCached = store.completedCache["task-a"][2]
+	step2Entry, step2StillCached := store.completedCache["task-a"][2]
 	store.mu.Unlock()
 	if !step1StillCached {
 		t.Fatalf("expected step 1 to remain cached when step 2 completes")
 	}
-	if step2StillCached {
-		t.Fatalf("expected step 2 cache entry invalidated when step 2 completes")
+	if !step2StillCached || !step2Entry.ok || string(step2Entry.res.Output) != `"step2-done"` {
+		t.Fatalf("expected step 2 cache entry updated in place when step 2 completes, hit=%v entry=%+v", step2StillCached, step2Entry)
 	}
 	got2, ok, err := store.LoadCompletedStep(ctx, "task-a", 2)
 	if err != nil || !ok || string(got2.Output) != `"step2-done"` {
@@ -101,6 +101,79 @@ func TestStorageOpt20261228c_ScopedCacheInvalidation(t *testing.T) {
 	}
 }
 
+func TestSQLiteStepStore_IncrementalCacheAndLogSeqParity(t *testing.T) {
+	store, err := OpenSQLiteStepStore(filepath.Join(t.TempDir(), "durable.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	ctx := context.Background()
+
+	// Warm empty cache for task-p and warm taskIDsCache.
+	if steps, err := store.LoadSteps(ctx, "task-p"); err != nil || len(steps) != 0 {
+		t.Fatalf("expected empty initial steps, len=%d err=%v", len(steps), err)
+	}
+	if _, err := store.ListTaskIDs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	l, err := store.AcquireLease(ctx, "task-p", "peer-1", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := json.RawMessage(`{"k":"v1"}`)
+	if err := store.AppendStep(ctx, StepRecord{
+		TaskID: "task-p", StepSeq: 1, EventKind: EventStepCompleted,
+		StepKind: "tool", Status: StepStatusDone, LeaseEpoch: l.Epoch, OwnerPeer: l.OwnerPeer,
+		Payload: payload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Mutating caller buffer after AppendStep must not corrupt cached step.
+	payload[6] = 'X'
+
+	// Failed append (stale epoch) must not mutate stepsCache or taskIDsCache.
+	if err := store.AppendStep(ctx, StepRecord{
+		TaskID: "task-p", StepSeq: 2, EventKind: EventStepCompleted,
+		StepKind: "tool", Status: StepStatusDone, LeaseEpoch: l.Epoch + 99, OwnerPeer: l.OwnerPeer,
+		Payload: json.RawMessage(`{"bad":true}`),
+	}); err == nil {
+		t.Fatal("expected stale lease error")
+	}
+	if err := store.AppendStep(ctx, StepRecord{
+		TaskID: "task-uncommitted", StepSeq: 1, EventKind: EventTaskCreated,
+		State: StateQueued, LeaseEpoch: 1, OwnerPeer: "peer-1",
+	}); err == nil {
+		t.Fatal("expected stale lease error for task without lease")
+	}
+
+	cachedSteps, err := store.LoadSteps(ctx, "task-p")
+	if err != nil || len(cachedSteps) != 1 {
+		t.Fatalf("expected 1 cached step, len=%d err=%v", len(cachedSteps), err)
+	}
+	if string(cachedSteps[0].Payload) != `{"k":"v1"}` {
+		t.Fatalf("cached payload corrupted by caller mutation: %s", string(cachedSteps[0].Payload))
+	}
+	ids, err := store.ListTaskIDs(ctx)
+	if err != nil || !reflect.DeepEqual(ids, []string{"task-p"}) {
+		t.Fatalf("expected only committed task-p in taskIDsCache, got %v err=%v", ids, err)
+	}
+
+	// Compare cached record against a fresh cold DB read.
+	store.mu.Lock()
+	store.stepsCache = nil
+	store.mu.Unlock()
+	freshSteps, err := store.LoadSteps(ctx, "task-p")
+	if err != nil || len(freshSteps) != 1 {
+		t.Fatalf("expected 1 fresh step, len=%d err=%v", len(freshSteps), err)
+	}
+	if cachedSteps[0].LogSeq != freshSteps[0].LogSeq || cachedSteps[0].LogSeq == 0 {
+		t.Fatalf("LogSeq mismatch: cached=%d fresh=%d", cachedSteps[0].LogSeq, freshSteps[0].LogSeq)
+	}
+	if !cachedSteps[0].CreatedAt.Equal(freshSteps[0].CreatedAt) {
+		t.Fatalf("CreatedAt mismatch: cached=%v fresh=%v", cachedSteps[0].CreatedAt, freshSteps[0].CreatedAt)
+	}
+}
+
 func BenchmarkStorageOpt20261228c_ListTaskIDsAfterNewTask(b *testing.B) {
 	store, err := OpenSQLiteStepStore(filepath.Join(b.TempDir(), "durable.db"))
 	if err != nil {
@@ -129,7 +202,7 @@ func BenchmarkStorageOpt20261228c_ListTaskIDsAfterNewTask(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		tid := fmt.Sprintf("bench-%d", i)
 		store.mu.Lock()
-		store.invalidateTaskCacheLocked(tid, EventStepStarted, 1)
+		store.applyAppendedStepCacheLocked(StepRecord{TaskID: tid, EventKind: EventStepStarted, StepSeq: 1}, 0, false, time.Time{})
 		store.mu.Unlock()
 		if _, err := store.ListTaskIDs(ctx); err != nil {
 			b.Fatal(err)
