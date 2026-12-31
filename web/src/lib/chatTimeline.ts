@@ -1,5 +1,304 @@
-import type { ChatMessage, MessageSendStatus, QueuedItem } from '../types';
+import type { BotStatus, BotTask, ChatMessage, MessageSendStatus, QueuedItem } from '../types';
 import { parseIsoMs } from './theme.ts';
+
+export type TimelineEntry =
+  | { kind: 'msg'; msg: ChatMessage }
+  | { kind: 'collab'; id: string; peerId: string; items: ChatMessage[]; createdAt: string };
+
+export type CollabTimelineEntry = Extract<TimelineEntry, { kind: 'collab' }>;
+export type CollabGroupStatus = 'running' | 'completed' | 'failed';
+
+export function stripBotPrefix(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  return trimmed.startsWith('bot:') ? trimmed.slice(4) : trimmed;
+}
+
+const ACTIVE_COLLAB_TASK_STATUSES: ReadonlySet<string> = new Set([
+  'queued',
+  'running',
+  'waiting',
+  'paused_quota',
+  'waiting_approval',
+  'waiting_question',
+  'waiting_secret',
+  'waiting_takeover',
+  'waiting_confirm',
+]);
+
+const COLLAB_WRAPPER_RE = /^\[(?:Message from bot:|Async reply from bot:|User-facing handoff from bot:)[^\]]*\][ \t]*(?:\r?\n)?/i;
+const COLLAB_FAILED_TEXT_RE = /^(?:Error:|Task failed\b|Task cancelled\b)/i;
+const COLLAB_SUMMARY_MAX_CHARS = 160;
+
+export function stripCollabWrapper(raw?: string | null): string {
+  let s = (raw || '').trim();
+  for (let i = 0; i < 4 && s; i += 1) {
+    const next = s.replace(COLLAB_WRAPPER_RE, '').trimStart();
+    if (next === s) break;
+    s = next;
+  }
+  return s.trim();
+}
+
+function computeDisplayableAgentReplyMessageFlags(messages: readonly ChatMessage[]): Uint8Array | null {
+  const len = messages.length;
+  let hasAgentReply = false;
+  for (let i = 0; i < len; i += 1) {
+    if (messages[i]?.role === 'agent_reply') {
+      hasAgentReply = true;
+      break;
+    }
+  }
+  if (!hasAgentReply) return null;
+  const flags = new Uint8Array(len);
+  let nextRelevant: ChatMessage | null = null;
+  for (let i = len - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (!m) continue;
+    const role = m.role;
+    if (role === 'agent_reply') {
+      const hasTools = Boolean(m.tools && m.tools.length > 0);
+      const hasText = Boolean(m.text && hasNonWhitespace(m.text));
+      if (!hasTools && !hasText) {
+        flags[i] = 0;
+        continue;
+      }
+      if (!nextRelevant) {
+        flags[i] = 1;
+      } else if (nextRelevant.role === 'user') {
+        flags[i] = 1;
+      } else if (nextRelevant.role === 'assistant') {
+        const mTurn = m.turn ?? 0;
+        const mSession = m.sessionId ?? '';
+        const nextTurn = nextRelevant.turn ?? 0;
+        const nextSession = nextRelevant.sessionId ?? '';
+        const sameSession = !mSession || !nextSession || mSession === nextSession;
+        const sameTurn = mTurn <= 0 || nextTurn <= 0 || mTurn === nextTurn;
+        flags[i] = sameSession && sameTurn ? 0 : 1;
+      } else {
+        flags[i] = 1;
+      }
+      continue;
+    }
+    if (role === 'user' || role === 'assistant' || role === 'system' || role === 'context_rotation') {
+      nextRelevant = m;
+    }
+  }
+  return flags;
+}
+
+export interface BuildCollabTimelineOpts {
+  hiddenStageTaskIds?: ReadonlySet<string> | null;
+}
+
+export function buildCollabTimeline(
+  orderedMessages: readonly ChatMessage[],
+  opts?: BuildCollabTimelineOpts,
+): TimelineEntry[] {
+  const len = orderedMessages.length;
+  if (len === 0) return [];
+  const agentReplyFlags = computeDisplayableAgentReplyMessageFlags(orderedMessages);
+  const hiddenStageTaskIds = opts?.hiddenStageTaskIds ?? null;
+  const entries: TimelineEntry[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const m = orderedMessages[i];
+    if (!m) continue;
+    if (m.role === 'internal') continue;
+    if (m.role === 'agent_reply' && agentReplyFlags?.[i] !== 1) continue;
+    if (
+      hiddenStageTaskIds &&
+      m.role === 'stage' &&
+      m.stage?.kind === 'task' &&
+      m.stage.taskId &&
+      hiddenStageTaskIds.has(m.stage.taskId)
+    ) {
+      continue;
+    }
+    if ((m.role === 'bot_out' || m.role === 'bot_in') && !m.card) {
+      const peerId = stripBotPrefix(m.role === 'bot_out' ? m.to : m.from);
+      const last = entries[entries.length - 1];
+      if (last && last.kind === 'collab' && last.peerId === peerId) {
+        last.items.push(m);
+      } else {
+        entries.push({
+          kind: 'collab',
+          id: `collab-${m.id}`,
+          peerId,
+          items: [m],
+          createdAt: m.createdAt,
+        });
+      }
+    } else {
+      entries.push({ kind: 'msg', msg: m });
+    }
+  }
+  return entries;
+}
+
+function lookupBotById(
+  botsById:
+    | ReadonlyMap<string, Pick<BotStatus, 'id' | 'queuedItems'>>
+    | Record<string, Pick<BotStatus, 'id' | 'queuedItems'> | undefined>
+    | null
+    | undefined,
+  botId: string,
+): Pick<BotStatus, 'id' | 'queuedItems'> | undefined {
+  if (!botsById || !botId) return undefined;
+  if (botsById instanceof Map) return botsById.get(botId);
+  return (botsById as Record<string, Pick<BotStatus, 'id' | 'queuedItems'> | undefined>)[botId];
+}
+
+export function resolveCollabGroupStatus(
+  activeBotId: string,
+  entry: Pick<CollabTimelineEntry, 'peerId' | 'items'>,
+  isLastGroupForPeer: boolean,
+  tasksMap?: Record<string, readonly BotTask[] | undefined> | null,
+  botsById?:
+    | ReadonlyMap<string, Pick<BotStatus, 'id' | 'queuedItems'>>
+    | Record<string, Pick<BotStatus, 'id' | 'queuedItems'> | undefined>
+    | null,
+): CollabGroupStatus {
+  const cleanActiveId = stripBotPrefix(activeBotId);
+  const cleanPeerId = stripBotPrefix(entry.peerId);
+  const activeTasks = cleanActiveId && tasksMap ? tasksMap[cleanActiveId] : undefined;
+  const peerTasks = cleanPeerId && cleanPeerId !== cleanActiveId && tasksMap ? tasksMap[cleanPeerId] : undefined;
+
+  // Step 1: Match by explicit taskId on messages (deduplicated, last item first).
+  if (entry.items.length > 0 && (activeTasks?.length || peerTasks?.length)) {
+    const taskIds: string[] = [];
+    const seenIds = new Set<string>();
+    for (let i = entry.items.length - 1; i >= 0; i -= 1) {
+      const tid = (entry.items[i].taskId || '').trim();
+      if (tid && !seenIds.has(tid)) {
+        seenIds.add(tid);
+        taskIds.push(tid);
+      }
+    }
+    if (taskIds.length > 0) {
+      const matched: BotTask[] = [];
+      for (let i = 0; i < taskIds.length; i += 1) {
+        const tid = taskIds[i];
+        const hit =
+          activeTasks?.find((tk) => tk.id === tid) ??
+          peerTasks?.find((tk) => tk.id === tid);
+        if (hit) matched.push(hit);
+      }
+      if (matched.length > 0) {
+        for (let i = 0; i < matched.length; i += 1) {
+          if (ACTIVE_COLLAB_TASK_STATUSES.has(matched[i].status)) {
+            return 'running';
+          }
+        }
+        const latestStatus = matched[0].status;
+        if (latestStatus === 'failed' || latestStatus === 'cancelled') {
+          return 'failed';
+        }
+        if (latestStatus === 'completed') {
+          return 'completed';
+        }
+      }
+    }
+  }
+
+  // Step 2: Heuristic fallback for messages without taskId or pruned task history.
+  if (isLastGroupForPeer && cleanActiveId && cleanPeerId) {
+    let firstItemMs = NaN;
+    for (let i = 0; i < entry.items.length; i += 1) {
+      const ms = parseIsoMs(entry.items[i].createdAt);
+      if (Number.isFinite(ms)) {
+        firstItemMs = ms;
+        break;
+      }
+    }
+    const matchesTimeWindow = (tk: BotTask): boolean => {
+      if (!Number.isFinite(firstItemMs)) return true;
+      const tkMs = parseIsoMs(tk.createdAt);
+      return Number.isFinite(tkMs) && tkMs >= firstItemMs - 5000;
+    };
+    if (peerTasks) {
+      for (let i = 0; i < peerTasks.length; i += 1) {
+        const tk = peerTasks[i];
+        if (
+          stripBotPrefix(tk.replyToBotId) === cleanActiveId &&
+          ACTIVE_COLLAB_TASK_STATUSES.has(tk.status) &&
+          matchesTimeWindow(tk)
+        ) {
+          return 'running';
+        }
+      }
+    }
+    if (activeTasks) {
+      for (let i = 0; i < activeTasks.length; i += 1) {
+        const tk = activeTasks[i];
+        if (
+          stripBotPrefix(tk.replyToBotId) === cleanPeerId &&
+          ACTIVE_COLLAB_TASK_STATUSES.has(tk.status) &&
+          matchesTimeWindow(tk)
+        ) {
+          return 'running';
+        }
+      }
+    }
+    const lastItem = entry.items[entry.items.length - 1];
+    if (lastItem?.role === 'bot_out') {
+      const peerBot = lookupBotById(botsById, cleanPeerId);
+      if (peerBot?.queuedItems?.some((q) => stripBotPrefix(q.fromBotId) === cleanActiveId)) {
+        return 'running';
+      }
+    }
+  }
+
+  const lastItem = entry.items[entry.items.length - 1];
+  if (lastItem?.text) {
+    const cleanedLast = stripCollabWrapper(lastItem.text);
+    if (COLLAB_FAILED_TEXT_RE.test(cleanedLast)) {
+      return 'failed';
+    }
+  }
+  return 'completed';
+}
+
+export function summarizeCollabGroup(
+  items: ReadonlyArray<Pick<ChatMessage, 'text'>>,
+  fallback = '',
+): string {
+  for (let i = 0; i < items.length; i += 1) {
+    const raw = items[i]?.text;
+    if (!raw || !hasNonWhitespace(raw)) continue;
+    let s = stripCollabWrapper(raw);
+    if (!s) continue;
+    s = s
+      .replace(/```[^\n]*\n?/g, ' ')
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/gm, '')
+      .replace(/[*~`]+/g, '')
+      .replace(/(^|[\s([{"'])_+|_+(?=[\s)\]}"'.,!?;:]|$)/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (s) {
+      return s.length > COLLAB_SUMMARY_MAX_CHARS
+        ? `${s.slice(0, COLLAB_SUMMARY_MAX_CHARS - 1).trimEnd()}…`
+        : s;
+    }
+  }
+  return fallback;
+}
+
+export function resolveCollabParticipants(
+  activeBotId: string,
+  activeBotName: string,
+  peerId: string,
+  peerName: string,
+  items: ReadonlyArray<Pick<ChatMessage, 'role'>>,
+): { firstSenderName: string; firstTargetName: string } {
+  const selfLabel = (activeBotName || activeBotId || 'Bot').trim();
+  const peerLabel = (peerName || peerId || 'Bot').trim();
+  const first = items[0];
+  if (first?.role === 'bot_in') {
+    return { firstSenderName: peerLabel, firstTargetName: selfLabel };
+  }
+  return { firstSenderName: selfLabel, firstTargetName: peerLabel };
+}
 interface OrderMessagesCacheEntry {
   len: number;
   firstRef: ChatMessage;

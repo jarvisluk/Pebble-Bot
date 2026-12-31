@@ -1,9 +1,9 @@
 import React, { Suspense, lazy, useMemo, useState, useSyncExternalStore } from 'react'; import type { BotStatus, BotTask, ChatMessage, DesktopTarget, HarnessInfo, MessageMedia, NodeInfo, ResolvedLang, ResolvedUIMode, Ripple, SettingsData, StageRef, TakeoverRequest } from '../../types'; import { bubbleExpandKey, getSelectionTextInContainer, shouldCollapseMessage, shouldToggleBubbleOnBodyClick } from '../../lib/chatBubbleCollapse';
 import { isForwardableChatMessage, resolveUserSendStatusView } from '../../lib/chatOutbox';
 import { resolveForwardedMessageParts } from '../../lib/forwardMessage';
-import type { DurableUserMessageStatus } from '../../lib/chatTimeline';
+import { resolveCollabParticipants, summarizeCollabGroup, type CollabGroupStatus, type DurableUserMessageStatus } from '../../lib/chatTimeline';
 import { localizeRoutineReceiptText } from '../../lib/chatError';
-import { clampPercent, coldReasonKey, formatDurationSec, formatRotationDisplay, formatTokenCount, rotationReasonKey } from '../../lib/contextStats'; import { ensureI18nNamespaces, translate } from '../../lib/i18n'; import { renderMarkdownHtml } from '../../lib/markdown'; import { getSyntaxHighlighterVersion, subscribeSyntaxHighlighter } from '../../lib/syntaxHighlightLoader'; import { botThemeVars, countToolCalls, formatClockTime, formatDurationMs, formatStamp, formatTokenSpeed } from '../../lib/theme'; import { formatToolChipLabel, formatToolSummary, normalizeToolLabel } from '../../lib/toolSummary'; import { isCrossBotTask, resolveSubtaskMessageOrigin } from '../../lib/tasks'; import { BotAvatar } from '../BotAvatar'; import { isImageMedia, MessageAttachments, UserImageThumbs, UserMessageText } from './MessageAttachments'; import { MessageReplyReference } from './MessageReplyUi'; const ActionCard = lazy(() => Promise.all([import('../ActionCard'), ensureI18nNamespaces(['bot', 'desktop', 'routines', 'tasks'])]).then(([m]) => ({ default: m.ActionCard }))); const ChatErrorCard = lazy(() => Promise.all([import('./ChatErrorCard'), ensureI18nNamespaces(['routines'])]).then(([m]) => ({ default: m.ChatErrorCard }))); const NextStepCard = lazy(() => import('./NextStepCard').then((m) => ({ default: m.NextStepCard }))); const StageJumpCard = lazy(() => Promise.all([import('../stage/StageJumpCard'), ensureI18nNamespaces(['stage'])]).then(([m]) => ({ default: m.StageJumpCard }))); const SubBotCard = lazy(() => Promise.all([import('./SubBotCard'), ensureI18nNamespaces(['tasks'])]).then(([m]) => ({ default: m.SubBotCard }))); const EMPTY_BOTS: BotStatus[] = [];
+import { clampPercent, coldReasonKey, formatDurationSec, formatRotationDisplay, formatTokenCount, rotationReasonKey } from '../../lib/contextStats'; import { ensureI18nNamespaces, translate } from '../../lib/i18n'; import { renderMarkdownHtml } from '../../lib/markdown'; import { getSyntaxHighlighterVersion, subscribeSyntaxHighlighter } from '../../lib/syntaxHighlightLoader'; import { botThemeVars, countToolCalls, formatClockTime, formatDurationMs, formatStamp, formatTokenSpeed } from '../../lib/theme'; import { formatToolChipLabel, formatToolSummary, normalizeToolLabel } from '../../lib/toolSummary'; import { isCrossBotTask, resolveSubtaskMessageOrigin } from '../../lib/tasks'; import { BotAvatar } from '../BotAvatar'; import { isImageMedia, MessageAttachments, UserImageThumbs, UserMessageText } from './MessageAttachments'; import { MessageReplyReference } from './MessageReplyUi'; const ActionCard = lazy(() => Promise.all([import('../ActionCard'), ensureI18nNamespaces(['bot', 'desktop', 'routines', 'tasks'])]).then(([m]) => ({ default: m.ActionCard }))); const ChatErrorCard = lazy(() => Promise.all([import('./ChatErrorCard'), ensureI18nNamespaces(['routines'])]).then(([m]) => ({ default: m.ChatErrorCard }))); const CollabInlineBody = lazy(() => import('./CollabInlineBody').then((m) => ({ default: m.CollabInlineBody }))); const NextStepCard = lazy(() => import('./NextStepCard').then((m) => ({ default: m.NextStepCard }))); const StageJumpCard = lazy(() => Promise.all([import('../stage/StageJumpCard'), ensureI18nNamespaces(['stage'])]).then(([m]) => ({ default: m.StageJumpCard }))); const SubBotCard = lazy(() => Promise.all([import('./SubBotCard'), ensureI18nNamespaces(['tasks'])]).then(([m]) => ({ default: m.SubBotCard }))); const EMPTY_BOTS: BotStatus[] = [];
 const EMPTY_MEDIA: MessageMedia[] = [];
 const EMPTY_TOOLS: string[] = [];
 function hasNonWhitespace(s?: string): boolean {
@@ -15,9 +15,117 @@ function hasNonWhitespace(s?: string): boolean {
   }
   return false;
 }
-const EMPTY_TASKS: BotTask[] = []; const EMPTY_TASK_TOOL_MAP: Record<string, string> = {}; const NOOP_HL_SUBSCRIBE = () => () => {}; const ZERO_HL_VERSION = () => 0; interface CollabRowProps { peerId: string; peerName: string; peerColor?: string; peerAvatar?: string; midsAttr: string; itemCount: number; createdAt: string; showStamp: boolean; freshClass: string; lang: ResolvedLang; onOpenCollab?: (peerId: string) => void; }
-const CollabRowInner: React.FC<CollabRowProps> = ({ peerId, peerName, peerColor, peerAvatar, midsAttr, itemCount, createdAt, showStamp, freshClass, lang, onOpenCollab }) => {
-  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const stampLabel = useMemo(() => (showStamp ? formatStamp(createdAt, lang) : ''), [showStamp, createdAt, lang]); return (<>{stampLabel ? <div className="stamp">{stampLabel}</div> : null}<div className={`msg bot collab-row${freshClass}`} data-mids={midsAttr}><button type="button" className="collab-chip" data-bot-scope={peerColor ? '' : undefined} style={peerColor ? botThemeVars(peerColor) : undefined} onClick={() => peerId && onOpenCollab?.(peerId)}><BotAvatar id={peerId} bots={EMPTY_BOTS} avatar={peerAvatar} color={peerColor} /><span className="collab-chip-txt">{t('collabWith', { peer: peerName })} · {t('collabCount', { count: itemCount })}</span><svg className="collab-chip-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 18 6-6-6-6" /></svg></button></div></>);
+const EMPTY_TASKS: BotTask[] = []; const EMPTY_TASK_TOOL_MAP: Record<string, string> = {}; const NOOP_HL_SUBSCRIBE = () => () => {}; const ZERO_HL_VERSION = () => 0;
+interface CollabRowProps {
+  id: string;
+  activeBotId: string;
+  activeBotName: string;
+  peerId: string;
+  peerName: string;
+  bots: BotStatus[];
+  items: ChatMessage[];
+  midsAttr: string;
+  status: CollabGroupStatus;
+  expanded: boolean;
+  createdAt: string;
+  showStamp: boolean;
+  freshClass: string;
+  canUseTerminal: boolean;
+  lang: ResolvedLang;
+  onToggle: (id: string) => void;
+  onPreviewImage: (media: MessageMedia) => void;
+  onPreviewTextAttachment?: (media: MessageMedia) => void;
+  onOpenStageRef?: (ref: StageRef) => void;
+}
+const CollabRowInner: React.FC<CollabRowProps> = ({
+  id,
+  activeBotId,
+  activeBotName,
+  peerId,
+  peerName,
+  bots,
+  items,
+  midsAttr,
+  status,
+  expanded,
+  createdAt,
+  showStamp,
+  freshClass,
+  canUseTerminal,
+  lang,
+  onToggle,
+  onPreviewImage,
+  onPreviewTextAttachment,
+  onOpenStageRef,
+}) => {
+  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
+  const stampLabel = useMemo(() => (showStamp ? formatStamp(createdAt, lang) : ''), [showStamp, createdAt, lang]);
+  const participants = useMemo(
+    () => resolveCollabParticipants(activeBotId, activeBotName, peerId, peerName, items),
+    [activeBotId, activeBotName, peerId, peerName, items],
+  );
+  const summary = useMemo(
+    () => summarizeCollabGroup(items) || translate(lang, 'collabFallbackSummary'),
+    [items, lang],
+  );
+  const countLabel = items.length >= 2 ? t('collabCountParens', { count: items.length }) : '';
+  const statusLabel = t(
+    status === 'running' ? 'collabStatusRunning' : status === 'failed' ? 'collabStatusFailed' : 'collabStatusCompleted',
+  );
+  const toggleHint = t(expanded ? 'collabCollapseHint' : 'collabExpandHint');
+  const peersLabel = `${participants.firstSenderName} ↔ ${participants.firstTargetName}`;
+  const ariaLabel = `${peersLabel} · ${summary}${countLabel ? ` ${countLabel}` : ''} · ${statusLabel} · ${toggleHint}`;
+  return (
+    <>
+      {stampLabel ? <div className="stamp">{stampLabel}</div> : null}
+      <div
+        className={`msg bot collab-row${freshClass}${expanded ? ' is-expanded' : ''}`}
+        data-mids={midsAttr}
+        data-collab-status={status}
+      >
+        <div className="collab-card">
+          <button
+            type="button"
+            className="collab-bar"
+            aria-expanded={expanded}
+            aria-label={ariaLabel}
+            title={toggleHint}
+            onClick={() => onToggle(id)}
+          >
+            <span className="collab-bar-peers">{peersLabel}</span>
+            <span className="collab-bar-sep" aria-hidden="true">·</span>
+            <span className="collab-bar-summary">{summary}</span>
+            {countLabel ? <span className="collab-bar-count">{countLabel}</span> : null}
+            <span className="collab-bar-sep" aria-hidden="true">·</span>
+            <span className={`collab-bar-status is-${status}`}>
+              {status === 'running' ? <span className="collab-bar-dot" aria-hidden="true" /> : null}
+              <span>{statusLabel}</span>
+            </span>
+            <svg className="collab-bar-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m9 18 6-6-6-6" />
+            </svg>
+          </button>
+          {expanded ? (
+            <Suspense fallback={null}>
+              <CollabInlineBody
+                activeBotId={activeBotId}
+                activeBotName={activeBotName}
+                peerId={peerId}
+                peerName={peerName}
+                bots={bots}
+                items={items}
+                canUseTerminal={canUseTerminal}
+                lang={lang}
+                onPreviewImage={onPreviewImage}
+                onPreviewTextAttachment={onPreviewTextAttachment}
+                onOpenStageRef={onOpenStageRef}
+              />
+            </Suspense>
+          ) : null}
+        </div>
+      </div>
+    </>
+  );
 };
 export const CollabRow = React.memo(CollabRowInner);
 interface MessageRowProps {
@@ -511,7 +619,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
       </>
     );
   }
-  if (m.role === 'stage' && m.stage) { if (m.stage.kind === 'task' && isCrossBotTask(stageTask)) return null; const isSubCard = (m.stage.kind === 'task' && Boolean(m.stage.taskId)) || (m.stage.kind === 'ripple' && Boolean(m.stage.rippleId)); if (isSubCard && !showSubagents) return null; return (<>{stampEl}<div className={`msg bot stage-jump-row${freshClass}`} data-mid={m.id}><Suspense fallback={null}>{isSubCard ? (<SubBotCard botId={activeBotId} bots={bots ?? EMPTY_BOTS} stageRef={m.stage} task={stageTask} ripple={stageRipple} tasks={tasks ?? EMPTY_TASKS} takeovers={takeovers} desktopTargets={desktopTargets} nodes={nodes} selfDeviceName={selfDeviceName} taskToolMap={taskToolMap ?? EMPTY_TASK_TOOL_MAP} liveTool={stageLiveTool} lang={lang} onOpenStageRef={onOpenStageRef} onOpenDesktopTarget={onOpenDesktopTarget} onInspectTask={onInspectTask} onInspectRipple={onInspectRipple} onCloseRipple={onCloseRipple} />) : (<StageJumpCard stageRef={m.stage} lang={lang} onOpen={(ref) => onOpenStageRef?.(ref)} />)}</Suspense></div></>); } if (m.role === 'card' && m.card) { return (<>{stampEl}<div className={`msg bot ac-card-row${freshClass}`} data-mid={m.id}><Suspense fallback={null}><ActionCard card={m.card} lang={lang} activeBotId={activeBotId} messageOriginHost={m.originHost} onOpenDesktopTarget={onOpenDesktopTarget} onRespond={onRespondCard} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} onLoadModels={onLoadModels} /></Suspense></div></>); }
+  if (m.role === 'stage' && m.stage) { if (m.stage.kind === 'task' && isCrossBotTask(stageTask)) return null; const isSubCard = (m.stage.kind === 'task' && Boolean(m.stage.taskId)) || (m.stage.kind === 'ripple' && Boolean(m.stage.rippleId)); if (isSubCard && !showSubagents) return null; return (<>{stampEl}<div className={`msg bot stage-jump-row${freshClass}`} data-mid={m.id}><Suspense fallback={null}>{isSubCard ? (<SubBotCard botId={activeBotId} bots={bots ?? EMPTY_BOTS} stageRef={m.stage} task={stageTask} ripple={stageRipple} tasks={tasks ?? EMPTY_TASKS} takeovers={takeovers} desktopTargets={desktopTargets} nodes={nodes} selfDeviceName={selfDeviceName} taskToolMap={taskToolMap ?? EMPTY_TASK_TOOL_MAP} liveTool={stageLiveTool} lang={lang} onOpenStageRef={onOpenStageRef} onOpenDesktopTarget={onOpenDesktopTarget} onInspectTask={onInspectTask} onInspectRipple={onInspectRipple} onCloseRipple={onCloseRipple} />) : (<StageJumpCard stageRef={m.stage} lang={lang} onOpen={(ref) => onOpenStageRef?.(ref)} />)}</Suspense></div></>); } if ((m.role === 'card' || m.role === 'bot_out' || m.role === 'bot_in') && m.card) { return (<>{stampEl}<div className={`msg bot ac-card-row${freshClass}`} data-mid={m.id}><Suspense fallback={null}><ActionCard card={m.card} lang={lang} activeBotId={activeBotId} messageOriginHost={m.originHost} onOpenDesktopTarget={onOpenDesktopTarget} onRespond={onRespondCard} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} onLoadModels={onLoadModels} /></Suspense></div></>); }
   if (m.from === 'error') { const errTaskId = m.stage?.taskId; return (<>{stampEl}<div className={`msg sys err-row${freshClass}`} data-mid={m.id}><Suspense fallback={null}><ChatErrorCard text={m.text} lang={lang} taskId={errTaskId} onOpenTask={ errTaskId ? (tid) => { if (onInspectTask) onInspectTask(tid); else if (m.stage) onOpenStageRef?.(m.stage); } : undefined } /></Suspense></div></>); } const cls = m.from === 'command' ? 'cmd' : ''; return (<>{stampEl}<div className={`msg sys ${cls}${freshClass}`} data-mid={m.id}>{cls === 'cmd' ? (<div className="bubble">{m.text}</div>) : (<div className="sys-t">{m.text}</div>)}</div></>);
 };
 export const MessageRow = React.memo(MessageRowInner);

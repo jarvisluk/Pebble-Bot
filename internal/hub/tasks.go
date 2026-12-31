@@ -28,6 +28,7 @@ import (
 )
 
 type TaskSpawnRequest struct {
+	TaskID                                  string                `json:"-"`
 	BotID                                   string                `json:"botId"`
 	CallerBotID                             string                `json:"callerBotId,omitempty"`
 	Kind                                    string                `json:"kind,omitempty"`
@@ -1250,7 +1251,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		return nil, ErrHubClosed
 	}
 	h.tasksMu.Lock()
-	task, err := h.store.CreateBotTask(state.BotTask{BotID: botID, Kind: kind, Title: title, Prompt: prompt, Status: state.TaskStatusQueued, DeviceID: deviceID, Harness: targetHarness, Model: targetModel, PermissionMode: permMode, PermissionClamp: req.PermissionClamp, Workdir: workdir, WorkspaceID: strings.TrimSpace(req.WorkspaceID), ProjectID: resolvedProjectID, Isolation: isolation, BaseRef: splitBaseRef, RippleID: strings.TrimSpace(req.RippleID), Alias: strings.TrimSpace(req.Alias), Role: strings.TrimSpace(req.Role), GroupName: strings.TrimSpace(req.GroupName), LastReadSeq: req.LastReadSeq, ForkedFrom: strings.TrimSpace(req.ForkedFrom), Delivery: delivery, DeliveryGuardrail: deliveryGuardrail, ReplyToBotID: replyToBotID, ReplyDelivery: replyDelivery, DependsOn: deps, ParentTaskID: parentID, RoutineID: strings.TrimSpace(req.RoutineID), RoutineName: strings.TrimSpace(req.RoutineName), Trigger: strings.TrimSpace(req.Trigger), SlotKey: strings.TrimSpace(req.SlotKey), TimeoutSec: req.TimeoutSec})
+	task, err := h.store.CreateBotTask(state.BotTask{ID: strings.TrimSpace(req.TaskID), BotID: botID, Kind: kind, Title: title, Prompt: prompt, Status: state.TaskStatusQueued, DeviceID: deviceID, Harness: targetHarness, Model: targetModel, PermissionMode: permMode, PermissionClamp: req.PermissionClamp, Workdir: workdir, WorkspaceID: strings.TrimSpace(req.WorkspaceID), ProjectID: resolvedProjectID, Isolation: isolation, BaseRef: splitBaseRef, RippleID: strings.TrimSpace(req.RippleID), Alias: strings.TrimSpace(req.Alias), Role: strings.TrimSpace(req.Role), GroupName: strings.TrimSpace(req.GroupName), LastReadSeq: req.LastReadSeq, ForkedFrom: strings.TrimSpace(req.ForkedFrom), Delivery: delivery, DeliveryGuardrail: deliveryGuardrail, ReplyToBotID: replyToBotID, ReplyDelivery: replyDelivery, DependsOn: deps, ParentTaskID: parentID, RoutineID: strings.TrimSpace(req.RoutineID), RoutineName: strings.TrimSpace(req.RoutineName), Trigger: strings.TrimSpace(req.Trigger), SlotKey: strings.TrimSpace(req.SlotKey), TimeoutSec: req.TimeoutSec})
 	if err != nil {
 		h.tasksMu.Unlock()
 		cleanupSplitSnapshot()
@@ -5248,7 +5249,7 @@ func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
 		}
 	}
 	if taskBotID := strings.TrimSpace(task.BotID); taskBotID != "" && taskBotID != replyBotID {
-		h.appendResponderBotOut(taskBotID, replyBotID, replyText, task.DurationMs, task.CostUSD)
+		h.appendResponderBotOut(taskBotID, replyBotID, task.ID, replyText, task.DurationMs, task.CostUSD)
 	}
 	h.deliverCrossBotReplyToCaller(task.BotID, replyBotID, task.ID, task.ID, replyText, task.ReplyDelivery, hop, task.DurationMs, task.CostUSD)
 }
