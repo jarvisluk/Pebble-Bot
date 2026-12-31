@@ -1,6 +1,7 @@
-import AVFAudio; import AVKit; import Darwin.malloc; import ImageIO; import LocalAuthentication; import Observation; import PDFKit; import SwiftUI; import UniformTypeIdentifiers
+import AVFAudio; import AVKit; import Darwin; import ImageIO; import LocalAuthentication; import Observation; import PDFKit; import SwiftUI; import UniformTypeIdentifiers
 #if os(iOS)
 import Photos
+import SafariServices
 #endif
 import VideoToolbox; import WebKit
 #if os(iOS)
@@ -227,6 +228,165 @@ func openExternalURL(_ url: URL) {
     UIApplication.shared.open(url)
     #elseif canImport(AppKit)
     NSWorkspace.shared.open(url)
+    #endif
+}
+#if os(iOS)
+@MainActor
+private final class InAppSafariAuthPresenter: NSObject, SFSafariViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    static let shared = InAppSafariAuthPresenter()
+
+    private weak var activeSafari: SFSafariViewController?
+    private var activeURL: URL?
+    private var onUserDismiss: (@MainActor () -> Void)?
+    private var pendingURL: URL?
+    private var pendingOnUserDismiss: (@MainActor () -> Void)?
+
+    func present(_ url: URL, onUserDismiss: @escaping @MainActor () -> Void) {
+        guard isAllowedExternalWebURL(url),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else { return }
+
+        if let current = activeSafari, !current.isBeingDismissed {
+            if activeURL == url {
+                self.onUserDismiss = onUserDismiss
+                return
+            }
+            pendingURL = url
+            pendingOnUserDismiss = onUserDismiss
+            activeSafari = nil
+            activeURL = nil
+            self.onUserDismiss = nil
+            current.dismiss(animated: true) { [weak self] in
+                Task { @MainActor in
+                    guard let self, let nextURL = self.pendingURL else { return }
+                    let nextDismiss = self.pendingOnUserDismiss
+                    self.pendingURL = nil
+                    self.pendingOnUserDismiss = nil
+                    self.presentImmediately(nextURL, onUserDismiss: nextDismiss ?? {})
+                }
+            }
+            return
+        }
+
+        presentImmediately(url, onUserDismiss: onUserDismiss)
+    }
+
+    func dismiss() {
+        pendingURL = nil
+        pendingOnUserDismiss = nil
+        guard let current = activeSafari else {
+            activeURL = nil
+            onUserDismiss = nil
+            return
+        }
+        activeSafari = nil
+        activeURL = nil
+        onUserDismiss = nil
+        if !current.isBeingDismissed {
+            current.dismiss(animated: true)
+        }
+    }
+
+    private func presentImmediately(_ url: URL, onUserDismiss: @escaping @MainActor () -> Void) {
+        guard let presenter = resolveTopPresenter() else {
+            UIApplication.shared.open(url)
+            return
+        }
+        let config = SFSafariViewController.Configuration()
+        config.entersReaderIfAvailable = false
+        config.barCollapsingEnabled = true
+        let safari = SFSafariViewController(url: url, configuration: config)
+        safari.dismissButtonStyle = .done
+        safari.modalPresentationStyle = .pageSheet
+        safari.delegate = self
+        safari.presentationController?.delegate = self
+        activeSafari = safari
+        activeURL = url
+        self.onUserDismiss = onUserDismiss
+        presenter.present(safari, animated: true)
+    }
+
+    private func resolveTopPresenter() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScenes = scenes.filter { $0.activationState == .foregroundActive }
+        let orderedScenes = activeScenes.isEmpty ? scenes : activeScenes
+        let normalWindows = orderedScenes.flatMap(\.windows).filter {
+            $0.windowLevel == .normal && !$0.isHidden && $0.rootViewController != nil
+        }
+        let root = normalWindows.first(where: \.isKeyWindow)?.rootViewController
+            ?? normalWindows.first?.rootViewController
+            ?? orderedScenes.flatMap(\.windows).first(where: { !$0.isHidden && $0.rootViewController != nil })?.rootViewController
+        guard var top = root else { return nil }
+        while let presented = top.presentedViewController, !presented.isBeingDismissed {
+            top = presented
+        }
+        return top
+    }
+
+    nonisolated func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+        MainActor.assumeIsolated {
+            self.handleManualDismiss(from: controller)
+        }
+    }
+
+    nonisolated func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        MainActor.assumeIsolated {
+            self.handleManualDismiss(from: presentationController.presentedViewController)
+        }
+    }
+
+    private func handleManualDismiss(from controller: UIViewController) {
+        guard activeSafari === controller else { return }
+        let callback = onUserDismiss
+        activeSafari = nil
+        activeURL = nil
+        onUserDismiss = nil
+        callback?()
+    }
+}
+#endif
+@MainActor func platformPresentTailscaleAuthBrowser(_ url: URL, onUserDismiss: @escaping @MainActor () -> Void) {
+    #if os(iOS)
+    InAppSafariAuthPresenter.shared.present(url, onUserDismiss: onUserDismiss)
+    #else
+    openExternalURL(url)
+    #endif
+}
+@MainActor func platformDismissTailscaleAuthBrowser() {
+    #if os(iOS)
+    InAppSafariAuthPresenter.shared.dismiss()
+    #endif
+}
+private func platformHardwareMachineIdentifier() -> String {
+    var info = utsname()
+    uname(&info)
+    let raw = withUnsafePointer(to: &info.machine) { ptr in
+        ptr.withMemoryRebound(to: CChar.self, capacity: Int(_SYS_NAMELEN)) {
+            String(cString: $0)
+        }
+    }
+    let lowered = raw.lowercased()
+    if lowered == "arm64" || lowered == "x86_64" || lowered == "i386" {
+        if let simModel = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !simModel.isEmpty {
+            return simModel
+        }
+    }
+    return raw
+}
+@MainActor func platformMobileTailscaleHostname() -> String {
+    #if os(iOS)
+    return TailscaleMobileHostname.build(
+        deviceName: UIDevice.current.name,
+        machineIdentifier: platformHardwareMachineIdentifier(),
+        isPad: UIDevice.current.userInterfaceIdiom == .pad
+    )
+    #else
+    return TailscaleMobileHostname.build(
+        deviceName: Host.current().localizedName ?? ProcessInfo.processInfo.hostName,
+        machineIdentifier: platformHardwareMachineIdentifier(),
+        isPad: false
+    )
     #endif
 }
 extension View {

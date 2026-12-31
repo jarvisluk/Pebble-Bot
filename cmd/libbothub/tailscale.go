@@ -29,9 +29,7 @@ func tailscaleStartJSON(stateDir, hostname, controlURL, authKey string) string {
 	if stateDir == "" {
 		return marshalTSError(errors.New("tailscale stateDir is required"))
 	}
-	if hostname == "" {
-		hostname = tunnel.DefaultTailscaleHostname("pebble-mobile")
-	}
+	hostname = tunnel.NormalizeTailscaleHostname(hostname, "pebble-mobile")
 	tsOpMu.Lock()
 	defer tsOpMu.Unlock()
 	tsMu.Lock()

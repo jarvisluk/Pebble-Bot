@@ -48,23 +48,74 @@ type TailscaleState struct {
 	Peers    []TailscalePeer `json:"peers,omitempty"`
 }
 
+var osHostnameFn = os.Hostname
+
+func isPlaceholderTailscaleHost(label string) bool {
+	switch label {
+	case "", "localhost", "localhost-localdomain", "localdomain", "ip6-localhost", "ip6-loopback", "127-0-0-1", "unknown":
+		return true
+	default:
+		return strings.HasSuffix(label, "-localhost")
+	}
+}
+
+func trimLocalDomainSuffix(raw string) string {
+	s := strings.TrimSpace(raw)
+	lower := strings.ToLower(s)
+	for _, suf := range []string{".localdomain", ".local"} {
+		if strings.HasSuffix(lower, suf) {
+			s = s[:len(s)-len(suf)]
+			break
+		}
+	}
+	return s
+}
+
+func truncateDNSLabel(s string, maxLen int) string {
+	if maxLen <= 0 || len(s) <= maxLen {
+		return s
+	}
+	return strings.TrimRight(s[:maxLen], "-")
+}
+
 func DefaultTailscaleHostname(prefix string) string {
 	p := sanitizeDNSLabel(prefix)
 	p = cmp.Or(p, "pebble")
-	host, err := os.Hostname()
+	host, err := osHostnameFn()
 	if err != nil {
-		return p
+		return truncateDNSLabel(p, 63)
+	}
+	host = strings.TrimSpace(host)
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return truncateDNSLabel(p, 63)
 	}
 	if i := strings.IndexByte(host, '.'); i > 0 {
 		host = host[:i]
 	}
 	h := sanitizeDNSLabel(host)
-	if h == "" {
-		return p
+	if isPlaceholderTailscaleHost(h) {
+		return truncateDNSLabel(p, 63)
 	}
-	out := p + "-" + h
-	zzIf(len(out) > 63, func() { out = strings.TrimRight(out[:63], "-") })
-	return out
+	if h == p || strings.HasPrefix(h, p+"-") {
+		return truncateDNSLabel(h, 63)
+	}
+	return truncateDNSLabel(p+"-"+h, 63)
+}
+
+// NormalizeTailscaleHostname normalizes a caller-supplied hostname into a valid
+// Tailscale/DNS label (<=63 lowercase ASCII [a-z0-9-], no leading/trailing/repeated
+// hyphens, never falling back to localhost). Empty or placeholder inputs fall back
+// to DefaultTailscaleHostname(fallbackPrefix).
+func NormalizeTailscaleHostname(raw, fallbackPrefix string) string {
+	cleaned := trimLocalDomainSuffix(raw)
+	if ip := net.ParseIP(cleaned); ip != nil && ip.IsLoopback() {
+		return DefaultTailscaleHostname(fallbackPrefix)
+	}
+	label := truncateDNSLabel(sanitizeDNSLabel(cleaned), 63)
+	if isPlaceholderTailscaleHost(label) {
+		return DefaultTailscaleHostname(fallbackPrefix)
+	}
+	return label
 }
 func sanitizeDNSLabel(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
@@ -127,7 +178,7 @@ type TailscaleNode struct {
 }
 
 func NewTailscaleNode(opts TailscaleOptions) *TailscaleNode {
-	zzIf(strings.TrimSpace(opts.Hostname) == "", func() { opts.Hostname = DefaultTailscaleHostname("pebble") })
+	opts.Hostname = NormalizeTailscaleHostname(opts.Hostname, "pebble")
 	return &TailscaleNode{opts: opts, state: TailscaleState{State: "starting", Hostname: opts.Hostname}, notifyCh: make(chan struct{}, 1)}
 }
 func (n *TailscaleNode) Options() TailscaleOptions { return n.opts }

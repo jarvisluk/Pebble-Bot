@@ -407,7 +407,7 @@ struct SettingsMobileTailscaleSection: View {
                 }
                 if let auth = hub.mobileTailscale?.authUrl, !auth.isEmpty, let url = validatedExternalWebURL(auth) {
                     Button(hub.t("tsOpenLogin")) {
-                        openExternalURL(url)
+                        hub.openTailscaleLoginURL(url)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(p.accent)

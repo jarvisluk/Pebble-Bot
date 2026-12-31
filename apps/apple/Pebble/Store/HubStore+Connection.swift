@@ -953,7 +953,23 @@ extension HubStore {
             }
             #endif
             if fetchedPair == nil {
-                if norm.isTailscale { if mobileTailscale?.state != "running" { let st = await Tunnel.tailscaleStart(controlUrl: tsControlUrl); mobileTailscale = st; if st.state == "needs_login", let auth = st.authUrl, let u = validatedExternalWebURL(auth) { openExternalURL(u) } }; let r = try await Tunnel.start(link: norm.cleanAddress, token: tok); guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else if norm.isMesh || norm.isTailcat { let r: (url: String, token: String); do { r = try await Tunnel.start(link: norm.cleanAddress, token: tok) } catch { guard let legacyLink = Self.legacyMeshFallbackLink(norm.cleanAddress) else { throw error }; r = try await Tunnel.start(link: legacyLink, token: tok) }; guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else { Task.detached(priority: .utility) { await Tunnel.stop() } }
+                if norm.isTailscale {
+                    if mobileTailscale?.state != "running" {
+                        let st = await Tunnel.tailscaleStart(controlUrl: tsControlUrl)
+                        handleMobileTailscaleStatus(st, allowAutoPresent: true)
+                        if st.state == "starting" || st.state == "needs_login" {
+                            startTailscaleLoginWatcherIfNeeded()
+                        }
+                    }
+                    let r = try await Tunnel.start(link: norm.cleanAddress, token: tok)
+                    if tsAuthBrowser.isPresented {
+                        let st = await Tunnel.tailscaleStatus(includePeers: false)
+                        handleMobileTailscaleStatus(st, allowAutoPresent: false)
+                    }
+                    guard seq == connSeq else { return }
+                    url = r.url
+                    if tok.isEmpty, !r.token.isEmpty { tok = r.token }
+                } else if norm.isMesh || norm.isTailcat { let r: (url: String, token: String); do { r = try await Tunnel.start(link: norm.cleanAddress, token: tok) } catch { guard let legacyLink = Self.legacyMeshFallbackLink(norm.cleanAddress) else { throw error }; r = try await Tunnel.start(link: legacyLink, token: tok) }; guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else { Task.detached(priority: .utility) { await Tunnel.stop() } }
                 guard seq == connSeq else { return }
                 let client = APIClient(base: url, token: tok)
                 let bootTimeout: TimeInterval = hasFallback

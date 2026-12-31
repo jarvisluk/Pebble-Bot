@@ -73,15 +73,73 @@ extension HubStore {
     func fetchHostTailscaleQR(peerId: String? = nil) async throws -> Data {
         try await rawAPI("/api/tailscale/qr.png\(peerQuerySuffix(peerId))")
     }
+    func configureTailscaleAuthBrowserIfNeeded() {
+        guard !tsAuthBrowserConfigured else { return }
+        tsAuthBrowserConfigured = true
+        tsAuthBrowser.presentHandler = { [weak self] url in
+            platformPresentTailscaleAuthBrowser(url) {
+                self?.tsAuthBrowser.didDismissManually()
+            }
+        }
+        tsAuthBrowser.dismissHandler = {
+            platformDismissTailscaleAuthBrowser()
+        }
+    }
+    func handleMobileTailscaleStatus(_ st: MobileTailscaleStatus, allowAutoPresent: Bool) {
+        configureTailscaleAuthBrowserIfNeeded()
+        mobileTailscale = st
+        let authURL = st.authUrl.flatMap { validatedExternalWebURL($0) }
+        tsAuthBrowser.handleStatusUpdate(state: st.state, authURL: authURL, allowAutoPresent: allowAutoPresent)
+        if st.state == "running" {
+            tsBound = true
+        }
+    }
+    func openTailscaleLoginURL(_ url: URL) {
+        guard platformSupportsEmbeddedTailscale else {
+            openExternalURL(url)
+            return
+        }
+        configureTailscaleAuthBrowserIfNeeded()
+        tsAuthBrowser.openManually(url)
+        startTailscaleLoginWatcherIfNeeded()
+    }
+    func startTailscaleLoginWatcherIfNeeded() {
+        guard platformSupportsEmbeddedTailscale, !tsBinding, tsAuthWatchTask == nil else { return }
+        tsAuthWatchTask = Task { [weak self] in
+            defer { self?.tsAuthWatchTask = nil }
+            let deadline = Date().addingTimeInterval(180)
+            while !Task.isCancelled && Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(1500))
+                guard !Task.isCancelled, let self else { return }
+                let st = await Tunnel.tailscaleStatus(includePeers: false)
+                self.handleMobileTailscaleStatus(st, allowAutoPresent: false)
+                if st.state == "running" || st.state == "disabled" || st.state == "error" {
+                    return
+                }
+            }
+        }
+    }
     func refreshMobileTailscale(includePeers: Bool = false) async {
         guard platformSupportsEmbeddedTailscale else { return }
-        let st = await Tunnel.tailscaleStatus(includePeers: includePeers); mobileTailscale = st; if st.state == "running" { tsBound = true }
+        let st = await Tunnel.tailscaleStatus(includePeers: includePeers)
+        handleMobileTailscaleStatus(st, allowAutoPresent: false)
     }
     func bindTailscale(authKey: String = "", controlUrl: String = "") async {
         guard platformSupportsEmbeddedTailscale else { return }
-        tsBinding = true; defer { tsBinding = false }; let ctrl = controlUrl.trimmingCharacters(in: .whitespacesAndNewlines); let key = authKey.trimmingCharacters(in: .whitespacesAndNewlines); var st = await Tunnel.tailscaleStart(controlUrl: ctrl, authKey: key); mobileTailscale = st; var openedAuth = ""; if st.state == "needs_login", let auth = st.authUrl, !auth.isEmpty, let u = validatedExternalWebURL(auth) { openedAuth = auth; openExternalURL(u) }; let deadline = Date().addingTimeInterval(180)
+        tsAuthWatchTask?.cancel()
+        tsAuthWatchTask = nil
+        configureTailscaleAuthBrowserIfNeeded()
+        tsAuthBrowser.reset()
+        tsBinding = true; defer { tsBinding = false }
+        let ctrl = controlUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = authKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        var st = await Tunnel.tailscaleStart(controlUrl: ctrl, authKey: key)
+        handleMobileTailscaleStatus(st, allowAutoPresent: true)
+        let deadline = Date().addingTimeInterval(180)
         while (st.state == "starting" || st.state == "needs_login") && Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(1500)); st = await Tunnel.tailscaleStatus(includePeers: false); mobileTailscale = st; if st.state == "needs_login", let auth = st.authUrl, !auth.isEmpty, auth != openedAuth, let u = validatedExternalWebURL(auth) { openedAuth = auth; openExternalURL(u) }
+            try? await Task.sleep(for: .milliseconds(1500))
+            st = await Tunnel.tailscaleStatus(includePeers: false)
+            handleMobileTailscaleStatus(st, allowAutoPresent: true)
         }
         if st.state == "running" {
             tsBound = true; tsControlUrl = ctrl
@@ -94,6 +152,9 @@ extension HubStore {
     }
     func logoutTailscale() async {
         let wasUsingTailscale = isTailscale
+        tsAuthWatchTask?.cancel()
+        tsAuthWatchTask = nil
+        tsAuthBrowser.reset()
         _ = await Tunnel.tailscaleLogout()
         tsBound = false
         tsControlUrl = ""

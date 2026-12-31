@@ -103,6 +103,9 @@ final class HubStore {
     var vaultItems: [VaultItemSummary] = []; var vaultProtectedItemIds: [String: String] = [:]; var vaultBoundRefCounts: [String: Int] = [:]; var vaultLoading = false; var vaultRefreshSeq: Int = 0
     var tailcat: TailcatStatus?; var mobileTailscale: MobileTailscaleStatus?; var hostTailscale: HostTailscaleStatus?
     var tsBinding = false
+    @ObservationIgnored var tsAuthBrowser = TailscaleAuthBrowserCoordinator()
+    @ObservationIgnored var tsAuthBrowserConfigured = false
+    @ObservationIgnored var tsAuthWatchTask: Task<Void, Never>? = nil
     var takeovers: [TakeoverRequest] = [] { didSet { attentionRevision &+= 1; if takeovers.count != oldValue.count { syncAppBadge() } } }
     var questions: [PendingQuestion] = [] { didSet { attentionRevision &+= 1; if questions.count != oldValue.count { syncAppBadge() } } }
     var secrets: [PendingSecretRequest] = [] { didSet { attentionRevision &+= 1; if secrets.count != oldValue.count { syncAppBadge() } } }
