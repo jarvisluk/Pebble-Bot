@@ -194,27 +194,27 @@ final class VoiceInputController {
     var lastPermissionErrorIsMic: Bool = false
     var lastPermissionErrorIsSpeech: Bool = false
 
-    var polishHandler: ((String, String, [String]) async throws -> String)?
-    var customApiTranscribeHandler: CustomAPISpeechEngine.TranscribeHandler?
-    var isCustomApiConfigured: (() -> Bool)?
+    @ObservationIgnored var polishHandler: ((String, String, [String]) async throws -> String)?
+    @ObservationIgnored var customApiTranscribeHandler: CustomAPISpeechEngine.TranscribeHandler?
+    @ObservationIgnored var isCustomApiConfigured: (() -> Bool)?
 
-    private let settings: VoiceSettings
-    private let systemEngineFactory: () -> any VoiceRecognitionEngine
-    private let localEngineFactory: @MainActor (String) -> (any VoiceRecognitionEngine)?
-    private let customApiEngineFactory: (@MainActor () -> (any VoiceRecognitionEngine)?)?
-    private let permissionStatusProvider: () -> Result<Void, VoiceRecognitionError>?
-    private let permissionRequester: () async -> Result<Void, VoiceRecognitionError>
-    private let micPermissionRequester: () async -> Result<Void, VoiceRecognitionError>
+    @ObservationIgnored private let settings: VoiceSettings
+    @ObservationIgnored private let systemEngineFactory: () -> any VoiceRecognitionEngine
+    @ObservationIgnored private let localEngineFactory: @MainActor (String) -> (any VoiceRecognitionEngine)?
+    @ObservationIgnored private let customApiEngineFactory: (@MainActor () -> (any VoiceRecognitionEngine)?)?
+    @ObservationIgnored private let permissionStatusProvider: () -> Result<Void, VoiceRecognitionError>?
+    @ObservationIgnored private let permissionRequester: () async -> Result<Void, VoiceRecognitionError>
+    @ObservationIgnored private let micPermissionRequester: () async -> Result<Void, VoiceRecognitionError>
 
-    private var activeEngine: (any VoiceRecognitionEngine)?
-    private var usedFallbackThisSession = false
-    private var currentHotwords: [String] = []
-    private var activeSessionId: UInt64 = 0
-    private var startTask: Task<Void, Never>?
-    private var startTaskSessionId: UInt64 = 0
-    private var stopRequestedSessionId: UInt64 = 0
-    private var committingSessionId: UInt64 = 0
-    private var polishTask: Task<String, Error>?
+    @ObservationIgnored private var activeEngine: (any VoiceRecognitionEngine)?
+    @ObservationIgnored private var usedFallbackThisSession = false
+    @ObservationIgnored private var currentHotwords: [String] = []
+    @ObservationIgnored private var activeSessionId: UInt64 = 0
+    @ObservationIgnored private var startTask: Task<Void, Never>?
+    @ObservationIgnored private var startTaskSessionId: UInt64 = 0
+    @ObservationIgnored private var stopRequestedSessionId: UInt64 = 0
+    @ObservationIgnored private var committingSessionId: UInt64 = 0
+    @ObservationIgnored private var polishTask: Task<String, Error>?
 
     static var isUITestMockEnabled: Bool {
         ProcessInfo.processInfo.arguments.contains("--uitest-voice-mock")

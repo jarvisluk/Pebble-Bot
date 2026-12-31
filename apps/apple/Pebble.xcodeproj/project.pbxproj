@@ -32,6 +32,7 @@
 		B0A000000000000000000626 /* Batch1SettingsGatesXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000625 /* Batch1SettingsGatesXCTests.swift */; };
 		B0A000000000000000000628 /* CrossBotCollabXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000627 /* CrossBotCollabXCTests.swift */; };
 		B0A00000000000000000062A /* TelegramP0XCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000629 /* TelegramP0XCTests.swift */; };
+		B0A00000000000000000062C /* MacWindowFullscreenObservationXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A00000000000000000062B /* MacWindowFullscreenObservationXCTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -109,6 +110,7 @@
 		B0A000000000000000000625 /* Batch1SettingsGatesXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Batch1SettingsGatesXCTests.swift; path = Tests/Batch1SettingsGatesXCTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000627 /* CrossBotCollabXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CrossBotCollabXCTests.swift; path = Tests/CrossBotCollabXCTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000629 /* TelegramP0XCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TelegramP0XCTests.swift; path = Tests/TelegramP0XCTests.swift; sourceTree = "<group>"; };
+		B0A00000000000000000062B /* MacWindowFullscreenObservationXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MacWindowFullscreenObservationXCTests.swift; path = Tests/MacWindowFullscreenObservationXCTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000701 /* PebbleUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PebbleUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -281,6 +283,7 @@
 				B0A000000000000000000625 /* Batch1SettingsGatesXCTests.swift */,
 				B0A000000000000000000627 /* CrossBotCollabXCTests.swift */,
 				B0A000000000000000000629 /* TelegramP0XCTests.swift */,
+				B0A00000000000000000062B /* MacWindowFullscreenObservationXCTests.swift */,
 			);
 			name = Tests;
 			sourceTree = "<group>";
@@ -547,6 +550,7 @@
 				B0A000000000000000000626 /* Batch1SettingsGatesXCTests.swift in Sources */,
 				B0A000000000000000000628 /* CrossBotCollabXCTests.swift in Sources */,
 				B0A00000000000000000062A /* TelegramP0XCTests.swift in Sources */,
+				B0A00000000000000000062C /* MacWindowFullscreenObservationXCTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

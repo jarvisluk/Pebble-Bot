@@ -50,7 +50,7 @@ final class VoiceModelManager {
     static let shared = VoiceModelManager()
 
     private(set) var states: [String: VoiceModelInstallState] = [:]
-    private var downloadTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var downloadTasks: [String: Task<Void, Never>] = [:]
     private let fileManager: FileManager
     private let session: URLSession
     private let customSettings: VoiceSettings?
