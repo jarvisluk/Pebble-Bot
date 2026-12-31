@@ -1,5 +1,5 @@
-import type { BotTask, DesktopTarget, NodeInfo, Ripple, TakeoverRequest } from '../types';
-import { parseIsoMs } from './theme.ts';
+import type { BotTask, ChatMessage, DesktopTarget, NodeInfo, Ripple, StageRef, TakeoverRequest } from '../types';
+import { formatDurationMs, parseIsoMs } from './theme.ts';
 
 function isoMsOrZero(iso?: string): number {
   const ms = parseIsoMs(iso);
@@ -204,7 +204,7 @@ function firstMeaningfulTaskLine(raw: string): string {
   return '';
 }
 
-export function taskDisplayTitle(task: BotTask): string {
+export function taskDisplayTitle(task: Pick<BotTask, 'id' | 'title' | 'routineName' | 'prompt'>): string {
   const rawTitle = (task.title || '').trim();
   if (rawTitle && !TASK_WRAPPER_GENERIC_TITLE_RE.test(rawTitle)) {
     const cleanTitle = firstMeaningfulTaskLine(rawTitle);
@@ -592,3 +592,33 @@ export function upsertRippleList(list: Ripple[], ripple: Ripple): Ripple[] {
   return upsertSortedDescByTs(list, ripple, rippleSortTs);
 }
 export function formatCloneAttributionLabel(item: { taskAlias?: string; taskTitle?: string; taskId?: string; }, t: (k: string, vars?: Record<string, string | number>) => string): string | null { const alias = item.taskAlias?.trim(); if (alias) { return t('cloneFromBadge', { name: alias }); } const title = item.taskTitle?.trim(); if (title) { return t('cloneSourceBadge', { name: title }); } const taskId = item.taskId?.trim(); if (taskId) { return t('cloneSourceBadge', { name: taskId }); } return null; }
+
+export interface SubtaskMessageOrigin {
+  taskId: string;
+  stageRef: StageRef;
+  title: string;
+  durationText: string;
+  subtitle: string;
+}
+
+export function resolveSubtaskMessageOrigin(
+  msg?: Pick<ChatMessage, 'role' | 'stage' | 'durationMs'> | null,
+  liveTask?: Pick<BotTask, 'id' | 'title' | 'routineName' | 'alias' | 'prompt' | 'durationMs' | 'replyToBotId'> | null,
+): SubtaskMessageOrigin | null {
+  if (!msg || msg.role !== 'assistant') return null;
+  const ref = msg.stage;
+  if (!ref || ref.kind !== 'task') return null;
+  const taskId = (ref.taskId || '').trim();
+  if (!taskId) return null;
+  if (isCrossBotTask(liveTask)) return null;
+  const stageTitle = (ref.title || '').trim();
+  const liveTitle = liveTask ? taskDisplayTitle(liveTask).trim() : '';
+  const title = stageTitle || liveTitle || taskId;
+  const durationMs =
+    typeof msg.durationMs === 'number' && msg.durationMs > 0
+      ? msg.durationMs
+      : liveTask?.durationMs;
+  const durationText = formatDurationMs(durationMs);
+  const subtitle = [title, durationText].filter(Boolean).join(' · ');
+  return { taskId, stageRef: ref, title, durationText, subtitle };
+}

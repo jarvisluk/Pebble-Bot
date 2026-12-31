@@ -189,9 +189,32 @@ struct CollapsibleAssistantBody<BodyContent: View>: View {
         CollapsibleBubbleBody(isExpanded: isExpanded, onToggle: onToggle, content: content)
     }
 }
+struct SubtaskMessageOrigin: Equatable {
+    let taskId: String
+    let stageRef: StageRef
+    let title: String
+    let durationText: String
+    var subtitle: String {
+        [title, durationText].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
 struct MessageBubble: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubVerticalCompact) private var verticalCompact; var msg: ChatMessage; var soft: Color; var bubbleText: Color? = nil; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var deliveryStatus: UserMessageDeliveryStatus? = nil; var showDeliveryStatus: Bool = true; var isExpanded: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onForward: ((ChatMessage) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil; var onRetryFailed: ((ChatMessage) -> Void)? = nil; var onDeleteFailed: ((ChatMessage) -> Void)? = nil; var onSteerQueued: ((ChatMessage) -> Void)? = nil; var onDeleteQueued: ((ChatMessage) -> Void)? = nil; var steerQueuedLabel: String? = nil
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubVerticalCompact) private var verticalCompact; var msg: ChatMessage; var soft: Color; var bubbleText: Color? = nil; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var deliveryStatus: UserMessageDeliveryStatus? = nil; var showDeliveryStatus: Bool = true; var isExpanded: Bool = false; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onForward: ((ChatMessage) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil; var onRetryFailed: ((ChatMessage) -> Void)? = nil; var onDeleteFailed: ((ChatMessage) -> Void)? = nil; var onSteerQueued: ((ChatMessage) -> Void)? = nil; var onDeleteQueued: ((ChatMessage) -> Void)? = nil; var steerQueuedLabel: String? = nil
     static func shouldCollapseText(_ text: String) -> Bool { ChatBubbleFold.shouldCollapseText(text) }
+    static func resolveSubtaskOrigin(msg: ChatMessage, liveTask: BotTask? = nil) -> SubtaskMessageOrigin? {
+        guard msg.role == "assistant",
+              let ref = msg.stage,
+              ref.resolvedKind == .task else { return nil }
+        let tid = (ref.taskId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !tid.isEmpty else { return nil }
+        if liveTask?.isCrossBotCollab == true { return nil }
+        let stageTitle = (ref.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let liveTitle = (liveTask?.displayTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = !stageTitle.isEmpty ? stageTitle : (!liveTitle.isEmpty ? liveTitle : tid)
+        let durMs = (msg.durationMs ?? 0) > 0 ? msg.durationMs : liveTask?.durationMs
+        let durText = formatDurationMs(durMs)
+        return SubtaskMessageOrigin(taskId: tid, stageRef: ref, title: title, durationText: durText)
+    }
     private var resolvedBotName: String {
         if !botName.isEmpty { return botName }
         return hub.bot(for: botId)?.displayName ?? botId
@@ -209,6 +232,8 @@ struct MessageBubble: View {
         onSteerQueued: ((ChatMessage) -> Void)? = nil,
         steerQueuedLabel: String? = nil,
         onDeleteQueued: ((ChatMessage) -> Void)? = nil,
+        onViewSubsession: (() -> Void)? = nil,
+        viewSubsessionSubtitle: String? = nil,
         copyAction: ((String) -> Void)? = nil
     ) -> MessageActionCallbacks? {
         let nonEmpty = hasBody ?? !fastTrimWhitespace(msg.body).isEmpty
@@ -266,17 +291,21 @@ struct MessageBubble: View {
         let canReply = onReply != nil
         let canForward = onForward != nil && msg.isForwardable
         let canSelect = onSelectText != nil && nonEmpty
-        guard canReply || canForward || copyBlock != nil || canSelect else { return nil }
+        let subCb: (() -> Void)? = msg.role == "assistant" ? onViewSubsession : nil
+        let subTitle: String? = subCb != nil ? viewSubsessionSubtitle : nil
+        guard canReply || canForward || copyBlock != nil || canSelect || subCb != nil else { return nil }
         return MessageActionCallbacks(
             messageId: msg.id,
             onReply: canReply ? { onReply?(msg, nil) } : nil,
             onQuoteSelection: canReply ? { sel in onReply?(msg, sel) } : nil,
             onForward: canForward ? { onForward?(msg) } : nil,
             onCopy: copyBlock,
-            onSelectText: canSelect ? { onSelectText?(msg) } : nil
+            onSelectText: canSelect ? { onSelectText?(msg) } : nil,
+            onViewSubsession: subCb,
+            viewSubsessionSubtitle: subTitle
         )
     }
-    private func makeActionCallbacks(copyable: Bool = true, hasBody: Bool? = nil) -> MessageActionCallbacks? {
+    private func makeActionCallbacks(copyable: Bool = true, hasBody: Bool? = nil, onViewSubsession: (() -> Void)? = nil, viewSubsessionSubtitle: String? = nil) -> MessageActionCallbacks? {
         let resolvedSteerLabel = steerQueuedLabel ?? ((isBotBusy && hub.bot(for: botId)?.supportsSteer != true) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"))
         return Self.buildActionCallbacks(
             msg: msg,
@@ -289,7 +318,9 @@ struct MessageBubble: View {
             onDeleteFailed: onDeleteFailed,
             onSteerQueued: onSteerQueued,
             steerQueuedLabel: resolvedSteerLabel,
-            onDeleteQueued: onDeleteQueued
+            onDeleteQueued: onDeleteQueued,
+            onViewSubsession: onViewSubsession,
+            viewSubsessionSubtitle: viewSubsessionSubtitle
         )
     }
     private var failedRetryIconButton: some View {
@@ -589,10 +620,21 @@ struct MessageBubble: View {
             let isRoutine = msg.from?.hasPrefix("routine:") ?? false
             let displayBody = (isRoutine && !msg.body.isEmpty) ? localizeRoutineReceiptText(msg.body, t: { key, vars in vars.isEmpty ? hub.t(key) : hub.t(key, vars) }) : msg.body
             let hasBody = !fastTrimWhitespace(displayBody).isEmpty
-            let hasTaskFooter: Bool = {
-                guard let ref = msg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty, !suppressedTaskFooterIds.contains(tid) else { return false }
-                return true
+            let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
+            let subtaskLiveTask: BotTask? = {
+                guard let tid = msg.stage?.taskId, !tid.isEmpty, msg.stage?.resolvedKind == .task else { return nil }
+                return hub.taskLiveChannel(tid).latestTask ?? hub.task(for: tid, botId: targetBotId)
             }()
+            let subtaskOrigin = Self.resolveSubtaskOrigin(msg: msg, liveTask: subtaskLiveTask)
+            let viewSubsessionCb: (() -> Void)? = subtaskOrigin.map { origin in
+                {
+                    if let liveTask = hub.taskLiveChannel(origin.taskId).latestTask ?? hub.task(for: origin.taskId, botId: targetBotId) {
+                        router.openTask(botId: targetBotId, task: liveTask)
+                    } else {
+                        router.openStage(botId: targetBotId, ref: origin.stageRef)
+                    }
+                }
+            }
             let clock = formatClockTime(msg.createdAt)
             let showUsageMetrics = hub.resolvedUIMode.chatFlag("usageMetrics")
             let showContextCache = hub.resolvedUIMode.chatFlag("contextCache")
@@ -602,8 +644,9 @@ struct MessageBubble: View {
             let contextMeta = (showContextCache && hub.showContextStatsInChat(for: botId))
                 ? formatAssistantContextFooter(msg: msg, hub: hub)
                 : nil
-            let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (showUsageMetrics && (msg.costUsd ?? 0) > 0) ? formatCostUSD4(msg.costUsd!) : nil].compactMap { $0 }; let actions = makeActionCallbacks()
-            let showBubble = isRoutine || msg.forwardedFrom != nil || msg.replyTo != nil || hasBody || !assistantFiles.isEmpty || (!hasImages && !meta.isEmpty) || hasTaskFooter
+            let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (showUsageMetrics && (msg.costUsd ?? 0) > 0) ? formatCostUSD4(msg.costUsd!) : nil].compactMap { $0 }
+            let actions = makeActionCallbacks(onViewSubsession: viewSubsessionCb, viewSubsessionSubtitle: subtaskOrigin?.subtitle)
+            let showBubble = isRoutine || msg.forwardedFrom != nil || msg.replyTo != nil || hasBody || !assistantFiles.isEmpty || (!hasImages && (!meta.isEmpty || subtaskOrigin != nil))
             VStack(alignment: .leading, spacing: 6) {
                 if showBubble {
                     ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) {
@@ -623,54 +666,47 @@ struct MessageBubble: View {
                                     bodyView
                                 }
                             }
-                            if !assistantFiles.isEmpty { MessageMediaGrid(media: assistantFiles, hideImages: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; router.openMediaAttachment(botId: targetBotId, media: m, compact: compact, verticalIsCompact: verticalCompact) }) }
-                            if !hasImages && !meta.isEmpty { Text(meta.joined(separator: " · ")).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
-                            if let ref = msg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty, !suppressedTaskFooterIds.contains(tid) {
-                                let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
-                                let liveCh = hub.taskLiveChannel(tid)
-                                let cardState = liveCh.cardState
-                                let liveTask = liveCh.latestTask ?? hub.task(for: tid, botId: targetBotId)
-                                if liveTask?.isCrossBotCollab != true {
-                                    let statusRaw = cardState?.status ?? (ref.subtitle ?? "completed")
-                                    let vis = taskStatusVisual(statusRaw, stalled: liveTask?.isStalled == true, pendingSummary: liveTask?.isPendingSummary == true, palette: p)
-                                    let label = (ref.title ?? "").isEmpty ? (cardState?.displayTitle ?? tid) : ref.title!
-                                    let seed: String = {
-                                        if let st = cardState {
-                                            let key = (st.alias?.isEmpty == false ? st.alias! : st.id).trimmingCharacters(in: .whitespacesAndNewlines)
-                                            return st.botId.isEmpty ? key : "\(st.botId):\(key)"
-                                        }
-                                        return "\(targetBotId):\(tid)"
-                                    }()
-                                    Rectangle().fill(Color.primary.opacity(p.dark ? 0.10 : 0.08)).frame(height: 0.5)
-                                    Button {
-                                        if let liveTask = liveCh.latestTask ?? hub.task(for: tid, botId: targetBotId) { router.openTask(botId: targetBotId, task: liveTask) } else { router.openStage(botId: targetBotId, ref: ref) }
-                                    } label: {
-                                        HStack(spacing: 6) {
-                                            BotAvatar(id: seed, size: 16, color: parentBotColorHex(targetBotId, hub: hub), busy: isSubBotRunning(statusRaw), subBot: true)
-                                            Text(label).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
-                                            Text(taskStatusText(statusRaw, stalled: liveTask?.isStalled == true, pendingSummary: liveTask?.isPendingSummary == true, hub: hub)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                                            Spacer(minLength: 4)
-                                            HStack(spacing: 2) {
-                                                Text(hub.t("stageOpenAction"))
-                                                Image(systemName: "chevron.right").accessibilityHidden(true)
-                                            }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
-                                        }.padding(.vertical, 2).frame(maxWidth: .infinity, alignment: .leading).hubCompactPillHitTarget()
-                                    }.buttonStyle(PressStyle()).accessibilityIdentifier("chat.message.taskFooter")
+                            if !assistantFiles.isEmpty { MessageMediaGrid(media: assistantFiles, hideImages: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in router.openMediaAttachment(botId: targetBotId, media: m, compact: compact, verticalIsCompact: verticalCompact) }) }
+                            if !hasImages && (!meta.isEmpty || subtaskOrigin != nil) {
+                                HStack(spacing: 4) {
+                                    if !meta.isEmpty {
+                                        Text(meta.joined(separator: " · "))
+                                            .font(AppFont.font(.caption))
+                                            .foregroundStyle(p.mute)
+                                    }
+                                    if subtaskOrigin != nil {
+                                        Image(systemName: "arrow.triangle.branch")
+                                            .font(AppFont.font(.caption))
+                                            .foregroundStyle(p.mute.opacity(0.82))
+                                            .accessibilityLabel(hub.t("msgFromSubtask"))
+                                            .accessibilityIdentifier("chat.message.subtaskCue")
+                                    }
                                 }
                             }
                         }.environment(\.messageActionCallbacks, actions)
-                    }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.assistant")
+                    }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onViewSubsession: actions?.onViewSubsession, viewSubsessionSubtitle: actions?.viewSubsessionSubtitle).accessibilityIdentifier("chat.message.assistant")
                 }
                 if hasImages {
                     ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
                         MessageMediaGrid(media: assistantImages, standalone: true, onPreviewMedia: onPreviewMedia)
-                    }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText)
-                    if !meta.isEmpty {
-                        Text(meta.joined(separator: " · "))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.mute)
-                            .padding(.leading, 4)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onViewSubsession: actions?.onViewSubsession, viewSubsessionSubtitle: actions?.viewSubsessionSubtitle)
+                    if !meta.isEmpty || subtaskOrigin != nil {
+                        HStack(spacing: 4) {
+                            if !meta.isEmpty {
+                                Text(meta.joined(separator: " · "))
+                                    .font(AppFont.font(.caption))
+                                    .foregroundStyle(p.mute)
+                            }
+                            if subtaskOrigin != nil {
+                                Image(systemName: "arrow.triangle.branch")
+                                    .font(AppFont.font(.caption))
+                                    .foregroundStyle(p.mute.opacity(0.82))
+                                    .accessibilityLabel(hub.t("msgFromSubtask"))
+                                    .accessibilityIdentifier("chat.message.subtaskCue")
+                            }
+                        }
+                        .padding(.leading, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 if let nextSteps = msg.nextSteps {

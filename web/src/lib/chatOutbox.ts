@@ -2032,7 +2032,7 @@ export class ChatOutboxStore {
   }
 }
 
-export type MessageContextMenuActionId = 'retry' | 'quote' | 'reply' | 'forward' | 'copy' | 'delete_failed';
+export type MessageContextMenuActionId = 'retry' | 'quote' | 'reply' | 'forward' | 'copy' | 'delete_failed' | 'view_subsession';
 
 export function isForwardableChatMessage(
   msg: Pick<ChatMessage, 'role' | 'sendStatus' | 'text' | 'media'>,
@@ -2045,7 +2045,7 @@ export function isForwardableChatMessage(
 export function getMessageContextMenuActions(
   msg: Pick<ChatMessage, 'sendStatus' | 'text'> & Partial<Pick<ChatMessage, 'role' | 'media'>>,
   selectedText = '',
-  opts?: { canForward?: boolean },
+  opts?: { canForward?: boolean; canViewSubsession?: boolean },
 ): MessageContextMenuActionId[] {
   const hasCopy = Boolean((selectedText || msg.text || '').trim());
   if (msg.sendStatus === 'failed') {
@@ -2064,6 +2064,9 @@ export function getMessageContextMenuActions(
     actions.push('forward');
   }
   if (hasCopy) actions.push('copy');
+  if (opts?.canViewSubsession && msg.role === 'assistant') {
+    actions.push('view_subsession');
+  }
   return actions;
 }
 

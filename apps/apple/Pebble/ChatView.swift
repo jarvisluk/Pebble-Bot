@@ -592,7 +592,7 @@ struct ChatView: View {
                     if let anchored = overlayByRowId[row.id], !anchored.isEmpty {
                         ForEach(anchored) { overlay in anchoredOverlayView(overlay, pal: pal) }
                     }
-                    timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, userMsgStatuses: userMsgStatuses, showDeliveryStatus: !hiddenUserStatusRowIds.contains(row.id), lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
+                    timelineRowView(row, pal: pal, latestTurnMsgId: latestTurnMsgId, userMsgStatuses: userMsgStatuses, showDeliveryStatus: !hiddenUserStatusRowIds.contains(row.id), lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
                 }
                 if hasLiveTurnSection && !isDetachedHistoryWindow {
                     liveTurnSection
@@ -605,7 +605,7 @@ struct ChatView: View {
                     if let anchored = overlayByRowId[row.id], !anchored.isEmpty {
                         ForEach(anchored) { overlay in anchoredOverlayView(overlay, pal: pal) }
                     }
-                    timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, userMsgStatuses: userMsgStatuses, showDeliveryStatus: !hiddenUserStatusRowIds.contains(row.id), lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
+                    timelineRowView(row, pal: pal, latestTurnMsgId: latestTurnMsgId, userMsgStatuses: userMsgStatuses, showDeliveryStatus: !hiddenUserStatusRowIds.contains(row.id), lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
                 }
                 if !isDetachedHistoryWindow {
                     ForEach(overlayPlan.trailing) { overlay in anchoredOverlayView(overlay, pal: pal) }
@@ -877,26 +877,19 @@ struct ChatView: View {
                 }
             }
     }
-    private func timelineRowView(_ row: CachedTimelineRow, pal: BotPalette, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, userMsgStatuses: [String: UserMessageDeliveryStatus], showDeliveryStatus: Bool, lang: String, uiMode: ResolvedUIMode, showCtxStats: Bool) -> some View {
+    private func timelineRowView(_ row: CachedTimelineRow, pal: BotPalette, latestTurnMsgId: String?, userMsgStatuses: [String: UserMessageDeliveryStatus], showDeliveryStatus: Bool, lang: String, uiMode: ResolvedUIMode, showCtxStats: Bool) -> some View {
         let isFlashing = flashEntryId == row.entry.id
         let isMsgNextSteps: Bool
         let deliveryStatus: UserMessageDeliveryStatus?
         let isExpanded: Bool
-        let suppressedFooterTaskId: String?
         if case let .message(m) = row.entry {
             isMsgNextSteps = m.nextSteps != nil
             deliveryStatus = (m.role == "user" && m.sendStatus == nil) ? (userMsgStatuses[m.id] ?? .delivered) : nil
             isExpanded = hub.expandedBubbleIds.contains(row.entry.id)
-            if m.role == "assistant", let ref = m.stage, ref.resolvedKind == .task, let tid = ref.taskId, suppressedTaskIds.contains(tid) {
-                suppressedFooterTaskId = tid
-            } else {
-                suppressedFooterTaskId = nil
-            }
         } else {
             isMsgNextSteps = false
             deliveryStatus = nil
             isExpanded = false
-            suppressedFooterTaskId = nil
         }
         return EquatableTimelineRow(
             row: row,
@@ -914,7 +907,6 @@ struct ChatView: View {
             deliveryStatus: deliveryStatus,
             showDeliveryStatus: showDeliveryStatus,
             isExpanded: isExpanded,
-            suppressedFooterTaskId: suppressedFooterTaskId,
             isFlashing: isFlashing,
             flashVisible: isFlashing && flashVisible,
             lang: lang,
@@ -1581,7 +1573,6 @@ internal struct EquatableTimelineRow: View, Equatable {
     let deliveryStatus: UserMessageDeliveryStatus?
     var showDeliveryStatus: Bool = true
     let isExpanded: Bool
-    let suppressedFooterTaskId: String?
     let isFlashing: Bool
     let flashVisible: Bool
     let lang: String
@@ -1606,7 +1597,6 @@ internal struct EquatableTimelineRow: View, Equatable {
             && lhs.deliveryStatus == rhs.deliveryStatus
             && lhs.showDeliveryStatus == rhs.showDeliveryStatus
             && lhs.isExpanded == rhs.isExpanded
-            && lhs.suppressedFooterTaskId == rhs.suppressedFooterTaskId
             && lhs.isFlashing == rhs.isFlashing
             && lhs.flashVisible == rhs.flashVisible
             && lhs.lang == rhs.lang
@@ -1631,7 +1621,6 @@ internal struct EquatableTimelineRow: View, Equatable {
                 case let .collab(_, peerId, items, _):
                     CollabPillRow(botId: botId, peerId: peerId, items: items)
                 case let .message(m):
-                    let suppressed: Set<String> = suppressedFooterTaskId.map { [$0] } ?? []
                     MessageBubble(
                         msg: m,
                         soft: soft,
@@ -1646,7 +1635,6 @@ internal struct EquatableTimelineRow: View, Equatable {
                         deliveryStatus: deliveryStatus,
                         showDeliveryStatus: showDeliveryStatus,
                         isExpanded: isExpanded,
-                        suppressedTaskFooterIds: suppressed,
                         onPreviewMedia: { actions.onPreviewMedia?($0) },
                         onReply: { target, quote in actions.onReply?(target, quote) },
                         onForward: canForward ? { target in actions.onForward?(target) } : nil,
